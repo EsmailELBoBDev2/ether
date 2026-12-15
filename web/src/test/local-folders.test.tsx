@@ -153,6 +153,7 @@ describe("Local folders console UI", () => {
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "More actions" }));
     expect(screen.getByRole("menuitem", { name: "Link folder…" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: "Rescan" }));
+    expect(screen.queryByRole("menuitem", { name: "Change folder" })).not.toBeInTheDocument();
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/roots/101/rescan")).toHaveLength(1);
     });

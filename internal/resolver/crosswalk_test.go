@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -12,10 +13,14 @@ func TestCrosswalkRequiresEvidenceForAnOverlappingNumber(t *testing.T) {
 	scene := core.EpisodeNumber{Season: 1, Episode: 2}
 	req := core.SearchRequest{
 		Type: core.TypeEpisode, Season: display.Season, Episode: display.Episode,
+		ReleaseAliases: []core.EpisodeNumber{scene},
 		EpisodeCrosswalk: &core.EpisodeCrosswalkMatch{
 			Safe: []core.EpisodeNumber{display}, Possible: []core.EpisodeNumber{scene, display},
 			Title: "The Sea Dragons", ExpectedDate: "2011-01-01",
 		},
+	}
+	if numbers := core.EpisodeSearchNumbers(req); !slices.Equal(numbers, []core.EpisodeNumber{scene, display}) {
+		t.Fatalf("query order = %v", numbers)
 	}
 	for _, tc := range []struct {
 		name string

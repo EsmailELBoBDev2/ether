@@ -60,16 +60,18 @@ func (c *Catalog) ReleaseCrosswalk(ctx context.Context, showKey core.RatingKey, 
 	if scene == nil || !scene.Configured() {
 		return core.ReleaseNumbering{}, nil
 	}
-	var walk releaseCrosswalk
-	var err error
-	if cachedOnly {
-		walk, _, err = c.readReleaseCrosswalk(ctx, showKey, order)
-	} else {
-		var show *core.Title
-		show, err = c.storedTitle(ctx, showKey)
-		if err == nil {
-			walk, err = c.ensureReleaseCrosswalk(ctx, show, order)
-		}
+	previous, fresh, err := c.readReleaseCrosswalk(ctx, showKey, order)
+	if err != nil || cachedOnly || fresh {
+		return previous.numbering(req), err
+	}
+	show, err := c.storedTitle(ctx, showKey)
+	if err != nil {
+		return core.ReleaseNumbering{}, err
+	}
+	walk, err := c.ensureReleaseCrosswalk(ctx, show, order)
+	if err != nil && previous.Different {
+		// A failed refresh cannot make a previously observed conflict safe.
+		return previous.numbering(req), nil
 	}
 	return walk.numbering(req), err
 }
@@ -83,11 +85,11 @@ func (c *Catalog) readReleaseCrosswalk(ctx context.Context, show core.RatingKey,
 	if errors.Is(err, sql.ErrNoRows) {
 		return walk, false, nil
 	}
-	if err != nil || !c.orderFresh(stamp) {
+	if err != nil {
 		return walk, false, err
 	}
 	err = json.Unmarshal([]byte(payload), &walk)
-	return walk, err == nil, err
+	return walk, err == nil && c.orderFresh(stamp), err
 }
 
 func (c *Catalog) ensureReleaseCrosswalk(ctx context.Context, show *core.Title, order core.EpisodeOrder) (releaseCrosswalk, error) {
@@ -324,6 +326,11 @@ func (walk releaseCrosswalk) numbering(req core.SearchRequest) core.ReleaseNumbe
 	out := core.ReleaseNumbering{Explicit: true, PackTargetsKnown: true, Crosswalk: &core.EpisodeCrosswalkMatch{}}
 	rules := out.Crosswalk
 	if target.Number.Episode == 0 {
+		return out
+	}
+	if target.Date != "" && !req.Released.IsZero() && target.Date != req.Released.UTC().Format(time.DateOnly) &&
+		target.Title != "" && req.EpisodeTitle != "" &&
+		releaseparse.NormalizeTitle(target.Title) != releaseparse.NormalizeTitle(req.EpisodeTitle) {
 		return out
 	}
 	if target.Number == target.Scene {

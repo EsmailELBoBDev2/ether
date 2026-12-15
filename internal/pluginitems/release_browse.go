@@ -62,21 +62,7 @@ func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) [
 }
 
 func (s *Service) browseReleased(ctx context.Context, plan browseQueryPlan, cursor browseCursor, desc bool, limit int) ([]core.KindItem, error) {
-	isPG := store.DialectOf(s.db) == store.Postgres
-	order := browseOrderBy("released", desc)
-	var items []core.KindItem
-	for _, span := range releaseBrowseRanges(plan, cursor, desc) {
-		query, args := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), span.where, span.args, order, limit-len(items))
-		page, err := s.queryItems(ctx, query, args, false)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, page...)
-		if len(items) == limit {
-			break
-		}
-	}
-	return items, nil
+	return s.browseRanges(ctx, plan, releaseBrowseRanges(plan, cursor, desc), browseOrderBy("released", desc), limit)
 }
 
 func (s *Service) skipReleased(ctx context.Context, plan browseQueryPlan, cursor browseCursor, desc bool, n int) (string, int, bool, error) {

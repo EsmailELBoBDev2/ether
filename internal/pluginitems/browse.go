@@ -28,7 +28,10 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal   bool
+	CheapTotal bool
+	// BoundedTotal is the maximum reported filtered count. Exact tallies
+	// remain available and can exceed this cap.
+	BoundedTotal int
 	Policy       *libraryfilter.Filter
 	TabPolicy    *libraryfilter.Filter
 	ViewerID     int64
@@ -384,12 +387,16 @@ ORDER BY ` + orderBy
 }
 
 func (p browseQueryPlan) countSQLAndArgs(isPG bool) (string, []any) {
+	return p.countSQL(isPG, "COUNT(*)")
+}
+
+func (p browseQueryPlan) countSQL(isPG bool, projection string) (string, []any) {
 	if p.collectionID > 0 {
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
-		return "SELECT COUNT(*) FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere, append(args, p.baseArgs...)
+		return "SELECT " + projection + " FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere, append(args, p.baseArgs...)
 	}
 	if p.driver == nil {
-		return `SELECT COUNT(*) FROM plugin_items i WHERE ` + p.baseWhere, p.baseArgs
+		return "SELECT " + projection + " FROM plugin_items i WHERE " + p.baseWhere, p.baseArgs
 	}
 	args := make([]any, 0, len(p.driver.cteArgs)+len(p.baseArgs))
 	args = append(args, p.driver.cteArgs...)
@@ -398,7 +405,7 @@ func (p browseQueryPlan) countSQLAndArgs(isPG bool) (string, []any) {
 		return `WITH _drv AS MATERIALIZED (
 	` + p.driver.cteSQL + `
 )
-SELECT COUNT(*)
+SELECT ` + projection + `
 FROM _drv _d
 CROSS JOIN LATERAL (
 	SELECT 1
@@ -410,7 +417,7 @@ CROSS JOIN LATERAL (
 	return `WITH _drv(item_ref) AS (
 	` + p.driver.cteSQL + `
 )
-SELECT COUNT(*)
+SELECT ` + projection + `
 FROM _drv _d
 CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + p.baseWhere, args
@@ -714,6 +721,9 @@ func (s *Service) buildBrowsePlan(
 			keyIndex = "plugin_items_level_seq"
 		}
 	}
+	if q.BoundedTotal > 0 && parentRef == "" && q.CollectionID == 0 && driver == nil && matchSort == "" {
+		keyIndex = libraryBrowseIndex(col, desc, !omitSingleLevel && len(q.Levels) == 0 && level != "")
+	}
 	return browseQueryPlan{
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
 		matchSort:        matchSort,
@@ -822,6 +832,8 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	var items []core.KindItem
 	if col == "released" {
 		items, err = s.browseReleased(ctx, plan, parsedCursor, desc, limit+1)
+	} else if q.BoundedTotal > 0 && q.CollectionID == 0 && (col == "added_at" || col == "sort_title") {
+		items, err = s.browseRanges(ctx, plan, libraryBrowseRanges(plan, col, kind, parsedCursor, desc), browseOrderBy(col, desc), limit+1)
 	} else {
 		pageWhere := plan.baseWhere
 		pageArgs := append([]any(nil), plan.baseArgs...)
@@ -1601,6 +1613,12 @@ func (s *Service) resolveBrowseTotal(
 	}
 
 	isPG := store.DialectOf(s.db) == store.Postgres
+	if q.BoundedTotal > 0 && !q.NoTotal {
+		query, args := plan.countSQL(isPG, "1")
+		var count int
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+" LIMIT ?) AS bounded", append(append([]any(nil), args...), q.BoundedTotal+1)...).Scan(&count)
+		return min(count, q.BoundedTotal), count <= q.BoundedTotal, err
+	}
 	countSQL, countArgs := plan.countSQLAndArgs(isPG)
 
 	cacheable := q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")

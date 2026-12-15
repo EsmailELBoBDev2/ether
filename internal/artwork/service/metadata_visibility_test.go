@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -78,7 +79,7 @@ func TestMetadataVisibilityStatementCeiling(t *testing.T) {
 			q := &MetadataQueue{
 				ctx: batchCtx, db: db, jobs: make(chan artworkMetadataJob, 128),
 				cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{},
-				retry:  map[string]time.Time{},
+				retry:  lru.New(lru.Options[string, artworkMetadataRetry]{MaxEntries: metadataCacheMax}),
 				active: func(context.Context, int64) (*core.User, error) { return viewer, nil },
 			}
 			keys := make([]string, 0, count)
@@ -104,10 +105,12 @@ func TestMetadataVisibilityStatementCeiling(t *testing.T) {
 			q.read = source.Read
 			q.BatchVisibility(source)
 			ready := make(chan artworkMetadataJob)
-			q.workers.Add(3)
+			writes := make(chan artworkMetadataResult, cap(q.jobs))
+			q.workers.Add(4)
 			go q.prepareJobs(ready)
-			go q.run(ready)
-			go q.run(ready)
+			go q.run(ready, writes)
+			go q.run(ready, writes)
+			go q.runWrites(writes)
 			t.Cleanup(func() { cancel(); q.Wait() })
 
 			wait, stop := context.WithTimeout(ctx, 10*time.Second)

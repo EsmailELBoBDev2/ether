@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -40,6 +43,10 @@ func TestArtworkMetadataQueuedAndPersisted(t *testing.T) {
 	})
 	req := frontend.ArtworkRequest{Viewer: &core.User{ID: 1}, Item: core.MovieKey(1)}
 	ref := frontend.Image{Kind: "poster", Path: "opaque", Tag: "v1"}
+	key := artworkMetadataKey(req, ref)
+	if _, err := db.ExecContext(ctx, `INSERT INTO artwork_image_metadata_claims(image_key,token,expires_at) VALUES(?,?,?)`, key, "legacy", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
 	got := q.Get(ctx, req, ref)
 	if got.Width != 0 || got.BlurHash != "" || got.ThumbHash != "" {
 		t.Fatalf("cold read fabricated metadata: %+v", got)
@@ -54,14 +61,6 @@ func TestArtworkMetadataQueuedAndPersisted(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("duplicate jobs: %d", calls.Load())
-	}
-	// A second node observes the shared lease and must not fetch the same image.
-	q2 := NewMetadataQueue(ctx, db, active, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
-		t.Error("cached metadata fetched again")
-		return nil, "", core.ErrNotAvailable
-	})
-	if err := q2.compute(ctx, artworkMetadataJob{key: artworkMetadataKey(req, ref), request: req, image: ref}); err == nil {
-		t.Fatal("second worker acquired live claim")
 	}
 	close(release)
 	deadline := time.After(2 * time.Second)
@@ -79,6 +78,17 @@ func TestArtworkMetadataQueuedAndPersisted(t *testing.T) {
 	if got.Width != 8 || got.Height != 6 || len(got.BlurHash) != 28 || got.ThumbHash == "" {
 		t.Fatalf("wrong metadata: %+v", got)
 	}
+	if calls.Load() != 1 {
+		t.Fatalf("duplicate jobs after publication: %d", calls.Load())
+	}
+	var token string
+	if err := db.QueryRowContext(ctx, `SELECT token FROM artwork_image_metadata_claims WHERE image_key=?`, key).Scan(&token); err != nil || token != "legacy" {
+		t.Fatalf("legacy claim changed: %q, %v", token, err)
+	}
+	q2 := NewMetadataQueue(ctx, db, active, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
+		t.Error("cached metadata fetched again")
+		return nil, "", core.ErrNotAvailable
+	})
 	// A new node loads the persisted metadata in its worker, without any
 	// request-path DB call or source fetch.
 	for {
@@ -94,18 +104,6 @@ func TestArtworkMetadataQueuedAndPersisted(t *testing.T) {
 			t.Fatal("persisted metadata not loaded")
 		case <-time.After(5 * time.Millisecond):
 		}
-	}
-	stale := ref
-	stale.Tag = "stale-lease"
-	key := artworkMetadataKey(req, stale)
-	if _, err := db.ExecContext(ctx, `INSERT INTO artwork_image_metadata_claims(image_key,token,expires_at) VALUES(?,?,?) ON CONFLICT(image_key) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at`, key, "stale-worker", time.Now().Add(-time.Minute).Unix()); err != nil {
-		t.Fatal(err)
-	}
-	q3 := NewMetadataQueue(ctx, db, active, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
-		return encoded.Bytes(), "image/png", nil
-	})
-	if err := q3.compute(ctx, artworkMetadataJob{key: key, request: req, image: stale}); err != nil {
-		t.Fatalf("expired claim did not recover: %v", err)
 	}
 	changed := ref
 	changed.Tag = "v2"
@@ -144,20 +142,24 @@ func TestArtworkMetadataBoundsAndViewerRevalidation(t *testing.T) {
 		t.Fatal("inactive viewer fetched")
 		return nil, "", nil
 	})
-	job := artworkMetadataJob{request: frontend.ArtworkRequest{Viewer: &core.User{ID: 3}}}
-	if err := q.compute(ctx, job); err == nil {
-		t.Fatal("inactive viewer accepted")
-	}
+	req := frontend.ArtworkRequest{Viewer: &core.User{ID: 3}}
+	ref := frontend.Image{Kind: "poster", Path: "bounds"}
+	q.Get(ctx, req, ref)
+	waitMetadata(t, q)
 	var oversized bytes.Buffer
 	if err := png.Encode(&oversized, image.NewNRGBA(image.Rect(0, 0, 4001, 1))); err != nil {
 		t.Fatal(err)
 	}
-	q.active = func(_ context.Context, id int64) (*core.User, error) { return &core.User{ID: id}, nil }
-	q.read = func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
+	q2 := NewMetadataQueue(ctx, db, func(_ context.Context, id int64) (*core.User, error) {
+		return &core.User{ID: id}, nil
+	}, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
 		return oversized.Bytes(), "image/png", nil
-	}
-	if err := q.compute(ctx, job); err == nil {
-		t.Fatal("oversized dimensions were decoded")
+	})
+	q2.Get(ctx, req, ref)
+	waitMetadata(t, q2)
+	retry, err := q2.loadRetry(ctx, artworkMetadataKey(req, ref))
+	if err != nil || retry.failures != 1 {
+		t.Fatalf("oversized dimensions did not record a failure: %+v, %v", retry, err)
 	}
 }
 
@@ -190,28 +192,122 @@ func TestArtworkMetadataRequestDoesNotWaitForDatabase(t *testing.T) {
 	}
 }
 
-// OpenTest uses a fresh PostgreSQL schema when ETHER_TEST_POSTGRES is set.
-// Simulate another node publishing after the initial lookup but before this
-// worker's post-claim EXISTS check, and ensure no second image fetch occurs.
-func TestArtworkMetadataPostClaimExistingRow(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+func waitMetadata(t *testing.T, q *MetadataQueue) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(q.ctx, 5*time.Second)
 	defer cancel()
-	db := store.OpenTest(t)
-	ddl := `CREATE TRIGGER metadata_peer_insert AFTER INSERT ON artwork_image_metadata_claims BEGIN INSERT INTO artwork_image_metadata(image_key,width,height,blurhash,thumbhash) VALUES(NEW.image_key,8,6,'peer-hash','peer-thumb'); END;`
-	if store.DialectOf(db) == store.Postgres {
-		ddl = `CREATE FUNCTION metadata_peer_insert_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO artwork_image_metadata(image_key,width,height,blurhash,thumbhash) VALUES(NEW.image_key,8,6,'peer-hash','peer-thumb'); RETURN NEW; END; $$; CREATE TRIGGER metadata_peer_insert AFTER INSERT ON artwork_image_metadata_claims FOR EACH ROW EXECUTE FUNCTION metadata_peer_insert_fn();`
-	}
-	if _, err := db.ExecContext(ctx, ddl); err != nil {
+	if err := q.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	q := NewMetadataQueue(ctx, db, func(_ context.Context, id int64) (*core.User, error) { return &core.User{ID: id}, nil }, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
-		t.Fatal("existing metadata fetched again")
-		return nil, "", nil
-	})
+}
+
+func TestArtworkMetadataPersistsBackoffAfterEvictionAndRestart(t *testing.T) {
+	db := store.OpenTest(t)
+	statsCtx, stats := store.WithQueryStats(context.Background())
+	ctx, cancel := context.WithCancel(statsCtx)
+	active := func(_ context.Context, id int64) (*core.User, error) { return &core.User{ID: id}, nil }
+	var calls atomic.Int32
+	read := func(ctx context.Context, _ frontend.ArtworkRequest, img frontend.Image, _ frontend.ArtworkTransform) ([]byte, string, error) {
+		calls.Add(1)
+		switch img.Path {
+		case "no-store":
+			kitimages.MarkNoStore(ctx)
+			return nil, "", nil
+		case "404":
+			return nil, "", ErrRemoteImageNotFound
+		default:
+			return nil, "", errors.New("temporary read failure")
+		}
+	}
+	q := NewMetadataQueue(ctx, db, active, read)
+	t.Cleanup(func() { cancel(); q.Wait() })
+	q.mu.Lock()
+	q.retry = lru.New(lru.Options[string, artworkMetadataRetry]{MaxEntries: 1})
+	q.mu.Unlock()
 	req := frontend.ArtworkRequest{Viewer: &core.User{ID: 1}, Item: core.MovieKey(1)}
-	img := frontend.Image{Kind: "poster", Path: "opaque", Tag: "v1"}
-	if err := q.compute(ctx, artworkMetadataJob{key: artworkMetadataKey(req, img), request: req, image: img}); err != nil {
-		t.Fatalf("post-claim cached row: %v", err)
+	temporary := frontend.Image{Kind: "poster", Path: "no-store"}
+	missing := frontend.Image{Kind: "poster", Path: "404"}
+	outage := frontend.Image{Kind: "poster", Path: "outage"}
+	for _, ref := range []frontend.Image{temporary, missing, outage} {
+		q.Get(ctx, req, ref)
+		waitMetadata(t, q)
+	}
+	before := stats.WriteTransactions()
+	q.Get(ctx, req, temporary)
+	waitMetadata(t, q)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("evicted failure fetched again: %d total reads", got)
+	}
+	if got := stats.WriteTransactions(); got != before {
+		t.Fatalf("browse during backoff began %d write transactions", got-before)
+	}
+	key := artworkMetadataKey(req, temporary)
+	initial, err := q.loadRetry(ctx, key)
+	if err != nil || initial.failures != 1 || initial.until < time.Now().Add(50*time.Second).Unix() {
+		t.Fatalf("no-store retry = %+v, %v", initial, err)
+	}
+	permanent, err := q.loadRetry(ctx, artworkMetadataKey(req, missing))
+	if err != nil || permanent.until < time.Now().Add(55*time.Minute).Unix() {
+		t.Fatalf("missing image retry = %+v, %v", permanent, err)
+	}
+	cancel()
+	q.Wait()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	q2 := NewMetadataQueue(ctx2, db, active, read)
+	t.Cleanup(func() { cancel2(); q2.Wait() })
+	q2.Get(ctx2, req, outage)
+	waitMetadata(t, q2)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("restart retried early: %d total reads", got)
+	}
+	if _, err := db.ExecContext(ctx2, `UPDATE artwork_image_metadata_retry SET retry_at=0 WHERE image_key=?`, key); err != nil {
+		t.Fatal(err)
+	}
+	q2.Get(ctx2, req, temporary)
+	waitMetadata(t, q2)
+	retry, err := q2.loadRetry(ctx2, key)
+	if err != nil || calls.Load() != 4 || retry.failures != 2 || retry.until < time.Now().Add(110*time.Second).Unix() {
+		t.Fatalf("retry did not double: %+v, %v, %d reads", retry, err, calls.Load())
+	}
+	cancel2()
+	q2.Wait()
+	if _, err := db.Exec(`UPDATE artwork_image_metadata_retry SET retry_at=0 WHERE image_key=?`, key); err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	q3 := NewMetadataQueue(ctx3, db, active, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
+		return encoded.Bytes(), "image/png", nil
+	})
+	t.Cleanup(func() { cancel3(); q3.Wait() })
+	q3.Get(ctx3, req, temporary)
+	waitMetadata(t, q3)
+	if img := q3.Get(ctx3, req, temporary); img.Width != 8 || img.ThumbHash == "" {
+		t.Fatalf("recovered artwork missing metadata: %+v", img)
+	}
+	if retry, err := q3.loadRetry(ctx3, key); err != nil || retry != (artworkMetadataRetry{}) {
+		t.Fatalf("successful retry left failure state: %+v, %v", retry, err)
+	}
+}
+
+func TestArtworkMetadataWritesResultsInOneTransaction(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx, stats := store.WithQueryStats(context.Background())
+	q := &MetadataQueue{db: db}
+	now := time.Now().Unix()
+	batch := []artworkMetadataResult{
+		{key: "missing", retry: artworkMetadataRetry{until: now + 60, failures: 1}},
+		{key: "found", metadata: artworkMetadata{width: 8, height: 6, blurhash: "b", thumbhash: "t", usedAt: now}},
+	}
+	if err := q.persistResults(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if got := stats.WriteTransactions(); got != 1 {
+		t.Fatalf("persisted %d results in %d write transactions, want 1", len(batch), got)
 	}
 }
 
@@ -234,9 +330,8 @@ func TestArtworkMetadataUpgradesExistingBlurHash(t *testing.T) {
 	q := NewMetadataQueue(ctx, db, func(_ context.Context, id int64) (*core.User, error) { return &core.User{ID: id}, nil }, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
 		return encoded.Bytes(), "image/png", nil
 	})
-	if err := q.compute(ctx, artworkMetadataJob{key: key, request: req, image: ref}); err != nil {
-		t.Fatal(err)
-	}
+	q.Get(ctx, req, ref)
+	waitMetadata(t, q)
 	metadata, err := q.load(ctx, key)
 	if err != nil || len(metadata.blurhash) != 28 || metadata.thumbhash != "1fsrB38I9wiIh4hwj3CI+AiIgIAICIgA" {
 		t.Fatalf("upgrade did not refresh both hashes: %+v %v", metadata, err)
@@ -258,10 +353,8 @@ func TestArtworkMetadataKeepsExistingBlurHashWhenUpgradeFails(t *testing.T) {
 		calls++
 		return nil, "", core.ErrNotAvailable
 	})
-	// Run the upgrade to completion with the test context before reading the row.
-	if err := q.compute(ctx, artworkMetadataJob{key: key, request: req, image: ref}); err != core.ErrNotAvailable {
-		t.Fatalf("upgrade error = %v, want %v", err, core.ErrNotAvailable)
-	}
+	q.Get(ctx, req, ref)
+	waitMetadata(t, q)
 	if calls != 1 {
 		t.Fatalf("upgrade fetched %d times, want 1", calls)
 	}

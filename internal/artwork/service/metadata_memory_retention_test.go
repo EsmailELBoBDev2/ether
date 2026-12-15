@@ -41,12 +41,14 @@ func TestUnpersistedArtworkNeverQueuesRetentionTouch(t *testing.T) {
 			return encoded.Bytes(), "image/png", nil
 		},
 		jobs: make(chan artworkMetadataJob, 128), touches: make(chan string, 256),
-		cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{}, retry: map[string]time.Time{},
+		cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{}, retry: lru.New(lru.Options[string, artworkMetadataRetry]{MaxEntries: metadataCacheMax}),
 		memory: lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries}),
 	}
 	q.PersistFor(func(_ context.Context, key core.RatingKey) bool { return key == core.MovieKey(44) })
-	q.workers.Add(1)
-	go q.run(q.jobs)
+	writes := make(chan artworkMetadataResult, cap(q.jobs))
+	q.workers.Add(2)
+	go q.run(q.jobs, writes)
+	go q.runWrites(writes)
 	t.Cleanup(func() { cancel(); q.Wait() })
 	req := frontend.ArtworkRequest{Viewer: &core.User{ID: 7}, Item: core.MovieKey(43)}
 	ref := frontend.Image{Kind: frontend.ImagePoster, Path: "generated", Tag: "v1"}
@@ -67,7 +69,7 @@ func TestUnpersistedArtworkNeverQueuesRetentionTouch(t *testing.T) {
 		t.Fatalf("unpersisted artwork queued a used_at UPDATE for %s", key)
 	default:
 	}
-	for _, table := range []string{"artwork_image_metadata", "artwork_image_metadata_claims"} {
+	for _, table := range []string{"artwork_image_metadata", "artwork_image_metadata_claims", "artwork_image_metadata_retry"} {
 		var count int
 		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("%s: count=%d err=%v", table, count, err)
@@ -150,7 +152,7 @@ func TestMetadataPreloadBatchesStalePersistenceAndPrimaryOnlyVariants(t *testing
 		touches: make(chan string, 2048),
 		cache:   map[string]artworkMetadata{},
 		pending: map[string]*artworkMetadataCompletion{},
-		retry:   map[string]time.Time{},
+		retry:   lru.New(lru.Options[string, artworkMetadataRetry]{MaxEntries: metadataCacheMax}),
 		memory:  lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries}),
 	}
 	scalarCalls := 0

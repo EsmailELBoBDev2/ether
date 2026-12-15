@@ -2,6 +2,7 @@ import { Drawer as AppKitDrawer, Spinner, type DrawerProps, cn } from "@braedons
 import {
   Suspense,
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -39,6 +40,32 @@ function RecordTitle({ children }: { children: ReactNode }) {
       {children}
     </span>
   );
+}
+
+/**
+ * AppKit Drawer mounts its portal after a mounted-state flip, then focuses
+ * `[autofocus] ?? firstFocusable` on a 0ms timer. Mark and focus the
+ * non-outlined body container via ref callback so header buttons (like
+ * Fullscreen or ⋯) never receive an unintended initial focus ring, while
+ * respecting any explicit autoFocus input or `[autofocus]` target in the body.
+ */
+function DrawerBodyFocus() {
+  const ref = useCallback((el: HTMLSpanElement | null) => {
+    const body = el?.parentElement;
+    if (!body) return;
+    const dialog = body.closest<HTMLElement>('[role="dialog"]');
+    if (dialog?.contains(document.activeElement)) return;
+    const preferred = body.querySelector<HTMLElement>("[autofocus]");
+    if (preferred && preferred !== body) {
+      preferred.focus({ preventScroll: true });
+      return;
+    }
+    body.tabIndex = -1;
+    body.classList.add("outline-none");
+    body.setAttribute("autofocus", "");
+    body.focus({ preventScroll: true });
+  }, []);
+  return <span ref={ref} hidden aria-hidden="true" />;
 }
 
 /** Preserve AppKit focus, scroll and Escape handling when editors open a child drawer. */
@@ -99,6 +126,7 @@ export function Drawer({
         >
           {children}
         </Suspense>
+        <DrawerBodyFocus />
       </AppKitDrawer>
     </DrawerContext.Provider>
   );

@@ -1,7 +1,7 @@
 import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, BookmarkPlus, RefreshCw } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, Pencil, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { PageTabBar, SettingsViewBar, SettingsViewProvider } from "../../components/layout";
@@ -326,6 +326,15 @@ function LibraryPageBody() {
               <LevelBadge level="warn" label={t("Needs review")} />
             ) : lib.sync?.lastError ? (
               <LevelBadge level="error" label={t("Sync failed")} />
+            ) : lib.source === "collection" && lib.collectionId ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => navigate(editCollectionHref(String(lib.collectionId)))}
+              >
+                <Pencil size={14} aria-hidden />
+                {t("Edit collection")}
+              </Button>
             ) : null}
           </>
         }
@@ -391,14 +400,6 @@ function LibraryPageBody() {
                         : null;
                     return (
                       <>
-                        {lib.source === "collection" && lib.collectionId ? (
-                          <Link
-                            to={editCollectionHref(String(lib.collectionId))}
-                            className="text-sm text-link underline"
-                          >
-                            {t("Edit collection")}
-                          </Link>
-                        ) : null}
                         {save && "spec" in save ? (
                           <CatalogToolbarTooltip label={t("Save as collection")}>
                             <Button
@@ -424,6 +425,11 @@ function LibraryPageBody() {
                   refreshHealth={refreshDashboard}
                   libraryScope={{
                     id: lib.id,
+                    name: lib.name,
+                    acceptsPickedTitles:
+                      !lib.pluginId &&
+                      ((lib.source === "collection" && !!lib.collectionId) ||
+                        (lib.source === "catalogue" && lib.sources?.includes("manual"))),
                     type: catalogType,
                     hasLocalFiles:
                       (hasFolderSources && roots.some((root) => root.fileCount > 0)) ||

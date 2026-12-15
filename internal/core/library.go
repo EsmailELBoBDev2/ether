@@ -100,6 +100,19 @@ func (l Library) ArrBacked() bool {
 	return len(l.Sources) == 1 && IsArrCatalogueSource(l.Sources[0])
 }
 
+// ManualMembershipSource scopes picked titles to one library.
+func ManualMembershipSource(id LibraryID) string {
+	return "manual:" + strconv.FormatInt(int64(id), 10)
+}
+
+func (l Library) AcceptsPickedTitles() bool {
+	if l.IsPluginBacked() {
+		return false
+	}
+	return l.Source == LibraryCollection && l.CollectionID > 0 ||
+		l.Source == LibraryCatalog && slices.Contains(l.Sources, string(MetadataManual))
+}
+
 // ListCatalogueSourcePrefix identifies a configured collection kind used
 // as the title source for a library.
 const ListCatalogueSourcePrefix = "list:"

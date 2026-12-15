@@ -1136,6 +1136,9 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"
+			if id == string(core.MetadataManual) && f.ManualLibraryID != 0 {
+				id = core.ManualMembershipSource(f.ManualLibraryID)
+			}
 			args = append(args, core.CatalogueSourceStorageKey(id))
 		}
 		sourceMembers := " FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + ")"
@@ -1151,7 +1154,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			// Probe the candidate's membership through (source_id, key).
 			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + ")"
 		}
-		if slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
+		if f.ManualLibraryID == 0 && slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
 			clause = "(" + clause + " OR t.manual_type<>'')"
 		} else if f.ManualLibraryID != 0 {
 			clause = "(" + clause + " OR t.manual_library=?)"

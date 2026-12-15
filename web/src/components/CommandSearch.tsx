@@ -1,12 +1,6 @@
-import {
-  GlobalSearch,
-  Tooltip,
-  toast,
-  type GlobalSearchGroup,
-  type GlobalSearchResult,
-} from "@braedonsaunders/appkit-ui";
-import { Search } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Badge, Tooltip, cn, toast } from "@braedonsaunders/appkit-ui";
+import { CornerDownLeft, Loader2, Search, X } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, apiFetch, errorMessage } from "../lib/api";
@@ -20,9 +14,10 @@ import {
 } from "../lib/console-descriptors";
 import { destinationsFrom } from "../lib/sitemap";
 import { settingsIndex } from "../lib/settings-index";
-import { searchSettings, tokenize, truncateAtWord } from "../lib/setting-search";
+import { searchSettings, tokenize } from "../lib/setting-search";
 import { useChangedSettings } from "../lib/changed-settings";
 import { explainEntry } from "../lib/explain";
+import { Artwork } from "./Artwork";
 import { settingHref } from "./SettingFocus";
 import { loadViewers, viewerName } from "./pickers";
 
@@ -43,6 +38,318 @@ const FOCUSABLE =
 interface PluginActionOutcome {
   toast?: string | { text: string; kind?: "success" | "error" | "info" };
   open?: { page?: string; route?: string; params?: Record<string, string> };
+}
+
+interface CommandSearchHit {
+  id: string;
+  type: string;
+  title: string;
+  subtitle?: string;
+  href: string;
+  badge?: string;
+  meta?: string;
+  poster?: string;
+  mediaClass?: string;
+}
+
+interface CommandSearchGroup {
+  id: string;
+  label: string;
+  hits: CommandSearchHit[];
+}
+
+interface CommandSearchResult {
+  groups: CommandSearchGroup[];
+  total: number;
+}
+
+interface CommandSearchLabels {
+  placeholder: string;
+  ariaLabel: string;
+  clear: string;
+  searching: string;
+  noMatches: (query: string) => string;
+  navigate: string;
+  open: string;
+  close: string;
+  resultCount: (count: number) => string;
+}
+
+function Highlight({ text, query }: { text: string; query: string }) {
+  const index = text.toLowerCase().indexOf(query.toLowerCase());
+  if (!query || index < 0) return text;
+  return (
+    <>
+      {text.slice(0, index)}
+      <mark className="bg-transparent font-semibold text-primary">
+        {text.slice(index, index + query.length)}
+      </mark>
+      {text.slice(index + query.length)}
+    </>
+  );
+}
+
+function CommandSearchBox({
+  search,
+  onNavigate,
+  className,
+  labels,
+  minimumQueryLength = 0,
+  debounceMs = 180,
+}: {
+  search: (query: string, signal: AbortSignal) => Promise<CommandSearchResult>;
+  onNavigate: (hit: CommandSearchHit) => void;
+  className?: string;
+  labels: CommandSearchLabels;
+  minimumQueryLength?: number;
+  debounceMs?: number;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const resultsId = useId();
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<CommandSearchResult | null>(null);
+  const [active, setActive] = useState(0);
+  const hits = useMemo(() => result?.groups.flatMap((group) => group.hits) ?? [], [result]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+        setOpen(true);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    function onPointerDown(event: PointerEvent) {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, []);
+
+  useEffect(() => {
+    const term = query.trim();
+    if (term.length < minimumQueryLength) {
+      setResult(null);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    const timeout = window.setTimeout(async () => {
+      try {
+        const next = await search(term, controller.signal);
+        setResult(next);
+        setActive(0);
+      } catch (error) {
+        if ((error as { name?: string })?.name !== "AbortError") {
+          setResult({ groups: [], total: 0 });
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, debounceMs);
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [debounceMs, minimumQueryLength, query, search]);
+
+  const go = useCallback(
+    (hit: CommandSearchHit | undefined) => {
+      if (!hit) return;
+      setOpen(false);
+      setQuery("");
+      setResult(null);
+      inputRef.current?.blur();
+      onNavigate(hit);
+    },
+    [onNavigate],
+  );
+
+  function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape") {
+      setOpen(false);
+      inputRef.current?.blur();
+      return;
+    }
+    if (!hits.length) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActive((value) => (value + 1) % hits.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActive((value) => (value - 1 + hits.length) % hits.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      go(hits[active]);
+    }
+  }
+
+  const showPanel = open && query.trim().length >= minimumQueryLength;
+  let itemIndex = -1;
+
+  return (
+    <div ref={rootRef} className={cn("relative", className)}>
+      <div className="relative">
+        <Search
+          size={15}
+          className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-subtle"
+        />
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={onKeyDown}
+          placeholder={labels.placeholder}
+          aria-label={labels.ariaLabel}
+          role="combobox"
+          aria-expanded={showPanel}
+          aria-controls={resultsId}
+          className="h-9 w-full rounded-lg border border-border bg-bg-subtle pr-16 pl-9 text-sm text-fg transition-colors placeholder:text-fg-subtle hover:border-border-strong focus:border-primary focus:bg-surface focus:ring-2 focus:ring-ring/20 focus:outline-none"
+        />
+        <div className="absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1">
+          {loading ? (
+            <Loader2 size={14} className="animate-spin text-fg-subtle" />
+          ) : query ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setResult(null);
+                inputRef.current?.focus();
+              }}
+              className="rounded p-0.5 text-fg-subtle hover:text-fg"
+              aria-label={labels.clear}
+            >
+              <X size={14} />
+            </button>
+          ) : (
+            <kbd className="hidden rounded border border-border bg-surface px-1.5 py-0.5 font-sans text-[10px] font-medium text-fg-subtle sm:inline">
+              ⌘K
+            </kbd>
+          )}
+        </div>
+      </div>
+      {showPanel ? (
+        <div
+          id={resultsId}
+          className="absolute top-[calc(100%+6px)] left-0 z-50 max-h-[70vh] w-full min-w-88 overflow-y-auto rounded-xl border border-border bg-elevated p-1.5 shadow-lg sm:min-w-[26rem]"
+          role="listbox"
+        >
+          {result && result.total > 0 ? (
+            <>
+              {result.groups.map((group) => (
+                <div key={group.id} className="mb-1 last:mb-0">
+                  <div className="px-2 pt-1.5 pb-1 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">
+                    {group.label}
+                  </div>
+                  {group.hits.map((hit) => {
+                    itemIndex += 1;
+                    const index = itemIndex;
+                    const selected = index === active;
+                    const isTitle = hit.type === "movie" || hit.type === "show";
+                    return (
+                      <button
+                        key={`${hit.type}-${hit.id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onMouseEnter={() => setActive(index)}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          go(hit);
+                        }}
+                        className={cn(
+                          "flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors",
+                          selected ? "bg-primary-subtle" : "hover:bg-surface-hover",
+                        )}
+                      >
+                        {isTitle ? (
+                          <Artwork
+                            src={hit.poster}
+                            mediaClass={hit.mediaClass}
+                            alt=""
+                            title=""
+                            className="h-10 w-7 shrink-0 rounded"
+                          />
+                        ) : (
+                          <span
+                            className={cn(
+                              "grid size-7 shrink-0 place-items-center rounded-md",
+                              selected ? "bg-surface text-primary" : "bg-bg-subtle text-fg-muted",
+                            )}
+                          >
+                            <Search size={15} />
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2">
+                            <span className="truncate text-sm text-fg">
+                              <Highlight text={hit.title} query={query.trim()} />
+                            </span>
+                            {hit.badge ? (
+                              <Badge variant="secondary" className="shrink-0 text-[10px]">
+                                {hit.badge}
+                              </Badge>
+                            ) : null}
+                          </span>
+                          {hit.subtitle ? (
+                            <span className="block text-xs leading-snug text-fg-muted whitespace-normal break-words">
+                              {hit.subtitle}
+                            </span>
+                          ) : null}
+                        </span>
+                        {hit.meta ? (
+                          <span className="shrink-0 font-mono text-xs tabular-nums text-fg-muted">
+                            {hit.meta}
+                          </span>
+                        ) : null}
+                        {selected ? (
+                          <CornerDownLeft size={13} className="shrink-0 text-primary" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+              <div className="mt-1 flex items-center justify-between border-t border-border-subtle px-2 py-1.5 text-[11px] text-fg-subtle">
+                <span>
+                  <kbd className="font-sans">↑↓</kbd> {labels.navigate}
+                  {"\u00A0\u00A0"}
+                  <kbd className="font-sans">↵</kbd> {labels.open}
+                  {"\u00A0\u00A0"}
+                  <kbd className="font-sans">esc</kbd> {labels.close}
+                </span>
+                <span>{labels.resultCount(result.total)}</span>
+              </div>
+            </>
+          ) : loading ? (
+            <div className="flex items-center gap-2 px-3 py-6 text-sm text-fg-subtle">
+              <Loader2 size={15} className="animate-spin" />
+              {labels.searching}
+            </div>
+          ) : (
+            <div className="px-3 py-6 text-center text-sm text-fg-subtle">
+              {labels.noMatches(query.trim())}
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -141,7 +448,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
   }, [compact, dialogOpen]);
 
   const search = useCallback(
-    async (q: string, signal: AbortSignal): Promise<GlobalSearchResult> => {
+    async (q: string, signal: AbortSignal): Promise<CommandSearchResult> => {
       const all = live.current;
       if (!q.trim()) {
         return {
@@ -172,7 +479,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
       }
       const pages = all.filter((d) => d.kind === "page") as Descriptor<PageMeta>[];
       const commands = all.filter((d) => d.kind === "command") as Descriptor<CommandMeta>[];
-      const groups: GlobalSearchGroup[] = [];
+      const groups: CommandSearchGroup[] = [];
       const places = destinationsFrom(pages)
         .filter((d) => matches(q, d.title, d.page, d.keywords))
         .slice(0, 8)
@@ -194,7 +501,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
           id: `${s.href}|${s.title}`,
           type: "setting",
           title: s.title,
-          subtitle: summary ? `${s.where} · ${truncateAtWord(summary)}` : s.where,
+          subtitle: summary ? `${s.where} · ${summary}` : s.where,
           badge: r.changed
             ? t("Changed")
             : r.tier === "essential"
@@ -218,7 +525,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             w.length >= 2 &&
             !pageText.some((p) => p.startsWith(w) || (w.length >= 3 && p.includes(w))),
         );
-      const settingsGroup: GlobalSearchGroup = {
+      const settingsGroup: CommandSearchGroup = {
         id: "settings",
         label: t("Settings"),
         hits: settings,
@@ -241,7 +548,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             `${ACTION_PREFIX}${encodeURIComponent(c.owner)}/${encodeURIComponent(c.meta!.action!)}`,
         }));
       if (actions.length) groups.push({ id: "actions", label: t("Actions"), hits: actions });
-      const [viewers, collections, liveTV] = await Promise.all([
+      const [viewers, collections, liveTV, titles] = await Promise.all([
         loadViewers().catch(() => []),
         api.collections().catch(() => []),
         q.trim()
@@ -250,8 +557,34 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
               programmes: { id: string; channelId: string; title: string; episodeTitle?: string }[];
             }>(`/livetv/search?q=${encodeURIComponent(q)}`, { signal }).catch(() => null)
           : null,
+        q.trim().length >= 3
+          ? api.searchCatalog(q.trim(), undefined, 6, signal, true).catch(() => [])
+          : [],
       ]);
       if (signal.aborted) return { groups: [], total: 0 };
+      if (titles.length)
+        groups.unshift({
+          id: "titles",
+          label: t("Titles"),
+          hits: titles.map((title) => ({
+            id: title.key,
+            type: title.type,
+            title: title.title,
+            subtitle: [
+              title.type === "movie"
+                ? t("Movie")
+                : title.type === "show"
+                  ? t("TV show")
+                  : undefined,
+              title.year ? String(title.year) : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            poster: title.poster,
+            mediaClass: title.mediaClass,
+            href: `/libraries?title=${encodeURIComponent(title.key)}`,
+          })),
+        });
       const people = viewers
         .filter((v) => matches(q, viewerName(v), v.username))
         .slice(0, 5)
@@ -357,7 +690,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
     [navigate],
   );
 
-  const labels = {
+  const labels: CommandSearchLabels = {
     placeholder: t("Search or jump to…"),
     ariaLabel: t("Search Ether"),
     clear: t("Clear search"),
@@ -405,7 +738,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
                   className="relative w-full max-w-md rounded-xl border border-border bg-surface p-1.5 shadow-lg"
                 >
                   <div ref={searchRoot}>
-                    <GlobalSearch
+                    <CommandSearchBox
                       className="w-full [&_[role=listbox]]:-left-1.5 [&_[role=listbox]]:top-[calc(100%+13px)] [&_[role=listbox]]:max-h-[calc(100dvh-7.5rem)] [&_[role=listbox]]:w-[calc(100%+0.75rem)] [&_[role=listbox]]:min-w-0"
                       search={search}
                       minimumQueryLength={0}
@@ -441,7 +774,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
         }
       }}
     >
-      <GlobalSearch
+      <CommandSearchBox
         key={resetKey}
         className="w-full"
         search={search}

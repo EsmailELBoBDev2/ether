@@ -111,6 +111,9 @@ describe("Catalog library explanations, overrides, and search affordances", () =
     expect(
       within(detail).getByText("Excluded by your catalogue rule “No Slow Cinema”"),
     ).toBeInTheDocument();
+    expect(
+      within(detail).queryByRole("button", { name: "Show in catalogue" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(within(detail).getByRole("button", { name: "Add to library" }));
     expect(await within(detail).findByText("Added to library")).toBeInTheDocument();
@@ -162,6 +165,67 @@ describe("Catalog library explanations, overrides, and search affordances", () =
     expect(
       within(detail).queryByRole("button", { name: "Add to library" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("adds and removes a title in a matching curated library from TitleInspector", async () => {
+    const { fake } = renderAppWith(`/libraries?title=${hiddenMovie.key}`, (method, path) => {
+      if (path === `/catalog/title/${hiddenMovie.key}`) {
+        return { ...hiddenMovie, tmdbId: 501, status: "Released" };
+      }
+      if (path === `/catalog/title/${hiddenMovie.key}/library`) {
+        return {
+          browsable: true,
+          included: false,
+          inLibraryTier: true,
+          canInclude: false,
+          releaseGated: false,
+          reasons: [],
+          items: [],
+        };
+      }
+      if (path === "/libraries/pickable" && method === "GET") {
+        return [
+          { id: 42, name: "Friday Movies", mediaType: "movie", itemCount: 3 },
+          { id: 43, name: "Weekend Shows", mediaType: "show", itemCount: 5 },
+        ];
+      }
+      if (
+        path === `/libraries/42/titles/${hiddenMovie.key}` &&
+        (method === "PUT" || method === "DELETE")
+      ) {
+        return new Response(null, { status: 204 });
+      }
+      return undefined;
+    });
+
+    const detail = await screen.findByRole("dialog", { name: "Quiet Harbor" }, { timeout: 15000 });
+    const addButton = await within(detail).findByRole("button", { name: "Add to library" });
+    fireEvent.click(addButton);
+
+    const picker = await screen.findByRole("dialog", { name: "Add to library" });
+    const fridayBtn = within(picker).getByRole("button", { name: /Friday Movies/ });
+    expect(fridayBtn).toBeInTheDocument();
+    expect(within(fridayBtn).getByText("Movies · 3 titles")).toBeInTheDocument();
+    expect(within(picker).queryByRole("button", { name: /Weekend Shows/ })).not.toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: "Done" })).toBeInTheDocument();
+
+    fireEvent.click(fridayBtn);
+    await waitFor(() =>
+      expect(calls(fake, "PUT", `/libraries/42/titles/${hiddenMovie.key}`)).toHaveLength(1),
+    );
+    expect(await within(fridayBtn).findByText("Added")).toBeInTheDocument();
+    expect(within(fridayBtn).getByText("Movies · 4 titles")).toBeInTheDocument();
+
+    fireEvent.click(fridayBtn);
+    await waitFor(() =>
+      expect(calls(fake, "DELETE", `/libraries/42/titles/${hiddenMovie.key}`)).toHaveLength(1),
+    );
+    expect(within(fridayBtn).getByText("Movies · 3 titles")).toBeInTheDocument();
+
+    fireEvent.click(within(picker).getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Add to library" })).not.toBeInTheDocument(),
+    );
   });
 
   it("distinguishes Add vs Select affordances in TitleSearch", async () => {

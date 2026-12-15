@@ -3355,6 +3355,7 @@
   "m_084aa02332d9e0": "{app} ser mappen som {path}",
   "m_084bda3a0aaea9": "Filmaften",
   "m_084c46bd680913": "{missing} af {total} mangler en guide. Virtuelle kanaler bygger deres egen.",
+  "m_084c94e621f43f": "Føj til {name}",
   "m_084fa7b07bbc8c": "Pluginnet fik timeout efter {seconds} sek.",
   "m_084faf9c076ed9": "Slå en frontend til eller fra",
   "m_0850f9f6201d99": "Genopbygget",
@@ -5010,6 +5011,7 @@
   "m_0c83a240cc97d8": "Alien Saga",
   "m_0c83fbe8a3a2f4": "Lokaliseret grafik",
   "m_0c8490b82b952d": "Åbne rum",
+  "m_0c84918820eaf9": "Fjernet fra biblioteket",
   "m_0c860a6795171c": "Hvad der kan gennemses",
   "m_0c8612ece5aff4": "{channel} · {time} · {viewer}",
   "m_0c8661b9421c53": "Efter afspilning",
@@ -5363,6 +5365,7 @@
     "one": "Opdatering fejler for {bad} af {count} kilde",
     "other": "Opdatering fejler for {bad} af {count} kilder"
   },
+  "m_0d5ec18739dc33": "Fjernet fra {name}",
   "m_0d5ece67cd84b7": "regel {n}",
   "m_0d5efc5ecf1000": "Hver seer ser den højst én gang om dagen.",
   "m_0d5f89db945a55": "Skarp skrift, rolige bevægelser og plads til, at programmerne kan stråle.",
@@ -6498,6 +6501,7 @@
   "m_102613aefd7c9e": "Korn",
   "m_1026ebb7e632a9": "Bedste fra 2000'erne",
   "m_10278ee935cb71": "Anime",
+  "m_1027914bf00303": "Hovedkatalog til gennemgang",
   "m_1028b172c4e021": {
     "one": "{count} opdateret",
     "other": "{count} opdateret"
@@ -7581,6 +7585,7 @@
   "m_12ac7fffa3512c": "Problem",
   "m_12ad7f861f5383": "I biografen",
   "m_12adc5feea41a1": "Tilbyd favoritter",
+  "m_12afd8040b1686": "Opret brugerdefineret titel",
   "m_12afd909069d16": "Standard ({profile})",
   "m_12b10c01b887f2": "Log ind her og i Jellyfin- og Emby-apps med dette brugernavn og denne adgangskode. Gem erstatter din nuværende adgangskode.",
   "m_12b1165fa752e5": "Starter din clusternode",

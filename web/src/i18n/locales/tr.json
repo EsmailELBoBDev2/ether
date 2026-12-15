@@ -3355,6 +3355,7 @@
   "m_084aa02332d9e0": "{app} bu klasörü {path} olarak görüyor",
   "m_084bda3a0aaea9": "Film gecesi",
   "m_084c46bd680913": "{total} kanaldan {missing} tanesi için rehber gerekiyor. Sanal kanallar kendi rehberini oluşturur.",
+  "m_084c94e621f43f": "{name} kitaplığına ekle",
   "m_084fa7b07bbc8c": "Eklenti {seconds} sn sonra zaman aşımına uğradı.",
   "m_084faf9c076ed9": "Bir arayüzü aç veya kapat",
   "m_0850f9f6201d99": "Yeniden oluşturuldu",
@@ -5004,6 +5005,7 @@
   "m_0c83a240cc97d8": "Uzaylı Efsanesi",
   "m_0c83fbe8a3a2f4": "Yerelleştirilmiş görsel",
   "m_0c8490b82b952d": "Açık odalar",
+  "m_0c84918820eaf9": "Kitaplıktan kaldırıldı",
   "m_0c860a6795171c": "Göz atılabilenler",
   "m_0c8612ece5aff4": "{channel} · {time} · {viewer}",
   "m_0c8661b9421c53": "Oynatma sonrası",
@@ -5354,6 +5356,7 @@
     "one": "{count} kaynaktan {bad} tanesi yenilenemiyor",
     "other": "{count} kaynaktan {bad} tanesi yenilenemiyor"
   },
+  "m_0d5ec18739dc33": "{name} kitaplığından kaldırıldı",
   "m_0d5ece67cd84b7": "kural {n}",
   "m_0d5efc5ecf1000": "Her izleyici en fazla günde bir kez görür.",
   "m_0d5f89db945a55": "Net yazılar, sakin hareketler ve programların parlaması için bolca alan.",
@@ -6489,6 +6492,7 @@
   "m_102613aefd7c9e": "Gren",
   "m_1026ebb7e632a9": "2000'li yılların en iyileri",
   "m_10278ee935cb71": "Anime",
+  "m_1027914bf00303": "Ana göz atılabilir katalog",
   "m_1028b172c4e021": {
     "one": "{count} güncellendi",
     "other": "{count} güncellendi"
@@ -7572,6 +7576,7 @@
   "m_12ac7fffa3512c": "Sorun",
   "m_12ad7f861f5383": "Sinemada",
   "m_12adc5feea41a1": "Favorileri sun",
+  "m_12afd8040b1686": "Özel başlık oluştur",
   "m_12afd909069d16": "Varsayılan ({profile})",
   "m_12b10c01b887f2": "Burada ve Jellyfin ile Emby uygulamalarında bu kullanıcı adı ve şifreyle oturum açın. Kaydetmek mevcut şifrenizin yerini alır.",
   "m_12b1165fa752e5": "Küme düğümünüz başlatılıyor",

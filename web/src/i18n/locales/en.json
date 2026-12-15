@@ -3358,6 +3358,7 @@
   "m_084aa02332d9e0": "{app} sees this folder as {path}",
   "m_084bda3a0aaea9": "Movie night",
   "m_084c46bd680913": "{missing} of {total} need a guide. Virtual channels build their own.",
+  "m_084c94e621f43f": "Add to {name}",
   "m_084fa7b07bbc8c": "The plugin timed out after {seconds} s.",
   "m_084faf9c076ed9": "Turn a frontend on or off",
   "m_0850f9f6201d99": "Rebuilt",
@@ -5014,6 +5015,7 @@
   "m_0c83a240cc97d8": "Alien Saga",
   "m_0c83fbe8a3a2f4": "Localized artwork",
   "m_0c8490b82b952d": "Open rooms",
+  "m_0c84918820eaf9": "Removed from library",
   "m_0c860a6795171c": "What's browsable",
   "m_0c8612ece5aff4": "{channel} · {time} · {viewer}",
   "m_0c8661b9421c53": "Post-play",
@@ -5370,6 +5372,7 @@
     "one": "{bad} of {count} source failing to refresh",
     "other": "{bad} of {count} sources failing to refresh"
   },
+  "m_0d5ec18739dc33": "Removed from {name}",
   "m_0d5ece67cd84b7": "rule {n}",
   "m_0d5efc5ecf1000": "Each viewer sees it at most once a day.",
   "m_0d5f89db945a55": "Crisp type, quiet motion and room for the programmes to shine.",
@@ -6505,6 +6508,7 @@
   "m_102613aefd7c9e": "Grain",
   "m_1026ebb7e632a9": "Best of the 2000s",
   "m_10278ee935cb71": "Anime",
+  "m_1027914bf00303": "Main browsable catalogue",
   "m_1028b172c4e021": {
     "one": "updated {count}",
     "other": "updated {count}"
@@ -7588,6 +7592,7 @@
   "m_12ac7fffa3512c": "Issue",
   "m_12ad7f861f5383": "In theatres",
   "m_12adc5feea41a1": "Offer Favorites",
+  "m_12afd8040b1686": "Create custom title",
   "m_12afd909069d16": "Default ({profile})",
   "m_12b10c01b887f2": "Sign in here and in the Jellyfin and Emby apps with this username and password. Saving replaces your current password.",
   "m_12b1165fa752e5": "Starting your cluster node",

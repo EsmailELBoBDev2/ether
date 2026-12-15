@@ -3355,6 +3355,7 @@
   "m_084aa02332d9e0": "{app} sieht diesen Ordner als {path}",
   "m_084bda3a0aaea9": "Filmabend",
   "m_084c46bd680913": "{missing} von {total} brauchen Programmdaten. Virtuelle Kanäle erstellen ihr eigenes Programm.",
+  "m_084c94e621f43f": "Zu {name} hinzufügen",
   "m_084fa7b07bbc8c": "Das Plugin hat das Zeitlimit von {seconds} s überschritten.",
   "m_084faf9c076ed9": "Frontend ein- oder ausschalten",
   "m_0850f9f6201d99": "Neu erstellt",
@@ -5010,6 +5011,7 @@
   "m_0c83a240cc97d8": "Alien-Saga",
   "m_0c83fbe8a3a2f4": "Lokalisiertes Artwork",
   "m_0c8490b82b952d": "Offene Räume",
+  "m_0c84918820eaf9": "Aus der Bibliothek entfernt",
   "m_0c860a6795171c": "Was durchsuchbar ist",
   "m_0c8612ece5aff4": "{channel} · {time} · {viewer}",
   "m_0c8661b9421c53": "Nach der Wiedergabe",
@@ -5363,6 +5365,7 @@
     "one": "Aktualisierung schlägt bei {bad} von {count} Quelle fehl",
     "other": "Aktualisierung schlägt bei {bad} von {count} Quellen fehl"
   },
+  "m_0d5ec18739dc33": "Aus {name} entfernt",
   "m_0d5ece67cd84b7": "Regel {n}",
   "m_0d5efc5ecf1000": "Jeder Zuschauer sieht ihn höchstens einmal am Tag.",
   "m_0d5f89db945a55": "Klare Schrift, sanfte Bewegung und Raum, in dem Programme glänzen.",
@@ -6498,6 +6501,7 @@
   "m_102613aefd7c9e": "Körnung",
   "m_1026ebb7e632a9": "Das Beste der 2000er",
   "m_10278ee935cb71": "Anime",
+  "m_1027914bf00303": "Durchsuchbarer Hauptkatalog",
   "m_1028b172c4e021": {
     "one": "{count} aktualisiert",
     "other": "{count} aktualisiert"
@@ -7581,6 +7585,7 @@
   "m_12ac7fffa3512c": "Problem",
   "m_12ad7f861f5383": "Im Kino",
   "m_12adc5feea41a1": "Favoriten anbieten",
+  "m_12afd8040b1686": "Eigenen Titel erstellen",
   "m_12afd909069d16": "Standard ({profile})",
   "m_12b10c01b887f2": "Melde dich hier und in den Jellyfin- und Emby-Apps mit diesem Benutzernamen und Passwort an. Speichern ersetzt dein aktuelles Passwort.",
   "m_12b1165fa752e5": "Dein Cluster-Knoten wird gestartet",

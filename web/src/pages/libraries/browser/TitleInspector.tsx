@@ -1,6 +1,6 @@
 import { WarmingControls } from "../../cache/WarmingControls";
 import { PanelSlots, PluginActionMenu } from "../../../viewspec/slots/Slots";
-import { Badge, Button, Popover, Spinner, SubtabNav } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Popover, Spinner, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Ellipsis, Film, Pencil, Star, Upload } from "lucide-react";
@@ -8,7 +8,7 @@ import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel } from "../../../components/feedback";
 import { getLocale, t, tn } from "../../../i18n";
-import { api, apiFetch } from "../../../lib/api";
+import { api, apiFetch, errorMessage } from "../../../lib/api";
 import type { TitleDetail, TitleLibraryReason, TitleLibraryStatus } from "../../../lib/contract";
 import { formatRating, ratingSource } from "../../../lib/contentRatings";
 import { fixed } from "../../../lib/format";
@@ -22,6 +22,7 @@ import { TitleEpisodeOrder } from "./TitleEpisodeOrder";
 import { EditTitleDetails } from "./EditTitleDetails";
 import type { ManualTitleSeed } from "./CreateTitleDrawer";
 import { ArrTitleFacts, useArrTitle, type ArrTitle } from "./arrTitle";
+import { LibraryPicks, pickableLibraries } from "./LibraryPicks";
 import { TitleMetadataActions } from "./TitleMetadataActions";
 import { TitleCalendar } from "./TitleCalendar";
 import { NextEpisodeCard, TitleEpisodes } from "./TitleEpisodes";
@@ -76,6 +77,14 @@ export function TitleInspector({
   const state = useAsync(() => api.title(titleKey), [titleKey]);
   const title = state.data;
   const isShow = title?.type === "show";
+  const canPick = !!title?.tmdbId && (isShow || title.type === "movie");
+  const choices = useAsync(
+    (signal) => (canPick && title ? pickableLibraries(signal, title.key) : Promise.resolve([])),
+    [canPick, title?.key],
+  );
+  const matchingLibraries = choices.data?.filter((library) => library.mediaType === title?.type);
+  const [picking, setPicking] = useState(false);
+  const [including, setIncluding] = useState(false);
   const arr = useArrTitle(isShow || title?.type === "movie" ? title?.key : undefined);
   // Loaded after title details settle so the server reads the cached row and
   // performs one primary-key lookup against catalog_owner_includes.
@@ -157,47 +166,74 @@ export function TitleInspector({
       }
       headerActions={
         title && !editing && (isShow || isMovie) ? (
-          <TitleMetadataActions
-            key={title.key}
-            title={title}
-            arr={arr}
-            manualSeed={manualSeed}
-            onEdit={() => setEditing({ key: title.key, title: title.title })}
-            onAddNzb={() =>
-              setAddingNzb(
-                isMovie
-                  ? {
-                      target: {
-                        key: title.key,
-                        label: title.year ? `${title.title} (${title.year})` : title.title,
-                      },
-                    }
-                  : {},
-              )
-            }
-            onEpisodeOrder={
-              title.episodeOrder && !title.manualType ? () => setOrderOpen(true) : undefined
-            }
-            onRefresh={async () => {
-              await Promise.all([
-                state.reload(),
-                schedule.reload(),
-                releases.reload(),
-                library.reload(),
-                spending.reload(),
-              ]);
-              setArtworkRevision((revision) => revision + 1);
-              onLibraryChange?.();
-            }}
-            onMatch={(key) => {
-              if (key === titleKey) {
-                void state.reload();
-              } else {
-                onMatch?.(key);
+          <>
+            {matchingLibraries?.length || library.data?.canInclude ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={including}
+                onClick={() => {
+                  if (matchingLibraries?.length) {
+                    setPicking(true);
+                    return;
+                  }
+                  if (!library.data?.canInclude) return;
+                  setIncluding(true);
+                  void api
+                    .includeTitle(title.key)
+                    .then(async () => {
+                      await library.reload();
+                      onLibraryChange?.();
+                    })
+                    .catch((e) => toast.error(errorMessage(e)))
+                    .finally(() => setIncluding(false));
+                }}
+              >
+                {t("Add to library")}
+              </Button>
+            ) : null}
+            <TitleMetadataActions
+              key={title.key}
+              title={title}
+              arr={arr}
+              manualSeed={manualSeed}
+              onEdit={() => setEditing({ key: title.key, title: title.title })}
+              onAddNzb={() =>
+                setAddingNzb(
+                  isMovie
+                    ? {
+                        target: {
+                          key: title.key,
+                          label: title.year ? `${title.title} (${title.year})` : title.title,
+                        },
+                      }
+                    : {},
+                )
               }
-              onLibraryChange?.();
-            }}
-          />
+              onEpisodeOrder={
+                title.episodeOrder && !title.manualType ? () => setOrderOpen(true) : undefined
+              }
+              onRefresh={async () => {
+                await Promise.all([
+                  state.reload(),
+                  schedule.reload(),
+                  releases.reload(),
+                  library.reload(),
+                  spending.reload(),
+                ]);
+                setArtworkRevision((revision) => revision + 1);
+                onLibraryChange?.();
+              }}
+              onMatch={(key) => {
+                if (key === titleKey) {
+                  void state.reload();
+                } else {
+                  onMatch?.(key);
+                }
+                onLibraryChange?.();
+              }}
+            />
+          </>
         ) : title?.type === "episode" && !editing ? (
           <Popover
             open={episodeMenuOpen}
@@ -267,6 +303,34 @@ export function TitleInspector({
             if (isShow) setAvailabilityKey(addedKey);
             void state.reload();
             void library.reload();
+            onLibraryChange?.();
+          }}
+        />
+      ) : null}
+      {picking && title ? (
+        <LibraryPicks
+          titleKey={title.key}
+          choices={matchingLibraries}
+          mainLibrary={
+            library.data?.canInclude || library.data?.included
+              ? {
+                  label: isShow ? t("TV shows") : t("Movies"),
+                  description: t("Main browsable catalogue"),
+                  included: Boolean(library.data.included),
+                  onAdd: async () => {
+                    await api.includeTitle(title.key);
+                    await library.reload();
+                  },
+                  onRemove: async () => {
+                    await api.removeIncludedTitle(title.key);
+                    await library.reload();
+                  },
+                }
+              : undefined
+          }
+          onClose={() => setPicking(false)}
+          onAdded={() => {
+            void choices.reload();
             onLibraryChange?.();
           }}
         />
@@ -470,15 +534,7 @@ function LibraryStatusSection({
           <h3 className="m-0">{status.browsable ? t("Library") : t("Not in your library")}</h3>
           {status.included ? <Badge variant="secondary">{t("Added to library")}</Badge> : null}
         </div>
-        {status.canInclude ? (
-          <Button
-            size="sm"
-            disabled={saving}
-            onClick={() => void act(() => api.includeTitle(titleKey))}
-          >
-            {t("Add to library")}
-          </Button>
-        ) : status.included ? (
+        {status.included ? (
           <Button
             size="sm"
             variant="ghost"

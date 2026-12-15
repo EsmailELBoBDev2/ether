@@ -242,6 +242,7 @@ app/extensions.go extensionHandlers mount "viewer-plex-defaults" | mount
 app/frontend_adapter.go mountAdapterMedia pattern frontendadapter.KindMediaPath | protocol
 app/libraries_console.go handler GET /catalogue-sources | derived
 app/libraries_console.go handler GET /child-setup | read
+app/libraries_console.go handler GET /pickable | read
 app/libraries_console.go handler GET /{id}/cache | read
 app/libraries_console.go handler GET /{id}/chapter/{key} | read
 app/libraries_console.go handler GET /{id}/facets/{field...} | derived

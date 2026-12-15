@@ -1118,3 +1118,146 @@ func TestLibrariesConsoleDefaultsMixedAndArrGuard(t *testing.T) {
 		t.Fatalf("patch adding arr source = %d %s, want 400 Arr guard", w.Code, w.Body)
 	}
 }
+
+func TestLibrariesConsoleManualPicksAreScoped(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := t.Context()
+	movie := core.Title{
+		Key: core.MovieKey(701), Title: "Picked movie", Type: core.TypeMovie,
+		Released:     time.Date(2004, 1, 1, 0, 0, 0, 0, time.UTC),
+		HomeReleased: time.Date(2004, 6, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if err := a.catalog.UpsertTitle(ctx, movie, true); err != nil {
+		t.Fatal(err)
+	}
+	c := &librariesConsole{app: a}
+	makeLibrary := func(name string) core.Library {
+		t.Helper()
+		lib, err := a.libraries.Create(ctx, name, core.TypeMovie, nil, "", core.Presentations{}, libraries.WithCatalogueSources([]string{"manual"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lib
+	}
+	picked, other := makeLibrary("Picked"), makeLibrary("Other")
+	read := func(lib core.Library) []core.Title {
+		t.Helper()
+		page, err := c.browseTitles(ctx, lib, core.Filter{}, core.BrowseQuery{Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Items
+	}
+	if items := read(picked); len(items) != 0 {
+		t.Fatalf("new manual library contains %v", items)
+	}
+	path := "/" + strconv.FormatInt(int64(picked.ID), 10) + "/titles/" + movie.Key.String()
+	for range 2 {
+		w := httptest.NewRecorder()
+		c.handler().ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, nil))
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("add: %d %s", w.Code, w.Body)
+		}
+	}
+	if items := read(picked); len(items) != 1 || items[0].Key != movie.Key {
+		t.Fatalf("picked library contains %v", items)
+	}
+	if items := read(other); len(items) != 0 {
+		t.Fatalf("other manual library contains %v", items)
+	}
+}
+
+func TestLibrariesConsolePickableAndCollectionPicks(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := t.Context()
+	movie := core.Title{
+		Key: core.MovieKey(702), Title: "Curated Pick", Type: core.TypeMovie,
+		IDs:          core.IDs{TMDB: 702},
+		Released:     time.Date(2012, 1, 1, 0, 0, 0, 0, time.UTC),
+		HomeReleased: time.Date(2012, 6, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if err := a.catalog.UpsertTitle(ctx, movie, true); err != nil {
+		t.Fatal(err)
+	}
+	manualLib, err := a.libraries.Create(ctx, "Manual Picks", core.TypeMovie, nil, "", core.Presentations{}, libraries.WithCatalogueSources([]string{"manual"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := a.collections.CreateSpec(ctx, core.CollectionSpec{
+		Name: "Weekend Picks", MediaType: "movie",
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{movie.Key.String()}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&librariesConsole{app: a}).handler()
+	created := httptest.NewRecorder()
+	h.ServeHTTP(created, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"Weekend Library","collectionId":`+spec.ID+`,"mediaType":"movie"}`)))
+	var collLib libraryDTO
+	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &collLib) != nil {
+		t.Fatalf("create collection library: %d %s", created.Code, created.Body)
+	}
+
+	pickable := httptest.NewRecorder()
+	h.ServeHTTP(pickable, httptest.NewRequest(http.MethodGet, "/pickable", nil))
+	var choices []struct {
+		ID        core.LibraryID `json:"id"`
+		Name      string         `json:"name"`
+		MediaType core.MediaType `json:"mediaType"`
+	}
+	if pickable.Code != http.StatusOK || json.Unmarshal(pickable.Body.Bytes(), &choices) != nil {
+		t.Fatalf("pickable: %d %s", pickable.Code, pickable.Body)
+	}
+	var gotIDs []core.LibraryID
+	for _, ch := range choices {
+		gotIDs = append(gotIDs, ch.ID)
+	}
+	if len(gotIDs) != 2 || gotIDs[0] != manualLib.ID || gotIDs[1] != collLib.ID {
+		t.Fatalf("pickable choices = %+v, want manual (%d) and collection (%d)", choices, manualLib.ID, collLib.ID)
+	}
+
+	addReq := httptest.NewRequest(http.MethodPut, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/"+movie.Key.String(), nil)
+	addRec := httptest.NewRecorder()
+	h.ServeHTTP(addRec, addReq)
+	if addRec.Code != http.StatusNoContent {
+		t.Fatalf("add to collection library: %d %s", addRec.Code, addRec.Body)
+	}
+	// Membership check and pickable ?title= report the added title.
+	memReq := httptest.NewRequest(http.MethodPost, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/membership", strings.NewReader(`{"keys":["`+movie.Key.String()+`"]}`))
+	memRec := httptest.NewRecorder()
+	h.ServeHTTP(memRec, memReq)
+	var mem map[string]bool
+	if memRec.Code != http.StatusOK || json.Unmarshal(memRec.Body.Bytes(), &mem) != nil || !mem[movie.Key.String()] {
+		t.Fatalf("membership after add: %d %s", memRec.Code, memRec.Body)
+	}
+	pickWithTitle := httptest.NewRecorder()
+	h.ServeHTTP(pickWithTitle, httptest.NewRequest(http.MethodGet, "/pickable?title="+movie.Key.String(), nil))
+	var withTitle []struct {
+		ID       core.LibraryID `json:"id"`
+		Included bool           `json:"included"`
+	}
+	if pickWithTitle.Code != http.StatusOK || json.Unmarshal(pickWithTitle.Body.Bytes(), &withTitle) != nil {
+		t.Fatalf("pickable?title: %d %s", pickWithTitle.Code, pickWithTitle.Body)
+	}
+	if len(withTitle) != 2 || withTitle[0].Included || !withTitle[1].Included {
+		t.Fatalf("pickable?title = %+v, want manual=false collection=true", withTitle)
+	}
+	// Removing the title clears membership.
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/"+movie.Key.String(), nil))
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("remove from collection library: %d %s", delRec.Code, delRec.Body)
+	}
+	memRec2 := httptest.NewRecorder()
+	h.ServeHTTP(memRec2, httptest.NewRequest(http.MethodPost, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/membership", strings.NewReader(`{"keys":["`+movie.Key.String()+`"]}`)))
+	var mem2 map[string]bool
+	if memRec2.Code != http.StatusOK || json.Unmarshal(memRec2.Body.Bytes(), &mem2) != nil || mem2[movie.Key.String()] {
+		t.Fatalf("membership after remove: %d %s", memRec2.Code, memRec2.Body)
+	}
+	// Wrong media type is rejected with 400.
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, httptest.NewRequest(http.MethodPut, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/"+core.ShowKey(99).String(), nil))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("wrong type status = %d, want 400", badRec.Code)
+	}
+}

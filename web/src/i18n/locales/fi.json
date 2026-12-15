@@ -3355,6 +3355,7 @@
   "m_084aa02332d9e0": "{app} näkee tämän kansion polussa {path}",
   "m_084bda3a0aaea9": "Elokuvailta",
   "m_084c46bd680913": "{missing} / {total} tarvitsee oppaan. Virtuaalikanavat rakentavat omansa.",
+  "m_084c94e621f43f": "Lisää kohteeseen {name}",
   "m_084fa7b07bbc8c": "Lisäosan aikaraja ylittyi {seconds} sekunnin kuluttua.",
   "m_084faf9c076ed9": "Ota käyttöliittymä käyttöön tai poista se käytöstä",
   "m_0850f9f6201d99": "Rakennettu uudelleen",
@@ -5010,6 +5011,7 @@
   "m_0c83a240cc97d8": "Alien Saaga",
   "m_0c83fbe8a3a2f4": "Lokalisoitu kuvitus",
   "m_0c8490b82b952d": "Avoimet huoneet",
+  "m_0c84918820eaf9": "Poistettu kirjastosta",
   "m_0c860a6795171c": "Mitä voi selata",
   "m_0c8612ece5aff4": "{channel} · {time} · {viewer}",
   "m_0c8661b9421c53": "Toiston jälkeen",
@@ -5363,6 +5365,7 @@
     "one": "Päivitys epäonnistuu: {bad}/{count} lähde",
     "other": "Päivitys epäonnistuu: {bad}/{count} lähdettä"
   },
+  "m_0d5ec18739dc33": "Poistettu kohteesta {name}",
   "m_0d5ece67cd84b7": "sääntö {n}",
   "m_0d5efc5ecf1000": "Jokainen katselija näkee sen enintään kerran päivässä.",
   "m_0d5f89db945a55": "Selkeät kirjaimet, rauhallinen liike ja tilaa ohjelmien loistaa.",
@@ -6498,6 +6501,7 @@
   "m_102613aefd7c9e": "Rakeisuus",
   "m_1026ebb7e632a9": "2000-luvun paras",
   "m_10278ee935cb71": "Anime",
+  "m_1027914bf00303": "Pääasiallinen selattava luettelo",
   "m_1028b172c4e021": {
     "one": "{count} päivitetty",
     "other": "{count} päivitetty"
@@ -7581,6 +7585,7 @@
   "m_12ac7fffa3512c": "Ongelma",
   "m_12ad7f861f5383": "Elokuvateattereissa",
   "m_12adc5feea41a1": "Tarjoa suosikit",
+  "m_12afd8040b1686": "Luo mukautettu nimike",
   "m_12afd909069d16": "Oletus ({profile})",
   "m_12b10c01b887f2": "Kirjaudu tänne sekä Jellyfin- ja Emby-sovelluksiin tällä käyttäjänimellä ja salasanalla. Tallennus korvaa nykyisen salasanasi.",
   "m_12b1165fa752e5": "Käynnistetään klusterisolmua",

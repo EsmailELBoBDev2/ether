@@ -39,6 +39,7 @@ import { newCollectionHref } from "../../collections/links";
 import { CreateTitleDrawer, type ManualTitleSeed } from "./CreateTitleDrawer";
 import { UnmatchedFiles } from "./UnmatchedFiles";
 import { useCatalogWatchlist } from "./useCatalogWatchlist";
+import { LibraryPicks } from "./LibraryPicks";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
 import { BulkTitleTags } from "./BulkTitleTags";
@@ -230,6 +231,8 @@ export function CatalogBrowser({
   libraryScope?: {
     id?: number;
     type: string;
+    name?: string;
+    acceptsPickedTitles?: boolean;
     arrSource?: string;
     hasLocalFiles?: boolean;
     collectionId?: number;
@@ -310,6 +313,7 @@ export function CatalogBrowser({
   const canBrowseUnmatched = canAdd && libraryScope?.hasLocalFiles === true;
   const unmatched = canBrowseUnmatched && params.get("unmatched") === "1";
   const [lookupOpen, setLookupOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
   // Router transitions can update the URL before the previous controls commit.
   // Merge rapid interactions into the latest requested state, not a stale render.
   const latestParams = useRef(params);
@@ -563,6 +567,7 @@ export function CatalogBrowser({
     setParams(next);
   };
   const libraryToolbar = !!libraryScope?.id;
+  const adaptiveToolbar = embedded && libraryToolbar;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const selectionControlRef = useRef<{
@@ -573,7 +578,7 @@ export function CatalogBrowser({
   const reverseSecondarySortLabel = t("Reverse secondary sort");
   const viewTools = (
     <div className="catalog-tools catalog-view-tools">
-      {watchlistPicker(libraryToolbar && list)}
+      {watchlistPicker(adaptiveToolbar)}
       <CatalogToolbarAction
         collapse="find"
         variant="ghost"
@@ -775,7 +780,7 @@ export function CatalogBrowser({
     >
       <CatalogFilterBar
         unified={libraryToolbar}
-        adaptiveToolbar={embedded && libraryToolbar && list}
+        adaptiveToolbar={adaptiveToolbar}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
         actions={
           <>
@@ -798,18 +803,22 @@ export function CatalogBrowser({
                     : null,
                 )
               : headerActions}
-            {canAdd ? (
+            {libraryScope?.acceptsPickedTitles || canAdd ? (
               <CatalogToolbarAction
                 collapse="add"
                 label={t("Add title")}
                 icon={<Plus size={15} />}
-                onClick={() =>
+                onClick={() => {
+                  if (libraryScope?.acceptsPickedTitles) {
+                    setPicking(true);
+                    return;
+                  }
                   setCreate({
                     libraryId: libraryScope?.id,
                     libraryType: libraryScope?.type === "show" ? "show" : "movie",
                     type: libraryScope?.type === "show" ? "show" : "movie",
-                  })
-                }
+                  });
+                }}
               >
                 <Plus size={15} />
                 {t("Add title")}
@@ -821,7 +830,7 @@ export function CatalogBrowser({
                 {sortTools}
                 <div
                   ref={setSelectionToolbar}
-                  className={list ? "catalog-toolbar-selection ms-auto" : undefined}
+                  className={adaptiveToolbar ? "catalog-toolbar-selection ms-auto" : undefined}
                 />
               </>
             ) : null}
@@ -1070,6 +1079,7 @@ export function CatalogBrowser({
         </p>
         <TitleSearch
           action="open"
+          autoFocus
           includeUnbrowsable
           placeholder={t("Search movies and shows…")}
           onPick={(title) => {
@@ -1078,6 +1088,27 @@ export function CatalogBrowser({
           }}
         />
       </Drawer>
+      {picking && libraryScope?.id && libraryScope.name ? (
+        <LibraryPicks
+          target={{ id: libraryScope.id, name: libraryScope.name, mediaType: libraryScope.type }}
+          existingKeys={items.map((item) => item.key)}
+          onCreateTitle={
+            canAdd
+              ? () =>
+                  setCreate({
+                    libraryId: libraryScope.id,
+                    libraryType: libraryScope.type === "show" ? "show" : "movie",
+                    type: libraryScope.type === "show" ? "show" : "movie",
+                  })
+              : undefined
+          }
+          onClose={() => setPicking(false)}
+          onAdded={() => {
+            void browsed.reload();
+            void count.reload();
+          }}
+        />
+      ) : null}
       {selected ? (
         <TitleInspector
           key={selected}

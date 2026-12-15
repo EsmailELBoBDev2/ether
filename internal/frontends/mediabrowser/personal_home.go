@@ -927,7 +927,7 @@ func titleTypeMatches(typ frontend.MediaType, types []frontend.MediaType) bool {
 }
 
 func (i *instance) personalHomeRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device) ([]frontend.Row, error) {
-	ctx = i.host.Experience.NoProviderWait(ctx)
+	ctx = frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(ctx))
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementHome, Limit: personalRowFetch}
 	return frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 }

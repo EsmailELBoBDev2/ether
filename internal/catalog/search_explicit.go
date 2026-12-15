@@ -131,9 +131,6 @@ func (id searchTitleID) valid() bool {
 
 func (id searchTitleID) person() bool { return id.personIMDB != "" || id.personTMDB != 0 }
 
-// personSearchLimit caps the titles one person id search returns.
-const personSearchLimit = 40
-
 // animeSearchPrefixes are the typed forms of anime database ids ("mal:5114").
 var animeSearchPrefixes = map[string]string{
 	"anilist:": "anilist", "mal:": "mal", "myanimelist:": "mal", "anidb:": "anidb", "kitsu:": "kitsu",

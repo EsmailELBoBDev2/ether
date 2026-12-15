@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,10 +34,12 @@ func TestPersonIDUsesIndexedLocalIMDbCredits(t *testing.T) {
 	if err := c.UpsertDetailedTitle(ctx, title); err != nil {
 		t.Fatal(err)
 	}
-	hidden := title
-	hidden.Key, hidden.IDs.TMDB, hidden.Language = core.MovieKey(43), 43, "fr"
-	if err := c.UpsertDetailedTitle(ctx, hidden); err != nil {
-		t.Fatal(err)
+	for i := int64(1); i <= PersonSearchLimit+5; i++ {
+		hidden := title
+		hidden.Key, hidden.IDs.TMDB, hidden.Language, hidden.Popularity = core.MovieKey(42+i), 42+i, "fr", float64(i)
+		if err := c.UpsertDetailedTitle(ctx, hidden); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, query := range []string{"nm0000138", "https://imdb.com/name/nm0000138", "tmdb:person:6193"} {
 		hits, err := c.Search(ctx, query, []core.MediaType{core.TypeMovie}, 10)
@@ -58,7 +62,7 @@ func TestPersonIDSelectionKeepsBoundedPopularWorksPerType(t *testing.T) {
 	}
 	t.Cleanup(c.Close)
 	credits := &tmdb.PersonCombinedCredits{ID: 6193}
-	for i := 1; i <= 5*personSearchLimit; i++ {
+	for i := 1; i <= 5*PersonSearchCandidateLimit; i++ {
 		movie := tmdb.PersonCredit{MultiResult: tmdb.MultiResult{
 			ID: int64(i), MediaType: "movie", Popularity: float64(i), ReleaseDate: "2020-01-01",
 		}}
@@ -69,14 +73,48 @@ func TestPersonIDSelectionKeepsBoundedPopularWorksPerType(t *testing.T) {
 		credits.Crew = append(credits.Crew, show)
 	}
 	hits, selected := c.selectPersonWorks(t.Context(), credits)
-	if len(hits) != 2*personSearchLimit || len(selected.Cast) != personSearchLimit || len(selected.Crew) != personSearchLimit {
+	if len(hits) != 2*PersonSearchCandidateLimit || len(selected.Cast) != PersonSearchLimit || len(selected.Crew) != PersonSearchLimit {
 		t.Fatalf("titles=%d cast=%d crew=%d", len(hits), len(selected.Cast), len(selected.Crew))
 	}
 	for _, group := range [][]tmdb.PersonCredit{selected.Cast, selected.Crew} {
 		for i, credit := range group {
-			if want := int64(5*personSearchLimit - i); credit.ID != want {
+			if want := int64(5*PersonSearchCandidateLimit - i); credit.ID != want {
 				t.Fatalf("%s rank %d: id=%d want %d", credit.MediaType, i, credit.ID, want)
 			}
 		}
+	}
+}
+
+type personWindowTMDB struct{ gateTMDB }
+
+func (*personWindowTMDB) PersonCombinedCredits(context.Context, int64) (*tmdb.PersonCombinedCredits, error) {
+	return nil, core.ErrNotFound
+}
+
+func TestPersonIDSkipsUnmirroredShowsBeforeTakingPage(t *testing.T) {
+	c, err := New(store.OpenTest(t), &personWindowTMDB{}, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	ctx := WithReadWaitBudget(core.WithExplicitSearch(t.Context()), 0)
+	title := core.Title{
+		Key: core.ShowKey(1), Type: core.TypeShow, IDs: core.IDs{TMDB: 1},
+		Title: "Stored show", Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if err := c.UpsertDetailedTitle(ctx, title); err != nil {
+		t.Fatal(err)
+	}
+	var credits []core.Title
+	for id := int64(PersonSearchLimit + 6); id > 1; id-- {
+		remote := title
+		remote.Key, remote.IDs.TMDB, remote.Popularity = core.ShowKey(id), id, float64(id)
+		credits = append(credits, remote)
+	}
+	credits = append(credits, title)
+	c.remoteSearches.put(fmt.Sprintf("explicit-person:%s:6193", c.config().Language), credits, c.now())
+	hits, err := c.Search(ctx, "tmdb:person:6193", []core.MediaType{core.TypeShow}, PersonSearchLimit)
+	if err != nil || len(hits) != 1 || hits[0].Key != title.Key {
+		t.Fatalf("hits=%+v err=%v", hits, err)
 	}
 }

@@ -12,7 +12,26 @@ import (
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
+const (
+	PersonSearchLimit          = 40
+	PersonSearchCandidateLimit = 200
+)
+
+type personSearchCandidatesKey struct{}
+
+// WithPersonSearchCandidates lets a frontend apply its own filters before
+// taking the final page of credits.
+func WithPersonSearchCandidates(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personSearchCandidatesKey{}, true)
+}
+
+// PersonSearchCandidatesRequested reports whether the caller will filter the window.
+func PersonSearchCandidatesRequested(ctx context.Context) bool {
+	return ctx.Value(personSearchCandidatesKey{}) == true
+}
+
 func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovie, wantTV bool, wait time.Duration) ([]core.Title, error) {
+	deadline := time.Now().Add(wait)
 	var types []core.MediaType
 	if wantMovie {
 		types = append(types, core.TypeMovie)
@@ -44,7 +63,7 @@ func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovi
 	}
 	var local []core.Title
 	if person > 0 {
-		keys, err := c.PersonCreditKeys(ctx, person, types, personSearchLimit)
+		keys, err := c.PersonCreditKeys(ctx, person, types, PersonSearchCandidateLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -64,6 +83,7 @@ func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovi
 		identity = strconv.FormatInt(person, 10)
 	}
 	key := fmt.Sprintf("explicit-person:%s:%s", c.config().Language, identity)
+	storeKey := key + ":store"
 	hits, _ := c.cachedExplicitTMDBSearch(ctx, key, wait, func(work context.Context) ([]core.Title, error) {
 		p := tmdb.Person{ID: person}
 		if p.ID == 0 {
@@ -81,7 +101,7 @@ func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovi
 			return nil, err
 		}
 		titles, selected := c.selectPersonWorks(work, credits)
-		c.persistSearchedPerson(work, p, id.personIMDB, selected)
+		c.persistSearchedPerson(work, storeKey, p, id.personIMDB, selected)
 		return titles, nil
 	})
 	if len(hits) == 0 {
@@ -98,6 +118,18 @@ func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovi
 		}
 	}
 	if len(remote) > 0 {
+		// A no-wait Get can serve a movie summary. A show needs its
+		// mirrored row. Give Vela's supplemental worker a chance to join
+		// the existing writer before checking the batch.
+		if c.refreshing(storeKey) {
+			if core.SearchOfferWork(ctx) {
+				if remaining := time.Until(deadline); remaining > 0 {
+					_ = c.hydrate(WithReadWaitBudget(ctx, remaining), storeKey, remaining, func(context.Context) error { return nil })
+				}
+			} else {
+				core.SearchPendingFrom(ctx).Mark()
+			}
+		}
 		stored, err := c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE key IN ("+placeholders(len(remote))+")", keyArgs(remote)...)
 		if err != nil {
 			return nil, err
@@ -106,13 +138,15 @@ func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovi
 		for _, title := range stored {
 			byKey[title.Key] = title
 		}
-		for i, title := range remote {
+		for _, title := range remote {
 			if row, ok := byKey[title.Key]; ok {
-				remote[i] = row
+				local = append(local, row)
+			} else if title.Type != core.TypeShow || !noReadWait(ctx) {
+				local = append(local, title)
 			}
 		}
 	}
-	return append(local, remote...), ctx.Err()
+	return local, ctx.Err()
 }
 
 // selectPersonWorks retains a fixed window per media type, so the cache can
@@ -146,7 +180,7 @@ func (c *Catalog) selectPersonWorks(ctx context.Context, credits *tmdb.PersonCom
 			w := page[i]
 			return w.credit.Popularity < credit.Popularity || (w.credit.Popularity == credit.Popularity && w.key >= title.Key)
 		})
-		if i >= personSearchLimit {
+		if i >= PersonSearchCandidateLimit {
 			return
 		}
 		for _, kept := range page {
@@ -157,7 +191,7 @@ func (c *Catalog) selectPersonWorks(ctx context.Context, credits *tmdb.PersonCom
 		if !title.IsReleased(now) || (!meetsBars(cfg, title) && !c.isOwnerIncluded(title.Key)) {
 			return
 		}
-		if len(page) < personSearchLimit {
+		if len(page) < PersonSearchCandidateLimit {
 			page = append(page, work{})
 		}
 		copy(page[i+1:], page[i:])
@@ -176,11 +210,14 @@ func (c *Catalog) selectPersonWorks(ctx context.Context, credits *tmdb.PersonCom
 	selected := &tmdb.PersonCombinedCredits{ID: credits.ID}
 	titles := make([]core.Title, 0, len(movies)+len(shows))
 	for _, group := range [][]work{movies, shows} {
-		for _, w := range group {
+		for i, w := range group {
 			if w.credit.MediaType == "movie" {
 				titles = append(titles, c.movieToTitle(ctx, w.credit.AsMovie()))
 			} else {
 				titles = append(titles, c.tvToTitle(ctx, w.credit.AsTV()))
+			}
+			if i >= PersonSearchLimit {
+				continue
 			}
 			if w.crew {
 				selected.Crew = append(selected.Crew, w.credit)
@@ -192,8 +229,8 @@ func (c *Catalog) selectPersonWorks(ctx context.Context, credits *tmdb.PersonCom
 	return titles, selected
 }
 
-func (c *Catalog) persistSearchedPerson(ctx context.Context, person tmdb.Person, imdb string, selected *tmdb.PersonCombinedCredits) {
-	_ = c.hydrate(ctx, "explicit-person-store:"+strconv.FormatInt(person.ID, 10), 0, func(work context.Context) error {
+func (c *Catalog) persistSearchedPerson(ctx context.Context, key string, person tmdb.Person, imdb string, selected *tmdb.PersonCombinedCredits) {
+	_ = c.hydrate(ctx, key, 0, func(work context.Context) error {
 		if person.Name == "" {
 			_ = c.db.QueryRowContext(work, `SELECT name, thumb FROM catalog_credits WHERE person_tmdb=? AND name<>'' LIMIT 1`, person.ID).Scan(&person.Name, &person.ProfilePath)
 			if pd, ok := c.tmdb().(personDetailsSource); person.Name == "" && ok {

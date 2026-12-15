@@ -1,4 +1,4 @@
-import { Badge, Button, PageContainer, Switch, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, BookmarkPlus, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -22,12 +22,7 @@ import { CatalogBrowser } from "./browser/Catalog";
 import { CatalogToolbarTooltip } from "./browser/CatalogToolbarTooltip";
 import { collectionSpecFromBrowse, hasActiveBrowseFilter } from "./browser/collectionFromBrowse";
 import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
-import {
-  hideSpecialsRule,
-  isHideSpecialsRule,
-  RulesPanel,
-  type VisibilityRule,
-} from "./browser/LibraryVisibility";
+import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { LibrarySettings } from "./LibrarySettings";
 import { LibraryTabsSection } from "./LibraryTabsSection";
 import { LocalFoldersTab, LocalHomeVideosTab, LocalNeedsLookTab } from "./LocalFoldersLibrary";
@@ -44,6 +39,7 @@ import {
 interface RulesDraft {
   rules: VisibilityRule[];
   visibilityDefault: string;
+  showSpecials: boolean;
 }
 
 function LibraryRulesTab({
@@ -58,9 +54,10 @@ function LibraryRulesTab({
   const stored = useMemo<RulesDraft>(
     () => ({
       rules: library.rules ?? [],
+      showSpecials: library.showSpecials ?? false,
       visibilityDefault: library.visibilityDefault === "hide" ? "hide" : "show",
     }),
-    [library.rules, library.visibilityDefault],
+    [library.rules, library.visibilityDefault, library.showSpecials],
   );
   const { draft, setDraft, dirty, reset } = useDraft<RulesDraft>(stored);
   const config = useAsync(() => api.getConfig(), []);
@@ -71,18 +68,12 @@ function LibraryRulesTab({
   const rules = draft?.rules ?? stored.rules;
   const fallback = draft?.visibilityDefault ?? stored.visibilityDefault;
   const rulesReady = rules.every((g) => g.rules.length > 0 && g.rules.every(isRuleComplete));
-  // Libraries that can hold shows get the Hide specials switch. It only adds
-  // or removes an ordinary season rule, which stays editable in the list.
-  const canHideSpecials =
-    library.mediaType !== "movie" &&
+  const canManageSeasons =
+    (!library.mediaType || library.mediaType === "show" || library.mediaType === "mixed") &&
     library.source !== "plugin" &&
-    library.source !== "local-folders";
-  const specialsHidden = rules.some(isHideSpecialsRule);
-  const setSpecialsHidden = (on: boolean) =>
-    setDraft({
-      rules: on ? [...rules, hideSpecialsRule()] : rules.filter((r) => !isHideSpecialsRule(r)),
-      visibilityDefault: fallback,
-    });
+    library.source !== "local-folders" &&
+    !library.pluginId;
+  const showSpecials = draft?.showSpecials ?? stored.showSpecials;
 
   const save = useCallback(async () => {
     if (!draft) return;
@@ -92,6 +83,9 @@ function LibraryRulesTab({
       await librariesApi.patch(library.id, {
         rules: draft.rules,
         visibilityDefault: draft.visibilityDefault,
+        ...(canManageSeasons && draft.showSpecials !== stored.showSpecials
+          ? { showSpecials: draft.showSpecials }
+          : {}),
       });
       toast.success(t("Settings saved"));
       await onSaved();
@@ -101,7 +95,7 @@ function LibraryRulesTab({
     } finally {
       setSaving(false);
     }
-  }, [draft, library.id, onSaved]);
+  }, [draft, library.id, onSaved, canManageSeasons, stored.showSpecials]);
 
   const showUnmatched = async () => {
     setSaving(true);
@@ -130,23 +124,6 @@ function LibraryRulesTab({
         disabled={saving || dirty}
         onShowUnmatched={() => void showUnmatched()}
       />
-      {canHideSpecials ? (
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface px-5 py-4">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-fg">{t("Hide specials")}</p>
-            <p className="text-xs text-fg-muted">
-              {t(
-                "Adds a rule that hides season 0 and seasons named Specials in every show in this library. Edit it in the list below, or turn this off to remove it.",
-              )}
-            </p>
-          </div>
-          <Switch
-            checked={specialsHidden}
-            aria-label={t("Hide specials")}
-            onChange={(e) => setSpecialsHidden(e.currentTarget.checked)}
-          />
-        </div>
-      ) : null}
       <RulesPanel
         pluginLibrary={library.source === "plugin" ? library : undefined}
         libraryId={library.id}
@@ -154,10 +131,19 @@ function LibraryRulesTab({
         rules={rules}
         fallback={fallback}
         region={region}
-        onRules={(next, nextFallback) =>
-          setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback })
+        specials={
+          canManageSeasons
+            ? {
+                shown: showSpecials,
+                onChange: (shown) =>
+                  setDraft({ rules, visibilityDefault: fallback, showSpecials: shown }),
+              }
+            : undefined
         }
-        onFallback={(value) => setDraft({ rules, visibilityDefault: value })}
+        onRules={(next, nextFallback) =>
+          setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback, showSpecials })
+        }
+        onFallback={(value) => setDraft({ rules, visibilityDefault: value, showSpecials })}
       />
       <SaveBar
         dirty={dirty || !!library.rulesBroken}

@@ -365,6 +365,7 @@ export interface Library {
   collectionId?: number;
   rules?: VisibilityRule[];
   visibilityDefault?: string;
+  showSpecials?: boolean;
   /** Owner card-shape choice ("poster" | "landscape" | "square"); omitted/"" = default. */
   cardShape?: "" | LibraryCardShape;
   present?: Presentations;

@@ -475,8 +475,6 @@ export function valueFor(meta: FieldMeta, op: RuleOp, prev?: unknown): unknown {
       return typeof prev === "string" ? prev : "";
     case "library":
       return typeof prev === "number" ? prev : null;
-    case "text":
-      return typeof prev === "string" ? prev : typeof list[0] === "string" ? list[0] : "";
     case "bool":
       return typeof prev === "boolean" ? prev : true;
     case "title":
@@ -587,6 +585,10 @@ const isNonEmptyScalar = (x: unknown): boolean =>
 
 /** Incomplete rules (no values picked yet) are left out of previews. */
 export function isRuleComplete(rule: Rule): boolean {
+  if (rule.field === "seasonTitle")
+    return typeof rule.value === "string" && rule.value.trim() !== "";
+  if (rule.field === "seasonNumber")
+    return typeof rule.value === "number" && Number.isSafeInteger(rule.value) && rule.value >= 0;
   if (rule.field === "library")
     return typeof rule.value === "number" && Number.isSafeInteger(rule.value) && rule.value > 0;
   if (rule.field === "group")

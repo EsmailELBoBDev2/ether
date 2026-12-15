@@ -10,7 +10,7 @@ import { PluginBrowse } from "../PluginBrowse";
 import { librariesApi, type Library as PluginLibrary, type MediaKind } from "../api";
 import { Link } from "react-router-dom";
 import { CatalogBrowser } from "./Catalog";
-import { Button, Input, Select, cn } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select, Switch, cn } from "@braedonsaunders/appkit-ui";
 import {
   CheckCircle2,
   Library,
@@ -151,27 +151,6 @@ export function isSeasonRule(rule: VisibilityRule): boolean {
   return rule.mediaType === "season";
 }
 
-export const SPECIALS_RULE_NAME = "Hide specials";
-
-/** The rule the Hide specials switch adds: season 0, or a season named Specials. */
-export function hideSpecialsRule(): VisibilityRule {
-  return {
-    name: SPECIALS_RULE_NAME,
-    action: "hide",
-    mediaType: "season",
-    match: "any",
-    rules: [
-      { field: "seasonNumber", op: "is", value: 0 },
-      { field: "seasonTitle", op: "is", value: "Specials" },
-    ],
-  };
-}
-
-/** Whether rule is the one the Hide specials switch manages. */
-export function isHideSpecialsRule(rule: VisibilityRule): boolean {
-  return isSeasonRule(rule) && rule.name === SPECIALS_RULE_NAME;
-}
-
 function actionOf(rule: VisibilityRule) {
   return rule.action === "show" ? "show" : "hide";
 }
@@ -253,7 +232,9 @@ export function RulesPanel({
   mediaType,
   pluginLibrary,
   sources,
+  specials,
 }: {
+  specials?: { shown: boolean; onChange: (shown: boolean) => void };
   sources?: string[];
   pluginLibrary?: PluginLibrary;
   rules: VisibilityRule[];
@@ -378,6 +359,24 @@ export function RulesPanel({
   );
   const commitRules = (next: VisibilityRule[], before = rules, beforeFallback = fallback) => {
     onRules(next, !isShowOnlyRules(before) && isShowOnlyRules(next) ? "hide" : beforeFallback);
+  };
+  const addRule = (season: boolean) => {
+    const initial: VisibilityRule = {
+      name: "",
+      action: "hide",
+      mediaType: season ? "season" : (mediaType ?? "mixed"),
+      match: "all",
+      rules: [season ? { field: "seasonNumber", op: "is", value: 0 } : newCondition()],
+    };
+    commitRules([...rules, initial]);
+    setFresh(0);
+    setOpenState({
+      index: rules.length,
+      isNew: true,
+      initial,
+      before: rules,
+      beforeFallback: fallback,
+    });
   };
   const openExistingRule = (i: number) => {
     const target = rules[i];
@@ -640,28 +639,37 @@ export function RulesPanel({
                 );
               })}
             </ol>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={rules.length >= 32}
-              onClick={() => {
-                const initial: VisibilityRule = {
-                  name: "",
-                  action: "hide",
-                  mediaType: mediaType ?? "mixed",
-                  match: "all",
-                  rules: [newCondition()],
-                };
-                const before = rules;
-                const beforeFallback = fallback;
-                commitRules([...rules, initial]);
-                setFresh(0);
-                setOpenState({ index: rules.length, isNew: true, initial, before, beforeFallback });
-              }}
-            >
-              <Plus size={14} />
-              {t("Add rule")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={rules.length >= 32}
+                onClick={() => addRule(false)}
+              >
+                <Plus size={14} />
+                {t("Add rule")}
+              </Button>
+              {specials ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={rules.length >= 32}
+                  onClick={() => addRule(true)}
+                >
+                  <Plus size={14} />
+                  {t("Add season rule")}
+                </Button>
+              ) : null}
+            </div>
+            {specials ? (
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3.5 py-3 text-sm font-medium">
+                {t("Show specials")}
+                <Switch
+                  checked={specials.shown}
+                  onChange={(e) => specials.onChange(e.currentTarget.checked)}
+                />
+              </label>
+            ) : null}
             <div
               className={cn(
                 "space-y-1.5 rounded-xl border border-border px-3.5 py-3",
@@ -842,7 +850,7 @@ export function RulesPanel({
                     { value: "hide", label: t("Hide") },
                   ]}
                 />
-                {!mediaType && !pluginLibrary ? (
+                {!editingSeason && !mediaType && !pluginLibrary ? (
                   <Segmented
                     ariaLabel={t("Rule media")}
                     value={editing.mediaType}
@@ -917,13 +925,6 @@ export function RulesPanel({
                   () => update(open, { rules: editing.rules.filter((_, k) => k !== j) }),
                 ),
               )}
-              {isSeasonRule(editing) ? (
-                <p className="text-xs text-fg-muted">
-                  {t(
-                    "Season rules hide matching seasons and their episodes in every show in this library. Shows themselves stay visible.",
-                  )}
-                </p>
-              ) : null}
               {!isSeasonRule(editing) ? (
                 <Select
                   aria-label={t("Add condition")}

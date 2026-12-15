@@ -664,6 +664,12 @@ func sessionWithInfo(ps *frontend.PlaySession, info frontend.MediaInfo) *fronten
 	if ps == nil || len(info.Streams) == 0 || olderStreamList(info, ps.Info) {
 		return ps
 	}
+	return sessionWithPreparedInfo(ps, info)
+}
+
+// sessionWithPreparedInfo retains the prepared stream layout and uses any
+// newly probed keyframes when the prepared metadata has none.
+func sessionWithPreparedInfo(ps *frontend.PlaySession, info frontend.MediaInfo) *frontend.PlaySession {
 	cp := *ps
 	cp.Info = info
 	if len(cp.Info.Keyframes) == 0 && len(ps.Info.Keyframes) > 0 {

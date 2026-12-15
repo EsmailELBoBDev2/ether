@@ -107,8 +107,19 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 	if ok && entry.key == p.key && entry.userID == pr.User.ID {
 		ps, ok = s.playback().Session(entry.playID)
 		if ok && ps != nil {
-			if !entry.matchesSource(ps) || olderStreamList(entry.info, ps.Info) {
+			if !entry.matchesSource(ps) {
 				ok = false
+			} else if olderStreamList(entry.info, ps.Info) {
+				ok = false
+				if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset {
+					existing, live := s.plexHLSSession(p.sessionID)
+					if _, progressive := existing.(frontend.HTTPSession); live && progressive {
+						// Keep the stream list and sidecars used by this encoder.
+						// A seek or settings change prepares against the full probe.
+						ps = sessionWithPreparedInfo(ps, entry.info)
+						ok = true
+					}
+				}
 			} else {
 				ps = sessionWithInfo(ps, entry.info)
 			}

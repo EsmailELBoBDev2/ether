@@ -15,6 +15,7 @@ import {
   useFolderSourceBrowser,
 } from "./FolderSourceBrowser";
 import { LocalNeedsLookDrawer } from "./LocalFoldersLibrary";
+import { LibrarySourceRow } from "./LibrarySourceRow";
 import { localFoldersApi, plainOfflineReason, type LocalFolderRoot } from "./localFoldersApi";
 
 function folderScanLabel(root: LocalFolderRoot): string | null {
@@ -110,11 +111,13 @@ export function FolderSourceRows({
   sources,
   onChanged,
   children,
+  inSourcesTab = false,
 }: {
   libraryId: number;
   sources: string[];
   onChanged?: () => void;
   children?: ReactNode;
+  inSourcesTab?: boolean;
 }) {
   const folderIDs = sources.filter((id) => id.startsWith("folder:")).join(",");
   const roots = useAsync(
@@ -145,7 +148,9 @@ export function FolderSourceRows({
       setBusy(null);
     }
   };
+  const canRemove = !inSourcesTab || sources.length > 1;
   const remove = async (root: LocalFolderRoot) => {
+    if (!canRemove) return;
     const confirmed = await confirmDialog({
       title: t("Remove folder"),
       message: t("Stop using “{path}” in this library?", { path: root.path }),
@@ -158,16 +163,35 @@ export function FolderSourceRows({
   return (
     <OpenFolderMenu.Provider value={menuRoot}>
       {roots.error ? <ErrorPanel error={roots.error} onRetry={() => void roots.reload()} /> : null}
-      <ul aria-label={t("Library sources")} className="divide-y divide-border">
+      <ul
+        aria-label={t("Library sources")}
+        className={inSourcesTab ? "space-y-2" : "divide-y divide-border"}
+      >
         {children}
         {roots.data?.map((root) => (
-          <li key={root.id} className="flex items-center justify-between gap-3 px-5 py-3">
+          <li
+            key={root.id}
+            className={
+              inSourcesTab
+                ? "flex items-start gap-2"
+                : "flex items-center justify-between gap-3 px-5 py-3"
+            }
+          >
             <div className="flex min-w-0 flex-1 items-start gap-3">
-              <Folder size={18} className="mt-0.5 shrink-0" aria-hidden />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-medium">
-                  <BreakablePath path={root.path} />
-                </p>
+              {!inSourcesTab ? <Folder size={18} className="mt-0.5 shrink-0" aria-hidden /> : null}
+              <div className={inSourcesTab ? "min-w-0 flex-1 space-y-1" : "min-w-0 space-y-0.5"}>
+                {inSourcesTab ? (
+                  <LibrarySourceRow
+                    icon={<Folder size={18} />}
+                    title={<BreakablePath path={root.path} />}
+                    description=""
+                    onClick={() => setDrawer({ root, mode: "change" })}
+                  />
+                ) : (
+                  <p className="font-medium">
+                    <BreakablePath path={root.path} />
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-x-3 text-sm text-fg-muted">
                   <span title={root.online ? undefined : plainOfflineReason(root.offlineReason)}>
                     {!root.online
@@ -263,7 +287,7 @@ export function FolderSourceRows({
                   icon={<Trash2 size={14} />}
                   label={t("Remove")}
                   danger
-                  disabled={busy === root.id}
+                  disabled={busy === root.id || !canRemove}
                   onClick={() => {
                     setMenuRoot(null);
                     void remove(root);

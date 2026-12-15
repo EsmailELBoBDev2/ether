@@ -47,8 +47,6 @@ import {
 } from "./api";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
 import { LibraryCacheCard } from "./LibraryCache";
-import { TitlesComeFrom } from "./TitlesComeFrom";
-import { NarrowingEditor } from "./NarrowingEditor";
 import {
   DeleteGuardChoice,
   formatCatalogueHierarchy,
@@ -588,13 +586,6 @@ export function LibrarySettings({
 }) {
   const navigate = useNavigate();
   const { health } = useApp();
-  const collectionSources = useAsync(
-    (signal) =>
-      library.source === "collection"
-        ? librariesApi.listCollectionSources(signal)
-        : Promise.resolve([]),
-    [library.source],
-  );
   const pluginCatalogue =
     library.source === "plugin" && Boolean(library.kind?.library.catalogueField);
   const registry = useAsync(
@@ -628,8 +619,6 @@ export function LibrarySettings({
       hidden: library.hidden,
       cardShape: storedCardShape,
       presentApps: initialAppSwitches(library),
-      sources: library.sources ?? [],
-      collectionId: library.collectionId,
       metadataSource: library.metadataSource ?? "",
       cacheMaxBytes: cache.data?.maxBytes ?? 0,
       cacheTTL: cache.data?.ttlSeconds ?? 0,
@@ -637,15 +626,13 @@ export function LibrarySettings({
     [library, resolvedPresentations, storedCardShape, cache.data],
   );
   const { draft, setDraft, dirty, reset } = useDraft(stored);
-  const [folderPaths, setFolderPaths] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [editing, setEditing] = useState(false);
   if (library.source === "plugin" && cache.loading && !cache.data) return <LoadingRows />;
   if (!draft) return <LoadingRows />;
   const adapterOnly = Boolean(draft.presentApps.adapterOnly);
   const attachedSources =
-    registry.data?.filter((source) => draft.sources.includes(source.id)) ?? [];
+    registry.data?.filter((source) => library.sources?.includes(source.id)) ?? [];
   const hasFolderSources = (library.sources ?? []).some((id) => id.startsWith("folder:"));
   const folderOnly =
     (hasFolderSources ||
@@ -681,7 +668,13 @@ export function LibrarySettings({
     setSaving(true);
     setError(null);
     try {
-      const body: Record<string, unknown> = {
+      const body: {
+        name: string;
+        hidden: boolean;
+        cardShape?: string;
+        presentApps?: AppSwitchPatch;
+        metadataSource?: string;
+      } = {
         name: draft.name.trim(),
         hidden: draft.hidden,
       };
@@ -708,17 +701,6 @@ export function LibrarySettings({
         }
         body.presentApps = patch;
       }
-      const catalogue = (ids: string[]) => ids.filter((id) => !id.startsWith("folder:"));
-      if (
-        folderPaths.length ||
-        JSON.stringify(catalogue(draft.sources)) !== JSON.stringify(catalogue(stored.sources))
-      )
-        body.sources = [
-          ...catalogue(draft.sources),
-          ...stored.sources.filter((id) => id.startsWith("folder:")),
-        ];
-      if (folderPaths.length) body.folderPaths = folderPaths;
-      if (draft.collectionId !== stored.collectionId) body.collectionId = draft.collectionId;
       if (draft.metadataSource !== stored.metadataSource)
         body.metadataSource = draft.metadataSource;
       await librariesApi.patch(library.id, body);
@@ -727,7 +709,6 @@ export function LibrarySettings({
         (draft.cacheMaxBytes !== stored.cacheMaxBytes || draft.cacheTTL !== stored.cacheTTL)
       )
         await librariesApi.setCache(library.id, draft.cacheMaxBytes, draft.cacheTTL);
-      setFolderPaths([]);
       onSaved();
       void cache.reload();
       toast.success(t("Settings saved"));
@@ -750,33 +731,7 @@ export function LibrarySettings({
     <>
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-6">
-          <TitlesComeFrom
-            library={library}
-            sources={draft.sources}
-            onFoldersChanged={onSaved}
-            folders={folderPaths}
-            onFolderPaths={
-              library.source === "catalogue" || library.source === "builtin"
-                ? setFolderPaths
-                : undefined
-            }
-            onChange={(sources) => setDraft({ ...draft, sources })}
-          >
-            {library.source === "collection" ? (
-              <SettingsRow
-                setting="library-collection-source"
-                title={t("Collection")}
-                description={
-                  collectionSources.data?.find((c) => c.id === draft.collectionId)?.name ??
-                  t("Collection")
-                }
-                control={
-                  <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-                    {t("Change")}
-                  </Button>
-                }
-              />
-            ) : null}
+          <SettingsSection title={t("Basics")}>
             {library.source !== "plugin" && library.mediaType !== "home-video" ? (
               <SettingsRow
                 setting="library-details-from"
@@ -791,8 +746,6 @@ export function LibrarySettings({
                 }
               />
             ) : null}
-          </TitlesComeFrom>
-          <SettingsSection title={t("Basics")}>
             <SettingsRow
               setting="library-name"
               title={t("Name")}
@@ -955,30 +908,16 @@ export function LibrarySettings({
         </aside>
       </div>
       <SaveBar
-        dirty={dirty || folderPaths.length > 0}
+        dirty={dirty}
         saving={saving}
         disabled={!draft.name.trim()}
         error={error}
         onSave={() => void save()}
         onDiscard={() => {
-          setFolderPaths([]);
           reset();
           setError(null);
         }}
       />
-      {editing ? (
-        <NarrowingEditor
-          library={{ ...library, collectionId: draft.collectionId }}
-          onClose={() => setEditing(false)}
-          onChange={(collectionId) => {
-            setDraft({
-              ...draft,
-              ...(collectionId ? { collectionId } : {}),
-            });
-            setEditing(false);
-          }}
-        />
-      ) : null}
     </>
   );
 }

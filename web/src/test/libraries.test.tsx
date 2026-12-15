@@ -714,7 +714,7 @@ describe("Libraries workspace", () => {
       ];
     });
     // The Books plugin library is not video: its settings load, without Releases.
-    await screen.findByText("Titles come from", {}, { timeout: 15000 });
+    await screen.findByRole("heading", { name: "Basics" }, { timeout: 15000 });
     expect(screen.queryByTestId("library-releases")).not.toBeInTheDocument();
   });
 
@@ -779,6 +779,9 @@ describe("Libraries workspace", () => {
     await settleUi(() => {
       const patch = calls(showView.fake, "PATCH", "/libraries/2").at(-1);
       expect(patch?.body).toMatchObject({ metadataSource: "plugin:community.anidb" });
+      expect(patch?.body).not.toHaveProperty("sources");
+      expect(patch?.body).not.toHaveProperty("folderPaths");
+      expect(patch?.body).not.toHaveProperty("collectionId");
     });
     showView.unmount();
 
@@ -900,7 +903,7 @@ describe("Libraries workspace", () => {
     expect(
       await screen.findByRole("heading", { name: "IPTV Movies", level: 1 }, { timeout: 15000 }),
     ).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Sources" }));
     const sourcesList = await screen.findByRole(
       "list",
       { name: "Library sources" },

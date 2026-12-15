@@ -114,7 +114,7 @@ describe("Local folders console UI", () => {
   });
 
   it("renders online and offline folders in one list and handles rescan, change, and safe remove confirmation", async () => {
-    const { fake } = renderApp("/libraries/1/settings");
+    const { fake } = renderApp("/libraries/1/sources");
 
     expect(await screen.findByRole("heading", { name: "Movies", level: 1 }, wait)).toBeVisible();
 
@@ -197,7 +197,7 @@ describe("Local folders console UI", () => {
   });
 
   it("resolves Needs a look files via click-to-match view with footer actions, immediate episode fields, and inline validation", async () => {
-    const { fake } = renderApp("/libraries/1/settings");
+    const { fake } = renderApp("/libraries/1/sources");
     fireEvent.click(await screen.findByRole("button", { name: "3 files not matched" }, wait));
 
     const dialog = await screen.findByRole("dialog", { name: "Unmatched files" }, wait);
@@ -290,7 +290,7 @@ describe("Local folders console UI", () => {
   });
 
   it("supports ignoring a file from its match view footer in Needs a look", async () => {
-    const { fake } = renderApp("/libraries/1/settings");
+    const { fake } = renderApp("/libraries/1/sources");
     fireEvent.click(await screen.findByRole("button", { name: "3 files not matched" }, wait));
 
     const dialog = await screen.findByRole("dialog", { name: "Unmatched files" }, wait);
@@ -340,10 +340,12 @@ describe("Local folders console UI", () => {
 
     expect(await screen.findByRole("heading", { name: "Movies", level: 1 }, wait)).toBeVisible();
     expect(await screen.findByRole("button", { name: "Delete" }, wait)).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Titles come from" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Library sources" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Details from" })).toBeInTheDocument();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Browse",
       "Home videos",
+      "Sources",
       "Rules",
       "Tabs",
       "Settings",

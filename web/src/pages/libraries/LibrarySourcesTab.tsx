@@ -1,17 +1,18 @@
-import { Button, confirmDialog } from "@braedonsaunders/appkit-ui";
-import { Folder, Layers, Plus } from "lucide-react";
+import { Button, Popover } from "@braedonsaunders/appkit-ui";
+import { Ellipsis, ExternalLink, Layers, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
 import { t } from "../../i18n";
 import type { Source } from "../../lib/contract";
-import { useAsync, type AsyncState } from "../../lib/hooks";
+import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import { useStreamEvent } from "../../lib/stream";
+import { MenuItem } from "../plugins/MenuItem";
 import { librariesApi, type CatalogueSource, type CollectionSource, type Library } from "./api";
-import { LibrarySourceIcon, SourceIcon, sourceLabel } from "./CatalogueSources";
+import { LibrarySourceIcon, SourceIcon, iptvStatusLabel, sourceLabel } from "./CatalogueSources";
 import {
-  BreakablePath,
   FolderSourceBrowserBody,
   FolderSourceBrowserFooter,
   useFolderSourceBrowser,
@@ -20,7 +21,7 @@ import { LibraryCollectionSourceRow, collectionSupportsKind } from "./LibraryCol
 import { LibraryListSourceFields, libraryListSourceID } from "./LibraryListSource";
 import { LibrarySourceChoices } from "./LibrarySourceChoices";
 import { LibrarySourcePicker, LibrarySourceRow, pickerDescription } from "./LibrarySourceRow";
-import { localFoldersApi } from "./localFoldersApi";
+import { FolderSourceRows } from "./FolderSourceRows";
 
 export function canEditLibrarySources(library: Library) {
   return (
@@ -42,6 +43,7 @@ export function LibrarySourcesTab({
   library: Library;
   onSaved: (saved?: Library) => Promise<void>;
 }) {
+  const navigate = useNavigate();
   const ids = library.sources ?? [];
   const fromCollection = library.source === "collection";
   const plugin = library.source === "plugin";
@@ -61,6 +63,7 @@ export function LibrarySourcesTab({
 
   const [editor, setEditor] = useState<{ id?: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [menuID, setMenuID] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const collection = collections.data?.find((item) => item.id === library.collectionId);
   const fixed =
@@ -71,30 +74,22 @@ export function LibrarySourcesTab({
       : undefined;
   const load = fromCollection ? collections : registry;
 
-  const remove = async (id: string) => {
-    if (busy || id === fixed || ids.length <= 1) return;
+  const attached = registry.data?.filter((source) => ids.includes(source.id)) ?? [];
+  useInterval(
+    registry.reloadIfIdle,
+    attached.some(
+      (source) => source.health === "loading" || (source.parameters && source.health === "unknown"),
+    )
+      ? 3000
+      : null,
+  );
+
+  const mutate = async (action: () => Promise<void>) => {
+    setMenuID(null);
     setBusy(true);
     setError(null);
     try {
-      if (isFolder(id)) {
-        const confirmed = await confirmDialog({
-          title: t("Remove folder"),
-          message: t("Stop using “{path}” in this library?", {
-            path: registry.data?.find((source) => source.id === id)?.name ?? t("Folder"),
-          }),
-          confirmLabel: t("Remove folder"),
-          cancelLabel: t("Cancel"),
-          tone: "danger",
-        });
-        if (!confirmed) return;
-        await localFoldersApi.removeRoot(Number(id.slice("folder:".length)));
-        await onSaved();
-      } else {
-        const saved = await librariesApi.patch(library.id, {
-          sources: ids.filter((item) => item !== id),
-        });
-        await onSaved(saved);
-      }
+      await action();
     } catch (error) {
       setError(error);
     } finally {
@@ -119,7 +114,12 @@ export function LibrarySourcesTab({
         <p className="text-sm text-fg-muted">{t("No sources yet")}</p>
       ) : null}
       {load.data && (fromCollection || ids.length > 0) ? (
-        <ul aria-label={t("Sources")} className="space-y-2">
+        <FolderSourceRows
+          libraryId={library.id}
+          sources={ids}
+          inSourcesTab
+          onChanged={() => void onSaved()}
+        >
           {fromCollection ? (
             <li>
               {collection ? (
@@ -134,52 +134,114 @@ export function LibrarySourcesTab({
               )}
             </li>
           ) : (
-            ids.map((id) => {
-              const source = registry.data?.find((entry) => entry.id === id);
-              const folder = isFolder(id);
-              return (
-                <li key={id} className="flex items-center gap-2">
-                  <LibrarySourceRow
-                    icon={
-                      folder ? (
-                        <Folder size={18} />
-                      ) : source ? (
-                        <SourceIcon source={source} />
-                      ) : (
-                        <LibrarySourceIcon library={library} />
-                      )
-                    }
-                    title={
-                      folder && source ? (
-                        <BreakablePath path={source.name} />
-                      ) : source ? (
-                        sourceLabel(source)
-                      ) : folder ? (
-                        t("Folder")
-                      ) : (
-                        t("Unavailable")
-                      )
-                    }
-                    description={
-                      folder || !source ? "" : pickerDescription(source, library.mediaType)
-                    }
-                    disabled={busy || id === fixed}
-                    onClick={() => setEditor({ id })}
-                  />
-                  {id !== fixed ? (
-                    <Button
-                      variant="ghost"
-                      disabled={busy || ids.length <= 1}
-                      onClick={() => void remove(id)}
+            ids
+              .filter((id) => !isFolder(id))
+              .map((id) => {
+                const source = attached.find((entry) => entry.id === id);
+                const iptv = source?.group === "iptv";
+                const manageHref = iptv
+                  ? source.integrationId
+                    ? `/sources/iptv?source=${encodeURIComponent(source.integrationId)}`
+                    : "/sources/iptv"
+                  : source?.pluginId
+                    ? `/plugins/installed?plugin=${encodeURIComponent(source.pluginId)}&tab=setup`
+                    : id === "tmdb-movies" || id === "tmdb-tv"
+                      ? "/services/tmdb"
+                      : "/services/overview";
+                const label = source ? sourceLabel(source) : t("Unavailable");
+                return (
+                  <li key={id} className="flex items-center gap-2">
+                    <LibrarySourceRow
+                      icon={
+                        source ? (
+                          <SourceIcon source={source} />
+                        ) : (
+                          <LibrarySourceIcon library={library} />
+                        )
+                      }
+                      title={label}
+                      description={
+                        iptv
+                          ? iptvStatusLabel(source, library.mediaType)
+                          : source
+                            ? pickerDescription(source, library.mediaType)
+                            : ""
+                      }
+                      disabled={busy || id === fixed}
+                      onClick={() => setEditor({ id })}
+                    />
+                    <Popover
+                      open={menuID === id}
+                      onOpenChange={(open) => setMenuID(open ? id : null)}
+                      align="end"
+                      className="w-56 p-1"
+                      trigger={
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={t("More actions")}
+                          aria-haspopup="menu"
+                          aria-expanded={menuID === id}
+                          disabled={busy}
+                          onClick={() => setMenuID(menuID === id ? null : id)}
+                        >
+                          <Ellipsis size={18} />
+                        </Button>
+                      }
                     >
-                      {t("Remove")}
-                    </Button>
-                  ) : null}
-                </li>
-              );
-            })
+                      <div role="menu" aria-label={label}>
+                        {iptv || source?.parameters ? (
+                          <MenuItem
+                            icon={<RefreshCw size={14} />}
+                            label={source.health === "loading" ? t("Syncing…") : t("Sync now")}
+                            disabled={source.health === "loading" || (iptv && !source.enabled)}
+                            onClick={() =>
+                              void mutate(async () => {
+                                if (iptv) await librariesApi.syncCatalogueSource(id);
+                                else await librariesApi.sync(library.id);
+                                await registry.reload();
+                              })
+                            }
+                          />
+                        ) : null}
+                        <MenuItem
+                          icon={<ExternalLink size={14} />}
+                          label={
+                            iptv
+                              ? t("Manage in IPTV")
+                              : source?.pluginId
+                                ? t("Manage {app}", { app: source.owner })
+                                : t("Manage in Integrations")
+                          }
+                          onClick={() => {
+                            setMenuID(null);
+                            navigate(manageHref);
+                          }}
+                        />
+                        {id !== fixed ? (
+                          <MenuItem
+                            icon={<Trash2 size={14} />}
+                            label={t("Remove")}
+                            danger
+                            disabled={ids.length <= 1}
+                            onClick={() =>
+                              void mutate(async () => {
+                                await onSaved(
+                                  await librariesApi.patch(library.id, {
+                                    sources: ids.filter((item) => item !== id),
+                                  }),
+                                );
+                              })
+                            }
+                          />
+                        ) : null}
+                      </div>
+                    </Popover>
+                  </li>
+                );
+              })
           )}
-        </ul>
+        </FolderSourceRows>
       ) : null}
       {load.data && (fromCollection || ids.length === 1) ? (
         <p className="text-sm text-fg-muted">{t("A library needs at least one source.")}</p>
@@ -219,7 +281,6 @@ function LibrarySourceDrawer({
   const ids = library.sources ?? [];
   const plugin = library.source === "plugin";
   const fromCollection = library.source === "collection";
-  const editingFolder = !!sourceID && isFolder(sourceID);
   const editing = !!sourceID || fromCollection;
   const preferredType = library.mediaType || source?.mediaTypes[0] || "movie";
   const [search, setSearch] = useState("");
@@ -227,15 +288,15 @@ function LibrarySourceDrawer({
   const [parameters, setParameters] = useState<Source | undefined>(source?.parameters);
   const [type, setType] = useState(preferredType);
   const [collection, setCollection] = useState(library.collectionId);
-  const [browsing, setBrowsing] = useState(editingFolder);
+  const [browsing, setBrowsing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const picker = useAsync(
     (signal) =>
-      fromCollection || editingFolder
+      fromCollection
         ? Promise.resolve(undefined)
         : librariesApi.catalogueSourcesRegistry(signal, { picker: true, librarySources: plugin }),
-    [fromCollection, editingFolder, plugin],
+    [fromCollection, plugin],
   );
   useStreamEvent("plugins.changed", () => void picker.reload());
   useStreamEvent("livetv.changed", () => void picker.reload());
@@ -246,19 +307,13 @@ function LibrarySourceDrawer({
   };
   const folderBrowser = useFolderSourceBrowser({
     active: browsing,
-    initialPath: editingFolder ? (source?.name ?? "") : "",
     onClose,
     onSave: async (path) => {
-      if (editingFolder) {
-        await localFoldersApi.editRoot(Number(sourceID.slice("folder:".length)), path);
-        await onSaved();
-      } else {
-        const saved = await librariesApi.patch(library.id, {
-          sources: sourceID ? ids.filter((item) => item !== sourceID) : ids,
-          folderPaths: [path],
-        });
-        await onSaved(saved);
-      }
+      const saved = await librariesApi.patch(library.id, {
+        sources: sourceID ? ids.filter((item) => item !== sourceID) : ids,
+        folderPaths: [path],
+      });
+      await onSaved(saved);
     },
   });
   const save = async () => {
@@ -311,7 +366,7 @@ function LibrarySourceDrawer({
           <FolderSourceBrowserFooter
             browser={folderBrowser}
             submitLabel={editing ? t("Save") : t("Add folder")}
-            onBack={editingFolder ? undefined : () => setBrowsing(false)}
+            onBack={() => setBrowsing(false)}
             onCancel={close}
           />
         ) : (

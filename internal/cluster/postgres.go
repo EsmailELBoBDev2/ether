@@ -54,6 +54,10 @@ type Options struct {
 	// StepDownHold keeps a node that just lost leadership out of the
 	// election for a while so a healthy node takes over (5s).
 	StepDownHold time.Duration
+	// StepDownGrace bounds how long stepDown waits for active RunAsLeader
+	// callbacks to finish after revoking local leadership, before clearing
+	// cluster_leader and releasing the PostgreSQL advisory lock (5s).
+	StepDownGrace time.Duration
 	// IdleSessionTimeout is set as idle_session_timeout on the lock
 	// connection: if this node freezes or is partitioned from the database,
 	// the server ends the session and releases the lock after this long
@@ -130,18 +134,26 @@ type Postgres struct {
 	beatFail *faillog.Tracker
 	busFail  *faillog.Tracker
 
-	runMu   sync.Mutex
-	started bool
-	closed  bool
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	connCfg *pgx.ConnConfig
-	channel atomic.Pointer[string]
+	runMu        sync.Mutex
+	started      bool
+	closed       bool
+	cancel       context.CancelFunc
+	beatLoopDone chan struct{}
+	electionDone chan struct{}
+	wg           sync.WaitGroup
+	connCfg      *pgx.ConnConfig
+	channel      atomic.Pointer[string]
 
 	beatWake chan struct{}
-	stepWake chan struct{} // StepDown: run an election step now
+	beatSync chan chan error // BeatSync: serialize immediate heartbeat writes through heartbeatLoop
+	stepWake chan struct{}   // StepDown: run an election step now
+	stepSync chan chan struct{}
 	busReady chan struct{}
 	busOnce  sync.Once
+
+	workerMu      sync.Mutex
+	activeWorkers int
+	workersIdle   chan struct{} // closed (and cleared) when activeWorkers drops to 0
 
 	mu              sync.Mutex
 	self            Node
@@ -202,6 +214,7 @@ func NewPostgres(o Options) (*Postgres, error) {
 	def(&o.ElectionInterval, 2*time.Second)
 	def(&o.ProbeTimeout, 3*time.Second)
 	def(&o.StepDownHold, 5*time.Second)
+	def(&o.StepDownGrace, 5*time.Second)
 	def(&o.IdleSessionTimeout, 15*time.Second)
 	def(&o.ListenPing, 15*time.Second)
 	def(&o.MinBackoff, 500*time.Millisecond)
@@ -220,7 +233,9 @@ func NewPostgres(o Options) (*Postgres, error) {
 	p := &Postgres{
 		o: o, db: o.DB, local: o.Local, log: log, inc: newID(),
 		bus: newLocalBus(log), lead: newLeadership(),
-		beatWake: make(chan struct{}, 1), stepWake: make(chan struct{}, 1), busReady: make(chan struct{}),
+		beatWake: make(chan struct{}, 1), beatSync: make(chan chan error),
+		stepWake: make(chan struct{}, 1), stepSync: make(chan chan struct{}),
+		busReady: make(chan struct{}),
 		beatFail: faillog.New(log, "cluster: heartbeat"),
 		busFail:  faillog.New(log, "cluster: event bus connection"),
 	}
@@ -256,7 +271,63 @@ func (p *Postgres) Epoch() int64   { return p.lead.currentEpoch() }
 func (p *Postgres) OnLeaderChange(fn func(bool)) func() { return p.lead.subscribe(fn) }
 
 func (p *Postgres) RunAsLeader(ctx context.Context, name string, fn func(context.Context)) {
-	runAsLeader(ctx, p.log, name, p.lead, fn)
+	runAsLeader(ctx, p.log, name, p.lead, func(jctx context.Context) {
+		p.workerMu.Lock()
+		if jctx.Err() != nil {
+			p.workerMu.Unlock()
+			return
+		}
+		p.activeWorkers++
+		if p.workersIdle == nil {
+			p.workersIdle = make(chan struct{})
+		}
+		p.workerMu.Unlock()
+		defer p.workerDone()
+		fn(jctx)
+	})
+}
+
+func (p *Postgres) workerDone() {
+	p.workerMu.Lock()
+	p.activeWorkers--
+	if p.activeWorkers == 0 && p.workersIdle != nil {
+		close(p.workersIdle)
+		p.workersIdle = nil
+	}
+	p.workerMu.Unlock()
+}
+
+func (p *Postgres) waitLeaderWorkers(ctx context.Context, grace time.Duration) {
+	p.workerMu.Lock()
+	if p.activeWorkers == 0 {
+		p.workerMu.Unlock()
+		return
+	}
+	idle := p.workersIdle
+	p.workerMu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-idle:
+	case <-timer.C:
+		p.workerMu.Lock()
+		remaining := p.activeWorkers
+		p.workerMu.Unlock()
+		if remaining > 0 {
+			p.log.Warn("cluster: step-down grace elapsed with leader workers still running", "remaining", remaining, "grace", grace)
+		}
+	case <-ctx.Done():
+		p.workerMu.Lock()
+		remaining := p.activeWorkers
+		p.workerMu.Unlock()
+		if remaining > 0 {
+			p.log.Warn("cluster: step-down interrupted with leader workers still running", "remaining", remaining, "err", ctx.Err())
+		}
+	}
 }
 
 func (p *Postgres) Subscribe(topic string, fn func([]byte)) func() { return p.bus.subscribe(topic, fn) }
@@ -398,12 +469,16 @@ func (p *Postgres) Start(ctx context.Context) error {
 		return err
 	}
 	rctx, cancel := context.WithCancel(context.Background())
+	beatLoopDone := make(chan struct{})
+	electionDone := make(chan struct{})
 	p.cancel = cancel
+	p.beatLoopDone = beatLoopDone
+	p.electionDone = electionDone
 	p.started = true
 	p.wg.Add(4)
 	go p.addrLoop(rctx)
-	go p.heartbeatLoop(rctx)
-	go p.electionLoop(rctx)
+	go p.heartbeatLoop(rctx, beatLoopDone)
+	go p.electionLoop(rctx, electionDone)
 	go p.listenLoop(rctx)
 	select {
 	case <-p.busReady:
@@ -418,6 +493,8 @@ func (p *Postgres) Start(ctx context.Context) error {
 		p.abandonStart()
 		p.started = false
 		p.cancel = nil
+		p.beatLoopDone = nil
+		p.electionDone = nil
 		p.busReady = make(chan struct{})
 		p.busOnce = sync.Once{}
 		return err
@@ -487,6 +564,60 @@ func (p *Postgres) halt() {
 // draining state changed, so the leader republishes promptly).
 func (p *Postgres) Beat() { p.wakeBeat() }
 
+// BeatSync triggers an immediate heartbeat write through the heartbeat loop
+// and waits until that heartbeat write completes, ctx expires, or the runtime
+// stops. All heartbeat writes remain serialized through heartbeatLoop.
+func (p *Postgres) BeatSync(ctx context.Context) error {
+	p.runMu.Lock()
+	started := p.started
+	closed := p.closed
+	loopDone := p.beatLoopDone
+	p.runMu.Unlock()
+	if closed {
+		return errors.New("cluster: closed")
+	}
+	if !started || loopDone == nil {
+		return errors.New("cluster: not started")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	reply := make(chan error, 1)
+	select {
+	case p.beatSync <- reply:
+	case <-loopDone:
+		return p.beatStoppedErr()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-loopDone:
+		select {
+		case err := <-reply:
+			return err
+		default:
+		}
+		return p.beatStoppedErr()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Postgres) beatStoppedErr() error {
+	if err := p.Err(); err != nil {
+		return err
+	}
+	p.runMu.Lock()
+	closed := p.closed
+	p.runMu.Unlock()
+	if closed {
+		return errors.New("cluster: closed")
+	}
+	return context.Canceled
+}
+
 func (p *Postgres) wakeBeat() {
 	select {
 	case p.beatWake <- struct{}{}:
@@ -524,20 +655,41 @@ func (p *Postgres) addrLoop(ctx context.Context) {
 	}
 }
 
-func (p *Postgres) heartbeatLoop(ctx context.Context) {
+func (p *Postgres) heartbeatLoop(ctx context.Context, done chan struct{}) {
 	defer p.wg.Done()
+	defer close(done)
 	t := time.NewTicker(p.o.HeartbeatInterval)
 	defer t.Stop()
 	for {
+		var waiters []chan error
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		case <-p.beatWake:
+		case ch := <-p.beatSync:
+			waiters = append(waiters, ch)
+		}
+		for draining := true; draining; {
+			select {
+			case ch := <-p.beatSync:
+				waiters = append(waiters, ch)
+			default:
+				draining = false
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			for _, ch := range waiters {
+				ch <- err
+			}
+			return
 		}
 		bctx, cancel := context.WithTimeout(ctx, p.o.HeartbeatInterval)
 		err := p.beat(bctx)
 		cancel()
+		for _, ch := range waiters {
+			ch <- err
+		}
 		switch {
 		case ctx.Err() != nil:
 		case err != nil:
@@ -834,13 +986,15 @@ func (p *Postgres) checkClock(ctx context.Context) {
 
 // ---- leadership --------------------------------------------------------------
 
-func (p *Postgres) electionLoop(ctx context.Context) {
+func (p *Postgres) electionLoop(ctx context.Context, done chan struct{}) {
 	defer p.wg.Done()
+	defer close(done)
 	var conn *pgx.Conn
-	defer func() { p.stepDown(conn, "stopping the election", nil) }()
+	defer func() { p.stepDown(context.Background(), conn, "stopping the election", nil) }()
 	t := time.NewTimer(0)
 	defer t.Stop()
 	for {
+		var stepWaiters []chan struct{}
 		select {
 		case <-ctx.Done():
 			return
@@ -852,36 +1006,69 @@ func (p *Postgres) electionLoop(ctx context.Context) {
 				default:
 				}
 			}
+		case ch := <-p.stepSync:
+			stepWaiters = append(stepWaiters, ch)
+			if !t.Stop() {
+				select {
+				case <-t.C:
+				default:
+				}
+			}
+		}
+		for draining := true; draining; {
+			select {
+			case ch := <-p.stepSync:
+				stepWaiters = append(stepWaiters, ch)
+			default:
+				draining = false
+			}
+		}
+		if ctx.Err() != nil {
+			// Let the deferred stepDown release leadership and the lock before
+			// close(done) wakes any StepDown callers waiting on electionDone.
+			return
 		}
 		conn = p.electionStep(ctx, conn)
+		for _, ch := range stepWaiters {
+			close(ch)
+		}
 		t.Reset(p.o.ElectionInterval)
 	}
 }
 
-func (p *Postgres) stepDown(conn *pgx.Conn, reason string, err error) {
+func (p *Postgres) stepDown(ctx context.Context, conn *pgx.Conn, reason string, err error) {
 	epoch := p.lead.currentEpoch()
+	// 1. Revoke local leadership first so every RunAsLeader worker's context is
+	// cancelled and no new worker can start in this term.
+	p.lead.set(false, 0)
+	if epoch != 0 {
+		p.log.Warn("cluster: leadership lost", "reason", reason, "err", err)
+	}
+	// 2. Wait up to StepDownGrace (or ctx.Done()) for active RunAsLeader
+	// callbacks to finish before releasing cluster_leader and the advisory lock.
+	p.waitLeaderWorkers(ctx, p.o.StepDownGrace)
+	// 3. Only after workers exit (or grace expires), clear cluster_leader and
+	// close the lock connection so another node can safely take over.
 	if epoch != 0 {
 		// Clear only this term. The epoch stays available for fencing and
 		// the next winner increments it even if there was no current holder.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if _, releaseErr := p.db.ExecContext(ctx, `UPDATE cluster_leader SET node_id='' WHERE id=1 AND epoch=? AND node_id=?`,
+		dctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if _, releaseErr := p.db.ExecContext(dctx, `UPDATE cluster_leader SET node_id='' WHERE id=1 AND epoch=? AND node_id=?`,
 			epoch, p.local.Identity.NodeID); releaseErr != nil {
 			p.log.Warn("cluster: could not clear leader membership", "err", releaseErr)
 		}
 		cancel()
 	}
 	if conn != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		conn.Close(ctx)
+		cctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		conn.Close(cctx)
 		cancel()
 	}
 	if epoch != 0 {
-		p.log.Warn("cluster: leadership lost", "reason", reason, "err", err)
 		p.mu.Lock()
 		p.holdUntil = p.o.Now().Add(p.o.StepDownHold)
 		p.mu.Unlock()
 	}
-	p.lead.set(false, 0)
 }
 
 // electionStep probes the held lock or tries to take it; it returns the
@@ -893,7 +1080,7 @@ func (p *Postgres) electionStep(ctx context.Context, conn *pgx.Conn) *pgx.Conn {
 	p.mu.Unlock()
 	if resigned || !p.local.serverEligible() {
 		if conn != nil || leading {
-			p.stepDown(conn, "stepping down for shutdown", nil)
+			p.stepDown(ctx, conn, "stepping down for shutdown", nil)
 		}
 		return nil
 	}
@@ -901,7 +1088,7 @@ func (p *Postgres) electionStep(ctx context.Context, conn *pgx.Conn) *pgx.Conn {
 		// About to restart for an update: let a node that stays up lead
 		// (and publish connections without this node's addresses).
 		if leading {
-			p.stepDown(conn, "draining for an update; handing leadership over", nil)
+			p.stepDown(ctx, conn, "draining for an update; handing leadership over", nil)
 			return nil
 		}
 		return conn
@@ -933,14 +1120,14 @@ func (p *Postgres) electionStep(ctx context.Context, conn *pgx.Conn) *pgx.Conn {
 			if ctx.Err() != nil {
 				return conn // shutting down; the deferred close releases the lock
 			}
-			p.stepDown(conn, "database session lost", err)
+			p.stepDown(ctx, conn, "database session lost", err)
 			return nil
 		}
 		return conn
 	}
 	var got bool
 	if err := conn.QueryRow(qctx, `SELECT pg_try_advisory_lock($1, hashtext(current_schema()))`, p.o.LockKey).Scan(&got); err != nil {
-		p.stepDown(conn, "lock attempt failed", err)
+		p.stepDown(ctx, conn, "lock attempt failed", err)
 		return nil
 	}
 	if !got {
@@ -953,7 +1140,22 @@ RETURNING epoch`, p.local.Identity.NodeID, p.o.Now().UnixMilli()).Scan(&epoch)
 	if err != nil {
 		// Without a recorded epoch, give the lock back for another node.
 		p.log.Warn("cluster: record leader epoch", "err", err)
-		p.stepDown(conn, "epoch update failed", err)
+		p.stepDown(ctx, conn, "epoch update failed", err)
+		return nil
+	}
+	p.mu.Lock()
+	resigned = p.resigned
+	p.mu.Unlock()
+	if resigned {
+		// StepDown raced with lock acquisition; clear the newly recorded epoch
+		// and release the lock without ever advertising leadership.
+		dctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if _, releaseErr := p.db.ExecContext(dctx, `UPDATE cluster_leader SET node_id='' WHERE id=1 AND epoch=? AND node_id=?`,
+			epoch, p.local.Identity.NodeID); releaseErr != nil {
+			p.log.Warn("cluster: could not clear leader membership", "err", releaseErr)
+		}
+		cancel()
+		p.stepDown(ctx, conn, "stepping down for shutdown", nil)
 		return nil
 	}
 	p.log.Info("cluster: acquired leadership", "epoch", epoch)
@@ -991,34 +1193,41 @@ func (p *Postgres) othersCanLead(ctx context.Context) bool {
 // releases the leader lock at once, so another node takes over within an
 // election interval instead of waiting for this node to leave the cluster.
 // Call it at the start of a graceful shutdown. It waits (bounded by ctx)
-// for the lock to be released.
+// for stepDown — including leader worker exit and lock release — to complete.
 func (p *Postgres) StepDown(ctx context.Context) {
 	p.mu.Lock()
 	p.resigned = true
 	p.mu.Unlock()
-	if !p.IsLeader() {
+
+	p.runMu.Lock()
+	started := p.started
+	electionDone := p.electionDone
+	p.runMu.Unlock()
+	if !started || electionDone == nil {
 		return
 	}
-	done := make(chan struct{})
-	unsub := p.lead.subscribe(func(leader bool) {
-		if !leader {
-			select {
-			case <-done:
-			default:
-				close(done)
-			}
+	if ctx.Err() != nil {
+		select {
+		case p.stepWake <- struct{}{}:
+		default:
 		}
-	})
-	defer unsub()
-	select {
-	case p.stepWake <- struct{}{}:
-	default:
+		return
 	}
-	if !p.IsLeader() {
+	ack := make(chan struct{})
+	select {
+	case p.stepSync <- ack:
+	case <-electionDone:
+		return
+	case <-ctx.Done():
+		select {
+		case p.stepWake <- struct{}{}:
+		default:
+		}
 		return
 	}
 	select {
-	case <-done:
+	case <-ack:
+	case <-electionDone:
 	case <-ctx.Done():
 	}
 }

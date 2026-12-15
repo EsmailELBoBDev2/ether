@@ -264,6 +264,17 @@ func (n Node) RemoteCompatible(version uint32) bool {
 	return version != 0 && n.ProtocolVersion == version
 }
 
+// RemoteCompatibleRange reports whether this node's nonzero private wire
+// version falls within the inclusive [minVersion, maxVersion] range. Future
+// private wire upgrades must accept an N/N-1 window during rolling upgrades so
+// upgraded and not-yet-upgraded nodes can continue interoperating until the
+// rollout completes. Callers must still check authenticated identity,
+// incarnation, role, freshness, drain state and operation-specific capabilities
+// before dispatching any work.
+func (n Node) RemoteCompatibleRange(minVersion, maxVersion uint32) bool {
+	return minVersion != 0 && maxVersion >= minVersion && n.ProtocolVersion >= minVersion && n.ProtocolVersion <= maxVersion
+}
+
 func (l Local) serverEligible() bool {
 	return l.Roles.Validate() == nil && l.Roles.Has(config.RoleServer)
 }

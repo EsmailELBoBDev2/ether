@@ -78,7 +78,6 @@ func TestMetadataVisibilityStatementCeiling(t *testing.T) {
 			q := &MetadataQueue{
 				ctx: batchCtx, db: db, jobs: make(chan artworkMetadataJob, 128),
 				cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{},
-				retry:  map[string]time.Time{},
 				active: func(context.Context, int64) (*core.User, error) { return viewer, nil },
 			}
 			keys := make([]string, 0, count)

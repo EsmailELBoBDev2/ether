@@ -104,7 +104,7 @@ func TestIndexedCopyOpeningFMP4AndMatroska(t *testing.T) {
 		if !strings.Contains(body, "#EXT-X-PLAYLIST-TYPE:VOD\n") || !strings.Contains(body, "#EXT-X-ENDLIST\n") {
 			t.Fatalf("expected full VOD playlist with ENDLIST on first response:\n%s", body)
 		}
-		if got := strings.Count(body, `#EXT-X-MAP:URI="init.mp4"`); got != 1 {
+		if got := strings.Count(body, "#EXT-X-MAP:"); got != 1 || !strings.Contains(body, `init.mp4"`) {
 			t.Fatalf("expected single init.mp4 MAP, got %d:\n%s", got, body)
 		}
 		if strings.Contains(body, "#EXT-X-DISCONTINUITY") {

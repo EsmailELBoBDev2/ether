@@ -961,7 +961,7 @@ func titleTypeMatches(typ frontend.MediaType, types []frontend.MediaType) bool {
 }
 
 func (i *instance) personalHomeRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device) ([]frontend.Row, error) {
-	ctx = i.host.Experience.NoProviderWait(ctx)
+	ctx = frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(ctx))
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementHome, Limit: personalRowFetch}
 	return frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 }
@@ -1509,6 +1509,9 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		jsonReply(w, []any{})
 		return
 	}
+	// Recommendation ranking consumes the published gate. Feed reconciliation
+	// belongs to the availability worker, even on the first read for a viewer.
+	r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	rows, plugin, err := i.personalLibraryRows(r.Context(), v, device(r), viewID)
 	if errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, []any{})

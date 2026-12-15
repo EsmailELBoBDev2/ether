@@ -87,6 +87,16 @@ func TestPerformanceGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if mode != "quick" && len(failures) > 0 && hasNewPerfFailure(failures, debt) {
+		// A one-time background job sometimes lands inside one measured
+		// cold or first pass and roughly doubles it, on a different row each
+		// run. Growth with library size repeats, so measure the large
+		// library again and keep only the rows that fail both times.
+		var again bytes.Buffer
+		rerun := comparePerfScales(&again, small, runPerfScale(t, "large-rerun", largeScale, false))
+		t.Log("\nre-measured the large library:\n" + again.String())
+		failures = repeatedPerfFailures(failures, rerun)
+	}
 	if mode == "quick" {
 		// The quick pair is for iterating; only the full pair is ratcheted.
 		for _, f := range failures {
@@ -112,6 +122,31 @@ func TestPerformanceGate(t *testing.T) {
 			t.Logf("%s stayed flat this run: remove it from %s once it does so reliably", key, perfDebtFile)
 		}
 	}
+}
+
+func hasNewPerfFailure(failures []gateFailure, debt map[string]bool) bool {
+	for _, f := range failures {
+		if !debt[f.key] {
+			return true
+		}
+	}
+	return false
+}
+
+// repeatedPerfFailures keeps the first run's failures whose row also failed
+// the re-measurement.
+func repeatedPerfFailures(first, rerun []gateFailure) []gateFailure {
+	again := map[string]bool{}
+	for _, f := range rerun {
+		again[f.key] = true
+	}
+	var kept []gateFailure
+	for _, f := range first {
+		if again[f.key] {
+			kept = append(kept, f)
+		}
+	}
+	return kept
 }
 
 // webSteps are the requests Plex Web makes that the Apple TV client's

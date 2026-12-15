@@ -14,4 +14,9 @@ CREATE INDEX catalog_titles_union_movie_unknown_added ON catalog_titles(key) WHE
 CREATE INDEX catalog_order_episode_next_date ON catalog_order_episodes(air_date);
 CREATE INDEX catalog_order_season_next_date ON catalog_order_seasons(air_date);
 `)
+	store.Register(component, 2, `
+CREATE INDEX catalog_release_evidence_known_cache_expiry ON catalog_release_evidence(policy,cache_until,rating_key) WHERE cached>=0;
+CREATE INDEX catalog_titles_union_year ON catalog_titles(year,key) WHERE type IN ('movie','show') AND adult=0;
+CREATE INDEX catalog_titles_union_rating ON catalog_titles(content_rating_rank,key) WHERE type IN ('movie','show') AND adult=0;
+`)
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -36,6 +37,8 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	cfg, now := c.config(), c.now()
 	predicates := make([]string, 0, len(filters))
 	var args []any
+	var countScopes []titleUnionCountScope
+	types := make(map[core.MediaType]bool)
 	filterKeys := make([]string, 0, len(filters))
 	for _, f := range filters {
 		if err := c.ensureCatalogueSources(ctx, f); err != nil {
@@ -54,16 +57,26 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		predicates = append(predicates, "("+where+")")
 		args = append(args, values...)
+		if f.Type != "" && !types[f.Type] {
+			countScopes = append(countScopes, titleUnionCountScope{f, where, values})
+			types[f.Type] = true
+		}
 	}
 
 	const from = " FROM catalog_titles t"
 	where := " WHERE (" + strings.Join(predicates, " OR ") + ")"
+	if len(filters) > 0 {
+		where, args = sharedTitleUnionBounds(where, args, filters)
+	}
 	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
 			catalogueRank = c.catalogueTitleRank(q, from+where, args)
 		}
 		plan := newTitleUnionPlan(catalogueRank, pluginRanks)
+		if len(countScopes) == len(filters) {
+			plan.nativeCounts = countScopes
+		}
 		if q.Sort == core.SortAdded && catalogueRank.SQL != "" {
 			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
 		}
@@ -131,6 +144,31 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	}
 	c.kickBrowseMovieYears(ctx, items)
 	return page, nil
+}
+
+// Putting a request-wide restriction outside the library OR lets the
+// engine walk the eligible rating or year range even with several sources.
+func sharedTitleUnionBounds(where string, args []any, filters []core.Filter) (string, []any) {
+	first := filters[0]
+	add := func(clause string) {
+		where += " AND t.type IN ('movie','show') AND t.adult=0 AND " + clause
+	}
+	if len(first.Years) > 0 && !slices.ContainsFunc(filters, func(f core.Filter) bool {
+		return !slices.Equal(first.Years, f.Years)
+	}) {
+		add("t.year IN (" + placeholders(len(first.Years)) + ")")
+		for _, year := range first.Years {
+			args = append(args, year)
+		}
+	}
+	cap := contentrating.EnforceLevelOf(first.MaxContentRating)
+	if cap != contentrating.Unrated && !slices.ContainsFunc(filters, func(f core.Filter) bool {
+		return f.MaxContentRating != first.MaxContentRating
+	}) {
+		add("t.content_rating_rank>0 AND t.content_rating_rank<=?")
+		args = append(args, int(cap))
+	}
+	return where, args
 }
 
 // catalogueTitleRank projects the same sort values as the standalone page.

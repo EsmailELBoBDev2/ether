@@ -11,11 +11,18 @@ import (
 )
 
 type titleUnionPlan struct {
-	sources     []titleUnionSource
-	nativeRanks []titleUnionSource
-	hasPlugins  bool
-	collections []int64
-	clock       titleUnionClock
+	sources      []titleUnionSource
+	nativeRanks  []titleUnionSource
+	nativeCounts []titleUnionCountScope
+	hasPlugins   bool
+	collections  []int64
+	clock        titleUnionClock
+}
+
+type titleUnionCountScope struct {
+	filter core.Filter
+	where  string
+	args   []any
 }
 
 type titleUnionSource struct {
@@ -95,7 +102,27 @@ func (p titleUnionPlan) overlapExclusions(index int, q *core.BrowseQuery) (strin
 func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int, error) {
 	parts := make([]string, 0, len(plan.sources))
 	var args []any
+	useNativeTallies := len(plan.nativeCounts) > 0
+	var nativeTotal int
+	for _, scope := range plan.nativeCounts {
+		n, ok, err := c.tallyTotal(ctx, scope.filter, scope.where, scope.args)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			useNativeTallies = false
+			break
+		}
+		nativeTotal += n
+	}
+	if useNativeTallies {
+		parts = append(parts, "CAST(? AS BIGINT)")
+		args = append(args, nativeTotal)
+	}
 	for i, rank := range plan.sources {
+		if i == 0 && useNativeTallies {
+			continue
+		}
 		exclude, binds := plan.overlapExclusions(i, nil)
 		if !rank.partsOnly && exclude == "" && rank.CountSQL != "" {
 			parts = append(parts, "("+rank.CountSQL+")")

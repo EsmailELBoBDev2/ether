@@ -86,7 +86,7 @@ func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cf
 			clock.membership.releases("episode", ts, 0)
 		}
 		if !ownedLibrarySource(f) {
-			clock.membership.availability(f, movie, show, ts)
+			c.addAvailabilityBoundaries(&clock.membership, f, movie, show, ts)
 			if movie && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
 				cutoff := homeReleaseCutoff(now)
 				clock.membership.add("SELECT MIN(t.released_ts)+? AS boundary FROM catalog_titles t WHERE t.type='movie' AND t.release_known=1 AND t.adult=0 AND t.released_ts>=? AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)",
@@ -99,7 +99,7 @@ func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cf
 		}
 		if hasConsoleGate(f) {
 			if provider := c.consoleGateFilter.Load(); provider != nil {
-				clock.membership.availability((*provider)(), movie, show, ts)
+				c.addAvailabilityBoundaries(&clock.membership, (*provider)(), movie, show, ts)
 			}
 		}
 		if err := c.addBrowseEvidenceBoundaries(&clock.membership, c.viewerPaging(ctx, f), cfg, ts); err != nil {
@@ -216,7 +216,7 @@ func (b *titleUnionBoundaries) homeReleases(now int64, days int) {
 	b.add("SELECT MIN(earliest_ts)+? AS boundary FROM catalog_home_release WHERE checked=1 AND earliest_ts<>0 AND earliest_ts>?", lag, now-lag)
 }
 
-func (b *titleUnionBoundaries) availability(f core.Filter, movie, show bool, now int64) {
+func (c *Catalog) addAvailabilityBoundaries(b *titleUnionBoundaries, f core.Filter, movie, show bool, now int64) {
 	gNow := gateNowTS(f, now)
 	movieGate := movie && f.GatePolicy != "" && f.MovieGateCutoff != 0
 	showGate := show && f.ShowGateCutoff != 0 && (f.GatePolicy != "" || f.GateShowAired)
@@ -234,7 +234,7 @@ func (b *titleUnionBoundaries) availability(f core.Filter, movie, show bool, now
 		b.releases("episode", now, 0)
 		if f.GateShowAired {
 			b.releases("season", now, 0)
-			b.add("SELECT MIN(last_air_ts) AS boundary FROM catalog_titles WHERE type='show' AND adult=0 AND last_air_ts<>0 AND last_air_ts>?", now)
+			b.add("SELECT MIN(last_air_ts) AS boundary FROM catalog_titles"+c.indexedBy("catalog_titles_show_last_air")+" WHERE type='show' AND adult=0 AND last_air_ts<>0 AND last_air_ts>?", now)
 		}
 	}
 	if (movieGate || showGate) && f.GateSeedCutoff != 0 {

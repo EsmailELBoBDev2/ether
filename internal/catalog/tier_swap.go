@@ -105,6 +105,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_episode_date_asc":            true,
 		"catalog_titles_episode_date_desc":           true,
 		"catalog_titles_episode_recent":              true,
+		"catalog_titles_show_last_air":               true,
 		"catalog_titles_union_movie_added":           true,
 		"catalog_titles_union_movie_added_asc":       true,
 		"catalog_titles_union_show_added":            true,

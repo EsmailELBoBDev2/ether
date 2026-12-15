@@ -6,6 +6,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestNextLineupBoundary(t *testing.T) {
@@ -41,4 +42,27 @@ func TestNextLineupBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(now, config.Availability{Mode: config.ModeDigital, HomeReleaseOffsetDays: 1}, now.Add(10*time.Minute))
+}
+
+func TestNextBrowseBoundarySharesSameSecondProbe(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	availability := config.Availability{Mode: config.ModeImmediate}
+	check := func(at, want time.Time, reads bool) {
+		t.Helper()
+		ctx, stats := store.WithQueryStats(t.Context())
+		got, err := c.NextBrowseBoundary(ctx, at, availability, false)
+		if err != nil || !got.Equal(want) || (stats.Queries() != 0) != reads {
+			t.Fatalf("at %s: got boundary %s, queries %d, err %v, want %s and probe=%t", at, got, stats.Queries(), err, want, reads)
+		}
+	}
+	check(now, time.Time{}, true)
+	check(now.Add(time.Millisecond), time.Time{}, false)
+	future := now.Add(time.Minute)
+	if err := c.UpsertTitle(t.Context(), core.Title{Key: core.MovieKey(3), Type: core.TypeMovie, Title: "Premiere", Released: future}, true); err != nil {
+		t.Fatal(err)
+	}
+	check(now, future, true)
+	check(now.Add(time.Second), future, true)
+	check(future, time.Time{}, true)
 }

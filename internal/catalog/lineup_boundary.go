@@ -115,7 +115,7 @@ func (c *Catalog) readNextBrowseBoundary(ctx context.Context, now time.Time, ava
 	b := c.lineupBoundaries(now, availability)
 	ts := now.Unix()
 	if provider := c.consoleGateFilter.Load(); provider != nil {
-		b.availability((*provider)(), true, true, ts)
+		c.addAvailabilityBoundaries(&b, (*provider)(), true, true, ts)
 	}
 	if pluginItems {
 		// The release index starts with library_id. Each installed kind

@@ -104,3 +104,47 @@ CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON va
 		}, nil
 	}, "vault_library_counts", "vault_library_stats")
 }
+
+// Bulk inserts fold their deltas once per title and update the shared stats
+// row once. Row-level deletes and updates still use the existing deltas.
+func postgresLibraryStatsInsertTrigger() string {
+	return `
+DROP TRIGGER vault_library_stats_change ON vault_releases;
+CREATE TRIGGER vault_library_stats_change AFTER UPDATE OR DELETE ON vault_releases
+ FOR EACH ROW EXECUTE FUNCTION vault_update_library_stats();
+CREATE FUNCTION vault_insert_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM new_releases) THEN RETURN NULL; END IF;
+ PERFORM id FROM vault_library_stats WHERE id=1 FOR UPDATE;
+ WITH added AS MATERIALIZED (
+  SELECT ` + libraryTitleKey + ` AS title_group,count(*) AS releases
+  FROM new_releases WHERE dead=0 GROUP BY 1
+ ), counts AS (
+  INSERT INTO vault_library_counts(title_key,releases,last_used,latest_release)
+  SELECT a.title_group,a.releases,latest.last_used,latest.key
+  FROM added AS a CROSS JOIN LATERAL (
+   SELECT last_used,key FROM vault_releases WHERE dead=0 AND ` + libraryTitleKey + `=a.title_group
+   ORDER BY last_used DESC,key DESC LIMIT 1
+  ) AS latest
+  ON CONFLICT(title_key) DO UPDATE SET releases=vault_library_counts.releases+excluded.releases,
+   last_used=excluded.last_used,latest_release=excluded.latest_release
+  RETURNING title_key,releases
+ ), totals AS (
+  SELECT count(*) FILTER (WHERE dead=0) AS releases,
+   COALESCE(sum(len) FILTER (WHERE dead=0),0) AS bytes,
+   COALESCE(sum(avoided),0) AS grabs,COALESCE(sum(searches_avoided),0) AS searches
+  FROM new_releases
+ )
+ UPDATE vault_library_stats AS stats SET
+  titles=stats.titles+(SELECT count(*) FROM counts JOIN added ON counts.title_key=added.title_group
+   WHERE counts.releases=added.releases),
+  releases=stats.releases+totals.releases,bytes=stats.bytes+totals.bytes,
+  grabs=stats.grabs+totals.grabs,searches=stats.searches+totals.searches
+ FROM totals WHERE stats.id=1;
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
+ REFERENCING NEW TABLE AS new_releases FOR EACH STATEMENT EXECUTE FUNCTION vault_insert_library_stats();
+`
+}

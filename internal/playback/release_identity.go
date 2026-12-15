@@ -148,14 +148,15 @@ type identityRejectionLogs struct {
 }
 
 func (m *Manager) releaseMatchesTitle(ctx context.Context, rel core.Release, title *core.Title) bool {
+	return m.releaseMatchRejection(ctx, rel, title) == ""
+}
+
+func (m *Manager) releaseMatchRejection(ctx context.Context, rel core.Release, title *core.Title) string {
 	reason := m.releaseIdentityRejection(ctx, rel, title)
-	if reason == "" {
-		return true
-	}
-	if m.log != nil && m.identityLogs.allow(rel.Name, time.Now()) {
+	if reason != "" && m.log != nil && m.identityLogs.allow(rel.Name, time.Now()) {
 		m.log.Info("playback: release identity rejected", "reason", reason, "release", rel.Name, "season", title.Season, "episode", title.Episode)
 	}
-	return false
+	return reason
 }
 
 func (l *identityRejectionLogs) allow(release string, now time.Time) bool {

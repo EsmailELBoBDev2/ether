@@ -708,6 +708,23 @@ func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
 	}
 }
 
+func TestDatedScriptedReleaseKeepsItsSeason(t *testing.T) {
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 3, 1), Type: core.TypeEpisode, ShowTitle: "Normal Show",
+		Season: 3, Episode: 1, EpisodeAirDate: time.Date(2024, 10, 6, 0, 0, 0, 0, time.UTC),
+	}
+	req := searchRequestFor(title)
+	wrong := withParsed(core.Release{Name: "Normal.Show.S01E01.2024.10.06.1080p", Protocol: core.ProtocolUsenet})
+	var cache dailyShowCache
+	cache.observe(req, []core.Release{wrong}, time.Now)
+	if cache.known(req, time.Now) {
+		t.Fatal("a dated scripted release marked its show as a dated broadcast")
+	}
+	if got := rejectIdentity(wrong, title, req, "en-US"); got != "season/episode mismatch" {
+		t.Fatalf("rejection = %q, want season/episode mismatch", got)
+	}
+}
+
 func TestBroadcastIdentityUsesLocalSchedule(t *testing.T) {
 	airDate := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
 	title := &core.Title{

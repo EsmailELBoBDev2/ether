@@ -882,6 +882,14 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		(len(s.gpuFailover.failed) != 0 || routeFor(spec.Accel) != routeFor(preferredHW.hw)) {
 		spec.InBandHeaders = true
 	}
+	// A capacity step clears the old rate settings. Fit the replacement
+	// encoder to the same advertised peak before constructing its arguments.
+	if spec.Decision.EncodesVideo(s.info) && spec.Decision.MaxHeight != rp.decision.MaxHeight {
+		adjusted := rp
+		adjusted.decision, adjusted.rate = spec.Decision, spec.Rate
+		s.boundHLSRateLocked(s.wantTrack, &adjusted)
+		spec.Rate = adjusted.rate
+	}
 	var dr *dashRun
 	if s.isDASH() {
 		spec.Dir = filepath.Join(s.dir, fmt.Sprintf("run-%d", s.runSeq))

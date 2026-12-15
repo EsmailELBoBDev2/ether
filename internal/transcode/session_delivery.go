@@ -372,7 +372,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				http.Error(w, "segment unavailable", http.StatusBadGateway)
 				return
 			}
-			if left := s.rungDwellLocked(r.Method == http.MethodGet && r.Header.Get("Range") == "", n); left > 0 {
+			if left := s.rungDwellLocked(true, n); left > 0 {
 				// Another rung's run is inside its dwell: wait it out
 				// instead of restarting the encoder now.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining
@@ -414,6 +414,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				}
 			}
 		} else {
+			s.wantTrack = previousTrack
 			s.throttleLocked()
 		}
 		waitingRun = 0
@@ -954,6 +955,14 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	if r == nil || r.finished || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
 		return 0
 	}
+	// Give the opening prime a bounded chance to publish its first cut
+	// before a floor request replaces it. Once published, its init and
+	// opening media stay available while the floor serves the client.
+	if s.adaptiveHLS && s.runSeq == 1 && r.produced == 0 &&
+		s.rungs[r.track].id == s.primedOpeningRendition &&
+		strings.HasPrefix(s.rungs[s.wantTrack].id, "240p") && n == s.startupSegment {
+		return max(0, min(time.Second, s.m.opts.rungDwell)-time.Since(r.started))
+	}
 	// A client with an explicit startup lead has not committed to a rendition
 	// until that rendition's leading segments have been delivered together.
 	// Do not make its first request on a new rendition sit behind the probe
@@ -1144,11 +1153,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		previousTrack := s.wantTrack
-		if selectTrack && !restarted && !probe && !stale {
-			s.wantTrack = t
-		}
 		var dwell *time.Timer
 		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing {
+			if selectTrack {
+				s.wantTrack = t
+			}
 			left := s.rungDwellLocked(false, s.lastReq)
 			if s.isDASH() && selectTrack && !s.videoRequested && s.runSeq <= 1 {
 				// No video was requested yet: the initial quality choice

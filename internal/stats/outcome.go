@@ -20,9 +20,6 @@ const (
 	// a failed start even when the client supplied no explicit refusal.
 	experienceFailedStart = "(" + failedStart + " OR (ended<>0 AND measured=1 AND played=1 AND pictured=0 AND NOT " + adapterDelivery + "))"
 
-	// Existing History indexes use this predicate. Keep its shape stable;
-	// pictured rows already qualify by delivery.
-	historyIndexFailure = "(" + failedStart + " OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT " + adapterDelivery + "))"
 	// An unpictured attempt can fail without a reported reason. Once a
 	// picture appeared, History requires a recorded failure or stall.
 	historyFailedStart = "((start_failed=1 OR (pictured=0 AND ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0)) AND NOT " + adapterDelivery + ")"

@@ -1000,8 +1000,6 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	return mergeHistory(rows, s.pendingHistoryRows(pending, since, until, user, ""), limit), nil
 }
 
-// History includes delivered plays, failed starts, and terminal refusals.
-const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyIndexFailure + ` OR error<>''))`
 const historyRefused = `(attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')`
 const firstHistoryYear = 2000
 
@@ -1073,16 +1071,21 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 	}
 	defer rows.Close()
 	out := []Play{}
+	skipped := 0
 	for rows.Next() {
 		var p Play
 		var outcome string
 		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback, &outcome, &p.TranscodeNodeID); err != nil {
-			return nil, err
+			skipped++
+			continue
 		}
 		p.Error = clampTimelineText(p.Error)
 		p.AttemptOutcome = decodeAttemptOutcome(outcome)
 		p.TranscodeNodeName = s.resolveNodeName(p.TranscodeNodeID)
 		out = append(out, p)
+	}
+	if skipped > 0 {
+		s.opts.Logger.WarnContext(ctx, "skip unreadable playback history rows", "count", skipped)
 	}
 	return out, rows.Err()
 }
@@ -1118,7 +1121,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	}
 	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
-		return page, err
+		return page, fmt.Errorf("open history snapshot: %w", err)
 	}
 	defer tx.Rollback()
 	var filter historyFilter
@@ -1130,7 +1133,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		}
 		filter, err = s.historySearch(ctx, tx, d, needle)
 		if err != nil {
-			return page, err
+			return page, fmt.Errorf("read history labels: %w", err)
 		}
 	}
 	listWhere, listArgs := where, args
@@ -1140,7 +1143,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	}
 	page.Rows, err = s.historyRows(ctx, tx, listWhere, listArgs, limit)
 	if err != nil {
-		return page, err
+		return page, fmt.Errorf("read history rows: %w", err)
 	}
 	visible := s.pendingHistoryRows(pending, since, until, user, needle)
 	if len(visible) > 0 {
@@ -1152,7 +1155,10 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 			err = addPendingHistoryTotals(ctx, tx, &page.Totals, listWhere, listArgs, visible)
 		}
 	}
-	return page, err
+	if err != nil {
+		return page, fmt.Errorf("read history totals: %w", err)
+	}
+	return page, nil
 }
 
 func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, where string, args []any, filter historyFilter) (historyTotals, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -204,10 +205,24 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalogs := []any{}
+	genres := map[string][]string{}
 	for _, catalog := range catalogDescriptors(views) {
 		extras := make([]any, 0, len(catalog.extras))
 		for _, name := range catalog.extras {
-			extras = append(extras, map[string]any{"name": name})
+			extra := map[string]any{"name": name}
+			if name == "genre" {
+				// Stremio shows a genre picker only for an extra that lists
+				// its options; without them Discover offers no genre filter.
+				options, ok := genres[catalog.typ]
+				if !ok {
+					options = i.genreOptions(r, viewer, deviceFor(credential), views, catalog.typ)
+					genres[catalog.typ] = options
+				}
+				if len(options) > 0 {
+					extra["options"] = options
+				}
+			}
+			extras = append(extras, extra)
 		}
 		catalogs = append(catalogs, map[string]any{"type": catalog.typ, "id": catalog.id, "name": catalog.name, "extra": extras})
 	}
@@ -223,4 +238,33 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 		"idPrefixes": []string{"tmdb:", "tt", "pk:", catalogKeyPrefix},
 		"catalogs":   catalogs,
 	})
+}
+
+// maxGenreOptions bounds the genre picker a catalogue declares.
+const maxGenreOptions = 100
+
+// genreOptions lists the genres of the catalogue libraries of one Stremio
+// type, as the values the catalog's genre extra filters by. A library whose
+// genres cannot be read is left out; no genres leaves the extra as it was.
+func (i *instance) genreOptions(r *http.Request, viewer *frontend.Viewer, device frontend.Device, views []frontend.View, typ string) []string {
+	var out []string
+	for _, view := range views {
+		if view.PluginID != "" || stremioLibraryType(view) != typ {
+			continue
+		}
+		facets, err := i.host.Experience.Facets(r.Context(), viewer, device, view.ID, "genre")
+		if err != nil {
+			continue
+		}
+		for _, facet := range facets {
+			if facet.Key != "" && !slices.Contains(out, facet.Key) {
+				out = append(out, facet.Key)
+			}
+		}
+	}
+	slices.Sort(out)
+	if len(out) > maxGenreOptions {
+		out = out[:maxGenreOptions]
+	}
+	return out
 }

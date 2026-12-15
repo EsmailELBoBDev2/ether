@@ -1614,11 +1614,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// when a copy timeline can cut on the source's indexed keyframes.
 		openingCount = req.StartupSegments
 		opened.skipped = shortCopyOpeningSkipped(req, d, adapt.FastStart, offset, span)
-		if req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
-			d.AndroidMatroskaHLS && d.Container == ContainerMatroska && d.VideoCopy &&
-			req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
-			offset == 0 && span > 0 && !req.LiveInput && !req.ArchiveInput &&
-			!req.AdaptiveHLS && len(req.Info.Keyframes) > 0 {
+		if indexedCopyOpeningAllowed(req, d, offset, span) && len(req.Info.Keyframes) > 0 {
 			openingCount = req.IndexedCopyOpening
 			opened.skipped = ""
 		}
@@ -1754,10 +1750,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		rampBoundary := d.Container == ContainerMPEGTS && adapt.FastStart && hasSampledRampBoundary(points, offset, nominal)
 		sampledRamp := offset > 0 && rampBoundary
 		oldOpeningCount := len(opening)
-		if !shortenOpening && fromIndex && req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
-			d.AndroidMatroskaHLS && d.Container == ContainerMatroska && d.VideoCopy &&
-			req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
-			offset == 0 && plan.span > 0 && !req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS {
+		if !shortenOpening && fromIndex && indexedCopyOpeningAllowed(req, d, offset, plan.span) {
 			openingCount = req.IndexedCopyOpening
 			opened.skipped = ""
 			shortenOpening = true
@@ -2052,6 +2045,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		"container", d.Container,
 		"video_copy", d.VideoCopy,
 		"measured_mkv", measuredMKV,
+		"shortened_opening", opened.shortened,
 		"keyframes", len(req.Info.Keyframes),
 		"keyframe_wait_ms", keyframeIndexWait.Milliseconds(),
 		"damage_probe_ms", damageProbeTime.Milliseconds(),
@@ -2603,4 +2597,13 @@ func segmentableAudio(info core.MediaInfo, d core.Decision) core.Decision {
 	d.AudioChannels = outputChannels(d.AudioCodec, a)
 	d.Reason += "; audio " + a.Codec + " cannot be segmented, re-encoded to " + d.AudioCodec
 	return d
+}
+
+// indexedCopyOpeningAllowed reports whether a copy HLS start may shorten its
+// leading segments onto indexed source keyframes in one continuous copy run.
+func indexedCopyOpeningAllowed(req core.HLSRequest, d core.Decision, offset, span time.Duration) bool {
+	return req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
+		(d.Container == ContainerFMP4 || d.Container == ContainerMatroska) && d.VideoCopy &&
+		req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
+		offset == 0 && span > 0 && !req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS
 }

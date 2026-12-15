@@ -835,7 +835,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		admissionElapsed := time.Since(admissionStarted)
 		if err == nil {
 			probeStarted := time.Now()
-			err = s.startIPTVSource(ctx, ss, sniffBudget, probeBudget, primaryCount > 1 && index < primaryCount)
+			err = s.startIPTVSource(ctx, ss, sniffBudget, probeBudget, primaryCount > 1 && index < primaryCount, primaryCount == 1)
 			spent = time.Since(probeStarted)
 			if err == nil {
 				openingStarted := time.Now()

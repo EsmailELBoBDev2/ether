@@ -79,3 +79,42 @@ func TestOwnerPreviewPlaysThroughTheOwnerAPI(t *testing.T) {
 		t.Fatal("stopped preview still serves its playlist")
 	}
 }
+
+func TestOwnerPreviewExplainsDisabledChannel(t *testing.T) {
+	s := testService(t, Options{})
+	c, err := s.SaveChannel(context.Background(), Channel{Name: "Disabled", Number: "1", Kind: "iptv", StreamURL: "https://example.invalid/live.ts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		language, want string
+	}{
+		{"en", "This channel is off air. Enable “On air”"},
+		{"fr-CA,fr;q=0.9,en;q=0.8", "Cette chaîne n’est pas à l’antenne. Activez « À l’antenne »"},
+	} {
+		req := httptest.NewRequest("POST", "/channels/"+c.ID+"/play", nil)
+		req.Header.Set("Accept-Language", tc.language)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) || strings.Contains(rec.Body.String(), "example.invalid") {
+			t.Fatalf("disabled preview for %s: %d %s", tc.language, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPreviewProbeErrorsDescribeStageWithoutProviderData(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		err   error
+		want  string
+	}{
+		{"input_sniff", context.DeadlineExceeded, "start of the stream"},
+		{"probe", context.DeadlineExceeded, "took too long"},
+		{"probe", fmt.Errorf("secret-provider-url"), "could not identify"},
+	} {
+		msg := Diagnose(tc.stage, tc.err).Error()
+		if !strings.Contains(msg, tc.want) || strings.Contains(msg, "secret") {
+			t.Fatalf("unexpected message: %s", msg)
+		}
+	}
+}

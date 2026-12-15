@@ -1006,6 +1006,9 @@ func placeholders(n int) string {
 }
 
 type upsertOpts struct {
+	// An import stamps detail freshness when it changes the title. A live
+	// metadata fetch also renews freshness when it confirms existing data.
+	detailImport  bool
 	checkIdentity bool // provider records must agree with existing standard IDs
 	ownerWrite    bool
 	postgres      bool
@@ -1094,7 +1097,7 @@ func (c *Catalog) UpsertDetailedTitle(ctx context.Context, t core.Title) error {
 
 // UpsertDetailedTitles stores fixture or import metadata in bounded batches.
 func (c *Catalog) UpsertDetailedTitles(ctx context.Context, titles []core.Title) error {
-	return c.upsertMany(ctx, titles, upsertOpts{browsable: true, detail: true})
+	return c.upsertMany(ctx, titles, upsertOpts{browsable: true, detail: true, detailImport: true})
 }
 
 func (c *Catalog) upsert(ctx context.Context, t core.Title, o upsertOpts) error {
@@ -1501,18 +1504,22 @@ func titleUpsertSQL(postgres bool) string {
 }
 
 func titleUpsertSQLWithShowSort(postgres, showSort bool) string {
-	foldCols, foldVals, foldUpdate := "", "", ""
+	foldCols, foldVals, foldUpdate, derivedChange := "", "", "", ""
 	if !postgres {
 		foldCols = ",title_fold,original_title_fold"
 		foldVals = ",?,?"
 		foldUpdate = `
  title_fold=CASE WHEN excluded.title<>'' THEN excluded.title_fold ELSE catalog_titles.title_fold END,
  original_title_fold=CASE WHEN excluded.original_title<>'' THEN excluded.original_title_fold ELSE catalog_titles.original_title_fold END,`
+		derivedChange = `
+ OR (excluded.title<>'' AND catalog_titles.title_fold IS DISTINCT FROM excluded.title_fold)
+ OR (excluded.original_title<>'' AND catalog_titles.original_title_fold IS DISTINCT FROM excluded.original_title_fold)`
 	}
 	if showSort {
 		foldCols += ",episode_show_sort_title"
 		foldVals += ",?"
 		foldUpdate += "\n episode_show_sort_title=excluded.episode_show_sort_title,"
+		derivedChange += " OR catalog_titles.episode_show_sort_title IS DISTINCT FROM excluded.episode_show_sort_title"
 	}
 	return `
 INSERT INTO catalog_titles (key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
@@ -1563,11 +1570,12 @@ ON CONFLICT(key) DO UPDATE SET
  detail=CASE WHEN excluded.detail>catalog_titles.detail THEN excluded.detail ELSE catalog_titles.detail END,
  detail_at=CASE WHEN excluded.detail=1 THEN excluded.detail_at ELSE catalog_titles.detail_at END
  WHERE (` + materialTitleChangeSQL + ` OR
- (catalog_titles.added_at=0 AND excluded.browsable=1) OR
+ (catalog_titles.added_at=0 AND excluded.browsable=1 AND excluded.added_at<>0) OR
+ (catalog_titles.detail_at=0 AND excluded.detail=1 AND excluded.detail_at<>0) OR
  catalog_titles.content_rating<>(` + ratingPrecedence("content_rating") + `) OR
  catalog_titles.content_rating_rank<>(` + ratingPrecedence("content_rating_rank") + `) OR
  catalog_titles.content_rating_source<>(` + ratingPrecedence("content_rating_source") + `) OR
- catalog_titles.enforcement_rating<>(` + enforcementPrecedence() + `)) AND (catalog_titles.detail=0 OR excluded.detail=1 OR ?=0)`
+ catalog_titles.enforcement_rating<>(` + enforcementPrecedence() + `)` + derivedChange + `) AND (catalog_titles.detail=0 OR excluded.detail=1 OR ?=0)`
 }
 
 func upsertOne(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
@@ -1673,7 +1681,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	// unchanged. Keep this out of the UPSERT predicate: updating only this
 	// unindexed column avoids the content-column triggers and index churn.
 	// Summary writes never renew details, and the same timestamp writes nothing.
-	if o.detail {
+	if o.detail && !o.detailImport {
 		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET detail_at=? WHERE key=? AND detail_at<>?`, now, int64(t.Key), now); err != nil {
 			return fmt.Errorf("catalog: detail freshness %d: %w", t.Key, err)
 		}

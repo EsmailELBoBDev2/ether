@@ -57,15 +57,15 @@ DECLARE refs TEXT[]; allocated BIGINT;
 BEGIN
  IF NOT EXISTS (
   SELECT 1 FROM unnest(keys) AS k(key)
-  WHERE NOT EXISTS (SELECT 1 FROM frontend_compact_ids WHERE surface='xtream' AND kind='item' AND ref=k.key::text)
+  WHERE (SELECT i.id FROM frontend_compact_ids i WHERE surface='xtream' AND kind='item' AND ref=k.key::text) IS NULL
  ) THEN RETURN; END IF;
 
  -- Use the same counter lock as the frontend allocator. Recheck after
  -- taking the lock so concurrent allocations keep their existing IDs.
- PERFORM 1 FROM frontend_compact_id_counters WHERE surface='xtream' AND kind='item' FOR NO KEY UPDATE;
+ UPDATE frontend_compact_id_counters SET last_id=last_id WHERE surface='xtream' AND kind='item';
  SELECT array_agg(k.key::text ORDER BY k.position) INTO refs
  FROM unnest(keys) WITH ORDINALITY AS k(key,position)
- WHERE NOT EXISTS (SELECT 1 FROM frontend_compact_ids WHERE surface='xtream' AND kind='item' AND ref=k.key::text);
+ WHERE (SELECT i.id FROM frontend_compact_ids i WHERE surface='xtream' AND kind='item' AND ref=k.key::text) IS NULL;
  IF refs IS NULL THEN RETURN; END IF;
  UPDATE frontend_compact_id_counters SET last_id=last_id+cardinality(refs)
  WHERE surface='xtream' AND kind='item' AND last_id<=2147483647-cardinality(refs)

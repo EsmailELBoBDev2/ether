@@ -1144,33 +1144,30 @@ func (c *Catalog) hydratePersonCredits(ctx context.Context, client TMDB, pc pers
 		stampHydrated()
 	}
 	if len(links) > 0 || personIMDB != "" {
-		tx, err := c.db.BeginTx(ctx, nil)
-		if err != nil {
-			c.log.Warn("catalog: begin person credits", "person", personID, "err", err)
-		} else {
-			defer tx.Rollback() // after Commit this returns ErrTxDone, ignorable
-			var insertErr error
+		err := c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+			tx, err := c.db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
 			if personIMDB != "" {
-				_, insertErr = tx.ExecContext(ctx, `INSERT INTO catalog_people(person_tmdb,imdb) VALUES(?,?) ON CONFLICT(person_tmdb) DO UPDATE SET imdb=excluded.imdb`, personID, personIMDB)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_people(person_tmdb,imdb) VALUES(?,?) ON CONFLICT(person_tmdb) DO UPDATE SET imdb=excluded.imdb`, personID, personIMDB); err != nil {
+					return err
+				}
 			}
 			for _, l := range links {
-				if insertErr != nil {
-					break
-				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
 					int64(l.key), personID, personName, l.role, l.kind, l.ord, personThumb); err != nil {
-					insertErr = err
-					break
+					return err
 				}
 			}
-			if insertErr != nil {
-				c.log.Warn("catalog: insert person credits", "person", personID, "err", insertErr)
-			} else if err := tx.Commit(); err != nil {
-				c.log.Warn("catalog: commit person credits", "person", personID, "err", err)
-			} else {
-				c.writeGen.Add(1)
-				stampHydrated()
-			}
+			return tx.Commit()
+		})
+		if err != nil {
+			c.log.Warn("catalog: write person credits", "person", personID, "err", err)
+		} else {
+			c.writeGen.Add(1)
+			stampHydrated()
 		}
 	}
 }

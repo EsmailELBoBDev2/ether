@@ -99,14 +99,14 @@ export function ErrorPanel({
 }
 
 /** Inline banner for mutation errors, with validation field messages listed. */
-export function MutationError({ error }: { error: unknown }) {
+export function MutationError({ error, title }: { error: unknown; title?: string }) {
   const fields = error instanceof ApiError ? error.fields : undefined;
   useInlineConfigError(error, fields);
   if (!error) return null;
   return (
     <Alert variant="destructive" role="alert">
       <AlertTitle>
-        {fields?.length ? t("Please fix the highlighted fields") : t("Couldn't save")}
+        {fields?.length ? t("Please fix the highlighted fields") : (title ?? t("Couldn't save"))}
       </AlertTitle>
       <AlertDescription>
         {fields?.length ? <ConfigFieldList fields={fields} /> : errorMessage(error)}

@@ -496,7 +496,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		known[t] = true
 	}
 	rctx := context.WithValue(withRestoreDialect(ctx, d), restoreMigrationsKey{}, h.Migrations)
-	finish, err := beginRestoreHooks(rctx, tx)
+	finish, err := beginRestoreHooks(rctx, tx, move == nil)
 	if err != nil {
 		return err
 	}
@@ -620,6 +620,9 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 				return fmt.Errorf("verify %s: got %d rows, expected %d", table, actual, expected)
 			}
 		}
+	}
+	if move == nil {
+		WorkProgress(ctx, "restore_indexes", 0, 0)
 	}
 	if d == Postgres {
 		// The target was empty when the transaction began. Collect stats

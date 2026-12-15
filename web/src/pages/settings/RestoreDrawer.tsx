@@ -1,13 +1,5 @@
 import { copyText } from "../../components/CopyButton";
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Badge,
-  Button,
-  Spinner,
-  cn,
-} from "@braedonsaunders/appkit-ui";
+import { Alert, AlertDescription, AlertTitle, Badge, Button, cn } from "@braedonsaunders/appkit-ui";
 import {
   Archive,
   Boxes,
@@ -30,7 +22,12 @@ import {
   restartHow,
   useRestartPlan,
 } from "../../components/RestartDrawer";
-import { DoneHero, ServerProgress, useServerReconnect } from "../../components/ServerProgress";
+import {
+  DoneHero,
+  RestoreProgress,
+  ServerProgress,
+  useServerReconnect,
+} from "../../components/ServerProgress";
 import { ViewerImpact } from "../../components/ViewerImpact";
 import { t, tx } from "../../i18n";
 import { ApiError, errorMessage } from "../../lib/api";
@@ -126,6 +123,12 @@ export function RestoreDrawer({
   const plan = useRestartPlan(open);
   const [stage, setStage] = useState<Stage>({ name: "checking" });
   const [password, setPassword] = useState("");
+  const [upload, setUpload] = useState<number | null>(null);
+  const checking = useServerReconnect({
+    baseline: null,
+    enabled: open && stage.name === "checking",
+    stopWhenReady: false,
+  });
   const [waitForIdle, setWaitForIdle] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -139,23 +142,26 @@ export function RestoreDrawer({
   const check = async (src: RestoreSource, pw: string) => {
     setStage({ name: "checking" });
     setError(null);
+    setUpload(src.kind === "upload" ? 0 : null);
     try {
       const st =
         src.kind === "snapshot"
           ? await restoreApi.stageSnapshot(src.name)
           : src.kind === "upload"
-            ? await restoreApi.stageUpload(src.file, pw)
+            ? await restoreApi.stageUpload(src.file, pw, setUpload)
             : null;
       staged.current = st;
       setPassword("");
       setStage(st && !oneClick ? { name: "guided", staged: st } : { name: "confirm", staged: st });
     } catch (e) {
-      if (src.kind === "upload" && e instanceof ApiError && e.code === "bad_password") {
+      if (src.kind === "upload") {
         setStage({ name: "password" });
         setError(e);
         return;
       }
       setStage({ name: "failed", error: e });
+    } finally {
+      setUpload(null);
     }
   };
 
@@ -272,7 +278,7 @@ export function RestoreDrawer({
               {t("The password chosen when this backup was downloaded. Ether doesn't keep it.")}
             </p>
           </div>
-          <MutationError error={error} />
+          <MutationError error={error} title={t("This backup can't be restored")} />
         </form>
       );
       footer = (
@@ -288,16 +294,8 @@ export function RestoreDrawer({
       break;
     case "checking":
       body = (
-        <div className="grid min-h-64 place-items-center text-center" role="status">
-          <div className="space-y-3">
-            <Spinner size={24} label={t("Checking the backup")} />
-            <p className="text-sm font-medium text-fg">{t("Checking the backup…")}</p>
-            <p className="mx-auto max-w-xs text-sm text-fg-muted">
-              {t(
-                "Ether unlocks it, verifies every file's checksum and checks the database before anything changes.",
-              )}
-            </p>
-          </div>
+        <div className="grid min-h-64 items-center">
+          <RestoreProgress status={checking.status} upload={upload} />
         </div>
       );
       footer = (
@@ -319,8 +317,13 @@ export function RestoreDrawer({
         </Alert>
       );
       footer = (
-        <div className="flex w-full justify-end">
-          <Button onClick={close}>{t("Close")}</Button>
+        <div className="flex w-full justify-end gap-2">
+          <Button variant={source.kind === "snapshot" ? "outline" : "default"} onClick={close}>
+            {t("Close")}
+          </Button>
+          {source.kind === "snapshot" ? (
+            <Button onClick={() => void check(source, "")}>{t("Try again")}</Button>
+          ) : null}
         </div>
       );
       break;
@@ -401,7 +404,7 @@ export function RestoreDrawer({
             waitForIdle={waitForIdle}
             onWaitForIdle={setWaitForIdle}
           />
-          <MutationError error={error} />
+          <MutationError error={error} title={t("This backup can't be restored")} />
         </div>
       );
       footer = (

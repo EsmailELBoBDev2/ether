@@ -59,6 +59,18 @@ describe("reconnect state machine", () => {
     expect(stepState("restoring", s)).toBe("complete");
   });
 
+  it("keeps database restore phases on the restoring step", () => {
+    for (const phase of ["importing", "rebuilding", "checking_integrity"] as const) {
+      const s = run(reconnectInit(OLD, false, 0), {
+        type: "status",
+        status: status(phase, NEW),
+      });
+      expect(s.step).toBe("restoring");
+      expect(s.sawRestore).toBe(true);
+      expect(reconnectSteps("startup", s)).toEqual(["restoring", "starting", "done"]);
+    }
+  });
+
   it("knows the server came back even when the gap was never seen", () => {
     const s = run(reconnectInit(OLD, false, 0), { type: "status", status: status("ready", NEW) });
     expect(s.step).toBe("done");
@@ -206,6 +218,60 @@ describe("guided restore", () => {
     );
   });
 
+  it("lets failed snapshot checks retry and keeps upload choices on check failures", async () => {
+    let failSnapshot = true;
+    let failUpload = true;
+    renderApp("/maintenance/backups", { opsPace: 20 }, (fake) => {
+      const fetch = fake.fetch;
+      fake.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes("/adoption/backups/restore/snapshot/") && init?.method === "POST") {
+          if (failSnapshot) {
+            failSnapshot = false;
+            return Response.json(
+              { error: { code: "corrupt", message: "checksum mismatch" } },
+              { status: 400 },
+            );
+          }
+        }
+        if (url.endsWith("/adoption/backups/restore") && init?.method === "POST" && failUpload) {
+          failUpload = false;
+          return Response.json(
+            { error: { code: "invalid_request", message: "checksum mismatch" } },
+            { status: 400 },
+          );
+        }
+        return fetch(input, init);
+      };
+    });
+    const restore = await screen.findAllByRole("button", { name: /^Restore ether-/ });
+    fireEvent.click(restore[0]!);
+    const drawer = await screen.findByRole("dialog");
+    expect(await within(drawer).findByText("This backup can't be restored")).toBeInTheDocument();
+    expect(within(drawer).getByText("checksum mismatch")).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Try again" }));
+    expect(
+      await within(drawer).findByRole("button", { name: /Restore and restart/ }, LONG),
+    ).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Cancel" }));
+
+    const file = new File(["ETHERBK1-encrypted"], "ether-retry.etherbackup");
+    fireEvent.change(screen.getByLabelText("Choose backup file"), { target: { files: [file] } });
+    const uploadDrawer = await screen.findByRole("dialog");
+    fireEvent.change(await within(uploadDrawer).findByLabelText("Backup password"), {
+      target: { value: "correct horse battery" },
+    });
+    fireEvent.click(within(uploadDrawer).getByRole("button", { name: "Check backup" }));
+    expect(
+      await within(uploadDrawer).findByText("This backup can't be restored"),
+    ).toBeInTheDocument();
+    expect(within(uploadDrawer).getByLabelText("Backup password")).toHaveValue(
+      "correct horse battery",
+    );
+    fireEvent.click(within(uploadDrawer).getByRole("button", { name: "Check backup" }));
+    expect(await within(uploadDrawer).findByText("ether-retry.etherbackup")).toBeInTheDocument();
+  });
+
   it("guides a cluster node instead of restoring from one node", async () => {
     const { fake } = renderApp("/maintenance/backups", { cluster: true });
     const restore = await screen.findAllByRole("button", { name: /^Restore ether-/ });
@@ -221,6 +287,44 @@ describe("guided restore", () => {
 });
 
 describe("startup page", () => {
+  it("shows the backup check step and how much Ether has read", async () => {
+    let checking = false;
+    renderApp("/", { startup: "failed:database_corrupt" }, (fake) => {
+      const fetch = fake.fetch;
+      fake.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes("/startup/recovery/restore/snapshot/") && init?.method === "POST") {
+          checking = true;
+          return new Promise<Response>(() => {});
+        }
+        if (url.endsWith("/startup-status") && checking)
+          return Response.json(
+            status("failed", OLD, {
+              failure: { code: "database_corrupt", recoverable: true },
+              backupCheck: { completed: 2, total: 5 },
+            }),
+          );
+        return fetch(input, init);
+      };
+    });
+    fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "owner" } });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "correct horse battery" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: /Restore the backup from/ }))[0]!,
+    );
+    const confirm = await screen.findByRole("dialog", { name: "Restore this backup?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Restore and start" }));
+    expect(await screen.findByText("40%", {}, LONG)).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Checking the backup" })).toHaveAttribute(
+      "aria-valuenow",
+      "40",
+    );
+    expect(screen.getByText("Checking the backup", { exact: true })).toBeInTheDocument();
+  });
+
   it("shows a database update with its progress, then opens the console", async () => {
     renderApp("/", { startup: "migrating" });
     expect(

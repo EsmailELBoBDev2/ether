@@ -47,6 +47,11 @@ import (
 // keeping the replaced ones for undo. A cluster node only stages: its
 // shared database is restored through a guided procedure.
 func (s *Service) Handler() http.Handler {
+	return s.HandlerWithCheckProgress(nil, nil)
+}
+
+// HandlerWithCheckProgress exposes snapshot verification work to the startup tracker.
+func (s *Service) HandlerWithCheckProgress(check func(int64, int64), end func()) http.Handler {
 	m := &route.Mux{}
 	fail := func(w http.ResponseWriter, status int, code, msg string) {
 		w.Header().Set("Content-Type", "application/json")
@@ -240,7 +245,15 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		defer s.restoring.Unlock()
-		st, e := s.StageSnapshot(r.Context(), r.PathValue("name"))
+		ctx := r.Context()
+		if check != nil {
+			check(0, 0)
+			if end != nil {
+				defer end()
+			}
+			ctx = WithCheckProgress(ctx, check)
+		}
+		st, e := s.StageSnapshot(ctx, r.PathValue("name"))
 		var elsewhere errElsewhere
 		switch {
 		case errors.As(e, &elsewhere):

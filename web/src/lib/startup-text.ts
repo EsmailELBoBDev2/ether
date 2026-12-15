@@ -104,6 +104,8 @@ export function phaseText(s: StartupStatus, now = Date.now()): { title: string; 
             ? t("Applying update {step} of {steps}…", { step: s.step, steps: s.steps })
             : t("Applying updates…"),
       };
+    case "rebuilding":
+      return { title: t("Rebuilding indexes"), detail: t("Rebuilding indexes") };
     case "importing":
       return {
         title: t("Importing your data"),
@@ -195,6 +197,10 @@ export function failureText(s: StartupStatus): { title: string; body: string } {
 
 export function workTitle(task: string): string {
   switch (task) {
+    case "restore_read":
+      return t("Restoring the database");
+    case "restore_components":
+      return t("Finishing the database");
     case "cluster_prepare":
       return t("Preparing the PostgreSQL database…");
     case "cluster_copy":

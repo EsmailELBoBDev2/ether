@@ -1603,7 +1603,8 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.page(w, r, v, frontend.Page{Items: []frontend.Title{}}, q.Offset)
 		return
 	}
-	if unscopedLibraryRequest(r) && q.Recursive && len(q.Types) > 0 && len(q.UnservedTypes) == 0 &&
+	if unscopedLibraryRequest(r) && q.Recursive && q.StartAt == 0 && q.AdjacentTo == 0 &&
+		len(q.Types) > 0 && len(q.UnservedTypes) == 0 &&
 		!slices.ContainsFunc(q.Types, func(typ frontend.MediaType) bool {
 			return typ != frontend.TypeMovie && typ != frontend.TypeShow
 		}) {

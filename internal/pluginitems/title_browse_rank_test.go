@@ -71,7 +71,7 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 		t.Fatal(err)
 	}
 	unplayed := false
-	read := func(offset, total int, want ...core.RatingKey) int64 {
+	read := func(offset, total int, overlap bool, want ...core.RatingKey) int64 {
 		t.Helper()
 		req, stats := store.WithQueryStats(ctx)
 		rank, err := pluginsStore.TitleBrowseRank(req, BrowseQuery{
@@ -80,8 +80,12 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ranks := []core.TitleBrowseRank{rank}
+		if overlap {
+			ranks = append(ranks, rank)
+		}
 		page, err := c.BrowseTitleUnion(req, core.BrowseQuery{Sort: core.SortPopularity, Desc: true, Offset: offset, Limit: len(want)},
-			[]core.Filter{{Type: core.TypeMovie}}, rank, rank)
+			[]core.Filter{{Type: core.TypeMovie}}, ranks...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,11 +105,12 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 		return stats.Queries()
 	}
 	c.ClearTitleSnapshots()
-	small := read(0, 5, native, pluginKey(4))
+	small := read(0, 5, false, native, pluginKey(4))
 	insert(5, 1600)
 	c.ClearTitleSnapshots()
-	if large := read(0, 1600, native, pluginKey(1599)); large > small {
+	if large := read(0, 1600, false, native, pluginKey(1599)); large > small {
 		t.Fatalf("growing the plugin store increased SQL queries from %d to %d", small, large)
 	}
-	read(1598, 1600, pluginKey(2), pluginKey(1))
+	read(1598, 1600, false, pluginKey(2), pluginKey(1))
+	read(1598, 1600, true, pluginKey(2), pluginKey(1))
 }

@@ -238,9 +238,9 @@ func TestRestartAtWait(t *testing.T) {
 	if !got.RetryAt.Equal(saved.RetryAt) || got.ResumeRelease != "next" || got.Adds != 1 || !slices.Equal(got.Attempts, j.Attempts) {
 		t.Fatal(got)
 	}
-	got.Adds = 6
+	got.Adds = MaxAdds + 1
 	if _, err := s.UpdateJob(ctx, got); err == nil {
-		t.Fatal("sixth add")
+		t.Fatal("accepted an add beyond the cap")
 	}
 }
 
@@ -409,5 +409,24 @@ func TestSupersedeDatabaseTime(t *testing.T) {
 	old := must(s.Job(ctx, j.ID))
 	if old.UpdatedAt.Before(j.CreatedAt) || old.UpdatedAt.After(next.CreatedAt) {
 		t.Fatalf("cancellation %v outside job creation times %v to %v", old.UpdatedAt, j.CreatedAt, next.CreatedAt)
+	}
+}
+
+func TestTenAddBoundary(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	for n := 1; n <= 10; n++ {
+		j.Adds = n
+		saved, err := s.UpdateJob(ctx, j)
+		if err != nil {
+			t.Fatalf("add %d: %v", n, err)
+		}
+		j = saved
+	}
+	j.Adds = 11
+	if _, err := s.UpdateJob(ctx, j); err == nil || must(s.Job(ctx, j.ID)).Adds != 10 {
+		t.Fatal("eleventh add accepted")
 	}
 }

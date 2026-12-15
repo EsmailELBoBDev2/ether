@@ -141,6 +141,8 @@ func TestStateSweepInvariants(t *testing.T) {
 	}
 }
 
+var routeStatuses = []RouteStatus{RoutePresent, RouteCached, RoutePending, RouteGone}
+
 func fileRoutes() []FileRoute {
 	var routes []FileRoute
 	for _, status := range routeStatuses {

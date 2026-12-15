@@ -18,7 +18,7 @@ type Attempt struct {
 }
 
 // MaxAdds applies to one job for one title, including after a restart.
-const MaxAdds = 5
+const MaxAdds = 10
 
 // ReasonWaitingForSlot accompanies JobWaiting on a local capacity refusal.
 const ReasonWaitingForSlot = "waiting for a free slot"

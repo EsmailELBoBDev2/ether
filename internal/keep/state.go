@@ -77,8 +77,6 @@ const (
 	RouteGone    RouteStatus = "gone"    // absent from two complete reads: lost
 )
 
-var routeStatuses = []RouteStatus{RoutePresent, RouteCached, RoutePending, RouteGone}
-
 // JobOutcome is the latest word from the keep's job.
 type JobOutcome string
 

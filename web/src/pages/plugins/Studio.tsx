@@ -1,3 +1,4 @@
+import { SaveBar } from "../../components/SaveBar";
 import { AgentPanel, type AgentMessage } from "@braedonsaunders/appkit-ai/react";
 import { Badge, Button, Dialog, cn, toast } from "@braedonsaunders/appkit-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -880,7 +881,6 @@ function LiveWorkspace({
             onChange={(value) => {
               if (!saving && !discarding) setEdits((current) => ({ ...current, [file]: value }));
             }}
-            onSave={() => void save()}
           />
         </>
       ) : (
@@ -996,6 +996,16 @@ function LiveWorkspace({
           </section>
         </div>
       )}
+      <SaveBar
+        dirty={dirty}
+        saving={saving}
+        disabled={discarding || actionBusy || installBusy}
+        hidden={Boolean(installing)}
+        onSave={save}
+        onDiscard={() => setEdits({})}
+        saveLabel={t("Save and run")}
+        reserveSpace
+      />
       {installing ? (
         <Dialog
           open

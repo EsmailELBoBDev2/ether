@@ -2,7 +2,9 @@ const dirtySaveBars = new Set<string>();
 
 export function setSaveBarDirty(id: string): () => void {
   dirtySaveBars.add(id);
-  return () => { dirtySaveBars.delete(id); };
+  return () => {
+    dirtySaveBars.delete(id);
+  };
 }
 
 /**

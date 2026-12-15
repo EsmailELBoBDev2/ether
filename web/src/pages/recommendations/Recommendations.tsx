@@ -2801,18 +2801,32 @@ function PageEditor({
   const saveBar = (
     <SaveBar
       dirty={dirty}
-      hidden={selecting || childSetup || Boolean(drawer) || settingsOpen || childPickerOpen || Boolean(collectionPlacement)}
+      hidden={
+        selecting ||
+        childSetup ||
+        Boolean(drawer) ||
+        settingsOpen ||
+        childPickerOpen ||
+        Boolean(collectionPlacement)
+      }
       saving={saving}
       disabled={Boolean(incompleteAudience)}
       onSave={save}
       onDiscard={discard}
       message={changeMessage}
       reserveSpace
-      details={changeDetails && (
-        <ul tabIndex={0} className="mt-2 max-h-[min(10rem,30dvh)] list-disc overflow-y-auto overscroll-contain ps-5 text-xs">
-          {changeList.map((change, index) => <li key={index}>{change}</li>)}
-        </ul>
-      )}
+      details={
+        changeDetails && (
+          <ul
+            tabIndex={0}
+            className="mt-2 max-h-[min(10rem,30dvh)] list-disc overflow-y-auto overscroll-contain ps-5 text-xs"
+          >
+            {changeList.map((change, index) => (
+              <li key={index}>{change}</li>
+            ))}
+          </ul>
+        )
+      }
     />
   );
 

@@ -1,3 +1,4 @@
+import { SaveBar } from "../../components/SaveBar";
 import { CollectionItemDrawer } from "./CollectionItemDrawer";
 import type { TitleCard } from "../../lib/contract";
 import { ContentScopePicker, scopeForType } from "./ContentScope";
@@ -287,15 +288,6 @@ export default function CollectionEditor() {
       setSavedLocallyAt(null);
     }
   }, [debouncedDraft, baseline, dKey, hydration.rev, isNew, ready, userEdited]);
-
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
 
   const update = useCallback(
     (patch: Partial<CollectionSpec>, key?: string) => {
@@ -654,13 +646,19 @@ export default function CollectionEditor() {
     }));
   };
 
-  // Keyboard: undo/redo outside text fields, save anywhere.
+  // Keyboard: undo/redo outside text fields and save a new untouched draft.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
-      if (k === "s") {
+      if (
+        k === "s" &&
+        !dirty &&
+        isNew &&
+        !saving &&
+        !document.querySelector('[aria-modal="true"]')
+      ) {
         e.preventDefault();
         void save();
         return;
@@ -678,7 +676,7 @@ export default function CollectionEditor() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [history, save]);
+  }, [dirty, history, isNew, save, saving]);
 
   if (source.error) {
     return (
@@ -710,6 +708,11 @@ export default function CollectionEditor() {
       description: spec.description || draft.description,
     });
   };
+  const returnSaveLabel = fromTemplates
+    ? homeSlot
+      ? t("Save & back to Home Screens")
+      : t("Save & back to Templates")
+    : undefined;
   const showEdit = !summary && (wide || pane === "edit");
   const showPreview = wide || pane === "preview";
 
@@ -724,7 +727,6 @@ export default function CollectionEditor() {
             {spec.updates ? (
               <span className="text-xs text-fg-muted">{collectionStatus(spec)}</span>
             ) : null}
-            {dirty ? <Badge variant="warning">{t("Unsaved changes")}</Badge> : null}
           </span>
           <span className="ml-auto text-xs text-fg-subtle" aria-live="polite">
             {savedLocallyAt && dirty ? (
@@ -850,21 +852,11 @@ export default function CollectionEditor() {
                 />
               </>
             )}
-            <Button
-              size="sm"
-              className="h-9"
-              onClick={() => void save()}
-              disabled={saving || (!dirty && !isNew)}
-            >
-              <Save size={15} />{" "}
-              {saving
-                ? t("Saving…")
-                : fromTemplates
-                  ? homeSlot
-                    ? t("Save & back to Home Screens")
-                    : t("Save & back to Templates")
-                  : t("Save")}
-            </Button>
+            {isNew && !dirty ? (
+              <Button size="sm" className="h-9" onClick={() => void save()} disabled={saving}>
+                <Save size={15} /> {saving ? t("Saving…") : (returnSaveLabel ?? t("Save"))}
+              </Button>
+            ) : null}
             {summary && (!savedId || dirty) && (
               <Button
                 variant="outline"
@@ -1346,6 +1338,14 @@ export default function CollectionEditor() {
         ) : null}
       </div>
 
+      <SaveBar
+        dirty={dirty}
+        saving={saving}
+        onSave={save}
+        onDiscard={discardLocal}
+        saveLabel={returnSaveLabel}
+        reserveSpace
+      />
       {selectedItem ? (
         <CollectionItemDrawer
           key={selectedItem.key}

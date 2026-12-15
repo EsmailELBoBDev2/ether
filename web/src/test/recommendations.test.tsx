@@ -824,10 +824,10 @@ describe("Recommendations designer", () => {
       return home("everyone");
     };
     const save = async (fake: Awaited<ReturnType<typeof open>>["fake"]) => {
-      fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
       await screen.findByText("Saved. Home updated.", {}, WAIT);
       await waitFor(() => {
-        expect(screen.queryByRole("button", { name: /^Save$/ })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
         expect(lastPreview(fake).page).toBeUndefined();
       }, WAIT);
     };

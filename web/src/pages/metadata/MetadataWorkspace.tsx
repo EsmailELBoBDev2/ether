@@ -33,12 +33,14 @@ function MetadataWorkspaceBody({
   aside,
   main,
   actions,
+  bottom,
   fitPreview = false,
   fullWidth = false,
 }: {
   aside: ReactNode;
   main: ReactNode;
   actions?: ReactNode;
+  bottom?: ReactNode;
   fitPreview?: boolean;
   fullWidth?: boolean;
 }) {
@@ -49,6 +51,7 @@ function MetadataWorkspaceBody({
     <Workspace
       title={t("Metadata")}
       actions={actions}
+      bottom={bottom}
       tabs={
         <>
           <PageTabBar

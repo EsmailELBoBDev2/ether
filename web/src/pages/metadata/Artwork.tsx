@@ -405,6 +405,19 @@ export function ArtworkSettings() {
     <>
       <MetadataWorkspace
         fitPreview
+        bottom={
+          <SaveBar
+            reserveSpace
+            dirty={dirty}
+            saving={saving}
+            error={error}
+            onSave={save}
+            onDiscard={() => {
+              reset();
+              setError(null);
+            }}
+          />
+        }
         aside={
           <div className="metadata-artwork-controls">
             <Button
@@ -1241,17 +1254,6 @@ export function ArtworkSettings() {
         open={folderDrawerOpen}
         onClose={() => setFolderDrawerOpen(false)}
         onSaved={() => setNonce((n) => n + 1)}
-      />
-
-      <SaveBar
-        dirty={dirty}
-        saving={saving}
-        error={error}
-        onSave={save}
-        onDiscard={() => {
-          reset();
-          setError(null);
-        }}
       />
     </>
   );

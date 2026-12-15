@@ -29,6 +29,7 @@ export function Workspace({
   mainClassName,
   contentClassName,
   children,
+  bottom,
 }: {
   status?: ReactNode;
   tabs?: ReactNode;
@@ -51,6 +52,7 @@ export function Workspace({
   contentClassName?: string;
   /** Rendered instead of the split (loading, empty and error states). */
   children?: ReactNode;
+  bottom?: ReactNode;
 }) {
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   useFallbackDocumentTitle([title]);
@@ -103,6 +105,7 @@ export function Workspace({
               </div>
             ))
           )}
+          {bottom}
         </div>
         <div
           ref={setOverlay}

@@ -201,7 +201,8 @@ export function SaveBar(props: SaveBarProps) {
   const id = useId();
   const latest = useRef(props);
   latest.current = props;
-  const { dirty, saving, error, message, saveLabel, disabled, details, hidden, reserveSpace } = props;
+  const { dirty, saving, error, message, saveLabel, disabled, details, hidden, reserveSpace } =
+    props;
   useEffect(() => {
     if (!registry) return;
     registry.set(id, {
@@ -217,7 +218,19 @@ export function SaveBar(props: SaveBarProps) {
       onSave: () => latest.current.onSave(),
       onDiscard: () => latest.current.onDiscard(),
     });
-  }, [registry, id, dirty, saving, error, message, saveLabel, disabled, details, hidden, reserveSpace]);
+  }, [
+    registry,
+    id,
+    dirty,
+    saving,
+    error,
+    message,
+    saveLabel,
+    disabled,
+    details,
+    hidden,
+    reserveSpace,
+  ]);
   useEffect(() => () => registry?.set(id, null), [registry, id]);
   if (registry) return null;
   return <SaveBarView {...props} />;
@@ -249,10 +262,14 @@ function SaveBarView({
     if (!visible || !dirty) return;
     const handleSave = (event: KeyboardEvent) => {
       if (
-        event.defaultPrevented || event.altKey || event.shiftKey ||
-        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" ||
-        document.querySelector('[aria-modal="true"]')
-      ) return;
+        event.defaultPrevented ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== "s" ||
+        document.querySelector('[aria-modal="true"], [data-ui-overlay], #appkit-confirm-title')
+      )
+        return;
       event.preventDefault();
       if (!saving && !disabled && !event.repeat) void onSave();
     };
@@ -262,7 +279,8 @@ function SaveBarView({
   useEffect(() => {
     const element = bar.current;
     if (!visible || !reserveSpace || !element) return;
-    const measure = () => setSpace(window.innerHeight - element.getBoundingClientRect().top);
+    const measure = () =>
+      setSpace(element.offsetHeight + parseFloat(getComputedStyle(element).bottom));
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(element);
@@ -275,31 +293,33 @@ function SaveBarView({
   if (!visible) return null;
   return (
     <>
-    {reserveSpace ? <div aria-hidden="true" className="shrink-0" style={{ height: space }} /> : null}
-    <div
-      ref={bar}
-      role="region"
-      aria-label={t("Unsaved changes")}
-      className="fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg lg:bottom-5"
-    >
-      {error ? (
-        <div className="mb-3">
-          <MutationError error={error} />
-        </div>
+      {reserveSpace ? (
+        <div aria-hidden="true" className="shrink-0" style={{ height: space }} />
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-sm text-fg-muted">{dirty ? message : t("Changes not saved")}</div>
-        <div className="flex gap-2">
-          <Button variant="ghost" size="sm" onClick={onDiscard} disabled={!dirty || saving}>
-            <RotateCcw size={14} /> {t("Discard")}
-          </Button>
-          <Button size="sm" onClick={() => void onSave()} disabled={!dirty || saving || disabled}>
-            <Save size={14} /> {saving ? t("Saving…") : saveLabel}
-          </Button>
+      <div
+        ref={bar}
+        role="region"
+        aria-label={t("Unsaved changes")}
+        className="bulk-bar-enter fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg lg:bottom-5"
+      >
+        {error ? (
+          <div className="mb-3">
+            <MutationError error={error} />
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm text-fg-muted">{dirty ? message : t("Changes not saved")}</div>
+          <div className="flex gap-2">
+            <Button variant="ghost" size="sm" onClick={onDiscard} disabled={!dirty || saving}>
+              <RotateCcw size={14} /> {t("Discard")}
+            </Button>
+            <Button size="sm" onClick={() => void onSave()} disabled={!dirty || saving || disabled}>
+              <Save size={14} /> {saving ? t("Saving…") : saveLabel}
+            </Button>
+          </div>
         </div>
+        {details}
       </div>
-      {details}
-    </div>
     </>
   );
 }

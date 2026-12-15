@@ -86,7 +86,8 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			inst, err := mount(ctx, frontend.Host{
 				Identity: identity, Experience: exp, LibraryScanner: scan, Config: func() frontend.Settings { return name },
 				HostConfig: func() frontend.HostConfig {
-					cfg := frontend.HostConfig{SetupComplete: true}
+					// Protocol startup is complete even when the console setup flag is false.
+					cfg := frontend.HostConfig{}
 					cfg.Catalog.Language, cfg.Catalog.Region = "fr-CA", "ca"
 					return cfg
 				},
@@ -115,6 +116,15 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 				return w
 			}
 
+			if protocol == "jellyfin" {
+				info := call("GET", "/System/Info/Public", "", "", http.StatusOK)
+				var public struct{ StartupWizardCompleted bool }
+				if err := json.Unmarshal(info.Body.Bytes(), &public); err != nil || !public.StartupWizardCompleted {
+					t.Fatalf("public setup state: %v %s", err, info.Body.String())
+				}
+			}
+			call("POST", "/Notifications/Admin", token, `{"Name":"Test from Arr","Description":"Connection test"}`, http.StatusNoContent)
+			call("POST", "/Notifications/Admin", "member-grant", `{}`, http.StatusForbidden)
 			for _, path := range []string{"/System/Configuration", "/System/Configuration/public"} {
 				call("GET", path, "", "", http.StatusUnauthorized)
 				memberStatus := http.StatusOK

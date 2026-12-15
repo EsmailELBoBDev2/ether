@@ -5,13 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
@@ -52,6 +55,12 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 		VALUES(1,?,'Local Show/Season 01/episode.mkv','matched','episode',?,1,1)`, root.ID, int64(localKey)); err != nil {
 		t.Fatal(err)
 	}
+	for _, variant := range []string{`D:/TV`, `d:\TV\`} {
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,updated_at)
+			VALUES(?,?,?,'',1)`, row.ID, a.clusterNodeID(), variant); err != nil {
+			t.Fatal(err)
+		}
+	}
 	locations, err := a.Locations(ctx)
 	wantArr := []string{dir, `D:\TV`}
 	slices.Sort(wantArr)
@@ -63,6 +72,19 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 	if err != nil || len(paths) != 2 || paths[arrKey] != `D:\TV\Arr Show` || paths[localKey] != filepath.Join(dir, "Local Show") {
 		t.Fatalf("paths: %v, %v", paths, err)
 	}
+	// Assert the indexed folder expression can constrain all three lookup
+	// columns, rather than walking every snapshot row for the connection.
+	if store.DialectOf(a.db) == store.SQLite {
+		var id, parent, unused int
+		var plan string
+		err := a.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN SELECT arr_id FROM arr_titles WHERE source_id=? AND arr_url=?
+			AND `+catalog.ArrTitleFolderSQL(store.SQLite)+` IN (LOWER(CAST(? AS TEXT)),LOWER(CAST(? AS TEXT)))`,
+			source, row.URL, "D:/TV/Arr Show", "D:/TV").Scan(&id, &parent, &unused, &plan)
+		if err != nil || !strings.Contains(plan, "arr_titles_folder") || !strings.Contains(plan, "<expr>=?") {
+			t.Fatalf("Arr folder lookup plan: %q, %v", plan, err)
+		}
+	}
+
 	mappings := a.arrPathMappings(ctx, row)
 	for _, path := range []string{`d:\tv\ARR SHOW\Season 1\episode.mkv`, filepath.Join(dir, "Arr Show")} {
 		got, err := a.updatedArrIDs(ctx, source, row.URL, mappings, []string{path})

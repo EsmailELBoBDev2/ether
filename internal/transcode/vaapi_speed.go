@@ -556,9 +556,9 @@ func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU
 		// cannot sustain the headroom required to admit more work.
 		minimum = 1
 	}
-	// Contention estimates must not reverse the measured ordering unless
-	// the CPU is busy and the adjusted GPU rate can still sustain playback.
-	fasterGPU := (r.liveSDR || r.gpu >= r.cpu) && gpu > cpu && gpu >= minimum
+	// Prefer the measured ordering when both paths can keep up. A GPU
+	// that still meets the floor can carry playback when the CPU cannot.
+	fasterGPU := (r.liveSDR || r.gpu >= r.cpu || cpu < minimum) && gpu > cpu && gpu >= minimum
 	offload := !r.liveSDR && cpuBusy && gpu >= 1
 	switch {
 	case fasterGPU || offload:

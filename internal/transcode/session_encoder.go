@@ -485,6 +485,52 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 	return true
 }
 
+// Once the floor has buffered the next few cuts, give the original opening
+// rendition one chance to warm the same part of the timeline. The normal
+// request path can reclaim the sole encoder as soon as the floor needs it.
+func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
+	if s.adaptiveOpeningWarm || s.pendingStart || s.cur == nil || s.cur.track != track ||
+		delivered < s.startupSegment || delivered > s.startupSegment+3 || delivered < s.lastReq ||
+		s.pausedAt.Load() != 0 {
+		return
+	}
+	primed := s.rungTrack(s.primedOpeningRendition)
+	if !s.adaptiveFloorOpeningLocked(primed, track, s.startupSegment) ||
+		!s.adaptiveRungAdmittedLocked(primed) || !s.rungWithinAdaptiveCapLocked(primed) {
+		return
+	}
+	start, end := delivered+1, delivered+4
+	if end > s.total {
+		return
+	}
+	for n := start; n < end; n++ {
+		if !s.done[track][n] {
+			return
+		}
+	}
+	if s.done[primed][start] && s.done[primed][start+1] {
+		return
+	}
+	seq := s.runSeq
+	go func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
+			s.lastReq >= start || s.pausedAt.Load() != 0 {
+			return
+		}
+		s.adaptiveOpeningWarm = true
+		s.wantTrack = primed
+		if err := s.tryStartRunForLocked(start, false, "warm adaptive opening"); err == nil {
+			if s.cur != nil && s.cur.track == primed {
+				s.adaptiveOpeningWarmSeq = s.cur.seq
+			}
+		} else if s.runSeq == seq+1 && s.cur == nil {
+			s.wantTrack = track
+		}
+	}()
+}
+
 // PrimedOpeningRenditionID reports the selected rendition for the opening prime.
 func (s *Session) PrimedOpeningRenditionID() string {
 	s.mu.Lock()
@@ -847,6 +893,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				if toneMapQualityLift {
 					return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
 				}
+				if s.adaptiveHLS && !demand {
+					return err
+				}
 				return s.continuationErrorLocked(seg, err)
 			}
 			if s.continuation != spec.hardwareReservation {
@@ -881,6 +930,14 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if spec.Decision.EncodesVideo(s.info) && s.container == ContainerFMP4 &&
 		(len(s.gpuFailover.failed) != 0 || routeFor(spec.Accel) != routeFor(preferredHW.hw)) {
 		spec.InBandHeaders = true
+	}
+	// A capacity step clears the old rate settings. Fit the replacement
+	// encoder to the same advertised peak before constructing its arguments.
+	if spec.Decision.EncodesVideo(s.info) && spec.Decision.MaxHeight != rp.decision.MaxHeight {
+		adjusted := rp
+		adjusted.decision, adjusted.rate = spec.Decision, spec.Rate
+		s.boundHLSRateLocked(s.wantTrack, &adjusted)
+		spec.Rate = adjusted.rate
 	}
 	var dr *dashRun
 	if s.isDASH() {
@@ -1458,7 +1515,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			"gpu_wait_ms", hardwareWait.Milliseconds(), "launch_ms", (launchTime - hardwareWait).Milliseconds())
 	}
 	var qualityReason string
-	if r.track == 0 && spec.Decision.EncodesVideo(s.info) {
+	if spec.Decision.EncodesVideo(s.info) && (r.track == 0 || s.adaptiveHLS && autoQualityChanged(s.encoderQualityReason)) {
 		qualityReason = s.encoderQualityReason
 	}
 	if autoQualityChanged(spec.Decision.Reason) {
@@ -1521,7 +1578,9 @@ func (s *Session) chunkedLocked(d core.Decision) bool {
 	if s.liveInput || s.isDASH() || s.plan == nil || s.info.Video() == nil {
 		return false
 	}
-	return s.plan.shortOpening || s.plan.Keyframed() || d.VideoCopy || s.copyFallback || s.sourceLimitKbps > 0 || s.container == ContainerMatroska
+	// Adaptive encodes also use authored cuts on the steady grid. This
+	// keeps a restart from shifting the cut to the run's first-frame clock.
+	return s.adaptiveHLS && len(s.rungs) > 1 || s.plan.shortOpening || s.plan.Keyframed() || d.VideoCopy || s.copyFallback || s.sourceLimitKbps > 0 || s.container == ContainerMatroska
 }
 
 // stopRunLocked detaches the current run immediately. Process reaping happens

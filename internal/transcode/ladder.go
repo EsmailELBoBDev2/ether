@@ -333,6 +333,14 @@ func (s *Session) rungsLocked() []core.HLSRung {
 	for t, r := range s.rungs {
 		peak := s.rungPeakKbpsLocked(t)
 		video, videoPeak, codec, dr := qualityMetadata(s.info, r)
+		avg := r.avgKbps
+		if s.adaptiveHLS && !r.decision.VideoCopy && r.decision.EncodesVideo(s.info) {
+			rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, s.hlsPeakWindowLocked())
+			if rate.TargetKbps > 0 {
+				avg = rate.TargetKbps + decisionAudioKbps(s.info, r.decision)
+				video, videoPeak = rate.TargetKbps*1000, rate.MaxrateKbps*1000
+			}
+		}
 
 		frameRate := fr
 		if s.adaptiveHLS && r.decision.H264FrameRate > 0 {
@@ -345,7 +353,7 @@ func (s *Session) rungsLocked() []core.HLSRung {
 		out = append(out, core.HLSRung{
 			SupplementalCodecs: supplemental,
 			VideoCopy:          r.decision.VideoCopy, VideoBitrate: video, PeakVideoBitrate: videoPeak, Codec: codec, DynamicRange: dr,
-			ID: r.id, Bandwidth: peak * 1000, AverageBandwidth: r.avgKbps * 1000,
+			ID: r.id, Bandwidth: peak * 1000, AverageBandwidth: avg * 1000,
 			Width: r.width, Height: r.height, Codecs: r.codecs, OutputCodecs: s.outputCodecs[t], OutputAudioChannels: s.outputAudioChannels[t], FrameRate: frameRate,
 		})
 	}
@@ -421,6 +429,9 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	var lowestEncode core.HLSRung
 	for t, r := range rungs {
 		d := s.rungs[t].decision
+		if !s.adaptiveRungAdmittedLocked(t) {
+			continue
+		}
 		if r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
 			continue
 		}
@@ -525,6 +536,30 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 		}
 	}
 	return best
+}
+
+// Recheck the final mux decision against the same tone-map route used
+// by admission. Explicit quality variants may come from a separate plan.
+func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
+	r := s.rungs[t]
+	if t == 0 || r.decision.VideoCopy {
+		return true
+	}
+	ceiling := s.adaptiveAdmissionHeight
+	if base, ok := s.capacityDecisions[0]; ok {
+		_, h := decisionOutputSize(s.info.Video(), base)
+		ceiling = minPositive(ceiling, h)
+	}
+	if r.decision.ToneMap {
+		if s.decision.ToneMap {
+			ceiling = minPositive(ceiling, s.rungs[0].height)
+		}
+		if s.m != nil {
+			h, _ := toneMapHeightCap(s.hardware(), s.info, r.decision)
+			ceiling = minPositive(ceiling, h)
+		}
+	}
+	return ceiling <= 0 || r.height <= ceiling
 }
 
 func (s *Session) rungWithinAdaptiveCapLocked(t int) bool {

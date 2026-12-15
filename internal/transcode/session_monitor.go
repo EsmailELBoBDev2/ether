@@ -612,6 +612,9 @@ func (s *Session) progressedLocked(r *run) {
 	s.maybeGovernLocked()
 	s.chainOrHoldLocked(r)
 	s.throttleLocked()
+	if s.adaptiveHLS && s.cur == r && s.deliveredCount > 0 && s.deliveredTrack == r.track {
+		s.warmAdaptiveOpeningLocked(r.track, s.deliveredSeg)
+	}
 
 	s.broadcastLocked()
 }

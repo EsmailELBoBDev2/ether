@@ -229,11 +229,17 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		if exactSoftwareCodec(software) && graphFailure(software) == nil {
 			if speed := m.measuredEncodeSpeed(software, continuationCommand(software)); speed >= 1 {
 				software.hardwareSkipReason = fasterEncoderSelected
+				if reason == lowerQualityForCapacity {
+					software.hardwareSkipReason = keepSelectedQuality
+				}
 				software.qualityRejectedSpeed = rejectedSpeed
 				return root, software, ctx.Err()
 			}
 			if smaller {
 				if picked, err := m.autoSoftwareQuality(software, true); err == nil {
+					if picked.Decision.Reason == lowerQualityForCapacity {
+						picked.Decision.Reason = reason
+					}
 					return root, picked, ctx.Err()
 				}
 			}

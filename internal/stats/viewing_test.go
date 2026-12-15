@@ -567,6 +567,7 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 					p.Decision = core.DecisionDirectPlay
 					p.Experience.RequestedAt = now.Add(-time.Second)
 					p.Experience.Pictured, p.Experience.PicturedAt = true, now
+					p.Experience.StartupStalled = true
 					if step.kind == "stall" {
 						p.Experience.StartFailure = stall
 					}
@@ -620,7 +621,7 @@ func TestHistoryFailedStartRetryBoundary(t *testing.T) {
 		{"session errors form a burst and preserve the successful play's own time", playbackFailure, 30 * time.Second, false, true},
 		{"a code without text is a recorded cause", codeOnly, 30 * time.Second, false, true},
 		{"an unexplained stall can recover within the retry window", core.AttemptOutcome{}, 30 * time.Second, false, false},
-		{"an unexplained stall remains after the retry window", core.AttemptOutcome{}, 46 * time.Second, false, true},
+		{"an unexplained stall remains after the retry window", core.AttemptOutcome{}, 49 * time.Second, false, true},
 		{"a refusal leaves an unexplained stall's reason and end time intact", core.AttemptOutcome{}, 30 * time.Second, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -640,8 +641,9 @@ func TestHistoryFailedStartRetryBoundary(t *testing.T) {
 			first := play("first", start)
 			first.AttemptOutcome = tc.failure
 			first.Experience.Pictured = tc.failure.IsZero()
-			now = start.Add(time.Second)
-			first.Experience.PicturedAt = now
+			first.Experience.StartupStalled = first.Experience.Pictured
+			now = start.Add(3 * time.Second)
+			first.Experience.PicturedAt = start
 			if err := svc.Record(ctx, &first, true, tc.failure.Detail); err != nil {
 				t.Fatal(err)
 			}
@@ -800,6 +802,61 @@ func TestHistoryRecoversCancellationOnlyAfterPromptPlayback(t *testing.T) {
 				if !cancel.FailedStart || cancel.Error != core.AppStoppedWaiting || cancel.AttemptOutcome.State != core.AttemptCanceled {
 					t.Fatalf("cancellation row = %+v", cancel)
 				}
+			}
+		})
+	}
+}
+
+func TestStaticOpenReportsKeepSpecificAdmissionReason(t *testing.T) {
+	for _, refusalFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refusal-first-%t", refusalFirst), func(t *testing.T) {
+			ctx := t.Context()
+			start := time.Date(2026, 12, 10, 20, 27, 50, 0, time.UTC)
+			now := start
+			svc := New(store.OpenTest(t), Options{Now: func() time.Time { return now }})
+			t.Cleanup(func() { _ = svc.Close(context.Background()) })
+			bus := events.NewBus(events.BusOptions{Now: func() time.Time { return now }})
+			defer bus.Close()
+			sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventPlaybackSessionFailed}})
+			viewer := &core.User{ID: 7}
+			title := &core.Title{Key: core.MovieKey(61), Title: "Test film"}
+			play := &core.PlaySession{
+				ID: "static-open", UserID: viewer.ID, Key: title.Key, TitleName: title.Title, StartedAt: start,
+				Client:     core.ClientCaps{ClientID: "tv", Protocol: "jellyfin"},
+				Experience: &core.PlayExperience{Requested: true, RequestedAt: start},
+			}
+			if err := svc.Record(ctx, play, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			refuse := func() {
+				t.Helper()
+				bus.PublishPlaybackAttemptFailure(ctx, "admission", viewer, title.Key, title,
+					core.ClientCaps{ClientID: "tv"}, core.ErrNotAvailable, "", now)
+				select {
+				case ev := <-sub.C():
+					svc.ObservePlaybackFailure(ctx, ev)
+				default:
+					t.Fatal("admission failure did not publish")
+				}
+			}
+			if refusalFirst {
+				now = start.Add(100 * time.Millisecond)
+				refuse()
+				play.Experience.RequestedAt = start.Add(200 * time.Millisecond)
+			}
+			now = start.Add(300 * time.Millisecond)
+			play.AttemptOutcome = core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback"}
+			if err := svc.Record(ctx, play, true, "Playback failed"); err != nil {
+				t.Fatal(err)
+			}
+			if !refusalFirst {
+				now = start.Add(400 * time.Millisecond)
+				refuse()
+			}
+			rows, err := svc.History(ctx, start, start.Add(time.Second), viewer.ID, 10)
+			if err != nil || len(rows) != 1 || !rows[0].FailedStart ||
+				rows[0].AttemptOutcome.Code != "no_release" || rows[0].Error != "no release found yet" {
+				t.Fatalf("history = %+v, err = %v, want one no_release row", rows, err)
 			}
 		})
 	}

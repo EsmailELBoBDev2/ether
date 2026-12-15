@@ -75,8 +75,8 @@ func (r playSnapshot) historyPlay() Play {
 
 func (r playSnapshot) historyFailedStart() bool {
 	m, p := r.measure, r.p
-	return (m.startFailed != 0 && m.pictured == 0 ||
-		r.ended && m.played != 0 && r.channelID == "" && p.Origin != "Catch-up" && r.watchedMS == 0 && !r.completed) &&
+	return (m.startFailed != 0 ||
+		m.pictured == 0 && r.ended && m.played != 0 && r.channelID == "" && p.Origin != "Catch-up" && r.watchedMS == 0 && !r.completed) &&
 		!(p.BytesServed > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:"))
 }
 

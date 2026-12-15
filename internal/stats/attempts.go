@@ -23,7 +23,9 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 	if err != nil || failure.SessionID != "" || failure.PlayID != "" || failure.Viewer.ID == 0 {
 		return
 	}
+	outcome := events.PlaybackHistoryOutcome(failure.AttemptOutcome(), failure.ConsoleReason)
 	problem := clampTimelineText(cmp.Or(failure.ConsoleReason, failure.Reason, failure.Error))
+	problem = preferPlaybackCause(problem, clampTimelineText(outcome.Detail))
 	if problem == "" {
 		return
 	}
@@ -39,7 +41,7 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 			ClientID: failure.Client.ID, Device: failure.Client.Name, Product: failure.Client.Product,
 			Platform: failure.Client.Platform, Protocol: core.Protocol(failure.Client.Protocol),
 		},
-		AttemptOutcome: events.PlaybackHistoryOutcome(failure.AttemptOutcome(), failure.ConsoleReason),
+		AttemptOutcome: outcome,
 		StartedAt:      ev.OccurredAt.Add(-time.Duration(elapsed) * time.Millisecond), LastActive: ev.OccurredAt,
 		Experience: &core.PlayExperience{AttemptMS: &elapsed, StartFailure: problem},
 	}

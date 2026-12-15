@@ -39,6 +39,12 @@ CREATE INDEX stats_recovered_cancels_by_start ON stats_plays(started) WHERE reco
 		WHERE attempt_ms IS NULL AND pictured=1 AND ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up'
 		AND watched_ms=0 AND completed=0 AND NOT `+adapterDelivery+`
 		AND error='' AND (attempt_outcome='' OR attempt_outcome LIKE '%"state":"succeeded"%');`)
+	// Earlier versions inferred stalls from every pictured play with zero
+	// progress. Keep legacy stalls with recorded buffering evidence.
+	store.Register("stats", 38, `UPDATE stats_plays SET error='',start_failed=0,
+		attempt_outcome='{"state":"succeeded","stage":"playback"}'
+		WHERE error='`+stalledPictureReason+`' AND attempt_outcome LIKE '%"code":"`+stalledPictureCode+`"%'
+		AND buffer_ms<3000;`)
 	store.Register("stats", 35, `ALTER TABLE stats_plays ADD COLUMN transcode_node_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 1, `
 CREATE TABLE stats_plays (id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,username TEXT NOT NULL,title TEXT NOT NULL,platform TEXT NOT NULL,device TEXT NOT NULL,decision TEXT NOT NULL,started INTEGER NOT NULL,updated INTEGER NOT NULL,ended INTEGER NOT NULL DEFAULT 0,bytes INTEGER NOT NULL DEFAULT 0,watched_ms INTEGER NOT NULL DEFAULT 0,duration_ms INTEGER NOT NULL DEFAULT 0,completed INTEGER NOT NULL DEFAULT 0,failovers INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',timeline INTEGER NOT NULL DEFAULT 0,timeline_state TEXT NOT NULL DEFAULT '');
@@ -995,7 +1001,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 }
 
 // History includes delivered plays, failed starts, and terminal refusals.
-const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>''))`
+const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyIndexFailure + ` OR error<>''))`
 const historyRefused = `(attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')`
 const firstHistoryYear = 2000
 

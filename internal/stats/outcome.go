@@ -20,9 +20,12 @@ const (
 	// a failed start even when the client supplied no explicit refusal.
 	experienceFailedStart = "(" + failedStart + " OR (ended<>0 AND measured=1 AND played=1 AND pictured=0 AND NOT " + adapterDelivery + "))"
 
-	// The first picture can arrive before a title stalls. History still
-	// counts a measured title that ends without advancing as a failed start.
-	historyFailedStart = "(" + failedStart + " OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT " + adapterDelivery + "))"
+	// Existing History indexes use this predicate. Keep its shape stable;
+	// pictured rows already qualify by delivery.
+	historyIndexFailure = "(" + failedStart + " OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT " + adapterDelivery + "))"
+	// An unpictured attempt can fail without a reported reason. Once a
+	// picture appeared, History requires a recorded failure or stall.
+	historyFailedStart = "((start_failed=1 OR (pictured=0 AND ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0)) AND NOT " + adapterDelivery + ")"
 )
 
 // Match the audio-specific copy rule first. Legacy copy rows have no
@@ -74,7 +77,7 @@ func playbackCauseRank(reason string) int {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
 	case "":
 		return 0
-	case strings.ToLower(core.AppStoppedWaiting), "session stopped", "playback stopped", "context canceled":
+	case strings.ToLower(core.AppStoppedWaiting), "session stopped", "playback stopped", "context canceled", "playback failed", "playback failed; see server logs":
 		return 1
 	default:
 		return 2

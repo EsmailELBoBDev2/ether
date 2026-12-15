@@ -143,6 +143,7 @@ type viewingStart struct {
 	requested      bool
 	requestedAt    time.Time
 	pictured       bool
+	startupStalled bool
 	picturedAt     time.Time
 	startPaused    time.Duration
 	failure        string
@@ -185,6 +186,7 @@ func (s *viewingStart) observe(e *core.PlayExperience, outcome core.AttemptOutco
 	}
 	s.requested = s.requested || e.Requested
 	s.pictured = s.pictured || e.Pictured
+	s.startupStalled = s.startupStalled || e.StartupStalled || e.Buffering >= 3*time.Second
 	if !e.RequestedAt.IsZero() && (s.requestedAt.IsZero() || e.RequestedAt.Before(s.requestedAt)) {
 		s.requestedAt = e.RequestedAt
 	}
@@ -304,12 +306,12 @@ func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, 
 }
 
 type failedOpen struct {
-	id         string
-	begin, end time.Time
+	id                  string
+	started, begin, end time.Time
 }
 
 func failedOpenFrom(p core.PlaySession, begin, at time.Time) failedOpen {
-	return failedOpen{id: strings.TrimPrefix(p.ID, refusalRowPrefix), begin: cmp.Or(requestedAt(p), begin), end: at}
+	return failedOpen{id: strings.TrimPrefix(p.ID, refusalRowPrefix), started: begin, begin: cmp.Or(requestedAt(p), begin), end: at}
 }
 
 // The viewing key already identifies the viewer, device and title. Match
@@ -319,7 +321,7 @@ func (f failedOpen) matches(other failedOpen) bool {
 	if f.id == "" {
 		return false
 	}
-	return f.id == other.id ||
+	return f.id == other.id || f.started.Unix() == other.started.Unix() || f.begin.Unix() == other.begin.Unix() ||
 		(!f.begin.After(other.end) && !other.begin.After(f.end) &&
 			other.begin.Before(f.begin.Add(refusalWindow)) && f.begin.Before(other.begin.Add(refusalWindow)))
 }
@@ -335,6 +337,29 @@ func (v *viewing) endedPart(id string) bool {
 		}
 	}
 	return false
+}
+
+// Find the other report even if one surface used a different protocol label
+// for the same device. Keep protocol in ordinary playback and retry keys.
+func (vs *viewings) matchingFailedViewing(key viewingKey, open failedOpen) *viewing {
+	matches := func(v *viewing) bool {
+		return v != nil && !v.start.pictured && !v.advancedPlayback() && v.lastFailedOpen.matches(open)
+	}
+	if v := vs.byKey[key]; matches(v) {
+		return v
+	}
+	if key.client == "" || key.user == 0 {
+		return nil
+	}
+	key.protocol = ""
+	var best *viewing
+	for k, v := range vs.byKey {
+		k.protocol = ""
+		if k == key && matches(v) && (best == nil || v.lastFailedOpen.end.After(best.lastFailedOpen.end)) {
+			best = v
+		}
+	}
+	return best
 }
 
 // liveViewing snapshots a live session's coalesced row and totals without
@@ -469,14 +494,26 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		r.cancellation = cancel.recoverCancel
 		return r, cancel.row, nil, true
 	}
+	open := failedOpenFrom(p, begin, at)
+	var matchingRefusal *viewing
+	if !refusal && failedBeforePlayback(p, ended, problem) && (v == nil || !v.written) {
+		matchingRefusal = vs.matchingFailedViewing(rk, open)
+		if v != nil && matchingRefusal != nil {
+			// A prepared session may be bound before either failure report.
+			// Its unread row can still adopt the already-recorded refusal.
+			v.row, v.started = matchingRefusal.row, matchingRefusal.started
+			v.start.noteFailure(matchingRefusal.start.failure, matchingRefusal.start.failureOutcome)
+			vs.forget(matchingRefusal)
+		}
+	}
 	if v == nil {
 		cur := vs.byKey[k]
 		burst := vs.byKey[rk]
 		if refusal {
 			// A session failure and an admission refusal can describe the
 			// same failed start. Enrich that row if playback never began.
-			if cur != nil && cur.latest.measure.startFailed == 1 && !cur.start.pictured && !cur.advancedPlayback() &&
-				cur.lastFailedOpen.matches(failedOpenFrom(p, begin, at)) {
+			if matched := vs.matchingFailedViewing(k, open); matched != nil && matched.latest.measure.startFailed == 1 {
+				cur := matched
 				if !cur.start.noteFailure(problem, p.AttemptOutcome) {
 					return playSnapshot{}, cur.row, nil, false
 				}
@@ -505,9 +542,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		if cancel != nil && (boundary == nil || cancel.started.After(boundary.started)) {
 			boundary = cancel
 		}
-		matchingRefusal := burst != nil && failedBeforePlayback(p, ended, problem) &&
-			burst.lastFailedOpen.matches(failedOpenFrom(p, begin, at))
-		if !matchingRefusal && continuesViewing(cur, boundary, p, begin, ended, problem) {
+		if matchingRefusal == nil && continuesViewing(cur, boundary, p, begin, ended, problem) {
 			if !ended && !failedBeforePlayback(p, ended, problem) &&
 				((cur.start.hasFailureCause() && !cur.advancedPlayback()) ||
 					(!sessionStartedPlayback(p) && (cur.advancedPlayback() || p.BytesServed == 0))) {
@@ -524,9 +559,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 			var start viewingStart
 			// A refusal can arrive before its matching failed session.
 			// Only a failed start may adopt the refusal's row.
-			if matchingRefusal {
-				rowID, started, start = burst.row, burst.started, burst.start
-				vs.forget(burst)
+			if matchingRefusal != nil {
+				rowID, started, start = matchingRefusal.row, matchingRefusal.started, matchingRefusal.start
+				vs.forget(matchingRefusal)
 			}
 			v = &viewing{row: rowID, k: k, started: started, last: at, start: start, live: map[string]viewingPart{}}
 			// Superseded live parts remain bound by session ID until they stop.
@@ -667,7 +702,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	if r.problem == "" && !(v.latest.measure.startFailed == 1 && advanced) {
 		r.problem = v.latest.problem
 	}
-	stalledPicture := r.measure.pictured != 0 && r.measure.played != 0 && r.ended && !advanced &&
+	stalledPicture := v.start.startupStalled && r.measure.pictured != 0 && r.measure.played != 0 && r.ended && !advanced &&
 		!isLive && row.Origin != "Catch-up" && !adapterDelivered
 	if !advanced && !v.start.hasFailureCause() &&
 		(r.problem == stalledPictureReason || (stalledPicture && r.problem == "")) {

@@ -550,6 +550,8 @@ type PlayExperience struct {
 	StartPaused time.Duration `json:"startPaused,omitempty"`
 	// StartFailure is the reported reason an attempt failed before its first picture.
 	StartFailure string `json:"startFailure,omitempty"`
+	// StartupStalled records playing reports that stayed at the starting position.
+	StartupStalled bool `json:"startupStalled,omitempty"`
 	// BufferEvents counts mid-play stalls after the first picture; Buffering
 	// is their total length (startup excluded).
 	BufferEvents int           `json:"bufferEvents"`

@@ -617,7 +617,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		return errInputExhausted
 	}
 	if !s.liveInput && s.segFailures[seg] >= maxSegmentFailures {
-		s.inputFailed = true
+		if warm == nil {
+			s.inputFailed = true
+		}
 		return errSegmentExhausted
 	}
 
@@ -721,7 +723,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// moved past it. An earlier start (a seek back, another rung) has
 	// media ahead of it; moving it to the hole would replay the empty
 	// run and trip the cap for a segment that exists.
-	if s.emptyRuns > 0 && s.emptyAt >= 0 && seg == s.emptyAt {
+	if warm == nil && s.emptyRuns > 0 && s.emptyAt >= 0 && seg == s.emptyAt {
 		s.log.Info("skipping restart at empty segment", "segment", seg, "advance", s.emptyAt+1, "emptyRestarts", s.emptyRuns)
 		seg = s.emptyAt + 1
 	}
@@ -826,10 +828,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.LowLatencyHEVC = s.coldSourceOpening && rung.height > 0 && rung.height <= 480
 	}
 	// Live reconnects continue under the init produced by the first run.
-	if !s.liveInput {
-		s.normalizeNegativeDTS = false
+	if warm == nil {
+		if !s.liveInput {
+			s.normalizeNegativeDTS = false
+		}
+		s.silenceAudio = false
 	}
-	s.silenceAudio = false
 	if s.softSubtitleStream != nil && s.softSubtitleInputIndex >= 0 {
 		spec.SoftSubtitleIndex = s.softSubtitleInputIndex
 		var pathErr error
@@ -1496,6 +1500,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.proc = proc
 		r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
 		warm.run = r
+		s.log.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg)
 		s.watchers.Add(1)
 		go s.watch(r, stderr)
 		s.broadcastLocked()

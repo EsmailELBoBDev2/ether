@@ -125,13 +125,26 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	} else {
 		sample.ladderSlow = 0
 	}
-	previous := s.ladderSpeeds[r.track]
-	if speed >= ladderAdmissionSpeed || sample.ladderSlow >= 2 || previous >= ladderWithdrawalSpeed && speed >= ladderWithdrawalSpeed {
+	previous, sampled := s.ladderSpeeds[r.track]
+	if !sampled {
+		rung := r.track
+		if s.isDASH() {
+			rung = rungForDashTrack(r.track)
+		}
+		if rung >= 0 && rung < len(s.rungs) && s.ladderSpeedAdmittedLocked(rung) {
+			previous = ladderAdmissionSpeed
+		}
+	}
+	if speed >= ladderAdmissionSpeed || sample.ladderSlow >= 2 || previous >= ladderWithdrawalSpeed {
 		if s.ladderSpeeds == nil {
 			s.ladderSpeeds = make(map[int]float64)
 		}
-		s.ladderSpeeds[r.track] = speed
-		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (speed >= ladderWithdrawalSpeed) {
+		if speed >= ladderWithdrawalSpeed || sample.ladderSlow >= 2 {
+			s.ladderSpeeds[r.track] = speed
+		} else {
+			s.ladderSpeeds[r.track] = previous
+		}
+		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (s.ladderSpeeds[r.track] >= ladderWithdrawalSpeed) {
 			s.dash.mpd = nil
 		}
 	}

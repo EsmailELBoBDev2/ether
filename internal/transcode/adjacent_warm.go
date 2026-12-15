@@ -49,6 +49,7 @@ func (s *Session) maybeWarmAdjacentLocked() {
 		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
 		r == nil || r.finished || r.stopped || r.rtx || !r.spec.Decision.EncodesVideo(s.info) ||
 		s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.inputFailed ||
+		s.failedInputDrain != nil || s.headerRecovering || s.retryRecovering || s.skipProbing ||
 		s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil || s.adjacentWarm != nil ||
 		s.deliveredTrack != r.track || s.deliveredCount < 2 || s.deliveredSeg < s.lastReq-1 ||
 		s.playbackReportedAt.IsZero() {
@@ -148,7 +149,8 @@ func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm,
 	defer release()
 	s.mu.Lock()
 	if s.adjacentWarm != warm || ctx.Err() != nil || s.closed || s.cur == nil || s.cur.track != warm.from ||
-		s.wantTrack != warm.from || s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil {
+		s.wantTrack != warm.from || s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() ||
+		s.handoff != nil || s.failedInputDrain != nil || s.headerRecovering || s.retryRecovering || s.skipProbing {
 		if s.adjacentWarm == warm {
 			s.cancelAdjacentWarmLocked()
 		}
@@ -161,7 +163,7 @@ func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm,
 	if warm.planning {
 		s.wantTrack = warm.from
 	}
-	if err != nil {
+	if err != nil || warm.run == nil {
 		if s.adjacentWarm == warm {
 			s.cancelAdjacentWarmLocked()
 		}
@@ -219,6 +221,7 @@ func (s *Session) claimAdjacentWarmLocked(track, segment int) (pending bool) {
 	s.cur, s.wantTrack, s.resumeAt = warm.run, track, -1
 	s.deliveredCount = 0
 	s.endSeg = -1
+	s.log.Debug("using warmed rendition", "track", track, "segment", segment)
 	warm.cancel()
 	s.broadcastLocked()
 	return false

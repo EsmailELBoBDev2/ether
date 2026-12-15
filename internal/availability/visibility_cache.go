@@ -105,10 +105,18 @@ func (s *Service) InvalidateTitleMatches() { s.gateChanged() }
 // PublishedVisibilityGeneration tracks changes to the gate consumed by indexed
 // client pages. Legacy databases still use the observation-based matcher.
 func (s *Service) PublishedVisibilityGeneration() uint64 {
-	if s.hasGateTable {
-		return s.gateRev.Load()
+	if !s.hasGateTable {
+		return s.VisibilityGeneration()
 	}
-	return s.VisibilityGeneration()
+	s.visibilityMu.Lock()
+	defer s.visibilityMu.Unlock()
+	// During seeding, indexed reads can still use provisional observations.
+	for _, seed := range s.gateSeeds {
+		if !seed.complete {
+			return s.visibilityRevision<<1 | 1
+		}
+	}
+	return s.gateRev.Load() << 1
 }
 
 // FilterDiscoveryCurrent bypasses node-local visibility and resolver memos for

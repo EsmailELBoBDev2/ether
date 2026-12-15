@@ -151,3 +151,29 @@ func (e *Expiry) Depend(checks Checks) {
 		e.mu.Unlock()
 	}
 }
+
+// Fork isolates a retained row's dependencies from the sibling rows.
+func Fork(ctx context.Context) (context.Context, *Expiry, func()) {
+	parent := From(ctx)
+	var probe func(context.Context) (time.Time, error)
+	if parent != nil {
+		probe = parent.probe
+		if probe != nil {
+			probe = parent.fallbackBoundary
+		}
+	}
+	ctx, child := Track(ctx, probe)
+	return ctx, child, func() {
+		if parent == nil {
+			return
+		}
+		child.mu.Lock()
+		defer child.mu.Unlock()
+		parent.Limit(child.until)
+		parent.mu.Lock()
+		defer parent.mu.Unlock()
+		parent.checks = append(parent.checks, child.checks...)
+		parent.scoped = parent.scoped || child.scoped
+		parent.needsFallback = parent.needsFallback || child.needsFallback
+	}
+}

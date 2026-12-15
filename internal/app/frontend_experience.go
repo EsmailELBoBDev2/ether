@@ -891,10 +891,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.personalize.LayoutVersion()
 	}, recommendationGen: a.recommendationRevision, now: a.fixtureClock(), rowConfigGen: a.cfg.Generation, liveHomeRevision: func(ctx context.Context, viewer *core.User) string {
-		if a.livetv == nil || !a.cfg.Read().LiveTV.AppsOffered() {
-			return ""
+		rev := a.availabilityHomeRowsRevision(ctx, viewer)
+		if a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
+			rev += "." + a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, string(protocol)), viewer)
 		}
-		return a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, string(protocol)), viewer)
+		return rev
 	}, rowGen: func() uint64 {
 		if stepAside == nil {
 			return 0

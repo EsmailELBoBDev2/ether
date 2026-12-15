@@ -79,6 +79,7 @@ func (c *Catalog) RecordPlayableEpisodes(ctx context.Context, keys []core.Rating
 	defer tx.Rollback()
 
 	const batch = 500
+	var changed int64
 	for chunk := range store.Chunks(targets, batch) {
 		var sb strings.Builder
 		sb.Grow(64 + len(chunk)*6)
@@ -98,15 +99,23 @@ func (c *Catalog) RecordPlayableEpisodes(ctx context.Context, keys []core.Rating
 			return err
 		}
 		// The evidence row supplies a known release date, including Unix zero.
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release e WHERE e.key=catalog_titles.key),release_epoch=CASE WHEN (SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key)=0 THEN 1 ELSE 0 END,browsable=1 WHERE key IN (`+placeholders(len(chunk))+`) AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.release_known=0 OR e.earliest_ts<catalog_titles.released_ts))`, updateArgs...); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release e WHERE e.key=catalog_titles.key),release_epoch=CASE WHEN (SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key)=0 THEN 1 ELSE 0 END,browsable=1 WHERE key IN (`+placeholders(len(chunk))+`) AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.release_known=0 OR e.earliest_ts<catalog_titles.released_ts))`, updateArgs...)
+		if err != nil {
 			return err
 		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		changed += n
 	}
 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	c.writeGen.Add(1)
+	if changed > 0 {
+		c.writeGen.Add(1)
+	}
 	return nil
 }
 

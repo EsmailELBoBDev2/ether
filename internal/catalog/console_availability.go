@@ -147,9 +147,20 @@ func (c *Catalog) RecordConsoleReleaseEvidence(ctx context.Context, key core.Rat
 }
 
 func (c *Catalog) InvalidateConsoleReleaseEvidence(ctx context.Context, id string) {
-	_, _ = c.db.ExecContext(ctx, `DELETE FROM catalog_release_audio_langs WHERE release_id=?`, id)
-	_, _ = c.db.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE release_id=?`, id)
-	c.evidenceGen.Add(1)
+	tx, finish, err := store.BeginJoinedTx(ctx, c.db)
+	if err != nil {
+		return
+	}
+	defer finish()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_release_audio_langs WHERE release_id=?`, id); err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE release_id=?`, id); err != nil {
+		return
+	}
+	if tx.Commit() == nil {
+		c.evidenceGen.Add(1)
+	}
 }
 
 func (c *Catalog) consoleAvailabilityConditions(f core.Filter) ([]string, []any) {

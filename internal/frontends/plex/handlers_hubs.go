@@ -361,7 +361,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		// A count-limited source must be reopened at continuation time. Saving
 		// its first window as a generation would make it look like the whole row.
 		if generation == "" && !h.More {
-			selected, generation = s.shelfSnapshot(ctx, pr, h, hc, func() ([]frontend.Title, []model.Metadata) {
+			selected, generation = s.shelfSnapshot(ctx, pr, h, hc, func(ctx context.Context) ([]frontend.Title, []model.Metadata) {
 				// Snapshot membership before decorating the visible page.
 				sourceItems := build()
 				memberCtx := withStoredPolicy(ctx)

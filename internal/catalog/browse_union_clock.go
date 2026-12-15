@@ -71,9 +71,8 @@ func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
 }
 
 // Track the next stored date that could change membership or ordering.
-// Evidence publications, policy edits and library writes use the ordinary
-// revision stamp. A scope with no pending dates has no clock expiration.
-func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) (titleUnionClock, error) {
+// Release check deadlines are tracked separately by the evidence dependency.
+func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) titleUnionClock {
 	ts := now.Unix()
 	clock := titleUnionClock{at: ts}
 	var hasMovies, hasShows bool
@@ -129,10 +128,10 @@ func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cf
 				"AND EXISTS (SELECT 1 FROM ("+native.MembershipSQL+") visible WHERE visible.rating_key="+source.key+" LIMIT 1 OFFSET 0)", bind...)
 		}
 	}
-	return clock, nil
+	return clock
 }
 
-func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Filter, cfg config.Catalog, now int64) error {
+func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Filter, cfg config.Catalog, scopeAt, now int64) error {
 	if f.Playable == "no" || f.DebridCached == "no" {
 		return nil
 	}
@@ -149,7 +148,7 @@ func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Fi
 	scope := f
 	scope.Playable, scope.DebridCached = "", ""
 	scope.Qualities, scope.EvidenceResolutions, scope.EvidenceHDR, scope.EvidenceAudioLanguages = nil, nil, nil, nil
-	where, args, err := c.browseWhereTier(scope, false, browseAllTiers, cfg, now)
+	where, args, err := c.browseWhereTier(scope, false, browseAllTiers, cfg, scopeAt)
 	if err != nil {
 		return err
 	}

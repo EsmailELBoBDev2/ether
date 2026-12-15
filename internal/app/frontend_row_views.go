@@ -77,14 +77,18 @@ func (a *App) velaHomeRowsRevision(ctx context.Context, viewer *core.User) strin
 }
 
 func (a *App) homeRowsRevision(ctx context.Context, viewer *core.User, protocol core.Protocol) string {
-	rev := ""
-	if a.availability != nil {
-		rev = a.availability.HomeRowsRevision(ctx, a.homeAvailabilityWindows(ctx, viewer))
-	}
+	rev := a.availabilityHomeRowsRevision(ctx, viewer)
 	if protocol == "vela" && a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
 		rev += "." + a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, "vela"), viewer)
 	}
 	return rev
+}
+
+func (a *App) availabilityHomeRowsRevision(ctx context.Context, viewer *core.User) string {
+	if a.availability == nil {
+		return ""
+	}
+	return a.availability.HomeRowsRevision(ctx, a.homeAvailabilityWindows(ctx, viewer))
 }
 
 type rowViewCollectionSource = experience.RowViewCollectionSource

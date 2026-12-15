@@ -582,6 +582,13 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	}
 	uncacheable := c.storedBrowseUncacheable(show)
 	ckey := "stored-episodes:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(show) || otherBrowseEvidence(show) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return 0, err
+		}
+		ckey += evidence
+	}
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
@@ -697,6 +704,13 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	uncacheable := c.storedBrowseUncacheable(q.Filter) || len(q.SortTerms) != 0
 	ckey := "ep:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return core.Page{}, err
+		}
+		ckey += evidence
+	}
 	published := core.PublishedAvailability(ctx)
 	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|published:%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, published)
 	if q.ListDisplayFacts {
@@ -1148,6 +1162,13 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 	scoped := storedShowScoped(show)
 	uncacheable := show.Group != nil || c.storedBrowseUncacheable(show)
 	ckey := "stored-seasons:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(show) || otherBrowseEvidence(show) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return 0, err
+		}
+		ckey += evidence
+	}
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
@@ -1237,6 +1258,13 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	cacheable := q.Filter.Group == nil && !c.storedBrowseUncacheable(q.Filter) && len(q.SortTerms) == 0
 	ckey := "sn:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return core.Page{}, err
+		}
+		ckey += evidence
+	}
 	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal)
 	cursorPrefix := fmt.Sprintf("cursor:%s|%s|%v|%v|", ckey, q.Sort, q.Desc, q.SecondarySorts)
 

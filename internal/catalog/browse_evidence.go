@@ -58,27 +58,10 @@ func (c *Catalog) browseEvidenceRevision(ctx context.Context, f core.Filter, now
 	if !directBrowseEvidence(f) && !otherBrowseEvidence(f) {
 		return "", nil
 	}
-	if otherBrowseEvidence(f) {
-		gen := c.evidenceGen.Load()
-		if expiry != nil {
-			expiry.Depend(responseexpiry.Checks{func(context.Context) bool { return c.evidenceGen.Load() == gen }})
-			// Nested and projected selectors can read evidence on child keys.
-			policy := c.evidencePolicy()
-			var boundaries titleUnionBoundaries
-			boundaries.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND verified_until>?", policy, now)
-			boundaries.add("SELECT MIN(cache_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND cache_until>?", policy, now)
-			until, err := c.readBrowseBoundaries(ctx, boundaries)
-			if err != nil {
-				return "", err
-			}
-			noteTitleUnionExpiry(ctx, until)
-			return fmt.Sprintf("|evidence:%d:%d", gen, until), nil
-		}
-		return "|evidence:" + strconv.FormatUint(gen, 10), nil
-	}
-
+	complex := otherBrowseEvidence(f)
 	config := c.config()
-	key := fmt.Sprintf("%d|%+v|%s", c.ContentGeneration(), config, c.titleUnionFilterKey(f, now))
+	content, policy := c.ContentGeneration(), c.evidencePolicy()
+	key := fmt.Sprintf("%d|%d|%+v|%s", content, now, config, c.titleUnionFilterKey(f, now))
 	c.cacheMu.Lock()
 	if c.browseEvidence == nil {
 		c.browseEvidence = lru.New(lru.Options[string, *browseEvidenceScope]{MaxEntries: 512})
@@ -97,7 +80,14 @@ func (c *Catalog) browseEvidenceRevision(ctx context.Context, f core.Filter, now
 		if scope.digest != "" && scope.generation == gen && scope.at <= at && (scope.until == 0 || at < scope.until) {
 			return scope.digest, nil
 		}
-		digest, until, err := c.readEvidenceMembership(ctx, f, at)
+		var digest string
+		var until int64
+		var err error
+		if complex {
+			digest, until, err = c.readComplexEvidenceMembership(ctx, f, now, at)
+		} else {
+			digest, until, err = c.readEvidenceMembership(ctx, f, now, at)
+		}
 		if err == nil {
 			scope.generation, scope.at, scope.until, scope.digest = gen, at, until, digest
 		}
@@ -109,6 +99,9 @@ func (c *Catalog) browseEvidenceRevision(ctx context.Context, f core.Filter, now
 		return "", err
 	}
 	expiry.Depend(responseexpiry.Checks{func(ctx context.Context) bool {
+		if c.ContentGeneration() != content || c.evidencePolicy() != policy {
+			return false
+		}
 		current, err := read(ctx, c.now().Unix())
 		return err == nil && current == digest
 	}})
@@ -118,7 +111,7 @@ func (c *Catalog) browseEvidenceRevision(ctx context.Context, f core.Filter, now
 // Only keys with active evidence can differ from the same predicate with
 // no evidence at all. Hash those exceptions in key order. This also handles
 // unknown filters without reading the usually large set of unverified titles.
-func (c *Catalog) readEvidenceMembership(ctx context.Context, f core.Filter, now int64) (string, int64, error) {
+func (c *Catalog) readEvidenceMembership(ctx context.Context, f core.Filter, scopeAt, now int64) (string, int64, error) {
 	policy := c.evidencePolicy()
 	active, activeArgs := consoleAvailabilityConditionsAt(f, policy, now)
 	absent, absentArgs := consoleAvailabilityConditionsAt(f, policy, math.MaxInt64)
@@ -126,12 +119,12 @@ func (c *Catalog) readEvidenceMembership(ctx context.Context, f core.Filter, now
 	scope.Playable, scope.DebridCached = "", ""
 	scope.Qualities, scope.EvidenceResolutions, scope.EvidenceHDR, scope.EvidenceAudioLanguages = nil, nil, nil, nil
 	cfg := c.config()
-	where, args, err := c.browseWhereTier(scope, false, browseAllTiers, cfg, now)
+	where, args, err := c.browseWhereTier(scope, false, browseAllTiers, cfg, scopeAt)
 	if err != nil {
 		return "", 0, err
 	}
 	var b titleUnionBoundaries
-	if err := c.addBrowseEvidenceBoundaries(&b, f, cfg, now); err != nil {
+	if err := c.addBrowseEvidenceBoundaries(&b, f, cfg, scopeAt, now); err != nil {
 		return "", 0, err
 	}
 	if len(b.parts) == 0 {
@@ -149,9 +142,27 @@ func (c *Catalog) readEvidenceMembership(ctx context.Context, f core.Filter, now
 	bind := append([]any{policy, now, policy, now}, args...)
 	bind = append(bind, activeArgs...)
 	bind = append(bind, absentArgs...)
-	rows, err := c.db.QueryContext(ctx, query, bind...)
+	digest, err := c.hashEvidenceKeys(ctx, query, bind)
+	return digest, until, err
+}
+
+func (c *Catalog) readComplexEvidenceMembership(ctx context.Context, f core.Filter, scopeAt, now int64) (string, int64, error) {
+	until, err := c.anyEvidenceBoundary(ctx, now)
 	if err != nil {
 		return "", 0, err
+	}
+	where, args, err := c.browseWhereTier(f, false, browseAllTiers, c.config(), scopeAt)
+	if err != nil {
+		return "", 0, err
+	}
+	digest, err := c.hashEvidenceKeys(ctx, "SELECT t.key FROM catalog_titles t WHERE "+where+" ORDER BY t.key", args)
+	return digest, until, err
+}
+
+func (c *Catalog) hashEvidenceKeys(ctx context.Context, query string, bind []any) (string, error) {
+	rows, err := c.db.QueryContext(ctx, query, bind...)
+	if err != nil {
+		return "", err
 	}
 	defer rows.Close()
 	hash := sha256.New()
@@ -159,10 +170,34 @@ func (c *Catalog) readEvidenceMembership(ctx context.Context, f core.Filter, now
 	for rows.Next() {
 		var key int64
 		if err := rows.Scan(&key); err != nil {
-			return "", 0, err
+			return "", err
 		}
 		binary.BigEndian.PutUint64(buf[:], uint64(key))
 		hash.Write(buf[:])
 	}
-	return fmt.Sprintf("%x", hash.Sum(nil)), until, rows.Err()
+	return fmt.Sprintf("%x", hash.Sum(nil)), rows.Err()
+}
+
+func (c *Catalog) conservativeEvidenceRevision(ctx context.Context, now int64) (string, error) {
+	expiry := responseexpiry.From(ctx)
+	gen := c.evidenceGen.Load()
+	if expiry != nil {
+		expiry.Depend(responseexpiry.Checks{func(context.Context) bool { return c.evidenceGen.Load() == gen }})
+		// Nested and projected selectors can read evidence on child keys.
+		until, err := c.anyEvidenceBoundary(ctx, now)
+		if err != nil {
+			return "", err
+		}
+		noteTitleUnionExpiry(ctx, until)
+		return fmt.Sprintf("|evidence:%d:%d", gen, until), nil
+	}
+	return "|evidence:" + strconv.FormatUint(gen, 10), nil
+}
+
+func (c *Catalog) anyEvidenceBoundary(ctx context.Context, now int64) (int64, error) {
+	policy := c.evidencePolicy()
+	var boundaries titleUnionBoundaries
+	boundaries.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND verified_until>?", policy, now)
+	boundaries.add("SELECT MIN(cache_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND cached>=0 AND cache_until>?", policy, now)
+	return c.readBrowseBoundaries(ctx, boundaries)
 }

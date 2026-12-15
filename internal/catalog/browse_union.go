@@ -89,11 +89,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
 		}
 		if cache {
-			clock, err := c.titleUnionClock(ctx, filters, cfg, now, q.Sort, catalogueRank)
-			if err != nil {
-				return core.Page{}, err
-			}
-			plan.clock = clock
+			plan.clock = c.titleUnionClock(filters, cfg, now, q.Sort, catalogueRank)
 			if stamp, ok := c.titleUnionRevision(ctx, plan); ok {
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}

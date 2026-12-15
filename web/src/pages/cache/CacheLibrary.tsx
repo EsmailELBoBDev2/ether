@@ -3,6 +3,7 @@ import {
   Button,
   Input,
   Popover,
+  Select,
   Table,
   TableBody,
   TableCell,
@@ -111,6 +112,7 @@ export function CacheLibrary({
   const query = useDebouncedValue(search, 200);
   const [pages, setPages] = useState<string[]>([""]);
   const [releasePages, setReleasePages] = useState<string[]>([""]);
+  const [releaseKey, setReleaseKey] = useState("");
   const [row, setRow] = useState<Release | null>(null),
     [localImporting, setLocalImporting] = useState(false);
   const [busy, setBusy] = useState(false),
@@ -161,11 +163,23 @@ export function CacheLibrary({
             { signal },
           )
         : Promise.resolve(null),
-    [row?.titleKey, releasePages],
+    [],
+    JSON.stringify([row?.titleKey, releasePages.at(-1)]),
   );
-  function openTitle(r: Release) {
+  const releaseRows = row?.titleKey ? (releases.data?.rows ?? []) : row ? [row] : [];
+  const release = releaseRows.find((entry) => entry.key === releaseKey) ?? releaseRows[0];
+  const drawerTitle = row?.title || row?.name;
+  const selectedRowKey = row?.titleKey || row?.key;
+  const releaseReady = !row?.titleKey || (!releases.loading && !releases.error);
+
+  function changeReleasePage(next: string[]) {
     reset();
-    setReleasePages([""]);
+    setReleaseKey("");
+    setReleasePages(next);
+  }
+
+  function openTitle(r: Release) {
+    changeReleasePage([""]);
     setRow(r);
   }
 
@@ -455,7 +469,10 @@ export function CacheLibrary({
                 <li key={r.titleKey || r.key}>
                   <button
                     type="button"
-                    className="block w-full space-y-1.5 p-4 text-left"
+                    className={cn(
+                      "block w-full space-y-1.5 p-4 text-left",
+                      (r.titleKey || r.key) === selectedRowKey && "bg-primary/5",
+                    )}
                     onClick={() => openTitle(r)}
                   >
                     <span className="block truncate font-medium">{r.title || r.name}</span>
@@ -519,7 +536,11 @@ export function CacheLibrary({
           <TableBody>
             {list.data?.rows?.map((r) => (
               <TableRow
-                className="cursor-pointer"
+                aria-selected={(r.titleKey || r.key) === selectedRowKey || undefined}
+                className={cn(
+                  "cursor-pointer",
+                  (r.titleKey || r.key) === selectedRowKey && "bg-primary/5",
+                )}
                 key={r.titleKey || r.key}
                 onClick={() => openTitle(r)}
               >
@@ -576,60 +597,80 @@ export function CacheLibrary({
         onClose={() => {
           if (!busy) setRow(null);
         }}
-        title={row?.title || row?.name}
+        title={drawerTitle}
+        footer={
+          release && releaseReady ? (
+            <>
+              {release.kind !== "usenet" ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    confirm === release.key ? void act("remove", release) : setConfirm(release.key)
+                  }
+                >
+                  {confirm === release.key ? t("Confirm removal") : t("Remove")}
+                </Button>
+              ) : null}
+              <Button size="sm" disabled={busy} onClick={() => void act("check", release)}>
+                {t("Check now")}
+              </Button>
+            </>
+          ) : undefined
+        }
       >
         <div className="space-y-4">
           {row?.titleKey && releases.loading ? (
             <LoadingRows />
           ) : releases.error && row?.titleKey ? (
             <ErrorPanel error={releases.error} onRetry={releases.reload} />
-          ) : (
-            (row?.titleKey ? (releases.data?.rows ?? []) : row ? [row] : []).map((release) => (
-              <article key={release.key} className="rounded-lg border border-border">
-                <h3 className="break-words px-4 pt-4 text-sm font-medium">{release.name}</h3>
-                <dl className="space-y-2 p-4 text-sm">
-                  {fields(release)
-                    .slice(1)
-                    .map(([label, value]) => (
-                      <div key={label} className="flex flex-wrap justify-between gap-2">
-                        <dt className="text-fg-muted">{label}</dt>
-                        <dd className="min-w-0 break-words">{value}</dd>
-                      </div>
+          ) : release ? (
+            <>
+              {releaseRows.length > 1 ? (
+                <label className="grid gap-1 text-sm">
+                  {t("Release")}
+                  <Select
+                    value={release.key}
+                    disabled={busy}
+                    onChange={(event) => {
+                      reset();
+                      setReleaseKey(event.currentTarget.value);
+                    }}
+                  >
+                    {releaseRows.map((entry) => (
+                      <option key={entry.key} value={entry.key}>
+                        {entry.name}
+                      </option>
                     ))}
-                </dl>
-                <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-3">
-                  {release.kind !== "usenet" && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() =>
-                        confirm === release.key
-                          ? void act("remove", release)
-                          : setConfirm(release.key)
-                      }
-                    >
-                      {confirm === release.key ? t("Confirm removal") : t("Remove")}
-                    </Button>
-                  )}
-                  <Button size="sm" disabled={busy} onClick={() => void act("check", release)}>
-                    {t("Check now")}
-                  </Button>
-                </footer>
-              </article>
-            ))
-          )}
+                  </Select>
+                </label>
+              ) : release.name !== drawerTitle ? (
+                <h3 className="break-words text-sm font-medium">{release.name}</h3>
+              ) : null}
+              <dl className="space-y-2 text-sm">
+                {fields(release)
+                  .slice(1)
+                  .map(([label, value]) => (
+                    <div key={label} className="flex flex-wrap justify-between gap-2">
+                      <dt className="text-fg-muted">{label}</dt>
+                      <dd className="min-w-0 break-words">{value}</dd>
+                    </div>
+                  ))}
+              </dl>
+            </>
+          ) : null}
           {row?.titleKey && (releasePages.length > 1 || releases.data?.nextCursor) && (
             <div className="flex justify-end gap-2">
               <Button
                 disabled={busy || releases.loading || releasePages.length === 1}
-                onClick={() => setReleasePages(releasePages.slice(0, -1))}
+                onClick={() => changeReleasePage(releasePages.slice(0, -1))}
               >
                 {t("Previous")}
               </Button>
               <Button
                 disabled={busy || releases.loading || !releases.data?.nextCursor}
-                onClick={() => setReleasePages([...releasePages, releases.data!.nextCursor!])}
+                onClick={() => changeReleasePage([...releasePages, releases.data!.nextCursor!])}
               >
                 {t("Next")}
               </Button>

@@ -75,7 +75,8 @@ func TestWithoutHiddenSeasonsHidesSpecials(t *testing.T) {
 	}
 	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 3 {
 		t.Fatalf("after removing the rule: %d seasons, want 3", len(got))
-	}	showSpecials = false
+	}
+	showSpecials = false
 	if err := libs.SetRuleSettings(ctx, core.LibraryShows, nil, "show", &showSpecials); err != nil {
 		t.Fatal(err)
 	}

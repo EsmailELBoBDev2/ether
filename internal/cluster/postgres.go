@@ -93,6 +93,14 @@ type Options struct {
 // node.json was copied from another node.
 var ErrDuplicateNode = errors.New("cluster: another running node uses this node's identity")
 
+// ErrNodeNotFound means no cluster_nodes row matched the requested node ID.
+// ErrNodeStillLive means the target node is still online (or is this node)
+// and cannot be removed as an offline member.
+var (
+	ErrNodeNotFound  = errors.New("cluster: node not found")
+	ErrNodeStillLive = errors.New("cluster: node is still online")
+)
+
 // duplicateNodeError is the owner-facing explanation; path is this node's
 // node.json.
 func duplicateNodeError(nodeID, path string) error {
@@ -160,6 +168,7 @@ type Postgres struct {
 	addrs           []string
 	beatAddrs       []string // addrs in the last successful heartbeat
 	beatDraining    bool     // draining flag in the last successful heartbeat
+	beatName        string   // name in the last successful heartbeat
 	beatProtocol    uint32   // protocol in the last successful owned heartbeat
 	resigned        bool     // StepDown: never lead again in this process
 	joined          bool
@@ -264,6 +273,16 @@ func (p *Postgres) Self() Node {
 	n.ProtocolVersion = p.local.protocol()
 	n.Leader = p.IsLeader()
 	return n
+}
+
+// SetName updates this node's display name and triggers an immediate heartbeat
+// so other cluster members observe the rename promptly.
+func (p *Postgres) SetName(name string) {
+	p.mu.Lock()
+	p.local.Identity.Name = name
+	p.self.Name = name
+	p.mu.Unlock()
+	p.Beat()
 }
 
 func (p *Postgres) IsLeader() bool { return p.lead.isLeader() }
@@ -500,7 +519,10 @@ func (p *Postgres) Start(ctx context.Context) error {
 		p.busOnce = sync.Once{}
 		return err
 	}
-	p.log.Info("cluster: joined", "name", p.local.Identity.Name, "channel", ch)
+	p.mu.Lock()
+	name := p.local.Identity.Name
+	p.mu.Unlock()
+	p.log.Info("cluster: joined", "name", name, "channel", ch)
 	return nil
 }
 
@@ -713,6 +735,7 @@ func (p *Postgres) beatClaim(ctx context.Context, claim *nodeClaim) error {
 	p.mu.Lock()
 	addrs := slices.Clone(p.addrs)
 	started := p.self.StartedAt
+	name := p.local.Identity.Name
 	p.mu.Unlock()
 	if addrs == nil || !p.local.serverEligible() {
 		addrs = []string{}
@@ -747,7 +770,7 @@ func (p *Postgres) beatClaim(ctx context.Context, claim *nodeClaim) error {
 		err := p.db.QueryRowContext(ctx, `UPDATE cluster_nodes SET name=?, version=?, addrs=?, caps=?, active_sessions=?, started_at=?, last_seen=`+clockSQL+`,
 draining=?, migrations=?, internal_address=?, protocol_version=?
 WHERE id=? AND incarnation=? RETURNING last_seen`,
-			p.local.Identity.Name, p.local.Version, string(addrsJSON), string(capsJSON), load,
+			name, p.local.Version, string(addrsJSON), string(capsJSON), load,
 			started.UnixMilli(), drainFlag, migJSON, internalAddr, protocol, id, p.inc).Scan(&seenMS)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -771,7 +794,7 @@ WHERE id=? AND incarnation=? RETURNING last_seen`,
 		query := `INSERT INTO cluster_nodes(id,name,version,addrs,caps,active_sessions,started_at,last_seen,incarnation,draining,migrations,internal_address,protocol_version)
 VALUES(?,?,?,?,?,?,?,` + clockSQL + `,?,?,?,?,?)
 ON CONFLICT(id) DO NOTHING`
-		args := []any{id, p.local.Identity.Name, p.local.Version, string(addrsJSON), string(capsJSON), load, started.UnixMilli(), p.inc, drainFlag, migJSON, internalAddr, protocol}
+		args := []any{id, name, p.local.Version, string(addrsJSON), string(capsJSON), load, started.UnixMilli(), p.inc, drainFlag, migJSON, internalAddr, protocol}
 		if claim != nil && claim.exists {
 			query = `INSERT INTO cluster_nodes(id,name,version,addrs,caps,active_sessions,started_at,last_seen,incarnation,draining,migrations,internal_address,protocol_version)
 VALUES(?,?,?,?,?,?,?,` + clockSQL + `,?,?,?,?,?)
@@ -797,8 +820,8 @@ WHERE cluster_nodes.incarnation=? AND cluster_nodes.last_seen=?`
 	p.self.Addrs, p.self.Caps, p.self.Load, p.self.LastSeen = addrs, caps, load, time.UnixMilli(seenMS)
 	p.self.InternalAddress = internalAddr
 	p.self.Draining, p.self.Migrations = draining, p.local.Migrations
-	announce := !joined || !slices.Equal(addrs, p.beatAddrs) || draining != p.beatDraining
-	p.joined, p.beatAddrs, p.lastBeatOK, p.beatDraining = true, addrs, now, draining
+	announce := !joined || !slices.Equal(addrs, p.beatAddrs) || draining != p.beatDraining || name != p.beatName
+	p.joined, p.beatAddrs, p.lastBeatOK, p.beatDraining, p.beatName = true, addrs, now, draining, name
 	p.self.Live = true
 	p.beatReceipt = time.Now()
 	p.beatProtocol = protocol
@@ -963,6 +986,37 @@ COALESCE((SELECT node_id FROM cluster_leader WHERE id=1), '') FROM cluster_nodes
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// RemoveOfflineNode atomically deletes a cluster_nodes row when its last
+// heartbeat is older than LiveAfter. Live nodes and this node itself are never
+// removed.
+func (p *Postgres) RemoveOfflineNode(ctx context.Context, id string) error {
+	if id == "" || id == p.local.Identity.NodeID {
+		return ErrNodeStillLive
+	}
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM cluster_nodes WHERE id = ? AND last_seen < (`+store.ClockMillisSQL(store.Postgres)+` - ?)`,
+		id, p.o.LiveAfter.Milliseconds())
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		_ = p.Publish(ctx, TopicMembers, []byte(id))
+		return nil
+	}
+	var exists bool
+	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cluster_nodes WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrNodeStillLive
+	}
+	return ErrNodeNotFound
 }
 
 // checkClock refreshes the bound before publishing this heartbeat. The query is

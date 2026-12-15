@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // NodeFile holds this node's identity in the data directory. It is
@@ -19,18 +21,72 @@ import (
 // ID (ErrDuplicateNode).
 const NodeFile = "node.json"
 
+// EnvNodeName overrides the display name from node.json without writing back
+// to disk.
+const EnvNodeName = "ETHER_NODE_NAME"
+
+// MaxNodeNameLen is the maximum allowed length of a node display name.
+const MaxNodeNameLen = 64
+
 // Identity names this node within a cluster.
 type Identity struct {
 	// NodeID is generated on first run and persisted in NodeFile.
 	NodeID string `json:"nodeId"`
-	// Name is the display name: NodeFile's "name" when the owner set one,
-	// else the hostname.
+	// Name is the display name: ETHER_NODE_NAME when set, else NodeFile's
+	// "name" when the owner set one, else the hostname.
 	Name string `json:"name,omitempty"`
+}
+
+// EnvNodeNameLocked reports whether ETHER_NODE_NAME is set in the environment
+// and overrides the persisted node name.
+func EnvNodeNameLocked() bool {
+	return strings.TrimSpace(os.Getenv(EnvNodeName)) != ""
+}
+
+// ValidateNodeName trims surrounding whitespace and rejects empty, overly long,
+// or control-character-containing node names.
+func ValidateNodeName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", errors.New("cluster: node name must not be empty")
+	}
+	if len(trimmed) > MaxNodeNameLen {
+		return "", fmt.Errorf("cluster: node name must be at most %d characters", MaxNodeNameLen)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", errors.New("cluster: node name must not contain control characters")
+		}
+	}
+	return trimmed, nil
+}
+
+func envNodeName() string {
+	raw := strings.TrimSpace(os.Getenv(EnvNodeName))
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			continue
+		}
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			continue
+		}
+		if b.Len()+n > MaxNodeNameLen {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // LoadIdentity reads dataDir/node.json, creating it with a fresh node ID on
 // first run. A corrupt file is an error rather than silently replaced, as a
-// new ID would make the node a different cluster member.
+// new ID would make the node a different cluster member. When ETHER_NODE_NAME
+// is set, it overrides the returned Name without modifying node.json on disk.
 func LoadIdentity(dataDir string) (Identity, error) {
 	path := filepath.Join(dataDir, NodeFile)
 	var id Identity
@@ -51,9 +107,44 @@ func LoadIdentity(dataDir string) (Identity, error) {
 			return Identity{}, err
 		}
 	}
+	if override := envNodeName(); override != "" {
+		id.Name = override
+		return id, nil
+	}
 	id.Name = strings.TrimSpace(id.Name)
 	if id.Name == "" {
 		id.Name = hostname()
+	}
+	return id, nil
+}
+
+// SaveIdentityName validates name, loads dataDir/node.json (preserving NodeID
+// or generating one only when missing), updates Name, writes atomically, and
+// returns the persisted Identity.
+func SaveIdentityName(dataDir, name string) (Identity, error) {
+	validName, err := ValidateNodeName(name)
+	if err != nil {
+		return Identity{}, err
+	}
+	path := filepath.Join(dataDir, NodeFile)
+	var id Identity
+	b, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(b, &id); err != nil {
+			return Identity{}, fmt.Errorf("cluster: %s: %w", path, err)
+		}
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return Identity{}, fmt.Errorf("cluster: read %s: %w", path, err)
+	}
+	id.NodeID = strings.TrimSpace(id.NodeID)
+	if id.NodeID == "" {
+		id.NodeID = newID()
+	}
+	id.Name = validName
+	if err := writeIdentity(path, id); err != nil {
+		return Identity{}, err
 	}
 	return id, nil
 }

@@ -19,4 +19,7 @@ type Diagnostics struct {
 	SourceConnections        *int     `json:"sourceConnections,omitempty"`
 	DeliveryBytesPerSecond   *int64   `json:"deliveryBytesPerSecond,omitempty"`
 	Codecs                   []string `json:"codecs,omitempty"`
+	CPUPercent               *float64 `json:"cpuPercent,omitempty"`
+	MemoryUsedBytes          *uint64  `json:"memoryUsedBytes,omitempty"`
+	MemoryTotalBytes         *uint64  `json:"memoryTotalBytes,omitempty"`
 }

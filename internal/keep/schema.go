@@ -116,7 +116,7 @@ CREATE TABLE keep_jobs(
  FOREIGN KEY(keep_id,title_key) REFERENCES keep_bindings(keep_id,title_key) ON DELETE CASCADE ON UPDATE CASCADE
 );
 CREATE UNIQUE INDEX keep_jobs_active ON keep_jobs(keep_id,title_key) WHERE status IN ('queued','running','waiting');
-CREATE INDEX keep_jobs_due ON keep_jobs(status, wait_until);
+CREATE INDEX keep_jobs_due ON keep_jobs(status,retry_at,wait_until,id) WHERE status IN ('queued','waiting');
 CREATE INDEX keep_jobs_keep ON keep_jobs(keep_id);
 CREATE INDEX keep_jobs_batch ON keep_jobs(batch) WHERE batch<>'';
 `)

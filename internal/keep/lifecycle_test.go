@@ -225,11 +225,17 @@ func TestRestartAtWait(t *testing.T) {
 	j.Attempts = []Attempt{{"first", "failed"}, {"next", "waiting"}}
 	must(s.UpdateJob(ctx, j))
 	s = NewStore(db, clock.now)
-	if len(must(s.DueJobs(ctx, clock.t, 1))) != 0 {
+	if len(must(s.DueJobs(ctx, 1))) != 0 {
 		t.Fatal("early retry")
 	}
-	got := must(s.DueJobs(ctx, j.RetryAt, 1))[0]
-	if !got.RetryAt.Equal(j.RetryAt) || got.ResumeRelease != "next" || got.Adds != 1 || !slices.Equal(got.Attempts, j.Attempts) {
+	saved := must(s.Job(ctx, j.ID))
+	if !saved.RetryAt.Equal(j.RetryAt) {
+		t.Fatal("retry deadline lost", saved)
+	}
+	saved.RetryAt = clock.t.Add(-time.Minute)
+	must(s.UpdateJob(ctx, saved))
+	got := must(s.DueJobs(ctx, 1))[0]
+	if !got.RetryAt.Equal(saved.RetryAt) || got.ResumeRelease != "next" || got.Adds != 1 || !slices.Equal(got.Attempts, j.Attempts) {
 		t.Fatal(got)
 	}
 	got.Adds = 6

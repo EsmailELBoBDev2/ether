@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func sighting(status RouteStatus) bool {
@@ -94,22 +96,31 @@ func (s *Store) CompleteRead(ctx context.Context, a ReadStart, items map[string]
 			return err
 		}
 		defer rows.Close()
-		var seen []string
+		seen := make(map[RouteStatus][]string)
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
 				return err
 			}
-			if _, ok := items[id]; ok {
-				seen = append(seen, id)
+			if status, ok := items[id]; ok {
+				seen[status] = append(seen[status], id)
 			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		for _, id := range seen {
-			if _, err := tx.ExecContext(ctx, `UPDATE keep_routes SET status=?,misses=0,seen_generation=?,seen_at=?,updated_at=? WHERE provider_id=? AND account_fp=? AND item_id=?`, items[id], a.generation+1, now, now, a.provider, a.fp, id); err != nil {
-				return err
+		// Keep each write below both engines' parameter limits. A sighting
+		// that arrived during the read is newer than either kind of result.
+		for _, status := range []RouteStatus{RoutePresent, RouteCached, RoutePending} {
+			for batch := range store.Chunks(seen[status], 500) {
+				args := []any{status, a.generation + 1, now, now, a.provider, a.fp, ms(a.at)}
+				for _, id := range batch {
+					args = append(args, id)
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE keep_routes SET status=?,misses=0,seen_generation=?,seen_at=?,updated_at=?
+WHERE provider_id=? AND account_fp=? AND updated_at<? AND item_id IN (`+store.Placeholders(len(batch))+`)`, args...); err != nil {
+					return err
+				}
 			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE keep_routes SET misses=misses+1,status=CASE WHEN misses>=1 THEN 'gone' ELSE status END,updated_at=?

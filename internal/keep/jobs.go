@@ -200,11 +200,21 @@ func (s *Store) Jobs(ctx context.Context, keepID int64) ([]Job, error) {
 	return s.jobs(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE keep_id=? ORDER BY id`, keepID)
 }
 
-// DueJobs returns up to limit jobs ready to run at now: queued ones, and
-// waiting ones whose wait is over (a running job left by a restart is
-// queued again first, by Requeue), oldest first.
-func (s *Store) DueJobs(ctx context.Context, now time.Time, limit int) ([]Job, error) {
-	return s.jobs(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE (status='queued' OR (status='waiting' AND wait_until<=?)) AND retry_at<=? ORDER BY id LIMIT ?`, ms(now), ms(now), limit)
+const dueJobsSQL = `SELECT ` + jobColumns + ` FROM keep_jobs
+WHERE status IN ('queued','waiting') AND retry_at<=? AND (status='queued' OR wait_until<=?)
+ORDER BY id LIMIT ?`
+
+// DueJobs returns runnable jobs oldest first, using the same database
+// clock as lease recovery. Both the retry and wait deadlines must pass.
+func (s *Store) DueJobs(ctx context.Context, limit int) ([]Job, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	now, err := s.DatabaseTime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.jobs(ctx, dueJobsSQL, ms(now), ms(now), limit)
 }
 
 // Requeue recovers this node after restart and any expired foreign leases.

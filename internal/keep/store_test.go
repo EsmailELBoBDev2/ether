@@ -327,13 +327,13 @@ func TestJobsQueueAndProgress(t *testing.T) {
 	}
 	set(jobs[0], JobDone, 1, time.Time{})
 	set(jobs[1], JobFailed, 5, time.Time{})
-	set(jobs[2], JobParked, 2, clock.t.Add(time.Minute))
+	parked := set(jobs[2], JobParked, 2, clock.t.Add(time.Minute))
 	set(jobs[3], JobRunning, 0, time.Time{})
 
 	if p, err := s.BatchProgress(ctx, "press-1"); err != nil || p != (Progress{Total: 4, Finished: 2, Adds: 8}) {
 		t.Fatalf("progress %+v %v", p, err)
 	}
-	due, err := s.DueJobs(ctx, clock.t, 10)
+	due, err := s.DueJobs(ctx, 10)
 	if err != nil || len(due) != 0 {
 		t.Fatalf("due before the wait ends %+v %v", due, err)
 	}
@@ -341,7 +341,8 @@ func TestJobsQueueAndProgress(t *testing.T) {
 	if n, err := s.Requeue(ctx, "local"); err != nil || n != 1 {
 		t.Fatalf("requeue %d %v", n, err)
 	}
-	due, err = s.DueJobs(ctx, clock.t.Add(time.Minute), 10)
+	set(parked, JobParked, 2, clock.t.Add(-time.Minute))
+	due, err = s.DueJobs(ctx, 10)
 	if err != nil || len(due) != 2 || due[0].ID != jobs[2].ID || due[1].ID != jobs[3].ID || due[1].Status != JobQueued {
 		t.Fatalf("due after restart %+v %v", due, err)
 	}

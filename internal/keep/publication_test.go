@@ -134,6 +134,7 @@ func TestCompleteRead(t *testing.T) {
 		}
 		check(t, s.PutRoute(ctx, r))
 	}
+	ageRoutes(t, db)
 	a := must(s.StartRead(ctx, "rd", "account"))
 	check(t, s.CompleteRead(ctx, a, map[string]RouteStatus{"p": RoutePending, "x": RoutePresent}))
 	if err := s.CompleteRead(ctx, a, nil); !errors.Is(err, ErrStale) {

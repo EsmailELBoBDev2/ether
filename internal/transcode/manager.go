@@ -1614,9 +1614,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// when a copy timeline can cut on the source's indexed keyframes.
 		openingCount = req.StartupSegments
 		opened.skipped = shortCopyOpeningSkipped(req, d, adapt.FastStart, offset, span)
-		if indexedCopyOpeningAllowed(req, d, offset, span) && len(req.Info.Keyframes) > 0 {
+		indexedOpening := false
+		if indexedCopyOpeningAllowed(req, d, offset, span, segDur) &&
+			verifiedIndexedCopyKeyframes(req.Info, d, req.Info.Keyframes, false, span, segDur) {
 			openingCount = req.IndexedCopyOpening
 			opened.skipped = ""
+			indexedOpening = true
 		}
 		shortenOpening = opened.skipped == ""
 		if shortenOpening {
@@ -1662,7 +1665,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			keyframes:       req.Info.Keyframes,
 			base:            base,
 			snap:            d.VideoCopy && len(req.Info.Keyframes) > 0,
-			strictKeyframes: adaptiveCopyAligned || (d.AndroidMatroskaHLS && d.Container == ContainerMatroska),
+			strictKeyframes: adaptiveCopyAligned || (d.AndroidMatroskaHLS && d.Container == ContainerMatroska) || (indexedOpening && len(opening) > 0),
 		})
 		total = plan.Total()
 		tracks = len(rungs) // one segment track per rung
@@ -1750,10 +1753,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		rampBoundary := d.Container == ContainerMPEGTS && adapt.FastStart && hasSampledRampBoundary(points, offset, nominal)
 		sampledRamp := offset > 0 && rampBoundary
 		oldOpeningCount := len(opening)
-		if !shortenOpening && fromIndex && indexedCopyOpeningAllowed(req, d, offset, plan.span) {
+		indexedOpeningFromIndex := false
+		if !shortenOpening && fromIndex && indexedCopyOpeningAllowed(req, d, offset, plan.span, segDur) &&
+			verifiedIndexedCopyKeyframes(req.Info, d, points, true, plan.span, segDur) {
 			openingCount = req.IndexedCopyOpening
 			opened.skipped = ""
 			shortenOpening = true
+			indexedOpeningFromIndex = true
 		}
 		if shortenOpening {
 			opening = shortCopyOpening(points, opening, segDur, openingCount)
@@ -1774,7 +1780,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			// imposing its incomplete index on the remaining timeline.
 			plan = buildTimeline(plan.span, segDur, timelineOptions{steadyMode: ModeCopy, opening: opening,
 				fastStart: indexed && rampBoundary, rampSegs: adapt.RampSegs, rampDur: adapt.RampDur,
-				keyframes: points, base: base, snap: indexed, strictKeyframes: adaptiveCopyAligned || (sample.complete && d.Container == ContainerMatroska)})
+				keyframes: points, base: base, snap: indexed, strictKeyframes: adaptiveCopyAligned || (sample.complete && d.Container == ContainerMatroska) || (indexedOpeningFromIndex && len(opening) > 0)})
 			total = plan.Total()
 		}
 		if len(rungs) > 0 {
@@ -2600,10 +2606,51 @@ func segmentableAudio(info core.MediaInfo, d core.Decision) core.Decision {
 }
 
 // indexedCopyOpeningAllowed reports whether a copy HLS start may shorten its
-// leading segments onto indexed source keyframes in one continuous copy run.
-func indexedCopyOpeningAllowed(req core.HLSRequest, d core.Decision, offset, span time.Duration) bool {
+// leading segments onto verified source keyframes in one continuous copy run.
+// It enforces three player invariants:
+//   - VOD only (!LiveInput && !ArchiveInput) so live playlist deadlines are untouched.
+//   - Full steady segments (segDur >= DefaultSegmentDuration) on a title longer
+//     than count*segDur so every opening cut is an interior keyframe and the
+//     first VOD playlist response always carries >= 4 segments (>= 3 required
+//     by Chrome native HLS) with a single matching init segment.
+//   - Non-adaptive, non-resumed start at offset 0 so one continuous copy run
+//     produces the entire opening with no restart or discontinuity.
+func indexedCopyOpeningAllowed(req core.HLSRequest, d core.Decision, offset, span, segDur time.Duration) bool {
 	return req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
 		(d.Container == ContainerFMP4 || d.Container == ContainerMatroska) && d.VideoCopy &&
 		req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
-		offset == 0 && span > 0 && !req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS
+		offset == 0 && segDur >= DefaultSegmentDuration &&
+		span > time.Duration(req.IndexedCopyOpening)*segDur &&
+		!req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS
+}
+
+// verifiedIndexedCopyKeyframes reports whether points come from a verified
+// container keyframe index covering the title so strict keyframe snapping
+// places every segment (opening and steady) on a real keyframe. Android
+// Matroska HLS keeps its established contract when callers supply pre-resolved
+// keyframes without KeyframesSource metadata.
+func verifiedIndexedCopyKeyframes(info core.MediaInfo, d core.Decision, points []core.KeyframePoint, fromIndex bool, span, segDur time.Duration) bool {
+	if len(points) == 0 {
+		return false
+	}
+	if d.AndroidMatroskaHLS && d.Container == ContainerMatroska {
+		return true
+	}
+	if !fromIndex && !isVerifiedContainerKeyframeSource(info.KeyframesSource) {
+		return false
+	}
+	if info.FormatStartTime != nil && (*info.FormatStartTime < -time.Millisecond || *info.FormatStartTime > 100*time.Millisecond) {
+		return false
+	}
+	tailLimit := max(snapDriftSegments*max(segDur, DefaultSegmentDuration), 30*time.Second)
+	return span-points[len(points)-1].Time <= tailLimit
+}
+
+func isVerifiedContainerKeyframeSource(src core.KeyframeIndexSource) bool {
+	switch src {
+	case core.KeyframeIndexMKVCues, core.KeyframeIndexMP4STSS, core.KeyframeIndexMP4SIDX:
+		return true
+	default:
+		return false
+	}
 }

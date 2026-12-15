@@ -293,14 +293,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			if r.Method == http.MethodGet {
 				timing = s.firstSegmentTimingLocked(t, n, time.Since(waitStart))
 			}
-			if r.Method == http.MethodGet {
-				generation := s.budgetGeneration
-				s.throttleLocked()
-				if generation != s.budgetGeneration {
-					s.mu.Unlock()
-					continue
-				}
-			}
+			// Deliver published media before scheduling more encoder work.
+			// completeSegmentDelivery applies the throttle after the write.
 			trackDelivery(max(n, files[len(files)-1].index), seek, timing)
 			deliveryRequest := r
 			if readyAtRequest && !stale {

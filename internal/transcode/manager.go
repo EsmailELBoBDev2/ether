@@ -1490,6 +1490,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
 	var continuation *hardwareReservation
 	var qualityReason string
+	adaptiveAdmissionHeight := 0
 	if encodeVOD && (managedContinuation || autoQuality) {
 		picked := continuationSpec
 		var err error
@@ -1513,8 +1514,14 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		continuation = picked.hardwareReservation
 		defer func() { continuation.release() }()
 		if picked.Decision.MaxHeight != d.MaxHeight {
+			previousHeight := rungs[0].height
 			d = picked.Decision
 			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
+			if req.AdaptiveHLS && rungs[0].height < previousHeight {
+				// The alternate rungs were planned before encoder admission.
+				// Keep their fixed-quality IDs and cap the switching set.
+				adaptiveAdmissionHeight = rungs[0].height
+			}
 			if basePeak > 0 {
 				rungs[0].peakKbps = min(rungs[0].peakKbps, basePeak)
 			}
@@ -1531,14 +1538,6 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if qualityReason != "" {
 			m.log.Info(qualityReason, "session", id, "height", picked.hardwareLoad().height, "device", picked.Accel.Name, "measuredSpeed", picked.qualityRejectedSpeed)
 		}
-	}
-
-	// The requested variants were planned before reserving the base encoder.
-	// Keep their IDs for fixed-quality requests, but bound the switching set
-	// to the admitted geometry when reservation had to lower the base.
-	adaptiveAdmissionHeight := 0
-	if req.AdaptiveHLS && autoQualityChanged(qualityReason) {
-		adaptiveAdmissionHeight = rungs[0].height
 	}
 
 	// HLS playlists start at the offset; a DASH MPD always spans the whole

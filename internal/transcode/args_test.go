@@ -294,7 +294,7 @@ func TestBuildArgsVAAPI(t *testing.T) {
 	s.Accel = core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}, Device: "/dev/dri/renderD129"}
 	s.Features.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod { return vaapiToneVPP }
 	args := buildArgs(s)
-	mustContain(t, args, "-init_hw_device vaapi=va:/dev/dri/renderD129 -filter_hw_device va -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi",
+	mustContain(t, args, "-vaapi_device /dev/dri/renderD129 -filter_hw_device vaapi0 -hwaccel vaapi -hwaccel_device vaapi0 -hwaccel_output_format vaapi",
 		"scale_vaapi=w=1920:h=1080:format=p010le,tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709", "-c:v h264_vaapi", "-rc_mode VBR")
 	s.Features.filters["tonemapx"] = true
 	s.vaapiToneDecision = &VAAPIToneDecision{Route: "cpu", cpuScale: true}
@@ -312,7 +312,7 @@ func TestBuildArgsVAAPI(t *testing.T) {
 	s.Accel = core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}, Device: "/dev/dri/renderD128"}
 	s.Features.filters["scale_vaapi"] = true
 	args = buildArgs(s)
-	mustContain(t, args, "-init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi", "[0:0]scale_vaapi=w=1920:h=800:format=nv12,hwdownload,format=nv12[base];[0:2]scale=1920:800[sub];[base][sub]overlay=eof_action=pass,format=nv12,hwupload[vout]", "-c:v h264_vaapi")
+	mustContain(t, args, "-vaapi_device /dev/dri/renderD128 -filter_hw_device vaapi0 -hwaccel vaapi -hwaccel_device vaapi0 -hwaccel_output_format vaapi", "[0:0]scale_vaapi=w=1920:h=800:format=nv12,hwdownload,format=nv12[base];[0:2]scale=1920:800[sub];[base][sub]overlay=eof_action=pass,format=nv12,hwupload[vout]", "-c:v h264_vaapi")
 	mustNotContain(t, args, "-color_primaries", "-color_trc", "-colorspace")
 }
 
@@ -531,8 +531,8 @@ func TestBuildArgsVAAPIWithoutGPUScale(t *testing.T) {
 	s := baseSpec(info, d)
 	s.Accel = core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}, Device: "/dev/dri/renderD128", NoGPUScale: true}
 	args := buildArgs(s)
-	mustContain(t, args, "-vaapi_device /dev/dri/renderD128", "hwupload", "-c:v h264_vaapi")
-	mustNotContain(t, args, "scale_vaapi", "tonemap_vaapi", "-hwaccel_output_format vaapi")
+	mustContain(t, args, "-vaapi_device /dev/dri/renderD128 -filter_hw_device vaapi0", "format=nv12,hwupload", "-c:v h264_vaapi")
+	mustNotContain(t, args, "-init_hw_device", "scale_vaapi", "tonemap_vaapi", "-hwaccel_output_format vaapi")
 }
 
 func TestBuildArgsVAAPIRCModesAndNoGPUTonemap(t *testing.T) {

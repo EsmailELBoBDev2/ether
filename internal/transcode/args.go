@@ -1908,7 +1908,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut || softwareEncoder)
 				if v.Interlaced {
 					if decodeOK {
-						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", "va")
+						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
 					}
 					filters = append([]string{"yadif=mode=send_frame:parity=auto:deint=all"}, filters...)
 				}
@@ -1969,7 +1969,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	case accel == AccelVAAPI && !pic.tonemap && !burn && decodeOK && s.PictureCrop == nil && !pic.pad && pic.convert == "" &&
 		pic.w > 0 && pic.h > 0 && !s.Accel.NoGPUScale && s.Features.hasFilter("scale_vaapi") &&
 		(!pic.tenBit || s.Accel.VAAPIMain10Scale) && (!v.Interlaced || (s.Accel.VAAPIDeinterlace && v.BitDepth <= 8 && !pic.tenBit)):
-		inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDevice(s.Accel), "-hwaccel_output_format", "vaapi")
+		inputArgs = append(inputArgs, "-vaapi_device", vaapiDevice(s.Accel), "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName, "-hwaccel_output_format", "vaapi")
 		if v.Interlaced {
 			chain = append(chain, vaapiDeinterlace)
 		}
@@ -1994,22 +1994,13 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		route := s.gpuDecodeRoute(v)
 		inputArgs = append(inputArgs, "-hwaccel", route)
 	case accel == AccelVAAPI:
-		dev := vaapiDevice(s.Accel)
-		decodeDevice := dev
-		if burn || pic.tonemap {
-			// Bind the upload explicitly to the encoder's render node, as in
-			// VAAPI calibration. This also supplies a filter device when
-			// software decoding provides no hardware frames context.
-			inputArgs = append(inputArgs, "-init_hw_device", "vaapi=va:"+dev, "-filter_hw_device", "va")
-			decodeDevice = "va"
-		} else {
-			inputArgs = append(inputArgs, "-vaapi_device", dev)
-		}
+		// Bind software-frame uploads to the device opened for VAAPI encoding.
+		inputArgs = append(inputArgs, "-vaapi_device", vaapiDevice(s.Accel), "-filter_hw_device", vaapiDeviceName)
 		if pic.tonemap && !decodeOK {
 			inputArgs = append(inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 		}
 		if decodeOK {
-			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", decodeDevice)
+			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
 			if choice := s.vaapiToneDecision; (choice != nil && choice.Route == "cpu" && choice.cpuScale ||
 				s.startupAVCHybrid() && pic.tonemap && s.Features.hasFilter("tonemapx") && s.Features.hasFilter("scale_vaapi")) &&
 				!gpuOff && !dv5 && !burn && !s.Accel.NoGPUScale && pic.scaling &&

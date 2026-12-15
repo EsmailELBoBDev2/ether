@@ -59,7 +59,12 @@ func (m vaapiToneMethod) usesVulkan() bool {
 	return m == vaapiToneVulkan || m == vaapiToneVulkanVPP
 }
 
-const vaapiVulkanDevice = "vulkan=vk@va"
+// FFmpeg names the first VAAPI device opened with -vaapi_device vaapi0.
+const (
+	vaapiDeviceName   = "vaapi0"
+	vaapiVulkanDevice = "vulkan=vk@" + vaapiDeviceName
+	vaapiOpenCLDevice = "opencl=ocl@" + vaapiDeviceName
+)
 
 // Main and private encoders can open the same render node. Share device-loss
 // state across them for the lifetime of the Ether process.
@@ -144,19 +149,19 @@ func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, ten
 	if tenBit {
 		pixel = "p010le"
 	}
-	input = []string{"-init_hw_device", "vaapi=va:" + device}
+	input = []string{"-vaapi_device", device}
 	upload = "hwupload"
 	switch method {
 	case vaapiToneVulkan, vaapiToneVulkanVPP:
 		input = append(input, "-init_hw_device", vaapiVulkanDevice, "-filter_hw_device", "vk")
 		upload = "hwupload=derive_device=vaapi"
 	case vaapiToneOpenCL:
-		input = append(input, "-init_hw_device", "opencl=ocl@va", "-filter_hw_device", "va")
+		input = append(input, "-init_hw_device", vaapiOpenCLDevice, "-filter_hw_device", vaapiDeviceName)
 	default:
-		input = append(input, "-filter_hw_device", "va")
+		input = append(input, "-filter_hw_device", vaapiDeviceName)
 	}
 	if decode {
-		input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi")
+		input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName, "-hwaccel_output_format", "vaapi")
 	} else if method != vaapiToneVulkan {
 		chain = append(chain, "format=p010le", upload)
 	}

@@ -98,6 +98,7 @@ var mixedSections = map[string]map[string]Scope{
 		"internalAddress": Local,
 	},
 	"plex": {
+		"setupOwnerRetained":         Shared,
 		"lanViewerId":                Shared,
 		"fileCheckTimeout":           Shared,
 		"compatibilityVersion":       Shared,

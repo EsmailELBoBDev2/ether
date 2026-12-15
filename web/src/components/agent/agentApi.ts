@@ -120,6 +120,27 @@ function translateApprovalPart(raw: AgentMessage["parts"][number]): AgentMessage
     return { ...approval, failureReason: t("Review this plugin again before installing it.") };
   }
   const category = approval.categoryLabel;
+  if (category === "Start fresh") {
+    return {
+      ...approval,
+      categoryLabel: t("Start fresh"),
+      description: t("Ether saves a backup, then restarts and opens setup."),
+      details: [
+        {
+          label: t("Keep"),
+          value: t(
+            "Server name, Plex sign-in, owner and viewer accounts, PINs, viewing limits, watch history, and where everyone left off.",
+          ),
+        },
+        {
+          label: t("Remove"),
+          value: t(
+            "Sources, libraries, pages, add-ons, Live TV, recommendations, collections, caches, and other settings.",
+          ),
+        },
+      ],
+    };
+  }
   if (typeof category !== "string" || !curationApprovalCategories.has(category)) return raw;
   const details = listOf<Record_>(approval.details, "details").map((detail) => ({
     ...detail,

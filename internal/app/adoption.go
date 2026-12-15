@@ -24,6 +24,7 @@ func (a *App) buildAdoption() {
 		a.backups.SetCluster(backup.Node{ID: self.ID, Name: self.Name})
 	}
 	a.backups.SetRestart(a.scheduleRestart)
+	a.backups.SetStartFresh(a.requestStartFresh)
 	a.backups.SetOnAirMedia(backup.OnAirMedia{List: onair.BackupAssets, Path: func(d string) string {
 		return filepath.Join(a.opts.DataDir, backup.OnAirAssetDir, d[:2], d)
 	}})

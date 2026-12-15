@@ -134,7 +134,7 @@ func (a *App) keepListeningPort() error {
 // puts the original files back after one that never got its server ready.
 // A node that shares a PostgreSQL database never applies one: the backup's
 // settings would point it at the shared database.
-func (a *App) applyPendingRestore() error {
+func (a *App) applyPendingRestore(ctx context.Context) error {
 	dir := a.opts.DataDir
 	p, err := backup.ReadPending(dir)
 	if err == nil && p == nil {
@@ -143,7 +143,7 @@ func (a *App) applyPendingRestore() error {
 		backup.CleanStaged(dir, 24*time.Hour)
 		return nil
 	}
-	if p != nil && p.Rollback == "" && !readNodeFacts(dir, os.Getenv).Standalone() {
+	if p != nil && p.Rollback == "" && !p.Fresh && !readNodeFacts(dir, os.Getenv).Standalone() {
 		_ = backup.CancelPending(dir)
 		a.log.Error("restore not applied: a restore replaces the database of a standalone server only")
 		return nil
@@ -151,6 +151,16 @@ func (a *App) applyPendingRestore() error {
 	if p != nil && p.Rollback == "" {
 		a.tracker.Restoring(p.Source)
 		a.log.Info("restoring a backup", "source", p.Source, "kind", p.Kind)
+	}
+	if p != nil && p.Rollback == "" && p.Fresh {
+		if err := a.prepareStartFresh(ctx, *p); err != nil {
+			a.log.Error("Start fresh recovery could not be prepared", "error", err)
+			if reportErr := backup.RecordStartFreshFailure(dir, *p, err); reportErr != nil {
+				return startFail(startup.FailRestore, reportErr)
+			}
+			a.tracker.RestoreFailed(true)
+			return nil
+		}
 	}
 	rep, err := backup.ApplyPending(dir, time.Now)
 	a.tracker.RestoreFailed(err != nil || (rep != nil && rep.Status == "failed"))
@@ -315,7 +325,7 @@ func (a *App) revokeRestoredOwnerAPI(ctx context.Context) error {
 	if err != nil {
 		return startFail(startup.FailRestore, fmt.Errorf("revoke owner API tokens after the restore: %w", err))
 	}
-	if a.restoreApplied() {
+	if a.restoreApplied() && store.DialectOf(a.db) != store.Postgres {
 		if err := restoreCheckpoint(ctx, a.db); err != nil {
 			return startFail(startup.FailRestore, fmt.Errorf("write the owner API token revocation to the database file: %w", err))
 		}

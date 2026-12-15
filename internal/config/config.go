@@ -268,7 +268,9 @@ func (s Server) PausedStreamRetention() time.Duration {
 }
 
 type Plex struct {
-	LANViewerID int64 `json:"lanViewerId,omitempty"`
+	// SetupOwnerRetained keeps setup owner-only after Start fresh.
+	SetupOwnerRetained bool  `json:"setupOwnerRetained,omitempty"`
+	LANViewerID        int64 `json:"lanViewerId,omitempty"`
 	// FileCheckTimeout bounds background availability checks requested by Plex.
 	// Zero uses 2s. This does not change playback preparation deadlines.
 	FileCheckTimeout           Duration `json:"fileCheckTimeout,omitempty"`

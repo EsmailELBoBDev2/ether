@@ -106,7 +106,10 @@ func (h *Handler) setupStatus(r *http.Request) ([]SetupStep, bool) {
 		if steps[i].ID != accountSetupID {
 			continue
 		}
-		if accountOff {
+		if cfg.Plex.SetupOwnerRetained {
+			steps[i].Complete = true
+			steps[i].Detail = "signed in"
+		} else if accountOff {
 			steps[i].Title = "Create local owner"
 			steps[i].Complete = local
 			if local {
@@ -147,6 +150,7 @@ func (h *Handler) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{
 		"setupComplete": complete, "requiredComplete": requiredDone, "steps": steps,
 		"cacheRestartRequired": cacheRestartRequired,
+		"identityPreserved":    h.deps.Config.Get().Plex.SetupOwnerRetained,
 	}
 	if cacheVolumeMounted() {
 		body["cacheVolume"] = "/cache"
@@ -188,7 +192,7 @@ func (h *Handler) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "setup_incomplete", plainSetupGap(s.ID))
 		return
 	}
-	if err := h.deps.Config.Update(func(c *config.Config) error { c.SetupComplete = true; return nil }); err != nil {
+	if err := h.deps.Config.Update(func(c *config.Config) error { c.SetupComplete = true; c.Plex.SetupOwnerRetained = false; return nil }); err != nil {
 		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
 		return
 	}

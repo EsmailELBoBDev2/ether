@@ -94,7 +94,15 @@ func setupTestAppConfigured(t *testing.T, complete bool, opts Options, configure
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkpointCtx, stopCheckpoint := context.WithCancel(context.Background())
+	checkpointDone := make(chan struct{})
+	go func() {
+		defer close(checkpointDone)
+		a.checkpointWAL(checkpointCtx)
+	}()
 	t.Cleanup(func() {
+		stopCheckpoint()
+		<-checkpointDone
 		a.Close()
 		if stats := a.db.Stats(); stats.OpenConnections != 0 {
 			var stacks bytes.Buffer

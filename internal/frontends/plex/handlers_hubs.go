@@ -3257,6 +3257,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	if sectionID <= 0 {
 		s.appendLiveSearchHubs(r, mc, query, limit)
 	}
+	uniqueHubSearchMovies(mc.Hub)
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)
 }
@@ -3715,6 +3716,9 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		}
 		mc.SearchResult = append(mc.SearchResult, e.sr)
 	}
+	mc.SearchResult = uniqueSearchMovies(mc.SearchResult, make(map[string]*model.Metadata), func(row *model.SearchResult) *model.Metadata {
+		return row.Metadata
+	})
 	mc.Size = len(mc.SearchResult)
 	s.write(w, r, mc)
 }

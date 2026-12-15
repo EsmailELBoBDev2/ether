@@ -25,6 +25,11 @@ func liveProgrammeOnAir(p frontend.LiveTVProgramme, now time.Time) bool {
 func (s *Server) liveSearchProgrammeMetadata(r *http.Request, c frontend.LiveTVChannel, p frontend.LiveTVProgramme, now time.Time, source string) (model.Metadata, bool) {
 	onAir := liveProgrammeOnAir(p, now)
 	md := s.liveProgrammeMetadata(c, p, onAir, s.liveGuideLogo(r, c))
+	if md.Type == "movie" {
+		// Plex groups search hits by GUID. Use the airing identity so a
+		// scheduled showing stays separate from the same film in a library.
+		md.GUID = "ether://livetv/" + p.ID
+	}
 	if source != "" {
 		md.Extra = append(md.Extra, model.A("source", source))
 	}

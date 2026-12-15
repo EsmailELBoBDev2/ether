@@ -198,7 +198,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if a.availability == nil {
 			return ts
 		}
-		return a.availability.FilterDiscovery(ctx, ts)
+		return a.availability.FilterDiscoveryAtRevision(ctx, ts, frontend.SectionHubScopeFrom(ctx).GateRevision)
 	}
 	if stepAside != nil {
 		filter = stepAside.WrapAvailable(filter)

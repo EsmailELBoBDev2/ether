@@ -481,7 +481,6 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 	if _, err := a.db.ExecContext(ctx, "UPDATE availability_gate SET closed=1 WHERE policy=? AND rating_key=?", gate.GatePolicy, newKey); err != nil {
 		t.Fatal(err)
 	}
-	a.availability.InvalidateTitleMatches()
 	revoked, _ := read("")
 	if slices.Contains(revoked, newKey.String()) || len(revoked) != 4 {
 		t.Fatalf("first section response after revocation = %v, revoked title %s", revoked, newKey)

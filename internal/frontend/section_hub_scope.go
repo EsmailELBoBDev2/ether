@@ -5,8 +5,9 @@ import "context"
 type sectionHubScopeKey struct{}
 
 type SectionHubScope struct {
-	Library LibraryID
-	Media   MediaType
+	Library      LibraryID
+	Media        MediaType
+	GateRevision string
 }
 
 // WithSectionHubScope supplies the library and media whose revisions a

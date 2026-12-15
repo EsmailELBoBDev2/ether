@@ -189,7 +189,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	c.generation++
 	generation := c.generation
 	c.mu.Unlock()
-	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(ctx)
+	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	r = r.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, build)
 	if b.err != nil {
@@ -440,6 +440,17 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	return stamp, soft
 }
 
+func withSectionHubGateRevision(ctx context.Context, rev frontend.HomeRevision) context.Context {
+	if !rev.ScopedSectionHubs {
+		return ctx
+	}
+	scope := frontend.SectionHubScopeFrom(ctx)
+	scope.GateRevision = fmt.Sprintf("%s/%d/%d/%d/%d/%d",
+		rev.SectionGatePolicy, rev.SectionGateFallback, rev.MovieHubs.Admissions, rev.MovieHubs.Revocations,
+		rev.ShowHubs.Admissions, rev.ShowHubs.Revocations)
+	return frontend.WithSectionHubScope(ctx, scope)
+}
+
 // detachedTemplate keeps what a background rebuild needs from a request:
 // its URL and headers, without its body or context.
 func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
@@ -589,7 +600,7 @@ func (s *Server) refreshHome(key string) {
 	if isSectionHome(route) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
 		return
 	}
-	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(ctx)
+	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	if !cacheable {
 		return
 	}

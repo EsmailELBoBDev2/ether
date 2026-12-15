@@ -13,6 +13,7 @@ import (
 	"weak"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
@@ -726,6 +727,155 @@ func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (cor
 		}
 	}
 	return core.MediaInfo{}, false
+}
+
+// strongReleaseContentKeys returns content-verified probe/index keys (exact
+// NZB message-ID hashes, vault keys, and torrent info-hashes, scoped to the
+// selected file/episode). Heuristic pre-fetch keys, bare release IDs, and
+// opaque non-NZB payload hashes are excluded so live playback never trusts a
+// payload-changed or heuristic cache entry.
+func strongReleaseContentKeys(rel core.Release, rawPayload []byte, contentIDOf func(string) string) []string {
+	if p, err := debrid.DecodePayload(rawPayload); err == nil && !p.IsDirect() {
+		if rel.TorrentInfoHash() == "" && p.InfoHash != "" {
+			rel.InfoHash = p.InfoHash
+		}
+		if !rel.HasFileOrEpisodeScope() && p.Target != nil && (core.Release{Target: p.Target}).HasFileOrEpisodeScope() {
+			rel.Target = p.Target
+		}
+	}
+	rel.InfoHash = rel.TorrentInfoHash()
+	if rel.Info.FullSeason && !rel.HasFileOrEpisodeScope() {
+		return nil
+	}
+	if len(rawPayload) > 0 && !bytes.HasPrefix(rawPayload, []byte(debridPayloadPrefix)) {
+		if id := nzb.ContentID(rawPayload); id != "" {
+			if scoped := rel.ScopedContentID(id); scoped != "" {
+				return []string{scoped}
+			}
+			return nil
+		}
+	}
+	var out []string
+	add := func(k string) {
+		if k == "" || slices.Contains(out, k) {
+			return
+		}
+		out = append(out, k)
+	}
+	if vk := releaseProbeVaultKey(rel); vk != "" {
+		add(rel.ScopedContentID(string(vk)))
+	}
+	if rel.ContentID != "" && !strings.HasPrefix(rel.ContentID, core.PreFetchContentIDPrefix) {
+		add(rel.ScopedContentID(rel.ContentID))
+	}
+	if rel.InfoHash != "" {
+		add(rel.ScopedContentID("bt:" + rel.InfoHash))
+	}
+	if contentIDOf != nil && rel.ID != "" && !hasReleaseProbeBinding(rel) && !rel.HasExplicitFileTarget() {
+		if cid := contentIDOf(rel.ID); cid != "" && !strings.HasPrefix(cid, core.PreFetchContentIDPrefix) {
+			if strings.HasPrefix(cid, nzb.ContentIDPrefix) || strings.HasPrefix(cid, "bt:") {
+				add(rel.ScopedContentID(cid))
+			} else if !strings.HasPrefix(cid, "rel:") && !strings.HasPrefix(cid, "payload:") {
+				add(cid)
+			}
+		}
+	}
+	return out
+}
+
+func validCachedPlaybackProbe(info core.MediaInfo, size int64, protocol core.Protocol) (core.MediaInfo, bool) {
+	if size <= 0 || info.Size != size {
+		return core.MediaInfo{}, false
+	}
+	facts, ok := persistedProbeFacts(info)
+	if !ok || facts.Size != size {
+		return core.MediaInfo{}, false
+	}
+	if protocol == "vela" && facts.Duration <= 0 {
+		return core.MediaInfo{}, false
+	}
+	return facts, true
+}
+
+func kindProbeKey(key core.RatingKey, rel core.Release) string {
+	if rel.ID == "" {
+		return ""
+	}
+	scoped := rel.ScopedContentID(rel.ID)
+	if key != 0 {
+		return "kind:" + key.String() + ":" + scoped
+	}
+	return "kind:" + scoped
+}
+
+func (m *Manager) kindProbeKeys(key core.RatingKey, rel core.Release) []string {
+	var keys []string
+	if kk := kindProbeKey(key, rel); kk != "" {
+		keys = append(keys, kk)
+	}
+	for _, k := range strongReleaseContentKeys(rel, nil, m.deps.ContentIDOf) {
+		if !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+func (m *Manager) cachedKindProbe(ctx context.Context, s *session, rel core.Release, size int64) *probeCache {
+	if m == nil || size <= 0 {
+		return nil
+	}
+	keys := m.kindProbeKeys(s.ident.key, rel)
+	if len(keys) == 0 {
+		return nil
+	}
+	info, ok := m.cachedProbeByKeys(ctx, keys)
+	if !ok && hasReleaseProbeBinding(rel) {
+		if ts, okTS := m.deps.Vault.(vault.TrackStore); okTS {
+			if vk, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf); vk != "" {
+				if vinfo, hit, err := ts.Tracks(ctx, vk, season, episode); err == nil && hit {
+					info, ok = core.CloneMediaInfo(vinfo), true
+				}
+			}
+		}
+	}
+	if !ok {
+		return nil
+	}
+	facts, valid := validCachedPlaybackProbe(info, size, s.caps.Protocol)
+	if !valid {
+		return nil
+	}
+	return &probeCache{
+		releaseID:    rel.ID,
+		info:         facts,
+		needsAugment: true,
+		fileScope:    encodeFileScope(rel.SelectedFileScope()),
+	}
+}
+
+func (m *Manager) recordKindProbe(ctx context.Context, key core.RatingKey, rel core.Release, size int64, info core.MediaInfo) {
+	if m == nil || size <= 0 || info.Size != size {
+		return
+	}
+	facts, ok := persistedProbeFacts(info)
+	if !ok || facts.Size != size {
+		return
+	}
+	keys := m.kindProbeKeys(key, rel)
+	if len(keys) == 0 {
+		return
+	}
+	write := func(wctx context.Context) error {
+		_, err := m.writeReleaseProbeFacts(wctx, keys, keys, core.CloneMediaInfo(facts), "")
+		return err
+	}
+	if m.playbackWrites != nil {
+		m.mergeAndCacheReleaseProbe(keys, keys, core.CloneMediaInfo(facts), "")
+		m.playbackWrites.Enqueue("kind-probe/"+keys[0], write)
+		return
+	}
+	_ = write(context.WithoutCancel(ctx))
 }
 
 // enrichEstimatedFromDebridMeta uses the selected debrid file's name and size

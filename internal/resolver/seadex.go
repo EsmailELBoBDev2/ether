@@ -197,9 +197,8 @@ func (s *Service) seaDexForRank(ctx context.Context, sreq core.SearchRequest, al
 	return entry
 }
 
-// warmSeaDexForOpen schedules a background SeaDex lookup for an anime detail
-// page or a playback fallback refill.
-func (s *Service) warmSeaDexForOpen(title *core.Title, req core.SearchRequest) {
+// warmSeaDexForPlayback schedules a SeaDex lookup during a playback fallback refill.
+func (s *Service) warmSeaDexForPlayback(title *core.Title, req core.SearchRequest) {
 	if s == nil || s.animeIDs == nil || title == nil || !req.Anime {
 		return
 	}

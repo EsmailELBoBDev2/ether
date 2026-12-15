@@ -31,11 +31,6 @@ func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
 		return nil
 	}
 	req := s.cachedSearchRequest(title)
-	if req.Anime {
-		if e, ok := s.getAvailability(s.bgCtx, int64(title.Key)); !ok || e.available {
-			s.warmSeaDexForOpen(title, req)
-		}
-	}
 	if title.IsReleased(s.now()) {
 		if entry, ok := s.searchEntryFor(req); ok {
 			ctx := context.WithValue(s.bgCtx, requestBookkeepingKey{}, true)
@@ -101,7 +96,7 @@ func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, p
 			defer s.endSearchWrite(write)
 		}
 		if play {
-			s.warmSeaDexForOpen(title, req)
+			s.warmSeaDexForPlayback(title, req)
 		}
 		results, _, err := s.searchCached(ctx, req, play && cached)
 		if err == nil && len(results) > 0 {

@@ -70,6 +70,8 @@ type File struct {
 	Obfuscated bool
 	// Info classifies Name.
 	Info FileInfo
+	// RepairOnly marks a recovery volume retained as auxiliary data in a selection.
+	RepairOnly bool
 	// SubjectIndex / SubjectCount are the "[03/50]" file counter in the
 	// subject, 0 when absent. Useful to order obfuscated volumes.
 	SubjectIndex int
@@ -243,11 +245,12 @@ type xmlMeta struct {
 }
 
 type xmlFile struct {
-	Poster   string       `xml:"poster,attr"`
-	Date     string       `xml:"date,attr"`
-	Subject  string       `xml:"subject,attr"`
-	Groups   []string     `xml:"groups>group"`
-	Segments []xmlSegment `xml:"segments>segment"`
+	Poster     string       `xml:"poster,attr"`
+	Date       string       `xml:"date,attr"`
+	Subject    string       `xml:"subject,attr"`
+	RepairOnly string       `xml:"ether-repair-only,attr"`
+	Groups     []string     `xml:"groups>group"`
+	Segments   []xmlSegment `xml:"segments>segment"`
 }
 
 type xmlSegment struct {
@@ -454,6 +457,7 @@ func buildFile(xf xmlFile) (*File, bool) {
 	f.SubjectIndex, f.SubjectCount = subjectFileCounter(f.Subject)
 	f.ExpectedSegments = subjectSegmentCount(f.Subject)
 	f.Info = Classify(f.Name)
+	f.RepairOnly = xf.RepairOnly == "1" && f.Info.Kind == KindPar2 && IsPar2Volume(f.Name)
 	f.Obfuscated = IsObfuscated(f.Name)
 	return f, corrected
 }

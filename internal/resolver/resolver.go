@@ -5106,6 +5106,16 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		return rel
 	}
 	aliases := core.EpisodeAliases(sreq)
+	var broadcastDate string
+	if date, daily := releaseparse.DailyEpisodeDate(rel.Info, sreq); daily && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+		broadcastDate = rel.Info.AirDate
+		if len(rel.Info.Seasons) == 1 && len(rel.Info.Episodes) == 1 {
+			number := core.EpisodeNumber{Season: rel.Info.Seasons[0], Episode: rel.Info.Episodes[0]}
+			if number.Season > 0 && number.Episode > 0 && (number.Season != sreq.Season || number.Episode != sreq.Episode) && !slices.Contains(aliases, number) {
+				aliases = append(slices.Clone(aliases), number)
+			}
+		}
+	}
 	hasAliases := len(aliases) > 0
 	if rel.Info.FullSeason {
 		aliases = nil
@@ -5116,7 +5126,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	// A Usenet season or range pack is narrowed to the episode's files when its NZB
 	// is fetched; other non-torrent releases need no target unless aliases
 	// apply at open-time file verification.
-	if !alternate && len(aliases) == 0 && rel.Target == nil && rel.Protocol != core.ProtocolTorrent && !rel.UsenetEpisodePack() {
+	if !alternate && len(aliases) == 0 && broadcastDate == "" && rel.Target == nil && rel.Protocol != core.ProtocolTorrent && !rel.UsenetEpisodePack() {
 		return rel
 	}
 	if rel.Target != nil {
@@ -5139,7 +5149,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		if !sreq.Released.IsZero() {
 			target.AirDate = sreq.Released.UTC().Format("2006-01-02")
 		}
-		target.FileName = rel.FileName
+		target.FileName, target.BroadcastDate = rel.FileName, broadcastDate
 		if sreq.Season == 0 {
 			target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
 		}
@@ -5156,7 +5166,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if !sreq.Released.IsZero() {
 		airDate = sreq.Released.UTC().Format("2006-01-02")
 	}
-	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
+	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
 	if alternate || hasAliases {
 		target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 	}

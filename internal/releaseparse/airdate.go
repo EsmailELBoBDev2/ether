@@ -185,3 +185,12 @@ func DailyEpisodeDateMatches(date, released time.Time) bool {
 	want = time.Date(want.Year(), want.Month(), want.Day(), 0, 0, 0, 0, time.UTC)
 	return !date.Before(want.AddDate(0, 0, -1)) && !date.After(want.AddDate(0, 0, 1))
 }
+
+// BroadcastFileMatch checks a dated file against the already matched release.
+// Undated files can still be selected by the usual file numbering rules.
+func BroadcastFileMatch(info core.ReleaseInfo, target *core.ReleaseTarget) (matches, dated bool) {
+	if target == nil || target.BroadcastDate == "" || info.AirDate == "" {
+		return false, false
+	}
+	return !info.FullSeason && (info.AirDate == target.BroadcastDate || info.AirDate == target.AirDate), true
+}

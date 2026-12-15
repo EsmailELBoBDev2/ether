@@ -28,7 +28,7 @@ func noteChooser(trace *Trace, req core.ResolveRequest) {
 	if trace == nil || trace.Winner == "" {
 		return
 	}
-	if req.Prefer != "" && trace.Winner == req.Prefer {
+	if req.Prefer != "" && trace.Winner == req.Prefer && trace.Winner != trace.Pinned {
 		trace.Chooser = chooserViewer
 		for _, c := range trace.Candidates {
 			if c.ReleaseID == trace.Winner {

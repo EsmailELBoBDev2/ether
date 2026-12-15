@@ -1350,7 +1350,7 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 			if !playableVideo(f) {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
-			if !exactMatch(f) || !movieMatches(f) {
+			if !exactMatch(f) || !movieMatches(f) || contradictsBroadcastFile(f.Path, target) {
 				return File{}, fmt.Errorf("debrid: selected file %q does not match target (%s): %w", f.Path, torrentFileSummary(files), core.ErrWrongContent)
 			}
 			return f, nil
@@ -1361,7 +1361,7 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 			if exactMatch(f) && !playableVideo(f) {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
-			if playableVideo(f) && exactMatch(f) && movieMatches(f) {
+			if playableVideo(f) && exactMatch(f) && movieMatches(f) && !contradictsBroadcastFile(f.Path, target) {
 				chosen = f
 				count++
 			}
@@ -1409,6 +1409,14 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 		}
 		return videos[i].Size > videos[j].Size
 	})
+	if target != nil && target.BroadcastDate != "" {
+		for _, f := range videos {
+			info := releaseparse.Parse(path.Base(strings.ReplaceAll(f.Path, "\\", "/")))
+			if match, _ := releaseparse.BroadcastFileMatch(info, target); match {
+				return f, nil
+			}
+		}
+	}
 	if target == nil || target.Episode <= 0 {
 		if target != nil && len(videos) > 1 && len(target.WantedLanguages) > 0 {
 			mc := make([]releaseparse.MovieCandidate, len(videos))
@@ -1567,6 +1575,9 @@ func sourceNamedFile(files []File, target *core.ReleaseTarget) (File, bool) {
 		return File{}, false
 	}
 	info := releaseparse.Parse(path.Base(strings.ReplaceAll(match.Path, "\\", "/")))
+	if matches, dated := releaseparse.BroadcastFileMatch(info, target); dated {
+		return match, matches
+	}
 	if len(info.Seasons) > 0 && !targetAllowsSeason(target, info.Seasons) {
 		return File{}, false
 	}
@@ -1685,6 +1696,15 @@ func sameFile(p Payload) func([]File) (File, error) {
 	}
 }
 
+func contradictsBroadcastFile(file string, target *core.ReleaseTarget) bool {
+	if target == nil || target.BroadcastDate == "" {
+		return false
+	}
+	info := releaseparse.Parse(path.Base(strings.ReplaceAll(file, "\\", "/")))
+	match, dated := releaseparse.BroadcastFileMatch(info, target)
+	return dated && !match
+}
+
 func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 	if target == nil {
 		return true
@@ -1704,6 +1724,12 @@ func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 	full := strings.NewReplacer("/", " ", "\\", " ").Replace(f.Path)
 	info := releaseparse.Parse(full)
 	year := releaseparse.EpisodeSeriesYear(full, info.Year)
+	if target.BroadcastDate != "" {
+		baseInfo := releaseparse.Parse(path.Base(strings.ReplaceAll(f.Path, "\\", "/")))
+		if matches, dated := releaseparse.BroadcastFileMatch(baseInfo, target); dated {
+			return matches && releaseparse.SeriesYearMatches(year, target.ShowYear)
+		}
+	}
 	return releaseparse.SeriesYearMatches(year, target.ShowYear) && (target.Season == 0 || year != 0 || idMatch || releaseparse.EpisodeTitleMatches(path.Base(strings.ReplaceAll(f.Path, "\\", "/")), target.EpisodeTitle))
 }
 

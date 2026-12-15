@@ -30,6 +30,9 @@ const (
 // ReleaseTarget is the episode or movie wanted from a multi-file release such
 // as a season pack or dual-language movie pack.
 type ReleaseTarget struct {
+	// BroadcastDate is the date on a matched daily release. AirDate is the
+	// catalogue date, which may differ after a timezone change.
+	BroadcastDate string `json:"broadcastDate,omitempty"`
 	// CanonicalSeason/CanonicalEpisode retain TMDB identity when Season/Episode
 	// select a file using the owner's alternate release numbering.
 	CanonicalSeason  int `json:"canonicalSeason,omitempty"`

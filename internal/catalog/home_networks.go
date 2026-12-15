@@ -3,7 +3,6 @@ package catalog
 import (
 	"cmp"
 	"context"
-	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -31,13 +30,9 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 		plans = append(plans, p)
 	}
 	query, args := networkPresenceQuery(plans, names, store.DialectOf(c.db))
-	ctx, cancel := networkPreviewBudget(ctx, plans)
-	if cancel != nil {
-		defer cancel()
-	}
 	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, networkPreviewError(ctx, err)
+		return nil, err
 	}
 	defer rows.Close()
 	found := make(map[string]core.RatingKey, len(names))
@@ -45,30 +40,13 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 		var name string
 		var key core.RatingKey
 		if err := rows.Scan(&name, &key); err != nil {
-			return nil, networkPreviewError(ctx, err)
+			return nil, err
 		}
 		if key != 0 {
 			found[name] = key
 		}
 	}
-	return found, networkPreviewError(ctx, rows.Err())
-}
-
-func networkPreviewBudget(ctx context.Context, plans []networkReadPlan) (context.Context, context.CancelFunc) {
-	for _, plan := range plans {
-		if plan.preview && slices.ContainsFunc(plan.seeks, func(seek libraryfilter.NetworkFacetSeek) bool { return len(seek.Keywords) > 0 }) {
-			return context.WithTimeoutCause(ctx, 8*time.Millisecond, core.ErrNetworkPreviewPending)
-		}
-	}
-	return ctx, nil
-}
-
-func networkPreviewError(ctx context.Context, err error) error {
-	if err != nil && errors.Is(context.Cause(ctx), core.ErrNetworkPreviewPending) {
-		core.MarkNetworkPreviewPending(ctx)
-		return core.ErrNetworkPreviewPending
-	}
-	return err
+	return found, rows.Err()
 }
 
 func networkPresenceQuery(plans []networkReadPlan, names []string, dialect store.Dialect) (string, []any) {
@@ -116,7 +94,6 @@ type networkReadPlan struct {
 	browsable       bool
 	indexedBy       func(string) string
 	recordingViewer int64
-	preview         bool
 }
 
 func networkScopes(f core.Filter) []string {
@@ -150,7 +127,6 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	f := c.viewerPaging(ctx, normalizeConsoleFilter(filter))
 	f.CatalogCandidates = false
 	p := networkReadPlan{scopes: networkScopes(f), hi: math.MaxInt32, owned: ownedLibrarySource(f), now: now, dialect: store.DialectOf(c.db), recordingViewer: f.CatalogViewerID}
-	p.preview = core.IsNetworkPreview(ctx) || f.RuleVisibility != ""
 	if f.MaxContentRating != "" {
 		p.lo, p.hi = 1, int(contentrating.EnforceLevelOf(f.MaxContentRating))
 	}
@@ -446,12 +422,7 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
 	if p.where != "" {
 		query, args := p.visibleNetworkMembers("?", name)
-		ctx, cancel := networkPreviewBudget(ctx, []networkReadPlan{p})
-		if cancel != nil {
-			defer cancel()
-		}
-		titles, err := c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM ("+query+") m"+order, append(args, limit))
-		return titles, networkPreviewError(ctx, err)
+		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM ("+query+") m"+order, append(args, limit))
 	}
 	dims, args := p.dims("b", "?", name)
 	query := "SELECT b.scope,b.studio,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"

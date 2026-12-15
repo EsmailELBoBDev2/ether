@@ -383,11 +383,11 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 	rec := recorderFrom(ctx)
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
-		return s.exec(ctx, args)
+		return s.execWrite(ctx, args, kind)
 	}
 	start := time.Now()
 	open := trackStatement(rec, s.query, start)
-	res, err := s.exec(ctx, args)
+	res, err := s.execWrite(ctx, args, kind)
 	d := time.Since(start)
 	if rec != nil {
 		finishStatement(rec, open, s.query, 0, d)
@@ -399,6 +399,15 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 		logSlowQuery(ctx, "exec", s.query, d)
 	}
 	return res, err
+}
+
+func (s stmtHold) execWrite(ctx context.Context, args []driver.NamedValue, kind statementKind) (driver.Result, error) {
+	if kind&sqliteWriter != 0 {
+		if batch, ok := sqliteBatchFor(s.query, len(args)); ok {
+			return s.execInsertBatch(ctx, args, batch)
+		}
+	}
+	return s.exec(ctx, args)
 }
 
 func (s stmtHold) exec(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {

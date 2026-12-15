@@ -39,7 +39,6 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		return nil, &ValidationError{Problems: []Problem{{"page", "must be home or library:<id>/<tab>"}}}
 	}
 	ctx = reqmemo.With(core.WithLocalResponse(ctx))
-	ctx, networkPending := core.WithNetworkPreview(ctx)
 	ctx, user, hc, err := e.previewContext(ctx, viewer, key, req.Page, req.At)
 	if err != nil {
 		return nil, err
@@ -66,9 +65,6 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	rows, err := e.previewRows(ctx, user, hc, key, count)
 	if err != nil {
 		return nil, err
-	}
-	if networkPending() {
-		return nil, core.ErrNetworkPreviewPending
 	}
 	pl := e.planFor(ctx, user.ID, sectionOfKey(key))
 	library, tab, _ := key.Library()
@@ -645,7 +641,6 @@ func (e *Engine) PreviewPageRow(ctx context.Context, viewer *core.User, key core
 		}
 	}
 	if req.CollectionPage && row.CollectionPage != nil {
-		ctx, networkPending := core.WithNetworkPreview(ctx)
 		req.Row = clonePage(probe).Rows[0]
 		if err := normalizeCollectionPage(key, &req.Row); err != nil {
 			return nil, err
@@ -653,9 +648,6 @@ func (e *Engine) PreviewPageRow(ctx context.Context, viewer *core.User, key core
 		out.CollectionPage, err = e.previewCollectionPage(ctx, viewer, req, out.Rows)
 		if err != nil {
 			return nil, err
-		}
-		if networkPending() {
-			return nil, core.ErrNetworkPreviewPending
 		}
 	}
 	return out, nil

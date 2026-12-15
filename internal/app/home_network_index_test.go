@@ -44,9 +44,19 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	}
 	const keywordCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_counts WHERE keyword=?"
 	const keywordLinks = "SELECT COUNT(*) FROM network_index_keyword_members WHERE keyword=?"
+	const allKeywordLinks = "SELECT COUNT(*) FROM network_index_keyword_links WHERE keyword=?"
+	// A bulk INSERT goes through the SQLite statement batch or the
+	// PostgreSQL transition-table trigger. The unattached key has no links.
+	exec(`INSERT INTO catalog_keywords(key,keyword) SELECT key,'batch' FROM catalog_titles WHERE key IN (?,?)`, harbor, other)
+	exec(`INSERT INTO catalog_keywords(key,keyword) VALUES(?,'batch')`, core.ShowKey(99))
+	count(allKeywordLinks, 2, "batch")
+	count(keywordLinks, 0, "batch")
+	exec("DELETE FROM catalog_keywords WHERE keyword='batch'")
+	count(allKeywordLinks, 0, "batch")
 	count(keywordCount, 1, "underwater")
 	count(keywordCount, 0, "unreferenced")
 	count(keywordLinks, 0, "unreferenced")
+	count(allKeywordLinks, 1, "unreferenced")
 	rule := func(field, op, value string) core.Filter {
 		return core.Filter{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y", ExtraFallback: "hide",
 			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all",
@@ -107,6 +117,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
 		count(keywordCount, 0, "ñoño-kw")
 		count(keywordLinks, 0, "ñoño-kw")
+		count(allKeywordLinks, 1, "ñoño-kw")
 		const unicodeGroups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"\u00a0ÑOÑO-KW\u00a0"}]}]`
 		exec("UPDATE libraries SET rules=? WHERE id=1234", unicodeGroups)
 		count(keywordCount, 1, "ñoño-kw")
@@ -116,6 +127,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
 		exec("UPDATE catalog_keywords SET keyword='Above Water' WHERE key=? AND keyword='ñoño-kw'", harbor)
 		count(keywordCount, 0, "ñoño-kw")
+		count(allKeywordLinks, 0, "ñoño-kw")
 		check(unicodeRule, "Harbor TV", "harbor tv", 0)
 	}
 }

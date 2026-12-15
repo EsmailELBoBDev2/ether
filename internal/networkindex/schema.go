@@ -19,7 +19,6 @@ CREATE TABLE network_index_members (
  key BIGINT NOT NULL, PRIMARY KEY(key,scope,studio)
 );
 CREATE INDEX network_index_release ON network_index_members(scope,studio,eligible,rating_rank,released_ts,key);
-CREATE INDEX network_index_bucket_key ON network_index_members(scope,studio,eligible,rating_rank,key,released_ts);
 CREATE INDEX network_index_score ON network_index_members(scope,studio,eligible,rating_rank,score,key);
 CREATE INDEX network_index_rank ON network_index_members(scope,studio,eligible,rating_rank,popularity DESC,released_ts DESC,key);
 CREATE TABLE network_index_counts (
@@ -36,17 +35,17 @@ func init() {
 	const component = "network_index"
 	store.RegisterAfter(component, "catalog")
 	initial := func(d store.Dialect) string {
-		sql := schema + facetSchema + keywordSchema(d) + ruleFactSchema
+		sql := schema + facetSchema + keywordSchema(d) + keywordLinkSchema(d) + ruleFactSchema
 		if d == store.SQLite {
 			sql += sqliteKeywordFoldSchema()
 		}
 		return sql + projection + memberRows("", "") + ";" +
-			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")
+			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER") + keywordLinksFromMembers(d, "network_index_members m")
 	}
-	store.Register(component, 1, initial(store.SQLite)+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+ruleFactTriggers(store.SQLite))
+	store.Register(component, 1, initial(store.SQLite)+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+sqliteKeywordLinkTriggers()+ruleFactTriggers(store.SQLite))
 	store.RegisterDialect(component, 1, store.Postgres,
 		"LOCK TABLE catalog_titles,catalog_studios,catalog_genres,catalog_keywords IN SHARE ROW EXCLUSIVE MODE;"+
-			initial(store.Postgres)+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+ruleFactTriggers(store.Postgres))
+			initial(store.Postgres)+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+postgresKeywordLinkTriggers()+ruleFactTriggers(store.Postgres))
 
 	store.RegisterLocalTable("network_index_links")
 	store.RegisterLocalTable("network_index_members")

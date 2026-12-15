@@ -113,8 +113,6 @@ func writePageError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, personalize.ErrPageConflict):
 		writeError(w, http.StatusConflict, "conflict", "Someone else saved this page. Reload it to see their changes.")
-	case errors.Is(err, core.ErrNetworkPreviewPending):
-		writeError(w, http.StatusServiceUnavailable, "network_preview_pending", "The Networks row cannot be previewed yet.")
 	default:
 		writeEngineError(w, err)
 	}

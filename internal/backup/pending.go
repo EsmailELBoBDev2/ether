@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 // A guided restore runs in three steps. The running server validates a
@@ -346,7 +347,11 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 		return rep, saveReport(dataDir, rep)
 	}
 	p.Applied = true
-	if err := j.save(); err != nil {
+	err = j.save()
+	if err == nil && p.Kind != "start_fresh" {
+		err = updater.HoldAfterRestore(dataDir, rep.RestoredAt)
+	}
+	if err != nil {
 		if uerr := j.undo(); uerr != nil {
 			return rep, fmt.Errorf("could not record the restore (%v) and the original files could not be put back; they are in %s: %w", err, j.rollback(), uerr)
 		}

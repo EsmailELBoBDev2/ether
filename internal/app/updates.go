@@ -26,8 +26,9 @@ import (
 
 // updateState wires the self-update manager into the app lifecycle.
 type updateState struct {
-	boot updater.StartupResult
-	mgr  *updater.Manager
+	boot             updater.StartupResult
+	mgr              *updater.Manager
+	versionRecordErr error
 }
 
 func (a *App) updatesDir() string { return filepath.Join(a.opts.DataDir, "updates") }
@@ -39,6 +40,10 @@ func (a *App) updatesDir() string { return filepath.Join(a.opts.DataDir, "update
 // the restored binary.
 func (a *App) confirmUpdateStartup() error {
 	a.updates = &updateState{}
+	a.updates.versionRecordErr = updater.RecordRunningVersion(a.updatesDir(), a.opts.Version, time.Now())
+	if err := a.updates.versionRecordErr; err != nil {
+		a.log.Warn("could not record running version", "err", err)
+	}
 	res, err := updater.ConfirmStartup(updater.StartupOptions{
 		Dir:            a.updatesDir(),
 		CurrentVersion: a.opts.Version,
@@ -99,17 +104,18 @@ func (a *App) initUpdates() {
 				Logger:         log,
 			})
 		},
-		Config:         func() config.Updates { return a.cfg.Get().Updates },
-		CurrentVersion: a.opts.Version,
-		Dir:            a.updatesDir(),
-		Target:         exe,
-		SelfApply:      selfApply,
-		NotifyReason:   why,
-		ActiveSessions: a.activeSessionCount,
-		RequestRestart: a.requestRestart,
-		Boot:           a.updates.boot,
-		Logger:         log,
-		NotifyKind:     notifyKind,
+		Config:             func() config.Updates { return a.cfg.Get().Updates },
+		CurrentVersion:     a.opts.Version,
+		Dir:                a.updatesDir(),
+		Target:             exe,
+		SelfApply:          selfApply,
+		NotifyReason:       why,
+		ActiveSessions:     a.activeSessionCount,
+		RequestRestart:     a.requestRestart,
+		Boot:               a.updates.boot,
+		VersionRecordError: a.updates.versionRecordErr,
+		Logger:             log,
+		NotifyKind:         notifyKind,
 		// The server identity only seeds the local staged-rollout hash.
 		InstallID:      installID,
 		OnStatusChange: a.publishDashboard,
@@ -230,7 +236,11 @@ func (a *App) updateStatus(context.Context) any {
 
 func (a *App) updateSnapshot() updater.ManagerStatus {
 	if a.updates == nil || a.updates.mgr == nil {
-		return updater.ManagerStatus{Current: a.opts.Version, Capability: updater.CapabilityDisabled, State: updater.StateIdle}
+		hold, err := updater.ReadAutomaticUpdateHold(a.updatesDir())
+		return updater.ManagerStatus{
+			Current: a.opts.Version, Capability: updater.CapabilityDisabled, State: updater.StateIdle,
+			AutomaticUpdateHold: hold, AutomaticUpdateStateUnavailable: err != nil || (a.updates != nil && a.updates.versionRecordErr != nil),
+		}
 	}
 	return a.updates.mgr.Status()
 }

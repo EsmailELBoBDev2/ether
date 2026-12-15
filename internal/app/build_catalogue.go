@@ -14,7 +14,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
-	"golang.org/x/sync/semaphore"
 )
 
 func (a *App) loadLibraryPolicies(ctx context.Context) catalog.LibraryPolicies {
@@ -83,10 +82,6 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("open interactive catalogue readers: %w", err)
 		}
 		a.closers = append(a.closers, func() { _ = browseReader.Close() })
-		// Admit more handlers than readers so cheap work can run between
-		// queries of a slower request. The read-only pool bounds SQL
-		// concurrency independently of the primary pool and its writer.
-		a.catalogueAdmission = semaphore.NewWeighted(int64(2 * sqliteBrowseCapacity))
 		opts = append(opts, catalog.WithMetadataReader(reader), catalog.WithCatalogueReader(browseReader))
 		if a.perf != nil {
 			a.perf.catalogueReadDB = browseReader

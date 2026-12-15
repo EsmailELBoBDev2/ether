@@ -278,15 +278,13 @@ func (a *App) prepareAutoPrivateRuntime(ctx context.Context) {
 }
 
 // privateInternalAddress returns the live bound internal mTLS address for
-// auto-managed private runtimes, falling back to the configured static address.
+// auto-managed private runtimes, or empty when nothing is bound so
+// cluster.Local falls back to the immutable boot-time InternalAddress snapshot.
 func (a *App) privateInternalAddress() string {
 	if p := a.deployment; p != nil {
 		if addr := p.getBoundInternalAddr(); addr != "" {
 			return addr
 		}
-	}
-	if a.cfg != nil {
-		return a.cfg.Get().Server.InternalAddress
 	}
 	return ""
 }

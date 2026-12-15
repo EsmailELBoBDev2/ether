@@ -680,8 +680,12 @@ func (s *Session) EncoderStatus() *core.EncoderStatus {
 		}
 		outputKbps = video + decisionAudioKbps(r.spec.Info, r.spec.Decision)
 	}
+	decision := r.spec.Decision
+	if autoQualityChanged(r.reason) {
+		decision.Reason = r.reason
+	}
 	return &core.EncoderStatus{
-		Decision:           r.spec.Decision,
+		Decision:           decision,
 		OutputBitrateKbps:  outputKbps,
 		Rung:               rung,
 		Processor:          processor,

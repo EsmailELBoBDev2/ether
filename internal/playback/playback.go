@@ -2246,11 +2246,8 @@ func (m *Manager) snapshotWithEncoder(s *session, now time.Time) *core.PlaySessi
 			e.RecoveryReason, e.Runway = s.encoderRecoveryReason, s.encoderRunway
 			s.mu.Unlock()
 			ps.Decision, ps.DecisionVideoCopy, ps.DecisionAudioCopy = e.Decision.Kind, e.Decision.VideoCopy, e.Decision.AudioCopy
+			ps.DecisionReason = e.Decision.Reason
 			decision := e.Decision
-			if e.Reason != "" {
-				decision.Reason = e.Reason
-			}
-			ps.DecisionReason = decision.Reason
 			ps.DeliveryDecision = &decision
 		}
 	}

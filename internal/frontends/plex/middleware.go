@@ -110,15 +110,19 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) startUnauthorizedSummary() {
+	s.unauthorized.Swap(requestlog.NewUnauthorizedSummary(s.log)).Close()
+}
+
 // requestLog logs requests at debug level and summarizes noisy 401 failures.
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	log := s.log
 	if log == nil {
 		log = slog.Default()
 	}
-	failures := requestlog.NewUnauthorizedSummary(log.With("frontend", "plex"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		failures := s.unauthorized.Load()
 		samplePath := supportDocumentPath(r.URL.Path)
 		sample := s.svc().support != nil && samplePath && s.svc().support.BeginSample(FromContext(r.Context()).ClientID)
 		if sample {
@@ -133,7 +137,9 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			if !peer.IsValid() {
 				peer, _ = clientnet.PeerAddr(r)
 			}
-			failures.Record(peer)
+			if failures != nil {
+				failures.Record(peer)
+			}
 			if log.Enabled(r.Context(), slog.LevelDebug) {
 				log.DebugContext(r.Context(), "request unauthorized", "method", r.Method,
 					"path", logredact.String(r.URL.Path), "params", logredact.String(queryParamNames(r.URL.Query())),

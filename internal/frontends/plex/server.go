@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 )
 
 // DefaultPMSVersion is reported when Identity.Version is empty. Clients gate
@@ -124,6 +125,7 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
+	unauthorized  atomic.Pointer[requestlog.UnauthorizedSummary]
 	timelineStore timeline.Store
 	bindMu        sync.Mutex
 	rtState       atomic.Pointer[runtimeState]
@@ -344,6 +346,7 @@ func NewServer(d Deps) *Server {
 		node = s.cl.self
 	}
 	s.starts = rt.NewStartGuard()
+	s.startUnauthorizedSummary()
 	s.router = s.routes()
 	s.metadataReads = boundedMetadataReads(s.router)
 	s.bindHost(host)
@@ -888,6 +891,7 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 // Close stops background goroutines and disconnects notification clients.
 func (s *Server) Close() error {
 	s.once.Do(func() {
+		s.unauthorized.Swap(nil).Close()
 		s.subtitleAdmissionMu.Lock()
 		s.subtitleAdmissionClosed = true
 		s.subtitleAdmissionMu.Unlock()

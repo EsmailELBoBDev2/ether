@@ -15,6 +15,8 @@ type UnauthorizedSummary struct {
 	log *slog.Logger
 
 	mu        sync.Mutex
+	timer     *time.Timer
+	closed    bool
 	requests  int
 	addresses map[netip.Addr]struct{}
 }
@@ -26,9 +28,12 @@ func NewUnauthorizedSummary(log *slog.Logger) *UnauthorizedSummary {
 func (s *UnauthorizedSummary) Record(peer netip.Addr) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	if s.requests == 0 {
 		s.addresses = make(map[netip.Addr]struct{})
-		time.AfterFunc(time.Minute, s.report)
+		s.timer = time.AfterFunc(time.Minute, s.report)
 	}
 	s.requests++
 	if peer.IsValid() {
@@ -36,12 +41,38 @@ func (s *UnauthorizedSummary) Record(peer netip.Addr) {
 	}
 }
 
+// Close cancels pending reporting and ignores requests still finishing.
+func (s *UnauthorizedSummary) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.requests, s.addresses = 0, nil
+}
+
 func (s *UnauthorizedSummary) report() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	requests, addresses := s.requests, len(s.addresses)
-	s.requests, s.addresses = 0, nil
-	s.mu.Unlock()
+	s.timer, s.requests, s.addresses = nil, 0, nil
 
-	s.log.Warn(fmt.Sprintf("%d unauthorized requests from %d addresses in the last minute", requests, addresses),
+	requestLabel, addressLabel := "requests", "addresses"
+	if requests == 1 {
+		requestLabel = "request"
+	}
+	if addresses == 1 {
+		addressLabel = "address"
+	}
+	s.log.Warn(fmt.Sprintf("%d unauthorized %s from %d %s in the last minute", requests, requestLabel, addresses, addressLabel),
 		"requests", requests, "addresses", addresses)
 }

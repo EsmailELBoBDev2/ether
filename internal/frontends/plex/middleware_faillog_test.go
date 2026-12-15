@@ -61,7 +61,9 @@ func TestTracePlaybackLogsHLSRequestsOnly(t *testing.T) {
 func TestUnauthorizedLogThrottlePreservesWire(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs bytes.Buffer
-		s := &Server{log: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+		s := &Server{log: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})).With("frontend", "plex")}
+		s.startUnauthorizedSummary()
+		defer s.unauthorized.Load().Close()
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Test", "unchanged")
 			writeHTTPError(w, http.StatusUnauthorized)
@@ -97,7 +99,8 @@ func TestUnauthorizedLogThrottlePreservesWire(t *testing.T) {
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if bytes.Count(logs.Bytes(), []byte("level=WARN")) != 1 ||
-			!bytes.Contains(logs.Bytes(), []byte("100 unauthorized requests from 1 addresses in the last minute")) ||
+			bytes.Contains(logs.Bytes(), []byte("frontend=plex frontend=plex")) ||
+			!bytes.Contains(logs.Bytes(), []byte("100 unauthorized requests from 1 address in the last minute")) ||
 			bytes.Contains(logs.Bytes(), []byte("secret")) {
 			t.Fatal(logs.String())
 		}

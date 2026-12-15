@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 )
 
 type listenerFrontend struct {
@@ -456,9 +457,13 @@ func TestFrontendUnauthorizedLogThrottle(t *testing.T) {
 		m := newFrontendListeners(frontend.NewRegistry(nil))
 		m.log = slog.New(slog.NewTextHandler(&logs, nil))
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "Unauthorized", 401) })
+		trackers := map[frontend.Protocol]*requestlog.UnauthorizedSummary{
+			"silo":     requestlog.NewUnauthorizedSummary(m.log.With("frontend", "silo")),
+			"jellyfin": requestlog.NewUnauthorizedSummary(m.log.With("frontend", "jellyfin")),
+		}
 		refuse := func(id frontend.Protocol, peer string) {
 			// Recreating wrappers must preserve the protocol's current window.
-			h := m.observeTraffic(id, "", next)
+			h := m.observeTraffic(id, "", next, trackers[id])
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest("GET", "/library?token=secret", nil)
 			r.RemoteAddr = peer
@@ -479,7 +484,7 @@ func TestFrontendUnauthorizedLogThrottle(t *testing.T) {
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		for _, want := range []string{
-			"100 unauthorized requests from 1 addresses in the last minute",
+			"100 unauthorized requests from 1 address in the last minute",
 			"2 unauthorized requests from 2 addresses in the last minute",
 		} {
 			if !strings.Contains(logs.String(), want) {
@@ -490,9 +495,14 @@ func TestFrontendUnauthorizedLogThrottle(t *testing.T) {
 		refuse("silo", "192.0.2.2:1002")
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if !strings.Contains(logs.String(), "1 unauthorized requests from 1 addresses in the last minute") {
+		if !strings.Contains(logs.String(), "1 unauthorized request from 1 address in the last minute") {
 			t.Fatal(logs.String())
 		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		refuse("jellyfin", "192.0.2.2:1002")
+		trackers["jellyfin"].Close()
+		refuse("jellyfin", "192.0.2.2:1003")
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if strings.Count(logs.String(), "level=WARN") != 3 || strings.Contains(logs.String(), "secret") {
@@ -508,7 +518,7 @@ func TestFrontendNon2xxLogsRouteStatusReason(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
 	})
-	h := m.observe("jellyfin", "", next)
+	h := m.observe("jellyfin", "", next, nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("POST", "/Items/abc/PlaybackInfo?api_key=secret", nil))
 	if w.Code != http.StatusServiceUnavailable {
@@ -523,7 +533,7 @@ func TestFrontendNon2xxLogsRouteStatusReason(t *testing.T) {
 	}
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	before := logs.Len()
-	m.observe("jellyfin", "", ok).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/Items/abc", nil))
+	m.observe("jellyfin", "", ok, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/Items/abc", nil))
 	if logs.Len() != before {
 		t.Fatal(logs.String()[before:])
 	}

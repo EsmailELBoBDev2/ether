@@ -225,6 +225,11 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			total++
 		}
 	}
+	if total > 0 {
+		if err := tunePostgresUpgrade(ctx, tx); err != nil {
+			return err
+		}
+	}
 	for _, m := range pendingFor(ctx) {
 		key := m.component + "/" + strconv.Itoa(m.version)
 		if applied[key] {
@@ -268,4 +273,22 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		}
 	}
 	return tx.Commit()
+}
+
+// tunePostgresUpgrade asks the server to check the client connection during
+// long statements of the upgrade transaction, so that stopping Ether ends
+// the upgrade promptly (it rolls back) instead of after the statement in
+// progress, which can run for many minutes and holds its locks meanwhile.
+// Servers whose platform lacks the check upgrade without it.
+func tunePostgresUpgrade(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT upgrade_connection_check`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('client_connection_check_interval', '5s', true)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT upgrade_connection_check`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT upgrade_connection_check`)
+	return err
 }

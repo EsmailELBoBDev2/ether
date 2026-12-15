@@ -54,8 +54,10 @@ func TestWish(t *testing.T) {
 	if k.Profile != "film" || j.Batch == "" || j.Kind != JobAdd || j.TitleKey != movie {
 		t.Fatal(k, j)
 	}
+	repeat := svc
+	repeat.ProfileFor = func(context.Context, int64, core.RatingKey) (string, error) { return "", errors.New("unavailable") }
 	for _, p := range []Principal{one, two, two} {
-		again := must(svc.Keep(ctx, p, movie))
+		again := must(repeat.Keep(ctx, p, movie))
 		if again.ID != k.ID || again.Revision != k.Revision || again.Profile != k.Profile {
 			t.Fatal(again)
 		}

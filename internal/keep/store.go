@@ -315,17 +315,36 @@ VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=e
 				return err
 			}
 			if n > 0 && batch != "" {
-				_, err = s.WithTx(tx).AddJob(ctx, Job{KeepID: got.ID, Kind: JobAdd, Batch: batch})
-			}
-			if err != nil {
-				return err
+				if _, err := s.WithTx(tx).AddJob(ctx, Job{KeepID: got.ID, Kind: JobAdd, Batch: batch}); err != nil {
+					return err
+				}
 			}
 		}
 		out = got
-		_, err = tx.ExecContext(ctx, `INSERT INTO keep_reasons(keep_id,reason,source,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, got.ID, r.Reason, r.Source, now)
-		return err
+		return insertReason(ctx, tx, got.ID, r, now)
 	})
 	return out, err
+}
+
+// A second principal needs no profile lookup. Lock the same parent as
+// RemoveReason, so a concurrent last removal cannot strand this reason.
+func (s *Store) addExisting(ctx context.Context, k Keep, r Reason) (Keep, error) {
+	var existing Keep
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		existing, err = scanKeep(tx.QueryRowContext(ctx, `UPDATE keep_titles SET revision=revision
+ WHERE title_key=? AND scope=? AND slot=? RETURNING `+keepColumns, k.TitleKey, k.Scope, k.Slot))
+		if err != nil {
+			return err
+		}
+		return insertReason(ctx, tx, existing.ID, r, ms(s.now()))
+	})
+	return existing, err
+}
+
+func insertReason(ctx context.Context, tx *sql.Tx, id int64, r Reason, now int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO keep_reasons(keep_id,reason,source,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, id, r.Reason, r.Source, now)
+	return err
 }
 
 func (k Keep) covers(title core.RatingKey) bool {

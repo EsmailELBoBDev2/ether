@@ -51,6 +51,12 @@ func (s Service) Keep(ctx context.Context, p Principal, key core.RatingKey) (Kee
 	default:
 		return Keep{}, errors.New("keep: expected a film, episode or show")
 	}
+	existing, err := s.Store.addExisting(ctx, k, p.reason())
+	if !errors.Is(err, ErrNotFound) {
+		return existing, err
+	}
+	// Resolve outside the write transaction. If another first press wins
+	// meanwhile, the upsert below preserves its settings.
 	profile, err := s.ProfileFor(ctx, p.ID, key)
 	if err == nil && profile == "" && p.ID != 0 {
 		profile, err = s.ProfileFor(ctx, 0, key)

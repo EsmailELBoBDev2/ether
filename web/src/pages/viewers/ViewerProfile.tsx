@@ -4,13 +4,7 @@ import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
 import { usePageTitle } from "../../lib/document-title";
-import {
-  PageSubtabs,
-  PageTabBar,
-  SettingsViewBar,
-  SubtabNav,
-  SettingsViewProvider,
-} from "../../components/layout";
+import { PageSubtabs, PageTabBar, SubtabNav } from "../../components/layout";
 import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, CheckCircle2, History } from "lucide-react";
 import { useCallback, useState } from "react";
@@ -68,14 +62,6 @@ function asTab(raw: string | undefined): Tab | undefined {
 }
 
 export default function ViewerProfile() {
-  return (
-    <SettingsViewProvider>
-      <ViewerProfileBody />
-    </SettingsViewProvider>
-  );
-}
-
-function ViewerProfileBody() {
   const { id: raw, tab: routeTab } = useParams();
   const id = Number(raw);
   const slots = useSlots("viewer.tab");
@@ -323,7 +309,6 @@ function ViewerProfileBody() {
                 })),
               ]}
             />
-            <SettingsViewBar inline />
           </>
         </SlotAnchor>
       }

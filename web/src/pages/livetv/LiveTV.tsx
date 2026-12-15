@@ -1,4 +1,4 @@
-import { PageTabBar, SettingsViewBar, SettingsViewProvider } from "../../components/layout";
+import { PageTabBar } from "../../components/layout";
 import { ChannelDescribeDialog } from "./ChannelDescribeDialog";
 import Library, { LibraryAside } from "./library/Library";
 import { styleCopy, stylesName } from "./onair/naming";
@@ -121,14 +121,6 @@ function nextChannelNumber(channels: readonly ChannelSummary[] | null): string {
 type LiveTVTab = "channels" | "guide" | "looks" | "library" | "recordings";
 
 export default function LiveTV() {
-  return (
-    <SettingsViewProvider>
-      <LiveTVBody />
-    </SettingsViewProvider>
-  );
-}
-
-function LiveTVBody() {
   const { tab } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useCurrentParams();
@@ -1151,27 +1143,24 @@ function LiveTVBody() {
             ) : undefined
           }
           tabs={
-            <>
-              <PageTabBar
-                ariaLabel={t("Live TV")}
-                active={activeTab}
-                onSelect={(next) => {
-                  if (next === "library") navigate("/livetv/library");
-                  else if (next === "looks") navigate("/livetv/looks");
-                  else if (next === "guide") navigate("/livetv/guide");
-                  else if (next === "recordings") navigate("/livetv/recordings");
-                  else navigate("/livetv");
-                }}
-                tabs={[
-                  { key: "channels", label: t("Channels") },
-                  { key: "guide", label: t("Guide") },
-                  { key: "looks", label: stylesName() },
-                  { key: "library", label: t("Library") },
-                  { key: "recordings", label: t("Recordings") },
-                ]}
-              />
-              <SettingsViewBar inline />
-            </>
+            <PageTabBar
+              ariaLabel={t("Live TV")}
+              active={activeTab}
+              onSelect={(next) => {
+                if (next === "library") navigate("/livetv/library");
+                else if (next === "looks") navigate("/livetv/looks");
+                else if (next === "guide") navigate("/livetv/guide");
+                else if (next === "recordings") navigate("/livetv/recordings");
+                else navigate("/livetv");
+              }}
+              tabs={[
+                { key: "channels", label: t("Channels") },
+                { key: "guide", label: t("Guide") },
+                { key: "looks", label: stylesName() },
+                { key: "library", label: t("Library") },
+                { key: "recordings", label: t("Recordings") },
+              ]}
+            />
           }
           asideLabel={t("Lineup")}
           asideClassName={cn(

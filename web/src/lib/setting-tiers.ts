@@ -33,16 +33,3 @@ export function tierOf(key: string | undefined, scope?: string): Tier {
   if (own) return own;
   return behindDisclosure(key, scope) ? "more" : "essential";
 }
-
-export interface TierCounts {
-  essential: number;
-  more: number;
-  expert: number;
-}
-
-/** How many of `hits` fall in each tier. */
-export function tierCounts(hits: readonly SettingHit[]): TierCounts {
-  const counts: TierCounts = { essential: 0, more: 0, expert: 0 };
-  for (const hit of hits) counts[tierOf(hit.key, hit.scope)]++;
-  return counts;
-}

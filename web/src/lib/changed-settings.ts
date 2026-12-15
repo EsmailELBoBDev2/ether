@@ -139,3 +139,9 @@ export function useChangedSettings(enabled = true): ChangedSettings {
     changedKeys: snap ? [...snap.changed] : EMPTY,
   };
 }
+
+/** Whether the setting differs from its default. */
+export function useIsChanged(key: string, scope?: string): boolean {
+  const comparable = configPaths(key, scope).length > 0;
+  return useChangedSettings(comparable).isChanged(key, scope);
+}

@@ -2,7 +2,7 @@ import { SettingsRow as AppKitSettingsRow, cn } from "@braedonsaunders/appkit-ui
 import { useContext, type ComponentProps } from "react";
 import { t } from "../i18n";
 import { explainEntry, explainId } from "../lib/explain";
-import { useIsChanged } from "../lib/settings-view";
+import { useIsChanged } from "../lib/changed-settings";
 import { ExplainInfoButton } from "./Explain";
 import { SettingAnchor, SettingIdContext, SettingScopeContext } from "./SettingFocus";
 
@@ -27,12 +27,10 @@ export function SettingsRow({
   className,
   stacked,
   setting,
-  forceVisible,
   inlineTitle,
   ...props
 }: ComponentProps<typeof AppKitSettingsRow> & {
   setting?: string;
-  forceVisible?: boolean;
   inlineTitle?: boolean;
 }) {
   const inherited = useContext(SettingIdContext);
@@ -70,12 +68,5 @@ export function SettingsRow({
       )}
     />
   );
-  // Tier hiding lives in SettingAnchor, so schema fields (which wrap their row in one) get it too.
-  return setting ? (
-    <SettingAnchor id={setting} forceVisible={forceVisible}>
-      {row}
-    </SettingAnchor>
-  ) : (
-    row
-  );
+  return setting ? <SettingAnchor id={setting}>{row}</SettingAnchor> : row;
 }

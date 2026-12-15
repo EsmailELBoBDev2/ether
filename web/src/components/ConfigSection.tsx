@@ -5,7 +5,6 @@ import { t } from "../i18n";
 import { api, ApiError } from "../lib/api";
 import { useAsync } from "../lib/hooks";
 import { splitGroup } from "../lib/lifted-fields";
-import { ForceVisibleContext, InsideMoreOptionsContext } from "../lib/settings-view";
 import type { ConfigResponse, EtherConfig } from "../lib/types";
 import {
   asObj,
@@ -58,9 +57,7 @@ export function MoreOptions({
       >
         {open && !text ? t("Fewer options") : (text ?? t("More options"))}
       </button>
-      {open ? (
-        <InsideMoreOptionsContext.Provider value>{children}</InsideMoreOptionsContext.Provider>
-      ) : null}
+      {open ? children : null}
     </div>
   );
 }
@@ -194,18 +191,17 @@ export function ConfigSection({
 
   const change = (next: Obj) => setDraft(next);
   const renderField = (f: FieldDef, reactKey: string) => (
-    <ForceVisibleContext.Provider key={reactKey} value={hasFieldError(f, errors, configKey)}>
-      <SchemaField
-        def={config.data && fieldHelp ? { ...f, help: fieldHelp(f, config.data, draft) } : f}
-        value={draft[f.key]}
-        formValues={draft}
-        path={`${configKey}.${f.key}`}
-        error={errors[`${configKey}.${f.key}`]}
-        errors={errors}
-        disabled={fieldDisabled?.(f, draft)}
-        onChange={(v) => change({ ...draft, [f.key]: v })}
-      />
-    </ForceVisibleContext.Provider>
+    <SchemaField
+      key={reactKey}
+      def={config.data && fieldHelp ? { ...f, help: fieldHelp(f, config.data, draft) } : f}
+      value={draft[f.key]}
+      formValues={draft}
+      path={`${configKey}.${f.key}`}
+      error={errors[`${configKey}.${f.key}`]}
+      errors={errors}
+      disabled={fieldDisabled?.(f, draft)}
+      onChange={(v) => change({ ...draft, [f.key]: v })}
+    />
   );
   return (
     <>

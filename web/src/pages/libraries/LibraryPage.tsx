@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { PageTabBar, SettingsViewBar, SettingsViewProvider } from "../../components/layout";
+import { PageTabBar } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { LevelBadge } from "../../components/status";
 import { Workspace } from "../../components/workspace";
@@ -170,14 +170,6 @@ function LibraryRulesTab({
 
 /** One library: Browse · Home videos (when folder sources) · Sources · Rules · Tabs · Settings. */
 export function LibraryPage() {
-  return (
-    <SettingsViewProvider>
-      <LibraryPageBody />
-    </SettingsViewProvider>
-  );
-}
-
-function LibraryPageBody() {
   const { id: rawId, tab: rawTab } = useParams();
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
@@ -371,17 +363,14 @@ function LibraryPageBody() {
           </>
         }
         tabs={
-          <>
-            <PageTabBar
-              ariaLabel={t("Library sections")}
-              active={tab}
-              onSelect={(key) =>
-                navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
-              }
-              tabs={tabs}
-            />
-            <SettingsViewBar inline />
-          </>
+          <PageTabBar
+            ariaLabel={t("Library sections")}
+            active={tab}
+            onSelect={(key) =>
+              navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
+            }
+            tabs={tabs}
+          />
         }
       >
         <div className="workspace-scroll-pane flex min-w-0 flex-1 flex-col lg:min-h-0">

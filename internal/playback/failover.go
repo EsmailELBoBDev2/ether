@@ -2259,6 +2259,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		points = indexPointsOf(mi.Keyframes)
 		pointsSource = mi.KeyframesSource
 	}
+	if len(points) == 0 && !mi.Estimated && mi.Duration > 0 && fileRetry == 0 {
+		if cachedPts, cachedSrc, ok := m.cachedReleaseIndexForPayload(ctx, s.isKind(), s.ident.key, res.Release, res.NZB, src.Size()); ok {
+			points = cachedPts
+			pointsSource = cachedSrc
+		}
+	}
 	mi.Keyframes = keyframesOf(points)
 	if len(mi.Keyframes) > 0 {
 		mi.KeyframesSource = pointsSource
@@ -2683,6 +2689,13 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		}
 		s.mu.Unlock()
 		g.markIndexReady()
+		if g.res != nil {
+			saveParent := m.ctx
+			if core.IsWarmExtras(parent) {
+				saveParent = parent
+			}
+			m.saveReleaseIndex(saveParent, s.isKind(), s.ident.key, g.res.Release, g.res.NZB, g.src.Size(), points, source, true)
+		}
 		if m.resume != nil && g.res != nil && len(g.res.NZB) > 0 {
 			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.res.Release, g.res.NZB, g.src.Size(), points, source)
 			saveParent := m.ctx

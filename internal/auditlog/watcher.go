@@ -125,6 +125,9 @@ func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 			entry.Category = schema.Domain
 		}
 	}
+	if ev.Type == events.EventPlaybackSessionStopped {
+		entry.Label = "Playback didn't start"
+	}
 	if id := ev.Correlation.ViewerID; id > 0 {
 		entry.ActorID = id
 		entry.Actor = fmt.Sprintf("viewer %d", id)
@@ -146,6 +149,10 @@ func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 				safe[f.Name] = v
 			case string:
 				switch f.Name {
+				case "stopReason":
+					if ev.Type == events.EventPlaybackSessionStopped && v == "failed_start" {
+						safe[f.Name] = v
+					}
 				case "collectionName":
 					if isRebuild {
 						safe[f.Name] = clip(logredact.String(v), maxText)

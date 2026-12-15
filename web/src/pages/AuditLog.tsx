@@ -289,6 +289,12 @@ function EntryTime({ entry, full }: { entry: AuditLogEntry; full?: boolean }) {
 
 function entryLabel(entry: AuditLogEntry) {
   switch (entry.action) {
+    case "playback.session.stopped": {
+      const details = entry.details as { stopReason?: string } | null;
+      return details?.stopReason === "failed_start" ? t("Playback didn't start") : entry.label;
+    }
+    case "system.server.started":
+      return t("Server started");
     case COLLECTION_REBUILT: {
       const details = entry.details as {
         added?: number;

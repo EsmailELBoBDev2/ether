@@ -8654,6 +8654,23 @@ export function createFakeServer(opts: FakeOptions = {}) {
             target: "Trending",
             details: { collectionName: "Trending", added: 4, removed: 2, itemCount: 25 },
           },
+          {
+            id: 15,
+            at: new Date(Date.now() - 6_000_000).toISOString(),
+            category: "playback",
+            action: "playback.session.stopped",
+            label: "Playback didn't start",
+            actor: "Sam",
+            target: "Dune: Part Two",
+            details: { stopReason: "failed_start" },
+          },
+          {
+            id: 16,
+            at: new Date(Date.now() - 6_600_000).toISOString(),
+            category: "system",
+            action: "system.server.started",
+            label: "Server started",
+          },
           ...(
             [
               ["auth", "auth.login", "Signed in", "owner", ""],

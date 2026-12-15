@@ -230,6 +230,10 @@ func TestRoutinePlaybackAndGuideAuditEntries(t *testing.T) {
 			if ok != (tc.category != "") || entry.Category != tc.category {
 				t.Fatalf("entry = %+v, kept = %v, want category %q", entry, ok, tc.category)
 			}
+			if ok && tc.eventType == events.EventPlaybackSessionStopped &&
+				(entry.Label != "Playback didn't start" || !strings.Contains(string(entry.Details), `"stopReason":"failed_start"`)) {
+				t.Fatalf("failed start label or reason missing: %+v, details %s", entry, entry.Details)
+			}
 		})
 	}
 }

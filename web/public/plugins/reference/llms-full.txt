@@ -1947,11 +1947,9 @@ A `stream_source` plugin can answer the category searches content kinds make
 }
 ```
 
-A category-only plugin can omit the manifest's `stream` resource, `types` and
-`source.season`. Ether calls its category search and skips title lookups.
-Declare the `stream` resource if your plugin also answers by title ID
-(`/stream/{type}/{id}.json`). Existing implicit title lookups with declared
-types or season support still work.
+A category search plugin receives title lookups only when it declares the
+manifest's `stream` resource. Declare that resource if your plugin also
+answers by title ID (`/stream/{type}/{id}.json`) or supports season lookups.
 
 On Ether-started hosted stream or category searches, SDK route contexts may
 carry `searchPurpose` (`SearchPurpose` in Go). Values are `playback`, `detail`,
@@ -2030,17 +2028,12 @@ limited to 8 MiB and the whole response still has the runtime's normal size
 limit.
 
 ```ts
-// Inside your SDK plugin's routes. Look up releases in your own catalogue.
+// Import sourceNZBStream from the Ether TypeScript SDK.
 sourceSearch({ query }) {
   return {
-    streams: findReleases(query).map((release) => ({
-      ether: {
-        releaseName: release.name,
-        size: release.size,
-        nzb: release.id,
-        password: release.archivePassword,
-      },
-    })),
+    streams: findReleases(query).map((release) =>
+      sourceNZBStream(release.id, release.name, release.archivePassword),
+    ),
   };
 },
 sourceNZB({ id }) {
@@ -2052,8 +2045,19 @@ Set `ether.password` only when you have the archive password (up to 4 KiB).
 Ether stores it like the password metadata in any indexer NZB. Search results
 returned to callers contain an opaque `nzbRef`. Use the usual `release_files`,
 `usenet_check`, and release playback with the owner's Usenet provider. Ether
-reuses the saved document for those operations and can ask the source again if
-its vault copy is missing. Existing `nzbUrl` answers continue to work.
+keeps the document in the vault outside its storage cap and reuses it for
+those operations and repeat plays. Each route ID is scoped to the plugin
+that issued it. The route uses the plugin's connection to Ether, with any
+connection credentials carried by that connection. Existing `nzbUrl`
+answers continue to work.
+
+Go provides `SourceNZBStream(id, releaseName, password)`. Python provides
+`source_nzb_stream(id, release_name, password=None)`.
+
+The host conformance case `TestCategorySourceNZBConformance` uses a hosted
+fixture with one NZB. It checks that the first request fetches the document,
+that the archive password and source label survive storage, and that repeat
+requests after quota enforcement use the vault without any further fetch.
 
 ### Source plugins that answer a whole season
 
@@ -8962,6 +8966,15 @@ func (m Manifest) SourceSearch() *SourceSearchMeta {
 		return nil
 	}
 	return m.Ether.Contributes.Source.Search
+}
+``````
+
+## Source: internal/plugins/contract.go#Manifest.SearchOnlySource
+
+``````
+// SearchOnlySource reports a category source that declares no stream route.
+func (m Manifest) SearchOnlySource() bool {
+	return m.SourceSearch() != nil && !m.HasResource(stremio.ResourceStream)
 }
 ``````
 
@@ -26652,7 +26665,7 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 	}
 
 	// Stream source routes.
-	if man.HasCapability(plugins.CapStreamSource) {
+	if man.HasCapability(plugins.CapStreamSource) && !man.SearchOnlySource() {
 		fixtures = append(fixtures, routeFixture{
 			method: "GET",
 			path:   "/stream/movie/tt0012349.json",
@@ -43451,7 +43464,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].library.shelves` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].library.shelves[].direction` | `any` | false | {"enum":["asc","desc"]} |
 | `ether.contributes.mediaKinds[].library.shelves[].facet` | `string` | false | {} |
-| `ether.contributes.mediaKinds[].library.shelves[].filters` | `any` | false | {"anyOf":[{"additionalProperties":{"items":{"type":"string"},"type":"array"},"type":"object"},{"properties":{"exclude":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"groups":{"items":{"properties":{"action":{"type":"string"},"match":{"type":"string"},"mediaType":{"type":"string"},"name":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"scope":{"type":"string"}},"type":"object"},"type":"array"},"match":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"visibilityDefault":{"type":"string"}},"type":"object"},{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"}]} |
+| `ether.contributes.mediaKinds[].library.shelves[].filters` | `any` | false | {"anyOf":[{"additionalProperties":{"items":{"type":"string"},"type":"array"},"type":"object"},{"properties":{"exclude":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"groups":{"items":{"properties":{"action":{"type":"string"},"match":{"type":"string"},"mediaType":{"type":"string"},"name":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"scope":{"type":"string"}},"type":"object"},"type":"array"},"match":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"showSpecials":{"type":"boolean"},"visibilityDefault":{"type":"string"}},"type":"object"},{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"}]} |
 | `ether.contributes.mediaKinds[].library.shelves[].key` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.shelves[].label` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.shelves[].layout` | `string` | false | {} |
@@ -43490,6 +43503,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].library.tabs[].filters.rules[].labels` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].filters.rules[].op` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].filters.rules[].value` | `any` | false | {} |
+| `ether.contributes.mediaKinds[].library.tabs[].filters.showSpecials` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].filters.visibilityDefault` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].key` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].kind` | `any` | false | {"enum":["recommended","library","collections","people","view","live"]} |
@@ -43502,7 +43516,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].library.tabs[].shelves` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].direction` | `any` | false | {"enum":["asc","desc"]} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].facet` | `string` | false | {} |
-| `ether.contributes.mediaKinds[].library.tabs[].shelves[].filters` | `any` | false | {"anyOf":[{"additionalProperties":{"items":{"type":"string"},"type":"array"},"type":"object"},{"properties":{"exclude":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"groups":{"items":{"properties":{"action":{"type":"string"},"match":{"type":"string"},"mediaType":{"type":"string"},"name":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"scope":{"type":"string"}},"type":"object"},"type":"array"},"match":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"visibilityDefault":{"type":"string"}},"type":"object"},{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"}]} |
+| `ether.contributes.mediaKinds[].library.tabs[].shelves[].filters` | `any` | false | {"anyOf":[{"additionalProperties":{"items":{"type":"string"},"type":"array"},"type":"object"},{"properties":{"exclude":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"groups":{"items":{"properties":{"action":{"type":"string"},"match":{"type":"string"},"mediaType":{"type":"string"},"name":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"scope":{"type":"string"}},"type":"object"},"type":"array"},"match":{"type":"string"},"rules":{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"},"showSpecials":{"type":"boolean"},"visibilityDefault":{"type":"string"}},"type":"object"},{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},{"items":{"properties":{"field":{"type":"string"},"label":{"type":"string"},"labels":{"items":{"type":"string"},"type":"array"},"op":{"type":"string"},"value":{}},"type":"object"},"type":"array"}]} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].key` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].label` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].layout` | `string` | false | {} |
@@ -44797,6 +44811,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                                       },
                                       "type": "array"
                                     },
+                                    "showSpecials": {
+                                      "type": "boolean"
+                                    },
                                     "visibilityDefault": {
                                       "type": "string"
                                     }
@@ -45009,6 +45026,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                                   },
                                   "type": "array"
                                 },
+                                "showSpecials": {
+                                  "type": "boolean"
+                                },
                                 "visibilityDefault": {
                                   "type": "string"
                                 }
@@ -45175,6 +45195,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                                               "type": "object"
                                             },
                                             "type": "array"
+                                          },
+                                          "showSpecials": {
+                                            "type": "boolean"
                                           },
                                           "visibilityDefault": {
                                             "type": "string"
@@ -47786,6 +47809,11 @@ For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
 `ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an
 `ether.releaseName` and, if needed, an `ether.password` for its archive. Ether
 stores the NZB and uses the owner's Usenet provider for checks and playback.
+Build an ID-based result with `sourceNZBStream` (TypeScript), `SourceNZBStream`
+(Go), or `source_nzb_stream` (Python). Use a stable ID for the document and its
+password. Ether keeps the stored document outside the vault storage cap and
+reuses it on later plays. Include the manifest's `stream` resource if your
+category search plugin also answers by title ID.
 See [the NZB example](../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 
 If the file is already on disk in a folder the owner granted you, skip the
@@ -75072,6 +75100,16 @@ type StreamItem struct {
 }
 ``````
 
+## Source: sdk/go/types.go#SourceNZBStream
+
+``````
+// SourceNZBStream returns a category search result served by Routes.SourceNZB.
+// Use a stable ID for each document and its optional archive password.
+func SourceNZBStream(id, releaseName, password string) StreamItem {
+	return StreamItem{Ether: &StreamEtherExt{NZB: id, ReleaseName: releaseName, Password: password}}
+}
+``````
+
 ## Source: sdk/go/types.go#SearchPurpose
 
 ``````
@@ -78946,6 +78984,27 @@ def _error_response(
         "headers": {"Content-Type": "application/json"},
         "body": {"error": error},
     }
+
+
+class _SourceNZBFields(TypedDict):
+    nzb: str
+    releaseName: str
+
+
+class SourceNZBFields(_SourceNZBFields, total=False):
+    password: str
+
+
+class SourceNZBStream(TypedDict):
+    ether: SourceNZBFields
+
+
+def source_nzb_stream(id: str, release_name: str, password: Optional[str] = None) -> SourceNZBStream:
+    """Build a category search result served by the source_nzb route."""
+    fields: SourceNZBFields = {"nzb": id, "releaseName": release_name}
+    if password:
+        fields["password"] = password
+    return {"ether": fields}
 
 
 def _source_search_request(query: Dict[str, str]) -> Dict[str, Any]:
@@ -84986,7 +85045,7 @@ export type {
   ScreenSourceAnswer,
   ScreenSourceRequest,
 } from "./kinds.ts";
-export { eventPluginFoldersChanged, PluginHttpError } from "./types.ts";
+export { eventPluginFoldersChanged, PluginHttpError, sourceNZBStream } from "./types.ts";
 export {
   plugin,
   PluginRouteError,
@@ -90394,6 +90453,15 @@ export interface StreamItem {
     };
   };
   ether?: StreamEtherExt;
+}
+
+/** Build a category search result served by the sourceNZB route. */
+export function sourceNZBStream(
+  id: string,
+  releaseName: string,
+  password?: string,
+): StreamItem {
+  return { ether: { nzb: id, releaseName, ...(password ? { password } : {}) } };
 }
 
 export interface StreamRequest {

@@ -140,6 +140,7 @@
   "liveTV.healthSweepMinutes",
   "liveTV.latencyProfile",
   "liveTV.logoIndexUrl",
+  "liveTV.nodeId",
   "liveTV.offerToApps",
   "liveTV.stability",
   "liveTV.timeshiftMinutes",

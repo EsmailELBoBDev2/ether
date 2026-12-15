@@ -1101,6 +1101,9 @@
                                       },
                                       "type": "array"
                                     },
+                                    "showSpecials": {
+                                      "type": "boolean"
+                                    },
                                     "visibilityDefault": {
                                       "type": "string"
                                     }
@@ -1313,6 +1316,9 @@
                                   },
                                   "type": "array"
                                 },
+                                "showSpecials": {
+                                  "type": "boolean"
+                                },
                                 "visibilityDefault": {
                                   "type": "string"
                                 }
@@ -1479,6 +1485,9 @@
                                               "type": "object"
                                             },
                                             "type": "array"
+                                          },
+                                          "showSpecials": {
+                                            "type": "boolean"
                                           },
                                           "visibilityDefault": {
                                             "type": "string"

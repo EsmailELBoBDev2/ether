@@ -25,11 +25,22 @@ const (
 	warmParallel   = 4
 	warmUnindexed  = 1 * time.Second // bounded fallback slack; not a guessed GOP
 	warmReadBudget = 20 * time.Second
+
+	openingWarmWindow      = 3 * time.Second
+	openingWarmMinBytes    = 4 << 20
+	openingWarmDefault     = 8 << 20
+	openingWarmMaxBytes    = 24 << 20
+	openingWarmMinFileSize = 1 << 20
 )
 
 type warmState struct {
 	mu     sync.Mutex
+	seq    uint64
 	cancel context.CancelFunc
+	gen    *generation
+	lo     int64
+	hi     int64
+	active bool
 }
 
 // WarmInput prefetches the bytes an encoder run over [from, to) of the
@@ -37,35 +48,106 @@ type warmState struct {
 // warm for the same session cancels an older one.
 func (m *Manager) WarmInput(inputURL string, from, to time.Duration) {
 	g := m.generationFor(inputURL)
-	if g == nil || to <= from || !g.acquire() {
+	if g == nil || to <= from {
 		return
 	}
 	lo, hi := g.warmSpan(from, to)
-	if hi-lo < 1 {
-		g.release()
+	m.startWarmRange(g, "playback.seekwarm", "encoder GOP", from, to, lo, hi)
+}
+
+// warmGenerationOpening prefetches a bounded opening byte span starting at
+// offset 0 as soon as a generation is adopted for interactive playback,
+// overlapping segment 0 retrieval with the decision -> start.m3u8 round trip.
+// It shares s.warm with WarmInput so a subsequent seek warm cancels it at once.
+func (m *Manager) warmGenerationOpening(g *generation) {
+	hi := g.openingWarmSpan()
+	if hi <= 0 {
 		return
 	}
+	m.startWarmRange(g, "playback.opening_warm", "opening GOP", 0, openingWarmWindow, 0, hi)
+}
+
+func (g *generation) openingWarmSpan() int64 {
+	if g == nil || g.src == nil {
+		return 0
+	}
+	size := g.src.Size()
+	if size <= openingWarmMinFileSize {
+		return 0
+	}
+	var hi int64
+	if tm := g.timeMapSnapshot(); tm.Valid() {
+		_, hi = warmSpanFor(tm, 0, openingWarmWindow)
+		if secs := tm.Duration.Seconds(); secs > 0 && float64(tm.Size)/secs >= 2.5e6 {
+			hi = max(hi, openingWarmDefault)
+		} else {
+			hi = max(hi, openingWarmMinBytes)
+		}
+	} else {
+		info := g.infoSnapshot()
+		if info.BitrateKbps > 0 {
+			hi = int64(info.BitrateKbps) * 125 * int64(openingWarmWindow/time.Second)
+			hi = max(hi, openingWarmMinBytes)
+		} else {
+			hi = openingWarmDefault
+		}
+	}
+	return min(hi, openingWarmMaxBytes, size)
+}
+
+func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to time.Duration, lo, hi int64) bool {
+	if g == nil || g.sess == nil || hi-lo < 1 || !g.acquire() {
+		return false
+	}
 	s := g.sess
-	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(g.ctx, "playback.seekwarm", "encoder GOP"), g.warmReads), warmReadBudget)
+	parent := g.ctx
+	if parent == nil {
+		parent = m.ctx
+	}
 	s.warm.mu.Lock()
+	if s.warm.active && s.warm.gen == g && s.warm.lo == lo && s.warm.hi >= hi {
+		s.warm.mu.Unlock()
+		g.release()
+		return false
+	}
+	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(parent, origin, reason), g.warmReads), warmReadBudget)
 	if s.warm.cancel != nil {
 		s.warm.cancel()
 	}
+	s.warm.seq++
+	seq := s.warm.seq
 	s.warm.cancel = cancel
+	s.warm.gen = g
+	s.warm.lo = lo
+	s.warm.hi = hi
+	s.warm.active = true
 	s.warm.mu.Unlock()
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		cancel()
+		s.warm.mu.Lock()
+		if s.warm.seq == seq {
+			s.warm.active = false
+		}
+		s.warm.mu.Unlock()
 		g.release()
-		return
+		return false
 	}
 	m.wg.Add(1)
 	m.mu.Unlock()
 	go func() {
 		defer m.wg.Done()
 		defer g.release()
-		defer cancel()
+		defer func() {
+			cancel()
+			s.warm.mu.Lock()
+			if s.warm.seq == seq {
+				s.warm.active = false
+			}
+			s.warm.mu.Unlock()
+		}()
 		started := time.Now()
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, warmParallel)
@@ -92,12 +174,13 @@ func (m *Manager) WarmInput(inputURL string, from, to time.Duration) {
 		}
 		wg.Wait()
 		m.log.Debug("encoder input prefetch finished", "session", s.id, "release", g.releaseID(),
-			"from", from, "to", to, "offset", lo, "bytes", hi-lo, "warmed", warmed,
+			"origin", origin, "from", from, "to", to, "offset", lo, "bytes", hi-lo, "warmed", warmed,
 			"prefetch_ms", time.Since(started).Milliseconds(), "cancelled", ctx.Err() != nil)
 		if m.opts.TracePlayback {
-			m.log.Info("seek warm", "session", s.id, "from", from, "offset", lo, "bytes", hi-lo, "warmed", warmed, "took", time.Since(started), "cancelled", ctx.Err() != nil)
+			m.log.Info("seek warm", "session", s.id, "origin", origin, "from", from, "offset", lo, "bytes", hi-lo, "warmed", warmed, "took", time.Since(started), "cancelled", ctx.Err() != nil)
 		}
 	}()
+	return true
 }
 
 // directSeekSpan reuses the encoder's indexed warm window in source byte

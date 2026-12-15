@@ -92,14 +92,15 @@ type generation struct {
 	retryEpoch             uint64
 	retryPending           bool
 
-	mu             sync.Mutex
-	needIndex      bool
-	needTrailer    bool
-	needTrackProbe bool
-	warmTrackProbe context.Context
-	refs           int
-	retired        bool
-	closed         bool
+	mu              sync.Mutex
+	needIndex       bool
+	needTrailer     bool
+	needTrackProbe  bool
+	needOpeningWarm bool
+	warmTrackProbe  context.Context
+	refs            int
+	retired         bool
+	closed          bool
 }
 
 // acquire takes a read reference; false once the generation is retired.

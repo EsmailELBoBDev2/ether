@@ -527,7 +527,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	}
 
 	direct, remux, transcoding := b.planAlternatives(ps, planReq)
-	hls, hlsContainer := b.hlsPlanOutput(ps, planReq, dec)
+	hls, hlsContainer, hlsEncode := b.hlsPlanDelivery(ps, planReq, dec)
 	httpOK, httpContainer := b.httpPlanOutput(ps, planReq, dec)
 	var autoReason core.AutoSelectionReason
 	if a.Protocol == "vela" && !pinned && ps.Resolution != nil && (isAuto || ps.Resolution.AutoSelectionReason == core.AutoSourceBelow4K) {
@@ -547,6 +547,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		VideoTranscodingOff:   b.videoOff(planReq.Caps),
 		HLS:                   hls,
 		HLSContainer:          hlsContainer,
+		HLSEncodesVideo:       hlsEncode,
 		HTTP:                  httpOK,
 		HTTPContainer:         httpContainer,
 		ETag:                  etag,

@@ -1607,6 +1607,8 @@ type PlayPlan struct {
 	// output decision (mpegts, fmp4, or mkv). Empty means unknown or ineligible;
 	// it is not the source container or an encoder-capacity reservation.
 	HLSContainer string
+	// HLSEncodesVideo describes the HLS path when it differs from Decision.
+	HLSEncodesVideo bool
 	// HTTP reports whether this resolved source can be delivered as a
 	// progressive HTTP transcode stream under the declared client profile.
 	HTTP bool

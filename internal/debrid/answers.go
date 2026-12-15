@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -247,6 +248,13 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 		p.mu.Unlock()
 		return
 	}
+	// A Real-Debrid transport failure also writes a reconciliation answer.
+	// Do not let its ordinary six-hour lifetime outlast this Keep send.
+	if owner != nil && owner.cancelKeep != nil && a.needsReconciliation() {
+		if sent, ok := p.keepSends[owner.hash]; ok && a.expires.After(sent.Add(keepSendWindow)) {
+			a.expires = sent.Add(keepSendWindow)
+		}
+	}
 	p.cacheAnswerLocked(key, a, now)
 	p.mu.Unlock()
 	if p.answers == nil || p.answers.db == nil {
@@ -308,6 +316,18 @@ func fileAnswerKey(hash, path string, size int64, id string) answerKey {
 	return answerKey{hash: hash, file: hex.EncodeToString(digest[:])}
 }
 
+// Allow a provider operation (45 seconds) and two one-minute list
+// refreshes before retrying an ambiguous send. A miss does not renew it.
+const keepSendWindow = 3 * time.Minute
+const keepSendLimit = 256
+
+// The caller holds p.mu. Never evict live evidence to admit a new add.
+func (p *accountPacer) pruneKeepSends(now time.Time) {
+	maps.DeleteFunc(p.keepSends, func(_ string, at time.Time) bool {
+		return !now.Before(at.Add(keepSendWindow))
+	})
+}
+
 type hashOwnerKey struct{}
 
 // Ownership, including whether a send crossed the dispatch boundary, is
@@ -318,6 +338,8 @@ type hashOwner struct {
 	done       chan struct{}
 	cancelKeep context.CancelFunc
 	parallel   int
+	sent       bool
+	cleanup    *bool
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -333,13 +355,21 @@ func (o *hashOwner) beginDispatch() error {
 		if o.p.keepSends == nil {
 			o.p.keepSends = make(map[string]time.Time)
 		}
-		o.p.keepSends[o.hash] = o.p.clock()
+		now := o.p.clock()
+		if len(o.p.keepSends) >= keepSendLimit {
+			o.p.pruneKeepSends(now)
+			if len(o.p.keepSends) >= keepSendLimit {
+				return core.ErrBudgetExhausted
+			}
+		}
+		o.p.keepSends[o.hash] = now
+		o.sent = true
 	}
 	return nil
 }
 
-// A cancelled POST can still commit. Only a confirmed outcome, never a
-// release or a list miss, retires the obligation to look up the hash.
+// A cancelled POST can still commit. A release or list miss cannot
+// retire a send early.
 func (o *hashOwner) confirmed() {
 	o.p.mu.Lock()
 	defer o.p.mu.Unlock()
@@ -419,6 +449,9 @@ func (p *accountPacer) lockHash(ctx context.Context, hash string) (context.Conte
 		!yieldsToPlay(ctx) && !clusterGuard(ctx).reconciling()
 	for {
 		p.mu.Lock()
+		if at, ok := p.keepSends[hash]; ok && !p.clock().Before(at.Add(keepSendWindow)) {
+			delete(p.keepSends, hash)
+		}
 		old := p.acquiring[hash]
 		if parallel && old != nil && old.parallel > 0 {
 			old.parallel++
@@ -494,13 +527,30 @@ func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest,
 			return nil, core.ErrBudgetExhausted
 		}
 	}
-	if err == nil || pendingTorrent(err) != "" {
+	// A cache-only retry cannot settle an earlier unlistable transfer.
+	if (owner.sent || req.TorrentID != "") && (err == nil || pendingTorrent(err) != "") {
 		owner.confirmed()
-	} else if owner.cancelKeep != nil && (errors.Is(err, ErrAddRefused) || errors.Is(err, ErrBlockedHash) || errors.Is(err, errRDAddPaused)) {
+	} else if owner.sent && owner.notAdded(err) {
 		owner.confirmed()
 		clusterGuard(ctx).withdrawSend(ctx)
 	}
 	return got, err
+}
+
+// Some providers also use NotCached for a retained transfer or queue
+// entry. Only a successful cleanup or a rejection settles the send.
+func (o *hashOwner) notAdded(err error) bool {
+	if o.cleanup != nil {
+		return *o.cleanup
+	}
+	var transfer *untrackedPending
+	if _, queued := pendingQueue(err); queued || errors.As(err, &transfer) ||
+		errors.Is(err, ErrTransport) || errors.Is(err, errSelectionMismatch) || errors.Is(err, errProviderZipped) {
+		return false
+	}
+	return errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
+		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, ErrBlockedHash) ||
+		errors.Is(err, ErrAuth) || errors.Is(err, ErrRateLimited) || errors.Is(err, errRDAddPaused)
 }
 
 func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, now func() time.Time, acquire func(context.Context, AcquireRequest) (*Acquired, error)) (*Acquired, error) {

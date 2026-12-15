@@ -81,6 +81,7 @@ func TestKeepSentHash(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			committed, ended := make(chan struct{}), make(chan struct{})
+			remoteReply := make(chan struct{})
 			var posts atomic.Int32
 			var visible, selected atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,11 +97,26 @@ func TestKeepSentHash(t *testing.T) {
 					visible.Store(!tc.delayed)
 					close(committed)
 					select {
+					case <-remoteReply:
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprint(w, `{"id":"kept"}`)
 					case <-r.Context().Done():
 						close(ended)
 					case <-ctx.Done():
 					}
 				case "/torrents":
+					if tc.cluster && !tc.crash && visible.Load() {
+						// The second node's initial listing misses. Only its
+						// reconciliation after claim takeover sees the item.
+						var holder string
+						if err := opts.DB.QueryRowContext(r.Context(), `SELECT claimed_by FROM debrid_torrents WHERE provider_id='rd' AND info_hash=?`, hashTop).Scan(&holder); err != nil {
+							t.Error(err)
+						}
+						if strings.HasPrefix(holder, "sent/keep/") {
+							fmt.Fprint(w, "[]")
+							return
+						}
+					}
 					if !visible.Load() {
 						fmt.Fprint(w, "[]")
 						return
@@ -154,13 +170,14 @@ func TestKeepSentHash(t *testing.T) {
 			}
 			playSvc := svc
 			if tc.crash {
-				// A crashed owner cannot release its token. Give the row an old
-				// timestamp so even stale-claim recovery must preserve the send.
-				if _, err := opts.DB.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by='sent/keep/dead/old', claimed_at=1 WHERE provider_id='rd' AND info_hash=?`, hashTop); err != nil {
+				// The lease is stale, but the dispatch still needs reconciliation.
+				if _, err := opts.DB.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by='sent/keep/dead/old', claimed_at=? WHERE provider_id='rd' AND info_hash=?`, time.Now().Add(-150*time.Second).Unix(), hashTop); err != nil {
 					t.Fatal(err)
 				}
 				stop()
 				<-done
+			}
+			if tc.cluster {
 				playSvc = makeService("second")
 			}
 			play := core.WithExplicitPlay(ctx)
@@ -188,6 +205,16 @@ func TestKeepSentHash(t *testing.T) {
 				}
 				data = got.NZB
 			}
+			if tc.cluster && !tc.crash {
+				// A remote takeover fences the sender but cannot cancel
+				// its transport. Return its answer after Play has completed.
+				select {
+				case <-ended:
+					t.Fatal("remote sender ended before its reply")
+				default:
+				}
+				close(remoteReply)
+			}
 			if !tc.crash {
 				select {
 				case err := <-done:
@@ -198,10 +225,12 @@ func TestKeepSentHash(t *testing.T) {
 					t.Fatal("Keep remained blocked")
 				}
 			}
-			select {
-			case <-ended:
-			case <-ctx.Done():
-				t.Fatal("transport did not see cancellation")
+			if !tc.cluster || tc.crash {
+				select {
+				case <-ended:
+				case <-ctx.Done():
+					t.Fatal("transport did not see cancellation")
+				}
 			}
 			check := func(data []byte) {
 				p, err := debrid.DecodePayload(data)

@@ -585,24 +585,27 @@ func (s *Service) reclaimOrFind(ctx context.Context, e *entry, hash, stale strin
 func (s *Service) tryClaim(ctx context.Context, providerID, hash, token string) (tid string, won, recentUncached bool, err error) {
 	now := s.now()
 	// checked_at 0 on a new row: a claim is not an availability answer.
-	// A sent claim is evidence even after its lease expires. Transfer that
-	// evidence atomically, including when the last reconciler crashed.
+	// Keep the original dispatch time across takeovers. A crashed
+	// reconciler cannot restart the window or discard a recent send.
+	const pending = `(debrid_torrents.claimed_by LIKE 'sent/keep/%' OR debrid_torrents.claimed_by LIKE 'reconcile/%')
+ AND debrid_torrents.claimed_at >= ?`
+	cutoff := now.Add(-keepSendWindow).Unix()
 	var holder string
 	err = s.db.QueryRowContext(ctx, `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at, claimed_by, claimed_at)
 VALUES (?, ?, '', 0, 0, ?, ?)
 ON CONFLICT (provider_id, info_hash) DO UPDATE SET claimed_by = CASE
- WHEN debrid_torrents.claimed_by LIKE 'sent/keep/%' OR debrid_torrents.claimed_by LIKE 'reconcile/%'
- THEN 'reconcile/' || excluded.claimed_by ELSE excluded.claimed_by END, claimed_at = excluded.claimed_at
+ WHEN `+pending+` THEN 'reconcile/' || excluded.claimed_by ELSE excluded.claimed_by END,
+ claimed_at = CASE WHEN `+pending+` THEN debrid_torrents.claimed_at ELSE excluded.claimed_at END
 WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR debrid_torrents.claimed_at < ?
   OR debrid_torrents.claimed_by LIKE 'sent/keep/%'
   OR ((debrid_torrents.claimed_by LIKE 'keep/%' OR debrid_torrents.claimed_by LIKE 'reconcile/keep/%') AND excluded.claimed_by NOT LIKE 'keep/%'))
   AND NOT (debrid_torrents.cached = 0 AND debrid_torrents.checked_at > ?)
 RETURNING claimed_by`,
-		providerID, hash, token, now.Unix(), now.Add(-claimStale).Unix(), now.Add(-s.opts.UncachedTTL).Unix()).Scan(&holder)
+		providerID, hash, token, now.Unix(), cutoff, cutoff, now.Add(-claimStale).Unix(), now.Add(-s.opts.UncachedTTL).Unix()).Scan(&holder)
 	if err == nil {
 		g := clusterGuard(ctx)
 		if g != nil && (holder != token || core.KeepWork(ctx)) {
-			g.token = holder
+			g.token, g.now = holder, s.now
 		} else if holder != token {
 			s.releaseClaim(providerID, hash, token)
 			return "", false, false, errKeepUnconfirmed
@@ -630,9 +633,10 @@ func (s *Service) releaseClaim(providerID, hash, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by = CASE
- WHEN torrent_id='' AND claimed_by<>? THEN 'sent/keep/pending' ELSE '' END, claimed_at = 0
+ WHEN torrent_id='' AND claimed_by<>? THEN 'sent/keep/pending' ELSE '' END,
+ claimed_at = CASE WHEN torrent_id='' AND claimed_by<>? THEN claimed_at ELSE 0 END
 WHERE provider_id = ? AND info_hash = ? AND claimed_by IN (?,?,?)`,
-		token, providerID, hash, token, "sent/"+token, "reconcile/"+token); err != nil {
+		token, token, providerID, hash, token, "sent/"+token, "reconcile/"+token); err != nil {
 		s.log.Debug("debrid: release torrent add claim", "err", err)
 	}
 }
@@ -771,6 +775,7 @@ type keepGuardKey struct{}
 type keepGuard struct {
 	db                    *sql.DB
 	provider, hash, token string
+	now                   func() time.Time
 }
 
 func clusterGuard(ctx context.Context) *keepGuard {
@@ -820,7 +825,11 @@ func guardClaim(ctx context.Context, g *keepGuard) error {
 	if g == nil || !strings.HasPrefix(g.token, "keep/") {
 		return nil
 	}
-	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND torrent_id=''`, "sent/"+g.token, g.provider, g.hash, g.token)
+	now := time.Now
+	if g.now != nil {
+		now = g.now
+	}
+	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=?, claimed_at=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND torrent_id=''`, "sent/"+g.token, now().Unix(), g.provider, g.hash, g.token)
 	if err != nil {
 		return err
 	}

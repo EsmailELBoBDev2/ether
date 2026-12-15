@@ -562,6 +562,9 @@ func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reas
 	default:
 		removed = remove(ctx, id) == nil
 	}
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.cancelKeep != nil {
+		o.cleanup = &removed
+	}
 	if removed {
 		att.removed(reason)
 	}

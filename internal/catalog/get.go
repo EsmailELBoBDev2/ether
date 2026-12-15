@@ -592,8 +592,14 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 // refreshSeason shares the same provider fetch and mirror write across title
 // reads, show-wide loads, and callers already waiting on this season.
 func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, missingOnly bool) error {
+	deadline, bounded := ctx.Deadline()
 	return c.hydrate(ctx, seasonRefreshKey(showID, season), wait, func(ctx context.Context) error {
 		if missingOnly {
+			if bounded {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, deadline)
+				defer cancel()
+			}
 			ready, err := c.seasonPageReady(ctx, core.SeasonKey(showID, season))
 			if ready || err != nil {
 				return err
@@ -1269,56 +1275,68 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 			return err
 		}
 	}
-	errs := make([]error, len(load))
-	sem := make(chan struct{}, seasonLoads)
-	var wg sync.WaitGroup
-dispatch:
-	for i, season := range load {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			break dispatch
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			if ctx.Err() != nil {
-				return
+	run := func(worker context.Context) error {
+		errs := make([]error, len(load))
+		sem := make(chan struct{}, seasonLoads)
+		var wg sync.WaitGroup
+	dispatch:
+		for i, season := range load {
+			select {
+			case sem <- struct{}{}:
+			case <-worker.Done():
+				break dispatch
 			}
-			if complete {
-				errs[i] = c.ensureSeasonPage(ctx, core.SeasonKey(showID, season))
-				return
-			}
-			if !cold {
-				_, errs[i] = c.fetchSeason(ctx, showID, season)
-				return
-			}
-			if !c.TMDBConfigured() {
-				return
-			}
-			record := records[season]
-			mirrored := record.detailed && have[season].episodes >= record.episodes
-			if c.refreshMissed(seasonRefreshKey(showID, season)) {
-				if !mirrored {
-					errs[i] = core.ErrDetailPending
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if worker.Err() != nil {
+					return
 				}
-				return
-			}
-			if mirrored {
-				_ = c.refreshSeason(ctx, showID, show, season, 0, false)
-				return
-			}
-			// A required fill can wait for its shared write to commit,
-			// within the request deadline and the existing hydration budget.
-			errs[i] = c.refreshSeason(ctx, showID, show, season, hydrateBudget, true)
-		}()
+				if complete {
+					errs[i] = c.ensureSeasonPage(worker, core.SeasonKey(showID, season))
+					return
+				}
+				if !cold {
+					_, errs[i] = c.fetchSeason(worker, showID, season)
+					return
+				}
+				if !c.TMDBConfigured() {
+					return
+				}
+				record := records[season]
+				mirrored := record.detailed && have[season].episodes >= record.episodes
+				if c.refreshMissed(seasonRefreshKey(showID, season)) {
+					if !mirrored {
+						errs[i] = core.ErrDetailPending
+					}
+					return
+				}
+				if mirrored {
+					if ctx.Err() == nil {
+						_ = c.refreshSeason(worker, showID, show, season, 0, false)
+					}
+					return
+				}
+				// Finish the fill within the shared job deadline. Once the
+				// original response is over, new fills have their own query memo.
+				fillCtx := worker
+				if ctx.Err() != nil {
+					fillCtx = store.DetachQueryStats(reqmemo.With(worker))
+				}
+				errs[i] = c.refreshSeason(fillCtx, showID, show, season, hydrateBudget, true)
+			}()
+		}
+		wg.Wait()
+		if err := worker.Err(); err != nil {
+			return err
+		}
+		return errors.Join(errs...)
 	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return err
+	if cold && !complete {
+		return c.waitColdSeasonLoad(ctx, showID, run)
 	}
-	return errors.Join(errs...)
+	return run(ctx)
 }
 
 // NextStoredEpisode is the next regular episode already in the catalogue.

@@ -243,10 +243,10 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 	}
 }
 
-// A request that runs out of time leaves its admitted season fills running.
-// Their committed episodes are available to the next request.
+// The request can time out with seasons still queued. The same fill must
+// drain the queue so the next request can use every season's episode rows.
 func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
-	const seasonCount = 2
+	const seasonCount = 8
 	p := &coldDetailProvider{
 		release:     make(chan struct{}),
 		started:     &atomic.Int64{},
@@ -298,12 +298,15 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > budget+time.Second {
 		t.Fatalf("503 after %s, caller deadline was %s", elapsed, budget)
 	}
-	if got := p.started.Load(); got != seasonCount {
-		t.Fatalf("started %d season fills before the deadline, want %d", got, seasonCount)
+	if got := p.started.Load(); got == 0 || got >= seasonCount {
+		t.Fatalf("started %d of %d fills before the deadline, want some still queued", got, seasonCount)
 	}
 
 	release()
 	c.WaitRefreshes()
+	if got := p.started.Load(); got != seasonCount {
+		t.Fatalf("background filled %d of %d seasons before retry", got, seasonCount)
+	}
 	next := call(t.Context())
 	if next.Code != http.StatusOK {
 		t.Fatalf("retry responded %d: %s", next.Code, next.Body)

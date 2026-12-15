@@ -185,7 +185,9 @@ func (c *Catalog) titleUnionBoundary(ctx context.Context, key titleUnionCountKey
 		return 0, nil
 	}
 	var next sql.NullInt64
-	if err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates WHERE boundary>?", append(b.args, at)...).Scan(&next); err != nil {
+	// Each probe uses its own query snapshot time. Keep a boundary that
+	// passed during request setup so this request cannot publish past it.
+	if err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args...).Scan(&next); err != nil {
 		return 0, err
 	}
 	c.cacheMu.Lock()

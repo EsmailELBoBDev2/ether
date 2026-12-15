@@ -380,6 +380,7 @@ type Catalog struct {
 	facetReads       flight.Group[browseCountRead, []core.FacetValue]
 	browseCache      *lru.Cache[string, cachedBrowse]
 	titleUnionCounts *lru.Cache[titleUnionCountKey, int]
+	titleUnionReads  flight.Group[titleUnionCountKey, int]
 	titleUnionRanks  *lru.Cache[titleUnionWindowKey, []titleUnionRow]
 	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
 	airedCache       *lru.Cache[airedCacheKey, airedShowSnapshot]

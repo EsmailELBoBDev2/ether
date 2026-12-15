@@ -115,15 +115,24 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 	c.cacheMu.Unlock()
 	if !counted {
 		var err error
-		total, err = c.countTitleUnion(ctx, plan)
+		total, err = c.titleUnionReads.Do(ctx, countKey, func(ctx context.Context) (int, error) {
+			c.cacheMu.Lock()
+			total, ok := c.titleUnionCounts.Get(countKey)
+			c.cacheMu.Unlock()
+			if ok {
+				return total, nil
+			}
+			total, err := c.countTitleUnion(ctx, plan)
+			if err == nil {
+				c.rememberTitleUnion(ctx, plan, countKey, total, nil, nil, "", core.Page{})
+			}
+			return total, err
+		})
 		if err != nil {
 			return core.Page{}, err
 		}
 	}
 	if q.Limit <= 0 || q.Offset >= total {
-		if !counted {
-			c.rememberTitleUnion(ctx, plan, countKey, total, nil, nil, "", core.Page{})
-		}
 		return core.Page{Items: []core.Title{}, Total: total, TotalExact: true}, nil
 	}
 

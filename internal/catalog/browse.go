@@ -533,14 +533,18 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 }
 
 func (c *Catalog) collectionBrowseScope(f core.Filter) (from string, scope core.Filter, args []any) {
-	if f.CollectionMembers == 0 || f.IncludeKeys != nil || store.DialectOf(c.db) != store.Postgres {
+	if f.CollectionMembers == 0 || f.IncludeKeys != nil {
 		return "catalog_titles t" + c.browseIndexHint(f), f, nil
 	}
 	// A small collection sorted by date can lead PostgreSQL to walk the
 	// catalogue in date order. Read its shared keys first, then fetch each
 	// title by key. DISTINCT preserves the original semi-join's membership.
-	from = `(SELECT DISTINCT key FROM collections_members WHERE spec_id=? AND shared=1) cm
-		CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=cm.key LIMIT 1) t`
+	from = `(SELECT DISTINCT key FROM collections_members WHERE spec_id=? AND shared=1) cm`
+	if store.DialectOf(c.db) == store.Postgres {
+		from += ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=cm.key LIMIT 1) t`
+	} else {
+		from += ` CROSS JOIN catalog_titles t ON t.key=cm.key`
+	}
 	args = []any{f.CollectionMembers}
 	f.CollectionMembers = 0
 	return from, f, args

@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +52,11 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			return core.Page{}, err
 		}
 		if cache {
-			filterKeys = append(filterKeys, c.titleUnionFilterKey(f, now.Unix())+evidence)
+			key := c.titleUnionFilterKey(f, now.Unix()) + evidence
+			if !ownedLibrarySource(f) && f.GatePolicy != "" && (f.MovieGateCutoff != 0 || f.ShowGateCutoff != 0) {
+				key += "|admissions:" + strconv.FormatUint(c.consoleGateGen.Load(), 10)
+			}
+			filterKeys = append(filterKeys, key)
 		}
 		where, values, err := c.browseWhereTier(f, false, browseAllTiers, cfg, now.Unix())
 		if err != nil {

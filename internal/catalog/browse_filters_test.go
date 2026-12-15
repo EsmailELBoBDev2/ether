@@ -425,7 +425,7 @@ func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
 		}
 	}
 
-	// 3. Verify EXPLAIN QUERY PLAN uses the plain partial *_fold and *_unfolded indexes via MULTI-INDEX OR.
+	// 3. Verify EXPLAIN QUERY PLAN uses the plain partial *_fold and *_unfolded indexes in the actual exact-title and keyword lookups.
 	explain := func(q string, args ...any) string {
 		r, err := db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+q, args...)
 		if err != nil {
@@ -442,8 +442,8 @@ func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
 		}
 		return sb.String()
 	}
-	titlePred, titleArgs := store.FoldShadowEqSQL(store.SQLite, "title", "title_fold", "éclair")
-	if plan := explain(`SELECT key FROM catalog_titles WHERE type='movie' AND `+titlePred, titleArgs...); !strings.Contains(plan, "catalog_titles_title_fold") || !strings.Contains(plan, "catalog_titles_title_unfolded") {
+	titleQuery, titleArgs := guideArtworkQuery(store.SQLite, core.TypeMovie, "éclair", 2020)
+	if plan := explain(titleQuery, titleArgs...); !strings.Contains(plan, "catalog_titles_title_fold") || !strings.Contains(plan, "catalog_titles_title_unfolded") {
 		t.Fatalf("title plan missing fold/unfolded indexes:\n%s", plan)
 	}
 	kwPred, kwArgs := store.FoldShadowEqSQL(store.SQLite, "keyword", "keyword_fold", "équipe")

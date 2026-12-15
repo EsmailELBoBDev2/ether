@@ -1045,6 +1045,10 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 func (c *Catalog) storedEpisodePageScope(f core.Filter) (from string, scope core.Filter, args []any) {
 	shows, scope, args := c.collectionBrowseScope(f)
 	if len(args) != 0 {
+		if store.DialectOf(c.db) != store.Postgres {
+			return ` FROM ` + shows + ` CROSS JOIN catalog_titles e` + c.indexedBy("catalog_plex_show_order") + ` WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `,
+				scope, append(args, showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd())
+		}
 		from = ` FROM ` + shows + ` CROSS JOIN LATERAL
 			(SELECT * FROM catalog_titles WHERE show_key=t.key AND key>? AND key<? OFFSET 0) e
 			WHERE t.key>? AND t.key<? AND `
@@ -1151,6 +1155,13 @@ func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, 
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
 // passes the browse filter f. The public catalogue uses the shared season
 // projection for listability. Owned libraries use their source membership.
+func (c *Catalog) storedSeasonParentJoin(f core.Filter) string {
+	if f.IncludeKeys != nil && store.DialectOf(c.db) != store.Postgres {
+		return "catalog_titles s CROSS JOIN catalog_titles t ON t.key=s.show_key"
+	}
+	return "catalog_titles s JOIN catalog_titles t ON t.key=s.show_key"
+}
+
 func (c *Catalog) storedSeasonsWhere(f core.Filter, probeParent bool) (string, []any, error) {
 	show, childExclude := splitStoredFilter(f, core.KindSeason)
 	where, args, err := c.browseWhere(show)
@@ -1214,7 +1225,7 @@ func (c *Catalog) StoredSeasonsByKey(ctx context.Context, show core.Filter, afte
 	}
 	lo := max(int64(after), seasonKeyStart)
 	scoped := storedShowScoped(show)
-	q := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
+	q := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(show) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
 	if scoped {
 		q = `SELECT ` + prefixedCols("s") + ` FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>=? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND (t.key>? OR s.key>?) AND ` + where + ` ORDER BY t.key ASC, s.key ASC LIMIT ?`
 	}
@@ -1287,7 +1298,7 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 				return 0, err
 			}
 		} else {
-			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND `+where,
+			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM `+c.storedSeasonParentJoin(show)+` WHERE s.key>? AND s.key<? AND `+where,
 				append([]any{seasonKeyStart, seasonKeyEnd}, args...), &total); err != nil {
 				return 0, err
 			}
@@ -1328,7 +1339,7 @@ func (c *Catalog) countPlayedSeasons(ctx context.Context, show core.Filter, user
 	wSQL, wArgs := c.watchedSeasonKeysSQL(userID)
 	a := append(append([]any{}, wArgs...), args...)
 	var total int
-	if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key IN (`+wSQL+`) AND `+where, a, &total); err != nil {
+	if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM `+c.storedSeasonParentJoin(show)+` WHERE s.key IN (`+wSQL+`) AND `+where, a, &total); err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -1457,7 +1468,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			order = storedChildOrder("s", q) + browseKeyOrder("s", q)
 		}
 		wSQL, wArgs := c.watchedSeasonKeysSQL(q.Filter.Group.UserID)
-		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key IN (` + wSQL + `) AND ` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key IN (` + wSQL + `) AND ` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 		a := append(append([]any{}, wArgs...), args...)
 		a = append(a, limit, offset)
 		items, err = c.queryPagedTitles(ctx, sqlQ, a...)
@@ -1483,7 +1494,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		if werr != nil {
 			return core.Page{}, werr
 		}
-		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
 	case q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil && !storedShowScoped(q.Filter):
 		where, args, werr := c.storedSeasonsWhere(q.Filter, true)

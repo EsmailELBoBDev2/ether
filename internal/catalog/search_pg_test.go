@@ -28,7 +28,7 @@ func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
 
 func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
 	q, args := searchLiteralPostgresQuery("gilded", "'season','episode'", "adult=0 AND ", "popularity", " AND 1=?", []any{1}, 2022, 5, false, true)
-	if strings.Count(q, "UNION") != 1 || strings.Contains(q, "EXISTS") || !strings.Contains(q, "ILIKE") {
+	if strings.Count(q, "UNION") != 1 || strings.Count(q, "EXISTS") != 2 || strings.Count(q, searchWithoutAlias("catalog_titles.key")) != 2 || !strings.Contains(q, "ILIKE") {
 		t.Fatalf("unexpected postgres searchLiteral SQL: %s", q)
 	}
 	if strings.Count(q, "?") != len(args) {
@@ -41,7 +41,7 @@ func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
 	}
 
 	cq, cargs := searchWalkCountQuery(store.Postgres, " AND adult=0", "", "love", nil, searchDenseMatches, true)
-	if strings.Count(cq, "UNION") != 1 || strings.Contains(cq, "EXISTS") || !strings.Contains(cq, "ILIKE") {
+	if strings.Count(cq, "UNION") != 1 || strings.Count(cq, "EXISTS") != 2 || strings.Count(cq, searchWithoutAlias("catalog_titles.key")) != 2 || !strings.Contains(cq, "ILIKE") {
 		t.Fatalf("unexpected postgres searchWalkCount SQL: %s", cq)
 	}
 	if strings.Count(cq, "?") != len(cargs) {

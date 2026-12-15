@@ -1157,10 +1157,6 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	endHold()
 	a.log.Info("startup phase", "phase", "stored credentials", "duration", time.Since(runStart))
-	if err := a.catalog.PrepareSearch(ctx); err != nil {
-		return fmt.Errorf("prepare search: %w", err)
-	}
-	a.log.Info("startup phase", "phase", "search snapshots", "duration", time.Since(runStart))
 	runStart = time.Now()
 	var background backgroundGroup
 	defer background.Wait()

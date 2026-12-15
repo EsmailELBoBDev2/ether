@@ -50,7 +50,7 @@ const (
 	searchIndexRetry = time.Minute
 	// searchIndexFirstWait is how long a search waits for the first build.
 	searchIndexFirstWait    = 250 * time.Millisecond
-	searchIndexBuildTimeout = 5 * time.Minute
+	searchIndexBuildTimeout = 30 * time.Minute
 
 	// searchMaxCandidates bounds the titles one search scores.
 	searchMaxCandidates = 800
@@ -141,12 +141,10 @@ func (c *Catalog) WarmSearch(ctx context.Context) {
 	_ = c.searchIndex(ctx, false)
 }
 
-// PrepareSearch loads the on-disk tail and publishes the local title index
-// before the public listener begins serving search.
+// PrepareSearch explicitly waits for both indexes when the caller needs a
+// fully populated search snapshot.
 func (c *Catalog) PrepareSearch(ctx context.Context) error {
-	if c.tail.dir != "" {
-		c.tail.loadOnce.Do(c.loadNewestTail)
-	}
+	c.loadTailOnDemand()
 	if c.searchIndex(ctx, false) != nil {
 		return ctx.Err()
 	}

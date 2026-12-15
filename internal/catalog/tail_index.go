@@ -319,6 +319,7 @@ type tailState struct {
 	dir      string
 	free     func(string) (int64, error)
 	loadOnce sync.Once
+	demand   chan struct{} // closed after the first lookup loads the saved index
 
 	mu      sync.Mutex
 	builtAt time.Time
@@ -393,6 +394,7 @@ func (c *Catalog) setTailIndex(t *tailIndex) {
 
 // tailEntry is the tail's summary for key.
 func (c *Catalog) tailEntry(key core.RatingKey) (tailEntry, bool) {
+	c.loadTailOnDemand()
 	t, release := c.acquireTail()
 	defer release()
 	if t == nil {
@@ -423,6 +425,7 @@ func (c *Catalog) Findable(ctx context.Context, key core.RatingKey) (bool, error
 // searchTail is the tail's best n matches for q, as summaries, with their
 // scores. Adult titles are left out.
 func (c *Catalog) searchTail(q searchQuery, wantMovie, wantShow bool, n int) ([]tailEntry, map[core.RatingKey]float64) {
+	c.loadTailOnDemand()
 	t, release := c.acquireTail()
 	defer release()
 	if t == nil {

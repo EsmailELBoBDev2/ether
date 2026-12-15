@@ -86,6 +86,24 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
     const defaultOrder = ratings.enabled
       ? [...new Set([ratings.critic, ratings.audience])]
       : ["tmdb"];
+    const ratingLabelsFor = (s: Overlays) => {
+      const available = ratingSources();
+      const selected = (s.ratingSources ?? defaultOrder).flatMap((id) =>
+        available.filter((source) => source.id === id),
+      );
+      return s.ratingStyle === "combined" && selected.length
+        ? [
+            (
+              selected.reduce((sum, score) => sum + (score.value / score.scale) * 10, 0) /
+              selected.length
+            ).toFixed(1),
+          ]
+        : selected.map(({ mark, value, scale }) =>
+            scale === 100
+              ? `${mark} ${value}%`
+              : `${mark} ${value}${s.hideDenominator ? "" : `/${scale}`}`,
+          );
+    };
     if (path === "/discovery/overlays/rating-sources") {
       return json({ sources: ratingSources(), defaultOrder } satisfies RatingSourceRegistry);
     }
@@ -164,7 +182,11 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
       return json(ratings);
     }
     if (path.startsWith("/discovery/ratings/refresh/"))
-      return json([{ source: "imdb", value: 8.6, scale: 10 }]);
+      return json(
+        ratingSources()
+          .filter(({ id }) => !id.startsWith("plugin:"))
+          .map(({ id: source, value, scale }) => ({ source, value, scale })),
+      );
     if (path.startsWith("/discovery/overlays/artwork/")) {
       if (method === "PUT") artwork.set(path, body);
       return json(artwork.get(path) ?? { posters: [], backdrops: [] });
@@ -173,12 +195,10 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
       return json({ posters: [], backdrops: [] });
     if (path.startsWith("/discovery/overlays/explain/")) {
       const s = normalizeOverlays(JSON.parse(query.get("settings") || "{}"));
-      const ratingLabel =
-        s.ratingStyle === "combined" ? "8.6" : s.hideDenominator ? "TMDB 8.6" : "TMDB 8.6/10";
       const facts = {
         status: ["NEW SEASON"],
         quality: [],
-        ratings: [ratingLabel],
+        ratings: ratingLabelsFor(s),
         details: ["2025 · 120m"],
       };
       const layers = (Object.keys(facts) as (keyof typeof facts)[]).map((key) => ({
@@ -188,9 +208,7 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
         reason:
           key === "quality"
             ? "No verified playback yet; release-name guesses are excluded"
-            : key === "ratings" && s.ratingStyle === "combined"
-              ? "Combined 8.6 from TMDB 8.6/10"
-              : "Catalogue fixture data",
+            : "Catalogue fixture data",
       }));
       return json({ labels: layers.flatMap((l) => l.labels), layers });
     }
@@ -198,23 +216,7 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
       const s = normalizeOverlays(JSON.parse(query.get("settings") || "{}"));
       const sample = path === "/discovery/overlays/sample";
       const landscape = query.get("aspect") === "landscape";
-      const available = ratingSources();
-      const selected = (s.ratingSources ?? defaultOrder).flatMap((id) =>
-        available.filter((source) => source.id === id),
-      );
-      const ratingLabels =
-        s.ratingStyle === "combined" && selected.length
-          ? [
-              (
-                selected.reduce((sum, score) => sum + (score.value / score.scale) * 10, 0) /
-                selected.length
-              ).toFixed(1),
-            ]
-          : selected.map(({ mark, value, scale }) =>
-              scale === 100
-                ? `${mark} ${value}%`
-                : `${mark} ${value}${s.hideDenominator ? "" : `/${scale}`}`,
-            );
+      const ratingLabels = ratingLabelsFor(s);
       const labels = s.enabled
         ? [
             s.status && "NEW SEASON",

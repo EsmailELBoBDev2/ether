@@ -62,6 +62,13 @@ func normalizeSettings(v Settings) Settings {
 }
 
 func validateSettings(v Settings) error {
+	seen := make(map[string]bool, len(v.RatingSources))
+	for _, id := range v.RatingSources {
+		if id == "" || len(id) > 256 || seen[id] {
+			return errors.New("choose distinct rating sources")
+		}
+		seen[id] = true
+	}
 	switch v.RatingStyle {
 	case "sources", "combined":
 	default:
@@ -155,7 +162,10 @@ func (s *Service) paintBadges(dst *image.RGBA, labels []string, cfg Settings) er
 	}
 	var badges []badge
 	x, row := margin, 0
-	for _, label := range labels[:min(len(labels), 6)] {
+	if cfg.RatingSources == nil {
+		labels = labels[:min(len(labels), 6)]
+	}
+	for _, label := range labels {
 		label = strings.Map(func(r rune) rune {
 			if r < 32 {
 				return -1

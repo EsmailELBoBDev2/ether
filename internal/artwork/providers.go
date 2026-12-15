@@ -79,7 +79,13 @@ func (im *Images) GetPoster(ctx context.Context, t *core.Title, fallback string,
 					return data, ct, nil
 				}
 			}
-			return im.GetCatalogPoster(ctx, t, fallback, "", w)
+			data, ct, err := im.GetCatalogPoster(ctx, t, fallback, "", w)
+			if err != nil && im.o.GeneratedPoster != nil {
+				if generated, generatedType, genErr := im.o.GeneratedPoster(ctx, t, w); genErr == nil {
+					return generated, generatedType, nil
+				}
+			}
+			return data, ct, err
 		}
 	}
 	if data, ct, err := im.readPosterAccount(ctx, im.posterSettings(), t, w); err == nil {

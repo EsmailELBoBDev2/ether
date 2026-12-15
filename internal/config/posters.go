@@ -80,9 +80,6 @@ func PostersEqual(a, b Posters) bool {
 }
 
 func (p Posters) Validate() error {
-	if len(p.Order) > 32 {
-		return errors.New("choose up to 32 poster sources")
-	}
 	seen := make(map[string]bool, len(p.Order))
 	for _, id := range p.Order {
 		if !posterSourceID.MatchString(id) || seen[id] {

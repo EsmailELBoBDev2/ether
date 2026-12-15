@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/overlays"
+	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 )
 
 func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
@@ -56,7 +58,7 @@ func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
 }
 
 func (a *App) orderedOwnerPosterVersion(t *core.Title) string {
-	if a.artwork == nil || !slices.Contains(a.cfg.Read().Posters.Order, "owner") {
+	if (t.Type != core.TypeMovie && t.Type != core.TypeShow) || a.artwork == nil || !slices.Contains(a.cfg.Read().Posters.Order, "owner") {
 		return ""
 	}
 	return a.artwork.OwnerArtworkVersion(t, frontend.ImagePoster)
@@ -82,10 +84,32 @@ func (a *App) readRegisteredPoster(ctx context.Context, id string, t *core.Title
 	images := a.sourceArtworkVariants(ctx, t, source)
 	if images != nil {
 		for _, poster := range images.Posters {
-			if data, ct, err := a.images.GetCatalogPoster(ctx, nil, poster.FilePath, "", width); err == nil {
+			if data, ct, err := a.readRegisteredPosterImage(ctx, id, poster.FilePath, width); err == nil {
 				return data, ct, nil
 			}
 		}
+	}
+	return nil, "", core.ErrNotFound
+}
+
+func (a *App) readRegisteredPosterImage(ctx context.Context, id, path string, width int) ([]byte, string, error) {
+	if pluginID, ok := strings.CutPrefix(id, adapters.PluginMetadataSourcePrefix); ok && !artwork.ValidPath(path) {
+		if a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+			return nil, "", core.ErrNotAvailable
+		}
+		scope, authorize, err := a.pluginsRT.mgr.ArtworkNetworkPolicy(ctx, pluginID, path)
+		if err != nil {
+			return nil, "", err
+		}
+		return a.images.GetPluginArtworkURL(ctx, path, scope, authorize)
+	}
+	return a.images.GetCatalogPoster(ctx, nil, path, "", width)
+}
+
+func (a *App) generatedPosterFallback(ctx context.Context, t *core.Title, width int) ([]byte, string, error) {
+	if p, ok := artwork.ForTitle(t); ok {
+		p.Width = width
+		return a.titlePosters().Title(ctx, p)
 	}
 	return nil, "", core.ErrNotFound
 }

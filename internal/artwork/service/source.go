@@ -493,15 +493,17 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		orderedPoster := ownerKind == frontend.ImagePoster && selected.PosterVersion != "" &&
 			title != nil && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
 			a.OrderedPosters != nil && a.OrderedPosters()
-		if !orderedPoster && title != nil && title.ManualArtwork != 0 {
-			if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
+		if !orderedPoster {
+			if title != nil && title.ManualArtwork != 0 {
+				if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
+					add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
+					continue
+				}
+			}
+			if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
 				add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
 				continue
 			}
-		}
-		if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); !orderedPoster && stamp != "" {
-			add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
-			continue
 		}
 
 		path, _, err := s.ArtPath(ctx, req, item.element)

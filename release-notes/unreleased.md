@@ -1,5 +1,11 @@
 # Unreleased
 
+## Libraries
+
+- Libraries take their titles from metadata sources and local folders in one place: a library can mix folders with catalogue sources, hold movies and shows together, and new libraries show up in Vela, Plex and Jellyfin/Emby by default. Libraries fed by Radarr or Sonarr keep that source.
+- Xtream IPTV providers can feed a library with their movies and series. Adult VOD is marked as the provider says, stale VOD lists refresh on their own, and counts match what the provider offers.
+- Curated libraries can be filled from title search: Add title opens a picker, and titles can be added to or removed from a manual or collection library from anywhere in the console. Jellyfin and Emby list those libraries next to their collections.
+
 ## Playback
 
 - Activity › History opens again on servers that were upgraded from v0.4.1 to a v0.4.2 beta on SQLite, instead of failing with "History unavailable"; opening History no longer writes to the database, and one unreadable row no longer fails the whole page, thanks to @roadhazard for the report and @thewikki for finding the cause (#1525, #1531).
@@ -7,6 +13,7 @@
 - When a local drive is unplugged or offline, playback says so plainly, History shows the drive outage as the reason, and the drive is checked again as soon as someone presses Play.
 - History keeps every failed play with the real reason, including starts that stalled before the first picture, and no longer mixes failed attempts in with viewings that actually started.
 - Infuse gets the quality and source it asks for, and a source that failed to start on a device is avoided on that device's next automatic pick.
+- Copied Dolby audio stays in sync after a Windows Quick Sync restart with Fast Start on (#1485).
 
 ## Downloads
 
@@ -34,8 +41,21 @@
 
 - TVs and players that ask for a sort order when browsing now see their folders instead of an empty list, thanks to @EsmailELBoBDev2 (#1524).
 
+## Console
+
+- The whole console works on phones: drawers open full-screen, tables turn into cards or scroll sideways, toolbars fit on one line with less-used actions in a ⋯ menu, and buttons are large enough to tap.
+- Restoring a backup shows its progress and explains a failure in plain words. Backups open in a drawer with their actions, and a failed restore at startup shows one alert with the reason and the next step.
+- The viewer portal (Me) is split into subtabs with their own addresses.
+- Poster badges have a new Poster Studio with presets, a split preview and style rules per library, and Metadata lists every title that needs attention in one Titles list.
+- Cache › Library shows indexer names instead of IDs, sorts on the server, finds titles with or without accents (amelie finds Amélie), and fits on a phone.
+- Overview's Now playing panel grows with its streams on narrower screens instead of scrolling inside itself, thanks to @machetie (#1541).
+- Playback › Devices lists Vela, so its video codecs can be changed from the console instead of the config file, thanks to @aZuiZui (#1316).
+
 ## Server
 
 - Show episode counts stay exact for viewers with content restrictions, even after what they are allowed to see changes.
 - Ratings lookups stay within each provider's real daily limit, wait until the date the provider gives before trying again, and say in Maintenance whether a key was rejected, a daily limit was reached or a provider was briefly unavailable (#1304).
 - Posters and other artwork are no longer held up while the server is busy writing the catalogue, thanks to @EsmailELBoBDev2 (#1518).
+- Activity › History totals over long periods come from daily counts, so they load quickly no matter how many plays the server has.
+- On PostgreSQL, cast and crew names are kept searchable with far less work when titles are imported or updated.
+- Plex play queues no longer write to the database when nothing has expired, and "held writes written" is only logged after the database was really unreachable.

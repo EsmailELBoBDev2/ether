@@ -280,6 +280,15 @@ func (id searchTitleID) external() bool {
 	return id.tvdb != 0 || id.animeID != 0 || id.person() || id.rejectedLink
 }
 
+// Match IDs kept on old rows too, including aliases made before canonical
+// writes began carrying forward complementary external IDs.
+func externalTitleSearchKeys(column string) string {
+	return `catalog_titles.key IN (
+		SELECT key FROM catalog_titles WHERE ` + column + `=?
+		UNION SELECT a.canonical_key FROM catalog_titles old
+		JOIN catalog_identity_alias a ON a.old_key=old.key WHERE old.` + column + `=?)`
+}
+
 func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMovie, wantTV bool) ([]core.Title, error) {
 	wait := explicitTMDBSearchWait
 	if id.external() && !core.SearchOfferWork(ctx) {
@@ -322,11 +331,11 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 	where := " FROM catalog_titles WHERE adult=0 AND type IN (" + strings.Join(localTypes, ",") + ") AND " + searchWithoutAlias("catalog_titles.key") + " AND "
 	switch {
 	case id.imdb != "":
-		hits, err = c.queryTitlesUnfiltered(ctx, "SELECT "+titleCols+where+"imdb=? LIMIT 2", id.imdb)
+		hits, err = c.queryTitlesUnfiltered(ctx, "SELECT "+titleCols+where+externalTitleSearchKeys("imdb")+" LIMIT 2", id.imdb, id.imdb)
 	case id.tmdb == 0 && id.tvdb != 0:
 		// Check identities before excluding adult titles. Two rows with the
 		// same provider ID cannot be disambiguated by viewer policy.
-		hits, err = c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE type='show' AND tvdb=? AND "+searchWithoutAlias("catalog_titles.key")+" LIMIT 2", id.tvdb)
+		hits, err = c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE type='show' AND "+searchWithoutAlias("catalog_titles.key")+" AND "+externalTitleSearchKeys("tvdb")+" LIMIT 2", id.tvdb, id.tvdb)
 		if err == nil && len(hits) > 0 {
 			if len(hits) != 1 || hits[0].Adult {
 				return nil, nil

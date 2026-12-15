@@ -578,6 +578,13 @@ func (c *Catalog) linkSourceAlias(ctx context.Context, tx *sql.Tx, old, next *co
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity SET key=? WHERE key=?`, next.Key, old.Key); err != nil {
 		return nil, err
 	}
+	ids := mergeSourceIDs(next.IDs, old.IDs)
+	if ids != next.IDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET imdb=?,tvdb=? WHERE key=?`, ids.IMDB, ids.TVDB, next.Key); err != nil {
+			return nil, err
+		}
+		next.IDs = ids
+	}
 	// Names previously searchable under the allocated key now find its
 	// canonical title, including names supplied by only one provider.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_alt_titles(key,title)

@@ -399,6 +399,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 }
 
 type directReadBudgetKey struct{}
+type directBitrateRestartKey struct{}
 
 // streamClient writes a range from the session's original file.
 func (m *Manager) streamClient(ctx context.Context, w io.Writer, s *session, start, length int64) error {
@@ -417,6 +418,9 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 	}
 	if g == nil || s.current() != g {
 		return errEndResponse
+	}
+	if !freshCoordinates {
+		ctx = context.WithValue(ctx, directBitrateRestartKey{}, true)
 	}
 	if failure := g.sourceFailure(); errors.Is(failure, core.ErrOriginalLost) {
 		return failure
@@ -662,7 +666,7 @@ func (m *Manager) limitDirectRetryAfter(s *session, g *generation, at, delay tim
 // directRangeCompatibleLocked keeps the original HTTP representation immutable
 // even after SetDecision clears RequiresRemux for a newly started HLS session.
 func (s *session) directRangeCompatibleLocked() bool {
-	return !s.closed && s.cur != nil && s.originalRevision == "" && !s.requiresRemux && s.cur == s.virtualGen
+	return !s.closed && s.cur != nil && s.originalRevision == "" && !s.requiresRemux && !s.directBitrateRestart.Load() && s.cur == s.virtualGen
 }
 
 type chunk struct {
@@ -1011,12 +1015,35 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	// Scoped background reads share the input's lifetime. Only primary input
 	// writes tell the encoder watchdog that FFmpeg is consuming its input.
 	trackInput := input != nil && meter
+	direct, _ := ctx.Value(directBitrateRestartKey{}).(bool)
 	for c := range ch {
+		if direct && g.sess.directBitrateRestart.Load() {
+			cancel()
+			if c.buf != nil {
+				pool.Put(c.buf)
+			}
+			for pending := range ch {
+				if pending.buf != nil {
+					pool.Put(pending.buf)
+				}
+			}
+			return written, errEndResponse, nil
+		}
 		if c.n > 0 {
 			if trackInput {
 				input.pendingWrites.Add(1)
 			}
+			var writeAt time.Time
+			if direct && meter {
+				writeAt = time.Now()
+			}
 			k, err := c.write(w)
+			if k > 0 && !writeAt.IsZero() {
+				elapsed, now := time.Since(writeAt), m.now()
+				g.sess.speedMu.Lock()
+				g.sess.clientWrites.add(int64(k), elapsed, now)
+				g.sess.speedMu.Unlock()
+			}
 			if trackInput {
 				if k > 0 {
 					input.lastWrite.Store(time.Now().UnixNano())

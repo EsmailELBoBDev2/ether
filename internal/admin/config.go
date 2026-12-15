@@ -206,6 +206,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		// (requireAuth) and changes only through /api/setup/complete: a
 		// config document loaded before setup finished must not clear it.
 		keepSetup := c.SetupComplete
+		keepSetupOwner := c.Plex.SetupOwnerRetained
 		keepExtrasMigrated := c.Extras.DefaultOnMigrated
 		keepMigratedRules := c.Quality.MigratedRules
 		keepPosterGen := c.Posters.Generation
@@ -216,6 +217,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		keepDatabase.DeferMigrations = next.Database.DeferMigrations
 		c.Database = keepDatabase
 		c.SetupComplete = keepSetup
+		c.Plex.SetupOwnerRetained = keepSetupOwner
 		c.Extras.DefaultOnMigrated = keepExtrasMigrated || c.Extras.DefaultOnMigrated
 		c.LLM.OwnerConfigured = keepLLMOwnerConfigured || c.LLM.OwnerConfigured
 		c.LLM.DefaultApplied = keepLLMDefaultApplied || c.LLM.DefaultApplied

@@ -303,7 +303,8 @@ func (a *App) prepareDeployment(ctx context.Context) error {
 	}
 	var local struct {
 		Database struct {
-			DeferMigrations bool `json:"deferMigrations"`
+			DeferMigrations bool   `json:"deferMigrations"`
+			ResetSchema     string `json:"resetSchema"`
 		} `json:"database"`
 	}
 	raw, readErr := os.ReadFile(filepath.Join(a.opts.DataDir, "config.json"))
@@ -313,6 +314,13 @@ func (a *App) prepareDeployment(ctx context.Context) error {
 		}
 	} else if !os.IsNotExist(readErr) {
 		return errors.New("deployment: cannot inspect local migration settings")
+	}
+	if local.Database.ResetSchema != "" {
+		selected := config.Database{Driver: config.DatabasePostgres, URL: o.DatabaseURL, ResetSchema: local.Database.ResetSchema}
+		o.DatabaseURL = selected.Effective(nil).URL
+		if a.restoreApplied() && a.restored.Kind == "start_fresh" {
+			o.Bootstrap = true
+		}
 	}
 	o.MigrationGate = startupMigrationsGate(identity.NodeID, local.Database.DeferMigrations, clusterLiveAfter, time.Now)
 	if err := clusterconfig.Provision(ctx, o); err != nil {

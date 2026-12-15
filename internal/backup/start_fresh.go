@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -20,6 +21,7 @@ import (
 var freshDirectories = []string{
 	"cache", "cache-fallback", "cache-nas-local", "blobcache", "seek-previews-v1",
 	"plugin-viewer-data", "plugin-blob-storage", "client-resume", "recordings", "onair", "artwork",
+	"tmdb-exports", "flows-exports", "prerolls", "vela-skins",
 }
 
 var ErrFreshPeers = errors.New("Remove the other computers from this cluster before starting fresh.")
@@ -49,7 +51,7 @@ func (s *Service) RequestStartFresh(ctx context.Context, cfg *config.Store, post
 	if s.restart == nil {
 		return StartFreshResult{}, ErrFreshUnavailable
 	}
-	snap, err := s.Create(ctx)
+	snap, err := s.createFreshSnapshot(ctx)
 	if err != nil {
 		return StartFreshResult{}, fmt.Errorf("could not save the recovery backup: %w", err)
 	}
@@ -74,7 +76,7 @@ func (s *Service) RequestStartFresh(ctx context.Context, cfg *config.Store, post
 	if err != nil {
 		return StartFreshResult{}, err
 	}
-	if err := os.WriteFile(filepath.Join(stage, config.CredentialKeyFile), key, 0o600); err != nil {
+	if err := atomicfile.Write(filepath.Join(stage, config.CredentialKeyFile), key, 0o600); err != nil {
 		return StartFreshResult{}, err
 	}
 	p := Pending{Fresh: true, ExternalDatabase: postgres, Staged: filepath.Base(stage), Kind: "start_fresh", Source: snap.Name, BackupCreated: snap.Created}
@@ -87,6 +89,20 @@ func (s *Service) RequestStartFresh(ctx context.Context, cfg *config.Store, post
 	}
 	keep = true
 	return StartFreshResult{Snapshot: snap.Name}, nil
+}
+
+// Keep the recovery snapshot on this computer, where it is still visible
+// after resetting the backup schedule and any shared folder setting.
+func (s *Service) createFreshSnapshot(ctx context.Context) (Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings, err := s.Settings(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	settings.SharedDir, settings.SkipVault = "", false
+	snap, _, _, err := s.createDetailedLocked(ctx, true, settings)
+	return snap, err
 }
 
 var freshSchema = regexp.MustCompile(`^ether_fresh_[0-9]+$`)
@@ -102,6 +118,15 @@ var freshTables = map[string]bool{
 	"state_watch": true, "state_history": true, "state_continue_hidden": true, "state_fresh_titles": true,
 	"state_history_events": true, "state_history_rank": true, "state_lifetime_events": true,
 	"stats_device_registry": true, "stats_device_registry_counter": true,
+}
+
+// Managed deployments take the endpoint in their sealed settings, just as
+// the serving process does. Other installations can supply it in the environment.
+func freshDatabase(database config.Database) config.Database {
+	if os.Getenv("ETHER_DEPLOYMENT_FILE") != "" {
+		return database.Effective(nil)
+	}
+	return database.Effective(os.Getenv)
 }
 
 // PrepareStartFresh builds the replacement against fresh migrations, leaving
@@ -120,8 +145,8 @@ func PrepareStartFresh(ctx context.Context, dir string, p Pending, nodeID string
 	if err != nil {
 		return err
 	}
-	sourceCfg := old.Database.Effective(os.Getenv)
-	targetCfg := targetConfig.Database.Effective(os.Getenv)
+	sourceCfg := freshDatabase(old.Database)
+	targetCfg := freshDatabase(targetConfig.Database)
 	src, dialect, err := store.OpenWith(ctx, store.Options{DataDir: dir, Driver: sourceCfg.Driver, URL: sourceCfg.URL})
 	if err != nil {
 		return err
@@ -136,6 +161,7 @@ func PrepareStartFresh(ctx context.Context, dir string, p Pending, nodeID string
 			return err
 		}
 	}
+	prepared := false
 	if postgres {
 		name := targetCfg.ResetSchema
 		if !freshSchema.MatchString(name) || name == sourceCfg.ResetSchema {
@@ -148,6 +174,13 @@ func PrepareStartFresh(ctx context.Context, dir string, p Pending, nodeID string
 		if _, err := src.ExecContext(ctx, `CREATE SCHEMA "`+name+`"`); err != nil {
 			return err
 		}
+		defer func() {
+			if !prepared {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				_, _ = src.ExecContext(cleanup, `DROP SCHEMA IF EXISTS "`+name+`" CASCADE`)
+			}
+		}()
 	} else {
 		for _, name := range []string{"ether.db", "ether.db-wal", "ether.db-shm", "ether.db-journal"} {
 			if err := os.Remove(filepath.Join(stage, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -186,6 +219,12 @@ func PrepareStartFresh(ctx context.Context, dir string, p Pending, nodeID string
 	if !postgres {
 		return store.CheckpointFull(ctx, dst)
 	}
+	if sourceCfg.Clustered() {
+		if err := fenceFreshSource(ctx, src, nodeID); err != nil {
+			return err
+		}
+	}
+	prepared = true
 	return nil
 }
 
@@ -203,12 +242,12 @@ func CheckFreshUndo(ctx context.Context, dir string, p Pending, nodeID string) e
 	if !validStagedName(p.Staged) {
 		return ErrNoStaged
 	}
-	for _, root := range []string{dir, filepath.Join(dir, filepath.FromSlash(p.Staged))} {
+	for _, root := range []string{filepath.Join(dir, filepath.FromSlash(p.Staged)), dir} {
 		c, err := config.Read(root)
 		if err != nil {
 			return err
 		}
-		d := c.Database.Effective(os.Getenv)
+		d := freshDatabase(c.Database)
 		if !d.IsPostgres() {
 			return ErrFreshUnavailable
 		}
@@ -219,7 +258,11 @@ func CheckFreshUndo(ctx context.Context, dir string, p Pending, nodeID string) e
 		if err != nil {
 			return err
 		}
-		err = checkFreshPeers(ctx, db, nodeID)
+		if root == dir {
+			err = fenceFreshSource(ctx, db, nodeID)
+		} else {
+			err = checkFreshPeers(ctx, db, nodeID)
+		}
 		db.Close()
 		if err != nil {
 			return err
@@ -228,7 +271,9 @@ func CheckFreshUndo(ctx context.Context, dir string, p Pending, nodeID string) e
 	return nil
 }
 
-func checkFreshPeers(ctx context.Context, db *sql.DB, nodeID string) error {
+func checkFreshPeers(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, nodeID string) error {
 	var others int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cluster_nodes WHERE id<>?`, nodeID).Scan(&others); err != nil {
 		return err
@@ -237,4 +282,67 @@ func checkFreshPeers(ctx context.Context, db *sql.DB, nodeID string) error {
 		return ErrFreshPeers
 	}
 	return nil
+}
+
+// Check membership while holding the same table lock used to install the
+// fence. An arriving node either appears in the check or cannot register
+// after the check. The original server can still boot to recover or undo.
+func fenceFreshSource(ctx context.Context, db *sql.DB, nodeID string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE cluster_nodes IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return err
+	}
+	if err := checkFreshPeers(ctx, tx, nodeID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cluster_fresh_fence (owner_id TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO cluster_fresh_fence(owner_id) VALUES(?) ON CONFLICT DO NOTHING`, nodeID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		var literal string
+		if err := tx.QueryRowContext(ctx, `SELECT quote_literal(CAST(? AS TEXT))`, nodeID).Scan(&literal); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE cluster_nodes ADD CONSTRAINT cluster_fresh_owner CHECK (id = `+literal+`)`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ReleaseFreshFence runs when the fenced database is serving again. The
+// original node alone can reopen membership after a rollback or undo.
+func ReleaseFreshFence(ctx context.Context, db *sql.DB, nodeID string) error {
+	var found bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('cluster_fresh_fence') IS NOT NULL`).Scan(&found); err != nil || !found {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var owner bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cluster_fresh_fence WHERE owner_id=?)`, nodeID).Scan(&owner); err != nil || !owner {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE cluster_nodes DROP CONSTRAINT cluster_fresh_owner`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE cluster_fresh_fence`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

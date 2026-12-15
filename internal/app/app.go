@@ -540,10 +540,19 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if err := a.confirmUpdateStartup(); err != nil {
 		return nil, err
 	}
+	a.tracker = startup.NewTracker(opts.Version, time.Now)
+	// Provisioning reads and persists the active database selection. Apply
+	// a prepared reset/undo before it opens the old PostgreSQL schema.
+	pending, _ := backup.ReadPending(opts.DataDir)
+	freshRecovery := pending != nil && pending.Fresh
+	if freshRecovery {
+		if err := a.applyPendingRestore(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.prepareDeployment(ctx); err != nil {
 		return nil, err
 	}
-	a.tracker = startup.NewTracker(opts.Version, time.Now)
 	if opts.front != nil && (a.deployment == nil || a.deployment.settings.Roles.FullServer()) {
 		a.tracker = opts.front.tracker
 		a.front.Store(opts.front)
@@ -554,8 +563,16 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	// A restore requested before the restart replaces the settings and the
 	// database now, before anything has opened them.
-	if err := a.applyPendingRestore(ctx); err != nil {
-		return nil, err
+	if !freshRecovery {
+		if err := a.applyPendingRestore(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		if a.restoreApplied() {
+			a.tracker.Restoring(a.restored.Source)
+		} else if report, _ := backup.ReadReport(opts.DataDir); report != nil && report.Status == "failed" {
+			a.tracker.RestoreFailed(true)
+		}
 	}
 
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
@@ -1204,6 +1221,11 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.confirmRestore(); err != nil {
 		return err
 	}
+	if a.clustered() {
+		if err := backup.ReleaseFreshFence(ctx, a.db, a.cluster.Self().ID); err != nil {
+			a.log.Warn("Could not reopen cluster membership after recovery", "error", err)
+		}
+	}
 	if a.opts.clusterSetup != nil {
 		if err := a.opts.clusterSetup.move.confirm(ctx, a); err != nil {
 			return err
@@ -1225,6 +1247,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
 	background.start(func() { a.catalog.FinishStartup(ctx) })
 	background.start(func() { a.repairSourceAliases(ctx) })
+	background.start(func() { a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState) })
 	background.start(func() { a.playback.FinishStartup(ctx) })
 	background.start(func() { a.importLegacyMediaFiles(ctx) })
 	background.start(func() { a.startLocalFiles(ctx) })

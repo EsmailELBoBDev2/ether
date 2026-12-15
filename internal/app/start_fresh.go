@@ -2,19 +2,18 @@ package app
 
 import (
 	"context"
-
 	"errors"
-	"github.com/braedonsaunders/ether/internal/agent/tools"
-	"github.com/braedonsaunders/ether/internal/extend"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/backup"
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/state"
 )
 
 func (a *App) requestStartFresh(ctx context.Context) (backup.StartFreshResult, error) {
-	if a.backups == nil || !a.cfg.Read().SetupComplete || a.deployment != nil {
+	if a.backups == nil || !a.cfg.Read().SetupComplete {
 		return backup.StartFreshResult{}, backup.ErrFreshUnavailable
 	}
 	if a.clustered() {
@@ -32,9 +31,6 @@ func (a *App) requestStartFresh(ctx context.Context) (backup.StartFreshResult, e
 }
 
 func (a *App) prepareStartFresh(ctx context.Context, p backup.Pending) error {
-	if a.deployment != nil {
-		return backup.ErrFreshUnavailable
-	}
 	id, err := cluster.LoadIdentity(a.opts.DataDir)
 	if err != nil {
 		return err

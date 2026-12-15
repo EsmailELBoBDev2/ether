@@ -525,7 +525,7 @@ func TestPendingRestoreIsNotAppliedOnACluster(t *testing.T) {
 	before, _ := os.ReadFile(filepath.Join(dataDir, "config.json"))
 	t.Setenv(config.DatabaseURLEnv, "postgres://db.lan/ether")
 	a := &App{opts: Options{DataDir: dataDir}, log: quietLog(), tracker: startup.NewTracker("1", time.Now)}
-	if err := a.applyPendingRestore(); err != nil {
+	if err := a.applyPendingRestore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if p, _ := backup.ReadPending(dataDir); p != nil {
@@ -585,7 +585,7 @@ func TestFailedRestoreCommitIsNotServed(t *testing.T) {
 	}
 	before, _ := os.ReadFile(filepath.Join(dataDir, "config.json"))
 	a := &App{opts: Options{DataDir: dataDir}, log: quietLog(), tracker: startup.NewTracker("1", time.Now)}
-	if err := a.applyPendingRestore(); err != nil || !a.restoreApplied() {
+	if err := a.applyPendingRestore(t.Context()); err != nil || !a.restoreApplied() {
 		t.Fatalf("apply: %v %+v", err, a.restored)
 	}
 	// The data directory is full or read-only: the record cannot go.
@@ -843,7 +843,7 @@ func TestUnreadableRestoreRecordIsNotServed(t *testing.T) {
 		}
 		before, _ := os.ReadFile(filepath.Join(dataDir, "config.json"))
 		a := &App{opts: Options{DataDir: dataDir}, log: quietLog(), tracker: startup.NewTracker("1", time.Now)}
-		if err := a.applyPendingRestore(); err != nil || !a.restoreApplied() {
+		if err := a.applyPendingRestore(t.Context()); err != nil || !a.restoreApplied() {
 			t.Fatalf("apply: %v %+v", err, a.restored)
 		}
 		return a, dataDir, before

@@ -20,6 +20,8 @@ func (s *Store) WriteStartFreshConfig(path string, schema string) error {
 	// These settings keep the existing console and Plex addresses reachable.
 	fresh.Server.Port, fresh.Server.PortExplicit = old.Server.Port, old.Server.PortExplicit
 	fresh.Server.BindAddress = old.Server.BindAddress
+	fresh.Server.NodeRoles = old.Server.NodeRoles
+	fresh.Server.InternalAddress = old.Server.InternalAddress
 	fresh.Server.ConsolePort = old.Server.ConsolePort
 	fresh.Server.DisableConsoleOnMainPort = old.Server.DisableConsoleOnMainPort
 	fresh.Server.AllowRemoteConsole = old.Server.AllowRemoteConsole

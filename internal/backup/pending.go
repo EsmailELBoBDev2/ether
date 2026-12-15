@@ -62,11 +62,6 @@ var liveFiles = []string{
 	LogicalDumpFile,
 }
 
-// stagedFiles are the files a staging (or rollback) folder may provide;
-// an undo puts back everything the restore moved aside, a hot journal
-// included.
-var stagedFiles = liveFiles
-
 // Pending is a restore waiting for (or in the middle of) a start.
 type Pending struct {
 	// Fresh also marks undo/redo of a fresh start so server-owned directories
@@ -309,7 +304,7 @@ func applyPending(dataDir string, now func() time.Time, ops fsOps) (*Report, err
 	if !validStagedName(p.Staged) {
 		return fail(ErrNoStaged.Error())
 	}
-	if err := checkPendingStaged(j.staged(), *p); err != nil {
+	if err := checkPendingStaged(j.staged(), Pending{ExternalDatabase: p.ExternalDatabase}); err != nil {
 		return fail(err.Error())
 	}
 	raw, err := os.ReadFile(filepath.Join(j.staged(), "config.json"))

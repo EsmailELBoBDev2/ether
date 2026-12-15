@@ -27,14 +27,14 @@ import (
 // the silent page of 50 those routes used to apply.
 const showChildPageMax = maxPageSize
 
-// Keep page sizes large enough for long season lists while bounding the work
-// for clients that seek by offset through a cursor-backed catalogue.
+// Bound response sizes and the offset window used by search and other
+// endpoints that build a bounded result set.
 const (
 	maxPageSize   = 1000
 	maxPageOffset = 10000
 )
 
-func queryInt(r *http.Request, name string, def int) int {
+func queryNonnegativeInt(r *http.Request, name string, def int) int {
 	v := route.Query(r.URL.Query(), name)
 	if len(v) != 1 {
 		return def
@@ -43,6 +43,11 @@ func queryInt(r *http.Request, name string, def int) int {
 	if e != nil || n < 0 {
 		return def
 	}
+	return n
+}
+
+func queryInt(r *http.Request, name string, def int) int {
+	n := queryNonnegativeInt(r, name, def)
 	switch name {
 	case "StartIndex":
 		return min(n, maxPageOffset)
@@ -1602,6 +1607,15 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	if hasEmptyArtistFilter(r) {
 		i.page(w, r, v, frontend.Page{Items: []frontend.Title{}}, q.Offset)
 		return
+	}
+	if len(parent) == 1 && q.Filter.Query == "" {
+		if _, err := ids.ParseGUID(ids.View, parent[0]); err == nil {
+			// Indexed library pages use the absolute offset to find the
+			// previous page's sort position. Clamping it repeats that page.
+			// Leave room for the page size in downstream window arithmetic.
+			const maxInt = int(^uint(0) >> 1)
+			q.Offset = min(queryNonnegativeInt(r, "StartIndex", 0), maxInt-maxPageSize)
+		}
 	}
 	// The experience layer reserves zero for internal unbounded reads.
 	// A count request needs only the total from a bounded first page.

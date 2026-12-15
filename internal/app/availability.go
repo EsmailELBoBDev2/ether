@@ -9,6 +9,13 @@ import (
 )
 
 func (a *App) buildAvailability() error {
+	if a.resolver != nil {
+		a.catalog.SetPlaybackPins(a.resolver.HasPlaybackPin)
+	}
+	if a.opts.fixtureDisableAvailability {
+		return nil
+	}
+
 	const discoveryDemandTopic = "availability.discovery-demand"
 	var reportDiscoveryDemand func(context.Context)
 	if a.clustered() {
@@ -20,9 +27,6 @@ func (a *App) buildAvailability() error {
 				a.log.Debug("availability discovery demand publish failed", "error", err)
 			}
 		}
-	}
-	if a.resolver != nil {
-		a.catalog.SetPlaybackPins(a.resolver.HasPlaybackPin)
 	}
 	s, err := availability.New(availability.Deps{Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, Catalog: a.catalog, Validator: a.resolver,
 		CacheCheck: a.debrid.CheckCached, CachedRelease: a.debrid.KnownCachedRelease, PackFiles: a.debrid.CachedPackMatcher, Search: func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {

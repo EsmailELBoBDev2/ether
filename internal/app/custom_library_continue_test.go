@@ -20,8 +20,8 @@ import (
 
 func TestCustomLibraryHistoryOnClientSurfaces(t *testing.T) {
 	ctx := context.Background()
-	a := setupTestApp(t, true)
-	a.availability = nil // The fixture tests library membership without provider availability.
+	a := setupTestAppWith(t, true, Options{fixtureDisableAvailability: true})
+
 	local, err := identity.NewLocal(a.db)
 	if err != nil {
 		t.Fatal(err)

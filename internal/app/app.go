@@ -158,6 +158,8 @@ type Options struct {
 	CatalogNow func() time.Time
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
 	fixtureNow func() time.Time
+	// fixtureDisableAvailability lets catalog-only fixtures ignore provider availability from startup.
+	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps periodic plugin work out of response fixtures.
 	fixtureDisablePluginScheduler bool
 	// fixtureDisablePluginWriteChunkBudget lets catalogue fixture writes use
@@ -1249,7 +1251,9 @@ func (a *App) Run(ctx context.Context) error {
 	if parityRunCatalogueWorkers() {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
 	}
-	background.start(func() { a.cluster.RunAsLeader(ctx, "release availability", a.availability.Run) })
+	if a.availability != nil {
+		background.start(func() { a.cluster.RunAsLeader(ctx, "release availability", a.availability.Run) })
+	}
 	background.start(func() { a.trakt.Start(ctx) })
 	if a.plexWatch != nil {
 		background.start(func() { a.plexWatch.Run(ctx) })

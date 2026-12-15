@@ -16,7 +16,7 @@ import (
 func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 	for _, mode := range []string{"bind", "later-bind", "cleanup"} {
 		t.Run(mode, func(t *testing.T) {
-			a := setupTestApp(t, true)
+			a := setupTestAppWith(t, true, Options{fixtureDisableAvailability: true})
 			ctx := context.Background()
 			if err := a.users.SetOwner(ctx, plextv.Account{ID: 321, Username: "owner"}, "token"); err != nil {
 				t.Fatal(err)
@@ -35,9 +35,7 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 			if err = a.state.Progress(ctx, viewer.ID, title.Key, 10*time.Minute, 90*time.Minute, "paused"); err != nil {
 				t.Fatal(err)
 			}
-			availability := a.availability
-			a.availability = nil
-			t.Cleanup(func() { a.availability = availability })
+
 			exp, err := a.newSurfaceExperience("jellyfin", nil)
 			if err != nil {
 				t.Fatal(err)

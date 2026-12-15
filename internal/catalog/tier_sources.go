@@ -238,6 +238,8 @@ var tierUntouchedTables = []string{
 	// Problems keep title keys only as evidence of what was affected.
 	"problems", "problem_timeline", "problem_mutes", "problem_playback_attempts", "problem_scopes", "problem_counts", "problem_viewer_reports", "problem_viewer_report_quota",
 	"transcode_live_sdr", "transcode_tone_speed",
+	"transcode_live_decode_speed", "transcode_live_sdr_hardware", // Hardware capabilities have no title keys.
+	"state_fresh_titles", // Recovery identities can hold parked keys or keys from the former library.
 	// Admins roles name people and permissions, never titles.
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.

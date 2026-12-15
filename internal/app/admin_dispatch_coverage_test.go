@@ -81,6 +81,7 @@ var adminDispatchHandlers = map[string]string{
 	"POST /api/discovery/translate":                          "app.(*App).translateOverview",
 	"* /api/discovery/{path...}":                             "*chi.Mux",
 	"* /api/livetv/{path...}":                                "route.wrapped",
+	"* /api/onair/{path...}":                                 "route.wrapped",
 	"* /api/markers/{path...}":                               "markers.(*Service).Handler.func1",
 	"* /api/viewer-plex-defaults/{path...}":                  "auth.(*Service).PlexDefaultsHandler.func1",
 	"* /api/extend/registry/{path...}":                       "extend.Handler.func1",
@@ -158,7 +159,7 @@ var adminDispatchSubtrees = map[string]string{
 	"* /api/discovery/overlays/{path...}": "chi mount",
 	"* /api/discovery/ratings/{path...}":  "chi mount",
 	"* /api/metadata/{path...}":           "chi mount",
-	"* /api/onair/{path...}":              "chi mount",
+	"* /api/onair/{path...}":              "On Air chi router behind owner proxy",
 }
 
 type adminLeafHit struct {
@@ -395,7 +396,7 @@ func TestAdminDispatchCoverage(t *testing.T) {
 		{"GET", "/api/discovery/nope", "* /api/discovery/{path...}", "*chi.Mux"},
 		{"GET", "/api/livetv/groups", "* /api/livetv/{path...}", adminDispatchHandlers["* /api/livetv/{path...}"]},
 		{"GET", "/api/livetv/nope", "* /api/livetv/{path...}", adminDispatchHandlers["* /api/livetv/{path...}"]},
-		{"GET", "/api/onair/nope", "* /api/onair/{path...}", "*chi.Mux"},
+		{"GET", "/api/onair/nope", "* /api/onair/{path...}", adminDispatchHandlers["* /api/onair/{path...}"]},
 		{"GET", "/api/metadata/nope", "* /api/metadata/{path...}", "*chi.Mux"},
 		{"GET", "/api/discovery/ratings/nope", "* /api/discovery/ratings/{path...}", "*chi.Mux"},
 		{"GET", "/api/discovery/overlays/nope", "* /api/discovery/overlays/{path...}", "*chi.Mux"},

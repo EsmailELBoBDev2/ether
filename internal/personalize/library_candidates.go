@@ -228,8 +228,22 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 		return model, 0, ""
 	}
 	id := core.LibraryID(hc.SectionID)
-	refreshBuiltin := e.opts.LibraryCandidateGeneration != nil && core.IsBuiltinLibrary(id) &&
-		(model == nil || model.degraded || model.librarySource != e.libraryCandidateSource())
+	refreshBuiltin := false
+	if e.opts.LibraryCandidateGeneration != nil && core.IsBuiltinLibrary(id) {
+		source := e.libraryCandidateSource()
+		if model != nil && !model.generic && !model.degraded {
+			// Catalogue writes after model selection must not cause a warm
+			// page to suddenly borrow cold candidates mid-minute. Availability
+			// changes still refresh candidates as soon as they are published.
+			e.mu.Lock()
+			selected, ok := e.pageModels[user.ID]
+			e.mu.Unlock()
+			if ok && selected.model != nil && selected.model.version == model.version && selected.minute == hc.Now.Unix()/60 {
+				source.catalogue = selected.libraryCatalogue
+			}
+		}
+		refreshBuiltin = model == nil || model.degraded || model.librarySource != source
+	}
 	pool, scoped := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
 	if refreshBuiltin || scoped {
 		responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool {

@@ -243,11 +243,12 @@ func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
 }
 
 type pageModel struct {
-	minute     int64
-	rules      int64
-	exclusions string
-	model      *userModel
-	shared     *userModel
+	minute           int64
+	rules            int64
+	exclusions       string
+	libraryCatalogue uint64
+	model            *userModel
+	shared           *userModel
 }
 
 func (e *Engine) clearPageModel(viewer int64) {
@@ -322,6 +323,7 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 	}
 	minute := at.Unix() / 60
 	now := e.now()
+	libraryCatalogue := e.libraryCandidateSource().catalogue
 	e.mu.Lock()
 	e.users[user.ID] = *user
 	if selected, ok := e.pageModels[user.ID]; ok &&
@@ -340,7 +342,7 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 		if e.pageModels == nil {
 			e.pageModels = make(map[int64]pageModel)
 		}
-		e.pageModels[user.ID] = pageModel{minute: minute, rules: rules, exclusions: exclusions, model: m, shared: shared}
+		e.pageModels[user.ID] = pageModel{minute: minute, rules: rules, exclusions: exclusions, libraryCatalogue: libraryCatalogue, model: m, shared: shared}
 	}
 	e.mu.Unlock()
 	if pending == nil && (m == nil || m.generic || e.modelStale(m, now)) {

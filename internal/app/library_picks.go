@@ -111,30 +111,12 @@ func (a *App) libraryTitleMembership(ctx context.Context, lib core.Library, keys
 		if lib.CollectionID <= 0 {
 			return out, nil
 		}
-		args := make([]any, 0, len(keys)+1)
-		args = append(args, lib.CollectionID)
-		for _, k := range keys {
-			args = append(args, int64(k))
-		}
-		rows, err := a.db.QueryContext(ctx,
-			`SELECT key FROM collections_members WHERE spec_id=? AND shared=1 AND key IN (`+store.Placeholders(len(keys))+`)`,
-			args...)
+		members, err := collections.SharedMembership(ctx, a.db, lib.CollectionID, keys)
 		if err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var k int64
-			if err := rows.Scan(&k); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			out[core.RatingKey(k).String()] = true
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
+		for _, key := range members {
+			out[key.String()] = true
 		}
 		// Include explicit hand-picked keys that may not have finished rebuilding yet,
 		// while respecting manual exclusions.
@@ -221,8 +203,7 @@ func (c *librariesConsole) pickableLibraryCount(ctx context.Context, lib core.Li
 		if lib.CollectionID <= 0 {
 			return nil
 		}
-		var n int
-		if err := c.app.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM collections_members WHERE spec_id=? AND shared=1`, lib.CollectionID).Scan(&n); err == nil {
+		if n, err := collections.SharedMemberCount(ctx, c.app.db, lib.CollectionID); err == nil {
 			return &n
 		}
 	case core.LibraryCatalog:

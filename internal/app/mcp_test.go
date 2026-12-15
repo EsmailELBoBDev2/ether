@@ -56,12 +56,12 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	}
 	t.Cleanup(a.Close)
 
-	// 1. Verify all 80 built-in tools are registered in both the tool catalogue
+	// 1. Verify all 83 built-in tools are registered in both the tool catalogue
 	// and the descriptor registry (extend.KindTool). web_search and web_fetch
 	// are among them but stay invisible to MCP principals.
 	toolDescs := a.extendRT.registry.List(extend.KindTool)
-	if len(toolDescs) != 80 {
-		t.Fatalf("expected 80 extend.KindTool descriptors, got %d", len(toolDescs))
+	if len(toolDescs) != 83 {
+		t.Fatalf("expected 83 extend.KindTool descriptors, got %d", len(toolDescs))
 	}
 
 	owner := tools.Principal{IsOwner: true, Surface: "mcp", Scopes: []string{"full"}}
@@ -70,6 +70,9 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 		name     string
 		readOnly bool
 	}{
+		{"audit_log_list", true},
+		{"backup_list", true},
+		{"start_fresh", false},
 		{"arr_options", true},
 		{"arr_title_state", true},
 		{"arr_title_apply", false},

@@ -217,11 +217,22 @@ func (s *Service) verifyVault(ctx context.Context, key vault.Key) error {
 	if err != nil {
 		return err
 	}
+	health := vault.HealthOK
 	if !healthy {
-		s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.MarkHealth(ctx, key, vault.HealthDead) })
+		health = vault.HealthDead
+	}
+	// Playback can queue this write. Keep an older result from replacing a
+	// verdict stored while verification or bookkeeping was in flight.
+	s.persistWrite(ctx, func(ctx context.Context) error {
+		if writer, ok := s.vault.(vault.ObservedHealthWriter); ok {
+			_, err := writer.MarkHealthIfUnchanged(ctx, e, health)
+			return err
+		}
+		return s.vault.MarkHealth(ctx, key, health)
+	})
+	if !healthy {
 		return core.ErrReleaseRejected
 	}
-	s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.MarkHealth(ctx, key, vault.HealthOK) })
 	return nil
 }
 

@@ -23,6 +23,7 @@
 - Hardware tone-map calibration survives restarts, upgrades and container rebuilds, so HDR cold starts stay fast, and seeking keeps the calibrated picture size, thanks to @natedoggio for the report (#1538).
 - A version picked from the alternatives stays playable at the same resolution, and History records which version was picked.
 - A refused cache fill no longer blocks refreshing the stream link, so Play can still retry, thanks to @natedoggio (#1466).
+- An uploaded NZB found to be missing articles stays marked dead; a slower, earlier check can no longer mark it healthy again.
 - Background requests cancelled while waiting their turn give back their share of provider allowances, thanks to @natedoggio (#1465).
 - Cold starts overlap their slow steps: the Usenet download, the debrid cache check, server sign-in and the first reads now run side by side, so titles nobody has played start sooner.
 - Cold starts race equivalent debrid and Usenet releases side by side, read debrid account inventories while searching, overlap Usenet health checks with the opening, and Plex for Android gets a full first playlist instead of a short stub.

@@ -1100,11 +1100,13 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	if res.Healthy || definitive {
 		s.recordReputation(ctx, rel.Indexer, res.Healthy)
 	}
-	if vkey != "" && s.vault != nil {
-		if res.Healthy {
-			_ = s.vault.MarkHealth(ctx, vkey, vault.HealthOK)
-		} else if definitive {
-			_ = s.vault.MarkHealth(ctx, vkey, vault.HealthDead)
+	if vkey != "" && s.vault != nil && (res.Healthy || definitive) {
+		health := vault.HealthOK
+		if definitive {
+			health = vault.HealthDead
+		}
+		if err := s.vault.MarkHealth(ctx, vkey, health); err != nil {
+			return HealthResult{}, err
 		}
 	}
 	if definitive && !releasePinned {

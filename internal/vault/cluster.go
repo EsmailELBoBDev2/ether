@@ -164,6 +164,19 @@ func (s *clusteredStore) MarkHealth(ctx context.Context, k Key, h Health) error 
 	return err
 }
 
+func (s *clusteredStore) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {
+	writer, ok := s.ReplicaStore.(ObservedHealthWriter)
+	if !ok {
+		err := s.MarkHealth(ctx, observed.Key, h)
+		return err == nil, err
+	}
+	changed, err := writer.MarkHealthIfUnchanged(ctx, observed, h)
+	if changed {
+		s.iv.Notify(string(observed.Key))
+	}
+	return changed, err
+}
+
 func (s *clusteredStore) Purge(ctx context.Context, k Key) error {
 	err := s.ReplicaStore.Purge(ctx, k)
 	if err == nil {

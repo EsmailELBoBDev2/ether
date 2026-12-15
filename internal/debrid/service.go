@@ -1096,10 +1096,7 @@ func (s *Service) ApplyHints(ctx context.Context, rels []core.Release) {
 // Limit concurrent reads and how long selection can wait for them. Real-Debrid
 // also bounds its shared paginated refresh. A single account needs no preflight.
 func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash string) map[*entry]string {
-	return s.lookupAccountTorrents(ctx, entries, hash, nil)
-}
 
-func (s *Service) lookupAccountTorrents(ctx context.Context, entries []*entry, hash string, report func(int, string)) map[*entry]string {
 	if len(entries) < 2 || hash == "" {
 		return nil
 	}
@@ -1118,9 +1115,6 @@ func (s *Service) lookupAccountTorrents(ctx context.Context, entries []*entry, h
 					if err == nil {
 						ids[i] = id
 					}
-				}
-				if report != nil {
-					report(i, ids[i])
 				}
 			}
 		})
@@ -1644,9 +1638,6 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		started := s.now()
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
-		if account.moreHeld != nil {
-			playCtx = context.WithValue(playCtx, moreHeldAccountsKey{}, account.moreHeld)
-		}
 		phase = time.Now()
 		p, err := s.acquireReleaseOn(hintedAdd(playCtx, account.marked), e, rel, base, choose, account.skipReadd)
 		err = e.withCooldown(err)
@@ -2825,7 +2816,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	acq, err := acquire()
 	_, isQueuedPending := pendingQueue(err)
 	if err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending && addAllowed(ctx, lane.SiteAcquireReadd, e.laneClass()) &&
-		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err) && !hasOtherHoldingAccount(ctx) {
+		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err) {
 		// The remembered torrent is gone or lacks the wanted file: add anew.
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""

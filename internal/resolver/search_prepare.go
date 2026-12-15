@@ -399,7 +399,17 @@ func (p *searchPreparation) pumpLocked() {
 		p.releases[c.rel.ID] = c.rel
 		// A candidate actually attempted during Play spends playback
 		// capacity, even when its check overlaps ongoing discovery.
-		check := p.checks.start(context.WithValue(p.ctx, speculativeHealthKey{}, true), p.svc, c.rel)
+		checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
+		cacheOnly := c.rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
+			playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == ""
+		if cacheOnly {
+			// Discovery does not yet know which NZB can race this torrent.
+			// Timely cache hits still count, and ranked validation can admit
+			// the ordinary provider attempt if the race does not find media.
+			checkCtx = debrid.WithPlayCacheOnly(checkCtx)
+		}
+		check := p.checks.start(checkCtx, p.svc, c.rel)
+		check.playCacheOnly = cacheOnly
 		if !core.IsBackgroundCheck(p.ctx) {
 			check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, c.rel) }
 		}

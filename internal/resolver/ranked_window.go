@@ -524,13 +524,53 @@ func (s *Service) coldPlayPair(ctx context.Context, cands []candidate, margin fl
 		return -1, -1
 	}
 	t := cands[torrent]
-	if t.prepared != nil || len(t.fallbacks) > 0 || spendsGrab(t.rel) ||
+	if t.prepared != nil && !t.prepared.playCacheOnly || len(t.fallbacks) > 0 || spendsGrab(t.rel) ||
 		a.verified || b.verified || a.rel.OpensOnDemand() || b.rel.OpensOnDemand() ||
 		a.keys.addonOrder != 0 || b.keys.addonOrder != 0 ||
 		!equivalentHedge(a, b, margin) || !earlyEquivalent(a, b) {
 		return -1, -1
 	}
 	return usenet, torrent
+}
+
+type coldPlayRace struct {
+	usenet, torrent int
+	usenetFailed    chan struct{}
+}
+
+func (r coldPlayRace) run(ctx context.Context, s *Service, cand candidate, i int, finalWave, claimed bool) validation {
+	v := validation{index: i, err: errHealthBudget, budgetExhausted: true}
+	if i == r.usenet {
+		if claimed {
+			ctx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
+			v = s.runValidation(ctx, cand, i, finalWave)
+		}
+		if !v.healthy || v.err != nil {
+			close(r.usenetFailed)
+		}
+		return v
+	}
+	if !claimed {
+		return v
+	}
+	if i != r.torrent {
+		return s.runValidation(ctx, cand, i, finalWave)
+	}
+	v = s.runValidation(debrid.WithPlayCacheOnly(ctx), cand, i, finalWave)
+	if !errors.Is(v.err, debrid.ErrPlayCacheDeferred) {
+		return v
+	}
+	select {
+	case <-r.usenetFailed:
+		if ctx.Err() == nil {
+			cand.prepared = nil
+			retry := s.runValidation(ctx, cand, i, finalWave)
+			retry.fetchDuration += v.fetchDuration
+			return retry
+		}
+	case <-ctx.Done():
+	}
+	return validation{index: i, err: ctx.Err(), fetchDuration: v.fetchDuration}
 }
 
 // validateRanked validates candidates in rank order with a sliding window
@@ -576,7 +616,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	windowStart := time.Now()
 	usenet, torrent := s.coldPlayPair(ctx, cands, margin)
 	pair := usenet >= 0
-	usenetFailed := make(chan struct{})
+	race := coldPlayRace{usenet: usenet, torrent: torrent, usenetFailed: make(chan struct{})}
 	if pair {
 		s.logger().DebugContext(ctx, "cold play source race", "usenet_rank", usenet, "torrent_rank", torrent)
 	}
@@ -595,36 +635,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		OnLaunch:   func(i int) { claimed[i] = claimHealthAttempt(ctx) },
 		FirstReady: func(i int) bool { return pair && (i == usenet || i == torrent) },
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
-			if i == usenet {
-				v := validation{index: i, err: errHealthBudget, budgetExhausted: true}
-				if claimed[i] {
-					v = s.runValidation(workCtx, cands[i], i, finalWave)
-				}
-				if !v.healthy || v.err != nil {
-					close(usenetFailed)
-				}
-				return v
-			}
-			if !claimed[i] {
-				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
-			}
-			if i == torrent {
-				v := s.runValidation(debrid.WithPlayCacheOnly(workCtx), cands[i], i, finalWave)
-				if !errors.Is(v.err, debrid.ErrPlayCacheDeferred) {
-					return v
-				}
-				select {
-				case <-usenetFailed:
-					if workCtx.Err() == nil {
-						retry := s.runValidation(workCtx, cands[i], i, finalWave)
-						retry.fetchDuration += v.fetchDuration
-						return retry
-					}
-				case <-workCtx.Done():
-				}
-				return validation{index: i, err: workCtx.Err(), fetchDuration: v.fetchDuration}
-			}
-			return s.runValidation(workCtx, cands[i], i, finalWave)
+			return race.run(workCtx, s, cands[i], i, finalWave, claimed[i])
 		},
 		Succeeded: func(v validation) bool {
 			return v.healthy && v.err == nil

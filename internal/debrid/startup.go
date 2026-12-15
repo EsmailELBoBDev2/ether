@@ -20,7 +20,8 @@ func WithPlayCacheOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, playCacheOnlyKey{}, true)
 }
 
-func playCacheOnly(ctx context.Context) bool {
+// PlayCacheOnly reports whether an acquisition can race an opening NZB.
+func PlayCacheOnly(ctx context.Context) bool {
 	return ctx.Value(playCacheOnlyKey{}) != nil
 }
 
@@ -97,7 +98,7 @@ func (x *Indexer) fetchTorrent(ctx context.Context, rel core.Release) ([]byte, e
 	} else if lowPriority(ctx) {
 		key += "\x00background"
 	}
-	if playCacheOnly(ctx) {
+	if PlayCacheOnly(ctx) {
 		key += "\x00play-cache-only"
 	}
 	if core.IsReleaseHealthCheck(ctx) {

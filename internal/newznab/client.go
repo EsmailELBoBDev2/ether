@@ -914,15 +914,6 @@ func (c *Client) trustedCtx(ctx context.Context, rawURL string) context.Context 
 	return safefetch.WithTrustedOriginFor(ctx, trusted, rawURL)
 }
 
-// Once the bounded prefix parser finishes, writes to its closed pipe
-// must not interrupt the real NZB download.
-type bestEffortNZBPrefix struct{ io.Writer }
-
-func (w bestEffortNZBPrefix) Write(p []byte) (int, error) {
-	_, _ = w.Writer.Write(p)
-	return len(p), nil
-}
-
 // get performs a GET and returns the body, mapping HTTP failures to
 // typed API errors. Responses are size-limited.
 func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, limit int64, id config.Identity, kind string) ([]byte, bool, error) {
@@ -957,22 +948,11 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	if derr != nil {
 		return nil, sent, derr
 	}
-	var reader io.Reader = io.LimitReader(decoded, limit+1)
-	if observe := core.NZBSegmentObserver(ctx); observe != nil && kind == "grab" && resp.StatusCode == http.StatusOK {
-		pr, pw := io.Pipe()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer pr.Close()
-			nzb.ObserveOpeningSegments(pr, observe)
-		}()
-		reader = io.TeeReader(reader, bestEffortNZBPrefix{pw})
-		defer func() {
-			pw.Close()
-			<-done
-		}()
+	var observe func(string, time.Time)
+	if kind == "grab" && resp.StatusCode == http.StatusOK {
+		observe = core.NZBSegmentObserver(ctx)
 	}
-	body, err := io.ReadAll(reader)
+	body, err := nzb.ReadWithOpeningObserver(io.LimitReader(decoded, limit+1), observe)
 	if err != nil {
 		return nil, sent, err
 	}

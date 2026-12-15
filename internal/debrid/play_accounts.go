@@ -40,13 +40,14 @@ func (s *Service) playAccountOrder(ctx context.Context, entries []*entry, rel co
 			for i := range reports {
 				reports[i] = make(chan string, 1)
 			}
+			lookupStarted := started
 			go func() {
 				defer close(done)
 				held = s.lookupAccountTorrents(lookup, entries, rel.InfoHash, func(i int, id string) {
 					reports[i] <- id
 				})
 				s.log.DebugContext(lookup, "debrid play account lookup", "release", rel.ID,
-					"accounts", len(entries), "holding", len(held), "lookup_ms", time.Since(started).Milliseconds())
+					"accounts", len(entries), "holding", len(held), "lookup_ms", time.Since(lookupStarted).Milliseconds())
 			}()
 			defer func() {
 				cancel()
@@ -61,8 +62,12 @@ func (s *Service) playAccountOrder(ctx context.Context, entries []*entry, rel co
 					first = entries[i]
 					*wait += time.Since(started)
 					if !yield(playAccount{entry: first, torrentID: id, moreHeld: func() bool {
-						<-done
-						return len(held) > 1
+						select {
+						case <-done:
+							return len(held) > 1
+						case <-ctx.Done():
+							return true
+						}
 					}}) {
 						return
 					}

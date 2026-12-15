@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 
 	"golang.org/x/text/encoding"
@@ -109,13 +110,14 @@ func newHTTPSession(def *Definition, origin *url.URL, hc *http.Client, flare fun
 
 // request is one HTTP request a definition issues.
 type request struct {
-	method    string
-	url       string
-	form      []KV   // encoded in the site charset
-	raw       string // pre-encoded query appended as is ($raw inputs)
-	headers   http.Header
-	follow    bool
-	anonymous bool
+	nzbDownload bool
+	method      string
+	url         string
+	form        []KV   // encoded in the site charset
+	raw         string // pre-encoded query appended as is ($raw inputs)
+	headers     http.Header
+	follow      bool
+	anonymous   bool
 }
 
 // response is a fully read HTTP response.
@@ -363,7 +365,11 @@ func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, er
 				}
 			}
 		}
-		data, err := io.ReadAll(io.LimitReader(bodyReader, maxResponseBytes+1))
+		var observe func(string, time.Time)
+		if req.nzbDownload && resp.StatusCode/100 == 2 {
+			observe = core.NZBSegmentObserver(ctx)
+		}
+		data, err := nzb.ReadWithOpeningObserver(io.LimitReader(bodyReader, maxResponseBytes+1), observe)
 		if bodyReader != hresp.Body {
 			bodyReader.Close()
 		}

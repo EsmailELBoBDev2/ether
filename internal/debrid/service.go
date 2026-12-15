@@ -1592,7 +1592,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		s.log.DebugContext(ctx, "debrid payload timings", "release", rel.ID, "lookup", lookup,
 			"queued", queued, "accounts_wait", accountWait, "account_acquire", acquire,
 			"save", save, "publish", publish, "other", max(0, total-lookup-queued-accountWait-acquire-save-publish),
-			"cache_race", playCacheOnly(ctx), "took", total)
+			"cache_race", PlayCacheOnly(ctx), "took", total)
 	}()
 	entries := s.active()
 	if len(entries) == 0 {
@@ -1675,7 +1675,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 			return nil, ctx.Err()
 		}
 		switch {
-		case playCacheOnly(ctx) && (errors.Is(err, errBackgroundUndecided) || errors.Is(err, ErrGone)):
+		case PlayCacheOnly(ctx) && (errors.Is(err, errBackgroundUndecided) || errors.Is(err, ErrGone)):
 			checks.add(ErrPlayCacheDeferred)
 		case errors.Is(err, core.ErrDebridAddPaced):
 			addDeferred = true
@@ -2539,7 +2539,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			"acquire", readyDuration, "select", selectDuration, "link", linkDuration,
 			"record", recordDuration, "took", time.Since(wallStarted))
 	}()
-	if playCacheOnly(ctx) {
+	if PlayCacheOnly(ctx) {
 		if strings.HasPrefix(e.config().Kind, "plugin:") || e.config().Kind == config.DebridDebridge {
 			return Payload{}, ErrPlayCacheDeferred
 		}
@@ -2647,7 +2647,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	if torrentID == "" && !addAllowed(ctx, lane.SiteAcquireAdd, e.laneClass()) {
 		fast, ok := e.p.(backgroundCacheOnlyProvider)
 		if !ok || !fast.supportsBackgroundCacheOnly() {
-			if playCacheOnly(ctx) {
+			if PlayCacheOnly(ctx) {
 				return Payload{}, ErrPlayCacheDeferred
 			}
 			return Payload{}, errBackgroundUndecided

@@ -10,10 +10,38 @@ import (
 	"time"
 )
 
-// ObserveOpeningSegments consumes only a bounded prefix of a raw or gzipped
+// ReadWithOpeningObserver reads the full response while a bounded side
+// parser reports opening article IDs. It preserves the caller's read limit.
+func ReadWithOpeningObserver(reader io.Reader, observe func(string, time.Time)) ([]byte, error) {
+	if observe == nil {
+		return io.ReadAll(reader)
+	}
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer pr.Close()
+		observeOpeningSegments(pr, observe)
+	}()
+	data, err := io.ReadAll(io.TeeReader(reader, bestEffortPrefix{pw}))
+	pw.Close()
+	<-done
+	return data, err
+}
+
+// The prefix reader closes once it has enough IDs. The actual NZB stream
+// must keep draining to its caller after that point.
+type bestEffortPrefix struct{ io.Writer }
+
+func (w bestEffortPrefix) Write(p []byte) (int, error) {
+	_, _ = w.Writer.Write(p)
+	return len(p), nil
+}
+
+// observeOpeningSegments consumes only a bounded prefix of a raw or gzipped
 // NZB. The ordinary parser still validates the full descriptor and selects
 // its files. In particular, XML order is only a hint about the playable file.
-func ObserveOpeningSegments(input io.Reader, observe func(string, time.Time)) {
+func observeOpeningSegments(input io.Reader, observe func(string, time.Time)) {
 	r := bufio.NewReader(input)
 	var body io.Reader = r
 	if magic, _ := r.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {

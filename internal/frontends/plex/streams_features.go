@@ -193,23 +193,26 @@ func (s *Server) applyAudioProcessing(ctx context.Context, pr *Request, p *playR
 		return
 	}
 	prefs := s.trackPreferences()
-	if prefs == nil || p.audioSel < 0 {
+	if prefs == nil || p.audioSel < 0 || p.audioSel >= len(info.Streams) {
+		return
+	}
+	stream := info.Streams[p.audioSel]
+	if stream.Type != "audio" || stream.External {
 		return
 	}
 	processing := p.audioProcessing
-	if processing.Loudness != nil && *processing.Loudness {
-		stream := info.Streams[p.audioSel]
-		measurement, ok := s.videoLoudness(info, p.key, stream)
-		processing.Loudness = &ok
-		if ok {
+	if processing.Loudness == nil || *processing.Loudness {
+		if measurement, ok := s.videoLoudness(info, p.key, stream); ok {
 			processing.Measurement = &measurement
 		}
 	}
 	filters, _ := prefs.AudioFilters(ctx, pr.User, info, frontend.TrackSelection{Audio: p.audioSel}, processing)
 	p.opts.AudioFilters = filters
-	p.opts.PreserveVideoForAudioFilters = (processing.Dialogue != nil && *processing.Dialogue) ||
-		(processing.Loudness != nil && *processing.Loudness) ||
-		(processing.VolumePercent > 0 && processing.VolumePercent != 100)
+	if len(filters) > 0 && processing.RequestsFilters() {
+		// If the original was allowed, also consider keeping its video
+		// while encoding the audio. The transport and codec checks still apply.
+		p.opts.DirectStream = p.opts.DirectStream || p.opts.DirectPlay
+	}
 }
 
 func (s *Server) rememberStreamRequest(r *http.Request, user *frontend.Viewer, key frontend.RatingKey) {

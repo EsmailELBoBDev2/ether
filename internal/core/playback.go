@@ -298,9 +298,6 @@ type DecideOptions struct {
 	AudioStream    int      // selected stream index, -1 default
 	SubtitleStream int      // -1 none
 	AudioFilters   []string // trusted owner/viewer audio processing; forces audio encoding
-	// PreserveVideoForAudioFilters skips optional audio processing if it
-	// would turn a playable video copy into a video encode.
-	PreserveVideoForAudioFilters bool
 	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
 	PreserveLosslessAudio bool
 	ForceAudioEncode      bool // a copied track failed the negotiated output profile

@@ -532,6 +532,7 @@ func (p playRequest) settingsDiff(other playRequest) []string {
 	check("sessionID", p.sessionID == other.sessionID)
 	check("protocol", p.protocol == other.protocol)
 	check("copyTimestamps", p.copyTimestamps == other.copyTimestamps)
+	check("audioProcessing", reflect.DeepEqual(p.audioProcessing, other.audioProcessing))
 	check("audioSel", p.audioSel == other.audioSel)
 	check("audioStream", reflect.DeepEqual(p.audioStream, other.audioStream))
 	check("subSel", p.subSel == other.subSel)

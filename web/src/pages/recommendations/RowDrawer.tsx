@@ -2288,12 +2288,17 @@ function ContentTab({
       </div>
     );
   }
+  const singleLibrary =
+    ctx.library?.name ??
+    (!row.scope.perLibrary && row.scope.libraries?.length === 1
+      ? ctx.libraries.find((library) => library.id === row.scope.libraries?.[0])?.name
+      : undefined);
   const rows = result.rows.map((entry) => ({
     ...checkLivePreview(entry, ctx.previewRating),
     title:
       fillLibrary(
         entry.title,
-        ctx.libraries.find((library) => library.id === entry.library)?.name,
+        ctx.libraries.find((library) => library.id === entry.library)?.name ?? singleLibrary,
       ) ||
       source?.title ||
       t("Row"),
@@ -2444,9 +2449,15 @@ export function RowDrawer({
     state?.kind === "edit"
       ? ctx.rowPreviews?.find((preview) => preview.hubId === state.hubId)?.library
       : undefined;
+  const singleLibrary =
+    ctx.library?.name ??
+    (!row?.scope.perLibrary && row?.scope.libraries?.length === 1
+      ? ctx.libraries.find((library) => library.id === row.scope.libraries?.[0])?.name
+      : undefined);
   const titleLibrary =
     fanOut.find((library) => library.id === previewLibrary)?.name ??
-    (fanOut.length === 1 ? fanOut[0]?.name : undefined);
+    (fanOut.length === 1 ? fanOut[0]?.name : undefined) ??
+    singleLibrary;
   const refParam = source?.params?.find((p) => p.type === "ref" && p.required);
   const refLabel =
     refParam && row?.source.params?.[refParam.key]
@@ -2977,7 +2988,7 @@ export function RowDrawer({
                   hint={
                     row.scope.perLibrary
                       ? t("Use the tag to put each library’s name in its row title.")
-                      : libraryTitle
+                      : libraryTitle && !singleLibrary
                         ? t("A combined row leaves the library name out of the title.")
                         : t("Leave it empty to use the source's name.")
                   }
@@ -2987,7 +2998,11 @@ export function RowDrawer({
                     className="h-8 w-56"
                     maxLength={80}
                     disabled={viewerOnly}
-                    placeholder={libraryTitle ? `${sourceTitle} {library}` : sourceTitle}
+                    placeholder={
+                      row.scope.perLibrary && libraryTitle
+                        ? `${sourceTitle} {library}`
+                        : sourceTitle
+                    }
                     value={row.name ?? ""}
                     onChange={(e) => onChange({ ...row, name: e.currentTarget.value || undefined })}
                   />

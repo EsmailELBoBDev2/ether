@@ -338,6 +338,7 @@ type sessionAdaptation struct {
 	// Adaptive HLS engine: the shared segment plan (HLS only), the config
 	// snapshot, the ABR ladder and measured delivery goodput.
 	plan              *Timeline
+	vodTarget         time.Duration // cached advertised target for the immutable VOD timing plan
 	adapt             adaptiveSettings
 	rungs             []rung
 	initFiles         []string // per HLS track: init path relative to dir

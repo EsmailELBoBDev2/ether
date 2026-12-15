@@ -168,12 +168,21 @@ export async function streamUrl<S = Record<string, unknown>>(
   if (!Number.isFinite(viewerId) || viewerId <= 0) {
     throw new Error("stream url: no authenticated viewer on this request");
   }
-  if (opts.source !== undefined || opts.absolute || opts.wait) {
+  if (opts.source !== undefined || opts.absolute || opts.wait || opts.deviceName !== undefined) {
     return ctx.ether.frontend.streamUrl(viewerId, itemRef, opts);
   }
   return opts.partIndex === undefined
     ? ctx.ether.frontend.streamUrl(viewerId, itemRef)
     : ctx.ether.frontend.streamUrl(viewerId, itemRef, opts.partIndex);
+}
+
+/** Submit progress from an authenticated frontend adapter request. */
+export async function reportPlayback<S>(
+  ctx: PluginContext<S>,
+  report: import("./types.ts").FrontendPlaybackReport,
+): Promise<void> {
+  if (!ctx.ether?.frontend?.reportPlayback) throw new Error("playback reports are unavailable");
+  await ctx.ether.frontend.reportPlayback(report);
 }
 
 function readViewerToken<S>(ctx: PluginContext<S>): string {

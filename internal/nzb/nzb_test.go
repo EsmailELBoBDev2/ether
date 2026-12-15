@@ -354,6 +354,16 @@ func TestNameFromSubjectRealWorldUnquoted(t *testing.T) {
 			subject: `Concert Recording 2019.mkv - Visit Site.com yEnc (1/50)`,
 			want:    "Concert Recording 2019.mkv",
 		},
+		{
+			name:    "trailing executable token does not override audio extension",
+			subject: `Artist - Track Name.flac - See Sample.js yEnc (1/50)`,
+			want:    "Artist - Track Name.flac",
+		},
+		{
+			name:    "unquoted executable retains its double extension",
+			subject: `Concert Recording 2019.mkv.exe yEnc (1/50)`,
+			want:    "Concert Recording 2019.mkv.exe",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

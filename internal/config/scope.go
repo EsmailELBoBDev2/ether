@@ -77,6 +77,7 @@ var mixedSections = map[string]map[string]Scope{
 		"homeNetworks":             Local,
 		"port":                     Local,
 		"consolePort":              Local,
+		"privatePort":              Local,
 		"disableConsoleOnMainPort": Local,
 		"portExplicit":             Local,
 		"bindAddress":              Local,
@@ -169,6 +170,7 @@ var mixedSections = map[string]map[string]Scope{
 		"tempDir":                Local,
 		"pauseReleaseMinutes":    Local,
 		"maxTranscodes":          Local, // sized to this node's hardware
+		"acceptRemoteTranscodes": Local,
 		"remoteMaxBitrateKbps":   Shared,
 		"remoteUploadBudgetKbps": Shared,
 		"fastStart":              Shared,

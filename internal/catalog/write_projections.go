@@ -6,25 +6,51 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const sqliteBulkSeasonGuard = "catalog_bulk_season_guard"
+const sqliteBulkSeasonIdle = "NOT EXISTS (SELECT 1 FROM " + sqliteBulkSeasonGuard + ")"
+const sqliteProjectionNow = "CAST(strftime('%s','now') AS INTEGER)"
+
 func init() {
 	const component = "catalog_write_projections"
-	store.RegisterAfter(component, "catalog", "catalog_season_sort")
-	const now = "CAST(strftime('%s','now') AS INTEGER)"
-	added, premiere := sqliteSeasonSortDates(now)
+	store.RegisterAfter(component, "catalog", "catalog_season_sort", "catalog_episode_show_sort")
+	store.Register(component, 1, sqliteWriteProjectionTriggers(""))
+	store.RegisterDialect(component, 1, store.Postgres, "SELECT 1;")
+	store.Register(component, 2, "CREATE TABLE "+sqliteBulkSeasonGuard+" (id INTEGER PRIMARY KEY);"+
+		sqliteWriteProjectionTriggers(" AND "+sqliteBulkSeasonIdle))
+	store.RegisterDialect(component, 2, store.Postgres, "SELECT 1;")
+	store.Register(component, 3, `
+DROP TRIGGER catalog_episode_show_sort_insert;
+DROP TRIGGER catalog_episode_show_sort_reparent;
+`+sqliteEpisodeShowSortChildren(" AND "+sqliteBulkSeasonIdle))
+	store.RegisterDialect(component, 3, store.Postgres, "SELECT 1;")
+	store.Register(component, 4, `
+DROP TRIGGER catalog_show_episodes_insert;
+DROP TRIGGER catalog_show_episodes_delete;
+DROP TRIGGER catalog_show_episodes_update;
+DROP TRIGGER catalog_show_episode_ratings_insert;
+DROP TRIGGER catalog_show_episode_ratings_delete;
+DROP TRIGGER catalog_show_episode_ratings_update;
+`+sqliteShowEpisodeCountTriggers(" AND "+sqliteBulkSeasonIdle)+
+		sqliteShowEpisodeRatingTriggers(" AND "+sqliteBulkSeasonIdle))
+	store.RegisterDialect(component, 4, store.Postgres, "SELECT 1;")
+	store.RegisterLocalTable(sqliteBulkSeasonGuard)
+}
+
+func sqliteWriteProjectionTriggers(bulkGuard string) string {
+	added, premiere := sqliteSeasonSortDates(sqliteProjectionNow)
 	seasonChanged := " AND (season_added_ts IS NOT " + added + " OR season_premiere_ts IS NOT " + premiere + ")"
 	const seasonColumns = "type,show_key,season,released_ts,adult,release_epoch"
-	store.Register(component, 1, `
+	return `
 DROP TRIGGER catalog_season_sort_insert;
 DROP TRIGGER catalog_season_sort_delete;
 DROP TRIGGER catalog_season_sort_update;
-`+sqliteSeasonSortTriggers("season_added_ts="+added+",season_premiere_ts="+premiere, seasonColumns, seasonChanged)+`
+` + sqliteSeasonSortTriggers("season_added_ts="+added+",season_premiere_ts="+premiere, seasonColumns, seasonChanged, bulkGuard) + `
 DROP TRIGGER catalog_show_added_insert;
 DROP TRIGGER catalog_show_added_delete;
 DROP TRIGGER catalog_show_added_update;
-`+guardedShowAddedTriggers(now)+`
+` + guardedShowAddedTriggers(sqliteProjectionNow, bulkGuard) + `
 DROP TRIGGER catalog_rank_update;
-`+guardedRankUpdateTrigger())
-	store.RegisterDialect(component, 1, store.Postgres, "SELECT 1;")
+` + guardedRankUpdateTrigger()
 }
 
 func sqliteSeasonSortDates(now string) (added, premiere string) {
@@ -42,13 +68,17 @@ func sqliteSeasonSortDates(now string) (added, premiere string) {
 // Importing older episodes rarely changes the indexed date on their parent.
 // SQLite rewrites index entries when an UPDATE assigns their columns, even
 // if the computed value stayed the same.
-func guardedShowAddedTriggers(now string) string {
+func sqliteShowAddedDate(now string) string {
+	return "COALESCE((SELECT MAX(CASE WHEN e.release_known=1 AND e.released_ts<=" + now + " THEN e.released_ts END)" +
+		" FROM catalog_titles e WHERE e.show_key=catalog_titles.key AND +e.type='episode'), released_ts)"
+}
+
+func guardedShowAddedTriggers(now, bulkGuard string) string {
 	const oldShow = "CASE WHEN OLD.type='show' THEN OLD.key WHEN OLD.type='episode' THEN OLD.show_key END"
 	const newShow = "CASE WHEN NEW.type='show' THEN NEW.key WHEN NEW.type='episode' THEN NEW.show_key END"
-	date := "COALESCE((SELECT MAX(CASE WHEN e.release_known=1 AND e.released_ts<=" + now + " THEN e.released_ts END)" +
-		" FROM catalog_titles e WHERE e.show_key=catalog_titles.key AND +e.type='episode'), released_ts)"
+	date := sqliteShowAddedDate(now)
 	refresh := func(where string) string {
-		return "UPDATE catalog_titles SET show_added_ts=" + date + " WHERE type='show' AND " + where + " AND show_added_ts IS NOT " + date + ";"
+		return "UPDATE catalog_titles SET show_added_ts=" + date + " WHERE type='show' AND " + where + bulkGuard + " AND show_added_ts IS NOT " + date + ";"
 	}
 	return `
 CREATE TRIGGER catalog_show_added_insert AFTER INSERT ON catalog_titles

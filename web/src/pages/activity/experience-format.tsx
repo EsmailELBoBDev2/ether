@@ -1,3 +1,4 @@
+import type { TitleDetail } from "../../lib/contract";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { getLocale, t, tn, tx } from "../../i18n";
@@ -159,6 +160,29 @@ export function decisionLabel(decision: string): string {
   }
 }
 
+export function activityMediaSubtitle(media: TitleDetail | null): string {
+  if (!media) return "";
+  if (media.audiobookPart) {
+    const { author, book, number } = media.audiobookPart;
+    return [author, book, number && number > 0 ? t("Part {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (media.musicTrack) {
+    const { artist, album, number } = media.musicTrack;
+    return [artist, album, number && number > 0 ? t("Track {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (media.type === "episode" && media.showTitle && (media.episodeNumbering ?? !media.itemRef)) {
+    return `${media.showTitle} · ${t("S{season} E{episode}", {
+      season: media.season ?? 0,
+      episode: media.episode ?? 0,
+    })}`;
+  }
+  return media.year ? String(media.year) : "";
+}
+
 /**
  * The failed-start reason in plain words (raw Go error chains are summarised),
  * or "left before the picture appeared" when nothing was recorded.
@@ -171,6 +195,8 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
     return t("The app asked to play without converting, and no version can play that way.");
   }
   switch (outcome?.code) {
+    case "plugin_source_open_failed":
+      return outcome.detail || reason;
     case "canceled":
       return t("The app stopped waiting");
     case "left_before_picture":

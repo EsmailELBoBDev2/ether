@@ -673,11 +673,14 @@ jobs:
           commit=$(git rev-parse HEAD)
           for arch in amd64 arm64; do
             docker buildx imagetools create --tag "$image:$VERSION-$arch" "$image:candidate-$commit-$arch"
+            # beta follows the newest release of any kind, so :beta users get stables too.
+            docker buildx imagetools create --tag "$image:beta-$arch" "$image:candidate-$commit-$arch"
             if [ "$CHANNEL" = stable ]; then
               docker buildx imagetools create --tag "$image:latest-$arch" "$image:candidate-$commit-$arch"
             fi
           done
           docker buildx imagetools create --tag "$image:$VERSION" "$image:candidate-$commit"
+          docker buildx imagetools create --tag "$image:beta" "$image:candidate-$commit"
           if [ "$CHANNEL" = stable ]; then
             docker buildx imagetools create --tag "$image:latest" "$image:candidate-$commit"
           fi

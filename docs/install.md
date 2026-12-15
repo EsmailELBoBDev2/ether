@@ -763,6 +763,35 @@ recipient could have read. Revocation alone does not contain that exposure.
 The `ether cluster init`, `token` and `join` commands remain available for
 scripted deployments; the web flow performs their operations automatically.
 
+### Transcode offload and internal certificates
+
+Full-server nodes can optionally offload hardware video transcodes to another
+node in the cluster when **Accept remote transcodes** is enabled on at least one
+node. While the switch is off on every node, Ether does not create an internal
+certificate authority, bind a private listener, or advertise an internal
+address.
+
+Once at least one node enables remote transcodes, Ether creates a cluster
+certificate authority (`cluster_private_ca`) in PostgreSQL, sealed with the
+cluster credential key (`ETHER_CREDENTIAL_KEY`), and issues 12-hour mutual-TLS
+leaf certificates verified against live PostgreSQL node membership. The CA
+certificate lasts 90 days and renews automatically with dual-root rollover when
+fewer than 30 days remain. Rotating the cluster credential key rotates the CA
+immediately and invalidates previously issued leaf certificates. Because the CA
+key is sealed by the cluster credential key stored in PostgreSQL, any compromise
+of PostgreSQL together with the credential key (including a leaked join token)
+allows an attacker to impersonate a cluster node until both the database
+password and credential key are rotated. Operators who require an external CA
+private key kept outside PostgreSQL can configure an explicit deployment file
+via `ETHER_DEPLOYMENT_FILE`.
+
+Each node binds its private mTLS listener only to its chosen private IP address
+(honoring `server.bindAddress`) and never on wildcard interfaces. If a node's
+public listener is bound to loopback (`127.0.0.1` or `::1`), set an explicit
+`server.internalAddress` before enabling remote transcodes. In containers or
+firewalled networks, set `server.privatePort` (or `ETHER_PRIVATE_PORT`) to pin
+the private listener port instead of using an ephemeral port.
+
 ### Manage nodes
 
 **Manage this node** changes its relative provider capacity weight and pauses
@@ -785,7 +814,7 @@ Almost everything is shared: providers, indexers, metadata keys, policies,
 viewers, the server identity and plex.tv sign-in, the update channel. Change
 it on any node and the others follow within 30 seconds.
 
-Each node keeps its own port and listen address, log level, cache location
+Each node keeps its own port, private offload port (`server.privatePort` / `ETHER_PRIVATE_PORT`) and listen address, log level, cache location
 and size, transcoding hardware, ffmpeg paths and transcode limit, public
 port/host and UPnP for its port forward, custom certificate file paths, the
 database URL and its node weight. Edit these on that node's own pages (or in

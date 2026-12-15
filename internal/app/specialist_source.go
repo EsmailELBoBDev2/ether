@@ -133,6 +133,9 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 	a.cache.Protect(a.protectedReleases)
 	a.cache.SetBlockCheck(a.resolver.LocalReleaseBlocked)
 	a.connectBadReleaseBus()
+	if a.cfg != nil && a.cluster != nil {
+		a.cfg.SetNotifier(a.cluster)
+	}
 	a.cfg.Subscribe(a.applySourceConfig)
 	// Stop shared settings callbacks before tearing down their source services.
 	a.closers = append(a.closers, a.cfg.Close)

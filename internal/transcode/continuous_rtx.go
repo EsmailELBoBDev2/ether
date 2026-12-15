@@ -579,7 +579,7 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 		}
 		if !errors.Is(err, errHardwareCapacity) {
 			e.m.log.Warn("continuous hardware encoder could not start", "session", e.req.SessionID, "hwaccel", accel.Name, "encoder", enc, "err", err)
-			e.gpuFailover.reject(accel, "live graphics processor could not start")
+			e.gpuFailover.rejectFor(e.m, accel, "live graphics processor could not start")
 		}
 	}
 	if err != nil {

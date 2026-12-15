@@ -61,7 +61,7 @@ func (a *App) velaPreparedDownloads(playback core.Playback) *velaPreparedDownloa
 }
 
 func (a *App) velaDownloadPeer(ctx context.Context, node string) (nodewire.Identity, string, bool) {
-	if a.deployment == nil || a.deployment.guard == nil || a.cluster == nil {
+	if a.deployment == nil || a.deployment.getGuard() == nil || a.cluster == nil {
 		return nodewire.Identity{}, "", false
 	}
 	peers, err := a.cluster.Nodes(ctx)
@@ -90,7 +90,10 @@ func (a *App) forwardVelaDownload(w http.ResponseWriter, r *http.Request, node s
 		return false
 	}
 	hostname := origin.Hostname()
-	guard := a.deployment.guard
+	guard := a.deployment.getGuard()
+	if guard == nil {
+		return false
+	}
 	conf, err := guard.ClientTLS(peer, hostname)
 	if err != nil {
 		return false

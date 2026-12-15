@@ -2,10 +2,14 @@ package core
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
 )
+
+// ErrDetailPending means a cold catalogue page has no usable snapshot yet.
+var ErrDetailPending = errors.New("catalogue detail pending")
 
 type localResponseKey struct{}
 type detailEnrichmentKey struct{}

@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -83,6 +84,9 @@ type Options struct {
 	OnChange func()
 	// Events receives non-blocking provider.* domain events when set.
 	Events *events.Bus
+	// InstallID names this installation on the add claims it writes
+	// (LoadInstallID); "" writes claims that name none.
+	InstallID string
 }
 
 // Service holds the configured debrid providers and applies priority,
@@ -111,6 +115,10 @@ type Service struct {
 	// hintsReadHook, when set by a test, runs once the hint ask's account
 	// reads are done.
 	hintsReadHook func()
+	// claims writes the add claims (claims.go); nil without a database.
+	claims *claimWriter
+	// claimsStart is when this run started, for the stale-row sweep.
+	claimsStart time.Time
 
 	cdnEdges knownCDNEdges
 
@@ -368,6 +376,9 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
 	}}
 	s.direct.guard = opts.DirectGuard
+	s.claims = newClaimWriter(opts.DB, opts.Logger)
+	s.claimsStart = opts.Now()
+	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
 	return s
@@ -408,7 +419,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
-				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
+				e.api.configureRDAddPace(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), s.realDebridHintedAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
 			next = append(next, e)
 			continue
@@ -427,7 +438,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
-				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
+				e.api.configureRDAddPace(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), s.realDebridHintedAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
 		}
 		next = append(next, e)
@@ -453,6 +464,17 @@ func (s *Service) realDebridAddSpacing(seconds int) time.Duration {
 		return defaultRDAddSpacing
 	}
 	return time.Duration(min(seconds, 300)) * time.Second
+}
+
+// realDebridHintedAddSpacing is the spacing of cached-hint adds: the shorter
+// cached pace while the owner keeps the default spacing, else the owner's
+// spacing for every add.
+func (s *Service) realDebridHintedAddSpacing(seconds int) time.Duration {
+	spacing := s.realDebridAddSpacing(seconds)
+	if seconds > 0 || s.opts.ProviderOptions.RealDebridAddSpacing > 0 {
+		return spacing
+	}
+	return min(spacing, rdCachedAddSpacing)
 }
 
 // Config returns the current debrid section.
@@ -1086,8 +1108,9 @@ func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash st
 
 // markedFirst puts holding accounts first in priority order. For the rest,
 // positive release markers and live hints move accounts ahead of plain
-// priority unless the provider reported a cache miss.
-func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) ([]*entry, map[*entry]string) {
+// priority unless the provider reported a cache miss. marked holds those
+// accounts so Acquire can pass the same hint to the add pacer.
+func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) (ordered []*entry, held map[*entry]string, marked map[*entry]bool) {
 	torrents := s.accountTorrents(ctx, entries, rel.InfoHash)
 	hash := strings.ToLower(rel.InfoHash)
 	now := s.now()
@@ -1106,17 +1129,21 @@ func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Re
 		s.knownMu.Unlock()
 		return ok && k.hint && k.cached && now.Before(k.until)
 	}
-	var held, marked, rest []*entry
+	var holding, hintedFirst, rest []*entry
 	for _, e := range entries {
 		if torrents[e] != "" {
-			held = append(held, e)
+			holding = append(holding, e)
 		} else if hinted(e) && !s.knownUncachedForRelease(ctx, e, rel) {
-			marked = append(marked, e)
+			hintedFirst = append(hintedFirst, e)
+			if marked == nil {
+				marked = map[*entry]bool{}
+			}
+			marked[e] = true
 		} else {
 			rest = append(rest, e)
 		}
 	}
-	return append(append(held, marked...), rest...), torrents
+	return append(append(holding, hintedFirst...), rest...), torrents, marked
 }
 
 // holdingFirst preserves plain priority within both groups.
@@ -1520,6 +1547,9 @@ func (c *cacheCheckErrors) err() error {
 // download queued by QueueDownload (cached-only off) is the exception it
 // follows, by torrent id, until it plays: core.ErrDownloadQueued meanwhile.
 func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error) {
+	if releaseparse.HasExecutableName(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	start := time.Now()
 	var lookup, queued, accounts, save time.Duration
 	defer func() {
@@ -1560,7 +1590,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	var failedAccounts []acquisitionFailure
 	addDeferred := false
 	phase = time.Now()
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ordered, held, marked := s.markedFirst(ctx, entries, rel)
 	accounts = time.Since(phase)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
@@ -1577,7 +1607,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		started := s.now()
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
-		p, err := s.acquireReleaseOn(playCtx, e, rel, base, choose, len(held) > 1)
+		p, err := s.acquireReleaseOn(hintedAdd(playCtx, marked[e]), e, rel, base, choose, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
 			if e.api != nil && !yieldsToPlay(ctx) {
@@ -1706,7 +1736,8 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
 	var checks cacheCheckErrors
 	rel.InfoHash = hash
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ctx = context.WithValue(ctx, rdInspectionKey{}, true)
+	ordered, held, _ := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue
@@ -1859,7 +1890,8 @@ func (s *Service) CachedPackMatcher(ctx context.Context, rel core.Release) (func
 	}
 	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name}
 	definitive := true
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ctx = context.WithValue(ctx, rdInspectionKey{}, true)
+	ordered, held, _ := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue
@@ -2270,6 +2302,9 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 // download started, and core.ErrDownloadRefused (or core.ErrDownloadLimit)
 // when no provider would take it. Background checks never start downloads.
 func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, error) {
+	if releaseparse.HasExecutableName(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	if rel.Private && !core.HasTorrentTrackers(rel.TorrentMagnet()) {
 		return nil, core.ErrPrivateUncached
 	}
@@ -2598,6 +2633,15 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		torrentID = req.TorrentID
 	}
+	// The claim record of this acquisition's adds (claims.go): it records
+	// only, and never delays or refuses an add.
+	// A private release is a download only when its prepared request is
+	// not cached-only (it carries its trackers).
+	claimDownload := download && !req.CachedOnly
+	if !base.Private {
+		claimDownload = download
+	}
+	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
 	// The owner's Real-Debrid name list stops only the add request itself
@@ -2645,6 +2689,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			acq, err = e.p.Acquire(ctx, req)
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
+		req.claims.settle(acq, err)
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
@@ -2668,6 +2713,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""
 		req.privateChecked = false
+		req.claims.setSite("readd")
 		id, release, cerr := s.reclaimOrFind(ctx, e, hash, torrentID, err)
 		if cerr == nil {
 			defer release()
@@ -3050,13 +3096,18 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID string, remove bool, mayRemove func(context.Context, string) bool) {
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
+		removed, veto := false, ""
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		if mayRemove == nil || mayRemove(rctx, torrentID) {
 			if err := e.p.Remove(rctx, torrentID); err == nil {
+				removed = true
 				s.forgetTorrent(rctx, e.config().ID, hash)
 			}
+		} else {
+			veto = vetoInUse
 		}
 		cancel()
+		s.claimRemoval(e, torrentID, reasonBlockedLink, veto, removed)
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

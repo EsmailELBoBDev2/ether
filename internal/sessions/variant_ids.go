@@ -3,7 +3,6 @@ package sessions
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -208,19 +207,28 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 			continue
 		}
 		if r.deferAdmission {
+			occupied, err := r.variantIDOccupancy(ctx, batch, missing)
+			if err != nil {
+				return nil, err
+			}
 			for _, ref := range batch {
 				if len(r.pending) >= maxVariantTouches {
 					return nil, core.ErrPreparing
 				}
 				id := missing[ref]
 				for {
-					var occupied int
-					err := r.db.QueryRowContext(ctx, `SELECT 1 FROM variants_ids WHERE media_id=?`, id).Scan(&occupied)
-					if err != nil && !errors.Is(err, sql.ErrNoRows) {
-						return nil, err
-					}
-					if _, pending := r.pending[id]; !pending && errors.Is(err, sql.ErrNoRows) {
-						break
+					if _, pending := r.pending[id]; !pending {
+						used, known := occupied[id]
+						if !known {
+							err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM variants_ids WHERE media_id=?)`, id).Scan(&used)
+							if err != nil {
+								return nil, err
+							}
+							occupied[id] = used
+						}
+						if !used {
+							break
+						}
 					}
 					id = nextVariantID(id)
 				}
@@ -258,6 +266,33 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 		}
 	}
 	return out, nil
+}
+
+// variantIDOccupancy checks the first candidate for every new pair in one
+// indexed read. Only hash collisions need a lookup for a later candidate.
+func (r *VariantIDs) variantIDOccupancy(ctx context.Context, refs []VariantRef, missing map[VariantRef]int64) (map[int64]bool, error) {
+	occupied := make(map[int64]bool, len(refs))
+	args := make([]any, 0, len(refs))
+	for _, ref := range refs {
+		id := missing[ref]
+		if _, seen := occupied[id]; !seen {
+			occupied[id] = false
+			args = append(args, id)
+		}
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT media_id FROM variants_ids WHERE media_id IN (`+store.Placeholders(len(args))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		occupied[id] = true
+	}
+	return occupied, rows.Err()
 }
 
 // readPairs joins a bounded VALUES list against the unique pair index.

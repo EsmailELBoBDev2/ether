@@ -2,6 +2,7 @@ package stats
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -413,7 +414,8 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		v.problem = true
 	}
 	t := v.totals()
-	if !v.written && !v.problem && v.start.failure == "" && !v.watched && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
+	adapterDelivered := t.bytes > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:")
+	if !adapterDelivered && !v.written && !v.problem && v.start.failure == "" && !v.watched && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
 		return playSnapshot{}, v.row, nil, false
@@ -473,7 +475,8 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		Username: row.Username, TitleName: row.TitleName, StartedAt: row.StartedAt,
 		AttemptOutcome: row.AttemptOutcome,
 		Screen:         row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
-		BytesServed: row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
+		TranscodeNodeID: cmp.Or(row.TranscodeNodeID, v.latest.p.TranscodeNodeID),
+		BytesServed:     row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
 		Info: core.MediaInfo{Duration: row.Info.Duration}, Origin: row.Origin, SourceIndexer: row.SourceIndexer,
 		Client: core.ClientCaps{
 			ClientID: row.Client.ClientID, Device: row.Client.Device, DeviceName: row.Client.DeviceName,

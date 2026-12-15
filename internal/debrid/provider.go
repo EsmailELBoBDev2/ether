@@ -231,6 +231,9 @@ type AcquireRequest struct {
 	// matched the release): a provider answers errAddNameSkipped instead of
 	// sending an add request. A torrent already on the account is used.
 	skipAdd bool
+	// claims records each add this request sends (claims.go); nil records
+	// nothing.
+	claims *claimScope
 }
 
 // mayRemove reports whether a torrent added by this request may be removed.
@@ -238,14 +241,17 @@ func (r AcquireRequest) mayRemove(ctx context.Context, torrentID string) bool {
 	return r.MayRemove == nil || r.MayRemove(ctx, torrentID)
 }
 
-// cleanupAdded removes only items owned by this acquire, after checking active use.
-func (r AcquireRequest) cleanupAdded(ctx context.Context, added bool, id string, remove func(context.Context, string) error) bool {
-	if !added || !r.RemoveUncached {
+// cleanupAdded removes only items owned by this acquire, after checking
+// active use. reason is recorded on the item's claim with the outcome.
+func (r AcquireRequest) cleanupAdded(ctx context.Context, reason claimReason, added bool, id string, remove func(context.Context, string) error) bool {
+	att := r.claims.attemptFor(id)
+	att.noteTrial(reason)
+	if !added {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	return r.mayRemove(ctx, id) && remove(ctx, id) == nil
+	return r.removeTrial(ctx, att, reason, id, r.mayRemove, remove)
 }
 
 // recordPositionalCache leaves unanswered hashes unknown.
@@ -414,6 +420,7 @@ var errAPIResponseTooLarge = errors.New("debrid: provider response exceeded its 
 
 // apiRequest is one provider API call.
 type apiRequest struct {
+	slot             admission
 	maxResponseBytes int64              // optional endpoint-specific response limit
 	classify429      func([]byte) error // optional account quota errors that share HTTP 429 with API throttling
 	retryDelay       *time.Duration
@@ -705,6 +712,10 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	// Provider API endpoints are fixed. Redirects would bypass pacing and
 	// could forward authentication to an unintended endpoint.
+	claimed := class == "add" || r.path == "/v1/streams"
+	if claimed {
+		claimSend(ctx) // queues the add's claim row right before it leaves; never waits
+	}
 	client := *hc
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resource := "debrid"
@@ -720,6 +731,10 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		return 0, nil, fmt.Errorf("%w: %w", ErrTransport, sanitize(err))
 	}
 	defer resp.Body.Close()
+	if claimed {
+		date, _ := http.ParseTime(resp.Header.Get("Date"))
+		claimFrom(ctx).answer(resp.StatusCode, date)
+	}
 	delay := retryAfter(resp.Header.Get("Retry-After"))
 	if r.retryDelay != nil {
 		*r.retryDelay = delay
@@ -1368,7 +1383,7 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 			if !playableVideo(f) {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
-			if !exactMatch(f) || !movieMatches(f) {
+			if !exactMatch(f) || !movieMatches(f) || contradictsBroadcastFile(f.Path, target) {
 				return File{}, fmt.Errorf("debrid: selected file %q does not match target (%s): %w", f.Path, torrentFileSummary(files), core.ErrWrongContent)
 			}
 			return f, nil
@@ -1379,7 +1394,7 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 			if exactMatch(f) && !playableVideo(f) {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
-			if playableVideo(f) && exactMatch(f) && movieMatches(f) {
+			if playableVideo(f) && exactMatch(f) && movieMatches(f) && !contradictsBroadcastFile(f.Path, target) {
 				chosen = f
 				count++
 			}
@@ -1427,6 +1442,14 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 		}
 		return videos[i].Size > videos[j].Size
 	})
+	if target != nil && target.BroadcastDate != "" {
+		for _, f := range videos {
+			info := releaseparse.Parse(path.Base(strings.ReplaceAll(f.Path, "\\", "/")))
+			if match, _ := releaseparse.BroadcastFileMatch(info, target); match {
+				return f, nil
+			}
+		}
+	}
 	if target == nil || target.Episode <= 0 {
 		if target != nil && len(videos) > 1 && len(target.WantedLanguages) > 0 {
 			mc := make([]releaseparse.MovieCandidate, len(videos))
@@ -1585,6 +1608,9 @@ func sourceNamedFile(files []File, target *core.ReleaseTarget) (File, bool) {
 		return File{}, false
 	}
 	info := releaseparse.Parse(path.Base(strings.ReplaceAll(match.Path, "\\", "/")))
+	if matches, dated := releaseparse.BroadcastFileMatch(info, target); dated {
+		return match, matches
+	}
 	if len(info.Seasons) > 0 && !targetAllowsSeason(target, info.Seasons) {
 		return File{}, false
 	}
@@ -1703,6 +1729,15 @@ func sameFile(p Payload) func([]File) (File, error) {
 	}
 }
 
+func contradictsBroadcastFile(file string, target *core.ReleaseTarget) bool {
+	if target == nil || target.BroadcastDate == "" {
+		return false
+	}
+	info := releaseparse.Parse(path.Base(strings.ReplaceAll(file, "\\", "/")))
+	match, dated := releaseparse.BroadcastFileMatch(info, target)
+	return dated && !match
+}
+
 func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 	if target == nil {
 		return true
@@ -1722,6 +1757,12 @@ func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 	full := strings.NewReplacer("/", " ", "\\", " ").Replace(f.Path)
 	info := releaseparse.Parse(full)
 	year := releaseparse.EpisodeSeriesYear(full, info.Year)
+	if target.BroadcastDate != "" {
+		baseInfo := releaseparse.Parse(path.Base(strings.ReplaceAll(f.Path, "\\", "/")))
+		if matches, dated := releaseparse.BroadcastFileMatch(baseInfo, target); dated {
+			return matches && releaseparse.SeriesYearMatches(year, target.ShowYear)
+		}
+	}
 	return releaseparse.SeriesYearMatches(year, target.ShowYear) && (target.Season == 0 || year != 0 || idMatch || releaseparse.EpisodeTitleMatches(path.Base(strings.ReplaceAll(f.Path, "\\", "/")), target.EpisodeTitle))
 }
 

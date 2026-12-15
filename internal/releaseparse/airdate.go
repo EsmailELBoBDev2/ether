@@ -166,3 +166,28 @@ func EpisodeMatchesAirDate(parsed core.ReleaseInfo, released time.Time) bool {
 func EpisodeMatchesAirDateString(parsed core.ReleaseInfo, airDate string) bool {
 	return parsed.AirDate != "" && airDate != "" && parsed.AirDate == airDate
 }
+
+// DailyEpisodeDate extracts a calendar date from a single regular episode.
+// Packs and absolute/cour names retain their own numbering rules.
+func DailyEpisodeDate(info core.ReleaseInfo, req core.SearchRequest) (date time.Time, applies bool) {
+	if req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime ||
+		req.Released.IsZero() || info.FullSeason || info.Cour != 0 || len(info.AbsoluteEpisodes) != 0 ||
+		len(info.Seasons) > 1 || len(info.Episodes) > 1 || info.AirDate == "" {
+		return time.Time{}, false
+	}
+	date, err := time.Parse(time.DateOnly, info.AirDate)
+	return date, err == nil
+}
+
+func DailyEpisodeDateMatches(date, released time.Time) bool {
+	return !date.IsZero() && !released.IsZero() && date.Format(time.DateOnly) == released.UTC().Format(time.DateOnly)
+}
+
+// BroadcastFileMatch checks a dated file against the already matched release.
+// Undated files can still be selected by the usual file numbering rules.
+func BroadcastFileMatch(info core.ReleaseInfo, target *core.ReleaseTarget) (matches, dated bool) {
+	if target == nil || target.BroadcastDate == "" || info.AirDate == "" {
+		return false, false
+	}
+	return !info.FullSeason && info.AirDate == target.BroadcastDate && info.AirDate == target.AirDate, true
+}

@@ -2990,6 +2990,18 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 					}
 				}
 			}
+			// Parts may omit the author when the credit belongs to the book.
+			// Reuse the loaded ancestry so the same credit is available at playback.
+			if part, ok := t.AudiobookPart(); ok && part.Author == "" {
+				for id, depth := it.ParentID, 0; id != "" && depth < 4; depth++ {
+					entry := itemCache[id]
+					if credit, ok := entry.title.AuthorCredit(); ok {
+						t.MediaCredits = append(t.MediaCredits, credit)
+						break
+					}
+					id = entry.parentID
+				}
+			}
 		}
 		if music {
 			t.TrackOrder = it.TrackOrder

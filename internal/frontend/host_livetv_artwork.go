@@ -203,3 +203,18 @@ func RenderTitlePoster(ctx context.Context, generated TitlePosterRenderer, t *Ti
 	}
 	return data, ct, true, nil
 }
+
+// RenderMusicFallbackPoster renders a square fallback poster for a music
+// artist, album, or track that has no real artwork anywhere.
+func RenderMusicFallbackPoster(ctx context.Context, generated TitlePosterRenderer, t *Title, fallbackKind string, width int) ([]byte, string, bool, error) {
+	if generated == nil || t == nil {
+		return nil, "", false, nil
+	}
+	p := artwork.ForMusicFallback(t, fallbackKind)
+	p.Width = width
+	data, ct, err := generated.Title(ctx, p)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return data, ct, true, nil
+}

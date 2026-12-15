@@ -81,6 +81,28 @@ func ArtworkMetadataWanted(ctx context.Context) bool {
 	return !skip
 }
 
+type noGeneratedArtworkKey struct{}
+
+// WithoutGeneratedArtwork suppresses generated fallback posters during an
+// artwork read so callers can prefer real artwork from related items (for
+// example an artist's top album cover) before falling back to a placeholder.
+func WithoutGeneratedArtwork(ctx context.Context) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, noGeneratedArtworkKey{}, true)
+}
+
+// GeneratedArtworkSuppressed reports whether generated fallback posters are
+// suppressed for this read.
+func GeneratedArtworkSuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(noGeneratedArtworkKey{}).(bool)
+	return skip
+}
+
 type artworkKindsKey struct{}
 
 // WithArtworkKinds marks a read that signs only these image kinds (a page

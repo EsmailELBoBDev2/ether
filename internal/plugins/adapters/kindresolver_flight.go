@@ -51,15 +51,17 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 	// press must not join a flight capped to a few seconds.
 	hostRefused, _ := ctx.Value(hostRefusedKey{}).([]string)
 	callCap, _ := ctx.Value(resolveCallCapKey{}).(time.Duration)
+	priorityProbe := ctx.Value(kindPriorityProbeKey{}) != nil
 	trackPlay := play && callCap == 0 && isKindTrack(rec, lib, item)
-	if play || len(accept) > 0 || len(exclude) > 0 || len(hostRefused) > 0 || callCap > 0 {
+	if play || len(accept) > 0 || len(exclude) > 0 || len(hostRefused) > 0 || callCap > 0 || priorityProbe {
 		variant, _ := json.Marshal(struct {
+			Priority    bool `json:",omitempty"`
 			Play        bool
 			Accept      []string
 			Exclude     []string
 			HostRefused []string      `json:",omitempty"`
 			Cap         time.Duration `json:",omitempty"`
-		}{play, accept, exclude, hostRefused, callCap})
+		}{priorityProbe, play, accept, exclude, hostRefused, callCap})
 		key.variant = string(variant)
 	}
 
@@ -90,7 +92,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 			budget = kindResolveFlightBudget
 		}
 		deadline := now.Add(budget)
-		if callCap > 0 {
+		if callCap > 0 || priorityProbe {
 			if capped, ok := ctx.Deadline(); ok {
 				deadline = capped
 			}
@@ -152,7 +154,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 			}
 			// A mixed reply includes a request-bound fallback. Resolve again on
 			// the next play so a completed job can supply its prepared source.
-			if callCap == 0 && len(hostRefused) == 0 && fl.result.pendingFallback == nil && (source == "" || play) && fl.err == nil && len(fl.result.sources) > 0 && rctx.Err() == nil && !state.answeredPartial() {
+			if !priorityProbe && callCap == 0 && len(hostRefused) == 0 && fl.result.pendingFallback == nil && (source == "" || play) && fl.err == nil && len(fl.result.sources) > 0 && rctx.Err() == nil && !state.answeredPartial() {
 				r.storeCandidates(fk, fl.result.sources)
 				if source == "" && len(exclude) == 0 && r.items != nil {
 					_ = r.items.SavePartCandidates(rctx, item.Ref, partIdx, fl.result.sources,
@@ -166,7 +168,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 	r.flightMu.Unlock()
 
 	var wait <-chan time.Time
-	if play && callCap == 0 && !plugins.FrontendPreparationHold(ctx) {
+	if !priorityProbe && play && callCap == 0 && !plugins.FrontendPreparationHold(ctx) {
 		budget := r.preparingWait
 		if trackPlay {
 			budget = min(max(budget, kindTrackPreparingWait), kindResolveFlightBudget)
@@ -191,7 +193,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 		}
 		return r.takeResolveResult(key, fl)
 	case <-ctx.Done():
-		if play && callCap == 0 {
+		if !priorityProbe && play && callCap == 0 {
 			r.keepResolveForRetry(key, fl)
 		}
 		return kindResolveResult{}, fl.search.resolveEndError(ctx.Err())

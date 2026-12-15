@@ -126,6 +126,19 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 	return keys, nil
 }
 
+// markDetailPending preserves the available metadata and prevents the
+// response from being cached while catalogue hydration finishes.
+func markDetailPending(w http.ResponseWriter, mc *model.MediaContainer) {
+	w.Header().Set("Cache-Control", "no-store")
+	mc.Nocache = model.Ptr(true)
+}
+
+func pendingDetailContainer(w http.ResponseWriter) *model.MediaContainer {
+	mc := libraryContainer()
+	markDetailPending(w, mc)
+	return mc
+}
+
 // handleMetadataGUIDPath handles canonical Plex GUIDs whose slashes keep
 // them off the numeric metadata routes.
 func (s *Server) handleMetadataGUIDPath(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +212,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(keys) > 1 {
-		mc, ok := s.handleMetadataBatch(ctx, r, pr, q, keys)
+		mc, ok := s.handleMetadataBatch(ctx, w, r, pr, q, keys)
 		if !ok {
 			s.writeErr(w, r, ctx.Err())
 			return
@@ -227,6 +240,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var mc *model.MediaContainer
+	pending := false
 	for _, k := range keys {
 		var md model.Metadata
 		switch k.Kind() {
@@ -297,6 +311,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, ctx.Err())
 				return
 			}
+			if errors.Is(err, frontend.ErrDetailPending) {
+				pending = true
+				continue
+			}
+
 			if err != nil && q.Get("collection") == "" {
 				if waiting := s.gatedEpisode(ctx, pr, t); waiting != nil {
 					if variants := s.svc().variants; variants != nil && pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, k) {
@@ -427,6 +446,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if mc == nil {
 		mc = libraryContainer()
 	}
+	if pending {
+		markDetailPending(w, mc)
+	}
 	s.projectFileAvailability(r, mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"
@@ -466,7 +488,7 @@ func applyRelatedCountCap(md *model.Metadata, q url.Values) {
 // (such as HubKey expansions) with batched catalogue hydration, watch-state,
 // series visibility, GUID, artwork, and episode leaf-count queries instead of
 // N single-item detail round-trips. It returns ok=false only if ctx cancelled.
-func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *Request, q url.Values, keys []frontend.RatingKey) (*model.MediaContainer, bool) {
+func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter, r *http.Request, pr *Request, q url.Values, keys []frontend.RatingKey) (*model.MediaContainer, bool) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -504,6 +526,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	slots := make([]batchSlot, 0, len(keys))
 	var checkSeries []frontend.Title
 	var mc *model.MediaContainer
+	pending := false
 	ensureContainer := func(kind frontend.MediaType, plain bool) {
 		if mc != nil {
 			return
@@ -558,6 +581,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 				return nil, false
 			}
 			if err != nil || t == nil {
+				pending = pending || errors.Is(err, frontend.ErrDetailPending)
 				continue
 			}
 			if !s.isExpKindKey(k) {
@@ -669,6 +693,9 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 
 	if mc == nil {
 		mc = libraryContainer()
+	}
+	if pending {
+		markDetailPending(w, mc)
 	}
 	optionalCtx, cancel := frontend.WithDetailEnrichment(ctx)
 	defer cancel()
@@ -1041,7 +1068,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.handlePlaylistItems(w, r)
 		return
 	}
-	ctx = frontend.WithColdDetail(ctx, k)
+	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(ctx, k), k)
 	parent, err := s.metadataTitle(ctx, pr, k)
 	watchlistParent := false
 	if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, parent) {
@@ -1050,6 +1077,10 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = frontend.ErrNotFound
 		}
+	}
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, pendingDetailContainer(w))
+		return
 	}
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1077,6 +1108,15 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)
 		return
+	}
+	if parent.Type == frontend.TypeShow && len(kids) == 0 {
+		if len(pending.Fields()) != 0 {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
+		// A show row can exist before its season summaries commit. Prevent
+		// an empty catalogue read from becoming the cached season list.
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.revealDetail(pr, parent)
 	mc := s.titleContainer(ctx, parent)
@@ -1286,6 +1326,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = frontend.ErrNotFound
 		}
+	}
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, pendingDetailContainer(w))
+		return
 	}
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1549,6 +1593,10 @@ func (s *Server) handleItemOnDeck(w http.ResponseWriter, r *http.Request) {
 		show, err := s.metadataTitle(ctx, pr, k)
 		if err == nil && !s.visibleOrWatchlistTitle(ctx, pr, show) {
 			err = frontend.ErrNotFound
+		}
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+			return
 		}
 		if err != nil {
 			s.writeErr(w, r, err)

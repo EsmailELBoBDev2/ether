@@ -116,15 +116,9 @@ func init() {
  $$;
  DROP INDEX livetv_search_channels;
  ALTER FUNCTION livetv_channel_search_text(text,text,text) RENAME TO livetv_channel_search_tokens;
- CREATE FUNCTION livetv_channel_search_text(name text, num text, guide_id text) RETURNS text
- LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT livetv_channel_search_tokens(livetv_strip_search_marks(name), livetv_strip_search_marks(num), livetv_strip_search_marks(guide_id))
- $$;
+ ` + pgChannelSearchText("CREATE") + `
  CREATE INDEX livetv_search_channels ON livetv_channels USING gin(to_tsvector('simple', livetv_channel_search_text(data::jsonb->>'name', data::jsonb->>'number', data::jsonb->>'guideId')));
- CREATE FUNCTION livetv_programme_search_text(value text) RETURNS text
- LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT livetv_strip_search_marks(coalesce(value::jsonb->'item'->>'title','') || ' ' || coalesce(value::jsonb->'item'->>'episodeTitle','') || ' ' || coalesce(value::jsonb->'item'->>'summary',''))
- $$;
+ ` + pgProgrammeSearchTextFunction("CREATE") + `
  DROP INDEX livetv_search_programmes;
  CREATE INDEX livetv_search_programmes ON livetv_programmes USING gin(to_tsvector('simple',livetv_programme_search_text(data)));
  DROP INDEX livetv_search_virtual_text;
@@ -148,6 +142,38 @@ func init() {
 		`SELECT to_regprocedure('livetv_programme_search_text(text)') IS NOT NULL`,
 		postgresNormalization, postgresArchiveIndex,
 	))
+	// Databases normalized before the functions named their schema cannot
+	// rebuild or analyze these indexes on PostgreSQL 17 and later. The
+	// results are unchanged, so the indexes stay valid.
+	store.Register("livetv", 40, "SELECT 1;")
+	store.RegisterDialect("livetv", 40, store.Postgres, pgChannelSearchText("CREATE OR REPLACE")+"\n"+pgProgrammeSearchTextFunction("CREATE OR REPLACE"))
+}
+
+// pgSchemaQualified runs createFunction with %1$I standing for the current
+// schema. These functions sit in index expressions. Since PostgreSQL 17,
+// CREATE INDEX, REINDEX, ANALYZE and VACUUM evaluate index expressions with
+// search_path set to pg_catalog, pg_temp, so a call to another Ether function
+// inside the body must name its schema. A SET search_path clause would do
+// the same but stop PostgreSQL inlining the function into queries.
+func pgSchemaQualified(createFunction string) string {
+	if strings.Contains(strings.ReplaceAll(createFunction, "%1$I", ""), "%") || strings.Contains(createFunction, "$fn$") {
+		panic("livetv: function text cannot be passed to format")
+	}
+	return "DO $qualify$ BEGIN EXECUTE format($fn$" + createFunction + "$fn$, current_schema()); END $qualify$;"
+}
+
+func pgChannelSearchText(create string) string {
+	return pgSchemaQualified(create + ` FUNCTION livetv_channel_search_text(name text, num text, guide_id text) RETURNS text
+ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT %1$I.livetv_channel_search_tokens(%1$I.livetv_strip_search_marks(name), %1$I.livetv_strip_search_marks(num), %1$I.livetv_strip_search_marks(guide_id))
+ $$`)
+}
+
+func pgProgrammeSearchTextFunction(create string) string {
+	return pgSchemaQualified(create + ` FUNCTION livetv_programme_search_text(value text) RETURNS text
+ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT %1$I.livetv_strip_search_marks(coalesce(value::jsonb->'item'->>'title','') || ' ' || coalesce(value::jsonb->'item'->>'episodeTitle','') || ' ' || coalesce(value::jsonb->'item'->>'summary',''))
+ $$`)
 }
 
 func reconcileSearchSchema(probe, normalize, archiveIndex string) func(context.Context, *sql.Tx) error {

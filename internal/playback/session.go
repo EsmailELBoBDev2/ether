@@ -50,6 +50,7 @@ type generation struct {
 	backgroundRequests   atomic.Int64
 	indexedMu            sync.Mutex
 	indexedHeader        []byte
+	zeroSeekCluster      int64
 	observation          core.PlaybackSourceObservation
 	reads                pendingSourceReads
 	trialSourceBps       float64      // recorded by candidate admission before selection
@@ -66,6 +67,7 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
+	pluginAudioHeader    bool // prepared from verified audio headers for original-file delivery
 	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 
@@ -92,14 +94,15 @@ type generation struct {
 	retryEpoch             uint64
 	retryPending           bool
 
-	mu             sync.Mutex
-	needIndex      bool
-	needTrailer    bool
-	needTrackProbe bool
-	warmTrackProbe context.Context
-	refs           int
-	retired        bool
-	closed         bool
+	mu              sync.Mutex
+	needIndex       bool
+	needTrailer     bool
+	needTrackProbe  bool
+	needOpeningWarm bool
+	warmTrackProbe  context.Context
+	refs            int
+	retired         bool
+	closed          bool
 }
 
 // acquire takes a read reference; false once the generation is retired.
@@ -253,6 +256,11 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	rawTicket            bool // accounting for a raw ticket response that owns its own reader
+	adapterReported      bool
+	adapterDeviceName    string
+	adapterDuration      time.Duration
+	rawTicketDuration    time.Duration
 	profileAudioLanguage string
 	threeDMode           string // selected release profile at admission
 	mediaDeliveryReason  string
@@ -404,6 +412,7 @@ type session struct {
 	decision         core.DecisionKind
 	decisionReason   string
 	deliveryDecision *core.Decision
+	transcodeNodeID  string
 
 	// Encoded responses are metered at the client-facing writer.
 	encodedOutput bool
@@ -678,6 +687,10 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	caps := s.caps
+	if s.adapterReported {
+		caps.NoPlaybackTelemetry = false
+		caps.DeviceName = cmp.Or(s.adapterDeviceName, caps.DeviceName)
+	}
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
 		PreparedOnly:      s.preparedOnly,
@@ -697,6 +710,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionReason:    s.decisionReason,
 		DecisionVideoCopy: s.decisionVideoCopy,
 		DecisionAudioCopy: s.decisionAudioCopy,
+		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),
 		LastActive:        s.lastActive,
@@ -710,9 +724,12 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		offset := s.viewerPosition.Milliseconds()
 		ps.ViewOffset = &offset
 	}
+	if s.cur == nil && s.rawTicketDuration > 0 {
+		ps.Info.Duration = s.rawTicketDuration
+	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	ps.PlaybackInfoRead = s.playbackInfoRead
-	if !s.caps.NoPlaybackTelemetry {
+	if !caps.NoPlaybackTelemetry {
 		ps.Experience = s.exp.snapshot(now)
 	}
 	if s.user.Username == "" {
@@ -729,6 +746,9 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.SegmentStart = segmentStart(s.title, res.Release, g.src, ps.Info.Duration)
 		ps.Origin = sourceOrigin(g.src, res.Release)
 		ps.SourceIndexer = res.Release.Indexer
+	}
+	if s.adapterDuration > 0 && (ps.Info.Duration <= 0 || ps.Info.Estimated) {
+		ps.Info.Duration, ps.Info.Estimated = s.adapterDuration, false
 	}
 	return ps
 }
@@ -774,7 +794,7 @@ func displayTitle(t *core.Title) string {
 		}
 		return t.Title
 	}
-	if t.Type == core.TypeEpisode {
+	if t.HasEpisodeNumbering() {
 		show := t.ShowTitle
 		if show == "" {
 			show = "?"

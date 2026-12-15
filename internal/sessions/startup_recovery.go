@@ -35,6 +35,22 @@ const (
 	startupAVCEncode      = "h264-encode" // separate copied input from the compatibility encode
 )
 
+func fireTVStartupRecovery(protocol frontend.Protocol, caps core.ClientCaps) bool {
+	return protocol == "plex" && (frontend.IsFireTV(caps.Product, caps.Device) || frontend.IsFireTV("", caps.Model))
+}
+
+// Scope Plex Fire TV recovery to the source that failed. The prefix also
+// excludes legacy device-wide observations, whose source is unknown.
+func startupFailurePrefix(protocol frontend.Protocol, caps core.ClientCaps, ps *core.PlaySession) string {
+	if !fireTVStartupRecovery(protocol, caps) {
+		return ""
+	}
+	if revision := sourceRevision(ps); revision != "" {
+		return "source/" + revision + "/"
+	}
+	return "play/" + ps.ID + "/"
+}
+
 func (b *Broker) noteStartupVideoFailure(ctx context.Context, s *brokerSession, explicit bool) {
 	b.observeStartupVideoFailure(ctx, s, explicit, false)
 }
@@ -54,7 +70,7 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 	}
 	codec, height := deliveredStartupVideo(ps, s.decision)
 	if codec != "" && height > 0 {
-		b.rememberStartupVideoFailure(ctx, s, codec, height)
+		b.rememberStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps), codec, height)
 	}
 }
 
@@ -91,10 +107,10 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 	}
 	current.startupSuccessAt = pictured
 	b.mu.Unlock()
-	b.clearStartupVideoFailure(ctx, s, codec, height, pictured)
+	b.clearStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps)+codec, height, pictured)
 }
 
-func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, info core.MediaInfo, decision core.Decision) bool {
+func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision) bool {
 	if req.Viewer == nil || req.Device.ID == "" || req.Item == 0 || req.Channel != "" ||
 		req.Intent.Estimate || req.Caps.StaticRead || !startupRecoverySurface(req.Protocol) {
 		return false
@@ -104,7 +120,7 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		return false
 	}
 	key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
-	failures := b.startupVideoFailures(ctx, key)
+	failures := b.startupVideoFailures(ctx, key, startupFailurePrefix(req.Protocol, req.Caps, ps))
 	if len(failures) == 0 {
 		return false
 	}
@@ -213,15 +229,51 @@ func (b *Broker) startupAdmission(ctx context.Context) func(*core.PlaySession, *
 	return func(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
 		candidate := *req
 		if !req.Caps.StartupAVC {
-			b.applyStartupRecovery(ctx, &candidate, ps.Info, core.Decision{Kind: core.DecisionDirectPlay})
+			b.applyStartupRecovery(ctx, &candidate, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay})
 		}
 		d, err := b.admitPlanDecision(ps, &candidate)
-		if err == nil && !candidate.Caps.StartupAVC && b.applyStartupRecovery(ctx, &candidate, ps.Info, d) {
+		if err == nil && !candidate.Caps.StartupAVC && b.applyStartupRecovery(ctx, &candidate, ps, ps.Info, d) {
 			d, err = b.admitPlanDecision(ps, &candidate)
 		}
 		*req = candidate
 		return d, err
 	}
+}
+
+// narrowsStartedDelivery reports whether the next request rules out the
+// delivery the previous attempt was given. A request that is narrower on paper
+// but still admits that delivery is not a retry: Plex clients follow a
+// direct-stream decision with a start request that drops direct play, and a
+// shared bitrate cap moves between two calls of one start.
+func narrowsStartedDelivery(prev, next core.DecideOptions, d core.Decision, info core.MediaInfo) bool {
+	copied := d.Kind == core.DecisionDirectPlay || d.VideoCopy
+	if d.Kind == core.DecisionDirectPlay {
+		if prev.DirectPlay && !next.DirectPlay {
+			return true
+		}
+		if !prev.DirectPlay && prev.DirectStream && !next.DirectStream {
+			return true
+		}
+	} else if d.VideoCopy && prev.DirectStream && !next.DirectStream {
+		return true
+	}
+	if next.MaxHeight > 0 && (prev.MaxHeight == 0 || next.MaxHeight < prev.MaxHeight) {
+		if _, height := startupVideo(info, d); height > next.MaxHeight {
+			return true
+		}
+	}
+	if next.MaxBitrateKbps > 0 && (prev.MaxBitrateKbps == 0 || next.MaxBitrateKbps < prev.MaxBitrateKbps) {
+		delivered := d.BitrateKbps
+		if delivered <= 0 && copied {
+			delivered = transcode.SourceBitrateKbps(info)
+		}
+		// Tolerate minor cap jitter or rounding (within 5% of the delivered
+		// rate); real fallback steps drop by a full quality rung.
+		if delivered > 0 && delivered-next.MaxBitrateKbps > delivered/20 {
+			return true
+		}
+	}
+	return false
 }
 
 // Some clients ask for the next delivery mode before stopping the first
@@ -232,7 +284,14 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 		req.Intent.Queued || req.Viewer == nil || req.Item == 0 || ps.Info.Video() == nil {
 		return
 	}
-	var previous *brokerSession
+	nextOpts := req.Intent.Options
+	if req.Caps.UploadBudgetCapKbps > 0 && nextOpts.MaxBitrateKbps == req.Caps.UploadBudgetCapKbps {
+		// The server's shared upload budget imposed this bitrate cap; a drop
+		// between calls reflects external traffic or another stream, not a
+		// client retrying a failed video decode.
+		nextOpts.MaxBitrateKbps = 0
+	}
+	var candidates []brokerSession
 	revision := sourceRevision(ps)
 	b.mu.Lock()
 	for id, s := range b.sessions {
@@ -242,20 +301,32 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 			(s.playID != ps.ID && (s.sourceETag == "" || s.sourceETag != revision)) {
 			continue
 		}
-		opts := req.Intent.Options
-		if !(s.opts.DirectPlay && !opts.DirectPlay || s.opts.DirectStream && !opts.DirectStream ||
-			opts.MaxHeight > 0 && (s.opts.MaxHeight == 0 || opts.MaxHeight < s.opts.MaxHeight) ||
-			opts.MaxBitrateKbps > 0 && s.opts.MaxBitrateKbps > opts.MaxBitrateKbps) {
+		candidates = append(candidates, *s)
+	}
+	b.mu.Unlock()
+	var previous *brokerSession
+	for i := range candidates {
+		s := &candidates[i]
+		decision, info := s.decision, ps.Info
+		if b.deps.Playback != nil {
+			if prevPS, ok := b.deps.Playback.Session(s.playID); ok && prevPS != nil {
+				if prevPS.DeliveryDecision != nil {
+					decision = *prevPS.DeliveryDecision
+				}
+				if prevPS.Info.Video() != nil {
+					info = prevPS.Info
+				}
+			}
+		}
+		if !narrowsStartedDelivery(s.opts, nextOpts, decision, info) {
 			continue
 		}
 		if previous != nil {
 			previous = nil
 			break
 		}
-		snapshot := *s
-		previous = &snapshot
+		previous = s
 	}
-	b.mu.Unlock()
 	if previous != nil {
 		b.noteStartupVideoFailure(ctx, previous, false)
 	}

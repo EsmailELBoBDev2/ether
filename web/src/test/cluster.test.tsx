@@ -148,11 +148,11 @@ describe("Server › Cluster", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Nodes" }, WAIT));
     const attic = await screen.findByRole("row", { name: /attic/ }, WAIT);
     fireEvent.click(within(attic).getByRole("link", { name: "attic" }));
-    const drawer = within(await screen.findByRole("dialog", { name: "Manage" }, WAIT));
-    const weight = await drawer.findByLabelText("Node weight", {}, WAIT);
+    const drawer = within(await screen.findByRole("dialog", { name: /attic/ }, WAIT));
+    const weight = await drawer.findByLabelText("Share weight", {}, WAIT);
     await waitFor(() => expect(weight).toBeEnabled(), WAIT);
     fireEvent.change(weight, { target: { value: "3" } });
-    const save = await drawer.findByRole("button", { name: "Save" }, WAIT);
+    const save = await drawer.findByRole("button", { name: "Save changes" }, WAIT);
     await waitFor(() => expect(save).toBeEnabled(), WAIT);
     fireEvent.click(save);
     expect(await drawer.findByRole("button", { name: "Done" }, WAIT)).toBeEnabled();
@@ -166,7 +166,7 @@ describe("Server › Cluster", () => {
         },
       },
     ]);
-    expect(drawer.getByRole("button", { name: "Resume new streams" })).toBeDisabled();
+    expect(drawer.getByRole("switch", { name: "Pause new streams" })).toBeDisabled();
   });
 
   it("lists every node with its role, health, load and capabilities", async () => {
@@ -176,8 +176,8 @@ describe("Server › Cluster", () => {
     const den = rowOf(nodes, "den");
     expect(within(den).getByText("Leader")).toBeInTheDocument();
     expect(within(den).getByText("This node")).toBeInTheDocument();
-    expect(within(den).getByText("Healthy")).toBeInTheDocument();
-    expect(within(den).getByText("videotoolbox")).toBeInTheDocument();
+    expect(within(den).getByText("Online")).toBeInTheDocument();
+    expect(within(den).getByText(/VideoToolbox/)).toBeInTheDocument();
     expect(within(den).getByLabelText("den weight")).toHaveTextContent("1");
 
     const attic = rowOf(nodes, "attic");
@@ -190,7 +190,7 @@ describe("Server › Cluster", () => {
     const garage = rowOf(nodes, "garage");
     expect(within(garage).getByText("Offline")).toBeInTheDocument();
     expect(within(garage).queryByText(/Last seen/)).toBeNull();
-    expect(within(garage).getByText("Version 0.8.4")).toBeInTheDocument();
+    expect(within(garage).getByText("v0.8.4")).toBeInTheDocument();
     expect(within(garage).getByText("Software")).toBeInTheDocument();
 
     // Different public addresses among live nodes are called out.
@@ -234,13 +234,12 @@ describe("Server › Cluster", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Nodes" }, WAIT));
     const nodes = await screen.findByRole("region", { name: "Nodes" }, WAIT);
     const local = rowOf(nodes, "den");
-    expect(within(local).getByText("Not taking new streams")).toBeInTheDocument();
     expect(within(local).getByText("Draining")).toBeInTheDocument();
     expect(within(local).queryByText("Serving existing work")).toBeNull();
     const peer = rowOf(nodes, "source-02");
-    expect(within(peer).getByText("Not reported")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Manage this node" }));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" });
+    expect(within(peer).queryByText("Not reported")).toBeNull();
+    fireEvent.click(within(local).getByRole("link", { name: "den" }));
+    const drawer = await screen.findByRole("dialog", { name: /den/ }, WAIT);
     expect(within(drawer).getByText("Accepting new work").nextElementSibling).toHaveTextContent(
       "No",
     );
@@ -267,7 +266,7 @@ describe("Server › Cluster", () => {
     expect(rest).toEqual(expect.arrayContaining(["den", "edge-01", "source-02"]));
 
     fireEvent.click(garage);
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
+    const drawer = await screen.findByRole("dialog", { name: /garage/ }, WAIT);
     expect(within(drawer).getByText("garage")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Nodes", selected: true })).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("button", { name: "Done" }));
@@ -283,7 +282,10 @@ describe("Server › Cluster", () => {
     expect(within(tokens).queryByText("expired-example")).toBeNull();
     const open = rowOf(tokens, "Join token 1");
     expect(within(open).getByText("Unused")).toBeInTheDocument();
-    expect(within(open).getByRole("button", { name: "Revoke token 1" })).toBeEnabled();
+    expect(within(open).queryByRole("button", { name: /Revoke/ })).toBeNull();
+    fireEvent.click(open);
+    const drawer = await screen.findByRole("dialog", { name: /Join token 1/ }, WAIT);
+    expect(within(drawer).getByRole("button", { name: "Revoke" })).toBeEnabled();
   });
 
   it("creates a join token in a drawer and shows it only once", async () => {
@@ -321,7 +323,11 @@ describe("Server › Cluster", () => {
     const { fake } = renderApp("/cluster", { cluster: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Join tokens" }, WAIT));
     const tokens = await screen.findByRole("region", { name: "Join tokens" }, WAIT);
-    fireEvent.click(await within(tokens).findByRole("button", { name: "Revoke token 1" }, WAIT));
+    await within(tokens).findByText("Join token 1", {}, WAIT);
+    const row = rowOf(tokens, "Join token 1");
+    fireEvent.click(row);
+    const drawer = await screen.findByRole("dialog", { name: /Join token 1/ }, WAIT);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Revoke" }));
     const confirm = await screen.findByRole("dialog", { name: "Revoke join token?" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls(fake, "DELETE", "/cluster/join-tokens/q9wd")).toHaveLength(1));
@@ -626,13 +632,21 @@ describe("Cluster details elsewhere", () => {
 
   it("edits the local weight from the cluster node drawer", async () => {
     const { fake } = renderApp("/cluster?tab=nodes", { cluster: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" });
-    const weight = await within(drawer).findByLabelText("Node weight", {}, WAIT);
+    const denRow = await screen.findByRole("row", { name: /den/ }, WAIT);
+    fireEvent.click(within(denRow).getByRole("link", { name: "den" }));
+    const drawer = await screen.findByRole("dialog", { name: /den/ }, WAIT);
+    const weight = await within(drawer).findByLabelText("Share weight", {}, WAIT);
+    await waitFor(() => expect(weight).toBeEnabled(), WAIT);
     fireEvent.change(weight, { target: { value: "3" } });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1), WAIT);
-    expect(calls(fake, "PUT", "/config/server")[0]!.body).toMatchObject({ clusterWeight: 3 });
+    fireEvent.click(await within(drawer).findByRole("button", { name: "Save changes" }, WAIT));
+    await waitFor(
+      () => expect(calls(fake, "POST", "/cluster/nodes/n-den/control")).toHaveLength(1),
+      WAIT,
+    );
+    expect(calls(fake, "POST", "/cluster/nodes/n-den/control")[0]!.body).toMatchObject({
+      boot: "boot-n-den",
+      patch: { weight: 3 },
+    });
   });
 
   it("hides node weight on a standalone server", async () => {

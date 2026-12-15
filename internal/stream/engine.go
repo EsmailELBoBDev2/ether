@@ -271,6 +271,7 @@ type HealthTrace struct {
 	Warm    time.Duration `json:"warm"`
 	Parse   time.Duration `json:"parse"`
 	Plan    time.Duration `json:"plan"`
+	Par2    time.Duration `json:"par2,omitempty"`
 	STAT    time.Duration `json:"stat"`
 	Samples int           `json:"samples"`
 	// BODY probe results: the mid-file segments verified with a real
@@ -615,7 +616,7 @@ func (e *Engine) acquire(nzbData []byte, aliases ...string) (*release, error) {
 		return rel, nil
 	}
 
-	doc, err := nzb.Parse(nzbData)
+	doc, err := nzb.ParseMedia(nzbData)
 	if err != nil {
 		return nil, err
 	}

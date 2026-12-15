@@ -1162,6 +1162,7 @@ type StartGuard interface {
 
 // PlayQueues is the play-queue store.
 type PlayQueues interface {
+	Close(context.Context) error
 	Preallocate(keys []core.RatingKey) ([]QueueItem, error)
 	CreateWith(userID int64, clientID string, keys []core.RatingKey, now time.Time, fn func(q *PlayQueue)) (PlayQueue, error)
 	With(id, userID int64, now time.Time, fn func(q *PlayQueue)) (PlayQueue, bool)

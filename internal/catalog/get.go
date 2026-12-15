@@ -473,6 +473,12 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		if err == nil && !strict {
 			return &st.t, nil
 		}
+		if !strict && core.ColdDetail(ctx, key) && ctx.Err() == nil &&
+			(errors.Is(ferr, errHydrating) || errors.Is(ferr, context.DeadlineExceeded)) {
+			// The show can commit before its refresh finishes writing the
+			// rest of the payload. Read it with the live request context.
+			return c.showAfterColdWait(ctx, key)
+		}
 		return nil, ferr
 	}
 	if fetched != nil && warmOnly(ctx) {
@@ -991,7 +997,7 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 	switch key.Kind() {
 	case core.KindShow:
 		if !noReadWait(ctx) {
-			if _, err := c.ensureShow(ctx, key.TMDB()); err != nil {
+			if _, err := c.ensureShow(ctx, key.TMDB()); err != nil && !errors.Is(err, core.ErrDetailPending) {
 				return nil, err
 			}
 		}

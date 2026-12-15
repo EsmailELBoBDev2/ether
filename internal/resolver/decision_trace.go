@@ -28,7 +28,7 @@ func noteChooser(trace *Trace, req core.ResolveRequest) {
 	if trace == nil || trace.Winner == "" {
 		return
 	}
-	if req.Prefer != "" && trace.Winner == req.Prefer {
+	if req.Prefer != "" && trace.Winner == req.Prefer && trace.Winner != trace.Pinned {
 		trace.Chooser = chooserViewer
 		for _, c := range trace.Candidates {
 			if c.ReleaseID == trace.Winner {
@@ -296,6 +296,7 @@ func rejectionBucket(c CandidateTrace) string {
 	case strings.Contains(r, "resolution"),
 		strings.Contains(r, "transcode"),
 		strings.Contains(r, "not a video file"),
+		c.Reason == core.ReasonNotMediaFile,
 		strings.Contains(r, "score"),
 		strings.Contains(r, "quality"),
 		strings.Contains(r, "cam"),

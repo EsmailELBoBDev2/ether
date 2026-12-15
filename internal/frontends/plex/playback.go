@@ -1323,6 +1323,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			resultErr = frontend.WithoutPlaybackConversion(resultErr)
 		}
 	}()
+	prepareStarted := time.Now()
 	started := s.now()
 	requested := *p
 	if s.playback() == nil {
@@ -1389,9 +1390,13 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			s.trackRestarts.admitted(ik, p.variantRelease, release, s.now())
 		}
 	}()
+	var resolveOpenDur time.Duration
+	planStarted := time.Now()
 	dec, err := s.openPlexPlan(ctx, pr, p, func(ctx context.Context) (frontend.PlanAdmission, error) {
 		var prepErr error
+		resolveOpenStarted := time.Now()
 		ps, prepErr = s.preparePlayback(ctx, pr, p)
+		resolveOpenDur = time.Since(resolveOpenStarted)
 		if prepErr != nil {
 			return frontend.PlanAdmission{}, prepErr
 		}
@@ -1596,6 +1601,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			RemoteMaxBitrateKbps: s.cfg().Transcode.RemoteMaxBitrateKbps,
 		}, nil
 	})
+	decideDur := max(0, time.Since(planStarted)-resolveOpenDur)
 	if err != nil {
 		return t, nil, frontend.Decision{}, err
 	}
@@ -1631,6 +1637,12 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			!next.requested.sameSettings(entryExpectedStart(old)) || !reflect.DeepEqual(next.opts, old.opts) || next.decision.StartupAVC != old.decision.StartupAVC
 	}
 	s.transcodes.put(next)
+	s.log.Info("plex prepare timing",
+		"session", p.sessionID,
+		"resolve_open_ms", resolveOpenDur.Milliseconds(),
+		"decide_ms", decideDur.Milliseconds(),
+		"total_ms", time.Since(prepareStarted).Milliseconds(),
+	)
 	return t, ps, dec, nil
 }
 
@@ -1640,6 +1652,7 @@ func onDemandSession(ps *frontend.PlaySession) bool {
 
 // handleDecision is /video/:/transcode/universal/decision.
 func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
+	decisionStarted := time.Now()
 	requestCtx := r.Context()
 	ctx := requestCtx
 	if r.Method == http.MethodGet {
@@ -1678,7 +1691,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	// A slow source search must not hold the owner gates (timeline and stop
 	// share them) or outlast the client's request timeout.
 	phase = "source wait"
+	sourceWaitStarted := time.Now()
 	preparedCtx, t, err := s.awaitSource(ctx, r, pr)
+	sourceWaitDur := time.Since(sourceWaitStarted)
 	if decisionAdmissionInterrupted(w, r, requestCtx, ctx, err) {
 		return
 	}
@@ -1721,7 +1736,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	defer unlockEncoder()
 
 	phase = "admission"
+	decideStarted := time.Now()
 	t, ps, dec, err := s.prepare(ctx, pr, &p)
+	decideDur := time.Since(decideStarted)
 	if decisionAdmissionInterrupted(w, r, requestCtx, ctx, err) {
 		return
 	}
@@ -1785,6 +1802,13 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		"audioStream", p.audioSel, "subtitles", p.subtitles, "subtitleStream", p.subSel,
 		"audioTracks", audio, "subtitleTracks", subtitles, "selectedSubtitle", selectedSubtitle,
 		"renderTime", renderTime)
+	s.log.Info("plex decision timing",
+		"session", p.sessionID,
+		"resolve_open_ms", sourceWaitDur.Milliseconds(),
+		"decide_ms", decideDur.Milliseconds(),
+		"render_ms", renderTime.Milliseconds(),
+		"total_ms", time.Since(decisionStarted).Milliseconds(),
+	)
 	s.write(w, r, mc)
 }
 
@@ -2585,6 +2609,7 @@ func applyStreamDecision(st model.Stream, src frontend.StreamInfo, dec frontend.
 
 // handleStartHLS is /video/:/transcode/universal/start.m3u8.
 func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
+	startHLSReqStarted := time.Now()
 	if id, ok := liveManifestRefetchFrom(r.Context()); ok {
 		// A native player refetching the Live TV playlist it was just handed
 		// (see authenticateLiveManifestRefetch).
@@ -2602,7 +2627,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), playbackAdmissionTimeout)
 	defer cancel()
+	admitStarted := time.Now()
 	admitted := s.admitStart(w, r.WithContext(ctx))
+	admitDur := time.Since(admitStarted)
 	if admitted == nil {
 		return
 	}
@@ -2695,6 +2722,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		expected.sessionID = p.sessionID
 	}
 	settingsMatch := p.sameHLSStartSettings(expected, entry, startPR, reboundPrior)
+	resolveOpenStarted := time.Now()
 	if !ok || ps == nil || !settingsMatch {
 		var diff []string
 		if ok && entry != nil {
@@ -2743,7 +2771,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	preserveStartIdentity(entry, pr, priorEntry)
 	entry.localOnly = entry.localOnly || frontend.LocalPlayback(ctx)
 	s.transcodes.put(entry)
+	resolveOpenDur := admitDur + time.Since(resolveOpenStarted)
 
+	decideStarted := time.Now()
 	dec := frontend.OutputDecision(entry.decision, func() frontend.Decision {
 		opts := entry.opts
 		opts.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
@@ -2759,6 +2789,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.transcoder().Decide(ps.Info, caps, opts)
 	})
+	decideDur := time.Since(decideStarted)
 	if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil {
 		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset && !frontend.OutputStopped(existing) {
 			dec = liveSessionDecision(existing, dec)
@@ -2767,6 +2798,14 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			body := s.masterPlaylist(r, entry, existing, ps.Info, dec)
 			unlockEncoder()
 			unlockOwner()
+			s.log.Info("plex start hls timing",
+				"session", p.sessionID,
+				"reused", true,
+				"resolve_open_ms", resolveOpenDur.Milliseconds(),
+				"decide_ms", decideDur.Milliseconds(),
+				"start_hls_ms", int64(0),
+				"total_ms", time.Since(startHLSReqStarted).Milliseconds(),
+			)
 			writeMasterPlaylist(w, r, body)
 			return
 		}
@@ -2786,13 +2825,14 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		startAt, resumeHint = restartAt, 0
 	}
 	var firstSegmentAt, segmentDuration time.Duration
+	roku := isRokuClient(startPR.Platform, startPR.Product)
 	indexedCopyOpening := 0
-	if dec.AndroidMatroskaHLS && dec.VideoCopy {
-		// Native Android clients can open with a smaller, independently
-		// decodable segment when the container index proves the cuts.
+	if !roku && dec.VideoCopy && (dec.Container == frontend.ContainerFMP4 || dec.Container == frontend.ContainerMatroska) {
+		// Indexed fMP4 and Matroska copy starts can open with smaller,
+		// independently decodable segments on one continuous copy run when
+		// the container index proves the cuts.
 		indexedCopyOpening = 3
 	}
-	roku := isRokuClient(startPR.Platform, startPR.Product)
 	if roku {
 		// Roku seeks to the resume point on the playlist's clock. Preserve
 		// the full media timeline so the player doesn't apply the offset twice.
@@ -2807,6 +2847,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	if dec.StartupAVC {
 		ladderCodecs = []string{"h264"}
 	}
+	startHLSStarted := time.Now()
 	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
 		SoftSubtitleStream:  sessionSoftSubtitle(entry, startPR, dec),
 		TextSubtitleStreams: s.plexTextTracks(startPR, ps.Info, dec),
@@ -2830,6 +2871,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("HLS start interrupted", "key", p.key, "session", p.sessionID, "phase", "encoder start", "err", ctx.Err())
 		return
 	}
+	startHLSDur := time.Since(startHLSStarted)
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)
 		return
@@ -2840,6 +2882,13 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	body := s.masterPlaylist(r, entry, hs, ps.Info, dec)
 	unlockEncoder()
 	unlockOwner()
+	s.log.Info("plex start hls timing",
+		"session", p.sessionID,
+		"resolve_open_ms", resolveOpenDur.Milliseconds(),
+		"decide_ms", decideDur.Milliseconds(),
+		"start_hls_ms", startHLSDur.Milliseconds(),
+		"total_ms", time.Since(startHLSReqStarted).Milliseconds(),
+	)
 	writeMasterPlaylist(w, r, body)
 }
 
@@ -3064,9 +3113,17 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 					continue
 				}
 				if strings.HasSuffix(name, ".m3u8") {
+					playlistStarted := time.Now()
 					s.serveStreamManifest(w, r, id, func(w http.ResponseWriter, r *http.Request) {
 						ls.ServeRungPlaylist(w, r, rungID)
 					})
+					playlistWait := time.Since(playlistStarted)
+					s.log.Info("plex playlist timing",
+						"session", id,
+						"rung", rungID,
+						"playlist_wait_ms", playlistWait.Milliseconds(),
+						"total_ms", playlistWait.Milliseconds(),
+					)
 					return
 				}
 				n, ok := segmentNumber(name)
@@ -3084,7 +3141,15 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if strings.HasSuffix(name, ".m3u8") {
+		playlistStarted := time.Now()
 		s.serveStreamManifest(w, r, id, hs.ServePlaylist)
+		playlistWait := time.Since(playlistStarted)
+		s.log.Info("plex playlist timing",
+			"session", id,
+			"rung", "base",
+			"playlist_wait_ms", playlistWait.Milliseconds(),
+			"total_ms", playlistWait.Milliseconds(),
+		)
 		return
 	}
 	n, ok := segmentNumber(name)

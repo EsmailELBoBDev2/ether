@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -24,7 +25,41 @@ const (
 	// chunk backlog grows past the pause threshold (e.g. pause unsupported
 	// or a pause signal that did not hold).
 	defaultDASHBacklogStopBytes int64 = 512 << 20
+
+	zeroSeekProjectTimeout = 250 * time.Millisecond
 )
+
+type zeroSeekEncoderInput interface {
+	ZeroSeekInput(ctx context.Context, input string) (string, bool)
+}
+
+func maybeApplyZeroSeekInput(ctx context.Context, stopping <-chan struct{}, inputLease core.EncoderInputLease, spec *runSpec, log *slog.Logger) bool {
+	if spec == nil || spec.Start != 0 || spec.HasSeekFrom || spec.LiveInput || spec.ArchiveInput || spec.LoopInput || spec.CopyTimestamps || spec.BigProbe {
+		return false
+	}
+	zsi, ok := inputLease.(zeroSeekEncoderInput)
+	if !ok {
+		return false
+	}
+	projBase, cancelStop := cancelOnStop(ctx, stopping)
+	projCtx, cancelTimeout := context.WithTimeout(projBase, zeroSeekProjectTimeout)
+	projected, projectedOK := zsi.ZeroSeekInput(projCtx, spec.Input)
+	cancelTimeout()
+	cancelStop()
+	if !projectedOK || projected == "" || projected == spec.Input {
+		return false
+	}
+	headers, herr := encoderScopeHeaders(inputLease, projected)
+	if herr != nil {
+		return false
+	}
+	spec.Input = projected
+	spec.InputScopeHeaders = headers
+	if log != nil {
+		log.Debug("using zero-seek matroska encoder input")
+	}
+	return true
+}
 
 func (s *Session) dashBacklogLimits() (pauseBytes, stopBytes int64) {
 	pauseBytes, stopBytes = defaultDASHBacklogPauseBytes, defaultDASHBacklogStopBytes
@@ -588,9 +623,13 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		select {
 		case <-barrier:
 		case <-canceled:
+		case <-ctx.Done():
 		}
 		s.mu.Lock()
 		if err := s.startOwnershipLocked(sequence, seg); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if s.reaping == barrier {
@@ -803,6 +842,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 			spec.Features.softwareToneMapOnly = true
+		}
+	}
+	if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(s.info) {
+		if _, hwEnc := spec.videoEncoder(); !hwEnc {
+			return fmt.Errorf("%w: hardware video encoder required: %w", errHardwareDevice, core.ErrNotAvailable)
 		}
 	}
 	if autoQuality && spec.Decision.EncodesVideo(s.info) && !spec.usesHardwarePipeline() &&
@@ -1097,6 +1141,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 		}
 	}
+	rawInput := spec.Input
 	if err == nil {
 		spec.InputScopeHeaders, err = encoderScopeHeaders(inputLease, spec.Input)
 	}
@@ -1136,6 +1181,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.SeekFrom, spec.HasSeekFrom = s.m.copyKeyframeBeforeFor(probeCtx, runHW.ffprobe, spec)
 			cancelProbe()
 		}
+		maybeApplyZeroSeekInput(ctx, stopping, inputLease, &spec, runLog)
 		args = buildArgs(spec)
 		if s.ownedRelay && boundLiveSoftwareDecode(&spec, args) {
 			runLog.Info("Lowering live video resolution for software decoding", "height", spec.Decision.MaxHeight)
@@ -1150,7 +1196,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if err == nil && hint != nil {
 		go func() {
 			defer hintWork.finish()
-			hint(spec.Input, spec.Start, hintEnd)
+			hint(rawInput, spec.Start, hintEnd)
 		}()
 	} else {
 		hintWork.finish()
@@ -1194,10 +1240,14 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 		}()
 		start := func() (Process, error) {
+			curSpec := spec
 			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-				hardwareReservation: spec.hardwareReservation, hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
-				hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
-				Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
+				hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
+				hardwareRejectedParameters: func() bool {
+					stderr.Flush()
+					return skipHardwareCooldown(curSpec, r.stderr.String())
+				},
+				Stderr: curSpec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !curSpec.Decision.EncodesVideo(s.info)})
 		}
 		launchAttempted = true
 		proc, err = start()
@@ -1259,8 +1309,18 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			switch {
-			case spec.hardwareReservation != nil && errors.Is(err, errHardwareCoolingDown):
-				hardwareRecovery = true
+			case errors.Is(err, errHardwareCoolingDown):
+				if s.m.recordHardwareFailure(spec.Accel) {
+					go s.m.notifyChange()
+				}
+				if spec.hardwareReservation != nil {
+					hardwareRecovery = true
+				} else {
+					if busy == nil {
+						busy = make(map[hardwareRoute]bool)
+					}
+					busy[routeFor(spec.Accel)] = true
+				}
 			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
 				if spec.hardwareReservation != nil {
 					if capacityBusy == nil {
@@ -1274,7 +1334,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 					busy[routeFor(spec.Accel)] = true
 				}
 			case launchAttempted:
-				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+				s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
 			default:
 				s.noteEncoder(false, spec, args)
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
@@ -1329,6 +1389,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	startLog := runLog
 	if identity, ok := proc.(core.ProcessIdentity); ok {
 		startLog = startLog.With("pid", identity.PID())
+	}
+	if spec.usesHardwarePipeline() {
+		if s.m.recordHardwareSuccess(spec.Accel) {
+			go s.m.notifyChange()
+		}
 	}
 	s.cur = r
 	started = true

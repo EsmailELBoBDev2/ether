@@ -60,6 +60,12 @@ const (
 	DefaultWindowEnd       = "06:00"
 	// DefaultMaxDrain bounds a clustered node's drain before an install.
 	DefaultMaxDrain = 30 * time.Minute
+	// DefaultDrainPropagationGrace bounds how long a draining node waits for
+	// peers, plex.tv, and load balancers to observe draining=true before
+	// restarting, even when active sessions are zero.
+	DefaultDrainPropagationGrace = 5 * time.Second
+	// drainPropagateTimeout bounds synchronous drain propagation.
+	drainPropagateTimeout = 3 * time.Second
 	// DefaultRecheckBefore: an automatic install first re-reads the feed
 	// when the last good check is older than this, so a release pulled
 	// meanwhile is never installed.
@@ -104,6 +110,12 @@ type Coordinator interface {
 	// SetDraining takes this node out of (true) or back into (false) the
 	// rotation for new sessions.
 	SetDraining(draining bool)
+}
+
+// DrainPropagator is an optional Coordinator extension that synchronously
+// publishes draining=true to the cluster before a node restarts.
+type DrainPropagator interface {
+	PropagateDrain(ctx context.Context) error
 }
 
 // Checker is the slice of *Client the Manager needs.
@@ -178,6 +190,11 @@ type ManagerOptions struct {
 	HealthPeriod    time.Duration
 	Tick            time.Duration
 	RecheckBefore   time.Duration
+	// DrainPropagationGrace waits after entering drain before restarting, even
+	// at zero active sessions, so peers and load balancers observe draining=true.
+	// Negative disables; zero defaults to DefaultDrainPropagationGrace when
+	// Coordinator implements DrainPropagator (otherwise 0).
+	DrainPropagationGrace time.Duration
 	// Rand returns a uniform value in [0,1) for poll jitter (default
 	// math/rand/v2).
 	Rand func() float64
@@ -275,6 +292,14 @@ func NewManager(opts ManagerOptions) *Manager {
 		opts.PollJitter = DefaultPollJitter
 	case opts.PollJitter < 0:
 		opts.PollJitter = 0
+	}
+	switch {
+	case opts.DrainPropagationGrace < 0:
+		opts.DrainPropagationGrace = 0
+	case opts.DrainPropagationGrace == 0:
+		if _, ok := opts.Coordinator.(DrainPropagator); ok {
+			opts.DrainPropagationGrace = DefaultDrainPropagationGrace
+		}
 	}
 	if opts.Rand == nil {
 		opts.Rand = rand.Float64
@@ -911,6 +936,8 @@ func (m *Manager) restartStateLocked(now time.Time, cfg config.Updates, upd *Upd
 		return StateStaged
 	case m.draining && m.lastActive > 0 && !force && now.Sub(m.drainStart) < maxDrain(cfg):
 		return StateDraining
+	case m.draining && !force && m.opts.DrainPropagationGrace > 0 && now.Sub(m.drainStart) < m.opts.DrainPropagationGrace:
+		return StateDraining
 	case m.needsRecheckLocked(now):
 		if m.draining {
 			return StateDraining
@@ -1041,8 +1068,19 @@ func (m *Manager) coordinate(ctx context.Context) {
 	case confirming:
 		// Keep the lease while the new version proves itself, so no other
 		// node restarts meanwhile.
-		if _, _, err := c.AcquireUpdate(ctx, m.opts.CurrentVersion); err != nil {
+		ok, holder, err := c.AcquireUpdate(ctx, m.opts.CurrentVersion)
+		if err != nil {
 			m.log.Debug("updater: renew cluster update lease while confirming", "err", err)
+		} else if !ok {
+			m.log.Warn("updater: cluster update lease held by another node while confirming", "holder", holder, "version", m.opts.CurrentVersion)
+			m.mu.Lock()
+			m.leaseHeld = false
+			m.holder = holder
+			m.mu.Unlock()
+		} else {
+			m.mu.Lock()
+			m.holder = m.opts.NodeName
+			m.mu.Unlock()
 		}
 	case release:
 		if err := c.ReleaseUpdate(ctx); err != nil {
@@ -1051,6 +1089,9 @@ func (m *Manager) coordinate(ctx context.Context) {
 		}
 		m.mu.Lock()
 		m.releasePending = false
+		if m.holder == m.opts.NodeName {
+			m.holder = ""
+		}
 		m.mu.Unlock()
 	}
 }
@@ -1124,6 +1165,13 @@ func (m *Manager) acquireDrain(ctx context.Context, upd *Update) bool {
 	if start {
 		m.log.Info("updater: holding the cluster update lease; draining this node before installing", "version", upd.Version())
 		c.SetDraining(true)
+		if prop, ok := c.(DrainPropagator); ok {
+			pctx, cancel := context.WithTimeout(ctx, drainPropagateTimeout)
+			if err := prop.PropagateDrain(pctx); err != nil {
+				m.log.Warn("updater: propagate draining state to cluster", "err", err)
+			}
+			cancel()
+		}
 	}
 	return true
 }

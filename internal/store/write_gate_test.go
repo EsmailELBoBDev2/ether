@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -124,4 +125,32 @@ func TestBackgroundWriteHonorsContext(t *testing.T) {
 	if err := g.admitBackground(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A writer under WithoutSQLiteWriterWait takes a free gate and never queues for a
+// held one: it fails at once with ErrWriteGateBusy, and a queued waiter
+// still gets the gate first. Nothing releases the gate while the try runs,
+// so a try that queued could only end on the gate's own timeout, with
+// another error.
+func TestWriteGateWithoutWaitNeverQueues(t *testing.T) {
+	g := &writeGate{slot: make(chan struct{}, 1)}
+	try := WithoutSQLiteWriterWait(context.Background())
+	if err := g.acquire(try); err != nil {
+		t.Fatalf("free gate: %v", err)
+	}
+	if err := g.acquire(try); !errors.Is(err, ErrWriteGateBusy) {
+		t.Fatalf("held gate: %v, want ErrWriteGateBusy", err)
+	}
+	ctx, stats := WithQueryStats(context.Background())
+	queued := make(chan error, 1)
+	go func() { queued <- g.acquire(ctx) }()
+	waitFor(t, "a writer queued at the gate", func() bool { return stats.WaitTimes().WriterGate > 0 })
+	g.release()
+	if err := <-queued; err != nil {
+		t.Fatalf("queued writer: %v", err)
+	}
+	if err := g.acquire(try); !errors.Is(err, ErrWriteGateBusy) {
+		t.Fatalf("after hand-over to the queued writer: %v, want ErrWriteGateBusy", err)
+	}
+	g.release()
 }

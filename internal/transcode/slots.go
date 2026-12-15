@@ -11,11 +11,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// SlotPriority separates interactive viewing from cancellable render jobs.
+// SlotPriority separates interactive viewing from remote offload and cancellable render jobs.
 type SlotPriority uint8
 
 const (
 	SlotViewer SlotPriority = iota
+	SlotRemote
 	SlotBackground
 	// SlotLivePrep is a single reserved lane for imminent channel masters.
 	// It cannot be preempted by a viewer or consume the viewer encoder budget.
@@ -25,6 +26,7 @@ const (
 type transcodeSlot struct {
 	priority       SlotPriority
 	cancel         context.CancelFunc
+	onPreempt      func()
 	released       bool
 	multiviewGroup string
 }
@@ -33,10 +35,84 @@ type transcodeSlot struct {
 // multiview group (4 active tiles plus up to 4 concurrent handovers/replans).
 const maxMultiviewGroupEncoders = 8
 
+// OnSlotChange registers an optional lightweight callback invoked (outside m.mu)
+// when local or remote encoding slot usage changes.
+func (m *Manager) OnSlotChange(fn func()) {
+	if m == nil || fn == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onSlotChange = append(m.onSlotChange, fn)
+	m.mu.Unlock()
+}
+
+func (m *Manager) dispatchSlotChangeLocked() {
+	if len(m.onSlotChange) == 0 {
+		return
+	}
+	hooks := slices.Clone(m.onSlotChange)
+	go invokeSlotChangeHooks(hooks)
+}
+
+func invokeSlotChangeHooks(hooks []func()) {
+	for _, fn := range hooks {
+		fn()
+	}
+}
+
+// AcquireRemoteSlot reserves a single-budget transcode slot for a remote
+// offload encode. It is non-blocking, yields to waiting local viewers, preempts
+// background work if needed, and invokes onPreempt asynchronously if a local
+// viewer later preempts the remote slot.
+func (m *Manager) AcquireRemoteSlot(ctx context.Context, onPreempt func()) (release func(), err error) {
+	if m == nil {
+		return nil, errors.New("transcode: manager closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, errors.New("transcode: manager closed")
+	}
+	if m.slotViewers.Len() > 0 {
+		err := m.encoderCapacityErrorLocked()
+		m.mu.Unlock()
+		return nil, err
+	}
+	for m.transcodeFullLocked("", "") && m.preemptBackgroundLocked() {
+	}
+	if m.transcodeFullLocked("", "") {
+		err := m.encoderCapacityErrorLocked()
+		m.mu.Unlock()
+		return nil, err
+	}
+	_, cancel := context.WithCancel(ctx)
+	holder := &transcodeSlot{priority: SlotRemote, cancel: cancel, onPreempt: onPreempt}
+	m.slotHolders = append(m.slotHolders, holder)
+	m.downloadEncodes++
+	m.dispatchSlotChangeLocked()
+	m.mu.Unlock()
+	releaseCalibration := vaapiCalibration.beginEncode()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			m.mu.Lock()
+			m.releaseSlotLocked(holder)
+			m.mu.Unlock()
+			releaseCalibration()
+			m.closeRetiredHardwareIfIdle()
+		})
+	}
+	return release, nil
+}
+
 // AcquireTranscodeSlot reserves the shared encoder budget. Run the job under
 // jobCtx, and always release after its process has stopped. Viewers preempt the
-// newest background holder; preemption cancels jobCtx and reclaims its charge
-// immediately. Background callers wait behind every queued viewer.
+// newest background holder and then the newest remote holder; preemption
+// cancels jobCtx and reclaims its charge immediately. Background callers wait
+// behind every queued viewer.
 func (m *Manager) AcquireTranscodeSlot(ctx context.Context, p SlotPriority) (context.Context, func(), error) {
 	return m.acquirePrioritySlot(ctx, p, true)
 }
@@ -70,6 +146,7 @@ func (m *Manager) acquirePrioritySlotForGroup(ctx context.Context, p SlotPriorit
 		m.livePrepEncodes++
 	} else {
 		m.downloadEncodes++
+		m.dispatchSlotChangeLocked()
 	}
 	releaseCalibration := vaapiCalibration.beginEncode()
 	var once sync.Once
@@ -130,7 +207,7 @@ func (m *Manager) waitSlotChangeLocked(ctx context.Context, retired <-chan struc
 	m.mu.Lock()
 }
 
-// Only the first viewer can claim a slot or preempt a background holder.
+// Only the first viewer can claim a slot or preempt a background/remote holder.
 // Keep m.mu held on success so the caller can immediately charge the budget.
 func (m *Manager) waitViewerSlotLocked(ctx context.Context, retired <-chan struct{}, group string, wait, reclaimLive bool) error {
 	turn := m.slotViewers.PushBack(struct{}{})
@@ -168,10 +245,12 @@ func (m *Manager) waitViewerSlotLocked(ctx context.Context, retired <-chan struc
 	}
 }
 
-// Only the next eligible viewer can preempt background work.
+// Only the next eligible viewer can preempt background or remote work.
 func (m *Manager) viewerSlotAvailableLocked(group, except string) bool {
 	if group == "" || m.groupEncodingCountLocked(group) < maxMultiviewGroupEncoders {
 		for m.transcodeFullLocked(group, except) && m.preemptBackgroundLocked() {
+		}
+		for m.transcodeFullLocked(group, except) && m.preemptRemoteLocked() {
 		}
 	}
 	return !m.transcodeFullLocked(group, except)
@@ -193,6 +272,7 @@ func (m *Manager) notifySlotsLocked() {
 		close(m.slotChanged)
 		m.slotChanged = make(chan struct{})
 	}
+	m.dispatchSlotChangeLocked()
 }
 func (m *Manager) releaseSlotLocked(h *transcodeSlot) {
 	if h.released {
@@ -224,6 +304,56 @@ func (m *Manager) preemptBackgroundLocked() bool {
 		}
 	}
 	return false
+}
+func (m *Manager) preemptRemoteLocked() bool {
+	for i := len(m.slotHolders) - 1; i >= 0; i-- {
+		h := m.slotHolders[i]
+		if h.priority == SlotRemote && !h.released {
+			onPreempt := h.onPreempt
+			m.releaseSlotLocked(h)
+			if onPreempt != nil {
+				go onPreempt()
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) remoteEncodingCountLocked() int {
+	n := 0
+	for _, h := range m.slotHolders {
+		if !h.released && h.priority == SlotRemote {
+			n++
+		}
+	}
+	return n
+}
+
+// RemoteEncodingCount reports active remote transcode slots held against this
+// manager's shared MaxTranscodes budget.
+func (m *Manager) RemoteEncodingCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.remoteEncodingCountLocked()
+}
+
+// LocalEncodingCount reports active local encoding slots (excluding remote
+// offload slots) held against this manager's shared MaxTranscodes budget.
+func (m *Manager) LocalEncodingCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	local := m.encodingLocked("") - m.remoteEncodingCountLocked()
+	if local < 0 {
+		return 0
+	}
+	return local
 }
 
 // EncodingCount reports held encoding slots, including runs awaiting retirement.
@@ -275,6 +405,7 @@ func (s *Session) reserveMediaRunLocked(ctx context.Context, sequence, segment i
 		}
 		if m.slotViewers.Len() == 0 && m.viewerSlotAvailableLocked(group, s.id) {
 			s.encoder.encoding.Store(true)
+			m.dispatchSlotChangeLocked()
 			m.mu.Unlock()
 			if waited {
 				s.log.Debug("adaptive encoder slot acquired", "segment", segment, "wait", time.Since(started))
@@ -368,5 +499,6 @@ func (m *Manager) admitStartEncoding(ctx context.Context, req core.HLSRequest, l
 	life.viewer = req.EncoderViewer
 	life.multiviewGroup = req.MultiviewGroup
 	life.encoding.Store(true)
+	m.dispatchSlotChangeLocked()
 	return nil
 }

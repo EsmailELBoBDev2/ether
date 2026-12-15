@@ -2706,7 +2706,8 @@ func (s *Server) collectionDirectory(ctx context.Context, c *frontend.Collection
 	m := s.collectionMetadata(c, ctx)
 	if c.Key.IsHomeNetwork() {
 		return model.Directory{Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
-			Title: c.Title, Thumb: m.Thumb, Extra: []model.Attr{model.A("ratingKey", c.Key.String())}}
+			Title: c.Title, Thumb: m.Thumb, Extra: []model.Attr{model.A("ratingKey", c.Key.String()),
+				model.A("subtype", string(c.Type)), model.A("librarySectionID", m.LibrarySectionID)}}
 	}
 	return model.Directory{
 		Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",

@@ -1673,7 +1673,19 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		// evaluated membership through the same authorized children route.
 		m.Extra = append(m.Extra, model.A("content", "server://"+s.identity().MachineIdentifier+"/com.plexapp.plugins.library"+m.Key))
 	}
-	if sec, ok := s.sectionFor(c.Type); ok {
+	sec, ok := s.sectionFor(c.Type)
+	if c.Key.IsHomeNetwork() && len(contexts) > 0 {
+		if pr := FromContext(contexts[0]); pr != nil && pr.User != nil {
+			// A shared viewer may only have a custom TV library.
+			for _, visible := range s.userSectionsCtx(contexts[0], pr.User) {
+				if visible.Type == frontend.TypeShow && !isKindSection(visible) {
+					sec, ok = visible, true
+					break
+				}
+			}
+		}
+	}
+	if ok {
 		m.LibrarySectionID = sec.ID
 		m.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
 		m.LibrarySectionTitle = sec.Title

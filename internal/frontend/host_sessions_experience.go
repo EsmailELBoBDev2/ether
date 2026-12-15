@@ -285,6 +285,11 @@ func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []c
 
 // CollectionAllowed checks the library restriction for a collection.
 func (v Visibility) CollectionAllowed(viewer *core.User, c *core.Collection) bool {
+	// Network cards prove membership across the viewer's visible libraries
+	// before they reach this check. TypeShow is their presentation type.
+	if c.Key.IsHomeNetwork() {
+		return true
+	}
 	if c.Type != core.TypeMovie && c.Type != core.TypeShow {
 		return true
 	}

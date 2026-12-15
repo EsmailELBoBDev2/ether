@@ -73,7 +73,7 @@ func (s *Service) homeNetworks() []homeNetwork {
 			logo = networkLogos[strings.ToLower(name)]
 		}
 		names := append([]string{name}, networkAliases[strings.ToLower(name)]...)
-		networks = append(networks, homeNetwork{core.Collection{Key: key, Title: name, Kind: "network", LogoPath: logo, PosterPath: logo}, names})
+		networks = append(networks, homeNetwork{core.Collection{Key: key, Title: name, Kind: "network", Type: core.TypeShow, LogoPath: logo, PosterPath: logo}, names})
 		if len(networks) == core.MaxCollectionCards {
 			break
 		}

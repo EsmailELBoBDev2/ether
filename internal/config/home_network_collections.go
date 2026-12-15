@@ -22,10 +22,13 @@ func HomeNetworkCollectionsEnvironmentSet() bool {
 // an explicitly empty list (hide the row).
 func (p Personalize) EffectiveHomeNetworkCollections() []string {
 	if raw, ok := os.LookupEnv(HomeNetworkCollectionsEnv); ok {
-		if strings.TrimSpace(raw) == "" {
-			return []string{}
+		names := []string{}
+		for entry := range strings.SplitSeq(raw, ",") {
+			if name := strings.TrimSpace(entry); name != "" {
+				names = append(names, name)
+			}
 		}
-		return strings.Split(raw, ",")
+		return names
 	}
 	if p.HomeNetworkCollections == nil {
 		return slices.Clone(defaultHomeNetworkCollections)

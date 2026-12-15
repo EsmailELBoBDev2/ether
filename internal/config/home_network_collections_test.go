@@ -24,7 +24,7 @@ func TestHomeNetworkCollectionSettingPrecedence(t *testing.T) {
 	if got := p.EffectiveHomeNetworkCollections(); !slices.Equal(got, p.HomeNetworkCollections) {
 		t.Fatalf("file order = %v", got)
 	}
-	t.Setenv(HomeNetworkCollectionsEnv, "Summit Channel,Harbor TV")
+	t.Setenv(HomeNetworkCollectionsEnv, "  Summit Channel, Harbor TV , ")
 	if got := p.EffectiveHomeNetworkCollections(); !slices.Equal(got, []string{"Summit Channel", "Harbor TV"}) {
 		t.Fatalf("deployment order = %v", got)
 	}

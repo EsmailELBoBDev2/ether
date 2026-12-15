@@ -35,11 +35,12 @@ import (
 
 // BrokerDeps are the explicit dependencies shared by all protocol surfaces.
 type BrokerDeps struct {
-	PreviewAvailable func() bool
-	ExtraLookup      func(core.RatingKey) (frontend.Extra, bool)
-	ExtraSource      func(context.Context, *core.Viewer, *core.Title, core.RatingKey, string) (PreviewSource, error)
-	PreviewSource    func(context.Context, *core.Viewer, *core.Title, string) (PreviewSource, error)
-	SurfacePolicy    func(frontend.Protocol) core.SessionPolicy
+	ResolveTitleAlias func(context.Context, core.RatingKey) (core.RatingKey, error)
+	PreviewAvailable  func() bool
+	ExtraLookup       func(core.RatingKey) (frontend.Extra, bool)
+	ExtraSource       func(context.Context, *core.Viewer, *core.Title, core.RatingKey, string) (PreviewSource, error)
+	PreviewSource     func(context.Context, *core.Viewer, *core.Title, string) (PreviewSource, error)
+	SurfacePolicy     func(frontend.Protocol) core.SessionPolicy
 	// OnActualPlaying runs the shared automatic subtitle worker for playback.
 	OnActualPlaying func(context.Context, *Broker, PlayingSubtitleSession)
 	// StartupSubtitleWait bounds the foreground wait. Zero uses 300 ms.
@@ -2534,6 +2535,12 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 	viewer, err := b.viewer(ctx, a.Viewer)
 	if err != nil || a.Device.ID == "" || item == 0 {
 		return core.ErrUnauthorized
+	}
+	if b.deps.ResolveTitleAlias != nil {
+		item, err = b.deps.ResolveTitleAlias(ctx, item)
+		if err != nil {
+			return err
+		}
 	}
 	lookup := b.deps.MediaLookup
 	if lookup == nil {

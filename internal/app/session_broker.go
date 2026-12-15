@@ -60,7 +60,8 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		discCacheDir = filepath.Join(a.cache.Directory(), "disc-menus")
 	}
 	return sessions.NewBroker(sessions.BrokerDeps{SurfacePolicy: sessionPolicy,
-		DiscCacheDir: discCacheDir,
+		DiscCacheDir:      discCacheDir,
+		ResolveTitleAlias: a.catalog.ResolveTitleAlias,
 		DiscPrewarmAllowed: func(format disc.DiscFormat) bool {
 			if !a.discMenusEnabled() {
 				return false

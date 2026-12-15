@@ -1179,6 +1179,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	var outcomes []refreshOutcome
 	var added []bool
 	var changed []bool
+	var aliases []sourceAliasWrite
+	packedKeys := packedWriteKeys(titles)
 	var txOpts *sql.TxOptions
 	for _, item := range items {
 		if item.committed != nil {
@@ -1267,7 +1269,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		return nil
+		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+		return err
 	})
 	if err != nil {
 		return held, err
@@ -1282,7 +1285,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 	}
 	c.writeGen.Add(1)
-	c.noteSearchWrites(ctx, titles)
+	c.publishSourceAliases(ctx, aliases, titles)
 	if len(fresh) > 0 {
 		const plannerGrowthBatch = 4096
 		added := uint64(len(fresh))

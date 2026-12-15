@@ -46,6 +46,8 @@ type LibraryPageExclusions struct {
 
 // ServiceDeps contains trusted host dependencies, never provided by a frontend.
 type ServiceDeps struct {
+	ResolveTitleAliases func(context.Context, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
+	ResolveTitleAlias   func(context.Context, core.RatingKey) (core.RatingKey, error)
 	CollectionLayout    CollectionLayoutDesigner
 	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
 	WatchOrderAvailable func(context.Context, core.RatingKey) (bool, bool)
@@ -1342,6 +1344,13 @@ func pluginPlayRead(piv PluginItemView) (canPlay *bool, canRead *bool) {
 	return canPlay, canRead
 }
 
+func (s *Service) resolveTitleAlias(ctx context.Context, key core.RatingKey) (core.RatingKey, error) {
+	if s.d.ResolveTitleAlias == nil {
+		return key, nil
+	}
+	return s.d.ResolveTitleAlias(ctx, key)
+}
+
 // StoredItem reads a title already in the catalogue. Resume, Next Up, and
 // other lists use it so one stale show cannot refresh from a provider.
 func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
@@ -1350,6 +1359,11 @@ func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (fro
 	if err != nil {
 		return frontend.ItemDetail{}, err
 	}
+	key, err := s.resolveTitleAlias(ctx, req.Key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
 		return s.localPersonalStoredDetail(ctx, v, req.Key)
 	}
@@ -1409,6 +1423,14 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	if err != nil {
 		return frontend.ItemDetail{}, err
 	}
+	key, err := s.resolveTitleAlias(ctx, req.Key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	if key != req.Key && core.ColdDetail(ctx, req.Key) {
+		ctx = core.WithColdDetail(ctx, key)
+	}
+	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
 		return s.localPersonalDetail(ctx, v, req.Key)
 	}
@@ -2952,6 +2974,36 @@ func (s *Service) UserData(ctx context.Context, viewer *core.Viewer, keys []core
 	if batched && frontend.RankedLibraryCards(ctx, v.ID, keys) {
 		return s.rankedLibraryCardUserData(ctx, v, facts, keys)
 	}
+	if s.d.ResolveTitleAliases != nil {
+		redirects, err := s.d.ResolveTitleAliases(ctx, keys)
+		if err != nil {
+			return nil, err
+		}
+		if len(redirects) != 0 {
+			resolved := slices.Clone(keys)
+			for i, key := range resolved {
+				if canonical := redirects[key]; canonical != 0 {
+					resolved[i] = canonical
+				}
+			}
+			data, err := s.userDataForKeys(ctx, v, resolved, facts, batched)
+			if err != nil {
+				return nil, err
+			}
+			result := make(map[core.RatingKey]core.WatchStatus, len(keys))
+			for i, key := range keys {
+				if status, ok := data[resolved[i]]; ok {
+					status.Key = key
+					result[key] = status
+				}
+			}
+			return result, nil
+		}
+	}
+	return s.userDataForKeys(ctx, v, keys, facts, batched)
+}
+
+func (s *Service) userDataForKeys(ctx context.Context, v *core.User, keys []core.RatingKey, facts pageUserData, batched bool) (map[core.RatingKey]core.WatchStatus, error) {
 	allowed, err := s.userDataAllowedKeys(ctx, v, keys)
 	if err != nil {
 		return nil, err
@@ -3317,16 +3369,20 @@ func (s *Service) fillWatchlist(ctx context.Context, v *core.User, keys []core.R
 
 var _ frontend.Experience = (*Service)(nil)
 
-func (s *Service) mutate(ctx context.Context, viewer *core.User, key core.RatingKey, fn func(*core.User) error) error {
+func (s *Service) mutate(ctx context.Context, viewer *core.User, key core.RatingKey, fn func(*core.User, core.RatingKey) error) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return err
+	}
+	key, err = s.resolveTitleAlias(ctx, key)
 	if err != nil {
 		return err
 	}
 	if _, err = s.playable(ctx, v, key); err != nil {
 		return err
 	}
-	return fn(v)
+	return fn(v, key)
 }
 func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKey, played bool) error {
 	origin := state.Origin{Surface: s.d.Protocol}
@@ -3335,6 +3391,10 @@ func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKe
 	}
 	ctx = state.WithOrigin(ctx, origin)
 	viewer, err := s.viewer(ctx, v)
+	if err != nil {
+		return err
+	}
+	k, err = s.resolveTitleAlias(ctx, k)
 	if err != nil {
 		return err
 	}
@@ -3490,7 +3550,7 @@ func (s *Service) SetOfflineProgress(ctx context.Context, viewer *core.Viewer, k
 	if !ok {
 		return core.ErrNotAvailable
 	}
-	return s.mutate(ctx, viewer, key, func(u *core.User) error {
+	return s.mutate(ctx, viewer, key, func(u *core.User, key core.RatingKey) error {
 		_, err := writer.ApplyOfflineProgress(ctx, u.ID, key, sample)
 		return err
 	})
@@ -3519,7 +3579,7 @@ func (s *Service) SetReadingProgress(ctx context.Context, v *core.Viewer, k core
 	return rs.SetReadingProgress(ctx, u.ID, k, progress)
 }
 func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.SetNotInterestedSource == nil {
 			return core.ErrNotAvailable
 		}
@@ -3527,7 +3587,7 @@ func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.R
 	})
 }
 func (s *Service) SetFavorite(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.Favorites == nil {
 			return core.ErrNotAvailable
 		}
@@ -3536,7 +3596,7 @@ func (s *Service) SetFavorite(ctx context.Context, v *core.Viewer, k core.Rating
 	})
 }
 func (s *Service) SetWatchlist(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.SetWatchlistSource == nil {
 			return core.ErrNotAvailable
 		}
@@ -3545,11 +3605,11 @@ func (s *Service) SetWatchlist(ctx context.Context, v *core.Viewer, k core.Ratin
 }
 func (s *Service) SetRating(ctx context.Context, v *core.Viewer, k core.RatingKey, rating float64) error {
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, v, k, func(u *core.User) error { return s.d.State.Rate(ctx, u.ID, k, rating) })
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error { return s.d.State.Rate(ctx, u.ID, k, rating) })
 }
 func (s *Service) RemoveFromContinue(ctx context.Context, v *core.Viewer, k core.RatingKey) error {
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.RemoveContinue != nil {
 			return s.d.RemoveContinue(ctx, u, k)
 		}
@@ -4451,7 +4511,7 @@ func releasedMatches(t core.Title, filters []core.DateFilter) bool {
 func (s *Service) SetLikes(ctx context.Context, viewer *core.Viewer, key core.RatingKey, likes *bool) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, viewer, key, func(v *core.User) error {
+	return s.mutate(ctx, viewer, key, func(v *core.User, key core.RatingKey) error {
 		state, ok := s.d.State.(core.LikesState)
 		if !ok {
 			return errors.New("experience: atomic likes unavailable")

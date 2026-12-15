@@ -95,12 +95,9 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if season, ok := c.preparedExportSeason(ctx, key); ok {
 		return season, nil
 	}
-	if key.Allocated() && !key.IsTitleKey() {
-		canonical, err := c.canonicalSourceKey(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		key = canonical
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil {
+		return nil, err
 	}
 	t, err := c.get(ctx, key)
 	if err == nil {
@@ -135,7 +132,7 @@ func (c *Catalog) visibleLocalTitle(t *core.Title) bool {
 // network refresh. Missing or hidden records fail closed; callers may use
 // the normal catalogue path separately to populate the local mirror.
 func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	key, err := c.canonicalSourceKey(ctx, key)
+	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +162,7 @@ func (c *Catalog) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 }
 
 func (c *Catalog) storedTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	key, err := c.canonicalSourceKey(ctx, key)
+	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return nil, err
 	}

@@ -45,9 +45,9 @@ func searchWalkCountQuery(d store.Dialect, adult, fts, query string, ftsArgs []a
 	if d == store.Postgres {
 		primary, alternate, primaryArgs, alternateArgs := postgresTitlePredicates("", query, folded)
 		q := `SELECT COUNT(*) FROM (` +
-			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + primary + ` LIMIT ?)` +
+			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND ` + primary + ` LIMIT ?)` +
 			` UNION ` +
-			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `) LIMIT ?)` +
+			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `) LIMIT ?)` +
 			` LIMIT ?) AS matches`
 		args := append(primaryArgs, denseLimit)
 		args = append(args, alternateArgs...)
@@ -56,7 +56,7 @@ func searchWalkCountQuery(d store.Dialect, adult, fts, query string, ftsArgs []a
 	args := make([]any, 0, len(ftsArgs)+1)
 	args = append(args, ftsArgs...)
 	args = append(args, denseLimit)
-	return `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + fts + ` LIMIT ?) AS matches`, args
+	return `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND ` + fts + ` LIMIT ?) AS matches`, args
 }
 
 // searchByPopularity returns the keys of the n most popular titles of the
@@ -149,14 +149,14 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 			if adult != "" {
 				radult = ` AND r.adult=0`
 			}
-			q = `SELECT r.key, -r.rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles ON catalog_titles.key=r.key WHERE r.type='` + s.typ + `' AND r.browsable=?` + radult + ` AND ` + match + gateWhere
+			q = `SELECT r.key, -r.rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles ON catalog_titles.key=r.key WHERE r.type='` + s.typ + `' AND r.browsable=?` + radult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND ` + match + gateWhere
 			if s.started {
 				q += ` AND r.rk>=? AND (r.rk>? OR r.key>?)`
 				args = append(args, -s.lastPop, -s.lastPop, s.lastKey)
 			}
 			q += ` ORDER BY r.rk ASC, r.key ASC LIMIT ?`
 		} else {
-			q = `SELECT key, popularity FROM catalog_titles WHERE type='` + s.typ + `' AND browsable=?` + adult + ` AND ` + match + gateWhere
+			q = `SELECT key, popularity FROM catalog_titles WHERE type='` + s.typ + `' AND browsable=?` + adult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND ` + match + gateWhere
 			if s.started {
 				q += ` AND popularity<=? AND (popularity<? OR key>?)`
 				args = append(args, s.lastPop, s.lastPop, s.lastKey)

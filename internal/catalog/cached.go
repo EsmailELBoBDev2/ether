@@ -12,7 +12,7 @@ import (
 
 // CachedTitle returns a mirrored title without contacting TMDB.
 func (c *Catalog) CachedTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	key, err := c.canonicalSourceKey(ctx, key)
+	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -540,6 +540,21 @@ func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map
 }
 
 func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingKey, visible func(*core.Title) bool) (map[core.RatingKey]core.Title, error) {
+	requested := keys
+	redirects, err := c.ResolveTitleAliases(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(redirects) > 0 {
+		resolved := make([]core.RatingKey, len(keys))
+		for i, key := range keys {
+			resolved[i] = key
+			if canonical := redirects[key]; canonical != 0 {
+				resolved[i] = canonical
+			}
+		}
+		keys = resolved
+	}
 	out, err := c.cachedGetMany(ctx, keys, true, visible)
 	if err != nil {
 		return nil, err
@@ -557,6 +572,19 @@ func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingK
 		} else {
 			delete(out, item.Key)
 		}
+	}
+	if len(redirects) > 0 {
+		requestedTitles := make(map[core.RatingKey]core.Title, len(requested))
+		for _, key := range requested {
+			canonical := redirects[key]
+			if canonical == 0 {
+				canonical = key
+			}
+			if item, ok := out[canonical]; ok {
+				requestedTitles[key] = item
+			}
+		}
+		return requestedTitles, nil
 	}
 	return out, nil
 }

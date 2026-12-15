@@ -146,6 +146,7 @@ func (a *App) publicRoleHandler() http.Handler {
 }
 func (a *App) startServerWorkers(ctx context.Context, g *backgroundGroup) {
 	g.start(func() { a.catalog.FinishStartup(ctx) })
+	g.start(func() { a.repairSourceAliases(ctx) })
 	// Every node that serves search keeps its own long-tail index.
 	g.start(func() { a.catalog.RunTail(ctx) })
 	g.start(func() { a.catalog.RunPostgresSearchIndexes(ctx) })

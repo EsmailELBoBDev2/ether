@@ -122,6 +122,11 @@ func init() {
 CREATE INDEX catalog_titles_type_browse_count ON catalog_titles(type, browsable, adult, release_known, released_ts, sort_title);`)
 }
 
+// Keep stale index entries and SQL fallback results from returning a redirect.
+func searchWithoutAlias(keyColumn string) string {
+	return "NOT EXISTS (SELECT 1 FROM catalog_identity_alias a WHERE a.old_key=" + keyColumn + ")"
+}
+
 // titleMatch is the substring match of query against a title's name,
 // original name or one of its alternative titles (romanized and regional
 // names, so "Sousou no Frieren" finds Frieren). alias qualifies the
@@ -417,7 +422,7 @@ func (c *Catalog) PersonCreditForms(ctx context.Context, person int64, types []c
 	}
 	in, args := personTypeArgs(person, types)
 	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT cr.name, CASE WHEN cr.thumb<>'' THEN 1 ELSE 0 END FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
-		WHERE cr.person_tmdb=? AND t.adult=0 AND t.type IN (`+in+`)`, args...)
+		WHERE cr.person_tmdb=? AND t.adult=0 AND `+searchWithoutAlias("t.key")+` AND t.type IN (`+in+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +468,7 @@ func (c *Catalog) PersonFormKeys(ctx context.Context, person int64, types []core
 	}
 	args = append(args, int64(after), limit)
 	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT cr.key FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
-		WHERE cr.person_tmdb=? AND t.adult=0 AND t.type IN (`+in+`) AND (`+strings.Join(match, " OR ")+`) AND cr.key>?
+		WHERE cr.person_tmdb=? AND t.adult=0 AND `+searchWithoutAlias("t.key")+` AND t.type IN (`+in+`) AND (`+strings.Join(match, " OR ")+`) AND cr.key>?
 		ORDER BY cr.key LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -558,7 +563,7 @@ func personCreditKeysSQL(person int64, types []core.MediaType, limit int) (strin
 	}
 	args = append(args, limit)
 	q := `SELECT DISTINCT t.key, t.popularity FROM catalog_credits cr CROSS JOIN catalog_titles t
-		WHERE t.key=cr.key AND cr.person_tmdb=? AND t.adult=0 AND t.type IN (` + strings.Join(in, ",") + `)
+		WHERE t.key=cr.key AND cr.person_tmdb=? AND t.adult=0 AND ` + searchWithoutAlias("t.key") + ` AND t.type IN (` + strings.Join(in, ",") + `)
 		ORDER BY t.popularity DESC, t.key LIMIT ?`
 	return q, args
 }

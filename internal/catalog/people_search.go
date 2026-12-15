@@ -446,7 +446,7 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		parts = append(parts, `SELECT * FROM (SELECT `+cols+`, cr.person_tmdb, cr.kind, cr.ord, cr.role
 			FROM catalog_credits cr
 			JOIN catalog_titles t ON t.key=cr.key
-			WHERE cr.person_tmdb=? AND t.adult=0 AND t.type IN (`+inTypes+`)`+gateWhere+`
+			WHERE cr.person_tmdb=? AND t.adult=0 AND `+searchWithoutAlias("t.key")+` AND t.type IN (`+inTypes+`)`+gateWhere+`
 			LIMIT ?) AS person_`+strconv.Itoa(i))
 		args = append(args, m.TMDB)
 		args = append(args, typeArgs...)

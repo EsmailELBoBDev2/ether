@@ -66,6 +66,9 @@ func (s *Server) mutationKey(w http.ResponseWriter, r *http.Request, integer boo
 			writeHTTPError(w, 404)
 			return 0, false
 		}
+		if key.Allocated() {
+			key = title.Key
+		}
 	}
 	return key, true
 }

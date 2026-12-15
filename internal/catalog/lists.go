@@ -48,16 +48,21 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 		if !postgres && len(items) > 1 {
 			budget = catalogWriteChunkBudget
 		}
+		var aliases []sourceAliasWrite
+		packedKeys := packedWriteKeys(titles[start:end])
 		held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
 			for _, item := range items {
 				if err := upsertOne(ctx, tx, item.t, item.o, now); err != nil {
 					return err
 				}
 			}
-			return nil
+			var err error
+			aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+			return err
 		})
 		if err == nil {
 			c.writeGen.Add(1)
+			c.publishSourceAliases(ctx, aliases, titles[start:end])
 		}
 		return held, err
 	}
@@ -929,7 +934,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 			// otherwise lets SQLite walk every episode to test membership.
 			table += " NOT INDEXED"
 		}
-		q = `SELECT ` + columns + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC, key ASC LIMIT ?`
+		q = `SELECT ` + columns + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + searchWithoutAlias("catalog_titles.key") + ` AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC, key ASC LIMIT ?`
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}
@@ -969,7 +974,7 @@ func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gate
 	parts := make([]string, 0, len(legs))
 	args := make([]any, 0, len(legs)*(2+len(gateArgs)+3)+3)
 	for _, leg := range legs {
-		parts = append(parts, `(SELECT `+titleCols+`, `+pop+` AS _search_pop FROM catalog_titles WHERE `+adult+`type IN (`+types+`) AND `+leg.cond+gateWhere+` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, `+pop+` DESC, key ASC LIMIT ?)`)
+		parts = append(parts, `(SELECT `+titleCols+`, `+pop+` AS _search_pop FROM catalog_titles WHERE `+adult+`type IN (`+types+`) AND `+searchWithoutAlias("catalog_titles.key")+` AND `+leg.cond+gateWhere+` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, `+pop+` DESC, key ASC LIMIT ?)`)
 		args = append(args, leg.args...)
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
@@ -1802,7 +1807,7 @@ func (c *Catalog) searchCandidateRows(ctx context.Context, keys []core.RatingKey
 	if memoRatings {
 		columns += ", " + storedEnforcementSQL("catalog_titles")
 	}
-	q := `SELECT ` + columns + ` FROM catalog_titles WHERE key IN (` + placeholders(len(keys)) + `)`
+	q := `SELECT ` + columns + ` FROM catalog_titles WHERE key IN (` + placeholders(len(keys)) + `) AND ` + searchWithoutAlias("catalog_titles.key")
 	if !unfiltered {
 		if gc, ga := c.searchGateConds(ctx, "catalog_titles"); gc != "" {
 			q += " AND " + gc
@@ -1884,7 +1889,7 @@ func (c *Catalog) searchCandidates(ctx context.Context, keys []core.RatingKey, u
 		args[i] = int64(k)
 		at[k] = i
 	}
-	q := `SELECT ` + titleCols + ` FROM catalog_titles WHERE key IN (` + placeholders(len(keys)) + `)`
+	q := `SELECT ` + titleCols + ` FROM catalog_titles WHERE key IN (` + placeholders(len(keys)) + `) AND ` + searchWithoutAlias("catalog_titles.key")
 	if !unfiltered {
 		if gc, ga := c.searchGateConds(ctx, "catalog_titles"); gc != "" {
 			q += " AND " + gc

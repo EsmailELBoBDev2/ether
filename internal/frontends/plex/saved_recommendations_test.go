@@ -165,21 +165,30 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 				if hero.Style != "hero" || len(hero.Metadata) == 0 || hero.Metadata[0].Art == "" || hero.Metadata[0].Thumb == "" {
 					t.Errorf("hero row lost its style or artwork: %+v", hero)
 				}
-				if wide.Style != "shelf" || len(wide.Metadata) == 0 || wide.Metadata[0].Art == "" ||
-					wide.Metadata[0].Thumb != wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") == "" {
+				if wide.Style != "shelf" || len(wide.Metadata) == 0 || wide.Metadata[0].Art == "" || wide.Metadata[0].Thumb == "" {
 					t.Errorf("landscape row lost its style or artwork: %+v", wide)
 				}
 				hasCoverArtHint := wide.Meta != nil && slices.ContainsFunc(wide.Meta.DisplayImage, func(img model.DisplayImage) bool {
 					return img.Type == "show" && img.ImageType == "coverArt"
 				})
 				switch client.name {
-				case "Plex Web", "desktop", "Windows", "Mac":
+				case "Plex Web", "desktop", "Windows", "Mac", "Samsung", "LG":
 					if hasCoverArtHint {
 						t.Errorf("HTML client received a coverArt hint it cannot render")
 					}
-				case "iOS", "Apple TV", "Android", "Android TV", "Google TV", "Roku":
-					if !hasCoverArtHint {
-						t.Errorf("native client did not receive the landscape display hint")
+					if wide.Metadata[0].Thumb == wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") != "" {
+						t.Errorf("HTML client should keep portrait poster on Wide row, got thumb=%q art=%q coverArt=%q",
+							wide.Metadata[0].Thumb, wide.Metadata[0].Art, imageURL(wide.Metadata[0], "coverArt"))
+					}
+				default:
+					if wide.Metadata[0].Thumb != wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") == "" {
+						t.Errorf("native landscape row lost its wide artwork: %+v", wide)
+					}
+					switch client.name {
+					case "iOS", "Apple TV", "Android", "Android TV", "Google TV", "Roku":
+						if !hasCoverArtHint {
+							t.Errorf("native client did not receive the landscape display hint")
+						}
 					}
 				}
 			}

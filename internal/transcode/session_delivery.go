@@ -209,6 +209,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 			return
 		}
+		if s.failedRungs[t] {
+			s.mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
 		stale := superseded || seq < s.movedBy
 		if stale && tracked {
@@ -1079,6 +1084,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			} else {
 				http.Error(w, "session closed", http.StatusGone)
 			}
+			return
+		}
+		if s.failedRungs[t] {
+			s.mu.Unlock()
+			http.NotFound(w, r)
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)

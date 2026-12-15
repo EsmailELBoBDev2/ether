@@ -432,7 +432,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 		if !s.adaptiveRungAdmittedLocked(t) {
 			continue
 		}
-		if r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
+		if s.failedRungs[t] || r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
 			continue
 		}
 		if t > 0 && (r.Bandwidth >= base.Bandwidth || r.Codec != base.Codec || r.DynamicRange != base.DynamicRange ||
@@ -567,7 +567,7 @@ func (s *Session) rungWithinAdaptiveCapLocked(t int) bool {
 		return true
 	}
 	r := s.rungs[t]
-	if s.adaptiveExcludeCopy && r.decision.VideoCopy {
+	if s.failedRungs[t] || (s.adaptiveExcludeCopy && r.decision.VideoCopy) {
 		return false
 	}
 	if s.adaptiveMaxKbps <= 0 || s.rungPeakKbpsLocked(t) <= s.adaptiveMaxKbps {

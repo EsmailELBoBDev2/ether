@@ -854,7 +854,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	finishAdmission := vaapiCalibration.beginEncode()
 	defer finishAdmission()
 	preferredHW := hw
-	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0
+	failedRungRoutes := s.failedRungRoutes[s.wantTrack]
+	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0 || len(failedRungRoutes) != 0
 	if hardwareRecovery || !spec.Decision.EncodesVideo(s.info) {
 		s.releaseContinuationLocked()
 	}
@@ -862,11 +863,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	autoQuality := !pinned && s.autoEncodeQuality && s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd)
 	if !s.forceCPU && !enhancementSelected(spec.Decision) {
 		failed := maps.Clone(s.gpuFailover.failed)
-		if len(busy) > 0 {
+		if len(busy) > 0 || len(failedRungRoutes) > 0 {
 			if failed == nil {
 				failed = make(map[hardwareRoute]bool)
 			}
 			maps.Copy(failed, busy)
+			maps.Copy(failed, failedRungRoutes)
 		}
 		prepare := func(spec *runSpec, st *hardwareState) {
 			spec.Features = s.featuresForLocked(st)
@@ -928,7 +930,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}
 	if spec.Decision.EncodesVideo(s.info) && s.container == ContainerFMP4 &&
-		(len(s.gpuFailover.failed) != 0 || routeFor(spec.Accel) != routeFor(preferredHW.hw)) {
+		(len(s.gpuFailover.failed) != 0 || len(failedRungRoutes) != 0 || routeFor(spec.Accel) != routeFor(preferredHW.hw)) {
 		spec.InBandHeaders = true
 	}
 	// A capacity step clears the old rate settings. Fit the replacement
@@ -1070,6 +1072,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	preflight := spec
 	preflight.waitDecode = spec.Accel.Name == AccelVideoToolbox && spec.Decision.ToneMap
 	if err := graphFailure(preflight); err != nil {
+		if len(failedRungRoutes) > 0 {
+			return err // A rejected fallback graph belongs to this rung.
+		}
 		return s.reportGraphLocked(err)
 	}
 	var args []string
@@ -1538,7 +1543,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	startLog.Debug("ffmpeg args", "args", spec.redactedEncoderArgs(args))
 	s.noteEncoder(true, spec, args)
 	s.watchers.Add(1)
-	go s.watch(r)
+	go s.watch(r, stderr)
 	s.broadcastLocked()
 	return nil
 }
@@ -1618,6 +1623,13 @@ func (s *Session) stopCurrentRunLocked() {
 	}
 	if !r.finished {
 		r.stopped = true
+		if s.adaptiveHLS {
+			select {
+			case <-r.proc.Done():
+				r.stopped = false // The process exited before this switch.
+			default:
+			}
+		}
 		r.stopReason = reason
 		reaped := make(chan struct{})
 		previous := s.reaping

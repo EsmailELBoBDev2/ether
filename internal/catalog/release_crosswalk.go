@@ -45,8 +45,8 @@ type releaseCrosswalk struct {
 }
 
 func crosswalkOrder(order core.EpisodeOrder) bool {
-	return order.Source == core.MetadataTMDB ||
-		(order.Source == core.MetadataTVDB && order.Kind != core.OrderAired && order.Kind != "official")
+	return order.Source != "" && order.Source != core.MetadataManual &&
+		!(order.Source == core.MetadataTVDB && (order.Kind == core.OrderAired || order.Kind == "official"))
 }
 
 // ReleaseCrosswalk reads the show metadata cache. Foreground release discovery
@@ -326,6 +326,13 @@ func (walk releaseCrosswalk) numbering(req core.SearchRequest) core.ReleaseNumbe
 	out := core.ReleaseNumbering{Explicit: true, PackTargetsKnown: true, Crosswalk: &core.EpisodeCrosswalkMatch{}}
 	rules := out.Crosswalk
 	if target.Number.Episode == 0 {
+		// A retained catalogue special may live outside both provider
+		// layouts. Keep its existing special-title checks in that case.
+		if number.Season == 0 && !slices.ContainsFunc(walk.SceneEpisodes, func(row crosswalkEpisode) bool {
+			return row.Number == number
+		}) {
+			return core.ReleaseNumbering{}
+		}
 		return out
 	}
 	if target.Date != "" && !req.Released.IsZero() && target.Date != req.Released.UTC().Format(time.DateOnly) &&

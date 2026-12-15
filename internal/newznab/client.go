@@ -1453,6 +1453,7 @@ func (c *Client) searchAttemptsSplit(req core.SearchRequest, caps *Caps) (primar
 			// An anime-specific TVDB ID adaptation would otherwise replace
 			// the displayed numbers on the second primary query.
 			numbered.CourTVDBSeason, numbered.CourTVDBEpisode = 0, 0
+			numbered.EpisodeCrosswalk = req.EpisodeCrosswalk
 		}
 		ep, pk := c.numberedSearchAttemptsSplit(numbered, caps)
 		epLists = append(epLists, ep)
@@ -1602,7 +1603,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 				attempts = append(attempts, v)
 			}
 		}
-		if !req.Daily {
+		if !req.Daily && req.EpisodeCrosswalk == nil {
 			addTVDBDateQueries()
 		}
 		for _, title := range titles {
@@ -1621,7 +1622,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			v2.Set("q", q)
 			attempts = append(attempts, v2)
 		}
-		if req.Daily {
+		if req.Daily || req.EpisodeCrosswalk != nil {
 			addTVDBDateQueries()
 		}
 		// Long TMDB anime seasons often map to separate TVDB seasons in

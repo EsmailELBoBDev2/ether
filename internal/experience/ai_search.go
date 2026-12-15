@@ -51,7 +51,7 @@ func (s *Service) DescriptiveSearch(ctx context.Context, v *core.Viewer, d core.
 	}
 	if v != nil {
 		var leave func()
-		ctx, leave = core.EnterSearch(ctx, v.ID, core.SearchClientFrom(ctx), query)
+		ctx, leave = s.searchTurns.EnterSearch(ctx, v.ID, core.SearchClientFrom(ctx), query)
 		defer leave()
 	}
 	return s.describeSearch(ctx, v, d, query, q, false, true)

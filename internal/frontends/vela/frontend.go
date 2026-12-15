@@ -283,6 +283,7 @@ type replay struct {
 	expires time.Time
 }
 type instance struct {
+	searchTurns      frontend.SearchTurnTable
 	typeAhead        typeAheadState
 	discs            frontend.DiscMenuSessions
 	discMenusEnabled func() bool

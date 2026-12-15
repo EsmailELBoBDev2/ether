@@ -23,7 +23,14 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if admission != nil {
 			perftrace.CataloguePhase(r.Context(), "admission")
-			if err := admission.Acquire(r.Context(), 1); err != nil {
+			// Bound queueing separately so a busy reader cannot consume
+			// the entire deadline of the requests behind it.
+			wait, cancel := context.WithTimeout(r.Context(), time.Second)
+			err := admission.Acquire(wait, 1)
+			cancel()
+			if err != nil {
+				perftrace.CataloguePhase(r.Context(), "admission_timeout")
+				w.Header().Set("Retry-After", "1")
 				http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 				return
 			}

@@ -762,17 +762,11 @@ func (i *instance) nameChildSeries(r *http.Request, viewer *frontend.Viewer, par
 	if !missing {
 		return
 	}
-	detail, err := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: parent})
-	if err != nil || detail.Title.Title == "" {
+	title, ok := i.storedListTitle(r, viewer, parent)
+	if !ok || title.Title == "" || (title.Type != "" && title.Type != "show") {
 		return
 	}
-	if detail.Title.Type != "" && detail.Title.Type != "show" {
-		return
-	}
-	if detail.Title.Key != 0 && detail.Title.Key != parent {
-		return
-	}
-	name := detail.Title.Title
+	name := title.Title
 	for n := range page.Items {
 		if page.Items[n].ShowTitle == "" && (page.Items[n].Type == "season" || page.Items[n].Type == "episode") {
 			page.Items[n].ShowTitle = name

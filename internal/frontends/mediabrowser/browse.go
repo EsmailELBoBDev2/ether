@@ -1325,6 +1325,11 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	if i.protocol == "jellyfin" {
+		// Keep provider and availability work off the season read and its
+		// decoration. The experience still schedules cold detail refresh.
+		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+	}
 	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -1339,6 +1344,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 			q.Level = detail.Title.PrimaryChildLevel
 		}
 	}
+	perftrace.CataloguePhase(r.Context(), "season_children")
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), key), v, device(r), key, q)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)

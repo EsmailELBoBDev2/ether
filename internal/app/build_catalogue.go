@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
+	"golang.org/x/sync/semaphore"
 )
 
 func (a *App) loadLibraryPolicies(ctx context.Context) catalog.LibraryPolicies {
@@ -79,6 +80,8 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("open interactive catalogue readers: %w", err)
 		}
 		a.closers = append(a.closers, func() { _ = browseReader.Close() })
+		// Leave one connection available for a handler's nested read.
+		a.catalogueAdmission = semaphore.NewWeighted(sqliteBrowseCapacity - 1)
 		opts = append(opts, catalog.WithMetadataReader(reader), catalog.WithCatalogueReader(browseReader))
 		if a.perf != nil {
 			a.perf.catalogueReadDB = browseReader

@@ -157,10 +157,11 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 	}
 	cfg, nowTS := c.config(), c.now().Unix()
-	where, args, err := c.browseWhereTier(q.Filter, false, browseAllTiers, cfg, nowTS)
+	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false)
 	if err != nil {
 		return core.Page{}, err
 	}
+	where := strings.Join(conditions, " AND ")
 	var total int
 	totalExact := true
 	switch {
@@ -371,6 +372,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	}
 	var items []core.Title
 	years, byYear := yearMergeable(q, offset, limit)
+	titleHint := c.indexedBy(titleBrowseIndex)
 	switch {
 	case q.Sort == core.SortReleased:
 		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
@@ -379,6 +381,14 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 	case byYear:
 		keys, err := c.yearMergedKeys(ctx, pageWhere, pageArgs, q, years, offset, limit)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if items, err = c.titlesInKeyOrder(ctx, keys); err != nil {
+			return core.Page{}, err
+		}
+	case smallTitleWalkPage(q, limit) && slices.Contains(conditions, browsableTitlePredicate) && titleHint != "":
+		keys, err := c.smallTitlePageKeys(ctx, titleHint, pageWhere, pageArgs, offset, limit, q.Filter)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -817,6 +827,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 }
 
 func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
+	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership)
+	return strings.Join(conditions, " AND "), args, err
+}
+
+func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -881,13 +896,13 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((CAST(? AS DOUBLE PRECISION)<=0 AND ?<=0) OR (CAST(? AS DOUBLE PRECISION)>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
-				conds = append(conds, "NOT "+c.orPlaybackPin("t", "t.browsable=1"), upcoming)
+				conds = append(conds, "NOT "+c.orPlaybackPin("t", browsableTitlePredicate), upcoming)
 			} else {
 				conds = append(conds, c.orPlaybackPin("t", "(t.browsable=1 OR ("+upcoming+"))"))
 			}
 			args = append(args, nowTS, cfg.MinPopularity, cfg.MinVotes, cfg.MinPopularity, cfg.MinPopularity, cfg.MinVotes, cfg.MinVotes)
 		} else {
-			conds = append(conds, c.orPlaybackPin("t", "t.browsable=1"))
+			conds = append(conds, c.orPlaybackPin("t", browsableTitlePredicate))
 		}
 		conds = append(conds, "t.adult=0")
 		// queryTitles keeps released titles, plus explicitly enabled upcoming
@@ -953,7 +968,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		if f.RuleVisibility != "all" {
 			policy, err := c.compileLibraryRulesModeForViewer(f.PreviewRules, f.PreviewFallback, false, f.CatalogViewerID)
 			if err != nil {
-				return "", nil, err
+				return nil, nil, err
 			}
 			clause, values := libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db)).SQLHidden()
 			if f.RuleVisibility == "shown" {
@@ -970,7 +985,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if len(f.ExtraRules) > 0 || f.ExtraFallback != "" {
 		extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, membershipOnly, f.CatalogViewerID)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		extra = libraryBrowsePolicy(f, extra)
 		if !extra.Passive() {
@@ -982,7 +997,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if len(f.TabRules) > 0 || f.TabFallback != "" {
 		tabPolicy, err := c.compileLibraryRulesModeForViewer(f.TabRules, f.TabFallback, membershipOnly, f.CatalogViewerID)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		tabPolicy = libraryBrowsePolicy(f, tabPolicy)
 		if !tabPolicy.Passive() {
@@ -1084,7 +1099,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	case f.Type == "":
 		conds = append(conds, "t.type IN ('movie','show')")
 	default:
-		return "", nil, fmt.Errorf("catalog: browse: unsupported type %q", f.Type)
+		return nil, nil, fmt.Errorf("catalog: browse: unsupported type %q", f.Type)
 	}
 	if f.UpdatedAfter != 0 {
 		conds = append(conds, "t.fetched_at>=?")
@@ -1493,12 +1508,12 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if f.Group != nil {
 		clause, values, err := c.compileBrowseGroup(f.Group, "t", 0, f.Type)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		conds = append(conds, "("+clause+")")
 		args = append(args, values...)
 	}
-	return strings.Join(conds, " AND "), args, nil
+	return conds, args, nil
 }
 
 func (c *Catalog) browseViewerRules(f core.Filter) ([]string, []any) {

@@ -10,6 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const (
+	titleBrowseIndex        = "catalog_titles_type_browse_sort"
+	browsableTitlePredicate = "t.browsable=1"
+)
+
 func init() {
 	// A genre's title-sorted page walks catalog_titles_type_browse_sort in
 	// title order and keeps the rows of the genre. The release gate every
@@ -120,7 +125,7 @@ func walkableFilter(f core.Filter) bool {
 func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q core.BrowseQuery, offset, limit int, cfg config.Catalog, nowTS int64) ([]core.RatingKey, error) {
 	// Keep the page ordered by the covering index even when planner statistics
 	// prefer enumerating and sorting the genre's entire library.
-	titleIndex := c.indexedBy("catalog_titles_type_browse_sort")
+	titleIndex := c.indexedBy(titleBrowseIndex)
 	order := browseOrder(q) + ", t.key ASC"
 	query := `SELECT t.key FROM catalog_titles t` + titleIndex + ` WHERE ` + c.genreProbe(where, q.Filter) + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any{}, args...), limit, offset)
@@ -156,6 +161,38 @@ func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q
 			return nil, err
 		}
 		keys = append(keys, core.RatingKey(key))
+	}
+	return keys, rows.Err()
+}
+
+// smallTitleWalkPage includes broad library visibility predicates that are
+// checked on each candidate, including Plex's external-server suppression.
+func smallTitleWalkPage(q core.BrowseQuery, limit int) bool {
+	if limit > 50 || q.Desc {
+		return false
+	}
+	q.Filter.StepAsideProtocol, q.Filter.StepAsideRevision, q.Filter.StepAsideKeepKeys = "", 0, nil
+	q.Filter.ExtraRules, q.Filter.ExtraFallback = nil, ""
+	return titleWalkPage(q)
+}
+
+func (c *Catalog) smallTitlePageKeys(ctx context.Context, hint, where string, args []any, offset, limit int, f core.Filter) ([]core.RatingKey, error) {
+	// The caller verifies the top-level browsable equality so the index's
+	// type, browsable and adult prefix leaves exactly one title-ordered range.
+	query := `SELECT t.key FROM catalog_titles t` + hint +
+		` WHERE ` + c.genreProbe(where, f) + ` ORDER BY t.sort_title ASC, t.key ASC LIMIT ? OFFSET ?`
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, append(append([]any{}, args...), limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
 	}
 	return keys, rows.Err()
 }

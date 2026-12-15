@@ -158,10 +158,12 @@ func isLeadingFragmentOfWanted(parsed string, t *core.Title, sreq core.SearchReq
 // titleMismatchRecoverable reports whether a release's parsed title is
 // specific enough to be readmitted via reported IDs or independent metadata
 // lookup when plain title matching fails. Generic titles (empty, stopwords
-// only, or too short) and strict leading fragments of the wanted title ("The"
-// vs "The Mentalist", "Star" vs "Star Trek") never identify an alternate title.
+// only, or too short), a bare year ("1992", which an indexer can tie to any
+// show from that year) and strict leading fragments of the wanted title
+// ("The" vs "The Mentalist", "Star" vs "Star Trek") never identify an
+// alternate title.
 func titleMismatchRecoverable(parsed string, t *core.Title, sreq core.SearchRequest) bool {
-	return !releaseparse.TitleTooGeneric(parsed) && !isLeadingFragmentOfWanted(parsed, t, sreq)
+	return !releaseparse.TitleTooGeneric(parsed) && !releaseparse.TitleIsBareYear(parsed) && !isLeadingFragmentOfWanted(parsed, t, sreq)
 }
 
 // canLookupReleaseTitle guards metadata release-title lookups and caching:

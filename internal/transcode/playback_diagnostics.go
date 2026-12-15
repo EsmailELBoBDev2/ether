@@ -99,6 +99,24 @@ func (s *Session) noteOutputCodecsLocked(t int, file string) {
 	}
 }
 
+func (s *Session) noteProfile7HDR10CodecsLocked(t int) {
+	if !s.adaptiveHLS || t < 0 || t >= len(s.rungs) || s.initFileLocked(t) != "" ||
+		!profile7HDR10Encode(s.info, s.rungs[t].decision) {
+		return
+	}
+	// The opening route may differ from the encoder chosen during ladder
+	// planning. Use the first published init for this rendition's declaration.
+	// A subsequent restart may retain that init, so keep the declaration stable.
+	video, audio, hasAudio := strings.Cut(s.outputCodecs[t], ",")
+	if !strings.HasPrefix(video, "hvc1.2.") {
+		return
+	}
+	s.rungs[t].codecs = video
+	if hasAudio {
+		s.rungs[t].codecs += "," + hlsAudioCodecs(audio)
+	}
+}
+
 // Retain only a bounded prefix of the generated playlist. Its URIs are local
 // segment names, so neither upstream credentials nor stream grants enter it.
 func (s *Session) notePlaylistLocked(t int, body []byte) {

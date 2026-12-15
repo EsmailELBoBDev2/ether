@@ -895,6 +895,11 @@ func buildCodecArgs(s runSpec) []string {
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {
 				args = appendVideoBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
 			}
+			if profile7HDR10Encode(s.Info, d) {
+				// Strip coded Dolby Vision side data as well as any RPU NALs
+				// before the MP4 muxer writes the HDR10 sample description.
+				args = appendVideoBSF(args, "dovi_rpu=strip=1")
+			}
 			if len(s.KeyTimes) > 0 {
 				keys := make([]string, len(s.KeyTimes))
 				for i, k := range s.KeyTimes {
@@ -2120,6 +2125,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		}
 	case "libx265":
 		params := "log-level=error"
+		if profile7HDR10Encode(s.Info, s.Decision) {
+			e = append(e, "-profile:v", "main10")
+		}
 		if v := s.Info.Video(); s.Features.x265DolbyVisionOption && v != nil &&
 			v.DolbyVision && core.EffectiveDolbyVisionProfile(v) == 7 {
 			// Some profile 7 RPUs can look like profile 8 to x265's auto

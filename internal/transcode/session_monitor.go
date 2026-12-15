@@ -552,6 +552,7 @@ func (s *Session) noteInitLocked(r *run, t int) error {
 		s.initFiles = append(s.initFiles, "")
 	}
 	s.noteOutputCodecsLocked(t, filepath.Join(s.dir, rel))
+	s.noteProfile7HDR10CodecsLocked(t)
 	s.preparationLocked("init-segment", t)
 	s.initFiles[t] = rel
 	if t == 0 {

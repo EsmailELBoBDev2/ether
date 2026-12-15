@@ -103,7 +103,11 @@ func advanceRekeyedPlaylistRevisions(ctx context.Context, tx *sql.Tx, ranges []c
 }
 
 func rekeyHistory(ctx context.Context, tx *sql.Tx, r core.TitleKeyRange, affected map[[2]int64]bool) error {
-	sourceKind := core.RatingKey(r.First).Kind()
+	source := r.First
+	if source < 0 { // parked watch state from Start fresh
+		source = -source
+	}
+	sourceKind := core.RatingKey(source).Kind()
 	destinationKind := core.RatingKey(r.First + r.Delta).Kind()
 	isEpisode := sourceKind == core.KindEpisode
 	for _, table := range []string{"state_history_events", "state_lifetime_events"} {

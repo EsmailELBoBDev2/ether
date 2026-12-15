@@ -663,7 +663,8 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	if m.resume != nil && m.resume.payload.asyncReservations {
 		m.playingResumes = store.NewOutbox(store.OutboxOptions[resumeKey, playingResumeWrite]{
-			Name: "active playback resume", Logger: m.log, Cap: maxHeldResumes,
+			SQLiteDB: m.resume.db,
+			Name:     "active playback resume", Logger: m.log, Cap: maxHeldResumes,
 			Timeout: 2 * time.Second, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Merge: mergePlayingResume, Retry: transientDatabaseOpen,
 			Apply: func(ctx context.Context, _ resumeKey, w playingResumeWrite) error {
@@ -671,7 +672,8 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 			},
 		})
 		m.playbackWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
-			Name: "playback metadata", Logger: m.log, Cap: 256,
+			SQLiteDB: m.resume.db,
+			Name:     "playback metadata", Logger: m.log, Cap: 256,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
 		})

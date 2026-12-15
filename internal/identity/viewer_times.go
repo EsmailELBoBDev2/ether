@@ -120,7 +120,7 @@ type viewerActivity struct {
 
 func newViewerActivity(db *sql.DB) *viewerActivity {
 	a := &viewerActivity{stored: make(map[int64]int64)}
-	a.touches = newIdentityTouches("viewer activity", func(ctx context.Context, viewerID, at int64) error {
+	a.touches = newIdentityTouches(db, "viewer activity", func(ctx context.Context, viewerID, at int64) error {
 		var stored int64
 		err := db.QueryRowContext(ctx, `INSERT INTO identity_viewer_times(viewer_id,last_activity)
  SELECT id,? FROM auth_users WHERE id=?

@@ -46,7 +46,8 @@ func newFrontendClients(db *sql.DB, log *slog.Logger, now func() time.Time) *fro
 	}
 	c := &frontendClients{db: db, log: log, now: now, incomplete: make(map[frontend.Protocol]int64)}
 	c.writes = store.NewOutbox(store.OutboxOptions[clientDevice, clientObservation]{
-		Name: "frontend device observations", Logger: log, Cap: 1024, Timeout: time.Second,
+		SQLiteDB: db,
+		Name:     "frontend device observations", Logger: log, Cap: 1024, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Merge: func(old, next clientObservation) clientObservation {
 			if old.seen > next.seen {

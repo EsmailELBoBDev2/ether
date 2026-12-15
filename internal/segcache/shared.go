@@ -146,7 +146,8 @@ func openShared(dir, root string, budget int64, db *sql.DB, node string, logger 
 	}
 	if wal {
 		s.writes = store.NewOutbox(store.OutboxOptions[sharedWriteKey, func(context.Context) error]{
-			Name: "shared cache playback", Logger: c.logger, Cap: 4096, MaxBackoff: 4 * time.Second,
+			SQLiteDB: db,
+			Name:     "shared cache playback", Logger: c.logger, Cap: 4096, MaxBackoff: 4 * time.Second,
 			Apply: func(ctx context.Context, _ sharedWriteKey, write func(context.Context) error) error {
 				return write(ctx)
 			},

@@ -448,37 +448,45 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 		}
 		if wal {
 			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
-				Name: "session admission", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				SQLiteDB: d.DB,
+				Name:     "session admission", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 				Apply: b.applySessionBarrier,
 			})
 			b.deliveryWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
-				Name: "playback delivery", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				SQLiteDB: d.DB,
+				Name:     "playback delivery", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 				Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
 			})
 			b.lazyWrites = store.NewOutbox(store.OutboxOptions[string, lazyWrite]{
-				Name: "lazy playback tickets", Cap: maxLazyCapabilities, Timeout: time.Second,
+				SQLiteDB: d.DB,
+				Name:     "lazy playback tickets", Cap: maxLazyCapabilities, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: persistQueuedLazy,
 			})
 			b.xtreamWrites = store.NewOutbox(store.OutboxOptions[xtreamLeaseKey, xtreamLeaseWrite]{
-				Name: "Xtream playback connections", Cap: sessionBarrierLimit, Timeout: time.Second,
+				SQLiteDB: d.DB,
+				Name:     "Xtream playback connections", Cap: sessionBarrierLimit, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 				Apply: b.saveXtreamLease,
 			})
 			b.lazyFlightWrites = store.NewOutbox(store.OutboxOptions[string, lazyFlightWrite]{
-				Name: "lazy stream transfers", Cap: sessionBarrierLimit, Timeout: time.Second,
+				SQLiteDB: d.DB,
+				Name:     "lazy stream transfers", Cap: sessionBarrierLimit, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 				Apply: b.saveLazyFlight,
 			})
 			b.detailSourceWrites = store.NewOutbox(store.OutboxOptions[string, detailSourceWrite]{
-				Name: "playback detail sources", Cap: maxDetailSources, Timeout: time.Second,
+				SQLiteDB: d.DB,
+				Name:     "playback detail sources", Cap: maxDetailSources, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveDetailSource,
 			})
 			b.sourceOfferWrites = store.NewOutbox(store.OutboxOptions[string, sourceOfferWrite]{
-				Name: "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
+				SQLiteDB: d.DB,
+				Name:     "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
 			b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
-				Name: "playback version IDs", Cap: 4096, Timeout: time.Second,
+				SQLiteDB: d.DB,
+				Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
 			})
 

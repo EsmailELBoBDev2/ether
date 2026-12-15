@@ -82,9 +82,10 @@ func (w *backgroundWrites) activityTouches(db *sql.DB) *viewerActivity {
 	return w.activity
 }
 
-func newIdentityTouches(name string, apply func(context.Context, int64, int64) error) *store.Outbox[int64, int64] {
+func newIdentityTouches(db *sql.DB, name string, apply func(context.Context, int64, int64) error) *store.Outbox[int64, int64] {
 	return store.NewOutbox(store.OutboxOptions[int64, int64]{
-		Name: name, Cap: 4096, Timeout: time.Second,
+		SQLiteDB: db,
+		Name:     name, Cap: 4096, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Merge: func(old, next int64) int64 { return max(old, next) }, Apply: apply,
 	})

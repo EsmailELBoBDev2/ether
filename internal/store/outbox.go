@@ -25,6 +25,11 @@ const (
 type OutboxOptions[K comparable, V any] struct {
 	// Name identifies the outbox in logs and status ("watch progress").
 	Name string
+	// SQLiteDB enables admission before Apply can check out a connection.
+	// For a queue that takes an ordering lock before calling another outbox,
+	// set this on the inner database-writing outbox.
+	SQLiteDB   *sql.DB
+	writeSlots chan struct{}
 	// Apply performs one write. It must be safe to run again for the same
 	// key (a write whose outcome was lost to a timeout is retried).
 	Apply func(ctx context.Context, key K, v V) error
@@ -92,6 +97,35 @@ type Outbox[K comparable, V any] struct {
 	closeErr  error
 }
 
+// SQLite writers can hold a pool connection while waiting at the write gate.
+// Queue outbox attempts here first, inside their existing write timeout.
+var sqliteOutboxWriters = make(chan struct{}, 4)
+
+type outboxSlotKey struct{}
+
+func (ob *Outbox[K, V]) apply(ctx context.Context, key K, v V) error {
+	slots := ob.o.writeSlots
+	if slots == nil {
+		return ob.o.Apply(ctx, key, v)
+	}
+	if err := ctx.Err(); err != nil {
+		return writerWaitError(err)
+	}
+	if ctx.Value(outboxSlotKey{}) == slots {
+		return ob.o.Apply(ctx, key, v)
+	}
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return writerWaitError(ctx.Err())
+	}
+	defer func() { <-slots }()
+	if err := ctx.Err(); err != nil {
+		return writerWaitError(err)
+	}
+	return ob.o.Apply(context.WithValue(ctx, outboxSlotKey{}, slots), key, v)
+}
+
 // Track completed writes while older direct attempts can still fail.
 type outboxDirect struct {
 	count     int
@@ -118,6 +152,9 @@ type outboxEntry[K comparable, V any] struct {
 
 // NewOutbox starts an outbox's replay goroutine; Close stops it.
 func NewOutbox[K comparable, V any](o OutboxOptions[K, V]) *Outbox[K, V] {
+	if o.writeSlots == nil && o.SQLiteDB != nil && DialectOf(o.SQLiteDB) == SQLite {
+		o.writeSlots = sqliteOutboxWriters
+	}
 	if o.Apply == nil {
 		panic("store: outbox needs Apply")
 	}
@@ -192,7 +229,7 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	ob.mu.Unlock()
 
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ob.o.Timeout)
-	err = ob.o.Apply(actx, key, v)
+	err = ob.apply(actx, key, v)
 	cancel()
 	contention := IsDatabaseWriteContention(err)
 	unavailable := (IsUnavailable(err) || contention) && !closed
@@ -464,7 +501,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 		ob.discard(folded)
 
 		actx, cancel := context.WithTimeout(ctx, ob.o.Timeout)
-		err := ob.o.Apply(actx, key, val)
+		err := ob.apply(actx, key, val)
 		timedOut := errors.Is(actx.Err(), context.DeadlineExceeded)
 		cancel()
 		ob.mu.Lock()

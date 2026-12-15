@@ -322,8 +322,15 @@ func New(db *sql.DB, opts Options) *Service {
 		}
 	}
 	if opts.AsyncObservations {
+		// Replay must acquire the per-play turn before taking a database
+		// slot, in the same order as a foreground write through plays.
+		playObservationDB := db
+		if opts.Availability != nil {
+			playObservationDB = nil
+		}
 		svc.playObservations = store.NewOutbox(store.OutboxOptions[string, queuedPlay]{
-			Name: "playback observations", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
+			SQLiteDB: playObservationDB,
+			Name:     "playback observations", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Merge: func(old, next queuedPlay) queuedPlay {
 				if keepOldPlay(old.snapshot, next.snapshot) {
@@ -345,14 +352,16 @@ func New(db *sql.DB, opts Options) *Service {
 			},
 		})
 		svc.observations = store.NewOutbox(store.OutboxOptions[uint64, func(context.Context) error]{
-			Name: "playback and indexer stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
+			SQLiteDB: db,
+			Name:     "playback and indexer stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, _ uint64, write func(context.Context) error) error { return write(ctx) },
 		})
 	}
 	if opts.Availability != nil {
 		svc.plays = store.NewOutbox(store.OutboxOptions[string, playSnapshot]{
-			Name: "playback stats", Availability: opts.Availability, Logger: opts.Logger, Merge: newerPlay,
+			SQLiteDB: db,
+			Name:     "playback stats", Availability: opts.Availability, Logger: opts.Logger, Merge: newerPlay,
 			Apply: func(ctx context.Context, _ string, r playSnapshot) error { return svc.record(ctx, r) },
 		})
 	}

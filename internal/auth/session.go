@@ -128,7 +128,8 @@ func (s *Service) OwnerSession(ctx context.Context, token string) (*core.User, e
 
 func (s *Service) newSessionRenewals() *store.Outbox[string, int64] {
 	return store.NewOutbox(store.OutboxOptions[string, int64]{
-		Name: "owner session renewals", Logger: s.log, Cap: s.o.MaxCacheEntries,
+		SQLiteDB: s.db,
+		Name:     "owner session renewals", Logger: s.log, Cap: s.o.MaxCacheEntries,
 		Merge: func(old, next int64) int64 { return max(old, next) },
 		Apply: s.renewOwnerSession,
 	})

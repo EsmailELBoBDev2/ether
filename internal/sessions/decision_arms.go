@@ -35,7 +35,8 @@ func NewDecisionArms(ctx context.Context, db *sql.DB, now func() time.Time, node
 
 func (s *DecisionArms) enableLocalPersistence() {
 	s.localWrites = store.NewOutbox(store.OutboxOptions[decisionArmKey, decisionArmWrite]{
-		Name: "Plex decision arms", Logger: s.log, Cap: 4096, Timeout: time.Second,
+		SQLiteDB: s.db,
+		Name:     "Plex decision arms", Logger: s.log, Cap: 4096, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Merge: func(old, next decisionArmWrite) decisionArmWrite {
 			if next.disarm && next.generation != "" && old.generation != "" && old.generation != next.generation {

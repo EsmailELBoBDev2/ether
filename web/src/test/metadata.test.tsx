@@ -150,7 +150,7 @@ describe("Metadata poster studio", () => {
       expect(settings).toMatchObject({ style: "solid", size: "large", ratingLayout: "pills" });
     });
 
-    selectDeck("Ratings");
+    selectDeck("Rating badges");
     expect(screen.getByRole("button", { name: "Badge finish" })).toHaveTextContent("Solid");
 
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
@@ -297,7 +297,7 @@ describe("Metadata poster studio", () => {
     expect(
       await screen.findByRole("img", { name: "Catalogue Movie Your design" }),
     ).toBeInTheDocument();
-    selectDeck("Ratings");
+    selectDeck("Rating badges");
     expect(screen.getByRole("button", { name: "Badge finish" })).toHaveTextContent("Solid");
   });
 
@@ -335,7 +335,7 @@ describe("Metadata poster studio", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: /Frosted Bar \+ Notch/ }, { timeout: 4000 }),
     );
-    selectDeck("Ratings");
+    selectDeck("Rating badges");
     const ratings = ratingsControls();
     expect(await ratings.findByText("TMDB 8.3/10")).toBeInTheDocument();
     expect(await ratings.findByText("2024 · 120m")).toBeInTheDocument();
@@ -346,7 +346,7 @@ describe("Metadata poster studio", () => {
 
     selectDeck("Presets");
     fireEvent.click(screen.getByRole("button", { name: /Original Art Minimal/ }));
-    selectDeck("Ratings");
+    selectDeck("Rating badges");
     expect(screen.getByLabelText("Title details")).not.toBeChecked();
     await waitFor(() => expect(screen.queryByText("2024 · 120m")).not.toBeInTheDocument());
     expect(calls(fake, "PUT", "/discovery/overlays/settings")).toHaveLength(0);
@@ -357,7 +357,7 @@ describe("Metadata poster studio", () => {
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
     await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
-    selectDeck("Ratings");
+    selectDeck("Rating badges");
     const ratingStyle = screen.getByRole("button", { name: "Rating style" });
     expect(ratingStyle).toHaveTextContent("Each source");
     const ratings = ratingsControls();
@@ -428,7 +428,7 @@ describe("Metadata poster studio", () => {
       return undefined;
     });
     await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
-    selectDeck("Ratings");
+    selectDeck("Rating badges");
     await choose("Placement", "Top");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await screen.findByRole("alert");

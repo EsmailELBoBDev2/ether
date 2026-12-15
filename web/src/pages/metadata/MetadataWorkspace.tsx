@@ -1,4 +1,3 @@
-import { Button } from "@braedonsaunders/appkit-ui";
 import type { ComponentProps, ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { PageTabBar, SettingsViewBar, SettingsViewProvider } from "../../components/layout";
@@ -57,20 +56,6 @@ function MetadataWorkspaceBody({
             active={active}
             onSelect={(next) => navigate(`/metadata/${next}`)}
             tabs={sections}
-            actions={
-              !fullWidth ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="lg:hidden"
-                  onClick={() =>
-                    document.querySelector(".metadata-canvas")?.scrollIntoView({ block: "start" })
-                  }
-                >
-                  {t("Preview ↓")}
-                </Button>
-              ) : null
-            }
           />
           <SettingsViewBar inline />
         </>

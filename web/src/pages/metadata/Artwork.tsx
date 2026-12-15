@@ -20,7 +20,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
@@ -72,7 +72,7 @@ type StudioSection = "presets" | "artwork" | "ratings" | "ribbons" | "badges" | 
 const DECK_SECTIONS = localized(() => [
   { key: "presets" as const, label: t("Presets") },
   { key: "artwork" as const, label: t("Artwork") },
-  { key: "ratings" as const, label: t("Ratings") },
+  { key: "ratings" as const, label: t("Rating badges") },
   { key: "ribbons" as const, label: t("Ribbons") },
   { key: "badges" as const, label: t("Badges") },
   { key: "rules" as const, label: t("Rules") },
@@ -216,6 +216,7 @@ export function ArtworkSettings() {
   const [viewer, setViewer] = useState<number | null>(null);
   const [nonce, setNonce] = useState(0);
   const [mode, setMode] = useState<PreviewMode>("single");
+  const previewToolbar = useRef<HTMLDivElement>(null);
   const [scopeKey, setScopeKey] = useState("default");
 
   // Drawers (records & rare actions)
@@ -429,6 +430,14 @@ export function ArtworkSettings() {
         fitPreview
         aside={
           <div className="metadata-artwork-controls">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="self-end lg:hidden"
+              onClick={() => previewToolbar.current?.scrollIntoView({ block: "start" })}
+            >
+              {t("Preview ↓")}
+            </Button>
             <div className="metadata-enable">
               <div>
                 <label htmlFor="overlay-enabled">{t("Ether posters")}</label>
@@ -1123,7 +1132,7 @@ export function ArtworkSettings() {
         }
         main={
           <>
-            <div className="metadata-preview-toolbar">
+            <div className="metadata-preview-toolbar" ref={previewToolbar}>
               <div className="metadata-toolbar-left">
                 <div className="metadata-toolbar-control metadata-toolbar-title">
                   <SearchSelect

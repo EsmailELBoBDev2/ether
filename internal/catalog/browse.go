@@ -129,7 +129,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if err != nil {
 		return core.Page{}, err
 	}
-	ckey := c.evidencePolicy() + c.consoleGateKey(q.Filter) + "|" + browseFilterKey(c.policyKeyFilter(q.Filter)) + responseexpiry.Partition(ctx) + evidenceKey
+	ckey := c.browseAvailabilityPolicyKey(q.Filter) + "|" + browseFilterKey(c.policyKeyFilter(q.Filter)) + responseexpiry.Partition(ctx) + evidenceKey
 	if labelEpoch != 0 {
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}

@@ -317,7 +317,10 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 			continue
 		}
 		if decisionEncodesVideo(d, info) {
-			if err := b.admitPlannedEncoder(info, d, s.public.ID); err != nil {
+			// Adaptive variants start on media demand. A busy tone mapper
+			// may be free then, and start still checks actual capacity.
+			if err := b.admitPlannedEncoder(info, d, s.public.ID); err != nil &&
+				!(adaptive && errors.Is(err, transcode.ErrVAAPIToneCapacity)) {
 				reason := "encoder_unavailable"
 				if d.ToneMap {
 					reason = "encoder_tonemap_unavailable"

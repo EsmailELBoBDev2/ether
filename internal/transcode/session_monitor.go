@@ -794,7 +794,8 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 		}
 		retryErr := s.tryStartRunWithDemandLocked(context.Background(), r.startSeg, r.spec.BigProbe, "video quality recovery")
 		if retryErr == nil || errors.Is(retryErr, errStartSuperseded) || errors.Is(retryErr, errStartInterrupted) ||
-			errors.Is(retryErr, ErrTooManyTranscodes) || errors.Is(retryErr, core.ErrStreamLimit) || s.closed {
+			errors.Is(retryErr, ErrVAAPIToneCapacity) || errors.Is(retryErr, ErrTooManyTranscodes) ||
+			errors.Is(retryErr, core.ErrStreamLimit) || s.closed {
 			return true
 		}
 		s.log.Warn("Could not restart video quality", "err", logredact.SourceError(retryErr), "track", r.track)

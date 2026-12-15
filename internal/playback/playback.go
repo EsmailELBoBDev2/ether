@@ -1736,7 +1736,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			errSess.mu.Unlock()
 		}
 		if errSess == nil && !attemptAt.IsZero() {
-			m.ReportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err)
+			m.reportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err, attemptAt)
 			if !pending || queuedChoice {
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
 			}

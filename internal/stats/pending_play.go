@@ -28,7 +28,7 @@ func (s *Service) pendingPlays() []playSnapshot {
 	writes := s.playObservations.PendingValues()
 	out := make([]playSnapshot, 0, len(writes))
 	for _, q := range writes {
-		if s.playStillPending(q) {
+		if (q.snapshot.cancellation == nil || !q.snapshot.cancellation.done.Load()) && s.playStillPending(q) {
 			out = append(out, q.snapshot)
 		}
 	}

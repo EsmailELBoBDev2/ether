@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -125,9 +127,43 @@ func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.
 		platform=excluded.platform,device=excluded.device,started=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.started ELSE excluded.started END,updated=excluded.updated,
 		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,attempt_outcome=excluded.attempt_outcome,client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),
 		attempt_ms=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.attempt_ms ELSE excluded.attempt_ms END
-		WHERE stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
+		WHERE stats_plays.recovered_cancel=0 AND stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device,
 		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true), p.Client.Protocol)
+	return err
+}
+
+const (
+	stalledPictureCode   = "picture_stalled_at_start"
+	stalledPictureReason = "The picture never moved past the start"
+)
+
+type cancellationRecovery struct {
+	id   string
+	done atomic.Bool
+}
+
+func canceledBeforeDelivery(p core.PlaySession, problem string) bool {
+	if p.BytesServed != 0 || sessionStartedPlayback(p) {
+		return false
+	}
+	outcome := p.AttemptOutcome
+	if outcome.Code != "" {
+		return outcome.Code == "canceled"
+	}
+	if reason := startFailureReason(p, problem); reason != "" {
+		return reason == core.AppStoppedWaiting
+	}
+	return outcome.State == core.AttemptCanceled
+}
+
+// Insert a hidden marker even if the cancellation's queued write has not
+// arrived yet. The shared primary key orders concurrent writes to that row.
+func markCancellationRecovered(ctx context.Context, tx *sql.Tx, r playSnapshot) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,recovered_cancel)
+		VALUES(?,?,?,'','','','','',?,?,?,1)
+		ON CONFLICT(id) DO UPDATE SET recovered_cancel=1,attempt_ms=NULL,error='',start_failed=0,attempt_outcome=''`,
+		r.recoverCancel.id, r.p.UserID, int64(r.p.Key), r.at.Unix(), r.at.Unix(), r.at.Unix())
 	return err
 }
 

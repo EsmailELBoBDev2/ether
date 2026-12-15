@@ -2777,12 +2777,17 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		var source core.KeyframeIndexSource
 		var err error
 		if early != nil {
+			join := time.NewTimer(androidAdmissionIndexWait)
 			select {
+			case <-join.C:
+				early.cancel()
 			case <-early.indexDone:
 				points, source = early.completedIndex(g.src.Size(), g.src.Name())
 			case <-ctx.Done():
+				join.Stop()
 				return
 			}
+			join.Stop()
 		}
 		if len(points) == 0 {
 			points, source, err = containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), warmFillSource(ctx, g), g.src.Size())

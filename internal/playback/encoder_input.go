@@ -158,8 +158,19 @@ func (s *encoderInputScope) AwaitInputKeyframes(ctx context.Context, input strin
 	if err != nil {
 		return nil
 	}
-	if points := g.infoSnapshot().Keyframes; len(points) > 0 {
-		return points
+	g.mu.Lock()
+	points, deadline := g.info.Keyframes, g.admissionIndexDeadline
+	longAdmission := g.admissionIndexExtended
+	g.mu.Unlock()
+	if len(points) > 0 {
+		return g.infoSnapshot().Keyframes
+	}
+	if longAdmission {
+		// Decision and start may follow each other for the same generation.
+		// Give the manifest the remainder of the shared admission window.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
 	}
 	select {
 	case <-ctx.Done():

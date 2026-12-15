@@ -543,7 +543,9 @@ func (c *Catalog) collectionBrowseScope(f core.Filter) (from string, scope core.
 	if store.DialectOf(c.db) == store.Postgres {
 		from += ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=cm.key LIMIT 1) t`
 	} else {
-		from += ` CROSS JOIN catalog_titles t ON t.key=cm.key`
+		// CROSS JOIN fixes the loop order. NOT INDEXED keeps the title
+		// lookup on the rowid even when browse filters match another index.
+		from += ` CROSS JOIN catalog_titles t NOT INDEXED ON t.key=cm.key`
 	}
 	args = []any{f.CollectionMembers}
 	f.CollectionMembers = 0

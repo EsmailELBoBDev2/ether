@@ -406,10 +406,12 @@ func (i *instance) Listeners() []frontend.ListenerSpec {
 	}
 	// Never leave Vela unreachable on both ports: only disable /vela on the
 	// main (Plex) port when a dedicated listener port is configured.
-	if port == 0 || ServeOnMainPort(settings) {
-		specs = append(specs, frontend.SharedListenerSpecs(Frontend{}.ReservedPaths())...)
+	shared := frontend.SharedListenerSpecs(Frontend{}.ReservedPaths())
+	for idx := range shared {
+		shared[idx].Shared = port == 0 || ServeOnMainPort(settings)
+		shared[idx].SharedOnDedicated = true
 	}
-	return specs
+	return append(specs, shared...)
 }
 func (*instance) Discovery() []frontend.Announcer { return nil }
 func (i *instance) Status(context.Context) frontend.Status {

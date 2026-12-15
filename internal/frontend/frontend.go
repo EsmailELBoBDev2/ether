@@ -51,8 +51,11 @@ type ListenerSpec struct {
 	Address    string `json:"address"`
 	PathPrefix string `json:"pathPrefix,omitempty"`
 	TLS        bool   `json:"tls"`
-	// Shared means the app supplies this listener; the manager must not bind it.
+	// Shared mounts PathPrefix on the main listener without binding a new port.
 	Shared bool `json:"shared,omitempty"`
+	// SharedOnDedicated mounts PathPrefix on other frontends' dedicated
+	// listeners without binding a new port.
+	SharedOnDedicated bool `json:"sharedOnDedicated,omitempty"`
 }
 type Status struct {
 	WebPlayerReady     bool      `json:"webPlayerReady,omitempty"`

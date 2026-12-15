@@ -51,17 +51,18 @@ type frontendListeners struct {
 	discoveryEndpoint   func(context.Context, frontend.Protocol, netip.AddrPort) (string, error)
 }
 type runningFrontend struct {
-	unauthorized    *requestlog.UnauthorizedSummary
-	servers         []*http.Server
-	listeners       []net.Listener
-	announcers      []frontend.Announcer
-	warnings        []string
-	busyPort        int
-	actualPort      int
-	busyPortHolder  string
-	prefixes        []string
-	sharedPrefixes  []string
-	sharedDiscovery bool
+	unauthorized            *requestlog.UnauthorizedSummary
+	servers                 []*http.Server
+	listeners               []net.Listener
+	announcers              []frontend.Announcer
+	warnings                []string
+	busyPort                int
+	actualPort              int
+	busyPortHolder          string
+	prefixes                []string
+	sharedPrefixes          []string
+	dedicatedSharedPrefixes []string
+	sharedDiscovery         bool
 }
 
 func newFrontendListeners(r *frontend.Registry) *frontendListeners {
@@ -103,7 +104,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 				break
 			}
 		}
-		if spec.Shared {
+		if spec.Shared || spec.SharedOnDedicated {
 			if inst.Handler() == nil {
 				err = errors.New("frontend returned nil handler")
 				break
@@ -117,8 +118,13 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 				m.mu.Lock()
 				for _, running := range m.running {
 					for _, existing := range running.sharedPrefixes {
-						if existing == prefix {
+						if spec.Shared && existing == prefix {
 							err = errors.New("shared listener path already in use")
+						}
+					}
+					for _, existing := range running.dedicatedSharedPrefixes {
+						if spec.SharedOnDedicated && existing == prefix {
+							err = errors.New("shared dedicated listener path already in use")
 						}
 					}
 				}
@@ -126,7 +132,12 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 				if err != nil {
 					break
 				}
-				run.sharedPrefixes = append(run.sharedPrefixes, prefix)
+				if spec.Shared {
+					run.sharedPrefixes = append(run.sharedPrefixes, prefix)
+				}
+				if spec.SharedOnDedicated {
+					run.dedicatedSharedPrefixes = append(run.dedicatedSharedPrefixes, prefix)
+				}
 			}
 			continue
 		}
@@ -187,6 +198,14 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 				next.ServeHTTP(w, r)
 			})
 		}
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if shared := m.sharedHandlerOn(r.URL.Path, id); shared != nil {
+				shared.ServeHTTP(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 		if m.databaseOutage != nil {
 			next := handler
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,13 +263,25 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 // sharedHandler chooses the longest mounted path, leaving the owner console
 // and Plex's root handler to the app's main mux.
 func (m *frontendListeners) sharedHandler(path string) http.Handler {
+	return m.sharedHandlerOn(path, "")
+}
+
+// A nonempty listener identifies the protocol that owns a dedicated port.
+func (m *frontendListeners) sharedHandlerOn(path string, listener frontend.Protocol) http.Handler {
 	mount, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	m.mu.Lock()
 	var chosen frontend.Protocol
 	var tracker *requestlog.UnauthorizedSummary
 	var matchedPrefix string
 	for id, running := range m.running {
-		for _, prefix := range running.sharedPrefixes {
+		prefixes := running.sharedPrefixes
+		if listener != "" {
+			if id == listener {
+				continue
+			}
+			prefixes = running.dedicatedSharedPrefixes
+		}
+		for _, prefix := range prefixes {
 			// Match Emby's mount with the same case handling as its protocol router.
 			if (path == prefix || strings.HasPrefix(path, prefix+"/") ||
 				prefix == "/emby" && strings.EqualFold(mount, "emby")) && len(prefix) > len(matchedPrefix) {
@@ -264,6 +295,10 @@ func (m *frontendListeners) sharedHandler(path string) http.Handler {
 		return nil
 	}
 	if instance, ok := m.registry.Instance(chosen); ok {
+		if listener != "" {
+			// Dedicated client URLs are rooted at this origin.
+			matchedPrefix = ""
+		}
 		return m.observe(chosen, matchedPrefix, instance.Handler(), tracker)
 	}
 	return nil

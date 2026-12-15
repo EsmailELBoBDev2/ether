@@ -206,9 +206,8 @@ const probeEligible int64 = 64
 // from the approved edge itself and the link's token never hops to a host
 // the provider never approved.
 func (e *Engine) probeLink(ctx context.Context, raw string, off, size int64) probeVerdict {
-	ctx, stop := context.WithCancel(core.WithPlaybackProbe(ctx))
-	defer stop()
-	done, err := e.admitProviderRequest(ctx, func() bool { return false }, stop)
+	ctx = core.WithPlaybackProbe(ctx)
+	done, err := e.admitProviderRequest(ctx)
 	if err != nil {
 		return probeRejected
 	}

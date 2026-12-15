@@ -380,10 +380,8 @@ func (r *httpZipReaderAt) fetchRange(start, end int64) (int, string, []byte, err
 	}
 	ctx := r.ctx
 	if engine, _ := ctx.Value(archiveMediaEngineKey{}).(*Engine); engine != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(core.WithPlaybackProbe(ctx))
-		defer cancel()
-		done, err := engine.admitProviderRequest(ctx, func() bool { return false }, cancel)
+		ctx = core.WithPlaybackProbe(ctx)
+		done, err := engine.admitProviderRequest(ctx)
 		if err != nil {
 			return 0, "", nil, err
 		}

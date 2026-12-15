@@ -48,28 +48,27 @@ func ProviderMediaRefusal(err error) (name string, retryAt time.Time) {
 }
 
 type providerDialState struct {
-	open, waitingPlayback int
-	next                  time.Time
-	nextIdleSweep         time.Time
-	edges                 map[string]time.Time
-	refused               map[string]time.Time
-	retryAt               time.Time
-	backoff               time.Duration
-	probing               bool
+	open, requests int
+	next           time.Time
+	nextIdleSweep  time.Time
+	paceUntil      time.Time
+	edges          map[string]time.Time
+	refused        map[string]time.Time
+	retryAt        time.Time
+	backoff        time.Duration
+	probing        bool
 }
 
 type providerMediaBudget struct {
-	mu       sync.Mutex
-	states   map[string]*providerDialState
-	changed  chan struct{}
-	requests *hostGate
+	mu      sync.Mutex
+	states  map[string]*providerDialState
+	changed chan struct{}
 }
 
 func newProviderMediaBudget() *providerMediaBudget {
 	return &providerMediaBudget{
-		states:   make(map[string]*providerDialState),
-		changed:  make(chan struct{}),
-		requests: newHostGate(newConnCap(providerConnections)),
+		states:  make(map[string]*providerDialState),
+		changed: make(chan struct{}),
 	}
 }
 
@@ -108,16 +107,26 @@ func (s *providerDialState) refusal(route mediaRoute) error {
 	return &providerMediaError{route.name, s.retryAt}
 }
 
+func playbackReader(ctx context.Context) bool {
+	return callerUrgent(ctx) && !core.IsSpeculative(ctx) && !core.IsPlaybackProbe(ctx) &&
+		!core.IsReleaseHealthCheck(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx)
+}
+
 func providerPlayback(ctx context.Context) bool {
-	if core.IsPlaybackProbe(ctx) || core.IsReleaseHealthCheck(ctx) || core.IsWarmExtras(ctx) ||
-		core.IsSubtitleRead(ctx) || isTailPrefetch(ctx) || !callerUrgent(ctx) {
-		return false
-	}
 	if demand, _ := ctx.Value(playheadDemandKey{}).(*atomic.Bool); demand != nil && demand.Load() {
 		return true
 	}
 	mode, ok := ctx.Value(fetchModeKey{}).(fetchMode)
-	return ok && (mode == fetchUrgent || mode == fetchReadAhead || mode == fetchMetadata)
+	return (!ok || mode == fetchUrgent || mode == fetchReadAhead || mode == fetchMetadata) && playbackReader(ctx)
+}
+
+func (b *providerMediaBudget) stateLocked(route mediaRoute) *providerDialState {
+	s := b.states[route.key]
+	if s == nil {
+		s = &providerDialState{edges: make(map[string]time.Time), refused: make(map[string]time.Time)}
+		b.states[route.key] = s
+	}
+	return s
 }
 
 func (b *providerMediaBudget) signalLocked() {
@@ -133,39 +142,31 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 		}
 		b := e.providerMedia
 		b.mu.Lock()
-		s := b.states[route.key]
-		if s == nil {
-			s = &providerDialState{edges: make(map[string]time.Time), refused: make(map[string]time.Time)}
-			b.states[route.key] = s
-		}
+		s := b.stateLocked(route)
 		edge := strings.ToLower(safefetch.OriginalDialAddress(ctx, addr))
 		proxied := safefetch.UsesProxy(ctx)
-		playback := providerPlayback(ctx)
-		if playback {
-			s.waitingPlayback++
-		}
 		for {
 			err := ctx.Err()
 			if err == nil && (e.now().Before(s.retryAt) || s.probing) {
 				err = s.refusal(route)
 			}
 			if err != nil {
-				if playback {
-					s.waitingPlayback--
-					b.signalLocked()
-				}
 				b.mu.Unlock()
 				return nil, err
 			}
-			gap := time.Until(s.next)
-			if s.open < providerConnections && gap <= 0 && (playback || s.waitingPlayback == 0) {
-				if playback {
-					s.waitingPlayback--
-				}
-				recovery := !s.retryAt.IsZero()
+			now := time.Now()
+			gap := s.next.Sub(now)
+			recovery := !s.retryAt.IsZero()
+			// Foreground connects use beta's host cap on healthy routes.
+			// After a connect failure, retries across all edges share one dial pace.
+			bypass := !recovery && !now.Before(s.paceUntil) && ctx.Value(hedgeDialKey{}) == nil &&
+				ctx.Value(speedDialKey{}) == nil && providerPlayback(ctx)
+			if bypass || s.open < providerConnections && gap <= 0 {
 				s.probing = recovery
-				s.open++
-				s.next = time.Now().Add(providerDialGap)
+				s.next = now.Add(providerDialGap)
+				if !bypass {
+					s.open++
+				}
 				if !proxied {
 					s.edges[edge] = e.now()
 				}
@@ -180,11 +181,16 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 					b.mu.Unlock()
 				}
 				if err != nil {
-					release()
+					if !bypass {
+						release()
+					}
 					if refusal := e.providerRefusal(route); refusal != nil {
 						return nil, refusal
 					}
 					return nil, err
+				}
+				if bypass {
+					return conn, nil
 				}
 				return &cappedConn{Conn: conn, release: release}, nil
 			}
@@ -227,11 +233,17 @@ func (e *Engine) finishProviderDial(ctx context.Context, s *providerDialState, r
 		defer func() { s.probing = false }()
 	}
 	if err == nil {
-		s.retryAt, s.backoff = time.Time{}, 0
+		s.retryAt, s.paceUntil, s.backoff = time.Time{}, time.Time{}, 0
 		clear(s.refused)
 		return
 	}
-	if ctx.Err() != nil || proxied {
+	if ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	s.paceUntil = now.Add(providerRefusalWindow)
+	s.next = now.Add(providerDialGap)
+	if proxied {
 		return
 	}
 	if recovery {
@@ -311,23 +323,45 @@ func (e *Engine) knownProviderEdges(ctx context.Context, route mediaRoute, diale
 	return edges
 }
 
-func (e *Engine) admitProviderRequest(ctx context.Context, urgent func() bool, stop context.CancelFunc) (func(), error) {
+func (e *Engine) admitProviderRequest(ctx context.Context) (func(), error) {
 	route, _ := ctx.Value(providerMediaKey{}).(mediaRoute)
 	if route.key == "" {
 		return func() {}, nil
 	}
-	if err := e.providerRefusal(route); err != nil {
-		return nil, err
+	b := e.providerMedia
+	for {
+		b.mu.Lock()
+		s := b.stateLocked(route)
+		if err := ctx.Err(); err != nil {
+			b.mu.Unlock()
+			return nil, err
+		}
+		if e.now().Before(s.retryAt) || s.probing {
+			err := s.refusal(route)
+			b.mu.Unlock()
+			return nil, err
+		}
+		if providerPlayback(ctx) && ctx.Value(hedgeDialKey{}) == nil {
+			b.mu.Unlock()
+			return func() {}, nil
+		}
+		if s.requests < providerConnections {
+			s.requests++
+			b.mu.Unlock()
+			return func() {
+				b.mu.Lock()
+				s.requests--
+				b.signalLocked()
+				b.mu.Unlock()
+			}, nil
+		}
+		changed := b.changed
+		b.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		}
 	}
-	done, err := e.providerMedia.requests.acquire(ctx, route.key, urgent, stop)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.providerRefusal(route); err != nil {
-		done()
-		return nil, err
-	}
-	return done, nil
 }
 
 // UnreachableRelease reports when none of the configured delivery services

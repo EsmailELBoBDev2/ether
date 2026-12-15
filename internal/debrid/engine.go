@@ -1856,6 +1856,12 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 func (f *remoteFile) promoteDemand(fl *blockFlight) {
 	if fl.demand.CompareAndSwap(false, true) {
 		f.e.limit.wake()
+		budget := f.e.providerMedia
+		if budget != nil {
+			budget.mu.Lock()
+			budget.signalLocked()
+			budget.mu.Unlock()
+		}
 	}
 }
 
@@ -2997,9 +3003,6 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	// The gate keeps calling this after admission. Bind it to the
 	// admission context so relinking can replace ctx without racing it.
 	priorityFor := func(admissionCtx context.Context) func() bool {
-		if route, _ := admissionCtx.Value(providerMediaKey{}).(mediaRoute); route.key != "" {
-			return func() bool { return providerPlayback(admissionCtx) }
-		}
 		return func() bool { return gateUrgent(admissionCtx) }
 	}
 	var pluginDemand bool
@@ -3007,7 +3010,7 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 		var once sync.Once
 		release := func() { once.Do(func() { host(); <-slots }) }
 		c, stop := context.WithCancel(c)
-		done, err := e.admitProviderRequest(c, func() bool { return providerPlayback(c) }, stop)
+		done, err := e.admitProviderRequest(c)
 		if err != nil {
 			stop()
 			release()
@@ -4187,7 +4190,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 			parallel = 2
 		}
 	}
-	if !rampAt.IsZero() {
+	if !playbackReader(caller) && !rampAt.IsZero() {
 		parallel = min(parallel, 1+int(max(0, f.e.now().Sub(rampAt))/providerDialGap))
 	}
 	if adaptive {

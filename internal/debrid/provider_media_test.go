@@ -79,66 +79,30 @@ func TestProviderMediaRefusalStopsOtherEdgesAndProbesOnce(t *testing.T) {
 	}
 }
 
-func TestProviderPrefetchYieldsToPlayback(t *testing.T) {
+func TestProviderPlaybackBypassesSaturatedPrefetch(t *testing.T) {
 	e := &Engine{providerMedia: newProviderMediaBudget(), now: time.Now}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, providerMediaKey{}, mediaRoute{"test-service", "Test service"})
-	preempted := make(chan struct{}, providerConnections)
-	var held []func()
+	prefetch := context.WithValue(ctx, fetchModeKey{}, fetchPrefetch)
 	for range providerConnections {
-		release, err := e.admitProviderRequest(ctx, func() bool { return false }, func() { preempted <- struct{}{} })
+		release, err := e.admitProviderRequest(prefetch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		held = append(held, release)
+		defer release()
 	}
-	defer func() {
-		for _, release := range held {
-			release()
-		}
-	}()
-	prefetch := make(chan func(), 1)
-	go func() {
-		release, _ := e.admitProviderRequest(ctx, func() bool { return false }, nil)
-		prefetch <- release
-	}()
-	playback := make(chan func(), 1)
-	go func() {
-		playCtx := context.WithValue(ctx, fetchModeKey{}, fetchReadAhead)
-		release, _ := e.admitProviderRequest(playCtx, func() bool { return providerPlayback(playCtx) }, nil)
-		playback <- release
-	}()
-	select {
-	case <-preempted:
-	case <-ctx.Done():
-		t.Fatal("playback did not ask a background request to yield")
+
+	playback := context.WithValue(ctx, fetchModeKey{}, fetchReadAhead)
+	release, err := e.admitProviderRequest(playback)
+	if err != nil {
+		t.Fatalf("playing read-ahead waited for a background slot: %v", err)
 	}
-	// Release exactly one provider slot. The queued prefetch must wait
-	// until playback returns that slot.
-	held[0]()
-	held = held[1:]
-	select {
-	case release := <-playback:
-		if release == nil {
-			t.Fatal("playback never received the provider slot")
-		}
-		select {
-		case <-prefetch:
-			t.Fatal("prefetch used a slot while playback held it")
-		default:
-		}
-		release()
-	case <-ctx.Done():
-		t.Fatal("playback did not go first")
-	}
-	select {
-	case release := <-prefetch:
-		if release == nil {
-			t.Fatal("prefetch did not resume")
-		}
-		release()
-	case <-ctx.Done():
-		t.Fatal("prefetch did not resume")
+	release()
+
+	queued, stop := context.WithCancel(prefetch)
+	stop()
+	if _, err := e.admitProviderRequest(queued); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled prefetch: %v", err)
 	}
 }

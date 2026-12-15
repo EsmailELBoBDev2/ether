@@ -7,15 +7,14 @@ import (
 	"io/fs"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	smb2 "github.com/hirochachacha/go-smb2/v2"
-	"github.com/hirochachacha/go-smb2/v2/auth"
-	"github.com/hirochachacha/go-smb2/v2/x/protocol"
+	"github.com/hirochachacha/go-smb2"
 )
 
 type NAS struct{ Share, Username, Password string }
@@ -59,10 +58,14 @@ func parseSMB(value string) (smbAddress, error) {
 }
 
 type smbFiles struct {
-	address smbAddress
-	dialer  smb2.Dialer
+	address        smbAddress
+	user           string
+	password       string
+	domain         string
+	requireSigning bool
 
 	mu      sync.Mutex
+	conn    net.Conn
 	session *smb2.Session
 	share   *smb2.Share
 	retryAt time.Time
@@ -78,15 +81,21 @@ func newSMBFiles(nas NAS) (*smbFiles, error) {
 		return nil, err
 	}
 	user := nas.Username
-	var domain *string
+	var domain string
 	if d, u, ok := strings.Cut(user, "\\"); ok {
-		domain, user = &d, u
+		domain, user = d, u
 	}
-	return &smbFiles{address: address, dialer: smb2.Dialer{
-		Credentials:           auth.NTLMCredential{User: user, Password: nas.Password, Domain: domain},
-		TransportDialer:       smb2.TCPDialer{Port: address.port},
-		RequireMessageSigning: user != "" || nas.Password != "",
-	}}, nil
+	requireSigning := user != "" || nas.Password != ""
+	if user == "" && nas.Password == "" {
+		user = "Guest"
+	}
+	return &smbFiles{
+		address:        address,
+		user:           user,
+		password:       nas.Password,
+		domain:         domain,
+		requireSigning: requireSigning,
+	}, nil
 }
 
 func (s *smbFiles) unreachable() error {
@@ -94,42 +103,81 @@ func (s *smbFiles) unreachable() error {
 }
 
 func smbStatus(err error) uint32 {
-	var status *protocol.ResponseError
+	var status *smb2.ResponseError
 	if errors.As(err, &status) {
 		return status.Code
 	}
 	return 0
 }
 
-func (s *smbFiles) connect(ctx context.Context) (*smb2.Session, *smb2.Share, error) {
+func smbTimedOut(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ctxErr *smb2.ContextError
+	return errors.As(err, &ctxErr) && errors.Is(ctxErr.Err, context.DeadlineExceeded)
+}
+
+func smbIsContextErr(err error) bool {
+	var ctxErr *smb2.ContextError
+	return errors.As(err, &ctxErr)
+}
+
+func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.Share, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	session, err := s.dialer.Dial(ctx, s.address.host)
+	port := s.address.port
+	if port == 0 {
+		port = 445
+	}
+	tcpConn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(s.address.host, strconv.Itoa(port)))
 	if err != nil {
+		return nil, nil, nil, s.unreachable()
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = tcpConn.SetDeadline(deadline)
+	}
+	dialer := smb2.Dialer{
+		Negotiator: smb2.Negotiator{RequireMessageSigning: s.requireSigning},
+		Initiator: &smb2.NTLMInitiator{
+			User:     s.user,
+			Password: s.password,
+			Domain:   s.domain,
+		},
+	}
+	session, err := dialer.DialContext(ctx, tcpConn)
+	if err != nil {
+		_ = tcpConn.Close()
+		if errors.Is(err, os.ErrPermission) {
+			return nil, nil, nil, errNASLogin
+		}
 		switch smbStatus(err) {
 		case 0xc0000022, 0xc0000064, 0xc000006a, 0xc000006d, 0xc000006e, 0xc000006f, 0xc0000070, 0xc0000071, 0xc0000072, 0xc0000234:
-			return nil, nil, errNASLogin
+			return nil, nil, nil, errNASLogin
 		}
 		var network net.Error
-		var transport *protocol.TransportError
-		if ctx.Err() != nil || errors.As(err, &network) || errors.As(err, &transport) {
-			return nil, nil, s.unreachable()
+		var transport *smb2.TransportError
+		if ctx.Err() != nil || smbIsContextErr(err) || errors.As(err, &network) || errors.As(err, &transport) {
+			return nil, nil, nil, s.unreachable()
 		}
-		return nil, nil, errors.New("Ether couldn't sign in to the NAS. Check its file sharing settings.")
+		return nil, nil, nil, errors.New("Ether couldn't sign in to the NAS. Check its file sharing settings.")
 	}
-	share, err := session.Mount(ctx, s.address.share)
+	unc := fmt.Sprintf(`\\%s\%s`, s.address.host, s.address.share)
+	share, err := session.WithContext(ctx).Mount(unc)
 	if err == nil {
-		return session, share, nil
+		_ = tcpConn.SetDeadline(time.Time{})
+		return tcpConn, session, share, nil
 	}
-	_ = session.Abort()
+	_ = tcpConn.Close()
 	if smbStatus(err) == 0xc00000cc {
-		return nil, nil, errNASShare
+		return nil, nil, nil, errNASShare
 	}
-	var transport *protocol.TransportError
-	if ctx.Err() != nil || errors.As(err, &transport) {
-		return nil, nil, s.unreachable()
+	var network net.Error
+	var transport *smb2.TransportError
+	if ctx.Err() != nil || smbIsContextErr(err) || errors.As(err, &network) || errors.As(err, &transport) {
+		return nil, nil, nil, s.unreachable()
 	}
-	return nil, nil, errNASOpen
+	return nil, nil, nil, errNASOpen
 }
 
 func (s *smbFiles) connection(ctx context.Context) (*smb2.Share, error) {
@@ -154,13 +202,13 @@ func (s *smbFiles) connection(ctx context.Context) (*smb2.Share, error) {
 	s.dialing = true
 	s.mu.Unlock()
 
-	session, share, err := s.connect(ctx)
+	conn, session, share, err := s.connect(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dialing = false
 	if s.closed {
-		if session != nil {
-			_ = session.Abort()
+		if conn != nil {
+			_ = conn.Close()
 		}
 		return nil, fs.ErrClosed
 	}
@@ -169,7 +217,7 @@ func (s *smbFiles) connection(ctx context.Context) (*smb2.Share, error) {
 		s.retryAt, s.lastErr = time.Now().Add(s.backoff), err
 		return nil, err
 	}
-	s.session, s.share, s.backoff, s.lastErr = session, share, 0, nil
+	s.conn, s.session, s.share, s.backoff, s.lastErr = conn, session, share, 0, nil
 	return share, nil
 }
 
@@ -177,16 +225,18 @@ func (s *smbFiles) result(share *smb2.Share, err error) error {
 	if err == nil {
 		return nil
 	}
-	var transport *protocol.TransportError
+	var transport *smb2.TransportError
 	status := smbStatus(err)
-	if !errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &transport) &&
+	if !smbTimedOut(err) && !errors.As(err, &transport) &&
 		status != 0xc00000c9 && status != 0xc0000203 && status != 0xc000035c {
 		return err
 	}
 	s.mu.Lock()
 	if s.share == share {
-		_ = s.session.Abort()
-		s.session, s.share = nil, nil
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+		s.conn, s.session, s.share = nil, nil, nil
 		s.retryAt = time.Now().Add(time.Second)
 	}
 	s.mu.Unlock()
@@ -197,9 +247,9 @@ func (s *smbFiles) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
-	if s.session != nil {
-		_ = s.session.Abort()
-		s.session, s.share = nil, nil
+	if s.conn != nil {
+		_ = s.conn.Close()
+		s.conn, s.session, s.share = nil, nil, nil
 	}
 }
 
@@ -226,51 +276,52 @@ func smbOp[T any](ctx context.Context, s *smbFiles, op func(*smb2.Share) (T, err
 
 type smbFile struct {
 	*smb2.File
-	ctx   context.Context
 	share *smb2.Share
 	store *smbFiles
 }
 
 func (f smbFile) Read(b []byte) (int, error) {
-	n, err := f.File.Read(f.ctx, b)
+	n, err := f.File.Read(b)
 	return n, f.store.result(f.share, err)
 }
 func (f smbFile) Write(b []byte) (int, error) {
-	n, err := f.File.Write(f.ctx, b)
+	n, err := f.File.Write(b)
 	return n, f.store.result(f.share, err)
 }
 func (f smbFile) Stat() (fs.FileInfo, error) {
-	info, err := f.File.Stat(f.ctx)
+	info, err := f.File.Stat()
 	return info, f.store.result(f.share, err)
 }
-func (f smbFile) Sync() error { return f.store.result(f.share, f.File.Sync(f.ctx)) }
-func (f smbFile) Close() error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(f.ctx), 500*time.Millisecond)
-	defer cancel()
-	return f.store.result(f.share, f.File.Close(ctx))
-}
+func (f smbFile) Sync() error  { return f.store.result(f.share, f.File.Sync()) }
+func (f smbFile) Close() error { return f.store.result(f.share, f.File.Close()) }
 
 func (s *smbFiles) OpenFile(ctx context.Context, name string, flags int, mode fs.FileMode) (cacheFile, error) {
 	return smbOp(ctx, s, func(share *smb2.Share) (cacheFile, error) {
-		f, err := share.OpenFile(ctx, s.path(name), flags, mode)
+		f, err := share.WithContext(ctx).OpenFile(s.path(name), flags, mode)
 		if err != nil {
 			return nil, err
 		}
-		return smbFile{f, ctx, share, s}, nil
+		return smbFile{f, share, s}, nil
 	})
 }
 func (s *smbFiles) ReadFile(ctx context.Context, name string) ([]byte, error) {
-	return smbOp(ctx, s, func(share *smb2.Share) ([]byte, error) { return share.ReadFile(ctx, s.path(name)) })
+	return smbOp(ctx, s, func(share *smb2.Share) ([]byte, error) {
+		return share.WithContext(ctx).ReadFile(s.path(name))
+	})
 }
 func (s *smbFiles) Stat(ctx context.Context, name string) (fs.FileInfo, error) {
-	return smbOp(ctx, s, func(share *smb2.Share) (fs.FileInfo, error) { return share.Stat(ctx, s.path(name)) })
+	return smbOp(ctx, s, func(share *smb2.Share) (fs.FileInfo, error) {
+		return share.WithContext(ctx).Stat(s.path(name))
+	})
 }
 func (s *smbFiles) Lstat(ctx context.Context, name string) (fs.FileInfo, error) {
-	return smbOp(ctx, s, func(share *smb2.Share) (fs.FileInfo, error) { return share.Lstat(ctx, s.path(name)) })
+	return smbOp(ctx, s, func(share *smb2.Share) (fs.FileInfo, error) {
+		return share.WithContext(ctx).Lstat(s.path(name))
+	})
 }
 func (s *smbFiles) ReadDir(ctx context.Context, name string) ([]fs.DirEntry, error) {
 	return smbOp(ctx, s, func(share *smb2.Share) ([]fs.DirEntry, error) {
-		list, err := share.ReadDir(ctx, s.path(name))
+		list, err := share.WithContext(ctx).ReadDir(s.path(name))
 		if err != nil {
 			return nil, err
 		}
@@ -283,23 +334,28 @@ func (s *smbFiles) ReadDir(ctx context.Context, name string) ([]fs.DirEntry, err
 }
 func (s *smbFiles) MkdirAll(ctx context.Context, name string, mode fs.FileMode) error {
 	_, err := smbOp(ctx, s, func(share *smb2.Share) (struct{}, error) {
-		return struct{}{}, share.MkdirAll(ctx, s.path(name), mode)
+		return struct{}{}, share.WithContext(ctx).MkdirAll(s.path(name), mode)
 	})
 	return err
 }
 func (s *smbFiles) Remove(ctx context.Context, name string) error {
-	_, err := smbOp(ctx, s, func(share *smb2.Share) (struct{}, error) { return struct{}{}, share.Remove(ctx, s.path(name)) })
+	_, err := smbOp(ctx, s, func(share *smb2.Share) (struct{}, error) {
+		return struct{}{}, share.WithContext(ctx).Remove(s.path(name))
+	})
 	return err
 }
 
 func (s *smbFiles) diskUsage() (int64, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	info, err := smbOp(ctx, s, func(share *smb2.Share) (smb2.FileFsInfo, error) { return share.Statfs(ctx, s.path(".")) })
+	info, err := smbOp(ctx, s, func(share *smb2.Share) (smb2.FileFsInfo, error) {
+		return share.WithContext(ctx).Statfs(s.path("."))
+	})
 	if err != nil {
 		return 0, 0, err
 	}
-	return int64(info.TotalBlockCount() * info.FragmentSize()), int64(info.AvailableBlockCount() * info.FragmentSize()), nil
+	unit := info.BlockSize() * info.FragmentSize()
+	return int64(info.TotalBlockCount() * unit), int64(info.AvailableBlockCount() * unit), nil
 }
 
 // RecoverNAS initializes an offline pool after startup, then publishes it

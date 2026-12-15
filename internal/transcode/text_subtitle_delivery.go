@@ -38,7 +38,8 @@ func (s *Session) ServeTextSubtitlePlaylist(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	s.mu.Lock()
-	if (s.measuredMKV || s.liveInput && s.total == 0) && s.liveTarget == 0 {
+	if (s.measuredMKV || s.liveInput && s.total == 0) && s.liveTarget == 0 ||
+		s.measuredMKV && s.androidMeasuredStartup() && s.measuredMatroskaAwaitOpeningLocked() {
 		s.mu.Unlock()
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "subtitle timeline unavailable", http.StatusServiceUnavailable)

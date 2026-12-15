@@ -93,7 +93,7 @@ type ServiceDeps struct {
 	// VisibilityRows reads current policy facts plus requested facets without credits.
 	VisibilityRows         func(context.Context, []core.RatingKey, core.TitleFacts) (map[core.RatingKey]core.Title, error)
 	PlaylistVisibilityRows func(context.Context, []core.RatingKey, core.TitleFacts) (map[core.RatingKey]core.Title, error)
-	// ParentTitles resolves distinct parents using the same semantics as GetTitle.
+	// ParentTitles reads distinct parents for browse authorization from stored facts.
 	ParentTitles func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// CachedVirtualSeason resolves a viewer's already-computed episode layout.
 	CachedVirtualSeason func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
@@ -2930,7 +2930,18 @@ func (s *Service) userDataAllowedKeys(ctx context.Context, v *core.User, keys []
 					loaded = append(loaded, title)
 				}
 			}
-			permitted, err := s.allowTitles(ctx, v, loaded)
+			// Watch-state authorization runs while rendering browse pages.
+			// Read the series policy without triggering a season fill.
+			readParents := s.d.ParentTitles
+			if _, scoped := core.LibraryVisibilityScope(ctx); !scoped || readParents == nil {
+				readParents = s.d.CachedGetMany
+				if s.d.VisibilityRows != nil {
+					readParents = func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+						return s.d.VisibilityRows(ctx, keys, core.VisibilityFacts|s.d.Visibility.TitleFacts(v))
+					}
+				}
+			}
+			permitted, err := s.allowTitlesWithParents(ctx, v, loaded, readParents)
 			if err != nil {
 				return nil, err
 			}

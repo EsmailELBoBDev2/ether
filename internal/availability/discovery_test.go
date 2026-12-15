@@ -125,7 +125,8 @@ func TestNewEpisodeStaysGatedAfterItsAirDate(t *testing.T) {
 
 func TestGatedEpisodesKeepsOnlyAiredEpisodesWaitingForEvidence(t *testing.T) {
 	x := setup(t)
-	aired := core.Title{Key: core.EpisodeKey(7, 1, 10), Type: core.TypeEpisode, Released: x.now.Add(-48 * time.Hour)}
+	// Use yesterday's date-only air time, inside the first-run episode gate.
+	aired := core.Title{Key: core.EpisodeKey(7, 1, 10), Type: core.TypeEpisode, Released: x.now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)}
 	future := core.Title{Key: core.EpisodeKey(7, 1, 11), Type: core.TypeEpisode, Released: x.now.Add(48 * time.Hour)}
 	items := []core.Title{aired, future}
 	x.cat.titles[aired.Key] = aired

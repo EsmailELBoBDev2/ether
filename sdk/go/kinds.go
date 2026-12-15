@@ -727,11 +727,12 @@ func (r KindResolveRequest) HostRefused() []string {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
 }
 
 // StreamWaitPolicy opts a download ticket into holding the media response
@@ -1128,6 +1129,9 @@ func (c *Context) StreamURLWithOptions(itemRef string, opts StreamURLOptions) (s
 	}
 	if opts.Wait != nil {
 		return "", errors.New("stream url: host does not support preparation waits")
+	}
+	if opts.DeviceName != "" {
+		return "", errors.New("stream url: host does not support device names")
 	}
 	if opts.PartIndex != nil {
 		if ph, ok := c.Ether.(PartStreamHost); ok {
@@ -1666,4 +1670,30 @@ func encodeQuery(query map[string]string) string {
 		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(query[k]))
 	}
 	return strings.Join(parts, "&")
+}
+
+// FrontendPlaybackReport reports a client position in milliseconds on a
+// stream URL issued to the same viewer, adapter and item.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS int64  `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+}
+
+// ReportPlayback submits the client's timeline from an authenticated adapter request.
+func (c *Context) ReportPlayback(report FrontendPlaybackReport) error {
+	host, ok := c.Ether.(interface {
+		ReportPlayback(context.Context, FrontendPlaybackReport) error
+	})
+	if !ok {
+		return errors.New("playback reports are unavailable")
+	}
+	token := c.viewerToken()
+	if token == "" {
+		return errors.New("playback report needs an authenticated adapter request")
+	}
+	return host.ReportPlayback(WithViewerToken(c.Context, token), report)
 }

@@ -1666,7 +1666,17 @@ export interface KindResolveRequest {
 }
 
 /** Options for minting a scoped frontend adapter stream URL (#576, #661, #772). */
+export interface FrontendPlaybackReport {
+  streamUrl: string;
+  itemRef: string;
+  state: "playing" | "paused" | "stopped";
+  positionMs: number;
+  durationMs?: number;
+  deviceName?: string;
+}
+
 export interface StreamUrlOptions {
+  deviceName?: string;
   /** Try the remaining sources for this part if the named source fails. */
   fallback?: boolean;
   partIndex?: number;

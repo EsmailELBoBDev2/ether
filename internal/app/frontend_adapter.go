@@ -205,6 +205,7 @@ func (a *App) adapterStreamURLOptions(issuer *frontendadapter.TicketIssuer) func
 			Source:     opts.Source,
 			Fallback:   opts.Fallback,
 			Wait:       frontendadapter.DownloadWait(opts.Wait),
+			DeviceName: opts.DeviceName,
 		}
 		u, err := a.adapterTicketURL(issuer, grant)
 		if err != nil || !opts.Absolute {

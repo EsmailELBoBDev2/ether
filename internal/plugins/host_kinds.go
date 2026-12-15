@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
@@ -102,6 +103,7 @@ type KindBackends struct {
 	// §6.5). The backend re-checks item ownership and library visibility.
 	StreamURL        func(ctx context.Context, pluginID string, viewerID int64, itemRef string) (string, error)
 	StreamPartURL    func(ctx context.Context, pluginID string, viewerID int64, itemRef string, partIndex *int) (string, error)
+	ReportPlayback   func(ctx context.Context, pluginID string, viewerID int64, report FrontendPlaybackReport) error
 	StreamURLOptions func(ctx context.Context, pluginID string, viewerID int64, itemRef string, opts StreamURLOptions) (string, error)
 	// MediaProbe reads container metadata for a PlayableSource (#712).
 	MediaProbe func(ctx context.Context, pluginID string, src core.PlayableSource) (core.MediaProbeResult, error)
@@ -136,6 +138,7 @@ func (m *Manager) SetKindBackends(b KindBackends) {
 	m.deps.Backends.CachePartial = b.CachePartial
 	m.deps.Backends.StreamURL = b.StreamURL
 	m.deps.Backends.StreamPartURL = b.StreamPartURL
+	m.deps.Backends.ReportPlayback = b.ReportPlayback
 	m.deps.Backends.StreamURLOptions = b.StreamURLOptions
 	m.deps.Backends.MediaProbe = b.MediaProbe
 	m.mu.Unlock()
@@ -171,6 +174,7 @@ func (m *Manager) kindBackends() KindBackends {
 		CachePartial:               m.deps.Backends.CachePartial,
 		StreamURL:                  m.deps.Backends.StreamURL,
 		StreamPartURL:              m.deps.Backends.StreamPartURL,
+		ReportPlayback:             m.deps.Backends.ReportPlayback,
 		StreamURLOptions:           m.deps.Backends.StreamURLOptions,
 		MediaProbe:                 m.deps.Backends.MediaProbe,
 	}
@@ -1466,11 +1470,15 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 	if err := validateStreamSourceID(opts.Source); err != nil {
 		return "", err
 	}
+	if err := validatePlaybackDeviceName(opts.DeviceName); err != nil {
+		return "", err
+	}
+	opts.DeviceName = strings.TrimSpace(opts.DeviceName)
 	backends := h.m.kindBackends()
 	if backends.StreamURLOptions != nil {
 		return backends.StreamURLOptions(ctx, h.plugin, viewerID, itemRef, opts)
 	}
-	if opts.Source != "" || opts.Absolute || opts.Wait != nil {
+	if opts.Source != "" || opts.Absolute || opts.Wait != nil || opts.DeviceName != "" {
 		return "", ErrUnavailable
 	}
 	if backends.StreamPartURL != nil {
@@ -1488,6 +1496,40 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 		sep = "&"
 	}
 	return u + sep + "part=" + strconv.Itoa(*opts.PartIndex), nil
+}
+
+func validatePlaybackDeviceName(name string) error {
+	if len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) {
+		return &ValidationError{Fields: []FieldError{{Field: "deviceName", Message: "Use a device name of up to 256 bytes without control characters"}}}
+	}
+	return nil
+}
+
+func (h *host) ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error {
+	rec, _, err := h.record(ctx)
+	if err != nil {
+		return err
+	}
+	viewer, ok := ViewerFromContext(ctx)
+	if !ok || viewer <= 0 || !isFrontendAdapterRoute(callPathFromContext(ctx)) || !rec.Manifest.HasCapability(CapFrontendAdapter) {
+		h.noteDenied(string(CapFrontendAdapter))
+		return ErrPermissionDenied
+	}
+	const maxMS = (1<<63 - 1) / int64(time.Millisecond)
+	if report.PositionMS == nil || *report.PositionMS < 0 || *report.PositionMS > maxMS ||
+		report.DurationMS < 0 || report.DurationMS > maxMS || report.StreamURL == "" || len(report.StreamURL) > 8192 ||
+		strings.TrimSpace(report.ItemRef) == "" || (report.State != "playing" && report.State != "paused" && report.State != "stopped") {
+		return &ValidationError{Fields: []FieldError{{Field: "report", Message: "Provide a stream URL, item, playback state and position in milliseconds"}}}
+	}
+	if err := validatePlaybackDeviceName(report.DeviceName); err != nil {
+		return err
+	}
+	report.DeviceName = strings.TrimSpace(report.DeviceName)
+	backend := h.m.kindBackends().ReportPlayback
+	if backend == nil {
+		return ErrUnavailable
+	}
+	return backend(ctx, h.plugin, viewer, report)
 }
 
 func validateBlobRef(blobRef string) error {

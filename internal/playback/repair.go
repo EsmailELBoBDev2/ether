@@ -41,11 +41,11 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 	m.mu.Unlock()
 	watching := viewingSession(sessions)
 	if state == "stopped" {
-		m.applyPlaybackProgress(sessions, watching, position, state, false)
+		m.applyPlaybackProgress(sessions, watching, position, state, false, nil)
 	} else if watching != nil {
 		// An item report has no source identity. Give it to the current
 		// delivery only, so an older release or a plan cannot inherit its lease.
-		m.applyPlaybackProgress([]*session{watching}, watching, position, state, false)
+		m.applyPlaybackProgress([]*session{watching}, watching, position, state, false, nil)
 	}
 }
 
@@ -53,7 +53,7 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 // The item-level fallback is for clients without a session binding.
 func (m *Manager) PlaybackSessionProgress(id string, position time.Duration, state string) {
 	if s := m.lookup(id); s != nil {
-		m.applyPlaybackProgress([]*session{s}, s, position, state, false)
+		m.applyPlaybackProgress([]*session{s}, s, position, state, false, nil)
 	}
 }
 
@@ -61,11 +61,11 @@ func (m *Manager) PlaybackSessionProgress(id string, position time.Duration, sta
 // the bound source, including when its playhead is still at zero.
 func (m *Manager) JellyfinSessionProgress(id string, position time.Duration, state string, started bool) {
 	if s := m.lookup(id); s != nil {
-		m.applyPlaybackProgress([]*session{s}, s, position, state, started)
+		m.applyPlaybackProgress([]*session{s}, s, position, state, started, nil)
 	}
 }
 
-func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, position time.Duration, state string, started bool) {
+func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, position time.Duration, state string, started bool, adapter *adapterTimelineReport) {
 	now := m.now()
 	for _, s := range sessions {
 		s.mu.Lock()
@@ -82,13 +82,31 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 		if s.caps.Protocol == "jellyfin" && state == "stopped" && position == 0 {
 			newPos = prevPos // a bare stop carries no playhead
 		}
-		if !s.caps.NoPlaybackTelemetry {
+		if adapter != nil {
+			s.adapterReported = true
+			if adapter.deviceName != "" {
+				s.adapterDeviceName = adapter.deviceName
+			}
+			if adapter.duration > 0 {
+				s.adapterDuration = adapter.duration
+			}
+			// A positive position also lets a first pause/stop establish that
+			// playback happened. No elapsed viewing time is inferred from it.
+			if newPos > 0 && s.exp.pictureAt.IsZero() && state != "playing" {
+				s.exp.pictureAt, s.exp.failure = now, ""
+			}
+		}
+		if !s.caps.NoPlaybackTelemetry || s.adapterReported {
 			if s.caps.Protocol == "jellyfin" {
 				s.exp.observeJellyfinStart(now, newPos, state, started, s.mediaBytes.Load() > 0, prevState == "playing")
 			}
 			s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", newPos, state)
 		}
+		watchedBefore := s.viewing.watched
 		s.observeViewing(now, newPos, state, s == watching)
+		if adapter != nil && s.viewing.watched > watchedBefore {
+			s.viewing.reached = max(s.viewing.reached, newPos)
+		}
 		m.confirmRedirect(s, newPos, state, now)
 		s.viewerPosition = newPos
 		s.viewerAt = now
@@ -118,7 +136,7 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 		m.observeProgressDomainEvents(s, prevState, prevPausedAt, prevPos, prevProgressAt, state, newPos, now)
 		m.noteTimelineStall(s, now)
 		m.observeTimelineStall(s, now, nil, playbackSpeedEvidence{})
-		if stateChanged {
+		if stateChanged || adapter != nil {
 			m.emitEvent("progress", s, nil)
 		}
 		m.startSubtitleCheck(s)

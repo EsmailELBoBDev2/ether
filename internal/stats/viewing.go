@@ -2,6 +2,7 @@ package stats
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"

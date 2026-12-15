@@ -3,11 +3,15 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
 )
 
@@ -45,4 +49,46 @@ func (a *App) trackRawAdapterTicket(ctx context.Context, viewer *core.Viewer, gr
 		Bytes: write, Close: done,
 		Live: func() bool { return a.playback.HasLiveSessionWithClientPrefix(prefix) },
 	}
+}
+
+func (a *App) reportAdapterPlayback(ctx context.Context, pluginID string, viewerID int64, report plugins.FrontendPlaybackReport) error {
+	if a.playback == nil || a.state == nil || a.pluginsRT == nil || a.pluginsRT.adapterTickets == nil {
+		return plugins.ErrUnavailable
+	}
+	u, err := url.Parse(report.StreamURL)
+	if err != nil {
+		return plugins.ErrNotFound
+	}
+	_, token, ok := strings.Cut(u.Path, frontendadapter.AdapterMediaPath)
+	if !ok {
+		_, token, ok = strings.Cut(u.Path, frontendadapter.KindMediaPath)
+	}
+	adapterKey, active := plugins.AdapterKeyFromContext(ctx)
+	if !ok || !active || strings.Contains(token, "/") {
+		return plugins.ErrNotFound
+	}
+	grant, err := a.pluginsRT.adapterTickets.Redeem(token)
+	if err != nil || grant.ViewerID != viewerID || grant.Adapter != pluginID || grant.AdapterKey != adapterKey {
+		return plugins.ErrNotFound
+	}
+	ref, item, _, err := a.adapterItemAccess(ctx, pluginID, viewerID, report.ItemRef, grant.PartIndex)
+	if errors.Is(err, core.ErrNotFound) {
+		return plugins.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if ref.String() != grant.ItemID {
+		return plugins.ErrNotFound
+	}
+	pos := time.Duration(*report.PositionMS) * time.Millisecond
+	duration := time.Duration(report.DurationMS) * time.Millisecond
+	ps, err := a.playback.ReportAdapterTicketProgress(viewerID, item.Key, core.Protocol("plugin:"+pluginID), frontendadapter.TicketPlaybackClientPrefix(token), pos, duration, report.State, report.DeviceName)
+	if errors.Is(err, core.ErrNotFound) {
+		return plugins.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return a.state.Progress(frontend.WithTimelineStatus(ctx, report.State), viewerID, item.Key, pos, ps.Info.Duration, report.State)
 }

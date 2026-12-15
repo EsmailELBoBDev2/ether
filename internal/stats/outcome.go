@@ -12,7 +12,7 @@ import (
 const (
 	confirmedDelivery = "(pictured=1 OR bytes>0)"
 	advancedPlayback  = "(watched_ms>0 OR completed=1)"
-	adapterDelivery   = "(client_protocol LIKE 'plugin:%' AND bytes>0)"
+	adapterDelivery   = "(substr(client_protocol,1,7)='plugin:' AND bytes>0)"
 	failedStart       = "(start_failed=1 AND pictured=0 AND NOT " + adapterDelivery + ")"
 	summaryPlayFilter = "(attempt_ms IS NULL AND NOT " + failedStart + " AND (" + confirmedDelivery + " OR " + advancedPlayback + "))"
 

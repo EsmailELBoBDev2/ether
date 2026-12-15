@@ -653,7 +653,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 					dec := json.NewDecoder(bytes.NewReader(rawArg))
 					dec.DisallowUnknownFields()
 					if err := dec.Decode(&opts); err != nil {
-						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL options must be { partIndex?, source?, fallback?, absolute?, wait? }"}
+						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL options must be { partIndex?, source?, fallback?, absolute?, wait?, deviceName? }"}
 					}
 					if opts.PartIndex != nil && *opts.PartIndex < 0 {
 						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL partIndex must be a non-negative integer"}
@@ -678,6 +678,12 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, mapHostError(err)
 		}
 		return result(map[string]any{"url": u}, nil)
+	case "frontend.reportPlayback":
+		var report FrontendPlaybackReport
+		if len(args) != 1 || json.Unmarshal(args[0], &report) != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: "Provide a playback report"}
+		}
+		return result(struct{}{}, b.h.ReportPlayback(ctx, report))
 	case "sources.resolve":
 		var q core.SourceQuery
 		if len(args) > 0 {

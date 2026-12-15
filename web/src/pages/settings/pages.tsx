@@ -162,6 +162,7 @@ const MAINTENANCE_TABS = localized(
 );
 
 function UpdatesTab() {
+  const clustered = useClustered();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [savedRevision, setSavedRevision] = useState(0);
   const [params, setParams] = useSearchParams();
@@ -194,28 +195,46 @@ function UpdatesTab() {
       }))
     : S.UPDATES;
   return (
-    <ConfigSection
-      configKey="updates"
-      endpoint="updates"
-      groups={groups}
-      label={t("Updates")}
-      onSaved={() => setSavedRevision((revision) => revision + 1)}
-      fieldHelp={(field, _response, draft) =>
-        field.key === "autoUpdate" && draft.channel === "beta"
-          ? t("Beta updates can install at any time, once nobody is watching.")
-          : "help" in field
-            ? field.help
-            : undefined
-      }
-      before={() => (
-        <UpdatesStatus
-          savedRevision={savedRevision}
-          onStatus={setStatus}
-          openAvailableNotes={openAvailableNotes}
-          onCloseAvailableNotes={closeAvailableNotes}
-        />
-      )}
-    />
+    <>
+      <ConfigSection
+        configKey="updates"
+        endpoint="updates"
+        groups={groups}
+        label={t("Updates")}
+        onSaved={() => setSavedRevision((revision) => revision + 1)}
+        fieldHelp={(field, _response, draft) =>
+          field.key === "autoUpdate" && draft.channel === "beta"
+            ? t("Beta updates can install at any time, once nobody is watching.")
+            : "help" in field
+              ? field.help
+              : undefined
+        }
+        before={() => (
+          <UpdatesStatus
+            savedRevision={savedRevision}
+            onStatus={setStatus}
+            openAvailableNotes={openAvailableNotes}
+            onCloseAvailableNotes={closeAvailableNotes}
+          />
+        )}
+      />
+      {clustered ? (
+        <>
+          <ConfigSection
+            configKey="updates"
+            endpoint="updates"
+            groups={S.CLUSTER_UPDATES}
+            label={t("Rolling updates")}
+          />
+          <ConfigSection
+            configKey="database"
+            endpoint="database"
+            groups={S.CLUSTER_DATABASE_UPDATES}
+            label={t("Database migrations")}
+          />
+        </>
+      ) : null}
+    </>
   );
 }
 

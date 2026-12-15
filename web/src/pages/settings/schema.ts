@@ -933,7 +933,8 @@ export const UPDATES: FieldGroup[] = localized(() => [
 
 export const CLUSTER_UPDATES: FieldGroup[] = localized(() => [
   {
-    title: t("Cluster updates"),
+    id: "rollingUpdates",
+    title: t("Rolling updates"),
     fields: [
       {
         key: "maxDrain",
@@ -941,6 +942,23 @@ export const CLUSTER_UPDATES: FieldGroup[] = localized(() => [
         kind: "duration",
         help: t(
           "Leave this blank to let each node wait up to 30 minutes for playback to finish before updating.",
+        ),
+      },
+    ],
+  },
+]);
+
+export const CLUSTER_DATABASE_UPDATES: FieldGroup[] = localized(() => [
+  {
+    id: "databaseMigrations",
+    title: t("Database migrations"),
+    fields: [
+      {
+        key: "deferMigrations",
+        label: t("Wait for older nodes before migrating"),
+        kind: "bool",
+        help: t(
+          "Hold database schema updates until every online node is running the same release. Useful during rolling updates.",
         ),
       },
     ],

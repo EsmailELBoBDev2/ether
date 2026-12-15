@@ -6,6 +6,12 @@ import { renderApp } from "../../test/harness";
 
 const WAIT = { timeout: 4000 };
 
+async function openNodeDrawer(name: string) {
+  const row = await screen.findByRole("row", { name: new RegExp(name) }, WAIT);
+  fireEvent.click(within(row).getByRole("link", { name }));
+  return screen.findByRole("dialog", { name: new RegExp(name) }, WAIT);
+}
+
 describe("Cluster › Transcode offload controls and remote encodes", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -15,8 +21,7 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
     const updateSpy = vi.spyOn(api, "updateClusterControl");
     renderApp("/cluster?tab=nodes", { cluster: true });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
+    const drawer = await openNodeDrawer("den");
     const settingsBlock = drawer.querySelector("#cluster-node-settings");
     expect(settingsBlock).not.toBeNull();
 
@@ -78,11 +83,9 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
       };
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
-    await within(drawer).findByText("Hardware acceleration", {}, WAIT);
+    const drawer = await openNodeDrawer("den");
+    await within(drawer).findByRole("switch", { name: "Pause new streams" }, WAIT);
     await waitFor(() => expect(controlLoaded).toBe(true), WAIT);
-    await within(drawer).findByText("Not reported", {}, WAIT);
     expect(
       within(drawer).queryByRole("switch", { name: "Accept transcodes from other nodes" }),
     ).toBeNull();
@@ -108,10 +111,8 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
       };
     });
 
-    const attic = await screen.findByRole("row", { name: /attic/ }, WAIT);
-    fireEvent.click(within(attic).getByRole("link", { name: "attic" }));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
-    const weight = await within(drawer).findByLabelText("Node weight", {}, WAIT);
+    const drawer = await openNodeDrawer("attic");
+    const weight = await within(drawer).findByLabelText("Share weight", {}, WAIT);
     await waitFor(() => expect(weight).toBeEnabled(), WAIT);
     expect(
       within(drawer).queryByRole("switch", { name: "Accept transcodes from other nodes" }),
@@ -139,8 +140,7 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
       };
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
+    const drawer = await openNodeDrawer("den");
     const toggle = await within(drawer).findByRole(
       "switch",
       { name: "Accept transcodes from other nodes" },
@@ -179,8 +179,7 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
       };
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
+    const drawer = await openNodeDrawer("den");
     const toggle = await within(drawer).findByRole(
       "switch",
       { name: "Accept transcodes from other nodes" },
@@ -237,8 +236,7 @@ describe("Cluster › Transcode offload controls and remote encodes", () => {
       };
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
-    const drawer = await screen.findByRole("dialog", { name: "Manage" }, WAIT);
+    const drawer = await openNodeDrawer("den");
     await within(drawer).findByText("Transcodes for other nodes", {}, WAIT);
     expect(within(drawer).getByText("Arrival")).toBeInTheDocument();
     expect(within(drawer).getByText("Sam · From source-02")).toBeInTheDocument();

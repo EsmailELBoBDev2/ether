@@ -95,6 +95,13 @@ func Generate(ctx context.Context, db *sql.DB, s Scale, now time.Time) error {
 // triggers stay on, they cost little.
 var fixtureTriggerTables = []string{"catalog_titles", "catalog_genres", "catalog_countries", "catalog_credits", "catalog_person_names", "catalog_keywords", "catalog_alt_titles", "catalog_studios", "catalog_studio_names", "catalog_collections", "catalog_franchises", "catalog_home_release"}
 
+// Network presence and section revisions count changes as they happen.
+// Keep their triggers and the show-date updates that advance section revisions.
+func keepFixtureTrigger(name string) bool {
+	return strings.HasPrefix(name, "a_network_") || strings.HasPrefix(name, "network_") ||
+		strings.HasPrefix(name, "section_hubs_") || strings.HasPrefix(name, "catalog_show_added_")
+}
+
 // generate is Generate; live keeps every trigger on instead, as production
 // writes, so a test can prove the rebuild matches it.
 func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool) error {
@@ -107,7 +114,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 	restore, reindex := func() error { return nil }, func() error { return nil }
 	if !live {
 		var err error
-		if restore, err = suspendTriggers(ctx, db, fixtureTriggerTables...); err != nil {
+		if restore, err = suspendSelectedTriggers(ctx, db, "tbl_name", fixtureTriggerTables, keepFixtureTrigger); err != nil {
 			return err
 		}
 		// A bulk load: the secondary indexes are set aside and built once
@@ -153,10 +160,15 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 // suspended triggers keep; TestGenerateMatchesLiveTriggers proves the
 // result is what the triggers write.
 func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time) error {
-	// A series' date added: its latest aired episode, else its premiere
-	// (catalog 28).
-	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles AS t SET show_added_ts=x.ts FROM (SELECT s.key, COALESCE(a.ts, CASE WHEN s.released_ts<>0 THEN s.released_ts ELSE 0 END) AS ts FROM catalog_titles s LEFT JOIN (SELECT show_key, MAX(released_ts) AS ts FROM catalog_titles WHERE type='episode' AND release_known=1 AND released_ts<=? GROUP BY show_key) AS a ON a.show_key=s.key WHERE s.type='show') AS x WHERE t.key=x.key`, now.Unix()); err != nil {
-		return fmt.Errorf("rebuild show dates: %w", err)
+	// The live trigger uses SQLite's clock. Apply the fixture's requested
+	// cutoff when it gives a different date.
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles AS t SET show_added_ts=x.ts
+		FROM (SELECT s.key, COALESCE(a.ts, s.released_ts) AS ts FROM catalog_titles s
+			LEFT JOIN (SELECT show_key, MAX(released_ts) AS ts FROM catalog_titles
+				WHERE type='episode' AND release_known=1 AND released_ts<=? GROUP BY show_key) AS a ON a.show_key=s.key
+			WHERE s.type='show') AS x
+		WHERE t.key=x.key AND t.show_added_ts IS NOT x.ts`, now.Unix()); err != nil {
+		return fmt.Errorf("apply fixture cutoff to show dates: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		return err
@@ -213,13 +225,14 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time) error {
 
 // setAsideIndexes drops the explicit indexes on tables (primary keys and
 // unique constraints stay) and returns a function that recreates them.
+// Keep catalog_titles_show for the live show-date triggers' episode lookup.
 func setAsideIndexes(ctx context.Context, db *sql.DB, tables ...string) (func() error, error) {
 	in := strings.TrimSuffix(strings.Repeat("?,", len(tables)), ",")
 	args := make([]any, len(tables))
 	for i, t := range tables {
 		args[i] = t
 	}
-	rows, err := db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL AND tbl_name IN (`+in+`)`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL AND name<>'catalog_titles_show' AND tbl_name IN (`+in+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -257,8 +270,12 @@ func suspendTriggers(ctx context.Context, db *sql.DB, tables ...string) (func() 
 	return suspendMatchingTriggers(ctx, db, "tbl_name", tables)
 }
 
-// Selector is a column of sqlite_master chosen by the fixture writer.
 func suspendMatchingTriggers(ctx context.Context, db *sql.DB, selector string, values []string) (func() error, error) {
+	return suspendSelectedTriggers(ctx, db, selector, values, nil)
+}
+
+// Selector is a column of sqlite_master chosen by the fixture writer.
+func suspendSelectedTriggers(ctx context.Context, db *sql.DB, selector string, values []string, keep func(string) bool) (func() error, error) {
 	in := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
 	args := make([]any, len(values))
 	for i, value := range values {
@@ -274,6 +291,9 @@ func suspendMatchingTriggers(ctx context.Context, db *sql.DB, selector string, v
 		if err := rows.Scan(&name, &def); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if keep != nil && keep(name) {
+			continue
 		}
 		names, defs = append(names, name), append(defs, def)
 	}

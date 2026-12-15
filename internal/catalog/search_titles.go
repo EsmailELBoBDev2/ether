@@ -235,7 +235,7 @@ func (c *Catalog) searchIndex(ctx context.Context, wait bool) *titleIndex {
 	case <-timer.C:
 	case <-ctx.Done():
 	}
-	return st.ix.Load()
+	return c.searchIx.ix.Load()
 }
 
 // searchIndexBuilding reports whether an index build is running.

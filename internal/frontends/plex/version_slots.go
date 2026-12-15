@@ -235,6 +235,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
+		catalogueDetail := streams && !batchDetail && pr.catalogueDetailKey == t.Key && v.Auto
+		firstPlaceholderIndex := -1
+		if catalogueDetail {
+			v.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, v.Info, v.Release.Info)
+		}
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.DisplayBitrateKbps(t.Runtime)}
 		} else if htmlTV {
@@ -283,13 +288,19 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 			}
 		}
-		if streams && !listedChoice {
-			facts := s.withCachedSidecars(ctx, pr.User, t, v.Info, &v.Release)
+		if !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
+			facts := v.Info
+			if streams {
+				facts = s.withCachedSidecars(ctx, pr.User, t, facts, &v.Release)
+			}
 			var active *frontend.PlaySession
 			if id == infoTarget || probedAuto {
 				active = ps
 			}
 			slotSelection := stored
+			if !streams {
+				slotSelection = s.selections.get(pr.User.ID, int64(t.Key))
+			}
 			if active == nil && !slotSelection.audioSet {
 				selector := v.ID
 				if v.Auto && sameRelease {
@@ -298,7 +309,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				slotSelection = languageVersionSelection(slotSelection, facts, selector)
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
-			m.Part[0].Stream = s.issuedStreams(t.Key, streamIK, m.ID, facts, sel, pr.User, pr)
+			ik := streamIK
+			if !streams {
+				ik = playIdentityKey{}
+			}
+			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, catalogueDetail, firstPlaceholderIndex)
 			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
 		}
 		if id == selected {

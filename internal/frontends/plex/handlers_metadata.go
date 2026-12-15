@@ -414,6 +414,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			s.revealDetail(pr, t)
 			// renderTitles uses verified cached GUIDs and queues missing identities.
 			// Remote identity enrichment must not hold detail or Play requests.
+			pr.catalogueDetailKey = t.Key
 			pr.versionItemKey = t.Key
 			if metadataOptionOn(q.Get("checkFiles")) || metadataOptionOn(q.Get("asyncCheckFiles")) || metadataOptionOn(q.Get("checkFileAvailability")) {
 				pr.versionFlowKey = t.Key

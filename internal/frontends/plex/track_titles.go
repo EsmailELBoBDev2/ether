@@ -136,11 +136,19 @@ func codecInPlainTitle(product string) bool {
 	}
 	return false
 }
-func projectStreamTitles(out []model.Stream, src []int, info frontend.MediaInfo, pr *Request) {
+func projectStreamTitles(out []model.Stream, src []int, info frontend.MediaInfo, pr *Request, anonymousAudio bool) {
 	for i := range out {
 		st := info.Streams[src[i]]
+		if anonymousAudio && st.Type == "audio" {
+			st.Language, st.ImplicitLanguage, st.Title = "", "", ""
+		}
 		st.Language = cmp.Or(st.Language, st.ImplicitLanguage)
 		out[i].Language = trackLanguage(st.Language, pr.Language)
+		if info.Estimated && st.Title == "" && st.Codec == "" && (st.Type == "audio" && st.Language == "" || st.Type == "video" && st.Height == 0) {
+			out[i].DisplayTitle = trackWords(pr.Language)[0]
+			out[i].ExtendedDisplayTitle = out[i].DisplayTitle
+			continue
+		}
 		out[i].ExtendedDisplayTitle = composeTrackTitle(st, pr.Language, true)
 		out[i].DisplayTitle = untitledTrack(st, pr.Language, st.Type == "audio")
 		if st.Type != "audio" && codecInPlainTitle(pr.Product) {

@@ -104,22 +104,21 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 	startPR := mergeSessionProfile(pr, priorEntry)
 	entry, ok := s.transcodes.get(p.sessionID)
 	var ps *frontend.PlaySession
-	var probed *frontend.MediaInfo
 	if ok && entry.key == p.key && entry.userID == pr.User.ID {
 		ps, ok = s.playback().Session(entry.playID)
 		if ok && ps != nil {
 			if !entry.matchesSource(ps) {
 				ok = false
 			} else if olderStreamList(entry.info, ps.Info) {
-				if entry.started {
-					// The source finished probing after this start's encoder began.
-					// A repeat start (a Cast receiver reopens the stream) must not
-					// rebuild that encoder, so the request is compared with the
-					// stream list it was made against, and the better one is
-					// adopted below once the settings match.
-					probed = &ps.Info
-				} else {
-					ok = false
+				ok = false
+				if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset {
+					existing, live := s.plexHLSSession(p.sessionID)
+					if _, progressive := existing.(frontend.HTTPSession); live && progressive {
+						// Keep the stream list and sidecars used by this encoder.
+						// A seek or settings change prepares against the full probe.
+						ps = sessionWithPreparedInfo(ps, entry.info)
+						ok = true
+					}
 				}
 			} else {
 				ps = sessionWithInfo(ps, entry.info)
@@ -138,9 +137,6 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		entry, _ = s.transcodes.get(p.sessionID)
 	} else {
-		if probed != nil {
-			entry.info = *probed
-		}
 		dec, err := s.publishBrokerPlayback(ctx, startPR, replayPlay(p, entry), ps)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return

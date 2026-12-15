@@ -3,6 +3,8 @@ package segcache
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -186,7 +188,9 @@ func TestOpenNASOfflineFallback(t *testing.T) {
 	if c.NASDiskUsage() == nil {
 		t.Fatal("expected NASDiskUsage() != nil for SMB NAS cache")
 	}
-	if got := c.MediaPoolID(); got != "local:"+localDir {
-		t.Fatalf("MediaPoolID() = %q, want %q", got, "local:"+localDir)
+	wantSum := sha256.Sum256([]byte("local:" + localDir))
+	wantPoolID := hex.EncodeToString(wantSum[:])
+	if got := c.MediaPoolID(); got != wantPoolID {
+		t.Fatalf("MediaPoolID() = %q, want %q", got, wantPoolID)
 	}
 }

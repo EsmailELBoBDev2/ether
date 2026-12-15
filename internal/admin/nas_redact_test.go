@@ -52,9 +52,31 @@ func TestValidateConfigAllowsNASShareWithoutDir(t *testing.T) {
 	p.NASShare = "smb://nas.local/media/cache"
 	cfg.SetCachePolicy(p)
 
-	for _, e := range admin.ValidateConfig(cfg) {
+	if errs := admin.ValidateConfig(cfg); len(errs) != 0 {
+		t.Fatalf("unexpected validation errors when nasShare is set without dir: %+v", errs)
+	}
+
+	// Env/config-only NAS setup where Cache.Dir is blank and SharedCache is unset.
+	envOnly := config.Defaults(t.TempDir())
+	envOnly.Cache.Storage = "shared"
+	envOnly.Cache.Dir = ""
+	envOnly.Cache.NASShare = "smb://nas.local/media/cache"
+	envOnly.SharedCache = nil
+	if errs := admin.ValidateConfig(envOnly); len(errs) != 0 {
+		t.Fatalf("unexpected validation errors for env/config-only NAS setup: %+v", errs)
+	}
+
+	// Without a NAS share, an empty cache dir must still be rejected.
+	noNAS := config.Defaults(t.TempDir())
+	noNAS.Cache.Storage = "local"
+	noNAS.Cache.Dir = ""
+	var sawDirErr bool
+	for _, e := range admin.ValidateConfig(noNAS) {
 		if e.Field == "cache.dir" {
-			t.Fatalf("unexpected cache.dir validation error when nasShare is set: %+v", e)
+			sawDirErr = true
 		}
+	}
+	if !sawDirErr {
+		t.Fatal("expected cache.dir validation error when dir and nasShare are both empty")
 	}
 }

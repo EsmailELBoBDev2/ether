@@ -931,7 +931,7 @@ func (v *validator) cache(section string, c config.Cache) {
 	if c.Storage != "" && c.Storage != "local" && c.Storage != "shared" {
 		v.add(section+".storage", "must be local or shared")
 	}
-	if c.Storage == "shared" && c.NASShare == "" && (!filepath.IsAbs(c.Dir) || strings.Contains(c.Dir, "://")) {
+	if c.Storage == "shared" && strings.TrimSpace(c.NASShare) == "" && (!filepath.IsAbs(c.Dir) || strings.Contains(c.Dir, "://")) {
 		v.add(section+".dir", "use an absolute path to an already mounted NAS directory")
 	}
 
@@ -1006,7 +1006,7 @@ func (v *validator) cache(section string, c config.Cache) {
 	if c.InProgressPinMaxAge.D() < 0 {
 		v.add(section+".inProgressPinMaxAge", "must not be negative")
 	}
-	if strings.TrimSpace(c.Dir) == "" {
+	if strings.TrimSpace(c.Dir) == "" && (c.Storage == "local" || strings.TrimSpace(c.NASShare) == "") {
 		v.add(section+".dir", "is required")
 	}
 	if c.MemoryBytes < 0 {

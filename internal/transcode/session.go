@@ -61,6 +61,7 @@ type Session struct {
 	adaptiveOpeningWarmSeq  int
 	failedRungRoutes        map[int]map[hardwareRoute]bool
 	failedRungs             map[int]bool
+	ladderSpeeds            map[int]float64
 	coldSourceOpening       bool
 	adaptiveUnavailable     string
 	sdrFallback             string // quality rung an HDR master lists as its SDR alternative

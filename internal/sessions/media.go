@@ -1931,7 +1931,11 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 				http.NotFound(w, r)
 				return
 			}
-			rungs = frontend.AdaptiveRungsAtOrBelow(rungs, cap)
+			if capped, ok := hs.(interface{ AdaptiveRungsWithin(int) []core.HLSRung }); ok {
+				rungs = frontend.AdaptiveRungsAtOrBelow(capped.AdaptiveRungsWithin(cap), cap)
+			} else {
+				rungs = frontend.AdaptiveRungsAtOrBelow(rungs, cap)
+			}
 			if len(rungs) == 0 {
 				http.Error(w, "no playable rendition", http.StatusServiceUnavailable)
 				return

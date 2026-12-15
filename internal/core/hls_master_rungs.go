@@ -30,7 +30,7 @@ func HLSMasterRungs(hs HLSSession) []HLSRung {
 			switchable = append(switchable, r)
 		}
 	}
-	return switchable
+	return OneEncodePerResolution(switchable)
 }
 
 func hlsRungCodecParts(r HLSRung) (video, audio string) {
@@ -40,4 +40,26 @@ func hlsRungCodecParts(r HLSRung) (video, audio string) {
 		video = r.Codec
 	}
 	return video, audio
+}
+
+// OneEncodePerResolution selects the highest bitrate among eligible encodes
+// for each picture size. Source copy retains its own variant.
+func OneEncodePerResolution(rungs []HLSRung) []HLSRung {
+	best := make(map[[2]int]int)
+	for i, r := range rungs {
+		if r.VideoCopy {
+			continue
+		}
+		size := [2]int{r.Width, r.Height}
+		if previous, ok := best[size]; !ok || r.Bandwidth > rungs[previous].Bandwidth {
+			best[size] = i
+		}
+	}
+	out := make([]HLSRung, 0, len(rungs))
+	for i, r := range rungs {
+		if r.VideoCopy || best[[2]int{r.Width, r.Height}] == i {
+			out = append(out, r)
+		}
+	}
+	return out
 }

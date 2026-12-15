@@ -379,6 +379,18 @@ func (s *Session) AdaptiveRungs() []core.HLSRung {
 	return rungs
 }
 
+// AdaptiveRungsWithin applies a client-specific ceiling before choosing one
+// encode per size, so a cheaper encode at that size can still win.
+func (s *Session) AdaptiveRungsWithin(kbps int) []core.HLSRung {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.adaptiveMaxKbps > 0 {
+		kbps = min(kbps, s.adaptiveMaxKbps)
+	}
+	rungs, _ := s.adaptiveRungsWithinLocked(kbps)
+	return rungs
+}
+
 // SDRFallbackRung implements core.HLSSDRFallbackSession: the tone-mapped
 // rung an HDR (PQ/HLG) master also lists, after its HDR variants, so an
 // AVPlayer on an SDR output has a variant it can select. Like every quality
@@ -395,7 +407,7 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 	}
 	for t, r := range rungs[1:] {
 		if r.ID == s.sdrFallback && r.DynamicRange == rangeSDR && r.Bandwidth > 0 &&
-			s.adaptiveRungAdmittedLocked(t+1) && s.rungWithinAdaptiveCapLocked(t+1) {
+			s.adaptiveRungAdmittedLocked(t+1) && s.ladderSpeedAdmittedLocked(t+1) && s.rungWithinAdaptiveCapLocked(t+1) {
 			if s.adaptiveHLS && !adaptiveTracksMatch(s.rungs[t+1], s.rungs[0]) {
 				continue
 			}
@@ -414,6 +426,10 @@ func (s *Session) AdaptiveHLSUnavailable() string {
 }
 
 func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
+	return s.adaptiveRungsWithinLocked(s.adaptiveMaxKbps)
+}
+
+func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string) {
 	if !s.adaptiveHLS {
 		return nil, "adaptive_not_started"
 	}
@@ -441,7 +457,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	var lowestEncode core.HLSRung
 	for t, r := range rungs {
 		d := s.rungs[t].decision
-		if !s.adaptiveRungAdmittedLocked(t) {
+		if !s.adaptiveRungAdmittedLocked(t) || !s.ladderSpeedAdmittedLocked(t) {
 			continue
 		}
 		if s.failedRungs[t] || r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
@@ -457,7 +473,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 				continue
 			}
 		}
-		if s.adaptiveMaxKbps > 0 && r.Bandwidth/1000 > s.adaptiveMaxKbps {
+		if capKbps > 0 && r.Bandwidth/1000 > capKbps {
 			capped = true
 			if !d.VideoCopy && (lowestEncode.Bandwidth == 0 || r.Bandwidth < lowestEncode.Bandwidth) {
 				lowestEncode = r
@@ -474,6 +490,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 		// cap, preserving the published audio format and actual peak rate.
 		out = append(out, lowestEncode)
 	}
+	out = core.OneEncodePerResolution(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Bandwidth > out[j].Bandwidth })
 	switch {
 	case len(out) > 1:

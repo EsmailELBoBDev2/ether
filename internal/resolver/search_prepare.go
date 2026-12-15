@@ -356,12 +356,19 @@ func (p *searchPreparation) pumpLocked() {
 		}
 	}
 	var hedgeAt time.Time
+	playChecks := p.ctx.Value(autoPlayChecksKey{}) != nil
+	width := 4
+	if playChecks {
+		// Keep a slot available for ranked validation when it adopts the
+		// search results while candidate checks are still in flight.
+		width = 2
+	}
 	limit := earlyCheckLimit
 	if core.IsSpeculative(p.ctx) {
 		limit = min(limit, speculativeHealthAttempts)
 	}
 	for _, c := range p.ranked {
-		if active >= 4 || len(p.byID) >= limit {
+		if active >= width || len(p.byID) >= limit {
 			break
 		}
 		if c.rel.OpensOnDemand() || p.svc.recentlyUncachedTorrent(c.rel) || (spendsGrab(c.rel) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
@@ -401,7 +408,7 @@ func (p *searchPreparation) pumpLocked() {
 		// capacity, even when its check overlaps ongoing discovery.
 		checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
 		cacheOnly := c.rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
-			playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == ""
+			playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == "" && !playChecks
 		if cacheOnly {
 			// Discovery does not yet know which NZB can race this torrent.
 			// Timely cache hits still count, and ranked validation can admit

@@ -49,7 +49,7 @@ type unverifiedPool struct {
 	playDeadline time.Time      // zero for speculative/background resolves
 }
 
-type usenetPlayBudgetKey struct{}
+type autoPlayChecksKey struct{}
 type unverifiedPoolKey struct{}
 type manualHealthFallbackKey struct{}
 

@@ -191,6 +191,7 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		defer close(ew.done)
 		if err == nil && src != nil {
 			w.warmIndex(ctx, ew, src, &core.MediaInfo{Container: containerFromName(src.Name())})
+			ew.ok = len(ew.points) > 0
 		}
 		return
 	}

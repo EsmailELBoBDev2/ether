@@ -324,6 +324,18 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
+	playSlots, _ := ctx.Value(autoPlayChecksKey{}).(chan struct{})
+	if playSlots != nil {
+		select {
+		case playSlots <- struct{}{}:
+			defer func() { <-playSlots }()
+		case <-ctx.Done():
+			return validation{rel: rel, err: ctx.Err()}
+		}
+		if err := ctx.Err(); err != nil {
+			return validation{rel: rel, err: err}
+		}
+	}
 	if s.ExecutableRelease(rel) {
 		return validation{rel: rel, err: core.ErrNotMediaFile}
 	}
@@ -476,7 +488,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			}
 			if !reusedVerdict {
 				minimum := minForegroundHealthCheck
-				if ctx.Value(usenetPlayBudgetKey{}) != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
+				if playSlots != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
 					minimum = max(minUsenetHealthAfterGrab, minimum-v.fetchDuration)
 				}
 				healthCtx, cancelHealth := withHealthDeadline(ctx, minimum)

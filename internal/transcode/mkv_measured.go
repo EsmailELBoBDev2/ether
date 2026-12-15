@@ -166,7 +166,7 @@ func (s *Session) addMeasuredMatroska(r *run, chunk fmp4Chunk, final bool) (bool
 	segDur := s.segDur
 	// Group fewer opening GOPs for Android. The collector still measures
 	// each cut at the next real keyframe and keeps the normal steady cadence.
-	if s.androidMatroskaHLS && s.measuredMKVStartAt == 0 && n < androidMeasuredOpeningSegments {
+	if s.androidMatroskaHLS && s.base == 0 && s.measuredMKVStartAt == 0 && n < androidMeasuredOpeningSegments {
 		segDur = min(segDur, androidMeasuredOpeningCut)
 	}
 	if n == 0 && s.measuredMKVOpening > 0 {

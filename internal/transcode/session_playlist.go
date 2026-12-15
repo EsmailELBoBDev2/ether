@@ -309,7 +309,7 @@ func (s *Session) rampTranscodesLocked() bool {
 // TS discontinuities appear at the same media sequence on every rung so
 // the discontinuity sequence still locates the same media after a switch.
 func (s *Session) discontBeforeLocked(t, n int) bool {
-	if s.fmp4Inits[clockScope{t, n}].reset || s.rtxDiscontinuities[n] || s.liveDiscontinuities[n] || (t == 0 && s.copyDiscontinuities[n]) {
+	if s.inputDiscontinuities[n] || s.fmp4Inits[clockScope{t, n}].reset || s.rtxDiscontinuities[n] || s.liveDiscontinuities[n] || (t == 0 && s.copyDiscontinuities[n]) {
 		return true
 	}
 	if s.plan == nil || n <= 0 || (t != 0 && s.container != ContainerMPEGTS) {

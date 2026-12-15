@@ -608,6 +608,7 @@ func (s *Session) progressedLocked(r *run) {
 		s.damagedStreak = 0
 		s.failErr = nil
 		s.headerFallbackPending = ""
+		s.headerCopyDecision = nil
 	}
 	s.maybeGovernLocked()
 	s.chainOrHoldLocked(r)
@@ -1025,7 +1026,8 @@ func (s *Session) finish(r *run) {
 	// mapped stream supplies the packet data required by the output header.
 	// Retry the original copy at the same segment with the full probe budget.
 	if !s.liveInput && r.produced == 0 && !r.spec.BigProbe && r.spec.Decision.VideoCopy &&
-		isMP4Container(r.spec.Info.Container) && deterministicHeaderFailure(stderr) {
+		isMP4Container(r.spec.Info.Container) && !outputWriteFailure(stderr) &&
+		(deterministicHeaderFailure(stderr) || strings.Contains(strings.ToLower(stderr), "moov atom not found")) {
 		if retryErr := s.startRunForLocked(r.startSeg, true, "MP4 copy header probe"); retryErr == nil {
 			return
 		}
@@ -1039,7 +1041,7 @@ func (s *Session) finish(r *run) {
 			s.headerRejected = make(map[string]bool)
 		}
 		s.headerRejected[s.input] = true
-		s.headerFallbackPending = ""
+		s.restoreHeaderCopyDecisionLocked()
 		s.notifyInputFailureLocked(r)
 		return
 	}
@@ -1617,6 +1619,8 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 		d.BitrateKbps = bitrateCeiling(v.Height, v.Codec)
 	}
 	d.Reason += "; video copy header failed; encoding video"
+	copyDecision := s.decision
+	s.headerCopyDecision = &copyDecision
 	s.decision = d
 	if len(s.rungs) > 0 {
 		s.rungs[0].decision = d
@@ -1646,11 +1650,25 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 			s.headerRejected = make(map[string]bool)
 		}
 		s.headerRejected[s.input] = true
-		s.headerFallbackPending = ""
+		s.restoreHeaderCopyDecisionLocked()
 		s.failErr = errors.Join(headerErr, err)
 		s.notifyInputFailureLocked(r)
 	}
 	return true
+}
+
+// A failed encode has published no media. Route the next release using the
+// copy decision that the client accepted before this temporary encode.
+func (s *Session) restoreHeaderCopyDecisionLocked() {
+	s.headerFallbackPending = ""
+	if s.headerCopyDecision != nil {
+		s.decision = *s.headerCopyDecision
+		if len(s.rungs) > 0 {
+			s.rungs[0].decision = s.decision
+		}
+		s.headerCopyDecision = nil
+		s.playlist = nil
+	}
 }
 
 // headerRecoveryBase is the production headerRecoveryDelayLocked unit.

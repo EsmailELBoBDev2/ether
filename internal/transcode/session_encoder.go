@@ -918,7 +918,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.copyHeaderRecovery && spec.Decision.EncodesVideo(s.info) && spec.Decision.VideoCodec == "hevc" {
 		if _, hardware := spec.videoEncoder(); !hardware {
 			picture := planPicture(spec, s.info.Video(), "hevc")
-			if picture.w > 1920 || picture.h > 1080 {
+			width, height := picture.w, picture.h
+			if spec.Target != nil {
+				width, height = spec.Target.width, spec.Target.height
+			}
+			if width > 1920 || height > 1080 {
 				return errCopyRecoveryHardware
 			}
 		}

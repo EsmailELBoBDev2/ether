@@ -707,10 +707,10 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	if err == nil && clientID != "" {
 		if s.dash.registry.localWrites != nil {
 			if registered.ID > 1 {
-				err = s.dash.registry.noteLocalPlay(ctx, registered, now.Unix(), p.ID)
+				err = s.dash.registry.noteLocalPlay(ctx, registered, now.Unix(), p.ID, p.Client.Version)
 			}
 		} else {
-			_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=? WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, clientID, now.Unix())
+			_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=?,app_version=COALESCE(NULLIF(?,''),app_version) WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, p.Client.Version, clientID, now.Unix())
 		}
 	}
 	return err

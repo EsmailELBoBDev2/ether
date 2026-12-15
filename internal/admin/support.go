@@ -46,7 +46,14 @@ func (h *Handler) handleSupportDevices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such API endpoint")
 		return
 	}
+	h.refreshSupportDevices(r, rec)
 	writeJSON(w, http.StatusOK, map[string]any{"devices": rec.Devices()})
+}
+
+func (h *Handler) refreshSupportDevices(r *http.Request, rec *diagnostics.Recorder) {
+	if err := rec.RefreshDevices(r.Context()); err != nil {
+		h.log.WarnContext(r.Context(), "support: recent playback devices unavailable", "err", err)
+	}
 }
 
 func (h *Handler) handleSupportCreate(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +66,9 @@ func (h *Handler) handleSupportCreate(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_json", "the request body must be a JSON object")
 		return
+	}
+	if in.DeviceID != "" {
+		h.refreshSupportDevices(r, rec)
 	}
 	view, err := rec.Start(tokenFromRequest(r), in)
 	if err != nil {
@@ -93,6 +103,7 @@ func (h *Handler) handleSupportDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_json", "the request body must be a JSON object")
 		return
 	}
+	h.refreshSupportDevices(r, rec)
 	view, err := rec.SelectDevice(tokenFromRequest(r), id, body.DeviceID)
 	if err != nil {
 		writeSupportErr(w, err)

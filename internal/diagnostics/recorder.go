@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -227,6 +228,9 @@ func (r *Recorder) touchDeviceLocked(e Event, now time.Time) {
 		if len(r.devices) >= maxDevices {
 			for i, key := range r.devOrder {
 				if !r.capturingDeviceLocked(key, now) {
+					if e.Time.Before(r.devices[key].info.LastSeen) {
+						return
+					}
 					r.devOrder = slices.Delete(r.devOrder, i, i+1)
 					r.dropDeviceLocked(key)
 					break
@@ -239,6 +243,12 @@ func (r *Recorder) touchDeviceLocked(e Event, now time.Time) {
 	if !e.Time.Before(d.info.LastSeen) {
 		d.info.LastSeen = e.Time
 		r.devOrder = refreshRecency(r.devOrder, e.DeviceKey)
+		// Persisted sightings may arrive after more recent in-memory traffic.
+		if n := len(r.devOrder); n > 1 && e.Time.Before(r.devices[r.devOrder[n-2]].info.LastSeen) {
+			slices.SortStableFunc(r.devOrder, func(a, b string) int {
+				return r.devices[a].info.LastSeen.Compare(r.devices[b].info.LastSeen)
+			})
+		}
 	}
 	updateDeviceField(&d.viewerID, &d.viewerAt, e.ViewerID, e.Time)
 	updateDeviceField(&d.info.Name, &d.nameAt, e.DeviceName, e.Time)
@@ -383,6 +393,30 @@ func (r *Recorder) eachLocked(fn func(Event)) {
 	for i := 0; i < r.n; i++ {
 		fn(r.ring[(start+i)%maxEvents])
 	}
+}
+
+// RefreshDevices restores recent playback sightings without replaying them as
+// capture events or refreshing their original timestamps.
+func (r *Recorder) RefreshDevices(ctx context.Context) error {
+	if r.deps.RecentPlaybackDevices == nil {
+		return nil
+	}
+	events, err := r.deps.RecentPlaybackDevices(ctx, r.now().Add(-deviceRecent), maxDevices)
+	if err != nil || len(events) == 0 {
+		return err
+	}
+	uses := r.secretUses()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	r.pruneDevicesLocked(now)
+	for _, e := range events {
+		e = boundEvent(e, uses)
+		if e.DeviceKey != "" && e.Time.Add(deviceRecent).After(now) {
+			r.touchDeviceLocked(e, now)
+		}
+	}
+	return nil
 }
 
 // Devices returns device cards seen within deviceRecent. Ids are opaque.

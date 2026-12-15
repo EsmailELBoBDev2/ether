@@ -44,9 +44,11 @@ func (c *dailyShowCache) observe(req core.SearchRequest, rows []core.Release, no
 	if now == nil || !req.CanSearchByAirDate() || req.ArrTitleKey == 0 {
 		return
 	}
+	// A dated release from another episode can establish a series naming
+	// pattern. Bare episode counts alone do not establish an alternate order.
 	for _, rel := range rows {
 		if date, dated := releaseparse.DailyEpisodeDate(rel.Info, req); !dated ||
-			(len(rel.Info.Episodes) > 0 && (!canonicalNumberingMatch(rel, req) || releaseparse.DailyEpisodeDateMatches(date, req.Released))) ||
+			(len(rel.Info.Episodes) > 0 && (len(rel.Info.Seasons) == 0 || releaseparse.DailyEpisodeDateMatches(date, req.Released))) ||
 			!numberingTitleMatches(rel, req) ||
 			!releaseparse.SeriesYearMatches(episodeSeriesYearFor(rel, nil, req), req.Year) {
 			continue

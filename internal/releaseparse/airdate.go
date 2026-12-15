@@ -266,6 +266,15 @@ func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, s
 	own := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
 	day := date.Format(time.DateOnly)
 	exact := day == req.Released.UTC().Format(time.DateOnly)
+	if numbered && len(info.Seasons) == 0 {
+		// A bare number can be cumulative. Use a known absolute count, or
+		// an exact date when a later season has no catalogue count.
+		if req.AbsoluteEpisode > 0 {
+			numberMatches = info.Episodes[0] == req.AbsoluteEpisode
+		} else if exact && req.Season > 1 && info.Episodes[0] > req.Episode {
+			numberMatches = true
+		}
+	}
 	for _, other := range req.BroadcastEpisodes[day] {
 		if other != own && (EpisodeMatches(info, other.Season, other.Episode) || (exact && !numberMatches)) {
 			return date, ReasonAirDateMismatch
@@ -283,11 +292,7 @@ func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, s
 			}
 		}
 	}
-	if numbered && !req.Daily && !numberMatches {
-		// Preserve exact dated matches for cumulative bare episode numbering.
-		if exact && req.Season > 1 && req.AbsoluteEpisode <= 0 && len(info.Seasons) == 0 && info.Episodes[0] > req.Episode {
-			return date, ""
-		}
+	if numbered && !numberMatches && (!req.Daily || len(info.Seasons) == 0) {
 		return date, "season/episode mismatch"
 	}
 	return date, ""

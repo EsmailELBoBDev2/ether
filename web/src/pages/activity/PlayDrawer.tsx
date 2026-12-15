@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Meter } from "../../components/charts";
 import { CopyButton } from "../../components/CopyButton";
@@ -548,9 +549,17 @@ export function PlayDrawer({
               />
             ) : null}
             {canMessagePlayer ? (
-              <Button variant="outline" onClick={() => setMessageOpen(true)}>
-                {live.protocol === "plex" ? t("Stop with this message") : t("Send message")}
-              </Button>
+              <ActionMenu
+                scrollable
+                items={[
+                  {
+                    key: "message",
+                    label:
+                      live.protocol === "plex" ? t("Stop with this message") : t("Send message"),
+                    onSelect: () => setMessageOpen(true),
+                  },
+                ]}
+              />
             ) : null}
           </div>
         ) : undefined

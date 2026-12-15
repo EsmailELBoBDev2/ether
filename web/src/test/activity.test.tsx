@@ -399,7 +399,8 @@ describe("Activity", () => {
     renderAt("/activity");
     fireEvent.click(await screen.findByText("Other film", {}, WAIT));
     const details = await screen.findByRole("dialog", { name: "Other film" });
-    fireEvent.click(within(details).getByRole("button", { name: "Send message" }));
+    fireEvent.click(within(details).getByRole("button", { name: "More actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Send message" }));
     const drawer = await screen.findByRole("dialog", { name: "Send a message to Alex" });
     const send = within(drawer).getByRole("button", { name: "Send" });
     expect(send).toBeDisabled();

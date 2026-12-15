@@ -149,9 +149,10 @@ func (a *App) sendStreamMessage(ctx context.Context, actorID int64, s *core.Play
 	plex := string(s.Client.Protocol) == "plex"
 	shown := false
 	for _, r := range reached {
-		if string(r.Protocol) == "plex" {
+		switch r.Protocol {
+		case "plex":
 			plex = true
-		} else {
+		case "jellyfin", "emby", "silo", "vela":
 			shown = true
 		}
 	}

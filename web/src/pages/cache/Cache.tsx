@@ -17,6 +17,7 @@ import {
   Network,
   Settings2,
   Sparkles,
+  Upload,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -346,6 +347,10 @@ function CachePage() {
   useUnsavedGuard(dirty);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState<unknown>(null);
+  const [libraryImportOpen, setLibraryImportOpen] = useState(false);
+  useEffect(() => {
+    if (tab !== "library") setLibraryImportOpen(false);
+  }, [tab]);
   const [editor, setEditor] = useState<"profiles" | "policy" | null>(null);
   const [profileChoice, setProfileChoice] = useState<{
     key: string;
@@ -543,36 +548,36 @@ function CachePage() {
   return (
     <Workspace
       title={t("Cache")}
+      titleBadges={
+        <Badge variant="secondary">
+          {snap?.shared
+            ? snap.clustered
+              ? t("Shared cluster pool")
+              : t("NAS storage")
+            : t("This node")}
+        </Badge>
+      }
       actions={
         <>
           {dirty && <Badge variant="warning">{t("Unsaved policy")}</Badge>}
           <ResponsiveActions
             secondary={
-              <>
-                <Badge variant="secondary">
-                  {snap?.shared
-                    ? snap.clustered
-                      ? t("Shared cluster pool")
-                      : t("NAS storage")
-                    : t("This node")}
-                </Badge>
-                {tab === "artwork" ? (
-                  <ArtworkClearMenu
-                    artwork={artwork}
-                    mediaBusy={busy !== null}
-                    onClearMedia={clearAll}
-                  />
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy !== null}
-                    onClick={() => void clearAll()}
-                  >
-                    {t("Clear cache")}
-                  </Button>
-                )}
-              </>
+              tab === "artwork" ? (
+                <ArtworkClearMenu
+                  artwork={artwork}
+                  mediaBusy={busy !== null}
+                  onClearMedia={clearAll}
+                />
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void clearAll()}
+                >
+                  {t("Clear cache")}
+                </Button>
+              )
             }
             menuItems={
               tab === "artwork"
@@ -596,6 +601,16 @@ function CachePage() {
                     },
                   ]
                 : [
+                    ...(tab === "library"
+                      ? [
+                          {
+                            key: "import-existing-setup",
+                            label: t("Import an existing setup"),
+                            icon: Upload,
+                            onSelect: () => setLibraryImportOpen(true),
+                          },
+                        ]
+                      : []),
                     {
                       key: "clear-cache",
                       label: t("Clear cache"),
@@ -693,7 +708,7 @@ function CachePage() {
           }
           className={cn(
             "app-scroll flex flex-1 flex-col lg:min-h-0",
-            tab === "explorer" || tab === "library"
+            tab === "explorer"
               ? "lg:overflow-hidden"
               : tab === "overview"
                 ? "lg:overflow-y-auto cockpit:overflow-hidden"
@@ -754,8 +769,11 @@ function CachePage() {
               />
             </div>
           ) : tab === "library" ? (
-            <div className={cn(pageGutters, "flex flex-1 flex-col py-4 sm:py-6 lg:min-h-0")}>
-              <CacheLibrary />
+            <div className={cn(pageGutters, "py-4 sm:py-6")}>
+              <CacheLibrary
+                importOpen={libraryImportOpen}
+                onImportOpenChange={setLibraryImportOpen}
+              />
             </div>
           ) : tab === "artwork" ? (
             <CacheArtwork artwork={artwork} />

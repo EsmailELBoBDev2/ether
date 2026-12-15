@@ -592,4 +592,168 @@ describe("Cache management", () => {
     fireEvent.click(screen.getByText("Arrival"));
     expect(await screen.findByRole("dialog", { name: "Arrival" }, WAIT)).toBeInTheDocument();
   });
+  it("resolves indexer names, defaults to last used desc, and sorts by clicking column headers", async () => {
+    const { fake } = renderApp("/cache/library");
+    expect(
+      await screen.findByRole("button", { name: "Dune.Part.Two.2024.2160p.WEB-DL" }, WAIT),
+    ).toBeInTheDocument();
+
+    const releaseCalls = () => calls(fake, "GET", "/cache/vault/releases");
+    const lastParams = () => new URLSearchParams(releaseCalls().at(-1)?.path.split("?")[1] ?? "");
+    const rowNames = () =>
+      Array.from(document.querySelectorAll("tbody tr td:first-child button")).map(
+        (el) => el.textContent,
+      );
+
+    expect(lastParams().get("sort")).toBe("lastUsed");
+    expect(lastParams().get("dir")).toBe("desc");
+    expect(screen.getByText("Indexer A")).toBeInTheDocument();
+    expect(screen.getByText("Indexer B")).toBeInTheDocument();
+    expect(screen.getByText("Removed indexer")).toBeInTheDocument();
+    expect(screen.getByText("Uploaded")).toBeInTheDocument();
+    expect(screen.queryByText("idx_alpha_01")).not.toBeInTheDocument();
+    expect(screen.queryByText("idx_beta_02")).not.toBeInTheDocument();
+    expect(screen.queryByText("idx_removed_99")).not.toBeInTheDocument();
+    expect(screen.queryByText("owner:upload")).not.toBeInTheDocument();
+
+    const sortBtn = (label: string) => screen.getByRole("button", { name: `Sort by ${label}` });
+    expect(sortBtn("Last used").closest("th")).toHaveAttribute("aria-sort", "descending");
+    expect(sortBtn("Name").closest("th")).toHaveAttribute("aria-sort", "none");
+    expect(rowNames()).toEqual([
+      "Dune.Part.Two.2024.2160p.WEB-DL",
+      "Severance.S02E03.1080p.WEB-DL",
+      "Interstellar.2014.1080p.BluRay",
+      "Blade.Runner.2049.2160p.Remux",
+    ]);
+
+    fireEvent.click(sortBtn("Last used"));
+    await waitFor(() => expect(lastParams().get("dir")).toBe("asc"));
+    expect(sortBtn("Last used").closest("th")).toHaveAttribute("aria-sort", "ascending");
+    await waitFor(() =>
+      expect(rowNames()).toEqual([
+        "Blade.Runner.2049.2160p.Remux",
+        "Interstellar.2014.1080p.BluRay",
+        "Severance.S02E03.1080p.WEB-DL",
+        "Dune.Part.Two.2024.2160p.WEB-DL",
+      ]),
+    );
+
+    fireEvent.click(sortBtn("Name"));
+    await waitFor(() => expect(lastParams().get("sort")).toBe("name"));
+    expect(lastParams().get("dir")).toBe("asc");
+    expect(sortBtn("Name").closest("th")).toHaveAttribute("aria-sort", "ascending");
+    expect(sortBtn("Last used").closest("th")).toHaveAttribute("aria-sort", "none");
+    await waitFor(() =>
+      expect(rowNames()).toEqual([
+        "Blade.Runner.2049.2160p.Remux",
+        "Dune.Part.Two.2024.2160p.WEB-DL",
+        "Interstellar.2014.1080p.BluRay",
+        "Severance.S02E03.1080p.WEB-DL",
+      ]),
+    );
+
+    fireEvent.click(sortBtn("Name"));
+    await waitFor(() => expect(lastParams().get("dir")).toBe("desc"));
+    expect(sortBtn("Name").closest("th")).toHaveAttribute("aria-sort", "descending");
+    await waitFor(() =>
+      expect(rowNames()).toEqual([
+        "Severance.S02E03.1080p.WEB-DL",
+        "Interstellar.2014.1080p.BluRay",
+        "Dune.Part.Two.2024.2160p.WEB-DL",
+        "Blade.Runner.2049.2160p.Remux",
+      ]),
+    );
+
+    fireEvent.click(sortBtn("Source"));
+    await waitFor(() => expect(lastParams().get("sort")).toBe("source"));
+    expect(lastParams().get("dir")).toBe("asc");
+    await waitFor(() =>
+      expect(rowNames()).toEqual([
+        "Dune.Part.Two.2024.2160p.WEB-DL",
+        "Severance.S02E03.1080p.WEB-DL",
+        "Interstellar.2014.1080p.BluRay",
+        "Blade.Runner.2049.2160p.Remux",
+      ]),
+    );
+
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(within(heading).getByText("This node")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Interstellar.2014.1080p.BluRay" }));
+    const drawer = await screen.findByRole(
+      "dialog",
+      { name: "Interstellar.2014.1080p.BluRay" },
+      WAIT,
+    );
+    expect(within(drawer).getByText("Removed indexer")).toBeInTheDocument();
+    expect(within(drawer).queryByText("idx_removed_99")).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/Saved NZBs are kept/)).not.toBeInTheDocument();
+    const drawerFooter = drawer.querySelector("footer");
+    expect(drawerFooter).not.toBeNull();
+    expect(within(drawerFooter as HTMLElement).getByRole("button", { name: "Check now" })).toBeInTheDocument();
+  });
+  it("switches Library rows to stacked cards with a single Filter/Sort control below 768px", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+
+    const { fake } = renderApp("/cache/library");
+    expect(
+      await screen.findByText("Dune.Part.Two.2024.2160p.WEB-DL", {}, WAIT),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Import an existing setup" })).not.toBeInTheDocument();
+
+    const cards = () => screen.getAllByRole("listitem");
+    expect(cards()[0]).toHaveTextContent("Dune.Part.Two.2024.2160p.WEB-DL");
+    expect(cards()[0]).toHaveTextContent("Indexer A");
+    expect(cards()[2]).toHaveTextContent("Removed indexer");
+    expect(screen.queryByText("idx_alpha_01")).not.toBeInTheDocument();
+    expect(screen.queryByText("idx_removed_99")).not.toBeInTheDocument();
+
+    const lastParams = () =>
+      new URLSearchParams(
+        calls(fake, "GET", "/cache/vault/releases").at(-1)?.path.split("?")[1] ?? "",
+      );
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    await pickToolbarOption("Sort by", "Name");
+    await waitFor(() => expect(lastParams().get("sort")).toBe("name"));
+    expect(lastParams().get("dir")).toBe("asc");
+    await waitFor(() => expect(cards()[0]).toHaveTextContent("Blade.Runner.2049.2160p.Remux"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Order" }));
+    await waitFor(() => expect(lastParams().get("dir")).toBe("desc"));
+    await waitFor(() => expect(cards()[0]).toHaveTextContent("Severance.S02E03.1080p.WEB-DL"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Import an existing setup" }, WAIT));
+    expect(
+      await screen.findByRole("dialog", { name: "Import an existing setup" }, WAIT),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Import an existing setup" })).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByText("Dune.Part.Two.2024.2160p.WEB-DL"));
+    const drawer = await screen.findByRole(
+      "dialog",
+      { name: "Dune.Part.Two.2024.2160p.WEB-DL" },
+      WAIT,
+    );
+    expect(within(drawer).getByText("Indexer A")).toBeInTheDocument();
+    expect(within(drawer).queryByText(/Saved NZBs are kept/)).not.toBeInTheDocument();
+    const drawerFooter = drawer.querySelector("footer");
+    expect(drawerFooter).not.toBeNull();
+    expect(within(drawerFooter as HTMLElement).getByRole("button", { name: "Check now" })).toBeInTheDocument();
+  });
 });

@@ -6188,6 +6188,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       state.config,
       state.clustered,
       url.searchParams.get("files") === "1",
+      url.searchParams,
     );
     if (cached) return json(cached.body, cached.status);
 

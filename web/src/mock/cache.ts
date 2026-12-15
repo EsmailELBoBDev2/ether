@@ -2,6 +2,24 @@ import type { ArtworkStorage } from "../pages/cache/CacheArtwork";
 import type { CacheSnapshot, ReleaseDetail } from "../pages/cache/Cache";
 import type { EtherConfig } from "../lib/types";
 
+type MockVaultRelease = {
+  key: string;
+  name: string;
+  kind: string;
+  size: number;
+  added: string;
+  lastUsed: string;
+  uses: number;
+  health: string;
+  source: string;
+  sourceName: string;
+  sourceKind: "indexer" | "removed" | "upload" | "import" | "legacy" | "";
+};
+
+function compareText(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** Offline-only fixtures used by the preview and UI tests. */
 export function createCacheMock(
   restartRequired = false,
@@ -227,16 +245,73 @@ export function createCacheMock(
     string,
     { id: string; state: string; imported: number; failed: number }
   >();
-  const vaultRelease = {
+  const now = Date.now();
+  const baseVaultReleases: MockVaultRelease[] = [
+    {
+      key: "mock-vault-dune",
+      name: "Dune.Part.Two.2024.2160p.WEB-DL",
+      kind: "usenet",
+      size: 18 * GiB,
+      added: new Date(now - 5 * 86400_000).toISOString(),
+      lastUsed: new Date(now - 20 * 60_000).toISOString(),
+      uses: 7,
+      health: "ok",
+      source: "idx_alpha_01",
+      sourceName: "Indexer A",
+      sourceKind: "indexer",
+    },
+    {
+      key: "mock-vault-severance",
+      name: "Severance.S02E03.1080p.WEB-DL",
+      kind: "torrent",
+      size: 3 * GiB,
+      added: new Date(now - 3 * 86400_000).toISOString(),
+      lastUsed: new Date(now - 2 * 3600_000).toISOString(),
+      uses: 4,
+      health: "ok",
+      source: "idx_beta_02",
+      sourceName: "Indexer B",
+      sourceKind: "indexer",
+    },
+    {
+      key: "mock-vault-interstellar",
+      name: "Interstellar.2014.1080p.BluRay",
+      kind: "usenet",
+      size: 12 * GiB,
+      added: new Date(now - 14 * 86400_000).toISOString(),
+      lastUsed: new Date(now - 86400_000).toISOString(),
+      uses: 2,
+      health: "unknown",
+      source: "idx_removed_99",
+      sourceName: "Removed indexer",
+      sourceKind: "removed",
+    },
+    {
+      key: "mock-vault-blade-runner",
+      name: "Blade.Runner.2049.2160p.Remux",
+      kind: "usenet",
+      size: 26 * GiB,
+      added: new Date(now - 86400_000).toISOString(),
+      lastUsed: "",
+      uses: 0,
+      health: "dead",
+      source: "owner:upload",
+      sourceName: "Uploaded",
+      sourceKind: "upload",
+    },
+  ];
+  const vaultRelease: MockVaultRelease = {
     key: "mock-vault-arrival",
     name: "Arrival",
     kind: "usenet",
     size: 8 * GiB,
-    added: new Date().toISOString(),
+    added: new Date(now).toISOString(),
     lastUsed: "",
     uses: 0,
     health: "unknown",
-    source: "",
+    source: "import:folder",
+    sourceName: "Imported",
+    sourceKind: "import",
   };
 
   return (
@@ -246,11 +321,63 @@ export function createCacheMock(
     cfg: EtherConfig,
     clustered = false,
     includeFiles = false,
+    searchParams?: URLSearchParams,
   ) => {
     if (seg[0] !== "cache") return undefined;
     if (seg[1] === "vault") {
       if (method === "GET" && seg[2] === "releases") {
-        return { status: 200, body: { rows: vaultImports.size ? [vaultRelease] : [] } };
+        const q = (searchParams?.get("q") ?? "").trim().toLowerCase();
+        const kind = (searchParams?.get("kind") ?? "").trim();
+        const healthFilter = (searchParams?.get("health") ?? "").trim();
+        const sort = (searchParams?.get("sort") ?? "").trim() || "lastUsed";
+        const dirParam = (searchParams?.get("dir") ?? "").trim().toLowerCase();
+        const desc =
+          dirParam === "desc"
+            ? true
+            : dirParam === "asc"
+              ? false
+              : sort === "lastUsed" || sort === "added" || sort === "size" || sort === "uses";
+        const rows = (
+          vaultImports.size ? [...baseVaultReleases, vaultRelease] : [...baseVaultReleases]
+        ).filter((r) => {
+          if (q && !r.name.toLowerCase().includes(q)) return false;
+          if (kind && r.kind !== kind) return false;
+          if (healthFilter && r.health !== healthFilter) return false;
+          return true;
+        });
+        rows.sort((a, b) => {
+          let cmp = 0;
+          switch (sort) {
+            case "name":
+              cmp = compareText(a.name.toLowerCase(), b.name.toLowerCase());
+              break;
+            case "kind":
+              cmp = compareText(a.kind, b.kind);
+              break;
+            case "size":
+              cmp = a.size - b.size;
+              break;
+            case "added":
+              cmp = compareText(a.added, b.added);
+              break;
+            case "uses":
+              cmp = a.uses - b.uses;
+              break;
+            case "health":
+              cmp = compareText(a.health, b.health);
+              break;
+            case "source":
+              cmp = compareText(a.sourceName.toLowerCase(), b.sourceName.toLowerCase());
+              break;
+            case "lastUsed":
+            default:
+              cmp = compareText(a.lastUsed, b.lastUsed);
+              break;
+          }
+          if (cmp === 0) cmp = compareText(a.key, b.key);
+          return desc ? -cmp : cmp;
+        });
+        return { status: 200, body: { rows } };
       }
       if (method === "POST" && seg[2] === "import" && seg.length === 3) {
         const path = (body as { path?: unknown } | null)?.path;

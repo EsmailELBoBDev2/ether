@@ -4,6 +4,7 @@
 package diagnostics
 
 import (
+	"context"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/speedtest"
@@ -453,11 +454,13 @@ type Deps struct {
 	DebridSpeed func() map[string]speedtest.Result
 	// Sessions returns facts for deviceKey and a count of sessions that
 	// belonged to someone else and were not copied into the slice.
-	Sessions     func(deviceKey string) (matched []SessionFact, omitted int, err error)
-	Hardware     func() (HardwareFact, error)
-	Storage      func() (StorageFact, error)
-	Connectivity func() (ConnectivityFact, error)
-	Viewer       func(userID int64) (ViewerFacts, error)
+	Sessions func(deviceKey string) (matched []SessionFact, omitted int, err error)
+	// RecentPlaybackDevices returns bounded sightings from the playback device index.
+	RecentPlaybackDevices func(ctx context.Context, since time.Time, limit int) ([]Event, error)
+	Hardware              func() (HardwareFact, error)
+	Storage               func() (StorageFact, error)
+	Connectivity          func() (ConnectivityFact, error)
+	Viewer                func(userID int64) (ViewerFacts, error)
 	// LogExtract returns structured records. Callers correlate on exact
 	// fields inside [From, Until] and must not match substrings.
 	LogExtract func(q LogQuery) (records []LogRecord, truncated bool, err error)

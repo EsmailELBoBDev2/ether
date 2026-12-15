@@ -14,6 +14,7 @@ import (
 
 func init() {
 	store.RegisterAfter("stats_device_registry", "stats_seen_devices")
+	store.Register("stats_device_registry", 3, `ALTER TABLE stats_device_registry ADD COLUMN app_version TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats_device_registry", 2, `ALTER TABLE stats_device_registry ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE stats_device_registry ADD COLUMN latest_play_id TEXT NOT NULL DEFAULT '';
 UPDATE stats_device_registry SET latest_play_id=COALESCE((SELECT p.id FROM stats_plays p WHERE p.platform=stats_device_registry.platform AND p.device=stats_device_registry.name ORDER BY p.updated DESC,p.id DESC LIMIT 1),'') WHERE id<>1;
@@ -105,11 +106,12 @@ created_at=CASE WHEN stats_device_registry.created_at=0 THEN excluded.created_at
 
 // A play write can finish before its device metadata leaves the queue. Upsert
 // the device and its latest play together without replacing queued metadata.
-func (r *deviceRegistry) noteLocalPlay(ctx context.Context, device Device, at int64, playID string) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at,last_seen,latest_play_id)
-VALUES(?,?,?,?,?,?,?) ON CONFLICT(client_identifier) DO UPDATE SET last_seen=excluded.last_seen,latest_play_id=excluded.latest_play_id
+func (r *deviceRegistry) noteLocalPlay(ctx context.Context, device Device, at int64, playID, appVersion string) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at,last_seen,latest_play_id,app_version)
+VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(client_identifier) DO UPDATE SET last_seen=excluded.last_seen,latest_play_id=excluded.latest_play_id,
+app_version=COALESCE(NULLIF(excluded.app_version,''),stats_device_registry.app_version)
 WHERE stats_device_registry.last_seen<=excluded.last_seen`,
-		device.ID, device.ClientIdentifier, device.Name, device.Platform, device.CreatedAt, at, playID)
+		device.ID, device.ClientIdentifier, device.Name, device.Platform, device.CreatedAt, at, playID, appVersion)
 	return err
 }
 

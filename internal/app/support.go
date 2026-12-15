@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/logfile"
+	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -28,19 +30,20 @@ func (a *App) supportDeps() diagnostics.Deps {
 	started := time.Now()
 	container := containerHint()
 	return diagnostics.Deps{
-		Now:         parityClock(),
-		Version:     a.opts.Version,
-		Commit:      updater.Commit,
-		BuildDate:   updater.Date,
-		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
-		Container:   container,
-		InstallType: supportInstallType(container),
-		Uptime:      func() time.Duration { return time.Since(started) },
-		Secrets:     func() []string { return supportSecrets(a.cfg.Read()) },
-		Settings:    func() (diagnostics.Settings, error) { return a.supportSettings(a.cfg.Read()), nil },
-		Sessions:    a.supportSessions,
-		Hardware:    a.supportHardware,
-		Storage:     a.supportStorage,
+		Now:                   parityClock(),
+		Version:               a.opts.Version,
+		Commit:                updater.Commit,
+		BuildDate:             updater.Date,
+		Platform:              runtime.GOOS + "/" + runtime.GOARCH,
+		Container:             container,
+		InstallType:           supportInstallType(container),
+		Uptime:                func() time.Duration { return time.Since(started) },
+		Secrets:               func() []string { return supportSecrets(a.cfg.Read()) },
+		Settings:              func() (diagnostics.Settings, error) { return a.supportSettings(a.cfg.Read()), nil },
+		Sessions:              a.supportSessions,
+		RecentPlaybackDevices: a.supportPlaybackDevices,
+		Hardware:              a.supportHardware,
+		Storage:               a.supportStorage,
 		Connectivity: func() (diagnostics.ConnectivityFact, error) {
 			fact := supportConnectivity(a.cfg.Read())
 			if a.registrar != nil {
@@ -66,6 +69,58 @@ func (a *App) supportDeps() diagnostics.Deps {
 		LogExtract:    a.supportLogs,
 		ReleaseSearch: a.supportReleaseSearch,
 	}
+}
+
+func (a *App) supportPlaybackDevices(ctx context.Context, since time.Time, limit int) ([]diagnostics.Event, error) {
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT d.client_identifier, d.name, d.platform, d.app_version, d.last_seen,
+		       p.user_id, p.product, p.model, p.device_match
+		FROM (
+		    SELECT client_identifier, name, platform, app_version, last_seen, latest_play_id
+		    FROM stats_device_registry
+		    WHERE last_seen>? AND client_identifier<>''
+		    ORDER BY last_seen DESC, id DESC LIMIT ?
+		) d JOIN stats_plays p ON p.id=d.latest_play_id`, since.Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]diagnostics.Event, 0, limit)
+	for rows.Next() {
+		e := diagnostics.Event{Kind: diagnostics.KindDevice}
+		var seen int64
+		var device string
+		if err := rows.Scan(&e.DeviceKey, &e.DeviceName, &e.Platform, &e.AppVersion, &seen,
+			&e.ViewerID, &e.Product, &e.Model, &device); err != nil {
+			return nil, err
+		}
+		e.Time = time.Unix(seen, 0).UTC()
+		e.DeviceName = cmp.Or(e.DeviceName, device)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (a *App) observeSupportPlayback(ev playback.Event) {
+	p := ev.Session
+	if a.support == nil || p == nil || p.Client.Protocol != "vela" || p.Client.NoPlaybackTelemetry || p.UserID == 0 {
+		return
+	}
+	kind := diagnostics.KindDevice
+	switch ev.Kind {
+	case "start":
+		kind = diagnostics.KindSourceChosen
+	case "stop":
+		// Keep a device whose playback outlasted the recent-device window.
+	default:
+		return
+	}
+	a.support.Observe(diagnostics.Event{
+		Time: ev.At, Kind: kind, Protocol: "vela", ViewerID: p.UserID, SessionKey: p.ID,
+		DeviceKey: cmp.Or(p.Client.ClientID, p.ClientID), DeviceName: cmp.Or(p.Client.DeviceName, p.Client.Device),
+		Product: p.Client.Product, Platform: p.Client.Platform, AppVersion: p.Client.Version,
+		Model: p.Client.Model, Decision: string(p.Decision), Title: p.TitleName, Username: p.Username,
+	})
 }
 
 func supportSecrets(cfg config.Config) []string {

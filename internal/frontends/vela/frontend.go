@@ -26,10 +26,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/support"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/writequeue"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/webclient"
@@ -368,8 +370,29 @@ func cursorExpiry(now time.Time) int64 {
 	return (now.Unix()/120)*120 + 600
 }
 
-func (i *instance) Handler() http.Handler { return http.HandlerFunc(i.serve) }
-func (Frontend) ReservedPaths() []string  { return []string{"/vela", "/sessions/media"} }
+func (i *instance) Handler() http.Handler {
+	next := http.HandlerFunc(i.serve)
+	if i.host.Support == nil {
+		return next
+	}
+	observed := support.Wrap(i.host.Support, "vela", func(r *http.Request) (*frontend.Viewer, frontend.Device) {
+		withIdentity := r.WithContext(i.identityContext(r))
+		v, _, err := i.resolveViewer(withIdentity)
+		if err != nil {
+			return nil, frontend.Device{}
+		}
+		return v, requestDevice(r)
+	}, func(path string) string { return diagnostics.PlaybackTrafficRoute("vela", path) }, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodOptions && strings.HasPrefix(r.URL.Path, "/vela/v0/") &&
+			diagnostics.PlaybackTrafficRoute("vela", r.URL.Path) != "" {
+			observed.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func (Frontend) ReservedPaths() []string { return []string{"/vela", "/sessions/media"} }
 
 func (i *instance) Listeners() []frontend.ListenerSpec {
 	var settings frontend.Settings
@@ -725,6 +748,14 @@ func requestDevice(r *http.Request) frontend.Device {
 	return d
 }
 func (i *instance) viewer(r *http.Request) (*frontend.Viewer, string, error) {
+	v, token, err := i.resolveViewer(r)
+	if err == nil {
+		support.SeenRequest(r, i.host.Support, "vela", v, requestDevice(r))
+	}
+	return v, token, err
+}
+
+func (i *instance) resolveViewer(r *http.Request) (*frontend.Viewer, string, error) {
 	token, ok := authhdr.Bearer(r.Header.Get("Authorization"))
 	if !ok {
 		return nil, "", frontend.ErrUnauthorized
@@ -1534,11 +1565,15 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 	id, tail, ok := strings.Cut(rest, "/")
 	log := slog.Default()
 	var sessionID, clientID string
+	var viewerID int64
 	logEnabled := i.host.LogEnabled
 	if logEnabled == nil {
 		logEnabled = log.Enabled
 	}
-	if logEnabled(r.Context(), slog.LevelDebug) {
+	debug := logEnabled(r.Context(), slog.LevelDebug)
+	recording := i.host.Support != nil && i.host.Support.Recording()
+	if debug || recording {
+		requestContext := r.Context()
 		recorder := mediaRequestRecorders.Get().(*requestlog.Recorder)
 		recorder.ResponseWriter = w
 		w = recorder
@@ -1548,7 +1583,17 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 				*recorder = requestlog.Recorder{}
 				mediaRequestRecorders.Put(recorder)
 			}()
-			logMediaRequest(log, r, recorder, start, tail, sessionID, clientID)
+			if debug {
+				logMediaRequest(log, r, recorder, start, tail, sessionID, clientID)
+			}
+			if recording && clientID != "" && recorder.Status >= 200 && recorder.Status < 300 {
+				i.host.Support.Observe(diagnostics.Event{
+					Kind: diagnostics.KindRequest, Protocol: "vela", Route: "/sessions/media/*",
+					DeviceKey: frontend.PlaybackClientID("vela", clientID), SessionKey: sessionID, ViewerID: viewerID,
+					Method: r.Method, Status: recorder.Status, Bytes: recorder.Bytes, Duration: time.Since(start),
+					Cancelled: requestContext.Err() != nil,
+				})
+			}
 		}()
 	}
 	if grant, resource, found := strings.Cut(tail, "/"); found && strings.HasPrefix(resource, "disc/") {
@@ -1580,10 +1625,11 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer, err := scopes.GrantScopeCurrent(r.Context(), scope, frontend.Device{ID: deviceID})
-	if err != nil {
+	if err != nil || viewer == nil {
 		http.NotFound(w, r)
 		return
 	}
+	viewerID = viewer.ID
 	ctx, cancel := i.watchProfileScope(r.Context(), scope, frontend.Device{ID: deviceID})
 	defer cancel()
 	r = r.WithContext(ctx)

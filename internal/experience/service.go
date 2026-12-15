@@ -2355,7 +2355,11 @@ const maxRootWindow = 4000
 // own requested prefix up to maxRootWindow, from its indexed page. Merging
 // those prefixes gives the first maxRootWindow results in the requested order.
 func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Device, q frontend.ItemQuery) (core.Page, error) {
-	if q.IndexedOnly && q.Offset >= maxRootWindow {
+	// Some plugins and custom policies do not have a shared SQL predicate.
+	// For the same Movie/Series request shape, count unique keys in batches
+	// and retain just the requested prefix for sorting.
+	scanUnique := s.d.BrowseTitleUnion != nil && recursiveRootTitleQuery(q)
+	if !scanUnique && q.IndexedOnly && q.Offset >= maxRootWindow {
 		return core.Page{}, core.ErrNotAvailable
 	}
 	inner := q
@@ -2364,7 +2368,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	if byTime {
 		inner.After = 0
 	}
-	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+	if scanUnique || (indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil) {
 		_, inner.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
 	} else {
 		_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
@@ -2409,6 +2413,51 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 		}
 		return page, nil
 	}
+	var seen map[core.RatingKey]bool
+	if scanUnique {
+		seen = make(map[core.RatingKey]bool)
+	}
+	collect := func(view string, typ core.MediaType, query frontend.ItemQuery, plugin bool) error {
+		if !scanUnique {
+			page, err := read(view, query)
+			if err == nil {
+				add(view, page, typ)
+			}
+			return err
+		}
+		const batchSize = 500
+		probe := query
+		probe.Limit, probe.After = batchSize, 0
+		// These catalogue requests name only library roots. Disable
+		// recursion so the policy fallback keeps just its requested batch.
+		probe.Recursive = plugin
+		for {
+			page, err := s.LibraryItems(ctx, v, device, view, probe)
+			if err != nil {
+				return err
+			}
+			for _, title := range page.Items {
+				if !seen[title.Key] {
+					seen[title.Key] = true
+					all = append(all, title)
+				}
+			}
+			if byTime {
+				SortBrowseTimes(all, q)
+			} else if err := s.sortTitles(ctx, all, q); err != nil {
+				return err
+			}
+			if len(all) > inner.Limit {
+				clear(all[inner.Limit:])
+				all = all[:inner.Limit]
+			}
+			probe.Offset += len(page.Items)
+			if len(page.Items) == 0 || (page.TotalExact && probe.Offset >= page.Total) {
+				return nil
+			}
+		}
+	}
+
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
 		if err != nil {
@@ -2433,11 +2482,9 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := read(view.ID, libQuery)
-			if err != nil {
+			if err := collect(view.ID, view.Type, libQuery, view.KindKey != ""); err != nil {
 				return core.Page{}, err
 			}
-			add(view.ID, page, view.Type)
 		}
 	} else {
 		for _, lib := range s.libraries() {
@@ -2461,12 +2508,14 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 				}
 			}
 			source := strconv.Itoa(lib.ID)
-			page, err := read(source, libQuery)
-			if err != nil {
+			if err := collect(source, lib.Type, libQuery, false); err != nil {
 				return core.Page{}, err
 			}
-			add(source, page, lib.Type)
 		}
+	}
+	if scanUnique {
+		start, end := paging.Bounds(len(all), q.Offset, q.Limit)
+		return core.Page{Items: all[start:end], Total: len(seen), TotalExact: true}, nil
 	}
 	if byTime {
 		all = mergeBrowseTimePrefixes(prefixes, q, inner.Limit)

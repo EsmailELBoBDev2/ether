@@ -26,6 +26,19 @@ func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) 
 	}
 }
 
+func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
+	if !f.LocalOnly && f.Person > 0 {
+		c.ensurePersonCredits(ctx, f.Person)
+	}
+	for _, cf := range f.Credits {
+		for _, p := range cf.People {
+			if !f.LocalOnly && p > 0 {
+				c.ensurePersonCredits(ctx, p)
+			}
+		}
+	}
+}
+
 // Browse queries the browsable mirror entirely in SQL, with generation-stamped
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
@@ -90,16 +103,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			}
 		}
 	}
-	if !q.Filter.LocalOnly && q.Filter.Person > 0 {
-		c.ensurePersonCredits(ctx, q.Filter.Person)
-	}
-	for _, cf := range q.Filter.Credits {
-		for _, p := range cf.People {
-			if !q.Filter.LocalOnly && p > 0 {
-				c.ensurePersonCredits(ctx, p)
-			}
-		}
-	}
+	c.ensureBrowseCredits(ctx, q.Filter)
 	if q.Filter.LocalOnly && q.CursorPage {
 		return c.consoleCursorPage(ctx, q)
 	}

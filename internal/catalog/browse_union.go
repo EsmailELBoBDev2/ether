@@ -16,6 +16,7 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if len(filters) == 0 {
 		return page, nil
 	}
+	c.ensureBrowseCredits(ctx, filters[0]) // Credits are common to every library filter.
 	cfg, now := c.config(), c.now()
 	predicates := make([]string, 0, len(filters))
 	var args []any
@@ -34,13 +35,11 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 
 	const from = " FROM catalog_titles t"
 	where := " WHERE (" + strings.Join(predicates, " OR ") + ")"
-	if !q.NoTotal {
-		if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+from+where, args...).Scan(&page.Total); err != nil {
-			return core.Page{}, err
-		}
-		if q.Offset >= page.Total {
-			return page, nil
-		}
+	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+from+where, args...).Scan(&page.Total); err != nil {
+		return core.Page{}, err
+	}
+	if q.Offset >= page.Total {
+		return page, nil
 	}
 
 	var items []core.Title
@@ -54,21 +53,39 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			dir = " DESC"
 		}
 		join := " LEFT JOIN state_watch w ON w.rating_key=t.key AND w.user_id=? AND w.last_viewed_at>0"
-		order := "w.last_viewed_at" + dir + " NULLS LAST, t.sort_title ASC, t.key ASC"
+		ties := ", t.sort_title ASC, t.key ASC"
 		values := append([]any{q.SortViewerID}, args...)
-		items, err = c.queryHistoryTitles(ctx, true, "SELECT "+prefixedCols("t")+", COALESCE(w.last_viewed_at,0)"+from+join+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(values, q.Limit, q.Offset)...)
+		keys := "SELECT t.key AS page_key, w.last_viewed_at AS viewed_at" + from + join + where +
+			" ORDER BY w.last_viewed_at" + dir + " NULLS LAST" + ties + " LIMIT ? OFFSET ?"
+		items, err = c.queryHistoryTitles(ctx, true, "SELECT "+prefixedCols("t")+", COALESCE(p.viewed_at,0)"+from+
+			" JOIN ("+keys+") p ON t.key=p.page_key ORDER BY p.viewed_at"+dir+" NULLS LAST"+ties, append(values, q.Limit, q.Offset)...)
+	case q.Sort == core.SortAdded:
+		dir := " ASC"
+		if q.Desc {
+			dir = " DESC"
+		}
+		keys := "SELECT t.key AS page_key, " + c.airAddedProjection() + " AS page_added" + from + where +
+			" ORDER BY page_added" + dir + " NULLS LAST, t.key ASC LIMIT ? OFFSET ?"
+		values := append(airAddedArgs(now), args...)
+		items, err = c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+from+" JOIN ("+keys+
+			") p ON t.key=p.page_key ORDER BY p.page_added"+dir+" NULLS LAST, t.key ASC", append(values, q.Limit, q.Offset)...)
 	default:
-		order := browseOrder(q)
 		switch q.Sort {
-		case core.SortAdded, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration:
-			col := browseSortColumn("t", q.Filter.Type, q.Sort)
-			order = "CASE WHEN " + col + "=0 THEN 1 ELSE 0 END, " + order
 		case core.SortIndex:
 			// Root catalogue titles have no parent or item index.
 			q.Sort = core.SortTitle
-			order = browseOrder(q)
+		case core.SortEpisodeSequence:
+			q.Sort, q.Desc = core.SortKey, false
 		}
-		items, err = c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+from+where+" ORDER BY "+order+browseKeyOrder("t", q)+" LIMIT ? OFFSET ?", append(args, q.Limit, q.Offset)...)
+		order := browseOrder(q) + browseKeyOrder("t", q)
+		switch q.Sort {
+		case core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration:
+			col := browseSortColumn("t", q.Filter.Type, q.Sort)
+			order = "CASE WHEN " + col + "=0 THEN 1 ELSE 0 END, " + order
+		}
+		keys := "SELECT t.key AS page_key" + from + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		items, err = c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+from+" JOIN ("+keys+
+			") p ON t.key=p.page_key ORDER BY "+order, append(args, q.Limit, q.Offset)...)
 	}
 	if err != nil {
 		return core.Page{}, err
@@ -81,8 +98,6 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if items != nil {
 		page.Items = items
 	}
-	if q.NoTotal {
-		page.Total, page.TotalExact = q.Offset+len(items), false
-	}
+	c.kickBrowseMovieYears(ctx, items)
 	return page, nil
 }

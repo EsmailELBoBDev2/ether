@@ -9,13 +9,17 @@ import (
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
+func recursiveRootTitleQuery(q frontend.ItemQuery) bool {
+	return q.MediaBrowserTypes && q.Recursive && q.Filter.Query == "" && q.CollectionKey == 0 &&
+		q.Level == "" && q.Role == "" && len(q.UnservedTypes) == 0 &&
+		len(q.Types) > 0 && indexedBrowseQuery(&Library{}, q)
+}
+
 // rootTitlePage handles explicit recursive Movie/Series requests. Their
 // catalogue results share one key space, even across local, Arr and TMDB
 // libraries. Keep the regular library readers for trees and plugin results.
 func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.ItemQuery) (core.Page, bool, error) {
-	if !q.MediaBrowserTypes || !q.Recursive || s.d.BrowseTitleUnion == nil || s.d.PageExclusions == nil ||
-		q.Filter.Query != "" || q.CollectionKey != 0 || q.Level != "" || q.Role != "" || len(q.UnservedTypes) != 0 ||
-		len(q.Types) == 0 || !indexedBrowseQuery(&Library{}, q) {
+	if !recursiveRootTitleQuery(q) || s.d.BrowseTitleUnion == nil || s.d.PageExclusions == nil {
 		return core.Page{}, false, nil
 	}
 	libs := []core.Library{}
@@ -45,7 +49,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			continue
 		}
 		if lib.IsPluginBacked() {
-			if q.CatalogueOnly && q.IndexedOnly || q.IndexedOnly && q.Filter.Group != nil || wantsCataloguePerson(q.Filter) {
+			if (q.IndexedOnly && (q.CatalogueOnly || q.Filter.Group != nil)) || wantsCataloguePerson(q.Filter) {
 				continue
 			}
 			// A plugin can declare Movie/Series even when its root uses a
@@ -113,10 +117,16 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		if len(pending) == 0 {
 			break
 		}
-		f.IncludeKeys = make([]core.RatingKey, len(pending))
-		for i, title := range pending {
-			f.IncludeKeys[i] = title.Key
+		keys := make([]core.RatingKey, 0, len(pending))
+		for _, title := range pending {
+			if f.IncludeKeys == nil || slices.Contains(f.IncludeKeys, title.Key) {
+				keys = append(keys, title.Key)
+			}
 		}
+		if len(keys) == 0 {
+			continue
+		}
+		f.IncludeKeys = keys
 		matched, err := s.d.MatchTitleKeys(ctx, f)
 		if err != nil {
 			return core.Page{}, true, err

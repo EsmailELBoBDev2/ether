@@ -52,6 +52,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 		Playback:     a.state,
 		Resolver:     &appResolverService{a: a},
 		Logs:         &appLogService{a: a},
+		AuditLog:     a.auditLog(),
 		Catalog:      a.catalog,
 		Collections:  a.collections,
 		Sources:      &appSourceService{a: a},
@@ -161,6 +162,8 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Release health")
 	case "logs_tail":
 		return extend.T("Recent logs")
+	case "audit_log_list":
+		return extend.T("Audit log")
 	case "catalog_search":
 		return extend.T("Search the catalogue")
 	case "title_details":

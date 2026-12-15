@@ -8645,6 +8645,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
             label: "Sign-in failed",
             actor: "Sam",
           },
+          {
+            id: 14,
+            at: new Date(Date.now() - 5_400_000).toISOString(),
+            category: "library",
+            action: "library.collection.rebuilt",
+            label: "Trending rebuilt: 4 added, 2 removed",
+            target: "Trending",
+            details: { collectionName: "Trending", added: 4, removed: 2, itemCount: 25 },
+          },
           ...(
             [
               ["auth", "auth.login", "Signed in", "owner", ""],

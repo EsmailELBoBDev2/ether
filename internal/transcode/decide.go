@@ -1377,10 +1377,12 @@ func hdr10BaseReason(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideO
 	id := clientreg.Identity{Product: caps.Product, Platform: caps.Platform, Device: caps.Device, Version: caps.Version}
 	switch {
 	case caps.Protocol == "vela" && v.DolbyVisionProfile == 7 && caps.OwnerPlayback.DVProfiles && !slices.Contains(caps.DVProfiles, 7),
-		caps.Protocol == "vela" && !supportsDVStream(caps, v, opts.DirectPlay),
+		caps.Protocol == "vela" && v.DolbyVisionProfile == 8 && v.DolbyVisionCompatibilityID == 1 && !supportsDVStream(caps, v, opts.DirectPlay),
 		!supportsDVStream(caps, v, opts.DirectPlay) && (androidClient(caps) || len(caps.DVProfileVariants) > 0):
-		// Android may select an unsupported decoder (#328). A Vela
-		// declaration or owner profile list can also restrict intact playback.
+		// Android may select an unsupported decoder (#328). Vela can also
+		// use the HDR10 base of 8.1 when the client lacks support for it.
+		// Profile 7 original runtime admission also considers the registry
+		// and the player's local conversion declaration.
 		return fmt.Sprintf("client lacks Dolby Vision profile %d: delivering its HDR10 base layer", v.DolbyVisionProfile)
 	case clientreg.HasQuirk(id, "plex-appletv-hdr10-base"):
 		return fmt.Sprintf("native Plex Apple TV compatibility: Dolby Vision profile %d uses its HDR10 base layer", v.DolbyVisionProfile)

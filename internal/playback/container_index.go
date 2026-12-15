@@ -8,11 +8,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/container/ebml"
-	"github.com/braedonsaunders/ether/internal/core"
 	"io"
 	"sort"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/container/ebml"
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // maxInlineMoov bounds whole-moov reads; larger moovs switch to selective
@@ -86,8 +87,14 @@ func containerIndexWithSourceErr(ctx context.Context, src io.ReaderAt, size int6
 	var pts []IndexPoint
 	var source core.KeyframeIndexSource
 	if binary.BigEndian.Uint32(b) == 0x1a45dfa3 {
-		if head, err := r.read(0, int(min(size, 16<<10))); err == nil {
-			r.head = head
+		// Keep the startup header batch on larger files. When the entire
+		// file would fit in the batch, walk the headers so a SeekHead can
+		// jump to Cues without reading all the intervening clusters.
+		const headBytes = 16 << 10
+		if size > headBytes {
+			if head, err := r.read(0, headBytes); err == nil {
+				r.head = head
+			}
 		}
 		pts, err = r.matroska()
 		if len(pts) > 0 {

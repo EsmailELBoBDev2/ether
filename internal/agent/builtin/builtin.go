@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/textclip"
+	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 // Deps are the services the built-in tools call. The app adapts its real
@@ -39,6 +40,7 @@ type Deps struct {
 	Logs                   LogService
 	AuditLog               *auditlog.Store
 	ListBackups            func(context.Context) ([]backup.Snapshot, error)
+	ResumeAutomaticUpdates func() error
 	Catalog                CatalogService
 	Collections            CollectionService
 	DescribePageCollection func(ctx context.Context, query, mediaType string) (*core.CollectionSpec, error)
@@ -78,6 +80,9 @@ type ServerStatus struct {
 	IndexersEnabled int
 	IndexersTotal   int
 	LiveChannels    int
+
+	AutomaticUpdateHold             *updater.AutomaticUpdateHold
+	AutomaticUpdateStateUnavailable bool
 }
 
 // HealthCheck is one health_details row. Status is ok, attention or error.
@@ -283,6 +288,9 @@ func All(d Deps) []tools.Tool {
 	out = append(out, qualityProfilesTool(d), qualityOrderTool(d))
 	out = append(out, qualityRulesTools(d)...)
 	out = append(out, writeTools(d)...)
+	if d.ResumeAutomaticUpdates != nil {
+		out = append(out, resumeAutomaticUpdatesTool(d))
+	}
 	if d.Problems != nil {
 		out = append(out, viewerReportTools(d.Problems)...)
 	}

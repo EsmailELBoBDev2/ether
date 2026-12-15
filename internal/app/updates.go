@@ -230,6 +230,13 @@ func (a *App) runUpdates(ctx context.Context) {
 	a.updates.mgr.Run(ctx)
 }
 
+func (a *App) resumeAutomaticUpdates() error {
+	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.Updates) || a.updates == nil || a.updates.mgr == nil {
+		return updater.ErrUpdatesDisabled
+	}
+	return a.updates.mgr.ResumeAutomaticUpdates()
+}
+
 func (a *App) updateStatus(context.Context) any {
 	return a.updateSnapshot()
 }
@@ -281,6 +288,7 @@ func currentUpdateNotes(st updater.ManagerStatus) updateNotes {
 //	GET  /notes?version=      Markdown for this build or the signed available release
 //	POST /notes/dismiss      acknowledge the current build by version
 //	POST /check               check the feed now
+//	POST /resume-automatic    clear the local automatic update pause
 //	POST /apply               {"force": bool} — install as soon as idle (force: now)
 //	POST /dismiss-installed   hide the "Updated to X" note
 func (a *App) updatesHandler() http.Handler {
@@ -382,6 +390,17 @@ func (a *App) updatesHandler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, a.updates.mgr.Status())
 	})
+	mux.HandleFunc("POST /resume-automatic", ownerOnly(func(w http.ResponseWriter, r *http.Request, _ *core.Viewer) {
+		if !a.cfg.OperatorPolicy().AdmitHTTP(w, operatorpolicy.Updates) {
+			return
+		}
+		if err := a.resumeAutomaticUpdates(); err != nil {
+			a.log.Warn("could not resume automatic updates", "err", err)
+			writeError(w, http.StatusServiceUnavailable, "resume_failed", "Could not resume automatic updates.")
+			return
+		}
+		writeJSON(w, http.StatusOK, a.updateSnapshot())
+	}))
 	mux.HandleFunc("POST /apply", func(w http.ResponseWriter, r *http.Request) {
 		if !a.cfg.OperatorPolicy().AdmitHTTP(w, operatorpolicy.Updates) {
 			return

@@ -76,7 +76,7 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 	add("console", http.MethodPost, "requires a Plex account or PIN provisioned by plex.tv",
 		"/ether/api/auth/pin", "/ether/api/me/link/plex", "/ether/api/plex/claim", "/ether/api/plex/pin",
 		"/ether/api/plex/friends/sync")
-	add("console", http.MethodPost, "installs a release and may replace or restart the running server", "/ether/api/updates/apply")
+	add("console", http.MethodPost, "installs a release or resumes automatic installs that can restart the server", "/ether/api/updates/apply", "/ether/api/updates/resume-automatic")
 	const transcode = "/{ttype:video|music|audio|subtitles}/:/transcode/universal/"
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		add("plex", method, "requires a resolved media source or a running transcoder; both are absent from the fixture",

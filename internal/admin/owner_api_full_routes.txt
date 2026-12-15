@@ -381,6 +381,7 @@ POST /api/updates/check
 POST /api/updates/dismiss-installed
 GET /api/updates/notes
 POST /api/updates/notes/dismiss
+POST /api/updates/resume-automatic
 GET /api/updates/{$}
 
 # Flows and installed plugins

@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safety"
@@ -89,6 +90,9 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 				return nil
 			})
 		},
+	}
+	if a.cfg.OperatorPolicy().Allows(operatorpolicy.Updates) {
+		deps.ResumeAutomaticUpdates = a.resumeAutomaticUpdates
 	}
 	if a.registrar != nil && a.cfg.Read().Server.NodeRoles.Has(config.RoleServer) {
 		deps.CheckPlexRemote = func(ctx context.Context) (map[string]any, error) {
@@ -161,6 +165,8 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Apply a channel look")
 	case "plex_remote_check":
 		return extend.T("Check now")
+	case "updates_resume_automatic":
+		return extend.T("Resume automatic updates")
 	case "server_status":
 		return extend.T("Server status")
 	case "health_details":
@@ -334,6 +340,7 @@ func (s *appStatusService) ServerStatus(ctx context.Context) (builtin.ServerStat
 			channels = len(list)
 		}
 	}
+	updates := s.a.updateSnapshot()
 	return builtin.ServerStatus{
 		Version:         s.a.opts.Version,
 		ServerName:      name,
@@ -343,6 +350,9 @@ func (s *appStatusService) ServerStatus(ctx context.Context) (builtin.ServerStat
 		IndexersEnabled: enabledIx,
 		IndexersTotal:   len(cfg.Indexers),
 		LiveChannels:    channels,
+
+		AutomaticUpdateHold:             updates.AutomaticUpdateHold,
+		AutomaticUpdateStateUnavailable: updates.AutomaticUpdateStateUnavailable,
 	}, nil
 }
 

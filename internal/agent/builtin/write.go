@@ -46,6 +46,23 @@ func plexRemoteCheckTool(d Deps) tools.Tool {
 	})
 }
 
+func resumeAutomaticUpdatesTool(d Deps) tools.Tool {
+	const title = "Resume automatic updates"
+	return tool(tools.Tool{
+		Name: "updates_resume_automatic", Title: title,
+		Description: "Ask the owner to approve lifting this server's automatic update pause. The saved update settings still apply.",
+		InputSchema: schema(map[string]any{}),
+		Execute: func(_ context.Context, _ tools.Principal, _ map[string]any) (tools.Result, error) {
+			return propose(title, title, nil, map[string]any{}, func(context.Context) (tools.Result, error) {
+				if err := d.ResumeAutomaticUpdates(); err != nil {
+					return tools.Result{}, tools.Userf("Could not resume automatic updates.")
+				}
+				return tools.Result{Data: map[string]any{"paused": false}}, nil
+			}), nil
+		},
+	})
+}
+
 func writeTools(d Deps) []tools.Tool {
 	return []tools.Tool{
 		tool(tools.Tool{

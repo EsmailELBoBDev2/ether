@@ -184,23 +184,30 @@ describe("Metadata poster studio", () => {
     );
   });
 
-  it("places section tabs in the header bar, renders real KPIs, and picks preview languages by name", async () => {
-    renderAppWith("/metadata/artwork", (_method, path) =>
+  it("keeps the header compact, clears the cache from Posters, and picks preview languages by name", async () => {
+    const { fake } = renderAppWith("/metadata/artwork", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
     await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
     const controls = screen.getByRole("complementary", { name: "Metadata controls" });
     expect(within(controls).queryByRole("tablist", { name: "Metadata sections" })).toBeNull();
-    const tabs = screen.getByRole("tablist", { name: "Metadata sections" });
+    const header = screen.getByRole("heading", { name: "Metadata", level: 1 }).closest("header")!;
+    const tabs = within(header).getByRole("tablist", { name: "Metadata sections" });
     expect(within(tabs).getByRole("tab", { name: "Posters" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    const status = screen.getByRole("region", { name: "Metadata status" });
-    expect(within(status).getByText("Poster source")).toBeInTheDocument();
-    expect(within(status).getByText("Rendered cache")).toBeInTheDocument();
-    expect(within(status).getByText("Cache hit rate")).toBeInTheDocument();
-    expect(within(status).getByText("Active style rules")).toBeInTheDocument();
+    expect(within(header).queryByRole("region", { name: "Metadata status" })).toBeNull();
+    expect(within(header).queryByText("Saved design")).toBeNull();
+    expect(within(header).queryByText("Rendered cache")).toBeNull();
+
+    expect(within(controls).getByText("Rendered cache")).toBeInTheDocument();
+    expect(await within(controls).findByText("20.0 MB", {}, WAIT)).toBeInTheDocument();
+    const clear = within(controls).getByRole("button", { name: "Clear rendered cache" });
+    expect(clear).toBeEnabled();
+    fireEvent.click(clear);
+    expect(await within(controls).findByText("0 B", {}, WAIT)).toBeInTheDocument();
+    expect(calls(fake, "DELETE", "/discovery/overlays/cache")).toHaveLength(1);
 
     selectDeck("Artwork");
     const langButton = screen.getByRole("button", { name: "Preview language" });

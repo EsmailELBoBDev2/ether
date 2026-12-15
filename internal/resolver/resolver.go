@@ -4685,6 +4685,10 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 	}
 	if isEpisode {
+		date, daily := releaseparse.DailyEpisodeDate(rel.Info, sreq)
+		if daily && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+			return "season/episode mismatch"
+		}
 		releaseYear := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
 		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) &&
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
@@ -4692,7 +4696,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		}
 		httpLookupMatch, httpLookupConflict := releaseparse.CompareTitleIDs(rel.StremioHTTPEpisodeLookup, sreq.IDs)
 		httpEpisode := rel.Protocol == core.ProtocolHTTP && httpLookupMatch && !httpLookupConflict && episodeMatchesRequest(rel.Info, sreq)
-		if sreq.Season != 0 && releaseYear == 0 && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
+		if sreq.Season != 0 && releaseYear == 0 && !daily && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
 			return "episode title mismatch"
 		}
 		if rel.Info.FullSeason {
@@ -4705,6 +4709,8 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if (anime == nil || anime.fileEpisode == 0) && !packCoversSeasonCour(rel.Info, sreq) {
 				return "season/episode mismatch"
 			}
+		} else if daily {
+			return ""
 		} else if miniseriesPart > 0 {
 			if miniseriesPart != sreq.Episode {
 				return "season/episode mismatch"

@@ -166,3 +166,22 @@ func EpisodeMatchesAirDate(parsed core.ReleaseInfo, released time.Time) bool {
 func EpisodeMatchesAirDateString(parsed core.ReleaseInfo, airDate string) bool {
 	return parsed.AirDate != "" && airDate != "" && parsed.AirDate == airDate
 }
+
+// DailyEpisodeDate treats a calendar date on a single regular, non-anime
+// release as broadcast numbering. Packs and absolute/cour names retain
+// their own numbering rules. The caller must also establish series identity.
+func DailyEpisodeDate(info core.ReleaseInfo, req core.SearchRequest) (date time.Time, applies bool) {
+	if req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime ||
+		req.Released.IsZero() || info.FullSeason || info.Cour != 0 || len(info.AbsoluteEpisodes) != 0 ||
+		len(info.Seasons) > 1 || len(info.Episodes) > 1 || info.AirDate == "" {
+		return time.Time{}, false
+	}
+	date, err := time.Parse(time.DateOnly, info.AirDate)
+	return date, err == nil
+}
+
+func DailyEpisodeDateMatches(date, released time.Time) bool {
+	want := released.UTC()
+	want = time.Date(want.Year(), want.Month(), want.Day(), 0, 0, 0, 0, time.UTC)
+	return !date.Before(want.AddDate(0, 0, -1)) && !date.After(want.AddDate(0, 0, 1))
+}

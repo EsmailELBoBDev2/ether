@@ -132,7 +132,6 @@ func (a *Allocator) CompactBatch(ctx context.Context, surface, kind string, refs
 	if err = a.lookupBatch(ctx, tx, surface, kind, refs, result); err != nil {
 		return nil, err
 	}
-	var args []any
 	missing := []string{}
 	seen := map[string]bool{}
 	for _, ref := range refs {
@@ -148,16 +147,27 @@ func (a *Allocator) CompactBatch(ctx context.Context, surface, kind string, refs
 			return nil, err
 		}
 		vals := make([]string, len(missing))
-		args = []any{}
+		args := make([]any, 0, 4*len(missing))
 		for j, ref := range missing {
 			id := last - int64(len(missing)) + int64(j) + 1
 			result[ref] = int32(id)
 			vals[j] = "(?,?,?,?)"
 			args = append(args, surface, kind, ref, id)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO frontend_compact_ids(surface,kind,ref,id) VALUES `+strings.Join(vals, ","), args...)
+		inserted, err := tx.ExecContext(ctx, `INSERT INTO frontend_compact_ids(surface,kind,ref,id) VALUES `+strings.Join(vals, ",")+` ON CONFLICT(surface,kind,ref) DO NOTHING`, args...)
 		if err != nil {
 			return nil, err
+		}
+		count, err := inserted.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		// An import can publish refs without holding the counter lock.
+		// A new statement sees the committed IDs for any skipped rows.
+		if count != int64(len(missing)) {
+			if err := a.lookupBatch(ctx, tx, surface, kind, missing, result); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

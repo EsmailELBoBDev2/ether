@@ -8657,13 +8657,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ...(
             [
               ["auth", "auth.login", "Signed in", "owner", ""],
-              ["playback", "playback.started", "Playback started", "Sam", "Dune: Part Two"],
+              ["playback", "playback.session.failed", "Playback failed", "Sam", "Dune: Part Two"],
               ["system", "system.backup.done", "Backup finished", "", "Nightly backup"],
               ["library", "library.scan.done", "Library scanned", "", "Movies"],
               ["viewer", "viewer.created", "Viewer added", "owner", "Riley"],
               ["livetv", "livetv.channel.added", "Channel added", "owner", "CBC News"],
               ["console", "PUT /libraries/movies", "Library settings", "owner", "Movies"],
-              ["playback", "playback.stopped", "Playback stopped", "Riley", "Bluey"],
+              ["playback", "playback.source.failover", "Playback source changed", "Riley", "Bluey"],
             ] as const
           ).map(([category, action, label, actor, target], i) => ({
             id: 10 - i,

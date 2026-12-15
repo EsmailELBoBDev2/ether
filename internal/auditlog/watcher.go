@@ -11,9 +11,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
-// noisy are events that fire per playback tick, per title or per search.
-// They would bury the changes the log is for, so they stay out.
+// noisy are routine events that would bury the changes the log is for.
 var noisy = []string{
+	events.EventPlaybackSessionStarted,
 	"playback.session.paused", "playback.session.resumed",
 	"playback.stream.", "playback.marker.", "playback.release.outcome",
 	"viewer.watch.progress", "viewer.watch.scrobbled", "viewer.watch.watched", "viewer.watch.unwatched",
@@ -73,8 +73,8 @@ func Watch(bus *events.Bus, registry *events.Registry, store *Store, opts WatchO
 	}
 }
 
-// EventEntry turns an event into a log entry. It skips noisy events, test runs
-// and successful collection rebuilds that did not change membership.
+// EventEntry turns an event into a log entry. It skips routine events, test
+// runs and successful collection rebuilds that did not change membership.
 func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 	if ev.Type == "" || ev.Meta.DryRun || Noisy(ev.Type) {
 		return Entry{}, false
@@ -84,6 +84,16 @@ func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 		decoder := json.NewDecoder(bytes.NewReader(ev.Payload))
 		decoder.UseNumber()
 		_ = decoder.Decode(&payload)
+	}
+	switch ev.Type {
+	case events.EventPlaybackSessionStopped:
+		if payload["stopReason"] != "failed_start" {
+			return Entry{}, false
+		}
+	case events.EventLiveTVGuideRefreshed:
+		if payload["scheduled"] == true {
+			return Entry{}, false
+		}
 	}
 	isRebuild := ev.Type == events.EventLibraryCollectionRebuilt
 	var rebuildFailed bool

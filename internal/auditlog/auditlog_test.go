@@ -209,6 +209,30 @@ func TestCollectionRebuildAuditEntry(t *testing.T) {
 	}
 }
 
+func TestRoutinePlaybackAndGuideAuditEntries(t *testing.T) {
+	registry := events.NewBuiltinRegistry()
+	for _, tc := range []struct {
+		name, eventType, payload, category string
+	}{
+		{"playback started", events.EventPlaybackSessionStarted, `{}`, ""},
+		{"playback stopped", events.EventPlaybackSessionStopped, `{"stopReason":"client_stopped"}`, ""},
+		{"failed start stopped", events.EventPlaybackSessionStopped, `{"stopReason":"failed_start"}`, "playback"},
+		{"playback failure", events.EventPlaybackSessionFailed, `{}`, "playback"},
+		{"playback failover", events.EventPlaybackSourceFailover, `{}`, "playback"},
+		{"scheduled guide refreshed", events.EventLiveTVGuideRefreshed, `{"scheduled":true}`, ""},
+		{"manual guide refreshed", events.EventLiveTVGuideRefreshed, `{"scheduled":false}`, "livetv"},
+		{"older guide refresh", events.EventLiveTVGuideRefreshed, `{}`, "livetv"},
+		{"guide failed", events.EventLiveTVGuideFailed, `{}`, "livetv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry, ok := EventEntry(events.Envelope{Type: tc.eventType, Payload: json.RawMessage(tc.payload)}, registry)
+			if ok != (tc.category != "") || entry.Category != tc.category {
+				t.Fatalf("entry = %+v, kept = %v, want category %q", entry, ok, tc.category)
+			}
+		})
+	}
+}
+
 func TestWatchStoresBusEvents(t *testing.T) {
 	ctx := context.Background()
 	s := NewStore(store.OpenTest(t))

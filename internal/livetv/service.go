@@ -2796,11 +2796,11 @@ func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) 
 		return src, err
 	}
 	defer release()
-	return s.importSourceLogged(ctx, src)
+	return s.importSourceLogged(ctx, src, false)
 }
 
 // importSourceLogged is called only while the source refresh lease is held.
-func (s *Service) importSourceLogged(ctx context.Context, src Source) (Source, error) {
+func (s *Service) importSourceLogged(ctx context.Context, src Source, scheduled bool) (Source, error) {
 	started := s.o.Now()
 	v, err := s.importSource(ctx, src)
 	if err != nil {
@@ -2826,7 +2826,7 @@ func (s *Service) importSourceLogged(ctx context.Context, src Source) (Source, e
 	s.o.Logger.Info("Live TV source imported",
 		"sourceId", v.ID, "source", v.Name, "url", sourceOrigin(v),
 		"channels", v.ChannelCount, "guideChannels", v.GuideChannelCount)
-	s.emitGuideRefreshed(v, s.o.Now().Sub(started))
+	s.emitGuideRefreshed(v, s.o.Now().Sub(started), scheduled)
 	return v, nil
 }
 

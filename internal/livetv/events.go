@@ -294,7 +294,7 @@ func (s *Service) emitProviderLimitReached(providerID string, active, maxConns i
 	}, events.WithCorrelation(events.Correlation{ChannelID: channelID, SourceID: providerID}))
 }
 
-func (s *Service) emitGuideRefreshed(src Source, dur time.Duration) {
+func (s *Service) emitGuideRefreshed(src Source, dur time.Duration, scheduled bool) {
 	if s == nil || s.o.Events == nil {
 		return
 	}
@@ -308,6 +308,7 @@ func (s *Service) emitGuideRefreshed(src Source, dur time.Duration) {
 		Channels:   src.ChannelCount,
 		Programs:   src.ProgrammeCount,
 		DurationMS: ms,
+		Scheduled:  scheduled,
 	}, events.WithCorrelation(events.Correlation{SourceID: src.ID}))
 }
 

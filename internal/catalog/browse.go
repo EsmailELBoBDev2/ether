@@ -388,7 +388,8 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			return core.Page{}, err
 		}
 	case smallTitleWalkPage(q, limit) && slices.Contains(conditions, browsableTitlePredicate) && titleHint != "":
-		keys, err := c.smallTitlePageKeys(ctx, titleHint, pageWhere, pageArgs, offset, limit, q.Filter)
+		scope := titlePageScope{filter: ckey, viewer: q.Filter.CatalogViewerID, gen: gen, minute: minBucket}
+		keys, err := c.smallTitlePageKeys(ctx, titleHint, c.genreProbe(pageWhere, q.Filter), pageArgs, offset, limit, scope, cacheable)
 		if err != nil {
 			return core.Page{}, err
 		}

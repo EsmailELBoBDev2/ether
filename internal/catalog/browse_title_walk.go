@@ -175,24 +175,3 @@ func smallTitleWalkPage(q core.BrowseQuery, limit int) bool {
 	q.Filter.ExtraRules, q.Filter.ExtraFallback = nil, ""
 	return titleWalkPage(q)
 }
-
-func (c *Catalog) smallTitlePageKeys(ctx context.Context, hint, where string, args []any, offset, limit int, f core.Filter) ([]core.RatingKey, error) {
-	// The caller verifies the top-level browsable equality so the index's
-	// type, browsable and adult prefix leaves exactly one title-ordered range.
-	query := `SELECT t.key FROM catalog_titles t` + hint +
-		` WHERE ` + c.genreProbe(where, f) + ` ORDER BY t.sort_title ASC, t.key ASC LIMIT ? OFFSET ?`
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, append(append([]any{}, args...), limit, offset)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []core.RatingKey
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, rows.Err()
-}

@@ -13,6 +13,7 @@ import (
 	"weak"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
@@ -32,6 +33,16 @@ func init() {
 	updated_at BIGINT NOT NULL
 );
 CREATE INDEX release_probes_updated ON release_probes(updated_at);`)
+	// Durable cross-play, cross-viewer container keyframe index cache keyed by
+	// verified release content identity (nzb:<sha256>, bt:<infoHash>, kind:...).
+	store.Register("playback_release_index", 1, `CREATE TABLE release_indexes (
+	content_key TEXT PRIMARY KEY,
+	size INTEGER NOT NULL,
+	source TEXT NOT NULL,
+	points_blob BLOB NOT NULL,
+	updated_at BIGINT NOT NULL
+);
+CREATE INDEX release_indexes_updated ON release_indexes(updated_at);`)
 }
 
 const (
@@ -294,6 +305,9 @@ func (m *Manager) saveReleaseProbe(ctx context.Context, rel core.Release, rawPay
 			return err
 		}
 		return ts.SetTracks(wctx, vk, season, episode, merged)
+	}
+	if len(info.Keyframes) > 0 && facts.Size > 0 {
+		m.saveReleaseIndex(ctx, false, 0, rel, rawPayload, facts.Size, indexPointsOf(info.Keyframes), info.KeyframesSource, deferred)
 	}
 	if deferred && m.playbackWrites != nil {
 		m.mergeAndCacheReleaseProbe(keys, verified, core.CloneMediaInfo(facts), alias)
@@ -726,6 +740,439 @@ func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (cor
 		}
 	}
 	return core.MediaInfo{}, false
+}
+
+// cachedReleaseProbeForPayload returns durable container facts for an opened
+// release+payload using only content-verified keys (NZB message-ID hashes,
+// vault keys, and torrent info-hashes, scoped to the selected file/episode).
+func (m *Manager) cachedReleaseProbeForPayload(ctx context.Context, rel core.Release, rawPayload []byte) (core.MediaInfo, bool) {
+	if m == nil {
+		return core.MediaInfo{}, false
+	}
+	keys := strongReleaseContentKeys(rel, rawPayload, m.deps.ContentIDOf)
+	if len(keys) == 0 {
+		return core.MediaInfo{}, false
+	}
+	if info, ok := m.cachedProbeByKeys(ctx, keys); ok {
+		return info, true
+	}
+	if ts, ok := m.deps.Vault.(vault.TrackStore); ok {
+		if vk, season, episode := vaultTrackTarget(rel, rawPayload, m.deps.ContentIDOf); vk != "" {
+			if info, hit, err := ts.Tracks(ctx, vk, season, episode); err == nil && hit {
+				return core.CloneMediaInfo(info), true
+			}
+		}
+	}
+	return core.MediaInfo{}, false
+}
+
+// strongReleaseContentKeys returns content-verified probe/index keys (exact
+// NZB message-ID hashes, vault keys, and torrent info-hashes, scoped to the
+// selected file/episode). Heuristic pre-fetch keys, bare release IDs, and
+// opaque non-NZB payload hashes are excluded so live playback never trusts a
+// payload-changed or heuristic cache entry.
+func strongReleaseContentKeys(rel core.Release, rawPayload []byte, contentIDOf func(string) string) []string {
+	if p, err := debrid.DecodePayload(rawPayload); err == nil && !p.IsDirect() {
+		if rel.TorrentInfoHash() == "" && p.InfoHash != "" {
+			rel.InfoHash = p.InfoHash
+		}
+		if !rel.HasFileOrEpisodeScope() && p.Target != nil && (core.Release{Target: p.Target}).HasFileOrEpisodeScope() {
+			rel.Target = p.Target
+		}
+	}
+	rel.InfoHash = rel.TorrentInfoHash()
+	if rel.Info.FullSeason && !rel.HasFileOrEpisodeScope() {
+		return nil
+	}
+	if len(rawPayload) > 0 && !bytes.HasPrefix(rawPayload, []byte(debridPayloadPrefix)) {
+		if id := nzb.ContentID(rawPayload); id != "" {
+			if scoped := rel.ScopedContentID(id); scoped != "" {
+				return []string{scoped}
+			}
+			return nil
+		}
+	}
+	var out []string
+	add := func(k string) {
+		if k == "" || slices.Contains(out, k) {
+			return
+		}
+		out = append(out, k)
+	}
+	if vk := releaseProbeVaultKey(rel); vk != "" {
+		add(rel.ScopedContentID(string(vk)))
+	}
+	if rel.ContentID != "" && !strings.HasPrefix(rel.ContentID, core.PreFetchContentIDPrefix) {
+		add(rel.ScopedContentID(rel.ContentID))
+	}
+	if rel.InfoHash != "" {
+		add(rel.ScopedContentID("bt:" + rel.InfoHash))
+	}
+	if contentIDOf != nil && rel.ID != "" && !hasReleaseProbeBinding(rel) && !rel.HasExplicitFileTarget() {
+		if cid := contentIDOf(rel.ID); cid != "" && !strings.HasPrefix(cid, core.PreFetchContentIDPrefix) {
+			if strings.HasPrefix(cid, nzb.ContentIDPrefix) || strings.HasPrefix(cid, "bt:") {
+				add(rel.ScopedContentID(cid))
+			} else if !strings.HasPrefix(cid, "rel:") && !strings.HasPrefix(cid, "payload:") {
+				add(cid)
+			}
+		}
+	}
+	return out
+}
+
+func validCachedPlaybackProbe(info core.MediaInfo, size int64, protocol core.Protocol) (core.MediaInfo, bool) {
+	if size <= 0 || info.Size != size {
+		return core.MediaInfo{}, false
+	}
+	facts, ok := persistedProbeFacts(info)
+	if !ok || facts.Size != size {
+		return core.MediaInfo{}, false
+	}
+	if protocol == "vela" && facts.Duration <= 0 {
+		return core.MediaInfo{}, false
+	}
+	return facts, true
+}
+
+func kindProbeKey(key core.RatingKey, rel core.Release) string {
+	if rel.ID == "" {
+		return ""
+	}
+	scoped := rel.ScopedContentID(rel.ID)
+	if key != 0 {
+		return "kind:" + key.String() + ":" + scoped
+	}
+	return "kind:" + scoped
+}
+
+func (m *Manager) kindProbeKeys(key core.RatingKey, rel core.Release) []string {
+	var keys []string
+	if kk := kindProbeKey(key, rel); kk != "" {
+		keys = append(keys, kk)
+	}
+	for _, k := range strongReleaseContentKeys(rel, nil, m.deps.ContentIDOf) {
+		if !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+func (m *Manager) cachedKindProbe(ctx context.Context, s *session, rel core.Release, size int64) *probeCache {
+	if m == nil || size <= 0 {
+		return nil
+	}
+	keys := m.kindProbeKeys(s.ident.key, rel)
+	if len(keys) == 0 {
+		return nil
+	}
+	info, ok := m.cachedProbeByKeys(ctx, keys)
+	if !ok && hasReleaseProbeBinding(rel) {
+		if ts, okTS := m.deps.Vault.(vault.TrackStore); okTS {
+			if vk, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf); vk != "" {
+				if vinfo, hit, err := ts.Tracks(ctx, vk, season, episode); err == nil && hit {
+					info, ok = core.CloneMediaInfo(vinfo), true
+				}
+			}
+		}
+	}
+	if !ok {
+		return nil
+	}
+	facts, valid := validCachedPlaybackProbe(info, size, s.caps.Protocol)
+	if !valid {
+		return nil
+	}
+	return &probeCache{
+		releaseID:    rel.ID,
+		info:         facts,
+		needsAugment: true,
+		fileScope:    encodeFileScope(rel.SelectedFileScope()),
+	}
+}
+
+func (m *Manager) recordKindProbe(ctx context.Context, key core.RatingKey, rel core.Release, size int64, info core.MediaInfo) {
+	if m == nil || size <= 0 || info.Size != size {
+		return
+	}
+	facts, ok := persistedProbeFacts(info)
+	if !ok || facts.Size != size {
+		return
+	}
+	keys := m.kindProbeKeys(key, rel)
+	if len(keys) == 0 {
+		return
+	}
+	write := func(wctx context.Context) error {
+		_, err := m.writeReleaseProbeFacts(wctx, keys, keys, core.CloneMediaInfo(facts), "")
+		return err
+	}
+	if len(info.Keyframes) > 0 {
+		m.saveReleaseIndexKeys(ctx, keys, size, indexPointsOf(info.Keyframes), info.KeyframesSource, true)
+	}
+	if m.playbackWrites != nil {
+		m.mergeAndCacheReleaseProbe(keys, keys, core.CloneMediaInfo(facts), "")
+		m.playbackWrites.Enqueue("kind-probe/"+keys[0], write)
+		return
+	}
+	_ = write(context.WithoutCancel(ctx))
+}
+
+const (
+	maxReleaseIndexCache   = 256
+	maxReleaseIndexRows    = 1024
+	maxPersistedIndexBytes = 4 << 20
+)
+
+type cachedReleaseIndex struct {
+	size   int64
+	source core.KeyframeIndexSource
+	points []IndexPoint
+}
+
+type managerReleaseIndexes struct {
+	mu    sync.RWMutex
+	cache *lru.Cache[string, cachedReleaseIndex]
+}
+
+var releaseIndexRegistry = struct {
+	mu       sync.Mutex
+	managers map[weak.Pointer[Manager]]*managerReleaseIndexes
+	writes   atomic.Uint64
+}{managers: make(map[weak.Pointer[Manager]]*managerReleaseIndexes)}
+
+func (m *Manager) releaseIndexStore() *managerReleaseIndexes {
+	ref := weak.Make(m)
+	releaseIndexRegistry.mu.Lock()
+	defer releaseIndexRegistry.mu.Unlock()
+	if s := releaseIndexRegistry.managers[ref]; s != nil {
+		return s
+	}
+	for k := range releaseIndexRegistry.managers {
+		if k.Value() == nil {
+			delete(releaseIndexRegistry.managers, k)
+		}
+	}
+	s := &managerReleaseIndexes{
+		cache: lru.New(lru.Options[string, cachedReleaseIndex]{MaxEntries: maxReleaseIndexCache}),
+	}
+	releaseIndexRegistry.managers[ref] = s
+	return s
+}
+
+func cloneIndexPoints(pts []IndexPoint) []IndexPoint {
+	if len(pts) == 0 {
+		return nil
+	}
+	return append([]IndexPoint(nil), pts...)
+}
+
+func encodeReleaseIndex(points []IndexPoint, source core.KeyframeIndexSource) ([]IndexPoint, core.KeyframeIndexSource, []byte, bool) {
+	if len(points) == 0 {
+		return nil, "", nil, false
+	}
+	kf := keyframesOf(points)
+	persistedSource := persistedIndexSource(kf, source)
+	if len(kf) > maxResumeKeyframes {
+		kf = kf[:maxResumeKeyframes]
+		points = points[:maxResumeKeyframes]
+	}
+	blob, err := json.Marshal(kf)
+	if err != nil || len(blob) == 0 || len(blob) > maxPersistedIndexBytes {
+		return nil, "", nil, false
+	}
+	return cloneIndexPoints(points), persistedSource, blob, true
+}
+
+func decodeReleaseIndex(blob []byte, rawSource string) ([]IndexPoint, core.KeyframeIndexSource, bool) {
+	if len(blob) == 0 || len(blob) > maxPersistedIndexBytes {
+		return nil, "", false
+	}
+	var kf []core.KeyframePoint
+	if err := json.Unmarshal(blob, &kf); err != nil || len(kf) == 0 {
+		return nil, "", false
+	}
+	source := persistedIndexSource(kf, core.KeyframeIndexSource(rawSource))
+	if len(kf) > maxResumeKeyframes {
+		kf = kf[:maxResumeKeyframes]
+	}
+	return indexPointsOf(kf), source, true
+}
+
+func (m *Manager) releaseIndexContentKeys(isKind bool, itemKey core.RatingKey, rel core.Release, rawPayload []byte) []string {
+	if isKind {
+		return m.kindProbeKeys(itemKey, rel)
+	}
+	return strongReleaseContentKeys(rel, rawPayload, m.deps.ContentIDOf)
+}
+
+func (m *Manager) saveReleaseIndex(ctx context.Context, isKind bool, itemKey core.RatingKey, rel core.Release, rawPayload []byte, size int64, points []IndexPoint, source core.KeyframeIndexSource, deferred bool) {
+	if m == nil || size <= 0 || len(points) == 0 {
+		return
+	}
+	keys := m.releaseIndexContentKeys(isKind, itemKey, rel, rawPayload)
+	if len(keys) == 0 {
+		return
+	}
+	m.saveReleaseIndexKeys(ctx, keys, size, points, source, deferred)
+}
+
+func (m *Manager) saveReleaseIndexKeys(ctx context.Context, keys []string, size int64, points []IndexPoint, source core.KeyframeIndexSource, deferred bool) {
+	if m == nil || size <= 0 || len(keys) == 0 || len(points) == 0 {
+		return
+	}
+	var unique []string
+	for _, key := range keys {
+		if key != "" && !slices.Contains(unique, key) {
+			unique = append(unique, key)
+		}
+	}
+	if len(unique) == 0 {
+		return
+	}
+	cleanPts, persistedSrc, blob, ok := encodeReleaseIndex(points, source)
+	if !ok {
+		return
+	}
+
+	idxStore := m.releaseIndexStore()
+	idxStore.mu.Lock()
+	for _, key := range unique {
+		idxStore.cache.Add(key, cachedReleaseIndex{
+			size:   size,
+			source: persistedSrc,
+			points: cloneIndexPoints(cleanPts),
+		})
+	}
+	idxStore.mu.Unlock()
+
+	if m.deps.DB == nil {
+		return
+	}
+
+	// Invalidate any stale in-memory entry on peer managers sharing this DB.
+	releaseIndexRegistry.mu.Lock()
+	for ref, peerStore := range releaseIndexRegistry.managers {
+		peer := ref.Value()
+		if peer == nil {
+			delete(releaseIndexRegistry.managers, ref)
+			continue
+		}
+		if peer != m && peer.deps.DB == m.deps.DB {
+			peerStore.mu.Lock()
+			for _, key := range unique {
+				peerStore.cache.Remove(key)
+			}
+			peerStore.mu.Unlock()
+		}
+	}
+	releaseIndexRegistry.mu.Unlock()
+
+	now := m.now().UnixMilli()
+	write := func(wctx context.Context) error {
+		for _, key := range unique {
+			if _, err := m.deps.DB.ExecContext(wctx, `INSERT INTO release_indexes(content_key, size, source, points_blob, updated_at) VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(content_key) DO UPDATE SET size=excluded.size, source=excluded.source, points_blob=excluded.points_blob, updated_at=excluded.updated_at`,
+				key, size, string(persistedSrc), blob, now); err != nil {
+				return err
+			}
+		}
+		if releaseIndexRegistry.writes.Add(1)%64 == 0 {
+			_, _ = m.deps.DB.ExecContext(wctx, `DELETE FROM release_indexes WHERE content_key NOT IN (
+SELECT content_key FROM release_indexes ORDER BY updated_at DESC LIMIT ?
+)`, maxReleaseIndexRows)
+		}
+		return nil
+	}
+	if deferred && m.playbackWrites != nil {
+		m.playbackWrites.Enqueue("index/"+unique[0], write)
+		return
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := write(wctx); err != nil && !store.IsUnavailable(err) {
+		m.log.Debug("save release keyframe index failed", "key", unique[0], "err", err)
+	}
+}
+
+func (m *Manager) cachedReleaseIndexForPayload(ctx context.Context, isKind bool, itemKey core.RatingKey, rel core.Release, rawPayload []byte, size int64) ([]IndexPoint, core.KeyframeIndexSource, bool) {
+	if m == nil || size <= 0 {
+		return nil, "", false
+	}
+	keys := m.releaseIndexContentKeys(isKind, itemKey, rel, rawPayload)
+	if len(keys) == 0 {
+		return nil, "", false
+	}
+	return m.cachedReleaseIndexKeys(ctx, keys, size)
+}
+
+func (m *Manager) cachedReleaseIndexKeys(ctx context.Context, keys []string, size int64) ([]IndexPoint, core.KeyframeIndexSource, bool) {
+	if m == nil || size <= 0 || len(keys) == 0 {
+		return nil, "", false
+	}
+	var unique []string
+	for _, key := range keys {
+		if key != "" && !slices.Contains(unique, key) {
+			unique = append(unique, key)
+		}
+	}
+	if len(unique) == 0 {
+		return nil, "", false
+	}
+
+	idxStore := m.releaseIndexStore()
+	idxStore.mu.RLock()
+	for _, key := range unique {
+		if entry, ok := idxStore.cache.Peek(key); ok && entry.size == size && len(entry.points) > 0 {
+			pts := cloneIndexPoints(entry.points)
+			src := entry.source
+			idxStore.mu.RUnlock()
+			return pts, src, true
+		}
+	}
+	idxStore.mu.RUnlock()
+
+	if m.deps.DB == nil {
+		return nil, "", false
+	}
+
+	args := make([]any, 0, len(unique)+1)
+	for _, key := range unique {
+		args = append(args, key)
+	}
+	args = append(args, size)
+	rows, err := m.deps.DB.QueryContext(ctx,
+		`SELECT content_key, source, points_blob FROM release_indexes WHERE content_key IN (`+store.Placeholders(len(unique))+`) AND size = ?`,
+		args...)
+	if err != nil {
+		return nil, "", false
+	}
+	found := make(map[string]cachedReleaseIndex, len(unique))
+	for rows.Next() {
+		var key, rawSource string
+		var blob []byte
+		if err := rows.Scan(&key, &rawSource, &blob); err != nil {
+			continue
+		}
+		if pts, src, ok := decodeReleaseIndex(blob, rawSource); ok {
+			found[key] = cachedReleaseIndex{size: size, source: src, points: pts}
+		}
+	}
+	rows.Close()
+
+	for _, key := range unique {
+		if entry, ok := found[key]; ok {
+			idxStore.mu.Lock()
+			idxStore.cache.Add(key, cachedReleaseIndex{
+				size:   size,
+				source: entry.source,
+				points: cloneIndexPoints(entry.points),
+			})
+			idxStore.mu.Unlock()
+			return cloneIndexPoints(entry.points), entry.source, true
+		}
+	}
+	return nil, "", false
 }
 
 // enrichEstimatedFromDebridMeta uses the selected debrid file's name and size

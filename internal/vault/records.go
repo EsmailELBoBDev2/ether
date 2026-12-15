@@ -196,7 +196,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			size += f.Size
 		}
 	} else {
-		d, e := nzb.Parse(p.NZB)
+		d, e := nzb.ParseMedia(p.NZB)
 		if e != nil {
 			return "", e
 		}

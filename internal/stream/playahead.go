@@ -100,6 +100,7 @@ func (s *source) SetPlaybackDuration(d time.Duration) {
 func (s *source) SetPlaybackRate(bytesPerSecond int64) {
 	for current := s.playRate.Load(); bytesPerSecond > current; current = s.playRate.Load() {
 		if s.playRate.CompareAndSwap(current, bytesPerSecond) {
+			s.growAllPlayingWindows()
 			s.kickPlayAhead()
 			return
 		}

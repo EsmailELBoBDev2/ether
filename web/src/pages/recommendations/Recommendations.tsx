@@ -1096,19 +1096,27 @@ function PageEditor({
   );
   const savedIds = useMemo(() => new Set(saved?.rows.map((r) => r.id) ?? []), [saved]);
 
+  const rowLibraryName = (row?: PageRow, library?: string) =>
+    library ||
+    pageLibrary?.name ||
+    (!row?.scope.perLibrary && row?.scope.libraries?.length === 1
+      ? libraries.find((entry) => entry.id === row.scope.libraries?.[0])?.name
+      : undefined);
+
   const nameOf = (row?: PageRow, library?: string) => {
     if (!row) return t("Row");
     const source = sourceByKind.get(row.source.kind);
     if (row.source.kind === "picked-by-ether") return t("Picked by Ether");
     const collection = row.source.collectionId ?? row.source.params?.collection;
     const previewRow = preview?.rows?.find((entry) => entry.rowId === row.id);
+    const titleLibrary = rowLibraryName(row, library);
     return (
-      fillLibrary(row.name ?? "", library) ||
+      fillLibrary(row.name ?? "", titleLibrary) ||
       (collection &&
         (collectionById.get(collection)?.name ??
           source?.collectionNames?.[collection] ??
           source?.refs?.find((ref) => ref.value === collection)?.label)) ||
-      (previewRow && fillLibrary(previewRowName(previewRow, source?.title), library)) ||
+      (previewRow && fillLibrary(previewRowName(previewRow, source?.title), titleLibrary)) ||
       (row.source.kind === "continue" ? t("Continue Watching") : source?.title) ||
       t("Row")
     );
@@ -1147,7 +1155,16 @@ function PageEditor({
         }));
       })
       .map((row, index) => ({ row, index, position: index + 1 }));
-  }, [preview, previewPage, sourceByKind, collectionById, editingFor, libraries, isLibraryPage]);
+  }, [
+    preview,
+    previewPage,
+    sourceByKind,
+    collectionById,
+    editingFor,
+    libraries,
+    pageLibrary,
+    isLibraryPage,
+  ]);
 
   // Links from Collections and library tabs: ?row= opens a row, ?add= a new one.
   const handledLink = useRef<string | null>(null);
@@ -2793,7 +2810,10 @@ function PageEditor({
     }
     const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
     const source = sourceByKind.get(row.kind);
-    const library = libraries.find((library) => library.id === row.library)?.name;
+    const library = rowLibraryName(
+      stored,
+      libraries.find((library) => library.id === row.library)?.name,
+    );
     const title = split ? row.title : previewRowName(row, stored?.name ? undefined : source?.title);
     return fillLibrary(title, library) || nameOf(stored, library);
   };

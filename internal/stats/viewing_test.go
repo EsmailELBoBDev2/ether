@@ -382,3 +382,44 @@ func TestRefusalAndFailedSessionShareHistoryEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestAdapterTicketHistoryMeasuresOnlyReportedPlayback(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	svc := New(db, Options{Now: func() time.Time { return now }})
+	play := &core.PlaySession{
+		ID: "ticket-play", ClientID: "ticket-client", UserID: 7, Key: core.PluginKey(1), TitleName: "Sample video",
+		Decision: core.DecisionDirectPlay, StartedAt: now, BytesServed: 8, Info: core.MediaInfo{Duration: time.Minute},
+		Client: core.ClientCaps{Protocol: "plugin:fixture", DeviceName: "Living room", NoPlaybackTelemetry: true},
+	}
+	check := func(measured bool, watched int64, completed bool) {
+		t.Helper()
+		rows, err := svc.experienceRowsFilter(ctx, "1=1", realPlay, 10)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("experience rows = %+v, err = %v", rows, err)
+		}
+		if p := rows[0]; p.Measured != measured || p.Failed || p.WatchedMS != watched || p.Device != "Living room" {
+			t.Fatalf("experience = %+v", p)
+		}
+		history, err := svc.History(ctx, now.Add(-time.Hour), now.Add(time.Hour), 7, 10)
+		if err != nil || len(history) != 1 || history[0].FailedStart || history[0].WatchedMS != watched || history[0].Completed != completed {
+			t.Fatalf("history = %+v, err = %v", history, err)
+		}
+	}
+	if err := svc.Record(ctx, play, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 0, false)
+	play.Client.NoPlaybackTelemetry = false
+	play.Experience = &core.PlayExperience{Requested: true, Pictured: true, RequestedAt: now, PicturedAt: now}
+	play.Watched, play.PlayedTo, play.ViewerState = 30*time.Second, time.Minute, "stopped"
+	if err := svc.Record(ctx, play, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 30000, true)
+}

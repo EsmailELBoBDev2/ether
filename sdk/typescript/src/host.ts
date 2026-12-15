@@ -248,6 +248,12 @@ export function normalizeStreamUrlOptions(
     throw new Error("stream url: absolute must be a boolean");
   }
   const out: import("./types.ts").StreamUrlOptions = {};
+  if (partIndexOrOpts.deviceName !== undefined) {
+    if (typeof partIndexOrOpts.deviceName !== "string") {
+      throw new Error("stream url: deviceName must be a string");
+    }
+    out.deviceName = partIndexOrOpts.deviceName;
+  }
   if (partIndexOrOpts.partIndex !== undefined) out.partIndex = partIndexOrOpts.partIndex;
   if (partIndexOrOpts.source) out.source = partIndexOrOpts.source;
   if (partIndexOrOpts.fallback) out.fallback = true;
@@ -691,6 +697,7 @@ export interface EtherHost {
       poll(secret: string): MaybePromise<import("./types.ts").FrontendPairingPoll>;
     };
     exchangeCode?(code: string): MaybePromise<import("./types.ts").FrontendPairingGrant>;
+    reportPlayback?(report: import("./types.ts").FrontendPlaybackReport): MaybePromise<void>;
     streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): MaybePromise<string>;
   };
   log(level: string, message: string, attrs?: Record<string, unknown>): MaybePromise<void>;
@@ -784,6 +791,7 @@ interface GlobalEtherBindings {
       browse: (kind: string, query?: import("./types.ts").KindBrowseQuery) => import("./types.ts").KindPage;
     };
     frontend: {
+      reportPlayback: (report: import("./types.ts").FrontendPlaybackReport) => void;
       streamURL: (itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions) => { url: string };
     };
   };
@@ -1173,13 +1181,16 @@ export function createHostedClient(): EtherHost {
         poll: (secret) => callHost("frontend.quickConnect.poll", [secret]),
       },
       exchangeCode: (code) => callHost("frontend.exchangeCode", [code]),
+      reportPlayback(report) {
+        callHost("frontend.reportPlayback", [report]);
+      },
       streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): string {
         // The hosted binding is viewer-scoped by Ether already; the viewerId
         // argument is accepted for parity with the remote client.
         void viewerId;
         const opts = normalizeStreamUrlOptions(partIndexOrOpts);
         let args: unknown[];
-        if (opts.source !== undefined || opts.absolute || opts.wait) {
+        if (opts.source !== undefined || opts.absolute || opts.wait || opts.deviceName !== undefined) {
           args = [itemRef, opts];
         } else if (opts.partIndex !== undefined) {
           args = [itemRef, opts.partIndex];
@@ -1594,6 +1605,13 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         poll: async (secret) => (await callJson<import("./types.ts").FrontendPairingPoll>("POST", "/ether/plugin-host/frontend/pairing/frontend.quickConnect.poll", secret))!,
       },
       exchangeCode: async (code) => (await callJson<import("./types.ts").FrontendPairingGrant>("POST", "/ether/plugin-host/frontend/pairing/frontend.exchangeCode", code))!,
+      async reportPlayback(report) {
+        const token = (opts.viewerToken ?? "").trim();
+        if (!token) throw new Error("playback report needs an authenticated adapter request");
+        await callJson("POST", "/ether/plugin-host/frontend/report-playback", report, false, {
+          [HEADER_VIEWER_TOKEN]: token,
+        });
+      },
       async streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): Promise<string> {
         const streamOpts = normalizeStreamUrlOptions(partIndexOrOpts);
         const tok = (opts.viewerToken ?? "").trim();
@@ -1608,6 +1626,7 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
             ...(streamOpts.fallback ? { fallback: true } : {}),
             ...(streamOpts.absolute ? { absolute: true } : {}),
             ...(streamOpts.wait ? { wait: streamOpts.wait } : {}),
+            ...(streamOpts.deviceName === undefined ? {} : { deviceName: streamOpts.deviceName }),
           },
           false,
           tok ? { [HEADER_VIEWER_TOKEN]: tok } : undefined,

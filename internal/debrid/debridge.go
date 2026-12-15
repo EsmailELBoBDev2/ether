@@ -352,10 +352,15 @@ func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		}
 	}
 	hash := normalizeBareHash(req.InfoHash)
-	files, expires, refresh, redirectable, err := p.streams(ctx, hash, req.Magnet)
+	// Debridge provisions an upstream stream for each request; it manages
+	// the upstream items itself, so the claim names only the stream.
+	att := req.claims.begin()
+	files, expires, refresh, redirectable, err := p.streams(att.bind(ctx), hash, req.Magnet)
 	if err != nil {
+		att.fail(err)
 		return nil, err
 	}
+	att.ack(claimAnswer{itemID: hash, itemKind: itemStream})
 	if len(files) == 0 {
 		return nil, fmt.Errorf("debridge: no files with stream links: %w", ErrTransient)
 	}

@@ -104,7 +104,7 @@ func viewerConsolePath(p string) bool {
 }
 
 func (h *Handler) admitProxyConsole(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	if r.URL.Path == "/api/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if (r.URL.Path == "/api/health" || r.URL.Path == "/api/ready") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return r, true
 	}
 	p := h.deps.ProxyAuth

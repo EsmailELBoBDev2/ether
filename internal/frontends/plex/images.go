@@ -669,7 +669,7 @@ func (s *Server) handlePersonImage(w http.ResponseWriter, r *http.Request) {
 var personImageRe = regexp.MustCompile(`^/library/metadata/(\d+)/person/(actor|director|writer|producer)/([A-Za-z0-9_-]+)$`)
 
 var metadataImageRe = regexp.MustCompile(`^/library/(?:metadata|collections)/(\d+)/(thumb|art|poster|banner|clearLogo|logo|background|composite|squareArt)(?:/([A-Za-z0-9_-]+))?$`)
-var playlistImageRe = regexp.MustCompile(`^/playlists/(\d+)/(composite|thumb|art)(?:/\d+)?$`)
+var playlistImageRe = regexp.MustCompile(`^/playlists/(\d+)/(composite|thumb|art|background|poster|squareArt)(?:/([A-Za-z0-9_-]+))?$`)
 var discoveryImageRe = regexp.MustCompile(`^/library/metadata/(\d+)/discoveryPoster/[^/]+$`)
 var partIndexFrameRe = regexp.MustCompile(`^/library/parts/(\d+)/indexes/([^/]+)/(\d+)$`)
 
@@ -817,7 +817,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 				writeHTTPError(w, http.StatusNotFound)
 				return
 			}
-			s.serveItemImage(w, r, key, m[2], "")
+			s.serveItemImage(w, r, key, m[2], m[3])
 			return
 		}
 		if m := partIndexFrameRe.FindStringSubmatch(path); m != nil {

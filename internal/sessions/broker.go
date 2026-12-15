@@ -699,6 +699,14 @@ func (b *Broker) titleUnreleased(ctx context.Context, title *core.Title) bool {
 		(b.deps.ArrLibraryDownloaded == nil || !b.deps.ArrLibraryDownloaded(ctx, title.Key))
 }
 
+type waitForPreparationKey struct{}
+
+// WithPreparationCompletion lets an in-process caller join preparation until
+// it completes or the context is canceled, under playback's service deadline.
+func WithPreparationCompletion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, waitForPreparationKey{}, true)
+}
+
 // Plan plans a frontend's request. Its source preparation is a viewer's
 // explicit Play only when the frontend set PlayIntent.ViewerPlay and the
 // plan is not a queued next item.
@@ -708,6 +716,7 @@ func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.P
 
 // plan serves Plan and DetailPlan; play is false for a detail plan.
 func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) (planned frontend.PlayPlan, planErr error) {
+	planReqStarted := time.Now()
 	requested := b.deps.Now()
 	req = copyRequest(req)
 	v, err := b.viewer(ctx, req.Viewer)
@@ -1208,7 +1217,8 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			ps = previous
 		}
 	} else {
-		if req.Protocol == "vela" && play && !discStart {
+		waitForPreparation, _ := ctx.Value(waitForPreparationKey{}).(bool)
+		if req.Protocol == "vela" && play && !discStart && !waitForPreparation {
 			// Return the existing preparation retry while the source flight
 			// continues. A retry can claim its completed result.
 			ctx = withPrepareWait(ctx, 750*time.Millisecond)
@@ -1289,6 +1299,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
+	resolveOpenDur := time.Since(prepStarted)
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		slog.Info("playback trace: broker.Plan PrepareSurface",
 			"item", req.Item,
@@ -1450,7 +1461,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		b.noteClientStartupRetry(ctx, req, ps, req.Intent.RetrySessionID)
 		admit = b.startupAdmission(ctx)
 	}
+	decideStarted := time.Now()
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, admit)
+	decideDur := time.Since(decideStarted)
 	decisionAt := b.deps.Now()
 	if err != nil {
 		if req.Protocol == "vela" && req.Intent.ExactVersion && !discStart {
@@ -1526,9 +1539,22 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		caps := ps.Client
 		versionCaps = &caps
 	}
+	if play && b.deps.Logger != nil {
+		b.deps.Logger.Info("session plan timing",
+			"protocol", string(req.Protocol),
+			"plan", id,
+			"decision", string(dec.Kind),
+			"container", dec.Container,
+			"video_copy", dec.VideoCopy,
+			"resolve_open_ms", resolveOpenDur.Milliseconds(),
+			"decide_ms", decideDur.Milliseconds(),
+			"total_ms", time.Since(planReqStarted).Milliseconds(),
+		)
+	}
 	return frontend.PlayPlan{AutoSelectionReason: autoReason, SourceChosenAt: sourceChosenAt, DecisionAt: decisionAt, ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, VersionCaps: versionCaps, ReleaseID: relID, ReleaseName: frontend.PlayingReleaseName(ps), SourceOrigin: frontend.PlayingSourceOrigin(ps), OriginalOverClientCap: originalChoice}, nil
 }
 func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSession frontend.Session, openErr error) {
+	openStarted := time.Now()
 	opened := b.deps.Now()
 	v, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
@@ -1861,6 +1887,14 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		b.cluster.ownershipChanged(ctx)
 	}
 	b.publish(ctx, sessionEvent("SessionStarted", session, nil))
+	if b.deps.Logger != nil {
+		b.deps.Logger.Info("session open timing",
+			"protocol", string(req.Protocol),
+			"session", id,
+			"decision", string(p.decision.Kind),
+			"total_ms", time.Since(openStarted).Milliseconds(),
+		)
+	}
 	return session, nil
 }
 func (b *Broker) access(ctx context.Context, a frontend.SessionAccess, id string) (*brokerSession, *core.Viewer, error) {

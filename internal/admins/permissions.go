@@ -169,7 +169,7 @@ func Permission(method, pattern string) string {
 			return ConsoleRead
 		}
 		return OwnerOnly
-	case "bootstrap", "health", "startup-status", "dashboard", "season":
+	case "bootstrap", "health", "ready", "startup-status", "dashboard", "season":
 		if read && tail == "" {
 			return ConsoleRead
 		}

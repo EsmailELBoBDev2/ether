@@ -76,6 +76,10 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 	rel.IndexerID = indexer
 	rel.ID = releaseID(indexer, rel.GUID, "")
 	rel.Password = rel.Password || doc.Password() != ""
+	rel.ExecutablePayload = doc.HasExecutablePayload()
+	if rel.ExecutablePayload {
+		return rel, nil // preserve the rejected search row without storing a payload
+	}
 	_, err = m.opts.Vault.Put(ctx, vault.PutRequest{Release: rel, Private: true, NZB: body})
 	return rel, err
 }
@@ -83,7 +87,10 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 // PreparePluginSearchNZB validates a route response and embeds its password
 // before the indexer client stores the XML in the vault.
 func PreparePluginSearchNZB(body []byte, password string) ([]byte, error) {
-	body, _, err := preparePluginSearchNZB(body, password)
+	body, doc, err := preparePluginSearchNZB(body, password)
+	if err == nil && doc.HasExecutablePayload() {
+		return nil, core.ErrNotMediaFile
+	}
 	return body, err
 }
 

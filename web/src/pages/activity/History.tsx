@@ -6,10 +6,12 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Kpi, KpiRow } from "../../components/Kpi";
 import { LiveChannelArtwork } from "../../components/SessionArtwork";
 import { fixed, formatNumber, formatPercent } from "../../lib/format";
+import { useTitle } from "../../lib/titles";
 import { LiveProvider } from "./LiveProvider";
 import { channelLabel } from "../../lib/health";
 import {
   DASH,
+  activityMediaSubtitle,
   failedReason,
   formatSeconds,
   formatViewingTime,
@@ -144,6 +146,20 @@ function statusCell(p: Play) {
   );
 }
 
+function RecordedTitle({ play }: { play: Play }) {
+  const media = useTitle(play.pluginItem && play.ratingKey ? String(play.ratingKey) : undefined);
+  const subtitle = media?.audiobookPart ? activityMediaSubtitle(media) : "";
+  const connection = viewerConnectionFallback(play.qualityFallback);
+  return (
+    <>
+      <p className="font-medium text-fg">{media?.audiobookPart ? media.title : play.title}</p>
+      {subtitle ? <p className="text-xs text-fg-muted">{subtitle}</p> : null}
+      <p className="text-xs text-fg-muted">{play.username || t("Unknown viewer")}</p>
+      {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
+    </>
+  );
+}
+
 /** Recorded plays for the selected period and viewer. */
 export function PlayHistory({
   toolbar,
@@ -254,14 +270,7 @@ export function PlayHistory({
                     </div>
                   );
                 }
-                const connection = viewerConnectionFallback(p.qualityFallback);
-                return (
-                  <>
-                    <p className="font-medium text-fg">{p.title}</p>
-                    <p className="text-xs text-fg-muted">{p.username || t("Unknown viewer")}</p>
-                    {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
-                  </>
-                );
+                return <RecordedTitle play={p} />;
               },
             },
             {
@@ -281,6 +290,14 @@ export function PlayHistory({
                 <>
                   {p.device || p.platform || t("Unknown")}
                   <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
+                  {p.deliveryKind !== "direct-play" &&
+                  (p.transcodeNodeName || p.transcodeNodeId) ? (
+                    <p className="text-xs text-fg-muted">
+                      {t("Transcoded on {node}", {
+                        node: (p.transcodeNodeName || p.transcodeNodeId)!,
+                      })}
+                    </p>
+                  ) : null}
                   {p.screen ? (
                     <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
                   ) : null}

@@ -419,6 +419,8 @@ func (m *Manager) fail(w http.ResponseWriter, err error) {
 		}})
 	case errors.Is(err, ErrNoUpdateSource):
 		writeErr(w, http.StatusConflict, "no_update_source", "This plugin was installed from a file and the marketplace doesn't list it, so there's nothing to check for updates. Install a newer package file to update it.", nil)
+	case errors.Is(err, ErrMarketplaceFileUpdate):
+		writeErr(w, http.StatusConflict, "marketplace_file_update", err.Error(), nil)
 	case errors.Is(err, ErrDigestMismatch):
 		writeErr(w, http.StatusBadRequest, "digest_mismatch", "The downloaded package did not match its expected digest.", nil)
 	case errors.Is(err, ErrRevoked):
@@ -1084,8 +1086,14 @@ func (m *Manager) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		m.fail(w, err)
 		return
 	}
+	applied := false
+	if available && (rec.AutoUpdate || rec.Manifest.IsStremioOnly()) {
+		if saved, err := m.store.record(ctx, rec.ID); err == nil {
+			applied = saved.Version == p.Manifest.Version && saved.UpdateVersion == ""
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"updateAvailable": available, "version": p.Manifest.Version,
+		"updateAvailable": available, "version": p.Manifest.Version, "applied": applied,
 		"addedPermissions":  p.AddedPermissions,
 		"cachedCatalogueAt": cachedCatalogueAt,
 	})

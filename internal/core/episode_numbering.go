@@ -59,6 +59,7 @@ func EpisodeAliases(req SearchRequest) []EpisodeNumber {
 // AliasSearchRequest changes the query's numbers while retaining series IDs.
 func AliasSearchRequest(req SearchRequest, n EpisodeNumber) SearchRequest {
 	req.Season, req.Episode = n.Season, n.Episode
+	req.Daily = false
 	req.AltSeason, req.AltEpisode = 0, 0
 	req.ReleaseAliases, req.ReleasePackTargets = nil, nil
 	req.ReleaseAliasesOnly, req.ReleaseNumberingKnown = false, false

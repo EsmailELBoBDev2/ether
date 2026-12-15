@@ -313,6 +313,7 @@ globalThis.ether = (() => {
              delete: (blobRef) => call("cache.delete", [blobRef]) },
     archive: { list: (blobRef) => call("archive.list", [blobRef]), open: (blobRef, member, range) => call("archive.open", [blobRef, member, range]), read: (blobRef, reads) => call("archive.read", [blobRef, reads]), extract: (blobRef, member, opts) => call("archive.extract", opts == null ? [blobRef, member] : [blobRef, member, opts]) },
     frontend: {
+        reportPlayback: (report) => call("frontend.reportPlayback", [report]),
         streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]),
         quickConnect: {
             initiate: (device) => call("frontend.quickConnect.initiate", [device]),

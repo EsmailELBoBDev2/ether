@@ -71,7 +71,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 				hasCW = true
 			}
 		}
-		if !hasCW {
+		if !hasCW && e.HomeRowEnabled(ctx, user, hc, "home.continue") {
 			items := e.continueItems(ctx, user, limit)
 			p.Rows = append([]core.HomeRow{legacyRow("home.continue", "Continue Watching", KindContinue,
 				"Titles you're part-way through (Plex's own row).", oneResumePerShow(items))}, p.Rows...)
@@ -227,8 +227,8 @@ func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, s
 	default:
 		hubID = sectionPrefix(section) + "." + info.slug
 	}
-	if r.Name != "" {
-		title = r.Name
+	if name := core.FillRowLibraryName(r.Name, r.libraryName); name != "" {
+		title = name
 	}
 	return hubID, kind, title, source
 }

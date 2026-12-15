@@ -20,7 +20,8 @@ func (a *App) buildInsights() {
 	ownerSession := func(id string) (*core.PlaySession, bool) {
 		return (ownerPlayback{Playback: a.playback, app: a}).Session(id)
 	}
-	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: func() []*core.PlaySession {
+	nodeNames := &clusterNodeNameCache{}
+	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), NodeName: func(nodeID string) string { return nodeNames.lookup(a, nodeID) }, Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: func() []*core.PlaySession {
 		if a.livetv == nil {
 			return nil
 		}

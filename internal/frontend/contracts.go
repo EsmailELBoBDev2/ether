@@ -1492,6 +1492,9 @@ type StreamRequest struct {
 	// is encoded no taller than it. A pick of 0 lifts an earlier cap. Nil
 	// leaves the session's quality as it is.
 	MaxHeight *int
+	// StreamMaxWidth and StreamMaxHeight can only tighten an opted-in HLS
+	// plan's ceilings. A zero dimension leaves that ceiling unchanged.
+	StreamMaxWidth, StreamMaxHeight int
 	// LazyStart leaves the encoder idle until a rendition is requested.
 	LazyStart bool
 	// NoEncoderWait returns a retryable capacity error instead of queuing

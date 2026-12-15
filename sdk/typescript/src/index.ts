@@ -148,6 +148,7 @@ export {
   candidateRef,
   requestNzb,
   streamUrl,
+  reportPlayback,
   kindsVisible,
   kindsBrowse,
   type CatalogProvider,

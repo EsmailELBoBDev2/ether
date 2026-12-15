@@ -131,6 +131,8 @@ type Release struct {
 	Score            float64     `json:"score"`
 
 	EnclosureLength int64 `json:"enclosureLength,omitempty"` // Newznab enclosure length, when positive
+	// ExecutablePayload records a rejection from an already inspected NZB.
+	ExecutablePayload bool `json:"executablePayload,omitempty"`
 
 	// DisplayName overrides a synthetic Name with source-supplied display text.
 	// A pointer to an empty string marks a source with no display name.

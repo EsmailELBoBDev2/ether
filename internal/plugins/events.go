@@ -496,6 +496,9 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	if m.scheduleInFlight[key] == flight {
 		delete(m.scheduleInFlight, key)
 		if started != nil {
+			started.mu.Lock()
+			started.status.scheduleCall = callPath
+			started.mu.Unlock()
 			if m.scheduleJobs == nil {
 				m.scheduleJobs = map[string]*actionJob{}
 			}
@@ -515,7 +518,7 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	switch {
 	case err != nil && ctx.Err() == nil:
 		jobErr = m.store.redactKnown(context.Background(), pluginID, err.Error())
-	case startErr != nil:
+	case startErr != nil && ctx.Err() == nil && !errors.Is(startErr, ErrBusy):
 		jobErr = m.store.redactKnown(context.Background(), pluginID, startErr.Error())
 	case err == nil && resp.Status >= 400:
 		redact := func(s string) string {
@@ -684,7 +687,7 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 				m.mu.Unlock()
 				return
 			}
-			if m.scheduleBusyLocked(r.ID, job.Call) {
+			if m.runtimeReplacing[r.ID] || m.scheduleBusyLocked(r.ID, job.Call) {
 				m.mu.Unlock()
 				continue
 			}

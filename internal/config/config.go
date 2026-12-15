@@ -222,9 +222,14 @@ type Server struct {
 	// DisableConsoleOnMainPort stops serving /ether on Port while ConsolePort
 	// is bound. Ignored if ConsolePort is unset or fails to bind so the owner
 	// is never locked out.
-	DisableConsoleOnMainPort bool   `json:"disableConsoleOnMainPort,omitempty"`
-	BindAddress              string `json:"bindAddress"`
-	FriendlyName             string `json:"friendlyName"`
+	DisableConsoleOnMainPort bool `json:"disableConsoleOnMainPort,omitempty"`
+	// PrivatePort, when non-zero, pins the TCP port used by the auto-managed
+	// private mTLS listener for cluster transcode offload (useful when
+	// publishing a fixed port from Docker or across a firewall). Zero picks an
+	// ephemeral port.
+	PrivatePort  int    `json:"privatePort,omitempty"`
+	BindAddress  string `json:"bindAddress"`
+	FriendlyName string `json:"friendlyName"`
 	// ResumeAfterSeconds is how far into a title a viewer must be before
 	// their position is kept as a resume point. 0 keeps the app defaults,
 	// one minute for Plex and 5% of the title for shared progress.
@@ -980,17 +985,20 @@ type Transcode struct {
 
 	RTXVideo RTXVideo `json:"rtxVideo"`
 
-	SeekPreviews           bool   `json:"seekPreviews"`
-	VideoTranscoding       string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
-	FFmpegPath             string `json:"ffmpegPath"`       // empty = bundled, then PATH
-	FFprobePath            string `json:"ffprobePath"`
-	HWAccel                string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
-	VAAPIDevice            string `json:"vaapiDevice"`
-	TempDir                string `json:"tempDir"`
-	PauseReleaseMinutes    int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
-	MaxTranscodes          int    `json:"maxTranscodes"`
-	RemoteMaxBitrateKbps   int    `json:"remoteMaxBitrateKbps"`
-	RemoteUploadBudgetKbps int    `json:"remoteUploadBudgetKbps"`
+	SeekPreviews        bool   `json:"seekPreviews"`
+	VideoTranscoding    string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
+	FFmpegPath          string `json:"ffmpegPath"`       // empty = bundled, then PATH
+	FFprobePath         string `json:"ffprobePath"`
+	HWAccel             string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
+	VAAPIDevice         string `json:"vaapiDevice"`
+	TempDir             string `json:"tempDir"`
+	PauseReleaseMinutes int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
+	MaxTranscodes       int    `json:"maxTranscodes"`
+	// AcceptRemoteTranscodes opts this full-server node into serving video
+	// transcodes for other cluster nodes when a working hardware encoder is available.
+	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
+	RemoteMaxBitrateKbps   int  `json:"remoteMaxBitrateKbps"`
+	RemoteUploadBudgetKbps int  `json:"remoteUploadBudgetKbps"`
 
 	// Adaptive HLS engine (additive). Numeric zero values select the
 	// transcode package defaults; see Defaults for the shipped values.

@@ -90,6 +90,10 @@ func (s *Service) SetCluster(node clusterbus.Node) {
 		}
 	}
 	s.clusterMu.Unlock()
+	if node != nil && s.opts.InstallID == "" {
+		// Without an installation id the stale sweep keys on the node.
+		s.claims.markStale("", node.NodeID(), s.claimsStart)
+	}
 	old.Close()
 	for _, u := range unsubs {
 		u()

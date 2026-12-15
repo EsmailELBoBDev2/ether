@@ -43,6 +43,7 @@ type query struct {
 	wanted          []int // Newznab categories wanted
 	exactCategories bool  // explicit plugin categories keep subcategory boundaries
 	idSearch        bool
+	broadcast       bool
 	test            bool
 }
 
@@ -106,6 +107,14 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 	if !ok {
 		base.mode = "search"
 		params, _ = r.modeParams("search")
+	}
+	if req.Daily && req.CanSearchByAirDate() {
+		if title := sanitizeTitle(req.Title); title != "" {
+			base.q = title + " " + req.Released.UTC().Format("2006.01.02")
+			base.keywords = base.q
+			base.season, base.ep, base.broadcast = 0, 0, true
+			return []query{base}
+		}
 	}
 	epString := ""
 	if isTV && (req.Season > 0 || (req.Season == 0 && req.Episode > 0)) {
@@ -447,7 +456,7 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		}
 	}
 	run(attempts, 1)
-	if out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {
+	if !attempts[0].broadcast && out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {
 		fallbacks := r.fallbackAttempts(req, movieCats, tvCats)
 		width := 1
 		// Only a viewer waiting for results can burst the fallback queries.

@@ -763,6 +763,9 @@ type SearchRequest struct {
 	// UsenetOnly skips torrent discovery and debrid cache enquiries during
 	// a search for playback configured to use only Usenet.
 	UsenetOnly bool `json:"-"`
+	// Daily allows air dates to identify episodes for shows with different
+	// release numbering and directs eligible sources to search by date.
+	Daily bool `json:"-"`
 
 	ArrTitleKey    RatingKey `json:"-"`
 	ArrEpisodeTVDB int64     `json:"-"`
@@ -827,6 +830,13 @@ type SearchRequest struct {
 	// unknown). Indexer caches keep results for older titles longer; never
 	// part of a query or cache key (additive).
 	Released time.Time `json:"-"`
+}
+
+// CanSearchByAirDate reports whether this is a regular episode with a
+// catalogue date, rather than a manual, category, pack or alias search.
+func (r SearchRequest) CanSearchByAirDate() bool {
+	return r.Type == TypeEpisode && !r.Anime && r.Season > 0 && r.Episode > 0 &&
+		r.Category == "" && r.ManualQuery == "" && !r.ReleaseAliasesOnly && !r.Released.IsZero()
 }
 
 // AnimeEntryNames holds the request's local mapping generation and name matcher.

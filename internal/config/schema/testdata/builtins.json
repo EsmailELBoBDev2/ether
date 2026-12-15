@@ -61,6 +61,19 @@
             },
             {
               "help": {
+                "source": "Fixed port for cluster transcode offload. 0 picks a port automatically."
+              },
+              "key": "privatePort",
+              "kind": "number",
+              "label": {
+                "source": "Cluster transcode port"
+              },
+              "max": 65535,
+              "min": 0,
+              "step": 1
+            },
+            {
+              "help": {
                 "source": "Generated on first run; never changes."
               },
               "key": "machineIdentifier",
@@ -2012,6 +2025,19 @@
               "label": {
                 "source": "Listen address"
               }
+            },
+            {
+              "help": {
+                "source": "Fixed port for cluster transcode offload. 0 picks a port automatically."
+              },
+              "key": "privatePort",
+              "kind": "number",
+              "label": {
+                "source": "Cluster transcode port"
+              },
+              "max": 65535,
+              "min": 0,
+              "step": 1
             },
             {
               "help": {

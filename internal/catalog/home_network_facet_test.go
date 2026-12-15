@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"database/sql"
 	"slices"
 	"testing"
 
@@ -8,6 +9,54 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestHomeNetworkIndexBackfillsExistingCatalogue(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite-cached", "file::memory:?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	before := store.WithMigrationCeiling(ctx, map[string]int{
+		"network_index":                   0,
+		"network_index_links_arr_sync":    0,
+		"network_index_links_libraries":   0,
+		"network_index_links_collections": 0,
+	})
+	if err := store.Migrate(before, db); err != nil {
+		t.Fatal(err)
+	}
+	key := core.ShowKey(1)
+	for _, query := range []string{
+		`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,content_rating_rank,year)
+		 VALUES(?,'show','Fixture','Fixture',1,1,100,1,1990)`,
+		`INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')`,
+		`INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation')`,
+		`INSERT INTO arr_downloaded_titles(key,source_id,arr_id,kind) VALUES(?,'fixture',1,'show')`,
+	} {
+		if _, err := db.ExecContext(ctx, query, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := store.Migrate(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scope := range []string{"nonmanual", "arr:fixture"} {
+		var titles int
+		if err := db.QueryRowContext(ctx, `SELECT titles FROM network_index_counts
+			WHERE scope=? AND studio='harbor tv' AND rating_rank=1 AND eligible=1`, scope).Scan(&titles); err != nil || titles != 1 {
+			t.Fatalf("%s count=%d err=%v", scope, titles, err)
+		}
+		var year int
+		if err := db.QueryRowContext(ctx, `SELECT year FROM network_index_facets
+			WHERE scope=? AND studio='harbor tv' AND genre='animation' AND key=?`, scope, key).Scan(&year); err != nil || year != 1990 {
+			t.Fatalf("%s facet year=%d err=%v", scope, year, err)
+		}
+	}
+}
 
 func TestHomeNetworkFacetVisibilityAndRanking(t *testing.T) {
 	ctx := t.Context()

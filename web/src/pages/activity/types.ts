@@ -61,6 +61,7 @@ export type Play = {
   qualityFallback?: string;
   userId: number;
   ratingKey?: number;
+  pluginItem?: boolean;
   username: string;
   title: string;
   channelId?: string;
@@ -73,6 +74,8 @@ export type Play = {
   platform: string;
   decision: string;
   deliveryKind?: string;
+  transcodeNodeId?: string;
+  transcodeNodeName?: string;
   started: number;
   ended: number;
   bytes: number;

@@ -22,6 +22,20 @@ const maxCursors = 4
 // backSlack tolerates small backwards steps of a sequential reader.
 const backSlack = 1 << 20
 
+const (
+	// tailProbeMinSize limits tail-probe read-ahead suppression and opening
+	// window boost to large media files (leaving small seek fixtures intact).
+	tailProbeMinSize = 32 << 20
+	// tailProbeWindow is the distance from EOF where container indexes
+	// (Matroska Cues, MP4 moov, trailing tags) live.
+	tailProbeWindow = 4 << 20
+	// tailProbeMaxRead bounds the read size treated as a tail metadata probe.
+	tailProbeMaxRead = 2 << 20
+	// openingReadAheadCap bounds the cold-start offset-0 window boost before
+	// playback bitrate is known.
+	openingReadAheadCap = 16 << 20
+)
+
 // cursor follows one sequential reader.
 type cursor struct {
 	requestBegin   int64 // foreground start; next includes bytes still being read
@@ -328,7 +342,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	if rem := size - off; int64(len(want)) > rem {
 		want = want[:rem]
 	}
-	ahead = ahead && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent)
+	ahead = ahead && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent) && !s.isTailProbe(off, int64(len(want)), size)
 	var cur *cursor
 	var afterJump bool
 	if ahead {
@@ -509,6 +523,25 @@ func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
 	return partSize, windowCap
 }
 
+// isTailProbe reports whether a small read near the end of a large media file
+// looks like a container index probe (e.g. Matroska Cues or MP4 moov) rather
+// than sequential playback covered by an existing cursor. Skipping speculative
+// read-ahead for these probes avoids creating a competing tail cursor,
+// evicting the offset-0 cursor, or burning connections prefetching to EOF.
+func (s *source) isTailProbe(off, n, size int64) bool {
+	if size < tailProbeMinSize || off < size-tailProbeWindow || n > tailProbeMaxRead {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, cur := range s.cursors {
+		if off >= cur.next-backSlack && off <= cur.next+cur.window {
+			return false
+		}
+	}
+	return true
+}
+
 // readAhead updates the reader cursors and schedules background fetches
 // ahead of a sequential reader.
 func (s *source) readAhead(off, n int64) { s.readAheadPast(off, n, 0) }
@@ -547,6 +580,11 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 		}
 		if rate > 0 {
 			initial = max(initial, s.playbackWindow(rate, partSize, targetLimit))
+		} else if off == 0 && s.plan.size >= tailProbeMinSize {
+			// Fill every read-ahead worker twice over on the opening read of a
+			// large media file even before playback bitrate is reported, capped
+			// to avoid speculative excess on low-bitrate opens.
+			initial = max(initial, min(2*int64(targetLimit)*partSize, openingReadAheadCap))
 		}
 		c = &cursor{next: end, window: min(initial, windowCap), frontier: end, consumed: n}
 		if len(s.cursors) < maxCursors {
@@ -671,6 +709,41 @@ func (s *source) growPlayingWindow(off, n int64) {
 					grew = true
 				}
 				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	if grew {
+		s.kickReadAhead()
+	}
+}
+
+// growAllPlayingWindows widens existing cursors once SetPlaybackRate learns
+// (or raises) the media bitrate, so opening read-ahead scales immediately
+// without waiting for the next foreground ReadAt.
+func (s *source) growAllPlayingWindows() {
+	if s.e == nil || s.rel == nil || s.plan == nil {
+		return
+	}
+	rate := s.playRate.Load()
+	if rate <= 0 {
+		return
+	}
+	s.mu.Lock()
+	hasCursors := !s.closed && len(s.cursors) > 0
+	s.mu.Unlock()
+	if !hasCursors {
+		return
+	}
+	partSize, windowCap := s.windowBudget(0)
+	wantWindow := min(windowCap, s.playbackWindow(rate, partSize, s.raQueueLimit()))
+	grew := false
+	s.mu.Lock()
+	if !s.closed {
+		for _, cur := range s.cursors {
+			if wantWindow > cur.window {
+				cur.window = wantWindow
+				grew = true
 			}
 		}
 	}

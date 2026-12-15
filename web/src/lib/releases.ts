@@ -5,7 +5,12 @@ import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./t
 
 /** Release console API (/ether/api/releases): search, pins, blocklist, history. */
 
+export const NOT_MEDIA_FILE_REASON = "Not a media file";
+
 export function releaseReasonLabel(reason: string): string {
+  if (reason === NOT_MEDIA_FILE_REASON) {
+    return t("Not a media file");
+  }
   if (reason === "skipped: Always Usenet only uses Usenet") {
     return t("skipped: Always Usenet only uses Usenet");
   }
@@ -78,8 +83,7 @@ export interface HealthResult {
   healthy: boolean;
   reason?: string;
   duration?: number;
-  /** "check" (an owner check), "verified" (passed during playback) or "blocked". */
-  source: "check" | "verified" | "blocked";
+  source: "check" | "verified" | "blocked" | "rejected";
   blocked?: boolean;
 }
 

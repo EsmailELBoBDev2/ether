@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -154,7 +155,7 @@ func (f startupVideoFailure) current(now time.Time) bool {
 	return f.Height > 0 && age <= playCapsTTL && age >= -time.Minute
 }
 
-func (b *Broker) startupVideoFailures(ctx context.Context, key deviceKey) map[string]int {
+func (b *Broker) startupVideoFailures(ctx context.Context, key deviceKey, prefix string) map[string]int {
 	var observations map[string]startupVideoFailure
 	if b.deps.DB == nil {
 		b.mu.Lock()
@@ -174,28 +175,41 @@ func (b *Broker) startupVideoFailures(ctx context.Context, key deviceKey) map[st
 	}
 	now := b.deps.Now()
 	failed := make(map[string]int, len(observations))
-	for codec, observation := range observations {
-		if observation.current(now) {
+	for name, observation := range observations {
+		codec, matches := strings.CutPrefix(name, prefix)
+		if matches && !strings.Contains(codec, "/") && observation.current(now) {
 			failed[codec] = observation.Height
 		}
 	}
 	return failed
 }
 
-func (b *Broker) rememberStartupVideoFailure(ctx context.Context, s *brokerSession, codec string, height int) {
+func (b *Broker) rememberStartupVideoFailure(ctx context.Context, s *brokerSession, prefix, codec string, height int) {
 	if len(codec) > 32 {
 		return
 	}
+	name := prefix + codec
 	now := b.deps.Now()
 	b.updateStartupVideoFailures(ctx, s, true, func(failed map[string]startupVideoFailure) bool {
 		maps.DeleteFunc(failed, func(_ string, f startupVideoFailure) bool { return !f.current(now) })
-		if previous := failed[codec]; previous.Height > 0 && previous.Height < height {
+		if previous := failed[name]; previous.Height > 0 && previous.Height < height {
 			return false // A higher failure is no evidence against the lower height.
 		}
-		if failed[codec].Height == 0 && len(failed) >= 16 {
-			return false
+		if failed[name].Height == 0 && len(failed) >= 16 {
+			if prefix == "" {
+				return false
+			}
+			// Replace the oldest observation so fresh retry evidence is
+			// accepted even after several other titles failed.
+			var oldest string
+			for key, observation := range failed {
+				if oldest == "" || observation.At < failed[oldest].At {
+					oldest = key
+				}
+			}
+			delete(failed, oldest)
 		}
-		failed[codec] = startupVideoFailure{Height: height, At: now.UnixMilli()}
+		failed[name] = startupVideoFailure{Height: height, At: now.UnixMilli()}
 		return true
 	})
 }

@@ -454,9 +454,10 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 		return nil, "", core.ErrUnauthorized
 	}
 	var t *core.Title
+	var rawImages []frontend.Image
 	var err error
 	if req.PluginNetwork && a.PluginItem != nil {
-		t, _, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
+		t, rawImages, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
 	} else {
 		t, err = a.title(ctx, req.Item)
 	}
@@ -464,10 +465,26 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 		return nil, "", core.ErrNotFound
 	}
 	own := false
-	for _, p := range []string{t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath} {
+	for _, p := range []string{t.PosterPath, t.ThumbPath, t.BackdropPath, t.StillPath, t.LogoPath} {
 		if p != "" && p == img.Path {
 			own = true
 			break
+		}
+	}
+	if !own {
+		for _, raw := range rawImages {
+			if strings.TrimSpace(raw.Path) == img.Path {
+				own = true
+				break
+			}
+		}
+	}
+	if !own && req.PluginNetwork {
+		for _, caaURL := range t.CoverArtArchiveURLs() {
+			if caaURL == img.Path {
+				own = true
+				break
+			}
 		}
 	}
 	if !own {

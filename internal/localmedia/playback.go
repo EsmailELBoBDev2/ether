@@ -35,7 +35,10 @@ type multiFileSource struct {
 	onFail func()
 }
 
-var _ core.MediaSource = (*multiFileSource)(nil)
+var (
+	_ core.MediaSource     = (*multiFileSource)(nil)
+	_ core.ContextReaderAt = (*multiFileSource)(nil)
+)
 
 func openMultiFileSource(paths []string, name, releaseID string, onFail func(), open func(string) (*os.File, error)) (*multiFileSource, error) {
 	s := &multiFileSource{name: name, releaseID: releaseID, onFail: onFail}
@@ -74,8 +77,20 @@ func (s *multiFileSource) noteFail() {
 }
 
 func (s *multiFileSource) ReadAt(p []byte, off int64) (int, error) {
+	return s.ReadAtContext(context.Background(), p, off)
+}
+
+func (s *multiFileSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	if off < 0 {
 		return 0, errors.New("localmedia: negative offset")
+	}
+	if len(p) == 0 {
+		return 0, nil
 	}
 	if off >= s.size {
 		return 0, io.EOF
@@ -83,6 +98,11 @@ func (s *multiFileSource) ReadAt(p []byte, off int64) (int, error) {
 	idx := sort.Search(len(s.ends), func(i int) bool { return off < s.ends[i] })
 	var total int
 	for total < len(p) && idx < len(s.ends) {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+		}
 		end := s.ends[idx]
 		if off == end {
 			idx++
@@ -202,7 +222,7 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	return &singleFileSource{multiFileSource: multiFileSource{
 		files: []*os.File{file}, ends: []int64{fi.Size()}, size: fi.Size(),
 		name: path.Base(f.RelPath), releaseID: releaseID, onFail: hook,
-	}, file: file}, nil
+	}, file: file, path: full}, nil
 }
 
 func (m stackManifest) open(rootPath, name, releaseID string, hook func(), open func(string) (*os.File, error)) (*multiFileSource, error) {
@@ -237,11 +257,16 @@ func (m stackManifest) open(rootPath, name, releaseID string, hook func(), open 
 type singleFileSource struct {
 	multiFileSource
 	file *os.File
+	path string
 }
 
-var _ core.LocalFileSource = (*singleFileSource)(nil)
+var (
+	_ core.LocalFileSource = (*singleFileSource)(nil)
+	_ core.ContextReaderAt = (*singleFileSource)(nil)
+)
 
-func (s *singleFileSource) LocalFile() *os.File { return s.file }
+func (s *singleFileSource) LocalFile() *os.File   { return s.file }
+func (s *singleFileSource) LocalFilePath() string { return s.path }
 
 // OpenSourceGUID opens a current local-file playback selection.
 func (s *Service) OpenSourceGUID(ctx context.Context, guid, releaseID string) (core.MediaSource, error) {

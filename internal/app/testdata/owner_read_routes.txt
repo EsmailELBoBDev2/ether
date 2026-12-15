@@ -58,6 +58,7 @@ admin/admin.go routes GET /api/problems/summary | read
 admin/admin.go routes GET /api/problems/{id} | read
 admin/admin.go routes GET /api/problems/{id}/bundle | read
 admin/admin.go routes GET /api/profile-photo/{id}/{tag} | read
+admin/admin.go routes GET /api/ready | read
 admin/admin.go routes GET /api/season | derived
 admin/admin.go routes GET /api/server/console-listener | read
 admin/admin.go routes GET /api/server/proxy-hint | read

@@ -1602,6 +1602,17 @@ out-of-range index, a digest, size, or duration mismatch), the fallback
 that played is not saved as the item's resolution, so the next play
 resolves again.
 
+A resolve source can include optional `mediaFacts` for an audio file. Use
+`container` and `codec` for the format names (for example `flac` for both),
+`bitrateKbps` for the whole-file average in kilobits per second, `sampleRate`
+in Hz, `bitDepth` in bits, and `channels` for the channel count. Supply the
+file's exact `size` and its `durationSec` alongside these fields. For native
+FLAC range sources, `mime: "audio/flac"` also identifies the container and
+codec. Ether can use the checked FLAC header to start original-file playback
+in Vela. Unsupported formats, incomplete headers, conversion, and optional
+audio facts that disagree with the header use normal probing. The usual
+exact-size, digest, and opt-in duration rejection rules still apply.
+
 To verify a file's running time on open (for example when picking one
 file out of a multi-file pack by name where a trailer or bonus clip
 could share tokens with the episode), set both `durationSec` and
@@ -2231,13 +2242,13 @@ part:
 - **Per-part, per-source, and absolute stream URLs** let frontend adapters and
   multi-file or native clients fetch a specific file, pin a resolver
   `PlayableSource.id`, or embed an absolute URL (`<origin>/<mount>/.ether-media/{ticket}`):
-  - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait? }).url`
+  - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait?, deviceName? }).url`
     (hosted JS; the positional `ether.frontend.streamURL(itemRef, partIndex).url` form still works),
-    `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait? })` (TypeScript SDK; positional `partIndex` also works),
-    `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait})` /
+    `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait?, deviceName? })` (TypeScript SDK; positional `partIndex` also works),
+    `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait, DeviceName})` /
     `ctx.StreamPartURL(itemRef, partIndex)` (Go SDK), or
-    `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=...)` (Python SDK) — backed by
-    `POST /ether/plugin-host/frontend/stream-url` with `{"viewerId", "itemRef", "partIndex"?, "source"?, "fallback"?, "absolute"?, "wait": {"maxSeconds": 1200}?}`
+    `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=..., device_name=...)` (Python SDK) — backed by
+    `POST /ether/plugin-host/frontend/stream-url` with `{"viewerId", "itemRef", "partIndex"?, "source"?, "fallback"?, "absolute"?, "wait": {"maxSeconds": 1200}?, "deviceName"?}`
     (forwarding `X-Ether-Viewer-Token` from remote adapters so Ether can resolve the active request origin and adapter key).
   - Set `wait: {maxSeconds: 1200}` on tickets minted by download routes whose
     clients need one response. Ether accepts positive whole seconds and caps
@@ -2277,6 +2288,46 @@ part:
     `404 item_not_found`, and a `?part=N` that disagrees with a part-scoped
     ticket answers `404 ticket_invalid`. `source` is bound strictly in the
     ticket grant and cannot be supplied or overridden by query parameters.
+
+### Report adapter playback
+
+Pass `deviceName` to `frontend.streamURL` to label the play in History. Ether
+counts the bytes it sends on the ticket, including strict-source streams and
+tickets with a preparation wait. Viewing time is available once the adapter
+reports the client's playback.
+
+From the adapter route that receives a client timeline, send the original
+ticket URL and item reference from the play:
+
+```js
+ether.frontend.reportPlayback({
+  streamUrl: playUrl,
+  itemRef,
+  state: "playing",
+  positionMs: 12500,
+  deviceName: "Living room TV"
+});
+```
+
+Use `playing`, `paused`, or `stopped` with a non-negative position in whole
+milliseconds. Report when playback starts, periodically while playing, and
+on pause and stop. History measures watch time from successive reports, and
+Ether uses the same reports for resume and completion. You can send a
+positive `durationMs` if the client knows the duration and Ether could not
+determine it. A supplied `deviceName` updates the label on the play.
+
+The call requires `frontend_adapter` and a viewer-authenticated request on
+the adapter that issued the ticket. Ether checks that the viewer and item
+match the ticket and that the viewer still has access to the item. The
+ticket must be live and have a playback session. A raw ticket gets a session
+when it first sends bytes, so a report arriving earlier can be retried
+after delivery starts.
+
+Use `reportPlayback(ctx, report)` in TypeScript,
+`ctx.ReportPlayback(etherplugin.FrontendPlaybackReport{...})` in Go, or
+`ctx.report_playback(report)` in Python. Remote callbacks send the same JSON
+to `POST /ether/plugin-host/frontend/report-playback` with the
+request-scoped `X-Ether-Viewer-Token`. A successful callback returns `{}`.
 
 Watch state and progress are keyed per playable leaf. For paged
 media, store progress against the leaf the viewer is on (its index
@@ -5340,6 +5391,34 @@ type HTTPBasicAuth struct {
 }
 ``````
 
+## Source: internal/core/kinditem.go#PlayableAudioFacts.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `container` | `string` | may be omitted (see validation for conditions) |  |
+| `codec` | `string` | may be omitted (see validation for conditions) |  |
+| `bitrateKbps` | `int` | may be omitted (see validation for conditions) | Average bitrate for the whole file, in kilobits per second. |
+| `sampleRate` | `int` | may be omitted (see validation for conditions) | Samples per second (Hz). |
+| `bitDepth` | `int` | may be omitted (see validation for conditions) |  |
+| `channels` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/core/kinditem.go#PlayableAudioFacts
+
+``````
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+``````
+
 ## Source: internal/core/kinditem.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -5355,6 +5434,7 @@ type HTTPBasicAuth struct {
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count: kindstream applies a tolerance band instead of failing on exact byte inequality, while exact sizes (false/omitted) remain strict. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
+| `mediaFacts` | `*PlayableAudioFacts` | may be omitted (see validation for conditions) |  |
 | `durationToleranceSec` | `float64` | may be omitted (see validation for conditions) | DurationToleranceSec opts into open-time container duration verification: when both DurationSec and DurationToleranceSec are positive, Ether reads the container duration (reusing the durable release_probes cache when available) and refuses the source as wrong content (core.ErrWrongContent / kindstream.ErrPluginAnswer) when the observed duration differs from DurationSec by more than DurationToleranceSec seconds, so the next candidate is tried. Omitted or zero leaves DurationSec as estimated metadata only. |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `headers` | `map[string]string` | may be omitted (see validation for conditions) |  |
@@ -5400,8 +5480,9 @@ type PlayableSource struct {
 	// Usenet release_files estimate) rather than an exact byte count:
 	// kindstream applies a tolerance band instead of failing on exact byte
 	// inequality, while exact sizes (false/omitted) remain strict.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification:
 	// when both DurationSec and DurationToleranceSec are positive, Ether reads
 	// the container duration (reusing the durable release_probes cache when
@@ -6659,6 +6740,12 @@ const (
 )
 ``````
 
+## Source: internal/plugins/action_jobs.go#pluginUpdateJobCode
+
+``````
+const pluginUpdateJobCode = "stopped_for_plugin_update"
+``````
+
 ## Source: internal/plugins/action_jobs.go#ActionJobStatus.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -6677,6 +6764,7 @@ const (
 | `finished` | `time.Time` | may be omitted (see validation for conditions) |  |
 | `totalLimitMs` | `int64` | emitted (validation may require a value) |  |
 | `attemptLimit` | `int` | emitted (validation may require a value) |  |
+| `resumesAfterUpdate` | `bool` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: internal/plugins/action_jobs.go#ActionJobStatus
@@ -6685,20 +6773,22 @@ const (
 // ActionJobStatus is a bounded, in-memory snapshot. Checkpoints belong in plugin
 // KV when they must survive a server restart; tokens are only passed between calls.
 type ActionJobStatus struct {
-	Path         string        `json:"path"`
-	Label        string        `json:"label,omitempty"`
-	Kind         string        `json:"kind,omitempty"`
-	Code         string        `json:"code,omitempty"`
-	State        string        `json:"state"` // queued, running, done, canceled, error
-	Progress     string        `json:"progress,omitempty"`
-	Outcome      string        `json:"outcome,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Failure      *RouteFailure `json:"failure,omitempty"`
-	Attempts     int           `json:"attempts"`
-	Started      time.Time     `json:"started"`
-	Finished     time.Time     `json:"finished,omitzero"`
-	TotalLimitMS int64         `json:"totalLimitMs"`
-	AttemptLimit int           `json:"attemptLimit"`
+	Path               string        `json:"path"`
+	Label              string        `json:"label,omitempty"`
+	Kind               string        `json:"kind,omitempty"`
+	Code               string        `json:"code,omitempty"`
+	State              string        `json:"state"` // queued, running, done, canceled, error
+	Progress           string        `json:"progress,omitempty"`
+	Outcome            string        `json:"outcome,omitempty"`
+	Error              string        `json:"error,omitempty"`
+	Failure            *RouteFailure `json:"failure,omitempty"`
+	Attempts           int           `json:"attempts"`
+	Started            time.Time     `json:"started"`
+	Finished           time.Time     `json:"finished,omitzero"`
+	TotalLimitMS       int64         `json:"totalLimitMs"`
+	AttemptLimit       int           `json:"attemptLimit"`
+	ResumesAfterUpdate bool          `json:"resumesAfterUpdate,omitempty"`
+	scheduleCall       string
 }
 ``````
 
@@ -6735,6 +6825,9 @@ func (j *actionJob) snapshot() ActionJobStatus { j.mu.Lock(); defer j.mu.Unlock(
 func (j *actionJob) finish(state, reason string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.status.Code == pluginUpdateJobCode {
+		state, reason = "canceled", ""
+	}
 	j.status.State, j.status.Error = state, reason
 	j.status.Finished = time.Now().UTC()
 }
@@ -6796,6 +6889,9 @@ func (h *HostJobHandle) Finish(state, code, outcome, errMsg string, failure *Rou
 		errMsg = textclip.Bytes(errMsg, 1024)
 	}
 	h.job.mu.Lock()
+	if h.job.status.Code == pluginUpdateJobCode {
+		state, code, outcome, errMsg, failure = "canceled", pluginUpdateJobCode, "", "", nil
+	}
 	h.job.status.State = state
 	h.job.status.Code = code
 	h.job.status.Outcome = outcome
@@ -6968,7 +7064,7 @@ func (m *Manager) UpdateHostJob(pluginID, dedupKey, state, code, outcome, errMsg
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.status.State == "running" {
+	if j.status.State == "running" || j.status.Code == pluginUpdateJobCode {
 		return
 	}
 	j.status.State = state
@@ -7359,7 +7455,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			reason := m.store.redactKnown(context.Background(), pluginID, err.Error())
 			j.finish(state, reason)
 			m.log.Warn("plugins: expand job", "plugin", pluginID, "job", routePath, "err", reason)
-			if state == "error" {
+			if j.snapshot().State == "error" {
 				durMS := max(time.Since(started).Milliseconds(), int64(0))
 				m.emitBusEvent(events.EventPluginJobFailed, pluginID, events.PluginJobFailedPayload{
 					PluginID:   pluginID,
@@ -7479,6 +7575,9 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 	}
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
+	if _, stable := m.RuntimeEpoch(pluginID); !stable {
+		return nil, ErrBusy
+	}
 	if old, ok := m.jobs.Load(key); ok && old.(*actionJob).snapshot().State == "running" {
 		job := old.(*actionJob)
 		foreground := job.interactive.Load() || job.viewDemand.Load()
@@ -7543,6 +7642,14 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 		})
 		m.log.Warn("plugins: resolver job refused", "plugin", pluginID, "job", path, "err", msg)
 		return nil, &core.JobsBusyError{Message: msg}
+	}
+	if old, ok := m.jobs.Load(key); ok {
+		status := old.(*actionJob).snapshot()
+		if status.Code == pluginUpdateJobCode {
+			// Preserve the stopped run when the replacement reuses its dedup key.
+			m.jobs.Store(fmt.Sprintf("%s|history|%d", key, status.Started.UnixNano()), old)
+			m.jobs.Delete(key)
+		}
 	}
 	m.pruneJobHistory(pluginID, key, path)
 	parent, done, admitted := m.deps.Background.Enter(context.Background())
@@ -7638,7 +7745,7 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 			reason := m.store.redactKnown(context.Background(), pluginID, err.Error())
 			j.finish(state, reason)
 			m.log.Warn("plugins: action job", "plugin", pluginID, "job", path, "err", reason)
-			if state == "error" {
+			if j.snapshot().State == "error" {
 				kind := "action"
 				if isResolver {
 					kind = "resolver"
@@ -7824,29 +7931,95 @@ func formatJobHTTPError(status int, body json.RawMessage, redact func(string) st
 
 ``````
 func (m *Manager) cancelActionJobs(id string) {
+	m.stopActionJobs(id, nil)
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.stopActionJobs
+
+``````
+// stopActionJobs cancels this runtime's work. A committed update supplies the
+// replacement record so only schedules still available after the update are retried.
+func (m *Manager) stopActionJobs(id string, replacement *Record) []string {
+	updating := replacement != nil
+	recurring := map[string]bool{}
+	if updating {
+		if replacement.Enabled && replacement.Manifest.Ether != nil && m.mayRunJobs(*replacement) {
+			for _, entry := range replacement.Manifest.Ether.Schedule {
+				if entry.Call != "/ether/feeds" {
+					recurring[entry.Call] = true
+				}
+			}
+		}
+		m.jobsMu.Lock()
+		defer m.jobsMu.Unlock()
+	}
 	var flights []*scheduleFlight
+	var retry []string
+	restarts := map[*actionJob]bool{}
 	m.mu.Lock()
 	for k, f := range m.scheduleInFlight {
 		if id == "" || strings.HasPrefix(k, id+"|") {
 			flights = append(flights, f)
-			delete(m.scheduleInFlight, k)
+			if updating {
+				if recurring[strings.TrimPrefix(k, id+"|")] {
+					retry = append(retry, k)
+				}
+			} else {
+				delete(m.scheduleInFlight, k)
+			}
 		}
 	}
-	for k := range m.scheduleJobs {
+	for k, j := range m.scheduleJobs {
 		if id == "" || strings.HasPrefix(k, id+"|") {
-			delete(m.scheduleJobs, k)
+			if !updating || j.snapshot().State != "running" {
+				delete(m.scheduleJobs, k)
+			} else if recurring[strings.TrimPrefix(k, id+"|")] {
+				retry = append(retry, k)
+				restarts[j] = true
+			}
 		}
 	}
 	m.mu.Unlock()
-	for _, f := range flights {
-		f.cancel()
-	}
 	m.jobs.Range(func(k, v any) bool {
 		if id == "" || strings.HasPrefix(k.(string), id+"|") {
-			v.(*actionJob).cancel()
+			j := v.(*actionJob)
+			if updating {
+				j.mu.Lock()
+				var retryPath string
+				if j.status.Code != frontendPreparationWaitCode &&
+					(j.status.State == "running" || j.status.State == "queued") {
+					j.status.Code = pluginUpdateJobCode
+					if recurring[j.status.Path] {
+						retryPath = j.status.Path
+					}
+					j.status.ResumesAfterUpdate = restarts[j] || retryPath != ""
+				}
+				j.mu.Unlock()
+				if retryPath != "" {
+					retry = append(retry, id+"|"+retryPath)
+				}
+			}
+			j.cancel()
 		}
 		return true
 	})
+	for _, f := range flights {
+		f.cancel()
+	}
+	return retry
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.requeueScheduledJobs
+
+``````
+func (m *Manager) requeueScheduledJobs(keys []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, key := range keys {
+		m.nextRun[key] = time.Time{}
+	}
 }
 ``````
 
@@ -7855,9 +8028,16 @@ func (m *Manager) cancelActionJobs(id string) {
 ``````
 func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.Get(r.Context(), id); err != nil {
+	record, err := m.Get(r.Context(), id)
+	if err != nil {
 		m.fail(w, err)
 		return
+	}
+	names := map[string]string{}
+	if record.Manifest.Ether != nil {
+		for _, entry := range record.Manifest.Ether.Schedule {
+			names[entry.Call] = entry.Name
+		}
 	}
 	jobs := []ActionJobStatus{}
 	resolveLabel := sync.OnceValue(func() func(string) (string, bool) {
@@ -7869,8 +8049,24 @@ func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 			if s.Code == frontendPreparationWaitCode {
 				s.Label = frontend.PluginPreparationLabel(r.Header.Get("Accept-Language"))
 			} else {
-				if strings.HasPrefix(s.Label, "$t:") {
-					s.Label = ResolveTextValue(s.Label, s.Path, resolveLabel())
+				name := names[s.scheduleCall]
+				if name == "" {
+					name = names[s.Path]
+				}
+				if name == "" {
+					name = s.Label
+				}
+				route := strings.TrimPrefix(strings.TrimPrefix(s.Path, "/ether/job/"), "/ether/")
+				fallback := strings.Join(strings.FieldsFunc(route, func(r rune) bool {
+					return r == '-' || r == '_' || r == '/'
+				}), " ")
+				if initial, size := utf8.DecodeRuneInString(fallback); size > 0 {
+					fallback = string(unicode.ToUpper(initial)) + fallback[size:]
+				}
+				if strings.HasPrefix(name, "$t:") {
+					s.Label = ResolveTextValue(name, fallback, resolveLabel())
+				} else {
+					s.Label = ResolveTextValue(name, fallback, nil)
 				}
 				s.Label = truncate(m.store.redactKnown(r.Context(), id, s.Label), jobLabelLimit)
 			}
@@ -8344,6 +8540,7 @@ type HealthDecl struct {
 |---|---|---|---|
 | `every` | `string` | emitted (validation may require a value) |  |
 | `call` | `string` | emitted (validation may require a value) |  |
+| `name` | `string` | may be omitted (see validation for conditions) | optional display name or $t: key |
 
 
 ## Source: internal/plugins/contract.go#ScheduleEntry
@@ -8353,6 +8550,7 @@ type HealthDecl struct {
 type ScheduleEntry struct {
 	Every string `json:"every"`
 	Call  string `json:"call"`
+	Name  string `json:"name,omitempty"` // optional display name or $t: key
 }
 ``````
 
@@ -10904,6 +11102,8 @@ type Host interface {
 	StreamURL(ctx context.Context, itemRef string) (string, error)
 	StreamPartURL(ctx context.Context, itemRef string, partIndex *int) (string, error)
 	StreamURLWithOptions(ctx context.Context, itemRef string, opts StreamURLOptions) (string, error)
+	// ReportPlayback records the authenticated frontend adapter client's progress.
+	ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error
 
 	// FoldersRoots lists the live owner-picked absolute paths on non-client routes.
 	FoldersRoots(ctx context.Context) ([]string, error)
@@ -11067,6 +11267,7 @@ type AICompleteBackendRequest struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
 | `fallback` | `bool` | may be omitted (see validation for conditions) | Try remaining sources when the named source cannot open. |
 | `partIndex` | `*int` | may be omitted (see validation for conditions) |  |
 | `source` | `string` | may be omitted (see validation for conditions) |  |
@@ -11082,11 +11283,39 @@ type AICompleteBackendRequest struct {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
+}
+``````
+
+## Source: internal/plugins/contract.go#FrontendPlaybackReport.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `streamUrl` | `string` | emitted (validation may require a value) |  |
+| `itemRef` | `string` | emitted (validation may require a value) |  |
+| `state` | `string` | emitted (validation may require a value) |  |
+| `positionMs` | `*int64` | emitted (validation may require a value) |  |
+| `durationMs` | `int64` | may be omitted (see validation for conditions) |  |
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/contract.go#FrontendPlaybackReport
+
+``````
+// FrontendPlaybackReport describes a client's latest position on a stream URL
+// issued to the same adapter, viewer and item. Times are in milliseconds.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS *int64 `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
 }
 ``````
 
@@ -11593,8 +11822,9 @@ var (
 	ErrUnsupportedBody = errors.New("plugins: request body cannot be delivered to the plugin")
 	ErrJobsBusy        = core.ErrJobsBusy
 
-	ErrDigestMismatch = errors.New("plugins: artifact digest does not match")
-	ErrRevoked        = errors.New("plugins: plugin was revoked")
+	ErrDigestMismatch           = errors.New("plugins: artifact digest does not match")
+	ErrCatalogueVersionNotFound = errors.New("catalogue: version not found")
+	ErrRevoked                  = errors.New("plugins: plugin was revoked")
 )
 ``````
 
@@ -13166,6 +13396,9 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	if m.scheduleInFlight[key] == flight {
 		delete(m.scheduleInFlight, key)
 		if started != nil {
+			started.mu.Lock()
+			started.status.scheduleCall = callPath
+			started.mu.Unlock()
 			if m.scheduleJobs == nil {
 				m.scheduleJobs = map[string]*actionJob{}
 			}
@@ -13185,7 +13418,7 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	switch {
 	case err != nil && ctx.Err() == nil:
 		jobErr = m.store.redactKnown(context.Background(), pluginID, err.Error())
-	case startErr != nil:
+	case startErr != nil && ctx.Err() == nil && !errors.Is(startErr, ErrBusy):
 		jobErr = m.store.redactKnown(context.Background(), pluginID, startErr.Error())
 	case err == nil && resp.Status >= 400:
 		redact := func(s string) string {
@@ -13370,7 +13603,7 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 				m.mu.Unlock()
 				return
 			}
-			if m.scheduleBusyLocked(r.ID, job.Call) {
+			if m.runtimeReplacing[r.ID] || m.scheduleBusyLocked(r.ID, job.Call) {
 				m.mu.Unlock()
 				continue
 			}
@@ -21497,6 +21730,7 @@ type KindBackends struct {
 	// §6.5). The backend re-checks item ownership and library visibility.
 	StreamURL        func(ctx context.Context, pluginID string, viewerID int64, itemRef string) (string, error)
 	StreamPartURL    func(ctx context.Context, pluginID string, viewerID int64, itemRef string, partIndex *int) (string, error)
+	ReportPlayback   func(ctx context.Context, pluginID string, viewerID int64, report FrontendPlaybackReport) error
 	StreamURLOptions func(ctx context.Context, pluginID string, viewerID int64, itemRef string, opts StreamURLOptions) (string, error)
 	// MediaProbe reads container metadata for a PlayableSource (#712).
 	MediaProbe func(ctx context.Context, pluginID string, src core.PlayableSource) (core.MediaProbeResult, error)
@@ -21535,6 +21769,7 @@ func (m *Manager) SetKindBackends(b KindBackends) {
 	m.deps.Backends.CachePartial = b.CachePartial
 	m.deps.Backends.StreamURL = b.StreamURL
 	m.deps.Backends.StreamPartURL = b.StreamPartURL
+	m.deps.Backends.ReportPlayback = b.ReportPlayback
 	m.deps.Backends.StreamURLOptions = b.StreamURLOptions
 	m.deps.Backends.MediaProbe = b.MediaProbe
 	m.mu.Unlock()
@@ -21574,6 +21809,7 @@ func (m *Manager) kindBackends() KindBackends {
 		CachePartial:               m.deps.Backends.CachePartial,
 		StreamURL:                  m.deps.Backends.StreamURL,
 		StreamPartURL:              m.deps.Backends.StreamPartURL,
+		ReportPlayback:             m.deps.Backends.ReportPlayback,
 		StreamURLOptions:           m.deps.Backends.StreamURLOptions,
 		MediaProbe:                 m.deps.Backends.MediaProbe,
 	}
@@ -23156,11 +23392,15 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 	if err := validateStreamSourceID(opts.Source); err != nil {
 		return "", err
 	}
+	if err := validatePlaybackDeviceName(opts.DeviceName); err != nil {
+		return "", err
+	}
+	opts.DeviceName = strings.TrimSpace(opts.DeviceName)
 	backends := h.m.kindBackends()
 	if backends.StreamURLOptions != nil {
 		return backends.StreamURLOptions(ctx, h.plugin, viewerID, itemRef, opts)
 	}
-	if opts.Source != "" || opts.Absolute || opts.Wait != nil {
+	if opts.Source != "" || opts.Absolute || opts.Wait != nil || opts.DeviceName != "" {
 		return "", ErrUnavailable
 	}
 	if backends.StreamPartURL != nil {
@@ -23178,6 +23418,48 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 		sep = "&"
 	}
 	return u + sep + "part=" + strconv.Itoa(*opts.PartIndex), nil
+}
+``````
+
+## Source: internal/plugins/host_kinds.go#validatePlaybackDeviceName
+
+``````
+func validatePlaybackDeviceName(name string) error {
+	if len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) {
+		return &ValidationError{Fields: []FieldError{{Field: "deviceName", Message: "Use a device name of up to 256 bytes without control characters"}}}
+	}
+	return nil
+}
+``````
+
+## Source: internal/plugins/host_kinds.go#*host.ReportPlayback
+
+``````
+func (h *host) ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error {
+	rec, _, err := h.record(ctx)
+	if err != nil {
+		return err
+	}
+	viewer, ok := ViewerFromContext(ctx)
+	if !ok || viewer <= 0 || !isFrontendAdapterRoute(callPathFromContext(ctx)) || !rec.Manifest.HasCapability(CapFrontendAdapter) {
+		h.noteDenied(string(CapFrontendAdapter))
+		return ErrPermissionDenied
+	}
+	const maxMS = (1<<63 - 1) / int64(time.Millisecond)
+	if report.PositionMS == nil || *report.PositionMS < 0 || *report.PositionMS > maxMS ||
+		report.DurationMS < 0 || report.DurationMS > maxMS || report.StreamURL == "" || len(report.StreamURL) > 8192 ||
+		strings.TrimSpace(report.ItemRef) == "" || (report.State != "playing" && report.State != "paused" && report.State != "stopped") {
+		return &ValidationError{Fields: []FieldError{{Field: "report", Message: "Provide a stream URL, item, playback state and position in milliseconds"}}}
+	}
+	if err := validatePlaybackDeviceName(report.DeviceName); err != nil {
+		return err
+	}
+	report.DeviceName = strings.TrimSpace(report.DeviceName)
+	backend := h.m.kindBackends().ReportPlayback
+	if backend == nil {
+		return ErrUnavailable
+	}
+	return backend(ctx, h.plugin, viewer, report)
 }
 ``````
 
@@ -24855,7 +25137,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 					dec := json.NewDecoder(bytes.NewReader(rawArg))
 					dec.DisallowUnknownFields()
 					if err := dec.Decode(&opts); err != nil {
-						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL options must be { partIndex?, source?, fallback?, absolute?, wait? }"}
+						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL options must be { partIndex?, source?, fallback?, absolute?, wait?, deviceName? }"}
 					}
 					if opts.PartIndex != nil && *opts.PartIndex < 0 {
 						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL partIndex must be a non-negative integer"}
@@ -24880,6 +25162,12 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, mapHostError(err)
 		}
 		return result(map[string]any{"url": u}, nil)
+	case "frontend.reportPlayback":
+		var report FrontendPlaybackReport
+		if len(args) != 1 || json.Unmarshal(args[0], &report) != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: "Provide a playback report"}
+		}
+		return result(struct{}{}, b.h.ReportPlayback(ctx, report))
 	case "sources.resolve":
 		var q core.SourceQuery
 		if len(args) > 0 {
@@ -33731,6 +34019,7 @@ func NewHostHandler(opts HostOptions) *HostHandler {
 	mux.HandleFunc("GET /ether/plugin-host/cache/{blobRef...}", h.cacheOpen)
 	mux.HandleFunc("DELETE /ether/plugin-host/cache/{blobRef...}", h.cacheDelete)
 	mux.HandleFunc("POST /ether/plugin-host/frontend/stream-url", h.frontendStreamURL)
+	mux.HandleFunc("POST /ether/plugin-host/frontend/report-playback", h.frontendReportPlayback)
 	mux.HandleFunc("POST /ether/plugin-host/frontend/pairing/{operation}", h.frontendPairing)
 	mux.HandleFunc("GET /ether/plugin-host/settings", h.settings)
 	mux.HandleFunc("GET /ether/plugin-host/limits", h.runtimeLimits)
@@ -34448,13 +34737,14 @@ func streamViewerToken(ctx context.Context) string {
 // for absolute stream URLs (#772).
 func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ViewerID  int64                     `json:"viewerId"`
-		ItemRef   string                    `json:"itemRef"`
-		PartIndex *int                      `json:"partIndex,omitempty"`
-		Source    string                    `json:"source,omitempty"`
-		Fallback  bool                      `json:"fallback,omitempty"`
-		Absolute  bool                      `json:"absolute,omitempty"`
-		Wait      *plugins.StreamWaitPolicy `json:"wait,omitempty"`
+		DeviceName string                    `json:"deviceName,omitempty"`
+		ViewerID   int64                     `json:"viewerId"`
+		ItemRef    string                    `json:"itemRef"`
+		PartIndex  *int                      `json:"partIndex,omitempty"`
+		Source     string                    `json:"source,omitempty"`
+		Fallback   bool                      `json:"fallback,omitempty"`
+		Absolute   bool                      `json:"absolute,omitempty"`
+		Wait       *plugins.StreamWaitPolicy `json:"wait,omitempty"`
 	}
 	if !h.decode(w, r, maxHostBodyBytes, &body) {
 		return
@@ -34480,7 +34770,7 @@ func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) 
 		u   string
 		err error
 	)
-	if body.Source != "" || body.Absolute || body.Wait != nil {
+	if body.Source != "" || body.Absolute || body.Wait != nil || body.DeviceName != "" {
 		oh, ok := h.host.(interface {
 			StreamURLWithOptions(ctx context.Context, pluginID string, viewerID int64, itemRef string, opts plugins.StreamURLOptions) (string, error)
 		})
@@ -34489,11 +34779,12 @@ func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		u, err = oh.StreamURLWithOptions(ctx, pluginIDOf(r), body.ViewerID, body.ItemRef, plugins.StreamURLOptions{
-			PartIndex: body.PartIndex,
-			Source:    body.Source,
-			Fallback:  body.Fallback,
-			Absolute:  body.Absolute,
-			Wait:      body.Wait,
+			PartIndex:  body.PartIndex,
+			Source:     body.Source,
+			Fallback:   body.Fallback,
+			Absolute:   body.Absolute,
+			Wait:       body.Wait,
+			DeviceName: body.DeviceName,
 		})
 	} else if body.PartIndex != nil {
 		if oh, ok := h.host.(interface {
@@ -34521,6 +34812,27 @@ func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": u})
+}
+``````
+
+## Source: internal/plugins/remote/host.go#*HostHandler.frontendReportPlayback
+
+``````
+func (h *HostHandler) frontendReportPlayback(w http.ResponseWriter, r *http.Request) {
+	var report plugins.FrontendPlaybackReport
+	if !h.decode(w, r, maxHostBodyBytes, &report) {
+		return
+	}
+	host, ok := h.host.(interface {
+		ReportPlayback(context.Context, string, string, plugins.FrontendPlaybackReport) error
+	})
+	if !ok {
+		writeHostError(w, http.StatusServiceUnavailable, "unavailable", "Playback reports are unavailable")
+		return
+	}
+	if h.finishErr(w, host.ReportPlayback(r.Context(), pluginIDOf(r), r.Header.Get(HeaderViewerToken), report)) {
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
 }
 ``````
 
@@ -39563,6 +39875,7 @@ globalThis.ether = (() => {
              delete: (blobRef) => call("cache.delete", [blobRef]) },
     archive: { list: (blobRef) => call("archive.list", [blobRef]), open: (blobRef, member, range) => call("archive.open", [blobRef, member, range]), read: (blobRef, reads) => call("archive.read", [blobRef, reads]), extract: (blobRef, member, opts) => call("archive.extract", opts == null ? [blobRef, member] : [blobRef, member, opts]) },
     frontend: {
+        reportPlayback: (report) => call("frontend.reportPlayback", [report]),
         streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]),
         quickConnect: {
             initiate: (device) => call("frontend.quickConnect.initiate", [device]),
@@ -40990,7 +41303,7 @@ var DefaultCosts = map[string]int64{
 	"kinds.upsert": 50, "kinds.delete": 50, "kinds.items": 20, "kinds.visible": 15, "kinds.browse": 20,
 	"kinds.get": 15, "kinds.state": 15, "kinds.favorite": 20, "kinds.played": 20, "kinds.rate": 20, "kinds.favorites": 20,
 	"kinds.playlists": 20, "kinds.playlist": 20, "kinds.playlistCreate": 50, "kinds.playlistUpdate": 50, "kinds.playlistDelete": 20, "kinds.expand": 50, "kinds.search": 50,
-	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5,
+	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5, "frontend.reportPlayback": 5,
 	"frontend.quickConnect.initiate": 20, "frontend.quickConnect.poll": 20, "frontend.exchangeCode": 20,
 	"folders.matchNFO": 20, "folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5, "calendar.active": 1,
 	"ai.complete": 200, "media.probe": 100, "screens.invalidate": 10, "screens.putRecords": 20,
@@ -43344,7 +43657,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.runtime.limits.poolSize` | `integer` | false | {"default":2,"description":"Hosted WASM instance pool size; default 2, clamped to the owner ceiling (default 4, raisable up to 16). With poolSize \u003e= 3 at least one instance is reserved exclusively for playback resolves and background jobs hold at most poolSize - 2; with poolSize == 2 background jobs and frontend adapters share at most one instance so resolves and health checks keep one free.","minimum":0} |
 | `ether.runtime.limits.unitBudget` | `integer` | false | {"default":1152921504606847000,"minimum":0} |
 | `ether.runtime.module` | `string` | false | {"description":"WASM file. Hosted only."} |
-| `ether.schedule` | `any` | false | {"anyOf":[{"type":"string"},{"items":{"properties":{"call":{"pattern":"^/","type":"string"},"every":{"description":"Go duration, at least 15m.","type":"string"}},"required":["every","call"],"type":"object"},"type":"array"}]} |
+| `ether.schedule` | `any` | false | {"anyOf":[{"type":"string"},{"items":{"properties":{"call":{"pattern":"^/","type":"string"},"every":{"description":"Go duration, at least 15m.","type":"string"},"name":{"description":"Optional display name or $t: key.","type":"string"}},"required":["every","call"],"type":"object"},"type":"array"}]} |
 | `ether.search` | `object` | false | {"additionalProperties":false,"description":"Global search participation. The default is enabled.","oneOf":[{"required":["global"]},{"required":["globalSetting"]}]} |
 | `ether.search.global` | `boolean` | false | {"description":"Include the plugin catalogue in global search."} |
 | `ether.search.globalSetting` | `string` | false | {"description":"Key of a plugin boolean setting that controls global search participation.","minLength":1} |
@@ -45936,6 +46249,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                   "every": {
                     "description": "Go duration, at least 15m.",
                     "type": "string"
+                  },
+                  "name": {
+                    "description": "Optional display name or $t: key.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -46784,6 +47101,19 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
           "type": "number",
           "minimum": 0,
           "description": "Expected running time in seconds. Estimated metadata only unless durationToleranceSec is also positive."
+        },
+        "mediaFacts": {
+          "type": "object",
+          "description": "Optional audio facts checked against the opened file before use for direct play.",
+          "additionalProperties": false,
+          "properties": {
+            "container": { "type": "string" },
+            "codec": { "type": "string" },
+            "bitrateKbps": { "type": "integer", "minimum": 0, "description": "Average bitrate for the whole file, in kilobits per second." },
+            "sampleRate": { "type": "integer", "minimum": 0, "description": "Samples per second (Hz)." },
+            "bitDepth": { "type": "integer", "minimum": 0 },
+            "channels": { "type": "integer", "minimum": 0 }
+          }
         },
         "durationToleranceSec": {
           "type": "number",
@@ -47772,6 +48102,15 @@ ticket grant, Ether passes `KindResolveRequest.source` to `/resolve` and opens
 only the matching `PlayableSource.id` without failing over to other sources (a
 plugin that ignores `source` still works because Ether selects the matching id
 or returns `409 no_source` if absent). Add `fallback: true` to treat the source as a preference. If it is missing or fails to open, Ether tries the remaining sources for the same part in their usual order.
+
+Pass `{deviceName: "Living room TV"}` when minting a stream URL to label the
+play in History. To save viewing time and resume, report the client's
+timeline from the same authenticated adapter using
+`ether.frontend.reportPlayback({streamUrl, itemRef, state, positionMs})`.
+Send the original ticket URL and report while playing and on pause or stop.
+The TypeScript SDK exposes `reportPlayback(ctx, report)`, Go exposes
+`ctx.ReportPlayback(report)`, and Python exposes `ctx.report_playback(report)`.
+See [Report adapter playback](../docs/plugin-kinds.md#report-adapter-playback).
 
 For an adapter download route, pass `{wait: {maxSeconds: 1200}}` to hold the
 media response while the plugin prepares the file. In Go, use
@@ -64064,6 +64403,9 @@ func (c *RemoteHostClient) StreamURLWithOptions(ctx context.Context, viewerID in
 		return "", fmt.Errorf("stream url: source must not be blank")
 	}
 	payload := map[string]any{"viewerId": viewerID, "itemRef": itemRef}
+	if opts.DeviceName != "" {
+		payload["deviceName"] = opts.DeviceName
+	}
 	if opts.PartIndex != nil {
 		payload["partIndex"] = *opts.PartIndex
 	}
@@ -64131,6 +64473,20 @@ func (*RemoteHostClient) FoldersHashPoll(context.Context, string) (FolderHashJob
 ``````
 func (*RemoteHostClient) FoldersHashCancel(context.Context, string) (FolderHashJob, error) {
 	return FolderHashJob{}, fmt.Errorf("folders.hash requires the hosted runtime")
+}
+``````
+
+## Source: sdk/go/host.go#*RemoteHostClient.ReportPlayback
+
+``````
+// ReportPlayback sends a viewer-scoped adapter timeline report.
+func (c *RemoteHostClient) ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error {
+	token, ok := ViewerTokenFromContext(ctx)
+	if !ok || token == "" {
+		return errors.New("playback report needs an authenticated adapter request")
+	}
+	_, err := c.callJSONWithHeaders(ctx, http.MethodPost, "/ether/plugin-host/frontend/report-playback", map[string]string{HeaderViewerToken: token}, report, nil, false)
+	return err
 }
 ``````
 
@@ -65338,6 +65694,34 @@ type HTTPBasicAuth struct {
 }
 ``````
 
+## Source: sdk/go/kinds.go#PlayableAudioFacts.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `container` | `string` | may be omitted (see validation for conditions) |  |
+| `codec` | `string` | may be omitted (see validation for conditions) |  |
+| `bitrateKbps` | `int` | may be omitted (see validation for conditions) | Average bitrate for the whole file, in kilobits per second. |
+| `sampleRate` | `int` | may be omitted (see validation for conditions) | Samples per second (Hz). |
+| `bitDepth` | `int` | may be omitted (see validation for conditions) |  |
+| `channels` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#PlayableAudioFacts
+
+``````
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -65353,6 +65737,7 @@ type HTTPBasicAuth struct {
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
+| `mediaFacts` | `*PlayableAudioFacts` | may be omitted (see validation for conditions) |  |
 | `durationToleranceSec` | `float64` | may be omitted (see validation for conditions) | DurationToleranceSec opts into open-time container duration verification when DurationSec > 0: Ether reads the container duration (reusing the durable release_probes cache) and refuses the source as wrong content when the observed duration differs from DurationSec by more than this tolerance, trying the next candidate and flagging the plugin answer. |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `headers` | `map[string]string` | may be omitted (see validation for conditions) |  |
@@ -65396,8 +65781,9 @@ type PlayableSource struct {
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a
 	// Usenet release_files estimate) rather than an exact byte count.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification
 	// when DurationSec > 0: Ether reads the container duration (reusing the
 	// durable release_probes cache) and refuses the source as wrong content
@@ -65620,6 +66006,7 @@ func (r KindResolveRequest) HostRefused() []string {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
 | `fallback` | `bool` | may be omitted (see validation for conditions) | Try remaining sources when the named source cannot open. |
 | `partIndex` | `*int` | may be omitted (see validation for conditions) |  |
 | `source` | `string` | may be omitted (see validation for conditions) |  |
@@ -65635,11 +66022,12 @@ func (r KindResolveRequest) HostRefused() []string {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
 }
 ``````
 
@@ -66491,6 +66879,9 @@ func (c *Context) StreamURLWithOptions(itemRef string, opts StreamURLOptions) (s
 	if opts.Wait != nil {
 		return "", errors.New("stream url: host does not support preparation waits")
 	}
+	if opts.DeviceName != "" {
+		return "", errors.New("stream url: host does not support device names")
+	}
 	if opts.PartIndex != nil {
 		if ph, ok := c.Ether.(PartStreamHost); ok {
 			return ph.StreamPartURL(ctx, viewerID, itemRef, *opts.PartIndex)
@@ -67112,6 +67503,52 @@ func encodeQuery(query map[string]string) string {
 		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(query[k]))
 	}
 	return strings.Join(parts, "&")
+}
+``````
+
+## Source: sdk/go/kinds.go#FrontendPlaybackReport.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `streamUrl` | `string` | emitted (validation may require a value) |  |
+| `itemRef` | `string` | emitted (validation may require a value) |  |
+| `state` | `string` | emitted (validation may require a value) |  |
+| `positionMs` | `int64` | emitted (validation may require a value) |  |
+| `durationMs` | `int64` | may be omitted (see validation for conditions) |  |
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#FrontendPlaybackReport
+
+``````
+// FrontendPlaybackReport reports a client position in milliseconds on a
+// stream URL issued to the same viewer, adapter and item.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS int64  `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+}
+``````
+
+## Source: sdk/go/kinds.go#*Context.ReportPlayback
+
+``````
+// ReportPlayback submits the client's timeline from an authenticated adapter request.
+func (c *Context) ReportPlayback(report FrontendPlaybackReport) error {
+	host, ok := c.Ether.(interface {
+		ReportPlayback(context.Context, FrontendPlaybackReport) error
+	})
+	if !ok {
+		return errors.New("playback reports are unavailable")
+	}
+	token := c.viewerToken()
+	if token == "" {
+		return errors.New("playback report needs an authenticated adapter request")
+	}
+	return host.ReportPlayback(WithViewerToken(c.Context, token), report)
 }
 ``````
 
@@ -78055,6 +78492,7 @@ class _FrontendClient:
         absolute: bool = False,
         viewer_token: Optional[str] = None,
         fallback: bool = False,
+        device_name: Optional[str] = None,
     ) -> str:
         checked = _check_part_index(part_index)
         checked_source = _check_stream_source(source)
@@ -78071,6 +78509,8 @@ class _FrontendClient:
                 payload["fallback"] = True
         if absolute:
             payload["absolute"] = True
+        if device_name is not None:
+            payload["deviceName"] = device_name
         tok = (
             viewer_token
             if viewer_token is not None
@@ -78090,6 +78530,22 @@ class _FrontendClient:
                 payload,
             )
         return str((result or {}).get("url") or "")
+
+
+    def report_playback(self, report: Dict[str, Any], viewer_token: Optional[str] = None) -> None:
+        tok = (
+            viewer_token
+            if viewer_token is not None
+            else (self._default_viewer_token() if self._default_viewer_token else "")
+        ).strip()
+        if not tok:
+            raise RuntimeError("playback report needs an authenticated adapter request")
+        self._call(
+            "POST",
+            "/ether/plugin-host/frontend/report-playback",
+            report,
+            extra_headers={HEADER_VIEWER_TOKEN: tok},
+        )
 
 
 class RemoteHostClient:
@@ -78314,6 +78770,7 @@ class PluginContext:
         source: Optional[str] = None,
         absolute: bool = False,
         fallback: bool = False,
+        device_name: Optional[str] = None,
     ) -> str:
         """Mint a scoped Ether stream URL for one of this plugin's own kind
         items (spec §6.5), optionally scoped to a zero-based part (#576), a
@@ -78343,6 +78800,8 @@ class PluginContext:
                 kwargs["fallback"] = True
         if absolute:
             kwargs["absolute"] = True
+        if device_name is not None:
+            kwargs["device_name"] = device_name
         if kwargs:
             return self.ether.frontend.stream_url(
                 viewer_id, str(item_ref), checked, **kwargs
@@ -78350,6 +78809,13 @@ class PluginContext:
         if checked is None:
             return self.ether.frontend.stream_url(viewer_id, str(item_ref))
         return self.ether.frontend.stream_url(viewer_id, str(item_ref), checked)
+
+
+    def report_playback(self, report: Dict[str, Any]) -> None:
+        """Report state and position for a stream URL issued to this viewer."""
+        if self.ether is None:
+            raise RuntimeError("playback reports are unavailable")
+        self.ether.frontend.report_playback(report, viewer_token=self._viewer_token())
 
     def _viewer_token(self) -> str:
         raw = _get_header(self.headers, HEADER_VIEWER_TOKEN)
@@ -79981,6 +80447,7 @@ class MockHostClient:
         self.last_stream_url_source: Optional[str] = None
         self.last_stream_url_fallback: bool = False
         self.last_stream_url_absolute: bool = False
+        self.last_stream_url_device_name: Optional[str] = None
         self.stream_origin: str = "http://ether.test"
         self.http_handler: Callable[[Dict[str, Any]], Dict[str, Any]] = lambda req: {
             "status": 200,
@@ -80044,6 +80511,7 @@ class MockHostClient:
             source: Optional[str] = None,
             absolute: bool = False,
             fallback: bool = False,
+            device_name: Optional[str] = None,
         ) -> str:
             checked = _check_part_index(part_index)
             checked_source = _check_stream_source(source)
@@ -80056,6 +80524,7 @@ class MockHostClient:
             self._p.last_stream_url_source = checked_source
             self._p.last_stream_url_fallback = fallback
             self._p.last_stream_url_absolute = absolute
+            self._p.last_stream_url_device_name = device_name
             base = f"/ether/v1/kind-media/mock-{int(viewer_id)}"
             rel = base if checked is None else f"{base}?part={checked}"
             if absolute:
@@ -81411,6 +81880,17 @@ class HTTPBasicAuth(TypedDict):
     passwordSecret: str
 
 
+class PlayableAudioFacts(TypedDict, total=False):
+    """Optional audio facts Ether checks against the file before direct play."""
+
+    container: str
+    codec: str
+    bitrateKbps: int
+    sampleRate: int
+    bitDepth: int
+    channels: int
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -81431,6 +81911,7 @@ class PlayableSource(TypedDict, total=False):
     size: int
     sizeApproximate: bool
     durationSec: float
+    mediaFacts: PlayableAudioFacts
     durationToleranceSec: float
     url: str
     headers: Dict[str, str]
@@ -81648,12 +82129,13 @@ def stream_url(
     source: Optional[str] = None,
     absolute: bool = False,
     fallback: bool = False,
+    device_name: Optional[str] = None,
 ) -> str:
     """Mint an Ether stream URL for one of this plugin's own kind items
     (spec §6.5), optionally pinned to a zero-based part (#576), a resolver
     PlayableSource.id (#661), and/or resolved to an absolute URL (#772). Kept
     as a thin wrapper over PluginContext.stream_url."""
-    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback)
+    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback, device_name=device_name)
 
 
 def kinds_visible(
@@ -82773,6 +83255,12 @@ export function normalizeStreamUrlOptions(
     throw new Error("stream url: absolute must be a boolean");
   }
   const out: import("./types.ts").StreamUrlOptions = {};
+  if (partIndexOrOpts.deviceName !== undefined) {
+    if (typeof partIndexOrOpts.deviceName !== "string") {
+      throw new Error("stream url: deviceName must be a string");
+    }
+    out.deviceName = partIndexOrOpts.deviceName;
+  }
   if (partIndexOrOpts.partIndex !== undefined) out.partIndex = partIndexOrOpts.partIndex;
   if (partIndexOrOpts.source) out.source = partIndexOrOpts.source;
   if (partIndexOrOpts.fallback) out.fallback = true;
@@ -83216,6 +83704,7 @@ export interface EtherHost {
       poll(secret: string): MaybePromise<import("./types.ts").FrontendPairingPoll>;
     };
     exchangeCode?(code: string): MaybePromise<import("./types.ts").FrontendPairingGrant>;
+    reportPlayback?(report: import("./types.ts").FrontendPlaybackReport): MaybePromise<void>;
     streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): MaybePromise<string>;
   };
   log(level: string, message: string, attrs?: Record<string, unknown>): MaybePromise<void>;
@@ -83309,6 +83798,7 @@ interface GlobalEtherBindings {
       browse: (kind: string, query?: import("./types.ts").KindBrowseQuery) => import("./types.ts").KindPage;
     };
     frontend: {
+      reportPlayback: (report: import("./types.ts").FrontendPlaybackReport) => void;
       streamURL: (itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions) => { url: string };
     };
   };
@@ -83698,13 +84188,16 @@ export function createHostedClient(): EtherHost {
         poll: (secret) => callHost("frontend.quickConnect.poll", [secret]),
       },
       exchangeCode: (code) => callHost("frontend.exchangeCode", [code]),
+      reportPlayback(report) {
+        callHost("frontend.reportPlayback", [report]);
+      },
       streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): string {
         // The hosted binding is viewer-scoped by Ether already; the viewerId
         // argument is accepted for parity with the remote client.
         void viewerId;
         const opts = normalizeStreamUrlOptions(partIndexOrOpts);
         let args: unknown[];
-        if (opts.source !== undefined || opts.absolute || opts.wait) {
+        if (opts.source !== undefined || opts.absolute || opts.wait || opts.deviceName !== undefined) {
           args = [itemRef, opts];
         } else if (opts.partIndex !== undefined) {
           args = [itemRef, opts.partIndex];
@@ -84119,6 +84612,13 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         poll: async (secret) => (await callJson<import("./types.ts").FrontendPairingPoll>("POST", "/ether/plugin-host/frontend/pairing/frontend.quickConnect.poll", secret))!,
       },
       exchangeCode: async (code) => (await callJson<import("./types.ts").FrontendPairingGrant>("POST", "/ether/plugin-host/frontend/pairing/frontend.exchangeCode", code))!,
+      async reportPlayback(report) {
+        const token = (opts.viewerToken ?? "").trim();
+        if (!token) throw new Error("playback report needs an authenticated adapter request");
+        await callJson("POST", "/ether/plugin-host/frontend/report-playback", report, false, {
+          [HEADER_VIEWER_TOKEN]: token,
+        });
+      },
       async streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): Promise<string> {
         const streamOpts = normalizeStreamUrlOptions(partIndexOrOpts);
         const tok = (opts.viewerToken ?? "").trim();
@@ -84133,6 +84633,7 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
             ...(streamOpts.fallback ? { fallback: true } : {}),
             ...(streamOpts.absolute ? { absolute: true } : {}),
             ...(streamOpts.wait ? { wait: streamOpts.wait } : {}),
+            ...(streamOpts.deviceName === undefined ? {} : { deviceName: streamOpts.deviceName }),
           },
           false,
           tok ? { [HEADER_VIEWER_TOKEN]: tok } : undefined,
@@ -84607,6 +85108,7 @@ export {
   candidateRef,
   requestNzb,
   streamUrl,
+  reportPlayback,
   kindsVisible,
   kindsBrowse,
   type CatalogProvider,
@@ -84805,12 +85307,21 @@ export async function streamUrl<S = Record<string, unknown>>(
   if (!Number.isFinite(viewerId) || viewerId <= 0) {
     throw new Error("stream url: no authenticated viewer on this request");
   }
-  if (opts.source !== undefined || opts.absolute || opts.wait) {
+  if (opts.source !== undefined || opts.absolute || opts.wait || opts.deviceName !== undefined) {
     return ctx.ether.frontend.streamUrl(viewerId, itemRef, opts);
   }
   return opts.partIndex === undefined
     ? ctx.ether.frontend.streamUrl(viewerId, itemRef)
     : ctx.ether.frontend.streamUrl(viewerId, itemRef, opts.partIndex);
+}
+
+/** Submit progress from an authenticated frontend adapter request. */
+export async function reportPlayback<S>(
+  ctx: PluginContext<S>,
+  report: import("./types.ts").FrontendPlaybackReport,
+): Promise<void> {
+  if (!ctx.ether?.frontend?.reportPlayback) throw new Error("playback reports are unavailable");
+  await ctx.ether.frontend.reportPlayback(report);
 }
 
 function readViewerToken<S>(ctx: PluginContext<S>): string {
@@ -88152,6 +88663,8 @@ export interface HealthDecl {
 export interface ScheduleEntry {
   every: string;
   call: string;
+  /** Optional display name or $t: key. */
+  name?: string;
 }
 
 export interface ViewerPermissions {
@@ -89487,6 +90000,18 @@ export interface HTTPBasicAuth {
   passwordSecret: string;
 }
 
+/** Optional audio facts Ether checks against the opened file before using them for direct play. */
+export interface PlayableAudioFacts {
+  container?: string;
+  codec?: string;
+  /** Average bitrate for the whole file, in kilobits per second. */
+  bitrateKbps?: number;
+  /** Samples per second (Hz). */
+  sampleRate?: number;
+  bitDepth?: number;
+  channels?: number;
+}
+
 export interface PlayableSource {
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
@@ -89508,6 +90033,7 @@ export interface PlayableSource {
   /** True when size is an approximate hint (e.g. from Usenet release_files) rather than an exact byte count. */
   sizeApproximate?: boolean;
   durationSec?: number;
+  mediaFacts?: PlayableAudioFacts;
   /**
    * Opts into open-time container duration verification when `durationSec > 0`:
    * Ether reads the container duration (reusing the durable `release_probes`
@@ -89590,7 +90116,17 @@ export interface KindResolveRequest {
 }
 
 /** Options for minting a scoped frontend adapter stream URL (#576, #661, #772). */
+export interface FrontendPlaybackReport {
+  streamUrl: string;
+  itemRef: string;
+  state: "playing" | "paused" | "stopped";
+  positionMs: number;
+  durationMs?: number;
+  deviceName?: string;
+}
+
 export interface StreamUrlOptions {
+  deviceName?: string;
   /** Try the remaining sources for this part if the named source fails. */
   fallback?: boolean;
   partIndex?: number;

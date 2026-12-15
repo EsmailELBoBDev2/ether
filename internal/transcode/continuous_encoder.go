@@ -109,7 +109,7 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	if old.rtx {
 		e.recordRTXFailure(old.attemptKey)
 	} else {
-		e.gpuFailover.reject(old.accel, "live hardware encoder failed")
+		e.gpuFailover.rejectFor(e.m, old.accel, "live hardware encoder failed")
 	}
 	e.m.log.Warn("continuous encoder exited; retrying", "session", e.req.SessionID, "tick", tick, "err", err)
 	old.retire()

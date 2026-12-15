@@ -35,6 +35,7 @@ import { useAsync } from "../../../lib/hooks";
 import {
   MEDIA_MOVIE,
   MEDIA_TV,
+  NOT_MEDIA_FILE_REASON,
   PROFILE_DOWNLOAD,
   PROFILE_NONE,
   ageDays,
@@ -330,9 +331,11 @@ function Sources({
     try {
       const h = await releaseConsole.checkHealth(releaseId, key);
       if (h.healthy) toast.success(t("Release is healthy"));
+      else if (h.source === "rejected")
+        toast.error(h.reason ? releaseReasonLabel(h.reason) : t("Rejected"));
       else
         toast.error(h.blocked ? t("Release failed and was blocked") : t("Health check failed"), {
-          description: h.reason,
+          description: h.reason && releaseReasonLabel(h.reason),
         });
       await result.reload();
     } catch (e) {
@@ -689,7 +692,7 @@ function Sources({
       {rejected > 0 && rejected === rows.length ? (
         <Notice tone="warn" icon={<ShieldAlert size={16} />}>
           {t("Every release was ruled out. The most common reason: {reason}", {
-            reason: commonReason(rows) || t("not stated"),
+            reason: releaseReasonLabel(commonReason(rows)) || t("not stated"),
           })}
         </Notice>
       ) : null}
@@ -817,7 +820,7 @@ function ReleaseCard({
           {r.pinned ? <Badge variant="outline">{t("Pinned")}</Badge> : null}
           {r.titleBlocked ? <Badge variant="destructive">{t("Bad release")}</Badge> : null}
           {r.blocked && r.health?.source !== "blocked" ? (
-            <Badge variant="destructive" title={r.blockReason}>
+            <Badge variant="destructive" title={r.blockReason && releaseReasonLabel(r.blockReason)}>
               {t("Blocked")}
             </Badge>
           ) : null}
@@ -859,7 +862,11 @@ function ReleaseCard({
           </span>
         ))}
       </p>
-      <ReleaseHealthBadge health={r.health} />
+      {r.rejected && r.reason === NOT_MEDIA_FILE_REASON ? null : (
+        <div className="max-w-full self-start">
+          <ReleaseHealthBadge health={r.health} />
+        </div>
+      )}
     </article>
   );
 }

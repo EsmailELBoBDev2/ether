@@ -31,6 +31,8 @@ type playbackRequest struct {
 	ItemId              string             `json:"ItemId"`
 	PlaySessionId       string             `json:"PlaySessionId"`
 	DeviceProfile       caps.DeviceProfile `json:"DeviceProfile"`
+	MaxWidth            int                `json:"MaxWidth"`
+	MaxHeight           int                `json:"MaxHeight"`
 	ExplicitMaxBitrate  bool               `json:"-"`
 	IsPlayback          *bool              `json:"IsPlayback"`
 	AutoOpenLiveStream  *bool              `json:"AutoOpenLiveStream"`
@@ -50,6 +52,8 @@ type playbackRequest struct {
 // a number inside DeviceProfile) still plays instead of 400ing (#404).
 func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
+		MaxWidth            json.RawMessage
+		MaxHeight           json.RawMessage
 		ScreenResolution    json.RawMessage
 		ScreenWidth         json.RawMessage
 		ScreenHeight        json.RawMessage
@@ -125,6 +129,12 @@ func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 		AudioStreamIndex:    flexInt(raw.AudioStreamIndex),
 		SubtitleStreamIndex: flexInt(raw.SubtitleStreamIndex),
 		SubtitleIndexQuoted: strings.HasPrefix(strings.TrimSpace(string(raw.SubtitleStreamIndex)), `"`),
+	}
+	if width := flexInt(raw.MaxWidth); width != nil && *width >= 2 && *width <= 1<<31-1 {
+		p.MaxWidth = *width
+	}
+	if height := flexInt(raw.MaxHeight); height != nil && *height >= 2 && *height <= 1<<31-1 {
+		p.MaxHeight = *height
 	}
 	// Jellyfin's PlaybackInfoDto carries the player's quality choice as its
 	// own MaxStreamingBitrate; Jellyfin Web leaves the device profile's at the
@@ -486,10 +496,17 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if channel != "" && queryBool(r, "AutoOpenLiveStream", boolValue(body.AutoOpenLiveStream, false)) {
 		playback = true
 	}
+	infuseCapped := channel == "" && !mbDeclaredNonVideo(playbackItem) &&
+		infuseVideoClient(i.protocol, dev.Client) && body.DeviceProfile.MaxStreamingBitrate > 0 &&
+		body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate &&
+		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	if infuseCapped {
+		playback = true
+	}
 	// A queue prefetch from a device playing another title is answered from
 	// the plan alone; its stream opens the session when the player gets to it.
 	queued := false
-	if playback && channel == "" && i.deferQueuedPlayback(r, v, dev, key) {
+	if playback && channel == "" && !infuseCapped && i.deferQueuedPlayback(r, v, dev, key) {
 		playback, queued = false, true
 	}
 	timings.playback = playback
@@ -538,6 +555,22 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	opts.QualityPinned = body.ExplicitMaxBitrate
+	if infuseCapped {
+		width, height := caps.VideoSizeLimits(r.URL.Query())
+		opts.MaxWidth = caps.TighterVideoSize(body.MaxWidth, width)
+		opts.MaxHeight = caps.TighterVideoSize(body.MaxHeight, height)
+		if opts.MaxWidth == 0 && opts.MaxHeight == 0 && body.DeviceProfile.MaxStreamingBitrate == 6_000_000 {
+			// Infuse 8.5.12's reported 6 Mbps, 1080p preset can send only
+			// the bitrate. Preserve the preset's frame size in that case.
+			opts.MaxWidth, opts.MaxHeight = 1920, 1080
+		}
+		opts.AllowStreamSizeLimit = true
+		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
+		opts.QualityPinned = true
+		// Request a segmented delivery path. DirectStream here permits video
+		// copy inside HLS, independently of the response's direct-stream flag.
+		opts.DirectPlay, opts.DirectStream, opts.Protocol = false, true, "hls"
+	}
 	intent := frontend.PlayIntent{Estimate: !playback, Options: opts, Position: delivery.position, AllowTranscoding: &delivery.transcoding, AudioSet: audioSet, SubtitleSet: subtitleSet}
 	product := strings.TrimSpace(dev.Client)
 	intent.PlaybackInfoPlay = playback && explicitPlayback && channel == "" && i.protocol == "jellyfin" &&
@@ -659,7 +692,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		intent.SubtitleSet = false
 	}
 	autoSwitchedRelease := ""
-	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate
+	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate || infuseCapped
 	planBase := frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Item: key, Channel: channel, Version: version, ResolvedRelease: resolvedRelease, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: intent}
 	planCtx := r.Context()
 	if playback && channel == "" {
@@ -743,7 +776,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// A declared device profile is authoritative. Static-file clients without
 	// one can use the generic static endpoint; Roku must follow the broker
 	// decision instead of being told to direct-play an incompatible source.
-	staticClient := jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
+	staticClient := !infuseCapped && jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
 	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client)
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
@@ -797,7 +830,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if playback {
+		timings.decision = string(plan.Decision.Kind)
+		openStarted := time.Now()
 		session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
+		timings.open = time.Since(openStarted)
 		if err != nil {
 			if channel != "" {
 				i.liveTuneError(w, r, err)
@@ -821,6 +857,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				i.host.Log.Warn("jellyfin static PlaybackInfo open", "err", err)
 			}
 		} else {
+			timings.session = session.ID
 			i.rememberAnonymousSession(r, v, session.ID, key, channel, dev, version, detailSource, sourceID, planBase)
 			if channel == "" {
 				// The preferred subtitle lookup runs beside the stream start;
@@ -837,7 +874,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					format = frontend.StreamHLS
 				}
 			}
-			if adaptiveHLS && plan.Media.Video() != nil && plan.HLS {
+			if infuseCapped || (adaptiveHLS && plan.Media.Video() != nil && plan.HLS) {
 				format = frontend.StreamHLS
 			}
 			// The progressive client requires an active playback demuxer. A
@@ -863,6 +900,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			// Keep the entire title on the timeline even with StartTimeTicks.
 			fullTimeline := channel == "" && format == frontend.StreamHLS
 			output := plan.Decision
+			startStreamStarted := time.Now()
 			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS, StartedDecision: &output})
 			if err != nil && format == frontend.StreamHLS && staticPlayable {
 				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position})
@@ -870,6 +908,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					format = frontend.StreamDirect
 				}
 			}
+			timings.startStream = time.Since(startStreamStarted)
+			timings.format = string(format)
 			if err != nil {
 				_ = i.host.Sessions.Stop(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
 				if !jellyfinStaticFallback(err) || !staticPlayable {
@@ -898,7 +938,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					i.shapeLiveMediaSource(source, sourceID, channelName, session.ID, url, media, true)
 				} else if subtitleService := i.host.Sessions; subtitleService != nil {
 					subAccess := frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}
+					subStarted := time.Now()
 					frontend.AddStartupSubtitle(r.Context(), subtitleService, subAccess, session.ID, &plan)
+					timings.subtitle = time.Since(subStarted)
 					media.Streams = plan.Media.Streams
 					streams := i.mediaStreams(media.Streams)
 					type subSlot struct {
@@ -1026,6 +1068,13 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						if !findroidVideo || format != frontend.StreamHTTP {
 							source["Protocol"] = "Http"
 						}
+						delete(source, "Path")
+					}
+					if infuseCapped {
+						source["SupportsDirectPlay"] = false
+						source["SupportsDirectStream"] = false
+						source["SupportsTranscoding"] = true
+						source["IsRemote"] = false
 						delete(source, "Path")
 					}
 					source["TranscodingUrl"] = url
@@ -1170,21 +1219,38 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	allowed := true
 	opts := frontend.DecideOptions{DirectPlay: queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)), DirectStream: queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)), AudioStream: -1, SubtitleStream: -1}
 	intent := frontend.PlayIntent{Options: opts, AllowTranscoding: &allowed}
+	liveReqStarted := time.Now()
 	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Channel: channel, Caps: capability.Client, Intent: intent})
 	if err != nil {
 		i.liveTuneError(w, r, err)
 		return
 	}
+	planDur := time.Since(liveReqStarted)
+	openStarted := time.Now()
 	session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
 	if err != nil {
 		i.liveTuneError(w, r, err)
 		return
 	}
+	openDur := time.Since(openStarted)
+	startHLSStarted := time.Now()
 	url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS})
 	if err != nil {
 		_ = i.host.Sessions.Stop(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
 		streamError(i.protocol, w, err, r.Header.Get("Accept-Language"))
 		return
+	}
+	startHLSDur := time.Since(startHLSStarted)
+	if i.host.Log != nil {
+		i.host.Log.Info("mediabrowser start stream timing",
+			"frontend", i.protocol,
+			"session", session.ID,
+			"format", string(frontend.StreamHLS),
+			"plan_ms", planDur.Milliseconds(),
+			"open_ms", openDur.Milliseconds(),
+			"start_hls_ms", startHLSDur.Milliseconds(),
+			"total_ms", time.Since(liveReqStarted).Milliseconds(),
+		)
 	}
 	var media frontend.MediaInfo
 	if session.Media != nil {

@@ -31,7 +31,7 @@ type viewingClock struct {
 // start. Once its timeline confirms motion, the interval that showed the
 // first picture can count toward History.
 func (s *session) observeViewing(now time.Time, pos time.Duration, state string, credit bool) {
-	if !s.caps.NoPlaybackTelemetry && s.exp.pictureAt.IsZero() {
+	if (!s.caps.NoPlaybackTelemetry || s.adapterReported) && s.exp.pictureAt.IsZero() {
 		s.viewing.observe(now, pos, state, false)
 		s.viewing.reached = 0
 		return

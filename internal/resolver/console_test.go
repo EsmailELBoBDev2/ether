@@ -610,6 +610,29 @@ func TestCheckReleaseOnDemand(t *testing.T) {
 	}
 }
 
+func TestExecutableReleaseReportsRejectionWithoutCheckingArticles(t *testing.T) {
+	ctx := context.Background()
+	title := matrixTitle()
+	rel := core.Release{ID: "exe", Name: "Film.mkv.exe", Protocol: core.ProtocolUsenet}
+	idx := &countingFetchIndexer{fakeIndexer: &fakeIndexer{}}
+	var checks atomic.Int64
+	svc := New(idx, fakeHealth{checks: &checks}, nil, testCfg(), Options{})
+	defer svc.Close()
+	svc.rememberReleases(title, []core.Release{rel})
+	res, err := svc.CheckRelease(ctx, rel.ID, title.Key)
+	if err != nil || res.Healthy || res.Blocked || res.Source != "rejected" || res.Reason != core.ReasonNotMediaFile {
+		t.Fatalf("check result %+v, err=%v", res, err)
+	}
+	if idx.fetches.Load() != 0 || checks.Load() != 0 {
+		t.Fatalf("executable was fetched or checked: fetches=%d checks=%d", idx.fetches.Load(), checks.Load())
+	}
+	row := ConsoleRelease{Release: rel, Rejected: true, Reason: core.ReasonNotMediaFile}
+	svc.annotateReleaseHealth(ctx, &row)
+	if row.Health == nil || row.Health.Source != "rejected" || row.Health.Reason != core.ReasonNotMediaFile {
+		t.Fatalf("listed health %+v", row.Health)
+	}
+}
+
 func TestPinAndBlockUseTheLastOwnerAction(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)

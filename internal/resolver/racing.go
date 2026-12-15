@@ -123,6 +123,10 @@ func (s *Service) optimisticCheck(r core.Release, nzb []byte) {
 		// the availability ledger.
 		ctx = core.WithBackgroundBudget(ctx, func(context.Context, string, string, int64) error { return nil })
 		r, extraKeys := s.learnReleaseContent(ctx, 0, r, nzb)
+		if r.ExecutablePayload {
+			s.rememberExecutableRelease(ctx, r)
+			return
+		}
 		ok, _, err := s.checkHealthCachedKeys(ctx, r.ID, s.allVerificationKeys(r, extraKeys...), nzb)
 		if ctx.Err() != nil {
 			return

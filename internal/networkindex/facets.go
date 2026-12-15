@@ -44,48 +44,45 @@ func sqliteFacetTriggers() string {
 	addSQLite := facetGenreAdded(fold)
 	delSQLite := facetGenreRemoved(fold)
 	const updateYear = "UPDATE network_index_facets SET year=NEW.year WHERE key=NEW.key;"
-	return "CREATE TRIGGER network_facet_member_add AFTER INSERT ON network_index_members BEGIN " +
+	return "CREATE TRIGGER IF NOT EXISTS network_facet_member_add AFTER INSERT ON network_index_members BEGIN " +
 		facetMembers("(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.rating_rank AS rating_rank) m", "LOWER") + " END;" +
-		"CREATE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members BEGIN " +
+		"CREATE TRIGGER IF NOT EXISTS network_facet_member_remove AFTER DELETE ON network_index_members BEGIN " +
 		"DELETE FROM network_index_facets WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio; END;" +
-		"CREATE TRIGGER a_network_facet_genre_add AFTER INSERT ON catalog_genres BEGIN " + addSQLite + " END;" +
-		"CREATE TRIGGER a_network_facet_genre_remove AFTER DELETE ON catalog_genres BEGIN " + delSQLite + " END;" +
-		"CREATE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
+		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_add AFTER INSERT ON catalog_genres BEGIN " + addSQLite + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_remove AFTER DELETE ON catalog_genres BEGIN " + delSQLite + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
 		"WHEN OLD.key IS NOT NEW.key OR OLD.genre IS NOT NEW.genre BEGIN " + delSQLite + addSQLite + " END;" +
-		"CREATE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles " +
+		"CREATE TRIGGER IF NOT EXISTS network_facet_year AFTER UPDATE OF year ON catalog_titles " +
 		"WHEN NEW.type='show' AND OLD.year IS NOT NEW.year BEGIN " + updateYear + " END;"
 }
 
-func init() {
-	const component = "network_index"
+func postgresFacetTriggers() string {
 	const updateYear = "UPDATE network_index_facets SET year=NEW.year WHERE key=NEW.key;"
-	store.Register(component, 3, facetSchema+facetMembers("network_index_members m", "LOWER")+sqliteFacetTriggers())
-	store.RegisterDialect(component, 3, store.Postgres,
-		"LOCK TABLE catalog_titles,catalog_genres,network_index_members IN SHARE ROW EXCLUSIVE MODE;"+
-			facetSchema+facetMembers("network_index_members m", "LOWER")+
-			"CREATE FUNCTION network_facet_member_add() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
-			facetMembers("changed m", "LOWER")+" RETURN NULL; END $$;"+
-			"CREATE TRIGGER network_facet_member_add AFTER INSERT ON network_index_members REFERENCING NEW TABLE AS changed "+
-			"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_add();"+
-			"CREATE FUNCTION network_facet_member_remove() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
-			"DELETE FROM network_index_facets f USING changed m WHERE f.key=m.key AND f.scope=m.scope AND f.studio=m.studio; RETURN NULL; END $$;"+
-			"CREATE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members REFERENCING OLD TABLE AS changed "+
-			"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_remove();"+
-			"CREATE FUNCTION network_facet_genre() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
-			"IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; "+
-			"IF FOUND THEN "+facetGenreRemoved("LOWER")+" END IF; END IF;"+
-			"IF TG_OP<>'DELETE' THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key AND type='show' FOR NO KEY UPDATE; "+
-			"IF FOUND THEN "+facetGenreAdded("LOWER")+" END IF; END IF;"+
-			"RETURN NULL; END $$;"+
-			"CREATE TRIGGER a_network_facet_genre AFTER INSERT OR DELETE ON catalog_genres "+
-			"FOR EACH ROW EXECUTE FUNCTION network_facet_genre();"+
-			"CREATE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres "+
-			"FOR EACH ROW WHEN (OLD.key IS DISTINCT FROM NEW.key OR OLD.genre IS DISTINCT FROM NEW.genre) EXECUTE FUNCTION network_facet_genre();"+
-			"CREATE FUNCTION network_facet_year() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
-			updateYear+" RETURN NULL; END $$;"+
-			"CREATE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles "+
-			"FOR EACH ROW WHEN (NEW.type='show' AND OLD.year IS DISTINCT FROM NEW.year) EXECUTE FUNCTION network_facet_year();")
+	return "CREATE FUNCTION network_facet_member_add() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		facetMembers("changed m", "LOWER") + " RETURN NULL; END $$;" +
+		"CREATE OR REPLACE TRIGGER network_facet_member_add AFTER INSERT ON network_index_members REFERENCING NEW TABLE AS changed " +
+		"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_add();" +
+		"CREATE FUNCTION network_facet_member_remove() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"DELETE FROM network_index_facets f USING changed m WHERE f.key=m.key AND f.scope=m.scope AND f.studio=m.studio; RETURN NULL; END $$;" +
+		"CREATE OR REPLACE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members REFERENCING OLD TABLE AS changed " +
+		"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_remove();" +
+		"CREATE FUNCTION network_facet_genre() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; " +
+		"IF FOUND THEN " + facetGenreRemoved("LOWER") + " END IF; END IF;" +
+		"IF TG_OP<>'DELETE' THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key AND type='show' FOR NO KEY UPDATE; " +
+		"IF FOUND THEN " + facetGenreAdded("LOWER") + " END IF; END IF;" +
+		"RETURN NULL; END $$;" +
+		"CREATE OR REPLACE TRIGGER a_network_facet_genre AFTER INSERT OR DELETE ON catalog_genres " +
+		"FOR EACH ROW EXECUTE FUNCTION network_facet_genre();" +
+		"CREATE OR REPLACE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
+		"FOR EACH ROW WHEN (OLD.key IS DISTINCT FROM NEW.key OR OLD.genre IS DISTINCT FROM NEW.genre) EXECUTE FUNCTION network_facet_genre();" +
+		"CREATE FUNCTION network_facet_year() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		updateYear + " RETURN NULL; END $$;" +
+		"CREATE OR REPLACE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles " +
+		"FOR EACH ROW WHEN (NEW.type='show' AND OLD.year IS DISTINCT FROM NEW.year) EXECUTE FUNCTION network_facet_year();"
+}
 
+func init() {
 	store.RegisterLocalTable("network_index_facets")
 	store.RegisterRestore("network_index_zzz_facets", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

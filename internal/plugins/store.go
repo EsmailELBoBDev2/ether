@@ -498,6 +498,7 @@ func (s *storage) rollbackPackage(ctx context.Context, current, target Record, r
 	if err != nil {
 		return err
 	}
+	oldOrder := playbackOrder(runtimeContentSettings(current, row))
 	if _, err := s.sealSettings(current, row); err != nil {
 		return err
 	}
@@ -507,6 +508,11 @@ func (s *storage) rollbackPackage(ctx context.Context, current, target Record, r
 	}
 	if err := s.writeSettings(ctx, tx, target.ID, row); err != nil {
 		return err
+	}
+	if !oldOrder.Equal(playbackOrder(runtimeContentSettings(target, row))) {
+		if err := invalidatePlaybackOrder(ctx, tx, target.ID); err != nil {
+			return err
+		}
 	}
 	if err := s.upsertRecord(ctx, tx, target); err != nil {
 		return err
@@ -740,7 +746,7 @@ func (s *storage) putSettings(ctx context.Context, plugin string, row settingsRo
 	return nil
 }
 
-func (s *storage) commitSettingsEdit(ctx context.Context, plugin string, row settingsRow) error {
+func (s *storage) commitSettingsEdit(ctx context.Context, plugin string, row settingsRow, orderChanged bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -748,6 +754,11 @@ func (s *storage) commitSettingsEdit(ctx context.Context, plugin string, row set
 	defer tx.Rollback()
 	if err := s.writeSettings(ctx, tx, plugin, row); err != nil {
 		return err
+	}
+	if orderChanged {
+		if err := invalidatePlaybackOrder(ctx, tx, plugin); err != nil {
+			return err
+		}
 	}
 	for name := range row.Secrets {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plugins_derived_secrets WHERE plugin=? AND name=?`, plugin, name); err != nil {

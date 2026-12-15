@@ -270,6 +270,11 @@ func (s *pluginAudiobookSource) ReadAtContext(ctx context.Context, p []byte, off
 	if reader, ok := s.MediaSource.(core.ContextReaderAt); ok {
 		return reader.ReadAtContext(ctx, p, off)
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	return s.ReadAt(p, off)
 }
 
@@ -303,6 +308,9 @@ func (r *KindResolver) savePluginAudiobookParts(ctx context.Context, item core.K
 // openPluginRelease opens a plugin release's chosen file through the
 // source plugin's open route.
 func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginReleaseRef, rel core.Release, mime string) (core.MediaSource, error) {
+	if r.resolver.ExecutableRelease(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	rec, err := r.pluginReleaseSource(ctx, ref)
 	if err != nil {
 		return nil, err

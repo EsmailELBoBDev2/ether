@@ -99,10 +99,10 @@ func (p *torBox) acquireFromZip(
 	outer tbFile,
 	outerFiles []File,
 	added bool,
-	cleanup func() bool,
+	cleanup func(claimReason) bool,
 ) (*Acquired, error) {
 	zipErr := func(detail string, cause error) error {
-		cleanup()
+		cleanup(reasonFailedTrial)
 		if errors.Is(cause, ErrTransport) || errors.Is(cause, ErrRateLimited) || errors.Is(cause, ErrTransient) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
 			return cause
 		}
@@ -184,7 +184,7 @@ func (p *torBox) acquireFromZip(
 			}
 		}
 		if cerr != nil {
-			cleanup()
+			cleanup(reasonFailedTrial)
 			return archive.ZIPEntry{}, File{}, cerr
 		}
 		idx, perr := strconv.Atoi(chosen.ID)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -318,6 +319,9 @@ func (m *Manager) PluginReleaseIndexer(ctx context.Context, rel core.Release) (i
 // RequestPluginNZB resolves a search reference, a native indexer/GUID
 // identity, or a legacy download link through the ordinary grab client.
 func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Release) ([]byte, string, error) {
+	if hint.ExecutablePayload || releaseparse.HasExecutableName(hint) {
+		return nil, "", core.ErrNotMediaFile
+	}
 	if m.opts.Vault == nil || m.opts.PluginReferences == nil {
 		return nil, "", errPluginNZB
 	}
@@ -344,6 +348,9 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		key = stored.Key
 		storedAlready = key != ""
 		hint = stored.release()
+		if releaseparse.HasExecutableName(hint) {
+			return nil, "", core.ErrNotMediaFile
+		}
 		fallbacks = stored.Fallbacks
 	case hint.NZBURL != "":
 		hint, err = m.legacyPluginDownload(hint)
@@ -427,7 +434,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		}
 		// Keep classifications used for scheduling and fallback, without
 		// returning indexer errors, identifiers, or URLs to a plugin.
-		for _, public := range []error{context.Canceled, context.DeadlineExceeded, core.ErrForegroundOnly, core.ErrReleaseRejected} {
+		for _, public := range []error{context.Canceled, context.DeadlineExceeded, core.ErrForegroundOnly, core.ErrNotMediaFile, core.ErrReleaseRejected} {
 			if errors.Is(err, public) {
 				return nil, "", public
 			}

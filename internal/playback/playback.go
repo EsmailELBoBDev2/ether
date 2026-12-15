@@ -428,6 +428,7 @@ type flightKey struct {
 	unattended        bool
 	noVideoTranscode  bool
 	clientCopyOnly    bool
+	fullKindProbe     bool
 	copyMaxHeight     int
 	copyMaxKbps       int
 }
@@ -513,7 +514,20 @@ func (m *Manager) attemptAllowed(attempt int) bool {
 
 // cacheTitle is the display title stored with cache metadata.
 func cacheTitle(t core.Title) string {
-	if t.Type == core.TypeEpisode {
+	if part, ok := t.AudiobookPart(); ok {
+		label := t.Title
+		if part.Number > 0 {
+			label = fmt.Sprintf("Part %d", part.Number)
+		}
+		var chunks []string
+		for _, value := range []string{part.Author, part.Book, label} {
+			if value != "" {
+				chunks = append(chunks, value)
+			}
+		}
+		return strings.Join(chunks, " · ")
+	}
+	if t.HasEpisodeNumbering() {
 		return fmt.Sprintf("%s · S%02dE%02d · %s", t.ShowTitle, t.Season, t.Episode, t.Title)
 	}
 	return t.Title
@@ -2009,6 +2023,11 @@ func (m *Manager) matchVersionSwitchSource(candidate *session, g *generation, id
 		candidate.ident.surface != active.ident.surface || candidate.ident.key != active.ident.key {
 		return nil
 	}
+	if currentGen := active.current(); currentGen != nil && currentGen.pluginAudioHeader {
+		// A version switch may request conversion on the same file. Keep
+		// the newly prepared generation and its request-specific probe.
+		return nil
+	}
 	current := active.snapshot(m.now())
 	if current.SourceReleaseID() != g.releaseID() || current.SegmentStart != segmentStart(candidate.title, g.res.Release, g.src, g.infoSnapshot().Duration) {
 		return nil
@@ -2112,7 +2131,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 // sessionCountsForLimit reports whether s occupies a stream-limit slot under
 // the shared liveness rule and any surface-specific retention.
 func (m *Manager) sessionCountsForLimit(s *session, now time.Time) bool {
-	return m.sessionLiveness(s, now).CountsForLimit()
+	return s != nil && !s.rawTicket && m.sessionLiveness(s, now).CountsForLimit()
 }
 
 func sourceLiveness(s *session, l core.SessionLiveness, now time.Time) core.SessionLiveness {
@@ -2729,6 +2748,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			// Direct play copies existing streams by definition; callers may
 			// pass a zero-value Decision beyond the kind.
 			s.decisionVideoCopy, s.decisionAudioCopy = hasVideo, true
+			s.transcodeNodeID = ""
 		}
 		if d.Kind == core.DecisionRemux || d.Kind == core.DecisionTranscode {
 			s.requiresRemux = false
@@ -2747,6 +2767,28 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			}
 		}
 		m.noteDecisionTimeline(s, d)
+		m.emitEvent("update", s, nil)
+	}
+}
+
+// SetTranscodeNode records the cluster node performing transcoding for a live
+// session and emits an update event so snapshots, cluster live sessions, and
+// stats_plays reflect the active transcoding node immediately when a transcode
+// starts or moves on mid-stream recovery.
+func (m *Manager) SetTranscodeNode(playID, nodeID string) {
+	if m == nil || playID == "" {
+		return
+	}
+	s := m.lookup(playID)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	changed := s.transcodeNodeID != nodeID
+	s.transcodeNodeID = nodeID
+	s.mu.Unlock()
+	if changed {
+		m.reg.poke()
 		m.emitEvent("update", s, nil)
 	}
 }

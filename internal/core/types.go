@@ -159,15 +159,17 @@ type Title struct {
 
 	// Media class, role, and structured non-video presentation metadata
 	// (docs/plugin-kinds.md, additive). Never serialized to catalogue caches.
-	MediaClass   MediaClass    `json:"-"`
-	MediaRole    MediaRole     `json:"-"`
-	RecordingID  string        `json:"-"` // shared by every release of one recording (KindItem.Recording)
-	IndexDisplay string        `json:"-"` // optional display string for fractional/non-integer series index (e.g. "1.5")
-	Disc         int           `json:"-"` // disc / volume number for multi-disc albums
-	MediaParents []TitleParent `json:"-"` // ancestors nearest first
-	MediaCredits []MediaCredit `json:"-"` // declared credits preserving role
-	MediaReading *TitleReading `json:"-"` // readable document metadata (format, pages)
-	MediaFacts   []TitleFact   `json:"-"` // plain label/value detail facts
+	MediaClass       MediaClass    `json:"-"`
+	MediaRole        MediaRole     `json:"-"`
+	RecordingID      string        `json:"-"` // shared by every release of one recording (KindItem.Recording)
+	ReleaseGroupMBID string        `json:"-"` // MusicBrainz release-group UUID for on-demand Cover Art Archive fallback
+	ReleaseMBID      string        `json:"-"` // MusicBrainz release UUID for on-demand Cover Art Archive fallback
+	IndexDisplay     string        `json:"-"` // optional display string for fractional/non-integer series index (e.g. "1.5")
+	Disc             int           `json:"-"` // disc / volume number for multi-disc albums
+	MediaParents     []TitleParent `json:"-"` // ancestors nearest first
+	MediaCredits     []MediaCredit `json:"-"` // declared credits preserving role
+	MediaReading     *TitleReading `json:"-"` // readable document metadata (format, pages)
+	MediaFacts       []TitleFact   `json:"-"` // plain label/value detail facts
 
 	// Seasons and episodes.
 	EpisodeOrder      EpisodeOrder `json:"-"`
@@ -335,6 +337,13 @@ func CompareEpisodeSequence(a, b Title) int {
 	return cmp.Compare(a.Key, b.Key)
 }
 
+// HasEpisodeNumbering reports whether to show TV season and episode numbers.
+// Plugin hierarchy projections can use TypeEpisode for any playable child.
+func (t Title) HasEpisodeNumbering() bool {
+	return t.Type == TypeEpisode && (!t.Key.IsPluginKey() ||
+		t.MediaRole == MediaRoleEpisode && (t.MediaClass == "" || t.MediaClass == MediaClassVideo))
+}
+
 // EpisodeShowKey identifies the series of an episode, including episodes
 // with allocated keys whose ancestry is stored on the title.
 func (t Title) EpisodeShowKey() RatingKey {
@@ -445,6 +454,16 @@ var ErrSourceLayoutUnknown = errors.New("media files could not be identified")
 // ErrKindCandidatesRejected means the plugin received releases but returned
 // no playable candidate.
 var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", ErrReleaseRejected)
+
+const ReasonNotMediaFile = "Not a media file"
+
+// ErrNotMediaFile identifies a release rejected for executable content.
+var ErrNotMediaFile = notMediaFileError{}
+
+type notMediaFileError struct{}
+
+func (notMediaFileError) Error() string { return ReasonNotMediaFile }
+func (notMediaFileError) Unwrap() error { return ErrReleaseRejected }
 
 const KindNoPlayableVersionMessage = "No playable version found"
 

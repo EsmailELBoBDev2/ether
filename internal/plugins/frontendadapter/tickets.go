@@ -37,6 +37,7 @@ type StreamGrant struct {
 	Source     string
 	Fallback   bool
 	Wait       time.Duration
+	DeviceName string
 }
 
 // TicketIssuer mints and validates scoped, short-lived stream tickets.

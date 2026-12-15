@@ -396,7 +396,9 @@ describe("Metadata › Posters", () => {
       target: { value: title.title },
     });
     fireEvent.click(
-      (await within(initialDrawer).findAllByRole("button", { name: new RegExp(title.title) }, WAIT))[0]!,
+      (
+        await within(initialDrawer).findAllByRole("button", { name: new RegExp(title.title) }, WAIT)
+      )[0]!,
     );
     const drawer = await screen.findByRole("dialog", { name: title.title });
     fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (en)" }));

@@ -91,7 +91,10 @@
   color: rgb(var(--ch-fg-muted));
   background: transparent;
   border: 1px solid transparent;
-  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+  transition:
+    background-color 0.12s,
+    color 0.12s,
+    border-color 0.12s;
   white-space: nowrap;
 }
 .metadata-deck-pill:hover {
@@ -148,7 +151,9 @@
   padding: 7px;
   border: 1px solid rgb(var(--ch-border));
   background: rgb(var(--ch-surface));
-  transition: border-color 0.15s, background-color 0.15s;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
   min-width: 0;
   width: 100%;
 }
@@ -640,7 +645,9 @@
   cursor: pointer;
 }
 .metadata-poster-clickable .metadata-poster-image {
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  transition:
+    transform 0.14s ease,
+    box-shadow 0.14s ease;
 }
 .metadata-poster-clickable:hover .metadata-poster-image {
   transform: translateY(-2px);

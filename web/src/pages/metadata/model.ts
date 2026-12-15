@@ -4,25 +4,12 @@ export type ArtworkMode = "" | "original" | "textless";
 export type LogoSize = "" | "small" | "medium" | "large";
 export type VignetteMode = "" | "none" | "dark" | "tinted";
 export type RatingLayout =
-  | ""
-  | "pills"
-  | "frosted_bar"
-  | "score_bar"
-  | "minimalist"
-  | "clean"
-  | "off";
+  "" | "pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "off";
 export type RatingPalette = "" | "tiered" | "poster" | "accent";
 export type RibbonShape = "" | "pill" | "notch" | "sash" | "off";
 export type RibbonFinish = "" | "frosted" | "filled";
 export type QualityStyle =
-  | ""
-  | "pills"
-  | "bookmark"
-  | "edge_pill"
-  | "quality_age"
-  | "icon_row"
-  | "age_only"
-  | "off";
+  "" | "pills" | "bookmark" | "edge_pill" | "quality_age" | "icon_row" | "age_only" | "off";
 
 export type StyleOverride = {
   enabled?: boolean;

@@ -45,6 +45,10 @@ type TuneError struct {
 }
 
 func ownedStartError(code string, err, first error) *TuneError {
+	var upstream *TuneError
+	if errors.As(first, &upstream) && upstream.UpstreamStatus >= 300 {
+		return upstream
+	}
 	if first != nil {
 		err = errors.Join(err, first)
 	}

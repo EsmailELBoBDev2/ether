@@ -82,6 +82,40 @@ var scheduledLiveTVText = [...]struct{ noProgramme, startFailed, workerUnavailab
 	{"Na tomto kanálu teď není naplánovaný žádný pořad.", "Pořad na tomto kanálu se nepodařilo spustit.", "Server pro živou televizi není dostupný."},
 }
 
+// In playbackErrorLocaleMatcher order.
+var liveTVGuideFallbackText = [...]struct{ noGuide, unavailable string }{
+	{"No guide information", "This channel is unavailable right now."},
+	{"Keine Programminformationen", "Dieser Sender ist zurzeit nicht verfügbar."},
+	{"Sin información de programación", "Este canal no está disponible en este momento."},
+	{"Aucune information sur les programmes", "Cette chaîne est indisponible pour le moment."},
+	{"Nessuna informazione sulla programmazione", "Questo canale non è disponibile al momento."},
+	{"番組情報がありません", "このチャンネルは現在視聴できません。"},
+	{"편성 정보 없음", "지금은 이 채널을 시청할 수 없습니다."},
+	{"Geen programmagidsinformatie", "Dit kanaal is momenteel niet beschikbaar."},
+	{"Ingen programinformasjon", "Denne kanalen er ikke tilgjengelig akkurat nå."},
+	{"Brak informacji o programie", "Ten kanał jest teraz niedostępny."},
+	{"Sem informações de programação", "Este canal está indisponível no momento."},
+	{"Нет информации о передачах", "Этот канал сейчас недоступен."},
+	{"Ingen programinformation", "Den här kanalen är inte tillgänglig just nu."},
+	{"Yayın bilgisi yok", "Bu kanal şu anda kullanılamıyor."},
+	{"Немає інформації про програми", "Цей канал зараз недоступний."},
+	{"没有节目预告", "此频道暂不可用。"},
+	{"沒有節目資訊", "此頻道目前無法使用。"},
+	{"Ingen programinformation", "Denne kanal er ikke tilgængelig lige nu."},
+	{"Ei ohjelmatietoja", "Tämä kanava ei ole juuri nyt käytettävissä."},
+	{"Bez informací o pořadech", "Tento kanál právě není dostupný."},
+}
+
+func LiveTVNoGuideMessage(languages ...string) string {
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	return liveTVGuideFallbackText[locale].noGuide
+}
+
+func LiveTVChannelUnavailableMessage(languages ...string) string {
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	return liveTVGuideFallbackText[locale].unavailable
+}
+
 func LiveTVPlaybackMessage(code, stage string, languages ...string) string {
 	switch {
 	case code == "no_current_programme":

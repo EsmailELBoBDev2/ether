@@ -543,7 +543,12 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			s.observePreviewCancellation(&snap)
 			return
 		}
-		msg := Diagnose("tune", resultErr).Error()
+		detail := Diagnose("tune", resultErr)
+		msg := detail.Error()
+		if detail.UpstreamStatus >= 300 {
+			snap.AttemptOutcome = core.AttemptOutcome{State: core.AttemptFailed, Code: detail.Code,
+				Stage: detail.Stage, Detail: fmt.Sprintf("Provider HTTP %d (%s)", detail.UpstreamStatus, detail.Stage)}
+		}
 		snap.ViewerState = ""
 		snap.Experience = &core.PlayExperience{Requested: true, RequestedAt: snap.StartedAt, StartFailure: msg}
 		s.observeSession(&snap, true, msg)

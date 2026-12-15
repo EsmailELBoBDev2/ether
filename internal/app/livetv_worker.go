@@ -150,6 +150,10 @@ func liveTVFailure(err error) *liveTVWorkFailure {
 	if errors.As(err, &preparing) {
 		return &liveTVWorkFailure{Code: "preparing", Retry: preparing.RetryAfter}
 	}
+	var tune *livetv.TuneError
+	if errors.As(err, &tune) && (tune.UpstreamStatus != 0 || tune.Code == "no_current_programme" || tune.Code == "programme_could_not_start") {
+		return &liveTVWorkFailure{Code: tune.Code, Stage: tune.Stage, Status: tune.UpstreamStatus, Retry: tune.RetryAfter}
+	}
 	for code, sentinel := range liveTVWorkErrors {
 		if errors.Is(err, sentinel) {
 			return &liveTVWorkFailure{Code: code}

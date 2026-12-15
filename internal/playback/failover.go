@@ -2927,6 +2927,9 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 	if reason := g.filePlaybackFailure.Load(); reason != nil {
 		fo.reason, fo.fileRecovery = *reason, true
 	}
+	if reason := g.loopbackFailure.Load(); reason != nil {
+		fo.reason = *reason
+	}
 	_, err := m.failoverWith(ctx, s, g, at, fo)
 	return err
 }
@@ -2943,10 +2946,34 @@ func (m *Manager) NoteEncoderInputFailure(sessionID, inputURL string, failure er
 		return
 	}
 	m.rememberFileFailure(g, failure)
+	m.recordEncoderFailure(g, OwnerError(failure), false)
+}
+
+func (m *Manager) recordEncoderFailure(g *generation, reason string, loopback bool) {
+	s := g.sess
+	s.mu.Lock()
+	if s.closed || s.cur != g || s.caps.NoPlaybackTelemetry {
+		s.mu.Unlock()
+		return
+	}
+	if loopback {
+		g.loopbackFailure.Store(&reason)
+	} else if primary := g.loopbackFailure.Load(); primary != nil {
+		reason = *primary
+	}
+	changed := s.inputFailureReason != reason
+	s.inputFailureReason = reason
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
 	m.recordTimeline(s, TimelineEvent{
 		Kind: "error", Level: "warn", Failing: true,
-		Message: "Playback failed", Detail: OwnerError(failure),
+		Message: "Playback failed", Detail: reason,
 	})
+	// This can run while the encoder is waiting for the HTTP response.
+	// Emit the source snapshot without querying the encoder here.
+	m.emitEvent("input_failure", s, nil)
 }
 
 // failoverOpts controls candidate selection and recovery behavior. Permanent

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1109,8 +1110,38 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 // ends the response and, for a live session, fails over in the background
 // so the HLS session restarts on the next release.
 func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
+	response := &loopbackResponse{ResponseWriter: w}
+	w = response
+	var g *generation
+	var playbackRead, preparingCopy bool
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		if recovered == http.ErrAbortHandler {
+			panic(recovered) // An intentional abort after a partial response.
+		}
+		sessionID := r.PathValue("session")
+		m.log.Error("playback loopback panicked", "session", sessionID, "panic", recovered, "stack", string(debug.Stack()))
+		if playbackRead {
+			reason := errors.New("Internal error reading the video source")
+			if preparingCopy {
+				reason = errors.New("Internal error preparing the video for copying")
+			}
+			m.recordLoopbackFailure(g, reason)
+		}
+		if response.committed {
+			// A partial media response must end without a successful HTTP terminator.
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Range")
+		w.Header().Del("ETag")
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	}()
 	m.mu.Lock()
-	g := m.tokens[r.PathValue("session")+"/"+r.PathValue("token")]
+	g = m.tokens[r.PathValue("session")+"/"+r.PathValue("token")]
 	m.mu.Unlock()
 	if g == nil {
 		http.Error(w, "gone", http.StatusGone)
@@ -1130,6 +1161,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "expired preview input", http.StatusGone)
 		return
 	}
+	playbackRead = !background && preview == nil && r.URL.Query().Get("probe") != "1"
 	if registered && !background && preview == nil && s.caps.BroadcastBitrateKbps == 0 && permanentSourceFailure(g.sourceFailure()) {
 		m.backgroundFailover(s, g, 0)
 		http.Error(w, "gone", http.StatusGone)
@@ -1261,15 +1293,20 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			return werr
 		}
 		if !background {
-			m.noteEncoderReadFailure(r.Context(), g, start+n, rerr)
+			m.noteEncoderReadFailure(readCtx, g, start+n, rerr)
 		}
 		return rerr
 	}
 	if r.URL.Query().Get(transcode.HEVCConfigInputQuery) == "1" && preview == nil && !background &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		preparingCopy = true
 		view, err := m.hevcCopyInput(readCtx, g)
+		preparingCopy = false
 		if err != nil {
 			m.log.Debug("HEVC copy configuration unavailable", "session", s.id, "err", err)
+			if playbackRead && readCtx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errRetired) {
+				m.recordLoopbackFailure(g, fmt.Errorf("Could not prepare the video for copying: %w", err))
+			}
 			http.Error(w, "HEVC configuration unavailable", http.StatusUnprocessableEntity)
 			return
 		}
@@ -1285,6 +1322,32 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type loopbackResponse struct {
+	http.ResponseWriter
+	committed bool
+}
+
+func (w *loopbackResponse) WriteHeader(status int) {
+	w.committed = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *loopbackResponse) Write(p []byte) (int, error) {
+	w.committed = true
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *loopbackResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *loopbackResponse) Flush() {
+	w.committed = true
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (m *Manager) recordLoopbackFailure(g *generation, err error) {
+	m.recordEncoderFailure(g, OwnerError(err), true)
+}
+
 func (m *Manager) noteEncoderReadFailure(ctx context.Context, g *generation, offset int64, err error) {
 	if !recoverableSourceFailure(err) || ctx.Err() != nil {
 		return
@@ -1295,6 +1358,9 @@ func (m *Manager) noteEncoderReadFailure(ctx context.Context, g *generation, off
 		m.log.Warn("source read failed", "session", s.id, "release", g.releaseID(), "offset", offset, "err", err)
 	}
 	if s.isRegistered() {
+		if !core.IsPlaybackProbe(ctx) {
+			m.recordLoopbackFailure(g, err)
+		}
 		m.backgroundFailover(s, g, g.timeMapSnapshot().TimeAt(offset))
 	}
 }
@@ -1330,8 +1396,12 @@ func (m *Manager) backgroundFailover(s *session, g *generation, at time.Duration
 			stop := context.AfterFunc(s.stopCtx, cancel)
 			defer stop()
 		}
+		reason := "source read failed while transcoding"
+		if failure := g.sourceFailure(); failure != nil {
+			reason = OwnerError(failure)
+		}
 		if _, err := m.failoverWith(ctx, s, g, at, failoverOpts{
-			reason:         "source read failed while transcoding",
+			reason:         reason,
 			preserveBuffer: true,
 			followPlayer:   true,
 			inputFailure:   true,

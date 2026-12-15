@@ -635,7 +635,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	if p.ViewerState == "playing" {
 		v.watched = true
 	}
-	if problem != "" {
+	if problem != "" || p.InputFailure != "" {
 		v.problem = true
 	}
 	t := v.totals()
@@ -709,6 +709,11 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		r.problem = stalledPictureReason
 		r.measure.startFailed = 1
 		row.AttemptOutcome = core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback", Code: stalledPictureCode, Detail: r.problem}
+	}
+	// Keep the input failure even when another encoder or release recovered
+	// the play. Recovery still uses the ordinary start and completion rules.
+	if p.InputFailure != "" {
+		r.problem = clampTimelineText(p.InputFailure)
 	}
 
 	if r.delivery == nil && r.measure.startFailed == 0 && !isLive && row.Key.Valid() && t.bytes >= viewingMinBytes &&

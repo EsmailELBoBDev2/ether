@@ -38,6 +38,7 @@ type identity struct {
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
 	filePlaybackFailure  atomic.Pointer[string]
+	loopbackFailure      atomic.Pointer[string]
 	fileFailureKey       string
 	restartAudioStream   *int // selected on an unpublished down-failover generation
 	usenetUsed           atomic.Bool
@@ -317,6 +318,7 @@ type session struct {
 	timelineBitrate       int
 	timelineHeight        int
 	encoderRecoveryReason string
+	inputFailureReason    string
 	encoderRunway         *time.Duration
 	warm                  warmState // the encoder input range being prefetched
 	playbackGroup         string
@@ -728,6 +730,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionReason:    s.decisionReason,
 		DecisionVideoCopy: s.decisionVideoCopy,
 		DecisionAudioCopy: s.decisionAudioCopy,
+		InputFailure:      s.inputFailureReason,
 		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),

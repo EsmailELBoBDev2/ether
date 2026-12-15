@@ -338,6 +338,8 @@ type PlaybackArchive struct {
 }
 
 type PlaySession struct {
+	// InputFailure is the last source or encoder failure that interrupted this play.
+	InputFailure string `json:"-"`
 	// Archive identifies a finite Live TV airing or an explicit archive range.
 	Archive        *PlaybackArchive `json:"-"`
 	AttemptOutcome AttemptOutcome   `json:"attemptOutcome,omitzero"`

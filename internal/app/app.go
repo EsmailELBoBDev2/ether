@@ -505,12 +505,15 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	started := false
 	defer func() {
 		if !started {
+			a.rollbackPendingRoleChange(err)
 			a.Close()
 			// A restore applied at this start that cannot start puts the
 			// original files back now, with the reason.
 			if a.rollbackUnconfirmed(err) {
 				err = fmt.Errorf("%w: %w", errRestoreRolledBack, err)
 			}
+		} else {
+			a.confirmPendingRoleChange()
 		}
 		if a.built != nil {
 			close(a.built)
@@ -609,6 +612,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		dbCfg = cfg.Database
 	}
 	a.dbConfig = dbCfg
+	a.prepareAutoSpecialistRuntime(cfg, dbCfg)
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
 	}
@@ -635,11 +639,13 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// retrying cannot fix (bad password, missing database, invalid URL)
 	// still fail at once.
 	var gate store.MigrationGate
+	var selfID string
 	if dbCfg.Clustered() {
 		id, err := cluster.LoadIdentity(opts.DataDir)
 		if err != nil {
 			return nil, fmt.Errorf("cluster: %w", err)
 		}
+		selfID = id.NodeID
 		gate = startupMigrationsGate(id.NodeID, cfg.Database.DeferMigrations, clusterLiveAfter, time.Now)
 	}
 	dbCtx, dbCancel := ctx, func() {}
@@ -655,7 +661,13 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		OnRetry: func(attempt int, wait time.Duration, err error) {
 			if errors.Is(err, store.ErrMigrationDeferred) {
 				a.tracker.Waiting(startup.PhaseWaitingCluster, attempt, wait, err)
-				a.log.Warn("database: waiting before migrating the shared schema", "attempt", attempt, "retry", wait, "reason", err)
+				if dbCfg.Clustered() {
+					a.renewDeferredUpdateLease(dbCtx, dbCfg.URL, selfID, a.opts.Version, err)
+				}
+				a.log.Warn("database: waiting before migrating the shared schema",
+					"attempt", attempt, "retry", wait,
+					"blockingNodes", strings.Join(blockingNodesFromMigrationErr(err), ", "),
+					"reason", err)
 				return
 			}
 			a.tracker.Waiting(startup.PhaseWaitingDatabase, attempt, wait, err)
@@ -799,6 +811,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	if a.deployment != nil && !cfg.Server.NodeRoles.FullServer() {
 		if cfg.Server.NodeRoles.Has(config.RoleServer) {
+			if a.deployment.autoManaged {
+				if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
+					return nil, err
+				}
+			}
 			if err := a.buildServerRole(ctx, cfg); err != nil {
 				return nil, err
 			}
@@ -810,6 +827,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			return a, nil
 		}
 		if cfg.Server.NodeRoles.Has(config.RoleDelivery) {
+			if a.deployment.autoManaged {
+				if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
+					return nil, err
+				}
+			}
 			if err := a.buildDeliveryRole(ctx, cfg); err != nil {
 				return nil, err
 			}
@@ -826,11 +848,17 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 				return nil, err
 			}
 		}
-		if err := a.buildPrivateCredentials(); err != nil {
-			return nil, err
-		}
-		if err := a.buildClusterPlayback(ctx, cfg); err != nil {
-			return nil, err
+		if a.deployment.autoManaged {
+			if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := a.buildPrivateCredentials(); err != nil {
+				return nil, err
+			}
+			if err := a.buildClusterPlayback(ctx, cfg); err != nil {
+				return nil, err
+			}
 		}
 		started = true
 		return a, nil
@@ -1020,6 +1048,9 @@ func (a *App) Run(ctx context.Context) error {
 		if roles := a.cfg.Get().Server.NodeRoles; roles.Has(config.RoleServer) || roles.Has(config.RoleDelivery) {
 			return a.runPublicRole(ctx)
 		}
+		if a.deployment.autoManaged {
+			return a.runAutoSpecialist(ctx)
+		}
 		return a.runSpecialist(ctx)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -1037,7 +1068,7 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	a.claimFromEnvironment(ctx)
-	stopPrivate, err := a.startPrivate(ctx)
+	stopPrivate, err := a.startPrivateRuntime(ctx)
 	if err != nil {
 		return err
 	}
@@ -1387,15 +1418,19 @@ func (a *App) housekeeping(ctx context.Context) {
 	if a.cluster.IsLeader() {
 		a.refreshCompatibility(ctx)
 	}
-	_ = a.playback.ReconcilePins(ctx)
+	if a.playback != nil {
+		_ = a.playback.ReconcilePins(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := a.users.FlushSeen(flushCtx); err != nil {
-				a.log.Debug("Plex activity flush deferred to shutdown", "err", err)
+			if a.users != nil {
+				flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if err := a.users.FlushSeen(flushCtx); err != nil {
+					a.log.Debug("Plex activity flush deferred to shutdown", "err", err)
+				}
+				cancel()
 			}
-			cancel()
 			return
 		case <-receiptTimer.C:
 			if a.support != nil {
@@ -1425,8 +1460,12 @@ func (a *App) housekeeping(ctx context.Context) {
 				lastCompat = time.Now()
 				a.refreshCompatibility(ctx)
 			}
-			_ = a.playback.ReconcilePins(ctx)
-			_ = a.users.FlushSeen(ctx)
+			if a.playback != nil {
+				_ = a.playback.ReconcilePins(ctx)
+			}
+			if a.users != nil {
+				_ = a.users.FlushSeen(ctx)
+			}
 		}
 	}
 }

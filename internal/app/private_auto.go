@@ -15,18 +15,24 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/net/netutil"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/nodecontrol"
 	"github.com/braedonsaunders/ether/internal/nodewire"
+	"github.com/braedonsaunders/ether/internal/placement"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -991,5 +997,606 @@ func (a *App) notifyNodeControlChanged() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = a.cluster.Publish(ctx, nodecontrol.Topic, []byte("1"))
+	}
+}
+
+// ---- auto-managed specialist runtime & cluster-wide private activation ------
+
+// prepareAutoSpecialistRuntime registers an auto-managed deploymentRuntime for
+// singleton specialist roles on a clustered PostgreSQL database without
+// requiring ETHER_DEPLOYMENT_FILE. It runs before validateRuntimeSettings and
+// buildCluster so specialists pass validation and enable the 2s placement clock
+// bound automatically, while full servers remain dormant until offload or a
+// specialist peer joins the cluster.
+func (a *App) prepareAutoSpecialistRuntime(cfg config.Config, dbCfg config.Database) {
+	if a.deployment != nil || !dbCfg.Clustered() || !specialistSingletonRole(cfg.Server.NodeRoles) {
+		return
+	}
+	capacity := cfg.Transcode.MaxTranscodes
+	if capacity <= 0 {
+		capacity = 64
+	}
+	a.deployment = &deploymentRuntime{
+		autoManaged: true,
+		settings: clusterconfig.Deployment{
+			Roles:                     slices.Clone(cfg.Server.NodeRoles),
+			Capacity:                  capacity,
+			LedgerCapacity:            1024,
+			DrainSeconds:              5,
+			ClockSkewMillis:           2000,
+			ClockBoundKnown:           true,
+			EncoderRPCDeadlineMillis:  3000,
+			EncoderFailureGraceMillis: 3000,
+			EncoderSegmentWaitMillis:  15000,
+		},
+		errors:         make(chan error, 3),
+		reconcileWake:  make(chan struct{}, 1),
+		supervisorWake: make(chan struct{}, 1),
+	}
+}
+
+// buildAutoSpecialistPrivate eagerly constructs the mTLS guard, telemetry,
+// placement ledger, and clusterplayback runtime for an auto-managed specialist
+// node using the shared sealed cluster CA.
+func (a *App) buildAutoSpecialistPrivate(ctx context.Context, cfg config.Config) error {
+	p := a.deployment
+	if p == nil || !p.autoManaged || p.settings.Roles.FullServer() {
+		return nil
+	}
+	if p.getPlayback() != nil {
+		return nil
+	}
+	target := a.resolveAutoPrivateTarget(ctx, cfg)
+	if target.loopbackBlocked || target.bindIP == "" {
+		return errors.New("auto private runtime: specialist node requires a non-loopback bind address or explicit server.internalAddress")
+	}
+	snapCtx, snapCancel := context.WithTimeout(ctx, 10*time.Second)
+	snapshot, err := a.issueAutoSnapshot(snapCtx, target)
+	snapCancel()
+	if err != nil {
+		return fmt.Errorf("auto private credentials: %w", err)
+	}
+	guard, err := nodewire.NewGuard(snapshot, func(ctx context.Context, id nodewire.Identity, _ *x509.Certificate) error {
+		_, err := a.privateMember(ctx, id)
+		return err
+	}, time.Now)
+	if err != nil {
+		return fmt.Errorf("auto private guard: %w", err)
+	}
+	telemetry, err := a.newPrivateTelemetry(p.settings.CgroupV2Path)
+	if err != nil {
+		return fmt.Errorf("auto private telemetry: %w", err)
+	}
+	runtime, ledger, shared, sourceAdmin, err := a.buildAutoClusterPlayback(ctx, p, guard)
+	if err != nil {
+		return fmt.Errorf("auto private playback: %w", err)
+	}
+	a.closers = append(a.closers, func() { _ = runtime.Close() })
+	p.setAutoActive(guard, runtime, shared, ledger, sourceAdmin, telemetry)
+	return nil
+}
+
+// clusterWantsAutoPrivate reports whether this node's auto-managed private mTLS
+// runtime should be active: always true for specialist nodes, and true for full
+// servers whenever this node accepts remote transcodes, any live non-draining
+// full-server peer accepts remote transcodes, or any live non-draining
+// specialist peer is present in the cluster. Full servers with no offload and
+// no specialist peers stay completely dormant (0 CA rows, no listener).
+func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known bool) {
+	if a.cfg == nil || a.cluster == nil {
+		return false, true
+	}
+	cfg := a.cfg.Read()
+	if !cfg.Server.NodeRoles.FullServer() {
+		return true, true
+	}
+	if a.autoPrivateLoopbackBlocked(cfg) {
+		return false, true
+	}
+	if cfg.Transcode.AcceptRemoteTranscodes {
+		return true, true
+	}
+	nodes, err := a.cluster.Nodes(ctx)
+	if err != nil {
+		return false, false
+	}
+	selfID := a.cluster.Self().ID
+	for _, n := range nodes {
+		if n.ID == selfID || !n.Live || n.Draining {
+			continue
+		}
+		if !n.Caps.Roles.FullServer() || (n.Caps.Roles.FullServer() && n.Caps.AcceptRemoteTranscodes) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// specialistPrivateErrors returns the fatal private listener error channel for
+// explicit deployments and auto-managed specialist nodes, returning nil for
+// auto-managed full servers which degrade gracefully to local playback.
+func (a *App) specialistPrivateErrors() <-chan error {
+	if a.deployment == nil {
+		return nil
+	}
+	if a.deployment.autoManaged && a.deployment.settings.Roles.FullServer() {
+		return nil
+	}
+	return a.deployment.errors
+}
+
+// startPrivateRuntime starts the appropriate private mTLS lifecycle:
+// explicit ETHER_DEPLOYMENT_FILE runtimes delegate to startPrivate, auto-managed
+// specialists bind eagerly with auto-CA leaf rotation, and auto-managed full
+// servers run the lazy supervisor driven by clusterWantsAutoPrivate.
+func (a *App) startPrivateRuntime(ctx context.Context) (func(), error) {
+	p := a.deployment
+	if p == nil || !p.autoManaged {
+		return a.startPrivate(ctx)
+	}
+	if !p.settings.Roles.FullServer() {
+		return a.startAutoSpecialistPrivate(ctx)
+	}
+	return a.startAutoFullServerPrivateSupervisor(ctx), nil
+}
+
+func (a *App) startAutoSpecialistPrivate(ctx context.Context) (func(), error) {
+	p := a.deployment
+	if p == nil {
+		return func() {}, nil
+	}
+	playback := p.getPlayback()
+	guard := p.getGuard()
+	telemetry := p.getTelemetry()
+	sourceAdmin := p.getSourceAdmin()
+	ledger := p.getPlacement()
+	if playback == nil || !playback.Ready() || guard == nil {
+		a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessRuntime})
+		return nil, errors.New("auto private runtime: compatible private playback services are not ready")
+	}
+
+	target := a.resolveAutoPrivateTarget(ctx, a.cfg.Read())
+	if target.loopbackBlocked || target.bindIP == "" {
+		return nil, errors.New("auto private runtime: specialist node requires a non-loopback bind address or explicit server.internalAddress")
+	}
+
+	// Refresh the leaf certificate once cluster membership/addresses are known
+	// so SANs match the final advertised private address.
+	snapCtx, snapCancel := context.WithTimeout(ctx, 10*time.Second)
+	snap, err := a.issueAutoSnapshot(snapCtx, target)
+	snapCancel()
+	if err != nil {
+		return nil, fmt.Errorf("auto private credentials refresh: %w", err)
+	}
+	if err := guard.Replace(snap); err != nil {
+		return nil, fmt.Errorf("auto private guard refresh: %w", err)
+	}
+
+	if pg, ok := a.cluster.(*cluster.Postgres); ok {
+		clockCtx, clockCancel := context.WithTimeout(ctx, 4*time.Second)
+		pg.SetClockBound(clockCtx, time.Duration(p.settings.ClockSkewMillis)*time.Millisecond, p.settings.ClockBoundKnown)
+		clockCancel()
+	}
+
+	// Bind ONLY to the chosen single private IP (never wildcard :0).
+	ln, err := net.Listen("tcp", target.listenAddr())
+	if err != nil {
+		return nil, fmt.Errorf("auto private listener: %w", err)
+	}
+	boundAddr := ""
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+		host := target.advertiseHost
+		if host == "" {
+			host = target.bindIP
+		}
+		boundAddr = "https://" + net.JoinHostPort(host, strconv.Itoa(tcpAddr.Port))
+	}
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := guard.Request(r)
+		if err != nil {
+			http.Error(w, "denied", 403)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/vela/v0/download/pd-") {
+			a.receiveVelaDownload(w, r, peer)
+			return
+		}
+		if p.vaultHandler != nil && strings.HasPrefix(r.URL.Path, "/private/vault/") {
+			p.vaultHandler.ServeHTTP(w, r)
+			return
+		}
+		if sourceAdmin != nil && r.URL.Path == "/cluster/runtime/source-admin" {
+			sourceAdmin.ServeHTTP(w, r)
+			return
+		}
+		playback.Handler().ServeHTTP(w, r)
+	})
+	srv := &http.Server{
+		Handler:           mux,
+		TLSConfig:         guard.ServerTLS(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+
+	p.setBoundInternalAddr(boundAddr)
+	p.resetPeerReachability()
+
+	var unsubReach func()
+	if a.cluster != nil {
+		unsubReach = a.cluster.Subscribe(privateReachabilityTopic, func(payload []byte) {
+			var report privateReachabilityReport
+			if json.Unmarshal(payload, &report) != nil {
+				return
+			}
+			self := a.cluster.Self()
+			if p.recordPeerReachability(self.ID, self.Incarnation, p.getBoundInternalAddr(), report, time.Now()) {
+				a.notifyNodeControlChanged()
+			}
+		})
+	}
+
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	a.closers = append(a.closers, cancel)
+	var workers sync.WaitGroup
+	launch := func(f func()) {
+		workers.Add(1)
+		go func() { defer workers.Done(); f() }()
+	}
+
+	launch(func() {
+		err := srv.Serve(tls.NewListener(netutil.LimitListener(ln, 256), srv.TLSConfig))
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			p.ready.Store(false)
+			p.protocol.Store(0)
+			a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessListener, errorClass: privateReadinessError(err)})
+			select {
+			case p.errors <- err:
+			default:
+			}
+		}
+	})
+	if telemetry != nil {
+		launch(func() { _ = telemetry.Run(runCtx) })
+	}
+	if coordinator, ok := any(playback).(interface{ MaintainCoordination(context.Context) error }); ok {
+		launch(func() {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					op, c := context.WithTimeout(runCtx, time.Second)
+					_ = coordinator.MaintainCoordination(op)
+					c()
+				}
+			}
+		})
+	}
+	launch(func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				op, c := context.WithTimeout(runCtx, 3*time.Second)
+				_ = playback.Tick(op)
+				c()
+			}
+		}
+	})
+	launch(func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		var readiness privateReadinessWindow
+		rotation := time.NewTicker(time.Hour)
+		defer rotation.Stop()
+		reconcile := func() {
+			op, c := context.WithTimeout(runCtx, 3*time.Second)
+			_ = a.refreshPrivateQuota(op)
+			var observation privateReadinessSnapshot
+			err := a.reconcilePrivatePlacement(op, &observation)
+			c()
+			if p.ready.Load() && readiness.failedAt.IsZero() {
+				readiness.established = true
+			}
+			var serviceObservation privateReadinessSnapshot
+			services := a.privateServicesReadyObserved(&serviceObservation)
+			if !services {
+				observation = serviceObservation
+			} else if err == nil {
+				observation = privateReadinessSnapshot{}
+			}
+			a.setPrivateReady(readiness.ready(time.Now(), err == nil, services, observation.reason), &observation)
+			a.recordPrivateReadiness(observation)
+		}
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-tick.C:
+				reconcile()
+			case <-p.reconcileWake:
+				reconcile()
+			case <-rotation.C:
+				rotCtx, rotCancel := context.WithTimeout(runCtx, 5*time.Second)
+				snap, err := a.issueAutoSnapshot(rotCtx, target)
+				rotCancel()
+				if err == nil {
+					err = guard.Replace(snap)
+				}
+				if err != nil {
+					if a.log != nil {
+						a.log.Warn("auto private credential rotation failed", "err", err)
+					}
+					a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessRotation, errorClass: privateReadinessError(err)})
+				}
+			}
+		}
+	})
+	launch(func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-tick.C:
+				playback.Cleanup()
+			}
+		}
+	})
+	launch(func() {
+		lastProbed := map[string]time.Time{}
+		probeOnce := func() {
+			op, c := context.WithTimeout(runCtx, 5*time.Second)
+			a.probeAutoPrivatePeers(op, lastProbed)
+			c()
+		}
+		probeOnce()
+		tick := time.NewTicker(15 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-tick.C:
+				probeOnce()
+			}
+		}
+	})
+
+	initial, done := context.WithTimeout(runCtx, 3*time.Second)
+	var observation privateReadinessSnapshot
+	err = a.refreshPrivateQuota(initial)
+	if err != nil {
+		observation = privateReadinessSnapshot{reason: readinessQuota, at: time.Now(), errorClass: privateReadinessError(err)}
+		observation.deadline, _ = initial.Deadline()
+	}
+	if err == nil {
+		err = a.reconcilePrivatePlacement(initial, &observation)
+	}
+	done()
+	if err != nil {
+		a.setPrivateReady(false, &observation)
+		a.recordPrivateReadiness(observation)
+		if a.log != nil {
+			a.log.Debug("auto specialist private initial placement reconcile deferred; background reconcile will retry", "err", err)
+		}
+	} else {
+		a.setPrivateReady(a.privateServicesReadyObserved(&observation), &observation)
+		a.recordPrivateReadiness(observation)
+	}
+	if beat, ok := a.cluster.(interface{ Beat() }); ok {
+		beat.Beat()
+	}
+	if a.log != nil {
+		a.log.Info("auto specialist private runtime activated", "roles", p.settings.Roles, "bind", target.listenAddr(), "address", boundAddr)
+	}
+
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			if unsubReach != nil {
+				unsubReach()
+			}
+			a.drainPrivate()
+			p.ready.Store(false)
+			p.protocol.Store(0)
+			p.setBoundInternalAddr("")
+			p.resetPeerReachability()
+			if ledger != nil && a.cluster != nil {
+				self := a.cluster.Self()
+				clearCtx, clearCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = ledger.SetTarget(clearCtx, placement.Target{NodeID: self.ID, Boot: self.Incarnation}, nil, nil)
+				clearCancel()
+			}
+			_ = playback.Close()
+			a.recordPrivateReadiness(privateReadinessSnapshot{reason: readinessClosed})
+			cancel()
+			_ = srv.Close()
+			workers.Wait()
+			if beat, ok := a.cluster.(interface{ Beat() }); ok {
+				beat.Beat()
+			}
+		})
+	}, nil
+}
+
+func (a *App) startAutoFullServerPrivateSupervisor(ctx context.Context) func() {
+	p := a.deployment
+	if p.supervisorWake == nil {
+		p.supervisorWake = make(chan struct{}, 1)
+	}
+	wake := func() {
+		select {
+		case p.supervisorWake <- struct{}{}:
+		default:
+		}
+	}
+
+	supCtx, supCancel := context.WithCancel(context.WithoutCancel(ctx))
+	a.closers = append(a.closers, supCancel)
+
+	var inst *autoPrivateInstance
+	// If offload or a specialist peer is already active in the cluster at boot,
+	// activate synchronously before returning so startup ordering matches eager
+	// private runtime behavior.
+	initCtx, initCancel := context.WithTimeout(supCtx, 8*time.Second)
+	if want, known := a.clusterWantsAutoPrivate(initCtx); known && want {
+		activated, err := a.activateAutoPrivateRuntime(initCtx, p)
+		if err != nil {
+			if a.log != nil {
+				a.log.Warn("auto private runtime activation failed; continuing with local transcoding", "err", err)
+			}
+		} else {
+			inst = activated
+		}
+	}
+	initCancel()
+
+	var unsubs []func()
+	if a.cluster != nil {
+		unsubs = append(unsubs, a.cluster.Subscribe(cluster.TopicMembers, func([]byte) { wake() }))
+		unsubs = append(unsubs, a.cluster.Subscribe(privateOffloadStateTopic, func([]byte) { wake() }))
+		unsubs = append(unsubs, a.cluster.Subscribe(privateReachabilityTopic, func(payload []byte) {
+			var report privateReachabilityReport
+			if json.Unmarshal(payload, &report) != nil {
+				return
+			}
+			self := a.cluster.Self()
+			if p.recordPeerReachability(self.ID, self.Incarnation, p.getBoundInternalAddr(), report, time.Now()) {
+				a.notifyNodeControlChanged()
+			}
+		}))
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			for _, u := range unsubs {
+				u()
+			}
+			if inst != nil {
+				a.drainPrivate()
+				a.deactivateAutoPrivateRuntime(p, inst)
+				inst = nil
+			}
+		}()
+
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		reconcileSupervisor := func() {
+			op, c := context.WithTimeout(supCtx, 5*time.Second)
+			defer c()
+			want, known := a.clusterWantsAutoPrivate(op)
+			if !known {
+				return
+			}
+			if !want {
+				if inst != nil && !a.autoPrivateActiveWork(op, inst) {
+					a.deactivateAutoPrivateRuntime(p, inst)
+					inst = nil
+				}
+				return
+			}
+			if inst == nil {
+				activated, err := a.activateAutoPrivateRuntime(op, p)
+				if err != nil {
+					if a.log != nil {
+						a.log.Warn("auto private runtime activation failed; will retry", "err", err)
+					}
+					return
+				}
+				inst = activated
+				return
+			}
+			wantTarget := a.resolveAutoPrivateTarget(op, a.cfg.Read())
+			targetChanged := wantTarget.loopbackBlocked ||
+				wantTarget.bindIP != inst.target.bindIP ||
+				wantTarget.advertiseHost != inst.target.advertiseHost ||
+				wantTarget.port != inst.target.port
+			if (inst.listenerFailed.Load() || targetChanged) && !a.autoPrivateActiveWork(op, inst) {
+				a.deactivateAutoPrivateRuntime(p, inst)
+				inst = nil
+				if !wantTarget.loopbackBlocked {
+					activated, err := a.activateAutoPrivateRuntime(op, p)
+					if err != nil {
+						if a.log != nil {
+							a.log.Warn("auto private runtime rebind failed; will retry", "err", err)
+						}
+						return
+					}
+					inst = activated
+				}
+			}
+		}
+
+		for {
+			select {
+			case <-supCtx.Done():
+				return
+			case <-tick.C:
+				reconcileSupervisor()
+			case <-p.supervisorWake:
+				reconcileSupervisor()
+			}
+		}
+	}()
+
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			supCancel()
+			<-done
+		})
+	}
+}
+
+func (a *App) runAutoSpecialist(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.bindRestart(ctx, cancel)
+	defer a.cluster.Close()
+	var background backgroundGroup
+	defer background.Wait()
+	defer cancel()
+	if a.load != nil {
+		background.start(func() { a.load.Run(ctx) })
+	}
+	if err := a.startCluster(ctx); err != nil {
+		return err
+	}
+	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
+	background.start(func() { a.runNodeControl(ctx) })
+	if a.fetcher != nil {
+		background.start(func() { a.runBudgets(ctx) })
+		background.start(func() { a.runEgress(ctx) })
+	}
+	stop, err := a.startPrivateRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	if a.cache != nil {
+		background.start(func() { a.cache.RunAccounting(ctx) })
+	}
+	if a.mediaFiles != nil {
+		background.start(func() { a.importLegacyMediaFiles(ctx) })
+	}
+
+	select {
+	case <-ctx.Done():
+		return a.runResult()
+	case err := <-a.clusterFatal:
+		return err
+	case err := <-a.specialistPrivateErrors():
+		return err
 	}
 }

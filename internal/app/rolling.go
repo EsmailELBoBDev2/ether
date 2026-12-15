@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,6 +154,78 @@ func (a *App) warnNewerSchema(ctx context.Context) {
 		"version", a.opts.Version, "unknownMigrations", strings.Join(unknown, ","))
 }
 
+// deferredMigrationError wraps store.ErrMigrationDeferred with structured
+// blocking node names and pending migration identifiers so startup retry
+// logging can surface exactly which live nodes block schema advancement.
+type deferredMigrationError struct {
+	blockingNodes []string
+	pending       []string
+}
+
+func (e *deferredMigrationError) Error() string {
+	return fmt.Sprintf("%s: live node(s) %s run a release without migrations %s (migration deferral required); waiting for them to update or stop",
+		store.ErrMigrationDeferred, strings.Join(e.blockingNodes, ", "), strings.Join(e.pending, ","))
+}
+
+func (e *deferredMigrationError) Unwrap() error { return store.ErrMigrationDeferred }
+
+func blockingNodesFromMigrationErr(err error) []string {
+	var deferred *deferredMigrationError
+	if errors.As(err, &deferred) {
+		return slices.Clone(deferred.blockingNodes)
+	}
+	return nil
+}
+
+// renewUpdateLeaseWhileDeferred renews cluster_update_lease if this node
+// already holds it while waiting on database.deferMigrations at startup.
+// It never acquires an unheld lease or takes over another node's lease.
+func renewUpdateLeaseWhileDeferred(ctx context.Context, db *sql.DB, selfID, version string) (bool, error) {
+	if db == nil || selfID == "" {
+		return false, nil
+	}
+	opCtx, cancel := context.WithTimeout(ctx, leaseOpTimeout)
+	defer cancel()
+	lease := &cluster.UpdateLease{DB: db, NodeID: selfID}
+	holder, err := lease.Holder(opCtx)
+	if err != nil || holder == nil || holder.NodeID != selfID {
+		return false, err
+	}
+	leaseVersion := version
+	if leaseVersion == "" {
+		leaseVersion = holder.Version
+	}
+	return lease.Acquire(opCtx, leaseVersion)
+}
+
+// renewDeferredUpdateLease keeps this node's existing cluster_update_lease alive
+// while startup waits on database.deferMigrations, and logs which live older
+// nodes are blocking migration advancement.
+func (a *App) renewDeferredUpdateLease(ctx context.Context, dbURL, selfID, version string, deferErr error) {
+	if dbURL == "" || selfID == "" {
+		return
+	}
+	db, err := sql.Open(store.PostgresDriverName, dbURL)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(0)
+	renewed, err := renewUpdateLeaseWhileDeferred(ctx, db, selfID, version)
+	if err != nil {
+		if a != nil && a.log != nil {
+			a.log.Warn("database: could not renew cluster update lease while waiting for deferred migrations",
+				"err", err, "blockingNodes", strings.Join(blockingNodesFromMigrationErr(deferErr), ", "))
+		}
+		return
+	}
+	if renewed && a != nil && a.log != nil {
+		a.log.Info("database: renewed cluster update lease while waiting for deferred migrations",
+			"blockingNodes", strings.Join(blockingNodesFromMigrationErr(deferErr), ", "))
+	}
+}
+
 // startupMigrationsGate makes the first Prism identity transition a stop-all
 // upgrade even when optional deferral is disabled. The epoch cannot serialize
 // membership writers in released binaries that predate auth/5. This prevents
@@ -218,8 +291,10 @@ WHERE table_schema = current_schema() AND table_name = 'cluster_nodes' AND colum
 			return err
 		}
 		if len(older) > 0 {
-			return fmt.Errorf("%w: live node(s) %s run a release without migrations %s (migration deferral required); waiting for them to update or stop",
-				store.ErrMigrationDeferred, strings.Join(older, ", "), strings.Join(pending, ","))
+			return &deferredMigrationError{
+				blockingNodes: older,
+				pending:       slices.Clone(pending),
+			}
 		}
 		return nil
 	}
@@ -394,13 +469,24 @@ func versionWarning(nodes []cluster.Node) string {
 // mustKeepServing reports whether this node has to stay up for now because
 // restarting it would leave no other node serving clients: other nodes are
 // recorded but none is live and accepting sessions (a two-node cluster
-// whose peer is down, or whose peer is itself draining). A node alone in
-// the cluster may update, and a node already holding the lease (renewing
-// through its own update) is never held back.
+// whose peer is down, or whose peer is itself draining), or another node
+// currently holds the cluster update lease (for example, while restarting or
+// waiting on database.deferMigrations after removing its cluster_nodes row at
+// clean shutdown). A node alone in the cluster may update, and a node already
+// holding the lease (renewing through its own update) is never held back.
 func (c *clusterUpdates) mustKeepServing(ctx context.Context) bool {
 	self := c.a.cluster.Self()
-	if h, err := c.lease.Holder(ctx); err == nil && h != nil && h.NodeID == self.ID {
-		return false
+	if c.lease != nil {
+		if h, err := c.lease.Holder(ctx); err == nil && h != nil && h.NodeID != "" {
+			if h.NodeID == self.ID {
+				return false
+			}
+			if c.a != nil && c.a.log != nil {
+				c.a.log.Info("updater: waiting to update while another node holds the cluster update lease",
+					"holder", c.a.nodeName(ctx, h.NodeID), "version", h.Version)
+			}
+			return true
+		}
 	}
 	nodes, err := c.a.cluster.AllNodes(ctx)
 	if err != nil {

@@ -12,7 +12,7 @@ type Group struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	closed bool
-	wg     sync.WaitGroup
+	work   Activity
 }
 
 func (g *Group) Start(run func(context.Context)) bool {
@@ -39,15 +39,18 @@ func (g *Group) Enter(parent context.Context) (context.Context, func(), bool) {
 	if g.ctx == nil {
 		g.ctx, g.cancel = context.WithCancel(context.Background())
 	}
-	g.wg.Add(1)
+	g.work.Add()
 	ctx, cancel := context.WithCancel(parent)
 	stop := context.AfterFunc(g.ctx, cancel)
 	return ctx, func() {
 		stop()
 		cancel()
-		g.wg.Done()
+		g.work.Done()
 	}, true
 }
+
+// Idle reports the drain signal of currently active jobs.
+func (g *Group) Idle() <-chan struct{} { return g.work.Idle() }
 
 func (g *Group) Close() {
 	g.mu.Lock()
@@ -56,5 +59,7 @@ func (g *Group) Close() {
 		g.cancel()
 	}
 	g.mu.Unlock()
-	g.wg.Wait()
+	if idle := g.Idle(); idle != nil {
+		<-idle
+	}
 }

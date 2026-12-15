@@ -55,7 +55,7 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	}
 	identity := s.localEpisodeIdentity(ctx, t, req, []core.Release{rel})
 	candidateReq, _, _ := identity.seasonRequest(rel, t, req)
-	if identity.reject(rel, t, candidateReq) != "" {
+	if identity.reject(rel, t, candidateReq) != "" || s.EpisodeBroadcastDateConflict(ctx, t, rel.Info) {
 		return false
 	}
 	if !core.LocalResponse(ctx) {
@@ -84,4 +84,20 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 
 func episodeNamesakeConflict(rel core.Release, t *core.Title, req core.SearchRequest) bool {
 	return episodeRegionConflict(rel, t) && releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year) == 0 && !releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle) && !releaseparse.EpisodeMatchesAirDate(rel.Info, req.Released)
+}
+
+// EpisodeBroadcastDateConflict checks whether a release's one-day offset
+// names a different episode in the local catalogue.
+func (s *Service) EpisodeBroadcastDateConflict(ctx context.Context, t *core.Title, info core.ReleaseInfo) bool {
+	if s.otherEpisodeAirsOn == nil || t == nil || t.Type != core.TypeEpisode {
+		return false
+	}
+	req := searchRequestFor(t)
+	date, daily := releaseparse.DailyEpisodeDate(info, req)
+	if !daily || releaseparse.EpisodeMatchesAirDate(info, req.Released) ||
+		!releaseparse.DailyEpisodeDateMatches(date, req.Released) || req.ArrTitleKey == 0 {
+		return false
+	}
+	other, _ := s.otherEpisodeAirsOn(ctx, req.ArrTitleKey, req.EffectiveEpisodeOrder(), req.Season, req.Episode, date)
+	return other
 }

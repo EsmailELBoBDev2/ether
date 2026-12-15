@@ -72,11 +72,16 @@ func (a *App) connectClusterHooks() {
 	a.certs.SetEventBus(a.cluster)
 	a.certs.SetRenewalAllowed(a.cluster.IsLeader)
 	if pg, ok := a.cluster.(*cluster.Postgres); ok {
+		notify := func() {
+			pg.Beat()
+			a.wakePrivateReconcile()
+		}
 		if a.transcoder != nil {
-			a.transcoder.OnChange(pg.Beat)
+			a.transcoder.OnChange(notify)
+			a.transcoder.OnSlotChange(notify)
 		}
 		if a.deployment != nil && a.deployment.encoder != nil {
-			a.deployment.encoder.OnChange(pg.Beat)
+			a.deployment.encoder.OnChange(notify)
 		}
 	}
 	// In-memory caches follow writes made by other nodes.

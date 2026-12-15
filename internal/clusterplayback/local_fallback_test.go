@@ -447,9 +447,11 @@ func TestBufferedWorkerLossFallsBackLocally(t *testing.T) {
 		t.Fatalf("playback PlayID %q was prematurely retired during active local fallback", prepared.PlayID)
 	}
 
-	// OnTranscodeNodeChanged must have notified with self NodeID.
+	// OnTranscodeNodeChanged must have notified remote worker on start, then self NodeID on local recovery.
 	changes := h.snapshotNodeChanges()
-	if len(changes) != 1 || changes[0].playID != prepared.PlayID || changes[0].sessionID != q.SessionID || changes[0].nodeID != h.selfID.NodeID {
+	if len(changes) != 2 ||
+		changes[0].playID != prepared.PlayID || changes[0].sessionID != q.SessionID || changes[0].nodeID != h.workerID.NodeID ||
+		changes[1].playID != prepared.PlayID || changes[1].sessionID != q.SessionID || changes[1].nodeID != h.selfID.NodeID {
 		t.Fatalf("unexpected OnTranscodeNodeChanged notifications: %+v", changes)
 	}
 
@@ -616,8 +618,8 @@ func TestUnbufferedWorkerLossTickAndOnDemandLocalRecovery(t *testing.T) {
 				t.Fatalf("%s: expected single StartLocalRecovery with Resume == nil, got %+v", mode, calls)
 			}
 			changes := h.snapshotNodeChanges()
-			if len(changes) != 1 || changes[0].nodeID != h.selfID.NodeID {
-				t.Fatalf("%s: expected OnTranscodeNodeChanged to %q, got %+v", mode, h.selfID.NodeID, changes)
+			if len(changes) != 2 || changes[0].nodeID != h.workerID.NodeID || changes[1].nodeID != h.selfID.NodeID {
+				t.Fatalf("%s: expected OnTranscodeNodeChanged [%q -> %q], got %+v", mode, h.workerID.NodeID, h.selfID.NodeID, changes)
 			}
 			if _, ok := h.manager.Session(prepared.PlayID); !ok {
 				t.Fatalf("%s: PlayID %q must remain active during local fallback", mode, prepared.PlayID)

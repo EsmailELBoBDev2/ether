@@ -62,7 +62,7 @@ func (t nodeControlTarget) Observe() (nodecontrol.Observed, []nodecontrol.Capabi
 		{Key: "roles", Scope: "node", Reason: "role_lifecycle_unavailable"},
 		{Key: "pause", Scope: "node", Reason: "no_safe_setter"},
 	}
-	if a.deployment != nil {
+	if a.deployment != nil && !a.deployment.autoManaged {
 		for i := range caps {
 			if caps[i].Key == "maxTranscodes" {
 				caps[i].Reason = "restart_required"
@@ -116,6 +116,7 @@ func (t nodeControlTarget) Apply(ctx context.Context, p nodecontrol.Patch) strin
 	if pg, ok := a.cluster.(*cluster.Postgres); ok {
 		pg.Beat()
 	}
+	a.wakePrivateReconcile()
 	obs, _ := t.Observe()
 	if p.Weight != nil && obs.Weight != *p.Weight {
 		return "observation_mismatch"

@@ -44,8 +44,10 @@ func (l *appLocalRecovery) StartLocalRecovery(ctx context.Context, playID string
 	} else {
 		return nil, core.ErrNotAvailable
 	}
-	if q.InputURL == "" && l.a.playback != nil {
-		q.InputURL = l.a.playback.InputURL(playID)
+	if l.a.playback != nil {
+		if localURL := l.a.playback.InputURL(playID); localURL != "" {
+			q.InputURL = localURL
+		}
 	}
 	if q.ReplaySource == "" && l.a.playback != nil {
 		if ps, ok := l.a.playback.Session(playID); ok && ps != nil {

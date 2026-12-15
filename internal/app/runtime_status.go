@@ -78,7 +78,7 @@ func (a *App) privateAdmissionReason() string {
 // Diagnostics uses local observations only, without membership callbacks.
 func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	p := a.deployment
-	if p == nil {
+	if p == nil || p.autoManaged {
 		if !a.clustered() {
 			return nil
 		}
@@ -136,7 +136,7 @@ func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 			d.Clock = &sample
 		}
 		if sample.Bound > 0 {
-			if !sample.Ready {
+			if !sample.SampledAt.IsZero() && !sample.Ready {
 				d.AcceptingNew = false
 				d.ReadinessReason = "clock_skew"
 			}

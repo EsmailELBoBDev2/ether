@@ -15,24 +15,6 @@ import (
 // whose local MaxTranscodes is 0 (unlimited) so placement accounting stays finite.
 const defaultUnlimitedRemotePoolCap = 4
 
-// Local interfaces for Slice 1's *transcode.Manager methods so this package
-// compiles cleanly both before and after Slice 1 merges.
-type workingHardwareReporter interface {
-	WorkingHardwareEncoder() bool
-}
-
-type remoteSlotAcquirer interface {
-	AcquireRemoteSlot(ctx context.Context, onPreempt func()) (func(), error)
-}
-
-type localEncodingCounter interface {
-	LocalEncodingCount() int
-}
-
-type remoteEncodingCounter interface {
-	RemoteEncodingCount() int
-}
-
 type remoteWorkerBackend interface {
 	core.OwnedTranscoder
 	SupportsDistributedRequest(core.HLSRequest) bool
@@ -58,28 +40,19 @@ func (a *App) localHardwareEncoderWorking() bool {
 	if a.cfg != nil && a.cfg.Get().Transcode.VideoTranscodingOff() {
 		return false
 	}
-	if r, ok := any(a.transcoder).(workingHardwareReporter); ok {
-		return r.WorkingHardwareEncoder()
-	}
-	hw := a.transcoder.HWAccel()
-	return hw.Name != "" && hw.Name != transcode.AccelNone && len(hw.Encoders) > 0
+	return a.transcoder.WorkingHardwareEncoder()
 }
 
 func (a *App) localEncodingCount() int {
 	if a.transcoder == nil {
 		return 0
 	}
-	if c, ok := any(a.transcoder).(localEncodingCounter); ok {
-		return c.LocalEncodingCount()
-	}
-	return a.transcoder.EncodingCount()
+	return a.transcoder.LocalEncodingCount()
 }
 
 func (a *App) localRemoteEncodingCount() int {
 	if a.transcoder != nil {
-		if c, ok := any(a.transcoder).(remoteEncodingCounter); ok {
-			return c.RemoteEncodingCount()
-		}
+		return a.transcoder.RemoteEncodingCount()
 	}
 	if a.deployment != nil && a.deployment.sharedEncoder != nil {
 		return a.deployment.sharedEncoder.EncodingCount()
@@ -155,7 +128,12 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			return a.cfg.Read()
 		},
 		hwWorkingFunc: a.localHardwareEncoderWorking,
-		onSlotChange:  a.wakePrivateReconcile,
+		onSlotChange: func() {
+			if beat, ok := a.cluster.(interface{ Beat() }); ok {
+				beat.Beat()
+			}
+			a.wakePrivateReconcile()
+		},
 	}
 	if a.transcoder != nil {
 		s.fallbackChecker = a.transcoder
@@ -164,20 +142,11 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 		if a.transcoder == nil {
 			return nil, core.ErrNotAvailable
 		}
-		if acq, ok := any(a.transcoder).(remoteSlotAcquirer); ok {
-			return acq.AcquireRemoteSlot(ctx, onPreempt)
-		}
-		// Safe fallback before Slice 1's AcquireRemoteSlot is present: check
-		// combined local + remote count against MaxTranscodes.
-		limit := s.cfgFunc().Transcode.MaxTranscodes
-		if limit > 0 && a.localEncodingCount()+s.EncodingCount() >= limit {
-			return nil, transcode.ErrTooManyTranscodes
-		}
-		return func() {}, nil
+		return a.transcoder.AcquireRemoteSlot(ctx, onPreempt)
 	}
 	s.newWorkerFunc = func(cfg config.Config) (remoteWorkerBackend, error) {
 		tc := privateEncoderConfig(cfg, effectiveRemoteWorkerCap(cfg))
-		return transcode.New(
+		w, err := transcode.New(
 			tc,
 			a.log.With("component", "private-shared-encoder"),
 			transcode.WithMemoryCache(a.memoryCache),
@@ -187,6 +156,25 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			transcode.WithCPULoad(a.transcodeCPUPercent),
 			transcode.WithRuntimeDir(filepath.Join(a.opts.DataDir, "tools")),
 		)
+		if err != nil {
+			return nil, err
+		}
+		// Propagate runtime hardware encoder failures from remote encodes to
+		// the primary transcoder so the node drops out of the accepting pool.
+		w.OnChange(func() {
+			if a.transcoder != nil && !w.WorkingHardwareEncoder() {
+				hw := w.HWAccel()
+				if hw.Name == "" || hw.Name == transcode.AccelNone {
+					hw = a.transcoder.HWAccel()
+				}
+				a.transcoder.RecordHardwareFailure(hw)
+			}
+			if beat, ok := a.cluster.(interface{ Beat() }); ok {
+				beat.Beat()
+			}
+			a.wakePrivateReconcile()
+		})
+		return w, nil
 	}
 	if a.cfg != nil {
 		a.cfg.Subscribe(func(c config.Config) {

@@ -81,10 +81,19 @@ func TestFullServerNodeDiagnosticsReportsTranscodeAndRemoteCounts(t *testing.T) 
 	a.serving.Store(true)
 	assertDiag("fullServerDiagnostics", a.nodeDiagnostics())
 
-	// 2. Full server with a deployment runtime (nodeDiagnostics deployment path).
+	// 2. Auto-managed full server with a deployment runtime (uses fullServerDiagnostics).
+	a.deployment = &deploymentRuntime{
+		autoManaged: true,
+		settings: clusterconfig.Deployment{
+			Roles: config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleBackground},
+		},
+	}
+	assertDiag("auto-managed full server", a.nodeDiagnostics())
+
+	// 3. Full server with an explicit deployment runtime (nodeDiagnostics deployment path).
 	p := &deploymentRuntime{
 		settings: clusterconfig.Deployment{
-			Roles: config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode},
+			Roles: config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleBackground},
 		},
 	}
 	p.ready.Store(true)

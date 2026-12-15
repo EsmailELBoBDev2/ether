@@ -43,7 +43,7 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	}
 	server := a.cfg.Get().Server
 	local := cluster.Local{Identity: id, Version: a.opts.Version, Addrs: a.nodeAddrs, Caps: a.nodeCaps, Load: a.nodeLoad,
-		Roles: slices.Clone(server.NodeRoles), InternalAddress: server.InternalAddress,
+		Roles: slices.Clone(server.NodeRoles), InternalAddress: server.InternalAddress, InternalAddressFunc: a.privateInternalAddress,
 		// ProtocolVersion stays zero until a compatible private service is
 		// registered and usable; an address alone is not remote capability.
 		Protocol: a.privateProtocol,
@@ -64,6 +64,9 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	if p := a.deployment; p != nil {
 		clockBound = time.Duration(p.settings.ClockSkewMillis) * time.Millisecond
 		clockKnown = p.settings.ClockBoundKnown
+	} else if server.NodeRoles.FullServer() {
+		clockBound = fullServerClockSkewWarn
+		clockKnown = true
 	}
 	pg, err := cluster.NewPostgres(cluster.Options{
 		ClockSkew: clockBound, ClockBoundKnown: clockKnown,

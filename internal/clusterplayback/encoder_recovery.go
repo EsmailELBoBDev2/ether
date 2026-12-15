@@ -420,6 +420,9 @@ func (r *Runtime) startReplacement(ctx context.Context, x *execution) error {
 		r.Stop(route.Fence.Session)
 		return ErrPending
 	}
+	if r.o.OnTranscodeNodeChanged != nil {
+		r.o.OnTranscodeNodeChanged(route.PlayID, route.Fence.Session, route.Fence.Target.NodeID)
+	}
 	return nil
 }
 

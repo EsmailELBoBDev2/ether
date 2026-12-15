@@ -587,6 +587,7 @@ func (a *App) markPublicReady() {
 			a.setPrivateReady(true, &observation)
 			a.recordPrivateReadiness(observation)
 		}
+		a.wakePrivateReconcile()
 		return
 	}
 	if a.clustered() {

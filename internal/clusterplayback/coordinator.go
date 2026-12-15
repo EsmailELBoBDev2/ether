@@ -293,6 +293,9 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 		r.Stop(q.SessionID)
 		return nil, ErrPending
 	}
+	if r.o.OnTranscodeNodeChanged != nil {
+		r.o.OnTranscodeNodeChanged(rt.PlayID, rt.Fence.Session, rt.Fence.Target.NodeID)
+	}
 	if output := r.newBufferedSession(rt, q, x.session); output != nil {
 		r.mu.Lock()
 		x.output = output

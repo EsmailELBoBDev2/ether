@@ -26,8 +26,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			for _, show := range shows {
 				titles = append(titles, frontend.Title{Key: show, Type: frontend.TypeShow})
 			}
-			_, seasonExceptions := vis.IndexedSeasonPolicy(ctx)
-			return batch.Load(ctx, pr.User, titles, !seasonExceptions && !s.viewerRestricted(pr.User))
+			return batch.Load(ctx, pr.User, titles, !s.viewerRestricted(pr.User))
 		},
 		Hydrate: func(ctx context.Context, keys []frontend.RatingKey) []frontend.Title {
 			return s.getTitles(withStoredPolicy(ctx), keys)

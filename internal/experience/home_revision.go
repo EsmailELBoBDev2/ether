@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -53,21 +54,30 @@ type ViewerMembershipRevision struct {
 }
 
 func ReadViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (ViewerRevision, error) {
-	return readViewerRevision(ctx, db, id, pending, nil, "")
+	return readViewerRevision(ctx, db, id, pending, nil)
 }
 
 // ReadPlexHomeRevision folds the two catalogue counters into the existing
 // viewer read, so a warm section response still needs one database query.
-func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, gatePolicy string) (HomeRevision, error) {
-	var sections [2]frontend.SectionHubRevision
-	viewer, err := readViewerRevision(ctx, db, id, pending, &sections, gatePolicy)
+func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, gatePolicy string, sources []string, collectionID int64) (HomeRevision, error) {
+	section := sectionHubRead{gatePolicy: gatePolicy, sources: sources, collectionID: collectionID}
+	viewer, err := readViewerRevision(ctx, db, id, pending, &section)
 	rev := viewer.Home()
 	rev.SectionViewer, rev.SectionGatePolicy = rev.Viewer, gatePolicy
-	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = sections[0], sections[1], true
+	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = section.media[0], section.media[1], true
+	rev.SectionMembership, rev.SectionMembershipLoss = section.membership, section.loss
 	return rev, err
 }
 
-func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, sections *[2]frontend.SectionHubRevision, gatePolicy string) (ViewerRevision, error) {
+type sectionHubRead struct {
+	media            [2]frontend.SectionHubRevision
+	gatePolicy       string
+	sources          []string
+	collectionID     int64
+	membership, loss int64
+}
+
+func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, section *sectionHubRead) (ViewerRevision, error) {
 	rev := ViewerRevision{Watch: WatchRevision{Pending: pending}}
 	m := &rev.Membership
 	m.PendingWatch = pending
@@ -83,12 +93,27 @@ COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0),
 COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
 	dest := []any{&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy}
 	args := []any{id, id, id, id, id, id, id, id}
-	if sections != nil {
+	if section != nil {
 		for i, media := range []string{"movie", "show"} {
 			query += ",(SELECT generation FROM catalog_section_hub_revision WHERE media='" + media + "'),(SELECT visibility FROM catalog_section_hub_revision WHERE media='" + media + "')"
 			query += ",COALESCE((SELECT generation FROM availability_section_hub_revision WHERE media='" + media + "' AND policy=?),0),COALESCE((SELECT visibility FROM availability_section_hub_revision WHERE media='" + media + "' AND policy=?),0)"
-			args = append(args, gatePolicy, gatePolicy)
-			dest = append(dest, &sections[i].Generation, &sections[i].Visibility, &sections[i].Admissions, &sections[i].Revocations)
+			args = append(args, section.gatePolicy, section.gatePolicy)
+			dest = append(dest, &section.media[i].Generation, &section.media[i].Visibility, &section.media[i].Admissions, &section.media[i].Revocations)
+		}
+		if len(section.sources) > 0 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(section.sources)), ",")
+			query += ",COALESCE((SELECT SUM(generation) FROM section_hub_membership WHERE source IN (" + marks + ")),0)"
+			query += ",COALESCE((SELECT SUM(visibility) FROM section_hub_membership WHERE source IN (" + marks + ")),0)"
+			for range 2 {
+				for _, source := range section.sources {
+					args = append(args, source)
+				}
+			}
+			dest = append(dest, &section.membership, &section.loss)
+		} else if section.collectionID > 0 {
+			query += ",COALESCE((SELECT changed_at FROM collections_specs WHERE id=?),0)"
+			args = append(args, section.collectionID)
+			dest = append(dest, &section.loss)
 		}
 	}
 	err := db.QueryRowContext(ctx, query, args...).Scan(dest...)

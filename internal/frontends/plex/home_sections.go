@@ -165,7 +165,7 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 		s.write(w, r, mc)
 		return
 	}
-	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
+	r = r.WithContext(frontend.WithSectionHubLibrary(s.exp().NoProviderWait(r.Context()), sec.LibraryID))
 	route := "hubs/sections/" + strconv.Itoa(sec.ID)
 	if promotedOnly {
 		route += "/promoted"

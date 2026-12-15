@@ -839,7 +839,25 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 					// without writing a published gate row.
 					fallback = a.availability.SectionHubGateFallback()
 				}
-				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy)
+				var sources []string
+				var collectionID int64
+				if id := frontend.SectionHubLibrary(ctx); id > 0 && !core.IsBuiltinLibrary(id) {
+					lib, libErr := a.libraries.Get(ctx, id)
+					if libErr != nil {
+						return frontend.HomeRevision{}, libErr
+					}
+					switch lib.Source {
+					case core.LibraryLocalFolders:
+						sources = []string{core.LocalCatalogueSource(lib.ID)}
+					case core.LibraryCollection:
+						collectionID = lib.CollectionID
+					default:
+						for _, source := range lib.Sources {
+							sources = append(sources, core.CatalogueSourceStorageKey(source))
+						}
+					}
+				}
+				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy, sources, collectionID)
 				revision.SectionGateFallback = fallback
 			} else {
 				var viewerRevision experience.ViewerRevision

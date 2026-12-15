@@ -380,6 +380,10 @@ func ViewerRestricted(policy AccessPolicy, u *core.User) bool {
 	return true
 }
 
+type SectionHubRevision struct {
+	Generation, Visibility, Admissions, Revocations int64
+}
+
 // HomeRevision stamps a viewer's cached Home. Viewer changes the Home must
 // show on the very next request: the latest watch-state write (Continue
 // Watching, watched badges, ratings), playlists, watchlist, favorites and
@@ -389,11 +393,9 @@ func ViewerRestricted(policy AccessPolicy, u *core.User) bool {
 // writes: it moves whenever Viewer moves for any other reason, so equal
 // Listings with different Viewers mean only resume positions changed.
 // Empty means the source does not separate the two.
-type SectionHubRevision struct {
-	Generation, Visibility, Admissions, Revocations int64
-}
-
 type HomeRevision struct {
+	SectionMembership, SectionMembershipLoss int64
+
 	SectionViewer, SectionGatePolicy string
 	SectionGateFallback              uint64
 	MovieHubs, ShowHubs              SectionHubRevision

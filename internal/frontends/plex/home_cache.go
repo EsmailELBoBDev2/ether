@@ -95,6 +95,7 @@ type homeEntry struct {
 	impressions []homeImpression
 	warm        frontend.RatingKey
 	section     int
+	library     frontend.LibraryID
 	build       homeBuildFunc
 	tmpl        *http.Request // the latest request of this shape, detached
 	pr          Request
@@ -196,7 +197,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	tmpl, prc := detachedTemplate(r, pr)
 	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
+		generation: generation, library: frontend.SectionHubLibrary(ctx), build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
@@ -416,7 +417,8 @@ func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision, route string
 			restricted = true
 		}
 		viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
-		sectionHard = fmt.Sprintf("|%q|%d", rev.SectionGatePolicy, pins)
+		sectionHard = fmt.Sprintf("|%q|%d|%d", rev.SectionGatePolicy, pins, rev.SectionMembershipLoss)
+		soft += fmt.Sprintf("|%d", rev.SectionMembership)
 		for _, revisions := range selected {
 			sectionHard += fmt.Sprintf("|%d|%d", revisions.Visibility, revisions.Revocations)
 			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
@@ -431,9 +433,11 @@ func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision, route string
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
 	stamp := homeStamp{authorization: hard, kindSync: kindSync}
-	if section && !rev.ScopedSectionHubs {
-		stamp.sectionCatalogue = catalog
+	if section {
 		stamp.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
+		if !rev.ScopedSectionHubs {
+			stamp.sectionCatalogue = catalog
+		}
 	}
 	return stamp, soft
 }
@@ -569,7 +573,7 @@ func (s *Server) refreshHome(key string) {
 	}()
 	ctx, cancel := context.WithTimeout(s.ctx, homeRefreshTimeout)
 	defer cancel()
-	ctx = withRequest(ctx, &prc)
+	ctx = frontend.WithSectionHubLibrary(withRequest(ctx, &prc), e.library)
 	if s.plexMetaOn() {
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
@@ -597,7 +601,7 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, build: build, flight: flight, until: expiry.Until(), checks: expiry.Checks()})
+		generation: generation, library: e.library, build: build, flight: flight, until: expiry.Until(), checks: expiry.Checks()})
 	if err == nil {
 		s.collectHomeEntryFacts(r, b, entry)
 		s.storeHome(ctx, entry)

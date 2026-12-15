@@ -1530,6 +1530,14 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 	}
 
+	// The requested variants were planned before reserving the base encoder.
+	// Keep their IDs for fixed-quality requests, but bound the switching set
+	// to the admitted geometry when reservation had to lower the base.
+	adaptiveAdmissionHeight := 0
+	if req.AdaptiveHLS && autoQualityChanged(qualityReason) {
+		adaptiveAdmissionHeight = rungs[0].height
+	}
+
 	// HLS playlists start at the offset; a DASH MPD always spans the whole
 	// title and the first run starts at the offset's segment.
 	base, startSeg, total := offset, 0, 0
@@ -1926,6 +1934,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		openingNote:             opened,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
+		adaptiveAdmissionHeight: adaptiveAdmissionHeight,
 		coldSourceOpening:       coldOpening,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,
 		sdrFallback:             req.SDRFallbackRungID,

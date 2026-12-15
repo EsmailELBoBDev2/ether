@@ -421,6 +421,9 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	var lowestEncode core.HLSRung
 	for t, r := range rungs {
 		d := s.rungs[t].decision
+		if !s.adaptiveRungAdmittedLocked(t) {
+			continue
+		}
 		if r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
 			continue
 		}
@@ -525,6 +528,30 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 		}
 	}
 	return best
+}
+
+// Recheck the final mux decision against the same tone-map route used
+// by admission. Explicit quality variants may come from a separate plan.
+func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
+	r := s.rungs[t]
+	if t == 0 || r.decision.VideoCopy {
+		return true
+	}
+	ceiling := s.adaptiveAdmissionHeight
+	if base, ok := s.capacityDecisions[0]; ok {
+		_, h := decisionOutputSize(s.info.Video(), base)
+		ceiling = minPositive(ceiling, h)
+	}
+	if r.decision.ToneMap {
+		if s.decision.ToneMap {
+			ceiling = minPositive(ceiling, s.rungs[0].height)
+		}
+		if s.m != nil {
+			h, _ := toneMapHeightCap(s.hardware(), s.info, r.decision)
+			ceiling = minPositive(ceiling, h)
+		}
+	}
+	return ceiling <= 0 || r.height <= ceiling
 }
 
 func (s *Session) rungWithinAdaptiveCapLocked(t int) bool {

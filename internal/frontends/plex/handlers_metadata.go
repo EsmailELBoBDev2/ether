@@ -1085,11 +1085,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		if k.Kind() == frontend.KindShow && !s.isExpKindKey(k) {
-			writeHTTPError(w, http.StatusServiceUnavailable)
-		} else {
-			s.write(w, r, pendingDetailContainer(w))
-		}
+		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
 	if err != nil {
@@ -1120,8 +1116,12 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	var showEpisodes []frontend.Title
 	if parent.Type == frontend.TypeShow {
 		showEpisodes, err = s.metadataGrandchildren(ctx, pr, k)
-		if err != nil || ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			writeHTTPError(w, http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil {
+			s.write(w, r, pendingDetailContainer(w))
 			return
 		}
 	}
@@ -1132,7 +1132,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	if parent.Type == frontend.TypeShow && len(kids) == 0 {
 		if len(pending.Fields()) != 0 {
-			writeHTTPError(w, http.StatusServiceUnavailable)
+			s.write(w, r, pendingDetailContainer(w))
 			return
 		}
 		// A show row can exist before its season summaries commit. Prevent

@@ -786,7 +786,7 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only indexed catalogue and local personal cursors can continue by key.
 	nextOffset := c.Offset + len(page.Items)
-	if more && !personal && ((!seekable && nextOffset > offsetLimit) || nextOffset > seekLimit) {
+	if more && !personal && (((!seekable || lastKey == 0) && nextOffset > offsetLimit) || nextOffset > seekLimit) {
 		more = false
 	}
 	if more {

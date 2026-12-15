@@ -412,7 +412,8 @@ func TestConcurrentTapReadersDoNotSharePaceAnchor(t *testing.T) {
 		},
 		written: 5640,
 	}
-	g := &inputGrant{reserve: 12 * time.Second}
+	tap.cond = sync.NewCond(&tap.mu)
+	g := &inputGrant{reserve: 12 * time.Second, tap: tap, ctx: context.Background()}
 	tap.mu.Lock()
 	rd1 := tap.addReaderLocked(g, 0)
 	rd2 := tap.addReaderLocked(g, 1880)
@@ -427,5 +428,18 @@ func TestConcurrentTapReadersDoNotSharePaceAnchor(t *testing.T) {
 	}
 	if joinOff != 1880 {
 		t.Fatalf("join=keyframe picked offset %d, want 1880 (2s behind 4s head)", joinOff)
+	}
+
+	// Only the isolated reader is at the end of its current allowance.
+	now := time.Now().Add(time.Minute)
+	*rd1.pace = tapPace{anchored: true, wall: now}
+	*rd2.pace = tapPace{anchored: true, wall: now, clock: -2 * tsClockHz}
+	s := &Service{}
+	ss := &session{}
+	s.inputRelay.health.Store(ss, g)
+	s.refillSteadyInput(ss)
+
+	if rd2.pace.anchored || !rd1.pace.anchored {
+		t.Fatalf("after refill, first reader anchored = %v, isolated reader anchored = %v", rd1.pace.anchored, rd2.pace.anchored)
 	}
 }

@@ -1056,19 +1056,27 @@ func (s *Service) refillSteadyInput(ss *session) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p := t.paces[g]
-	if p == nil || !p.anchored || t.ts == nil || len(t.marks) == 0 {
+	if t.ts == nil || len(t.marks) == 0 {
 		return
 	}
-	// Only a reader the pace is actually holding back, with media waiting
-	// in the ring, is released; otherwise the reserve stays where it is.
-	due := p.dueClock(time.Now()) + int64(tapPaceLead/time.Millisecond)*tsClockHz/1000
+	// Only readers the pace is holding back, with media waiting in the
+	// ring, are released. Each may have its own schedule.
+	now := time.Now()
+	lead := int64(tapPaceLead/time.Millisecond) * tsClockHz / 1000
+	woke := false
 	for rd := range t.active {
-		if rd.g == g && rd.pace == p && rd.off < t.written && t.clockAtLocked(rd.off) >= due-tsClockHz/5 {
-			p.anchored = false
-			t.cond.Broadcast()
-			return
+		p := rd.pace
+		if rd.g != g || p == nil || !p.anchored || rd.off >= t.written {
+			continue
 		}
+		due := p.dueClock(now) + lead
+		if t.clockAtLocked(rd.off) >= due-tsClockHz/5 {
+			p.anchored = false
+			woke = true
+		}
+	}
+	if woke {
+		t.cond.Broadcast()
 	}
 }
 
@@ -1102,13 +1110,16 @@ func (s *Service) setSteadyInputRate(ss *session, rate float64) {
 		prev := p.effectiveRate()
 		now := time.Now()
 		p.setRate(rate, now)
+		increased := p.effectiveRate() > prev
 		for rd := range t.active {
 			if rd.g == g && rd.pace != nil && rd.pace != p {
+				prev := rd.pace.effectiveRate()
 				rd.pace.setRate(rate, now)
+				increased = increased || rd.pace.effectiveRate() > prev
 			}
 		}
 		t.publishLocked()
-		if p.effectiveRate() > prev {
+		if increased {
 			t.cond.Broadcast()
 		}
 	}

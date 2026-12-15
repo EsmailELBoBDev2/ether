@@ -122,6 +122,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 		delivered := core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: true, AudioCopy: true}
 		ps := &core.PlaySession{ID: "play-3", Key: item, BytesServed: 1024, Experience: &core.PlayExperience{Requested: true},
 			Info: info, DeliveryDecision: &delivered}
+		ps.Experience.RequestedAt = time.Now().Add(time.Hour)
 		b := newBroker(ps, "jellyfin", core.DecideOptions{DirectPlay: true, DirectStream: true},
 			core.Decision{Kind: core.DecisionRemux, VideoCopy: true}, core.ClientCaps{})
 

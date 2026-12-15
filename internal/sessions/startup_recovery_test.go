@@ -168,7 +168,14 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			playback := &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2}
+			info := core.MediaInfo{Container: "mp4", Duration: time.Hour, Streams: []core.StreamInfo{
+				{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+				{Type: "audio", Codec: "aac", Index: 1, Channels: 2},
+			}}
+			playback := &qualityFixturePlayback{
+				consumerHLSPlayback: &consumerHLSPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2}},
+				info:                info,
+			}
 			encoder := &fakeMediaTranscoder{sessions: map[string]*fakeMediaSession{}}
 			active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 			bus := NewEventBus(nil, active)
@@ -200,10 +207,6 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 			}
 			binding := b.sessions[session.ID]
 			ps := playback.sessions[binding.playID]
-			ps.Info = core.MediaInfo{Container: "mp4", Duration: time.Hour, Streams: []core.StreamInfo{
-				{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
-				{Type: "audio", Codec: "aac", Index: 1, Channels: 2},
-			}}
 			ps.BytesServed = tc.bytes
 			access := frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "vela"}
 			if tc.retry {
@@ -221,5 +224,27 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 				t.Fatalf("startup failures = %v, want learned = %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEncoderStartupFailureSteersNextAutomaticPick(t *testing.T) {
+	ctx := t.Context()
+	item := core.MovieKey(7)
+	info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 3840, Height: 2160}}}
+	decision := core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", MaxHeight: 2160}
+	ps := &core.PlaySession{ID: "play", Key: item, Info: info, DeliveryDecision: &decision}
+	viewer := &core.Viewer{ID: 7}
+	device := core.Device{ID: "device"}
+	binding := &brokerSession{public: frontend.Session{ID: "encoder", Protocol: "jellyfin", ViewerID: viewer.ID, Device: device, Item: item}, playID: ps.ID}
+	playback := &fakePlayback{sessions: map[string]*core.PlaySession{ps.ID: ps}}
+	b := &Broker{deps: BrokerDeps{Now: time.Now, Playback: playback}, sessions: map[string]*brokerSession{binding.public.ID: binding}}
+	req := frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", Item: item}
+	b.NoteEncoderStartupFailure(ctx, binding.public.ID, playback.InputURL("previous-source"))
+	if b.applyStartupRecovery(ctx, &req, ps, info, decision) {
+		t.Fatal("failure on a replaced input changed automatic playback")
+	}
+	b.NoteEncoderStartupFailure(ctx, binding.public.ID, playback.InputURL(ps.ID))
+	if !b.applyStartupRecovery(ctx, &req, ps, info, decision) || req.Caps.MaxHeight != 1080 {
+		t.Fatalf("failed 2160p encode did not steer the next automatic pick: %+v", req.Caps)
 	}
 }

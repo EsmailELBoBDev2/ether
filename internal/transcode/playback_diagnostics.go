@@ -10,9 +10,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// StartupOutputFailed reports a failed server output while the session is
-// still active. Client disconnects and known input failures supply no evidence
-// about whether the chosen output works.
+// StartupOutputFailed reports a classified encoder or muxer startup failure.
+// The classification survives the terminal playback failure signal.
 func (s *Session) StartupOutputFailed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

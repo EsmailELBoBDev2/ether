@@ -789,7 +789,7 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	}
 	mc.Key = parent.Key.String()
 	mc.Nocache = model.Ptr(true)
-	mc.Thumb = s.thumbURL(parent)
+	mc.Thumb = s.stampedThumbURLCtx(ctx, parent, imageStamp(parent))
 	mc.Art = s.artURL(parent)
 	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	kids = filterKindChildren(parent, base, kids)

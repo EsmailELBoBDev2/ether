@@ -886,7 +886,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		candidateSelection = nil
 	}
 	// A hidden progress row still claims its Designer slot, as on scoped Home.
-	includeContinue := !excludeContinue || composed
+	includeContinue := (!excludeContinue || composed) && s.homeContinueEnabled(ctx, pr)
 	progress := s.homeProgressSpecs(ctx, pr, candidateSelection, includeContinue, count)
 	var discovery []frontend.Hub
 	for _, spec := range s.discoveryHubs(ctx, pr, count) {
@@ -946,6 +946,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		},
 		InLibraries: func(frontend.Hub) bool { return true },
 		Continue: func() (frontend.Hub, model.Hub) {
+			if len(progress) == 0 {
+				return frontend.Hub{}, model.Hub{}
+			}
 			return progress[0].Hub, paintedRows[0]
 		},
 		Playlists: func() (model.Hub, bool) {

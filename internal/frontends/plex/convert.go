@@ -242,7 +242,24 @@ func (s *Server) thumbURL(t *frontend.Title) string {
 	return s.stampedThumbURL(t, imageStamp(t))
 }
 
+func (s *Server) isPluginMusicAlbum(ctx context.Context, t *frontend.Title) bool {
+	if t == nil || !t.Key.IsPluginKey() || spokenAudioClass(t.MediaClass) {
+		return false
+	}
+	if t.MediaRole == frontend.MediaRoleAlbum || t.MBItemType == "MusicAlbum" {
+		return true
+	}
+	if t.MediaClass == frontend.MediaClassMusic && (t.Type == frontend.TypeSeason || t.Type == frontend.TypeMovie) {
+		return true
+	}
+	return s != nil && s.plexTypeFor(ctx, t) == plexBaseAlbum
+}
+
 func (s *Server) stampedThumbURL(t *frontend.Title, stamp string) string {
+	return s.stampedThumbURLCtx(context.Background(), t, stamp)
+}
+
+func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stamp string) string {
 	poster := t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow ||
 		(t.Type == "" && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindShow))
 	if version := s.ownerArtworkVersion(t, frontend.ImagePoster); version != "" {
@@ -251,7 +268,11 @@ func (s *Server) stampedThumbURL(t *frontend.Title, stamp string) string {
 		}
 		return "/library/metadata/" + t.Key.String() + "/thumb/" + version
 	}
-	if t.PosterPath == "" && t.StillPath == "" && !(t.Key.IsPluginKey() && t.MediaClass == frontend.MediaClassMusic && t.BackdropPath != "") {
+	hasPluginCover := t.Key.IsPluginKey() && (t.ThumbPath != "" ||
+		(t.MediaClass == frontend.MediaClassMusic && t.BackdropPath != "") ||
+		len(t.CoverArtArchiveURLs()) > 0 ||
+		s.isPluginMusicAlbum(ctx, t))
+	if t.PosterPath == "" && t.StillPath == "" && !hasPluginCover {
 		// A movie or show with no artwork gets Ether's generated poster.
 		// Its stamp names the drawn image, so the URL changes (and client
 		// caches refetch) when the title gains a real poster.
@@ -342,7 +363,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		Tagline:       t.Tagline,
 		Year:          t.Year,
 		ContentRating: t.ContentRating,
-		Thumb:         s.stampedThumbURL(t, thumbStamp),
+		Thumb:         s.stampedThumbURLCtx(ctx, t, thumbStamp),
 		Art:           s.stampedArtURL(t, artStamp),
 		AddedAt:       unixOrZero(added),
 		UpdatedAt:     unixOrZero(t.UpdatedAt),
@@ -438,6 +459,12 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			m.ParentGUID = showGUID(showKey, t.ShowIDs)
 			m.ParentKey = "/library/metadata/" + showKey.String()
 			m.ParentThumb = "/library/metadata/" + showKey.String() + "/thumb/" + s.posterStamp(imageStamp(t))
+			for _, parent := range t.MediaParents {
+				if parent.Role == frontend.MediaRoleArtist && parent.Key == showKey {
+					m.ParentThumb = s.musicParentThumb(m.ParentKey, parent)
+					break
+				}
+			}
 			if m.Art == "" {
 				m.Art = "/library/metadata/" + showKey.String() + "/art/" + imageStamp(t)
 			}
@@ -649,7 +676,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	s.projectRatings(ctx, pr, catalogueTitle, m, ov.Ratings, detail)
 	// PMS sends Image (and, for movies and shows, UltraBlurColors) on
 	// every item, in listings and hubs as well as detail pages.
-	m.Image = s.imageTags(t, show, thumbStamp, artStamp)
+	m.Image = s.imageTags(ctx, t, show, thumbStamp, artStamp)
 	if spokenAudioClass(t.MediaClass) && (m.Type == plexBaseAlbum || m.Type == plexBaseTrack) {
 		s.stampSpokenAudio(ctx, t, m, o.spokenCounts)
 	}
@@ -733,7 +760,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 //
 // Only artwork Ether can serve is listed; the show's clear logo needs the
 // show's detail (show), which may not be cached on the first render.
-func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, artStamp string) []model.Image {
+func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *frontend.Title, thumbStamp, artStamp string) []model.Image {
 	alt := t.Title
 	if alt == "" && t.Type == frontend.TypeSeason {
 		alt = seasonTitle(t)
@@ -767,14 +794,14 @@ func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, 
 		showPath := "/library/metadata/" + showKey.String()
 		showThumbStamp := s.posterStamp(thumbStamp)
 		if t.Type == frontend.TypeSeason {
-			if th := s.stampedThumbURL(t, thumbStamp); th != "" {
+			if th := s.stampedThumbURLCtx(ctx, t, thumbStamp); th != "" {
 				out = append(out, img("coverPoster", th))
 			} else {
 				out = append(out, img("coverPoster", showPath+"/thumb/"+showThumbStamp))
 			}
 		} else {
 			out = append(out, img("coverPoster", showPath+"/thumb/"+showThumbStamp))
-			if th := s.stampedThumbURL(t, thumbStamp); th != "" {
+			if th := s.stampedThumbURLCtx(ctx, t, thumbStamp); th != "" {
 				out = append(out, img("snapshot", th))
 			}
 		}
@@ -787,7 +814,7 @@ func (s *Server) imageTags(t *frontend.Title, show *frontend.Title, thumbStamp, 
 			out = append(out, img("clearLogo", showPath+"/clearLogo/"+imageStamp(t)))
 		}
 	default:
-		if th := s.stampedThumbURL(t, thumbStamp); th != "" {
+		if th := s.stampedThumbURLCtx(ctx, t, thumbStamp); th != "" {
 			out = append(out, img("coverPoster", th))
 		}
 		if a := s.stampedArtURL(t, artStamp); a != "" {

@@ -1352,6 +1352,7 @@ func settledCooldownCandidate(err error) bool {
 
 func releasesFailed(n int, lastErr error, allUncached bool) error {
 	var reqLang *core.RequiredAudioLanguageError
+	var incompatible *frontend.NoCompatiblePathError
 	switch {
 	case errors.Is(lastErr, core.ErrPreparing):
 		return lastErr
@@ -1359,7 +1360,7 @@ func releasesFailed(n int, lastErr error, allUncached bool) error {
 		return fmt.Errorf("%w: %w", core.ErrPreparing, lastErr)
 	case !core.SourceRetryAt(lastErr).IsZero():
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
-	case errors.Is(lastErr, core.ErrVideoTranscodingDisabled):
+	case errors.Is(lastErr, core.ErrVideoTranscodingDisabled), errors.As(lastErr, &incompatible):
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
 	case errors.As(lastErr, &reqLang):
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)

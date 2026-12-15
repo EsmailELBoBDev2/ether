@@ -177,7 +177,16 @@ func (i *instance) resolveBrowseFilters(r *http.Request, v *frontend.Viewer, q *
 	})
 }
 
+func setItemStudios(f *frontend.Filter, studios []string) {
+	if len(studios) == 1 {
+		f.Studio = studios[0]
+	} else {
+		f.StudioNames = studios
+	}
+}
+
 func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, artistIDs bool, resolve func(string, string) (frontend.FacetValue, error)) error {
+	var studios []string
 	for _, field := range []struct {
 		name, kind string
 	}{
@@ -192,12 +201,12 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 		if artist && !artistIDs {
 			continue
 		}
+		// The upstream Items endpoint resolves Studios in place of StudioIds.
+		if field.kind == "studio" && (q.Filter.Studio != "" || len(q.Filter.StudioNames) > 0) {
+			continue
+		}
 		for _, value := range route.Query(r.URL.Query(), field.name) {
-			for _, id := range strings.Split(value, ",") {
-				id = strings.TrimSpace(id)
-				if id == "" {
-					continue
-				}
+			for _, id := range splitCSV(value) {
 				if artist {
 					if _, err := ids.ParseRatingKeyGUID(id); err == nil {
 						continue
@@ -214,10 +223,7 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 				case "genre":
 					q.Filter.Genres = append(q.Filter.Genres, facet.Key)
 				case "studio":
-					if q.Filter.Studio != "" && q.Filter.Studio != facet.Key {
-						return strconv.ErrSyntax
-					}
-					q.Filter.Studio = facet.Key
+					studios = append(studios, facet.Key)
 				case "person":
 					n, e := strconv.ParseInt(facet.Key, 10, 64)
 					if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
@@ -228,25 +234,22 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 			}
 		}
 	}
+	if len(studios) > 0 {
+		setItemStudios(&q.Filter, studios)
+	}
 	if q.Filter.Person == 0 {
-		for _, value := range route.Query(r.URL.Query(), "Artists") {
-			for _, name := range strings.Split(value, ",") {
-				name = strings.TrimSpace(name)
-				if name == "" {
-					continue
-				}
-				pid := frontend.PluginPersonID(name)
-				fid := frontend.FacetID("person", strconv.FormatInt(pid, 10))
-				facet, e := resolve("person", fid)
-				if e != nil {
-					return e
-				}
-				n, e := strconv.ParseInt(facet.Key, 10, 64)
-				if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
-					return strconv.ErrSyntax
-				}
-				q.Filter.Person = n
+		for _, name := range itemTextList(route.Query(r.URL.Query(), "Artists")) {
+			pid := frontend.PluginPersonID(name)
+			fid := frontend.FacetID("person", strconv.FormatInt(pid, 10))
+			facet, e := resolve("person", fid)
+			if e != nil {
+				return e
 			}
+			n, e := strconv.ParseInt(facet.Key, 10, 64)
+			if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
+				return strconv.ErrSyntax
+			}
+			q.Filter.Person = n
 		}
 	}
 	return nil

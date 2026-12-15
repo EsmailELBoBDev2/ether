@@ -1157,7 +1157,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 }
 
 func plainItemFilter(f core.Filter) bool {
-	return f.Group == nil && !f.KnownAddedDate && f.IncludeKeys == nil && len(f.ExcludeKeys) == 0 && f.Type == "" && len(f.Genres) == 0 && f.YearFrom == 0 && f.YearTo == 0 && len(f.Years) == 0 && len(f.ExcludeYears) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MaxRuntime == 0 && f.MinRuntime == 0 && len(f.Languages) == 0 && len(f.Countries) == 0 && len(f.ContentRatings) == 0 && f.MaxContentRating == "" && f.Collection == 0 && f.Person == 0 && f.Studio == "" && f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" && f.Query == ""
+	return f.Group == nil && !f.KnownAddedDate && f.IncludeKeys == nil && len(f.ExcludeKeys) == 0 && f.Type == "" && len(f.Genres) == 0 && f.YearFrom == 0 && f.YearTo == 0 && len(f.Years) == 0 && len(f.ExcludeYears) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MaxRuntime == 0 && f.MinRuntime == 0 && len(f.Languages) == 0 && len(f.Countries) == 0 && len(f.ContentRatings) == 0 && f.MaxContentRating == "" && f.Collection == 0 && f.Person == 0 && f.Studio == "" && len(f.StudioNames) == 0 && f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" && f.Query == ""
 }
 
 // filterHasLibraryScope reports whether f carries a library, tab, preview,
@@ -2854,7 +2854,7 @@ func (s *Service) searchCandidates(ctx context.Context, v *core.User, q frontend
 	if len(q.Filter.Countries) > 0 || len(q.Filter.ExcludeCountries) > 0 {
 		facts |= core.FactCountries
 	}
-	if q.Filter.Studio != "" || len(q.Filter.StudioFilters) > 0 {
+	if q.Filter.Studio != "" || len(q.Filter.StudioNames) > 0 || len(q.Filter.StudioFilters) > 0 {
 		facts |= core.FactStudios
 	}
 	return &core.SearchCandidates{Facts: facts, Detail: detail}
@@ -4093,7 +4093,7 @@ func matchesFilter(t core.Title, f core.Filter) bool {
 	if f.Studio != "" && len(f.StudioFilters) == 0 && !intersects(t.Studios, []string{f.Studio}) {
 		return false
 	}
-	if !studioFiltersMatch(t.Studios, f.StudioFilters) {
+	if !intersects(t.Studios, f.StudioNames) || !studioFiltersMatch(t.Studios, f.StudioFilters) {
 		return false
 	}
 	if f.Query != "" && !titleContainsQuery(t, f.Query) {

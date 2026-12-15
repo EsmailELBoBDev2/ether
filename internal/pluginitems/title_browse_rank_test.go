@@ -285,6 +285,7 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 		Fields: []plugins.KindField{
 			{Key: "genres", Type: "strings", Label: "Genres"},
 			{Key: "contentRating", Type: "string", Label: "Rating"},
+			{Key: "studio", Type: "string", Label: "Studio"},
 		},
 		Sync: plugins.KindSyncDecl{Mode: plugins.KindSyncPull},
 	}
@@ -293,10 +294,10 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 	}
 	items := []core.KindItem{
 		{ID: "horror", Level: "film", Title: "Movie Night", Year: 1995, Fields: map[string]json.RawMessage{
-			"genres": rawJSON(t, []string{"Horror"}), "contentRating": rawJSON(t, "R"),
+			"genres": rawJSON(t, []string{"Horror"}), "contentRating": rawJSON(t, "R"), "studio": rawJSON(t, "Studio, Inc."),
 		}},
 		{ID: "comedy", Level: "film", Title: "Movie Morning", Year: 2004, Fields: map[string]json.RawMessage{
-			"genres": rawJSON(t, []string{"Comedy"}), "contentRating": rawJSON(t, "PG"),
+			"genres": rawJSON(t, []string{"Comedy"}), "contentRating": rawJSON(t, "PG"), "studio": rawJSON(t, "Second Studio"),
 		}},
 		{ID: "drama", Level: "film", Title: "Afternoon", Year: 1998, Fields: map[string]json.RawMessage{
 			"genres": rawJSON(t, []string{"Drama"}), "contentRating": rawJSON(t, "PG"),
@@ -333,6 +334,7 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 		{"name lower bound", core.Filter{NameStartsWithOrGreater: "Movie"}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
 		{"one year", core.Filter{YearFrom: 1995, YearTo: 1995}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"year list", core.Filter{Years: []int{1998, 2004}}, []core.RatingKey{found[refs[2]].Item.Key, found[refs[1]].Item.Key}},
+		{"studios", core.Filter{StudioNames: []string{"Studio, Inc.", "Second Studio"}}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
 		{"rating", core.Filter{ContentRatings: []string{"R"}}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"genre without an indexed facet", core.Filter{Genres: []string{"Horror"}}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"combined", core.Filter{NameStartsWith: "Movie", Genres: []string{"Horror"}, ContentRatings: []string{"PG"}}, nil},

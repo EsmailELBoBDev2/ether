@@ -1027,12 +1027,8 @@ sortKeys:
 		}
 	}
 
-	if values := route.Query(r.URL.Query(), "Genres"); len(values) == 1 && values[0] != "" {
-		q.Filter.Genres = splitCSV(values[0])
-	}
-	for _, value := range route.Query(r.URL.Query(), "Tags") {
-		q.Filter.Tags = append(q.Filter.Tags, splitCSV(value)...)
-	}
+	q.Filter.Genres = itemTextList(route.Query(r.URL.Query(), "Genres"))
+	q.Filter.Tags = itemTextList(route.Query(r.URL.Query(), "Tags"))
 	queryYears(&q, route.Query(r.URL.Query(), "Years"))
 	for name, op := range map[string]string{"MinPremiereDate": ">=", "MaxPremiereDate": "<="} {
 		if values := route.Query(r.URL.Query(), name); len(values) == 1 {
@@ -1046,17 +1042,10 @@ sortKeys:
 			q.Filter.MinRating = n
 		}
 	}
-	if values := route.Query(r.URL.Query(), "OfficialRatings"); len(values) == 1 && values[0] != "" {
-		for _, v := range splitCSV(values[0]) {
-			q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(v))
-		}
+	for _, rating := range itemTextList(route.Query(r.URL.Query(), "OfficialRatings")) {
+		q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(rating))
 	}
-	if values := route.Query(r.URL.Query(), "Studios"); len(values) == 1 {
-		names := splitCSV(values[0])
-		if len(names) == 1 {
-			q.Filter.Studio = names[0]
-		}
-	}
+	setItemStudios(&q.Filter, itemTextList(route.Query(r.URL.Query(), "Studios")))
 	// The alphabet jump: NameStartsWith=B for a letter, NameLessThan=A
 	// for "#", NameStartsWithOrGreater=B to start the list there.
 	for name, bound := range map[string]*string{"NameStartsWith": &q.Filter.NameStartsWith, "NameStartsWithOrGreater": &q.Filter.NameStartsWithOrGreater, "NameLessThan": &q.Filter.NameLessThan} {

@@ -1431,6 +1431,14 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	if f.Studio != "" && len(f.StudioFilters) == 0 {
 		byStudio(`SELECT ?`, []any{f.Studio})
 	}
+	if len(f.StudioNames) > 0 {
+		names := make([]string, len(f.StudioNames))
+		for i, name := range f.StudioNames {
+			names[i] = strings.ToLower(strings.TrimSpace(name))
+		}
+		match, bind := store.FoldShadowInSQL(d, "n.studio", "n.studio_fold", names)
+		byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+match, bind)
+	}
 	for _, sf := range f.StudioFilters {
 		val := strings.ToLower(sf.Value)
 		switch sf.Op {

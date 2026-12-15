@@ -182,6 +182,7 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 		Person:                  f.Person,
 		Credits:                 f.Credits,
 		Studio:                  f.Studio,
+		StudioNames:             f.StudioNames,
 		StudioFilters:           f.StudioFilters,
 	}
 	for _, k := range f.ExcludeKeys {

@@ -45,8 +45,12 @@ func pluginTitleRequestPredicate(d store.Dialect, q BrowseQuery, decl plugins.Me
 		match, bind := store.FoldInSQL(d, "g.value", foldProjectionValues(f.Genres))
 		add("EXISTS (SELECT 1 FROM ("+projectedTextValues(d, projectedGenreFields(decl))+") g WHERE "+match+")", bind...)
 	}
-	if f.Studio != "" {
-		match, bind := store.FoldInSQL(d, "st.value", foldProjectionValues([]string{f.Studio}))
+	if f.Studio != "" || len(f.StudioNames) > 0 {
+		names := f.StudioNames
+		if f.Studio != "" {
+			names = []string{f.Studio}
+		}
+		match, bind := store.FoldInSQL(d, "st.value", foldProjectionValues(names))
 		studios := projectedTextValues(d, []string{"studio", "studios", "channel", "publisher", "author"})
 		add("EXISTS (SELECT 1 FROM ("+studios+") st WHERE "+match+")", bind...)
 	}

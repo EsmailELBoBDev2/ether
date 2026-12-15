@@ -216,6 +216,10 @@ func (a *App) nodeCaps() cluster.Caps {
 }
 
 func (a *App) nodeLoad() int {
+	if a.livetv != nil && a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
+		sessions, recordings := a.livetv.ActiveWork()
+		return sessions + recordings
+	}
 	if a.brokerPlayback != nil {
 		return len(a.brokerPlayback.Sessions())
 	}
@@ -387,7 +391,7 @@ func (a *App) clusterHandler() http.Handler {
 		st.Nodes = nodes
 		if a.clustered() && a.cfg != nil {
 			id := a.cfg.Get().LiveTV.NodeID
-			worker, available := findLiveTVWorker(nodes, id)
+			worker, available := findLiveTVWorker(nodes, id, false)
 			st.LiveTV = &clusterLiveTVStatus{NodeID: id, Available: available, Sessions: worker.Caps.LiveTVSessions, Recordings: worker.Caps.LiveTVRecordings}
 		}
 		if st.Nodes == nil {

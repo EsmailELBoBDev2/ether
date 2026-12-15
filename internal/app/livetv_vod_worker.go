@@ -27,7 +27,7 @@ func (a *App) searchPlacedVOD(ctx context.Context, search core.SearchRequest, ar
 	if !a.liveTVRemote() {
 		return nil, core.ErrNotAvailable
 	}
-	endpoint, tr, err := a.liveTVTransport(ctx)
+	endpoint, tr, err := a.liveTVTransport(ctx, false)
 	if err != nil {
 		core.NoteSearchIncomplete(ctx)
 		return nil, err
@@ -102,7 +102,7 @@ func (a *App) openPlacedVOD(r *http.Request, provider string) (*http.Response, b
 	if !a.liveTVRemote() {
 		return nil, false, nil
 	}
-	endpoint, tr, err := a.liveTVTransport(r.Context())
+	endpoint, tr, err := a.liveTVTransport(r.Context(), true)
 	if err != nil {
 		return nil, true, err
 	}

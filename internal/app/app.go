@@ -52,6 +52,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/liveevents"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/llm"
@@ -370,6 +371,7 @@ type App struct {
 	notifications      *notify.Service
 	livetv             *livetv.Service
 	liveTVWorker       atomic.Bool
+	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler
 	liveTVOnAirHandler http.Handler
 	liveDVRLibrary     *dvrLibrary

@@ -12,8 +12,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/safety"
+	"github.com/braedonsaunders/ether/internal/stats"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -48,7 +50,13 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 	a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
 	a.safety.SetOwnerTags(a.catalog)
 	a.buildUploadBudget()
-	a.buildLoudness()
+	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, NodeID: a.clusterNodeID(), Logger: a.log.With("component", "stats")})
+	a.closers = append(a.closers, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = a.stats.Close(ctx)
+		a.stats.WaitForShutdown()
+	})
 	if err := a.buildLiveTV(); err != nil {
 		return err
 	}
@@ -63,6 +71,30 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 		a.liveTVOnAirHandler = a.onair.Handler()
 	}
 	a.cfg.SetNotifier(a.cluster)
+	bus := a.clusterNode()
+	a.users.SetBus(bus)
+	a.safety.SetBus(bus)
+	a.catalog.SetViewerRulesBus(bus)
+	a.catalog.SetLibraryMembershipBus(bus)
+	a.personalize.SetBus(bus)
+	a.resolver.SetBus(bus)
+	a.debrid.SetCluster(bus)
+	a.closers = append(a.closers, func() {
+		a.catalog.SetViewerRulesBus(nil)
+		a.catalog.SetLibraryMembershipBus(nil)
+		a.personalize.SetBus(nil)
+		a.resolver.SetBus(nil)
+		a.debrid.SetCluster(nil)
+	})
+	a.cfg.Subscribe(func(c config.Config) {
+		a.applyOutbound(c)
+		a.catalog.UpdateConfig(c.Catalog)
+		a.llm.UpdateConfig(c.LLM)
+		a.playback.SetConfig(c)
+		if a.transcoder != nil {
+			a.transcoder.UpdateConfig(c.Transcode)
+		}
+	})
 	if a.deployment.autoManaged {
 		return a.buildAutoSpecialistPrivate(ctx, cfg)
 	}
@@ -104,8 +136,16 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 				return
 			}
 			a.liveTVWorker.Store(false)
+			requests := a.liveTVRequests.Swap(nil)
+			var drained <-chan struct{}
+			if requests != nil {
+				drained = requests.Stop()
+			}
 			a.onair.SetEnabled(false)
 			a.livetv.ReconcileEnabled()
+			if drained != nil {
+				<-drained
+			}
 			unlock()
 			unlock = nil
 		}
@@ -126,6 +166,7 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 				cancel()
 				if err == nil && acquired {
 					unlock = release
+					a.liveTVRequests.Store(&lifecycle.Group{})
 					a.liveTVWorker.Store(true)
 					a.livetv.ReconcileEnabled()
 					a.onair.SetEnabled(a.livetv.Enabled())

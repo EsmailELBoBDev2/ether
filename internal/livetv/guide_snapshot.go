@@ -328,6 +328,19 @@ func (s *Service) startChannelPrep(c Channel, epoch int64, revision uint64, now 
 }
 
 func (s *Service) warmSingleVirtualChannel(ctx context.Context, c Channel, epoch int64, revision uint64, now time.Time, compiled *guideCompileCache, preloadedUsers []core.User) error {
+	if !s.WorkAllowed() && s.o.PlacedGuide != nil {
+		release, err := s.acquirePrepSlot(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		wire, err := s.o.PlacedGuide(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		s.publishVirtualGuideEntry(ctx, c.ID, epoch, wire.cache(c, revision))
+		return nil
+	}
 	s.ensureChannelReels(ctx, c)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -419,6 +432,9 @@ func (s *Service) refreshDemandedVirtualGuide(ctx context.Context) error {
 }
 
 func (s *Service) buildVirtualGuide(ctx context.Context, demandedOnly bool) error {
+	if !s.WorkAllowed() {
+		return nil
+	}
 	if err := s.virtualGuide.build.acquire(ctx); err != nil {
 		return err
 	}

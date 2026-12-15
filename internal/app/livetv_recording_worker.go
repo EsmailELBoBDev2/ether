@@ -16,7 +16,7 @@ func (a *App) openPlacedRecording(ctx context.Context, source core.PlayableSourc
 	if !a.liveTVRemote() || source.URL == "" || strings.ContainsAny(source.URL, "/\\") {
 		return nil, core.ErrSourceUnavailable
 	}
-	endpoint, tr, err := a.liveTVTransport(ctx)
+	endpoint, tr, err := a.liveTVTransport(ctx, true)
 	if err != nil {
 		return nil, err
 	}

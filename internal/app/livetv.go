@@ -42,19 +42,9 @@ func (a *App) buildLiveTV() error {
 	if a.tmdb != nil {
 		imageURL = a.tmdb.ImageURL
 	}
-	svc, err := livetv.New(livetv.Options{WorkAllowed: a.liveTVWorkAllowed, PlacedVODSearch: a.searchPlacedVOD, CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
+	svc, err := livetv.New(livetv.Options{WorkAllowed: a.liveTVWorkAllowed, PlacedVODSearch: a.searchPlacedVOD, PlacedGuide: a.loadPlacedGuide, CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
 		return identity.CheckLivePIN(ctx, a.db, viewer, pin)
-	}, OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: func(playID string) {
-		if playID == "" || a.frontends == nil || a.frontends.broker == nil {
-			return
-		}
-		broker := a.frontends.broker
-		a.background.Start(func(parent context.Context) {
-			ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-			defer cancel()
-			broker.CleanupStoppedLive(ctx, playID)
-		})
-	}, ObserveSession: func(p *core.PlaySession, ended bool, problem string) {
+	}, OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: a.liveTVSessionExpired, ObserveSession: func(p *core.PlaySession, ended bool, problem string) {
 		if a.stats == nil || p == nil {
 			return
 		}
@@ -116,11 +106,13 @@ func (a *App) buildLiveTV() error {
 	}
 	a.livetv = svc
 	svc.SetOnChange(func() {
+		a.publishLiveTVNotice("lineup", "")
 		a.frontends.notifyLiveLineup(0)
 	})
 	a.subscribeLiveTVConfig(svc)
 	a.onair.SetEnabled(svc.WorkAllowed() && svc.Enabled())
 	a.closers = append(a.closers, func() { svc.Close() })
+	a.subscribeLiveTVWorker()
 	return nil
 }
 

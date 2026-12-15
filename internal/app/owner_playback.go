@@ -19,6 +19,13 @@ type ownerPlayback struct {
 
 func (p ownerPlayback) Sessions() []*core.PlaySession {
 	out := p.localSessions()
+	if p.app.liveTVRemote() {
+		for _, s := range p.app.placedViewingSessions() {
+			if core.SessionVisible(s) {
+				out = append(out, s)
+			}
+		}
+	}
 	// Other cluster nodes' streams (nil on a standalone server).
 	if p.app != nil && p.app.playback != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -215,7 +222,16 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 	}
 	var stopErr error
 	stoppedLive := false
-	if a.livetv != nil {
+	if a.liveTVRemote() {
+		for _, s := range a.placedViewingSessions() {
+			if s.ID == id {
+				_, stopErr = callLiveTVWorker[any](ctx, a, "owner-stop", liveTVWorkRequest{ID: id})
+				stoppedLive = true
+				break
+			}
+		}
+	}
+	if a.livetv != nil && !stoppedLive {
 		for _, s := range a.livetv.ViewingSessions() {
 			if s.ID == id {
 				stopErr = a.livetv.Stop(ctx, id, &core.User{IsOwner: true})

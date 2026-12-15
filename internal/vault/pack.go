@@ -42,6 +42,9 @@ type library struct {
 	searchProbeMu   sync.Mutex
 	searchProbe     map[string]searchProbeEntry
 	searchProbeGen  atomic.Uint64
+	sourceCacheMu   sync.Mutex
+	sourceCache     map[sourceSortCacheKey]sourceSortCacheEntry
+	sourceCacheRows int
 	pgTrgmReady     atomic.Bool
 	pgTrgmCheckedAt atomic.Int64
 }

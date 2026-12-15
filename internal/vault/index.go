@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -272,11 +273,13 @@ func escapeLike(s string) string {
 }
 
 const (
-	sqliteFTSProbeLimit    = 2000
-	sourceSearchProbeLimit = 50000
-	searchProbeTTL         = 15 * time.Second
-	searchProbeCacheMax    = 256
-	pgTrgmNegativeRecheck  = 10 * time.Second
+	sqliteFTSProbeLimit       = 2000
+	sourceSearchProbeLimit    = 50000
+	searchProbeTTL            = 15 * time.Second
+	searchProbeCacheMax       = 256
+	sourceSortCacheMaxEntries = 8
+	sourceSortCacheMaxRows    = 100000
+	pgTrgmNegativeRecheck     = 10 * time.Second
 )
 
 type searchProbeEntry struct {
@@ -284,6 +287,26 @@ type searchProbeEntry struct {
 	limit int
 	gen   uint64
 	at    time.Time
+}
+
+type sourcedKey struct {
+	key   Key
+	label string
+}
+
+type sourceSortCacheKey struct {
+	foldedQ    string
+	kind       Kind
+	hasHealth  bool
+	health     Health
+	sourceHash string
+}
+
+type sourceSortCacheEntry struct {
+	items     []sourcedKey // sorted ASC by (label, key)
+	gen       uint64
+	createdAt time.Time
+	lastUsed  time.Time
 }
 
 type searchPlan struct {
@@ -296,6 +319,12 @@ type searchPlan struct {
 
 func (v *library) invalidateSearchProbeCache() {
 	v.searchProbeGen.Add(1)
+	v.sourceCacheMu.Lock()
+	if len(v.sourceCache) > 0 {
+		clear(v.sourceCache)
+		v.sourceCacheRows = 0
+	}
+	v.sourceCacheMu.Unlock()
 }
 
 func (v *library) pgTrgmAvailable(ctx context.Context) (bool, error) {
@@ -432,17 +461,18 @@ func (v *library) searchTermSelective(ctx context.Context, probeTerm string, lim
 // via CROSS JOIN; common or short terms fall back to plain name_sort LIKE so
 // sort-index walks return a page without scanning a large FTS posting list.
 //
-// On PostgreSQL, 3+ rune literals use plain name_sort LIKE (binding to the
-// partial pg_trgm GIN index vault_list_name_trgm when selective). Queries whose
-// longest literal run is <3 runes use (name_sort || ”) LIKE ? so PostgreSQL
-// cannot full-scan the GIN index and walks the sort/source B-tree index instead.
+// On PostgreSQL, the pattern is fully escaped (default ESCAPE '\') and pg_trgm
+// indexes literal '%' and '_' characters, so any folded query of 3+ runes uses
+// plain name_sort LIKE (binding to vault_list_name_trgm when selective). Queries
+// shorter than 3 runes use (name_sort || ”) LIKE ? so PostgreSQL cannot
+// full-scan the GIN index and walks the sort/source B-tree index instead.
 func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, error) {
 	if q == "" {
 		return searchPlan{fromSQL: "vault_releases"}, nil
 	}
 	folded := foldNameSort(q)
-	probeTerm, probeRunes := longestLiteralRun(folded)
 	if store.DialectOf(v.DB) == store.SQLite {
+		probeTerm, probeRunes := longestLiteralRun(folded)
 		if probeRunes >= 3 {
 			selective, err := v.searchTermSelective(ctx, probeTerm, sqliteFTSProbeLimit)
 			if err != nil {
@@ -458,7 +488,7 @@ func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, 
 			args:       []any{"%" + escapeLike(folded) + "%"},
 		}, nil
 	}
-	if probeRunes < 3 {
+	if utf8.RuneCountInString(folded) < 3 {
 		return searchPlan{
 			fromSQL:    "vault_releases",
 			whereParts: []string{"(name_sort || '') LIKE ?"},
@@ -473,7 +503,7 @@ func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, 
 }
 
 // resolveSourceSearchPlan chooses between a single-shot trigram match fetch
-// (in-memory sort/cursor over lightweight (key, source) rows, followed by page
+// (cached sorted (key, source) list with binary-search pagination and page-only
 // hydration) and a per-source bucket walk on vault_list_source.
 //
 // SortSource uses a larger probe limit (sourceSearchProbeLimit) than sort-index
@@ -485,8 +515,8 @@ func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLi
 		return searchPlan{fromSQL: "vault_releases"}, nil
 	}
 	folded := foldNameSort(q)
-	probeTerm, probeRunes := longestLiteralRun(folded)
 	if store.DialectOf(v.DB) == store.SQLite {
+		probeTerm, probeRunes := longestLiteralRun(folded)
 		if probeRunes >= 3 {
 			selective, err := v.searchTermSelective(ctx, probeTerm, probeLimit)
 			if err != nil {
@@ -504,7 +534,7 @@ func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLi
 			args:       []any{"%" + escapeLike(folded) + "%"},
 		}, nil
 	}
-	if probeRunes < 3 {
+	if utf8.RuneCountInString(folded) < 3 {
 		return searchPlan{
 			fromSQL:    "vault_releases",
 			whereParts: []string{"(name_sort || '') LIKE ?"},
@@ -516,7 +546,9 @@ func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLi
 		return searchPlan{}, err
 	}
 	if hasTrgm {
-		selective, err := v.searchTermSelective(ctx, probeTerm, probeLimit)
+		// On PostgreSQL, probe with the full escaped folded term so literal
+		// '%' and '_' narrow the count directly through pg_trgm.
+		selective, err := v.searchTermSelective(ctx, folded, probeLimit)
 		if err != nil {
 			return searchPlan{}, err
 		}
@@ -991,72 +1023,199 @@ func (v *library) entriesByKeys(ctx context.Context, keys []Key) (map[Key]Entry,
 	return out, nil
 }
 
-// listPageBySourceSingleShot fetches only (key, source) for the trigram match
-// set once per request (< sourceSearchProbeLimit rows), sorts/paginates in Go
-// by (sourceSortKey, key), and hydrates only the winning page's full rows.
-func (v *library) listPageBySourceSingleShot(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
+func compareSourcedKeyAsc(a, b sourcedKey) int {
+	if cmp := strings.Compare(a.label, b.label); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(string(a.key), string(b.key))
+}
+
+func sourceNamesFingerprint(names map[string]string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(names))
+	for k := range names {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(strconv.Itoa(len(k)))
+		b.WriteByte(':')
+		b.WriteString(k)
+		b.WriteByte('=')
+		val := names[k]
+		b.WriteString(strconv.Itoa(len(val)))
+		b.WriteByte(':')
+		b.WriteString(val)
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+func makeSourceSortCacheKey(q ListQuery) sourceSortCacheKey {
+	k := sourceSortCacheKey{
+		foldedQ:    foldNameSort(q.Q),
+		kind:       q.Kind,
+		sourceHash: sourceNamesFingerprint(q.SourceNames),
+	}
+	if q.Health != nil {
+		k.hasHealth = true
+		k.health = *q.Health
+	}
+	return k
+}
+
+func (v *library) storeSourceSortKeys(key sourceSortCacheKey, items []sourcedKey, gen uint64) {
+	now := time.Now()
+	v.sourceCacheMu.Lock()
+	defer v.sourceCacheMu.Unlock()
+	if v.searchProbeGen.Load() != gen {
+		return
+	}
+	if v.sourceCache == nil {
+		v.sourceCache = make(map[sourceSortCacheKey]sourceSortCacheEntry, sourceSortCacheMaxEntries)
+	}
+	for k, ent := range v.sourceCache {
+		if ent.gen != gen || now.Sub(ent.createdAt) >= searchProbeTTL {
+			v.sourceCacheRows -= len(ent.items)
+			delete(v.sourceCache, k)
+		}
+	}
+	if prev, ok := v.sourceCache[key]; ok {
+		v.sourceCacheRows -= len(prev.items)
+		delete(v.sourceCache, key)
+	}
+	for len(v.sourceCache) >= sourceSortCacheMaxEntries || (len(v.sourceCache) > 0 && v.sourceCacheRows+len(items) > sourceSortCacheMaxRows) {
+		var oldestKey sourceSortCacheKey
+		var oldestTime time.Time
+		first := true
+		for k, ent := range v.sourceCache {
+			if first || ent.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = ent.lastUsed
+				first = false
+			}
+		}
+		v.sourceCacheRows -= len(v.sourceCache[oldestKey].items)
+		delete(v.sourceCache, oldestKey)
+	}
+	v.sourceCache[key] = sourceSortCacheEntry{
+		items:     items,
+		gen:       gen,
+		createdAt: now,
+		lastUsed:  now,
+	}
+	v.sourceCacheRows += len(items)
+}
+
+func (v *library) loadSourceSortKeys(ctx context.Context, plan searchPlan, q ListQuery) ([]sourcedKey, error) {
+	gen := v.searchProbeGen.Load()
+	key := makeSourceSortCacheKey(q)
+	now := time.Now()
+
+	v.sourceCacheMu.Lock()
+	if ent, ok := v.sourceCache[key]; ok && ent.gen == gen && now.Sub(ent.createdAt) < searchProbeTTL {
+		ent.lastUsed = now
+		v.sourceCache[key] = ent
+		items := ent.items
+		v.sourceCacheMu.Unlock()
+		return items, nil
+	}
+	v.sourceCacheMu.Unlock()
+
 	query, args := v.buildSourceSingleShotQuery(plan, q)
 	rows, err := v.DB.QueryContext(ctx, query, args...)
 	if err != nil {
-		return ListPageResult{}, err
+		return nil, err
 	}
 	defer rows.Close()
-	type sourcedKey struct {
-		key   Key
-		label string
-	}
+
+	labelByRaw := make(map[string]string, 16)
 	var items []sourcedKey
 	for rows.Next() {
 		var k Key
 		var src string
 		if err := rows.Scan(&k, &src); err != nil {
-			return ListPageResult{}, err
+			return nil, err
 		}
-		label := sourceSortKey(src, q.SourceNames)
-		if cur != nil {
-			cmp := strings.Compare(label, cur.Str)
-			if cmp == 0 {
-				cmp = strings.Compare(string(k), string(cur.Key))
-			}
-			if (!q.Desc && cmp <= 0) || (q.Desc && cmp >= 0) {
-				continue
-			}
+		label, ok := labelByRaw[src]
+		if !ok {
+			label = sourceSortKey(src, q.SourceNames)
+			labelByRaw[src] = label
 		}
 		items = append(items, sourcedKey{key: k, label: label})
 	}
 	if err := rows.Err(); err != nil {
-		return ListPageResult{}, err
+		return nil, err
 	}
 	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(items, compareSourcedKeyAsc)
+
+	if len(items) <= sourceSortCacheMaxRows && v.searchProbeGen.Load() == gen {
+		v.storeSourceSortKeys(key, items, gen)
+	}
+	return items, nil
+}
+
+// listPageBySourceSingleShot loads (or reuses from the bounded generation-keyed
+// cache) the ASC-sorted (key, source) match set (< sourceSearchProbeLimit rows),
+// binary-searches to the cursor for either ASC or DESC, and hydrates only the
+// winning page's full rows.
+func (v *library) listPageBySourceSingleShot(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
+	items, err := v.loadSourceSortKeys(ctx, plan, q)
+	if err != nil {
 		return ListPageResult{}, err
 	}
 	if len(items) == 0 {
 		return ListPageResult{}, nil
 	}
-	slices.SortFunc(items, func(a, b sourcedKey) int {
-		cmp := strings.Compare(a.label, b.label)
-		if cmp == 0 {
-			cmp = strings.Compare(string(a.key), string(b.key))
+	var pageItems []sourcedKey
+	var hasMore bool
+	if !q.Desc {
+		start := 0
+		if cur != nil {
+			idx, found := slices.BinarySearchFunc(items, sourcedKey{key: cur.Key, label: cur.Str}, compareSourcedKeyAsc)
+			if found {
+				idx++
+			}
+			start = idx
 		}
-		if q.Desc {
-			return -cmp
+		if start >= len(items) {
+			return ListPageResult{}, nil
 		}
-		return cmp
-	})
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
+		rem := len(items) - start
+		hasMore = rem > limit
+		take := min(limit, rem)
+		pageItems = items[start : start+take]
+	} else {
+		end := len(items)
+		if cur != nil {
+			end, _ = slices.BinarySearchFunc(items, sourcedKey{key: cur.Key, label: cur.Str}, compareSourcedKeyAsc)
+		}
+		if end <= 0 {
+			return ListPageResult{}, nil
+		}
+		hasMore = end > limit
+		take := min(limit, end)
+		pageItems = make([]sourcedKey, take)
+		for i := 0; i < take; i++ {
+			pageItems[i] = items[end-1-i]
+		}
 	}
-	keys := make([]Key, len(items))
-	for i, item := range items {
+	keys := make([]Key, len(pageItems))
+	for i, item := range pageItems {
 		keys[i] = item.key
 	}
 	byKey, err := v.entriesByKeys(ctx, keys)
 	if err != nil {
 		return ListPageResult{}, err
 	}
-	out := make([]Entry, 0, len(items))
-	for _, item := range items {
+	out := make([]Entry, 0, len(pageItems))
+	for _, item := range pageItems {
 		if e, ok := byKey[item.key]; ok {
 			out = append(out, e)
 		}

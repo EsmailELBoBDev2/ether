@@ -81,7 +81,7 @@ export function TitleMetadataActions({
           </Button>
         }
       >
-        <div className="grid min-w-44 gap-0.5 p-1">
+        <div className="catalog-title-actions grid min-w-44 gap-0.5 p-1">
           <Button
             variant="ghost"
             size="sm"

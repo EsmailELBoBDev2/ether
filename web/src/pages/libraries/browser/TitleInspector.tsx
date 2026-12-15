@@ -296,7 +296,7 @@ export function TitleInspector({
                 </Button>
               }
             >
-              <div className="grid min-w-44 gap-0.5 p-1">
+              <div className="catalog-title-actions grid min-w-44 gap-0.5 p-1">
                 {title.type === "episode" ? (
                   <>
                     <Button

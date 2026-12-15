@@ -691,16 +691,36 @@ func (c *librariesConsole) handler() http.Handler {
 			libError(w, libErrStatus(err), "Could not list libraries")
 			return
 		}
+		var checkKey core.RatingKey
+		if raw := strings.TrimSpace(r.URL.Query().Get("title")); raw != "" {
+			if parsed, err := core.ParseRatingKey(raw); err == nil && parsed.IsTitleKey() {
+				checkKey = parsed
+			}
+		}
 		type choice struct {
 			ID        core.LibraryID `json:"id"`
 			Name      string         `json:"name"`
 			MediaType core.MediaType `json:"mediaType"`
+			ItemCount *int           `json:"itemCount,omitempty"`
+			Included  bool           `json:"included,omitempty"`
 		}
 		out := []choice{}
 		for _, lib := range libs {
-			if lib.AcceptsPickedTitles() {
-				out = append(out, choice{lib.ID, lib.Name, lib.MediaType})
+			if !lib.AcceptsPickedTitles() {
+				continue
 			}
+			ch := choice{
+				ID:        lib.ID,
+				Name:      lib.Name,
+				MediaType: lib.MediaType,
+				ItemCount: c.pickableLibraryCount(r.Context(), lib),
+			}
+			if checkKey != 0 {
+				if mem, err := c.app.libraryTitleMembership(r.Context(), lib, []core.RatingKey{checkKey}); err == nil {
+					ch.Included = mem[checkKey.String()]
+				}
+			}
+			out = append(out, ch)
 		}
 		libJSON(w, http.StatusOK, out)
 	})
@@ -1107,6 +1127,8 @@ func (c *librariesConsole) handler() http.Handler {
 	mux.HandleFunc("DELETE /{id}/live/sessions/{session}", c.handleLiveSessionStop)
 	mux.HandleFunc("POST /{id}/items", c.handleItems)
 	mux.HandleFunc("PUT /{id}/titles/{key}", c.handleAddLibraryTitle)
+	mux.HandleFunc("DELETE /{id}/titles/{key}", c.handleRemoveLibraryTitle)
+	mux.HandleFunc("POST /{id}/titles/membership", c.handleLibraryTitlesMembership)
 	mux.HandleFunc("POST /collection-sources", c.handleCollectionSources)
 	mux.HandleFunc("GET /catalogue-sources", c.handleCatalogueSources)
 	mux.HandleFunc("POST /catalogue-sources/{source}/sync", c.handleCatalogueSourceSync)

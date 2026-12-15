@@ -565,12 +565,13 @@ export function CatalogBrowser({
     setParams(next);
   };
   const libraryToolbar = !!libraryScope?.id;
+  const adaptiveToolbar = embedded && libraryToolbar;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const reverseSortLabel = t("Reverse sort direction");
   const reverseSecondarySortLabel = t("Reverse secondary sort");
   const viewTools = (
     <div className="catalog-tools catalog-view-tools">
-      {watchlistPicker(libraryToolbar && list)}
+      {watchlistPicker(adaptiveToolbar)}
       <CatalogToolbarAction
         collapse="find"
         variant="ghost"
@@ -690,7 +691,7 @@ export function CatalogBrowser({
     >
       <CatalogFilterBar
         unified={libraryToolbar}
-        adaptiveToolbar={embedded && libraryToolbar && list}
+        adaptiveToolbar={adaptiveToolbar}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
         actions={
           <>
@@ -713,23 +714,22 @@ export function CatalogBrowser({
                     : null,
                 )
               : headerActions}
-            {libraryScope?.acceptsPickedTitles ? (
-              <Button size="sm" variant="outline" onClick={() => setPicking(true)}>
-                {t("Search and add titles")}
-              </Button>
-            ) : null}
-            {canAdd ? (
+            {libraryScope?.acceptsPickedTitles || canAdd ? (
               <CatalogToolbarAction
                 collapse="add"
                 label={t("Add title")}
                 icon={<Plus size={15} />}
-                onClick={() =>
+                onClick={() => {
+                  if (libraryScope?.acceptsPickedTitles) {
+                    setPicking(true);
+                    return;
+                  }
                   setCreate({
                     libraryId: libraryScope?.id,
                     libraryType: libraryScope?.type === "show" ? "show" : "movie",
                     type: libraryScope?.type === "show" ? "show" : "movie",
-                  })
-                }
+                  });
+                }}
               >
                 <Plus size={15} />
                 {t("Add title")}
@@ -741,7 +741,7 @@ export function CatalogBrowser({
                 {sortTools}
                 <div
                   ref={setSelectionToolbar}
-                  className={list ? "catalog-toolbar-selection ms-auto" : undefined}
+                  className={adaptiveToolbar ? "catalog-toolbar-selection ms-auto" : undefined}
                 />
               </>
             ) : null}
@@ -988,6 +988,7 @@ export function CatalogBrowser({
         </p>
         <TitleSearch
           action="open"
+          autoFocus
           includeUnbrowsable
           placeholder={t("Search movies and shows…")}
           onPick={(title) => {
@@ -999,6 +1000,17 @@ export function CatalogBrowser({
       {picking && libraryScope?.id && libraryScope.name ? (
         <LibraryPicks
           target={{ id: libraryScope.id, name: libraryScope.name, mediaType: libraryScope.type }}
+          existingKeys={items.map((item) => item.key)}
+          onCreateTitle={
+            canAdd
+              ? () =>
+                  setCreate({
+                    libraryId: libraryScope.id,
+                    libraryType: libraryScope.type === "show" ? "show" : "movie",
+                    type: libraryScope.type === "show" ? "show" : "movie",
+                  })
+              : undefined
+          }
           onClose={() => setPicking(false)}
           onAdded={() => {
             void browsed.reload();

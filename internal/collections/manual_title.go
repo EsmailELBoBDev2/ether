@@ -65,14 +65,26 @@ func AddExplicitTitles(ctx context.Context, tx *sql.Tx, id string, keys []core.R
 	for _, key := range source.Keys {
 		seen[key] = true
 	}
+	addedKeys := make(map[core.RatingKey]bool, len(keys))
 	before := len(source.Keys)
 	for _, key := range keys {
+		addedKeys[key] = true
 		if name := key.String(); !seen[name] {
 			source.Keys = append(source.Keys, name)
 			seen[name] = true
 		}
 	}
-	if len(source.Keys) == before {
+	beforeExclude := len(spec.ExcludeKeys)
+	if beforeExclude > 0 {
+		spec.ExcludeKeys = slices.DeleteFunc(spec.ExcludeKeys, func(raw string) bool {
+			key, err := core.ParseRatingKey(raw)
+			return err == nil && addedKeys[key]
+		})
+		if len(spec.ExcludeKeys) == 0 {
+			spec.ExcludeKeys = nil
+		}
+	}
+	if len(source.Keys) == before && len(spec.ExcludeKeys) == beforeExclude {
 		return collectionID, nil
 	}
 	data, err := json.Marshal(spec)

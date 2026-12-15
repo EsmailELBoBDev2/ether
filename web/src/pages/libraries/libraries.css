@@ -249,7 +249,7 @@
   min-width: min(12rem, 100%);
 }
 
-.library-catalog.is-list-view {
+.library-catalog {
   container: library-list / inline-size;
 }
 

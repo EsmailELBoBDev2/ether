@@ -1134,6 +1134,38 @@ func TestLibrariesConsolePickableAndCollectionPicks(t *testing.T) {
 	if addRec.Code != http.StatusNoContent {
 		t.Fatalf("add to collection library: %d %s", addRec.Code, addRec.Body)
 	}
+	// Membership check and pickable ?title= report the added title.
+	memReq := httptest.NewRequest(http.MethodPost, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/membership", strings.NewReader(`{"keys":["`+movie.Key.String()+`"]}`))
+	memRec := httptest.NewRecorder()
+	h.ServeHTTP(memRec, memReq)
+	var mem map[string]bool
+	if memRec.Code != http.StatusOK || json.Unmarshal(memRec.Body.Bytes(), &mem) != nil || !mem[movie.Key.String()] {
+		t.Fatalf("membership after add: %d %s", memRec.Code, memRec.Body)
+	}
+	pickWithTitle := httptest.NewRecorder()
+	h.ServeHTTP(pickWithTitle, httptest.NewRequest(http.MethodGet, "/pickable?title="+movie.Key.String(), nil))
+	var withTitle []struct {
+		ID       core.LibraryID `json:"id"`
+		Included bool           `json:"included"`
+	}
+	if pickWithTitle.Code != http.StatusOK || json.Unmarshal(pickWithTitle.Body.Bytes(), &withTitle) != nil {
+		t.Fatalf("pickable?title: %d %s", pickWithTitle.Code, pickWithTitle.Body)
+	}
+	if len(withTitle) != 2 || withTitle[0].Included || !withTitle[1].Included {
+		t.Fatalf("pickable?title = %+v, want manual=false collection=true", withTitle)
+	}
+	// Removing the title clears membership.
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/"+movie.Key.String(), nil))
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("remove from collection library: %d %s", delRec.Code, delRec.Body)
+	}
+	memRec2 := httptest.NewRecorder()
+	h.ServeHTTP(memRec2, httptest.NewRequest(http.MethodPost, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/membership", strings.NewReader(`{"keys":["`+movie.Key.String()+`"]}`)))
+	var mem2 map[string]bool
+	if memRec2.Code != http.StatusOK || json.Unmarshal(memRec2.Body.Bytes(), &mem2) != nil || mem2[movie.Key.String()] {
+		t.Fatalf("membership after remove: %d %s", memRec2.Code, memRec2.Body)
+	}
 	// Wrong media type is rejected with 400.
 	badRec := httptest.NewRecorder()
 	h.ServeHTTP(badRec, httptest.NewRequest(http.MethodPut, "/"+strconv.FormatInt(int64(collLib.ID), 10)+"/titles/"+core.ShowKey(99).String(), nil))

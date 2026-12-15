@@ -1,6 +1,6 @@
 import { WarmingControls } from "../../cache/WarmingControls";
 import { PanelSlots, PluginActionMenu } from "../../../viewspec/slots/Slots";
-import { Badge, Button, Popover, Spinner, SubtabNav } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Popover, Spinner, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Ellipsis, Film, Pencil, Star, Upload } from "lucide-react";
@@ -8,7 +8,7 @@ import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel } from "../../../components/feedback";
 import { getLocale, t, tn } from "../../../i18n";
-import { api, apiFetch } from "../../../lib/api";
+import { api, apiFetch, errorMessage } from "../../../lib/api";
 import type { TitleDetail, TitleLibraryReason, TitleLibraryStatus } from "../../../lib/contract";
 import { formatRating, ratingSource } from "../../../lib/contentRatings";
 import { fixed } from "../../../lib/format";
@@ -79,11 +79,12 @@ export function TitleInspector({
   const isShow = title?.type === "show";
   const canPick = !!title?.tmdbId && (isShow || title.type === "movie");
   const choices = useAsync(
-    (signal) => (canPick ? pickableLibraries(signal) : Promise.resolve([])),
-    [canPick],
+    (signal) => (canPick && title ? pickableLibraries(signal, title.key) : Promise.resolve([])),
+    [canPick, title?.key],
   );
   const matchingLibraries = choices.data?.filter((library) => library.mediaType === title?.type);
   const [picking, setPicking] = useState(false);
+  const [including, setIncluding] = useState(false);
   const arr = useArrTitle(isShow || title?.type === "movie" ? title?.key : undefined);
   // Loaded after title details settle so the server reads the cached row and
   // performs one primary-key lookup against catalog_owner_includes.
@@ -166,8 +167,28 @@ export function TitleInspector({
       headerActions={
         title && !editing && (isShow || isMovie) ? (
           <>
-            {matchingLibraries?.length ? (
-              <Button size="sm" variant="outline" onClick={() => setPicking(true)}>
+            {matchingLibraries?.length || library.data?.canInclude ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={including}
+                onClick={() => {
+                  if (matchingLibraries?.length) {
+                    setPicking(true);
+                    return;
+                  }
+                  if (!library.data?.canInclude) return;
+                  setIncluding(true);
+                  void api
+                    .includeTitle(title.key)
+                    .then(async () => {
+                      await library.reload();
+                      onLibraryChange?.();
+                    })
+                    .catch((e) => toast.error(errorMessage(e)))
+                    .finally(() => setIncluding(false));
+                }}
+              >
                 {t("Add to library")}
               </Button>
             ) : null}
@@ -290,8 +311,28 @@ export function TitleInspector({
         <LibraryPicks
           titleKey={title.key}
           choices={matchingLibraries}
+          mainLibrary={
+            library.data?.canInclude || library.data?.included
+              ? {
+                  label: isShow ? t("TV shows") : t("Movies"),
+                  description: t("Main browsable catalogue"),
+                  included: Boolean(library.data.included),
+                  onAdd: async () => {
+                    await api.includeTitle(title.key);
+                    await library.reload();
+                  },
+                  onRemove: async () => {
+                    await api.removeIncludedTitle(title.key);
+                    await library.reload();
+                  },
+                }
+              : undefined
+          }
           onClose={() => setPicking(false)}
-          onAdded={() => onLibraryChange?.()}
+          onAdded={() => {
+            void choices.reload();
+            onLibraryChange?.();
+          }}
         />
       ) : null}
       {title?.episodeOrder && !title.manualType && !state.error ? (
@@ -493,15 +534,7 @@ function LibraryStatusSection({
           <h3 className="m-0">{status.browsable ? t("Library") : t("Not in your library")}</h3>
           {status.included ? <Badge variant="secondary">{t("Added to library")}</Badge> : null}
         </div>
-        {status.canInclude ? (
-          <Button
-            size="sm"
-            disabled={saving}
-            onClick={() => void act(() => api.includeTitle(titleKey))}
-          >
-            {t("Show in catalogue")}
-          </Button>
-        ) : status.included ? (
+        {status.included ? (
           <Button
             size="sm"
             variant="ghost"

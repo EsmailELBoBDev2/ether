@@ -3246,10 +3246,25 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const subsonicEnabled = () =>
     state.config.setupComplete && (state.config.frontends?.[subsonicId]?.enabled ?? true);
   const pickedTitles = new Map<number, Set<string>>();
+  const removedPickedTitles = new Map<number, Set<string>>();
   const isPickable = (lib: Record<string, unknown>) =>
     !lib.pluginId &&
     ((lib.source === "collection" && !!lib.collectionId) ||
       (lib.source === "catalogue" && Array.isArray(lib.sources) && lib.sources.includes("manual")));
+  const pickableMembers = (lib: Record<string, unknown>): Set<string> => {
+    const out = new Set<string>(pickedTitles.get(Number(lib.id)) ?? []);
+    if (lib.source === "collection" && lib.collectionId) {
+      const col = state.collections.find((c) => c.id === String(lib.collectionId));
+      if (col) {
+        for (const item of evaluate(col).items) out.add(item.key);
+      }
+    }
+    const removed = removedPickedTitles.get(Number(lib.id));
+    if (removed) {
+      for (const key of removed) out.delete(key);
+    }
+    return out;
+  };
   const mockLibs: Record<string, unknown>[] = [
     {
       id: 1,
@@ -4475,8 +4490,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
           })),
       });
     if (seg[1] === "pickable" && method === "GET") {
+      const checkTitle = url.searchParams.get("title") ?? "";
       return json(
-        mockLibs.filter(isPickable).map(({ id, name, mediaType }) => ({ id, name, mediaType })),
+        mockLibs.filter(isPickable).map((lib) => {
+          const members = pickableMembers(lib);
+          const itemCount =
+            members.size > 0 || lib.itemCount === undefined ? members.size : Number(lib.itemCount);
+          return {
+            id: lib.id,
+            name: lib.name,
+            mediaType: lib.mediaType,
+            itemCount,
+            ...(checkTitle ? { included: members.has(checkTitle) } : {}),
+          };
+        }),
       );
     }
     if (seg[1] === "list" && method === "POST") {
@@ -4577,6 +4604,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "POST") return json(hydrateLib(lib));
       return err(405, "method_not_allowed", "method not allowed");
     }
+    if (seg[2] === "titles" && seg[3] === "membership" && method === "POST") {
+      const members = pickableMembers(lib);
+      const keys = Array.isArray(b.keys) ? (b.keys as string[]) : [];
+      const result: Record<string, boolean> = {};
+      for (const key of keys) {
+        if (members.has(key)) result[key] = true;
+      }
+      return json(result);
+    }
     if (seg[2] === "titles" && seg[3] && method === "PUT" && isPickable(lib)) {
       const key = decodeURIComponent(seg[3]);
       if (!catalog.some((title) => title.key === key && title.type === lib.mediaType)) {
@@ -4585,6 +4621,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const picks = pickedTitles.get(Number(lib.id)) ?? new Set<string>();
       picks.add(key);
       pickedTitles.set(Number(lib.id), picks);
+      removedPickedTitles.get(Number(lib.id))?.delete(key);
+      return new Response(null, { status: 204 });
+    }
+    if (seg[2] === "titles" && seg[3] && method === "DELETE" && isPickable(lib)) {
+      const key = decodeURIComponent(seg[3]);
+      pickedTitles.get(Number(lib.id))?.delete(key);
+      const removed = removedPickedTitles.get(Number(lib.id)) ?? new Set<string>();
+      removed.add(key);
+      removedPickedTitles.set(Number(lib.id), removed);
       return new Response(null, { status: 204 });
     }
     if (seg[2] === "items" && method === "POST") {
@@ -9034,10 +9079,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
           browseLib.sources.length === 1 &&
           browseLib.sources[0] === "manual";
         const picks = pickedTitles.get(Number(browseLib?.id));
+        const removed = removedPickedTitles.get(Number(browseLib?.id));
         const pool = manualOnly
-          ? catalog.filter((title) => picks?.has(title.key))
+          ? catalog.filter((title) => picks?.has(title.key) && !removed?.has(title.key))
           : members
-            ? catalog.filter(({ key }) => members.has(key))
+            ? catalog.filter(
+                ({ key }) => (members.has(key) || picks?.has(key)) && !removed?.has(key),
+              )
             : arrDemoTitle && libraryId === "10"
               ? [arrDemoTitle]
               : catalog;

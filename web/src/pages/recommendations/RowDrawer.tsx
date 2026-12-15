@@ -5,6 +5,7 @@ import { useCollectionLibraries } from "../collections/ContentScope";
 // draft, so the page behind it previews it as you go.
 import {
   Badge,
+  type ContextMenuEntry,
   Button,
   Input,
   Select,
@@ -37,6 +38,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { checkLivePreview } from "./previewRatings";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
@@ -2627,6 +2629,30 @@ export function RowDrawer({
     const body = bodyStart.current?.closest<HTMLElement>(".row-drawer-scroll");
     if (body) body.scrollTop = 0;
   }, [state?.kind, picking, row?.id, tab]);
+  const removeActionLabel =
+    removeLabel ??
+    (ctx.editingFor
+      ? row?.placement.mode === "hide"
+        ? t("Show again")
+        : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
+      : t("Remove from {page}", { page: ctx.pageName }));
+  const splitActionLabel = t("Split into {count} rows", {
+    count: formatNumber(splitCount ?? fanOut.length),
+  });
+  const splitAction =
+    !adding && !viewerOnly && row?.scope.perLibrary && fanOut.length > 1 ? onSplit : undefined;
+  const footerActions: ContextMenuEntry[] = [];
+  if (onRemove) {
+    footerActions.push({
+      key: "remove",
+      label: removeActionLabel,
+      danger: true,
+      onSelect: onRemove,
+    });
+  }
+  if (splitAction) {
+    footerActions.push({ key: "split", label: splitActionLabel, onSelect: splitAction });
+  }
   return (
     <Drawer
       onExitComplete={onExitComplete}
@@ -2670,24 +2696,34 @@ export function RowDrawer({
             </div>
           </div>
         ) : (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full items-center justify-between gap-2 sm:flex-wrap">
+            <div className="flex items-center gap-2 sm:flex-wrap">
               {onRemove ? (
-                <Button variant="ghost" className="text-destructive" onClick={onRemove}>
-                  {removeLabel ??
-                    (ctx.editingFor
-                      ? row?.placement.mode === "hide"
-                        ? t("Show again")
-                        : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
-                      : t("Remove from {page}", { page: ctx.pageName }))}
+                <Button
+                  variant="ghost"
+                  className="hidden text-destructive sm:inline-flex"
+                  onClick={onRemove}
+                >
+                  {removeActionLabel}
                 </Button>
               ) : null}
-              {!adding && !viewerOnly && row?.scope.perLibrary && fanOut.length > 1 && onSplit ? (
-                <Button variant="outline" size="sm" onClick={onSplit}>
-                  {t("Split into {count} rows", {
-                    count: formatNumber(splitCount ?? fanOut.length),
-                  })}
+              {splitAction ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="hidden sm:inline-flex"
+                  onClick={splitAction}
+                >
+                  {splitActionLabel}
                 </Button>
+              ) : null}
+              {footerActions.length ? (
+                <ActionMenu
+                  variant="outline"
+                  className="size-8 sm:hidden"
+                  items={footerActions}
+                  scrollable
+                />
               ) : null}
             </div>
             {row ? (

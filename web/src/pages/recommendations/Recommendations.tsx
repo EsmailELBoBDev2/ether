@@ -12,6 +12,7 @@ import {
   Button,
   Checkbox,
   type ContextMenuEntry,
+  type ContextMenuItem,
   EmptyState,
   Input,
   Popover,
@@ -2459,11 +2460,11 @@ function PageEditor({
   const toggleSelecting = () => (selecting ? exitSelecting() : setSelecting(true));
   const previewLabel = at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview");
   const toolbarOverflow: ContextMenuEntry[] = [
-    ...(rowIds.length && !selecting
+    ...(rowIds.length
       ? [
           {
             key: "select",
-            label: t("Select"),
+            label: selecting ? t("Done") : t("Select"),
             icon: CheckSquare,
             disabled: saving,
             onSelect: toggleSelecting,
@@ -2576,13 +2577,24 @@ function PageEditor({
             <Button
               variant="outline"
               size="sm"
-              className="h-8 shrink-0 gap-1.5 px-1.5"
+              className={cn(
+                "h-8 shrink-0 gap-1.5 px-1.5",
+                at && "max-sm:border-primary max-sm:bg-primary-subtle max-sm:text-primary",
+              )}
               aria-label={previewLabel}
               onClick={() => setPreviewOpen(!previewOpen)}
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
             >
-              <Eye size={13} /> <span className="hidden sm:inline">{previewLabel}</span>
+              <span className="inline-flex sm:hidden">
+                {previewing ? (
+                  <Spinner size={13} label={t("Building the page")} />
+                ) : (
+                  <Eye size={13} />
+                )}
+              </span>
+              <Eye size={13} className="hidden sm:block" />
+              <span className="hidden sm:inline">{previewLabel}</span>
               <span className="sm:hidden">{t("Preview")}</span>
               <ChevronDown size={13} className="hidden sm:block" />
             </Button>
@@ -3224,6 +3236,26 @@ function PageEditor({
           ? (() => {
               const bulkDisabled = saving || selectedIds.length === 0;
               const removableCount = removableRows(editingFor).length;
+              const hideLabel =
+                editingFor != null && editingViewer
+                  ? t("Hide for {viewer}", { viewer: viewerName(editingViewer) })
+                  : t("Hide");
+              const removeLabel =
+                editingFor != null && removableCount < selectedIds.length
+                  ? t("Remove {count}", { count: formatNumber(removableCount) })
+                  : t("Remove");
+              const allowRepeats: ContextMenuItem = {
+                key: "keep",
+                label: t("Allow repeats"),
+                disabled: bulkDisabled,
+                onSelect: () => patchSelectedRows("keep"),
+              };
+              const skipRepeats: ContextMenuItem = {
+                key: "skip",
+                label: t("Skip them"),
+                disabled: bulkDisabled,
+                onSelect: () => patchSelectedRows("skip"),
+              };
               const bulkCountLabel =
                 selectedIds.length === 0
                   ? t("Select rows")
@@ -3239,8 +3271,9 @@ function PageEditor({
                   countLabel={bulkCountLabel}
                   busy={saving}
                   label={t("Row actions")}
+                  className="max-md:flex-nowrap"
                   leading={
-                    <label className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-fg hover:bg-bg-subtle">
+                    <label className="hidden cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-fg hover:bg-bg-subtle md:flex">
                       <Checkbox
                         checked={allChecked}
                         disabled={saving || rowIds.length === 0}
@@ -3255,9 +3288,53 @@ function PageEditor({
                   }
                   onClear={exitSelecting}
                 >
+                  <ActionMenu
+                    className="size-8 shrink-0 md:hidden"
+                    label={t("Row actions")}
+                    disabled={saving}
+                    scrollable
+                    items={[
+                      {
+                        key: "all",
+                        label: allChecked ? t("Select none") : t("Select all"),
+                        icon: CheckSquare,
+                        disabled: rowIds.length === 0,
+                        onSelect: toggleAllRows,
+                      },
+                      {
+                        key: "show",
+                        label: t("Show"),
+                        icon: Eye,
+                        disabled: bulkDisabled,
+                        onSelect: () => patchSelectedRows("show"),
+                      },
+                      {
+                        key: "hide",
+                        label: hideLabel,
+                        icon: EyeOff,
+                        disabled: bulkDisabled,
+                        onSelect: () => patchSelectedRows("hide"),
+                      },
+                      { key: "repeat-divider", separator: true },
+                      allowRepeats,
+                      skipRepeats,
+                      ...(removableCount > 0
+                        ? [
+                            {
+                              key: "remove",
+                              label: removeLabel,
+                              icon: Trash2,
+                              danger: true,
+                              onSelect: deleteSelectedRows,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="hidden md:inline-flex"
                     disabled={bulkDisabled}
                     onClick={() => patchSelectedRows("show")}
                   >
@@ -3266,33 +3343,19 @@ function PageEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="hidden md:inline-flex"
                     disabled={bulkDisabled}
                     onClick={() => patchSelectedRows("hide")}
                   >
-                    <EyeOff size={14} />{" "}
-                    {editingFor != null && editingViewer
-                      ? t("Hide for {viewer}", { viewer: viewerName(editingViewer) })
-                      : t("Hide")}
+                    <EyeOff size={14} /> {hideLabel}
                   </Button>
                   <ActionMenu
                     variant="ghost"
                     size="sm"
                     scrollable
                     disabled={bulkDisabled}
-                    items={[
-                      {
-                        key: "keep",
-                        label: t("Allow repeats"),
-                        disabled: bulkDisabled,
-                        onSelect: () => patchSelectedRows("keep"),
-                      },
-                      {
-                        key: "skip",
-                        label: t("Skip them"),
-                        disabled: bulkDisabled,
-                        onSelect: () => patchSelectedRows("skip"),
-                      },
-                    ]}
+                    className="hidden md:inline-flex"
+                    items={[allowRepeats, skipRepeats]}
                   >
                     <Repeat size={14} /> {t("Titles other rows show")} <ChevronDown size={13} />
                   </ActionMenu>
@@ -3300,14 +3363,11 @@ function PageEditor({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="text-danger"
+                      className="hidden text-danger md:inline-flex"
                       disabled={saving}
                       onClick={deleteSelectedRows}
                     >
-                      <Trash2 size={14} />{" "}
-                      {editingFor != null && removableCount < selectedIds.length
-                        ? t("Remove {count}", { count: formatNumber(removableCount) })
-                        : t("Remove")}
+                      <Trash2 size={14} /> {removeLabel}
                     </Button>
                   ) : null}
                 </BulkBar>

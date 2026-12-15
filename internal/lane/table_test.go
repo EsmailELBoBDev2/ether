@@ -21,7 +21,7 @@ download              yes           yes              yes  no            no
 list-read             yes           when-live        yes  no            no
 shared-list-read      no            no               no   when-budgeted when-budgeted
 list-warm             when-playback-tag when-detail when-playback-tag no no
-wait                  waits         yields           waits yields       yields
+wait                  waits         yields           waits-keep-yields yields yields
 on-demand             unless-no-streams when-stream-grant unless-no-streams when-stream-grant when-stream-grant
 play-hints            when-explicit no               no   no            no
 search-hints          when-hint-tag when-hint-tag    when-hint-tag when-hint-tag when-hint-tag
@@ -29,7 +29,7 @@ season-packs          yes           no               yes  no            no
 share                 share-by-tag  share-by-tag     share-by-tag share-by-tag share-by-tag
 grab-share            share-by-tag  share-by-tag     share-by-tag share-by-tag share-by-tag
 ceiling               no            yes              no   yes           yes
-pace                  waits         yields           waits yields       yields
+pace                  waits         yields           waits-keep-yields yields yields
 live-search           unless-cached unless-cached    unless-cached unless-cached unless-cached
 rescue                unless-cached no               unless-cached no            no
 grab                  yes           when-granted     yes  when-granted  when-granted
@@ -130,6 +130,56 @@ func TestPinnedCells(t *testing.T) {
 			}
 			if Lookup(Play, a, c) == Yields {
 				t.Errorf("play yields at %s %s", a, c)
+			}
+		}
+	}
+}
+
+// TestKeepMarkCells pins the two keep marks: a keep add is the ask lane
+// with ask's add cells, and yields where ask waits until a Play joins it;
+// kept-background work is background-kept and adds nothing anywhere.
+func TestKeepMarkCells(t *testing.T) {
+	for p := range numPurposes {
+		keep := FromMarks(MarkKeepAdd, p)
+		joined := FromMarks(MarkKeepAdd|MarkExplicitPlay, p)
+		kept := FromMarks(MarkKeptBackground, p)
+		keptJoined := FromMarks(MarkKeptBackground|MarkExplicitPlay|MarkKeepAdd, p)
+		background := p == PurposeFeed || p == PurposeAvailability
+		switch {
+		case background && keep.Lane != Background, !background && keep.Lane != Ask:
+			t.Errorf("keep add with purpose %s is lane %s", p, keep.Lane)
+		case !background && (joined.Lane != Play || !joined.Marked):
+			t.Errorf("keep add a Play joined, purpose %s, is lane %s marked %v, want a marked play", p, joined.Lane, joined.Marked)
+		case kept.Lane != BackgroundKept || keptJoined.Lane != BackgroundKept:
+			t.Errorf("kept-background with purpose %s is lane %s / %s", p, kept.Lane, keptJoined.Lane)
+		}
+		if background {
+			continue
+		}
+		for _, a := range []Action{Wait, Pace} {
+			if got := Decide(keep, a, AddOnly); got != Yields {
+				t.Errorf("keep add %s with purpose %s: %s, want yields", a, p, got)
+			}
+			if got := Decide(joined, a, AddOnly); got != Waits {
+				t.Errorf("keep add a Play joined, %s with purpose %s: %s, want waits", a, p, got)
+			}
+			plain := FromMarks(0, PurposeConsole)
+			if got := Decide(plain, a, AddOnly); got != Waits {
+				t.Errorf("an owner's ask without the mark, %s: %s, want waits", a, got)
+			}
+		}
+		for c := range numClasses {
+			if got, want := Decide(keep, Add, c), Decide(Read{Lane: Ask, Purpose: p}, Add, c); got != want {
+				t.Errorf("keep add on %s with purpose %s: %s, ask says %s", c, p, got, want)
+			}
+		}
+	}
+	for c := range numClasses {
+		for _, a := range []Action{Add, Download} {
+			for _, r := range []Read{FromMarks(MarkKeptBackground, PurposeOther), FromMarks(MarkKeptBackground|MarkExplicitPlay, PurposePlayback)} {
+				if got := Decide(r.WithLive(true, true), a, c); got != No {
+					t.Errorf("kept-background %s on %s: %s, want no", a, c, got)
+				}
 			}
 		}
 	}

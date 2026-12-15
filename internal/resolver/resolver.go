@@ -1151,6 +1151,11 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if core.AutomaticVersion(ctx) {
 		key += "/automatic-version"
 	}
+	if core.KeepAdd(ctx) && !core.ExplicitPlay(ctx) {
+		// A Keep press yields to anyone playing; a Play must never wait
+		// behind it by joining its flight, nor hand it Play's priority.
+		key += "/keep"
+	}
 	if core.CachedIndexerSearch(ctx) {
 		key += "/cached"
 	} else if core.SpeculativeIndexerWork(ctx) {

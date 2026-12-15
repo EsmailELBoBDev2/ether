@@ -85,7 +85,15 @@ type pacedProvider interface {
 
 func lowPriority(ctx context.Context) bool {
 	previous, _ := core.NextEpisodePreparation(ctx)
-	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx)
+	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) || core.KeptBackground(ctx)
+}
+
+// yieldsToPlay is lowPriority, or a keep add no Play has joined: an owner's
+// Keep press may add, but it queues behind anyone playing on the account
+// rather than beside them. A refusal for it is a wait (ErrBudgetExhausted),
+// never a reason to skip the release.
+func yieldsToPlay(ctx context.Context) bool {
+	return lowPriority(ctx) || core.KeepAdd(ctx) && !core.ExplicitPlay(ctx)
 }
 
 // inheritedAddPermissionKey holds the context of the request that opened a
@@ -107,7 +115,7 @@ func trialAdd(ctx context.Context) (allowed, live, asked bool) {
 		return true, live, asked
 	}
 	_, playing := core.NextEpisodePreparation(ctx)
-	if playing == nil || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) {
+	if playing == nil || core.KeptBackground(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) {
 		return false, live, asked
 	}
 	live = playing()
@@ -122,14 +130,14 @@ func (p *accountPacer) clock() time.Time {
 }
 
 func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), error) {
-	// The lane is read before p.mu is taken and before lowPriority, and the
+	// The lane is read before p.mu is taken and before yieldsToPlay, and the
 	// shadow reports after p.mu is released: a Play promoting a warm-up while
 	// this call waits for the lock shows as a difference without the
 	// promoted mark.
 	read, background := laneOf(ctx), false
 	defer func() { shadowWait(lane.SiteReserve, read, kindClass(p.kind), background) }()
 	p.mu.Lock()
-	background = lowPriority(ctx)
+	background = yieldsToPlay(ctx)
 	if background {
 		defer p.mu.Unlock()
 		if err := ctx.Err(); err != nil {
@@ -370,7 +378,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 		return value, err
 	}
 	cause := fmt.Errorf("%w: %w", p.throttleErrorAt(p.retryAt()), err)
-	if lowPriority(ctx) {
+	if yieldsToPlay(ctx) {
 		cause = fmt.Errorf("%w: %w", cause, core.ErrBudgetExhausted)
 	}
 	return zero, cause

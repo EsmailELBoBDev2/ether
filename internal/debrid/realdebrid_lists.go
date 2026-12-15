@@ -47,6 +47,7 @@ type rdList struct {
 
 // rdRead is a list read in flight.
 type rdRead struct {
+	cancelKeep context.CancelFunc
 	done       chan struct{}
 	err        error
 	reported   bool              // a caller has already returned err
@@ -242,7 +243,7 @@ func (c *rdLists) await(ctx context.Context, f *rdRead) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if f.dropped || f.err != nil && f.background && !lowPriority(ctx) {
+	if f.dropped || f.err != nil && f.background && !yieldsToPlay(ctx) {
 		return nil
 	}
 	if err := f.err; err != nil {
@@ -257,16 +258,30 @@ func (c *rdLists) await(ctx context.Context, f *rdRead) error {
 
 // read joins the read of l in flight or starts one. c.mu is held.
 func (c *rdLists) read(ctx context.Context, clock func() time.Time, now time.Time, l *rdList, load func(context.Context) (rdList, error)) *rdRead {
-	if l.flight != nil {
-		return l.flight
+	if active := l.flight; active != nil {
+		if active.cancelKeep == nil || yieldsToPlay(ctx) {
+			return active
+		}
+		// Foreground work starts its own read. The old result must never
+		// replace a newer listing, even if the transport ignores cancellation.
+		active.cancelKeep()
 	}
-	f := &rdRead{done: make(chan struct{}), background: lowPriority(ctx)}
+	f := &rdRead{done: make(chan struct{}), background: yieldsToPlay(ctx)}
 	l.flight = f
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerOpTimeout)
+	if f.background && (core.KeepAdd(ctx) || core.KeptBackground(ctx)) {
+		f.cancelKeep = cancel
+	}
 	go func() {
 		defer cancel()
 		got, err := load(ctx)
 		c.mu.Lock()
+		if l.flight != f {
+			f.err = core.ErrBudgetExhausted
+			c.mu.Unlock()
+			close(f.done)
+			return
+		}
 		l.flight = nil
 		switch {
 		case errors.Is(err, errRDListBudget):

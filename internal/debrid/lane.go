@@ -53,9 +53,9 @@ func fullListRead(ctx context.Context, site lane.Site) bool {
 	return listReadAllowed(ctx, site)
 }
 
-// yields is lowPriority at a site that decides whether a caller waits.
+// yields is yieldsToPlay at a site that decides whether a caller waits.
 func yields(ctx context.Context, site lane.Site, c lane.Class) bool {
-	low := lowPriority(ctx)
+	low := yieldsToPlay(ctx)
 	shadowWait(site, laneOf(ctx), c, low)
 	return low
 }

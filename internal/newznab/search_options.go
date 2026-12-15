@@ -724,7 +724,7 @@ func (m *Manager) searchClientCoalescedWith(ctx context.Context, cl *Client, req
 func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core.Release), run func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 	fg := key + "|fg"
 	key = fg
-	background := backgroundSearch(ctx)
+	background := backgroundFlight(ctx)
 	if background {
 		key += "|bg"
 	}

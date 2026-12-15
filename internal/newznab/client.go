@@ -2914,7 +2914,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		// A foreground caller can retry after a background grab loses
 		// admission or runs out of its reduced grab share.
 		if !leader && f.background {
-			foreground := !backgroundSearch(ctx)
+			foreground := !backgroundFlight(ctx)
 			backgroundRefused := foreground && (errors.Is(f.err, core.ErrBudgetExhausted) || errors.Is(f.err, core.ErrIndexerHostBusy))
 			grabAllowed := (foreground || core.SpeculativeGrabsAllowed(ctx)) && errors.Is(f.err, core.ErrForegroundOnly)
 			if backgroundRefused || grabAllowed {
@@ -2984,7 +2984,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 	c.nzbFlightMu.Lock()
 	defer c.nzbFlightMu.Unlock()
 	if f, ok := c.nzbFlights[id]; ok {
-		if !f.background || backgroundSearch(ctx) || f.sent.Load() {
+		if !f.background || backgroundFlight(ctx) || f.sent.Load() {
 			f.keep = f.keep || isPluginNZB(ctx)
 			f.waiters++
 			f.readers++
@@ -3004,7 +3004,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		c.nzbFlights = map[string]*nzbFlight{}
 	}
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
-	f := &nzbFlight{done: make(chan struct{}), background: backgroundSearch(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
+	f := &nzbFlight{done: make(chan struct{}), background: backgroundFlight(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
 	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
 	go func() {

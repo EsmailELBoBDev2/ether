@@ -444,3 +444,9 @@ func (c *Client) searchPaused(ctx context.Context) error {
 	}
 	return nil
 }
+
+// backgroundFlight separates requests queued behind Play without changing
+// the breaker used for an owner request.
+func backgroundFlight(ctx context.Context) bool {
+	return backgroundSearch(ctx) || core.KeptBackground(ctx) || core.KeepAdd(ctx) && !core.ExplicitPlay(ctx)
+}

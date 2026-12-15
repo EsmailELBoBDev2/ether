@@ -853,6 +853,7 @@ func (c *listCache) known(now time.Time, hash string) string {
 
 // listFlight publishes one shared refresh without holding mu during I/O.
 type listFlight struct {
+	cancelKeep context.CancelFunc
 	done       chan struct{}
 	background bool
 	err        error
@@ -865,16 +866,30 @@ type listFlight struct {
 // refreshes retain admission policy but outlive a speculative caller's cancel,
 // so foreground duplicate recovery can use the same account listing.
 func (c *listCache) shared(ctx context.Context, now time.Time, load func(context.Context) (map[string]string, error)) *listFlight {
-	if c.flight != nil {
-		return c.flight
+	if active := c.flight; active != nil {
+		if active.cancelKeep == nil || yieldsToPlay(ctx) {
+			return active
+		}
+		// Foreground work starts its own read. The old result must never
+		// replace a newer listing, even if the transport ignores cancellation.
+		active.cancelKeep()
 	}
-	f := &listFlight{done: make(chan struct{}), background: lowPriority(ctx)}
+	f := &listFlight{done: make(chan struct{}), background: yieldsToPlay(ctx)}
 	c.flight = f
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerOpTimeout)
+	if f.background && (core.KeepAdd(ctx) || core.KeptBackground(ctx)) {
+		f.cancelKeep = cancel
+	}
 	go func() {
 		defer cancel()
 		m, err := load(ctx)
 		c.mu.Lock()
+		if c.flight != f {
+			f.err = core.ErrBudgetExhausted
+			c.mu.Unlock()
+			close(f.done)
+			return
+		}
 		defer c.mu.Unlock()
 		if err == nil {
 			if m == nil {
@@ -940,6 +955,9 @@ func (c *listCache) reuse(ctx context.Context, now time.Time, hash string) (stri
 	}
 	c.mu.Lock()
 	f := c.flight
+	if f != nil && f.cancelKeep != nil && !yieldsToPlay(ctx) {
+		f = nil
+	}
 	c.mu.Unlock()
 	if f != nil {
 		select {
@@ -978,7 +996,7 @@ func (c *listCache) find(ctx context.Context, now time.Time, hash string, load f
 		if f.err != nil {
 			// A foreground lookup that joined a low-priority background warm
 			// retries once at its own priority when that warm yields or fails.
-			if attempt == 0 && f.background && !lowPriority(ctx) {
+			if attempt == 0 && f.background && !yieldsToPlay(ctx) {
 				continue
 			}
 			return "", f.err

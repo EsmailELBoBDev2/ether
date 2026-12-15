@@ -16,6 +16,8 @@ func TestRecoveredOriginalFencesOldByteCoordinates(t *testing.T) {
 	old := mkv("A", 100_000, time.Minute)
 	best := mkv("C", 190_000, time.Minute)
 	h := newHarness(t, []*fakeRelease{old, mkv("B", 130_000, time.Minute), best}, []string{"A", "B", "C"})
+	engine := &ownedTestEngine{Engine: h.engine, hookRelease: "A"}
+	h.m.deps.Engine = engine
 	for j := range h.resolver.candidates {
 		h.resolver.candidates[j].Protocol = core.ProtocolTorrent
 	}
@@ -46,6 +48,17 @@ func TestRecoveredOriginalFencesOldByteCoordinates(t *testing.T) {
 	if w := serve(before, func() { notified = true }); w.Code != http.StatusConflict || !notified {
 		t.Fatalf("loss response = %d, notified = %t", w.Code, notified)
 	}
+	session := h.m.lookup(ps.ID)
+	previous := session.current()
+	if !previous.acquire() || !previous.acquire() {
+		t.Fatal("old generation did not accept overlapping readers")
+	}
+	readers := 2
+	defer func() {
+		for range readers {
+			previous.release()
+		}
+	}()
 	next, at, err := h.m.ReplaceLostOriginal(t.Context(), ps.ID, before, 23*time.Second, false, func(candidate *core.PlaySession) float64 {
 		if candidate.Resolution.Release.ID == "C" {
 			return 1
@@ -59,6 +72,25 @@ func TestRecoveredOriginalFencesOldByteCoordinates(t *testing.T) {
 		t.Fatalf("old revision read replacement bytes: status %d", w.Code)
 	}
 	newRevision := core.SourceRevision(next)
+	published, ok := h.m.Session(ps.ID)
+	if !ok || published.OriginalRevision != newRevision || published.UserID != ps.UserID || published.ClientID != ps.ClientID || published.Failovers != 1 {
+		t.Fatalf("replacement publication changed session ownership or lost its revision: %+v", published)
+	}
+	if current, err := h.m.failoverWith(t.Context(), session, previous, at, failoverOpts{}); err != nil || current != session.current() {
+		t.Fatalf("late failure on the old generation: generation=%p, error=%v", current, err)
+	}
+	if previous.acquire() {
+		previous.release()
+		t.Fatal("retired generation accepted a new reader")
+	}
+	previous.release()
+	readers--
+	if engine.closes.Load() != 0 {
+		t.Fatal("old source closed before the last reader finished")
+	}
+	previous.release()
+	readers--
+	waitFor(t, func() bool { return engine.closes.Load() == 1 })
 	if w := serve(newRevision, nil); w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), expected("C", offset, 16)) {
 		t.Fatalf("new revision response = %d %q", w.Code, w.Body.Bytes())
 	}

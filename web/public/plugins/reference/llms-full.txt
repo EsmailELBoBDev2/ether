@@ -6700,6 +6700,12 @@ const (
 )
 ``````
 
+## Source: internal/plugins/action_jobs.go#pluginUpdateJobCode
+
+``````
+const pluginUpdateJobCode = "stopped_for_plugin_update"
+``````
+
 ## Source: internal/plugins/action_jobs.go#ActionJobStatus.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -6718,6 +6724,7 @@ const (
 | `finished` | `time.Time` | may be omitted (see validation for conditions) |  |
 | `totalLimitMs` | `int64` | emitted (validation may require a value) |  |
 | `attemptLimit` | `int` | emitted (validation may require a value) |  |
+| `resumesAfterUpdate` | `bool` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: internal/plugins/action_jobs.go#ActionJobStatus
@@ -6726,20 +6733,22 @@ const (
 // ActionJobStatus is a bounded, in-memory snapshot. Checkpoints belong in plugin
 // KV when they must survive a server restart; tokens are only passed between calls.
 type ActionJobStatus struct {
-	Path         string        `json:"path"`
-	Label        string        `json:"label,omitempty"`
-	Kind         string        `json:"kind,omitempty"`
-	Code         string        `json:"code,omitempty"`
-	State        string        `json:"state"` // queued, running, done, canceled, error
-	Progress     string        `json:"progress,omitempty"`
-	Outcome      string        `json:"outcome,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Failure      *RouteFailure `json:"failure,omitempty"`
-	Attempts     int           `json:"attempts"`
-	Started      time.Time     `json:"started"`
-	Finished     time.Time     `json:"finished,omitzero"`
-	TotalLimitMS int64         `json:"totalLimitMs"`
-	AttemptLimit int           `json:"attemptLimit"`
+	Path               string        `json:"path"`
+	Label              string        `json:"label,omitempty"`
+	Kind               string        `json:"kind,omitempty"`
+	Code               string        `json:"code,omitempty"`
+	State              string        `json:"state"` // queued, running, done, canceled, error
+	Progress           string        `json:"progress,omitempty"`
+	Outcome            string        `json:"outcome,omitempty"`
+	Error              string        `json:"error,omitempty"`
+	Failure            *RouteFailure `json:"failure,omitempty"`
+	Attempts           int           `json:"attempts"`
+	Started            time.Time     `json:"started"`
+	Finished           time.Time     `json:"finished,omitzero"`
+	TotalLimitMS       int64         `json:"totalLimitMs"`
+	AttemptLimit       int           `json:"attemptLimit"`
+	ResumesAfterUpdate bool          `json:"resumesAfterUpdate,omitempty"`
+	scheduleCall       string
 }
 ``````
 
@@ -6776,6 +6785,9 @@ func (j *actionJob) snapshot() ActionJobStatus { j.mu.Lock(); defer j.mu.Unlock(
 func (j *actionJob) finish(state, reason string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.status.Code == pluginUpdateJobCode {
+		state, reason = "canceled", ""
+	}
 	j.status.State, j.status.Error = state, reason
 	j.status.Finished = time.Now().UTC()
 }
@@ -6837,6 +6849,9 @@ func (h *HostJobHandle) Finish(state, code, outcome, errMsg string, failure *Rou
 		errMsg = textclip.Bytes(errMsg, 1024)
 	}
 	h.job.mu.Lock()
+	if h.job.status.Code == pluginUpdateJobCode {
+		state, code, outcome, errMsg, failure = "canceled", pluginUpdateJobCode, "", "", nil
+	}
 	h.job.status.State = state
 	h.job.status.Code = code
 	h.job.status.Outcome = outcome
@@ -7009,7 +7024,7 @@ func (m *Manager) UpdateHostJob(pluginID, dedupKey, state, code, outcome, errMsg
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.status.State == "running" {
+	if j.status.State == "running" || j.status.Code == pluginUpdateJobCode {
 		return
 	}
 	j.status.State = state
@@ -7400,7 +7415,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			reason := m.store.redactKnown(context.Background(), pluginID, err.Error())
 			j.finish(state, reason)
 			m.log.Warn("plugins: expand job", "plugin", pluginID, "job", routePath, "err", reason)
-			if state == "error" {
+			if j.snapshot().State == "error" {
 				durMS := max(time.Since(started).Milliseconds(), int64(0))
 				m.emitBusEvent(events.EventPluginJobFailed, pluginID, events.PluginJobFailedPayload{
 					PluginID:   pluginID,
@@ -7520,6 +7535,9 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 	}
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
+	if _, stable := m.RuntimeEpoch(pluginID); !stable {
+		return nil, ErrBusy
+	}
 	if old, ok := m.jobs.Load(key); ok && old.(*actionJob).snapshot().State == "running" {
 		job := old.(*actionJob)
 		foreground := job.interactive.Load() || job.viewDemand.Load()
@@ -7584,6 +7602,14 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 		})
 		m.log.Warn("plugins: resolver job refused", "plugin", pluginID, "job", path, "err", msg)
 		return nil, &core.JobsBusyError{Message: msg}
+	}
+	if old, ok := m.jobs.Load(key); ok {
+		status := old.(*actionJob).snapshot()
+		if status.Code == pluginUpdateJobCode {
+			// Preserve the stopped run when the replacement reuses its dedup key.
+			m.jobs.Store(fmt.Sprintf("%s|history|%d", key, status.Started.UnixNano()), old)
+			m.jobs.Delete(key)
+		}
 	}
 	m.pruneJobHistory(pluginID, key, path)
 	parent, done, admitted := m.deps.Background.Enter(context.Background())
@@ -7679,7 +7705,7 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 			reason := m.store.redactKnown(context.Background(), pluginID, err.Error())
 			j.finish(state, reason)
 			m.log.Warn("plugins: action job", "plugin", pluginID, "job", path, "err", reason)
-			if state == "error" {
+			if j.snapshot().State == "error" {
 				kind := "action"
 				if isResolver {
 					kind = "resolver"
@@ -7865,29 +7891,95 @@ func formatJobHTTPError(status int, body json.RawMessage, redact func(string) st
 
 ``````
 func (m *Manager) cancelActionJobs(id string) {
+	m.stopActionJobs(id, nil)
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.stopActionJobs
+
+``````
+// stopActionJobs cancels this runtime's work. A committed update supplies the
+// replacement record so only schedules still available after the update are retried.
+func (m *Manager) stopActionJobs(id string, replacement *Record) []string {
+	updating := replacement != nil
+	recurring := map[string]bool{}
+	if updating {
+		if replacement.Enabled && replacement.Manifest.Ether != nil && m.mayRunJobs(*replacement) {
+			for _, entry := range replacement.Manifest.Ether.Schedule {
+				if entry.Call != "/ether/feeds" {
+					recurring[entry.Call] = true
+				}
+			}
+		}
+		m.jobsMu.Lock()
+		defer m.jobsMu.Unlock()
+	}
 	var flights []*scheduleFlight
+	var retry []string
+	restarts := map[*actionJob]bool{}
 	m.mu.Lock()
 	for k, f := range m.scheduleInFlight {
 		if id == "" || strings.HasPrefix(k, id+"|") {
 			flights = append(flights, f)
-			delete(m.scheduleInFlight, k)
+			if updating {
+				if recurring[strings.TrimPrefix(k, id+"|")] {
+					retry = append(retry, k)
+				}
+			} else {
+				delete(m.scheduleInFlight, k)
+			}
 		}
 	}
-	for k := range m.scheduleJobs {
+	for k, j := range m.scheduleJobs {
 		if id == "" || strings.HasPrefix(k, id+"|") {
-			delete(m.scheduleJobs, k)
+			if !updating || j.snapshot().State != "running" {
+				delete(m.scheduleJobs, k)
+			} else if recurring[strings.TrimPrefix(k, id+"|")] {
+				retry = append(retry, k)
+				restarts[j] = true
+			}
 		}
 	}
 	m.mu.Unlock()
-	for _, f := range flights {
-		f.cancel()
-	}
 	m.jobs.Range(func(k, v any) bool {
 		if id == "" || strings.HasPrefix(k.(string), id+"|") {
-			v.(*actionJob).cancel()
+			j := v.(*actionJob)
+			if updating {
+				j.mu.Lock()
+				var retryPath string
+				if j.status.Code != frontendPreparationWaitCode &&
+					(j.status.State == "running" || j.status.State == "queued") {
+					j.status.Code = pluginUpdateJobCode
+					if recurring[j.status.Path] {
+						retryPath = j.status.Path
+					}
+					j.status.ResumesAfterUpdate = restarts[j] || retryPath != ""
+				}
+				j.mu.Unlock()
+				if retryPath != "" {
+					retry = append(retry, id+"|"+retryPath)
+				}
+			}
+			j.cancel()
 		}
 		return true
 	})
+	for _, f := range flights {
+		f.cancel()
+	}
+	return retry
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.requeueScheduledJobs
+
+``````
+func (m *Manager) requeueScheduledJobs(keys []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, key := range keys {
+		m.nextRun[key] = time.Time{}
+	}
 }
 ``````
 
@@ -7896,9 +7988,16 @@ func (m *Manager) cancelActionJobs(id string) {
 ``````
 func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.Get(r.Context(), id); err != nil {
+	record, err := m.Get(r.Context(), id)
+	if err != nil {
 		m.fail(w, err)
 		return
+	}
+	names := map[string]string{}
+	if record.Manifest.Ether != nil {
+		for _, entry := range record.Manifest.Ether.Schedule {
+			names[entry.Call] = entry.Name
+		}
 	}
 	jobs := []ActionJobStatus{}
 	resolveLabel := sync.OnceValue(func() func(string) (string, bool) {
@@ -7910,8 +8009,24 @@ func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 			if s.Code == frontendPreparationWaitCode {
 				s.Label = frontend.PluginPreparationLabel(r.Header.Get("Accept-Language"))
 			} else {
-				if strings.HasPrefix(s.Label, "$t:") {
-					s.Label = ResolveTextValue(s.Label, s.Path, resolveLabel())
+				name := names[s.scheduleCall]
+				if name == "" {
+					name = names[s.Path]
+				}
+				if name == "" {
+					name = s.Label
+				}
+				route := strings.TrimPrefix(strings.TrimPrefix(s.Path, "/ether/job/"), "/ether/")
+				fallback := strings.Join(strings.FieldsFunc(route, func(r rune) bool {
+					return r == '-' || r == '_' || r == '/'
+				}), " ")
+				if initial, size := utf8.DecodeRuneInString(fallback); size > 0 {
+					fallback = string(unicode.ToUpper(initial)) + fallback[size:]
+				}
+				if strings.HasPrefix(name, "$t:") {
+					s.Label = ResolveTextValue(name, fallback, resolveLabel())
+				} else {
+					s.Label = ResolveTextValue(name, fallback, nil)
 				}
 				s.Label = truncate(m.store.redactKnown(r.Context(), id, s.Label), jobLabelLimit)
 			}
@@ -8385,6 +8500,7 @@ type HealthDecl struct {
 |---|---|---|---|
 | `every` | `string` | emitted (validation may require a value) |  |
 | `call` | `string` | emitted (validation may require a value) |  |
+| `name` | `string` | may be omitted (see validation for conditions) | optional display name or $t: key |
 
 
 ## Source: internal/plugins/contract.go#ScheduleEntry
@@ -8394,6 +8510,7 @@ type HealthDecl struct {
 type ScheduleEntry struct {
 	Every string `json:"every"`
 	Call  string `json:"call"`
+	Name  string `json:"name,omitempty"` // optional display name or $t: key
 }
 ``````
 
@@ -11634,8 +11751,9 @@ var (
 	ErrUnsupportedBody = errors.New("plugins: request body cannot be delivered to the plugin")
 	ErrJobsBusy        = core.ErrJobsBusy
 
-	ErrDigestMismatch = errors.New("plugins: artifact digest does not match")
-	ErrRevoked        = errors.New("plugins: plugin was revoked")
+	ErrDigestMismatch           = errors.New("plugins: artifact digest does not match")
+	ErrCatalogueVersionNotFound = errors.New("catalogue: version not found")
+	ErrRevoked                  = errors.New("plugins: plugin was revoked")
 )
 ``````
 
@@ -13207,6 +13325,9 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	if m.scheduleInFlight[key] == flight {
 		delete(m.scheduleInFlight, key)
 		if started != nil {
+			started.mu.Lock()
+			started.status.scheduleCall = callPath
+			started.mu.Unlock()
 			if m.scheduleJobs == nil {
 				m.scheduleJobs = map[string]*actionJob{}
 			}
@@ -13226,7 +13347,7 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	switch {
 	case err != nil && ctx.Err() == nil:
 		jobErr = m.store.redactKnown(context.Background(), pluginID, err.Error())
-	case startErr != nil:
+	case startErr != nil && ctx.Err() == nil && !errors.Is(startErr, ErrBusy):
 		jobErr = m.store.redactKnown(context.Background(), pluginID, startErr.Error())
 	case err == nil && resp.Status >= 400:
 		redact := func(s string) string {
@@ -13411,7 +13532,7 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 				m.mu.Unlock()
 				return
 			}
-			if m.scheduleBusyLocked(r.ID, job.Call) {
+			if m.runtimeReplacing[r.ID] || m.scheduleBusyLocked(r.ID, job.Call) {
 				m.mu.Unlock()
 				continue
 			}
@@ -43385,7 +43506,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.runtime.limits.poolSize` | `integer` | false | {"default":2,"description":"Hosted WASM instance pool size; default 2, clamped to the owner ceiling (default 4, raisable up to 16). With poolSize \u003e= 3 at least one instance is reserved exclusively for playback resolves and background jobs hold at most poolSize - 2; with poolSize == 2 background jobs and frontend adapters share at most one instance so resolves and health checks keep one free.","minimum":0} |
 | `ether.runtime.limits.unitBudget` | `integer` | false | {"default":1152921504606847000,"minimum":0} |
 | `ether.runtime.module` | `string` | false | {"description":"WASM file. Hosted only."} |
-| `ether.schedule` | `any` | false | {"anyOf":[{"type":"string"},{"items":{"properties":{"call":{"pattern":"^/","type":"string"},"every":{"description":"Go duration, at least 15m.","type":"string"}},"required":["every","call"],"type":"object"},"type":"array"}]} |
+| `ether.schedule` | `any` | false | {"anyOf":[{"type":"string"},{"items":{"properties":{"call":{"pattern":"^/","type":"string"},"every":{"description":"Go duration, at least 15m.","type":"string"},"name":{"description":"Optional display name or $t: key.","type":"string"}},"required":["every","call"],"type":"object"},"type":"array"}]} |
 | `ether.search` | `object` | false | {"additionalProperties":false,"description":"Global search participation. The default is enabled.","oneOf":[{"required":["global"]},{"required":["globalSetting"]}]} |
 | `ether.search.global` | `boolean` | false | {"description":"Include the plugin catalogue in global search."} |
 | `ether.search.globalSetting` | `string` | false | {"description":"Key of a plugin boolean setting that controls global search participation.","minLength":1} |
@@ -45976,6 +46097,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                   },
                   "every": {
                     "description": "Go duration, at least 15m.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Optional display name or $t: key.",
                     "type": "string"
                   }
                 },
@@ -88248,6 +88373,8 @@ export interface HealthDecl {
 export interface ScheduleEntry {
   every: string;
   call: string;
+  /** Optional display name or $t: key. */
+  name?: string;
 }
 
 export interface ViewerPermissions {

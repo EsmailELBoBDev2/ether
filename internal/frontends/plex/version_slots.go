@@ -287,13 +287,19 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 			}
 		}
-		if streams && !listedChoice {
-			facts := s.withCachedSidecars(ctx, pr.User, t, v.Info, &v.Release)
+		if !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
+			facts := v.Info
+			if streams {
+				facts = s.withCachedSidecars(ctx, pr.User, t, facts, &v.Release)
+			}
 			var active *frontend.PlaySession
 			if id == infoTarget || probedAuto {
 				active = ps
 			}
 			slotSelection := stored
+			if !streams {
+				slotSelection = s.selections.get(pr.User.ID, int64(t.Key))
+			}
 			if active == nil && !slotSelection.audioSet {
 				selector := v.ID
 				if v.Auto && sameRelease {
@@ -302,7 +308,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				slotSelection = languageVersionSelection(slotSelection, facts, selector)
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
-			m.Part[0].Stream = s.metadataStreams(t, streamIK, m.ID, facts, sel, pr, defaultDetail)
+			ik := streamIK
+			if !streams {
+				ik = playIdentityKey{}
+			}
+			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, defaultDetail)
 			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
 		}
 		if id == selected {

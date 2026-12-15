@@ -941,6 +941,20 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 	return info, ps, resumedVersionResult{}, false
 }
 
+// A prepared session may still expose its estimate after playback has
+// published probe facts. Keep its selection and IDs, and upgrade the display
+// only when the validated resume belongs to the same release and file.
+func (s *Server) sessionDisplayInfo(ctx context.Context, pr *Request, t *frontend.Title, ps *frontend.PlaySession) frontend.MediaInfo {
+	if ps.Info.Estimated && ps.Resolution != nil {
+		if info, release, _, ok := s.resumedVersion(ctx, pr, t); ok &&
+			release.ID == ps.Resolution.Release.ID &&
+			release.SelectedFileScope() == ps.Resolution.Release.SelectedFileScope() {
+			return info
+		}
+	}
+	return ps.Info
+}
+
 func (s *Server) mediaInfoWithSource(ctx context.Context, pr *Request, t *frontend.Title) (frontend.MediaInfo, *frontend.PlaySession, bool) {
 	info, ps, _, probed := s.mediaInfoWithResumed(ctx, pr, t)
 	return info, ps, probed
@@ -1027,6 +1041,10 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			info, ps, resumed = active.Info, active, resumedVersionResult{}
 			probedSource = !info.Estimated && len(info.Streams) > 0
 		}
+	}
+	if ps != nil && info.Estimated && !sessionMedia {
+		info = s.sessionDisplayInfo(ctx, pr, t, ps)
+		probedSource = !info.Estimated && len(info.Streams) > 0
 	}
 	if singleDetail && probedSource {
 		pr.detailTracksKnown = true

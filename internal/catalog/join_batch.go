@@ -359,8 +359,14 @@ func writeCredits(ctx context.Context, tx *sql.Tx, titles []core.Title, changed 
 			return err
 		}
 	}
-	for start := 0; start < len(added); start += joinChunk * 8 {
-		part := added[start:min(start+joinChunk*8, len(added))]
+	creditChunk := joinChunk
+	if postgres {
+		// The statement trigger folds credits for a person within this
+		// chunk. PostgreSQL can bind all 8,000 parameters in one insert.
+		creditChunk = 1000
+	}
+	for start := 0; start < len(added); start += creditChunk * 8 {
+		part := added[start:min(start+creditChunk*8, len(added))]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb,provider_id) VALUES `+valueRows(len(part)/8, 8)+` ON CONFLICT DO NOTHING`, part...); err != nil {
 			return err
 		}

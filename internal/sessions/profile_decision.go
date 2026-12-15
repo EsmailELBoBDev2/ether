@@ -1575,6 +1575,20 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 				if err != nil || decision.Kind == core.DecisionDirectPlay || !allowed(decision) {
 					return decision, false, false
 				}
+				if decision.VideoCopy && !decision.StripDolbyVision &&
+					transcode.HasDV81HDR10Base(ps.Info.Video(), caps) &&
+					!profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
+					// The target can accept HDR10 even when its codec conditions
+					// reject intact Dolby Vision. Try the base at the same size.
+					baseRequest := request
+					baseRequest.Caps.DolbyVisionBaseOnly = true
+					baseRequest.Options.DisableDolbyVisionConversion = true
+					base, baseErr := Decide(b.deps.Playback, b.deps.Transcoder, baseRequest)
+					if baseErr == nil && base.VideoCopy && base.StripDolbyVision && allowed(base) &&
+						profileDeliveryAllowed(req.Caps.Profiles, base, ps.Info, candidate.Delivery) {
+						return base, true, true
+					}
+				}
 				if decision.ConvertDolbyVision && !profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
 					request.Options.DisableDolbyVisionConversion = true
 					decision, err = Decide(b.deps.Playback, b.deps.Transcoder, request)

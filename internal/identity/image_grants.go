@@ -459,6 +459,10 @@ func (s *ImageGrantService) Serve(w http.ResponseWriter, r *http.Request, secret
 	}
 	device := core.Device{Language: claims.Language}
 	img := frontend.Image{Kind: claims.Kind, Path: claims.Path, Tag: claims.Tag, Subject: claims.Subject}
+	if claims.ProfileSource != "" {
+		s.serveProfileAvatar(w, r, claims, img)
+		return
+	}
 	if frontend.PlainRowArtwork(r.Context()) {
 		base, rank, _, err := frontend.UnrankArtwork(img)
 		if err != nil {
@@ -515,6 +519,10 @@ func imageETag(img frontend.Image, width, height int, format string, blur bool) 
 }
 
 func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Request, viewer *core.Viewer, device core.Device, item core.RatingKey, channel string, img frontend.Image) {
+	s.writeAuthorizedImage(w, r, viewer, device, item, channel, img, nil)
+}
+
+func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.Request, viewer *core.Viewer, device core.Device, item core.RatingKey, channel string, img frontend.Image, recheck func() bool) {
 	width := grantedImageWidth(r, s.surface)
 	mediaBrowser := s.surface == "jellyfin" || s.surface == "emby"
 	quality := 0
@@ -580,9 +588,9 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 	// artwork descriptors authorize a selection and can resolve to new pixels
 	// after a provider refresh. Collage grants must revalidate because their
 	// selection can become unauthorized when the viewer's policy changes.
-	immutable := (s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
+	immutable := recheck == nil && ((s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
 		!strings.HasPrefix(img.Path, frontend.PluginImagePrefix) && !strings.HasPrefix(img.Path, frontend.PersonalPosterPrefix) && !strings.HasPrefix(img.Path, frontend.LibraryCollagePrefix)) ||
-		strings.HasPrefix(img.Path, frontend.ImmutableArtworkPrefix)
+		strings.HasPrefix(img.Path, frontend.ImmutableArtworkPrefix))
 	var etag string
 	if immutable {
 		etag = imageETag(img, width, height, format+strconv.Itoa(quality), blur)
@@ -655,6 +663,10 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if current, ok := frontend.ViewerAvatarImage(freshViewer); !ok || !frontend.SameImage(current, img) {
+			http.NotFound(w, r)
+			return
+		}
+		if recheck != nil && !recheck() {
 			http.NotFound(w, r)
 			return
 		}

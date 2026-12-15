@@ -37,6 +37,10 @@ type imageClaims struct {
 	Tag      string
 	Subject  string
 	Language string
+	// Profile avatar grants carry the issuing access hash and device so
+	// serving the URL can recheck the same switch eligibility as discovery.
+	ProfileSource string
+	ProfileDevice string
 }
 
 // SetImageKey installs the server image key for stateless grants. An empty key
@@ -119,6 +123,12 @@ func validateImageClaims(c imageClaims) bool {
 	if len(c.Tag) > 256 || len(c.Subject) > 256 || len(c.Language) > 128 {
 		return false
 	}
+	if c.ProfileSource != "" || c.ProfileDevice != "" {
+		if !strings.HasPrefix(c.Path, frontend.ViewerAvatarPrefix) ||
+			len(c.ProfileSource) != sha256.Size*2 || c.ProfileDevice == "" || len(c.ProfileDevice) > 256 {
+			return false
+		}
+	}
 	return true
 }
 
@@ -130,6 +140,12 @@ func encodeImageClaims(c imageClaims) []byte {
 	for _, field := range []string{c.Channel, c.Kind, c.Path, c.Tag, c.Subject, c.Language} {
 		out = binary.AppendUvarint(out, uint64(len(field)))
 		out = append(out, field...)
+	}
+	if c.ProfileSource != "" {
+		for _, field := range []string{c.ProfileSource, c.ProfileDevice} {
+			out = binary.AppendUvarint(out, uint64(len(field)))
+			out = append(out, field...)
+		}
 	}
 	return out
 }
@@ -150,10 +166,13 @@ func decodeImageClaims(plain []byte) (imageClaims, bool) {
 	c.Item = int64(item)
 	pos += n
 
-	fields := []*string{&c.Channel, &c.Kind, &c.Path, &c.Tag, &c.Subject, &c.Language}
-	for _, dst := range fields {
+	fields := []*string{&c.Channel, &c.Kind, &c.Path, &c.Tag, &c.Subject, &c.Language, &c.ProfileSource, &c.ProfileDevice}
+	for i, dst := range fields {
+		if i == 6 && pos == len(plain) {
+			break
+		}
 		length, m := binary.Uvarint(plain[pos:])
-		if m <= 0 || length > 1024 || pos+m+int(length) > len(plain) {
+		if m <= 0 || length > 1024 || pos+m+int(length) > len(plain) || (i >= 6 && length == 0) {
 			return imageClaims{}, false
 		}
 		pos += m

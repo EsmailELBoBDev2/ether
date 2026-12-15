@@ -52,12 +52,21 @@ func (i *instance) profiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	profiles := make([]object, 0, len(alternatives))
+	avatars, _ := i.host.ImageGrants.(frontend.ProfileAvatarIssuer)
+	device := requestDevice(r)
 	for _, alt := range alternatives {
-		profiles = append(profiles, profileWire(alt))
+		wire := profileWire(alt)
+		if avatars != nil {
+			img, secret, err := avatars.IssueProfileAvatar(r.Context(), access, device, alt.ID)
+			if err == nil && secret != "" {
+				wire["avatar"] = avatarWire(img, secret)
+			}
+		}
+		profiles = append(profiles, wire)
 	}
 	activeProfile := profileWire(active)
 	if viewer, _, err := i.viewer(r); err == nil && viewer.ID == active.ID {
-		if avatar := i.viewerAvatar(r, viewer, access, requestDevice(r)); avatar != nil {
+		if avatar := i.viewerAvatar(r, viewer, access, device); avatar != nil {
 			activeProfile["avatar"] = avatar
 		}
 	}

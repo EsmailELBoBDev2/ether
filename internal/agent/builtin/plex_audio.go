@@ -2,7 +2,7 @@ package builtin
 
 import (
 	"context"
-	"fmt"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 )
@@ -53,12 +53,12 @@ func plexBoostDialogTools(d Deps) []tools.Tool {
 				default:
 					return tools.Result{}, tools.Userf("Choose Dialogue boost, Night mode, Both, or Use default.")
 				}
-				target := "Household"
+				target := tools.ProposalDetail{Label: "Viewer", Value: "For everyone"}
 				if id > 0 {
-					target = fmt.Sprintf("Viewer %d", id)
+					target = tools.ProposalDetail{Label: "Viewer ID", Value: strconv.FormatInt(id, 10)}
 				}
-				details := []tools.ProposalDetail{{Label: target, Value: label}}
-				return propose("Change Plex Boost Dialog setting", "Change Plex Boost Dialog setting", details, in, func(ctx context.Context) (tools.Result, error) {
+				details := []tools.ProposalDetail{target, {Label: "Effect", Value: label}}
+				return propose("Change Plex Boost Dialog setting", `Plex "Boost Dialog" switch turns on`, details, in, func(ctx context.Context) (tools.Result, error) {
 					if err := d.SetPlexBoostDialog(ctx, id, mapping); err != nil {
 						return tools.Result{}, err
 					}

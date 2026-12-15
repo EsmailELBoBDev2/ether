@@ -62,30 +62,52 @@ func TestHomeNetworkFacetVisibilityAndRanking(t *testing.T) {
 }
 
 func TestHomeNetworkPresenceFindsNarrowLibraryOutsideFacetWindow(t *testing.T) {
+	const largeFacet = 2000
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	c, err := New(db, nil, config.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var excluded []core.RatingKey
-	for i := 1; i <= networkFacetProbeSize+1; i++ {
+
+	for i := 1; i <= largeFacet+1; i++ {
 		key := core.ShowKey(int64(i))
-		library := 8
-		if i <= networkFacetProbeSize {
-			library = 9
-			excluded = append(excluded, key)
+		rating := 1
+		if i <= largeFacet {
+			rating = 4
 		}
-		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,manual_type,manual_library) VALUES(?,'show','Fixture','Fixture',1,1,100,'show',?)", key, library); err != nil {
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,content_rating_rank) VALUES(?,'show','Fixture','Fixture',1,1,100,?)", key, rating); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO network_index_links(key,scope) VALUES(?,'source:fixture')", key); err != nil {
+			t.Fatal(err)
+		}
+		if i <= largeFacet {
+			key = core.ShowKey(int64(largeFacet + 1 + i))
+			if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,content_rating_rank) VALUES(?,'show','Other fixture','Other fixture',1,1,100,1)", key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO network_index_links(key,scope) VALUES(?,'source:narrow')", key); err != nil {
+			t.Fatal(err)
+		}
 	}
-	filter := core.Filter{Type: core.TypeShow, LocalOnly: true, ManualLibraryID: 8, ExcludeKeys: excluded}
-	proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"}, nil)
-	if want := core.ShowKey(networkFacetProbeSize + 1); err != nil || len(proofs) != 1 || proofs["harbor tv"] != want {
-		t.Fatalf("scoped proofs = %v, want harbor tv=%s, err=%v", proofs, want, err)
+	for _, filter := range []core.Filter{
+		{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y"},
+		{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-PG", CatalogueSources: []string{"fixture"}},
+		{Type: core.TypeShow, LocalOnly: true, CatalogueSources: []string{"narrow"}},
+	} {
+		want := core.ShowKey(largeFacet + 1)
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"}, nil)
+		if err != nil || len(proofs) != 1 || proofs["harbor tv"] != want {
+			t.Fatalf("scoped proofs = %v, want harbor tv=%s, err=%v", proofs, want, err)
+		}
+		titles, err := c.HomeNetworkFacet(ctx, filter, "Harbor TV", 10)
+		if err != nil || len(titles) != 1 || titles[0].Key != want {
+			t.Fatalf("scoped page = %v, want harbor tv=%s, err=%v", titles, want, err)
+		}
 	}
 }

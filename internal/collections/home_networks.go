@@ -166,16 +166,7 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 			}
 		}
 		if len(titles) == 0 {
-			// A narrow library's proof can be outside the ranked windows.
-			proofs, err := s.networkPresence(ctx, u, networks)
-			if err != nil {
-				return core.Collection{}, nil, err
-			}
-			key := n.visibleKey(proofs)
-			if key == 0 {
-				break
-			}
-			titles = []core.Title{{Key: key}}
+			break
 		}
 		slices.SortFunc(titles, func(a, b core.Title) int {
 			return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), b.Released.Compare(a.Released), cmp.Compare(a.Key, b.Key))

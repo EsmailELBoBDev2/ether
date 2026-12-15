@@ -1,67 +1,50 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
-const (
-	networkFacetProbeSize = 128
-	networkScopeProbeSize = 256
-)
-
-// HomeNetworkPresence verifies all configured names and aliases in one
-// statement. Bounded index windows drive the lookup. The visible-library
-// predicates probe membership by key, including when a viewer has no matches.
+// HomeNetworkPresence reads the whole rail in one statement. In the common
+// case it visits only populated studio/library/rating buckets and does one
+// ordered key lookup per bucket. Complex rules are checked against the
+// matching facet's scoped member index and stop at their first visible title.
 func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter, names []string, memo core.HomeNetworkMemo) (map[string]core.RatingKey, error) {
 	if len(filters) == 0 || len(names) == 0 {
 		return nil, nil
 	}
-	dialect := store.DialectOf(c.db)
-	var aliases, facetQueries []string
-	var args, facetArgs []any
+	var aliases, probes []string
+	var args []any
 	for _, name := range names {
 		aliases = append(aliases, "(CAST(? AS TEXT))")
 		args = append(args, name)
-		keys, params := networkFacetKeys(dialect, name, networkFacetProbeSize)
-		facetQueries = append(facetQueries, "SELECT CAST(? AS TEXT) AS alias,key FROM ("+keys+") facet_keys")
-		facetArgs = append(facetArgs, name)
-		facetArgs = append(facetArgs, params...)
 	}
-	args = append(args, facetArgs...)
-	scopes, scopeArgs := networkScopeKeys(filters)
-	args = append(args, scopeArgs...)
-	var predicates []string
-	var gateRevisions []uint64
+	now := c.now().Unix()
+	gateRevisions := make([]uint64, 0, len(filters))
 	for _, filter := range filters {
-		predicate, params, err := c.networkViewerWhere(ctx, filter)
+		p, err := c.networkPlan(ctx, filter, now)
 		if err != nil {
 			return nil, err
 		}
-		predicates = append(predicates, "("+predicate+")")
+		query, params := p.presence("a.alias")
+		probes = append(probes, "("+query+")")
 		args = append(args, params...)
 		gateRevisions = append(gateRevisions, filter.GateRev)
 	}
 	query := "WITH aliases(alias) AS (VALUES " + strings.Join(aliases, ",") +
-		"), candidates AS MATERIALIZED (" + strings.Join(facetQueries, " UNION ALL ")
-	if len(scopes) > 0 {
-		fold := "LOWER(s.studio)"
-		if dialect == store.SQLite {
-			fold = "COALESCE(s.studio_fold,unicode_lower(s.studio))"
-		}
-		query += " UNION ALL SELECT a.alias,m.key FROM (" + strings.Join(scopes, " UNION ALL ") +
-			") m CROSS JOIN catalog_studios s CROSS JOIN aliases a WHERE s.key=m.key AND a.alias=" + fold
-	}
-	query += ") SELECT a.alias,COALESCE((SELECT t.key FROM candidates m CROSS JOIN catalog_titles t WHERE m.alias=a.alias" +
-		" AND t.key=m.key AND (" + strings.Join(predicates, " OR ") + ") LIMIT 1),0) FROM aliases a"
+		") SELECT a.alias,COALESCE(" + strings.Join(probes, ",") + ",0) FROM aliases a"
 	read := func() (map[string]core.RatingKey, error) {
 		rows, err := c.db.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -94,52 +77,199 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 	return memo(string(key[:]), read)
 }
 
-func (c *Catalog) networkViewerWhere(ctx context.Context, filter core.Filter) (string, []any, error) {
+type networkReadPlan struct {
+	scopes []string
+	lo, hi int
+	owned  bool
+	now    int64
+	where  string // nonempty when the indexed bucket alone cannot prove visibility
+	params []any
+}
+
+func networkScopes(f core.Filter) []string {
+	if f.CollectionMembers != 0 {
+		return []string{"collection:" + strconv.FormatInt(f.CollectionMembers, 10)}
+	}
+	if source := arrLibrarySource(f); source != "" {
+		return []string{"arr:" + source}
+	}
+	manual := "manual:" + strconv.FormatInt(int64(f.ManualLibraryID), 10)
+	switch {
+	case hasRestrictedCatalogueSources(f.CatalogueSources):
+		scopes := []string{}
+		for _, source := range f.CatalogueSources {
+			scopes = append(scopes, "source:"+core.CatalogueSourceStorageKey(source))
+		}
+		if slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
+			scopes = append(scopes, "manual-all")
+		} else if f.ManualLibraryID != 0 {
+			scopes = append(scopes, manual)
+		}
+		return scopes
+	case f.ManualLibraryID != 0:
+		return []string{"nonmanual", manual}
+	default:
+		return []string{"global"}
+	}
+}
+
+func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64) (networkReadPlan, error) {
 	f := c.viewerPaging(ctx, normalizeConsoleFilter(filter))
 	f.CatalogCandidates = false
-	return c.browseWhereForCandidates(f, false, browseAllTiers, c.config(), c.now().Unix(), false, true)
-}
-
-func networkFacetKeys(dialect store.Dialect, name string, limit int) (string, []any) {
-	if dialect == store.SQLite && !store.IsASCII(name) {
-		// Bound the legacy unfolded stream before comparing the spelling.
-		return "SELECT key FROM (SELECT key FROM catalog_studios WHERE studio_fold=? ORDER BY key LIMIT ?)" +
-			" UNION ALL SELECT key FROM (SELECT key,studio FROM catalog_studios WHERE studio_fold IS NULL" +
-			" AND studio GLOB '" + store.SQLiteNonASCIIGlob + "' ORDER BY studio_fold,key LIMIT ?) old_studios" +
-			" WHERE unicode_lower(studio)=?", []any{name, limit, limit, name}
+	p := networkReadPlan{scopes: networkScopes(f), hi: math.MaxInt32, owned: ownedLibrarySource(f), now: now}
+	if f.MaxContentRating != "" {
+		p.lo, p.hi = 1, int(contentrating.EnforceLevelOf(f.MaxContentRating))
 	}
-	return "SELECT key FROM catalog_studios WHERE LOWER(studio)=? ORDER BY key LIMIT ?", []any{name, limit}
+	if f.MinContentRating != "" {
+		level := contentrating.EnforceLevelOf(f.MinContentRating)
+		if level == contentrating.Unrated {
+			p.hi = -1
+		}
+		p.lo = max(p.lo, 1, int(level))
+	}
+
+	// These fields are either part of the bound index dimensions or have
+	// no effect on shows. Leave unfamiliar predicates on the exact path.
+	rest := f
+	rest.Type, rest.LocalOnly = "", false
+	rest.CollectionMembers, rest.CatalogueSources, rest.ManualLibraryID = 0, nil, 0
+	rest.MaxContentRating, rest.MinContentRating, rest.CatalogViewerID, rest.CatalogRuleRevision = "", "", 0, 0
+	rest.HiddenMovieSeq, rest.HiddenEpisodeSeq = 0, 0
+	rest.DigitalDiscovery, rest.DigitalDateEvidence, rest.HomeReleaseOffsetDays = false, false, 0
+	clearGateFields(&rest)
+	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false)
+	passive := policy == nil || policy.Passive()
+	gate, _ := c.showGateSQL("t", f, now)
+	pinned := false
+	if c.playbackPins.Load() != nil {
+		pins := c.pinSnapshot()
+		pinned = len(pins.shows)+len(pins.keys) > 0
+	}
+	arr := arrLibrarySource(f)
+	if filterUnset(rest) && passive && (p.owned || (gate == "" && !pinned)) && arr == "" &&
+		!(f.CollectionMembers != 0 && (hasRestrictedCatalogueSources(f.CatalogueSources) || f.ManualLibraryID != 0)) {
+		return p, nil
+	}
+	var err error
+	p.where, p.params, err = c.browseWhereForCandidates(f, false, browseAllTiers, c.config(), now, false, true)
+	return p, err
 }
 
-// A small custom library can supply a title even when it is outside the
-// leading window of a large network. Each source is read through its key index.
-func networkScopeKeys(filters []core.Filter) ([]string, []any) {
-	var queries []string
+func (p networkReadPlan) dims(table, alias, name string) (string, []any) {
 	var args []any
-	seen := make(map[string][]any)
-	add := func(source string, id any) {
-		if slices.Contains(seen[source], id) {
-			return
-		}
-		seen[source] = append(seen[source], id)
-		queries = append(queries, "SELECT key FROM (SELECT key FROM "+source+" ORDER BY key LIMIT ?) scoped_keys")
-		args = append(args, id, networkScopeProbeSize)
+	for _, scope := range p.scopes {
+		args = append(args, scope)
 	}
-	for _, f := range filters {
-		switch {
-		case f.CollectionMembers != 0:
-			add("collections_members WHERE spec_id=?", f.CollectionMembers)
-		case arrLibrarySource(f) != "":
-			add("arr_downloaded_titles WHERE source_id=? AND kind='show'", arrLibrarySource(f))
+	if alias == "?" {
+		args = append(args, name)
+	}
+	q := table + ".scope IN (" + placeholders(len(p.scopes)) + ") AND " + table + ".studio=" + alias +
+		" AND " + table + ".rating_rank BETWEEN ? AND ?"
+	return q, append(args, p.lo, p.hi)
+}
+
+const networkBucketMatch = "m.scope=b.scope AND m.studio=b.studio AND m.eligible=b.eligible AND m.rating_rank=b.rating_rank"
+
+func (p networkReadPlan) presence(alias string) (string, []any) {
+	if p.where != "" {
+		dims, args := p.dims("m", alias, "")
+		return "SELECT m.key FROM network_index_members m CROSS JOIN catalog_titles t WHERE " +
+			dims + " AND t.key=m.key AND (" + p.where + ") LIMIT 1", append(args, p.params...)
+	}
+	dims, args := p.dims("b", alias, "")
+	dims += " AND b.titles>0"
+	witness := "(SELECT m.key FROM network_index_members m WHERE " + networkBucketMatch
+	if !p.owned {
+		witness += " AND m.released_ts<=?"
+		dims += " AND b.eligible=1"
+		args = append(append([]any{p.now}, args...), p.now)
+	}
+	witness += " ORDER BY m.released_ts,m.key LIMIT 1)"
+	return "SELECT " + witness + " FROM network_index_counts b WHERE " + dims +
+		" AND " + witness + " IS NOT NULL LIMIT 1", args
+}
+
+func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name string, limit int) ([]core.Title, error) {
+	p, err := c.networkPlan(ctx, filter, c.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	name = strings.ToLower(name)
+	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
+	if p.where != "" {
+		dims, args := p.dims("m", "?", name)
+		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM network_index_members m CROSS JOIN catalog_titles t WHERE "+
+			dims+" AND t.key=m.key AND ("+p.where+")"+order, append(append(args, p.params...), limit))
+	}
+	dims, args := p.dims("b", "?", name)
+	query := "SELECT b.scope,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"
+	if !p.owned {
+		query += " AND b.eligible=1"
+	}
+	buckets, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	type bucket struct {
+		scope          string
+		eligible, rank int
+	}
+	var existing []bucket
+	for buckets.Next() {
+		var b bucket
+		if err := buckets.Scan(&b.scope, &b.eligible, &b.rank); err != nil {
+			buckets.Close()
+			return nil, err
 		}
-		if hasRestrictedCatalogueSources(f.CatalogueSources) {
-			for _, source := range f.CatalogueSources {
-				add("libraries_catalogue_members WHERE source_id=?", core.CatalogueSourceStorageKey(source))
+		existing = append(existing, b)
+	}
+	buckets.Close()
+	if err := buckets.Err(); err != nil {
+		return nil, err
+	}
+	var items []core.Title
+	seen := map[core.RatingKey]bool{}
+	for _, b := range existing {
+		q := "SELECT m.key,m.popularity,m.released_ts FROM network_index_members m WHERE m.scope=? AND m.studio=? AND m.eligible=? AND m.rating_rank=?"
+		params := []any{b.scope, name, b.eligible, b.rank}
+		if !p.owned {
+			q += " AND m.released_ts<=?"
+			params = append(params, p.now)
+		}
+		group, err := c.networkTitles(ctx, q+order, append(params, limit))
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range group {
+			if !seen[item.Key] {
+				items = append(items, item)
+				seen[item.Key] = true
 			}
 		}
-		if f.ManualLibraryID != 0 {
-			add("catalog_titles WHERE manual_library=? AND manual_library>0", f.ManualLibraryID)
-		}
 	}
-	return queries, args
+	slices.SortFunc(items, func(a, b core.Title) int {
+		return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), b.Released.Compare(a.Released), cmp.Compare(a.Key, b.Key))
+	})
+	return items[:min(len(items), limit)], nil
+}
+
+func (c *Catalog) networkTitles(ctx context.Context, query string, args []any) ([]core.Title, error) {
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []core.Title
+	for rows.Next() {
+		var title core.Title
+		var released int64
+		if err := rows.Scan(&title.Key, &title.Popularity, &released); err != nil {
+			return nil, err
+		}
+		if released != 0 {
+			title.Released = time.Unix(released, 0)
+		}
+		items = append(items, title)
+	}
+	return items, rows.Err()
 }

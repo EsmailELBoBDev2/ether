@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -79,7 +80,7 @@ type Service struct {
 	opts Options
 
 	mu          sync.Mutex
-	idx         *index
+	idx         atomic.Pointer[index]
 	feeds       [feedCount]feedState
 	legacy      bool
 	diskChecked bool
@@ -123,6 +124,7 @@ type entry = Entry
 
 // Entry describes one anime mapping in the selected provider order. Cached entries are read-only.
 type Entry struct {
+	recordID     int              // links the TMDB and TVDB copies within one merged index
 	Names        []string         `json:"names,omitempty"`
 	EpisodeCount int              `json:"episodeCount,omitempty"`
 	IDs          map[string]int64 `json:"ids"`
@@ -136,6 +138,7 @@ type Entry struct {
 
 type index struct {
 	generation uint64
+	titles     map[animeTitleKey]animeTitle
 	shows      map[int64][]entry  // TMDB tv id
 	movies     map[int64][]entry  // TMDB movie id
 	tvdbShows  map[int64][]entry  // TVDB show id (Season/Offset hold TVDB numbering)
@@ -699,11 +702,14 @@ func buildIndex(fribb, xmlList, aodb []*rawRecord) *index {
 		imdbMovies: map[string][]entry{},
 	}
 
+	var recordID int
 	addRecord := func(rec *rawRecord, allowTMDB, allowTVDB, allowIMDB bool) {
 		if len(rec.ids) == 0 {
 			return
 		}
+		recordID++
 		e := entry{
+			recordID:   recordID,
 			IDs:        rec.ids,
 			Kind:       rec.kind,
 			Season:     rec.tmdb.indexedSeason(),
@@ -883,7 +889,7 @@ func (s *Service) EntriesCached(req core.SearchRequest) ([]Entry, uint64) {
 func (s *Service) cachedIndex() *index {
 	s.mu.Lock()
 	s.loadDiskLocked()
-	idx := s.idx
+	idx := s.idx.Load()
 	s.mu.Unlock()
 	return idx
 }
@@ -1062,53 +1068,4 @@ func fetchAndParse[T any](ctx context.Context, client *http.Client, rawURL strin
 		return zero, err
 	}
 	return out, nil
-}
-
-// TitleIDsCached maps one anime database id (AniList, MyAnimeList, AniDB or
-// Kitsu, as pasted into search) to the catalogue title it belongs to: a TMDB
-// film, a TMDB show, or a TVDB show when TMDB has none. It reads only the
-// in-memory index or the durable disk cache, never the network, and ok is
-// false when the id is unknown or names more than one title.
-func (s *Service) TitleIDsCached(db string, id int64) (ids core.IDs, typ core.MediaType, ok bool) {
-	idx := s.cachedIndex()
-	if idx == nil || id <= 0 {
-		return core.IDs{}, "", false
-	}
-	return idx.titleIDs(db, id)
-}
-
-func (idx *index) titleIDs(db string, id int64) (core.IDs, core.MediaType, bool) {
-	has := func(entries []entry) bool {
-		for _, e := range entries {
-			if e.IDs[db] == id {
-				return true
-			}
-		}
-		return false
-	}
-	var movies, shows, tvdb []int64
-	for key, entries := range idx.movies {
-		if has(entries) {
-			movies = append(movies, key)
-		}
-	}
-	for key, entries := range idx.shows {
-		if has(entries) {
-			shows = append(shows, key)
-		}
-	}
-	for key, entries := range idx.tvdbShows {
-		if has(entries) {
-			tvdb = append(tvdb, key)
-		}
-	}
-	switch {
-	case len(movies) == 1 && len(shows) == 0:
-		return core.IDs{TMDB: movies[0]}, core.TypeMovie, true
-	case len(shows) == 1 && len(movies) == 0:
-		return core.IDs{TMDB: shows[0]}, core.TypeShow, true
-	case len(shows) == 0 && len(movies) == 0 && len(tvdb) == 1:
-		return core.IDs{TVDB: tvdb[0]}, core.TypeShow, true
-	}
-	return core.IDs{}, "", false
 }

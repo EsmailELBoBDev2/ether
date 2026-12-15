@@ -50,12 +50,9 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		}
 	})
 	step()
-	step = a.startupStep("assistant and favorite upgrades")
+	step = a.startupStep("assistant transcript upgrade")
 	if _, err := a.migrateAssistantTranscripts(ctx); err != nil {
 		return fmt.Errorf("assistant transcript upgrade: %w", err)
-	}
-	if err := a.favorites.BackfillRoles(ctx); err != nil {
-		return fmt.Errorf("favorite roles: %w", err)
 	}
 	step()
 	step = a.startupStep("live events and agent")

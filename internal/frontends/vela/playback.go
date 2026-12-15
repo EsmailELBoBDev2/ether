@@ -378,7 +378,12 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) liveTuneProblem(w http.ResponseWriter, r *http.Request, err error) {
-	detail := frontend.DiagnoseLiveTV("tune", err, requestDevice(r).Language, r.Header.Get("Accept-Language"))
+	languages := []string{requestDevice(r).Language, r.Header.Get("Accept-Language")}
+	detail := frontend.DiagnoseLiveTV("tune", err, languages...)
+	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" {
+		problemMessage(w, http.StatusConflict, "source", "channel_unavailable", frontend.LiveTVChannelUnavailableMessage(languages...))
+		return
+	}
 	problemMessage(w, http.StatusServiceUnavailable, "source", detail.Code, detail.Message)
 }
 

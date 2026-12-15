@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -841,6 +842,8 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	var admitted bool
 	var tunedCh Channel
 	var tunedSess *session
+	requestCtx := ctx
+	var switchCtx context.Context
 	log := s.logger().With("session", attemptID, "direct_live", ds.ID, "client", caps.ClientID, "product", caps.Product)
 	log.Info("direct live tune started")
 	defer func() {
@@ -848,8 +851,17 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		if resultErr != nil {
 			detail := Diagnose("tune", resultErr)
 			attrs = append(attrs, detail.LogAttrs()...)
-			if detail.Code == "cancelled" {
+			if errors.Is(requestCtx.Err(), context.Canceled) ||
+				(switchCtx != nil && errors.Is(context.Cause(switchCtx), errDeviceSwitchSuperseded)) ||
+				errors.Is(resultErr, context.Canceled) {
+				resultErr = context.Canceled
 				log.Debug("direct live tune cancelled", attrs...)
+				if tunedSess != nil && caps.GuidePreview {
+					tunedSess.mu.Lock()
+					snap := s.sessionSnapshotLocked(tunedSess, s.clockNow())
+					tunedSess.mu.Unlock()
+					s.observePreviewCancellation(&snap)
+				}
 			} else {
 				log.Info("direct live tune failed", attrs...)
 				if admitted && u != nil && tunedCh.ID != "" && !(tunedSess != nil && errors.Is(resultErr, core.ErrNotFound) && tunedSess.isClosed()) {
@@ -904,6 +916,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		}
 	}
 	ctx, switchTx := s.beginDeviceSwitch(ctx, u.ID, caps, attemptID)
+	switchCtx = ctx
 	defer switchTx.abort()
 	if caps.Remote && s.o.RemoteUploadCap != nil {
 		if limit, fromBudget := s.o.RemoteUploadCap(ctx, attemptID, caps, true, caps.MaxBitrateKbps, 0); fromBudget && limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
@@ -967,14 +980,14 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	ready := false
 	defer func() {
 		if !ready {
-			_ = s.Stop(ctx, ss.info.ID, u)
+			_ = s.stop(ss.info.ID, u, false)
 		}
 	}()
 	s.notifySessionsChanged()
 
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
 		if err := switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }); err != nil {
-			s.Stop(ctx, ss.info.ID, u)
+			s.stop(ss.info.ID, u, false)
 			return SessionInfo{}, err
 		}
 		ss.mu.Lock()
@@ -989,7 +1002,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 
 	err := s.startIPTVSession(ctx, ss, nil)
 	if err != nil {
-		s.Stop(ctx, ss.info.ID, u)
+		s.stop(ss.info.ID, u, false)
 		return SessionInfo{}, err
 	}
 	ss.mu.Lock()

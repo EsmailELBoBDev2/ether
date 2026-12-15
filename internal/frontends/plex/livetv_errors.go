@@ -24,7 +24,7 @@ func (s *Server) writeLiveTuneError(w http.ResponseWriter, r *http.Request, err 
 	if errors.Is(err, frontend.ErrUnauthorized) {
 		status = http.StatusUnauthorized
 	}
-	if detail.UpstreamStatus >= 300 {
+	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" {
 		status = http.StatusConflict
 		detail.Code = "channel_unavailable"
 		detail.Message = frontend.LiveTVChannelUnavailableMessage(language)

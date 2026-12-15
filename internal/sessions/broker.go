@@ -1595,9 +1595,6 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if p.source != nil {
 		failureTitle = &core.Title{Title: p.source.TitleName}
 	}
-	defer func() {
-		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, cmp.Or(failureReason, openErr), opened)
-	}()
 	gateKey := ownerGateKey(v.ID, p.request.Caps.ClientID)
 	if p.live && p.request.Multiview != nil && p.request.Multiview.GroupID != "" {
 		gateKey = tileGateKey(v.ID, p.request.Caps.ClientID, p.request.Multiview.GroupID, p.request.Multiview.Tile)
@@ -1607,6 +1604,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		ctx, done = b.beginGuidePreview(ctx, gateKey)
 		defer done()
 	}
+	defer func() {
+		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, cmp.Or(failureReason, openErr), opened)
+	}()
 	gateCtx, cancelGate := context.WithTimeout(ctx, 10*time.Second)
 	unlock, err := b.gates.Acquire(gateCtx, gateKey)
 	cancelGate()

@@ -271,6 +271,18 @@ func (s *Store) Add(ctx context.Context, k Keep, r Reason) (Keep, error) {
 	if k.Scope == "" {
 		k.Scope = ScopeTitle
 	}
+	switch kind := k.TitleKey.Kind(); k.Scope {
+	case ScopeTitle:
+		if kind != core.KindMovie && kind != core.KindEpisode {
+			return Keep{}, fmt.Errorf("keep: expected a film or episode")
+		}
+	case ScopeShow:
+		if kind != core.KindShow {
+			return Keep{}, fmt.Errorf("keep: expected a show")
+		}
+	default:
+		return Keep{}, fmt.Errorf("keep: invalid scope")
+	}
 	if k.Slot == "" {
 		k.Slot = AutoSlot
 	}
@@ -337,6 +349,15 @@ func (s *Store) RemoveReason(ctx context.Context, id int64, r Reason) (bool, err
 		}
 		if left > 0 {
 			return nil
+		}
+		// Lock the rows the cascade will visit before locking any hold.
+		if store.DialectOf(s.pool) == store.Postgres {
+			if _, err := tx.ExecContext(ctx, `SELECT id FROM keep_jobs WHERE keep_id=? ORDER BY id FOR UPDATE`, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `SELECT title_key FROM keep_bindings WHERE keep_id=? ORDER BY title_key FOR UPDATE`, id); err != nil {
+				return err
+			}
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT hold_id FROM keep_bindings WHERE keep_id=? AND hold_id IS NOT NULL ORDER BY hold_id`, id)
 		if err != nil {
@@ -424,6 +445,9 @@ func (s *Store) Reasons(ctx context.Context, id int64) ([]Reason, error) {
 // still current, and returns k with its new revision. A writer holding an
 // older revision gets ErrStale.
 func (s *Store) Update(ctx context.Context, k Keep) (Keep, error) {
+	if k.Slot == "" {
+		return Keep{}, fmt.Errorf("keep: empty slot")
+	}
 	monitor, targets, err := encodeKeep(k)
 	if err != nil {
 		return Keep{}, err

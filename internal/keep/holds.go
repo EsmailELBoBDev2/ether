@@ -39,6 +39,10 @@ func hasID(key, prefix string) bool {
 // PutHold uses the unscoped content identity. Keep every selection
 // used to add a pack separately from the file each episode plays.
 func (s *Store) PutHold(ctx context.Context, h Hold) (Hold, error) {
+	return s.putHold(ctx, h, 0)
+}
+
+func (s *Store) putHold(ctx context.Context, h Hold, former int64) (Hold, error) {
 	h.ContentKey = strings.TrimSpace(h.ContentKey)
 	switch h.Protocol {
 	case core.ProtocolTorrent:
@@ -56,6 +60,9 @@ func (s *Store) PutHold(ctx context.Context, h Hold) (Hold, error) {
 	}
 	var out Hold
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockContent(ctx, tx, former, h.Protocol, h.ContentKey); err != nil {
+			return err
+		}
 		got, err := scanHold(tx.QueryRowContext(ctx, `INSERT INTO keep_holds(release_id,protocol,content_key,vault_key,name,size,created_at,verified_at) VALUES(?,?,?,?,?,?,?,?)
 ON CONFLICT(protocol,content_key) DO UPDATE SET
  release_id=CASE WHEN excluded.release_id<>'' THEN excluded.release_id ELSE keep_holds.release_id END,
@@ -82,7 +89,10 @@ func (s *Store) RekeyUsenet(ctx context.Context, id int64, key string) (Hold, er
 	}
 	var out Hold
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		h, err := scanHold(tx.QueryRowContext(ctx, `UPDATE keep_holds SET name=name WHERE id=? RETURNING `+holdColumns, id))
+		if err := s.lockRekey(ctx, tx, id, key); err != nil {
+			return err
+		}
+		h, err := s.WithTx(tx).Hold(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -158,14 +168,24 @@ func (s *Store) Publish(ctx context.Context, j Job, h Hold, r Route, b Binding) 
 		if refused != nil && r.Origin != OriginAdded {
 			return refused
 		}
-		if job.ID != 0 && r.Origin == OriginAdded {
-			if err := recordAdd(ctx, tx, job, h, at); err != nil {
+		var former int64
+		if refused == nil {
+			former, err = st.lockChoice(ctx, k.ID, job.TitleKey)
+			if err != nil {
 				return err
 			}
 		}
-		h, err = st.PutHold(ctx, h)
+		release := h.ReleaseID
+		h, err = st.putHold(ctx, h, former)
 		if err != nil {
 			return err
+		}
+		if job.ID != 0 && r.Origin == OriginAdded {
+			// A previous sighting's release ID is not this attempt's ID.
+			h.ReleaseID = release
+			if err := recordAdd(ctx, tx, job, h, at); err != nil {
+				return err
+			}
 		}
 		r.HoldID = h.ID
 		if err = st.PutRoute(ctx, r); err != nil {
@@ -176,7 +196,7 @@ func (s *Store) Publish(ctx context.Context, j Job, h Hold, r Route, b Binding) 
 		}
 		b.KeepID, b.TitleKey, b.HoldID = k.ID, job.TitleKey, h.ID
 		b.KeepRevision, b.Revision = job.KeepRevision, job.BindingRevision
-		err = st.bindLocked(ctx, k, b)
+		err = st.bindLocked(ctx, k, b, former)
 		if errors.Is(err, ErrStale) && r.Origin == OriginAdded {
 			refused = ErrStale
 			return nil
@@ -196,11 +216,24 @@ func (s *Store) Bind(ctx context.Context, b Binding) error {
 		if err != nil {
 			return err
 		}
-		return s.WithTx(tx).bindLocked(ctx, k, b)
+		st := s.WithTx(tx)
+		if b.Revision == 1 && k.Scope == ScopeShow && k.covers(b.TitleKey) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT DO NOTHING`, k.ID, b.TitleKey); err != nil {
+				return err
+			}
+		}
+		former, err := st.lockChoice(ctx, b.KeepID, b.TitleKey)
+		if err != nil {
+			return err
+		}
+		if err = st.lockHolds(ctx, former, b.HoldID); err != nil {
+			return err
+		}
+		return st.bindLocked(ctx, k, b, former)
 	})
 }
 
-func (s *Store) bindLocked(ctx context.Context, k Keep, b Binding) error {
+func (s *Store) bindLocked(ctx context.Context, k Keep, b Binding, former int64) error {
 	if b.HoldID == 0 || b.BoundBy != BoundByAdd && b.BoundBy != BoundByMatch && b.BoundBy != BoundByDelivery {
 		return fmt.Errorf("keep: invalid binding")
 	}
@@ -213,29 +246,15 @@ func (s *Store) bindLocked(ctx context.Context, k Keep, b Binding) error {
 	if !k.covers(b.TitleKey) {
 		return fmt.Errorf("keep: invalid binding title")
 	}
-	if b.Revision == 1 && k.Scope == ScopeShow {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT DO NOTHING`, k.ID, b.TitleKey); err != nil {
-			return err
-		}
-	}
-	return s.replaceChoice(ctx, b)
+	return s.replaceChoice(ctx, b, former)
 }
 
-// The parent lock serializes choice changes while we capture the former hold.
-func (s *Store) replaceChoice(ctx context.Context, b Binding) error {
-	var old sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT hold_id FROM keep_bindings WHERE keep_id=? AND title_key=?`, b.KeepID, b.TitleKey).Scan(&old)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrStale
-	}
-	if err != nil {
+func (s *Store) replaceChoice(ctx context.Context, b Binding, former int64) error {
+	if err := changed(s.db.ExecContext(ctx, `UPDATE keep_bindings SET hold_id=NULLIF(?,0),file_path=?,file_size=?,bound_by=?,bound_at=?,revision=revision+1 WHERE keep_id=? AND title_key=? AND revision=?`, b.HoldID, b.FilePath, b.FileSize, b.BoundBy, ms(b.BoundAt), b.KeepID, b.TitleKey, b.Revision)); err != nil {
 		return err
 	}
-	if err = changed(s.db.ExecContext(ctx, `UPDATE keep_bindings SET hold_id=NULLIF(?,0),file_path=?,file_size=?,bound_by=?,bound_at=?,revision=revision+1 WHERE keep_id=? AND title_key=? AND revision=?`, b.HoldID, b.FilePath, b.FileSize, b.BoundBy, ms(b.BoundAt), b.KeepID, b.TitleKey, b.Revision)); err != nil {
-		return err
-	}
-	if old.Valid && old.Int64 != b.HoldID {
-		return removeUnused(ctx, s.db, old.Int64)
+	if former != 0 && former != b.HoldID {
+		return removeUnused(ctx, s.db, former)
 	}
 	return nil
 }
@@ -266,7 +285,15 @@ func (s *Store) Unbind(ctx context.Context, b Binding) error {
 		if k.Revision != b.KeepRevision {
 			return ErrStale
 		}
-		return s.WithTx(tx).replaceChoice(ctx, Binding{KeepID: k.ID, TitleKey: b.TitleKey, Revision: b.Revision})
+		st := s.WithTx(tx)
+		former, err := st.lockChoice(ctx, k.ID, b.TitleKey)
+		if err != nil {
+			return err
+		}
+		if err = st.lockHolds(ctx, former, 0); err != nil {
+			return err
+		}
+		return st.replaceChoice(ctx, Binding{KeepID: k.ID, TitleKey: b.TitleKey, Revision: b.Revision}, former)
 	})
 }
 

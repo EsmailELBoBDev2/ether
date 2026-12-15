@@ -42,7 +42,7 @@ func init() {
 		return sql + projection + memberRows("", "") + ";" +
 			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")
 	}
-	store.Register(component, 1, initial(store.SQLite)+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+sqliteKeywordPresenceTriggers()+ruleFactTriggers(store.SQLite)+presenceTitleTriggers(store.SQLite)+"INSERT INTO network_index_keywords VALUES('anime');")
+	store.Register(component, 1, initial(store.SQLite)+sqliteTitleDirtyTriggers()+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+sqliteKeywordPresenceTriggers()+ruleFactTriggers(store.SQLite)+presenceTitleTriggers(store.SQLite)+"INSERT INTO network_index_keywords VALUES('anime');")
 	store.RegisterDialect(component, 1, store.Postgres,
 		"LOCK TABLE catalog_titles,catalog_studios,catalog_genres,catalog_keywords IN SHARE ROW EXCLUSIVE MODE;"+
 			initial(store.Postgres)+pgPresenceEpoch+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+postgresKeywordPresenceTriggers()+ruleFactTriggers(store.Postgres)+presenceTitleTriggers(store.Postgres)+"INSERT INTO network_index_keywords VALUES('anime');")

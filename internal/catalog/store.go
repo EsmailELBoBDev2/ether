@@ -1270,7 +1270,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			return err
 		}
 		if batchNetwork {
-			if err := networkindex.FinishTitleBatch(ctx, tx, dialect, batchKeys); err != nil {
+			if err := networkindex.FinishTitleBatch(ctx, tx, dialect, batchKeys, len(fresh) == len(batchKeys)); err != nil {
 				return err
 			}
 		}

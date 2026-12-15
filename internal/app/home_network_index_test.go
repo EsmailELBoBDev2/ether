@@ -325,6 +325,15 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	if got := count(links+" AND score=8", "source:fixture"); got != 4 {
 		t.Fatalf("re-import projected %d updated scores, want 4", got)
 	}
+	if dialect == store.SQLite {
+		beforeNoOp := count(generation)
+		if err := c.UpsertDetailedTitles(ctx, refreshed); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(generation); got != beforeNoOp {
+			t.Fatalf("identical metadata re-import advanced the epoch from %d to %d", beforeNoOp, got)
+		}
+	}
 	replace(nil, true)
 	if got := count(links, "source:fixture"); got != 0 {
 		t.Fatalf("empty replacement left %d links", got)

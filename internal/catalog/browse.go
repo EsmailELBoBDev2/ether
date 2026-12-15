@@ -324,6 +324,15 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// studio-index-driven IN-list form.
 	pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
 	keysetHint := c.browseIndexHint(q.Filter)
+	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
+		index := "catalog_titles_rating_order"
+		if q.Filter.Type == "" {
+			index = "catalog_root_rating_order"
+		} else if slices.Contains(conditions, browsableTitlePredicate) {
+			index = "catalog_browse_rating_order"
+		}
+		keysetHint = c.indexedBy(ratingOrderIndex(index, q.Desc))
+	}
 	ratingKeyOrder := q.Sort == core.SortKey && len(q.SecondarySorts) == 0
 	if q.Sort == core.SortKey && q.AfterKey > 0 {
 		op := ">"
@@ -438,7 +447,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if items, err = c.titlesInKeyOrder(ctx, keys); err != nil {
 			return core.Page{}, err
 		}
-	case q.Filter.LocalOnly && q.NoTotal && q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && !ratingKeyOrder && offset+limit <= mergedPageMax:
+	case q.Filter.LocalOnly && q.NoTotal && q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && !ratingKeyOrder && q.Sort != core.SortContentRating && offset+limit <= mergedPageMax:
 		keys, err := c.consoleMergedKeys(ctx, pageWhere, pageArgs, q, offset, limit)
 		if err != nil {
 			return core.Page{}, err
@@ -447,7 +456,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if err != nil {
 			return core.Page{}, err
 		}
-	case q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && len(q.SecondarySorts) == 0 && q.Sort != core.SortTitle && !ratingKeyOrder && offset+limit <= mergedPageMax:
+	case q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && len(q.SecondarySorts) == 0 && q.Sort != core.SortTitle && q.Sort != core.SortContentRating && !ratingKeyOrder && offset+limit <= mergedPageMax:
 		// Movies and series together: no index orders both types, so the
 		// sorted query reads every browsable title. Each type's page comes
 		// from its own index and the two merge.
@@ -568,6 +577,10 @@ func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpe
 			dir = "DESC"
 		}
 		b.WriteString(", ")
+		if s.Sort == core.SortContentRating {
+			b.WriteString(contentRatingOrder(alias, s.Desc))
+			continue
+		}
 		b.WriteString(browseSortColumn(alias, typ, s.Sort))
 		b.WriteString(" ")
 		b.WriteString(dir)
@@ -576,6 +589,9 @@ func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpe
 }
 
 func browseOrder(q core.BrowseQuery) string {
+	if q.Sort == core.SortContentRating {
+		return contentRatingOrder("t", q.Desc) + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
+	}
 	col := browseSortColumn("t", q.Filter.Type, q.Sort)
 	if q.Sort == core.SortReleased {
 		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)

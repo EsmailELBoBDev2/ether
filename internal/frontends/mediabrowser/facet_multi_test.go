@@ -17,7 +17,7 @@ func TestMultipleStudiosAndPeopleMatchEither(t *testing.T) {
 		return frontend.FacetValue{Key: id}, nil
 	}
 	r := httptest.NewRequest(http.MethodGet, "/Items?Studios=Northlight%7CWarner+Bros.%2C+Inc.&StudioIds=Northlight%7CSunbeam&PersonIds=287%7C301", nil)
-	var q frontend.ItemQuery
+	q := itemQuery(r)
 	if err := (&instance{}).resolveItemFacetFilters(r, &q, false, resolve); err != nil {
 		t.Fatal(err)
 	}

@@ -198,11 +198,11 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 			continue
 		}
 		for _, value := range route.Query(r.URL.Query(), field.name) {
-			ids := strings.Split(value, ",")
+			values := strings.Split(value, ",")
 			if field.name == "StudioIds" || field.name == "PersonIds" {
-				ids = splitFacetList(value)
+				values = strings.FieldsFunc(value, func(c rune) bool { return c == ',' || c == '|' })
 			}
-			for _, id := range ids {
+			for _, id := range values {
 				id = strings.TrimSpace(id)
 				if id == "" {
 					continue

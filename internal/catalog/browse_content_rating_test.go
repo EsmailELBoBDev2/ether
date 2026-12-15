@@ -4,22 +4,23 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Jellyfin/Emby "Parental rating" orders by the content-rating rank, and a
-// group of studio rules ORs them (StudioIds or Studios with two studios).
+// studio list matches any selected studio (StudioIds or Studios with two studios).
 func TestBrowseContentRatingSortAndAnyStudio(t *testing.T) {
 	ctx := context.Background()
 	c := newChunkTestCatalog(t)
 	for i, x := range []struct {
 		rating, studio string
-	}{{"R", "Northlight"}, {"G", "Sunbeam"}, {"PG-13", "Northlight"}, {"PG", "Harbor"}} {
+	}{{"R", "Northlight"}, {"G", "Sunbeam"}, {"PG-13", "Northlight"}, {"PG", "Harbor"}, {"", "Northlight"}} {
 		ti := core.Title{
 			Key: core.MovieKey(int64(8100 + i)), Type: core.TypeMovie, IDs: core.IDs{TMDB: int64(8100 + i)},
 			Title: x.rating + " movie", SortTitle: x.rating + " movie", ContentRating: x.rating,
-			Studios: []string{x.studio}, Popularity: float64(10 - i),
+			Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Studios: []string{x.studio}, Popularity: float64(10 - i),
 		}
 		if err := c.UpsertTitle(ctx, ti, true); err != nil {
 			t.Fatal(err)
@@ -37,17 +38,13 @@ func TestBrowseContentRatingSortAndAnyStudio(t *testing.T) {
 		}
 		return out
 	}
-	if got := ratings(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Sort: core.SortContentRating, Limit: 10}); !slices.Equal(got, []string{"G", "PG", "PG-13", "R"}) {
+	if got := ratings(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Sort: core.SortContentRating, Limit: 10}); !slices.Equal(got, []string{"G", "PG", "PG-13", "R", ""}) {
 		t.Fatalf("ascending content rating %v", got)
 	}
-	if got := ratings(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Sort: core.SortContentRating, Desc: true, Limit: 10}); !slices.Equal(got, []string{"R", "PG-13", "PG", "G"}) {
+	if got := ratings(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Sort: core.SortContentRating, Desc: true, Limit: 10}); !slices.Equal(got, []string{"R", "PG-13", "PG", "G", ""}) {
 		t.Fatalf("descending content rating %v", got)
 	}
-	anyStudio := core.FilterGroup{Operator: "or", Children: []core.FilterGroup{
-		{Filter: &core.Filter{StudioFilters: []core.StringFilter{{Op: "==", Value: "Sunbeam"}}}},
-		{Filter: &core.Filter{StudioFilters: []core.StringFilter{{Op: "==", Value: "Harbor"}}}},
-	}}
-	if got := ratings(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie, Group: &anyStudio}, Sort: core.SortContentRating, Limit: 10}); !slices.Equal(got, []string{"G", "PG"}) {
+	if got := ratings(core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie, Studios: []string{"sunbeam", "Harbor"}}, Sort: core.SortContentRating, Limit: 10}); !slices.Equal(got, []string{"G", "PG"}) {
 		t.Fatalf("any of two studios %v", got)
 	}
 }

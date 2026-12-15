@@ -1008,6 +1008,7 @@ sortKeys:
 		for _, part := range strings.Split(value, ",") {
 			if order, ok := kitsort.Order(strings.TrimSpace(part)); ok {
 				q.Sort = order
+				q.SeriesTitleSort = strings.EqualFold(strings.TrimSpace(part), "SeriesSortName")
 				break sortKeys
 			}
 		}

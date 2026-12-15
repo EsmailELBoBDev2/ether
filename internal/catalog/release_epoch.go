@@ -47,6 +47,16 @@ func migrateReleaseEpoch(ctx context.Context, tx *sql.Tx, postgres bool) error {
 		ORDER BY 1,2`
 		column = "BIGINT GENERATED ALWAYS AS (CASE WHEN released_ts<>0 OR release_epoch=1 THEN 1 ELSE 0 END) STORED"
 	}
+	// Stage the columns later catalogue migrations fill from other rows
+	// before release_known changes, so this rewrite fills them too.
+	seeding := &pgSeeding{}
+	var seedClauses []string
+	if postgres {
+		var err error
+		if seeding, seedClauses, err = preparePGSeeds(ctx, tx, pgRewriteSeeds()); err != nil {
+			return err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return err
@@ -87,15 +97,22 @@ func migrateReleaseEpoch(ctx context.Context, tx *sql.Tx, postgres bool) error {
 		}
 	}
 	for _, table := range tables {
+		rewrite := " ADD COLUMN release_known " + column
+		if table == "catalog_titles" && len(seedClauses) > 0 {
+			rewrite += ", " + strings.Join(seedClauses, ", ")
+		}
 		for _, stmt := range []string{
 			" ADD COLUMN release_epoch INTEGER NOT NULL DEFAULT 0",
 			" DROP COLUMN release_known",
-			" ADD COLUMN release_known " + column,
+			rewrite,
 		} {
 			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+stmt); err != nil {
 				return err
 			}
 		}
+	}
+	if err := seeding.finish(ctx, tx); err != nil {
+		return err
 	}
 	if len(tables) > 1 {
 		cols, err := titleColumns(ctx, tx, "catalog_titles")

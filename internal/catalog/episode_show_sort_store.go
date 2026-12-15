@@ -10,7 +10,9 @@ import (
 
 const episodeShowSortSchema = `
 ALTER TABLE catalog_titles ADD COLUMN episode_show_sort_title TEXT NOT NULL DEFAULT '';
-` + episodeShowSortBackfill + `
+` + episodeShowSortBackfill + episodeShowSortIndexes
+
+const episodeShowSortIndexes = `
 CREATE INDEX catalog_episode_show_title_asc ON catalog_titles(episode_show_sort_title,key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_show_title_desc ON catalog_titles(episode_show_sort_title DESC,key) WHERE type='episode' AND adult=0;
 `
@@ -56,12 +58,12 @@ BEGIN
  RETURN NEW;
 END $$;
 `
-	store.RegisterDialect(component, 1, store.Postgres, episodeShowSortSchema+"CREATE "+pgChildFunction+`
+	pgTriggers := "CREATE " + pgChildFunction + `
 CREATE FUNCTION catalog_episode_show_sort_parent() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.type='show' THEN
   IF TG_OP='UPDATE' AND OLD.type=NEW.type AND OLD.sort_title=NEW.sort_title THEN RETURN NULL; END IF;
-  `+refreshShow+`
+  ` + refreshShow + `
  END IF;
  RETURN NULL;
 END $$;
@@ -69,7 +71,19 @@ CREATE TRIGGER catalog_episode_show_sort_child BEFORE INSERT OR UPDATE OF show_k
  FOR EACH ROW EXECUTE FUNCTION catalog_episode_show_sort_child();
 CREATE TRIGGER catalog_episode_show_sort_parent AFTER INSERT OR UPDATE OF sort_title,type ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION catalog_episode_show_sort_parent();
-`)
+`
+	store.RegisterDialect(component, 1, store.Postgres, episodeShowSortSchema+pgTriggers)
+	// On PostgreSQL the backfill UPDATE took over an hour on large
+	// catalogues (see pgCatalogSeed). The column is filled by a table
+	// rewrite instead: catalog/93's when it ran in this upgrade, otherwise
+	// one of its own.
+	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
+		if err := seedPGColumns(ctx, tx, []pgCatalogSeed{episodeShowSortSeed}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, episodeShowSortIndexes+pgTriggers)
+		return err
+	})
 	// Episode writes also update the parent in catalog_refresh_show_added.
 	// Take that lock before writing an episode so concurrent inserts for
 	// one show cannot deadlock while upgrading their shared parent locks.

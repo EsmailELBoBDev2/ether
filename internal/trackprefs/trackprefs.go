@@ -197,6 +197,28 @@ func (s *Service) PutRules(ctx context.Context, user int64, r Rules) error {
 	if user < 0 {
 		return errors.New("invalid user")
 	}
+	if err := writeRules(ctx, s.db, user, &r); err != nil {
+		return err
+	}
+	s.forgetRules()
+	return s.syncLanguages(ctx, user, r)
+}
+
+// WriteInitialRules persists rules and their language mirror before membership
+// is published. The subsequent membership refresh invalidates cached defaults.
+func WriteInitialRules(ctx context.Context, tx *sql.Tx, user int64, r Rules) error {
+	if err := writeRules(ctx, tx, user, &r); err != nil {
+		return err
+	}
+	audio, _ := json.Marshal(append([]string{}, r.AudioLanguages...))
+	subtitles, _ := json.Marshal(append([]string{}, r.SubtitleLanguages...))
+	_, err := tx.ExecContext(ctx, `UPDATE auth_users SET audio_languages=?, subtitle_languages=?, inherits_languages=0 WHERE id=?`, string(audio), string(subtitles), user)
+	return err
+}
+
+func writeRules(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, user int64, r *Rules) error {
 	r.canonicalizeLanguages()
 	if err := r.Validate(); err != nil {
 		return err
@@ -205,12 +227,8 @@ func (s *Service) PutRules(ctx context.Context, user int64, r Rules) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET rules=excluded.rules`, user, string(b))
-	if err != nil {
-		return err
-	}
-	s.forgetRules()
-	return s.syncLanguages(ctx, user, r)
+	_, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET rules=excluded.rules`, user, string(b))
+	return err
 }
 
 // HasViewerRules reports whether this viewer stored their own rules. GetRules

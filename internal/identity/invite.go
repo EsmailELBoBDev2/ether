@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -169,6 +170,12 @@ var (
 // hex. Retrying the same request recovers its result without storing the link
 // secret. Keep the request record even if the invite or viewer is removed.
 func (i *Invite) CreateViewerForRequest(ctx context.Context, display, key string) (int64, string, error) {
+	return i.CreateViewerWithSettings(ctx, display, key, ViewerSettings{})
+}
+
+// CreateViewerWithSettings creates the first invite and applies settings in
+// the same transaction as membership.
+func (i *Invite) CreateViewerWithSettings(ctx context.Context, display, key string, settings ViewerSettings) (int64, string, error) {
 	if len(display) == 0 || len(display) > 128 || strings.TrimSpace(display) != display {
 		return 0, "", ErrInvalidInviteRequest
 	}
@@ -186,7 +193,15 @@ func (i *Invite) CreateViewerForRequest(ctx context.Context, display, key string
 		seed := string(keyBytes)
 		requestID := sha256.Sum256([]byte("ether invite request:" + seed))
 		requestHash = hex.EncodeToString(requestID[:])
-		raw = sha256.Sum256([]byte("ether invite secret:" + seed + display))
+		material := "ether invite secret:" + seed + display
+		if settings.StreamLimit != 0 || len(settings.AllowedLibraries) > 0 || settings.StreamPreferences != nil {
+			data, err := json.Marshal(settings)
+			if err != nil {
+				return 0, "", err
+			}
+			material += "\x00" + string(data)
+		}
+		raw = sha256.Sum256([]byte(material))
 	}
 	secret := base64.RawURLEncoding.EncodeToString(raw[:])
 	hash, _ := secretHash(secret)
@@ -230,6 +245,10 @@ func (i *Invite) CreateViewerForRequest(ctx context.Context, display, key string
 	if err != nil {
 		return 0, "", err
 	}
+	if err = settings.write(ctx, tx, id); err != nil {
+		return 0, "", err
+	}
+
 	if requestHash != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE identity_invite_requests SET viewer_id=? WHERE request_hash=?`, id, requestHash); err != nil {
 			return 0, "", err

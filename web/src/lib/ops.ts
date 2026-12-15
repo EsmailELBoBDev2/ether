@@ -263,6 +263,7 @@ export interface RestoreReport extends BackupMediaCoverage {
   imported?: boolean;
   integrity?: { ok: boolean; findings?: string[]; checked: string };
   error?: string;
+  errorCode?: string;
 }
 
 export interface RestoreState {

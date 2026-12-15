@@ -230,6 +230,15 @@ func attachFreshTitle(ctx context.Context, db *sql.DB, key, target int64, kind c
 	if err != nil || n == 0 {
 		return err
 	}
+	// When nothing has been played under the new key, move the whole row,
+	// including progress fields that are outside the video merge policy.
+	if key != target {
+		if _, err := tx.ExecContext(ctx, `UPDATE state_watch AS parked SET rating_key=?
+ WHERE parked.rating_key=? AND NOT EXISTS (SELECT 1 FROM state_watch dest
+ WHERE dest.user_id=parked.user_id AND dest.rating_key=?)`, target, key, target); err != nil {
+			return err
+		}
+	}
 	if err := rekeyTitle(ctx, tx, []core.TitleKeyRange{{First: key, Last: key, Delta: target - key}}, kind); err != nil {
 		return err
 	}

@@ -137,6 +137,7 @@ type Report struct {
 	// Integrity is the restored database's check.
 	Integrity *store.Integrity `json:"integrity,omitempty"`
 	Error     string           `json:"error,omitempty"`
+	ErrorCode string           `json:"errorCode,omitempty"`
 }
 
 // undoTarget identifies the last confirmed restore independently of the

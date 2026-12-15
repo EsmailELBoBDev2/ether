@@ -232,8 +232,13 @@ func RecordStartFreshFailure(dir string, p Pending, cause error) error {
 	if err := CancelPending(dir); err != nil {
 		return err
 	}
+	code := "start_fresh_failed"
+	message := "Ether couldn't prepare to start fresh. Your server was kept as it was."
+	if errors.Is(cause, ErrFreshPeers) {
+		code, message = "start_fresh_other_nodes", ErrFreshPeers.Error()
+	}
 	return saveReport(dir, &Report{Status: "failed", Kind: p.Kind, Source: p.Source, BackupCreated: p.BackupCreated,
-		RestoredAt: time.Now().UTC(), Error: cause.Error()})
+		RestoredAt: time.Now().UTC(), Error: message, ErrorCode: code})
 }
 
 // CheckFreshUndo refuses to switch either side of an undo away from a live

@@ -2,10 +2,11 @@ import { Alert, AlertDescription, AlertTitle, Button, cn, toast } from "@braedon
 import { CheckCircle2, Clock, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { errorMessage } from "../../lib/api";
+import { ApiError, errorMessage } from "../../lib/api";
 import { formatDateTime, relativeTime } from "../../lib/format";
 import {
   restartApi,
+  restoreErrorMessage,
   restoreApi,
   type BackupMediaCoverage,
   type RestoreReport,
@@ -151,7 +152,11 @@ export function RestoreReportPanel({
         ) : null}
         {!ok ? (
           <Fact label={t("What happened")}>
-            <span className="break-words">{report.error || t("Unknown error")}</span>
+            <span className="break-words">
+              {report.errorCode
+                ? restoreErrorMessage(new ApiError(409, report.errorCode, ""))
+                : report.error || t("Unknown error")}
+            </span>
           </Fact>
         ) : (
           <Fact label={t("Database check")}>

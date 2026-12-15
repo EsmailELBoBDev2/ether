@@ -16,8 +16,11 @@ export function StartFreshDrawer({ open, onClose }: { open: boolean; onClose: ()
     if (follow.step === "done" && baseline) window.location.reload();
   }, [follow.step, baseline]);
 
+  const running = busy && follow.step !== "failed";
   const close = () => {
-    if (busy) return;
+    if (running) return;
+    setBaseline(null);
+    setBusy(false);
     setError(null);
     onClose();
   };
@@ -43,7 +46,7 @@ export function StartFreshDrawer({ open, onClose }: { open: boolean; onClose: ()
       size="md"
       footer={
         <div className="flex w-full justify-end gap-2">
-          <Button variant="outline" disabled={busy} onClick={close}>
+          <Button variant="outline" disabled={running} onClick={close}>
             {t("Cancel")}
           </Button>
           <Button variant="destructive" disabled={busy} onClick={() => void confirm()}>

@@ -585,7 +585,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.log.Warn("pre-upgrade companion files incomplete; database snapshot alone may not restore settings and credentials", "err", snapshotErr)
 	}
 	openConfig := config.Open
-	if a.restoreApplied() {
+	if a.restoreApplied() && a.restored.Kind != "start_fresh" {
 		openConfig = config.OpenAfterRestore
 	}
 	if a.cfg, err = openConfig(opts.DataDir); err != nil {

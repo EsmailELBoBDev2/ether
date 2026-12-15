@@ -20,9 +20,11 @@ const liveCPUDeinterlace = "bwdif=mode=send_field:deint=interlaced"
 // across decoder splices on that grant, so recovery can't keep retrying the
 // graph that just failed. A different source gets its own state.
 type LiveDecodeState struct {
-	fallback atomic.Pointer[string]
-	mu       sync.Mutex
-	failover hardwareFailover
+	fallback    atomic.Pointer[string]
+	mu          sync.Mutex
+	failover    hardwareFailover
+	tryHardware liveDecodeSpeedKey
+	retested    bool
 }
 
 // FallbackReason is empty until hardware ingest has to switch to the CPU.
@@ -229,7 +231,7 @@ func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url
 	if err != nil {
 		return nil, err
 	}
-	if accel.Name == AccelNone {
+	if accel.Name == AccelNone && dec.liveSpeedKey.hardware == nil {
 		return dec, nil
 	}
 	retry := &liveHardwareDecoder{manager: m, hw: st, accel: accel, life: ctx, request: r, input: u}
@@ -242,10 +244,22 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	cpu := core.HWAccel{Name: AccelNone}
+	trial := state.tryHardware
+	state.tryHardware = liveDecodeSpeedKey{}
+	var cached liveDecodeSpeedKey
 	reason := "This FFmpeg build does not support the graphics hardware for live video input"
 	busy := false
 	if state.FallbackReason() == "" {
 		for _, candidate := range st.devices() {
+			key := liveSpeedKey(candidate, r)
+			if trial.hardware != nil {
+				if key != trial {
+					continue
+				}
+			} else if m.liveDecodeSpeeds.wasSlow(key) {
+				cached = key
+				break
+			}
 			if state.failover.failed[routeFor(candidate.hw)] {
 				continue
 			}
@@ -254,11 +268,6 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 				reason = unsupported
 				continue
 			}
-			key := liveSpeedKey(candidate, r, route)
-			if m.liveDecodeSpeeds.wasSlow(key) {
-				m.liveDecodeFallback(r, slowLiveDecodeReason)
-				break
-			}
 			graph := liveHardwareGraph(candidate.hw, candidate.feat, r, route)
 			if len(graph.input) == 0 {
 				continue
@@ -266,6 +275,9 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 			dec, err := m.startRawDecoderFor(candidate, ctx, r, u, graph)
 			if err == nil {
 				dec.liveSpeedKey = key
+				if trial.hardware != nil {
+					dec.liveTrialExpiry = m.liveDecodeSpeeds.expiry(trial)
+				}
 				state.failover.emit(m, r.SessionID, st.hw, candidate.hw, "")
 				return dec, candidate.hw, nil
 			}
@@ -279,15 +291,21 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 				state.failover.reject(candidate.hw, reason)
 			}
 		}
+		if trial.hardware != nil {
+			return nil, cpu, errLiveHardware
+		}
 		if state.failover.reason != "" {
 			reason = state.failover.reason
 		}
-		if !busy {
+		if !busy && cached.hardware == nil {
 			m.liveDecodeFallback(r, reason)
 		}
 		state.failover.emit(m, r.SessionID, st.hw, cpu, "software_decode")
 	}
 	dec, err := m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
+	if err == nil {
+		dec.liveSpeedKey = cached
+	}
 	return dec, cpu, err
 }
 
@@ -360,6 +378,9 @@ func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
 			dec.cancel()
 			return frame, ErrInputChanged
 		}
+		if dec.liveTrialExpiry != 0 {
+			return frame, err
+		}
 		if err := d.replaceDecoder(dec); err != nil {
 			return frame, err
 		}
@@ -399,20 +420,34 @@ func (d *liveHardwareDecoder) Diagnostics() string {
 	return d.current.Load().Diagnostics()
 }
 
-// RetrySlowLiveVideo selects CPU decoding for future opens on this grant.
-// Only the first request starts a replacement. The current decoder stays
-// active until the caller has a picture from the replacement.
-func (d *liveHardwareDecoder) RetrySlowLiveVideo() bool {
+// RetrySlowLiveVideo requests a CPU replacement for slow hardware or a
+// hardware trial when the CPU is struggling with a remembered format.
+// The current decoder stays active while the replacement opens.
+func (d *liveHardwareDecoder) RetrySlowLiveVideo() (requested, hardwareTrial bool) {
 	state := d.request.LiveDecode
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	dec := d.current.Load()
 	if dec.hardwareFault == nil {
-		return false
+		if dec.liveSpeedKey.hardware == nil || state.retested {
+			return false, false
+		}
+		state.retested = true
+		state.tryHardware = dec.liveSpeedKey
+		return true, true
 	}
 	if !d.manager.liveDecodeFallback(d.request, slowLiveDecodeReason) {
-		return false
+		return false, false
 	}
 	d.manager.liveDecodeSpeeds.remember(dec.liveSpeedKey)
-	return true
+	return true, false
+}
+
+// ConfirmLiveVideoRate retires a negative decision only after trial hardware
+// has sustained real-time playback on the programme itself.
+func (d *liveHardwareDecoder) ConfirmLiveVideoRate() {
+	dec := d.current.Load()
+	if dec.liveTrialExpiry != 0 {
+		d.manager.liveDecodeSpeeds.forget(dec.liveSpeedKey, dec.liveTrialExpiry)
+	}
 }

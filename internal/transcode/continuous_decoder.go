@@ -35,6 +35,7 @@ type continuousDecoder struct {
 	videoPool        *rawVideoPool
 	videoRoute       core.HWAccel
 	liveSpeedKey     liveDecodeSpeedKey
+	liveTrialExpiry  int64
 	hardwareFault    chan struct{}
 	faultOnce        sync.Once
 	faultReason      string // published by closing hardwareFault

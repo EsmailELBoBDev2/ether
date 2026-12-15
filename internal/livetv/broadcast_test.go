@@ -664,11 +664,11 @@ func TestSteadySlowVideoRequiresSustainedDecodeDeficit(t *testing.T) {
 					decodedAhead = 250 * time.Millisecond
 				}
 				d.observeDecodeRate(start.Add(elapsed), decodedAhead)
-				if elapsed < slowDecodeWindow && d.slowVideo.Load() {
+				if elapsed < slowDecodeWindow && d.slowVideo.Load() != 0 {
 					t.Fatal("requested CPU recovery before the measurement window elapsed")
 				}
 			}
-			if got := d.slowVideo.Load(); got != tc.slow {
+			if got := d.slowVideo.Load() != 0; got != tc.slow {
 				t.Fatalf("slow decoder signal = %v, want %v", got, tc.slow)
 			}
 		})

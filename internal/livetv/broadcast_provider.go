@@ -987,9 +987,11 @@ type providerBroadcastDecoder struct {
 	cur, cand      *decoderPump
 	nextMu         sync.Mutex // protects splice state during Next and Close
 	lastCandidate  time.Time
-	changeAired    int64 // aired ticks at the previous distinct change
-	slowVideo      atomic.Bool
+	changeAired    int64         // aired ticks at the previous distinct change
+	slowVideo      atomic.Uint64 // decode epoch + 1, or zero when idle
 	slowPending    bool
+	hardwareTrial  bool
+	decodeEpoch    atomic.Uint64
 	slowAttempts   int
 	lastDecodedPTS time.Duration
 	decodedPairs   atomic.Int64
@@ -1000,6 +1002,8 @@ type providerBroadcastDecoder struct {
 	decodeWindowPairs  int64
 	decodeWindowHealth UpstreamHealth
 	decodeSlowReported bool
+	decodeSampleEpoch  uint64
+	decodeWindowThick  bool
 }
 
 func (d *providerBroadcastDecoder) currentDecoder() transcode.Decoder {

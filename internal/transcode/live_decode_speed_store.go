@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -29,7 +28,7 @@ type liveDecodeSpeedKey struct {
 	format   string
 }
 
-func liveSpeedKey(st *hardwareState, r DecoderRequest, route string) liveDecodeSpeedKey {
+func liveSpeedKey(st *hardwareState, r DecoderRequest) liveDecodeSpeedKey {
 	v := r.InputVideo
 	if v == nil || v.Codec == "" || v.Width <= 0 || v.Height <= 0 {
 		return liveDecodeSpeedKey{}
@@ -39,51 +38,66 @@ func liveSpeedKey(st *hardwareState, r DecoderRequest, route string) liveDecodeS
 		return liveDecodeSpeedKey{}
 	}
 	source := sourceDecodeKey(st.hw, v)
-	format, _ := json.Marshal([]any{route, source.codec, source.profile, source.pixel, source.depth, v.Width, v.Height, scan, r.Format})
+	format, _ := json.Marshal([]any{source.codec, source.profile, source.pixel, source.depth, v.Width, v.Height, scan, r.Format})
+	if st.liveSpeedIdentity != nil {
+		st = st.liveSpeedIdentity
+	}
 	return liveDecodeSpeedKey{hardware: st, format: string(format)}
 }
 
 type liveDecodeSpeeds struct {
 	mu     sync.Mutex
-	slow   *lru.Cache[liveDecodeSpeedKey, int64]
+	slow   map[liveDecodeSpeedKey]int64
 	diskMu sync.Mutex // Serialize writes, including a trial clearing an earlier failure.
 }
 
 func (s *liveDecodeSpeeds) expiry(key liveDecodeSpeedKey) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.slow == nil {
-		return 0
-	}
-	until, _ := s.slow.Get(key)
-	return until
+	return s.slow[key]
 }
 
 func (s *liveDecodeSpeeds) wasSlow(key liveDecodeSpeedKey) bool {
-	return key.hardware != nil && time.Now().Unix() < s.expiry(key)
+	return key.hardware != nil && time.Now().UnixNano() < s.expiry(key)
 }
 
 func (s *liveDecodeSpeeds) set(key liveDecodeSpeedKey, until int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.slow == nil {
-		s.slow = lru.New(lru.Options[liveDecodeSpeedKey, int64]{MaxEntries: 128})
+		s.slow = make(map[liveDecodeSpeedKey]int64)
 	}
-	if until == 0 {
-		s.slow.Remove(key)
-	} else {
-		s.slow.Add(key, until)
-	}
+	s.slow[key] = until
 }
 
 func (s *liveDecodeSpeeds) remember(key liveDecodeSpeedKey) {
 	if key.hardware != nil {
-		s.update(key, time.Now().Add(slowLiveDecodeTTL).Unix())
+		until := time.Now().Add(slowLiveDecodeTTL).UnixNano()
+		s.mu.Lock()
+		now := time.Now().UnixNano()
+		for previous, expiry := range s.slow {
+			if expiry <= now {
+				delete(s.slow, previous)
+			}
+		}
+		s.mu.Unlock()
+		s.set(key, until)
+		s.persist(key, until, 0)
 	}
 }
 
-func (s *liveDecodeSpeeds) update(key liveDecodeSpeedKey, until int64) {
-	s.set(key, until)
+func (s *liveDecodeSpeeds) forget(key liveDecodeSpeedKey, trialExpiry int64) {
+	s.mu.Lock()
+	if s.slow[key] != trialExpiry {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.slow, key)
+	s.mu.Unlock()
+	s.persist(key, 0, trialExpiry)
+}
+
+func (s *liveDecodeSpeeds) persist(key liveDecodeSpeedKey, until, trialExpiry int64) {
 	c, ok := key.hardware.feat.decode.(*decodeProbeCache)
 	if !ok || c.db == nil || c.identity == nil {
 		return
@@ -110,11 +124,12 @@ func (s *liveDecodeSpeeds) update(key liveDecodeSpeedKey, until int64) {
 		var err error
 		if until == 0 {
 			_, err = c.db.ExecContext(ctx, `DELETE FROM transcode_live_decode_speed
- WHERE node=? AND backend=? AND device=? AND identity=? AND build=? AND format=?`, append(scope, key.format)...)
+ WHERE node=? AND backend=? AND device=? AND identity=? AND build=? AND format=? AND expires_at<=?`, append(scope, key.format, trialExpiry)...)
 		} else {
 			_, err = c.db.ExecContext(ctx, `INSERT INTO transcode_live_decode_speed
  (node, backend, device, identity, build, format, expires_at) VALUES (?,?,?,?,?,?,?)
- ON CONFLICT(node, backend, device, identity, build, format) DO UPDATE SET expires_at=excluded.expires_at`,
+ ON CONFLICT(node, backend, device, identity, build, format) DO UPDATE SET expires_at=excluded.expires_at
+ WHERE excluded.expires_at > transcode_live_decode_speed.expires_at`,
 				append(scope, key.format, until)...)
 		}
 		if err != nil && c.log != nil {
@@ -151,14 +166,13 @@ func (s *liveDecodeSpeeds) load(ctx context.Context, st *hardwareState, c *decod
 	read, cancel = context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	scope := liveDecodeStoreScope(c, st)
-	now := time.Now().Unix()
+	now := time.Now().UnixNano()
 	if _, err := c.db.ExecContext(read, `DELETE FROM transcode_live_decode_speed
  WHERE node=? AND backend=? AND device=? AND (identity<>? OR build<>? OR expires_at<=?)`, append(scope, now)...); err != nil {
 		return err
 	}
 	rows, err := c.db.QueryContext(read, `SELECT format, expires_at FROM transcode_live_decode_speed
- WHERE node=? AND backend=? AND device=? AND identity=? AND build=? AND expires_at>?
- ORDER BY expires_at`, append(scope, now)...)
+ WHERE node=? AND backend=? AND device=? AND identity=? AND build=? AND expires_at>?`, append(scope, now)...)
 	if err != nil {
 		return err
 	}

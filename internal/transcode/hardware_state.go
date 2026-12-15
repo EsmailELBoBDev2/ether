@@ -29,6 +29,7 @@ type hardwareState struct {
 	vaapiSpeed              *vaapiSpeedCache
 	videoEncoderUnavailable bool
 	alternatives            []*hardwareState
+	liveSpeedIdentity       *hardwareState // shared by copies retaining this device snapshot
 }
 
 var emptyHardwareState = &hardwareState{
@@ -520,6 +521,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		hw:      hw,
 		feat:    feat,
 	}
+	st.liveSpeedIdentity = st
 	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
 		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)
 	}

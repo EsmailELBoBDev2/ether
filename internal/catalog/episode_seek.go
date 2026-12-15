@@ -153,7 +153,6 @@ func (c *Catalog) readEpisodeSeekRanges(ctx context.Context, from, where string,
 
 func init() {
 	store.Register("catalog_episode_seek", 1, `
-CREATE INDEX catalog_episode_seek_sequence ON catalog_titles(season, episode, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_popularity_asc ON catalog_titles(popularity, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_popularity_desc ON catalog_titles(popularity DESC, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_rating_asc ON catalog_titles(rating, key) WHERE type='episode' AND adult=0;
@@ -162,6 +161,7 @@ CREATE INDEX catalog_episode_seek_runtime_sec_asc ON catalog_titles(runtime_sec,
 CREATE INDEX catalog_episode_seek_runtime_sec_desc ON catalog_titles(runtime_sec DESC, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_fetched_at_asc ON catalog_titles(fetched_at, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_fetched_at_desc ON catalog_titles(fetched_at DESC, key) WHERE type='episode' AND adult=0;`)
+	store.Register("catalog_episode_seek", 2, `CREATE INDEX catalog_episode_seek_sequence ON catalog_titles(season, episode, key) WHERE type='episode' AND adult=0;`)
 }
 
 // DatePlayed has two runs: dated watch rows and then unplayed catalogue rows

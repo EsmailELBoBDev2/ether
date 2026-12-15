@@ -114,6 +114,10 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 				{"added desc", "Episode", "&SortBy=DateCreated&SortOrder=Descending", owner.ID, keys},
 				{"release asc", "Episode", "&SortBy=PremiereDate", owner.ID, reversedKeys},
 				{"release desc", "Episode", "&SortBy=PremiereDate&SortOrder=Descending", owner.ID, keys},
+				{"rating", "Episode", "&SortBy=CommunityRating", owner.ID, keys},
+				{"runtime desc", "Episode", "&SortBy=Runtime&SortOrder=Descending", owner.ID, keys},
+				{"popularity desc", "Episode", "&SortBy=Popularity&SortOrder=Descending", owner.ID, keys},
+				{"index desc", "Episode", "&SortBy=IndexNumber&SortOrder=Descending", owner.ID, reversedKeys},
 				{"history", "Episode", "&SortBy=DatePlayed", owner.ID, keys},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

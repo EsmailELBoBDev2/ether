@@ -103,6 +103,9 @@ type Options struct {
 	// library's Recommended page. "" means "recommended".
 	LibraryRowsTab    func(ctx context.Context, id core.LibraryID) string
 	LibraryGeneration func() uint64
+	// LibraryCandidateGeneration tracks catalogue and published availability
+	// changes that can make a section's installed candidates incomplete.
+	LibraryCandidateGeneration func() (catalogue, availability uint64)
 	// Surfaces lists the plugin Home-row surfaces that can be placed as rows
 	// (published for at least one app); the apps gate each viewer and app.
 	Surfaces func(ctx context.Context) []core.SurfaceInfo
@@ -798,11 +801,11 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		shared = e.models[genericID]
 		e.mu.Unlock()
 	}
+	m, chartVersion := withSharedChart(m, shared)
+	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	if m == nil {
 		return p
 	}
-	m, chartVersion := withSharedChart(m, shared)
-	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
 	if !inLibrary && !m.generic && e.state != nil {

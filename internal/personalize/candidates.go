@@ -100,6 +100,7 @@ func (r *candRow) candidateTitles(pool []core.Title) []core.Title {
 // userModel is everything precomputed for one viewer: the taste model and
 // the candidate rows. Assembly for a request context is pure CPU over it.
 type userModel struct {
+	librarySource        libraryCandidateSource
 	catalogRulesRevision int64
 	user                 core.User
 	generic              bool

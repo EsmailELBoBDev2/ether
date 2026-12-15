@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
 const (
@@ -24,10 +25,15 @@ type libraryPoolKey struct {
 	media core.MediaType
 }
 
+type libraryCandidateSource struct {
+	catalogue, availability uint64
+}
+
 type libraryPoolRevision struct {
-	catalogue, libraries uint64
-	library              int64
-	day                  int
+	source    libraryCandidateSource
+	libraries uint64
+	library   int64
+	day       int
 }
 
 type libraryPool struct {
@@ -45,11 +51,18 @@ type libraryPools struct {
 	version  uint64
 }
 
-func (e *Engine) libraryPoolRevision(library int64) libraryPoolRevision {
-	rev := libraryPoolRevision{library: library, day: dayOf(e.now(), e.loc)}
-	if cat, ok := e.catalog.(interface{ WriteGeneration() uint64 }); ok {
-		rev.catalogue = cat.WriteGeneration()
+func (e *Engine) libraryCandidateSource() libraryCandidateSource {
+	var source libraryCandidateSource
+	if generation := e.opts.LibraryCandidateGeneration; generation != nil {
+		source.catalogue, source.availability = generation()
+	} else if cat, ok := e.catalog.(interface{ WriteGeneration() uint64 }); ok {
+		source.catalogue = cat.WriteGeneration()
 	}
+	return source
+}
+
+func (e *Engine) libraryPoolRevision(library int64) libraryPoolRevision {
+	rev := libraryPoolRevision{source: e.libraryCandidateSource(), library: library, day: dayOf(e.now(), e.loc)}
 	if e.opts.LibraryGeneration != nil {
 		rev.libraries = e.opts.LibraryGeneration()
 	}
@@ -59,12 +72,12 @@ func (e *Engine) libraryPoolRevision(library int64) libraryPoolRevision {
 // scopedLibraryPool is shared by every viewer. One request builds a revision;
 // concurrent requests reuse it or fall back to their existing model if their
 // request ends. Limit simultaneous builds across different libraries as well.
-func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media core.MediaType) (*libraryPool, bool) {
+func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media core.MediaType, refreshBuiltin bool) (*libraryPool, bool) {
 	if id <= 0 || media == "" || e.opts.BrowsePageLibrary == nil || e.opts.LibraryMembers == nil {
 		return nil, false
 	}
 	_, revision, scoped, err := e.opts.LibraryMembers(ctx, id, nil)
-	if err != nil || !scoped {
+	if err != nil || (!scoped && !refreshBuiltin) {
 		return nil, false
 	}
 	key := libraryPoolKey{id: id, media: media}
@@ -141,8 +154,12 @@ func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey) *libr
 			return nil
 		}
 		f.Type = key.media
+		limit := libraryPoolPageSize
+		if sort == core.SortReleased {
+			limit = 400
+		}
 		page, err := e.opts.BrowsePageLibrary(ctx, key.id, core.BrowseQuery{
-			Filter: f, Sort: sort, Desc: true, Limit: libraryPoolPageSize, NoTotal: true,
+			Filter: f, Sort: sort, Desc: true, Limit: limit, NoTotal: true,
 		})
 		if err != nil {
 			pool.retryAt = now.Add(libraryPoolRetryDelay)
@@ -152,11 +169,12 @@ func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey) *libr
 	}
 	// Exactly four browse windows at most. Generators below run against
 	// these slices and cannot introduce another query shape.
+	released := read(core.SortReleased, core.Filter{})
 	pool.recent = read(core.SortAdded, core.Filter{KnownAddedDate: true})
 	windows := &libraryWindows{
 		popular:  read(core.SortPopularity, core.Filter{}),
 		rated:    read(core.SortPopularity, core.Filter{MinRating: 7}),
-		released: read(core.SortReleased, core.Filter{}),
+		released: released,
 		trends:   make(map[string][]core.Title, 2),
 	}
 	b := &builder{
@@ -208,9 +226,20 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 	if hc.HomeScoped {
 		return model, 0, ""
 	}
-	pool, _ := e.scopedLibraryPool(ctx, core.LibraryID(hc.SectionID), section)
+	id := core.LibraryID(hc.SectionID)
+	refreshBuiltin := e.opts.LibraryCandidateGeneration != nil && core.IsBuiltinLibrary(id) &&
+		(model == nil || model.degraded || model.librarySource != e.libraryCandidateSource())
+	pool, _ := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
+	if refreshBuiltin {
+		responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool {
+			return pool != nil && pool.retryAt.IsZero() && pool.revision.source == e.libraryCandidateSource()
+		}})
+	}
 	if pool == nil || len(pool.rows) == 0 {
 		return model, 0, ""
+	}
+	if model == nil {
+		model = &userModel{user: *user, generic: true, taste: buildTaste(tasteInput{now: hc.Now, loc: e.loc})}
 	}
 	supplements, watched := e.libraryViewerRows(ctx, user, model, pool.rows)
 	index := make(map[string]*candRow, len(supplements))

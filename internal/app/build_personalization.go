@@ -230,9 +230,16 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		// membership — the same filter its All browse runs (#549).
 		LibraryMembers:    a.libraryRecommendationMembers,
 		LibraryGeneration: a.libraries.Generation,
-		LibrarySections:   catalogueLibrarySections,
-		LibraryRowsTab:    a.libraryRowsTab,
-		PageLibraries:     a.pageLibraries,
+		LibraryCandidateGeneration: func() (uint64, uint64) {
+			var availability uint64
+			if a.availability != nil {
+				availability = a.availability.PublishedVisibilityGeneration()
+			}
+			return a.catalog.ContentGeneration(), availability
+		},
+		LibrarySections: catalogueLibrarySections,
+		LibraryRowsTab:  a.libraryRowsTab,
+		PageLibraries:   a.pageLibraries,
 		BrowsePageLibrary: func(ctx context.Context, id core.LibraryID, q core.BrowseQuery) (core.Page, error) {
 			lib, err := a.libraries.Get(ctx, id)
 			if err != nil {
@@ -242,6 +249,12 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				return core.Page{}, nil
 			}
 			q.Filter = libraryScopeFilter(lib, q.Filter)
+			if a.availability != nil {
+				q.Filter, err = a.availability.PagingFilter(ctx, q.Filter)
+				if err != nil {
+					return core.Page{}, err
+				}
+			}
 			return a.catalog.Browse(ctx, q)
 		},
 		Surfaces:        a.recommendationSurfaces,

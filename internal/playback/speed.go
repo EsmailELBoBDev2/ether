@@ -555,16 +555,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
 		return // encoder-bound output is not evidence against the provider
 	}
-	if retry, ok := g.src.(core.DirectPlayRetrier); ok && retry.RetryDirectPlay() && !hasHLS && decision == core.DecisionDirectPlay {
-		// Byte-range players do not renegotiate when delivery slows. Keep
-		// their representation intact; bitrate adaptation belongs to an
-		// actual HLS/DASH session, where SwapInput can restart the muxer.
-		return
-	}
+	retry, canRetry := g.src.(core.DirectPlayRetrier)
+	retryableDirect := !hasHLS && decision == core.DecisionDirectPlay && canRetry && retry.RetryDirectPlay()
 	sourceRate := evidence.sourceRate()
 	linkLimit := directLinkLimit(media, sourceRate, evidence.clientBps)
 	if repeated && ((hasHLS && replacementAllowed) ||
-		(!hasHLS && decision == core.DecisionDirectPlay && s.canRestartDirectPlay() && (replacementAllowed || linkLimit > 0))) {
+		(!hasHLS && decision == core.DecisionDirectPlay && s.canRestartDirectPlay() && ((replacementAllowed && !retryableDirect) || linkLimit > 0))) {
 		stillNeeded := func() bool {
 			s.mu.Lock()
 			active := !s.closed && s.viewerState != "paused" && s.viewerState != "stopped"
@@ -577,6 +573,11 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			clientLimitKbps: linkLimit,
 			followPlayer:    true, preserveBuffer: true, strictDirect: !hasHLS, stillNeeded: stillNeeded,
 		})
+		return
+	}
+	// The retrier handles slow source delivery without changing the file.
+	// A measured client bottleneck can still lower output on the same source.
+	if retryableDirect {
 		return
 	}
 	if downs+misses >= m.opts.MaxDownFailovers {

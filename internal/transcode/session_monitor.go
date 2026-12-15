@@ -777,6 +777,9 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 		return false // Let the existing specialized recovery handle the failure.
 	}
 	ownsDemand := s.cur == r && s.wantTrack == r.track && !s.clientGoneLocked(time.Now())
+	if r.reason == "prime opening" && len(s.inflight) == 0 && s.adaptiveInitRequests == 0 {
+		ownsDemand = false
+	}
 	if hw && !s.forceCPU {
 		if s.failedRungRoutes == nil {
 			s.failedRungRoutes = make(map[int]map[hardwareRoute]bool)
@@ -788,9 +791,9 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 		}
 		failed[routeFor(r.spec.Accel)] = true
 		if !ownsDemand {
-			// A different request now owns the encoder. The next request
-			// for this quality will pick the fallback route itself.
-			return s.cur != r
+			// The next media request for this quality can pick the
+			// fallback without displacing another rendition.
+			return true
 		}
 		retryErr := s.tryStartRunWithDemandLocked(context.Background(), r.startSeg, r.spec.BigProbe, "video quality recovery")
 		if retryErr == nil || errors.Is(retryErr, errStartSuperseded) || errors.Is(retryErr, errStartInterrupted) ||

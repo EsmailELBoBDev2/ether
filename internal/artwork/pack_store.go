@@ -73,6 +73,7 @@ type packStore struct {
 	ready         atomic.Bool
 	wake          chan struct{}
 	touches       chan string
+	keeps         chan string // kept promotions; written by run, never by a request
 	initialized   chan struct{}
 	syncPack      func(*os.File) error
 	queue         packQueue
@@ -118,6 +119,9 @@ func (v *packStore) run(ctx context.Context, legacy string) {
 				v.log.Warn("artwork cache import paused", "error", err)
 			}
 		}
+		// Before maintain, so a promotion still waiting here is written
+		// before eviction looks at working entries.
+		v.flushKeeps(ctx)
 		v.flushTouches(ctx)
 		v.updateBudget(ctx)
 		if err := v.maintain(ctx); err != nil && ctx.Err() == nil {
@@ -129,6 +133,10 @@ func (v *packStore) run(ctx context.Context, legacy string) {
 		case <-ticker.C:
 		}
 	}
+	// Promotions queued after the last pass still belong in the index.
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	v.flushKeeps(flushCtx)
+	cancel()
 }
 
 func (v *packStore) recover(ctx context.Context) error {
@@ -502,6 +510,45 @@ func (v *packStore) flushTouches(ctx context.Context) {
 		}
 	}
 	v.updateTouches(ctx, seen)
+}
+
+// flushKeeps writes the kept promotions requests queued (recordVaultUse).
+// A request never waits on the SQLite writer to keep an image: behind a
+// long catalogue write chunk that wait held each Plex poster for seconds and
+// the request's pool connection with it.
+func (v *packStore) flushKeeps(ctx context.Context) {
+	seen := make(map[string]bool)
+	for range cap(v.keeps) {
+		select {
+		case key := <-v.keeps:
+			seen[key] = true
+			continue
+		default:
+		}
+		break
+	}
+	args := make([]any, 0, 201)
+	for key := range seen {
+		if len(args) == 0 {
+			args = append(args, v.node)
+		}
+		args = append(args, key)
+		if len(args) == cap(args) {
+			v.keepBatch(ctx, args)
+			args = args[:0]
+		}
+	}
+	if len(args) != 0 {
+		v.keepBatch(ctx, args)
+	}
+}
+
+func (v *packStore) keepBatch(ctx context.Context, args []any) {
+	_, err := v.db.ExecContext(ctx, `UPDATE artwork_entries SET kept=1 WHERE node=? AND kept=0 AND key IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(args)-1), ",")+")", args...)
+	if err != nil && ctx.Err() == nil {
+		v.log.Debug("could not keep artwork", "error", err)
+	}
 }
 
 func (v *packStore) updateTouches(ctx context.Context, seen map[string]bool) {

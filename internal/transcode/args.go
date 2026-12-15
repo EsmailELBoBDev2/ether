@@ -1993,11 +1993,17 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	case accel == AccelVAAPI:
 		dev := vaapiDevice(s.Accel)
 		decodeDevice := dev
-		if burn {
+		if burn || pic.tonemap {
+			// Bind the upload explicitly to the encoder's render node, as in
+			// VAAPI calibration. This also supplies a filter device when
+			// software decoding provides no hardware frames context.
 			inputArgs = append(inputArgs, "-init_hw_device", "vaapi=va:"+dev, "-filter_hw_device", "va")
 			decodeDevice = "va"
 		} else {
 			inputArgs = append(inputArgs, "-vaapi_device", dev)
+		}
+		if pic.tonemap && !decodeOK {
+			inputArgs = append(inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 		}
 		if decodeOK {
 			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", decodeDevice)

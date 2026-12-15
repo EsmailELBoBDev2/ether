@@ -169,6 +169,7 @@ type playbackSpeedEvidence struct {
 	delivery    core.SourceDelivery
 	netBps      float64
 	burstBps    float64
+	clientBps   float64
 }
 
 func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e playbackSpeedEvidence, valid bool) {
@@ -186,6 +187,7 @@ func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e pla
 	e.epoch = s.speedEpoch
 	minWin := minObservationWindow(m.opts.SpeedGrace)
 	e.read = s.speed.evidence(now, minWin)
+	e.clientBps = s.clientWrites.evidence(now, minWin).bps
 	if e.hasDelivery {
 		minNetSpan := max(minWin, min(4*time.Second, max(time.Second, m.opts.SpeedGrace)))
 		e.netBps, e.burstBps = s.delivery.rates(e.delivery, now, minNetSpan)
@@ -351,6 +353,7 @@ func (s *session) resetSpeed(now time.Time, grace time.Duration) {
 func (s *session) resetSpeedEvidenceLocked() {
 	s.speedEpoch++
 	s.speed.reset()
+	s.clientWrites.reset()
 	s.delivery.reset()
 	s.clearSlowChecksLocked()
 }
@@ -536,8 +539,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()
 	firstStall := g.stallTimes[0]
+	replacementAllowed := s.replaceableLocked(true)
 	repeated := s.cur == g && downs < m.opts.MaxDownFailovers &&
-		s.stallDownAttempts < m.opts.MaxDownFailovers && s.replaceableLocked(true) &&
+		s.stallDownAttempts < m.opts.MaxDownFailovers &&
 		!firstStall.IsZero() && now.Sub(firstStall) <= 2*time.Minute &&
 		(recovery.SeekAt.IsZero() || firstStall.After(recovery.SeekAt))
 	viewerPosition := s.viewerPosition
@@ -552,8 +556,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		return // encoder-bound output is not evidence against the provider
 	}
 	sourceRate := evidence.sourceRate()
-	clientBudget := float64(m.clientDeliveryBudget(s)) * 1000 / 8
-	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
+	linkLimit := directLinkLimit(media, sourceRate, evidence.clientBps)
+	if repeated && ((hasHLS && replacementAllowed) ||
+		(!hasHLS && decision == core.DecisionDirectPlay && s.canRestartDirectPlay() && (replacementAllowed || linkLimit > 0))) {
 		stillNeeded := func() bool {
 			s.mu.Lock()
 			active := !s.closed && s.viewerState != "paused" && s.viewerState != "stopped"
@@ -563,9 +568,8 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		m.startDownFailover(s, g, viewerPosition, failoverOpts{
 			reason: "repeated playback stalls", down: true, repeatedStalls: true,
 			sourceBps: sourceRate, sourceMeasured: sourceRate > 0,
-			clientLimited: !hasHLS && media > 0 && sourceRate >= media &&
-				clientBudget > 0 && clientBudget < media,
-			followPlayer: true, preserveBuffer: true, strictDirect: !hasHLS, stillNeeded: stillNeeded,
+			clientLimitKbps: linkLimit,
+			followPlayer:    true, preserveBuffer: true, strictDirect: !hasHLS, stillNeeded: stillNeeded,
 		})
 		return
 	}
@@ -818,7 +822,7 @@ func (m *Manager) startDownFailover(s *session, g *generation, at time.Duration,
 
 // A lower output rate can help delivery, but the encoder still reads the
 // original input at its original bitrate. Keep the generation and its pin.
-func (m *Manager) reduceOutputBitrate(ctx context.Context, s *session, g *generation, limitKbps int) error {
+func (m *Manager) reduceOutputBitrate(ctx context.Context, s *session, g *generation, limitKbps int, reason string) error {
 	hls, ok := m.deps.HLSLookup(s.id)
 	if !ok {
 		return core.ErrNotAvailable
@@ -834,9 +838,46 @@ func (m *Manager) reduceOutputBitrate(ctx context.Context, s *session, g *genera
 	s.mu.Lock()
 	s.downFailovers++
 	s.mu.Unlock()
+	d.Reason = reason
 	m.SetDecision(s.id, d)
+	m.recordTimeline(s, TimelineEvent{Kind: "quality", Level: "warn", Message: "Quality switched", Detail: reason})
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)
 	m.log.Warn("no release fits source budget; reducing encoded output bitrate on the current source",
 		"session", s.id, "inputBps", int64(replacementBps(g, 0)), "outputBudgetKbps", limitKbps)
 	return nil
+}
+
+// A socket write can block even when the source is keeping up. Compare
+// source capacity and client backpressure independently.
+func directLinkLimit(media, source, client float64) int {
+	if media <= 0 || source < media || client <= 0 || client >= media {
+		return 0
+	}
+	return int(client * downFailoverHeadroom * 8 / 1000)
+}
+
+// restartDirectAtBitrate uses the existing direct-play renegotiation path
+// without reopening the input. The original byte-range URL is retired.
+func (m *Manager) restartDirectAtBitrate(s *session, g *generation, at time.Duration, limit int, reason string) bool {
+	info := g.infoSnapshot()
+	if !s.canRestartDirectPlay() || s.noVideoTranscodeActive() || limit <= 0 ||
+		float64(limit)*1000/8 >= replacementBps(g, 0) || info.Video() == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.closed || s.cur != g || s.decision != core.DecisionDirectPlay || s.requiresRemux ||
+		s.originalRevision != "" || s.isKind() {
+		s.mu.Unlock()
+		return false
+	}
+	s.requiresRemux = true
+	s.directRestartAt = at
+	s.directRestartBitrate = limit
+	s.directBitrateRestart.Store(true)
+	s.downFailovers++
+	s.mu.Unlock()
+	m.recordTimeline(s, TimelineEvent{Kind: "quality", Level: "warn", Message: "Quality switched", Detail: reason})
+	m.emitEvent("downfailover", s, nil)
+	s.resetSpeed(m.now(), m.opts.SpeedGrace)
+	return true
 }

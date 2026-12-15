@@ -2747,6 +2747,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		if d.Kind == core.DecisionRemux || d.Kind == core.DecisionTranscode {
 			s.requiresRemux = false
 			s.directRestartAt = 0
+			s.directRestartBitrate = 0
 		}
 		s.mu.Unlock()
 		if first {

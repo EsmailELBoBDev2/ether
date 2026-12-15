@@ -2829,24 +2829,24 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 // failoverOpts controls candidate selection and recovery behavior. Permanent
 // source failures are marked bad independently of these options.
 type failoverOpts struct {
-	ownerBlocked   bool
-	encoder        bool        // encoder shortage: only accept a video-copy candidate
-	stillNeeded    func() bool // speculative recovery rechecks before publishing a swap
-	quietFailure   bool
-	preserveBuffer bool
-	reason         string
-	down           bool
-	repeatedStalls bool
-	sourceBps      float64 // sustainable throughput of the current source
-	sourceMeasured bool
-	clientLimited  bool
-	sourceStarved  bool // sustained slow delivery with no buffered media
-	startup        bool
-	stopOnFailure  bool
-	inputFailure   bool // recovery of an encoder input, by the reader or the encoder
-	missingArticle bool // a direct read reached a confirmed gap
-	repairDeadline bool // repair forecast predicts a gap the viewer will reach
-	strictDirect   bool // a different release needs a new direct-play decision
+	ownerBlocked    bool
+	encoder         bool        // encoder shortage: only accept a video-copy candidate
+	stillNeeded     func() bool // speculative recovery rechecks before publishing a swap
+	quietFailure    bool
+	preserveBuffer  bool
+	reason          string
+	down            bool
+	repeatedStalls  bool
+	sourceBps       float64 // sustainable throughput of the current source
+	sourceMeasured  bool
+	clientLimitKbps int
+	sourceStarved   bool // sustained slow delivery with no buffered media
+	startup         bool
+	stopOnFailure   bool
+	inputFailure    bool // recovery of an encoder input, by the reader or the encoder
+	missingArticle  bool // a direct read reached a confirmed gap
+	repairDeadline  bool // repair forecast predicts a gap the viewer will reach
+	strictDirect    bool // a different release needs a new direct-play decision
 	// stallRecovery: the trigger is a stalled media host, not bad data.
 	// When every alternate fails fast, the session may continue its
 	// original release once instead of handing off over the same edge.
@@ -2915,6 +2915,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 
 	s.mu.Lock()
 	cur, closed, failovers := s.cur, s.closed, s.failovers
+	deliveryDecision := s.deliveryDecision
 	ctx = core.WithOnDemandPlay(ctx, s.addonPlay)
 	// A release that is provably unreadable (corrupt or missing data) can
 	// never deliver this session, wherever its selection came from.
@@ -2999,6 +3000,12 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	// Record bad data even when policy or the failover limit prevents a swap.
 	if unreadable {
 		m.forgetUnreadable(s, cur, fo.reason)
+	}
+	if direct && fo.clientLimitKbps > 0 {
+		if m.restartDirectAtBitrate(s, cur, at, fo.clientLimitKbps, core.ClientLinkQualityPrefix) {
+			return cur, errRequireRemux
+		}
+		return cur, nil
 	}
 	if strictPin {
 		if unreadable {
@@ -3100,6 +3107,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.mu.Unlock()
 
 	oldInfo := cur.infoSnapshot()
+	var wantedAudio []string
+	if fo.down {
+		wantedAudio = failoverAudioLanguages(oldInfo, deliveryDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
+	}
 	current := cur.res.Release
 	current.Size = cur.src.Size()
 	orderAlternates := func(alts []core.Release) []core.Release {
@@ -3107,7 +3118,17 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return alts
 		}
 		if fo.down {
-			return s.orderFallbackQuality(orderLowerBitrateFirst(alts, current))
+			ordered := slices.Clone(s.orderFallbackQuality(orderLowerBitrateFirst(alts, current)))
+			if len(wantedAudio) > 0 {
+				probeCtx := m.withPreloadedReleaseProbes(ctx, ordered)
+				ranks := make(map[string]int, len(ordered))
+				for _, release := range ordered {
+					info, _ := m.cachedReleaseProbe(probeCtx, release)
+					ranks[release.ID] = failoverAudioRank(release, info, wantedAudio)
+				}
+				sortStableByRank(ordered, func(r core.Release) int { return ranks[r.ID] })
+			}
+			return ordered
 		}
 		if direct {
 			// Identical-size reposts are worth checking before other
@@ -3177,7 +3198,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return sourceBudget
 	}
-	maxSourceBps := fo.sourceBps * 0.8
+	maxSourceBps := fo.sourceBps * downFailoverHeadroom
 	maxOutputBps := 0.0
 	if fo.down {
 		maxOutputBps = outputBudget(maxSourceBps)
@@ -3224,18 +3245,32 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return fmt.Errorf("down-failover candidate is not a lower-bitrate smaller source (candidate %.0f B/s, current %.0f B/s): %w", bps, curBps, core.ErrNotAvailable)
 		}
 		budget, origin, release := maxSourceBps, budgetSource, cur.releaseID()
-		if !currentMeasured && !fo.repeatedStalls {
+		if !currentMeasured {
+			if fo.repeatedStalls && bps > curBps*downFailoverHeadroom {
+				return core.ErrNotAvailable
+			}
 			rate, err := m.trialReplacementRead(ctx, next, AlignTime(trialAt, oldInfo.Duration, next.infoSnapshot().Duration), bps)
 			if err != nil {
 				return err
 			}
 			next.trialSourceBps = rate
-			budget, origin, release = rate*0.8, "candidate", next.releaseID()
+			budget, origin, release = rate*downFailoverHeadroom, "candidate", next.releaseID()
 		}
 		log.Debug("down-failover source budget", "budgetSource", origin, "budgetRelease", release,
 			"candidateRelease", next.releaseID(), "candidateBps", int64(bps), "sourceBudgetBps", int64(budget))
-		if origin != "unmeasured" && bps > budget {
+		if bps > budget {
 			return fmt.Errorf("down-failover candidate exceeds %s source budget (candidate %.0f B/s, budget %.0f B/s): %w", origin, bps, budget, core.ErrNotAvailable)
+		}
+		info := next.infoSnapshot()
+		if pos, lang := failoverAudioTrack(info, wantedAudio); pos >= 0 {
+			index := info.Streams[pos].Index
+			next.mu.Lock()
+			next.info.PreferredAudioLanguage = lang
+			next.restartAudioStream = &index
+			next.mu.Unlock()
+		} else if len(wantedAudio) > 0 && !info.Estimated && !info.StreamListIncomplete &&
+			len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 {
+			return &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(wantedAudio[0])}
 		}
 		return nil
 	}
@@ -3517,8 +3552,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if usenetLimitErr != nil && ctx.Err() == nil {
 				return cur, usenetLimitErr
 			}
-			if !fo.startup && maxOutputBps > 0 && !direct && ctx.Err() == nil {
-				if err := m.reduceOutputBitrate(ctx, s, cur, int(maxOutputBps*8/1000)); err == nil {
+			if fo.down && !fo.startup && maxOutputBps > 0 && ctx.Err() == nil {
+				limit := int(maxOutputBps * 8 / 1000)
+				if direct {
+					if m.restartDirectAtBitrate(s, cur, at, limit, fo.reason) {
+						return cur, errRequireRemux
+					}
+				} else if err := m.reduceOutputBitrate(ctx, s, cur, limit, fo.reason); err == nil {
 					return cur, nil
 				} else if !errors.Is(err, core.ErrNotAvailable) {
 					lastErr = err
@@ -3671,7 +3711,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if fo.down {
 				budget := maxOutputBps
 				if g.trialSourceBps > 0 {
-					budget = outputBudget(g.trialSourceBps * 0.8)
+					budget = outputBudget(g.trialSourceBps * downFailoverHeadroom)
 				}
 				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && budget > 0 {
 					if _, capErr := adaptive.CapAdaptiveBitrate(m.urlFor(g), int(budget*8/1000)); capErr != nil {
@@ -3755,6 +3795,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.cur = g
 	if remuxSwitch {
 		s.requiresRemux = true
+		s.directRestartBitrate = 0
 		s.directRestartAt = AlignTime(at, oldInfo.Duration, newInfo.Duration)
 	}
 	s.failovers++
@@ -3824,7 +3865,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	log.Info("failed over", "release", g.res.Release.Name, "size", g.src.Size(), "duration", newInfo.Duration, "remuxSwitch", remuxSwitch,
 		"reason", fo.reason, "chosen_score", g.res.Release.Score, "previous_score", cur.res.Release.Score,
 		"candidateBps", int64(replacementBps(g, oldInfo.Duration)), "budgetSource", finalBudgetSource, "budgetRelease", budgetRelease,
-		"measuredSourceBps", int64(measured), "sourceBudgetBps", int64(measured*0.8))
+		"measuredSourceBps", int64(measured), "sourceBudgetBps", int64(measured*downFailoverHeadroom))
 	if remuxSwitch {
 		return g, errRequireRemux
 	}

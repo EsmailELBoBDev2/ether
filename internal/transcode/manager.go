@@ -60,6 +60,7 @@ type options struct {
 	detectHW                          bool
 	idleTimeout                       time.Duration
 	segmentTimeout                    time.Duration
+	segmentTimeoutSet                 bool
 	// segmentPadLimit bounds padding a slow segment (segment_padding.go).
 	segmentPadLimit time.Duration
 	stallTimeout    time.Duration
@@ -202,9 +203,13 @@ func withNow(fn func() time.Time) Option {
 	return func(o *options) { o.now = fn }
 }
 
-// WithSegmentTimeout bounds how long ServeSegment waits for ffmpeg
-// (default 45s).
-func WithSegmentTimeout(d time.Duration) Option { return func(o *options) { o.segmentTimeout = d } }
+// WithSegmentTimeout overrides the publication wait for segmented output.
+func WithSegmentTimeout(d time.Duration) Option {
+	return func(o *options) {
+		o.segmentTimeout = d
+		o.segmentTimeoutSet = true
+	}
+}
 
 // WithSegmentPadLimit bounds how long a slow segment's response is padded
 // before the request aborts (default segmentPadMax).

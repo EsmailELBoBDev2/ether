@@ -1580,13 +1580,16 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		hs, ok = b.transcodeSession(s.public.ID)
 	}
 	if r.Context().Err() != nil {
+		if scopedHLS {
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		}
 		return
 	}
 	if !ok || hs == nil {
 		if scopedHLS || replacing {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusServiceUnavailable)
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
 		}
 		b.logMasterFailure(r, s.public.ID, "encoder session unavailable")

@@ -405,6 +405,15 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		margin = defaultSourceScoreMargin
 	}
 	pairUsenet, pairTorrent := s.coldPlayPair(ctx, cands, margin)
+	if race != 1 && pairUsenet >= 0 {
+		// Pull forward only the interchangeable opposite protocol. All
+		// candidates keep their own trace and retain their fallback order.
+		peer := max(pairUsenet, pairTorrent)
+		other := cands[peer]
+		copy(cands[2:peer+1], cands[1:peer])
+		cands[1] = other
+		pairUsenet, pairTorrent = min(pairUsenet, 1), min(pairTorrent, 1)
+	}
 	if core.PlaybackAudioSearch(ctx) != nil {
 		race = 1
 	} else if (pairUsenet < 0 || race == 1) && !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {

@@ -764,6 +764,13 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	statTrace := new(core.StatTrace)
 	defer func() { out.stat = statTrace.Stats() }()
 	ctx, cancel := context.WithCancel(core.WithPostedAt(core.WithStatTrace(parent, statTrace), postedAt))
+	var openingHits int
+	defer func() {
+		if openingHits > 0 {
+			e.log.DebugContext(parent, "Usenet health reused opening STAT", "opening_stat_hits", openingHits,
+				"sample_count", out.total)
+		}
+	}()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
@@ -820,6 +827,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			}
 			statRefs[id] = ref
 			if openingSTATPresent(ctx, id) {
+				openingHits++
 				e.noteStatPresent(id)
 				events <- event{ref: ref}
 				continue

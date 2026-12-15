@@ -515,14 +515,30 @@ func (s *Service) coldPlayPair(ctx context.Context, cands []candidate, margin fl
 		len(cands) < 2 || cands[0].fallback || cands[1].fallback {
 		return -1, -1
 	}
-	a, b := cands[0], cands[1]
-	if protocolOf(a.rel) == core.ProtocolUsenet && protocolOf(b.rel) == core.ProtocolTorrent {
-		usenet, torrent = 0, 1
-	} else if protocolOf(a.rel) == core.ProtocolTorrent && protocolOf(b.rel) == core.ProtocolUsenet {
-		usenet, torrent = 1, 0
-	} else {
+	a := cands[0]
+	switch protocolOf(a.rel) {
+	case core.ProtocolUsenet:
+		usenet, torrent = 0, -1
+	case core.ProtocolTorrent:
+		usenet, torrent = -1, 0
+	default:
 		return -1, -1
 	}
+	peer := -1
+	for i := 1; i < min(len(cands), maxHealthAttempts); i++ {
+		if usenet < 0 && protocolOf(cands[i].rel) == core.ProtocolUsenet {
+			usenet, peer = i, i
+			break
+		}
+		if torrent < 0 && protocolOf(cands[i].rel) == core.ProtocolTorrent {
+			torrent, peer = i, i
+			break
+		}
+	}
+	if peer < 0 {
+		return -1, -1
+	}
+	b := cands[peer]
 	t := cands[torrent]
 	if t.prepared != nil && !t.prepared.playCacheOnly || len(t.fallbacks) > 0 || spendsGrab(t.rel) ||
 		a.verified || b.verified || a.rel.OpensOnDemand() || b.rel.OpensOnDemand() ||
@@ -615,7 +631,10 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	}
 	windowStart := time.Now()
 	usenet, torrent := s.coldPlayPair(ctx, cands, margin)
-	pair := usenet >= 0
+	pair := usenet >= 0 && usenet+torrent == 1
+	if !pair {
+		usenet, torrent = -1, -1
+	}
 	race := coldPlayRace{usenet: usenet, torrent: torrent, usenetFailed: make(chan struct{})}
 	if pair {
 		s.logger().DebugContext(ctx, "cold play source race", "usenet_rank", usenet, "torrent_rank", torrent)

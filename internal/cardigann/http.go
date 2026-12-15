@@ -366,7 +366,7 @@ func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, er
 			}
 		}
 		var observe func(string, time.Time)
-		if req.nzbDownload && resp.StatusCode/100 == 2 {
+		if req.nzbDownload && hresp.StatusCode/100 == 2 {
 			observe = core.NZBSegmentObserver(ctx)
 		}
 		data, err := nzb.ReadWithOpeningObserver(io.LimitReader(bodyReader, maxResponseBytes+1), observe)

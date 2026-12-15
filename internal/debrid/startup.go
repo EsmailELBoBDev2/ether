@@ -51,7 +51,7 @@ func quickTorrentDescriptors(ctx context.Context) bool {
 // not hide a complete descriptor already persisted by an earlier play.
 func (s *Service) reusablePayload(ctx context.Context, rel core.Release) (Payload, bool) {
 	p, ok := s.storedPayload(ctx, payloadKey(rel))
-	if !ok || p.ReleaseID != rel.ID || (p.Kind == config.DebridDebridge && !s.fresh(p)) {
+	if !ok || p.ReleaseID != rel.ID || ((p.Kind == config.DebridDebridge || PlayCacheOnly(ctx)) && !s.fresh(p)) {
 		return Payload{}, false
 	}
 	e := s.entryByID(p.Provider)

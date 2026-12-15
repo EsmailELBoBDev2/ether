@@ -1675,7 +1675,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 			return nil, ctx.Err()
 		}
 		switch {
-		case PlayCacheOnly(ctx) && (errors.Is(err, errBackgroundUndecided) || errors.Is(err, ErrGone)):
+		case PlayCacheOnly(ctx) && (errors.Is(err, ErrPlayCacheDeferred) || errors.Is(err, errBackgroundUndecided) || errors.Is(err, ErrGone)):
 			checks.add(ErrPlayCacheDeferred)
 		case errors.Is(err, core.ErrDebridAddPaced):
 			addDeferred = true
@@ -3016,6 +3016,11 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 		if s.fresh(p) && s.checkMediaPaused(p.Provider, p.URL) == nil {
 			return p, nil
 		}
+	}
+	// Relinking a stale payload can provision a stream or re-add a torrent.
+	// The fresh-link fast path above is still safe during the cache race.
+	if PlayCacheOnly(ctx) {
+		return p, ErrPlayCacheDeferred
 	}
 	var errs []error
 	gone, missing := 0, 0

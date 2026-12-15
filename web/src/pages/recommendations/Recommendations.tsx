@@ -114,6 +114,7 @@ import {
   toLocalInput,
   withMode,
   type PageDoc,
+  type PageLibrary,
   type PageRow,
   type PageSource,
   type PageSummary,
@@ -289,6 +290,8 @@ function PageRowView({
   removeForEveryone,
   pageName,
   hideLabel,
+  splitLabel,
+  onSplit,
   previewAsName,
   onReset,
   onPreviewAs,
@@ -318,6 +321,8 @@ function PageRowView({
   fresh: boolean;
   showRating: boolean;
   hideLabel?: string;
+  splitLabel?: string;
+  onSplit?: () => void;
   previewAsName?: string;
   onEdit: () => void;
   onHide: () => void;
@@ -375,6 +380,9 @@ function PageRowView({
       disabled: !canReorder,
       onSelect: () => setTarget(currentPosition),
     });
+  }
+  if (splitLabel && onSplit) {
+    items.push({ key: "split", label: splitLabel, onSelect: onSplit });
   }
   if (hideLabel) items.push({ key: "hide", label: hideLabel, onSelect: onHide });
   if (onReset) items.push({ key: "reset", label: t("Reset to Everyone"), onSelect: onReset });
@@ -2972,31 +2980,32 @@ function PageEditor({
           MAX_ROWS_PER_LIBRARY_ROW,
         )
       : [];
-  const drawerSourceTitle = (() => {
-    if (!drawerRow) return "";
-    const refParam = drawerSource?.params?.find((p) => p.type === "ref" && p.required);
+  const sourceTitleForRow = (row: PageRow, source?: PageSource) => {
+    const refParam = source?.params?.find((p) => p.type === "ref" && p.required);
     const refLabel =
-      refParam && drawerRow.source.params?.[refParam.key]
-        ? drawerSource?.refs?.find((r) => r.value === drawerRow.source.params?.[refParam.key])
-            ?.label
+      refParam && row.source.params?.[refParam.key]
+        ? source?.refs?.find((r) => r.value === row.source.params?.[refParam.key])?.label
         : undefined;
-    const shelfCollection = drawerSource?.collectionIds?.[drawerRow.source.params?.shelf ?? ""];
-    const builtIn = drawerRow.source.collectionId ?? drawerSource?.collectionId ?? shelfCollection;
+    const shelfCollection = source?.collectionIds?.[row.source.params?.shelf ?? ""];
+    const builtIn = row.source.collectionId ?? source?.collectionId ?? shelfCollection;
     return (
       (builtIn
-        ? (drawerSource?.collectionNames?.[builtIn] ??
-          (drawerSource?.collectionId === builtIn ? drawerSource?.collectionName : undefined))
+        ? (source?.collectionNames?.[builtIn] ??
+          (source?.collectionId === builtIn ? source?.collectionName : undefined))
         : undefined) ??
       refLabel ??
-      drawerSource?.title ??
-      drawerRow.source.kind
+      source?.title ??
+      row.source.kind
     );
-  })();
-  const splitOpen = () => {
-    if (drawer?.kind !== "edit" || !drawerRow || drawerFanOut.length <= 1) return;
-    const rowId = drawer.rowId;
-    const splitLibraries = drawerFanOut;
-    const title = drawerSourceTitle;
+  };
+  const drawerSourceTitle = drawerRow ? sourceTitleForRow(drawerRow, drawerSource) : "";
+  const splitStoredRow = (
+    rowId: string,
+    splitLibraries: PageLibrary[],
+    title: string,
+    closeAfter = false,
+  ) => {
+    if (splitLibraries.length <= 1) return;
     withReorderScope(() => {
       const current = live.current.draft;
       if (!current) return;
@@ -3019,8 +3028,12 @@ function PageEditor({
       toast.success(
         t("Split into {count} independent rows", { count: formatNumber(newIds.length) }),
       );
-      closeDrawer();
+      if (closeAfter) closeDrawer();
     });
+  };
+  const splitOpen = () => {
+    if (drawer?.kind !== "edit" || !drawerRow || drawerFanOut.length <= 1) return;
+    splitStoredRow(drawer.rowId, drawerFanOut, drawerSourceTitle, true);
   };
 
   const movePositions = listRows.map(({ row }) => ({
@@ -3053,6 +3066,15 @@ function PageEditor({
           : isResolvedPick(row)
             ? pickedHideLabel(row, shownName)
             : t("Hide for {viewer}", { viewer: shownName });
+    const rowSource = stored ? sourceByKind.get(stored.source.kind) : undefined;
+    const rowFanOut =
+      stored && stored.scope.perLibrary && !editingViewer
+        ? rowScopeLibraries(stored.scope, libraries, rowSource).slice(0, MAX_ROWS_PER_LIBRARY_ROW)
+        : [];
+    const splitLabel =
+      rowFanOut.length > 1
+        ? t("Split into {count} rows", { count: formatNumber(rowFanOut.length) })
+        : undefined;
     const moveTo = (target: number) => moveListRow(index, target);
     return (
       <div>
@@ -3140,6 +3162,12 @@ function PageEditor({
               : undefined
           }
           hideLabel={hideLabel}
+          splitLabel={splitLabel}
+          onSplit={
+            stored && rowFanOut.length > 1
+              ? () => splitStoredRow(stored.id, rowFanOut, sourceTitleForRow(stored, rowSource))
+              : undefined
+          }
           previewAsName={previewAs ? viewerName(previewAs) : undefined}
           onReset={
             shownViewerId && row.rowId && draft && hasOverride(draft, shownViewerId, row.rowId)

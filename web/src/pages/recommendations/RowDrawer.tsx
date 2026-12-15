@@ -2603,6 +2603,15 @@ export function RowDrawer({
   const facetLibrary =
     ctx.library?.id ?? row?.scope.libraries?.[0] ?? source?.libraries?.[0] ?? null;
   const libraryTitle = ctx.library === null && source?.split;
+  const supportsLibraryTag = Boolean(row?.scope.perLibrary || singleLibrary);
+  const hasLibraryTag = (row?.name ?? "").includes("{library}");
+  const insertLibraryTag = () => {
+    if (!row) return;
+    const tag = "{library}";
+    const current = (row.name ?? "").trim();
+    const base = (current || sourceTitle).slice(0, 80 - tag.length - 1).trimEnd();
+    onChange({ ...row, name: base ? `${base} ${tag}` : tag });
+  };
   const tab = (state && !picking ? state.tab : undefined) ?? "settings";
   const addSummary =
     row && source && fanOut.length > 1
@@ -3067,11 +3076,31 @@ export function RowDrawer({
                 <Line
                   label={t("Name for this row")}
                   hint={
-                    row.scope.perLibrary
-                      ? t("Use the tag to put each library’s name in its row title.")
-                      : libraryTitle && !singleLibrary
-                        ? t("A combined row leaves the library name out of the title.")
-                        : t("Leave it empty to use the source's name.")
+                    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>
+                        {row.scope.perLibrary
+                          ? t("Type {tag} to include each library’s name in its row title.", {
+                              tag: "{library}",
+                            })
+                          : singleLibrary
+                            ? t(
+                                "Leave it empty to use the source's name, or type {tag} for {library}.",
+                                { tag: "{library}", library: singleLibrary },
+                              )
+                            : libraryTitle
+                              ? t("A combined row leaves the library name out of the title.")
+                              : t("Leave it empty to use the source's name.")}
+                      </span>
+                      {supportsLibraryTag && !viewerOnly && !hasLibraryTag ? (
+                        <button
+                          type="button"
+                          className="font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-8 max-md:items-center"
+                          onClick={insertLibraryTag}
+                        >
+                          {t("Insert {tag}", { tag: "{library}" })}
+                        </button>
+                      ) : null}
+                    </span>
                   }
                 >
                   <Input

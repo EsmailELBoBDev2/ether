@@ -690,3 +690,17 @@ func TestBareYearSeriesTitleAndPremiereYear(t *testing.T) {
 		})
 	}
 }
+func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
+	title := &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,
+		EpisodeAirDate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC),
+	}
+	req := searchRequestFor(title)
+	rel := withParsed(core.Release{Name: "Normal.Show.S02E06.2024.05.08.1080p", Protocol: core.ProtocolUsenet})
+	if got := rejectIdentity(rel, title, req, "en-US"); got == "" {
+		t.Fatal("a matching date overrode an explicit episode number")
+	}
+	if target := withTarget(rel, req).Target; target != nil {
+		t.Fatalf("the conflicting number acquired a playback target: %+v", target)
+	}
+}

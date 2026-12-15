@@ -1927,8 +1927,10 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		rungs = nil
 	}
 	outputRange := ""
+	encodedOutput := false
 	if len(rungs) > 0 {
 		outputRange = rungs[0].DynamicRange
+		encodedOutput = !rungs[0].VideoCopy
 		for _, rung := range rungs {
 			writeRungVariant(&body, rung, s.adaptiveHLS || fixed != "")
 		}
@@ -1941,6 +1943,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		}
 		dec := entry.Decision
 		outputRange = transcode.OutputDynamicRange(ps.Info, dec)
+		encodedOutput = dec.EncodesVideo(ps.Info)
 		bw := ps.Info.BitrateKbps
 		if (!dec.VideoCopy || !dec.AudioCopy || ps.Info.Video() == nil) && dec.BitrateKbps > 0 {
 			bw = dec.BitrateKbps
@@ -1972,8 +1975,12 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	// when the client declares support for that output.
 	hdr10Client := !s.caps.ExplicitNoHDR && (slices.Contains(s.caps.HDRFormats, "hdr10") ||
 		(len(s.caps.HDRFormats) == 0 && s.caps.HDR10))
+	// Vela reports the device's supported HDR modes. An Apple TV with
+	// Match Dynamic Range disabled can still be running in SDR.
+	v := ps.Info.Video()
+	profile7BaseEncode := encodedOutput && v != nil && core.EffectiveDolbyVisionProfile(v) == 7
 	if fs, ok := hs.(core.HLSSDRFallbackSession); ok && s.public.Protocol == "vela" && fixed == "" &&
-		!(outputRange == "hdr10" && hdr10Client) && body.String() != "#EXTM3U\n" {
+		(outputRange != "hdr10" || !hdr10Client || profile7BaseEncode) && body.String() != "#EXTM3U\n" {
 		if rung, ok := fs.SDRFallbackRung(); ok {
 			fallback := []core.HLSRung{rung}
 			if rawCap := r.URL.Query().Get("maxBitrate"); rawCap != "" {

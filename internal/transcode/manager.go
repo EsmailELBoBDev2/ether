@@ -1310,7 +1310,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.AdaptiveHLS {
 		for i := range rungs {
 			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
-			setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder)
+			setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder, true)
 		}
 		d = rungs[0].decision
 	} else if req.SDRFallbackRungID != "" && v != nil {
@@ -1318,7 +1318,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		for i := 1; i < len(rungs); i++ {
 			if rungs[i].id == req.SDRFallbackRungID && !rungs[i].decision.VideoCopy {
 				encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
-				setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder)
+				setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder, false)
 			}
 		}
 	}
@@ -1491,7 +1491,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
 			if req.AdaptiveHLS {
 				encoder, _ := picked.videoEncoder()
-				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder)
+				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder, true)
 			}
 			qualityReason = d.Reason
 		} else if picked.hardwareSkipReason == keepSelectedQuality {

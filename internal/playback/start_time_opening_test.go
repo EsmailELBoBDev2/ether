@@ -159,6 +159,89 @@ func (s *blockingOpeningSource) ReadAtContext(ctx context.Context, p []byte, off
 	return s.fakeSource.ReadAt(p, off)
 }
 
+type gatedChunkSource struct {
+	*fakeSource
+	gateOff   int64
+	started   chan struct{}
+	release   chan struct{}
+	startOnce sync.Once
+	cancelled atomic.Int32
+	chunk0    atomic.Int32
+}
+
+func (s *gatedChunkSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if off == s.gateOff && len(p) >= warmPartBytes {
+		s.chunk0.Add(1)
+		s.startOnce.Do(func() { close(s.started) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			s.cancelled.Add(1)
+			return 0, ctx.Err()
+		}
+	}
+	return s.fakeSource.ReadAt(p, off)
+}
+
+func TestWarmInputExtendsRunningOpeningWarmWithoutCancelling(t *testing.T) {
+	// 200 MiB over 10s = 20 MiB/s -> openingWarmSpan caps at 24 MiB, while
+	// WarmInput(0, 2s) spans past 24 MiB (up to 48 MiB).
+	rel := mkv("extend-open", 200<<20, 10*time.Second)
+	h := newHarness(t, []*fakeRelease{rel}, []string{rel.ID})
+	ps := h.prepare(owner, movieKey, "extend-open")
+	g := h.m.lookup(ps.ID).current()
+	<-g.indexReady
+	// Keyframes every 20 MiB (1s): WarmInput(0, 1.5s) needs up to 40 MiB (> 24 MiB).
+	var points []IndexPoint
+	for i := int64(0); i < 10; i++ {
+		points = append(points, IndexPoint{Offset: i * (20 << 20), Time: time.Duration(i) * time.Second})
+	}
+	g.setIndex(points, "")
+
+	baseSrc := h.engine.sources[len(h.engine.sources)-1]
+	before := len(baseSrc.readSpans())
+	gs := &gatedChunkSource{
+		fakeSource: baseSrc,
+		gateOff:    0,
+		started:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	g.src = gs
+
+	h.m.warmGenerationOpening(g)
+	select {
+	case <-gs.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("opening warm did not start")
+	}
+
+	// Encoder's own WarmInput extends past openingWarmMaxBytes (24 MiB -> 40 MiB).
+	// Must join and extend the running warm without cancelling or restarting chunk 0.
+	h.m.WarmInput(h.m.urlFor(g), 0, 1500*time.Millisecond)
+	if got := gs.cancelled.Load(); got != 0 {
+		t.Fatalf("WarmInput cancelled running opening warm (%d cancellations)", got)
+	}
+	close(gs.release)
+
+	wantHi := int64(40 << 20)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if covered := coveredSpanBytes(baseSrc.readSpans()[before:], 0, wantHi); covered >= wantHi {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("extended warm covered %d of %d bytes (spans=%v)", coveredSpanBytes(baseSrc.readSpans()[before:], 0, wantHi), wantHi, baseSrc.readSpans()[before:])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := gs.cancelled.Load(); got != 0 {
+		t.Fatalf("running opening warm was cancelled %d times, want 0", got)
+	}
+	if got := gs.chunk0.Load(); got != 1 {
+		t.Fatalf("chunk 0 read %d times, want 1 (must extend in place, not restart from 0)", got)
+	}
+}
+
 func TestOpeningWarmCancelledBySeekWarmInput(t *testing.T) {
 	rel := mkv("cancel-open", 200<<20, 100*time.Second)
 	h := newHarness(t, []*fakeRelease{rel}, []string{rel.ID})

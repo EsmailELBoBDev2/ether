@@ -41,6 +41,7 @@ type warmState struct {
 	lo     int64
 	hi     int64
 	active bool
+	wake   chan struct{}
 }
 
 // WarmInput prefetches the bytes an encoder run over [from, to) of the
@@ -105,7 +106,19 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		parent = m.ctx
 	}
 	s.warm.mu.Lock()
-	if s.warm.active && s.warm.gen == g && s.warm.lo == lo && s.warm.hi >= hi {
+	if s.warm.active && s.warm.gen == g && lo >= s.warm.lo && lo <= s.warm.hi {
+		// Join the running warm instead of cancelling and restarting from 0.
+		// If the new request extends past the current upper bound (e.g.
+		// WarmInput extending past openingWarmMaxBytes), grow s.warm.hi in place.
+		if hi > s.warm.hi {
+			s.warm.hi = hi
+			if s.warm.wake != nil {
+				select {
+				case s.warm.wake <- struct{}{}:
+				default:
+				}
+			}
+		}
 		s.warm.mu.Unlock()
 		g.release()
 		return false
@@ -114,6 +127,7 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 	if s.warm.cancel != nil {
 		s.warm.cancel()
 	}
+	wake := make(chan struct{}, 1)
 	s.warm.seq++
 	seq := s.warm.seq
 	s.warm.cancel = cancel
@@ -121,6 +135,7 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 	s.warm.lo = lo
 	s.warm.hi = hi
 	s.warm.active = true
+	s.warm.wake = wake
 	s.warm.mu.Unlock()
 
 	m.mu.Lock()
@@ -130,6 +145,7 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		s.warm.mu.Lock()
 		if s.warm.seq == seq {
 			s.warm.active = false
+			s.warm.wake = nil
 		}
 		s.warm.mu.Unlock()
 		g.release()
@@ -145,39 +161,105 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 			s.warm.mu.Lock()
 			if s.warm.seq == seq {
 				s.warm.active = false
+				s.warm.wake = nil
 			}
 			s.warm.mu.Unlock()
 		}()
 		started := time.Now()
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, warmParallel)
+		signalWake := func() {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 		var mu sync.Mutex
 		var warmed int64
+		inFlight := 0
+		off := lo
+		finalHi := hi
 	parts:
-		for off := lo; off < hi; off += warmPartBytes {
-			n := min(warmPartBytes, hi-off)
+		for {
+			s.warm.mu.Lock()
+			if s.warm.seq == seq {
+				finalHi = s.warm.hi
+			}
+			targetHi := finalHi
+			if ctx.Err() != nil {
+				if s.warm.seq == seq {
+					s.warm.active = false
+					s.warm.wake = nil
+				}
+				s.warm.mu.Unlock()
+				break parts
+			}
+			if off >= targetHi {
+				if inFlight == 0 {
+					// Atomically mark inactive under mu so no caller can extend
+					// s.warm.hi after this goroutine decides to exit.
+					if s.warm.seq == seq {
+						s.warm.active = false
+						s.warm.wake = nil
+					}
+					s.warm.mu.Unlock()
+					break parts
+				}
+				s.warm.mu.Unlock()
+				select {
+				case <-wake:
+				case <-ctx.Done():
+					break parts
+				}
+				continue
+			}
+			s.warm.mu.Unlock()
+
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
 				break parts
 			}
+
+			s.warm.mu.Lock()
+			if s.warm.seq == seq {
+				finalHi = s.warm.hi
+			}
+			targetHi = finalHi
+			if off >= targetHi || ctx.Err() != nil {
+				s.warm.mu.Unlock()
+				<-sem
+				continue
+			}
+			n := min(warmPartBytes, targetHi-off)
+			chunkOff := off
+			off += n
+			inFlight++
+			s.warm.mu.Unlock()
+
 			wg.Add(1)
 			go func(off, n int64) {
-				defer wg.Done()
-				defer func() { <-sem }()
+				defer func() {
+					<-sem
+					s.warm.mu.Lock()
+					inFlight--
+					s.warm.mu.Unlock()
+					signalWake()
+					wg.Done()
+				}()
 				buf := make([]byte, n)
 				got, _ := readMetadata(ctx, g, buf, off)
 				mu.Lock()
 				warmed += int64(got)
 				mu.Unlock()
-			}(off, n)
+			}(chunkOff, n)
 		}
 		wg.Wait()
 		m.log.Debug("encoder input prefetch finished", "session", s.id, "release", g.releaseID(),
-			"origin", origin, "from", from, "to", to, "offset", lo, "bytes", hi-lo, "warmed", warmed,
+			"origin", origin, "from", from, "to", to, "offset", lo, "bytes", finalHi-lo, "warmed", warmed,
 			"prefetch_ms", time.Since(started).Milliseconds(), "cancelled", ctx.Err() != nil)
 		if m.opts.TracePlayback {
-			m.log.Info("seek warm", "session", s.id, "origin", origin, "from", from, "offset", lo, "bytes", hi-lo, "warmed", warmed, "took", time.Since(started), "cancelled", ctx.Err() != nil)
+			m.log.Info("seek warm", "session", s.id, "origin", origin, "from", from, "offset", lo, "bytes", finalHi-lo, "warmed", warmed, "took", time.Since(started), "cancelled", ctx.Err() != nil)
 		}
 	}()
 	return true

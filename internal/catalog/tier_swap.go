@@ -110,6 +110,11 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_warm_queue_show":             true,
 		"catalog_titles_rating_sweep":                true,
 	}
+	for _, column := range []string{"popularity", "rating", "runtime_sec", "fetched_at"} {
+		for _, dir := range []string{"_asc", "_desc"} {
+			indexes["catalog_episode_seek_"+column+dir] = true
+		}
+	}
 	for _, swap := range titleIndexSwaps {
 		indexes[swap.old] = true
 		if swap.replacement != "" {

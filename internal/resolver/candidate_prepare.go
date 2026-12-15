@@ -79,23 +79,24 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		}
 		checkCtx, cancel := context.WithTimeout(parent, budget)
 		defer cancel()
-		var mv validation
+		var checked validation
 		if m.prepared != nil {
-			mv = m.prepared.wait(checkCtx)
+			checked = m.prepared.wait(checkCtx)
 		} else {
-			mv = s.validateOne(checkCtx, m.rel)
+			checked = s.validateOne(checkCtx, m.rel)
 		}
 		// Retire the losing open before publishing its result: a timeout must
 		// not let the next on-demand candidate start beside it.
 		cancel()
+		attempt := describeCandidateCheck(checkCtx, checked)
 		// A quota refusal did not check the media. Leave the health check slot
 		// available for the next copy or the next release.
-		if errors.Is(mv.err, core.ErrBudgetExhausted) && !mv.healthChecked {
+		if attempt.refundHealthSlot() {
 			if attempts, ok := parent.Value(healthAttemptsKey{}).(*atomic.Int64); ok {
 				attempts.Add(-1)
 			}
 		}
-		return mv
+		return attempt.validation
 	}
 
 	var v validation

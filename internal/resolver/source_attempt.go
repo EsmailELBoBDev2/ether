@@ -31,10 +31,13 @@ const (
 	attemptPreparing
 	attemptGrabRefused
 	attemptInvalidNZB
+	attemptLayoutUnknown
 	attemptWrongContent
+	attemptNoUsableFile
 	attemptMissingArticle
 	attemptCorruptArticle
 	attemptRejected
+	attemptUnhealthy
 	attemptOtherFailure
 )
 
@@ -51,10 +54,11 @@ const (
 type attemptRetry uint8
 
 const (
-	retryByCaller attemptRetry = iota
+	retryNotNeeded attemptRetry = iota
+	retryByCaller
 	retryAfterRefusal
 	retryOtherSource
-	retryOutsideResolve
+	retryWithNewAllowance
 )
 
 type attemptCleanup uint8
@@ -67,7 +71,9 @@ const (
 // sourceAttemptResult describes one candidate. The validation record carries
 // the original error, timing and remaining evidence for existing callers.
 // Search coverage belongs to the resolve and can be incomplete even when this
-// candidate succeeds. The caller still owns its context and any check join.
+// candidate succeeds. A retry disposition records what this attempt permits.
+// The resolver still decides when to try again. The caller owns its context
+// and any check join; cleanup describes work remaining after the attempt.
 type sourceAttemptResult struct {
 	validation
 	outcome          attemptOutcome
@@ -77,6 +83,16 @@ type sourceAttemptResult struct {
 	retryAt          time.Time
 	searchIncomplete bool
 	cleanup          attemptCleanup
+}
+
+// describeCandidateCheck reports a negative health answer even when the
+// checker returned no error. A grab alone has no health verdict yet.
+func describeCandidateCheck(ctx context.Context, v validation) sourceAttemptResult {
+	result := describeSourceAttempt(ctx, v)
+	if v.err == nil && !v.healthy {
+		result.outcome, result.reason, result.scope, result.retry = attemptFailed, attemptUnhealthy, attemptTarget, retryOtherSource
+	}
+	return result
 }
 
 func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResult {
@@ -94,18 +110,25 @@ func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResul
 
 	var refusal *newznab.GrabRefusal
 	var apiErr *newznab.APIError
-	result.outcome = attemptFailed
+	result.outcome, result.retry = attemptFailed, retryByCaller
 	err := v.err
 	switch {
 	case errors.Is(err, errHealthBudget):
-		result.outcome, result.reason, result.scope, result.retry = attemptDeferred, attemptValidationLimit, attemptResolve, retryOutsideResolve
-	case errors.Is(err, core.ErrBudgetExhausted), errors.As(err, &apiErr) && apiErr.Budget:
+		result.outcome, result.reason, result.scope, result.retry = attemptDeferred, attemptValidationLimit, attemptResolve, retryWithNewAllowance
+	case errors.As(err, &apiErr) && apiErr.Budget:
 		result.outcome, result.reason, result.scope, result.retry = attemptDeferred, attemptQuotaRefused, attemptAccount, retryAfterRefusal
+	case errors.Is(err, core.ErrBudgetExhausted):
+		// The shared sentinel also covers local and speculative allowances.
+		result.outcome, result.reason, result.retry = attemptDeferred, attemptQuotaRefused, retryWithNewAllowance
 	case errors.As(err, &refusal):
 		result.outcome, result.reason, result.scope, result.retry = attemptDeferred, attemptGrabRefused, attemptRelease, retryAfterRefusal
 		result.retryAt = refusal.RetryAt
-	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrForegroundOnly):
+	case errors.Is(err, core.ErrForegroundOnly):
+		result.outcome, result.reason, result.retry = attemptDeferred, attemptPreparing, retryWithNewAllowance
+	case errors.Is(err, core.ErrPreparing):
 		result.outcome, result.reason = attemptDeferred, attemptPreparing
+	case errors.Is(err, core.ErrSourceLayoutUnknown):
+		result.outcome, result.reason = attemptInterrupted, attemptLayoutUnknown
 	case errors.Is(err, core.ErrWrongContent):
 		result.reason, result.scope, result.retry = attemptWrongContent, attemptTarget, retryOtherSource
 	case errors.Is(err, core.ErrArticleMissing):
@@ -114,13 +137,15 @@ func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResul
 		result.reason, result.scope, result.retry = attemptCorruptArticle, attemptTarget, retryOtherSource
 	case errors.Is(err, nzb.ErrInvalid), strings.Contains(err.Error(), "is not an NZB"):
 		result.reason, result.scope, result.retry = attemptInvalidNZB, attemptRelease, retryOtherSource
-	case errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrNotMediaFile):
+	case errors.Is(err, core.ErrNoUsableFile):
+		result.reason, result.scope, result.retry = attemptNoUsableFile, attemptTarget, retryOtherSource
+	case errors.Is(err, core.ErrReleaseRejected):
 		// This error can describe a title-specific rejection. Leave the
 		// durable scope to the existing evidence and failed-grab rules.
 		result.reason, result.scope, result.retry = attemptRejected, attemptTarget, retryOtherSource
 	case errors.Is(err, context.Canceled):
 		result.outcome, result.reason = attemptInterrupted, attemptCanceled
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), checkTimedOut(err):
 		result.outcome, result.reason = attemptInterrupted, attemptTimedOut
 	default:
 		result.reason = attemptOtherFailure
@@ -135,4 +160,10 @@ func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResul
 // including errors that also wrap a more specific refusal.
 func (a sourceAttemptResult) permanentGrab() bool {
 	return permanentGrabFailure(a.err)
+}
+
+// refundHealthSlot follows the existing admission rule even if a joined error
+// also carries another failure. The attempt did not reach the health check.
+func (a sourceAttemptResult) refundHealthSlot() bool {
+	return !a.healthChecked && errors.Is(a.err, core.ErrBudgetExhausted)
 }

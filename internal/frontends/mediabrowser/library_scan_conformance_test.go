@@ -52,7 +52,8 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 		t.Run(string(protocol), func(t *testing.T) {
 			ctx := context.Background()
 			identity := &memAPIKeyIdentity{
-				owner: &frontend.Viewer{ID: 1, IsOwner: true}, member: &frontend.Viewer{ID: 2}, now: time.Now,
+				Identity: frontendtest.Identity{SetupCompleteFunc: func() bool { return true }},
+				owner:    &frontend.Viewer{ID: 1, IsOwner: true}, member: &frontend.Viewer{ID: 2}, now: time.Now,
 			}
 			_, token, err := identity.CreateAPIKey(ctx, "Arr")
 			if err != nil {

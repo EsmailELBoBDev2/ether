@@ -6,13 +6,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
-func (i *instance) libraryLocations(r *http.Request) map[core.LibraryID][]string {
+func (i *instance) libraryLocations(r *http.Request) map[frontend.LibraryID][]string {
 	p, _ := r.Context().Value(principalKey{}).(principal)
 	if i.host.LibraryScanner == nil || p.viewer == nil || !p.viewer.IsOwner || p.viewer.Delegated {
 		return nil
@@ -24,7 +23,7 @@ func (i *instance) libraryLocations(r *http.Request) map[core.LibraryID][]string
 	return locations
 }
 
-func viewLocations(locations map[core.LibraryID][]string, view frontend.View) []string {
+func viewLocations(locations map[frontend.LibraryID][]string, view frontend.View) []string {
 	if paths := locations[view.LibraryID]; len(paths) != 0 {
 		return paths
 	}

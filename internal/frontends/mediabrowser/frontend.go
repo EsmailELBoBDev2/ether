@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/activity"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/conformance"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/webclient"
 )
 
@@ -88,6 +88,7 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 	}()
 	if err := publicRoutes(r, func() PublicInfo {
 		current := info
+		current.SetupComplete = host.Identity.SetupComplete()
 		if host.Config != nil {
 			current.ServerName = frontend.AdvertisedName(host.Config())
 		}
@@ -234,7 +235,7 @@ type instance struct {
 	life        context.Context
 	cancel      context.CancelFunc
 	workMu      sync.Mutex
-	work        lifecycle.Activity
+	work        activity.Tracker
 	host        frontend.Host
 	info        PublicInfo
 	router      *route.Router

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/identity"
 )
 
 // serverConfiguration projects Ether settings onto the MediaBrowser wire
@@ -39,7 +38,7 @@ func (i *instance) serverConfiguration(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, map[string]any{
 		"ServerName":                   name,
-		"IsStartupWizardCompleted":     identity.ProtocolSetupComplete(),
+		"IsStartupWizardCompleted":     i.host.Identity.SetupComplete(),
 		"PreferredMetadataLanguage":    language,
 		"MetadataCountryCode":          region,
 		"UICulture":                    "en-US",

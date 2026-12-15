@@ -1096,12 +1096,15 @@ sortKeys:
 			}
 		}
 	}
-	if values := route.Query(r.URL.Query(), "IsPlayed"); len(values) > 0 {
-		for _, raw := range values {
-			if played, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
-				v := played
-				q.Watched = &v
-			}
+	for _, raw := range route.Query(r.URL.Query(), "IsUnplayed") {
+		if unplayed, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+			played := !unplayed
+			q.Watched = &played
+		}
+	}
+	for _, raw := range route.Query(r.URL.Query(), "IsPlayed") {
+		if played, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+			q.Watched = &played
 		}
 	}
 	q.Favorite = favoriteFilter(r)
@@ -1627,23 +1630,29 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.page(w, r, v, frontend.Page{Items: []frontend.Title{}}, q.Offset)
 		return
 	}
-	if len(parent) == 1 && q.Filter.Query == "" {
-		if _, err := ids.ParseGUID(ids.View, parent[0]); err == nil {
-			// Indexed library pages use the absolute offset to find the
-			// previous page's sort position. Clamping it repeats that page.
-			// Leave room for the page size in downstream window arithmetic.
-			const maxInt = int(^uint(0) >> 1)
-			q.Offset = min(queryNonnegativeInt(r, "StartIndex", 0), maxInt-maxPageSize)
-		}
+	watchEpisodes := q.Recursive && q.Watched != nil && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode
+	viewParent := false
+	if len(parent) == 1 {
+		_, err := ids.ParseGUID(ids.View, parent[0])
+		viewParent = err == nil
 	}
-	// Explicit episode pages can return the requested window without a
-	// catalogue count when the client has opted out of TotalRecordCount.
-	if q.Limit > 0 && slices.Contains(q.Types, frontend.TypeEpisode) {
-		q.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
+	if q.Filter.Query == "" && (viewParent || watchEpisodes && unscopedLibraryRequest(r)) {
+		// Keep the absolute offset so later pages don't repeat a clamped window.
+		const maxInt = int(^uint(0) >> 1)
+		q.Offset = min(queryNonnegativeInt(r, "StartIndex", 0), maxInt-maxPageSize)
+	}
+	// Recursive watch-state episode pages count only when requested.
+	countOnly := q.Limit == 0
+	if watchEpisodes || (q.Limit > 0 && slices.Contains(q.Types, frontend.TypeEpisode)) {
+		q.NoTotal = !queryBool(r, "EnableTotalRecordCount", !watchEpisodes)
+	}
+	if countOnly && q.NoTotal {
+		count := false
+		i.pageWithCount(w, r, v, frontend.Page{}, q.Offset, 0, "", &count)
+		return
 	}
 	// The experience layer reserves zero for internal unbounded reads.
 	// A count request needs only the total from a bounded first page.
-	countOnly := q.Limit == 0
 	offset := q.Offset
 	if countOnly {
 		q.Limit = 1

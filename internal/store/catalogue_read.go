@@ -8,6 +8,7 @@ import (
 )
 
 type catalogueReadGateKey struct{}
+type sqliteCatalogueReaderKey struct{}
 type bulkCatalogueReadKey struct{}
 type catalogueReadLeaseKey struct{}
 
@@ -24,6 +25,7 @@ const (
 // statements have priority above that share and keep capacity bulk cannot use.
 type CatalogueReadGate struct {
 	db                 *sql.DB
+	primary            *sql.DB
 	mu                 sync.Mutex
 	free               int
 	bulkInUse          int
@@ -34,10 +36,11 @@ type CatalogueReadGate struct {
 	bulk               list.List
 }
 
-func NewCatalogueReadGate(db *sql.DB) *CatalogueReadGate {
+func NewCatalogueReadGate(primary, db *sql.DB) *CatalogueReadGate {
 	capacity := db.Stats().MaxOpenConnections
 	return &CatalogueReadGate{
 		db:                 db,
+		primary:            primary,
 		free:               capacity,
 		bulkShare:          max(1, capacity/4),
 		interactiveReserve: capacity / 4,
@@ -46,6 +49,12 @@ func NewCatalogueReadGate(db *sql.DB) *CatalogueReadGate {
 
 func (g *CatalogueReadGate) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, catalogueReadGateKey{}, g)
+}
+
+// ReaderContext routes independent auxiliary reads for a shelf to the same
+// read-only pool as the catalogue statements, away from SQLite's writer.
+func (g *CatalogueReadGate) ReaderContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sqliteCatalogueReaderKey{}, g)
 }
 
 func WithBulkCatalogueRead(ctx context.Context) context.Context {

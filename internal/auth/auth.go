@@ -1878,7 +1878,7 @@ func (s *Service) ActiveUser(ctx context.Context, id int64) (*core.User, error) 
 
 // PolicyUser reads durable membership and restrictions without the process cache.
 func (s *Service) PolicyUser(ctx context.Context, id int64) (*core.User, error) {
-	r, err := scanRow(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM auth_users WHERE id=?`, id))
+	r, err := scanRow(store.CatalogueReader(ctx, s.db).QueryRowContext(ctx, `SELECT `+userCols+` FROM auth_users WHERE id=?`, id))
 	if err != nil {
 		return nil, err
 	}

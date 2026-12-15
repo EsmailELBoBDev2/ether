@@ -1209,7 +1209,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if input, ok := req.InputLease.(core.IndexedEncoderInput); ok && d.Container == ContainerMatroska &&
 		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && len(req.Info.Keyframes) == 0 {
 		waitedForMKVIndex = true
-		indexCtx, cancel := context.WithTimeout(ctx, inputKeyframeWait)
+		wait := inputKeyframeWait
+		if d.AndroidMatroskaHLS && proto == core.ProtocolHLS && req.Info.Duration > 0 && req.StartOffset <= 0 && req.FirstSegmentAt == 0 {
+			// A longer join here can replace a measured EVENT opening with
+			// the full indexed playlist before the first media request.
+			wait = androidMatroskaIndexWait
+		}
+		indexCtx, cancel := context.WithTimeout(ctx, wait)
 		waitStarted := time.Now()
 		req.Info.Keyframes = input.AwaitInputKeyframes(indexCtx, req.InputURL)
 		keyframeIndexWait = time.Since(waitStarted)

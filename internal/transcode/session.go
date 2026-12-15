@@ -29,25 +29,26 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
-	clientPullEpoch    uint64
-	clientPull         [4]pullSegment // guarded by mu
-	hw                 *hardwareState
-	countedAsTranscode bool // registration snapshot, guarded by Manager.mu
-	replayKey          [32]byte
-	replayProbe        replayOpeningProbe
-	replaySegments     [][]byte
-	vaapiToneLogged    sync.Once
-	archiveInput       bool
-	openArchiveRange   core.ArchiveRangeOpener
-	archiveTrim        time.Duration
-	measuredArchive    bool
-	archiveEnds        []time.Duration // cumulative muxed segment lengths
-	archiveEOF         bool
-	measuredMKV        bool
-	measuredMKVStartAt time.Duration
-	measuredMKVOpening time.Duration
-	measuredMKVCuts    []matroskaCut
-	measuredMKVEOF     bool
+	clientPullEpoch         uint64
+	clientPull              [4]pullSegment // guarded by mu
+	hw                      *hardwareState
+	countedAsTranscode      bool // registration snapshot, guarded by Manager.mu
+	replayKey               [32]byte
+	replayProbe             replayOpeningProbe
+	replaySegments          [][]byte
+	vaapiToneLogged         sync.Once
+	archiveInput            bool
+	openArchiveRange        core.ArchiveRangeOpener
+	archiveTrim             time.Duration
+	measuredArchive         bool
+	archiveEnds             []time.Duration // cumulative muxed segment lengths
+	archiveEOF              bool
+	measuredMKV             bool
+	measuredMKVStartAt      time.Duration
+	measuredMKVOpening      time.Duration
+	measuredMKVCuts         []matroskaCut
+	measuredMKVEOF          bool
+	measuredMKVOpeningUntil time.Time // shared by concurrent opening playlist requests
 
 	openingSource        string
 	openingBufferedUntil time.Duration

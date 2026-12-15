@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+const (
+	androidMatroskaIndexWait       = 1500 * time.Millisecond
+	androidMeasuredOpeningWait     = 500 * time.Millisecond
+	androidMeasuredOpeningSegments = 3
+)
+
 type matroskaCut struct {
 	start, end time.Duration
 }

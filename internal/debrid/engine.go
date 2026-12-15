@@ -535,8 +535,11 @@ func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbDat
 	return core.UsenetCheckResult{}, core.ErrNotAvailable
 }
 
-// OpenForProbe forwards an NZB metadata-only open to the streaming engine.
+// OpenForProbe opens a debrid descriptor for metadata reads or forwards an NZB.
 func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte) (core.MediaSource, error) {
+	if IsPayload(data) {
+		return e.Open(ctx, releaseID, data)
+	}
 	if opener, ok := e.inner.(core.NZBProbeOpener); ok {
 		return opener.OpenForProbe(ctx, releaseID, data)
 	}
@@ -604,6 +607,14 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 			f.e.recent.record(served.provider, served.host, f.e.now()) // a sample delivered whole counts
 		}
 		return err == nil, err
+	}
+	// Start the container index while the range check proves the link.
+	// The warm-up shares the same file cache and only publishes metadata.
+	if hook := core.PlanReady(ctx); hook != nil && core.ExplicitPlay(ctx) && releaseID != "" &&
+		!p.isCompressedZip() && ctx.Err() == nil {
+		if verdict := hook(releaseID, payload, time.Since(start)); verdict != nil {
+			defer func() { verdict(ok && resultErr == nil, time.Since(start)) }()
+		}
 	}
 	// With the head already cached, a 1-byte range request still proves the
 	// link serves this file (Content-Range carries its size), so a check

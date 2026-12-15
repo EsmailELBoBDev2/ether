@@ -889,7 +889,9 @@ function CachePage() {
                     title={
                       <label htmlFor="cache-resume-warm">{t("Keep resume points warm")}</label>
                     }
-
+                    description={t(
+                      "When on, Ether automatically gets your place in unfinished movies and episodes ready to resume.",
+                    )}
                     control={
                       <Switch
                         id="cache-resume-warm"
@@ -1027,7 +1029,7 @@ function CachePage() {
                       setting="prepare-next-episode-at"
                       title={<label htmlFor="cache-trigger">{t("Prepare next episode at")}</label>}
                       description={t(
-                        "Percentage of the current episode watched before warming the next one.",
+                        "When next-episode preparation is on, Ether automatically gets the next episode ready at this point in the current one.",
                       )}
                       control={
                         <span className="flex items-center gap-2">

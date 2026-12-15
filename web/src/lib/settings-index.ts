@@ -170,7 +170,7 @@ function builtInIndex(): SettingHit[] {
       ["warm-up-new-arrivals", t("Warm up new arrivals")],
       ["read-ahead-while-playing", t("Read ahead while playing")],
       ["preload-movies-and-tv", t("Preload movies & TV")],
-      ["keep-warm", t("Keep warm")],
+      ["keep-warm", t("Pinned titles")],
       ["speculative-warming", t("Speculative warming")],
       ["preload-allocation", t("Preload allocation")],
       ["include-in-your-shelf", t("Include in your shelf")],

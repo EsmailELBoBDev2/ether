@@ -73,15 +73,20 @@ export function WarmingPolicy({
   const state = useAsync((signal) => apiFetch<Warming>(path, { signal }), []);
   return (
     <>
-      {keys.length ? (
-        <SettingsRow
-          setting="keep-warm"
-          stacked
-          title={t("Keep warm")}
-          description={t(
-            "People's next episodes come first, then your pins. Uses your cache budget.",
-          )}
-        >
+      <SettingsRow
+        setting="keep-warm"
+        stacked
+        title={t("Pinned titles")}
+        description={
+          <>
+            {t("These titles stay ready to start instantly.")}{" "}
+            {t(
+              "Choose Keep warm on any movie or show to add it. Pinned titles use your cache budget after next episodes.",
+            )}
+          </>
+        }
+      >
+        {keys.length ? (
           <ul className="divide-y divide-border rounded-lg border border-border bg-bg-subtle/40 px-3 md:max-h-40 md:overflow-y-auto">
             {keys.map((key) => (
               <li key={key} className="flex items-center justify-between gap-3 py-2 text-sm">
@@ -100,21 +105,10 @@ export function WarmingPolicy({
               </li>
             ))}
           </ul>
-        </SettingsRow>
-      ) : (
-        <SettingsRow
-          setting="keep-warm"
-          title={t("Keep warm")}
-          description={t(
-            "People's next episodes come first, then your pins. Uses your cache budget.",
-          )}
-          control={
-            <span className="text-xs text-fg-muted">
-              {t("Choose Keep warm on a movie or show.")}
-            </span>
-          }
-        />
-      )}
+        ) : (
+          <p className="text-sm text-fg-muted">{t("No titles yet")}</p>
+        )}
+      </SettingsRow>
       <SettingsRow
         setting="speculative-warming"
         title={<label htmlFor="speculative-warming">{t("Speculative warming")}</label>}

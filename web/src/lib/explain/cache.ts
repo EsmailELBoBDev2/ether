@@ -413,19 +413,17 @@ export const entries: Record<string, Explain> = {
   },
   "keep-warm": {
     get label() {
-      return t("Keep warm");
+      return t("Pinned titles");
     },
     aliases: ["pin", "pinned titles", "favorites", "always ready"],
     config: "cache.keepWarmTitles",
     get summary() {
-      return t(
-        "Titles you pinned to keep warm; their next episodes come first and use your cache budget.",
-      );
+      return t("These titles stay ready to start instantly.");
     },
     tier: "more",
     get what() {
       return t(
-        "A list of up to 200 titles you pinned. Ether keeps these downloaded; for shows, the next episodes come first. They take priority over the automatic shelf.",
+        "Choose Keep warm on any movie or show to add it. Pinned titles use your cache budget after next episodes.",
       );
     },
     get impact() {

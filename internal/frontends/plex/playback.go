@@ -2825,13 +2825,14 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		startAt, resumeHint = restartAt, 0
 	}
 	var firstSegmentAt, segmentDuration time.Duration
+	roku := isRokuClient(startPR.Platform, startPR.Product)
 	indexedCopyOpening := 0
-	if dec.AndroidMatroskaHLS && dec.VideoCopy {
-		// Native Android clients can open with a smaller, independently
-		// decodable segment when the container index proves the cuts.
+	if !roku && dec.VideoCopy && (dec.Container == frontend.ContainerFMP4 || dec.Container == frontend.ContainerMatroska) {
+		// Indexed fMP4 and Matroska copy starts can open with smaller,
+		// independently decodable segments on one continuous copy run when
+		// the container index proves the cuts.
 		indexedCopyOpening = 3
 	}
-	roku := isRokuClient(startPR.Platform, startPR.Product)
 	if roku {
 		// Roku seeks to the resume point on the playlist's clock. Preserve
 		// the full media timeline so the player doesn't apply the offset twice.

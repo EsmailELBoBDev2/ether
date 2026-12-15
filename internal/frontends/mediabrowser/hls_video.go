@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -155,8 +156,13 @@ func (i *instance) serveScopedVideoHLS(w http.ResponseWriter, r *http.Request, i
 		i.serveSessionMedia(w, forward)
 		return
 	}
-	if i.protocol == "jellyfin" && strings.HasSuffix(resource, ".m3u8") {
+	isPlaylist := strings.HasSuffix(resource, ".m3u8")
+	if i.protocol == "jellyfin" && isPlaylist {
 		w = jellyfinHLSResponse{w}
+	}
+	var playlistStarted time.Time
+	if isPlaylist {
+		playlistStarted = time.Now()
 	}
 	i.serveHLSPlaylist(w, forward, func(body string) string {
 		base := url.URL{Path: forward.URL.Path}
@@ -173,6 +179,16 @@ func (i *instance) serveScopedVideoHLS(w http.ResponseWriter, r *http.Request, i
 			return videoHLSReference(session, grant, resource, "main.m3u8", target.Query())
 		})
 	})
+	if isPlaylist && i.host.Log != nil {
+		playlistWait := time.Since(playlistStarted)
+		i.host.Log.Info("mediabrowser playlist timing",
+			"frontend", i.protocol,
+			"session", session,
+			"resource", resource,
+			"playlist_wait_ms", playlistWait.Milliseconds(),
+			"total_ms", playlistWait.Milliseconds(),
+		)
+	}
 }
 
 // Jellyfin 10.10 serves .m3u8 as application/x-mpegURL. Leave media segment

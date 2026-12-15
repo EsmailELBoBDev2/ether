@@ -140,6 +140,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
+	if q.TalliedTotalOnly {
+		bkey += "|tallied-total"
+	}
 	if q.ListPolicyFacts {
 		facts := c.policyFacts(c.visibilityFor(ctx)) | c.viewerPolicyFacts(ctx) | core.FactHomeRelease
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factSet(facts))
@@ -223,7 +226,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	case hasCnt && cntEnt.gen == gen && cntEnt.minute == minBucket:
 		total = cntEnt.total
 	case q.NoTotal && q.CheapTotal:
-		total, totalExact, err = c.countBrowseCheap(ctx, q.Filter, ckey, where, args, cacheable)
+		total, totalExact, err = c.countBrowseCheap(ctx, q.Filter, ckey, where, args, cacheable, q.TalliedTotalOnly)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -1713,7 +1716,7 @@ func cheapCountableFilter(f core.Filter) bool {
 	return ownedLibrarySource(f) || f.IncludeKeys != nil || f.CollectionMembers != 0 || f.Collection > 0 || f.Person > 0 || (f.Group != nil && watchedOnly(*f.Group))
 }
 
-func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, where string, args []any, cacheable bool) (int, bool, error) {
+func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, where string, args []any, cacheable, tallyOnly bool) (int, bool, error) {
 	if f.IncludeKeys != nil && len(f.IncludeKeys) == 0 {
 		return 0, true, nil
 	}
@@ -1722,6 +1725,9 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 	total, ok, err := c.tallyTotal(ctx, f, where, args)
 	if err != nil {
 		return 0, false, err
+	}
+	if !ok && tallyOnly {
+		return 0, false, nil
 	}
 	if !ok && localLibrarySource(f) != "" {
 		// A local library can contain any number of files. Reuse the console's

@@ -59,6 +59,9 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, true, nil
 	}
 	bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit, NoTotal: q.NoTotal, CheapTotal: q.CheapTotal}
+	if bq.Sort == "" && q.MediaBrowserTypes {
+		bq.Sort, bq.Desc = core.SortPopularity, true
+	}
 	// Stremio catalogue cards without extra filters use title fields and
 	// artwork. Hydrate only what the active visibility policies need.
 	bq.ListPolicyFacts = s.d.Protocol == "stremio" && plainItemFilter(q.Filter)
@@ -67,7 +70,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.SortLastViewed = true
 		bq.SortViewerID = v.ID
 	}
-	countWatched := !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
+	countWatched := !q.SeekOnly && !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
 	if countWatched {
 		// A state predicate is not a cacheable count: counting it scanned
 		// the whole type on every page. The total comes from the viewer's
@@ -75,7 +78,14 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.NoTotal = true
 		bq.CheapTotal = false
 	}
+	if q.SeekOnly && core.TallyOnlyFacetReads(ctx) {
+		return core.Page{}, false, core.ErrLibraryPageUnavailable
+	}
+	if q.IndexedOnly && q.After != 0 && (!core.BrowseSeekable(bq) || core.TallyOnlyFacetReads(ctx)) {
+		return core.Page{}, false, core.ErrSeekUnavailable
+	}
 	var page core.Page
+	var checkpoint string
 	if core.TallyOnlyFacetReads(ctx) {
 		page, err = s.d.Browse(ctx, bq)
 	} else if q.After != 0 && core.BrowseSeekable(bq) {
@@ -85,7 +95,8 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 			page.Total += q.Offset
 		}
 	} else {
-		page, err = s.browsePageEnd(ctx, v, bq)
+		checkpoint = s.libraryPageCheckpoint(v, bq)
+		page, err = s.browsePageEnd(ctx, bq, checkpoint, q.SeekOnly)
 	}
 	if err != nil {
 		return core.Page{}, false, err
@@ -104,35 +115,53 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	if !s.indexedPageHolds(ctx, v, page.Items, q, ex.AvailabilityInSQL) {
 		return core.Page{}, false, nil
 	}
+	if checkpoint != "" {
+		if q.SeekOnly && checkpoint != s.libraryPageCheckpoint(v, bq) {
+			return core.Page{}, false, core.ErrLibraryPageUnavailable
+		}
+		s.rememberPageEnd(checkpoint, bq.Offset, page)
+	}
 	if ex.AvailabilityInSQL && (filter.Type == core.TypeMovie || filter.Type == core.TypeShow) && !core.TallyOnlyFacetReads(ctx) {
 		responseexpiry.ReportAvailabilityScope(ctx)
 	}
 	return page, true, nil
 }
 
-// browsePageEnd reads an indexed page, continuing from the remembered end
-// of the page before it when there is one: Jellyfin and Emby apps page by
-// StartIndex in order (Infuse walks a whole library that way), and an
-// OFFSET re-reads every row before the page, so page n cost n pages. The
-// remembered end is the last title of the previous page; the catalogue
-// seeks past it in the sort order.
-func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.BrowseQuery) (core.Page, error) {
-	var key string
-	if s.cursors != nil && q.Limit > 0 && core.BrowseSeekable(q) {
-		cf := q.Filter
-		cf.MovieGateCutoff, cf.ShowGateCutoff, cf.EpisodeGateCutoff, cf.GateNow, cf.GateRev = cf.MovieGateCutoff/60, cf.ShowGateCutoff/60, cf.EpisodeGateCutoff/60, cf.GateNow/60, 0
-		cf.GateSeedCutoff /= 60
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%+v|%s|%v|%v", v.ID, cf, q.Sort, q.Desc, q.NoTotal)))
-		key = "page|" + hex.EncodeToString(sum[:16]) + "|"
-		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok && q.Offset > 0 {
+// libraryPageCheckpoint scopes an ordinal boundary to the same viewer,
+// filter, order and catalogue generation.
+func (s *Service) libraryPageCheckpoint(v *core.User, q core.BrowseQuery) string {
+	if s.cursors == nil || q.Limit <= 0 || !core.BrowseSeekable(q) {
+		return ""
+	}
+	var generation uint64
+	if s.d.BrowseGeneration != nil {
+		generation = s.d.BrowseGeneration()
+	}
+	cf := q.Filter
+	cf.MovieGateCutoff, cf.ShowGateCutoff, cf.EpisodeGateCutoff, cf.GateNow, cf.GateRev = cf.MovieGateCutoff/60, cf.ShowGateCutoff/60, cf.EpisodeGateCutoff/60, cf.GateNow/60, 0
+	cf.GateSeedCutoff /= 60
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%+v|%s|%v", v.ID, generation, cf, q.Sort, q.Desc)))
+	return "page|" + hex.EncodeToString(sum[:16]) + "|"
+}
+
+// Jellyfin and Emby page by StartIndex. Use the preceding page's last
+// title to seek to that ordinal without walking the earlier rows again.
+func (s *Service) browsePageEnd(ctx context.Context, q core.BrowseQuery, key string, seekOnly bool) (core.Page, error) {
+	if key != "" && q.Offset > 0 {
+		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok {
 			seek := q
 			seek.AfterKey, seek.Offset = after, 0
+			if seekOnly && !q.NoTotal {
+				seek.NoTotal, seek.CheapTotal, seek.TalliedTotalOnly = true, true, true
+			}
 			page, err := s.d.Browse(ctx, seek)
 			if err == nil {
+				if seekOnly && !q.NoTotal && !page.TotalExact {
+					return core.Page{}, core.ErrLibraryPageUnavailable
+				}
 				if q.NoTotal && !page.TotalExact {
 					page.Total += q.Offset
 				}
-				s.rememberPageEnd(key, q.Offset, page)
 				return page, nil
 			}
 			if !errors.Is(err, core.ErrSeekUnavailable) {
@@ -140,11 +169,10 @@ func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.Browse
 			}
 		}
 	}
-	page, err := s.d.Browse(ctx, q)
-	if err == nil && key != "" {
-		s.rememberPageEnd(key, q.Offset, page)
+	if seekOnly {
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
-	return page, err
+	return s.d.Browse(ctx, q)
 }
 
 func (s *Service) rememberPageEnd(key string, offset int, page core.Page) {

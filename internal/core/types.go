@@ -441,7 +441,8 @@ var (
 	ErrPolicyUnconfirmed = errors.New("policy store unavailable")
 	// ErrSeekUnavailable means a page's seek title no longer matches its
 	// filter; the caller pages by offset instead.
-	ErrSeekUnavailable = errors.New("seek title unavailable")
+	ErrSeekUnavailable        = errors.New("seek title unavailable")
+	ErrLibraryPageUnavailable = errors.New("cannot open this page of the library")
 	// ErrVideoTranscodingDisabled means delivery requires re-encoding video
 	// while transcode.videoTranscoding is set to "off".
 	ErrVideoTranscodingDisabled error = videoTranscodingDisabledError{}

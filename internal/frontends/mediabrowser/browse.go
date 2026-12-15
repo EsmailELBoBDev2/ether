@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -1471,6 +1472,28 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
+	var start int
+	if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
+		if n, err := strconv.Atoi(values[0]); err == nil {
+			start = n
+		} else if errors.Is(err, strconv.ErrRange) && n > 0 {
+			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+	}
+	deep := start > maxPageOffset
+	if deep {
+		parent := firstLibraryParent(r)
+		id, err := ids.ParseGUID(ids.View, parent)
+		// These routes own their pagination and have no library seek.
+		if start > math.MaxInt-maxPageSize ||
+			(parent != "" && !unscopedLibraryRequest(r) && (err != nil || ids.PersonalView(id) || id == collectionsViewNumber || id == liveTVViewNumber || id == catchUpViewNumber)) ||
+			len(route.Query(r.URL.Query(), "Ids")) != 0 || len(parseMusicParents(r)) != 0 ||
+			requestedSpecialItems(r) != specialNone || liveChannelTypesOnly(r) {
+			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+	}
 	if i.catchUpBrowse(w, r, v, token, firstLibraryParent(r), isCatchUpRecursive(r)) {
 		return
 	}
@@ -1490,6 +1513,13 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	if deep {
+		if q.Filter.Query != "" {
+			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		q.Offset, q.SeekOnly = start, true
+	}
 	if i.writeMediaPathItems(w, r, v, q) {
 		return
 	}
@@ -1682,7 +1712,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	if countOnly {
 		q.Limit = 1
 		q.Offset = 0
-		q.IndexedOnly = true
+		q.IndexedOnly, q.SeekOnly = true, false
 	}
 	if viewID, ok := i.viewForRequestedTypes(r, v, q); ok && (len(parent) == 0 || parent[0] == "") {
 		// IncludeItemTypes names only kinds one plugin library presents
@@ -1754,6 +1784,10 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if errors.Is(err, frontend.ErrLibraryPageUnavailable) {
+			http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
 		if errors.Is(err, frontend.ErrNotFound) {
 			if q.StartAt != 0 || q.AdjacentTo != 0 {
 				http.NotFound(w, r)

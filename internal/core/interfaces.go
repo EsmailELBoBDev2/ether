@@ -322,6 +322,9 @@ func BrowseSeekable(q BrowseQuery) bool {
 }
 
 type BrowseQuery struct {
+	// TalliedTotalOnly limits cheap totals to cached counts and maintained tallies.
+	TalliedTotalOnly bool
+
 	// DirectTitleUnion retries a root page without a cached rank or count.
 	DirectTitleUnion bool
 

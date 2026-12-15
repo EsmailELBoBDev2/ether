@@ -113,6 +113,7 @@ type ServiceDeps struct {
 	// uses a custom episode group and the caller must use Grandchildren.
 	SeasonEpisodes   func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
 	Browse           func(context.Context, core.BrowseQuery) (core.Page, error)
+	BrowseGeneration func() uint64
 	BrowseTitleUnion func(context.Context, core.BrowseQuery, []core.Filter, ...core.TitleBrowseRank) (core.Page, error)
 	HasBrowsable     func(context.Context, core.Filter) (bool, error)
 	// PageExclusions are viewer-specific SQL exclusions for an indexed library
@@ -693,6 +694,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
 	if q.FilterByProviderIDs {
+		if q.SeekOnly {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
 		return s.providerIDLibraryItems(ctx, v, viewID, q)
 	}
 	if viewID == "" {
@@ -710,7 +714,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if page, handled, err := s.rootTitlePage(ctx, v, q); handled || err != nil {
 				return page, err
 			}
-			return s.rootWindow(ctx, v, device, q)
+			if !q.SeekOnly {
+				return s.rootWindow(ctx, v, device, q)
+			}
+		}
+		if q.SeekOnly {
+			return core.Page{}, core.ErrLibraryPageUnavailable
 		}
 		all := make([]core.Title, 0)
 		inner := q
@@ -820,6 +829,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 	}
 	if q.CollectionKey != 0 {
+		if q.SeekOnly {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
 		return s.libraryCollectionItems(ctx, v, library, stored, q)
 	}
 	if stored != nil {
@@ -877,6 +889,13 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			}
 			return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 		}
+	}
+	if q.SeekOnly {
+		page, ok, err := s.indexedLibraryPage(ctx, v, library, q)
+		if ok || err != nil {
+			return page, err
+		}
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
 	wantShowChildren := q.Recursive && (len(q.Types) == 0 || containsMediaType(q.Types, core.TypeSeason))
 	wantShowEpisodes := q.Recursive && (len(q.Types) == 0 || containsMediaType(q.Types, core.TypeEpisode))

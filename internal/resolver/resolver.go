@@ -435,6 +435,7 @@ type Service struct {
 	searchWrites         map[string]*searchWrite
 	poolRevisions        map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
 	recentWarmPicks      map[warmPickKey]recentWarmPick
+	recentAutoSelections map[autoSelectionKey]recentAutoSelection
 	retentionDays        int
 	verified             map[string]verificationEntry
 	verificationScopes   map[string]*verificationGeneration
@@ -1366,6 +1367,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	var choiceReason string
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
+	if s.resolverCfg().SameQualityAlternatives > 0 && core.IsAutoVersionSelector(requestedPreference) &&
+		!preferredOnly && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 &&
+		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.UnattendedIndexerSearch(ctx) &&
+		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx) {
+		key := s.slotAutoSelectionKey(req, profile)
+		defer func() {
+			if resolved != nil && ctx.Err() == nil {
+				s.rememberSlotAuto(key, resolved.Release)
+			}
+		}()
+	}
 	trace.Limits = &TraceLimits{ProfileMinHeight: profile.MinHeight, ProfileMaxHeight: profile.MaxHeight, ProfileConfiguredMaxHeight: traceConfiguredMaxHeight(profile), ClientMaxHeight: req.Client.MaxHeight, ClientPreferredSourceHeight: req.Client.PreferredSourceHeight, ClientMaxBitrateKbps: req.Client.MaxBitrateKbps, AllowHDR: profile.AllowHDR, AllowDolbyVision: profile.AllowDolbyVision}
 	if screenHeight > 0 {
 		trace.Limits.Screen = req.Client.Screen

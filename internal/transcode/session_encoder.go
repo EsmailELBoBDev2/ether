@@ -490,7 +490,8 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 // request path can reclaim the sole encoder as soon as the floor needs it.
 func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
 	if s.adaptiveOpeningWarm || s.pendingStart || s.cur == nil || s.cur.track != track ||
-		delivered < s.startupSegment || delivered > s.startupSegment+3 {
+		delivered < s.startupSegment || delivered > s.startupSegment+3 || delivered < s.lastReq ||
+		s.pausedAt.Load() != 0 {
 		return
 	}
 	primed := s.rungTrack(s.primedOpeningRendition)
@@ -515,7 +516,7 @@ func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.closed || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
-			s.lastReq >= end-1 || s.pausedAt.Load() != 0 {
+			s.lastReq >= start || s.pausedAt.Load() != 0 {
 			return
 		}
 		s.adaptiveOpeningWarm = true

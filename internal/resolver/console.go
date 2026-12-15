@@ -1185,6 +1185,79 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 	return s.forgetAvailability(ctx, t.Key)
 }
 
+// ForgetPlayback clears the title-level search and the evidence that could
+// immediately select a previous copy again without a new playback check.
+func (s *Service) ForgetPlayback(ctx context.Context, t *core.Title) error {
+	releases := make(map[string]core.Release)
+	remember := func(rel core.Release) {
+		if rel.ID != "" {
+			releases[rel.ID] = rel
+		}
+	}
+	searchKey := searchWriteKey(searchRequestFor(t))
+	s.mu.RLock()
+	for _, entry := range s.searchCache {
+		if searchWriteKey(entry.req) == searchKey {
+			for _, rel := range entry.results {
+				remember(rel)
+			}
+		}
+	}
+	for key, pick := range s.recentWarmPicks {
+		if key.title == t.Key {
+			remember(pick.release)
+		}
+	}
+	s.mu.RUnlock()
+
+	s.con.mu.Lock()
+	for _, recent := range s.con.recent {
+		if recent.titleKey == t.Key {
+			remember(recent.rel)
+		}
+	}
+	remember(s.con.pins[t.Key].Release)
+	var viewers []int64
+	for key, choice := range s.con.viewerChoices {
+		if key.key == t.Key {
+			viewers = append(viewers, key.userID)
+			remember(choice.Release)
+		}
+	}
+	s.con.mu.Unlock()
+
+	// Recent playback history also identifies the previous copy after restart.
+	history, _, err := s.History(ctx, HistoryFilter{TitleKey: t.Key, Limit: 100})
+	if err != nil {
+		return err
+	}
+	for _, record := range history {
+		if record.ReleaseID != "" {
+			if _, known := releases[record.ReleaseID]; !known {
+				remember(core.Release{ID: record.ReleaseID})
+			}
+		}
+	}
+
+	keys := make(map[string]struct{})
+	for _, rel := range releases {
+		for _, key := range s.allVerificationKeys(rel) {
+			keys[key] = struct{}{}
+		}
+	}
+	for key := range keys {
+		err = errors.Join(err, s.forgetVerified(ctx, key))
+	}
+	_, pinErr := s.Unpin(ctx, t.Key)
+	err = errors.Join(err, pinErr)
+	for _, viewer := range viewers {
+		_, choiceErr := s.ClearViewerChoice(ctx, viewer, t, "title")
+		err = errors.Join(err, choiceErr)
+	}
+	s.clearVersionPrechecks()
+	return errors.Join(err, s.Forget(ctx, t))
+}
+
 func (s *Service) forgetAvailability(ctx context.Context, key core.RatingKey) error {
 	s.availPersistMu.Lock()
 	defer s.availPersistMu.Unlock()

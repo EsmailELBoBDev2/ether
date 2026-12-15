@@ -498,7 +498,7 @@ func (h *consoleAPI) forget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.s.Forget(r.Context(), t); err != nil {
+	if err := h.s.ForgetPlayback(r.Context(), t); err != nil {
 		h.fail(w, err)
 		return
 	}

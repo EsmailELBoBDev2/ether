@@ -32,7 +32,7 @@ ceiling               no            yes              no   yes           yes
 pace                  waits         yields           waits-keep-yields yields yields
 live-search           unless-cached unless-cached    unless-cached unless-cached unless-cached
 rescue                unless-cached no               unless-cached no            no
-grab                  yes           when-granted     yes  when-granted  when-granted
+grab                  yes           when-granted     yes  when-granted  no
 burst                 yes           when-detail      yes  no            no
 `
 
@@ -125,7 +125,7 @@ func TestPinnedCells(t *testing.T) {
 	}
 	for a := Action(0); a < numActions; a++ {
 		for c := Class(0); c < numClasses; c++ {
-			if k, b := Lookup(BackgroundKept, a, c), Lookup(Background, a, c); k != b {
+			if k, b := Lookup(BackgroundKept, a, c), Lookup(Background, a, c); a != Grab && k != b {
 				t.Errorf("background-kept %s %s is %s, background is %s", a, c, k, b)
 			}
 			if Lookup(Play, a, c) == Yields {
@@ -216,6 +216,7 @@ func TestDecideResolvesConditionalCells(t *testing.T) {
 		{Read{Lane: Background, Purpose: PurposeDetail, CachedOnly: true}, SearchHints, No},
 		{Read{Lane: Background}, LiveSearch, Yes},
 		{Read{Lane: Background, Granted: true}, Grab, Yes},
+		{Read{Lane: BackgroundKept, Granted: true}, Grab, No},
 		{Read{Lane: Background}, Grab, No},
 	} {
 		if got := Decide(tc.r, tc.a, CacheChecked); got != tc.want {

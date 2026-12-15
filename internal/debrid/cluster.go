@@ -494,6 +494,9 @@ func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, 
 		return "", noop, nil
 	}
 	token := node.NodeID() + "/" + clusterbus.NewOrigin()
+	if core.KeepWork(ctx) {
+		token = "keep/" + token
+	}
 	deadline := s.now().Add(claimWait)
 	for {
 		tid, won, recentUncached, err := s.tryClaim(ctx, e.config().ID, hash, token)
@@ -502,11 +505,17 @@ func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, 
 			if ctx.Err() != nil {
 				return "", noop, ctx.Err()
 			}
+			if core.KeepWork(ctx) || errors.Is(err, core.ErrPreparing) {
+				return "", noop, err
+			}
 			s.log.Warn("debrid: claim torrent add", "provider", displayName(e.config()), "err", err)
 			return "", noop, nil
 		case tid != "":
 			return tid, noop, nil
 		case won:
+			if g := clusterGuard(ctx); g != nil {
+				g.token = token
+			}
 			return "", func() { s.releaseClaim(e.config().ID, hash, token) }, nil
 		case recentUncached:
 			// Another node's add just found the torrent uncached.
@@ -580,7 +589,8 @@ func (s *Service) tryClaim(ctx context.Context, providerID, hash, token string) 
 	res, err := s.db.ExecContext(ctx, `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at, claimed_by, claimed_at)
 VALUES (?, ?, '', 0, 0, ?, ?)
 ON CONFLICT (provider_id, info_hash) DO UPDATE SET claimed_by = excluded.claimed_by, claimed_at = excluded.claimed_at
-WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR debrid_torrents.claimed_at < ?)
+WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR debrid_torrents.claimed_at < ?
+  OR (debrid_torrents.claimed_by LIKE 'keep/%' AND excluded.claimed_by NOT LIKE 'keep/%'))
   AND NOT (debrid_torrents.cached = 0 AND debrid_torrents.checked_at > ?)`,
 		providerID, hash, token, now.Unix(), now.Add(-claimStale).Unix(), now.Add(-s.opts.UncachedTTL).Unix())
 	if err != nil {
@@ -593,8 +603,9 @@ WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR de
 	}
 	var cached int
 	var at int64
-	err = s.db.QueryRowContext(ctx, `SELECT torrent_id, cached, checked_at FROM debrid_torrents WHERE provider_id = ? AND info_hash = ?`,
-		providerID, hash).Scan(&tid, &cached, &at)
+	var holder string
+	err = s.db.QueryRowContext(ctx, `SELECT torrent_id, cached, checked_at, claimed_by FROM debrid_torrents WHERE provider_id = ? AND info_hash = ?`,
+		providerID, hash).Scan(&tid, &cached, &at, &holder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, false, nil // deleted meanwhile: claim again
 	}
@@ -602,14 +613,19 @@ WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR de
 		return "", false, false, err
 	}
 	recentUncached = cached == 0 && at > 0 && now.Sub(time.Unix(at, 0)) < s.opts.UncachedTTL && tid == ""
+	// A request already on the wire cannot be recalled. Move on
+	// immediately without sending the same mutation twice.
+	if tid == "" && !recentUncached && strings.HasPrefix(holder, "sent/keep/") && !core.KeepWork(ctx) {
+		return "", false, false, core.ErrPreparing
+	}
 	return tid, false, recentUncached, nil
 }
 
 func (s *Service) releaseClaim(providerID, hash, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by = '', claimed_at = 0 WHERE provider_id = ? AND info_hash = ? AND claimed_by = ?`,
-		providerID, hash, token); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by = '', claimed_at = 0 WHERE provider_id = ? AND info_hash = ? AND claimed_by IN (?,?)`,
+		providerID, hash, token, "sent/"+token); err != nil {
 		s.log.Debug("debrid: release torrent add claim", "err", err)
 	}
 }
@@ -739,4 +755,50 @@ ON CONFLICT (provider_id, torrent_id, node_id) DO UPDATE SET expires_at = exclud
 			e.log.Debug("debrid: delete stale streaming lease", "err", err)
 		}
 	}
+}
+
+type keepGuardKey struct{}
+
+// A Keep reservation can be taken over until the add leaves. After that
+// point the other node must use the item or reconcile the outstanding send.
+type keepGuard struct {
+	db                    *sql.DB
+	provider, hash, token string
+}
+
+func clusterGuard(ctx context.Context) *keepGuard {
+	g, _ := ctx.Value(keepGuardKey{}).(*keepGuard)
+	return g
+}
+
+func (g *keepGuard) current(ctx context.Context) bool {
+	if g == nil || g.token == "" {
+		return true
+	}
+	var one int
+	return g.db.QueryRowContext(ctx, `SELECT 1 FROM debrid_torrents WHERE provider_id=? AND info_hash=? AND claimed_by IN (?,?)`, g.provider, g.hash, g.token, "sent/"+g.token).Scan(&one) == nil
+}
+
+func guardDispatch(ctx context.Context) error {
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
+		if err := o.beginDispatch(); err != nil {
+			return err
+		}
+	}
+	g := clusterGuard(ctx)
+	if g == nil || g.token == "" {
+		return nil
+	}
+	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND torrent_id=''`, "sent/"+g.token, g.provider, g.hash, g.token)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return core.ErrBudgetExhausted
+	}
+	return nil
 }

@@ -2259,7 +2259,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		// or background request tries them one at a time. Prowlarr can
 		// pace upstream requests even when Ether has no daily limit.
 		prowlarrPlayback := (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || fallbacks.prowlarrOnly) && c.isProwlarr()
-		if !backgroundSearch(ctx) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
+		if !backgroundFlight(ctx) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
 			const maxBurstWidth = 4
 			for base := 0; base < len(rest); {
 				if err := searchCtx.Err(); err != nil {
@@ -2873,7 +2873,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 		return AttemptResult{Releases: res, Err: err}
 	}
 	// A capped indexer's rescue goes one query at a time.
-	burst := !backgroundSearch(ctx) && c.DailyAPILimit() == 0
+	burst := !backgroundFlight(ctx) && c.DailyAPILimit() == 0
 	var numberedRows bool
 	for base := 0; base < len(attempts) && ctx.Err() == nil; {
 		width := 1

@@ -714,6 +714,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	// could forward authentication to an unintended endpoint.
 	claimed := class == "add" || r.path == "/v1/streams"
 	if claimed {
+		if err := guardDispatch(ctx); err != nil {
+			return 0, nil, err
+		}
 		claimSend(ctx) // queues the add's claim row right before it leaves; never waits
 	}
 	client := *hc

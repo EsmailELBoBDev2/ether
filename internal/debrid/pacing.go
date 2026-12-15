@@ -94,7 +94,7 @@ type accountPacer struct {
 	rdNow                                           func() time.Time // Real-Debrid add waits and marks; tests set it
 	answers                                         *answerStore
 	learned                                         *lru.Cache[answerKey, learnedAnswer]
-	acquiring                                       map[string]chan struct{}
+	acquiring                                       map[string]*hashOwner
 	api                                             APICallStats
 	onPause                                         func(*accountPacer, time.Time, bool)
 	onAddPause                                      func()

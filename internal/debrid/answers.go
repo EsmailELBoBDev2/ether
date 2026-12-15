@@ -237,7 +237,15 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 		a.fileFill = answerFileFillPrefix + rand.Text()
 		stored = a.fileFill
 	}
+	if !clusterGuard(ctx).current(ctx) {
+		return
+	}
+	owner, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
 	p.mu.Lock()
+	if owner != nil && owner.cancelKeep != nil && p.acquiring[owner.hash] != owner {
+		p.mu.Unlock()
+		return
+	}
 	p.cacheAnswerLocked(key, a, now)
 	p.mu.Unlock()
 	if p.answers == nil || p.answers.db == nil {
@@ -247,7 +255,10 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 	if a.verdict == answerCached && store.DialectOf(p.answers.db) == store.SQLite {
 		timeout = 250 * time.Millisecond
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	if owner == nil || owner.cancelKeep == nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if p.persistAnswer(ctx, p.answers.db, key, a, stored) == nil && a.fileFill != "" {
 		p.answers.queueFiles(answerFileWrite{
@@ -296,40 +307,80 @@ func fileAnswerKey(hash, path string, size int64, id string) answerKey {
 	return answerKey{hash: hash, file: hex.EncodeToString(digest[:])}
 }
 
-// lockHash lets a waiter select its own file from the winner's account item.
-// Background work can use an idle hash immediately and otherwise yields.
-func (p *accountPacer) lockHash(ctx context.Context, hash string) (func(), error) {
+type hashOwnerKey struct{}
+
+// Ownership, including whether a send crossed the dispatch boundary, is
+// protected by the pacer mutex. A late release only closes its own flight.
+type hashOwner struct {
+	p          *accountPacer
+	hash       string
+	done       chan struct{}
+	cancelKeep context.CancelFunc
+	sent       bool
+	priorSend  bool
+}
+
+func (o *hashOwner) beginDispatch() error {
+	o.p.mu.Lock()
+	defer o.p.mu.Unlock()
+	if o.p.acquiring[o.hash] != o {
+		return core.ErrBudgetExhausted
+	}
+	if o.priorSend {
+		return core.ErrPreparing
+	}
+	o.sent = true
+	return nil
+}
+
+func (o *hashOwner) release() {
+	o.p.mu.Lock()
+	if o.p.acquiring[o.hash] == o {
+		delete(o.p.acquiring, o.hash)
+	}
+	close(o.done)
+	o.p.mu.Unlock()
+	if o.cancelKeep != nil {
+		o.cancelKeep()
+	}
+}
+
+func (p *accountPacer) lockHash(ctx context.Context, hash string) (context.Context, *hashOwner, error) {
 	hash = strings.ToLower(hash)
 	for {
 		p.mu.Lock()
-		done := p.acquiring[hash]
-		if done == nil {
+		old := p.acquiring[hash]
+		if old == nil || old.cancelKeep != nil && !yieldsToPlay(ctx) {
 			if p.acquiring == nil {
-				p.acquiring = make(map[string]chan struct{})
+				p.acquiring = make(map[string]*hashOwner)
 			}
-			done = make(chan struct{})
-			p.acquiring[hash] = done
+			o := &hashOwner{p: p, hash: hash, done: make(chan struct{})}
+			if old != nil {
+				o.priorSend = old.sent
+			}
+			if core.KeepWork(ctx) {
+				ctx, o.cancelKeep = context.WithCancel(ctx)
+			}
+			p.acquiring[hash] = o
 			p.mu.Unlock()
-			return func() {
-				p.mu.Lock()
-				delete(p.acquiring, hash)
-				close(done)
-				p.mu.Unlock()
-			}, nil
+			if old != nil {
+				old.cancelKeep()
+			}
+			return context.WithValue(ctx, hashOwnerKey{}, o), o, nil
 		}
 		p.mu.Unlock()
 		if yields(ctx, lane.SiteRemembered, kindClass(p.kind)) {
-			return nil, errBackgroundUndecided
+			return ctx, nil, errBackgroundUndecided
 		}
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				if err := p.cooldown(); err != nil {
-					return nil, err
+					return ctx, nil, err
 				}
 			}
-			return nil, ctx.Err()
-		case <-done:
+			return ctx, nil, ctx.Err()
+		case <-old.done:
 		}
 	}
 }
@@ -342,11 +393,11 @@ func (p *accountPacer) acquireRemembered(ctx context.Context, req AcquireRequest
 	if req.InfoHash == "" {
 		return acquire(ctx, req)
 	}
-	unlock, err := p.lockHash(ctx, req.InfoHash)
+	ctx, owner, err := p.lockHash(ctx, req.InfoHash)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer owner.release()
 	key := answerKey{hash: req.InfoHash}
 	a := p.answer(ctx, key, now())
 	if err := a.refusal(); err != nil && (a.verdict != answerCold || req.CachedOnly && req.TorrentID == "") {
@@ -373,6 +424,16 @@ func (p *accountPacer) acquireRemembered(ctx context.Context, req AcquireRequest
 	}
 	req.selectedFiles = func(raw []File) { files = answerFiles(raw) }
 	got, err := acquire(ctx, req)
+	if owner.cancelKeep != nil {
+		p.mu.Lock()
+		stale := p.acquiring[owner.hash] != owner
+		p.mu.Unlock()
+		if stale || !clusterGuard(ctx).current(ctx) {
+			// Preserve evidence for a dispatched add before returning a wait.
+			req.claims.settle(got, err)
+			return nil, core.ErrBudgetExhausted
+		}
+	}
 	var untracked *untrackedPending
 	_, queued := pendingQueue(err)
 	switch {

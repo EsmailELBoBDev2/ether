@@ -180,7 +180,7 @@ var table = [numActions]row{
 	Pace:           {Play: Waits, Prepare: Yields, Ask: WaitsKeepYields, Background: Yields, BackgroundKept: Yields},
 	LiveSearch:     {Play: UnlessCached, Prepare: UnlessCached, Ask: UnlessCached, Background: UnlessCached, BackgroundKept: UnlessCached},
 	Rescue:         {Play: UnlessCached, Prepare: No, Ask: UnlessCached, Background: No, BackgroundKept: No},
-	Grab:           {Play: Yes, Prepare: WhenGranted, Ask: Yes, Background: WhenGranted, BackgroundKept: WhenGranted},
+	Grab:           {Play: Yes, Prepare: WhenGranted, Ask: Yes, Background: WhenGranted, BackgroundKept: No},
 	Burst:          {Play: Yes, Prepare: WhenDetail, Ask: Yes, Background: No, BackgroundKept: No},
 }
 

@@ -771,6 +771,20 @@ func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond)
 // setKnown remembers a provider's answer for a hash and tells the other
 // cluster nodes to re-read it.
 func (s *Service) setKnown(ctx context.Context, providerID, hash, torrentID string, cached bool) {
+	if g := clusterGuard(ctx); g != nil && g.token != "" {
+		// Never enqueue a tokenless verdict after a takeover.
+		res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id=CASE WHEN ?='' THEN torrent_id ELSE ? END,cached=?,checked_at=?
+WHERE provider_id=? AND info_hash=? AND claimed_by IN (?,?)`, torrentID, torrentID, boolInt(cached), s.now().Unix(), providerID, hash, g.token, "sent/"+g.token)
+		if err != nil {
+			return
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return
+		}
+		v := s.rememberVerdict(providerID, hash, cached, false, -1)
+		s.notifyKnown(v.key())
+		return
+	}
 	v := s.rememberVerdict(providerID, hash, cached, false, -1)
 	if _, deferred := ctx.Value(verdictWritesKey{}).(*verdictWrites); deferred && torrentID == "" && !cached {
 		s.persistTorrentVerdicts(ctx, []torrentVerdict{v})
@@ -2642,6 +2656,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		claimDownload = download
 	}
 	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
+	if core.KeepWork(ctx) && s.db != nil && s.clusterNode() != nil {
+		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash})
+	}
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
 	// The owner's Real-Debrid name list stops only the add request itself
@@ -2681,6 +2698,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 				return nil, err
 			}
 		}
+		if req.TorrentID == "" && strings.HasPrefix(e.config().Kind, "plugin:") {
+			if err := guardDispatch(ctx); err != nil {
+				return nil, err
+			}
+		}
 		var acq *Acquired
 		var err error
 		if e.api != nil && !trialAdd && !isDebridge {
@@ -2690,6 +2712,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
 		req.claims.settle(acq, err)
+		if !clusterGuard(ctx).current(ctx) {
+			return nil, core.ErrBudgetExhausted
+		}
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
@@ -2813,6 +2838,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	if p.Size <= 0 {
 		return Payload{}, fmt.Errorf("debrid: %s reported no size for %s: %w", displayName(e.config()), p.Name(), errNoVideo)
+	}
+	if !clusterGuard(ctx).current(ctx) {
+		return Payload{}, core.ErrBudgetExhausted
 	}
 	e.count(func(st *ProviderStats) { st.Cached++ })
 	if !dl.noCache {

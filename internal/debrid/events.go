@@ -159,11 +159,11 @@ type acquisitionFailure struct {
 }
 
 func (s *Service) emitAcquisitionFailures(ctx context.Context, rel core.Release, hash string, failures []acquisitionFailure) {
-	if ctx.Err() != nil || lowPriority(ctx) || core.IsPlaybackProbe(ctx) {
+	if ctx.Err() != nil || yieldsToPlay(ctx) || core.IsPlaybackProbe(ctx) {
 		return
 	}
 	for _, failed := range failures {
-		if errors.Is(failed.err, ErrUnsupported) || errors.Is(failed.err, core.ErrNotCached) ||
+		if errors.Is(failed.err, core.ErrBudgetExhausted) || errors.Is(failed.err, ErrUnsupported) || errors.Is(failed.err, core.ErrNotCached) ||
 			errors.Is(failed.err, core.ErrDownloadLimit) || errors.Is(failed.err, core.ErrDebridThrottled) ||
 			errors.Is(failed.err, core.ErrDebridAuth) || errors.Is(failed.err, errAddNameSkipped) {
 			continue

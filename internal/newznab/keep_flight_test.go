@@ -173,3 +173,73 @@ func TestKeepCapsFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepSearchBudget(t *testing.T) {
+	cfg := budgetIndexer()
+	cfg.DailyLimit = 2
+	c := New(cfg, nil, Options{})
+	ctx := core.WithKeptBackground(t.Context())
+	for _, work := range []context.Context{ctx, core.WithSpeculativeGrabs(ctx)} {
+		if grabPermitted(work) {
+			t.Error("kept background got a grab")
+		}
+		if err := c.reserve(work, "hit"); !errors.Is(err, core.ErrBudgetExhausted) {
+			t.Error("spent playback reserve", err)
+		}
+		if paceClassFor(work) != paceSearch || paceClassFor(withPaceGrab(work)) != paceGrab {
+			t.Error("wrong pace class")
+		}
+	}
+	play := core.WithExplicitPlay(ctx)
+	if err := c.reserve(play, "hit"); err != nil || !grabPermitted(play) || paceClassFor(play) != paceForeground {
+		t.Error("explicit Play lost priority", err)
+	}
+}
+
+func TestKeepSerialSearch(t *testing.T) {
+	for _, rescue := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c := New(budgetIndexer(), nil, Options{})
+			c.hosts = NewHostLimiter(-1)
+			gate := make(chan struct{})
+			var blocked atomic.Int32
+			var primary atomic.Bool
+			c.guarded.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("t") == "caps" {
+					return budgetResponse(budgetCaps), nil
+				}
+				if rescue || primary.Swap(true) {
+					blocked.Add(1)
+					<-gate
+				}
+				return budgetResponse("<rss><channel></channel></rss>"), nil
+			})
+			go func() {
+				req := pacedReq(1)
+				if rescue {
+					req.Type = core.TypeEpisode
+					req.Season = 1
+					req.Episode = 24
+				}
+				req.OriginalTitle = "Other"
+				req.AlternativeTitles = []string{"Another", "More"}
+				ctx := core.WithKeepAdd(t.Context())
+				var err error
+				if rescue {
+					_, err = c.SearchRescue(ctx, req)
+				} else {
+					_, err = c.Search(ctx, req)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}()
+			synctest.Wait()
+			if n := blocked.Load(); n != 1 {
+				t.Errorf("rescue=%t: concurrent attempts %d", rescue, n)
+			}
+			close(gate)
+			synctest.Wait()
+		})
+	}
+}

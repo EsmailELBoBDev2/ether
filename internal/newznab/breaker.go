@@ -272,7 +272,7 @@ func backgroundSearch(ctx context.Context) bool {
 	if core.KeepPlay(ctx) {
 		return false
 	}
-	return core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) ||
+	return core.KeptBackground(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) ||
 		core.IndexerPurpose(ctx) == core.IndexerPurposeFeed
 }
 

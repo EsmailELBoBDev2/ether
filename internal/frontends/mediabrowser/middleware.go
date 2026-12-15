@@ -177,7 +177,7 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 	sensitive := isSensitiveAuthRoute(rt.Pattern)
 	if !sensitive && i.pages != nil && i.host.PageFreshness != nil {
 		original := next
-		cached := i.pages.wrap(next, i.host.PageFreshness, i.warmCachedDetail)
+		cached := i.pages.wrap(next, i.host, i.warmCachedDetail)
 		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if i.protocol == "jellyfin" {
 				if _, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer); ok {

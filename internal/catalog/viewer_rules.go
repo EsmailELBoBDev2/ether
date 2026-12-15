@@ -565,3 +565,21 @@ func (c *Catalog) PluginBrowseReleaseTimes() (oldest, upcoming time.Time) {
 	}
 	return now.Add(-homeReleaseAge), upcoming
 }
+
+// PluginBrowseDeadline converts the next stored dates to the wall clock
+// instants at which direct visibility changes.
+func PluginBrowseDeadline(home, cinema int64) time.Time {
+	var until time.Time
+	if home > 0 {
+		// Cinema-age admission is strict: a release exactly 120 days old
+		// enters immediately after that instant.
+		until = time.Unix(home, 0).Add(homeReleaseAge + time.Nanosecond)
+	}
+	if cinema > 0 {
+		next := time.Unix(cinema, 0)
+		if until.IsZero() || next.Before(until) {
+			until = next
+		}
+	}
+	return until
+}

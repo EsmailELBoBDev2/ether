@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -146,9 +147,9 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 	if r != nil {
 		ctx, language = r.Context(), r.Header.Get("Accept-Language")
 	}
-	now := time.Now()
+	now := i.host.BrowseClock()
 	summary, future := i.host.ReleaseSummary(ctx, t, now, language)
-	if until, ok := ctx.Value(releaseBoundaryKey{}).(*time.Time); ok && summary != t.Summary {
+	if summary != t.Summary {
 		boundary := future
 		if boundary.IsZero() {
 			boundary = now.Add(time.Minute)
@@ -156,9 +157,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 				boundary = t.HomeReleased
 			}
 		}
-		if until.IsZero() || boundary.Before(*until) {
-			*until = boundary
-		}
+		responseexpiry.Note(ctx, boundary)
 	}
 	kind := mbItemType(t)
 	m := map[string]any{"Id": ids.RatingKeyGUID(t.Key), "Name": t.Title, "Type": kind, "LocationType": "FileSystem", "IsFolder": mbIsFolder(t), "Overview": summary, "ProductionYear": t.Year, "RunTimeTicks": t.Runtime.Nanoseconds() / 100, "UserData": i.userDataDTO(ids.RatingKeyGUID(t.Key), state)}

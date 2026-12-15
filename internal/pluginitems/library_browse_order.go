@@ -10,18 +10,17 @@ import (
 )
 
 func init() {
-	store.Register("pluginitems", 72, `
-CREATE INDEX plugin_items_added_ascending ON plugin_items(library_id, added_at, item_ref);
-CREATE INDEX plugin_items_title_ascending ON plugin_items(library_id, sort_title, item_ref);
-CREATE INDEX plugin_items_title_descending ON plugin_items(library_id, sort_title DESC, item_ref);
-CREATE INDEX plugin_items_level_added_asc ON plugin_items(library_id, level, added_at, item_ref);
-CREATE INDEX plugin_items_level_added_desc ON plugin_items(library_id, level, added_at DESC, item_ref);
-CREATE INDEX plugin_items_level_released_asc ON plugin_items(library_id, level, released, item_ref);
-CREATE INDEX plugin_items_level_released_desc ON plugin_items(library_id, level, released DESC, item_ref);
-CREATE INDEX plugin_items_level_title_desc ON plugin_items(library_id, level, sort_title DESC, item_ref);
-`)
-	store.Register("pluginitems", 73, `
-CREATE INDEX plugin_items_projected_count ON plugin_items(library_id, level, rating_level, released, item_ref);
+	store.RegisterAfter("plugin_library_browse_order", "pluginitems")
+	store.Register("plugin_library_browse_order", 1, `
+CREATE INDEX IF NOT EXISTS plugin_items_added_ascending ON plugin_items(library_id, added_at, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_title_ascending ON plugin_items(library_id, sort_title, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_title_descending ON plugin_items(library_id, sort_title DESC, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_level_added_asc ON plugin_items(library_id, level, added_at, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_level_added_desc ON plugin_items(library_id, level, added_at DESC, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_level_released_asc ON plugin_items(library_id, level, released, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_level_released_desc ON plugin_items(library_id, level, released DESC, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_level_title_desc ON plugin_items(library_id, level, sort_title DESC, item_ref);
+CREATE INDEX IF NOT EXISTS plugin_items_projected_count ON plugin_items(library_id, level, rating_level, released, item_ref);
 `)
 }
 
@@ -159,21 +158,57 @@ func (s *Service) ProjectedBrowseVisibility(policy *libraryfilter.Filter, typ co
 	return "(" + where + ") AND " + released + ")", args, true
 }
 
+type pluginReleaseBoundary struct {
+	revision             uint64
+	homeFrom, cinemaFrom int64
+	home, cinema         int64
+	hasUpcoming          bool
+}
+
 // PluginBrowseReleaseBoundary identifies the next stored date on each side of
 // the digital admission window. The identity changes only when that boundary
 // passes an item. The caller also keys its count on the catalogue data revision.
-func (s *Service) PluginBrowseReleaseBoundary(ctx context.Context, library core.LibraryID, oldest, upcoming time.Time) (home, cinema int64, err error) {
+func (s *Service) PluginBrowseReleaseBoundary(ctx context.Context, library core.LibraryID, oldest, upcoming time.Time) (int64, int64, error) {
+	revision, err := s.catalogueRevision(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	current := pluginReleaseBoundary{
+		revision: revision.data, homeFrom: pluginHomeReleaseCutoff(oldest),
+		cinemaFrom: upcoming.Unix(), hasUpcoming: !upcoming.IsZero(),
+	}
+	s.countCacheMu.RLock()
+	cached, ok := s.releaseBoundaries[library]
+	s.countCacheMu.RUnlock()
+	if ok && cached.revision == current.revision && cached.hasUpcoming == current.hasUpcoming &&
+		current.homeFrom >= cached.homeFrom && (cached.home == 0 || current.homeFrom <= cached.home) &&
+		(!current.hasUpcoming || current.cinemaFrom >= cached.cinemaFrom &&
+			(cached.cinema == 0 || current.cinemaFrom < cached.cinema)) {
+		return cached.home, cached.cinema, nil
+	}
+
 	const nextHome = `SELECT COALESCE((SELECT released FROM plugin_items
 		WHERE library_id=? AND released>0 AND released>=? ORDER BY released LIMIT 1),0)`
 	query := nextHome + ", 0"
-	args := []any{int64(library), pluginHomeReleaseCutoff(oldest)}
-	if !upcoming.IsZero() {
+	args := []any{int64(library), current.homeFrom}
+	if current.hasUpcoming {
 		query = nextHome + `, COALESCE((SELECT released FROM plugin_items
 			WHERE library_id=? AND released>0 AND released>? ORDER BY released LIMIT 1),0)`
-		args = append(args, int64(library), upcoming.Unix())
+		args = append(args, int64(library), current.cinemaFrom)
 	}
-	err = s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&home, &cinema)
-	return home, cinema, err
+	if err := s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&current.home, &current.cinema); err != nil {
+		return 0, 0, err
+	}
+	s.countCacheMu.Lock()
+	if len(s.releaseBoundaries) >= maxCountCacheEntries {
+		clear(s.releaseBoundaries)
+	}
+	if s.releaseBoundaries == nil {
+		s.releaseBoundaries = make(map[core.LibraryID]pluginReleaseBoundary)
+	}
+	s.releaseBoundaries[library] = current
+	s.countCacheMu.Unlock()
+	return current.home, current.cinema, nil
 }
 
 func pluginHomeReleaseCutoff(oldest time.Time) int64 {

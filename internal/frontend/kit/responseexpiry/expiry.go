@@ -1,0 +1,122 @@
+// Package responseexpiry collects the earliest time a response can change
+// without a data write. Readers can report boundaries through a request context.
+package responseexpiry
+
+import (
+	"context"
+	"strconv"
+	"sync"
+	"time"
+)
+
+type key struct{}
+
+type Expiry struct {
+	probe    func(context.Context) (time.Time, error)
+	once     sync.Once
+	fallback time.Time
+	err      error
+
+	mu            sync.Mutex
+	until         time.Time
+	scoped        bool
+	needsFallback bool
+}
+
+func Track(ctx context.Context, probe func(context.Context) (time.Time, error)) (context.Context, *Expiry) {
+	e := &Expiry{probe: probe}
+	return context.WithValue(ctx, key{}, e), e
+}
+
+func From(ctx context.Context) *Expiry {
+	e, _ := ctx.Value(key{}).(*Expiry)
+	return e
+}
+
+func Note(ctx context.Context, at time.Time) {
+	if e := From(ctx); e != nil {
+		e.Limit(at)
+	}
+}
+
+// ReportScope marks a reader that knows the membership and ordering deadline,
+// including the case where no transition is pending.
+func ReportScope(ctx context.Context) {
+	if e := From(ctx); e != nil {
+		e.mu.Lock()
+		e.scoped = true
+		e.mu.Unlock()
+	}
+}
+
+// RequireFallback marks a response built partly from an unscoped reader.
+func RequireFallback(ctx context.Context) {
+	if e := From(ctx); e != nil {
+		e.mu.Lock()
+		e.needsFallback = true
+		e.mu.Unlock()
+	}
+}
+
+// ApplyFallback is used by composite readers and by responses with no scoped
+// report. Probe the generic schedule only once per build.
+func (e *Expiry) ApplyFallback(ctx context.Context) error {
+	until, err := e.fallbackBoundary(ctx)
+	e.Limit(until)
+	return err
+}
+
+func (e *Expiry) Resolve(ctx context.Context) (time.Time, error) {
+	e.mu.Lock()
+	probe := !e.scoped || e.needsFallback
+	e.mu.Unlock()
+	if probe {
+		if err := e.ApplyFallback(ctx); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return e.Until(), nil
+}
+
+func (e *Expiry) fallbackBoundary(ctx context.Context) (time.Time, error) {
+	e.once.Do(func() {
+		if e.probe != nil {
+			e.fallback, e.err = e.probe(ctx)
+		}
+	})
+	return e.fallback, e.err
+}
+
+// Partition keeps an inner browse cache from reusing a result computed on
+// the other side of the boundary that caused the wire cache to miss.
+func Partition(ctx context.Context) string {
+	if e := From(ctx); e != nil && e.probe != nil {
+		RequireFallback(ctx)
+		if until, err := e.fallbackBoundary(ctx); err == nil {
+			return "|release:" + strconv.FormatInt(until.Unix(), 10)
+		}
+	}
+	return ""
+}
+
+func (e *Expiry) Limit(at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.until.IsZero() || at.Before(e.until) {
+		e.until = at
+	}
+}
+
+func (e *Expiry) Until() time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.until
+}
+
+// Valid has no duration cap. Each response cache can apply its own TTL too.
+func Valid(until, now time.Time) bool {
+	return until.IsZero() || now.Before(until)
+}

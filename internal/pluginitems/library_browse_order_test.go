@@ -107,9 +107,9 @@ func TestPluginLibraryReleaseBoundaryFollowsStoredDates(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO plugin_items (item_ref, seq, plugin_id, kind_key, library_id, external_id, level,
 	title, sort_title, released, added_at, updated_at, seen_at)
-VALUES ('plugin:test:clip:a', 1, 'test', 'clip', 91, 'a', 'clip', 'A', 'a', 100, 0, 0, 0),
-	('plugin:test:clip:b', 2, 'test', 'clip', 91, 'b', 'clip', 'B', 'b', 300, 0, 0, 0),
-	('plugin:test:clip:c', 3, 'test', 'clip', 92, 'c', 'clip', 'C', 'c', 201, 0, 0, 0)`); err != nil {
+VALUES ('pk:test:clip:a', 1, 'test', 'clip', 91, 'a', 'clip', 'A', 'a', 100, 0, 0, 0),
+	('pk:test:clip:b', 2, 'test', 'clip', 91, 'b', 'clip', 'B', 'b', 300, 0, 0, 0),
+	('pk:test:clip:c', 3, 'test', 'clip', 92, 'c', 'clip', 'C', 'c', 201, 0, 0, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -126,6 +126,22 @@ VALUES ('plugin:test:clip:a', 1, 'test', 'clip', 91, 'a', 'clip', 'A', 'a', 100,
 			t.Fatalf("release boundaries = %d, %d, %v, want %d, %d", home, cinema, err, tc.home, tc.cinema)
 		}
 	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE plugin_items SET released=400 WHERE library_id=91 AND seq=2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitCatalogueWrite(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	home, _, err := s.PluginBrowseReleaseBoundary(ctx, 91, time.Unix(301, 0), time.Time{})
+	if err != nil || home != 400 {
+		t.Fatalf("boundary after catalogue write = %d, %v, want 400", home, err)
+	}
+
 }
 
 func TestPluginLibrarySortsShareExactCountStatement(t *testing.T) {

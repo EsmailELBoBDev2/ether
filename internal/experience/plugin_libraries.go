@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -1445,6 +1446,14 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 		if exp, ok := s.d.PluginLibraries.(PluginSliceExpander); ok {
 			expanding = exp.MaybeExpand(ctx, lib, q)
 		}
+	}
+	if q.MediaBrowserTypes && responseexpiry.From(ctx) != nil && s.d.PluginBrowseExpiry != nil {
+		started := s.pluginRowsNow(ctx)
+		boundary, err := s.d.PluginBrowseExpiry(ctx, lib)
+		if err != nil {
+			boundary = started // Serve the page without retaining an uncertain expiry.
+		}
+		responseexpiry.Note(ctx, boundary)
 	}
 	page, err := s.readPluginLibraryItems(ctx, v, lib, q, nil)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
@@ -116,6 +117,7 @@ type ServiceDeps struct {
 	ViewerRules             func(*core.User) (revision int64, judged bool)
 	FlatPluginBrowseRules   func(*core.User) (*libraryfilter.Filter, time.Time, time.Time, bool)
 	PluginBrowsePolicyEpoch func(context.Context, *core.User, core.LibraryID) (string, error)
+	PluginBrowseExpiry      func(context.Context, core.Library) (time.Time, error)
 	// MatchTitleKeys intersects a materialized row with indexed filters.
 	MatchTitleKeys func(context.Context, core.Filter) (map[core.RatingKey]bool, error)
 	// FacetFilter counts a facet's values over the browsable titles matching
@@ -771,6 +773,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			// a plugin movie library into their filmography.
 			if wantsCataloguePerson(q.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+			}
+			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
+				responseexpiry.ReportScope(ctx)
 			}
 			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))
 		}

@@ -577,9 +577,10 @@ type Service struct {
 
 	partsState atomic.Int32 // 0 = unknown, 1 = empty, 2 = non-empty
 
-	countCacheMu  sync.RWMutex
-	countCache    map[string]cachedBrowseCount
-	visibleChecks map[string]struct{}
+	countCacheMu      sync.RWMutex
+	countCache        map[string]cachedBrowseCount
+	visibleChecks     map[string]struct{}
+	releaseBoundaries map[core.LibraryID]pluginReleaseBoundary
 
 	locksMu   sync.Mutex
 	kindLocks map[string]*sync.Mutex

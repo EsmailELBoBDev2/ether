@@ -31,3 +31,13 @@ func (c *KindCatalog) ProjectedBrowsePredicate(ctx context.Context, lib core.Lib
 	}
 	return c.items.ProjectedBrowseVisibility(policy, typ, keys, oldest, upcoming)
 }
+
+// PluginLibraryReleaseBoundary also scopes plugin-backed collections to the
+// store that supplies their items.
+func (c *KindCatalog) PluginLibraryReleaseBoundary(ctx context.Context, lib core.Library, oldest, upcoming time.Time) (int64, int64, error) {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return 0, 0, err
+	}
+	return c.items.PluginBrowseReleaseBoundary(ctx, rec.LibraryID, oldest, upcoming)
+}

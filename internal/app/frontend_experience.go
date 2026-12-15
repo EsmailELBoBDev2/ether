@@ -409,6 +409,16 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return "", err
 		}
 		return fmt.Sprintf("%s:%d:%d", epoch, home, cinema), nil
+	}, PluginBrowseExpiry: func(ctx context.Context, lib core.Library) (time.Time, error) {
+		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
+		if oldest.IsZero() {
+			return time.Time{}, nil
+		}
+		if a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil {
+			return time.Time{}, core.ErrNotAvailable
+		}
+		home, cinema, err := a.pluginsRT.kindCatalog.PluginLibraryReleaseBoundary(ctx, lib, oldest, upcoming)
+		return catalog.PluginBrowseDeadline(home, cinema), err
 	}, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
 		if a.availability == nil {
 			return time.Time{}

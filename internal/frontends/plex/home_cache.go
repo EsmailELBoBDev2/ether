@@ -446,8 +446,17 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 			return
 		}
 		if e.outcome == homeProvisional && old.outcome < homeProvisional && old.hard.matches(e.hard, old.pluginItems) &&
-			len(old.checks) == 0 && responseexpiry.Valid(old.until, s.now()) {
-			return
+			responseexpiry.Valid(old.until, s.now()) {
+			if len(old.checks) == 0 {
+				return
+			}
+			c.mu.Unlock()
+			valid := old.checks.Valid(ctx)
+			c.mu.Lock()
+			if c.entries[e.key] != old || (e.flight != nil && old.flight != e.flight) || ctx.Err() != nil ||
+				(valid && responseexpiry.Valid(old.until, s.now())) {
+				return
+			}
 		}
 		c.bytes -= old.size
 		e.queued, e.flight = old.queued, old.flight

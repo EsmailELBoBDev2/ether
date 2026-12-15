@@ -22,7 +22,7 @@ const librarySourceSort = `COALESCE(
 func librarySourceRebuild(where string) string {
 	return `INSERT INTO vault_library_source_titles
  (descending,kind_filter,health_filter,title_group,source_sort_key,release_key)
- WITH members AS (
+ SELECT * FROM (WITH members AS (
  SELECT key,kind,health,` + libraryTitleKey + ` AS title_group,` + librarySourceSort + ` AS source_sort_key
  FROM vault_releases WHERE dead=0` + where + `
 ), filtered AS (
@@ -40,7 +40,7 @@ func librarySourceRebuild(where string) string {
 )
  SELECT 0,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE first_source=1
  UNION ALL
- SELECT 1,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE last_source=1`
+ SELECT 1,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE last_source=1)`
 }
 
 func init() {

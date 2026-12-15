@@ -182,10 +182,7 @@ func (a *App) registerVaultAdmin(mux interface {
 			Limit: limit, Cursor: q.Get("cursor"), SourceNames: names,
 		}
 		if q.Get("group") == "title" || q.Get("title") != "" {
-			library, ok := a.vault.(interface {
-				ListLibraryTitles(context.Context, vault.ListQuery) (vault.ListPageResult, error)
-				ListLibraryReleases(context.Context, string, string, int) (vault.ListPageResult, error)
-			})
+			library, ok := a.vault.(vault.LibraryTitleLister)
 			if !ok {
 				http.Error(w, "Library unavailable", 503)
 				return

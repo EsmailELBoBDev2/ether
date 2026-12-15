@@ -17,12 +17,12 @@ const librarySearchTable = "vault_library_search_grams"
 // applying LIMIT. Include one- and two-character postings for short searches.
 func librarySearchInsert(fields string) string {
 	return `INSERT INTO vault_library_search_grams(gram,release_key)
- WITH RECURSIVE fields(release_key,body) AS MATERIALIZED (` + fields + `),
+ SELECT * FROM (WITH RECURSIVE fields(release_key,body) AS MATERIALIZED (` + fields + `),
  positions(n) AS (
   SELECT 1 UNION ALL SELECT n+1 FROM positions WHERE n<(SELECT max(length(body)) FROM fields)
  ), widths(w) AS (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3)
  SELECT DISTINCT substr(body,n,w),release_key FROM fields
- JOIN positions ON n<=length(body) CROSS JOIN widths WHERE n+w-1<=length(body)`
+ JOIN positions ON n<=length(body) CROSS JOIN widths WHERE n+w-1<=length(body))`
 }
 
 func librarySearchFields(prefix, lower string) string {

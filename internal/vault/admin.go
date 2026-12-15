@@ -78,6 +78,12 @@ type PageLister interface {
 	ListPage(ctx context.Context, q ListQuery) (ListPageResult, error)
 }
 
+// LibraryTitleLister serves grouped title pages and their release drawers.
+type LibraryTitleLister interface {
+	ListLibraryTitles(context.Context, ListQuery) (ListPageResult, error)
+	ListLibraryReleases(context.Context, string, string, int) (ListPageResult, error)
+}
+
 // ResolveSource turns a stored vault source identifier into a kind tag and
 // display label using the caller's pre-fetched indexer name map.
 func ResolveSource(raw string, names map[string]string) (kind, name string) {

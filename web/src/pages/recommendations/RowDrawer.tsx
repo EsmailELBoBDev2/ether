@@ -5,6 +5,7 @@ import { useCollectionLibraries } from "../collections/ContentScope";
 // draft, so the page behind it previews it as you go.
 import {
   Badge,
+  type ContextMenuEntry,
   Button,
   Input,
   Select,
@@ -37,6 +38,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { checkLivePreview } from "./previewRatings";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
@@ -1450,9 +1452,13 @@ function LookSection({
       {!collectionCards && !listen && (current === "landscape" || current === "hero") ? (
         <Line
           label={t("Card artwork")}
-          hint={t(
-            "Uses existing titled artwork when available, otherwise adds the logo or title on the backdrop.",
-          )}
+          hint={
+            look.cleanBackdrop
+              ? t("Shows a plain backdrop without a name or logo.")
+              : t(
+                  "Uses existing titled artwork when available, otherwise adds the logo or title on the backdrop.",
+                )
+          }
         >
           <Segmented
             ariaLabel={t("Card artwork")}
@@ -1500,7 +1506,7 @@ function LookSection({
                 value={triState(look.trailer)}
                 onChange={(v) => patch({ trailer: fromTri(v) })}
                 options={[
-                  { value: "source", label: t("Follow the source") },
+                  { value: "source", label: t("Like the source") },
                   { value: "on", label: t("On") },
                   { value: "off", label: t("Off") },
                 ]}
@@ -2627,6 +2633,30 @@ export function RowDrawer({
     const body = bodyStart.current?.closest<HTMLElement>(".row-drawer-scroll");
     if (body) body.scrollTop = 0;
   }, [state?.kind, picking, row?.id, tab]);
+  const removeActionLabel =
+    removeLabel ??
+    (ctx.editingFor
+      ? row?.placement.mode === "hide"
+        ? t("Show again")
+        : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
+      : t("Remove from {page}", { page: ctx.pageName }));
+  const splitActionLabel = t("Split into {count} rows", {
+    count: formatNumber(splitCount ?? fanOut.length),
+  });
+  const splitAction =
+    !adding && !viewerOnly && row?.scope.perLibrary && fanOut.length > 1 ? onSplit : undefined;
+  const footerActions: ContextMenuEntry[] = [];
+  if (onRemove) {
+    footerActions.push({
+      key: "remove",
+      label: removeActionLabel,
+      danger: true,
+      onSelect: onRemove,
+    });
+  }
+  if (splitAction) {
+    footerActions.push({ key: "split", label: splitActionLabel, onSelect: splitAction });
+  }
   return (
     <Drawer
       onExitComplete={onExitComplete}
@@ -2670,24 +2700,34 @@ export function RowDrawer({
             </div>
           </div>
         ) : (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full items-center justify-between gap-2 sm:flex-wrap">
+            <div className="flex items-center gap-2 sm:flex-wrap">
               {onRemove ? (
-                <Button variant="ghost" className="text-destructive" onClick={onRemove}>
-                  {removeLabel ??
-                    (ctx.editingFor
-                      ? row?.placement.mode === "hide"
-                        ? t("Show again")
-                        : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
-                      : t("Remove from {page}", { page: ctx.pageName }))}
+                <Button
+                  variant="ghost"
+                  className="hidden text-destructive sm:inline-flex"
+                  onClick={onRemove}
+                >
+                  {removeActionLabel}
                 </Button>
               ) : null}
-              {!adding && !viewerOnly && row?.scope.perLibrary && fanOut.length > 1 && onSplit ? (
-                <Button variant="outline" size="sm" onClick={onSplit}>
-                  {t("Split into {count} rows", {
-                    count: formatNumber(splitCount ?? fanOut.length),
-                  })}
+              {splitAction ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="hidden sm:inline-flex"
+                  onClick={splitAction}
+                >
+                  {splitActionLabel}
                 </Button>
+              ) : null}
+              {footerActions.length ? (
+                <ActionMenu
+                  variant="outline"
+                  className="size-8 sm:hidden"
+                  items={footerActions}
+                  scrollable
+                />
               ) : null}
             </div>
             {row ? (

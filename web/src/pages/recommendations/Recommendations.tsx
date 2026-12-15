@@ -12,6 +12,7 @@ import {
   Button,
   Checkbox,
   type ContextMenuEntry,
+  type ContextMenuItem,
   EmptyState,
   Input,
   Popover,
@@ -24,6 +25,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import {
   AlertTriangle,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -424,15 +426,16 @@ function PageRowView({
         if (pageRow) onEdit();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 focus:ring-2 focus:ring-primary sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 sm:px-4",
+        !selecting && "focus:ring-2 focus:ring-primary",
         compact ? "py-0.5" : "py-3",
         selecting && onToggleSelect && "cursor-pointer select-none",
-        selected && "ring-2 ring-primary",
+        !selecting && selected && "ring-2 ring-primary",
         checked && "border-primary/50 bg-primary-subtle/30",
-        fresh && "border-dashed border-primary/70",
-        handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
+        !selecting && fresh && "border-dashed border-primary/70",
+        !selecting && handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
         unavailable && "bg-surface/40 opacity-70",
-        slot && "border-primary/60",
+        !selecting && slot && "border-primary/60",
       )}
     >
       <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
@@ -2190,46 +2193,54 @@ function PageEditor({
     setQuery({ editing: null, as: null, row: null, add: null });
   }
 
+  const changeCount = tn(changes, "{count} change", "{count} changes");
+  const changeSummary =
+    affected.length > 0
+      ? `${changeCount} · ${tn(affected.length, "{count} viewer", "{count} viewers")}`
+      : changeCount;
   const actions = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 sm:flex sm:flex-wrap sm:gap-2">
       {dirty ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={changeDetails}
-            onClick={() => setChangeDetails(!changeDetails)}
-          >
-            {tn(changes, "{count} change", "{count} changes")}
-          </Button>
-        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="max-sm:h-auto max-sm:min-h-8 max-sm:justify-start max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-start max-sm:text-xs"
+          aria-label={changeSummary}
+          aria-expanded={changeDetails}
+          onClick={() => setChangeDetails(!changeDetails)}
+        >
+          <span className="sm:hidden">{changeSummary}</span>
+          <span className="hidden sm:inline">{changeCount}</span>
+        </Button>
       ) : null}
       {dirty && affected.length > 0 ? (
-        <span className="text-xs text-fg-muted">
+        <span className="hidden text-xs text-fg-muted sm:inline">
           {affected.length === 1
             ? t("Affects 1 viewer")
             : t("Affects {viewers} viewers", { viewers: affected.length })}
         </span>
       ) : null}
       {dirty && incompleteAudience ? (
-        <span className="text-xs text-fg-muted">
+        <span className="col-span-full order-last text-xs text-fg-muted sm:order-none">
           {t("Choose at least one viewer for this row.")}
         </span>
       ) : null}
       <Button
         variant="outline"
         size="sm"
+        className="max-sm:px-1.5 max-sm:text-xs"
         onClick={() => void discard()}
         disabled={!dirty || saving}
       >
-        <Undo2 size={14} /> {t("Discard")}
+        <Undo2 size={14} className="hidden sm:block" /> {t("Discard")}
       </Button>
       <Button
         size="sm"
+        className="max-sm:px-1.5 max-sm:text-xs"
         onClick={() => void save()}
         disabled={!dirty || saving || Boolean(incompleteAudience)}
       >
-        <Save size={14} /> {saving ? t("Saving…") : t("Save")}
+        <Save size={14} className="hidden sm:block" /> {saving ? t("Saving…") : t("Save")}
       </Button>
     </div>
   );
@@ -2455,9 +2466,37 @@ function PageEditor({
     ) : null;
 
   const childViewers = (viewers ?? []).filter((viewer) => !viewer.isOwner);
+  const toggleSelecting = () => (selecting ? exitSelecting() : setSelecting(true));
+  const previewLabel = at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview");
+  const toolbarOverflow: ContextMenuEntry[] = [
+    ...(rowIds.length
+      ? [
+          {
+            key: "select",
+            label: selecting ? t("Done") : t("Select"),
+            icon: CheckSquare,
+            disabled: saving,
+            onSelect: toggleSelecting,
+          },
+        ]
+      : []),
+    { key: "compact", label: t("Compact"), icon: compact ? Check : List, onSelect: toggleCompact },
+    {
+      key: "settings",
+      label: t("How Ether picks rows"),
+      icon: SlidersHorizontal,
+      onSelect: openSettings,
+    },
+  ];
+  if (recovery?.page.key === pageKey) {
+    toolbarOverflow.push(
+      { key: "recover", label: t("Recover draft"), disabled: dirty || saving, onSelect: recover },
+      { key: "discard", label: t("Discard draft"), disabled: saving, onSelect: discardRecovery },
+    );
+  }
   const toolbar = (
     <div className="min-w-0">
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex items-center gap-1 sm:flex-wrap">
         <ToolbarPicker
           ariaLabel={t("Page")}
           value={pageKey}
@@ -2468,15 +2507,16 @@ function PageEditor({
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
-          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs"
+          className="min-w-0 justify-start px-1.5 text-left font-semibold max-sm:shrink-0 max-sm:whitespace-nowrap sm:max-w-xs"
+          chevronClassName="hidden sm:block"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {pageKey === PAGE_HOME ? (
-                <Sparkles size={13} className="shrink-0 text-primary" />
+                <Sparkles size={13} className="hidden shrink-0 text-primary sm:block" />
               ) : (
-                <Library size={13} className="shrink-0 text-primary" />
+                <Library size={13} className="hidden shrink-0 text-primary sm:block" />
               )}
-              <span className="truncate">{dirty ? `${pageName} •` : pageName}</span>
+              <span className="min-w-0 sm:truncate">{dirty ? `${pageName} •` : pageName}</span>
             </span>
           }
           options={[
@@ -2487,12 +2527,17 @@ function PageEditor({
         />
         <ToolbarPicker
           ariaLabel={t("Whose screen")}
-          className="max-w-64 px-1.5"
+          className="max-w-64 px-1.5 max-sm:h-auto max-sm:min-h-8"
+          chevronClassName="hidden sm:block"
           value={shown}
           searchPlaceholder={t("Search viewers by name")}
           searchable
           onChange={chooseScreen}
-          trigger={<span className="truncate">{shownName ?? t("Everyone")}</span>}
+          trigger={
+            <span className="min-w-0 max-sm:break-words sm:truncate">
+              {shownName ?? t("Everyone")}
+            </span>
+          }
           options={[
             {
               value: "everyone",
@@ -2547,14 +2592,24 @@ function PageEditor({
             <Button
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5 px-1.5"
+              className={cn(
+                "h-8 shrink-0 gap-1.5 px-1.5",
+                at && "max-sm:border-primary max-sm:bg-primary-subtle max-sm:text-primary",
+              )}
+              aria-label={previewLabel}
               onClick={() => setPreviewOpen(!previewOpen)}
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
             >
-              <Eye size={13} />{" "}
-              {at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview")}
-              <ChevronDown size={13} />
+              {previewing ? (
+                <span className="inline-flex sm:hidden">
+                  <Spinner size={13} label={t("Building the page")} />
+                </span>
+              ) : null}
+              <Eye size={13} className="hidden sm:block" />
+              {at ? <span className="hidden sm:inline">{previewLabel}</span> : null}
+              <span className={at ? "sm:hidden" : undefined}>{t("Preview")}</span>
+              <ChevronDown size={13} className="hidden sm:block" />
             </Button>
           }
         >
@@ -2587,19 +2642,19 @@ function PageEditor({
             variant="outline"
             size="sm"
             className={cn(
-              "h-8 gap-1.5 px-2",
+              "hidden h-8 gap-1.5 px-2 sm:inline-flex",
               selecting && "border-primary bg-primary-subtle text-primary",
             )}
             aria-pressed={selecting}
             disabled={saving}
-            onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+            onClick={toggleSelecting}
           >
             <CheckSquare size={14} /> {t("Select")}
           </Button>
         ) : null}
-        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:min-w-0 sm:shrink sm:flex-wrap">
           {recovery?.page.key === pageKey ? (
-            <div className="inline-flex">
+            <div className="hidden sm:inline-flex">
               <Button
                 variant="outline"
                 size="sm"
@@ -2625,25 +2680,46 @@ function PageEditor({
           <Button
             variant="outline"
             size="sm"
-            className={cn("h-8 gap-1.5 px-1.5", compact && "bg-primary-subtle text-primary")}
+            className={cn(
+              "hidden h-8 gap-1.5 px-1.5 sm:inline-flex",
+              compact && "bg-primary-subtle text-primary",
+            )}
             aria-pressed={compact}
             onClick={toggleCompact}
           >
             <List size={14} /> {t("Compact")}
           </Button>
-          {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button variant="outline" size="sm" className="h-8 gap-1.5 px-1.5" onClick={openSettings}>
+          {previewing ? (
+            <span className="hidden sm:inline-flex">
+              <Spinner size={12} label={t("Building the page")} />
+            </span>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="hidden h-8 gap-1.5 px-1.5 sm:inline-flex"
+            onClick={openSettings}
+          >
             <SlidersHorizontal size={14} />
             {t("How Ether picks rows")}
           </Button>
           <Button
             size="sm"
-            className="h-8 gap-1.5 px-1.5"
+            className="h-8 gap-1.5 px-1.5 max-sm:w-8"
+            aria-label={t("Add a row")}
+            title={t("Add a row")}
             disabled={!draft}
             onClick={openRecommendedAdd}
           >
-            <Plus size={15} /> {t("Add a row")}
+            <Plus size={15} aria-hidden />
+            <span className="hidden sm:inline">{t("Add a row")}</span>
           </Button>
+          <ActionMenu
+            variant="outline"
+            className="size-8 sm:hidden"
+            items={toolbarOverflow}
+            scrollable
+          />
         </div>
       </div>
     </div>
@@ -3176,6 +3252,26 @@ function PageEditor({
           ? (() => {
               const bulkDisabled = saving || selectedIds.length === 0;
               const removableCount = removableRows(editingFor).length;
+              const hideLabel =
+                editingFor != null && editingViewer
+                  ? t("Hide for {viewer}", { viewer: viewerName(editingViewer) })
+                  : t("Hide");
+              const removeLabel =
+                editingFor != null && removableCount < selectedIds.length
+                  ? t("Remove {count}", { count: formatNumber(removableCount) })
+                  : t("Remove");
+              const allowRepeats: ContextMenuItem = {
+                key: "keep",
+                label: t("Allow repeats"),
+                disabled: bulkDisabled,
+                onSelect: () => patchSelectedRows("keep"),
+              };
+              const skipRepeats: ContextMenuItem = {
+                key: "skip",
+                label: t("Skip them"),
+                disabled: bulkDisabled,
+                onSelect: () => patchSelectedRows("skip"),
+              };
               const bulkCountLabel =
                 selectedIds.length === 0
                   ? t("Select rows")
@@ -3191,8 +3287,9 @@ function PageEditor({
                   countLabel={bulkCountLabel}
                   busy={saving}
                   label={t("Row actions")}
+                  className="max-md:flex-nowrap"
                   leading={
-                    <label className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-fg hover:bg-bg-subtle">
+                    <label className="hidden cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-fg hover:bg-bg-subtle md:flex">
                       <Checkbox
                         checked={allChecked}
                         disabled={saving || rowIds.length === 0}
@@ -3207,9 +3304,53 @@ function PageEditor({
                   }
                   onClear={exitSelecting}
                 >
+                  <ActionMenu
+                    className="size-8 shrink-0 md:hidden"
+                    label={t("Row actions")}
+                    disabled={saving}
+                    scrollable
+                    items={[
+                      {
+                        key: "all",
+                        label: allChecked ? t("Select none") : t("Select all"),
+                        icon: CheckSquare,
+                        disabled: rowIds.length === 0,
+                        onSelect: toggleAllRows,
+                      },
+                      {
+                        key: "show",
+                        label: t("Show"),
+                        icon: Eye,
+                        disabled: bulkDisabled,
+                        onSelect: () => patchSelectedRows("show"),
+                      },
+                      {
+                        key: "hide",
+                        label: hideLabel,
+                        icon: EyeOff,
+                        disabled: bulkDisabled,
+                        onSelect: () => patchSelectedRows("hide"),
+                      },
+                      { key: "repeat-divider", separator: true },
+                      allowRepeats,
+                      { ...skipRepeats, label: t("Skip repeats") },
+                      ...(removableCount > 0
+                        ? [
+                            {
+                              key: "remove",
+                              label: removeLabel,
+                              icon: Trash2,
+                              danger: true,
+                              onSelect: deleteSelectedRows,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="hidden md:inline-flex"
                     disabled={bulkDisabled}
                     onClick={() => patchSelectedRows("show")}
                   >
@@ -3218,33 +3359,19 @@ function PageEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="hidden md:inline-flex"
                     disabled={bulkDisabled}
                     onClick={() => patchSelectedRows("hide")}
                   >
-                    <EyeOff size={14} />{" "}
-                    {editingFor != null && editingViewer
-                      ? t("Hide for {viewer}", { viewer: viewerName(editingViewer) })
-                      : t("Hide")}
+                    <EyeOff size={14} /> {hideLabel}
                   </Button>
                   <ActionMenu
                     variant="ghost"
                     size="sm"
                     scrollable
                     disabled={bulkDisabled}
-                    items={[
-                      {
-                        key: "keep",
-                        label: t("Allow repeats"),
-                        disabled: bulkDisabled,
-                        onSelect: () => patchSelectedRows("keep"),
-                      },
-                      {
-                        key: "skip",
-                        label: t("Skip them"),
-                        disabled: bulkDisabled,
-                        onSelect: () => patchSelectedRows("skip"),
-                      },
-                    ]}
+                    className="hidden md:inline-flex"
+                    items={[allowRepeats, skipRepeats]}
                   >
                     <Repeat size={14} /> {t("Titles other rows show")} <ChevronDown size={13} />
                   </ActionMenu>
@@ -3252,14 +3379,11 @@ function PageEditor({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="text-danger"
+                      className="hidden text-danger md:inline-flex"
                       disabled={saving}
                       onClick={deleteSelectedRows}
                     >
-                      <Trash2 size={14} />{" "}
-                      {editingFor != null && removableCount < selectedIds.length
-                        ? t("Remove {count}", { count: formatNumber(removableCount) })
-                        : t("Remove")}
+                      <Trash2 size={14} /> {removeLabel}
                     </Button>
                   ) : null}
                 </BulkBar>

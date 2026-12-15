@@ -158,7 +158,8 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	if valid {
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
-		if age < homeMaxStale || refreshing {
+		sectionChanged := isSectionHome(route) && rev.ScopedSectionHubs && e.soft != soft
+		if age < homeMaxStale || refreshing || sectionChanged {
 			e.usedAt = now
 			if !head {
 				e.tmpl, e.pr = detachedTemplate(r, pr)

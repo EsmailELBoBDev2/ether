@@ -450,6 +450,9 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 	if !slices.Equal(initial, warm) || warmQueries > 2 {
 		t.Fatalf("warm section = %v, queries = %d", warm, warmQueries)
 	}
+	if !a.quiesce(ctx, 5*time.Second) {
+		t.Fatal("initial section work did not finish")
+	}
 	metadata := movie(1)
 	metadata.Summary, metadata.PosterPath = "A refreshed overview", "/refreshed.jpg"
 	if err := a.catalog.UpsertTitle(ctx, metadata, true); err != nil {

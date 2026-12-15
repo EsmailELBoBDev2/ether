@@ -1546,6 +1546,21 @@ func OutputDecision(dec core.Decision, reconsider func() core.Decision) core.Dec
 
 var OutputStopped = core.OutputStopped
 
+type hlsHeaderRecoveryWaiter interface {
+	WaitHLSHeaderRecovery(context.Context) (bool, error)
+}
+
+// WaitHLSHeaderRecovery waits for a pending header recovery on an active HLS
+// output. It returns false when there is no recovery to wait for or the output
+// does not support recovery waits.
+func WaitHLSHeaderRecovery(ctx context.Context, output HLSSession) (bool, error) {
+	recovery, ok := output.(hlsHeaderRecoveryWaiter)
+	if !ok {
+		return false, nil
+	}
+	return recovery.WaitHLSHeaderRecovery(ctx)
+}
+
 // NotifyTranscodeActivity forwards timeline state to an active output. It is
 // deliberately a no-op for transcoders and outputs without this capability.
 func NotifyTranscodeActivity(transcoder core.Transcoder, id, state string) {

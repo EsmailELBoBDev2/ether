@@ -79,6 +79,9 @@ func TestSiloPeopleSearchReturnsTitlesAndPersonHeadshot(t *testing.T) {
 		Experience: frontendtest.Experience{
 			SearchFunc: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, term string, q frontend.ItemQuery) (frontend.SearchPage, error) {
 				searchViews = append(searchViews, q.SearchView)
+				if q.SearchView == "999" {
+					return frontend.SearchPage{}, frontend.ErrNotFound
+				}
 				items, err := srch.Keyword(ctx, &core.User{ID: 1, IsOwner: true}, term, q.Types, q.Limit)
 				if err != nil {
 					return frontend.SearchPage{}, err
@@ -128,6 +131,16 @@ func TestSiloPeopleSearchReturnsTitlesAndPersonHeadshot(t *testing.T) {
 	inst.Handler().ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"title":"Dune"`) || len(searchViews) != 2 || searchViews[0] != "" || searchViews[1] != "1" {
 		t.Fatalf("library-scoped search: %d views=%v %s", w.Code, searchViews, w.Body.String())
+	}
+
+	r = httptest.NewRequest(http.MethodGet, "/api/v2/catalog?library_id=999&q=Dune", nil)
+	r.Header.Set("Authorization", "Bearer grant")
+	r.Header.Set("X-Silo-Device-Id", "tv")
+	r.Header.Set("X-Profile-Id", "1")
+	w = httptest.NewRecorder()
+	inst.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown library: %d %s", w.Code, w.Body.String())
 	}
 
 	// 2. /api/v2/people?q=Stellan+Skarsgard returns person with signed image_url headshot.

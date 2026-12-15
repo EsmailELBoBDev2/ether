@@ -261,7 +261,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		result, e := i.host.Experience.Search(r.Context(), v, device(r), term, query)
 		if e != nil {
-			http.Error(w, "Unavailable", 503)
+			catalogReadError(w, e)
 			return
 		}
 		page = result.Page

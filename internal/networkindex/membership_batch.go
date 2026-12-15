@@ -38,7 +38,8 @@ func BatchCatalogueMembershipChanges(ctx context.Context, tx *sql.Tx, scope stri
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+savedPending+" SELECT "+savedMemberColumns+",-1"+
+		const removedColumns = "v.keyword,v.scope,v.studio,v.eligible,v.rating_rank,v.score,v.released_ts,v.key"
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+savedPending+" SELECT "+removedColumns+",-1"+
 			" FROM json_each(?) q CROSS JOIN network_index_keyword_members v WHERE v.key=q.value AND v.scope=?", string(payload), scope); err != nil {
 			return err
 		}

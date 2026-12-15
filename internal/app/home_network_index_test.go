@@ -285,6 +285,23 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 			t.Fatalf("membership queue still has %d entries", got)
 		}
 	}
+	// Remove sixteen members without adding any. SQLite takes the
+	// batch path and PostgreSQL takes the membership transition trigger.
+	replace(titles[36:], true)
+	if got := count("SELECT COUNT(*) FROM libraries_catalogue_members WHERE source_id=?", source); got != 4 {
+		t.Fatalf("removal-only refresh kept %d memberships, want 4", got)
+	}
+	if got := count(links, "source:fixture"); got != 4 {
+		t.Fatalf("removal-only refresh kept %d projected keyword members, want 4", got)
+	}
+	if got := count(savedGenres, "source:fixture"); got != 4 {
+		t.Fatalf("removal-only refresh left saved genre count %d, want 4", got)
+	}
+	for _, title := range titles[20:36] {
+		if got := count(linksFor, "source:fixture", title.Key); got != 0 {
+			t.Fatalf("removed title %s still has %d projected keyword members", title.Key, got)
+		}
+	}
 	replace(nil, true)
 	if got := count(links, "source:fixture"); got != 0 {
 		t.Fatalf("empty replacement left %d links", got)

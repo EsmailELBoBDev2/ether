@@ -578,9 +578,9 @@ func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, dialect store.Dial
 		return nil
 	}
 
-	keys := "SELECT value AS key FROM json_each(?)"
+	keys := "SELECT q.value AS key FROM json_each(?) q"
 	if dialect == store.Postgres {
-		keys = "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
+		keys = "SELECT CAST(q.value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON)) q(value)"
 	}
 	apply := func() error {
 		if len(removed) != 0 {

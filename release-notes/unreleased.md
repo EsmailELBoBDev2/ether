@@ -25,6 +25,7 @@
 - A refused cache fill no longer blocks refreshing the stream link, so Play can still retry, thanks to @natedoggio (#1466).
 - Background requests cancelled while waiting their turn give back their share of provider allowances, thanks to @natedoggio (#1465).
 - Cold starts overlap their slow steps: the Usenet download, the debrid cache check, server sign-in and the first reads now run side by side, so titles nobody has played start sooner.
+- Cold starts race equivalent debrid and Usenet releases side by side, read debrid account inventories while searching, overlap Usenet health checks with the opening, and Plex for Android gets a full first playlist instead of a short stub.
 
 ## Live TV
 
@@ -34,6 +35,7 @@
 - IPTV channels whose video arrives late are detected correctly, and a failed preview says why, thanks to @needforseed1 (#1533).
 - Live TV SDR calibration is kept per piece of hardware and survives upgrades.
 - Previews a viewer abandons are no longer counted as failures, scheduled previews are checked on the node that runs Live TV, IPTV channels without listings show "No guide information" in Plex, and a provider refusing a channel shows a plain "channel unavailable" with the real reason in History.
+- Slow hardware decoding on a Steady channel is noticed within about 3 seconds instead of 6, switches to CPU decoding without an audio gap, and is remembered for seven days per GPU and source format (until the GPU, driver or FFmpeg changes), so retunes start on CPU (#1470).
 
 ## Search
 
@@ -52,6 +54,7 @@
 - Plex no longer shows every section when a membership lookup fails, and counts a collection once when there are two movie sections, thanks to @kesurof for the reports (#1543, #1546).
 - Plex mobile search shows a film once, while every Live TV airing of it stays listed.
 - Plex title details show estimated streams again before a title has been probed.
+- Home Screens: Continue Watching can be moved on every Plex app, Wide rows keep clean portrait posters on apps that ignore wide art, music covers are normalised for Fire TV, Apple TV, Roku and Plexamp, the row title editor has a {library} hint with an Insert button, and Split is in the row's ⋯ menu (thanks stormdean on Discord).
 
 ## Jellyfin and Emby
 
@@ -103,6 +106,9 @@
 - The audit log leaves out routine guide, playback and unchanged collection events, shows collection changes, and labels failed playback starts and server starts.
 - Title drawers keep their actions in the header and ⋯ menu, posters no longer carry their own watchlist buttons, tags show their contents with Edit tags in the ⋯ menu, and Poster Studio's tabs fit on one row.
 - Backups record the Ether version they came from, in the file name and in Backups, recovery, the owner API and MCP, and restoring a backup from a newer Ether warns first.
+- Backups › Start fresh resets the server while keeping its identity and Plex claim, the owner and viewers, and their watch state (matched back by TMDB, TVDB or IMDb). It takes a snapshot first with Undo, works on SQLite and PostgreSQL, refuses while other nodes are in the cluster, and is available in the owner API and MCP.
+- Every setting's explanation is translated into all 19 console languages, Show all says how many settings are hidden, and searching "changed" lists every setting you've changed, kept current as you save, thanks to @machetie (#1436).
+- The Metadata header is compact: the summary strip and design badge are gone, and the poster cache size and Clear sit on one row under Posters.
 
 ## Server
 

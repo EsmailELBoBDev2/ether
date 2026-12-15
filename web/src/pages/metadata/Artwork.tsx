@@ -19,7 +19,6 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
-  Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
@@ -47,6 +46,7 @@ import {
   clientLabel,
   detectPresetId,
   explanationURL,
+  formatCacheBytes,
   normalizeOverlays,
   resolveRuleSettings,
   type ArtworkExplanation,
@@ -171,7 +171,6 @@ export function ArtworkSettings() {
   const [saving, setSaving] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [kpiVersion, setKpiVersion] = useState(0);
 
   // Use the same catalogue and image pipeline as the Collection Studio.
   // A bounded pool keeps refresh instant and avoids refetching the catalogue.
@@ -367,7 +366,6 @@ export function ArtworkSettings() {
       });
       cacheStats.setData(nextStats);
       setNonce((n) => n + 1);
-      setKpiVersion((v) => v + 1);
       toast.success(t("Rendered poster cache cleared"));
     } catch (e) {
       toast.error(t("Couldn't clear cache"), { description: errorMessage(e) });
@@ -386,7 +384,6 @@ export function ArtworkSettings() {
       });
       doc.setData(normalizeOverlays(next));
       setNonce((n) => n + 1);
-      setKpiVersion((v) => v + 1);
       void cacheStats.reload();
       toast.success(t("Artwork settings saved"), {
         description: t("Clients pick up the new artwork automatically on next browse."),
@@ -414,14 +411,6 @@ export function ArtworkSettings() {
       icon: Folder,
       onSelect: () => setFolderDrawerOpen(true),
     },
-    { key: "sep-cache", separator: true },
-    {
-      key: "clear-cache",
-      label: clearingCache ? t("Clearing cache…") : t("Clear rendered cache"),
-      icon: Trash2,
-      disabled: clearingCache,
-      onSelect: () => void clearCache(),
-    },
     {
       key: "reset-defaults",
       label: t("Reset to defaults"),
@@ -438,32 +427,46 @@ export function ArtworkSettings() {
     <>
       <MetadataWorkspace
         fitPreview
-        overlays={doc.data}
-        cacheStats={cacheStats.data}
-        kpiVersion={kpiVersion}
-        actions={
-          <div className="flex items-center gap-2">
-            {dirty ? (
-              <Badge variant="warning">{t("Unsaved design")}</Badge>
-            ) : (
-              <Badge variant="secondary">{t("Saved design")}</Badge>
-            )}
-            <ActionMenu items={menuItems} variant="outline" label={t("Poster studio actions")} />
-          </div>
-        }
         aside={
           <div className="metadata-artwork-controls">
             <div className="metadata-enable">
               <div>
                 <label htmlFor="overlay-enabled">{t("Ether posters")}</label>
               </div>
-              <Switch
-                id="overlay-enabled"
-                aria-label={t("Ether posters")}
-                checked={draft.enabled}
-                disabled={saving}
-                onChange={(e) => set({ enabled: e.currentTarget.checked })}
-              />
+              <div className="flex shrink-0 items-center gap-2">
+                <Switch
+                  id="overlay-enabled"
+                  aria-label={t("Ether posters")}
+                  checked={draft.enabled}
+                  disabled={saving}
+                  onChange={(e) => set({ enabled: e.currentTarget.checked })}
+                />
+                <ActionMenu
+                  items={menuItems}
+                  variant="outline"
+                  label={t("Poster studio actions")}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm text-fg-muted">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span>{t("Rendered cache")}</span>
+                <span aria-live="polite" className="tabular-nums">
+                  {cacheStats.data
+                    ? formatCacheBytes(cacheStats.data.diskBytes + cacheStats.data.memoryBytes)
+                    : "—"}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={clearingCache ? t("Clearing cache…") : t("Clear rendered cache")}
+                disabled={clearingCache || cacheStats.loading}
+                onClick={() => void clearCache()}
+              >
+                {clearingCache ? t("Clearing cache…") : t("Clear")}
+              </Button>
             </div>
 
             <div className="md:hidden">
@@ -549,12 +552,7 @@ export function ArtworkSettings() {
 
             {section === "artwork" ? (
               <div className="space-y-4">
-                <PosterProviders
-                  onSaved={() => {
-                    setNonce((n) => n + 1);
-                    setKpiVersion((v) => v + 1);
-                  }}
-                />
+                <PosterProviders onSaved={() => setNonce((n) => n + 1)} />
                 <fieldset disabled={appearanceDisabled} className="metadata-control-section">
                   <div className="metadata-section-title">
                     <h3>{t("Artwork & clearlogo")}</h3>
@@ -1282,19 +1280,13 @@ export function ArtworkSettings() {
         lang={lang}
         onPickTitle={setPinning}
         onClose={() => setPinDrawerOpen(false)}
-        onSaved={() => {
-          setNonce((n) => n + 1);
-          setKpiVersion((v) => v + 1);
-        }}
+        onSaved={() => setNonce((n) => n + 1)}
       />
 
       <PosterFolderDrawer
         open={folderDrawerOpen}
         onClose={() => setFolderDrawerOpen(false)}
-        onSaved={() => {
-          setNonce((n) => n + 1);
-          setKpiVersion((v) => v + 1);
-        }}
+        onSaved={() => setNonce((n) => n + 1)}
       />
 
       <SaveBar

@@ -235,14 +235,14 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
+		defaultDetail := streams && !batchDetail && pr.versionItemKey == t.Key && v.Auto
+		if defaultDetail {
+			v.Info = catalogueDetailEstimate(t, v.Info, v.Release.Info)
+		}
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.DisplayBitrateKbps(t.Runtime)}
 		} else if htmlTV {
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
-		}
-		defaultDetail := streams && !batchDetail && pr.versionItemKey == t.Key && v.Auto
-		if defaultDetail {
-			v.Info = catalogueDetailEstimate(t, v.Info, v.Release.Info)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {

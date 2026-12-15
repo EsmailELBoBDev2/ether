@@ -71,15 +71,24 @@ func decodeSectionItemsRaw(t *testing.T, body []byte) map[string]map[string]any 
 	var root struct {
 		MediaContainer struct {
 			Metadata []map[string]any `json:"Metadata"`
+			Hub      []struct {
+				Metadata []map[string]any `json:"Metadata"`
+			} `json:"Hub"`
 		} `json:"MediaContainer"`
 	}
 	if err := json.Unmarshal(body, &root); err != nil {
 		t.Fatalf("decode JSON: %v\n%s", err, body)
 	}
 	byKey := make(map[string]map[string]any, len(root.MediaContainer.Metadata))
-	for _, item := range root.MediaContainer.Metadata {
-		rk, _ := item["ratingKey"].(string)
-		byKey[rk] = item
+	add := func(items []map[string]any) {
+		for _, item := range items {
+			rk, _ := item["ratingKey"].(string)
+			byKey[rk] = item
+		}
+	}
+	add(root.MediaContainer.Metadata)
+	for _, hub := range root.MediaContainer.Hub {
+		add(hub.Metadata)
 	}
 	return byKey
 }
@@ -147,9 +156,11 @@ func TestCatalogueDetailPlaceholderAndSavedProbe(t *testing.T) {
 						"X-Plex-Product", client.product, "X-Plex-Platform", client.platform,
 						"X-Plex-Client-Identifier", "mobile-detail",
 					}, jsonAccept...)
+					detailPath := "/library/metadata/" + key.String() + "?includeMarkers=1&includeChapters=1&includeStreams=1&checkFiles=1"
 					for _, path := range []string{
-						"/library/metadata/" + key.String() + "?includeMarkers=1&includeChapters=1&includeStreams=1&checkFiles=1",
+						detailPath,
 						"/library/sections/1/all",
+						"/hubs/sections/1",
 					} {
 						rec := f.get(t, path, headers...)
 						if rec.Code != http.StatusOK {
@@ -161,7 +172,7 @@ func TestCatalogueDetailPlaceholderAndSavedProbe(t *testing.T) {
 							if media["videoResolution"] != "4k" || media["videoCodec"] != "hevc" {
 								t.Fatalf("%s lost the ranked release's picture: %+v", path, media)
 							}
-							if path == "/library/sections/1/all" {
+							if path != detailPath {
 								if len(tracks) != 0 {
 									t.Fatalf("browse exposed placeholder tracks: %+v", tracks)
 								}

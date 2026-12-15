@@ -275,6 +275,10 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info = mergeProbedVariantInfo(v.Info, probed, probed.Video() != nil && v.Info.BitrateKbps > 0)
 		}
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, variant), usedFiles)
+		defaultDetail := pr.versionItemKey == t.Key && v.Auto
+		if defaultDetail {
+			variant.Info = catalogueDetailEstimate(t, variant.Info, variant.Release.Info)
+		}
 		variant.Info = variantInfoForClient(variant.Info, caps)
 		// Plex apps choose a Media by its file facts and ignore selected,
 		// and an automatic choice arrives exactly like a Play Version pick.
@@ -285,10 +289,6 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info)
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
-		}
-		defaultDetail := pr.versionItemKey == t.Key && v.Auto
-		if defaultDetail {
-			variant.Info = catalogueDetailEstimate(t, variant.Info, variant.Release.Info)
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file)
 		s.fillVersionBitrate(ctx, t, variant, &m)

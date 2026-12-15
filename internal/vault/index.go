@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,9 +212,55 @@ CREATE TRIGGER vault_releases_fts_update AFTER UPDATE OF name_sort ON vault_rele
  INSERT INTO vault_releases_fts(vault_releases_fts, rowid, name_sort) VALUES ('delete', old.rowid, old.name_sort);
  INSERT INTO vault_releases_fts(rowid, name_sort) VALUES (new.rowid, new.name_sort);
 END;`)
-	store.RegisterDialect("vault", 10, store.Postgres, store.PostgresTrigramDDL(
-		`CREATE INDEX IF NOT EXISTS vault_list_name_trgm ON vault_releases USING gin (name_sort %1$s) WHERE dead=0`,
-	))
+	store.RegisterDialect("vault", 10, store.Postgres,
+		store.PostgresEmptyTrigramIndexDDL("vault_releases", vaultNameTrgmIndex, vaultNameTrgmIndexDef),
+	)
+}
+
+const (
+	vaultNameTrgmIndex    = "vault_list_name_trgm"
+	vaultNameTrgmIndexDef = `USING gin (name_sort %1$s) WHERE dead=0`
+)
+
+// RunPostgresSearchIndexes builds vault_list_name_trgm concurrently in the
+// background on existing PostgreSQL databases upgraded to migration 10, so
+// large vaults never block startup waiting on a synchronous GIN build.
+func RunPostgresSearchIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) {
+	if db == nil || store.DialectOf(db) != store.Postgres {
+		return
+	}
+	for ctx.Err() == nil {
+		ready, err := ensurePostgresSearchIndexes(ctx, db)
+		if ready {
+			return
+		}
+		if err != nil && ctx.Err() == nil && log != nil {
+			log.Warn("vault: trigram search index", "err", err)
+		}
+		timer := time.NewTimer(30 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func ensurePostgresSearchIndexes(ctx context.Context, db *sql.DB) (bool, error) {
+	valid, err := store.PostgresIndexValid(ctx, db, vaultNameTrgmIndex)
+	if err != nil || valid {
+		return valid, err
+	}
+	return store.TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
+		opclass, err := store.PostgresTrigramClass(ctx, conn)
+		if err != nil || opclass == "" {
+			// Servers without pg_trgm keep the scan path.
+			return err
+		}
+		def := `vault_releases ` + strings.ReplaceAll(vaultNameTrgmIndexDef, "%1$s", opclass)
+		return store.BuildPostgresIndex(ctx, conn, vaultNameTrgmIndex, def)
+	})
 }
 
 func foldNameSort(name string) string {
@@ -225,26 +272,50 @@ func escapeLike(s string) string {
 }
 
 const (
-	sqliteFTSProbeLimit = 2000
-	sqliteFTSProbeTTL   = 15 * time.Second
-	sqliteFTSCacheMax   = 256
+	sqliteFTSProbeLimit    = 2000
+	sourceSearchProbeLimit = 50000
+	searchProbeTTL         = 15 * time.Second
+	searchProbeCacheMax    = 256
+	pgTrgmNegativeRecheck  = 10 * time.Second
 )
 
-type ftsProbeEntry struct {
-	selective bool
-	gen       uint64
-	at        time.Time
+type searchProbeEntry struct {
+	count int
+	limit int
+	gen   uint64
+	at    time.Time
 }
 
 type searchPlan struct {
 	fromSQL    string
 	whereParts []string
 	args       []any
-	useFTS     bool
+	useFTS     bool // SQLite FTS5 CROSS JOIN active (requires qualifying vault_releases.name_sort)
+	singleShot bool // SortSource: fetch match keys once and sort/paginate in memory
 }
 
-func (v *library) invalidateFTSProbeCache() {
-	v.ftsGen.Add(1)
+func (v *library) invalidateSearchProbeCache() {
+	v.searchProbeGen.Add(1)
+}
+
+func (v *library) pgTrgmAvailable(ctx context.Context) (bool, error) {
+	if v.pgTrgmReady.Load() {
+		return true, nil
+	}
+	now := time.Now().UnixNano()
+	if last := v.pgTrgmCheckedAt.Load(); last != 0 && now-last < int64(pgTrgmNegativeRecheck) {
+		return false, nil
+	}
+	valid, err := store.PostgresIndexValid(ctx, v.DB, vaultNameTrgmIndex)
+	if err != nil {
+		return false, err
+	}
+	if valid {
+		v.pgTrgmReady.Store(true)
+		return true, nil
+	}
+	v.pgTrgmCheckedAt.Store(now)
+	return false, nil
 }
 
 // longestLiteralRun returns the longest contiguous substring of s free of SQL
@@ -273,94 +344,193 @@ func longestLiteralRun(s string) (string, int) {
 	return best, bestRunes
 }
 
-// sqliteFTSSelective probes vault_releases_fts with a bounded LIMIT to decide
-// whether driving from the FTS5 trigram index is selective (< sqliteFTSProbeLimit
-// matches) or whether a plain sort-index walk with LIKE filtering is faster.
-// Decisions are cached per probe term across paginated requests and invalidated
-// on local vault writes (plus a short TTL for shared-DB updates).
-func (v *library) sqliteFTSSelective(ctx context.Context, probeTerm string) (bool, error) {
-	gen := v.ftsGen.Load()
-	now := time.Now()
-	v.ftsProbeMu.Lock()
-	if ent, ok := v.ftsProbe[probeTerm]; ok && ent.gen == gen && now.Sub(ent.at) < sqliteFTSProbeTTL {
-		v.ftsProbeMu.Unlock()
-		return ent.selective, nil
+func sqliteFTSSearchPlan(folded, probeTerm string) searchPlan {
+	if !strings.ContainsAny(folded, `%_`) {
+		return searchPlan{
+			fromSQL:    "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
+			whereParts: []string{"f.name_sort LIKE ?"},
+			args:       []any{"%" + folded + "%"},
+			useFTS:     true,
+		}
 	}
-	v.ftsProbeMu.Unlock()
+	return searchPlan{
+		fromSQL:    "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
+		whereParts: []string{"f.name_sort LIKE ?", `vault_releases.name_sort LIKE ? ESCAPE '\'`},
+		args:       []any{"%" + probeTerm + "%", "%" + escapeLike(folded) + "%"},
+		useFTS:     true,
+	}
+}
+
+// searchTermSelective probes the trigram index with a bounded LIMIT to decide
+// whether the match set is small enough (< limit) to drive from SQLite FTS5 or
+// to compute once in memory for SortSource on both SQLite and PostgreSQL.
+// Decisions are cached per probe term across paginated requests and upgraded
+// transparently if a subsequent caller asks for a higher limit.
+func (v *library) searchTermSelective(ctx context.Context, probeTerm string, limit int) (bool, error) {
+	gen := v.searchProbeGen.Load()
+	now := time.Now()
+	v.searchProbeMu.Lock()
+	if ent, ok := v.searchProbe[probeTerm]; ok && ent.gen == gen && now.Sub(ent.at) < searchProbeTTL {
+		if ent.count < ent.limit {
+			v.searchProbeMu.Unlock()
+			return ent.count < limit, nil
+		}
+		if ent.limit >= limit {
+			v.searchProbeMu.Unlock()
+			return false, nil
+		}
+	}
+	v.searchProbeMu.Unlock()
 
 	var count int
-	err := v.DB.QueryRowContext(
-		ctx,
-		`SELECT count(*) FROM (SELECT 1 FROM vault_releases_fts WHERE name_sort LIKE ? LIMIT `+strconv.Itoa(sqliteFTSProbeLimit)+`)`,
-		"%"+probeTerm+"%",
-	).Scan(&count)
+	var err error
+	if store.DialectOf(v.DB) == store.SQLite {
+		err = v.DB.QueryRowContext(
+			ctx,
+			`SELECT count(*) FROM (SELECT 1 FROM vault_releases_fts WHERE name_sort LIKE ? LIMIT `+strconv.Itoa(limit)+`)`,
+			"%"+probeTerm+"%",
+		).Scan(&count)
+	} else {
+		err = v.DB.QueryRowContext(
+			ctx,
+			`SELECT count(*) FROM (SELECT 1 FROM vault_releases WHERE dead=0 AND name_sort LIKE ? LIMIT `+strconv.Itoa(limit)+`) t`,
+			"%"+escapeLike(probeTerm)+"%",
+		).Scan(&count)
+	}
 	if err != nil {
 		return false, err
 	}
-	selective := count < sqliteFTSProbeLimit
+	selective := count < limit
 
-	if v.ftsGen.Load() == gen {
-		v.ftsProbeMu.Lock()
-		if v.ftsGen.Load() == gen {
-			if v.ftsProbe == nil || len(v.ftsProbe) >= sqliteFTSCacheMax {
-				v.ftsProbe = make(map[string]ftsProbeEntry, 16)
+	if v.searchProbeGen.Load() == gen {
+		v.searchProbeMu.Lock()
+		if v.searchProbeGen.Load() == gen {
+			if v.searchProbe == nil || len(v.searchProbe) >= searchProbeCacheMax {
+				v.searchProbe = make(map[string]searchProbeEntry, 16)
 			}
-			v.ftsProbe[probeTerm] = ftsProbeEntry{
-				selective: selective,
-				gen:       gen,
-				at:        time.Now(),
+			prev, hasPrev := v.searchProbe[probeTerm]
+			if !hasPrev || prev.gen != gen || limit >= prev.limit || now.Sub(prev.at) >= searchProbeTTL {
+				v.searchProbe[probeTerm] = searchProbeEntry{
+					count: count,
+					limit: limit,
+					gen:   gen,
+					at:    time.Now(),
+				}
 			}
 		}
-		v.ftsProbeMu.Unlock()
+		v.searchProbeMu.Unlock()
 	}
 	return selective, nil
 }
 
 // resolveSearchPlan builds the FROM table expression and WHERE predicate(s) for
-// an accent- and case-insensitive substring filter q over vault_releases.name_sort.
+// an accent- and case-insensitive substring filter q over vault_releases.name_sort
+// on sort-index paths (all sorts except SortSource, plus legacy List).
 //
 // On SQLite, a query whose longest wildcard-free literal run is 3+ runes probes
-// vault_releases_fts with a bounded LIMIT. Selective terms (< sqliteFTSProbeLimit
-// matches) drive from FTS5 via CROSS JOIN so rare searches stay O(matches);
-// common or short terms fall back to plain name_sort LIKE over vault_releases so
+// vault_releases_fts with sqliteFTSProbeLimit. Selective terms drive from FTS5
+// via CROSS JOIN; common or short terms fall back to plain name_sort LIKE so
 // sort-index walks return a page without scanning a large FTS posting list.
 //
-// On PostgreSQL, plain LIKE (whose default escape character is '\') binds
-// directly to the partial pg_trgm GIN index vault_list_name_trgm for selective
-// 3+ char queries when pg_trgm is installed, and falls back transparently to
-// sort-index walks for common terms, shorter queries, or servers without pg_trgm.
+// On PostgreSQL, 3+ rune literals use plain name_sort LIKE (binding to the
+// partial pg_trgm GIN index vault_list_name_trgm when selective). Queries whose
+// longest literal run is <3 runes use (name_sort || ”) LIKE ? so PostgreSQL
+// cannot full-scan the GIN index and walks the sort/source B-tree index instead.
 func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, error) {
 	if q == "" {
 		return searchPlan{fromSQL: "vault_releases"}, nil
 	}
 	folded := foldNameSort(q)
+	probeTerm, probeRunes := longestLiteralRun(folded)
 	if store.DialectOf(v.DB) == store.SQLite {
-		probeTerm, probeRunes := longestLiteralRun(folded)
 		if probeRunes >= 3 {
-			selective, err := v.sqliteFTSSelective(ctx, probeTerm)
+			selective, err := v.searchTermSelective(ctx, probeTerm, sqliteFTSProbeLimit)
 			if err != nil {
 				return searchPlan{}, err
 			}
 			if selective {
-				if !strings.ContainsAny(folded, `%_`) {
-					return searchPlan{
-						fromSQL:    "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
-						whereParts: []string{"f.name_sort LIKE ?"},
-						args:       []any{"%" + folded + "%"},
-						useFTS:     true,
-					}, nil
-				}
-				return searchPlan{
-					fromSQL:    "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
-					whereParts: []string{"f.name_sort LIKE ?", `vault_releases.name_sort LIKE ? ESCAPE '\'`},
-					args:       []any{"%" + probeTerm + "%", "%" + escapeLike(folded) + "%"},
-					useFTS:     true,
-				}, nil
+				return sqliteFTSSearchPlan(folded, probeTerm), nil
 			}
 		}
 		return searchPlan{
 			fromSQL:    "vault_releases",
 			whereParts: []string{`name_sort LIKE ? ESCAPE '\'`},
+			args:       []any{"%" + escapeLike(folded) + "%"},
+		}, nil
+	}
+	if probeRunes < 3 {
+		return searchPlan{
+			fromSQL:    "vault_releases",
+			whereParts: []string{"(name_sort || '') LIKE ?"},
+			args:       []any{"%" + escapeLike(folded) + "%"},
+		}, nil
+	}
+	return searchPlan{
+		fromSQL:    "vault_releases",
+		whereParts: []string{"name_sort LIKE ?"},
+		args:       []any{"%" + escapeLike(folded) + "%"},
+	}, nil
+}
+
+// resolveSourceSearchPlan chooses between a single-shot trigram match fetch
+// (in-memory sort/cursor over lightweight (key, source) rows, followed by page
+// hydration) and a per-source bucket walk on vault_list_source.
+//
+// SortSource uses a larger probe limit (sourceSearchProbeLimit) than sort-index
+// paths so mid-selectivity searches (e.g., 4k–36k matches) fetch once instead of
+// walking every source bucket, while very common terms still walk buckets with
+// GIN suppressed on PostgreSQL.
+func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLimit int) (searchPlan, error) {
+	if q == "" {
+		return searchPlan{fromSQL: "vault_releases"}, nil
+	}
+	folded := foldNameSort(q)
+	probeTerm, probeRunes := longestLiteralRun(folded)
+	if store.DialectOf(v.DB) == store.SQLite {
+		if probeRunes >= 3 {
+			selective, err := v.searchTermSelective(ctx, probeTerm, probeLimit)
+			if err != nil {
+				return searchPlan{}, err
+			}
+			if selective {
+				p := sqliteFTSSearchPlan(folded, probeTerm)
+				p.singleShot = true
+				return p, nil
+			}
+		}
+		return searchPlan{
+			fromSQL:    "vault_releases",
+			whereParts: []string{`name_sort LIKE ? ESCAPE '\'`},
+			args:       []any{"%" + escapeLike(folded) + "%"},
+		}, nil
+	}
+	if probeRunes < 3 {
+		return searchPlan{
+			fromSQL:    "vault_releases",
+			whereParts: []string{"(name_sort || '') LIKE ?"},
+			args:       []any{"%" + escapeLike(folded) + "%"},
+		}, nil
+	}
+	hasTrgm, err := v.pgTrgmAvailable(ctx)
+	if err != nil {
+		return searchPlan{}, err
+	}
+	if hasTrgm {
+		selective, err := v.searchTermSelective(ctx, probeTerm, probeLimit)
+		if err != nil {
+			return searchPlan{}, err
+		}
+		if selective {
+			return searchPlan{
+				fromSQL:    "vault_releases",
+				whereParts: []string{"name_sort LIKE ?"},
+				args:       []any{"%" + escapeLike(folded) + "%"},
+				singleShot: true,
+			}, nil
+		}
+		return searchPlan{
+			fromSQL:    "vault_releases",
+			whereParts: []string{"(name_sort || '') LIKE ?"},
 			args:       []any{"%" + escapeLike(folded) + "%"},
 		}, nil
 	}
@@ -762,7 +932,7 @@ func (v *library) buildSourceBucketQueryWithPlan(plan searchPlan, src string, af
 }
 
 func (v *library) buildSourceBucketQuery(ctx context.Context, src string, afterKey Key, q ListQuery, limit int) (string, []any, error) {
-	plan, err := v.resolveSearchPlan(ctx, q.Q)
+	plan, err := v.resolveSourceSearchPlan(ctx, q.Q, sourceSearchProbeLimit)
 	if err != nil {
 		return "", nil, err
 	}
@@ -770,7 +940,7 @@ func (v *library) buildSourceBucketQuery(ctx context.Context, src string, afterK
 	return query, args, nil
 }
 
-func (v *library) buildSourceFTSSearchQuery(plan searchPlan, q ListQuery) (string, []any) {
+func (v *library) buildSourceSingleShotQuery(plan searchPlan, q ListQuery) (string, []any) {
 	where := append([]string{"dead=0"}, plan.whereParts...)
 	args := append([]any(nil), plan.args...)
 	if q.Kind != "" {
@@ -781,75 +951,139 @@ func (v *library) buildSourceFTSSearchQuery(plan searchPlan, q ListQuery) (strin
 		where = append(where, "health=?")
 		args = append(args, *q.Health)
 	}
-	query := "SELECT " + columns + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ")
+	query := "SELECT vault_releases.key, vault_releases.source FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ")
 	return query, args
 }
 
-// listPageBySourceFTS computes the selective SQLite FTS5 match set once per
-// request (< sqliteFTSProbeLimit rows) and orders/paginates by (sourceSortKey, key)
-// in memory, avoiding repeated per-source FTS scans.
-func (v *library) listPageBySourceFTS(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
-	query, args := v.buildSourceFTSSearchQuery(plan, q)
-	rows, err := v.queryEntries(ctx, query, args...)
+func (v *library) entriesByKeys(ctx context.Context, keys []Key) (map[Key]Entry, error) {
+	out := make(map[Key]Entry, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(keys); start += chunkSize {
+		end := start + chunkSize
+		if end > len(keys) {
+			end = len(keys)
+		}
+		chunk := keys[start:end]
+		var b strings.Builder
+		b.WriteString("SELECT ")
+		b.WriteString(columns)
+		b.WriteString(" FROM vault_releases WHERE dead=0 AND key IN (")
+		args := make([]any, len(chunk))
+		for i, k := range chunk {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('?')
+			args[i] = k
+		}
+		b.WriteByte(')')
+		rows, err := v.queryEntries(ctx, b.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range rows {
+			out[e.Key] = e
+		}
+	}
+	return out, nil
+}
+
+// listPageBySourceSingleShot fetches only (key, source) for the trigram match
+// set once per request (< sourceSearchProbeLimit rows), sorts/paginates in Go
+// by (sourceSortKey, key), and hydrates only the winning page's full rows.
+func (v *library) listPageBySourceSingleShot(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
+	query, args := v.buildSourceSingleShotQuery(plan, q)
+	rows, err := v.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return ListPageResult{}, err
 	}
-	type sourcedEntry struct {
-		entry Entry
+	defer rows.Close()
+	type sourcedKey struct {
+		key   Key
 		label string
 	}
-	items := make([]sourcedEntry, 0, len(rows))
-	for _, e := range rows {
-		label := sourceSortKey(e.Source, q.SourceNames)
+	var items []sourcedKey
+	for rows.Next() {
+		var k Key
+		var src string
+		if err := rows.Scan(&k, &src); err != nil {
+			return ListPageResult{}, err
+		}
+		label := sourceSortKey(src, q.SourceNames)
 		if cur != nil {
 			cmp := strings.Compare(label, cur.Str)
 			if cmp == 0 {
-				cmp = strings.Compare(string(e.Key), string(cur.Key))
+				cmp = strings.Compare(string(k), string(cur.Key))
 			}
 			if (!q.Desc && cmp <= 0) || (q.Desc && cmp >= 0) {
 				continue
 			}
 		}
-		items = append(items, sourcedEntry{entry: e, label: label})
+		items = append(items, sourcedKey{key: k, label: label})
 	}
-	slices.SortFunc(items, func(a, b sourcedEntry) int {
+	if err := rows.Err(); err != nil {
+		return ListPageResult{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return ListPageResult{}, err
+	}
+	if len(items) == 0 {
+		return ListPageResult{}, nil
+	}
+	slices.SortFunc(items, func(a, b sourcedKey) int {
 		cmp := strings.Compare(a.label, b.label)
 		if cmp == 0 {
-			cmp = strings.Compare(string(a.entry.Key), string(b.entry.Key))
+			cmp = strings.Compare(string(a.key), string(b.key))
 		}
 		if q.Desc {
 			return -cmp
 		}
 		return cmp
 	})
-	var next string
-	if len(items) > limit {
+	hasMore := len(items) > limit
+	if hasMore {
 		items = items[:limit]
-		last := items[limit-1]
+	}
+	keys := make([]Key, len(items))
+	for i, item := range items {
+		keys[i] = item.key
+	}
+	byKey, err := v.entriesByKeys(ctx, keys)
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	out := make([]Entry, 0, len(items))
+	for _, item := range items {
+		if e, ok := byKey[item.key]; ok {
+			out = append(out, e)
+		}
+	}
+	var next string
+	if hasMore && len(out) > 0 {
+		last := out[len(out)-1]
 		next, err = encodeListCursor(listCursor{
 			Sort: SortSource,
 			Desc: q.Desc,
-			Key:  last.entry.Key,
-			Str:  last.label,
+			Key:  last.Key,
+			Str:  sourceSortKey(last.Source, q.SourceNames),
 		})
 		if err != nil {
 			return ListPageResult{}, err
 		}
 	}
-	out := make([]Entry, len(items))
-	for i, item := range items {
-		out[i] = item.entry
-	}
 	return ListPageResult{Entries: out, NextCursor: next}, nil
 }
 
 func (v *library) listPageBySource(ctx context.Context, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
-	plan, err := v.resolveSearchPlan(ctx, q.Q)
+	plan, err := v.resolveSourceSearchPlan(ctx, q.Q, sourceSearchProbeLimit)
 	if err != nil {
 		return ListPageResult{}, err
 	}
-	if plan.useFTS {
-		return v.listPageBySourceFTS(ctx, plan, q, cur, limit)
+	if plan.singleShot {
+		return v.listPageBySourceSingleShot(ctx, plan, q, cur, limit)
 	}
 	rawSources, err := v.distinctSources(ctx)
 	if err != nil {
@@ -1184,7 +1418,7 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 	if err := v.update(ctx, k, "dead=1"); err != nil {
 		return err
 	}
-	v.invalidateFTSProbeCache()
+	v.invalidateSearchProbeCache()
 	_, _ = v.DB.ExecContext(ctx, `DELETE FROM vault_tracks WHERE key=?`, k)
 	return nil
 }

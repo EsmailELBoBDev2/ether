@@ -31,17 +31,19 @@ type quotaCap struct {
 
 type library struct {
 	Options
-	cap         atomic.Pointer[quotaCap] // nil = no limit
-	quotaWarned atomic.Bool
-	mu          sync.Mutex // writer name and transaction ordering on standalone SQLite
-	writer      string
-	cacheMu     sync.Mutex
-	cache       []cached
-	holdsMu     sync.Mutex
-	holds       map[string]int
-	ftsProbeMu  sync.Mutex
-	ftsProbe    map[string]ftsProbeEntry
-	ftsGen      atomic.Uint64
+	cap             atomic.Pointer[quotaCap] // nil = no limit
+	quotaWarned     atomic.Bool
+	mu              sync.Mutex // writer name and transaction ordering on standalone SQLite
+	writer          string
+	cacheMu         sync.Mutex
+	cache           []cached
+	holdsMu         sync.Mutex
+	holds           map[string]int
+	searchProbeMu   sync.Mutex
+	searchProbe     map[string]searchProbeEntry
+	searchProbeGen  atomic.Uint64
+	pgTrgmReady     atomic.Bool
+	pgTrgmCheckedAt atomic.Int64
 }
 
 func (v *library) publishEvent(eventType string, payload any, opts ...events.EnvelopeOption) {

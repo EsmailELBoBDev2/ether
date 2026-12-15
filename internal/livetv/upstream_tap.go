@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1457,7 +1458,21 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 	t.attach()
 	defer t.detach()
 	t.mu.Lock()
-	off := t.joinLocked(g, r.URL.Query().Get(relayJoinQuery))
+	query := r.URL.Query()
+	join := query.Get(relayJoinQuery)
+	off := t.joinLocked(g, join)
+	if join == "decoder-splice" && t.ts != nil && t.ts.maxPTS >= 0 {
+		if ns, err := strconv.ParseInt(query.Get("pts_ns"), 10, 64); err == nil && ns >= 0 {
+			wrap := time.Duration(tsWrap) * time.Second / tsClockHz
+			target := int64(time.Duration(ns)%wrap) * tsClockHz / int64(time.Second)
+			behind := (t.ts.maxPTS - target + tsWrap) % tsWrap
+			if behind < tsWrap/2 {
+				// Start before the outgoing picture so FFmpeg can warm up
+				// and pair sound with the same source timeline.
+				off = t.keyAtDepthLocked(time.Duration(behind)*time.Second/tsClockHz + time.Second)
+			}
+		}
+	}
 	if g.finite && off > 0 {
 		t.mu.Unlock()
 		return true

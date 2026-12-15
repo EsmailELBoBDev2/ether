@@ -104,13 +104,37 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 				return transcode.RawFrame{}, errSteadyStarved
 			}
 		}
-		if !failed && d.cand == nil && d.slowVideo.Swap(false) {
-			if source, ok := d.cur.dec.(slowLiveVideoRetrier); ok && source.RetrySlowLiveVideo() {
+		if !failed && d.cand == nil {
+			if d.slowVideo.Swap(false) {
+				if source, ok := d.cur.dec.(slowLiveVideoRetrier); ok {
+					d.slowPending = source.RetrySlowLiveVideo()
+				}
+			}
+			if d.slowPending && (d.slowAttempts == 0 || time.Since(d.lastCandidate) >= spliceRetryAfter) {
 				d.lastCandidate = time.Now()
-				if dec, err := d.reopen(); err == nil {
+				d.slowAttempts++
+				d.slowPending = d.slowAttempts < 2
+				open := d.reopen
+				if d.reopenSlow != nil {
+					open = func() (transcode.Decoder, error) { return d.reopenSlow(d.lastDecodedPTS) }
+				}
+				if dec, err := open(); err == nil {
 					d.cand = startPump(d.life, dec)
 					d.cand.forSlowVideo = true
 				}
+			}
+		}
+		// The outgoing pump may have queued pictures well ahead of playout.
+		// Match the incoming PCM to its last queued tick, not the aired one.
+		if d.cand != nil && d.cand.forSlowVideo && d.cand.held != nil && !failed {
+			delta := d.cand.held.frame.SourcePTS - (d.lastDecodedPTS + d.frame)
+			tolerance := min(d.frame/4, 2*time.Millisecond)
+			switch {
+			case delta < -tolerance:
+				d.cand.held.frame.ReleaseVideo()
+				d.cand.held = nil
+			case delta <= tolerance:
+				return d.switchPump(false, 0), nil
 			}
 		}
 		var candidate chan pumped
@@ -136,6 +160,10 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			// planner attempt. Keep the output clock and source grant alive.
 			failed = true
 			d.cur.ch = nil
+			if d.cand != nil && d.cand.forSlowVideo && d.cand.held != nil && d.replayed(d.cand.held.frame) {
+				d.cand.held.frame.ReleaseVideo()
+				d.cand.held = nil
+			}
 		case r := <-candidate:
 			if r.err != nil {
 				storm := !d.cand.forSlowVideo && errors.Is(r.err, transcode.ErrInputChanged) && d.noteChange(d.cand)
@@ -149,8 +177,11 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 				}
 				continue
 			}
-			if !d.replayed(r.frame) {
+			if r.frame.SourcePTSValid && (d.cand.forSlowVideo && !failed || !d.replayed(r.frame)) {
 				d.cand.held = &r
+				if d.cand.forSlowVideo && !failed {
+					continue
+				}
 			} else {
 				r.frame.ReleaseVideo()
 			}
@@ -166,22 +197,11 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			open, switchAfter = spliceOpenAfter, spliceSwitchAfter
 		}
 		switch {
-		case d.cand != nil && d.cand.held != nil && (d.cand.forSlowVideo || failed || starved >= switchAfter):
-			reason := "stream change"
-			if d.cand.forSlowVideo && !failed {
-				reason = "decoder could not keep up with live video"
-			} else if d.noteChange(d.cur) {
+		case d.cand != nil && d.cand.held != nil && (failed || !d.cand.forSlowVideo && starved >= switchAfter):
+			if d.noteChange(d.cur) {
 				return transcode.RawFrame{}, errSteadyChangeStorm
 			}
-			frame := d.cand.held.frame
-			d.cand.held = nil
-			d.cur.close()
-			d.decoderMu.Lock()
-			d.decoder = d.cand.dec
-			d.decoderMu.Unlock()
-			d.cur, d.cand = d.cand, nil
-			d.planner.logger().Info("live input spliced to a new decoder", "input", d.sourceID, "reason", reason, "starved", starved, "confirmed", failed)
-			return frame, nil
+			return d.switchPump(failed, starved), nil
 		case d.cand == nil && (failed || starved >= open) && time.Since(d.lastCandidate) >= spliceRetryAfter:
 			d.lastCandidate = time.Now()
 			if dec, err := d.reopen(); err == nil {
@@ -194,6 +214,24 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			d.cand = nil
 		}
 	}
+}
+
+// switchPump preserves the output-facing decoder and its PCM clock.
+func (d *providerBroadcastDecoder) switchPump(failed bool, starved time.Duration) transcode.RawFrame {
+	reason := "stream change"
+	if d.cand.forSlowVideo && !failed {
+		reason = "decoder could not keep up with live video"
+	}
+	frame := d.cand.held.frame
+	d.cand.held = nil
+	d.cur.close()
+	d.decoderMu.Lock()
+	d.decoder = d.cand.dec
+	d.decoderMu.Unlock()
+	d.cur, d.cand = d.cand, nil
+	d.slowPending = false
+	d.planner.logger().Info("live input spliced to a new decoder", "input", d.sourceID, "reason", reason, "starved", starved, "confirmed", failed)
+	return frame
 }
 
 // noteChange debounces repeated observations of the same failed selected

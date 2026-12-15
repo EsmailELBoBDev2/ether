@@ -103,7 +103,6 @@ type liveDecodeSpeedKey struct {
 	source        decodeKey
 	route, scan   string
 	width, height int
-	frameRate     float64
 	output        RawFormat
 }
 
@@ -117,7 +116,7 @@ func liveSpeedKey(st *hardwareState, r DecoderRequest, route string) liveDecodeS
 		return liveDecodeSpeedKey{}
 	}
 	return liveDecodeSpeedKey{hardware: st, source: sourceDecodeKey(st.hw, v), route: route, scan: scan,
-		width: v.Width, height: v.Height, frameRate: v.FrameRate, output: r.Format}
+		width: v.Width, height: v.Height, output: r.Format}
 }
 
 type liveDecodeSpeeds struct {

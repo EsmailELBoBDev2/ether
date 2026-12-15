@@ -52,11 +52,12 @@ func init() {
 	store.RegisterDialect("stats", 40, store.Postgres, `LOCK TABLE stats_plays IN SHARE ROW EXCLUSIVE MODE;`+
 		historyDailySchema+`;`+backfill+postgresHistoryRollup())
 
-	// Restore suspends play triggers. Rebuild from the restored plays in a
-	// single pass, including when copying between SQLite and PostgreSQL.
 	// Updates and deletes of stats_plays move or remove the corresponding
 	// daily totals in the same transaction, including viewer merges and purges.
 	store.RegisterDerivedViewerTable("stats_history_daily", "Maintained by stats_plays triggers during viewer purge and merge")
+
+	// Restore suspends play triggers. Rebuild from the restored plays in a
+	// single pass, including when copying between SQLite and PostgreSQL.
 	store.RegisterLocalTable("stats_history_daily")
 	store.RegisterRestore("stats_history_daily", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

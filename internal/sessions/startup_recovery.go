@@ -35,6 +35,22 @@ const (
 	startupAVCEncode      = "h264-encode" // separate copied input from the compatibility encode
 )
 
+func fireTVStartupRecovery(protocol frontend.Protocol, caps core.ClientCaps) bool {
+	return protocol == "plex" && (frontend.IsFireTV(caps.Product, caps.Device) || frontend.IsFireTV("", caps.Model))
+}
+
+// Scope Plex Fire TV recovery to the source that failed. The prefix also
+// excludes legacy device-wide observations, whose source is unknown.
+func startupFailurePrefix(protocol frontend.Protocol, caps core.ClientCaps, ps *core.PlaySession) string {
+	if !fireTVStartupRecovery(protocol, caps) {
+		return ""
+	}
+	if revision := sourceRevision(ps); revision != "" {
+		return "source/" + revision + "/"
+	}
+	return "play/" + ps.ID + "/"
+}
+
 func (b *Broker) noteStartupVideoFailure(ctx context.Context, s *brokerSession, explicit bool) {
 	b.observeStartupVideoFailure(ctx, s, explicit, false)
 }
@@ -54,7 +70,7 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 	}
 	codec, height := deliveredStartupVideo(ps, s.decision)
 	if codec != "" && height > 0 {
-		b.rememberStartupVideoFailure(ctx, s, codec, height)
+		b.rememberStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps), codec, height)
 	}
 }
 
@@ -91,10 +107,10 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 	}
 	current.startupSuccessAt = pictured
 	b.mu.Unlock()
-	b.clearStartupVideoFailure(ctx, s, codec, height, pictured)
+	b.clearStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps)+codec, height, pictured)
 }
 
-func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, info core.MediaInfo, decision core.Decision) bool {
+func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision) bool {
 	if req.Viewer == nil || req.Device.ID == "" || req.Item == 0 || req.Channel != "" ||
 		req.Intent.Estimate || req.Caps.StaticRead || !startupRecoverySurface(req.Protocol) {
 		return false
@@ -104,7 +120,7 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		return false
 	}
 	key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
-	failures := b.startupVideoFailures(ctx, key)
+	failures := b.startupVideoFailures(ctx, key, startupFailurePrefix(req.Protocol, req.Caps, ps))
 	if len(failures) == 0 {
 		return false
 	}
@@ -213,10 +229,10 @@ func (b *Broker) startupAdmission(ctx context.Context) func(*core.PlaySession, *
 	return func(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
 		candidate := *req
 		if !req.Caps.StartupAVC {
-			b.applyStartupRecovery(ctx, &candidate, ps.Info, core.Decision{Kind: core.DecisionDirectPlay})
+			b.applyStartupRecovery(ctx, &candidate, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay})
 		}
 		d, err := b.admitPlanDecision(ps, &candidate)
-		if err == nil && !candidate.Caps.StartupAVC && b.applyStartupRecovery(ctx, &candidate, ps.Info, d) {
+		if err == nil && !candidate.Caps.StartupAVC && b.applyStartupRecovery(ctx, &candidate, ps, ps.Info, d) {
 			d, err = b.admitPlanDecision(ps, &candidate)
 		}
 		*req = candidate
@@ -243,7 +259,13 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 			continue
 		}
 		opts := req.Intent.Options
-		if !(s.opts.DirectPlay && !opts.DirectPlay || s.opts.DirectStream && !opts.DirectStream ||
+		droppedDirectPlay := s.opts.DirectPlay && !opts.DirectPlay
+		if fireTVStartupRecovery(req.Protocol, req.Caps) {
+			// The Plex loader disables direct play when opening the segmented
+			// output it was offered. Count a retry only after a direct path.
+			droppedDirectPlay = droppedDirectPlay && s.decision.Kind == core.DecisionDirectPlay
+		}
+		if !(droppedDirectPlay || s.opts.DirectStream && !opts.DirectStream ||
 			opts.MaxHeight > 0 && (s.opts.MaxHeight == 0 || opts.MaxHeight < s.opts.MaxHeight) ||
 			opts.MaxBitrateKbps > 0 && s.opts.MaxBitrateKbps > opts.MaxBitrateKbps) {
 			continue

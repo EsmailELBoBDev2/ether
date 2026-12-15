@@ -242,12 +242,14 @@ func narrowsStartedDelivery(prev, next core.DecideOptions, d core.Decision, info
 			return true
 		}
 	}
-	if next.MaxBitrateKbps > 0 && prev.MaxBitrateKbps > next.MaxBitrateKbps {
+	if next.MaxBitrateKbps > 0 && (prev.MaxBitrateKbps == 0 || next.MaxBitrateKbps < prev.MaxBitrateKbps) {
 		delivered := d.BitrateKbps
-		if copied {
-			delivered = info.BitrateKbps
+		if delivered <= 0 && copied {
+			delivered = transcode.SourceBitrateKbps(info)
 		}
-		if delivered > next.MaxBitrateKbps {
+		// Tolerate minor cap jitter or rounding (within 5% of the delivered
+		// rate); real fallback steps drop by a full quality rung.
+		if delivered > 0 && delivered-next.MaxBitrateKbps > delivered/20 {
 			return true
 		}
 	}

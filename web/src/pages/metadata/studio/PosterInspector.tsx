@@ -1,5 +1,1559 @@
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  SearchSelect,
+  Switch,
+  cn,
+} from "@braedonsaunders/appkit-ui";
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowLeft,
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Lock,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Unlock,
+} from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ColorPicker } from "../../../components/ColorPicker";
+import { AnchorGrid, InspectorSection, ScrubNumber } from "../../../components/studio";
+import { t } from "../../../i18n";
+import { searchSelectLabels } from "../../../i18n/appkit-labels";
+import {
+  inferOverlaysEnabled,
+  normalizeOverlays,
+  type AgeStyle,
+  type ArtworkExplanation,
+  type ArtworkMode,
+  type CanvasShapeKind,
+  type CanvasTextBackdrop,
+  type LogoSize,
+  type Overlays,
+  type QualityStyle,
+  type RatingLayout,
+  type RatingPalette,
+  type RibbonFinish,
+  type RibbonShape,
+  type RibbonTrigger,
+  type VignetteMode,
+} from "../model";
+import { PosterProviders } from "../PosterProviders";
+import { RatingBadgeSources } from "../RatingBadgeSources";
+import { ruleDisplayName, ruleSummary } from "../StyleRuleDrawer";
+import {
+  duplicatePosterElement,
+  isBuiltinLayerId,
+  listPosterLayers,
+  removePosterElement,
+  resetObjectPlacement,
+  updateCustomElement,
+  updateObjectPlacement,
+} from "./elements";
 import type { PosterInspectorProps } from "./types";
 
-export function PosterInspector(_props: PosterInspectorProps) {
-  return null;
+const RIBBON_SWATCHES = [
+  "#d4a574",
+  "#dc2626",
+  "#d97706",
+  "#2563eb",
+  "#7c3aed",
+  "#10b981",
+  "#e8e4dc",
+];
+
+const ACCENT_SWATCHES = [
+  "#d4a574",
+  "#a7c4b5",
+  "#9ab6d4",
+  "#c0a6d8",
+  "#e8e4dc",
+  "#f5c451",
+  "#e06d53",
+];
+
+const SHAPE_SWATCHES = [
+  "#ffffff",
+  "#d4a574",
+  "#f5c451",
+  "#38bdf8",
+  "#dc2626",
+  "#10b981",
+  "#0f172a",
+];
+
+function round4(v: number): number {
+  return Math.round(v * 10000) / 10000;
+}
+
+function SegmentedToggle<T extends string>({
+  label,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: ReactNode; title?: string }>;
+  disabled?: boolean;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <span className="block text-[11px] font-medium text-fg-muted">{label}</span>
+      <div
+        role="group"
+        aria-label={label}
+        className="grid gap-1 rounded-lg border border-border bg-bg-subtle p-0.5"
+        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+      >
+        {options.map((opt) => {
+          const active = value === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              disabled={disabled}
+              title={opt.title}
+              aria-pressed={active}
+              onClick={() => onChange(opt.value)}
+              className={cn(
+                "flex h-7 items-center justify-center rounded-md px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+                active
+                  ? "bg-surface text-fg shadow-sm ring-1 ring-border/80"
+                  : "text-fg-muted hover:text-fg",
+                disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer",
+              )}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function VisualCardGrid<T extends string>({
+  label,
+  value,
+  columns = 2,
+  options,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  columns?: 2 | 3;
+  options: ReadonlyArray<{ value: T; label: string; preview: ReactNode }>;
+  disabled?: boolean;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <span className="block text-[11px] font-medium text-fg-muted">{label}</span>
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className={cn("grid gap-1.5", columns === 3 ? "grid-cols-3" : "grid-cols-2")}
+      >
+        {options.map((opt) => {
+          const active = value === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={disabled}
+              onClick={() => onChange(opt.value)}
+              className={cn(
+                "flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+                active
+                  ? "border-primary bg-primary/10 text-fg shadow-sm"
+                  : "border-border bg-surface text-fg-muted hover:border-fg-muted/50 hover:bg-surface-hover hover:text-fg",
+                disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer",
+              )}
+            >
+              {opt.preview}
+              <span className="line-clamp-1 text-[10px] font-medium leading-tight">
+                {opt.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function MiniCardCanvas({ children }: { children: ReactNode }) {
+  return (
+    <svg viewBox="0 0 44 30" className="h-7 w-10 shrink-0 overflow-hidden" aria-hidden="true">
+      <rect
+        x="1"
+        y="1"
+        width="42"
+        height="28"
+        rx="4"
+        fill="currentColor"
+        fillOpacity="0.08"
+        stroke="currentColor"
+        strokeOpacity="0.22"
+        strokeWidth="1"
+      />
+      {children}
+    </svg>
+  );
+}
+
+function RibbonShapePreview({ shape }: { shape: Exclude<RibbonShape, "" | "off"> }) {
+  return (
+    <MiniCardCanvas>
+      {shape === "notch" ? (
+        <path d="M12 1 H32 V7 Q32 9.5 29.5 9.5 H14.5 Q12 9.5 12 7 Z" fill="#d4a574" />
+      ) : shape === "sash" ? (
+        <path d="M1 12 L12 1 H20 L1 20 Z" fill="#d4a574" />
+      ) : shape === "pill" ? (
+        <rect x="4" y="4" width="18" height="6.5" rx="3.25" fill="#d4a574" />
+      ) : shape === "banner" ? (
+        <path d="M4 1 H15 V17 L9.5 13.5 L4 17 Z" fill="#d4a574" />
+      ) : shape === "top_strip" ? (
+        <rect x="1.5" y="1.5" width="41" height="6.5" rx="2" fill="#d4a574" />
+      ) : (
+        <rect x="1.5" y="22" width="41" height="6.5" rx="2" fill="#d4a574" />
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function QualityStylePreview({
+  style,
+}: {
+  style: Exclude<QualityStyle, "" | "off" | "pills">;
+}) {
+  return (
+    <MiniCardCanvas>
+      {style === "bookmark" ? (
+        <path d="M31 1 H40 V16 L35.5 13 L31 16 Z" fill="#d4a574" />
+      ) : style === "edge_pill" ? (
+        <rect x="26" y="4" width="14" height="6.5" rx="3.25" fill="#38bdf8" />
+      ) : style === "quality_age" ? (
+        <>
+          <rect x="14" y="4" width="16" height="6.5" rx="2" fill="#38bdf8" />
+          <rect x="31" y="4" width="9" height="6.5" rx="2" fill="#d4a574" />
+        </>
+      ) : style === "icon_row" ? (
+        <>
+          <rect x="13" y="4" width="8" height="6" rx="2" fill="#38bdf8" />
+          <rect x="22.5" y="4" width="8" height="6" rx="2" fill="#d4a574" />
+          <rect x="32" y="4" width="8" height="6" rx="2" fill="#a78bfa" />
+        </>
+      ) : (
+        <rect
+          x="28"
+          y="4"
+          width="12"
+          height="7.5"
+          rx="2.5"
+          fill="#d4a574"
+          fillOpacity="0.28"
+          stroke="#d4a574"
+          strokeWidth="1.2"
+        />
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function AgeStylePreview({ style }: { style: Exclude<AgeStyle, ""> }) {
+  return (
+    <MiniCardCanvas>
+      {style === "shield" ? (
+        <path
+          d="M22 6 L29 8.5 V15 C29 19 25.8 22 22 23.5 C18.2 22 15 19 15 15 V8.5 Z"
+          fill="#d4a574"
+          fillOpacity="0.25"
+          stroke="#d4a574"
+          strokeWidth="1.5"
+        />
+      ) : style === "pill" ? (
+        <rect
+          x="11"
+          y="10"
+          width="22"
+          height="10"
+          rx="5"
+          fill="#d4a574"
+          fillOpacity="0.25"
+          stroke="#d4a574"
+          strokeWidth="1.4"
+        />
+      ) : (
+        <>
+          <rect x="12" y="13" width="20" height="3.5" rx="1.75" fill="currentColor" fillOpacity="0.85" />
+          <line x1="15" y1="20" x2="29" y2="20" stroke="#d4a574" strokeWidth="1.4" strokeLinecap="round" />
+        </>
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function RatingLayoutPreview({ layout }: { layout: Exclude<RatingLayout, "" | "off"> }) {
+  return (
+    <MiniCardCanvas>
+      {layout === "frosted_bar" ? (
+        <>
+          <rect x="3" y="19" width="38" height="8" rx="2.5" fill="currentColor" fillOpacity="0.24" />
+          <circle cx="9" cy="23" r="2" fill="#f5c451" />
+          <rect x="13" y="21.8" width="10" height="2.4" rx="1.2" fill="currentColor" fillOpacity="0.85" />
+          <rect x="27" y="21.8" width="10" height="2.4" rx="1.2" fill="currentColor" fillOpacity="0.45" />
+        </>
+      ) : layout === "score_bar" ? (
+        <>
+          <rect x="3" y="20" width="38" height="6.5" rx="2" fill="currentColor" fillOpacity="0.16" />
+          <rect x="3" y="20" width="28" height="6.5" rx="2" fill="#d4a574" />
+        </>
+      ) : layout === "pills" ? (
+        <>
+          <rect x="4" y="19.5" width="16" height="7" rx="3.5" fill="#d4a574" fillOpacity="0.85" />
+          <rect x="22" y="19.5" width="18" height="7" rx="3.5" fill="currentColor" fillOpacity="0.3" />
+        </>
+      ) : layout === "minimalist" ? (
+        <>
+          <circle cx="9" cy="23" r="2" fill="#f5c451" />
+          <rect x="13.5" y="21.5" width="12" height="3" rx="1.5" fill="currentColor" fillOpacity="0.85" />
+        </>
+      ) : (
+        <>
+          <rect x="6" y="18.5" width="16" height="3" rx="1.5" fill="currentColor" fillOpacity="0.85" />
+          <rect x="6" y="23" width="26" height="2" rx="1" fill="currentColor" fillOpacity="0.4" />
+        </>
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function ArtworkModePreview({ mode }: { mode: "textless" | "original" }) {
+  return (
+    <MiniCardCanvas>
+      {mode === "textless" ? (
+        <>
+          <rect x="10" y="11" width="24" height="4.5" rx="2" fill="currentColor" fillOpacity="0.85" />
+          <line x1="15" y1="18.5" x2="29" y2="18.5" stroke="#d4a574" strokeWidth="1.4" strokeLinecap="round" />
+        </>
+      ) : (
+        <>
+          <rect x="8" y="6" width="28" height="10" rx="2" fill="currentColor" fillOpacity="0.14" />
+          <rect x="11" y="20" width="22" height="3.5" rx="1.5" fill="currentColor" fillOpacity="0.55" />
+        </>
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function VignettePreview({ mode }: { mode: "tinted" | "dark" | "none" }) {
+  return (
+    <MiniCardCanvas>
+      {mode === "tinted" ? (
+        <>
+          <rect x="1.5" y="16" width="41" height="12.5" rx="2" fill="#7c3aed" fillOpacity="0.45" />
+          <rect x="1.5" y="1.5" width="41" height="6" rx="2" fill="#7c3aed" fillOpacity="0.25" />
+        </>
+      ) : mode === "dark" ? (
+        <>
+          <rect x="1.5" y="16" width="41" height="12.5" rx="2" fill="#000000" fillOpacity="0.6" />
+          <rect x="1.5" y="1.5" width="41" height="6" rx="2" fill="#000000" fillOpacity="0.35" />
+        </>
+      ) : (
+        <line
+          x1="13"
+          y1="22"
+          x2="31"
+          y2="8"
+          stroke="currentColor"
+          strokeOpacity="0.45"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function ShapeKindPreview({ shape }: { shape: CanvasShapeKind }) {
+  return (
+    <MiniCardCanvas>
+      {shape === "frame" ? (
+        <rect x="7" y="5" width="30" height="20" rx="3" fill="none" stroke="#d4a574" strokeWidth="1.8" />
+      ) : shape === "rounded" ? (
+        <rect
+          x="8"
+          y="7"
+          width="28"
+          height="16"
+          rx="5"
+          fill="#d4a574"
+          fillOpacity="0.25"
+          stroke="#d4a574"
+          strokeWidth="1.5"
+        />
+      ) : shape === "rectangle" ? (
+        <rect
+          x="8"
+          y="7"
+          width="28"
+          height="16"
+          fill="#d4a574"
+          fillOpacity="0.25"
+          stroke="#d4a574"
+          strokeWidth="1.5"
+        />
+      ) : shape === "ellipse" ? (
+        <ellipse
+          cx="22"
+          cy="15"
+          rx="13"
+          ry="8.5"
+          fill="#d4a574"
+          fillOpacity="0.25"
+          stroke="#d4a574"
+          strokeWidth="1.5"
+        />
+      ) : (
+        <line x1="7" y1="15" x2="37" y2="15" stroke="#d4a574" strokeWidth="2.4" strokeLinecap="round" />
+      )}
+    </MiniCardCanvas>
+  );
+}
+
+function LayerEvidence({
+  explanation,
+  loading,
+  layerKey,
+}: {
+  explanation?: ArtworkExplanation | null;
+  loading?: boolean;
+  layerKey: string;
+}) {
+  const layer = explanation?.layers.find((entry) => entry.key === layerKey);
+  if (!layer) {
+    return loading ? (
+      <p className="text-[11px] text-fg-muted">{t("Checking title…")}</p>
+    ) : null;
+  }
+
+  return (
+    <div className="space-y-1 rounded-md border border-border/70 bg-bg-subtle/70 px-2.5 py-1.5 text-[11px]">
+      {layer.state !== "overflow" ? (
+        <p
+          title={layer.reason}
+          className={cn(
+            "leading-snug",
+            layer.state === "ready" ? "text-fg" : "text-fg-muted",
+          )}
+        >
+          {layer.state === "ready" && layer.labels.length > 0
+            ? layer.labels.join(" · ")
+            : layer.reason}
+        </p>
+      ) : null}
+      {layer.overflow?.length ? (
+        <p className="text-warning">
+          {t("No room on the poster for {badges}", { badges: layer.overflow.join(" · ") })}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function SwitchRow({
+  id,
+  label,
+  checked,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-0.5">
+      <label htmlFor={id} className="cursor-pointer text-xs font-medium text-fg">
+        {label}
+      </label>
+      <Switch
+        id={id}
+        aria-label={label}
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.currentTarget.checked)}
+      />
+    </div>
+  );
+}
+
+export function PosterInspector({
+  settings,
+  selectedId,
+  measuredLayers,
+  explanation,
+  explanationLoading,
+  pluginBadgeSets,
+  disabled = false,
+  onChange,
+  onSelect,
+  onDuplicate,
+  onRemove,
+  onToggleBadgeSet,
+  onAddRule,
+  onEditRule,
+  onProvidersSaved,
+}: PosterInspectorProps) {
+  const [ribbonColorResetTick, setRibbonColorResetTick] = useState(0);
+  const layers = useMemo(() => listPosterLayers(settings), [settings]);
+  const selectedLayer = useMemo(
+    () => (selectedId ? layers.find((layer) => layer.id === selectedId) : undefined),
+    [layers, selectedId],
+  );
+  const measuredSelected = useMemo(
+    () => (selectedId ? measuredLayers?.find((layer) => layer.id === selectedId) : undefined),
+    [measuredLayers, selectedId],
+  );
+
+  const commitPatch = (patch: Partial<Overlays>) => {
+    const next = normalizeOverlays({ ...settings, ...patch });
+    next.enabled = inferOverlaysEnabled(next);
+    onChange(next);
+  };
+
+  if (selectedId && selectedLayer) {
+    const isCustom = !isBuiltinLayerId(selectedId);
+    const customEl = selectedLayer.custom;
+    const placement = selectedLayer.placement;
+    const currentX = placement.x ?? measuredSelected?.x ?? 0;
+    const currentY = placement.y ?? measuredSelected?.y ?? 0;
+    const currentScale = placement.scale ?? 1;
+    const currentOpacity = placement.opacity ?? 1;
+
+    const handleDuplicate = () => {
+      if (onDuplicate) {
+        onDuplicate(selectedId);
+        return;
+      }
+      const { next, duplicatedId } = duplicatePosterElement(settings, selectedId);
+      if (duplicatedId) {
+        onChange(next);
+        onSelect(duplicatedId);
+      }
+    };
+
+    const handleRemove = () => {
+      if (onRemove) {
+        onRemove(selectedId);
+        return;
+      }
+      onChange(removePosterElement(settings, selectedId));
+      onSelect(null);
+    };
+
+    const handleAnchorPick = (ax: number, ay: number) => {
+      const w = measuredSelected?.width ?? (customEl?.width ? customEl.width * currentScale : 0.25);
+      const h = measuredSelected?.height ?? (customEl?.height ? customEl.height * currentScale : 0.08);
+      const isEdgeHuggingRibbon =
+        selectedLayer.kind === "ribbon" &&
+        (settings.ribbonShape === "notch" ||
+          settings.ribbonShape === "sash" ||
+          settings.ribbonShape === "top_strip" ||
+          settings.ribbonShape === "bottom_strip");
+      const mx = isEdgeHuggingRibbon ? 0 : 0.04;
+      const my = isEdgeHuggingRibbon ? 0 : 0.03;
+
+      const x =
+        ax === 0 ? mx : ax === 1 ? Math.max(0, 1 - w - mx) : Math.max(0, (1 - w) / 2);
+      const y =
+        ay === 0 ? my : ay === 1 ? Math.max(0, 1 - h - my) : Math.max(0, (1 - h) / 2);
+
+      onChange(updateObjectPlacement(settings, selectedId, { x: round4(x), y: round4(y) }));
+    };
+
+    const activeAnchor = (() => {
+      const w = measuredSelected?.width ?? 0.25;
+      const h = measuredSelected?.height ?? 0.08;
+      const cx = currentX + w / 2;
+      const cy = currentY + h / 2;
+      const ax = cx < 0.35 ? 0 : cx > 0.65 ? 1 : 0.5;
+      const ay = cy < 0.35 ? 0 : cy > 0.65 ? 1 : 0.5;
+      return { x: ax, y: ay };
+    })();
+
+    return (
+      <div className="flex flex-col">
+        {/* Compact layer header */}
+        <div className="flex items-center justify-between gap-1.5 border-b border-border pb-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 shrink-0 gap-1 px-1.5 text-xs text-fg-muted hover:text-fg"
+              onClick={() => onSelect(null)}
+            >
+              <ArrowLeft size={13} />
+              {t("Poster")}
+            </Button>
+            <span className="truncate text-xs font-semibold text-fg">{selectedLayer.name}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              className="h-7 w-7 p-0"
+              title={selectedLayer.hidden ? t("Show layer") : t("Hide layer")}
+              aria-label={selectedLayer.hidden ? t("Show layer") : t("Hide layer")}
+              onClick={() =>
+                onChange(
+                  updateObjectPlacement(settings, selectedId, { hidden: !selectedLayer.hidden }),
+                )
+              }
+            >
+              {selectedLayer.hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              className="h-7 w-7 p-0"
+              title={selectedLayer.locked ? t("Unlock layer") : t("Lock layer")}
+              aria-label={selectedLayer.locked ? t("Unlock layer") : t("Lock layer")}
+              onClick={() =>
+                onChange(
+                  updateObjectPlacement(settings, selectedId, { locked: !selectedLayer.locked }),
+                )
+              }
+            >
+              {selectedLayer.locked ? <Lock size={13} /> : <Unlock size={13} />}
+            </Button>
+            {isCustom ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                className="h-7 w-7 p-0"
+                title={t("Duplicate layer")}
+                aria-label={t("Duplicate layer")}
+                onClick={handleDuplicate}
+              >
+                <Copy size={13} />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              className="h-7 w-7 p-0 text-fg-muted hover:text-danger"
+              title={t("Remove layer")}
+              aria-label={t("Remove layer")}
+              onClick={handleRemove}
+            >
+              <Trash2 size={13} />
+            </Button>
+          </div>
+        </div>
+
+        {/* Element-specific controls */}
+        <InspectorSection title={selectedLayer.name} open>
+          {selectedLayer.kind === "ribbon" ? (
+            <>
+              <VisualCardGrid<Exclude<RibbonShape, "" | "off">>
+                label={t("Shape")}
+                columns={3}
+                disabled={disabled}
+                value={
+                  settings.ribbonShape && settings.ribbonShape !== "off"
+                    ? settings.ribbonShape
+                    : "notch"
+                }
+                options={[
+                  { value: "notch", label: t("Top notch"), preview: <RibbonShapePreview shape="notch" /> },
+                  { value: "sash", label: t("Corner sash"), preview: <RibbonShapePreview shape="sash" /> },
+                  { value: "pill", label: t("Corner pill"), preview: <RibbonShapePreview shape="pill" /> },
+                  { value: "banner", label: t("Banner"), preview: <RibbonShapePreview shape="banner" /> },
+                  { value: "top_strip", label: t("Top strip"), preview: <RibbonShapePreview shape="top_strip" /> },
+                  {
+                    value: "bottom_strip",
+                    label: t("Bottom strip"),
+                    preview: <RibbonShapePreview shape="bottom_strip" />,
+                  },
+                ]}
+                onChange={(ribbonShape) => commitPatch({ status: true, ribbonShape })}
+              />
+
+              <SegmentedToggle<Exclude<RibbonFinish, "">>
+                label={t("Finish")}
+                disabled={disabled}
+                value={settings.ribbonFinish || "frosted"}
+                options={[
+                  { value: "frosted", label: t("Frosted") },
+                  { value: "filled", label: t("Filled") },
+                ]}
+                onChange={(ribbonFinish) => commitPatch({ ribbonFinish })}
+              />
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="inspector-ribbon-trigger"
+                  className="block text-[11px] font-medium text-fg-muted"
+                >
+                  {t("Show when")}
+                </label>
+                <SearchSelect
+                  id="inspector-ribbon-trigger"
+                  ariaLabel={t("Show when")}
+                  className="w-full"
+                  disabled={disabled}
+                  value={settings.ribbonTrigger || "automatic"}
+                  options={[
+                    { value: "automatic", label: t("Automatic") },
+                    { value: "new", label: t("New release") },
+                    { value: "leaving", label: t("Leaving soon") },
+                    { value: "top_rated", label: t("Top rated") },
+                    { value: "quality", label: t("4K / HDR") },
+                    { value: "collection", label: t("Collection") },
+                    { value: "custom", label: t("Custom text") },
+                  ]}
+                  onChange={(v) => commitPatch({ ribbonTrigger: v as RibbonTrigger })}
+                  {...searchSelectLabels()}
+                />
+              </div>
+
+              {settings.ribbonTrigger === "custom" ? (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="inspector-ribbon-text"
+                    className="block text-[11px] font-medium text-fg-muted"
+                  >
+                    {t("Ribbon text")}
+                  </label>
+                  <Input
+                    id="inspector-ribbon-text"
+                    disabled={disabled}
+                    placeholder={t("e.g. DIRECTOR'S CUT")}
+                    value={settings.ribbonText}
+                    onChange={(e) => commitPatch({ ribbonText: e.currentTarget.value })}
+                  />
+                </div>
+              ) : null}
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-fg-muted">{t("Ribbon color")}</span>
+                  {settings.ribbonColor ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={disabled}
+                      className="h-6 px-1.5 text-[11px]"
+                      onClick={() => {
+                        setRibbonColorResetTick((n) => n + 1);
+                        commitPatch({ ribbonColor: "" });
+                      }}
+                    >
+                      {t("Auto")}
+                    </Button>
+                  ) : null}
+                </div>
+                <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                  <ColorPicker
+                    key={`ribbon-color-${ribbonColorResetTick}`}
+                    label={settings.ribbonColor || t("Auto")}
+                    value={settings.ribbonColor || settings.accent || "#d4a574"}
+                    swatches={RIBBON_SWATCHES}
+                    onChange={(ribbonColor) => commitPatch({ ribbonColor })}
+                  />
+                </div>
+              </div>
+
+              <LayerEvidence
+                explanation={explanation}
+                loading={explanationLoading}
+                layerKey="status"
+              />
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "marks" ? (
+            <>
+              <VisualCardGrid<Exclude<QualityStyle, "" | "off" | "pills">>
+                label={t("Style")}
+                columns={2}
+                disabled={disabled}
+                value={
+                  settings.qualityStyle &&
+                  settings.qualityStyle !== "off" &&
+                  settings.qualityStyle !== "pills"
+                    ? settings.qualityStyle
+                    : "bookmark"
+                }
+                options={[
+                  {
+                    value: "bookmark",
+                    label: t("Corner bookmark"),
+                    preview: <QualityStylePreview style="bookmark" />,
+                  },
+                  {
+                    value: "edge_pill",
+                    label: t("Edge pill"),
+                    preview: <QualityStylePreview style="edge_pill" />,
+                  },
+                  {
+                    value: "quality_age",
+                    label: t("Quality + age"),
+                    preview: <QualityStylePreview style="quality_age" />,
+                  },
+                  {
+                    value: "icon_row",
+                    label: t("Badge row"),
+                    preview: <QualityStylePreview style="icon_row" />,
+                  },
+                  {
+                    value: "age_only",
+                    label: t("Age only"),
+                    preview: <QualityStylePreview style="age_only" />,
+                  },
+                ]}
+                onChange={(qualityStyle) => commitPatch({ quality: true, qualityStyle })}
+              />
+
+              <LayerEvidence
+                explanation={explanation}
+                loading={explanationLoading}
+                layerKey="quality"
+              />
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "age" ? (
+            <>
+              <VisualCardGrid<Exclude<AgeStyle, "">>
+                label={t("Style")}
+                columns={3}
+                disabled={disabled}
+                value={settings.ageStyle || "shield"}
+                options={[
+                  { value: "shield", label: t("Shield"), preview: <AgeStylePreview style="shield" /> },
+                  { value: "pill", label: t("Pill"), preview: <AgeStylePreview style="pill" /> },
+                  { value: "minimal", label: t("Minimal"), preview: <AgeStylePreview style="minimal" /> },
+                ]}
+                onChange={(ageStyle) => commitPatch({ ageStyle })}
+              />
+              <SwitchRow
+                id="inspector-age-rating"
+                label={t("Show content rating")}
+                checked={settings.ageRating}
+                disabled={disabled}
+                onChange={(ageRating) => commitPatch({ ageRating })}
+              />
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "ratings" ? (
+            <>
+              <VisualCardGrid<Exclude<RatingLayout, "" | "off">>
+                label={t("Layout")}
+                columns={2}
+                disabled={disabled}
+                value={
+                  settings.ratingLayout && settings.ratingLayout !== "off"
+                    ? settings.ratingLayout
+                    : "frosted_bar"
+                }
+                options={[
+                  {
+                    value: "frosted_bar",
+                    label: t("Frosted bar"),
+                    preview: <RatingLayoutPreview layout="frosted_bar" />,
+                  },
+                  {
+                    value: "score_bar",
+                    label: t("Score bar"),
+                    preview: <RatingLayoutPreview layout="score_bar" />,
+                  },
+                  {
+                    value: "pills",
+                    label: t("Source pills"),
+                    preview: <RatingLayoutPreview layout="pills" />,
+                  },
+                  {
+                    value: "minimalist",
+                    label: t("Minimalist"),
+                    preview: <RatingLayoutPreview layout="minimalist" />,
+                  },
+                  {
+                    value: "clean",
+                    label: t("Clean type"),
+                    preview: <RatingLayoutPreview layout="clean" />,
+                  },
+                ]}
+                onChange={(ratingLayout) => commitPatch({ ratings: true, ratingLayout })}
+              />
+
+              <SegmentedToggle<Overlays["ratingStyle"]>
+                label={t("Score display")}
+                disabled={disabled}
+                value={settings.ratingStyle}
+                options={[
+                  { value: "combined", label: t("Combined score") },
+                  { value: "sources", label: t("Each source") },
+                ]}
+                onChange={(ratingStyle) => commitPatch({ ratingStyle })}
+              />
+
+              <div className="border-t border-border/70 pt-3">
+                <RatingBadgeSources
+                  order={settings.ratingSources}
+                  disabled={disabled}
+                  onChange={(ratingSources) => commitPatch({ ratingSources })}
+                />
+              </div>
+
+              <SegmentedToggle<Exclude<RatingPalette, "">>
+                label={t("Color theme")}
+                disabled={disabled}
+                value={settings.ratingPalette || "tiered"}
+                options={[
+                  { value: "tiered", label: t("Tiered") },
+                  { value: "poster", label: t("Poster tint") },
+                  { value: "accent", label: t("Custom accent") },
+                ]}
+                onChange={(ratingPalette) => commitPatch({ ratingPalette })}
+              />
+
+              <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                <ColorPicker
+                  label={t("Accent color")}
+                  value={settings.accent || "#d4a574"}
+                  swatches={ACCENT_SWATCHES}
+                  onChange={(accent) => commitPatch({ accent })}
+                />
+              </div>
+
+              <SegmentedToggle<Overlays["style"]>
+                label={t("Finish")}
+                disabled={disabled}
+                value={settings.style}
+                options={[
+                  { value: "glass", label: t("Glass") },
+                  { value: "solid", label: t("Solid") },
+                  { value: "minimal", label: t("Minimal") },
+                ]}
+                onChange={(style) => commitPatch({ style })}
+              />
+
+              <SegmentedToggle<Overlays["position"]>
+                label={t("Placement")}
+                disabled={disabled}
+                value={settings.position}
+                options={[
+                  { value: "bottom", label: t("Bottom") },
+                  { value: "top", label: t("Top") },
+                ]}
+                onChange={(position) => commitPatch({ position })}
+              />
+
+              <SegmentedToggle<Overlays["size"]>
+                label={t("Badge size")}
+                disabled={disabled}
+                value={settings.size}
+                options={[
+                  { value: "small", label: t("Small"), title: t("Small") },
+                  { value: "medium", label: t("Medium"), title: t("Medium") },
+                  { value: "large", label: t("Large"), title: t("Large") },
+                  { value: "extra-large", label: t("XL"), title: t("Extra large") },
+                ]}
+                onChange={(size) => commitPatch({ size })}
+              />
+
+              <div className="space-y-2 pt-1">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
+                  <Checkbox
+                    disabled={disabled}
+                    checked={!settings.hideDenominator}
+                    onChange={(e) => commitPatch({ hideDenominator: !e.currentTarget.checked })}
+                  />
+                  {t("Show denominator")}
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
+                  <Checkbox
+                    disabled={disabled}
+                    checked={!settings.hideDot}
+                    onChange={(e) => commitPatch({ hideDot: !e.currentTarget.checked })}
+                  />
+                  {t("Show leading dot")}
+                </label>
+              </div>
+
+              <div className="space-y-2 border-t border-border/70 pt-3">
+                <SwitchRow
+                  id="inspector-title-details"
+                  label={t("Title details")}
+                  checked={settings.details}
+                  disabled={disabled}
+                  onChange={(details) => commitPatch({ details })}
+                />
+                <LayerEvidence
+                  explanation={explanation}
+                  loading={explanationLoading}
+                  layerKey="ratings"
+                />
+                <LayerEvidence
+                  explanation={explanation}
+                  loading={explanationLoading}
+                  layerKey="details"
+                />
+              </div>
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "logo" ? (
+            <>
+              <VisualCardGrid<"textless" | "original">
+                label={t("Artwork mode")}
+                columns={2}
+                disabled={disabled}
+                value={settings.artworkMode === "original" ? "original" : "textless"}
+                options={[
+                  {
+                    value: "textless",
+                    label: t("Textless + clearlogo"),
+                    preview: <ArtworkModePreview mode="textless" />,
+                  },
+                  {
+                    value: "original",
+                    label: t("Original art"),
+                    preview: <ArtworkModePreview mode="original" />,
+                  },
+                ]}
+                onChange={(artworkMode) => commitPatch({ artworkMode: artworkMode as ArtworkMode })}
+              />
+
+              <SegmentedToggle<Exclude<LogoSize, "">>
+                label={t("Logo size")}
+                disabled={disabled}
+                value={settings.logoSize || "medium"}
+                options={[
+                  { value: "small", label: t("Small") },
+                  { value: "medium", label: t("Medium") },
+                  { value: "large", label: t("Large") },
+                ]}
+                onChange={(logoSize) => commitPatch({ logoSize })}
+              />
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "vignette" ? (
+            <>
+              <VisualCardGrid<"tinted" | "dark" | "none">
+                label={t("Backdrop vignette")}
+                columns={3}
+                disabled={disabled}
+                value={
+                  settings.vignette === "tinted" || settings.vignette === "dark"
+                    ? settings.vignette
+                    : "none"
+                }
+                options={[
+                  { value: "tinted", label: t("Poster tint"), preview: <VignettePreview mode="tinted" /> },
+                  { value: "dark", label: t("Dark scrim"), preview: <VignettePreview mode="dark" /> },
+                  { value: "none", label: t("None"), preview: <VignettePreview mode="none" /> },
+                ]}
+                onChange={(vignette) => commitPatch({ vignette: vignette as VignetteMode })}
+              />
+
+              <ScrubNumber
+                label={t("Opacity")}
+                value={Math.round(currentOpacity * 100)}
+                min={0}
+                max={100}
+                step={1}
+                unit="%"
+                disabled={disabled}
+                onChange={(v) =>
+                  onChange(updateObjectPlacement(settings, selectedId, { opacity: round4(v / 100) }))
+                }
+              />
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "text" && customEl ? (
+            <>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="inspector-custom-text"
+                  className="block text-[11px] font-medium text-fg-muted"
+                >
+                  {t("Text")}
+                </label>
+                <Input
+                  id="inspector-custom-text"
+                  disabled={disabled}
+                  value={customEl.text ?? ""}
+                  onChange={(e) =>
+                    onChange(
+                      updateCustomElement(settings, selectedId, { text: e.currentTarget.value }),
+                    )
+                  }
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="inspector-custom-name"
+                  className="block text-[11px] font-medium text-fg-muted"
+                >
+                  {t("Layer name")}
+                </label>
+                <Input
+                  id="inspector-custom-name"
+                  disabled={disabled}
+                  value={customEl.name ?? ""}
+                  onChange={(e) =>
+                    onChange(
+                      updateCustomElement(settings, selectedId, { name: e.currentTarget.value }),
+                    )
+                  }
+                />
+              </div>
+
+              <ScrubNumber
+                label={t("Font scale")}
+                value={customEl.fontSize ?? 1}
+                min={0.5}
+                max={2.5}
+                step={0.1}
+                unit="x"
+                disabled={disabled}
+                onChange={(fontSize) =>
+                  onChange(updateCustomElement(settings, selectedId, { fontSize: round4(fontSize) }))
+                }
+              />
+
+              <SegmentedToggle<"left" | "center" | "right">
+                label={t("Alignment")}
+                disabled={disabled}
+                value={customEl.align ?? "center"}
+                options={[
+                  { value: "left", label: <AlignLeft size={13} />, title: t("Align left") },
+                  { value: "center", label: <AlignCenter size={13} />, title: t("Align center") },
+                  { value: "right", label: <AlignRight size={13} />, title: t("Align right") },
+                ]}
+                onChange={(align) => onChange(updateCustomElement(settings, selectedId, { align }))}
+              />
+
+              <SegmentedToggle<Exclude<CanvasTextBackdrop, "">>
+                label={t("Backdrop")}
+                disabled={disabled}
+                value={customEl.textBackdrop || "frosted"}
+                options={[
+                  { value: "none", label: t("None") },
+                  { value: "frosted", label: t("Frosted") },
+                  { value: "filled", label: t("Filled") },
+                ]}
+                onChange={(textBackdrop) =>
+                  onChange(updateCustomElement(settings, selectedId, { textBackdrop }))
+                }
+              />
+
+              <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                <ColorPicker
+                  key={`text-color-${selectedId}`}
+                  label={t("Text color")}
+                  value={customEl.color || "#ffffff"}
+                  swatches={SHAPE_SWATCHES}
+                  onChange={(color) =>
+                    onChange(updateCustomElement(settings, selectedId, { color }))
+                  }
+                />
+              </div>
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "shape" && customEl ? (
+            <>
+              <VisualCardGrid<CanvasShapeKind>
+                label={t("Shape")}
+                columns={3}
+                disabled={disabled}
+                value={customEl.shape || "frame"}
+                options={[
+                  { value: "frame", label: t("Frame"), preview: <ShapeKindPreview shape="frame" /> },
+                  { value: "rounded", label: t("Box"), preview: <ShapeKindPreview shape="rounded" /> },
+                  {
+                    value: "rectangle",
+                    label: t("Rectangle"),
+                    preview: <ShapeKindPreview shape="rectangle" />,
+                  },
+                  {
+                    value: "ellipse",
+                    label: t("Ellipse"),
+                    preview: <ShapeKindPreview shape="ellipse" />,
+                  },
+                  { value: "line", label: t("Divider"), preview: <ShapeKindPreview shape="line" /> },
+                ]}
+                onChange={(shape) => onChange(updateCustomElement(settings, selectedId, { shape }))}
+              />
+
+              <div className="grid grid-cols-2 gap-2">
+                <ScrubNumber
+                  label={t("W")}
+                  ariaLabel={t("Width")}
+                  value={Math.round((customEl.width ?? 0.36) * 100)}
+                  min={4}
+                  max={100}
+                  step={1}
+                  unit="%"
+                  disabled={disabled}
+                  onChange={(v) =>
+                    onChange(updateCustomElement(settings, selectedId, { width: round4(v / 100) }))
+                  }
+                />
+                <ScrubNumber
+                  label={t("H")}
+                  ariaLabel={t("Height")}
+                  value={Math.round((customEl.height ?? 0.16) * 100)}
+                  min={1}
+                  max={100}
+                  step={1}
+                  unit="%"
+                  disabled={disabled}
+                  onChange={(v) =>
+                    onChange(updateCustomElement(settings, selectedId, { height: round4(v / 100) }))
+                  }
+                />
+              </div>
+
+              <ScrubNumber
+                label={t("Stroke")}
+                value={customEl.strokeWidth ?? 3}
+                min={1}
+                max={16}
+                step={1}
+                unit="px"
+                disabled={disabled}
+                onChange={(strokeWidth) =>
+                  onChange(updateCustomElement(settings, selectedId, { strokeWidth }))
+                }
+              />
+
+              <div className={cn("flex gap-2", disabled && "pointer-events-none opacity-55")}>
+                <ColorPicker
+                  key={`shape-fill-${selectedId}`}
+                  label={t("Fill")}
+                  value={customEl.color || settings.accent || "#d4a574"}
+                  swatches={SHAPE_SWATCHES}
+                  onChange={(color) =>
+                    onChange(updateCustomElement(settings, selectedId, { color }))
+                  }
+                />
+                <ColorPicker
+                  key={`shape-stroke-${selectedId}`}
+                  label={t("Stroke")}
+                  value={customEl.strokeColor || customEl.color || settings.accent || "#d4a574"}
+                  swatches={SHAPE_SWATCHES}
+                  onChange={(strokeColor) =>
+                    onChange(updateCustomElement(settings, selectedId, { strokeColor }))
+                  }
+                />
+              </div>
+            </>
+          ) : null}
+        </InspectorSection>
+
+        {/* Position & size */}
+        <InspectorSection title={t("Position & size")} open={selectedLayer.kind !== "vignette"}>
+          <div className="flex items-start gap-3">
+            <AnchorGrid
+              value={activeAnchor}
+              disabled={disabled || selectedLayer.locked}
+              onPick={handleAnchorPick}
+            />
+            <div className="grid flex-1 grid-cols-2 gap-1.5">
+              <ScrubNumber
+                label={t("X")}
+                value={Math.round(currentX * 100)}
+                min={-10}
+                max={100}
+                step={1}
+                unit="%"
+                disabled={disabled || selectedLayer.locked}
+                onChange={(v) =>
+                  onChange(updateObjectPlacement(settings, selectedId, { x: round4(v / 100) }))
+                }
+              />
+              <ScrubNumber
+                label={t("Y")}
+                value={Math.round(currentY * 100)}
+                min={-10}
+                max={100}
+                step={1}
+                unit="%"
+                disabled={disabled || selectedLayer.locked}
+                onChange={(v) =>
+                  onChange(updateObjectPlacement(settings, selectedId, { y: round4(v / 100) }))
+                }
+              />
+              <ScrubNumber
+                label={t("Scale")}
+                value={Math.round(currentScale * 100)}
+                min={30}
+                max={300}
+                step={1}
+                unit="%"
+                disabled={disabled || selectedLayer.locked}
+                onChange={(v) =>
+                  onChange(updateObjectPlacement(settings, selectedId, { scale: round4(v / 100) }))
+                }
+              />
+              <ScrubNumber
+                label={t("Opacity")}
+                value={Math.round(currentOpacity * 100)}
+                min={0}
+                max={100}
+                step={1}
+                unit="%"
+                disabled={disabled}
+                onChange={(v) =>
+                  onChange(updateObjectPlacement(settings, selectedId, { opacity: round4(v / 100) }))
+                }
+              />
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled || selectedLayer.locked}
+            className="w-full gap-1.5 text-xs"
+            onClick={() => onChange(resetObjectPlacement(settings, selectedId))}
+          >
+            <RotateCcw size={12} />
+            {t("Reset position")}
+          </Button>
+        </InspectorSection>
+      </div>
+    );
+  }
+
+  // Nothing selected — Poster overview
+  return (
+    <div className="flex flex-col">
+      <InspectorSection title={t("Artwork & delivery")} open>
+        <VisualCardGrid<"textless" | "original">
+          label={t("Artwork mode")}
+          columns={2}
+          disabled={disabled}
+          value={settings.artworkMode === "textless" ? "textless" : "original"}
+          options={[
+            {
+              value: "textless",
+              label: t("Textless + clearlogo"),
+              preview: <ArtworkModePreview mode="textless" />,
+            },
+            {
+              value: "original",
+              label: t("Original art"),
+              preview: <ArtworkModePreview mode="original" />,
+            },
+          ]}
+          onChange={(artworkMode) => commitPatch({ artworkMode: artworkMode as ArtworkMode })}
+        />
+
+        {settings.artworkMode === "textless" ? (
+          <SegmentedToggle<Exclude<LogoSize, "">>
+            label={t("Clearlogo size")}
+            disabled={disabled}
+            value={settings.logoSize || "medium"}
+            options={[
+              { value: "small", label: t("Small") },
+              { value: "medium", label: t("Medium") },
+              { value: "large", label: t("Large") },
+            ]}
+            onChange={(logoSize) => commitPatch({ logoSize })}
+          />
+        ) : null}
+
+        <VisualCardGrid<"tinted" | "dark" | "none">
+          label={t("Backdrop vignette")}
+          columns={3}
+          disabled={disabled}
+          value={
+            settings.vignette === "tinted" || settings.vignette === "dark"
+              ? settings.vignette
+              : "none"
+          }
+          options={[
+            { value: "tinted", label: t("Poster tint"), preview: <VignettePreview mode="tinted" /> },
+            { value: "dark", label: t("Dark scrim"), preview: <VignettePreview mode="dark" /> },
+            { value: "none", label: t("None"), preview: <VignettePreview mode="none" /> },
+          ]}
+          onChange={(vignette) => commitPatch({ vignette: vignette as VignetteMode })}
+        />
+
+        <div className="space-y-2 border-t border-border/70 pt-3">
+          <SwitchRow
+            id="overview-landscape"
+            label={t("16:9 landscape cards")}
+            checked={settings.landscape}
+            disabled={disabled}
+            onChange={(landscape) => commitPatch({ landscape })}
+          />
+          <SwitchRow
+            id="overview-age-rating"
+            label={t("Content rating")}
+            checked={settings.ageRating}
+            disabled={disabled}
+            onChange={(ageRating) => commitPatch({ ageRating })}
+          />
+          <SwitchRow
+            id="overview-episode-badges"
+            label={t("Badges on episodes")}
+            checked={settings.episodeBadges}
+            disabled={disabled}
+            onChange={(episodeBadges) => commitPatch({ episodeBadges })}
+          />
+          <SwitchRow
+            id="overview-personalize"
+            label={t("Match posters to taste")}
+            checked={settings.personalize}
+            disabled={disabled}
+            onChange={(personalize) => commitPatch({ personalize })}
+          />
+          <SwitchRow
+            id="overview-localize"
+            label={t("Localized artwork")}
+            checked={settings.localize}
+            disabled={disabled}
+            onChange={(localize) => commitPatch({ localize })}
+          />
+        </div>
+      </InspectorSection>
+
+      <InspectorSection title={t("Rating sources")} open={false}>
+        <RatingBadgeSources
+          order={settings.ratingSources}
+          disabled={disabled}
+          onChange={(ratingSources) => commitPatch({ ratingSources })}
+        />
+      </InspectorSection>
+
+      <InspectorSection title={t("Poster sources")} open={false}>
+        <PosterProviders onSaved={onProvidersSaved} />
+      </InspectorSection>
+
+      <InspectorSection
+        title={t("Library & client rules")}
+        open={settings.rules.length > 0}
+        badge={
+          settings.rules.length > 0 ? (
+            <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+              {settings.rules.length}
+            </Badge>
+          ) : undefined
+        }
+      >
+        {settings.rules.length > 0 ? (
+          <div className="space-y-1.5">
+            {settings.rules.map((rule) => (
+              <button
+                key={rule.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => onEditRule(rule)}
+                className={cn(
+                  "flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-left transition-colors hover:border-fg-muted/50 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+                  disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer",
+                )}
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium text-fg">
+                    {ruleDisplayName(rule)}
+                  </div>
+                  <div className="truncate text-[11px] text-fg-muted">{ruleSummary(rule)}</div>
+                </div>
+                <ChevronRight size={14} className="shrink-0 text-fg-muted" />
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          className="w-full gap-1.5 text-xs"
+          onClick={onAddRule}
+        >
+          <Plus size={13} />
+          {t("Add rule")}
+        </Button>
+      </InspectorSection>
+
+      {pluginBadgeSets.length > 0 ? (
+        <InspectorSection title={t("Plugin badges")} open>
+          <div className="space-y-2.5">
+            {pluginBadgeSets.map((item) => (
+              <div key={item.entryKey} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor={`plugin-badge-${item.entryKey}`}
+                      className="block cursor-pointer truncate text-xs font-medium text-fg"
+                    >
+                      {item.fullLabel}
+                    </label>
+                    {item.hint ? (
+                      <p className="truncate text-[11px] text-fg-muted">{item.hint}</p>
+                    ) : null}
+                  </div>
+                  <Switch
+                    id={`plugin-badge-${item.entryKey}`}
+                    aria-label={item.fullLabel}
+                    checked={item.enabled}
+                    disabled={disabled}
+                    onChange={(e) =>
+                      onToggleBadgeSet(item.pluginId, item.setKey, e.currentTarget.checked)
+                    }
+                  />
+                </div>
+                <LayerEvidence
+                  explanation={explanation}
+                  loading={explanationLoading}
+                  layerKey={item.layerKey}
+                />
+              </div>
+            ))}
+          </div>
+        </InspectorSection>
+      ) : null}
+    </div>
+  );
 }

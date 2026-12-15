@@ -305,11 +305,11 @@ func TestPublishAndResources(t *testing.T) {
 	if h := f.header("/servers.xml"); h.Get("X-Plex-Token") != "" || h.Get("X-Plex-Client-Identifier") != testMachineID {
 		t.Fatalf("servers.xml headers: %v", h)
 	}
-	// A private listener port alone does not publish a public port.
+	// Keep the listener port fallback for callers that provide only that port.
 	if err := c.RegisterServer(ctx, "server-token-42", ServerRegistration{Name: "Ether", PrivatePort: 32400, Version: "1.42"}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(f.registered[1], " port=") || strings.Contains(f.registered[1], " address=") {
+	if !strings.Contains(f.registered[1], `port="32400"`) || strings.Contains(f.registered[1], "address=") {
 		t.Fatalf("registration without remote access: %s", f.registered[1])
 	}
 	asyncID, err := c.ReportConnectivity(ctx, "server-token-42")

@@ -1387,18 +1387,21 @@ func (r *Registrar) publishNow(ctx context.Context, waitConnectivity bool) error
 	if len(localAddrs) > 0 {
 		reg.PrivateAddress = localAddrs[0]
 	}
-	// Without an address, plex.tv pairs the registration port with the
-	// request's source IP. Omit it for LAN-only installs. Keep the configured
-	// public port for servers that share a public IP with a real PMS (#993).
-	if remoteAccess || cfg.Plex.PublicPort > 0 || envPublic || len(cfg.Plex.CustomURLs) > 0 {
-		reg.Port = r.wanPort(cfg)
-		if reg.Port == 0 {
-			reg.Port = reg.PrivatePort
-		}
-	}
+	reg.Port = r.wanPort(cfg)
 	if remoteAccess {
 		if ip := net.ParseIP(wan); ip != nil && !remote.IsCGNAT(ip) {
 			reg.Address = wan
+		}
+	} else if cfg.Plex.PublicPort <= 0 && !envPublic && len(cfg.Plex.CustomURLs) == 0 {
+		// A portless registration can get 422, losing the library list and
+		// peer LAN metadata. Give plex.tv an explicit private endpoint
+		// that matches localAddresses. Without a private address, retain
+		// the source-IP registration to keep refreshing the metadata.
+		for _, addr := range localAddrs {
+			if net.ParseIP(addr).IsPrivate() {
+				reg.Address = addr
+				break
+			}
 		}
 	}
 	regErr := r.client.RegisterServer(ctx, cfg.Plex.Token, reg)

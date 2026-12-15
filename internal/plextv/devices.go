@@ -129,11 +129,11 @@ func (c *Client) RemoveDevice(ctx context.Context, token string) (bool, error) {
 
 // ServerRegistration is the server info PMS sends to POST /servers.xml
 // ("MyPlex: Sending Server Info to myPlex (user=…, ip=…, port=…)"), which
-// is where plex.tv learns the public address/port.
+// advertises the registration endpoint and publishes library and LAN metadata.
 type ServerRegistration struct {
 	Name           string
-	Address        string // public IP; empty lets plex.tv use the request's source address
-	Port           int    // public (mapped) port; 0 when not published
+	Address        string // registration IP; empty lets plex.tv use the request's source address
+	Port           int    // registration port; 0 uses PrivatePort
 	PrivateAddress string // primary LAN address (not part of the PMS body)
 	PrivatePort    int    // listener port (not part of the PMS body)
 	Version        string
@@ -192,6 +192,12 @@ func registrationXML(machineID string, reg ServerRegistration) ([]byte, error) {
 	if address == "0.0.0.0" {
 		address = ""
 	}
+	// plex.tv can reject a body without a port with 422. Keep the listener
+	// port fallback so registration can refresh library and LAN metadata.
+	port := reg.Port
+	if port == 0 {
+		port = reg.PrivatePort
+	}
 	type serverElement struct {
 		XMLName           xml.Name `xml:"Server"`
 		Name              string   `xml:"name,attr,omitempty"`
@@ -210,7 +216,7 @@ func registrationXML(machineID string, reg ServerRegistration) ([]byte, error) {
 		Libraries []LibrarySection `xml:"Directory"`
 	}
 	body, err := xml.Marshal(container{Size: 1 + len(reg.Libraries), Libraries: reg.Libraries, Server: serverElement{
-		Name: reg.Name, Address: address, LocalAddresses: strings.Join(locals, ","), Port: reg.Port,
+		Name: reg.Name, Address: address, LocalAddresses: strings.Join(locals, ","), Port: port,
 		MachineIdentifier: machineID, Version: reg.Version, Date: registrationDate(now), Relay: "0",
 	}})
 	if err != nil {
@@ -237,14 +243,12 @@ func registrationDate(t time.Time) int64 {
 // registrationXML. PMS sends its X-Plex-* identity headers but no
 // X-Plex-Token header and no other query parameters. Failures remain
 // non-fatal because clients discover connections through resources.
-// A 422 is expected for an unpublished port, as when PMS turns off Remote Access.
-// The rejected body does not refresh plex.tv's library list or localAddresses.
 func (c *Client) RegisterServer(ctx context.Context, serverToken string, reg ServerRegistration) error {
 	body, err := registrationXML(c.id.ClientIdentifier, reg)
 	if err != nil {
 		return fmt.Errorf("plextv: encode server registration: %w", err)
 	}
-	req := request{
+	_, err = c.do(ctx, request{
 		method:         http.MethodPost,
 		host:           c.serversHost(),
 		path:           "/servers.xml",
@@ -254,11 +258,7 @@ func (c *Client) RegisterServer(ctx context.Context, serverToken string, reg Ser
 		body:           body,
 		contentType:    "application/xml",
 		accept:         "application/xml",
-	}
-	if reg.Port == 0 {
-		req.okStatus = []int{http.StatusUnprocessableEntity}
-	}
-	_, err = c.do(ctx, req)
+	})
 	return err
 }
 

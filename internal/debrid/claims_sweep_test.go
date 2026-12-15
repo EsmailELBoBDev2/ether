@@ -118,7 +118,11 @@ func newSweepEnv(t *testing.T, c sweepCase, opts func(*Options)) *sweepEnv {
 	t.Cleanup(srv.Close)
 	p := k.provider(srv.URL)
 	cfg := config.Debrid{CachedOnly: true, RemoveUncached: true, Providers: []config.DebridProvider{{ID: "p", Kind: c.kind, APIKey: testKey, Enabled: true}}}
-	o := Options{DB: env.db, NewProvider: func(config.DebridProvider, ProviderOptions) (Provider, error) { return p, nil }}
+	o := Options{
+		DB:              env.db,
+		ProviderOptions: ProviderOptions{RealDebridAddSpacing: time.Millisecond},
+		NewProvider:     func(config.DebridProvider, ProviderOptions) (Provider, error) { return p, nil },
+	}
 	if opts != nil {
 		opts(&o)
 	}

@@ -798,7 +798,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		var items []core.Title
 		if historySeek && afterKey != 0 {
-			items, err = c.seekEpisodeHistory(ctx, q, afterKey, limit)
+			items, err = c.seekEpisodeHistory(ctx, q, where, args, afterKey, limit)
 		}
 		if afterKey == 0 || !historySeek || errors.Is(err, core.ErrSeekUnavailable) {
 			items, err = c.browseHistoryPage(ctx, q, where, args, "e", offset, limit)

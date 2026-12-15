@@ -166,7 +166,7 @@ CREATE INDEX catalog_episode_seek_fetched_at_desc ON catalog_titles(fetched_at D
 
 // DatePlayed has two runs: dated watch rows and then unplayed catalogue rows
 // in ascending title order. Each run has an independent indexed boundary.
-func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, after core.RatingKey, limit int) ([]core.Title, error) {
+func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, joinedWhere string, joinedArgs []any, after core.RatingKey, limit int) ([]core.Title, error) {
 	where, args, err := c.storedEpisodesProbeWhere(q.Filter)
 	if err != nil {
 		return nil, err
@@ -189,12 +189,19 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, af
 			direction, index = " DESC", "state_watch_last_viewed"
 		}
 		spans := browseSeekRanges([]string{"w.last_viewed_at"}, []core.SortSpec{{Desc: q.Desc}}, []any{viewed}, "w.rating_key", false, after)
-		from := "state_watch w" + c.indexedBy(index) + " CROSS JOIN catalog_titles e ON e.key=w.rating_key"
-		if store.DialectOf(c.db) == store.Postgres {
-			from = "state_watch w CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=w.rating_key LIMIT 1) e"
+		from := "state_watch w CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=w.rating_key LIMIT 1) e"
+		watchWhere, watchArgs := where, args
+		if store.DialectOf(c.db) == store.SQLite {
+			// Drive from the viewer/timestamp index. Both catalogue keys
+			// are rowids. Secondary index probes or a correlated parent
+			// filter can make every watch candidate scan catalogue rows.
+			from = "state_watch w" + c.indexedBy(index) +
+				" CROSS JOIN catalog_titles e NOT INDEXED ON e.key=w.rating_key" +
+				" CROSS JOIN catalog_titles t NOT INDEXED ON t.key=e.show_key"
+			watchWhere, watchArgs = joinedWhere, joinedArgs
 		}
 		items, err = c.readEpisodeSeekRanges(ctx, from,
-			"w.user_id=? AND w.last_viewed_at>0 AND "+where, append([]any{q.SortViewerID}, args...),
+			"w.user_id=? AND w.last_viewed_at>0 AND "+watchWhere, append([]any{q.SortViewerID}, watchArgs...),
 			"w.last_viewed_at"+direction+", w.rating_key ASC", []consoleSeekRange{spans[1], spans[0]}, limit, true)
 		if err != nil || len(items) == limit {
 			return items, err

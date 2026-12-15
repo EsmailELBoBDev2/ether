@@ -478,10 +478,11 @@
   .metadata-view-switch {
     flex-wrap: wrap;
     max-width: 100%;
+    height: auto;
   }
   .metadata-view-switch button {
-    min-height: 40px;
-    padding: 8px 12px;
+    min-height: 36px;
+    padding: 6px 10px;
     font-size: 12px;
   }
   .metadata-swatches > button,
@@ -507,7 +508,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .metadata-preset {
+  .metadata-preset,
+  .studio-option-card {
     transition: none;
   }
 }
@@ -619,4 +621,81 @@
 .metadata-toggle .metadata-layer-state.is-unavailable {
   color: rgb(var(--ch-fg-muted));
   font-style: italic;
+}
+
+/* 3-Column Interactive Poster Studio Shell */
+.metadata-studio-shell {
+  min-height: 0;
+  min-width: 0;
+}
+@media (max-width: 1023px) {
+  .metadata-studio-shell {
+    min-height: max(520px, calc(100svh - 140px));
+  }
+}
+.metadata-studio-rail-tabs {
+  background: rgb(var(--ch-bg-subtle) / 0.55);
+}
+.metadata-studio-toolbar {
+  min-width: 0;
+}
+.metadata-looks-strip {
+  min-width: 0;
+}
+.metadata-studio-stage-wrap .metadata-stage {
+  flex: 1 1 0%;
+  min-height: 320px;
+  min-width: 0;
+  padding: clamp(12px, 1.8vw, 22px);
+}
+.metadata-studio-shell .metadata-preview-caption {
+  padding: 6px 12px;
+}
+
+/* Visual option cards used in Palette & Inspector */
+.studio-option-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--ch-border));
+  background: rgb(var(--ch-surface));
+  color: rgb(var(--ch-fg));
+  text-align: left;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.studio-option-card:hover:not(:disabled) {
+  border-color: rgb(var(--ch-fg-muted) / 0.55);
+  background: rgb(var(--ch-surface));
+}
+.studio-option-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgb(var(--ch-primary) / 0.35);
+}
+.studio-option-card[aria-pressed="true"],
+.studio-option-card.is-selected {
+  border-color: rgb(var(--ch-primary));
+  background: rgb(var(--ch-primary) / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(var(--ch-primary) / 0.18);
+}
+.studio-option-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.studio-option-card-label {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: rgb(var(--ch-fg));
+}
+.studio-option-card-hint {
+  font-size: 10px;
+  line-height: 1.3;
+  color: rgb(var(--ch-fg-muted));
 }

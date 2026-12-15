@@ -188,7 +188,7 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 }
 
 func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID string) (core.MediaSource, error) {
-	full, root, f, err := s.libraryFilePath(ctx, fileID)
+	full, root, f, err := s.playbackFilePath(ctx, fileID)
 	if err != nil {
 		return nil, err
 	}

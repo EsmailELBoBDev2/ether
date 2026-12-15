@@ -194,6 +194,12 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
   ) {
     return t("The app asked to play without converting, and no version can play that way.");
   }
+  if (
+    outcome?.code === "local_root_offline" ||
+    reason === "The folder or drive holding this file is offline"
+  ) {
+    return t("The folder or drive holding this file is offline");
+  }
   switch (outcome?.code) {
     case "plugin_source_open_failed":
       return outcome.detail || reason;

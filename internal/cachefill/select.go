@@ -473,7 +473,24 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 			break
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return selectionPlan{CompletionError: completionErr}, err
+	}
+	emptyReason := ""
+	if len(preview) == 0 {
+		switch {
+		case cfg.SpeculativeWarming == "off":
+			emptyReason = "no-requested-titles"
+		case s.count == 0:
+			emptyReason = "no-viewers"
+		default:
+			emptyReason = "no-eligible-titles"
+		}
+	}
 	m.mu.Lock()
+	m.status.LastSelectedAt = &now
+	m.status.EmptySelectionReason = emptyReason
+	m.status.DeferredReason = ""
 	m.status.Selection = preview
 	m.status.Viewers = s.count
 	m.mu.Unlock()

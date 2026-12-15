@@ -102,18 +102,21 @@ type pauseError struct{ error }
 func (e pauseError) Unwrap() error { return e.error }
 
 type Status struct {
-	State     string      `json:"state"`
-	Message   string      `json:"message"`
-	Title     string      `json:"title"`
-	Fetched   int64       `json:"fetched"`
-	Size      int64       `json:"size"`
-	Allocated int64       `json:"allocated"`
-	Ready     int         `json:"ready"`
-	Failed    int         `json:"failed"`
-	Paused    bool        `json:"paused"`
-	Selection []Selection `json:"selection"`
-	Viewers   int         `json:"viewers"`
-	Items     []Item      `json:"items"`
+	State                string      `json:"state"`
+	Message              string      `json:"message"`
+	Title                string      `json:"title"`
+	Fetched              int64       `json:"fetched"`
+	Size                 int64       `json:"size"`
+	Allocated            int64       `json:"allocated"`
+	Ready                int         `json:"ready"`
+	Failed               int         `json:"failed"`
+	Paused               bool        `json:"paused"`
+	Selection            []Selection `json:"selection"`
+	Viewers              int         `json:"viewers"`
+	LastSelectedAt       *time.Time  `json:"lastSelectedAt,omitempty"`
+	EmptySelectionReason string      `json:"emptySelectionReason,omitempty"`
+	DeferredReason       string      `json:"deferredReason,omitempty"`
+	Items                []Item      `json:"items"`
 }
 type Manager struct {
 	deps   Deps
@@ -188,12 +191,17 @@ func New(dir string, d Deps) (*Manager, error) {
 }
 
 type manifest struct {
-	Items          []Item                        `json:"items"`
-	Paused         bool                          `json:"paused"`
-	Settings       string                        `json:"retrySettings,omitempty"`
-	Failures       map[core.RatingKey]retryState `json:"failures,omitempty"`
-	PrefixFailures map[core.RatingKey]retryState `json:"prefixFailures,omitempty"`
-	Receipts       []warmReceipt                 `json:"watchlistReceipts,omitempty"`
+	Selection            []Selection                   `json:"selection,omitempty"`
+	Viewers              int                           `json:"viewers,omitempty"`
+	LastSelectedAt       *time.Time                    `json:"lastSelectedAt,omitempty"`
+	EmptySelectionReason string                        `json:"emptySelectionReason,omitempty"`
+	DeferredReason       string                        `json:"deferredReason,omitempty"`
+	Items                []Item                        `json:"items"`
+	Paused               bool                          `json:"paused"`
+	Settings             string                        `json:"retrySettings,omitempty"`
+	Failures             map[core.RatingKey]retryState `json:"failures,omitempty"`
+	PrefixFailures       map[core.RatingKey]retryState `json:"prefixFailures,omitempty"`
+	Receipts             []warmReceipt                 `json:"watchlistReceipts,omitempty"`
 }
 
 type retryState struct {
@@ -242,6 +250,7 @@ func (m *Manager) Status() Status {
 	if err != nil || (len(b) > 0 && json.Unmarshal(b, &doc) != nil) {
 		return Status{State: "waiting", Message: "Shared preload database is unavailable"}
 	}
+	doc.restoreSelection(&st)
 	return m.shelfStatus(st, doc.Items)
 }
 
@@ -398,7 +407,13 @@ func enabled(c config.Cache) bool {
 	return !c.DisableSpeculation && c.Mode != "off" && ((c.PreloadEnabled && c.PreloadBudgetBytes > 0) || len(c.KeepWarmTitles) > 0)
 }
 
-var errPlaybackActive = errors.New("Waiting for live playback to finish")
+type preloadGate struct {
+	code, message string
+}
+
+func (g preloadGate) Error() string { return g.message }
+
+var errPlaybackActive = preloadGate{"playback", "Waiting for live playback to finish"}
 
 func (m *Manager) allowed() error {
 	c := m.deps.Config()
@@ -415,24 +430,24 @@ func (m *Manager) allowed() error {
 		paused = st.Paused
 	}
 	if paused {
-		return errors.New("Preloading is paused")
+		return preloadGate{"paused", "Preloading is paused"}
 	}
 	if !m.enabled(c) {
-		return errors.New("Managed preloading is disabled")
+		return preloadGate{"disabled", "Managed preloading is disabled"}
 	}
 	if !c.PreloadDuringPlayback && m.deps.Active != nil && m.deps.Active() {
 		return errPlaybackActive
 	}
 	free, err := m.deps.FreeBytes()
 	if err != nil {
-		return errors.New("Could not measure free disk space")
+		return preloadGate{"disk-unknown", "Could not measure free disk space"}
 	}
 	reserve := c.PreloadMinFreeBytes
 	if reserve <= 0 {
 		reserve = 5 << 30
 	}
 	if free < reserve+chunkBytes*2 {
-		return errors.New("Waiting for free space above the disk reserve")
+		return preloadGate{"disk-reserve", "Waiting for free space above the disk reserve"}
 	}
 	return nil
 }
@@ -442,7 +457,10 @@ func (m *Manager) save() error {
 	m.mu.Lock()
 	st := m.status
 	items := slices.Collect(maps.Values(m.items))
-	doc := manifest{Items: items, Paused: st.Paused, Settings: m.settings, Failures: retryStates(m.failed), PrefixFailures: retryStates(m.prefixFailures), Receipts: slices.Clone(m.receipts)}
+	doc := manifest{
+		Selection: st.Selection, Viewers: st.Viewers, LastSelectedAt: st.LastSelectedAt,
+		EmptySelectionReason: st.EmptySelectionReason, DeferredReason: st.DeferredReason,
+		Items: items, Paused: st.Paused, Settings: m.settings, Failures: retryStates(m.failed), PrefixFailures: retryStates(m.prefixFailures), Receipts: slices.Clone(m.receipts)}
 	m.mu.Unlock()
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -553,7 +571,6 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	m.mu.Lock()
 	m.status.Failed = 0
 	m.status.Title, m.status.Fetched, m.status.Size = "", 0, 0
-	m.status.Selection, m.status.Viewers = nil, 0
 	m.mu.Unlock()
 	cfg := m.deps.Config()
 
@@ -562,8 +579,21 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		if ackErr != nil {
 			m.state("waiting", "Waiting for the next pass")
 			passErr = errors.Join(passErr, ackErr)
-		} else if passErr != nil && ctx.Err() == nil {
-			m.publishStatus()
+		}
+		if !reportPassError(ctx, passErr) {
+			return
+		}
+		reason := "retry"
+		var gate preloadGate
+		if errors.As(passErr, &gate) {
+			reason = gate.code
+		}
+		m.mu.Lock()
+		changed := m.status.DeferredReason != reason
+		m.status.DeferredReason = reason
+		m.mu.Unlock()
+		if changed {
+			passErr = errors.Join(passErr, m.save())
 		}
 	}()
 	var intents []WarmIntent
@@ -648,7 +678,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	}
 	owner, err := m.deps.Owner(ctx)
 	if err != nil || owner == nil {
-		return errors.New("Waiting for a signed-in server owner")
+		return preloadGate{"owner", "Waiting for a signed-in server owner"}
 	}
 	m.state("selecting", "Blending catalogue demand with household viewing")
 	if len(intents) > 0 && m.deps.WatchlistDefer != nil {
@@ -662,6 +692,9 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	plan, err := m.selectCandidates(ctx, cfg, maxTitles, intents...)
 	ackErr = errors.Join(ackErr, plan.CompletionError)
 	if err != nil {
+		return err
+	}
+	if err := m.save(); err != nil {
 		return err
 	}
 	candidates := plan.Candidates
@@ -936,6 +969,15 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	return nil
 }
 
+func (doc manifest) restoreSelection(st *Status) {
+	if doc.LastSelectedAt != nil {
+		st.Selection, st.Viewers = doc.Selection, doc.Viewers
+		st.LastSelectedAt = doc.LastSelectedAt
+		st.EmptySelectionReason = doc.EmptySelectionReason
+	}
+	st.DeferredReason = doc.DeferredReason
+}
+
 func (m *Manager) initialize(b []byte, st Status) error {
 	var doc manifest
 	if len(b) > 0 {
@@ -962,6 +1004,7 @@ func (m *Manager) initialize(b []byte, st Status) error {
 	}
 	m.failed = restoreFailures(doc.Failures)
 	m.prefixFailures = restoreFailures(doc.PrefixFailures)
+	doc.restoreSelection(&st)
 	m.status = st
 	return nil
 }

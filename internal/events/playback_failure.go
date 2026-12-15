@@ -21,6 +21,25 @@ func ReportablePlaybackFailure(ctx context.Context, caps core.ClientCaps, err er
 		!errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy)
 }
 
+// PlaybackConsoleReason reads a diagnostic kept separate from the public error.
+func PlaybackConsoleReason(err error) string {
+	var failure interface{ PlaybackConsoleReason() string }
+	if errors.As(err, &failure) {
+		return logredact.Source(failure.PlaybackConsoleReason())
+	}
+	return ""
+}
+
+// PlaybackHistoryOutcome adds the diagnostic only when writing owner history.
+func PlaybackHistoryOutcome(outcome core.AttemptOutcome, consoleReason string) core.AttemptOutcome {
+	if consoleReason != "" {
+		outcome.State = core.AttemptFailed
+		outcome.Code = "plugin_source_open_failed"
+		outcome.Detail = consoleReason
+	}
+	return outcome
+}
+
 // SetPlaybackFailureReason describes the failure without exposing provider URLs or credentials.
 func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title *core.Title) {
 	var picked *core.PickedVersionError
@@ -186,7 +205,7 @@ func (b *Bus) PublishPlaybackAttemptFailure(ctx context.Context, stage string, u
 	if b == nil || user == nil || !ReportablePlaybackFailure(ctx, caps, err) {
 		return
 	}
-	p := PlaybackSessionFailedPayload{Stage: stage, Error: strings.TrimSpace(logredact.Source(detail))}
+	p := PlaybackSessionFailedPayload{Stage: stage, Error: strings.TrimSpace(logredact.Source(detail)), ConsoleReason: PlaybackConsoleReason(err)}
 	if !requested.IsZero() {
 		p.RequestedAtMS = requested.UnixMilli()
 	}

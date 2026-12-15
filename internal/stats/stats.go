@@ -21,6 +21,7 @@ import (
 	_ "github.com/braedonsaunders/ether/internal/catalog" // summary joins the catalogue
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -332,11 +333,17 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 			ended = true
 		}
 	}
+	problem := ev.Error
+	if ev.ConsoleReason != "" {
+		snapshot := *ev.Session
+		snapshot.AttemptOutcome = events.PlaybackHistoryOutcome(snapshot.AttemptOutcome, ev.ConsoleReason)
+		ev.Session, problem = &snapshot, ev.ConsoleReason
+	}
 	var err error
 	if ev.Kind == "refusal" {
-		err = s.recordRefusal(ctx, *ev.Session, ev.At, ev.Error)
+		err = s.recordRefusal(ctx, *ev.Session, ev.At, problem)
 	} else {
-		err = s.Record(ctx, ev.Session, ended, ev.Error)
+		err = s.Record(ctx, ev.Session, ended, problem)
 	}
 	if err != nil {
 		s.opts.Logger.Warn("record playback stats", "err", err)

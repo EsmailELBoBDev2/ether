@@ -1001,6 +1001,7 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		if err != nil {
 			return err
 		}
+		oldOrder := playbackOrder(runtimeContentSettings(cur, row))
 		if existing {
 			if _, err := m.store.sealSettings(cur, row); err != nil {
 				return err
@@ -1021,6 +1022,11 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		}
 		if err := m.store.writeSettings(ctx, tx, man.ID, row); err != nil {
 			return err
+		}
+		if existing && !oldOrder.Equal(playbackOrder(runtimeContentSettings(r, row))) {
+			if err := invalidatePlaybackOrder(ctx, tx, man.ID); err != nil {
+				return err
+			}
 		}
 		if err := m.store.upsertRecord(ctx, tx, r); err != nil {
 			return err
@@ -1469,6 +1475,7 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 	if err != nil {
 		return nil, err
 	}
+	oldOrder := playbackOrder(runtimeContentSettings(r, row))
 	var setupFields []string
 	if setupStep != "" {
 		step, ok := setupStepOf(r, setupStep)
@@ -1510,7 +1517,8 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 	// Finish saving after acceptance even if the owner has closed the page.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DeadlineFor("/ether/configure"))
 	defer cancel()
-	if err := m.store.commitSettingsEdit(saveCtx, id, row); err != nil {
+	orderChanged := !oldOrder.Equal(playbackOrder(runtimeContentSettings(r, row)))
+	if err := m.store.commitSettingsEdit(saveCtx, id, row, orderChanged); err != nil {
 		m.closeRuntime(id)
 		return nil, err
 	}
@@ -1520,7 +1528,7 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 		m.settingsQuarantine.Delete(id)
 	}
 	unlock()
-	if quarantined || hasTitleDetailSlot(r.Manifest) || r.Manifest.HasCapability(CapDebridProvider) ||
+	if orderChanged || quarantined || hasTitleDetailSlot(r.Manifest) || r.Manifest.HasCapability(CapDebridProvider) ||
 		r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Seasons != nil {
 		m.broadcast(saveCtx, id)
 	}

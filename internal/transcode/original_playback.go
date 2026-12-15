@@ -40,13 +40,9 @@ func OriginalPlaybackBudgetRejection(info core.MediaInfo, caps core.ClientCaps, 
 			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, height))
 		}
 	}
-	bitrateCap := minPositive(opts.MaxBitrateKbps, caps.MaxBitrateKbps)
-	if caps.Remote {
-		bitrateCap = minPositive(bitrateCap, remoteCap)
-	}
 	sourceKbps := SourceBitrateKbps(info)
-	if bitrateCap > 0 && sourceKbps > bitrateCap {
-		reasons = append(reasons, caps.BitrateLimitReason(sourceKbps, bitrateCap))
+	if limit := playbackBitrateLimit(sourceKbps, caps, opts, remoteCap); limit.RejectsOriginal {
+		reasons = append(reasons, caps.BitrateLimitReason(sourceKbps, limit.Kbps))
 	}
 	return reasons
 }

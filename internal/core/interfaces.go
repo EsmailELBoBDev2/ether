@@ -1402,6 +1402,10 @@ const (
 )
 
 type Decision struct {
+	// BitrateLimit records the original-file comparison used during negotiation.
+	// A rejection applies to the original file. A mux of selected tracks may fit.
+	BitrateLimit PlaybackBitrateLimit `json:"-"`
+
 	// StartupAVC identifies the SDR H.264 retry for delivery adapters.
 	StartupAVC bool `json:"startupAVC,omitempty"`
 

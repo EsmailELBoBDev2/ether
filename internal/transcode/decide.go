@@ -482,12 +482,11 @@ func clientName(caps core.ClientCaps) string {
 // issueContext groups the already-computed limits and flags collectIssues
 // reads, so the helper stays pure without a long parameter list.
 type issueContext struct {
-	caps         core.ClientCaps
-	heightCap    int
-	bitrateCap   int
-	sourceKbps   int
-	burn         bool
-	audioFilters []string
+	caps          core.ClientCaps
+	heightCap     int
+	bitrateReason string
+	burn          bool
+	audioFilters  []string
 }
 
 // collectIssues lists, in order, what blocks keeping the video, the audio
@@ -540,8 +539,8 @@ func collectIssues(v, a, sub *core.StreamInfo, ctx issueContext, original bool) 
 	if a != nil && len(ctx.audioFilters) > 0 {
 		audioIssues = append(audioIssues, "audio processing requested")
 	}
-	if ctx.bitrateCap > 0 && ctx.sourceKbps > ctx.bitrateCap {
-		otherIssues = append(otherIssues, ctx.caps.BitrateLimitReason(ctx.sourceKbps, ctx.bitrateCap))
+	if ctx.bitrateReason != "" {
+		otherIssues = append(otherIssues, ctx.bitrateReason)
 	}
 	if ctx.burn {
 		otherIssues = append(otherIssues, fmt.Sprintf("%s subtitles must be burned in", sub.Codec))
@@ -873,7 +872,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if caps.Remote {
 		remoteCap = pol.RemoteMaxBitrateKbps
 	}
-	bitrateCap := minPositive(opts.MaxBitrateKbps, caps.MaxBitrateKbps, remoteCap)
+	d.BitrateLimit = playbackBitrateLimit(sourceKbps, caps, opts, remoteCap)
+	bitrateCap := d.BitrateLimit.Kbps
 	if remoteCap > 0 && remoteCap == bitrateCap {
 		caps.QualityRuleMaxBitrateKbps = remoteCap
 	}
@@ -886,9 +886,13 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		d.AudioFilters = append([]string(nil), opts.AudioFilters...)
 	}
 
+	bitrateReason := ""
+	if d.BitrateLimit.RejectsOriginal {
+		bitrateReason = caps.BitrateLimitReason(sourceKbps, bitrateCap)
+	}
 	// What blocks keeping the video and audio as they are.
 	videoIssues, audioIssues, otherIssues := collectIssues(v, a, sub, issueContext{
-		caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
+		caps: caps, heightCap: heightCap, bitrateReason: bitrateReason, burn: burn, audioFilters: d.AudioFilters,
 	}, opts.DirectPlay)
 	widthIssue := ""
 	if v != nil && opts.MaxWidth > 0 && v.Width > opts.MaxWidth {
@@ -953,7 +957,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			videoCaps.DVProfiles = []int{8}
 		}
 		videoIssues, _, _ = collectIssues(video, a, sub, issueContext{
-			caps: videoCaps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
+			caps: videoCaps, heightCap: heightCap, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 		if widthIssue != "" {
 			videoIssues = append(videoIssues, widthIssue)
@@ -964,7 +968,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	if len(caps.TranscodeAudioCodecs) > 0 || (opts.DirectPlay && a != nil && caps.OwnerPlayback.SupportsAudio(a.Codec)) {
 		_, audioIssues, _ = collectIssues(v, a, sub, issueContext{
-			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
+			caps: caps, heightCap: heightCap, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 	}
 	if a != nil && opts.ForceAudioEncode {

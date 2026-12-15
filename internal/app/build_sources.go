@@ -230,6 +230,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	health := core.HealthChecker(parityHealth(a.media, dataDir))
 	animeCour := resolver.AnimeCour(a.addons)
 	animeIDs := resolver.AnimeIDs(animeMap)
+	if a.catalog != nil {
+		a.catalog.SetAnimeTitleIDs(animeMap.TitleIDsCached)
+	}
 	releaseTitleIDs := a.releaseTitleIDs
 	verifyTitleIDs := a.verifyTitleIDs
 	usenetServing := func() bool {

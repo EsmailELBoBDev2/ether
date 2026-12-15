@@ -250,6 +250,9 @@ type Catalog struct {
 	pinVisibility         atomic.Pointer[pinVisibility]
 	pinGen                atomic.Uint64
 	catalogueSourceLoader func(context.Context, []string) error
+	// animeTitleIDs maps an anime database id pasted into search to its
+	// title. Nil without the anime id mapping.
+	animeTitleIDs         atomic.Pointer[func(db string, id int64) (core.IDs, core.MediaType, bool)]
 	consoleEvidencePolicy atomic.Pointer[func() string]
 	consoleGatePolicies   atomic.Pointer[func() (string, string)]
 	consoleGateFilter     atomic.Pointer[func() core.Filter]

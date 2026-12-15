@@ -23,26 +23,24 @@ const (
 // bulk statements get a guaranteed share of released slots. Interactive
 // statements have priority above that share and keep capacity bulk cannot use.
 type CatalogueReadGate struct {
-	db          *sql.DB
-	mu          sync.Mutex
-	free        int
-	bulkInUse   int
-	bulkShare   int
-	bulkLimit   int
-	interactive list.List
-	finishing   list.List
-	bulk        list.List
+	db                 *sql.DB
+	mu                 sync.Mutex
+	free               int
+	bulkInUse          int
+	bulkShare          int
+	interactiveReserve int
+	interactive        list.List
+	finishing          list.List
+	bulk               list.List
 }
 
 func NewCatalogueReadGate(db *sql.DB) *CatalogueReadGate {
 	capacity := db.Stats().MaxOpenConnections
 	return &CatalogueReadGate{
-		db:   db,
-		free: capacity,
-		// Root listings are about one in six requests. Reserve that share
-		// under contention and let bulk borrow only when interactive is idle.
-		bulkShare: max(1, capacity/6),
-		bulkLimit: max(1, 5*capacity/8),
+		db:                 db,
+		free:               capacity,
+		bulkShare:          max(1, capacity/4),
+		interactiveReserve: capacity / 4,
 	}
 }
 
@@ -73,8 +71,7 @@ func (g *CatalogueReadGate) acquire(ctx context.Context, class catalogueReadClas
 	}
 	bulk := class == bulkRead
 	g.mu.Lock()
-	canBorrow := g.bulkInUse < g.bulkLimit && g.interactive.Len() == 0 && g.finishing.Len() == 0
-	if g.free > 0 && (!bulk || g.bulkInUse < g.bulkShare || canBorrow) {
+	if g.free > 0 && (!bulk || g.canAdmitBulkLocked()) {
 		g.takeLocked(bulk)
 		g.mu.Unlock()
 		return nil
@@ -125,14 +122,13 @@ func (g *CatalogueReadGate) releaseLocked(bulk bool) {
 	if bulk {
 		g.bulkInUse--
 	}
-	// Refill the bulk share first. Above it, offer each slot to interactive
-	// readers before letting bulk borrow it up to the limit.
+	// Refill the guaranteed bulk share first. A borrowed slot must leave
+	// the interactive reserve idle, even if there are interactive waiters.
 	queue := &g.finishing
 	if queue.Len() == 0 {
 		queue = &g.interactive
 	}
-	serveBulk := g.bulk.Len() > 0 && g.bulkInUse < g.bulkLimit &&
-		(g.bulkInUse < g.bulkShare || queue.Len() == 0)
+	serveBulk := g.bulk.Len() > 0 && g.canAdmitBulkLocked()
 	if serveBulk {
 		queue = &g.bulk
 	}
@@ -140,6 +136,10 @@ func (g *CatalogueReadGate) releaseLocked(bulk bool) {
 		g.takeLocked(serveBulk)
 		close(queue.Remove(waiter).(chan struct{}))
 	}
+}
+
+func (g *CatalogueReadGate) canAdmitBulkLocked() bool {
+	return g.bulkInUse < g.bulkShare || g.free > g.interactiveReserve
 }
 
 // LeaseContext lets a request keep one interactive slot across its catalogue

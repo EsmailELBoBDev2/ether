@@ -11,6 +11,7 @@ import (
 )
 
 func init() {
+	configureSQLiteRuntime()
 	probe, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		panic(err)

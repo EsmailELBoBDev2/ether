@@ -357,7 +357,7 @@ func openSQLiteWithLog(ctx context.Context, path string, log *slog.Logger, files
 	}
 	log.Info("store: sqlite page cache sized from host memory",
 		"cache_kib_per_conn", cacheKiB, "warm_conns", sqliteIdleConns, "mmap_bytes", mmapBytes)
-	dsn := sqliteFileURI(path) + "?mode=rw&_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(" + synchronous + ")&_pragma=wal_autocheckpoint(0)&_pragma=temp_store(MEMORY)" +
+	dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(" + synchronous + ")&_pragma=wal_autocheckpoint(0)&_pragma=temp_store(MEMORY)" +
 		fmt.Sprintf("&_pragma=cache_size(%d)&_pragma=mmap_size(%d)&_pragma=journal_size_limit(%d)", -cacheKiB, mmapBytes, journalSizeLimit)
 	if path == ":memory:" {
 		// Only migratedImage opens ":memory:" here, to build the image every

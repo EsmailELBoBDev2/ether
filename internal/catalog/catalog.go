@@ -281,6 +281,7 @@ type Catalog struct {
 	sourceIdentityRekey      atomic.Pointer[sourceIdentityRekey]
 	episodeGroupLoader       atomic.Pointer[metadataGroupLoader]
 	orderFlights             flight.Group[orderFetchKey, struct{}]
+	crosswalkFlights         flight.Group[orderFetchKey, releaseCrosswalk]
 	metadataMu               sync.RWMutex
 	metadataProviders        map[string]*metadataRegistration
 	metadataFlights          flight.Group[string, *core.Title]

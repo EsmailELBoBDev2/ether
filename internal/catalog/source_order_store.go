@@ -436,6 +436,9 @@ func (c *Catalog) refreshOrderSeason(ctx context.Context, show *core.Title, orde
 		}
 		err = c.storeOrderSeasons(ctx, show, order, batch)
 	}
+	if err == nil {
+		c.cacheReleaseCrosswalk(ctx, show, order)
+	}
 	return err
 }
 

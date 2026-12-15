@@ -1,0 +1,358 @@
+package catalog
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+var tvdbAired = core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
+
+func init() {
+	// Keep this derived cache separate from episode identities and rating keys.
+	store.Register("catalog", 99, `
+CREATE TABLE catalog_release_crosswalk (
+ show_key INTEGER NOT NULL,
+ provider TEXT NOT NULL,
+ order_kind TEXT NOT NULL,
+ fetched_at INTEGER NOT NULL,
+ payload TEXT NOT NULL,
+ PRIMARY KEY(show_key,provider,order_kind)
+);`)
+}
+
+type crosswalkEpisode struct {
+	Number core.EpisodeNumber
+	Scene  core.EpisodeNumber
+	Title  string
+	Date   string
+}
+
+type releaseCrosswalk struct {
+	Episodes     []crosswalkEpisode
+	SceneNumbers []core.EpisodeNumber
+	Different    bool
+}
+
+func crosswalkOrder(order core.EpisodeOrder) bool {
+	return order.Source == core.MetadataTMDB ||
+		(order.Source == core.MetadataTVDB && order.Kind != core.OrderAired && order.Kind != "official")
+}
+
+// ReleaseCrosswalk reads the show metadata cache. Foreground release discovery
+// can fill an absent entry for episodes mirrored before the cache existed.
+func (c *Catalog) ReleaseCrosswalk(ctx context.Context, showKey core.RatingKey, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
+	order := req.EffectiveEpisodeOrder()
+	if !crosswalkOrder(order) || showKey.Kind() != core.KindShow || req.ManualQuery != "" {
+		return core.ReleaseNumbering{}, nil
+	}
+	var walk releaseCrosswalk
+	var err error
+	if cachedOnly {
+		walk, _, err = c.readReleaseCrosswalk(ctx, showKey, order)
+	} else {
+		var show *core.Title
+		show, err = c.storedTitle(ctx, showKey)
+		if err == nil {
+			walk, err = c.ensureReleaseCrosswalk(ctx, show, order)
+		}
+	}
+	return walk.numbering(req), err
+}
+
+func (c *Catalog) readReleaseCrosswalk(ctx context.Context, show core.RatingKey, order core.EpisodeOrder) (releaseCrosswalk, bool, error) {
+	var walk releaseCrosswalk
+	var payload string
+	var stamp int64
+	err := c.db.QueryRowContext(ctx, `SELECT fetched_at,payload FROM catalog_release_crosswalk
+ WHERE show_key=? AND provider=? AND order_kind=?`, show, order.Source, order.Kind).Scan(&stamp, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return walk, false, nil
+	}
+	if err != nil || !c.orderFresh(stamp) {
+		return walk, false, err
+	}
+	err = json.Unmarshal([]byte(payload), &walk)
+	return walk, err == nil, err
+}
+
+func (c *Catalog) ensureReleaseCrosswalk(ctx context.Context, show *core.Title, order core.EpisodeOrder) (releaseCrosswalk, error) {
+	scene := c.metadataSources.Get(core.MetadataTVDB)
+	display := c.metadataSources.Get(order.Source)
+	if !crosswalkOrder(order) || scene == nil || display == nil || !scene.Configured() || !display.Configured() {
+		return releaseCrosswalk{}, nil
+	}
+	if walk, found, err := c.readReleaseCrosswalk(ctx, show.Key, order); found || err != nil {
+		return walk, err
+	}
+	return c.crosswalkFlights.Do(ctx, orderFetchKey{show.Key, order, -1}, func(ctx context.Context) (releaseCrosswalk, error) {
+		if walk, found, err := c.readReleaseCrosswalk(ctx, show.Key, order); found || err != nil {
+			return walk, err
+		}
+		sceneRef, err := c.providerShow(ctx, show, scene)
+		var walk releaseCrosswalk
+		switch {
+		case errors.Is(err, core.ErrNotFound):
+			// Cache a missing provider link until metadata is due for refresh.
+		case err != nil:
+			return walk, err
+		default:
+			aired, err := crosswalkEpisodes(ctx, scene, sceneRef, tvdbAired)
+			if err != nil {
+				return walk, err
+			}
+			displayRef, err := c.providerShow(ctx, show, display)
+			if err != nil {
+				return walk, err
+			}
+			shown, err := crosswalkEpisodes(ctx, display, displayRef, order)
+			if err != nil {
+				return walk, err
+			}
+			walk = buildReleaseCrosswalk(shown, aired, order == tmdbAired)
+		}
+		payload, err := json.Marshal(walk)
+		if err != nil {
+			return releaseCrosswalk{}, err
+		}
+		_, err = c.db.ExecContext(ctx, `INSERT INTO catalog_release_crosswalk(show_key,provider,order_kind,fetched_at,payload)
+ VALUES(?,?,?,?,?) ON CONFLICT(show_key,provider,order_kind) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload`,
+			show.Key, order.Source, order.Kind, c.now().Unix(), string(payload))
+		return walk, err
+	})
+}
+
+func crosswalkEpisodes(ctx context.Context, source core.MetadataSource, ref core.ProviderRef, order core.EpisodeOrder) ([]core.EpisodeDetail, error) {
+	seasons, err := source.Seasons(ctx, ref, order)
+	if err != nil {
+		return nil, err
+	}
+	var out []core.EpisodeDetail
+	numbers := map[core.EpisodeNumber]bool{}
+	for _, season := range seasons {
+		episodes, err := source.Episodes(ctx, ref, order, season.Season)
+		if err != nil {
+			return nil, err
+		}
+		for _, ep := range episodes {
+			n := numberOf(ep)
+			if n.Season != season.Season || numbers[n] {
+				return nil, core.ErrMetadataIdentity
+			}
+			numbers[n] = true
+			out = append(out, ep)
+		}
+	}
+	slices.SortFunc(out, func(a, b core.EpisodeDetail) int {
+		if a.Season != b.Season {
+			return a.Season - b.Season
+		}
+		return a.Episode - b.Episode
+	})
+	return out, nil
+}
+
+func numberOf(ep core.EpisodeDetail) core.EpisodeNumber {
+	return core.EpisodeNumber{Season: ep.Season, Episode: ep.Episode}
+}
+
+func buildReleaseCrosswalk(shown, aired []core.EpisodeDetail, inferAbsolute bool) releaseCrosswalk {
+	walk := releaseCrosswalk{Different: len(shown) != len(aired)}
+	for _, ep := range aired {
+		walk.SceneNumbers = append(walk.SceneNumbers, numberOf(ep))
+	}
+	matched, used := map[int]int{}, map[int]bool{}
+	// Every tier requires a unique match in both directions. A provider
+	// episode ID (when supplied) is stronger than any presentation field.
+	match := func(left, right func(int) string, compatible func(int, int) bool) {
+		leftCounts, rightSlots := map[string]int{}, map[string][]int{}
+		for i := range shown {
+			leftCounts[left(i)]++
+		}
+		for j := range aired {
+			key := right(j)
+			rightSlots[key] = append(rightSlots[key], j)
+		}
+		for i := range shown {
+			key := left(i)
+			slots := rightSlots[key]
+			if _, exists := matched[i]; exists || key == "" || leftCounts[key] != 1 || len(slots) != 1 {
+				continue
+			}
+			j := slots[0]
+			if !used[j] && compatible(i, j) {
+				matched[i], used[j] = j, true
+			}
+		}
+	}
+	compatible := func(i, j int) bool { return compatibleEpisodeIDs(shown[i].IDs, aired[j].IDs) }
+	tvdbID := func(ep core.EpisodeDetail) string {
+		if ep.IDs.TVDB > 0 {
+			return strconv.FormatInt(ep.IDs.TVDB, 10)
+		}
+		return ""
+	}
+	match(func(i int) string { return tvdbID(shown[i]) }, func(j int) string { return tvdbID(aired[j]) }, compatible)
+	name := func(ep core.EpisodeDetail) string { return releaseparse.NormalizeTitle(ep.Title) }
+	day := func(ep core.EpisodeDetail) string {
+		if _, err := time.Parse(time.DateOnly, ep.AirDate); err == nil {
+			return ep.AirDate
+		}
+		return ""
+	}
+	dateAndName := func(ep core.EpisodeDetail) string {
+		if d, n := day(ep), name(ep); d != "" && n != "" {
+			return d + " " + n
+		}
+		return ""
+	}
+	match(func(i int) string { return dateAndName(shown[i]) }, func(j int) string { return dateAndName(aired[j]) }, compatible)
+	// Two episodes sometimes share one premiere date. A title that points
+	// to a different episode keeps a date-only join from stealing its slot.
+	shownNames, airedNames := map[string]bool{}, map[string]bool{}
+	for _, ep := range shown {
+		shownNames[name(ep)] = true
+	}
+	for _, ep := range aired {
+		airedNames[name(ep)] = true
+	}
+	match(func(i int) string { return day(shown[i]) }, func(j int) string { return day(aired[j]) }, func(i, j int) bool {
+		a, b := name(shown[i]), name(aired[j])
+		return compatible(i, j) && (a == b || !(a != "" && airedNames[a] || b != "" && shownNames[b]))
+	})
+	match(func(i int) string { return name(shown[i]) }, func(j int) string { return name(aired[j]) }, compatible)
+	// TMDB aired episodes have no explicit absolute number. Infer a shared
+	// ordinal only when the complete regular lists have equal lengths and
+	// the stronger matches corroborate that ordering.
+	shownAbs, airedAbs := crosswalkAbsolute(shown, inferAbsolute), crosswalkAbsolute(aired, inferAbsolute)
+	if inferAbsolute {
+		aligned := len(matched) > 0 && regularCount(shown) == regularCount(aired)
+		for i, j := range matched {
+			if shown[i].Season > 0 && aired[j].Season > 0 && shownAbs[i] != airedAbs[j] {
+				aligned = false
+			}
+		}
+		if !aligned {
+			shownAbs = crosswalkAbsolute(shown, false)
+			airedAbs = crosswalkAbsolute(aired, false)
+		}
+	}
+	match(func(i int) string { return shownAbs[i] }, func(j int) string { return airedAbs[j] }, func(i, j int) bool {
+		a, b := shown[i], aired[j]
+		return compatible(i, j) && (name(a) == "" || name(b) == "" || name(a) == name(b)) &&
+			(day(a) == "" || day(b) == "" || day(a) == day(b))
+	})
+	for i, ep := range shown {
+		row := crosswalkEpisode{Number: numberOf(ep), Title: ep.Title, Date: day(ep)}
+		if j, ok := matched[i]; ok {
+			row.Scene = numberOf(aired[j])
+		}
+		walk.Different = walk.Different || row.Number != row.Scene
+		walk.Episodes = append(walk.Episodes, row)
+	}
+	return walk
+}
+
+func regularCount(eps []core.EpisodeDetail) int {
+	count := 0
+	for _, ep := range eps {
+		if ep.Season > 0 && ep.Episode > 0 {
+			count++
+		}
+	}
+	return count
+}
+
+func crosswalkAbsolute(eps []core.EpisodeDetail, infer bool) []string {
+	out := make([]string, len(eps))
+	position := 0
+	for i, ep := range eps {
+		if ep.Season <= 0 || ep.Episode <= 0 {
+			continue
+		}
+		position++
+		absolute := ep.Absolute
+		if infer && absolute <= 0 {
+			absolute = position
+		}
+		if absolute > 0 {
+			out[i] = strconv.Itoa(absolute)
+		}
+	}
+	return out
+}
+
+func (walk releaseCrosswalk) numbering(req core.SearchRequest) core.ReleaseNumbering {
+	if !walk.Different {
+		return core.ReleaseNumbering{}
+	}
+	number := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
+	var target crosswalkEpisode
+	for _, row := range walk.Episodes {
+		if row.Number == number {
+			target = row
+			break
+		}
+	}
+	out := core.ReleaseNumbering{Explicit: true, PackTargetsKnown: true, Crosswalk: &core.EpisodeCrosswalkMatch{}}
+	rules := out.Crosswalk
+	if target.Number.Episode == 0 {
+		return out
+	}
+	coordinates := []core.EpisodeNumber{target.Number}
+	if target.Scene.Episode > 0 && target.Scene != target.Number {
+		out.Aliases = []core.EpisodeNumber{target.Scene}
+		coordinates = append([]core.EpisodeNumber{target.Scene}, coordinates...)
+	}
+	sceneNumbers, displayNumbers := map[core.EpisodeNumber]bool{}, map[core.EpisodeNumber]bool{}
+	sceneSeasons, displaySeasons := map[int]bool{}, map[int]bool{}
+	for _, n := range walk.SceneNumbers {
+		sceneNumbers[n], sceneSeasons[n.Season] = true, true
+	}
+	titleCount, dateCount := 0, 0
+	title := releaseparse.NormalizeTitle(target.Title)
+	for _, row := range walk.Episodes {
+		displayNumbers[row.Number], displaySeasons[row.Number.Season] = true, true
+		if title != "" && releaseparse.NormalizeTitle(row.Title) == title {
+			titleCount++
+		}
+		if target.Date != "" && row.Date == target.Date {
+			dateCount++
+		}
+	}
+	if titleCount == 1 {
+		rules.Title = target.Title
+	}
+	if dateCount == 1 {
+		rules.AirDate = target.Date
+	}
+	for _, n := range coordinates {
+		rules.Possible = append(rules.Possible, n)
+		if target.Scene.Episode > 0 &&
+			(n == target.Scene || !sceneNumbers[n]) && (n == target.Number || !displayNumbers[n]) {
+			rules.Safe = append(rules.Safe, n)
+		}
+		if n == target.Scene && n == target.Number ||
+			n == target.Scene && !displaySeasons[n.Season] ||
+			n == target.Number && !sceneSeasons[n.Season] {
+			out.PackTargets = append(out.PackTargets, n)
+		}
+	}
+	return out
+}
+
+// Populate the cache on demand as episode metadata arrives. Provider errors
+// never prevent the catalogue from publishing the requested episodes.
+func (c *Catalog) cacheReleaseCrosswalk(ctx context.Context, show *core.Title, order core.EpisodeOrder) {
+	if !scheduleRefresh(ctx) {
+		_, _ = c.ensureReleaseCrosswalk(ctx, show, order)
+	}
+}

@@ -23,7 +23,14 @@ type EpisodeLayout struct {
 	Complete map[int]bool
 }
 
+// EpisodeCrosswalkMatch holds the evidence for one episode in two orders.
+type EpisodeCrosswalkMatch struct {
+	Safe, Possible []EpisodeNumber
+	Title, AirDate string
+}
+
 type ReleaseNumbering struct {
+	Crosswalk   *EpisodeCrosswalkMatch
 	Aliases     []EpisodeNumber
 	PackTargets []EpisodeNumber
 	// PackTargetsKnown preserves a scene conflict even when no alias survives.
@@ -39,7 +46,7 @@ type ReleaseNumbering struct {
 func EpisodeAliases(req SearchRequest) []EpisodeNumber {
 	var out []EpisodeNumber
 	add := func(n EpisodeNumber) {
-		if n.Season <= 0 || n.Episode <= 0 || (n.Season == req.Season && n.Episode == req.Episode) {
+		if n.Season < 0 || n.Episode <= 0 || (n.Season == req.Season && n.Episode == req.Episode) {
 			return
 		}
 		for _, prev := range out {
@@ -49,7 +56,9 @@ func EpisodeAliases(req SearchRequest) []EpisodeNumber {
 		}
 		out = append(out, n)
 	}
-	add(EpisodeNumber{req.AltSeason, req.AltEpisode})
+	if req.AltSeason > 0 || req.EpisodeCrosswalk != nil {
+		add(EpisodeNumber{req.AltSeason, req.AltEpisode})
+	}
 	for _, n := range req.ReleaseAliases {
 		add(n)
 	}
@@ -62,7 +71,22 @@ func AliasSearchRequest(req SearchRequest, n EpisodeNumber) SearchRequest {
 	req.Daily = false
 	req.AltSeason, req.AltEpisode = 0, 0
 	req.ReleaseAliases, req.ReleasePackTargets = nil, nil
+	req.EpisodeCrosswalk = nil
 	req.ReleaseAliasesOnly, req.ReleaseNumberingKnown = false, false
 	req.Cour, req.CourEpisode, req.CourTVDBSeason, req.CourTVDBEpisode, req.Anime = 0, 0, 0, 0, false
 	return req
+}
+
+// EpisodeSearchNumbers lists queries in preference order, with scene first
+// when a metadata crosswalk supplied one.
+func EpisodeSearchNumbers(req SearchRequest) []EpisodeNumber {
+	canonical := EpisodeNumber{req.Season, req.Episode}
+	aliases := EpisodeAliases(req)
+	if req.ReleaseAliasesOnly {
+		return aliases
+	}
+	if req.EpisodeCrosswalk != nil {
+		return append(aliases, canonical)
+	}
+	return append([]EpisodeNumber{canonical}, aliases...)
 }

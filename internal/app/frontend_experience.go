@@ -461,15 +461,23 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 		}
 		page, err := a.catalog.SeasonEpisodePage(ctx, show, season, offset, limit)
-		if err == nil {
-			if hide := a.seasonHider(ctx, show); hide != nil {
-				name := ""
-				if len(page.Items) > 0 {
-					name = page.Items[0].SeasonTitle
+		if sets := a.seasonRuleSets(ctx); err == nil && len(sets) > 0 {
+			name := ""
+			if len(page.Items) > 0 {
+				name = page.Items[0].SeasonTitle
+			} else if page.Total > 0 {
+				// Read one indexed row for the projected season name on an
+				// out-of-range page, where only the total is otherwise known.
+				first, err := a.catalog.SeasonEpisodePage(ctx, show, season, 0, 1)
+				if err != nil {
+					return core.Page{}, true, err
 				}
-				if hide(season, defaultSeasonName(season, name)) {
-					return core.Page{Items: []core.Title{}}, true, nil
+				if len(first.Items) > 0 {
+					name = first.Items[0].SeasonTitle
 				}
+			}
+			if a.seasonHider(ctx, sets, show)(season, name, false) {
+				return core.Page{Items: []core.Title{}}, true, nil
 			}
 		}
 		return page, true, err

@@ -93,7 +93,7 @@ func (s *Service) listDB(ctx context.Context) ([]core.Library, error) {
 	defer rows.Close()
 	var out []core.Library
 	for rows.Next() {
-		lib, err := scanLibrary(rows)
+		lib, err := s.scanLibrary(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -480,7 +480,7 @@ func (s *Service) libraryForPluginKind(ctx context.Context, pluginID, kindKey st
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return core.Library{}, err
 	}
-	lib, err := scanLibrary(s.db.QueryRowContext(ctx,
+	lib, err := s.scanLibrary(s.db.QueryRowContext(ctx,
 		`SELECT `+libraryCols+` FROM libraries WHERE source = 'plugin' AND plugin_id = ? AND kind_key = ? AND deleted=0`, pluginID, kindKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Library{}, core.ErrNotFound
@@ -609,9 +609,25 @@ func validateLibraryReferences(rules []core.LibraryExclusion, id core.LibraryID)
 // on a built-in or filter library. Rules on a single-type library are pinned
 // to that library's media type.
 func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.LibraryExclusion, visibilityDefault string) error {
+	return s.SetRuleSettings(ctx, id, rules, visibilityDefault, nil)
+}
+
+// SetRuleSettings saves rules and the optional specials switch together.
+func (s *Service) SetRuleSettings(ctx context.Context, id core.LibraryID, rules []core.LibraryExclusion, visibilityDefault string, specials *bool) error {
 	lib, err := s.Get(ctx, id)
 	if err != nil {
 		return err
+	}
+	var showSpecials *int
+	if specials != nil {
+		if !lib.SupportsSeasonRules() {
+			return ErrInvalid
+		}
+		value := 0
+		if *specials {
+			value = 1
+		}
+		showSpecials = &value
 	}
 	pinnedType := ""
 	if lib.IsPluginBacked() || lib.Source == core.LibraryLocalFolders {
@@ -629,7 +645,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		if core.IsSeasonRule(cp) {
 			// Season rules judge a show's seasons, so a library that can hold
 			// shows may carry them; they keep their own media type.
-			if lib.MediaType == core.TypeMovie || lib.IsPluginBacked() || lib.Source == core.LibraryLocalFolders {
+			if !lib.SupportsSeasonRules() {
 				return fmt.Errorf("%w: season rules apply to libraries with TV shows only", ErrInvalid)
 			}
 			cp.MediaType = core.RuleMediaSeason
@@ -670,8 +686,8 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		}
 		rulesJSON = string(b)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE libraries SET rules = ?, visibility_default = ?, updated_at = ? WHERE id = ?`,
-		rulesJSON, vis, s.now().Unix(), int64(id))
+	res, err := s.db.ExecContext(ctx, `UPDATE libraries SET rules = ?, visibility_default = ?, show_specials = COALESCE(?, show_specials), updated_at = ? WHERE id = ? AND deleted=0`,
+		rulesJSON, vis, showSpecials, s.now().Unix(), int64(id))
 	if err != nil {
 		return err
 	}
@@ -790,7 +806,7 @@ func (s *Service) LegacyPluginSections(ctx context.Context) (map[int]core.MediaT
 
 // Retained returns declaration identity for plugin cleanup, including tombstones.
 func (s *Service) Retained(ctx context.Context, id core.LibraryID) (core.Library, error) {
-	return scanLibrary(s.db.QueryRowContext(ctx, "SELECT "+libraryCols+" FROM libraries WHERE id=?", int64(id)))
+	return s.scanLibrary(s.db.QueryRowContext(ctx, "SELECT "+libraryCols+" FROM libraries WHERE id=?", int64(id)))
 }
 
 // ListRetained includes deleted declarations solely for already admitted media.
@@ -803,7 +819,7 @@ func (s *Service) ListRetained(ctx context.Context) ([]core.Library, error) {
 	defer rows.Close()
 	var out []core.Library
 	for rows.Next() {
-		lib, err := scanLibrary(rows)
+		lib, err := s.scanLibrary(rows)
 		if err != nil {
 			return nil, err
 		}

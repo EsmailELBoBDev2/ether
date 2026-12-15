@@ -160,19 +160,22 @@ func (f *Filter) HasSeasonRules() bool {
 	return f != nil && len(f.seasonRules) > 0
 }
 
-// SeasonHidden reports whether a show's season with this number and name is
-// hidden by f's season rules. The first matching season rule wins; a season
-// no rule matches is shown.
+// SeasonHidden reports whether a matching rule hides this season.
 func (f *Filter) SeasonHidden(number int, title string) bool {
-	if f == nil {
-		return false
-	}
-	for _, g := range f.seasonRules {
-		if g.hit(number, title) {
-			return g.action == "hide"
+	hidden, _ := f.SeasonDecision(number, title)
+	return hidden
+}
+
+// SeasonDecision distinguishes an explicit Show rule from no match.
+func (f *Filter) SeasonDecision(number int, title string) (hidden, matched bool) {
+	if f != nil {
+		for _, g := range f.seasonRules {
+			if g.hit(number, title) {
+				return g.action == "hide", true
+			}
 		}
 	}
-	return false
+	return false, false
 }
 
 // SeasonRuleSpecs returns the season groups of rules, in order.

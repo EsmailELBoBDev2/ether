@@ -268,7 +268,7 @@ func (s *Service) scheduledAllowed(ctx context.Context, v *core.User, title *cor
 	if !ok || !SectionAllowed(v, id) || !s.d.Visibility.Playable(ctx, v, title) {
 		return false
 	}
-	return true
+	return len(s.d.Visibility.Listed(core.WithCatalogViewer(ctx, v), []core.Title{*title})) > 0
 }
 
 func (s *Service) vibeMembers(ctx context.Context, v *core.User, query string, q frontend.ItemQuery) ([]core.Title, error) {

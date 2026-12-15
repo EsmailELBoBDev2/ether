@@ -30,7 +30,11 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		Hydrate: func(ctx context.Context, keys []frontend.RatingKey) []frontend.Title {
 			return s.getTitles(withStoredPolicy(ctx), keys)
 		},
-		Unavailable: func(ctx context.Context, t *frontend.Title) bool { return s.sameDayUnavailable(ctx, pr, t) },
+		Unavailable: func(ctx context.Context, t *frontend.Title) bool {
+			vis := frontend.Visibility{Policy: s.policy()}
+			return len(vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), []frontend.Title{*t})) == 0 ||
+				s.sameDayUnavailable(ctx, pr, t)
+		},
 		Fallback: func(ctx context.Context, show frontend.RatingKey, eps []frontend.Title, prepared bool) (*frontend.Title, map[frontend.RatingKey]frontend.WatchStatus) {
 			var memo showEpisodes
 			if prepared {

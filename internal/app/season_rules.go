@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -16,7 +17,7 @@ import (
 // built-in TV Shows library's apply to every show.
 
 type seasonRuleSet struct {
-	id     core.LibraryID
+	lib    core.Library
 	filter *libraryfilter.Filter
 }
 
@@ -41,99 +42,129 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 		c.mu.Unlock()
 		return sets
 	}
-	c.mu.Unlock()
+	defer c.mu.Unlock()
 	libs, err := a.libraries.List(ctx)
 	if err != nil {
 		return nil
 	}
 	var sets []seasonRuleSet
 	for _, lib := range libs {
+		if !lib.SupportsSeasonRules() {
+			continue
+		}
 		specs := libraryfilter.SeasonRuleSpecs(lib.Rules)
-		if len(specs) == 0 || lib.MediaType == core.TypeMovie || lib.IsPluginBacked() {
+		if lib.ID != core.LibraryShows && !lib.ShowSpecials && len(specs) == 0 {
 			continue
 		}
-		f, err := libraryfilter.CompilePolicy(specs, "show")
-		if err != nil || !f.HasSeasonRules() {
-			continue
+		f, _ := libraryfilter.CompilePolicy(specs, "show")
+		set := seasonRuleSet{lib: lib, filter: f}
+		if lib.ID == core.LibraryShows {
+			sets = append([]seasonRuleSet{set}, sets...)
+		} else {
+			sets = append(sets, set)
 		}
-		sets = append(sets, seasonRuleSet{id: lib.ID, filter: f})
 	}
-	c.mu.Lock()
 	c.gen, c.ok, c.sets = gen, true, sets
-	c.mu.Unlock()
 	return sets
 }
 
-// seasonHider returns a check for one show's seasons, or nil when no library
-// season rule applies to that show.
-func (a *App) seasonHider(ctx context.Context, show core.RatingKey) func(number int, title string) bool {
-	sets := a.seasonRuleSets(ctx)
-	if len(sets) == 0 || show == 0 {
-		return nil
-	}
+// seasonHider evaluates explicit rules first. A matching Hide in any member
+// library applies everywhere. An explicit Show overrides the specials default.
+// For unscoped lists, specials are shown when any member library enables them.
+func (a *App) seasonHider(ctx context.Context, sets []seasonRuleSet, show core.RatingKey) func(int, string, bool) bool {
 	var showTitle *core.Title
-	var applies []*libraryfilter.Filter
-	for _, s := range sets {
-		if s.id != core.LibraryShows {
-			if showTitle == nil {
-				t, err := a.catalog.CachedGet(ctx, show)
-				if err != nil || t == nil {
-					return nil
+	var applies []seasonRuleSet
+	var loaded bool
+	return func(number int, name string, canonicalSpecial bool) bool {
+		name = defaultSeasonName(number, name)
+		special := canonicalSpecial || number == 0 || strings.EqualFold(strings.TrimSpace(name), "Specials")
+		if !loaded {
+			loaded = true
+			for _, set := range sets {
+				lib := set.lib
+				if lib.ID != core.LibraryShows {
+					if showTitle == nil && a.catalog != nil {
+						showTitle, _ = a.catalog.CachedGet(ctx, show)
+						if showTitle == nil {
+							break
+						}
+					}
+					if !a.libProfiles.InLibrary(ctx, showTitle, lib.ID) {
+						continue
+					}
 				}
-				showTitle = t
-			}
-			if !a.libProfiles.InLibrary(ctx, showTitle, s.id) {
-				continue
+				applies = append(applies, set)
 			}
 		}
-		applies = append(applies, s.filter)
-	}
-	if len(applies) == 0 {
-		return nil
-	}
-	return func(number int, title string) bool {
-		for _, f := range applies {
-			if f.SeasonHidden(number, title) {
+		showSpecials := false
+		for _, set := range applies {
+			hidden, matched := set.filter.SeasonDecision(number, name)
+			if hidden {
 				return true
 			}
+			showSpecials = showSpecials || matched || set.lib.ShowSpecials
 		}
-		return false
+		return special && !showSpecials
 	}
 }
 
 // withoutHiddenSeasons drops seasons, and episodes of seasons, that a library
 // season rule hides. Other titles pass through.
 func (a *App) withoutHiddenSeasons(ctx context.Context, items []core.Title) []core.Title {
-	if len(items) == 0 || len(a.seasonRuleSets(ctx)) == 0 {
+	if len(items) == 0 {
 		return items
 	}
-	hiders := map[core.RatingKey]func(int, string) bool{}
-	out := items[:0:0]
-	for _, it := range items {
-		var show core.RatingKey
-		var number int
-		var name string
-		switch it.Type {
-		case core.TypeSeason:
-			show, number, name = it.ShowKey, it.Season, it.Title
-			if show == 0 {
-				show = it.ParentKey
+	var sets []seasonRuleSet
+	var initialized bool
+	var hiders map[core.RatingKey]func(int, string, bool) bool
+	out := items
+	for i, item := range items {
+		if item.Type != core.TypeSeason && item.Type != core.TypeEpisode {
+			if len(out) != len(items) {
+				out = append(out, item)
 			}
-		case core.TypeEpisode:
-			show, number, name = it.ShowKey, it.Season, it.SeasonTitle
-		default:
-			out = append(out, it)
 			continue
 		}
-		hide, seen := hiders[show]
-		if !seen {
-			hide = a.seasonHider(ctx, show)
+		if item.Key.IsPluginKey() || item.Key.IsLocalPersonalKey() {
+			if len(out) != len(items) {
+				out = append(out, item)
+			}
+			continue
+		}
+		if !initialized {
+			sets = a.seasonRuleSets(ctx)
+			if len(sets) == 0 {
+				return items
+			}
+			initialized = true
+		}
+		show, name := item.ShowKey, item.SeasonTitle
+		if item.Type == core.TypeSeason {
+			name = item.Title
+			if show == 0 {
+				show = item.ParentKey
+			}
+		}
+		key := item.Key
+		if show == 0 && (key.Kind() == core.KindEpisode || key.Kind() == core.KindSeason) {
+			show = core.ShowKey(key.TMDB())
+		}
+		hide := hiders[show]
+		if hide == nil {
+			if hiders == nil {
+				hiders = make(map[core.RatingKey]func(int, string, bool) bool)
+			}
+			hide = a.seasonHider(ctx, sets, show)
 			hiders[show] = hide
 		}
-		if hide != nil && hide(number, defaultSeasonName(number, name)) {
-			continue
+		canonicalSpecial := key.Kind() == core.KindEpisode && key.Season() == 0
+		if show != 0 && hide(item.Season, name, canonicalSpecial) {
+			if len(out) == len(items) {
+				out = append(items[:0:0], items[:i]...)
+			}
+		} else if len(out) != len(items) {
+			out = append(out, item)
 		}
-		out = append(out, it)
 	}
 	return out
 }

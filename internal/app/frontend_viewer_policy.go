@@ -51,6 +51,10 @@ func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User,
 	return s.app.safety.Allowed(u, t)
 }
 
+func (s surfaceViewerPolicy) FilterListed(ctx context.Context, titles []core.Title) []core.Title {
+	return s.app.withoutHiddenSeasons(ctx, titles)
+}
+
 func (s surfaceViewerPolicy) DiscoveryAllowed(u *core.User, t *core.Title) bool {
 	if s.app == nil || s.app.safety == nil {
 		return t != nil && !t.Adult

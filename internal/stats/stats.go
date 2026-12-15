@@ -624,7 +624,7 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		`timeline=CASE WHEN excluded.ended<>0 OR excluded.pictured=0 THEN 0 ELSE stats_plays.timeline END,`+
 		`completed=CASE WHEN excluded.completed>stats_plays.completed THEN excluded.completed ELSE stats_plays.completed END,`+
 		`duration_ms=CASE WHEN excluded.duration_ms>stats_plays.duration_ms THEN excluded.duration_ms ELSE stats_plays.duration_ms END,`+
-		`failovers=excluded.failovers,error=CASE WHEN excluded.error<>'' OR (stats_plays.start_failed=1 AND excluded.pictured=1 AND excluded.start_failed=0) THEN excluded.error ELSE stats_plays.error END,node_id=excluded.node_id,`+
+		`failovers=excluded.failovers,error=CASE WHEN excluded.error<>'' OR (stats_plays.start_failed=1 AND (excluded.watched_ms>0 OR excluded.completed=1) AND excluded.start_failed=0) THEN excluded.error ELSE stats_plays.error END,node_id=excluded.node_id,`+
 		// The viewing (viewing.go) holds the row's experience totals.
 		`measured=excluded.measured,played=excluded.played,pictured=excluded.pictured,ttff_ms=excluded.ttff_ms,start_failed=excluded.start_failed,`+
 		`buffer_events=excluded.buffer_events,buffer_ms=excluded.buffer_ms,down_failovers=excluded.down_failovers,`+
@@ -646,7 +646,7 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		`live_source_name=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_source_name ELSE excluded.live_source_name END,`+
 		`live_login_label=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_label ELSE excluded.live_login_label END,`+
 		`live_login_number=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_number ELSE excluded.live_login_number END,`+
-		`attempt_outcome=CASE WHEN excluded.error='' AND stats_plays.error<>'' AND NOT (stats_plays.start_failed=1 AND excluded.pictured=1 AND excluded.start_failed=0) THEN stats_plays.attempt_outcome WHEN excluded.error=stats_plays.error AND excluded.error<>'' AND ?=1 THEN stats_plays.attempt_outcome ELSE excluded.attempt_outcome END,`+
+		`attempt_outcome=CASE WHEN excluded.error='' AND stats_plays.error<>'' AND NOT (stats_plays.start_failed=1 AND (excluded.watched_ms>0 OR excluded.completed=1) AND excluded.start_failed=0) THEN stats_plays.attempt_outcome WHEN excluded.error=stats_plays.error AND excluded.error<>'' AND ?=1 THEN stats_plays.attempt_outcome ELSE excluded.attempt_outcome END,`+
 		`transcode_node_id=CASE WHEN excluded.transcode_node_id<>'' THEN excluded.transcode_node_id ELSE stats_plays.transcode_node_id END,`+
 		`screen_width=excluded.screen_width,screen_height=excluded.screen_height,chapter_count=excluded.chapter_count`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device, string(p.Decision), start.Unix(), now.Unix(), end, p.BytesServed, watchedMS, store.BoolInt(r.completed), p.Info.Duration.Milliseconds(), p.Failovers, problem, s.opts.NodeID,
@@ -961,7 +961,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 }
 
 // History includes delivered plays, failed starts, and terminal refusals.
-const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyIndexedFailure + ` OR error<>''))`
+const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>''))`
 const historyRefused = `(attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')`
 const firstHistoryYear = 2000
 

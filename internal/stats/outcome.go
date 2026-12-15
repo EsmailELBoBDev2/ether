@@ -20,11 +20,9 @@ const (
 	// a failed start even when the client supplied no explicit refusal.
 	experienceFailedStart = "(" + failedStart + " OR (ended<>0 AND measured=1 AND played=1 AND pictured=0 AND NOT " + adapterDelivery + "))"
 
-	// Keep the existing History index predicate stable for databases that
-	// already have the partial indexes. A pictured row qualifies by delivery.
-	historyNoProgress     = "(ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT " + adapterDelivery + ")"
-	historyIndexedFailure = "(" + failedStart + " OR " + historyNoProgress + ")"
-	historyFailedStart    = "(" + failedStart + " OR (pictured=0 AND " + historyNoProgress + "))"
+	// The first picture can arrive before a title stalls. History still
+	// counts a measured title that ends without advancing as a failed start.
+	historyFailedStart = "(" + failedStart + " OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT " + adapterDelivery + "))"
 )
 
 // Match the audio-specific copy rule first. Legacy copy rows have no

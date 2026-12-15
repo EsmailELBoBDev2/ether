@@ -223,17 +223,23 @@ func (v *viewing) totals() viewingPart {
 	return t
 }
 
-func (v *viewing) startedPlayback() bool {
-	return v.start.pictured || v.latest.watchedMS > 0
+func (v *viewing) advancedPlayback() bool {
+	return v.latest.watchedMS > 0 || v.latest.completed
+}
+
+func sessionAdvancedPlayback(p core.PlaySession) bool {
+	// Watched accumulates verified playhead motion. PlayedTo can also
+	// establish completion, but a resume offset alone is not motion.
+	return p.Watched > 0 || vodCompleted(p)
 }
 
 func sessionStartedPlayback(p core.PlaySession) bool {
-	return p.Watched > 0 || (p.Experience != nil && p.Experience.Pictured)
+	return sessionAdvancedPlayback(p) || (p.Experience != nil && p.Experience.Pictured)
 }
 
 func failedBeforePlayback(p core.PlaySession, ended bool, problem string) bool {
 	e := p.Experience
-	return !sessionStartedPlayback(p) &&
+	return !sessionAdvancedPlayback(p) &&
 		(problem != "" || (e != nil && e.StartFailure != "") || p.AttemptOutcome.State == core.AttemptFailed ||
 			(ended && p.PlaybackInfoRead && p.BytesServed == 0))
 }
@@ -242,7 +248,7 @@ func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, 
 	if cur == nil || begin.Before(cur.started.Add(-viewingWindow)) || begin.After(cur.last.Add(viewingWindow)) {
 		return false
 	}
-	if cur.startedPlayback() && failedBeforePlayback(p, ended, problem) {
+	if cur.advancedPlayback() && failedBeforePlayback(p, ended, problem) {
 		return false
 	}
 	return burst == nil || !cur.started.Before(burst.started) || begin.Before(burst.started)
@@ -365,7 +371,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		if refusal {
 			// A session failure and an admission refusal can describe the
 			// same failed start. Enrich that row if playback never began.
-			if cur != nil && cur.latest.measure.startFailed == 1 && !cur.startedPlayback() &&
+			if cur != nil && cur.latest.measure.startFailed == 1 && !cur.start.pictured && !cur.advancedPlayback() &&
 				!at.Before(cur.started) && !begin.After(cur.last.Add(refusalWindow)) {
 				if !cur.start.noteFailure(problem, p.AttemptOutcome) {
 					return playSnapshot{}, cur.row, nil, false
@@ -379,7 +385,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 			if burst != nil && p.ID != burst.row && at.Before(burst.started) {
 				return attemptSnapshot(p, at, problem), p.ID, nil, true
 			}
-			restarted := burst != nil && cur != nil && cur.startedPlayback() &&
+			restarted := burst != nil && cur != nil && cur.advancedPlayback() &&
 				cur.started.After(burst.started) && !begin.Before(cur.started)
 			if burst == nil || (p.ID != burst.row && (restarted || !at.Before(burst.started.Add(refusalWindow)))) {
 				vs.evict()
@@ -393,7 +399,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 		if continuesViewing(cur, burst, p, begin, ended, problem) {
 			if !ended && !sessionStartedPlayback(p) && !failedBeforePlayback(p, ended, problem) &&
-				(cur.startedPlayback() || p.BytesServed == 0) {
+				(cur.advancedPlayback() || p.BytesServed == 0) {
 				// Wait to alias a new open until it delivers or stops. A
 				// startup error on that open needs its own row and timeline.
 				return playSnapshot{}, "", nil, false
@@ -447,7 +453,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	// Measured progress also proves delivery when the snapshot missed the
 	// first picture signal. Leave the first-picture timestamp unset.
 	v.start.pictured = v.start.pictured || p.Watched > 0
-	if v.startedPlayback() && failedBeforePlayback(p, ended, problem) {
+	if v.advancedPlayback() && !sessionStartedPlayback(p) && failedBeforePlayback(p, ended, problem) {
 		// A startup error from an already bound session is stale once
 		// delivery is known. An error with delivery evidence can still
 		// describe a genuine interruption during playback.
@@ -459,7 +465,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 	}
 	v.start.observe(p.Experience, p.AttemptOutcome)
-	if problem != "" && !v.startedPlayback() {
+	if problem != "" && !v.advancedPlayback() && !sessionAdvancedPlayback(p) {
 		v.start.noteFailure(problem, p.AttemptOutcome)
 	}
 	if ended {
@@ -481,7 +487,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	}
 	t := v.totals()
 	adapterDelivered := t.bytes > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:")
-	if !adapterDelivered && !v.written && !v.problem && v.start.failure == "" && !v.watched && !v.startedPlayback() && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
+	if !adapterDelivered && !v.written && !v.problem && v.start.failure == "" && !v.watched && !v.start.pictured && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
 		return playSnapshot{}, v.row, nil, false
@@ -524,10 +530,20 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		r.measure.startFailed = 1
 	}
 	r.problem = clampTimelineText(r.measure.startFailure)
+	advanced := r.watchedMS > 0 || r.completed
 	if r.measure.pictured == 1 {
 		r.problem = problem
+		if r.ended && r.measure.played != 0 && !isLive && row.Origin != "Catch-up" && !adapterDelivered && !advanced {
+			// The first picture did not turn into playback. Keep the
+			// original stall cause, including a cause from an earlier open.
+			r.problem = cmp.Or(r.problem, v.start.failure)
+			if r.problem != "" {
+				r.measure.startFailed = 1
+				row.AttemptOutcome = v.start.failureOutcome
+			}
+		}
 	}
-	if r.problem == "" && !(v.latest.measure.startFailed == 1 && r.measure.pictured == 1) {
+	if r.problem == "" && !(v.latest.measure.startFailed == 1 && advanced) {
 		r.problem = v.latest.problem
 	}
 	if r.delivery == nil && r.measure.startFailed == 0 && !isLive && row.Key.Valid() && t.bytes >= viewingMinBytes &&

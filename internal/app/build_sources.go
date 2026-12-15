@@ -232,6 +232,12 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	animeIDs := resolver.AnimeIDs(animeMap)
 	if a.catalog != nil {
 		a.catalog.SetAnimeTitleIDs(animeMap.TitleIDsCached)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			animeMap.WarmTitleCache()
+		}()
+		a.closers = append(a.closers, func() { <-done })
 	}
 	releaseTitleIDs := a.releaseTitleIDs
 	verifyTitleIDs := a.verifyTitleIDs

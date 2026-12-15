@@ -22,7 +22,11 @@ type TitleRankPolicy struct {
 
 func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration string) (string, []any) {
 	viewer := p.Viewer
-	genreList := projectedTextValues(d, projectedGenreFields(p.Decl))
+	extraGenres := extraTitleGenreFields(p.Decl)
+	genreList := "SELECT g.genre AS value FROM plugin_title_genres g WHERE g.item_ref=i.item_ref"
+	if len(extraGenres) > 0 {
+		genreList += " UNION ALL " + projectedTextValues(d, extraGenres)
+	}
 	fields := libraryfilter.PluginTitleProjection{
 		Key: key,
 		Numbers: map[string]string{
@@ -51,9 +55,8 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		args = append(args, string(keys))
 	}
 	if len(viewer.BlockedGenres) > 0 {
-		genres := foldProjectionValues(viewer.BlockedGenres)
-		match, bind := store.FoldInSQL(d, "genre.value", genres)
-		common = append(common, "NOT EXISTS (SELECT 1 FROM ("+genreList+") genre WHERE "+match+")")
+		match, bind := titleGenrePredicate(d, extraGenres, viewer.BlockedGenres)
+		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode} {

@@ -42,8 +42,8 @@ func pluginTitleRequestPredicate(d store.Dialect, q BrowseQuery, decl plugins.Me
 		}
 	}
 	if len(f.Genres) > 0 {
-		match, bind := store.FoldInSQL(d, "g.value", foldProjectionValues(f.Genres))
-		add("EXISTS (SELECT 1 FROM ("+projectedTextValues(d, projectedGenreFields(decl))+") g WHERE "+match+")", bind...)
+		match, bind := titleGenrePredicate(d, extraTitleGenreFields(decl), f.Genres)
+		add(match, bind...)
 	}
 	if f.Studio != "" || len(f.StudioNames) > 0 {
 		names := f.StudioNames

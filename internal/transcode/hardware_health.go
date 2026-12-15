@@ -62,11 +62,44 @@ func (m *Manager) notifyChange() {
 	}
 }
 
-// WorkingHardwareEncoder reports whether this manager currently has at least
-// one detected, usable hardware video encoder that is not failed or cooling
-// down. The verdict is based on detected working hardware regardless of whether
-// hwAccel is set to "auto" or an explicit accelerator name.
-func (m *Manager) WorkingHardwareEncoder() bool {
+func (m *Manager) stopCooldownTimerLocked() {
+	if m.hwCooldownTimer != nil {
+		m.hwCooldownTimer.Stop()
+		m.hwCooldownTimer = nil
+	}
+}
+
+func (m *Manager) scheduleCooldownTimerLocked(now time.Time) {
+	m.stopCooldownTimerLocked()
+	if m.closed || m.hwLastWorking || len(m.hwFailed) == 0 {
+		return
+	}
+	var earliest time.Time
+	for _, until := range m.hwFailed {
+		if !now.Before(until) {
+			continue
+		}
+		if earliest.IsZero() || until.Before(earliest) {
+			earliest = until
+		}
+	}
+	if earliest.IsZero() {
+		return
+	}
+	delay := earliest.Sub(now)
+	if delay <= 0 {
+		return
+	}
+	m.hwCooldownTimer = time.AfterFunc(delay, func() {
+		// Re-check WorkingHardwareEncoder so expiry updates hwLastWorking and
+		// fires onChange hooks, allowing the node to rejoin the pool automatically.
+		m.WorkingHardwareEncoder()
+	})
+}
+
+// workingHardwareEncoder evaluates current hardware encoder usability without
+// mutating tracked health state or invoking onChange callbacks.
+func (m *Manager) workingHardwareEncoder() bool {
 	if m == nil {
 		return false
 	}
@@ -101,16 +134,48 @@ func (m *Manager) WorkingHardwareEncoder() bool {
 	return false
 }
 
-func (m *Manager) syncHardwareHealth() bool {
+// refreshHardwareHealth updates tracked hardware health state (pruning expired
+// cooldown entries and arming/disarming the cooldown expiry timer) and reports
+// the current health verdict plus whether it changed since the last observation.
+func (m *Manager) refreshHardwareHealth() (working bool, changed bool) {
+	if m == nil {
+		return false, false
+	}
+	now := m.now()
+	next := m.workingHardwareEncoder()
+	m.mu.Lock()
+	for route, until := range m.hwFailed {
+		if !now.Before(until) {
+			delete(m.hwFailed, route)
+		}
+	}
+	changed = !m.closed && m.hwWorkingKnown && m.hwLastWorking != next
+	m.hwLastWorking = next
+	m.hwWorkingKnown = true
+	m.scheduleCooldownTimerLocked(now)
+	m.mu.Unlock()
+	return next, changed
+}
+
+// WorkingHardwareEncoder reports whether this manager currently has at least
+// one detected, usable hardware video encoder that is not failed or cooling
+// down. The verdict is based on detected working hardware regardless of whether
+// hwAccel is set to "auto" or an explicit accelerator name. If a previously
+// recorded cooldown has lapsed, tracked health is refreshed and onChange hooks
+// are notified so the node can rejoin the accepting pool automatically.
+func (m *Manager) WorkingHardwareEncoder() bool {
 	if m == nil {
 		return false
 	}
-	next := m.WorkingHardwareEncoder()
-	m.mu.Lock()
-	changed := m.hwWorkingKnown && m.hwLastWorking != next
-	m.hwLastWorking = next
-	m.hwWorkingKnown = true
-	m.mu.Unlock()
+	working, changed := m.refreshHardwareHealth()
+	if changed {
+		m.notifyChange()
+	}
+	return working
+}
+
+func (m *Manager) syncHardwareHealth() bool {
+	_, changed := m.refreshHardwareHealth()
 	return changed
 }
 
@@ -118,7 +183,7 @@ func (m *Manager) recordHardwareFailure(hw core.HWAccel) bool {
 	if m == nil || hw.Name == "" || hw.Name == AccelNone {
 		return false
 	}
-	prev := m.WorkingHardwareEncoder()
+	prev := m.workingHardwareEncoder()
 	until := m.now().Add(hardwareHealthCooldown)
 	m.mu.Lock()
 	if m.hwFailed == nil {
@@ -126,13 +191,8 @@ func (m *Manager) recordHardwareFailure(hw core.HWAccel) bool {
 	}
 	m.hwFailed[routeFor(hw)] = until
 	m.mu.Unlock()
-	next := m.WorkingHardwareEncoder()
-	m.mu.Lock()
-	changed := (prev != next) || (m.hwWorkingKnown && m.hwLastWorking != next)
-	m.hwLastWorking = next
-	m.hwWorkingKnown = true
-	m.mu.Unlock()
-	return changed
+	next, trackedChanged := m.refreshHardwareHealth()
+	return (prev != next) || trackedChanged
 }
 
 // RecordHardwareFailure marks hw unhealthy for the hardware health cooldown
@@ -147,17 +207,12 @@ func (m *Manager) recordHardwareSuccess(hw core.HWAccel) bool {
 	if m == nil || hw.Name == "" || hw.Name == AccelNone {
 		return false
 	}
-	prev := m.WorkingHardwareEncoder()
+	prev := m.workingHardwareEncoder()
 	m.mu.Lock()
 	delete(m.hwFailed, routeFor(hw))
 	m.mu.Unlock()
-	next := m.WorkingHardwareEncoder()
-	m.mu.Lock()
-	changed := (prev != next) || (m.hwWorkingKnown && m.hwLastWorking != next)
-	m.hwLastWorking = next
-	m.hwWorkingKnown = true
-	m.mu.Unlock()
-	return changed
+	next, trackedChanged := m.refreshHardwareHealth()
+	return (prev != next) || trackedChanged
 }
 
 // RecordHardwareSuccess clears any recorded failure for hw and triggers

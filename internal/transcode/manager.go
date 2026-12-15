@@ -292,28 +292,29 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
-	replayOpenings replayOpenings
-	openingSpeeds  openingSpeeds
-	encodeSpeedsMu sync.Mutex
-	encodeSpeeds   *lru.Cache[encodeSpeedKey, encodeSpeedSample]
-	state          atomic.Pointer[hardwareState]
-	detecting      atomic.Bool
-	hwDetect       *hwDetectWorker
-	retired        []*hardwareState
-	textCues       textCueStore
-	slotChanged    chan struct{}
-	slotViewers    list.List
-	slotHolders    []*transcodeSlot
-	onSlotChange   []func()
-	onChangeHooks  []func()
-	hwGate         *hardwareCapacity
-	hwFailed       map[hardwareRoute]time.Time
-	hwLastWorking  bool
-	hwWorkingKnown bool
-	subtitleMu     sync.Mutex
-	continuousWG   sync.WaitGroup
-	slateMu        sync.Mutex
-	subtitles      subtitleCache
+	replayOpenings  replayOpenings
+	openingSpeeds   openingSpeeds
+	encodeSpeedsMu  sync.Mutex
+	encodeSpeeds    *lru.Cache[encodeSpeedKey, encodeSpeedSample]
+	state           atomic.Pointer[hardwareState]
+	detecting       atomic.Bool
+	hwDetect        *hwDetectWorker
+	retired         []*hardwareState
+	textCues        textCueStore
+	slotChanged     chan struct{}
+	slotViewers     list.List
+	slotHolders     []*transcodeSlot
+	onSlotChange    []func()
+	onChangeHooks   []func()
+	hwGate          *hardwareCapacity
+	hwFailed        map[hardwareRoute]time.Time
+	hwLastWorking   bool
+	hwWorkingKnown  bool
+	hwCooldownTimer *time.Timer
+	subtitleMu      sync.Mutex
+	continuousWG    sync.WaitGroup
+	slateMu         sync.Mutex
+	subtitles       subtitleCache
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh    chan struct{}
 	pgsIndexes         pgsIndexCache
@@ -739,6 +740,7 @@ func (m *Manager) HardwareDevices() []core.HWAccel {
 // detection when HWAccel, VAAPIDevice, FFmpegPath, or FFprobePath change.
 // Running sessions keep the encoder state they started with.
 func (m *Manager) UpdateConfig(cfg config.Transcode) {
+	prevWorking := m.workingHardwareEncoder()
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.mu.Lock()
 	previous := m.cfg.RTXVideo
@@ -752,8 +754,8 @@ func (m *Manager) UpdateConfig(cfg config.Transcode) {
 		scheduled = m.scheduleHWDetectLocked(false)
 	}
 	m.mu.Unlock()
-	healthChanged := m.syncHardwareHealth()
-	if scheduled || healthChanged {
+	afterWorking, healthChanged := m.refreshHardwareHealth()
+	if scheduled || healthChanged || prevWorking != afterWorking {
 		m.notifyChange()
 	}
 }
@@ -2218,6 +2220,7 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	if !m.closed {
 		m.closed = true
+		m.stopCooldownTimerLocked()
 		if m.rtxSetup != nil {
 			m.rtxSetup.cancel()
 		}

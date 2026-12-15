@@ -59,14 +59,18 @@ func TestWorkingHardwareEncoderAndAutoDrop(t *testing.T) {
 		t.Fatalf("onChange calls after recovery = %d, want 2", got)
 	}
 
-	// Cooldown expiry restores WorkingHardwareEncoder automatically.
+	// Cooldown expiry restores WorkingHardwareEncoder automatically and fires onChange.
 	m.RecordHardwareFailure(hw)
 	if m.WorkingHardwareEncoder() {
 		t.Fatal("WorkingHardwareEncoder() = true immediately after failure, want false")
 	}
+	beforeCooldownExpiry := onChangeCalls.Load()
 	clockMu.Store(now.Add(hardwareHealthCooldown + time.Second).UnixNano())
 	if !m.WorkingHardwareEncoder() {
 		t.Fatal("WorkingHardwareEncoder() = false after cooldown elapsed, want true")
+	}
+	if onChangeCalls.Load() == beforeCooldownExpiry {
+		t.Fatal("expected onChange when hardware failure cooldown lapsed")
 	}
 
 	// videoTranscoding == "off" disables WorkingHardwareEncoder.

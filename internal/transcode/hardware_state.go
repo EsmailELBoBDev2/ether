@@ -227,6 +227,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			if next.detectErr == "" {
 				m.graphErr = ""
 				clear(m.hwFailed)
+				m.stopCooldownTimerLocked()
 			}
 			if old != nil && old != emptyHardwareState && old != next {
 				if m.sessionsIdleLocked() {

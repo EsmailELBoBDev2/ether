@@ -1145,7 +1145,7 @@ func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, de
 		if exists {
 			res, err = db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND (user_id=0 OR EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1))`, string(data), user, old, user)
 		} else {
-			res, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user, user)
+			res, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE CAST(? AS BIGINT)=0 OR EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user, user)
 		}
 		if err != nil {
 			return Rules{}, err

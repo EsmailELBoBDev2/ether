@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -89,20 +90,27 @@ func (s *Service) projectedCountKey(ctx context.Context, v *core.User, lib core.
 	return fmt.Sprintf("%d:%d:%d:%d:%s:%s:%v:%s", lib.ID, v.ID, data, rules, policy, v.MaxContentRating, hidden, shape)
 }
 
+// Service snapshots share the cache and its lock.
+type pluginCountCache struct {
+	mu      sync.Mutex
+	totals  map[string]int
+	pending map[string]chan struct{}
+}
+
 // projectedCount shares a cold count between concurrent requests for the
 // same visibility and catalogue snapshot identity.
-func (s *Service) projectedCount(ctx context.Context, key string) (int, bool, func(int, bool), error) {
-	if key == "" {
+func (c *pluginCountCache) projectedCount(ctx context.Context, key string) (int, bool, func(int, bool), error) {
+	if c == nil || key == "" {
 		return 0, false, nil, nil
 	}
 	for {
-		s.pluginCountMu.Lock()
-		if total, ok := s.pluginCounts[key]; ok {
-			s.pluginCountMu.Unlock()
+		c.mu.Lock()
+		if total, ok := c.totals[key]; ok {
+			c.mu.Unlock()
 			return total, true, nil, nil
 		}
-		if pending := s.pluginCounting[key]; pending != nil {
-			s.pluginCountMu.Unlock()
+		if pending := c.pending[key]; pending != nil {
+			c.mu.Unlock()
 			select {
 			case <-pending:
 				continue
@@ -111,24 +119,24 @@ func (s *Service) projectedCount(ctx context.Context, key string) (int, bool, fu
 			}
 		}
 		pending := make(chan struct{})
-		if s.pluginCounting == nil {
-			s.pluginCounting = make(map[string]chan struct{})
+		if c.pending == nil {
+			c.pending = make(map[string]chan struct{})
 		}
-		s.pluginCounting[key] = pending
-		s.pluginCountMu.Unlock()
+		c.pending[key] = pending
+		c.mu.Unlock()
 		return 0, false, func(total int, exact bool) {
-			s.pluginCountMu.Lock()
-			defer s.pluginCountMu.Unlock()
+			c.mu.Lock()
+			defer c.mu.Unlock()
 			if exact {
-				if len(s.pluginCounts) >= 1024 {
-					clear(s.pluginCounts)
+				if len(c.totals) >= 1024 {
+					clear(c.totals)
 				}
-				if s.pluginCounts == nil {
-					s.pluginCounts = make(map[string]int)
+				if c.totals == nil {
+					c.totals = make(map[string]int)
 				}
-				s.pluginCounts[key] = total
+				c.totals[key] = total
 			}
-			delete(s.pluginCounting, key)
+			delete(c.pending, key)
 			close(pending)
 		}, nil
 	}

@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -298,14 +297,12 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	d              ServiceDeps
-	cursors        *episodeCursors
-	pluginCursors  *pluginCursorCache
-	pluginCountMu  sync.Mutex
-	pluginCounts   map[string]int
-	pluginCounting map[string]chan struct{}
-	searchGate     *descriptiveGate
-	imports        *importJobs
+	d             ServiceDeps
+	cursors       *episodeCursors
+	pluginCursors *pluginCursorCache
+	pluginCounts  *pluginCountCache
+	searchGate    *descriptiveGate
+	imports       *importJobs
 }
 
 func (s *Service) ensureSearchGate() *descriptiveGate {
@@ -339,7 +336,7 @@ func NewService(d ServiceDeps) (*Service, error) {
 		gate = newDescriptiveGate()
 		d.Search.gate = gate
 	}
-	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), searchGate: gate}, nil
+	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
 }
 
 func (s *Service) libraries() []Library {

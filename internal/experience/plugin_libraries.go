@@ -1645,7 +1645,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	// before adding items to the page or its count.
 	indexed := IndexedPluginLibraryBrowse(lib, q)
 	countKey := s.projectedCountKey(ctx, v, lib, q)
-	cachedTotal, countCached, finishCount, err := s.projectedCount(ctx, countKey)
+	cachedTotal, countCached, finishCount, err := s.pluginCounts.projectedCount(ctx, countKey)
 	if err != nil {
 		return core.Page{}, err
 	}

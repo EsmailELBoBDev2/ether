@@ -96,7 +96,7 @@ func newGateService(t *testing.T, f *levelFake) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Service{pluginCursors: newPluginCursorCache()}
+	s := &Service{pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}}
 	s.d.PluginLibraries = f
 	s.d.Visibility.Policy = catalogueLikePolicy{hide}
 	s.d.ViewerRules = func(*core.User) (int64, bool) { return 1, !hide.Passive() } // judged, as on the live server

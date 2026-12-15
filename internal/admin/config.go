@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
 )
@@ -55,7 +56,28 @@ func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		response["environmentLocks"] = h.configEnvironmentLocks()
 		response["sourcesFile"] = cfg.SourceFileLocks()
 	}
+	if slices.Contains(include, "defaults") {
+		dataDir := filepath.Dir(h.deps.Config.Path())
+		response["defaults"] = effectiveRedacted(configComparisonDefaults(dataDir, cfg))
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func configComparisonDefaults(dataDir string, cfg config.Config) config.Config {
+	defaults := config.Defaults(dataDir)
+	// Ether assigns these identities when creating the config.
+	defaults.Server.MachineIdentifier = cfg.Server.MachineIdentifier
+	defaults.Plex.ClientIdentifier = cfg.Plex.ClientIdentifier
+	// The registrar saves Ether's managed paths in the same fields used for
+	// custom certificates. Both empty and managed paths are defaults.
+	certFile, keyFile := plextv.ManagedCertFiles(dataDir)
+	if filepath.Clean(cfg.Plex.CertFile) == certFile {
+		defaults.Plex.CertFile = cfg.Plex.CertFile
+	}
+	if filepath.Clean(cfg.Plex.KeyFile) == keyFile {
+		defaults.Plex.KeyFile = cfg.Plex.KeyFile
+	}
+	return defaults
 }
 
 // configEnvironmentLocks names deployment inputs without returning their

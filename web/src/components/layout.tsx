@@ -228,48 +228,40 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
   const buttonClass =
     "inline-flex min-h-10 items-center rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0";
   return (
-    <div className={cn("shrink-0 bg-bg-subtle", inline ? "rounded-md" : "border-b border-border")}>
-      <div
-        className={cn(
-          inline ? "px-3" : pageGutters,
-          "flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm",
-        )}
+    <div
+      role="group"
+      aria-label={t("Settings")}
+      className={cn(
+        !inline && pageGutters,
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm",
+      )}
+    >
+      <button
+        type="button"
+        className={buttonClass}
+        onClick={() => {
+          if (everything) {
+            setShowAll(false);
+            setPageExpanded(pathname, false);
+          } else {
+            setPageExpanded(pathname, true);
+          }
+        }}
       >
-        <span role="status" aria-label={t("Settings")} className="text-fg">
-          {everything
-            ? t("Showing every setting on this page.")
-            : tn(
-                hiddenCount,
-                "Showing the essentials. {count} more setting on this page.",
-                "Showing the essentials. {count} more settings on this page.",
-              )}
-        </span>
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={() => {
-            if (everything) {
-              setShowAll(false);
-              setPageExpanded(pathname, false);
-            } else {
-              setPageExpanded(pathname, true);
-            }
-          }}
-        >
-          {everything ? t("Essentials only") : t("Show all")}
-        </button>
-        {everything ? (
-          <label className="flex min-h-10 items-center gap-2 text-fg-muted sm:min-h-0">
-            <input
-              type="checkbox"
-              className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              checked={view.showAll}
-              onChange={(e) => setShowAll(e.currentTarget.checked)}
-            />
-            {t("Always show every setting")}
-          </label>
-        ) : null}
-      </div>
+        {everything ? t("Essentials only") : t("Show all")}
+        {!everything ? <span aria-hidden="true"> ({hiddenCount})</span> : null}
+      </button>
+      {everything ? (
+        <label className="flex min-h-10 items-center gap-2 text-fg-muted sm:min-h-0">
+          <input
+            type="checkbox"
+            className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            checked={view.showAll}
+            onChange={(e) => setShowAll(e.currentTarget.checked)}
+          />
+          {t("Always show every setting")}
+        </label>
+      ) : null}
     </div>
   );
 }

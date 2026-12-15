@@ -16,6 +16,8 @@ type CapabilityRequest struct {
 	Profile      caps.DeviceProfile
 	ProtocolInfo []string
 	UserAgent    string
+	// Playback dimensions are logged separately from persistent decoder capabilities.
+	RequestedMaxWidth, RequestedMaxHeight int
 }
 
 // CapabilityResult pairs client playback capabilities with the selected owner

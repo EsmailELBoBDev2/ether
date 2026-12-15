@@ -402,7 +402,13 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version}, Profile: body.DeviceProfile, UserAgent: r.UserAgent()})
+	width, height := caps.VideoSizeLimits(r.URL.Query())
+	width = caps.TighterVideoSize(caps.TighterVideoSize(width, body.MaxWidth), body.DeviceProfile.MaxWidth)
+	height = caps.TighterVideoSize(caps.TighterVideoSize(height, body.MaxHeight), body.DeviceProfile.MaxHeight)
+	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{
+		Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version},
+		Profile: body.DeviceProfile, UserAgent: r.UserAgent(), RequestedMaxWidth: width, RequestedMaxHeight: height,
+	})
 	if err != nil {
 		recordFailure(err)
 		http.Error(w, "Unavailable", 503)
@@ -555,16 +561,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	opts.QualityPinned = body.ExplicitMaxBitrate
-	if infuseCapped {
-		width, height := caps.VideoSizeLimits(r.URL.Query())
-		opts.MaxWidth = caps.TighterVideoSize(body.MaxWidth, width)
-		opts.MaxHeight = caps.TighterVideoSize(body.MaxHeight, height)
-		if opts.MaxWidth == 0 && opts.MaxHeight == 0 && body.DeviceProfile.MaxStreamingBitrate == 6_000_000 {
-			// Infuse 8.5.12's reported 6 Mbps, 1080p preset can send only
-			// the bitrate. Preserve the preset's frame size in that case.
-			opts.MaxWidth, opts.MaxHeight = 1920, 1080
-		}
+	if channel == "" && !mbDeclaredNonVideo(playbackItem) {
+		opts.MaxWidth, opts.MaxHeight = width, height
 		opts.AllowStreamSizeLimit = true
+	}
+	if infuseCapped {
+		if opts.MaxWidth == 0 && opts.MaxHeight == 0 {
+			opts.MaxWidth, opts.MaxHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
+		}
 		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
 		opts.QualityPinned = true
 		// Request a segmented delivery path. DirectStream here permits video
@@ -777,7 +781,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// one can use the generic static endpoint; Roku must follow the broker
 	// decision instead of being told to direct-play an incompatible source.
 	staticClient := !infuseCapped && jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
-	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client)
+	// A static file cannot satisfy a request that the planner needs to scale.
+	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client) &&
+		((opts.MaxWidth == 0 && opts.MaxHeight == 0) || plan.Decision.VideoCopy)
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)

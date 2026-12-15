@@ -10,10 +10,17 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
-func setPlaybackDecisionReason(path object, decision frontend.Decision) {
+func setPlaybackDecisionReason(path object, decision frontend.Decision, language string) {
 	reason, code := decision.Reason, decision.ReasonCode
+	const hlsReason = "Ether chose HLS delivery"
+	if strings.Contains(reason, hlsReason) {
+		const message = "Ether chose how to stream this video"
+		label := rowtext.Template(message).Render(rowtext.Locale(language), message)
+		reason = strings.Replace(reason, hlsReason, label, 1)
+	}
 	if code == "" {
 		switch decision.Kind {
 		case frontend.DecisionDirectPlay:
@@ -103,7 +110,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		}
 		if master && path["id"] == s.plan["selectedPathId"] {
 			if d, ok := hs.(interface{ Decision() frontend.Decision }); ok {
-				setPlaybackDecisionReason(path, d.Decision())
+				setPlaybackDecisionReason(path, d.Decision(), s.accessDevice.Language)
 			}
 		}
 		if clock, ok := hs.(interface{ TimelineOrigin() time.Duration }); ok {

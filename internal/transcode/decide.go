@@ -985,7 +985,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if v == nil && a != nil {
 		var why []string
 		if !opts.DirectPlay {
-			why = append(why, "direct play not allowed by client")
+			why = append(why, directPlayDisabledReason(opts))
 		}
 		if !containerOK {
 			why = append(why, fmt.Sprintf("container %s not supported", info.Container))
@@ -1092,7 +1092,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, hdr10BaseWhy)
 	}
 	if !opts.DirectPlay {
-		why = append(why, "direct play not allowed by client")
+		why = append(why, directPlayDisabledReason(opts))
 	}
 	if !containerOK {
 		why = append(why, fmt.Sprintf("container %s not supported", info.Container))
@@ -1167,7 +1167,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if directOK {
 		return direct()
 	}
-	if !opts.DirectStream {
+	if !opts.DirectStream && !(opts.ServerHLS && caps.EffectiveAlwaysEncodeVideo()) {
 		why = append(why, "direct stream not allowed by client")
 	} else if v != nil && caps.EffectiveAlwaysEncodeVideo() {
 		why = append(why, "app compatibility override requires video encoding")
@@ -1320,6 +1320,13 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	return d
 }
 
+func directPlayDisabledReason(opts core.DecideOptions) string {
+	if opts.ServerHLS {
+		return "Ether chose HLS delivery"
+	}
+	return "direct play not allowed by client"
+}
+
 func channelLabel(a *core.StreamInfo) string {
 	if a.ChannelLayout != "" {
 		return a.ChannelLayout
@@ -1370,6 +1377,7 @@ func hdr10BaseReason(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideO
 	id := clientreg.Identity{Product: caps.Product, Platform: caps.Platform, Device: caps.Device, Version: caps.Version}
 	switch {
 	case caps.Protocol == "vela" && v.DolbyVisionProfile == 7 && caps.OwnerPlayback.DVProfiles && !slices.Contains(caps.DVProfiles, 7),
+		caps.Protocol == "vela" && !supportsDVStream(caps, v, opts.DirectPlay),
 		!supportsDVStream(caps, v, opts.DirectPlay) && (androidClient(caps) || len(caps.DVProfileVariants) > 0):
 		// Android may select an unsupported decoder (#328). A Vela
 		// declaration or owner profile list can also restrict intact playback.
@@ -1404,8 +1412,18 @@ func DirectPlayDolbyVisionRejection(v *core.StreamInfo, caps core.ClientCaps, op
 // base layer an HDR10 client can show unchanged. Profile 5 has no HDR10 base
 // and must not be stripped.
 func hasHDR10Base(v *core.StreamInfo, caps core.ClientCaps) bool {
-	if v == nil || v.Codec != "hevc" || !v.DolbyVision || !caps.HDR10 ||
-		core.DolbyVisionBaseRange(v) != rangeHDR10 || v.ColorTransfer != "smpte2084" {
+	if v == nil || v.Codec != "hevc" || !v.DolbyVision || !caps.HDR10 || core.DolbyVisionBaseRange(v) != rangeHDR10 {
+		return false
+	}
+	// The profile 8.1 compatibility ID identifies the HDR10 base even if
+	// the Vela source probe did not report a transfer characteristic.
+	if caps.Protocol == "vela" && v.DolbyVisionProfile == 8 && v.DolbyVisionCompatibilityID == 1 {
+		switch v.ColorTransfer {
+		case "", "unknown", "unspecified", "smpte2084":
+			return v.DolbyVisionELPresent == nil || !*v.DolbyVisionELPresent
+		}
+	}
+	if v.ColorTransfer != "smpte2084" {
 		return false
 	}
 	switch v.DolbyVisionProfile {

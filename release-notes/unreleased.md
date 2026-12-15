@@ -86,6 +86,7 @@
 - Vela can create and delete live recording rules, and shows when a title's details are still loading.
 - Switchable profiles show their photos in Vela, thanks to @caseyrichards for the request (#1442).
 - Paging past 10,000 titles keeps working instead of refusing the next page, thanks to @kesurof for the report (#1545).
+- HDR TVs that can't use Dolby Vision play the HDR10 layer of Dolby Vision 8.1 titles directly instead of a slow conversion, a 4K version Vela can play directly beats a software 4K HDR conversion, and Vela shows the real reason when Ether picks HLS.
 
 ## Plugins
 

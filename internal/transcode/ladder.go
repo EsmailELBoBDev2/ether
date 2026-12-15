@@ -460,6 +460,8 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 
 // AdaptiveOpeningRungs puts the variant to prime first in the capped ladder,
 // whose first entry is the highest negotiated variant.
+// When an encode is required, same-range HDR starts use a smaller rendition
+// to reduce startup work while keeping the negotiated picture format.
 // Media3 chose the higher-bitrate 720p when both 720p variants were available.
 func AdaptiveOpeningRungs(rungs []core.HLSRung) []core.HLSRung {
 	if len(rungs) < 2 {

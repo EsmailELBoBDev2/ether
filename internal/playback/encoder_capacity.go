@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // preferVideoCopy holds the primary while verifying compatible alternatives
@@ -57,9 +58,15 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	slot, _ := m.deps.Transcoder.(interface{ VideoEncoderBusy(string) bool })
 	encoderBusy := slot != nil && slot.VideoEncoderBusy(s.caps.MultiviewGroup)
 	v := info.Video()
-	avoidToneMapping := d.ToneMap && warmResolutionHeight(v.Width, v.Height) >= 2160
+	uhdSource := v != nil && core.ResolutionTier(v.Width, v.Height) == 2160
+	avoidToneMapping := d.ToneMap && uhdSource
+	// Even with free encoder slots, keeping HDR in a 4K encode can be
+	// too slow to start. Prefer a verified 4K copy over that work without
+	// depending on the hardware route the encoder eventually takes.
+	preferUHDHDRCopy := s.caps.Protocol == "vela" && uhdSource && !s.caps.EffectiveAlwaysEncodeVideo() &&
+		m.config().Resolver.PreferDirectVersions != "off" && transcode.HDROutput(info, d)
 	canUseEncoder := !videoOff && !encoderBusy
-	if (canUseEncoder && !avoidToneMapping) || (!canUseEncoder && !opts.DirectPlay && !opts.DirectStream) {
+	if (!opts.DirectPlay && !opts.DirectStream) || (canUseEncoder && !avoidToneMapping && !preferUHDHDRCopy) {
 		return nil
 	}
 	wanted, _ := m.wantedAudioLanguages(s, profile)
@@ -74,7 +81,8 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	keepPreferredAudio := !info.Estimated && preferredAudio(info)
 	compatible := func(info core.MediaInfo, res *core.Resolution) bool {
 		if v := info.Video(); v == nil || v.Codec == "" ||
-			profile.MinHeight > 0 && warmResolutionHeight(v.Width, v.Height) < profile.MinHeight {
+			profile.MinHeight > 0 && warmResolutionHeight(v.Width, v.Height) < profile.MinHeight ||
+			canUseEncoder && preferUHDHDRCopy && core.ResolutionTier(v.Width, v.Height) != 2160 {
 			return false
 		}
 		d := decide(info, res)

@@ -800,6 +800,10 @@ func (s *Session) finish(r *run) {
 			s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware device failed")
 		}
 		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
+			if errors.Is(retryErr, errCopyRecoveryHardware) {
+				s.failCopyRecoveryHardwareLocked(r, err, retryErr)
+				return
+			}
 			s.reportGraphLocked(retryErr)
 			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
 				s.failErr = retryErr
@@ -810,7 +814,11 @@ func (s *Session) finish(r *run) {
 	}
 	if r.decodeFallback != "" {
 		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, r.decodeFallback); retryErr != nil {
-			s.failErr = retryErr
+			if errors.Is(retryErr, errCopyRecoveryHardware) {
+				s.failCopyRecoveryHardwareLocked(r, err, retryErr)
+			} else {
+				s.failErr = retryErr
+			}
 		}
 		return
 	}
@@ -1111,12 +1119,14 @@ func (s *Session) finish(r *run) {
 		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
 		next := r.next()
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
-		if err := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); err != nil {
-			s.failErr = err
-			if errors.Is(err, errCopyRecoveryHardware) {
-				s.notifyInputFailureLocked(r)
-			} else if s.m.opts.hardwareOnly && errors.Is(err, errHardwareDevice) {
-				s.retireSessionAsync()
+		if retryErr := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); retryErr != nil {
+			if errors.Is(retryErr, errCopyRecoveryHardware) {
+				s.failCopyRecoveryHardwareLocked(r, err, retryErr)
+			} else {
+				s.failErr = retryErr
+				if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
+					s.retireSessionAsync()
+				}
 			}
 		}
 		return
@@ -1655,6 +1665,12 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 		s.notifyInputFailureLocked(r)
 	}
 	return true
+}
+
+func (s *Session) failCopyRecoveryHardwareLocked(r *run, runErr, retryErr error) {
+	s.restoreHeaderCopyDecisionLocked()
+	s.failErr = errors.Join(fmt.Errorf("ffmpeg: %w: %s", runErr, tail(r.stderr.String(), 300)), retryErr)
+	s.notifyInputFailureLocked(r)
 }
 
 // A failed encode has published no media. Route the next release using the

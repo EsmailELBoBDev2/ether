@@ -2932,7 +2932,7 @@ func (m *Manager) NoteEncoderInputFailure(sessionID, inputURL string, failure er
 	}
 	m.recordTimeline(s, TimelineEvent{
 		Kind: "error", Level: "warn", Failing: true,
-		Message: "Playback interrupted", Detail: OwnerError(failure),
+		Message: "Playback failed", Detail: OwnerError(failure),
 	})
 }
 

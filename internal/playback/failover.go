@@ -2245,6 +2245,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		points = indexPointsOf(mi.Keyframes)
 		pointsSource = mi.KeyframesSource
 	}
+	if fileRetry == 0 && len(points) == 0 && !mi.Estimated && mi.Duration > 0 {
+		if earlyPoints, earlySource := earlyWarmsFrom(ctx).indexPoints(res.Release.ID, src.Size(), src.Name()); len(earlyPoints) > 0 {
+			points = earlyPoints
+			pointsSource = earlySource
+		}
+	}
 	mi.Keyframes = keyframesOf(points)
 	if len(mi.Keyframes) > 0 {
 		mi.KeyframesSource = pointsSource

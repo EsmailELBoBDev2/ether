@@ -2597,6 +2597,28 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	// local store; the call finishes in the background, stores what it found
 	// and memoizes it, so asking again returns it at once.
 	if detached {
+		// A client that never re-asks a pending search (Jellyfin, Emby,
+		// Plex) waits for a fast plugin within the live-search budget; a
+		// newer keystroke or a cancelled request stops waiting at once.
+		if core.SearchWaitsForLive(ctx) {
+			wait := c.liveSearchTimeout
+			if dl, ok := ctx.Deadline(); ok {
+				wait = min(wait, time.Until(dl))
+			}
+			if wait > 0 {
+				t := time.NewTimer(wait)
+				select {
+				case <-call.done:
+					t.Stop()
+					return currentRefs(call.refs)
+				case <-t.C:
+				case <-superseded:
+					t.Stop()
+				case <-ctx.Done():
+					t.Stop()
+				}
+			}
+		}
 		select {
 		case <-call.done:
 			return currentRefs(call.refs)

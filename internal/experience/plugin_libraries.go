@@ -1959,11 +1959,23 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	return slicePluginTitles(all, q)
 }
 
+// withLiveSearchWait lets a search wait briefly for a fast plugin live
+// search when its client cannot re-ask: only Vela (state/retry) and DLNA read
+// SearchPage.Pending, so Jellyfin, Emby and Plex show the first answer as
+// final and a plugin that answered in under a second was missing from it.
+func (s *Service) withLiveSearchWait(ctx context.Context) context.Context {
+	switch s.d.Protocol {
+	case "jellyfin", "emby", "plex":
+		return core.WithSearchWaitsForLive(ctx)
+	}
+	return ctx
+}
+
 func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
 	if s.pluginTitlesHidden(v) {
 		return searchWindowPage(query, nil, q, false, true), false, nil
 	}
-	ctx, pending := core.WithSearchPending(ctx)
+	ctx, pending := core.WithSearchPending(s.withLiveSearchWait(ctx))
 	subQ := q
 	subQ.Filter.Query = ""
 	subQ.Offset, subQ.Limit = 0, pluginSearchWindow

@@ -240,6 +240,42 @@ func (b *Broker) startupAdmission(ctx context.Context) func(*core.PlaySession, *
 	}
 }
 
+// narrowsStartedDelivery reports whether the next request rules out the
+// delivery the previous attempt was given. A request that is narrower on paper
+// but still admits that delivery is not a retry: Plex clients follow a
+// direct-stream decision with a start request that drops direct play, and a
+// shared bitrate cap moves between two calls of one start.
+func narrowsStartedDelivery(prev, next core.DecideOptions, d core.Decision, info core.MediaInfo) bool {
+	copied := d.Kind == core.DecisionDirectPlay || d.VideoCopy
+	if d.Kind == core.DecisionDirectPlay {
+		if prev.DirectPlay && !next.DirectPlay {
+			return true
+		}
+		if !prev.DirectPlay && prev.DirectStream && !next.DirectStream {
+			return true
+		}
+	} else if d.VideoCopy && prev.DirectStream && !next.DirectStream {
+		return true
+	}
+	if next.MaxHeight > 0 && (prev.MaxHeight == 0 || next.MaxHeight < prev.MaxHeight) {
+		if _, height := startupVideo(info, d); height > next.MaxHeight {
+			return true
+		}
+	}
+	if next.MaxBitrateKbps > 0 && (prev.MaxBitrateKbps == 0 || next.MaxBitrateKbps < prev.MaxBitrateKbps) {
+		delivered := d.BitrateKbps
+		if delivered <= 0 && copied {
+			delivered = transcode.SourceBitrateKbps(info)
+		}
+		// Tolerate minor cap jitter or rounding (within 5% of the delivered
+		// rate); real fallback steps drop by a full quality rung.
+		if delivered > 0 && delivered-next.MaxBitrateKbps > delivered/20 {
+			return true
+		}
+	}
+	return false
+}
+
 // Some clients ask for the next delivery mode before stopping the first
 // binding. Match the old attempt under the owner gate and treat a narrower
 // delivery request as retry evidence even if its failed-stop is still in flight.
@@ -248,7 +284,14 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 		req.Intent.Queued || req.Viewer == nil || req.Item == 0 || ps.Info.Video() == nil {
 		return
 	}
-	var previous *brokerSession
+	nextOpts := req.Intent.Options
+	if req.Caps.UploadBudgetCapKbps > 0 && nextOpts.MaxBitrateKbps == req.Caps.UploadBudgetCapKbps {
+		// The server's shared upload budget imposed this bitrate cap; a drop
+		// between calls reflects external traffic or another stream, not a
+		// client retrying a failed video decode.
+		nextOpts.MaxBitrateKbps = 0
+	}
+	var candidates []brokerSession
 	revision := sourceRevision(ps)
 	b.mu.Lock()
 	for id, s := range b.sessions {
@@ -258,26 +301,32 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 			(s.playID != ps.ID && (s.sourceETag == "" || s.sourceETag != revision)) {
 			continue
 		}
-		opts := req.Intent.Options
-		droppedDirectPlay := s.opts.DirectPlay && !opts.DirectPlay
-		if fireTVStartupRecovery(req.Protocol, req.Caps) {
-			// The Plex loader disables direct play when opening the segmented
-			// output it was offered. Count a retry only after a direct path.
-			droppedDirectPlay = droppedDirectPlay && s.decision.Kind == core.DecisionDirectPlay
+		candidates = append(candidates, *s)
+	}
+	b.mu.Unlock()
+	var previous *brokerSession
+	for i := range candidates {
+		s := &candidates[i]
+		decision, info := s.decision, ps.Info
+		if b.deps.Playback != nil {
+			if prevPS, ok := b.deps.Playback.Session(s.playID); ok && prevPS != nil {
+				if prevPS.DeliveryDecision != nil {
+					decision = *prevPS.DeliveryDecision
+				}
+				if prevPS.Info.Video() != nil {
+					info = prevPS.Info
+				}
+			}
 		}
-		if !(droppedDirectPlay || s.opts.DirectStream && !opts.DirectStream ||
-			opts.MaxHeight > 0 && (s.opts.MaxHeight == 0 || opts.MaxHeight < s.opts.MaxHeight) ||
-			opts.MaxBitrateKbps > 0 && s.opts.MaxBitrateKbps > opts.MaxBitrateKbps) {
+		if !narrowsStartedDelivery(s.opts, nextOpts, decision, info) {
 			continue
 		}
 		if previous != nil {
 			previous = nil
 			break
 		}
-		snapshot := *s
-		previous = &snapshot
+		previous = s
 	}
-	b.mu.Unlock()
 	if previous != nil {
 		b.noteStartupVideoFailure(ctx, previous, false)
 	}

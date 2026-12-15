@@ -43,12 +43,16 @@ func TestHomeMemoRepresentativeMemory(t *testing.T) {
 func TestHomeMemoExpiresAndEvictsWithoutTruncatingRows(t *testing.T) {
 	clock := newClock(testNow)
 	e := &Engine{opts: Options{Now: clock.Now}, memo: map[memoKey]*memoEntry{}}
-	rows := []core.HomeRow{{Items: make([]core.Title, 20)}}
+	// Keep each fill entry well under memoMaxBytes/memoMaxEntries (32 KiB) so
+	// this test exercises the memoMaxEntries count backstop rather than the
+	// byte cap while still asserting that full shelves are never truncated.
+	rows := []core.HomeRow{{Items: make([]core.Title, 10)}}
 	for i := 0; i < memoMaxEntries; i++ {
 		e.memoPut(memoKey{user: int64(i)}, memoEntry{rows: rows})
 		clock.Set(clock.Now().Add(time.Millisecond))
 	}
-	e.memoPut(memoKey{user: memoMaxEntries + 1000}, memoEntry{rows: rows})
+	fullShelf := []core.HomeRow{{Items: make([]core.Title, 20)}}
+	e.memoPut(memoKey{user: memoMaxEntries + 1000}, memoEntry{rows: fullShelf})
 	if len(e.memo) != memoMaxEntries {
 		t.Fatalf("entries: %d", len(e.memo))
 	}

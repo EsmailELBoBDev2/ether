@@ -109,7 +109,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 	}
 	if status >= 200 && status < 300 {
 		if endpointClass(r) == "add" {
-			if err := p.pace.noteRDAddSuccess(ctx); err != nil {
+			if err := p.pace.noteRDAddSuccess(ctx, r.slot.waitUntil); err != nil {
 				if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok {
 					d.log.Warn("reset Real-Debrid add decline history", "provider", cleanDiagnostic(d.provider, p.key), "err", err)
 				}
@@ -124,18 +124,18 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 	}
 	var e rdError
 	_ = decodeJSON("real-debrid", body, &e)
-	if endpointClass(r) == "add" && !lowPriority(ctx) && (status == http.StatusUnavailableForLegalReasons || e.ErrorCode == 35) {
-		held, until, err := p.pace.noteRDAddDecline(ctx, time.Now(), r.hash)
+	if endpointClass(r) == "add" && (status == http.StatusUnavailableForLegalReasons || e.ErrorCode == 35) {
+		marked, started, until, err := p.pace.noteRDAddDecline(ctx, p.pace.rdClock(), r.hash, r.slot)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrTransient, err)
 		}
-		if held {
-			if !until.IsZero() && p.pace.onAddPause != nil {
-				p.pace.onAddPause()
-			}
-			return errRDAddPaused
+		if started && p.pace.onAddPause != nil {
+			p.pace.onAddPause()
 		}
-		return errRDAddBlockedRecorded
+		if marked {
+			return errRDAddBlockedRecorded
+		}
+		return p.pace.rdAddWaiting(until)
 	}
 	code := ""
 	if e.ErrorCode != 0 {
@@ -562,8 +562,7 @@ func rdListOf(items []rdListItem) rdList {
 var errRDAddBlockedRecorded = fmt.Errorf("real-debrid: recorded add decline: %w", ErrBlockedHash)
 
 var errRDAddUnconfirmed = fmt.Errorf("real-debrid: torrent add could not be confirmed: %w", core.ErrSourceUnavailable)
-var errRDAddPaused = fmt.Errorf("real-debrid: adds may be temporarily paused for this account: %w: %w",
-	ErrTransient, &core.DebridThrottleError{Provider: "Real-Debrid"})
+var errRDAddPaused = fmt.Errorf("real-debrid: adds may be temporarily paused for this account: %w", ErrTransient)
 
 // reconcileAdd bypasses the list snapshot and considers pending torrents as
 // well as downloaded ones; both can be the result of a committed POST. A

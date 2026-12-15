@@ -419,7 +419,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
-				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
+				e.api.configureRDAddPace(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), s.realDebridHintedAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
 			next = append(next, e)
 			continue
@@ -438,7 +438,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
-				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
+				e.api.configureRDAddPace(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), s.realDebridHintedAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
 		}
 		next = append(next, e)
@@ -464,6 +464,17 @@ func (s *Service) realDebridAddSpacing(seconds int) time.Duration {
 		return defaultRDAddSpacing
 	}
 	return time.Duration(min(seconds, 300)) * time.Second
+}
+
+// realDebridHintedAddSpacing is the spacing of cached-hint adds: the shorter
+// cached pace while the owner keeps the default spacing, else the owner's
+// spacing for every add.
+func (s *Service) realDebridHintedAddSpacing(seconds int) time.Duration {
+	spacing := s.realDebridAddSpacing(seconds)
+	if seconds > 0 || s.opts.ProviderOptions.RealDebridAddSpacing > 0 {
+		return spacing
+	}
+	return min(spacing, rdCachedAddSpacing)
 }
 
 // Config returns the current debrid section.
@@ -1093,8 +1104,9 @@ func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash st
 
 // markedFirst puts holding accounts first in priority order. For the rest,
 // positive release markers and live hints move accounts ahead of plain
-// priority unless the provider reported a cache miss.
-func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) ([]*entry, map[*entry]string) {
+// priority unless the provider reported a cache miss. marked holds those
+// accounts so Acquire can pass the same hint to the add pacer.
+func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) (ordered []*entry, held map[*entry]string, marked map[*entry]bool) {
 	torrents := s.accountTorrents(ctx, entries, rel.InfoHash)
 	hash := strings.ToLower(rel.InfoHash)
 	now := s.now()
@@ -1113,17 +1125,21 @@ func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Re
 		s.knownMu.Unlock()
 		return ok && k.hint && k.cached && now.Before(k.until)
 	}
-	var held, marked, rest []*entry
+	var holding, hintedFirst, rest []*entry
 	for _, e := range entries {
 		if torrents[e] != "" {
-			held = append(held, e)
+			holding = append(holding, e)
 		} else if hinted(e) && !s.knownUncachedForRelease(ctx, e, rel) {
-			marked = append(marked, e)
+			hintedFirst = append(hintedFirst, e)
+			if marked == nil {
+				marked = map[*entry]bool{}
+			}
+			marked[e] = true
 		} else {
 			rest = append(rest, e)
 		}
 	}
-	return append(append(held, marked...), rest...), torrents
+	return append(append(holding, hintedFirst...), rest...), torrents, marked
 }
 
 // holdingFirst preserves plain priority within both groups.
@@ -1570,7 +1586,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	var failedAccounts []acquisitionFailure
 	addDeferred := false
 	phase = time.Now()
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ordered, held, marked := s.markedFirst(ctx, entries, rel)
 	accounts = time.Since(phase)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
@@ -1587,7 +1603,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		started := s.now()
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
-		p, err := s.acquireReleaseOn(playCtx, e, rel, base, choose, len(held) > 1)
+		p, err := s.acquireReleaseOn(hintedAdd(playCtx, marked[e]), e, rel, base, choose, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
 			if e.api != nil && !lowPriority(ctx) {
@@ -1716,7 +1732,8 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
 	var checks cacheCheckErrors
 	rel.InfoHash = hash
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ctx = context.WithValue(ctx, rdInspectionKey{}, true)
+	ordered, held, _ := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue
@@ -1869,7 +1886,8 @@ func (s *Service) CachedPackMatcher(ctx context.Context, rel core.Release) (func
 	}
 	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name}
 	definitive := true
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ctx = context.WithValue(ctx, rdInspectionKey{}, true)
+	ordered, held, _ := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue

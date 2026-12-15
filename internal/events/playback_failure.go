@@ -68,6 +68,16 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "download_queued", "The download is queued"
 	case !core.SourceRetryAt(err).IsZero():
 		p.ReasonCode, p.Reason = "source_cooldown", p.Error
+		var cooldown core.EarliestSourceCooldown
+		cooldown.Add(err)
+		if failure := cooldown.Failure(); failure != nil {
+			if name := core.IndexerDisplayLabel(failure.Account); name != "" {
+				failure.Account = name
+			} else {
+				failure.Account = "Download service"
+			}
+			p.Reason = failure.Error()
+		}
 	case errors.As(err, &pin):
 		p.ReasonCode, p.Reason = "pinned_release_failed", "pinned release couldn't play: "+logredact.Source(cmp.Or(pin.Reason, "the source could not be opened"))
 	case errors.As(err, &unreleased):

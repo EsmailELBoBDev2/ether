@@ -402,7 +402,21 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version}, Profile: body.DeviceProfile, UserAgent: r.UserAgent()})
+	width, height := caps.VideoSizeLimits(r.URL.Query())
+	width = caps.TighterVideoSize(caps.TighterVideoSize(width, body.MaxWidth), body.DeviceProfile.MaxWidth)
+	height = caps.TighterVideoSize(caps.TighterVideoSize(height, body.MaxHeight), body.DeviceProfile.MaxHeight)
+	infuseQuality := !catchUp && infuseVideoClient(i.protocol, dev.Client) &&
+		body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate &&
+		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	var presetWidth, presetHeight int
+	if infuseQuality && width == 0 && height == 0 {
+		presetWidth, presetHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
+	}
+	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{
+		Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version},
+		Profile: body.DeviceProfile, UserAgent: r.UserAgent(), RequestedMaxWidth: width, RequestedMaxHeight: height,
+		PresetMaxWidth: presetWidth, PresetMaxHeight: presetHeight,
+	})
 	if err != nil {
 		recordFailure(err)
 		http.Error(w, "Unavailable", 503)
@@ -496,10 +510,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if channel != "" && queryBool(r, "AutoOpenLiveStream", boolValue(body.AutoOpenLiveStream, false)) {
 		playback = true
 	}
-	infuseCapped := channel == "" && !mbDeclaredNonVideo(playbackItem) &&
-		infuseVideoClient(i.protocol, dev.Client) && body.DeviceProfile.MaxStreamingBitrate > 0 &&
-		body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate &&
-		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	infuseCapped := channel == "" && !mbDeclaredNonVideo(playbackItem) && infuseQuality
 	if infuseCapped {
 		playback = true
 	}
@@ -555,15 +566,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	opts.QualityPinned = body.ExplicitMaxBitrate
+	if channel == "" && !mbDeclaredNonVideo(playbackItem) {
+		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
+	}
 	if infuseCapped {
-		width, height := caps.VideoSizeLimits(r.URL.Query())
-		opts.MaxWidth = caps.TighterVideoSize(body.MaxWidth, width)
-		opts.MaxHeight = caps.TighterVideoSize(body.MaxHeight, height)
-		if opts.MaxWidth == 0 && opts.MaxHeight == 0 && body.DeviceProfile.MaxStreamingBitrate == 6_000_000 {
-			// Infuse 8.5.12's reported 6 Mbps, 1080p preset can send only
-			// the bitrate. Preserve the preset's frame size in that case.
-			opts.MaxWidth, opts.MaxHeight = 1920, 1080
-		}
+		opts.MaxWidth, opts.MaxHeight = max(width, presetWidth), max(height, presetHeight)
 		opts.AllowStreamSizeLimit = true
 		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
 		opts.QualityPinned = true
@@ -777,7 +784,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// one can use the generic static endpoint; Roku must follow the broker
 	// decision instead of being told to direct-play an incompatible source.
 	staticClient := !infuseCapped && jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
-	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client)
+	// A static file cannot satisfy a request that the planner needs to scale.
+	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client) &&
+		((opts.MaxWidth == 0 && opts.MaxHeight == 0) || plan.Decision.VideoCopy)
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)

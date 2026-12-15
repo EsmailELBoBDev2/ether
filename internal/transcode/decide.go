@@ -1207,7 +1207,10 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		}
 	}
 	d.ToneMap = v != nil && encodedRange(v) != rangeSDR && !keepHDR
-	heightCap = minPositive(heightCap, opts.ScreenMaxHeight)
+	heightCap = minPositive(heightCap, opts.ScreenMaxHeight, opts.EncodeMaxHeight)
+	if w, h := displaySize(v); opts.EncodeMaxWidth > 0 && even(w) > opts.EncodeMaxWidth && h > 0 {
+		heightCap = minPositive(heightCap, max(2, even(h*even(opts.EncodeMaxWidth)/w)))
+	}
 	codecHeight := minPositive(heightCap, srcH)
 	if d.ToneMap {
 		heightCap = minPositive(heightCap, opts.ToneMapMaxHeight)

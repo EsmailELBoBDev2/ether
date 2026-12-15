@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -2051,6 +2052,15 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 			version = 3
 		}
 		master = embyMasterMetadata(master, version, ok && independent.IndependentSegments())
+	}
+	if s.adaptiveHLS && b.deps.Logger != nil && b.deps.Logger.Enabled(r.Context(), slog.LevelDebug) {
+		var variants []string
+		for _, line := range strings.Split(master, "\n") {
+			if strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
+				variants = append(variants, strings.TrimPrefix(line, "#EXT-X-STREAM-INF:"))
+			}
+		}
+		b.deps.Logger.Debug("adaptive master variants", "session", s.public.ID, "variants", variants)
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-cache")

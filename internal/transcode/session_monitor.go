@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 var missingFilterRE = regexp.MustCompile(`(?i)(?:no such filter:\s*['"]?([a-z0-9_]+)|filter ['"]([a-z0-9_]+)['"] not found)`)
@@ -121,7 +123,7 @@ func looksLikeCorruptInput(stderr string, err error) bool {
 }
 
 // watch polls a run's output for finished segments until ffmpeg exits.
-func (s *Session) watch(r *run) {
+func (s *Session) watch(r *run, stderr *lineWriter) {
 	defer func() {
 		s.mu.Lock()
 		unusedStop := r.stopWork
@@ -187,6 +189,7 @@ func (s *Session) watch(r *run) {
 			decodeReady = nil
 			containDecode()
 		case <-done:
+			stderr.Flush()
 			if decodeReady != nil && r.decodeCorruption.trigger() != "" {
 				containDecode()
 			}
@@ -746,6 +749,67 @@ func (s *Session) clientNearLocked(seg int) bool {
 	return seg-s.encoderPlayheadLocked() <= s.leadLimitLocked(s.wantTrack)
 }
 
+// removeFailedRungLocked keeps serving the other advertised variants. A
+// session with only one viable variant still uses normal source recovery.
+func (s *Session) removeFailedRungLocked(track int) bool {
+	rungs, _ := s.adaptiveRungsLocked()
+	for _, candidate := range rungs {
+		if candidate.ID != s.rungs[track].id {
+			if s.failedRungs == nil {
+				s.failedRungs = make(map[int]bool)
+			}
+			s.failedRungs[track] = true
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
+	stderr := logredact.Source(r.stderr.String())
+	enc, hw := r.spec.videoEncoder()
+	// The session logger also writes this warning to the viewing history.
+	s.log.Warn("Video quality produced no segments", "err", logredact.SourceError(err),
+		"stderr", tail(stderr, 1500), "encoder", enc, "track", r.track, "segment", r.startSeg, "run", r.seq)
+	var targetErr *liveTargetError
+	if r.decodeFallback != "" || errors.As(err, &targetErr) || outputWriteFailure(stderr) || r.rtx ||
+		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) {
+		return false // Let the existing specialized recovery handle the failure.
+	}
+	ownsDemand := s.cur == r && s.wantTrack == r.track && !s.clientGoneLocked(time.Now())
+	if r.reason == "prime opening" && len(s.inflight) == 0 && s.adaptiveInitRequests == 0 {
+		ownsDemand = false
+	}
+	if hw && !s.forceCPU {
+		if s.failedRungRoutes == nil {
+			s.failedRungRoutes = make(map[int]map[hardwareRoute]bool)
+		}
+		failed := s.failedRungRoutes[r.track]
+		if failed == nil {
+			failed = make(map[hardwareRoute]bool)
+			s.failedRungRoutes[r.track] = failed
+		}
+		failed[routeFor(r.spec.Accel)] = true
+		if !ownsDemand {
+			// The next media request for this quality can pick the
+			// fallback without displacing another rendition.
+			return true
+		}
+		retryErr := s.tryStartRunWithDemandLocked(context.Background(), r.startSeg, r.spec.BigProbe, "video quality recovery")
+		if retryErr == nil || errors.Is(retryErr, errStartSuperseded) || errors.Is(retryErr, errStartInterrupted) ||
+			errors.Is(retryErr, ErrVAAPIToneCapacity) || errors.Is(retryErr, ErrTooManyTranscodes) ||
+			errors.Is(retryErr, core.ErrStreamLimit) || s.closed {
+			return true
+		}
+		s.log.Warn("Could not restart video quality", "err", logredact.SourceError(retryErr), "track", r.track)
+		if !s.removeFailedRungLocked(r.track) {
+			s.failErr = retryErr
+		}
+		return true
+	}
+	return ownsDemand && s.removeFailedRungLocked(r.track)
+}
+
 // finish records a run's exit and reacts to failures: a hardware encoder
 // that fails is retried at the first unpublished segment, any other
 // start failure is retried once with a larger probe, and other mid-stream
@@ -766,7 +830,20 @@ func (s *Session) finish(r *run) {
 		argumentError = s.recordRelayExitLocked(r, err)
 	}
 	defer s.broadcastLocked()
-	if s.closed || r.stopped || s.cur != r {
+	if s.closed || r.stopped {
+		return
+	}
+	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
+		r.produced == 0 && r.spec.Decision.EncodesVideo(r.spec.Info) {
+		if err == nil {
+			err = errors.New("The encoder exited without writing a video segment.")
+			r.err = err
+		}
+		if s.recoverRungOpeningLocked(r, err) {
+			return
+		}
+	}
+	if s.cur != r {
 		return
 	}
 	if err != nil && outputWriteFailure(r.stderr.String()) {

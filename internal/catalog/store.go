@@ -1197,6 +1197,15 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			break
 		}
 	}
+	reserveXtream := c.xtreamBatch && len(titles) > 0
+	var xtreamItems xtreamItemReservation
+	if reserveXtream {
+		var err error
+		xtreamItems, err = c.reserveXtreamItems(ctx, titles)
+		if err != nil {
+			return 0, err
+		}
+	}
 	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
 		fresh = fresh[:0]
 		clear(visible)
@@ -1226,14 +1235,10 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		deferXtream := c.xtreamBatch && len(fresh) >= 2
-		var xtreamKeys []int64
-		if deferXtream {
+		if reserveXtream {
 			if _, err := tx.ExecContext(ctx, `SET LOCAL ether.defer_xtream_items = 'on'`); err != nil {
 				return err
 			}
-			xtreamKeys = make([]int64, 0, len(seen))
-			clear(seen)
 		}
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
 		for i, it := range items {
@@ -1251,10 +1256,6 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			}
 			if err := upsertOne(ctx, tx, it.t, o, now); err != nil {
 				return err
-			}
-			if deferXtream && !seen[key] {
-				xtreamKeys = append(xtreamKeys, key)
-				seen[key] = true
 			}
 			if it.committed != nil {
 				added[i] = rowWritten && o.browsable && !wasVisible
@@ -1274,8 +1275,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		if err := joins.flush(ctx, tx, now); err != nil {
 			return err
 		}
-		if deferXtream {
-			if err := allocateChunkXtreamIDs(ctx, tx, xtreamKeys); err != nil {
+		if reserveXtream {
+			if err := xtreamItems.publish(ctx, tx); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `SET LOCAL ether.defer_xtream_items = 'off'`); err != nil {

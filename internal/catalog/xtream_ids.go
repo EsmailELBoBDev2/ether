@@ -3,7 +3,9 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"errors"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -91,14 +93,73 @@ CREATE TRIGGER xtream_catalog_item_id AFTER INSERT ON catalog_titles
 `)
 }
 
-// A summary chunk writes titles individually to preserve metadata and
-// identity handling. Defer its ID allocation until those writes finish.
-func allocateChunkXtreamIDs(ctx context.Context, tx *sql.Tx, keys []int64) error {
-	_, err := tx.ExecContext(ctx, `SELECT catalog_allocate_xtream_items(ARRAY(
- SELECT t.key FROM unnest(?::bigint[]) WITH ORDINALITY AS k(key,position)
+type xtreamItemReservation struct {
+	keys   []int64
+	lastID int64
+}
+
+// Reserve IDs in one autocommitted statement before taking title locks. A
+// mapping that appears concurrently leaves a gap in the range. Mappings are
+// durable even when a title is deleted, so already mapped keys need no slot.
+func (c *Catalog) reserveXtreamItems(ctx context.Context, titles []core.Title) (xtreamItemReservation, error) {
+	var reservation xtreamItemReservation
+	keys := make([]int64, len(titles))
+	for i, t := range titles {
+		keys[i] = int64(t.Key)
+	}
+	rows, err := c.db.QueryContext(ctx, `
+WITH missing AS MATERIALIZED (
+ SELECT k.key, min(k.position) AS position
+ FROM unnest(?::bigint[]) WITH ORDINALITY AS k(key,position)
+ WHERE (SELECT i.id FROM frontend_compact_ids i
+        WHERE i.surface='xtream' AND i.kind='item' AND i.ref=k.key::text) IS NULL
+ GROUP BY k.key
+), needed AS (
+ SELECT count(*) AS n FROM missing
+), reserved AS (
+ UPDATE frontend_compact_id_counters c SET last_id=c.last_id+needed.n
+ FROM needed
+ WHERE c.surface='xtream' AND c.kind='item' AND needed.n>0 AND c.last_id<=2147483647-needed.n
+ RETURNING c.last_id
+)
+SELECT m.key, r.last_id FROM missing m LEFT JOIN reserved r ON true ORDER BY m.position`, keys)
+	if err != nil {
+		return xtreamItemReservation{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key int64
+		var lastID sql.NullInt64
+		if err := rows.Scan(&key, &lastID); err != nil {
+			return xtreamItemReservation{}, err
+		}
+		if !lastID.Valid {
+			return xtreamItemReservation{}, errors.New("Xtream item identity namespace exhausted")
+		}
+		reservation.keys = append(reservation.keys, key)
+		reservation.lastID = lastID.Int64
+	}
+	// Consuming the result completes the implicit transaction before the
+	// caller opens the title transaction.
+	return reservation, rows.Err()
+}
+
+// Publish mappings with their title rows. If a concurrent writer already
+// mapped the ref, keep that ID and leave the reserved slot unused.
+func (r xtreamItemReservation) publish(ctx context.Context, tx *sql.Tx) error {
+	if len(r.keys) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO frontend_compact_ids(surface,kind,ref,id)
+ SELECT 'xtream','item',k.key::text,?::bigint+k.position
+ FROM unnest(?::bigint[]) WITH ORDINALITY AS k(key,position)
  JOIN catalog_titles t USING (key)
- WHERE t.type IN ('movie','show','season','episode') ORDER BY k.position
-))`, keys)
+ WHERE t.type IN ('movie','show','season','episode')
+ AND (SELECT i.id FROM frontend_compact_ids i
+      WHERE i.surface='xtream' AND i.kind='item' AND i.ref=k.key::text) IS NULL
+ ORDER BY k.position
+ ON CONFLICT(surface,kind,ref) DO NOTHING`, r.lastID-int64(len(r.keys)), r.keys)
 	return err
 }
 

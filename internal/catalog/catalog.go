@@ -334,7 +334,7 @@ type Catalog struct {
 	holds        writeHolds   // background batch sizes by measured hold (write_hold.go)
 	ftsFold      bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
 	personFold   bool         // and new credits into person names (fts_fold.go)
-	xtreamBatch  bool         // PostgreSQL supports allocating IDs at the end of a title chunk
+	xtreamBatch  bool         // PostgreSQL trigger supports publishing reserved IDs in bulk
 	progress     SyncProgress
 	progressMu   sync.RWMutex
 

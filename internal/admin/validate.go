@@ -415,7 +415,8 @@ func (v *validator) checkServer(cfg config.Config) {
 	if strings.TrimSpace(cfg.Server.FriendlyName) == "" {
 		v.add("server.friendlyName", "is required")
 	}
-	if cfg.Server.LogLevel != "" {
+	// The environment accepts slog's level offsets as well as the four console choices.
+	if envLevel, locked := config.EnvLogLevel(); cfg.Server.LogLevel != "" && (!locked || cfg.Server.LogLevel != strings.ToLower(envLevel.String())) {
 		v.oneOf("server.logLevel", cfg.Server.LogLevel, "debug", "info", "warn", "error")
 	}
 	if cfg.Server.DefaultStreamLimit < 0 {

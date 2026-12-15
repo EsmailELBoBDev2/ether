@@ -123,7 +123,7 @@ func (f *frontDoor) consoleNetwork(h http.Handler) http.Handler {
 	if f.proxyAuth != nil {
 		return f.proxyAuth.Require(h, func() []netip.Prefix { return identity.ProxyPrefixes(f.trustedProxies()) })
 	}
-	return lanOnly(h, f.trustedProxies, f.remoteConsole)
+	return lanOnly(f.log, h, f.trustedProxies, f.remoteConsole)
 }
 
 func (f *frontDoor) bound() bool { return f.ln != nil }

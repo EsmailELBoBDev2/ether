@@ -490,7 +490,7 @@ func (a *App) buildAdmin() http.Handler {
 	if a.proxyAuth != nil {
 		return console
 	}
-	return lanOnly(console, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, h.RemoteSetupAccess)
+	return lanOnly(a.log, console, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, h.RemoteSetupAccess)
 }
 
 func (a *App) plexWatchAPI() admin.PlexWatch {

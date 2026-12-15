@@ -51,9 +51,10 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 		for _, tc := range []struct {
 			name, product, query, body, playlistQuery string
 			width, height, bitrate, maxHeight         int
-			direct, copyVideo                         bool
+			direct, copyVideo, get                    bool
 		}{
 			{name: "fits", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 2600, copyVideo: true},
+			{name: "capped GET", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 2600, copyVideo: true, get: true},
 			{name: "over bitrate", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 9000},
 			{name: "1080p preset with bitrate only", query: "?MaxStreamingBitrate=6000000", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
 			{name: "body height", body: `"MaxStreamingBitrate":"8000000","MaxHeight":"1080",`, width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
@@ -120,7 +121,11 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 				body := `{"IsPlayback":true,` + tc.body + `"DeviceProfile":{"MaxStreamingBitrate":200000000,"MaxStaticBitrate":200000000,
 					"DirectPlayProfiles":[{"Type":"Video","Container":"mp4","VideoCodec":"hevc","AudioCodec":"aac"}],
 					"TranscodingProfiles":[{"Type":"Video","Context":"Streaming","Protocol":"hls","Container":"ts","VideoCodec":"hevc,h264","AudioCodec":"aac"}]}}`
-				w := do(http.MethodPost, "/Items/"+item+"/PlaybackInfo"+tc.query, body)
+				method := http.MethodPost
+				if tc.get {
+					method, body = http.MethodGet, ""
+				}
+				w := do(method, "/Items/"+item+"/PlaybackInfo"+tc.query, body)
 				var result struct {
 					MediaSources []struct {
 						SupportsDirectPlay     bool

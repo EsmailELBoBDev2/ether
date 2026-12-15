@@ -130,15 +130,15 @@ func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 		SubtitleStreamIndex: flexInt(raw.SubtitleStreamIndex),
 		SubtitleIndexQuoted: strings.HasPrefix(strings.TrimSpace(string(raw.SubtitleStreamIndex)), `"`),
 	}
+	if width := flexInt(raw.MaxWidth); width != nil && *width >= 2 && *width <= 1<<31-1 {
+		p.MaxWidth = *width
+	}
+	if height := flexInt(raw.MaxHeight); height != nil && *height >= 2 && *height <= 1<<31-1 {
+		p.MaxHeight = *height
+	}
 	// Jellyfin's PlaybackInfoDto carries the player's quality choice as its
 	// own MaxStreamingBitrate; Jellyfin Web leaves the device profile's at the
 	// device maximum. The lower of the two is the limit, as with the query.
-	if width := flexInt(raw.MaxWidth); width != nil && *width > 0 {
-		p.MaxWidth = *width
-	}
-	if height := flexInt(raw.MaxHeight); height != nil && *height > 0 {
-		p.MaxHeight = *height
-	}
 	if limit := int64(raw.MaxStreamingBitrate); limit > 0 && limit <= 1<<31-1 {
 		p.ExplicitMaxBitrate = true
 		if p.DeviceProfile.MaxStreamingBitrate == 0 || int(limit) < p.DeviceProfile.MaxStreamingBitrate {
@@ -496,11 +496,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if channel != "" && queryBool(r, "AutoOpenLiveStream", boolValue(body.AutoOpenLiveStream, false)) {
 		playback = true
 	}
+	infuseCapped := channel == "" && !mbDeclaredNonVideo(playbackItem) &&
+		infuseVideoClient(i.protocol, dev.Client) && body.DeviceProfile.MaxStreamingBitrate > 0 &&
+		body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate &&
+		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	if infuseCapped {
+		playback = true
+	}
 	// A queue prefetch from a device playing another title is answered from
 	// the plan alone; its stream opens the session when the player gets to it.
-	infuseCapped := playback && channel == "" && !mbDeclaredNonVideo(playbackItem) &&
-		infuseVideoClient(i.protocol, dev.Client) && body.DeviceProfile.MaxStreamingBitrate > 0 &&
-		body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
 	queued := false
 	if playback && channel == "" && !infuseCapped && i.deferQueuedPlayback(r, v, dev, key) {
 		playback, queued = false, true

@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/remotetranscode"
 )
 
 type fakeLocalFallbackSession struct {
@@ -183,7 +184,7 @@ type goneToggleEncoder struct {
 }
 
 type goneToggleSession struct {
-	core.HLSSession
+	*recoveryTestSession
 	gone *atomic.Bool
 }
 
@@ -192,7 +193,7 @@ func (s *goneToggleSession) ServeSegment(w http.ResponseWriter, q *http.Request,
 		http.Error(w, "session closed", http.StatusGone)
 		return
 	}
-	s.HLSSession.ServeSegment(w, q, n)
+	s.recoveryTestSession.ServeSegment(w, q, n)
 }
 
 func (s *goneToggleSession) ServePlaylist(w http.ResponseWriter, q *http.Request) {
@@ -200,7 +201,7 @@ func (s *goneToggleSession) ServePlaylist(w http.ResponseWriter, q *http.Request
 		http.Error(w, "session closed", http.StatusGone)
 		return
 	}
-	s.HLSSession.ServePlaylist(w, q)
+	s.recoveryTestSession.ServePlaylist(w, q)
 }
 
 func (e *goneToggleEncoder) StartHLSOwned(ctx context.Context, q core.HLSRequest) (core.HLSSession, core.EncoderRetirement, error) {
@@ -208,7 +209,11 @@ func (e *goneToggleEncoder) StartHLSOwned(ctx context.Context, q core.HLSRequest
 	if err != nil || hs == nil {
 		return hs, token, err
 	}
-	return &goneToggleSession{HLSSession: hs, gone: &e.gone}, token, nil
+	rts, ok := hs.(*recoveryTestSession)
+	if !ok {
+		return hs, token, nil
+	}
+	return &goneToggleSession{recoveryTestSession: rts, gone: &e.gone}, token, nil
 }
 
 type singleWorkerHarness struct {
@@ -295,8 +300,12 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 		workerGone:    &workerGone,
 	}
 
+	caps := remotetranscode.Supported()
+	caps.AuthoredRamp = true
 	base := Options{
 		SurfacePolicy:       testSessionPolicy,
+		WorkerCapabilities:  caps,
+		RemoteCapabilities:  caps,
 		Delivery:            testDeliveryPolicy(),
 		DB:                  db,
 		Placement:           p,

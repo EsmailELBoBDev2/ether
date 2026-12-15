@@ -441,6 +441,37 @@ func (r *Runtime) handleEncoderPreempted(_ context.Context, peer nodewire.Identi
 	return sourceResponse{}, nil
 }
 
+// localRecoveryRequest normalizes the replaced remote execution's request so
+// local recovery reproduces the exact segment plan the remote worker served.
+// Mirrors remotetranscode's backendRamp: an unversioned Ramp (Version == 0)
+// ran remotely on the steady no-ramp contract, so Version=1 with Segments=0
+// keeps the local transcoder from authoring a fresh FastStart ramp that would
+// shift segment start timestamps backward.
+func localRecoveryRequest(base core.HLSRequest) core.HLSRequest {
+	q := cloneAdmissionRequest(base)
+	if q.Ramp.Version == 0 {
+		q.Ramp = core.HLSRamp{Version: 1}
+	}
+	// Clear local-only planning fields that remotetranscode.Start never sent
+	// to the remote worker so local recovery matches the published timeline.
+	q.AdaptiveHLS = false
+	q.AdaptiveEncodeTop = false
+	q.AdaptiveUnavailable = ""
+	q.AdaptiveMaxKbps = 0
+	q.QualityRungs = false
+	q.QualityRungIDs = nil
+	q.QualityVariants = nil
+	q.SDRFallbackRungID = ""
+	q.LazyStart = false
+	q.StartupSegments = 0
+	q.IndexedCopyOpening = 0
+	q.StableTSOpening = false
+	q.Continuous = false
+	q.FirstSegmentAt = 0
+	q.Decision.ColdSourceOpening = false
+	return q
+}
+
 // recoverEncoderLocally recovers a buffered fixed-grid session onto the local
 // transcoder when no other remote worker is available.
 func (r *Runtime) recoverEncoderLocally(ctx context.Context, x *execution, next int) error {
@@ -471,7 +502,7 @@ func (r *Runtime) recoverEncoderLocally(ctx context.Context, x *execution, next 
 		return nil
 	}
 	oldRoute := current.route
-	baseReq := cloneAdmissionRequest(current.initial.request)
+	baseReq := localRecoveryRequest(current.initial.request)
 	r.mu.Unlock()
 
 	q := cloneAdmissionRequest(baseReq)
@@ -571,7 +602,7 @@ func (r *Runtime) recoverUnbufferedLocally(ctx context.Context, x *execution) er
 		return nil
 	}
 	oldRoute := current.route
-	localReq := cloneAdmissionRequest(current.initial.request)
+	localReq := localRecoveryRequest(current.initial.request)
 	r.mu.Unlock()
 
 	localReq.Resume = nil

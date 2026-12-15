@@ -24,6 +24,13 @@ func (l *appLocalRecovery) StartLocalRecovery(ctx context.Context, playID string
 	if l == nil || l.a == nil || l.a.transcoder == nil || playID == "" {
 		return nil, core.ErrNotAvailable
 	}
+	// Preserve the replaced remote execution's segment contract. A zero Ramp
+	// ran remotely on the steady no-ramp grid (remotetranscode.backendRamp);
+	// marking Version=1 with Segments=0 keeps the local transcoder from
+	// authoring a fresh FastStart ramp that shifts every segment backward.
+	if q.Ramp.Version == 0 {
+		q.Ramp = core.HLSRamp{Version: 1}
+	}
 	var lease core.EncoderInputLease
 	if l.a.frontends != nil && l.a.frontends.broker != nil {
 		var err error

@@ -82,7 +82,7 @@ const HEARTBEAT_STALE_MS = 20_000;
 /** Clock differences beyond this confuse liveness and token expiry. */
 const SKEW_WARN_NS = 2e9;
 
-type NodeRolePreset = "full" | "transcode" | "delivery" | "source" | "server";
+type NodeRolePreset = "full" | "transcode" | "delivery" | "source" | "server" | "livetv";
 type RoleFilter = "all" | NodeRolePreset;
 type StatusFilter = "all" | "online" | "draining" | "offline";
 
@@ -124,7 +124,13 @@ function nodeRoleKey(roles?: string[] | null): NodeRolePreset {
   if (roles.includes("server") && roles.includes("transcode")) return "full";
   if (roles.length === 1) {
     const only = roles[0];
-    if (only === "transcode" || only === "delivery" || only === "source" || only === "server") {
+    if (
+      only === "transcode" ||
+      only === "delivery" ||
+      only === "source" ||
+      only === "server" ||
+      only === "livetv"
+    ) {
       return only;
     }
   }
@@ -152,6 +158,8 @@ function rolePresetLabel(preset: NodeRolePreset): string {
       return t("Source only");
     case "server":
       return t("Server only");
+    case "livetv":
+      return t("Live TV only");
   }
 }
 
@@ -307,6 +315,7 @@ export function nodeRoles(n: ClusterNode): string[] {
     transcode: t("Transcoding"),
     delivery: t("Delivery"),
     background: t("Background"),
+    livetv: t("Live TV"),
   };
   if (
     !roles?.length ||
@@ -607,7 +616,12 @@ function ClusterOverviewBody() {
         )}
       >
         {tab === "overview" ? (
-          <FleetOverview status={s} cached={cached} console={clusterConsole.data} />
+          <FleetOverview
+            status={s}
+            cached={cached}
+            console={clusterConsole.data}
+            onChanged={() => void status.reload()}
+          />
         ) : tab === "recovery" ? (
           <ClusterRecovery status={s} />
         ) : (
@@ -770,14 +784,108 @@ export function nodeHealthItem(
   };
 }
 
+function LiveTVPlacement({
+  status,
+  cached,
+  onChanged,
+}: {
+  status: ClusterStatus;
+  cached: boolean;
+  onChanged: () => void;
+}) {
+  const placement = status.liveTV;
+  const [draft, setDraft] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  if (!placement) return null;
+  const workers = (status.nodes ?? []).filter((node) => node.caps.roles?.includes("livetv"));
+  if (!placement.nodeId && workers.length === 0) return null;
+  const selected = draft ?? placement.nodeId;
+  const current = workers.find((node) => node.id === placement.nodeId);
+  const online = placement.available && !cached;
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.setClusterLiveTVNode(selected);
+      setDraft(undefined);
+      onChanged();
+    } catch {
+      toast.error(t("Could not save changes"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Section title={t("Live TV")}>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-full sm:max-w-72">
+          <Field label={t("Node")} htmlFor="cluster-live-tv-node">
+            <Select
+              id="cluster-live-tv-node"
+              aria-label={t("Node")}
+              value={selected}
+              disabled={saving || cached}
+              onChange={(event) => setDraft(event.target.value)}
+            >
+              <option value="">{t("Server nodes")}</option>
+              {placement.nodeId && !current && (
+                <option value={placement.nodeId} disabled>
+                  {nodeNameById(status, placement.nodeId)}
+                </option>
+              )}
+              {workers.map((node) => (
+                <option key={node.id} value={node.id} disabled={!node.live || node.draining}>
+                  {nodeName(node)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Button
+          size="sm"
+          disabled={saving || cached || selected === placement.nodeId}
+          onClick={() => void save()}
+        >
+          {t("Save")}
+        </Button>
+      </div>
+      {placement.nodeId && (
+        <dl className="mt-4 flex flex-wrap items-center gap-5 text-sm">
+          <div>
+            <dt className="sr-only">{t("Status")}</dt>
+            <dd>
+              <Badge variant={online ? undefined : "warning"}>
+                {online ? t("Online") : t("Unavailable")}
+              </Badge>
+            </dd>
+          </div>
+          {online && (
+            <>
+              <div>
+                <dt className="text-muted">{t("Active streams")}</dt>
+                <dd>{placement.sessions.toLocaleString()}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">{t("Recordings")}</dt>
+                <dd>{placement.recordings.toLocaleString()}</dd>
+              </div>
+            </>
+          )}
+        </dl>
+      )}
+    </Section>
+  );
+}
+
 function FleetOverview({
   status: s,
   cached,
   console,
+  onChanged,
 }: {
   status: ClusterStatus;
   cached: boolean;
   console?: ClusterConsole | null;
+  onChanged: () => void;
 }) {
   const nodes = sortNodes(s.nodes ?? []);
   const fresh = !cached && runtimeFresh(s.health?.lastHeartbeat ?? "");
@@ -997,6 +1105,7 @@ function FleetOverview({
           }
         />
       </KpiRow>
+      {s.liveTV && <LiveTVPlacement status={s} cached={cached} onChanged={onChanged} />}
       <div className="[&_.text-fg-subtle]:text-fg-muted">
         <HealthPanel loading={false} items={items} />
       </div>
@@ -1209,6 +1318,7 @@ function Nodes({
     { value: "delivery", label: t("Delivery only") },
     { value: "source", label: t("Source only") },
     { value: "server", label: t("Server only") },
+    { value: "livetv", label: t("Live TV only") },
   ];
 
   const statusOptions: ToolbarOption<StatusFilter>[] = [
@@ -2107,6 +2217,7 @@ function NodeDrawer({
                 <option value="delivery">{t("Delivery only")}</option>
                 <option value="source">{t("Source only")}</option>
                 <option value="server">{t("Server only")}</option>
+                <option value="livetv">{t("Live TV only")}</option>
               </Select>
             </Field>
           )}

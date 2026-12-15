@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/core"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback"
@@ -42,7 +43,15 @@ func (a *App) pruners() []pruner {
 	add("collections", a.collections != nil, func(ctx context.Context) (int64, error) { return a.collections.Prune(ctx) })
 	add("plexmeta", a.plexMeta != nil, func(ctx context.Context) (int64, error) { return a.plexMeta.Prune(ctx) })
 	add("extras", a.extras != nil, func(ctx context.Context) (int64, error) { return a.extras.Prune(ctx) })
-	add("livetv", a.livetv != nil, func(ctx context.Context) (int64, error) { return a.livetv.Prune(ctx) })
+	add("livetv", a.livetv != nil, func(ctx context.Context) (int64, error) {
+		if a.liveTVRemote() {
+			return callLiveTVWorker[int64](ctx, a, "prune", liveTVWorkRequest{})
+		}
+		if !a.liveTVWorkAllowed() {
+			return 0, core.ErrNotAvailable
+		}
+		return a.livetv.Prune(ctx)
+	})
 	add("state_sync", a.state != nil, func(ctx context.Context) (int64, error) { return 0, a.state.CompactSync(ctx, time.Now()) })
 	add("identity", a.db != nil, func(ctx context.Context) (int64, error) {
 		grants, err := identity.NewGrants(a.db, a.users, 30*24*time.Hour, nil)

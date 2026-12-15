@@ -18,6 +18,12 @@ var (
 	_ frontend.LiveRecordingCatalogue = surfaceLiveTV{}
 )
 
+type liveTVRecordingResult struct {
+	Recording frontend.LiveRecording
+	Rule      frontend.LiveRecordingRule
+	Created   bool
+}
+
 type liveRecordInvalidError string
 
 func (e liveRecordInvalidError) Error() string { return string(e) }
@@ -71,6 +77,11 @@ func (s surfaceLiveTV) LiveRecordings(ctx context.Context, v *core.Viewer, from,
 }
 
 func (s surfaceLiveTV) RecordLiveProgramme(ctx context.Context, v *core.Viewer, programmeID string) (frontend.LiveRecording, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = programmeID
+		return callLiveTVWorker[frontend.LiveRecording](ctx, s.app, "dvr-once", in)
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return frontend.LiveRecording{}, err
@@ -83,6 +94,11 @@ func (s surfaceLiveTV) RecordLiveProgramme(ctx context.Context, v *core.Viewer, 
 }
 
 func (s surfaceLiveTV) RecordLiveSeries(ctx context.Context, v *core.Viewer, programmeID string) (frontend.LiveRecordingRule, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = programmeID
+		return callLiveTVWorker[frontend.LiveRecordingRule](ctx, s.app, "dvr-series", in)
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return frontend.LiveRecordingRule{}, err
@@ -95,6 +111,12 @@ func (s surfaceLiveTV) RecordLiveSeries(ctx context.Context, v *core.Viewer, pro
 }
 
 func (s surfaceLiveTV) CancelLiveRecording(ctx context.Context, v *core.Viewer, id string) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = id
+		_, err := callLiveTVWorker[any](ctx, s.app, "dvr-cancel", in)
+		return err
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return err
@@ -104,6 +126,12 @@ func (s surfaceLiveTV) CancelLiveRecording(ctx context.Context, v *core.Viewer, 
 }
 
 func (s surfaceLiveTV) DeleteLiveRecordingRule(ctx context.Context, v *core.Viewer, id string) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = id
+		_, err := callLiveTVWorker[any](ctx, s.app, "dvr-delete", in)
+		return err
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return err
@@ -225,6 +253,13 @@ func (s surfaceLiveTV) LiveRecordingLibrary(ctx context.Context, v *core.Viewer,
 }
 
 func (s surfaceLiveTV) CreateLiveSubscription(ctx context.Context, v *core.Viewer, id string, series bool, opts frontend.LiveRecordingOptions) (frontend.LiveRecording, frontend.LiveRecordingRule, bool, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = id
+		in.Series, in.Recording = series, opts
+		result, err := callLiveTVWorker[liveTVRecordingResult](ctx, s.app, "dvr-create", in)
+		return result.Recording, result.Rule, result.Created, err
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return frontend.LiveRecording{}, frontend.LiveRecordingRule{}, false, err
@@ -239,6 +274,13 @@ func (s surfaceLiveTV) CreateLiveSubscription(ctx context.Context, v *core.Viewe
 }
 
 func (s surfaceLiveTV) UpdateLiveSubscription(ctx context.Context, v *core.Viewer, id string, series bool, opts frontend.LiveRecordingOptions) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = id
+		in.Series, in.Recording = series, opts
+		_, err := callLiveTVWorker[any](ctx, s.app, "dvr-update", in)
+		return err
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return err
@@ -251,6 +293,11 @@ func (s surfaceLiveTV) UpdateLiveSubscription(ctx context.Context, v *core.Viewe
 }
 
 func (s surfaceLiveTV) ReplanLiveSubscriptions(ctx context.Context, v *core.Viewer) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		_, err := callLiveTVWorker[any](ctx, s.app, "dvr-replan", in)
+		return err
+	}
 	u, err := s.recorder(ctx, v)
 	if err != nil {
 		return err

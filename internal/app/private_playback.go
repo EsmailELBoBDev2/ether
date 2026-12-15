@@ -27,6 +27,8 @@ func (a *App) buildClusterPlaybackOptions(p *deploymentRuntime, ledger *placemen
 func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger *placement.Service, guard *nodewire.Guard) (clusterplayback.Options, error) {
 	self := a.cluster.Self()
 	o := clusterplayback.Options{SurfacePolicy: sessionPolicy, Delivery: deliveryPolicy(), ProtocolSealer: a.cfg, ClockReady: a.privateClockReady, Bus: a.clusterNode(), DB: a.db, Guard: guard, Self: nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}, Roles: p.settings.Roles, Placement: ledger, Endpoint: a.privateEndpoint, MemberRole: a.privateMemberRole, Eligible: a.privateEligible, Capacity: p.settings.Capacity, ClockSkew: time.Duration(p.settings.ClockSkewMillis) * time.Millisecond, ClockBoundKnown: p.settings.ClockBoundKnown, OnTranscodeNodeChanged: a.recordPlayTranscodeNode}
+	// Live TV supports direct playback even when FFmpeg is unavailable.
+	o.LiveTVReady = a.livetv != nil && a.liveTVOwnerHandler != nil && a.liveTVOnAirHandler != nil
 	o.AuthorRamp = func(q core.HLSRequest) core.HLSRequest {
 		return transcode.AuthorDistributedRamp(q, a.cfg.Get().Transcode)
 	}

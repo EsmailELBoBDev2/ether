@@ -1392,6 +1392,7 @@ export interface ClusterSelfRuntime {
 }
 
 export interface ClusterStatus {
+  liveTV?: { nodeId: string; available: boolean; sessions: number; recordings: number };
   /** Gallery fixture only; never consumed outside the mock build. Not a live API contract. */
   mockConsole?: {
     health: Record<

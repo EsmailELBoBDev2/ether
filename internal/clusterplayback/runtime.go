@@ -52,11 +52,14 @@ type Options struct {
 	SourcePolicy func(context.Context, *core.Viewer, *core.PlaySession) error
 	MemberRole   func(context.Context, nodewire.Identity, config.NodeRole) error
 	// Eligible checks live exact boot membership, role, protocol and drain policy.
-	Eligible        func(context.Context, nodewire.Identity, config.NodeRole) error
-	DB              *sql.DB
-	Guard           *nodewire.Guard
-	Self            nodewire.Identity
-	Roles           config.NodeRoles
+	Eligible func(context.Context, nodewire.Identity, config.NodeRole) error
+	DB       *sql.DB
+	Guard    *nodewire.Guard
+	Self     nodewire.Identity
+	Roles    config.NodeRoles
+	// LiveTVReady reports that the app built the Live TV service and handlers
+	// served by the shared private listener.
+	LiveTVReady     bool
 	Placement       *placement.Service
 	Endpoint        func(context.Context, nodewire.Identity) (string, error)
 	ActiveViewer    func(context.Context, int64) (*core.Viewer, error)
@@ -237,6 +240,9 @@ func (r *Runtime) Ready() bool {
 		} else if !r.publicDelivery {
 			return false
 		}
+	}
+	if r.o.Roles.Has(config.RoleLiveTV) {
+		return r.o.LiveTVReady
 	}
 	return r.worker != nil || r.authority != nil || r.delivery != nil || r.publicDelivery
 }

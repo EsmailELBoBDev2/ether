@@ -76,6 +76,7 @@ type Service struct {
 	hasChannels            atomic.Bool
 	lifecycleMu            sync.Mutex
 	running                bool
+	workWasAllowed         bool
 
 	readinessWake         chan struct{}
 	readiness             map[string]channelReadiness
@@ -281,7 +282,7 @@ func New(o Options) (*Service, error) {
 			case <-s.lifetimeWake:
 				s.ReconcileEnabled()
 				if s.o.ActivityChanged != nil {
-					s.o.ActivityChanged(s.Enabled())
+					s.o.ActivityChanged(s.WorkAllowed() && s.Enabled())
 				}
 			}
 		}
@@ -312,11 +313,21 @@ func (s *Service) enabled(ctx context.Context) bool {
 }
 
 // ReconcileEnabled drains workers before changing their lifetime context.
+// InvalidatePlacedGuide drops the passive node's snapshot revision on edits.
+func (s *Service) InvalidatePlacedGuide() { s.invalidateGuide() }
+
+func (s *Service) WorkAllowed() bool {
+	return s.o.WorkAllowed == nil || s.o.WorkAllowed()
+}
+
 func (s *Service) ReconcileEnabled() {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	enabled := s.Enabled()
-	if enabled == s.running {
+	workAllowed := s.WorkAllowed()
+	workStopped := s.workWasAllowed && !workAllowed
+	s.workWasAllowed = workAllowed
+	enabled := workAllowed && s.Enabled()
+	if enabled == s.running && !workStopped {
 		return
 	}
 	if !enabled {
@@ -344,6 +355,12 @@ func (s *Service) ReconcileEnabled() {
 		s.virtualGuide.timelineDemand = nil
 		s.virtualGuide.mu.Unlock()
 		s.running = false
+		if !workAllowed {
+			// Passive guide reads can still fetch immutable snapshots from the owner.
+			s.ctxMu.Lock()
+			s.ctx, s.cancel = context.WithCancel(context.Background())
+			s.ctxMu.Unlock()
+		}
 		return
 	}
 	// The first activation keeps the context created by New: a request may

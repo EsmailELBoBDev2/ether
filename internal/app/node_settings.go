@@ -43,7 +43,7 @@ func specialistSingletonRole(roles config.NodeRoles) bool {
 		return false
 	}
 	switch roles[0] {
-	case config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery:
+	case config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleLiveTV:
 		return true
 	default:
 		return false

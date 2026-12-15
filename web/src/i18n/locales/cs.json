@@ -2724,6 +2724,7 @@
   "m_0652d74a36d11d": "St",
   "m_06536785424216": "Zobrazit tituly, které neodpovídají žádnému pravidlu výše",
   "m_0653d6136bfcd0": "Pozice přehrávání (ms)",
+  "m_06542787e845dd": "Pouze živé vysílání",
   "m_06542c50409d66": "Velké, široce oblíbené hity napříč akcí, komedií a dobrodružstvím.",
   "m_0655156147c8ce": "Jak se zobrazuje v",
   "m_065702f0456471": {
@@ -7357,6 +7358,7 @@
   "m_11344871f12b2c": "Váha podílu",
   "m_1134e9826a5c80": "Bylo stisknuto tlačítko Přehrát",
   "m_1136269dec7f35": "Žádné běhy {period}",
+  "m_1137421cfe209c": "Serverové uzly",
   "m_113994b0337e68": {
     "few": "{count} nespárované položky",
     "many": "{count} nespárované položky",

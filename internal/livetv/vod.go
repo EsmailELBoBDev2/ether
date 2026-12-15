@@ -513,6 +513,14 @@ func (s *Service) VODSearch(ctx context.Context, req core.SearchRequest) ([]core
 }
 
 func (s *Service) searchVOD(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+	if !s.WorkAllowed() && s.o.PlacedVODSearch != nil {
+		return s.o.PlacedVODSearch(ctx, req, arrived)
+	}
+	return s.SearchVODLocal(ctx, req, arrived)
+}
+
+// SearchVODLocal streams batches from this worker after admission by the app.
+func (s *Service) SearchVODLocal(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	kind := "movie"
 	if req.Type == core.TypeEpisode {
 		kind = "series"

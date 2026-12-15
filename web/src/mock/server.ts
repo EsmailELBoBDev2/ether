@@ -151,6 +151,7 @@ export interface FakeOptions {
   /** Serve as a node of a three-node PostgreSQL cluster instead of a standalone server. */
   cluster?: boolean;
   clusterFollower?: boolean;
+  liveTVWorker?: string | null;
   clusterSetupFailed?: boolean;
   databaseMove?: string;
   /** Pin the server in a startup state (see mock/ops.ts), e.g. "migrating" or "failed:database_corrupt". */
@@ -2832,6 +2833,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     string,
     { control: ClusterControl; patch?: ClusterControlRequest["patch"]; due?: number }
   >();
+  let liveTVNode = opts.liveTVWorker ? "n-tv" : "";
   function clusterNodes(): ClusterNode[] {
     const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
     const nowIso = new Date().toISOString();
@@ -2914,6 +2916,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
           },
         },
       }),
+      ...(opts.liveTVWorker
+        ? [
+            node({
+              id: "n-tv",
+              name: "Live TV",
+              live: opts.liveTVWorker !== "offline",
+              addrs: [],
+              caps: { roles: ["livetv"], transcode: true },
+            }),
+          ]
+        : []),
       ...(opts.clusterFollower
         ? [node({ id: "n-living-room", name: "living-room", addrs: ["http://203.0.113.7:32401"] })]
         : []),
@@ -3071,6 +3084,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
         draining: selfDraining,
       },
       warnings,
+      liveTV: state.clustered
+        ? {
+            nodeId: liveTVNode,
+            available: nodes.some(
+              (node) =>
+                node.id === liveTVNode &&
+                node.live &&
+                !node.draining &&
+                node.caps.roles?.includes("livetv"),
+            ),
+            sessions: liveTVNode === "n-tv" ? 2 : 0,
+            recordings: liveTVNode === "n-tv" ? 1 : 0,
+          }
+        : undefined,
       mode: state.clustered ? "postgres" : "solo",
       engine: state.clustered || standalonePostgres ? "postgres" : "sqlite",
       self,
@@ -8667,6 +8694,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
         state.clustered = true;
         clusterSetupState = "complete";
         return json({ state: "restarting" }, 202);
+      case "PATCH /cluster/live-tv": {
+        liveTVNode = (body as { nodeId: string }).nodeId;
+        return json({});
+      }
       case "PATCH /cluster/node": {
         const req = body as { weight?: number; draining?: boolean };
         if (req.weight !== undefined) state.config.server.clusterWeight = req.weight;

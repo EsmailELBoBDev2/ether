@@ -132,7 +132,7 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 	l := &dvrLibrary{a: a, store: dvr.NewStore(a.db, nil), items: a.pluginsRT.pluginitems, libs: a.libraries}
 	l.register = func(ctx context.Context) error {
 		for _, k := range dvrKinds() {
-			_, err := kinds.RegisterHostKind(ctx, adapters.HostKind{PluginID: dvrLibraryPlugin, Kind: k, Root: root, Resolve: dvrResolve})
+			_, err := kinds.RegisterHostKind(ctx, adapters.HostKind{PluginID: dvrLibraryPlugin, Kind: k, Root: root, Resolve: l.resolve, OpenPlacedFile: a.openPlacedRecording})
 			if err != nil && !errors.Is(err, libraries.ErrDeleted) {
 				return fmt.Errorf("register %s: %w", k.Key, err)
 			}
@@ -395,6 +395,25 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 
 // dvrResolve opens a recording's file. The host kind confines it to the
 // recordings folder.
+func (l *dvrLibrary) resolve(ctx context.Context, item core.KindItem) ([]core.PlayableSource, error) {
+	sources, err := dvrResolve(ctx, item)
+	if err == nil || !l.a.liveTVRemote() {
+		return sources, err
+	}
+	id, ok := strings.CutPrefix(item.Ref.External(), "rec-")
+	if !ok || id == "" {
+		return nil, core.ErrSourceUnavailable
+	}
+	recording, err := l.store.Recording(ctx, id)
+	if err != nil || recording.SizeBytes <= 0 || (recording.Status != dvr.JobCompleted && recording.Status != dvr.JobPartial) {
+		return nil, core.ErrSourceUnavailable
+	}
+	return []core.PlayableSource{{
+		ID: "recording", Label: "Recording", Pattern: "file", URL: id,
+		MIME: "video/mp2t", Size: recording.SizeBytes, DurationSec: float64(recording.DurationMS) / 1000,
+	}}, nil
+}
+
 func dvrResolve(_ context.Context, item core.KindItem) ([]core.PlayableSource, error) {
 	var h dvrHints
 	if err := json.Unmarshal(item.Hints, &h); err != nil || h.Path == "" {

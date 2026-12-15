@@ -49,7 +49,9 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	a.playback, err = playback.New(playback.Deps{
 		AwaitingDigitalRelease: a.awaitingDigitalRelease,
 		QueueVideoLoudness: func(input core.VideoLoudnessInput) {
-			a.loudness.VideoCompleted(input)
+			if a.loudness != nil {
+				a.loudness.VideoCompleted(input)
+			}
 		},
 		OpenResolution:  a.openVaultResolution,
 		CheckResolution: a.checkReleaseResolution,

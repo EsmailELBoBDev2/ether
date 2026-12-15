@@ -457,6 +457,12 @@ type Policy struct {
 	channelSet map[string]struct{} // Channels as a set for long lists; see indexChannels
 }
 type Options struct {
+	// WorkAllowed gates the local Live TV worker. Shared lineup reads remain
+	// available on the serving node when media processing is placed elsewhere.
+	WorkAllowed     func() bool
+	PlacedGuide     func(context.Context, string) (PlacedGuideSnapshot, error)
+	PlacedVODSearch func(context.Context, core.SearchRequest, func([]core.Release)) ([]core.Release, error)
+
 	CheckProfilePIN func(context.Context, int64, core.LivePIN) error
 	OperatorPolicy  operatorpolicy.Policy
 	ActivityChanged func(bool) // worker lifetime transition after channels appear or disappear

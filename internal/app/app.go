@@ -52,6 +52,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/liveevents"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/llm"
@@ -360,50 +361,54 @@ type App struct {
 	registrar *plextv.Registrar
 	gdm       *remote.GDMResponder
 
-	episodeorder      *episodeorder.Service
-	watchlist         *watchlist.Service
-	ratings           *ratings.Service
-	overlays          *overlays.Service
-	discoveryPersonal *personalize.Discovery
-	discoveryFeatures *discovery.Features
-	stats             *stats.Service
-	hostResources     *hoststat.Resources
-	notifications     *notify.Service
-	livetv            *livetv.Service
-	liveDVRLibrary    *dvrLibrary
-	calendar          *calendar.Service
-	trackprefs        *trackprefs.Service
-	markers           *markers.Service
-	extras            *extras.Service
-	prerolls          *prerolls.Service
-	pluginContent     *onair.PluginContentCache
-	onair             *onair.Service
-	backups           *backup.Service
-	migration         *migrate.Service
-	safety            *safety.Service
-	updates           *updateState
-	frontends         *frontendRuntime
-	clientsDirOnce    sync.Once
-	clientsDir        config.ClientsDirInfo
-	velaOnce          sync.Once
-	velaDist          *veladist.Manager
-	velaSkinsOnce     sync.Once
-	velaSkins         *vela.SkinStore
-	velaSkinHTTP      *http.Client
-	frontendClients   *frontendClients
-	artwork           *artworkservice.Source
-	downloadRemuxer   core.DownloadRemuxer
-	plexMetaMu        sync.Mutex
-	plexMetaClose     func()
-	spikeLibrary      *spike.Library
-	handler           http.Handler
-	consoleHandler    http.Handler
-	front             atomic.Pointer[frontDoor]
-	instanceLock      *instanceLock
-	closers           []func()
-	closeOnce         sync.Once
-	stopPrewarm       context.CancelFunc
-	prewarmDone       chan struct{}
+	episodeorder       *episodeorder.Service
+	watchlist          *watchlist.Service
+	ratings            *ratings.Service
+	overlays           *overlays.Service
+	discoveryPersonal  *personalize.Discovery
+	discoveryFeatures  *discovery.Features
+	stats              *stats.Service
+	hostResources      *hoststat.Resources
+	notifications      *notify.Service
+	livetv             *livetv.Service
+	liveTVWorker       atomic.Bool
+	liveTVRequests     atomic.Pointer[lifecycle.Group]
+	liveTVOwnerHandler http.Handler
+	liveTVOnAirHandler http.Handler
+	liveDVRLibrary     *dvrLibrary
+	calendar           *calendar.Service
+	trackprefs         *trackprefs.Service
+	markers            *markers.Service
+	extras             *extras.Service
+	prerolls           *prerolls.Service
+	pluginContent      *onair.PluginContentCache
+	onair              *onair.Service
+	backups            *backup.Service
+	migration          *migrate.Service
+	safety             *safety.Service
+	updates            *updateState
+	frontends          *frontendRuntime
+	clientsDirOnce     sync.Once
+	clientsDir         config.ClientsDirInfo
+	velaOnce           sync.Once
+	velaDist           *veladist.Manager
+	velaSkinsOnce      sync.Once
+	velaSkins          *vela.SkinStore
+	velaSkinHTTP       *http.Client
+	frontendClients    *frontendClients
+	artwork            *artworkservice.Source
+	downloadRemuxer    core.DownloadRemuxer
+	plexMetaMu         sync.Mutex
+	plexMetaClose      func()
+	spikeLibrary       *spike.Library
+	handler            http.Handler
+	consoleHandler     http.Handler
+	front              atomic.Pointer[frontDoor]
+	instanceLock       *instanceLock
+	closers            []func()
+	closeOnce          sync.Once
+	stopPrewarm        context.CancelFunc
+	prewarmDone        chan struct{}
 	// tracker reports this start's progress on the startup status page.
 	tracker *startup.Tracker
 	// restored is the report of a restore applied (or rolled back) at this
@@ -807,12 +812,19 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	for _, problem := range append(admin.ValidateConfig(cfg), validatePlaybackConfig(cfg)...) {
 		a.log.Warn("saved configuration needs attention", "field", problem.Field, "reason", problem.Message)
 	}
-	if a.deployment == nil || cfg.Server.NodeRoles.FullServer() || cfg.Server.NodeRoles.Has(config.RoleSource) || cfg.Server.NodeRoles.Has(config.RoleTranscode) {
+	if a.deployment == nil || cfg.Server.NodeRoles.FullServer() || cfg.Server.NodeRoles.Has(config.RoleLiveTV) || cfg.Server.NodeRoles.Has(config.RoleSource) || cfg.Server.NodeRoles.Has(config.RoleTranscode) {
 		a.memoryCache = ramcache.New()
 		a.memoryCache.SetBudget(cfg.Cache.MemoryBytes)
 		a.closers = append(a.closers, a.memoryCache.Close)
 	}
 	if a.deployment != nil && !cfg.Server.NodeRoles.FullServer() {
+		if cfg.Server.NodeRoles.Has(config.RoleLiveTV) {
+			if err := a.buildLiveTVRole(ctx, cfg); err != nil {
+				return nil, err
+			}
+			started = true
+			return a, nil
+		}
 		if cfg.Server.NodeRoles.Has(config.RoleServer) {
 			if a.deployment.autoManaged {
 				if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
@@ -1076,6 +1088,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		return err
 	}
+	defer a.startLiveTVPlacement(ctx)()
 	a.claimFromEnvironment(ctx)
 	stopPrivate, err := a.startPrivateRuntime(ctx)
 	if err != nil {

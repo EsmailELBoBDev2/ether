@@ -482,6 +482,11 @@ func (s *Service) directRequest(hc *http.Client, req *http.Request, p Payload) (
 	}
 	release := func() {}
 	if p.StreamProvider != "" {
+		if s.opts.OpenPlacedProvider != nil {
+			if resp, placed, err := s.opts.OpenPlacedProvider(req, p.StreamProvider); placed {
+				return resp, err
+			}
+		}
 		if s.opts.AcquireStreamProvider == nil {
 			return nil, core.ErrSourceUnavailable
 		}

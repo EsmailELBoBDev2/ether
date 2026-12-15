@@ -66,6 +66,7 @@ const (
 type Options struct {
 	RefreshAddonStream    func(context.Context, core.AddonStreamRef) (core.Release, error)
 	AcquireStreamProvider func(context.Context, string) (func(), error)
+	OpenPlacedProvider    func(*http.Request, string) (*http.Response, bool, error)
 	DB                    *sql.DB // nil keeps state in memory
 	Logger                *slog.Logger
 	Now                   func() time.Time

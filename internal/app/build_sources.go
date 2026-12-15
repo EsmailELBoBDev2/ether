@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,14 @@ import (
 
 func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	cfg = admin.RuntimeSourceConfig(cfg)
+	liveTVOnly := cfg.Server.NodeRoles.Has(config.RoleLiveTV)
+	if liveTVOnly {
+		cfg.Usenet.MinIdle = -1
+		cfg.Usenet.Providers = slices.Clone(cfg.Usenet.Providers)
+		for i := range cfg.Usenet.Providers {
+			cfg.Usenet.Providers[i].MinIdle = -1
+		}
+	}
 	log := a.log
 	dataDir := a.opts.DataDir
 	// Usenet, cache, stream engine. The dialer reads the live proxy policy.
@@ -44,7 +53,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 
 	legacyDir := filepath.Join(dataDir, "nzb")
 	var migrated atomic.Bool
-	if m, ok := local.(vault.Migrator); ok && a.cacheStartupIssue == nil {
+	if m, ok := local.(vault.Migrator); ok && a.cacheStartupIssue == nil && !liveTVOnly {
 		migrationCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		done := make(chan struct{})
 		go func() {
@@ -144,7 +153,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		// Claims are still written; they name no installation.
 		log.Warn("debrid: installation id unavailable", "err", installErr)
 	}
-	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
+	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, OpenPlacedProvider: a.openPlacedVOD, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
 		if a.livetv == nil {
 			return nil, core.ErrSourceUnavailable
 		}
@@ -191,6 +200,8 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	animeIDs := resolver.AnimeIDs(animeMap)
 	if a.catalog != nil {
 		a.catalog.SetAnimeTitleIDs(animeMap.TitleIDsCached)
+	}
+	if a.catalog != nil && !liveTVOnly {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)

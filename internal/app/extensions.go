@@ -62,14 +62,14 @@ func (a *App) extensionHandlers() map[string]http.Handler {
 		m["notifications"] = a.notifications.Handler()
 	}
 	if a.livetv != nil {
-		m["livetv"] = a.livetv.Handler()
+		m["livetv"] = proxyLiveTVOwner(a, "livetv", a.livetv.Handler())
 	} else if !a.cfg.OperatorPolicy().Allows(operatorpolicy.LiveTV) {
 		m["livetv"] = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			a.cfg.OperatorPolicy().AdmitHTTP(w, operatorpolicy.LiveTV)
 		})
 	}
 	if a.onair != nil {
-		m["onair"] = a.onair.Handler()
+		m["onair"] = proxyLiveTVOwner(a, "onair", a.onair.Handler())
 	}
 	if a.calendar != nil {
 		m["calendar"] = a.calendar.Handler()

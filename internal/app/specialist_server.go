@@ -45,6 +45,9 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 		return err
 	}
 	a.buildPlaybackPresentation()
+	if err := a.buildLiveTV(); err != nil {
+		return err
+	}
 	if err = a.buildPrivateCredentials(); err != nil {
 		return err
 	}

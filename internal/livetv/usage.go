@@ -84,3 +84,16 @@ func (s *Service) LiveUsage(_ context.Context) (Usage, error) {
 	sort.Slice(u.Sources, func(i, j int) bool { return u.Sources[i].SourceID < u.Sources[j].SourceID })
 	return u, nil
 }
+
+// ActiveWork reports the worker counts advertised to cluster members.
+func (s *Service) ActiveWork() (sessions, recordings int) {
+	s.mu.Lock()
+	sessions = len(s.sessions)
+	s.mu.Unlock()
+	if s.recorder != nil {
+		s.recorder.mu.Lock()
+		recordings = len(s.recorder.active)
+		s.recorder.mu.Unlock()
+	}
+	return
+}

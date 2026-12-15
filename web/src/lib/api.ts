@@ -797,6 +797,7 @@ export const api = {
     post<{ ok: boolean }>("/cluster/setup/check", request),
   applyClusterSetup: (request: ClusterSetupRequest) =>
     post<{ state: string }>("/cluster/setup/apply", request),
+  setClusterLiveTVNode: (nodeId: string) => send<void>("PATCH", "/cluster/live-tv", { nodeId }),
   updateClusterNode: (body: { weight?: number; draining?: boolean }) =>
     send<{ weight: number; draining: boolean }>("PATCH", "/cluster/node", body),
   clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal, roles?: string) =>

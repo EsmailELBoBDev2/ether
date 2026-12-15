@@ -2610,6 +2610,7 @@
   "m_0652d74a36d11d": "Ons",
   "m_06536785424216": "Vis titler, der ikke matcher reglerne ovenfor",
   "m_0653d6136bfcd0": "Afspilningsposition (ms)",
+  "m_06542787e845dd": "Kun live-tv",
   "m_06542c50409d66": "Store, bredt elskede hits på tværs af action, komedie og eventyr.",
   "m_0655156147c8ce": "Som set i",
   "m_065702f0456471": {
@@ -7021,6 +7022,7 @@
   "m_11344871f12b2c": "Andelsvægt",
   "m_1134e9826a5c80": "Der blev trykket på Afspil",
   "m_1136269dec7f35": "Ingen kørsler {period}",
+  "m_1137421cfe209c": "Servernoder",
   "m_113994b0337e68": {
     "one": "{count} umatchet post",
     "other": "{count} umatchede poster"

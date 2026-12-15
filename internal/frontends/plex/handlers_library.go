@@ -1920,7 +1920,8 @@ func (s *Server) filterSectionMembers(ctx context.Context, sec Section, items []
 	return items
 }
 
-// scopedSectionMembers reports whether membership was actually checked.
+// scopedSectionMembers reports whether its result must replace the input.
+// A failed lookup returns an empty result to suppress unverified candidates.
 func (s *Server) scopedSectionMembers(ctx context.Context, sec Section, items []frontend.Title) ([]frontend.Title, bool) {
 	if len(items) == 0 || sec.PluginID != "" || s.exp() == nil {
 		return nil, false
@@ -1942,7 +1943,10 @@ func (s *Server) scopedSectionMembers(ctx context.Context, sec Section, items []
 		keys[i] = k
 	}
 	members, scoped, err := sr.LibraryMembers(ctx, libID, keys)
-	if err != nil || !scoped {
+	if err != nil {
+		return nil, true
+	}
+	if !scoped {
 		return nil, false
 	}
 	out := make([]frontend.Title, 0, len(items))

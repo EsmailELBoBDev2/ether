@@ -58,3 +58,40 @@ func TestPluginArtworkRedirectPolicyScopesCachedBytes(t *testing.T) {
 		t.Fatalf("redirect target received %d requests, want 1", got)
 	}
 }
+
+func TestPluginArtworkAuthorizationDenialNotNegativeCached(t *testing.T) {
+	const original = "http://covers.example.test/cover.png"
+	const redirected = "http://archive.example.test/cover.png"
+	data := testPNG(t, color.RGBA{G: 140, B: 200, A: 255})
+	covers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirected, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(covers.Close)
+	archive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(archive.Close)
+	images := NewImages(ImagesOptions{Guard: testGuard(map[string]*httptest.Server{
+		"covers.example.test": covers, "archive.example.test": archive,
+	})})
+	t.Cleanup(images.Close)
+
+	allowArchive := false
+	authorize := func(ctx context.Context, u *url.URL) (context.Context, error) {
+		if u.Host == "covers.example.test" || (allowArchive && u.Host == "archive.example.test") {
+			return ctx, nil
+		}
+		return ctx, errors.New("host permission denied")
+	}
+
+	ctx := context.Background()
+	if _, _, err := images.GetPluginArtworkURL(ctx, original, "same-scope", authorize); err == nil {
+		t.Fatalf("expected denied redirect to fail")
+	}
+	allowArchive = true
+	got, ct, err := images.GetPluginArtworkURL(ctx, original, "same-scope", authorize)
+	if err != nil || ct != "image/png" || !bytes.Equal(got, data) {
+		t.Fatalf("retry after authorization allowed: ct=%q err=%v (denial must not be negative-cached)", ct, err)
+	}
+}

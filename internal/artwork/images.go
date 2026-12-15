@@ -424,6 +424,8 @@ func (im *Images) GetPluginArtworkURL(ctx context.Context, rawURL, scope string,
 	return im.rasterizeURLImage(ctx, data, ct, err)
 }
 
+var errPluginArtworkDenied = errors.New("artwork: plugin artwork denied")
+
 type pluginArtworkTransport struct {
 	base      http.RoundTripper
 	authorize func(context.Context, *url.URL) (context.Context, error)
@@ -432,7 +434,7 @@ type pluginArtworkTransport struct {
 func (t pluginArtworkTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx, err := t.authorize(r.Context(), r.URL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errPluginArtworkDenied, err)
 	}
 	r = r.Clone(ctx)
 	r.Header.Del("Referer")
@@ -1037,7 +1039,7 @@ func (im *Images) recordNeg(key string, res fetchResult, now time.Time, revalOnl
 	// A URL may become allowed as soon as its owning source is identified.
 	// Keeping a public-only refusal here would hide that policy change for the
 	// normal 15 minute-to-6 hour transient backoff window.
-	if errors.Is(res.err, safefetch.ErrBlocked) {
+	if errors.Is(res.err, safefetch.ErrBlocked) || errors.Is(res.err, errPluginArtworkDenied) {
 		return
 	}
 	im.mu.Lock()

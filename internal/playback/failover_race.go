@@ -619,7 +619,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		out.failed = append(out.failed, r.alt.ID)
 		if r.audioReject {
 			out.audioRejected = append(out.audioRejected, r.alt)
-		} else if !errors.Is(r.err, core.ErrReleaseIdentity) && !errors.Is(r.err, core.ErrVersionUnavailable) && !errors.Is(r.err, context.DeadlineExceeded) && !errors.Is(r.err, core.ErrDebridThrottled) {
+		} else if !isPlaybackFileFailure(r.err) && !errors.Is(r.err, core.ErrReleaseIdentity) && !errors.Is(r.err, core.ErrVersionUnavailable) && !errors.Is(r.err, context.DeadlineExceeded) && !errors.Is(r.err, core.ErrDebridThrottled) {
 			out.staleFailed = append(out.staleFailed, r.alt.ID)
 		}
 		if !errors.Is(r.err, core.ErrWrongContent) {

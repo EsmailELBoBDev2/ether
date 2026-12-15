@@ -1215,7 +1215,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if core.SourceRetryAt(err).IsZero() {
 			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
-		if core.SourceRetryAt(err).IsZero() && isSlot && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		if core.SourceRetryAt(err).IsZero() && isSlot && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		if !pinned && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
@@ -2123,7 +2123,6 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	probeDuration := time.Since(probeStarted)
 	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
-	var fileFailure *core.PlaybackFileError
 	switch {
 	case g.sourceFailure() != nil || g.articleMissing.Load():
 		failure := g.sourceFailure()
@@ -2135,7 +2134,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
-	case errors.As(perr, &fileFailure) && ctx.Err() == nil && !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead:
+	case isPlaybackFileFailure(perr) && ctx.Err() == nil && !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead:
 		m.rememberFileFailure(g, perr)
 		m.dropGeneration(g)
 		return nil, perr
@@ -2924,7 +2923,11 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 	if g == nil || m.urlFor(g) != inputURL {
 		return nil // another reader already recovered this input
 	}
-	_, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true, fileRecovery: g.filePlaybackFailed.Load()})
+	fo := failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true}
+	if reason := g.filePlaybackFailure.Load(); reason != nil {
+		fo.reason, fo.fileRecovery = *reason, true
+	}
+	_, err := m.failoverWith(ctx, s, g, at, fo)
 	return err
 }
 
@@ -3173,7 +3176,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: selected release cannot be replaced", core.ErrNotAvailable)
 	}
-	if failovers >= m.opts.MaxFailovers && !fo.ownerBlocked {
+	if failovers >= m.opts.MaxFailovers && !fo.ownerBlocked && !fo.fileRecovery {
 		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
 		}
@@ -3202,7 +3205,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	// An unexplained encoder exit can be a truncated file. Only a known
 	// slowdown or provider outage gets the shorter slot cooldown.
-	if !fo.encoder && !fo.ownerBlocked && core.IsExplicitVersionSlotSelector(s.prefer) {
+	if !fo.encoder && !fo.ownerBlocked && !fo.fileRecovery && core.IsExplicitVersionSlotSelector(s.prefer) {
 		ttl := stalePreferTTL
 		slow := fo.down || fo.stallRecovery
 		if fo.stopOnFailure {
@@ -3870,8 +3873,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		releaseClaim()
 		releaseClaim = nil
 		failedID := g.releaseID()
-		var fileFailure *core.PlaybackFileError
-		if errors.As(err, &fileFailure) {
+		if isPlaybackFileFailure(err) {
 			m.rememberFileFailure(g, err)
 			m.recordTimeline(s, TimelineEvent{
 				Kind: "candidate", Level: "warn", Failing: true,

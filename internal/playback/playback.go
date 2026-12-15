@@ -1201,14 +1201,18 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		if !m.sessionFitsSelection(ctx, s, caps, prefer, exact) {
 			return false
 		}
-		if refusedSources[s.current()] {
+		g := s.current()
+		if refusedSources[g] {
+			return false
+		}
+		if g != nil && g.filePlaybackFailure.Load() != nil && !caps.Download && !caps.StaticRead && !core.DiscNavigation(ctx) {
 			return false
 		}
 		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||
 			!m.ownerPinAllows(s, "") {
 			return true
 		}
-		if g := s.current(); g != nil && m.ownerChoiceCovers(s, g.releaseID()) {
+		if g != nil && m.ownerChoiceCovers(s, g.releaseID()) {
 			return true
 		}
 		s.mu.Lock()

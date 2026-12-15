@@ -12,6 +12,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+func isPlaybackFileFailure(err error) bool {
+	var failure *core.PlaybackFileError
+	return errors.As(err, &failure)
+}
+
 func (m *Manager) fileFailureKey(s *session, res *core.Resolution, revision string) string {
 	if revision == "" {
 		return ""
@@ -29,11 +34,11 @@ func (m *Manager) rememberFileFailure(g *generation, err error) {
 	if !errors.As(err, &failure) {
 		return
 	}
-	g.filePlaybackFailed.Store(true)
+	reason := OwnerError(failure)
+	g.filePlaybackFailure.Store(&reason)
 	if g.fileFailureKey == "" {
 		return
 	}
-	reason := OwnerError(failure)
 	m.mu.Lock()
 	if m.fileFailures == nil {
 		m.fileFailures = make(map[string]string)

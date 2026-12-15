@@ -1125,14 +1125,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	remuxAudio := planOutputAudio(copyVideo, false)
 	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
 	stripDV := hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7)))
-	if hls && !caps.Download && copyContainer == ContainerMatroska && !convertDV && stripDV &&
-		inBandMP4HEVC(info.Container, v) && !v.HEVCParameterSets && sub == nil &&
-		(a == nil || (hlsAudioOK(remuxAudio.codec) && segmentContainer("", remuxAudio.codec) == ContainerMPEGTS)) &&
-		(contains(caps.HLSContainers, ContainerMPEGTS) || contains(caps.HLSContainers, "ts")) {
-		// dovi_rpu can leave no extradata when the input hvcC has no
-		// parameter sets. Matroska needs it before the first packet. Use
-		// TS only when the client offers it and the selected tracks fit.
-		copyContainer = ContainerMPEGTS
+	if hls && !caps.Download && copyContainer == ContainerMatroska && inBandMP4HEVC(info.Container, v) && sub == nil {
+		copyContainer = inBandHEVCHLSContainer(caps, v, remuxAudio.codec, stripDV, convertDV)
 	}
 	burn = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, copyContainer, false)) == SubtitleBurn
 	remux := d
@@ -1335,6 +1329,24 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	d.Reason = strings.Join(parts, "; ")
 	return d
+}
+
+func inBandHEVCHLSContainer(caps core.ClientCaps, video *core.StreamInfo, audio string, stripDV, convertDV bool) string {
+	googleTV := caps.Protocol == "plex" && strings.Contains(strings.ToLower(caps.Device+" "+caps.DeviceName+" "+caps.Platform+" "+caps.Product), "google tv")
+	for _, target := range caps.HLSContainers {
+		switch target {
+		case ContainerFMP4, "mp4", "m4s":
+			if googleTV && (audio == "" || hlsAudioOK(audio)) {
+				return ContainerFMP4
+			}
+		case ContainerMPEGTS, "ts":
+			if !convertDV && (googleTV && !video.DolbyVision || stripDV && (googleTV || !video.HEVCParameterSets)) &&
+				(audio == "" || hlsAudioOK(audio) && segmentContainer("", audio) == ContainerMPEGTS) {
+				return ContainerMPEGTS
+			}
+		}
+	}
+	return ContainerMatroska
 }
 
 func directPlayDisabledReason(opts core.DecideOptions) string {

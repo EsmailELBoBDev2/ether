@@ -29,6 +29,7 @@ type VideoLoudnessInput struct {
 	Key      RatingKey
 	Size     int64
 	Stream   int
+	Default  bool // whether Stream is the default embedded audio track
 	Duration time.Duration
 	// Open pins the source generation for a background read while it is
 	// still available. The returned release function drops that reference.

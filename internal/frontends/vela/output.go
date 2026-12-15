@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -63,11 +64,12 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 	paths, _ := s.plan["paths"].([]object)
 	before, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"]})
 	for _, path := range paths {
-		url, _ := path["url"].(string)
+		playURL, _ := path["url"].(string)
 		hls := path["transport"] == "hls"
-		masterURL, query, _ := strings.Cut(url, "?")
+		masterURL, query, _ := strings.Cut(playURL, "?")
+		params, _ := url.ParseQuery(query)
 		master := hls && strings.HasSuffix(masterURL, "/master.m3u8") && s.rungFor(path) == ""
-		if s.client.Features.AdaptiveHLS && hls && path["id"] == adaptivePathID && path["readiness"] == "on-demand" && url == "" {
+		if s.client.Features.AdaptiveHLS && hls && path["id"] == adaptivePathID && path["readiness"] == "on-demand" && playURL == "" {
 			if s.adaptiveUnavailable != "" {
 				delete(path, "adaptive")
 				setAdaptiveUnavailable(path, s.adaptiveUnavailable, s.accessDevice.Language)
@@ -79,8 +81,9 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		}
 		handoff := master && path["id"] == adaptivePathID && s.plan["selectedPathId"] == adaptivePathID && s.plan["serverHandoff"] == "completed"
 		// A primed burn-in handoff already has an opening rendition.
-		if handoff && query != "start=opening" {
-			path["url"] = masterURL + "?start=low"
+		if handoff && params.Get("start") != "opening" {
+			params.Set("start", "low")
+			path["url"] = masterURL + "?" + params.Encode()
 		}
 		if s.client.Features.AdaptiveHLS && (hls || path["id"] == s.plan["selectedPathId"]) &&
 			(!master || !ok || hs == nil) && path["adaptiveUnavailable"] == nil {
@@ -94,18 +97,18 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 				reason = "adaptive_not_started"
 			case hls && s.rungFor(path) != "":
 				reason = "fixed_quality_selected"
-			case url == "":
+			case playURL == "":
 				reason = "adaptive_not_started"
 			case s.channelID != "":
 				reason = "live_timeline"
 			}
 			delete(path, "adaptive")
 			setAdaptiveUnavailable(path, reason, s.accessDevice.Language)
-			if url != "" {
+			if playURL != "" {
 				slog.Debug("adaptive HLS unavailable", "session", id, "reason", reason)
 			}
 		}
-		if !ok || hs == nil || path["transport"] != "hls" || url == "" {
+		if !ok || hs == nil || path["transport"] != "hls" || playURL == "" {
 			continue
 		}
 		if master && path["id"] == s.plan["selectedPathId"] {
@@ -123,7 +126,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			if adaptive, ok := hs.(frontend.AdaptiveHLSSession); ok {
 				adaptiveRungs = adaptive.AdaptiveRungs()
 			}
-			if strings.HasPrefix(query, "maxBitrate=") {
+			if params.Has("maxBitrate") {
 				adaptiveRungs = frontend.AdaptiveRungsAtOrBelow(adaptiveRungs, pathBitrate(path))
 				if len(adaptiveRungs) == 1 {
 					path["maxBitrate"] = max(pathBitrate(path), adaptiveRungs[0].Bandwidth)
@@ -149,7 +152,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 						reason = code
 					}
 				}
-				if strings.HasPrefix(query, "maxBitrate=") {
+				if params.Has("maxBitrate") {
 					reason = "bitrate_limit"
 				} else if s.channelID != "" {
 					reason = "live_timeline"
@@ -165,7 +168,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		}
 		adaptive := path["adaptive"] == true
 		delete(path, "initialRenditionId")
-		if adaptive {
+		if adaptive && params.Get("start") != "low" {
 			if opening, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
 				id := opening.PrimedOpeningRenditionID()
 				if id != "" && slices.ContainsFunc(adaptiveRungs, func(r frontend.HLSRung) bool { return r.ID == id }) {

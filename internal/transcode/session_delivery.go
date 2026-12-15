@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -351,6 +352,14 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
 		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
+		if restart && s.pendingStart && s.runSeq == 1 && s.adaptiveFloorOpeningLocked(s.pendingTrack, t, n) {
+			// A simultaneous media GET must give the prime the same short
+			// publication window as a GET arriving after the process starts.
+			if left := time.Second - time.Since(waitStart); left > 0 {
+				dwell = time.NewTimer(left)
+				restart = false
+			}
+		}
 		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
 			if s.isDASH() || len(s.rungs) < 2 {
 				s.throttleLocked()
@@ -372,7 +381,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				http.Error(w, "segment unavailable", http.StatusBadGateway)
 				return
 			}
-			if left := s.rungDwellLocked(true, n); left > 0 {
+			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); left > 0 {
 				// Another rung's run is inside its dwell: wait it out
 				// instead of restarting the encoder now.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining
@@ -946,6 +955,12 @@ func (s *Session) replacementCoversSegmentLocked(track, n int) bool {
 	return false
 }
 
+func (s *Session) adaptiveFloorOpeningLocked(primed, requested, n int) bool {
+	return s.adaptiveHLS && n == s.startupSegment && primed >= 0 && primed < len(s.rungs) &&
+		requested >= 0 && requested < len(s.rungs) && s.rungs[primed].id == s.primedOpeningRendition &&
+		strings.HasPrefix(s.rungs[requested].id, "240p")
+}
+
 // rungDwellLocked protects the sole encoder from rendition probes. Completed
 // delivery followed by the next media GET is playback progress, in either
 // direction. Holding an upshift for eight seconds after delivering two seconds
@@ -958,9 +973,7 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	// Give the opening prime a bounded chance to publish its first cut
 	// before a floor request replaces it. Once published, its init and
 	// opening media stay available while the floor serves the client.
-	if s.adaptiveHLS && s.runSeq == 1 && r.produced == 0 &&
-		s.rungs[r.track].id == s.primedOpeningRendition &&
-		strings.HasPrefix(s.rungs[s.wantTrack].id, "240p") && n == s.startupSegment {
+	if s.runSeq == 1 && r.produced == 0 && s.adaptiveFloorOpeningLocked(r.track, s.wantTrack, n) {
 		return max(0, min(time.Second, s.m.opts.rungDwell)-time.Since(r.started))
 	}
 	// A client with an explicit startup lead has not committed to a rendition
@@ -973,7 +986,7 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	// The eager base encoder is not yet a player choice. Honor the first
 	// requested rendition immediately, including init-first HLS startup.
 	// A restart increments runSeq, so this cannot excuse repeated probes.
-	if s.runSeq == 1 && s.deliveredCount == 0 {
+	if s.adaptiveHLS && s.runSeq == s.adaptiveOpeningWarmSeq || s.runSeq == 1 && s.deliveredCount == 0 {
 		return 0
 	}
 	if s.deliveredTrack == r.track && s.deliveredCount > 0 {
@@ -1524,6 +1537,9 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		s.deliveredTrack, s.deliveredSeg = t, n
 		s.deliveredCount++
+		if s.adaptiveHLS {
+			s.warmAdaptiveOpeningLocked(t, n)
+		}
 	}
 	// React to delivery evidence now, even when encoding is paused ahead.
 	s.maybeGovernLocked()

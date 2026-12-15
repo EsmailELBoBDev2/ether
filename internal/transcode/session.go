@@ -58,6 +58,8 @@ type Session struct {
 	serialRungs             bool
 	adaptiveHLS             bool
 	adaptiveAdmissionHeight int
+	adaptiveOpeningWarm     bool
+	adaptiveOpeningWarmSeq  int
 	coldSourceOpening       bool
 	adaptiveUnavailable     string
 	sdrFallback             string // quality rung an HDR master lists as its SDR alternative

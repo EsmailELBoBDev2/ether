@@ -466,10 +466,13 @@ func (i *instance) failFor(w http.ResponseWriter, v *frontend.Viewer, err error,
 	failWithPolicy(w, policy, v, err, requests...)
 }
 
-// A play that is still preparing can need half a minute when several
-// releases are probed and passed over (for example for audio language),
-// so poll every second for up to 45 s rather than giving up after 6.
-const preparationRetryAttempts = 45
+const (
+	preparationPendingCode   = "preparation_pending"
+	preparationRetryAttempts = 45
+	// Preserve the previous overall budget: 45 polls at 750 ms plus a
+	// one-second client delay take about as long as 105 immediate polls.
+	playbackPreparationRetryAttempts = 105
+)
 
 func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, err error, requests ...*http.Request) {
 	if code := frontend.LivePINCode(err); code != "" {
@@ -514,12 +517,16 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 	if code, msg, seconds := frontend.PlaybackPending(pending, acceptLanguage); seconds > 0 {
 		// Preparation still running is a source wait, not a full server.
 		attempts := preparationRetryAttempts
-		if code != "preparation_pending" {
+		if code != preparationPendingCode {
 			// A source search or a download service's queue is a wait, not
 			// a failure: poll at most every 30 s for up to about 20 minutes.
 			seconds, attempts = min(seconds, 30), 40
 		}
 		frontend.SetPlaybackRetry(w, code, seconds)
+		if code == preparationPendingCode && len(requests) > 0 && requests[0] != nil && requests[0].Pattern == "POST /vela/v0/playback" {
+			w.Header().Del("Retry-After")
+			seconds, attempts = 0, playbackPreparationRetryAttempts
+		}
 		send(w, http.StatusServiceUnavailable, object{"error": object{"class": "source", "code": code, "message": msg, "retry": object{"allowed": true, "afterSeconds": seconds, "maxAttempts": attempts}}})
 		return
 	}
@@ -1169,7 +1176,7 @@ const livePlaybackMutationBound = 30 * time.Second
 //   - any client refusal or response asking for a retry;
 //   - any 5xx on an auth route: Vela derives a refresh's key from its
 //     token, so a stored server error would lock the device out for a day
-//     (elsewhere a 5xx without Retry-After stays the key's final answer);
+//     (other 5xx responses without a retry invitation stay the key's final answer);
 //   - a non-2xx answer from a handler whose context ended mid-flight: the
 //     cancellation, not the request, produced it.
 func releasable(r *http.Request, out *httptest.ResponseRecorder, cancelled bool) bool {
@@ -1179,6 +1186,8 @@ func releasable(r *http.Request, out *httptest.ResponseRecorder, cancelled bool)
 	case out.Code >= 400 && out.Code < 500:
 		return true
 	case (out.Code < 200 || out.Code > 299) && out.Header().Get("Retry-After") != "":
+		return true
+	case out.Code == http.StatusServiceUnavailable && r.Pattern == "POST /vela/v0/playback" && out.Header().Get("X-Ether-Media-Error") == preparationPendingCode:
 		return true
 	case out.Code >= 500 && (strings.HasPrefix(r.URL.Path, "/vela/v0/auth/") || r.Pattern == "POST /vela/v0/live/recording-rules"):
 		// Series rule planning can be retried against a rule already created.

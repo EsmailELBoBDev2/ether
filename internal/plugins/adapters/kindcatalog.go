@@ -2612,7 +2612,12 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 			select {
 			case <-call.running:
 				if time.Since(call.started) < liveSearchPendingWindow {
-					pending.Mark()
+					if aiSearch {
+						// Detached so it never blocks a client: nothing waits on it.
+						pending.Mark()
+					} else {
+						pending.MarkLive(call.done, call.started, superseded)
+					}
 				}
 			default:
 			}

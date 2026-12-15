@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	_ "github.com/braedonsaunders/ether/internal/mediaservers" // Register the Step Aside index.
 	"github.com/braedonsaunders/ether/internal/store"
@@ -26,9 +27,11 @@ func TestSmallSectionTitlePagesSeek(t *testing.T) {
 		}
 	}
 	exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1200)
-INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,detail,content_rating)
+INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,detail,content_rating,content_rating_rank)
 SELECT ?+n,'movie',n,'Movie',printf('movie-%04d',n/5),1500000000,1,1,
-	CASE WHEN n%5=0 THEN 'R' ELSE 'PG' END FROM seq`, int64(core.MovieKey(0)))
+	CASE WHEN n%5=0 THEN 'R' ELSE 'PG' END,
+	CASE WHEN n%5=0 THEN ? ELSE ? END FROM seq`,
+		int64(core.MovieKey(0)), int(contentrating.LevelOf("R")), int(contentrating.LevelOf("PG")))
 	exec(`INSERT INTO media_server_hidden(protocol,key)
 SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 
@@ -109,8 +112,8 @@ SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 
 	q.Filter.MaxContentRating = "PG"
 	restrictedRows, restrictedArgs := reference(restricted, q)
-	if len(restrictedRows) >= len(ownerRows) {
-		t.Fatal("fixture does not distinguish restricted membership")
+	if len(restrictedRows) <= 406 || len(restrictedRows) >= len(ownerRows) {
+		t.Fatalf("fixture must leave at least 407 titles visible and hide some from the restricted viewer, got %d restricted and %d owner rows", len(restrictedRows), len(ownerRows))
 	}
 	// Same offset as the owner's latest checkpoint, but in a different
 	// visible sequence. Several adjacent movies share a sort key.

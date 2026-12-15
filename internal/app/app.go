@@ -263,6 +263,7 @@ type App struct {
 	dbAvail *store.Availability
 	// draining is set while this node drains before installing an update
 	// (heartbeated; see rolling.go).
+	drainMu     sync.Mutex
 	draining    atomic.Bool
 	drainOwners atomic.Uint32
 	// serving is set once the public listener serves requests and cleared

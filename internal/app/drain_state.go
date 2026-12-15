@@ -17,24 +17,33 @@ const (
 // setDrainOwner sets or clears a single owner's drain bit and synchronizes the
 // aggregate draining flag read by heartbeats and readiness probes. It returns
 // the resulting aggregate draining state.
+//
+// Holding drainMu keeps drainOwners and draining consistent under concurrent
+// updates and preserves an untyped raw a.draining=true (such as private_drain's
+// CLI/shutdown drain path) when clearing an owner bit that was not set.
 func (a *App) setDrainOwner(owner drainOwner, active bool) bool {
 	if a == nil {
 		return false
 	}
-	for {
-		cur := a.drainOwners.Load()
-		next := cur
-		if active {
-			next |= uint32(owner)
-		} else {
-			next &^= uint32(owner)
-		}
-		if a.drainOwners.CompareAndSwap(cur, next) {
-			draining := next != 0
-			a.draining.Store(draining)
-			return draining
-		}
+	a.drainMu.Lock()
+	defer a.drainMu.Unlock()
+	cur := a.drainOwners.Load()
+	next := cur
+	if active {
+		next |= uint32(owner)
+	} else {
+		next &^= uint32(owner)
 	}
+	a.drainOwners.Store(next)
+	if next != 0 {
+		a.draining.Store(true)
+		return true
+	}
+	if cur != 0 {
+		a.draining.Store(false)
+		return false
+	}
+	return a.draining.Load()
 }
 
 // activeDrainOwners returns the bitmask of all currently active drain owners.
@@ -45,9 +54,20 @@ func (a *App) activeDrainOwners() drainOwner {
 	return drainOwner(a.drainOwners.Load())
 }
 
-// hasOtherDrainOwner reports whether any drain owner bit other than except is set.
+// hasOtherDrainOwner reports whether any drain owner bit other than except is
+// set, or whether a raw draining flag without a typed owner (for example from
+// private_drain CLI/shutdown handling) is active.
 func (a *App) hasOtherDrainOwner(except drainOwner) bool {
-	return a.activeDrainOwners()&^except != 0
+	if a == nil {
+		return false
+	}
+	a.drainMu.Lock()
+	defer a.drainMu.Unlock()
+	owners := drainOwner(a.drainOwners.Load())
+	if owners&^except != 0 {
+		return true
+	}
+	return owners == 0 && a.draining.Load()
 }
 
 // applyDrainState propagates the effective draining flag to playback admission,

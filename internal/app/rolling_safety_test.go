@@ -275,3 +275,27 @@ func TestActiveSessionCountBrokerDeduplicatesAndFiltersInactive(t *testing.T) {
 		t.Fatalf("activeSessionCount = %d, want 1", got)
 	}
 }
+
+func TestClusterManageHandlerRefusesUndrainWhenRawDrainActive(t *testing.T) {
+	a := setupTestApp(t, true)
+	a.cluster = &fakeMembers{Solo: a.cluster.(*cluster.Solo)}
+	// Simulate private_drain.go setting a.draining directly without a typed owner bit.
+	a.draining.Store(true)
+	a.playback.SetDraining(true)
+
+	if !a.hasOtherDrainOwner(drainOwnerManual) {
+		t.Fatal("expected raw draining flag to register as another active drain owner")
+	}
+	if got := a.setDrainOwner(drainOwnerManual, false); !got {
+		t.Fatal("clearing unset manual bit must not clear raw draining flag")
+	}
+
+	w := httptest.NewRecorder()
+	a.clusterManageHandler().ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/node", strings.NewReader(`{"draining":false}`)))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("undrain with raw draining active status = %d, want 409: %s", w.Code, w.Body.String())
+	}
+	if !a.nodeDraining() {
+		t.Fatal("rejected undrain must preserve raw draining flag")
+	}
+}

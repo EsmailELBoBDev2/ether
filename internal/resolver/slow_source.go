@@ -182,6 +182,7 @@ func (s *Service) recordSourceOutcomes(ctx context.Context, outcomes []sourceOut
 type sourceRound struct {
 	svc       *Service
 	started   time.Time
+	query     discoveryQueryKind
 	notWaited map[string]bool // read-only after creation
 
 	mu         sync.Mutex
@@ -199,12 +200,13 @@ type roundSource struct {
 	name, kind string
 	status     string
 	results    int
+	partial    bool
 	at         time.Time
 }
 
 // watchSources follows each source's answer in a viewer's Play search. It
 // needs the fleet's source list; without one Play waits as before.
-func (p *searchPreparation) watchSources(ctx context.Context) (context.Context, *sourceRound) {
+func (p *searchPreparation) watchSources(ctx context.Context, req core.SearchRequest) (context.Context, *sourceRound) {
 	if p.svc == nil || p.svc.indexer == nil || !playbackSearch(p.ctx) {
 		return ctx, nil
 	}
@@ -218,6 +220,9 @@ func (p *searchPreparation) watchSources(ctx context.Context) (context.Context, 
 	}
 	notWaited := p.svc.notWaitedSources()
 	round := &sourceRound{svc: p.svc, started: time.Now(), sources: make(map[string]roundSource, len(listed)), notWaited: map[string]bool{}}
+	round.query = discoveryQueryKind{media: req.Type, profile: p.profile.ComputeSelectionKey(), category: req.Category, categoryKey: req.CategoryKey,
+		anime: req.Anime, daily: req.Daily, pack: req.Type == core.TypeEpisode && req.Episode <= 0,
+		aliasesOnly: req.ReleaseAliasesOnly, usenetOnly: req.UsenetOnly}
 	for _, e := range listed {
 		if e.IndexerID == "" {
 			continue
@@ -258,11 +263,11 @@ func (r *sourceRound) observe(st core.IndexerSearchStatus) {
 	now := time.Now()
 	r.mu.Lock()
 	src, ok := r.sources[st.IndexerID]
-	if !ok || src.status != "" {
+	if !ok || src.status != "" || st.Status == core.IndexerStatusPending {
 		r.mu.Unlock()
 		return
 	}
-	src.status, src.results, src.at = st.Status, st.Results, now
+	src.status, src.results, src.at, src.partial = st.Status, st.Results, now, st.SourcePartial
 	r.sources[st.IndexerID] = src
 	skipped := st.Status == core.IndexerStatusSkipped
 	if !r.notWaited[st.IndexerID] && !skipped && now.After(r.lastWaited) {
@@ -315,7 +320,7 @@ func (p *searchPreparation) unwaitedResults(ctx context.Context, round *sourceRo
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.disabled || p.refreshingProfile || p.first.IsZero() || len(p.all) == 0 || time.Since(p.first) < p.discoveryHandoffWindow() {
+	if p.disabled || p.refreshingProfile || p.first.IsZero() || len(p.all) == 0 || time.Since(p.first) < discoveryWindow {
 		return nil
 	}
 	if p.preferredID != "" && !p.seen[p.preferredID] {
@@ -323,7 +328,7 @@ func (p *searchPreparation) unwaitedResults(ctx context.Context, round *sourceRo
 	}
 	now := time.Now()
 	pending := round.pendingNotWaited(now)
-	if len(pending) == 0 || !p.playableArrivedLocked(round) {
+	if len(pending) == 0 || !p.playableArrivedLocked(round, now.Sub(p.first)) {
 		return nil
 	}
 	round.mu.Lock()
@@ -343,7 +348,7 @@ func (p *searchPreparation) unwaitedResults(ctx context.Context, round *sourceRo
 // playableArrivedLocked reports whether the arrived rows hold something Play
 // can try: a ranked candidate whose early check has not failed, or the
 // picked version slot when its check has not failed.
-func (p *searchPreparation) playableArrivedLocked(round *sourceRound) bool {
+func (p *searchPreparation) playableArrivedLocked(round *sourceRound, elapsed time.Duration) bool {
 	if p.offerReady != nil {
 		if p.slotGaveUp || p.slotOffer == nil {
 			return false
@@ -371,17 +376,16 @@ func (p *searchPreparation) playableArrivedLocked(round *sourceRound) bool {
 		if f == nil {
 			f = p.byIdentity[discoveryIdentity(c.rel)]
 		}
-		if f == nil {
-			return true
-		}
-		select {
-		case <-f.done:
-			if f.result.err == nil && f.result.healthy {
-				return true
+		if f != nil {
+			select {
+			case <-f.done:
+				if f.result.err != nil || !f.result.healthy {
+					continue
+				}
+			default:
 			}
-		default:
-			return true
 		}
+		return p.discoveryHandoffReady(round, c, elapsed, p.discoveryHandoffWindow())
 	}
 	return false
 }
@@ -390,7 +394,7 @@ func (p *searchPreparation) playableArrivedLocked(round *sourceRound) bool {
 // its rows became a playable candidate, and whether it answered after the
 // sources whose rows did. rows is the complete, normalized answer.
 func (p *searchPreparation) noteSourceAnswers(ctx context.Context, round *sourceRound, req core.SearchRequest, rows []core.Release, cutoff bool) {
-	if round == nil || cutoff || len(rows) == 0 {
+	if round == nil {
 		return
 	}
 	round.mu.Lock()
@@ -412,32 +416,61 @@ func (p *searchPreparation) noteSourceAnswers(ctx context.Context, round *source
 	if err != nil {
 		return
 	}
-	useful := map[string]bool{}
-	mark := func(r core.Release) {
-		if r.IndexerID != "" {
-			useful[r.IndexerID] = true
-		} else if id := byName[r.Indexer]; id != "" {
-			useful[id] = true
+	best := map[string]discoveryQuality{}
+	mark := func(c candidate) {
+		id := c.rel.IndexerID
+		if id == "" {
+			id = byName[c.rel.Indexer]
+		}
+		if id == "" {
+			return
+		}
+		q := discoveryQualityOf(c)
+		if prev, ok := best[id]; !ok || q.compare(prev, true) > 0 {
+			best[id] = q
 		}
 	}
 	for _, c := range ranked {
-		mark(c.rel)
+		mark(c)
 		for _, f := range c.fallbacks {
-			mark(f.rel)
+			mark(f)
 		}
 	}
-	var lastUseful time.Time
+	var firstUseful, lastUseful time.Time
 	for id, src := range sources {
-		if useful[id] && src.at.After(lastUseful) {
+		if _, ok := best[id]; !ok || src.at.IsZero() {
+			continue
+		}
+		if firstUseful.IsZero() || src.at.Before(firstUseful) {
+			firstUseful = src.at
+		}
+		if src.at.After(lastUseful) {
 			lastUseful = src.at
 		}
+	}
+	answers := make(map[string]discoveryAnswer, len(sources))
+	for id, src := range sources {
+		if src.partial || (src.status != core.IndexerStatusAnswered && src.status != core.IndexerStatusTimedOut) {
+			continue
+		}
+		q, found := best[id]
+		sample := discoveryAnswer{at: src.at, results: src.results, best: q, hasCandidate: found}
+		if !firstUseful.IsZero() {
+			sample.lag = src.at.Sub(firstUseful)
+		}
+		answers[id] = sample
+	}
+	p.svc.recordDiscoveryAnswers(round.query, answers)
+	if cutoff || len(rows) == 0 {
+		return
 	}
 	outcomes := make([]sourceOutcome, 0, len(sources))
 	for id, src := range sources {
 		if src.status == "" || src.status == core.IndexerStatusSkipped {
 			continue // not asked in this search
 		}
-		o := sourceOutcome{id: id, useful: useful[id]}
+		_, useful := best[id]
+		o := sourceOutcome{id: id, useful: useful}
 		if !o.useful && (src.kind == "newznab" || src.kind == "torznab") && src.results > 0 {
 			// A Newznab indexer with real hits is never held back.
 			o.useful = true

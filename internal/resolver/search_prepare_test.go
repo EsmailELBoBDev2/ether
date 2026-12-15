@@ -36,7 +36,7 @@ func TestOptimisticPlayUsesArrivedSourcesWithoutWaitingForTheFleet(t *testing.T)
 	source := rel("fast", "The.Signal.1999.1080p.BluRay.x264-GROUP", 6000)
 	prep.arrived([]core.Release{source})
 	prep.first = time.Now().Add(-playStartDeadline)
-	if ready := prep.readyResults(); len(ready) != 0 || len(prep.byID) != 0 {
+	if ready := prep.readyResults(nil); len(ready) != 0 || len(prep.byID) != 0 {
 		t.Fatalf("optimistic discovery started speculative validation: %v", ready)
 	}
 	if arrived := prep.overdueResults(t.Context()); len(arrived) != 1 || arrived[0].ID != "fast" {

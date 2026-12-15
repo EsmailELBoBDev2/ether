@@ -475,9 +475,9 @@ const (
 	lateSearchWait    = 1500 * time.Millisecond
 )
 
-// Auto cannot infer a pending indexer's best quality from the sources that
-// have already answered. Keep warming those rows after discoveryWindow and
-// let the remaining indexers answer within the existing ranked-source grace.
+// Unfamiliar or promising pending sources get the full ranked-source grace.
+// Foreground handoff can use the shorter discovery window when its lead
+// reaches the quality ceiling or the remaining sources seldom improve it.
 func (p *searchPreparation) discoveryHandoffWindow() time.Duration {
 	if core.ExplicitPlay(p.ctx) && playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) &&
 		!p.req.PreferredOnly && p.preferredID == "" && p.offerReady == nil {
@@ -486,21 +486,26 @@ func (p *searchPreparation) discoveryHandoffWindow() time.Duration {
 	return discoveryWindow
 }
 
-func (p *searchPreparation) readyResults() []core.Release {
-	return p.readyResultsAfter(p.discoveryHandoffWindow())
+func (p *searchPreparation) readyResults(round *sourceRound) []core.Release {
+	return p.readyResultsWithin(round, p.discoveryHandoffWindow())
 }
 
 func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Release {
+	return p.readyResultsWithin(nil, window)
+}
+
+func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.Duration) []core.Release {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disabled || p.refreshingProfile || p.first.IsZero() {
 		return nil
 	}
-	if elapsed := time.Since(p.first); elapsed < window {
-		if elapsed >= discoveryWindow {
-			p.pumpLocked()
-		}
+	elapsed := time.Since(p.first)
+	if elapsed < min(window, discoveryWindow) {
 		return nil
+	}
+	if elapsed < window {
+		p.pumpLocked()
 	}
 	if p.offerReady != nil {
 		// New rows can move the offer to another release: see where it
@@ -531,13 +536,16 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		lead := p.ranked[0]
 		audio := core.PlaybackAudioSearch(p.ctx)
 		if p.deferValidation || audio != nil || lead.rel.OpensOnDemand() {
-			if (screenHeight == 0 || fitsScreen(lead, screenHeight)) && p.foregroundLeadReady(lead, audio) {
+			if (screenHeight == 0 || fitsScreen(lead, screenHeight)) && p.foregroundLeadReady(lead, audio) &&
+				p.discoveryHandoffReady(round, lead, elapsed, window) {
 				return append([]core.Release(nil), p.all...)
 			}
 			return nil
 		}
 	}
-	p.pumpLocked()
+	if elapsed >= window {
+		p.pumpLocked()
+	}
 	margin := p.svc.resolverCfg().SourceScoreMargin
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin
@@ -584,6 +592,9 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 			other := preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent || preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet
 			if other && time.Since(p.first) < rankedSourceGrace {
 				continue
+			}
+			if !p.discoveryHandoffReady(round, c, elapsed, window) {
+				return nil
 			}
 			if capped {
 				p.svc.logger().Info("resolver: early hand-off of a healthy equivalent source",
@@ -743,7 +754,7 @@ func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.Audi
 // handoffPlayableSlate lets foreground validation start when discovery
 // already has two distinct choices in its leading rank band or a verified lead.
 // Pending indexers still finish into the normal search cache.
-func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Release {
+func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sourceRound) []core.Release {
 	if !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
 		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || channelAvailabilityCheck(ctx) {
 		return nil
@@ -752,7 +763,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Rel
 	defer p.mu.Unlock()
 	if p.disabled || p.refreshingProfile || p.offerReady != nil || p.preferredID != "" ||
 		!core.IsAutoVersionSelector(p.req.Prefer) || p.req.PreferredOnly || p.first.IsZero() ||
-		time.Since(p.first) < p.discoveryHandoffWindow() {
+		time.Since(p.first) < discoveryWindow {
 		return nil
 	}
 	screenHeight := screenCeiling(p.req)
@@ -782,6 +793,9 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Rel
 			return nil
 		}
 		if first == "" {
+			if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
+				return nil
+			}
 			if c.verified {
 				return append([]core.Release(nil), p.all...)
 			}
@@ -869,7 +883,10 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
 	searchCtx = ls.withPlayPriority(searchCtx)
-	searchCtx, round := p.watchSources(searchCtx)
+	searchCtx, round := p.watchSources(searchCtx, req)
+	ls.mu.Lock()
+	ls.sourceRound = round
+	ls.mu.Unlock()
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
 		releases []core.Release
@@ -925,7 +942,9 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		p.svc.finishLiveSearch(ls, norm)
 		done <- answer{r, e}
 		sent = true
-		p.noteSourceAnswers(searchCtx, round, req, norm, cutoff)
+		if searchCtx.Err() == nil && !ls.isCanceled() {
+			p.noteSourceAnswers(searchCtx, round, req, norm, cutoff)
+		}
 	}()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
@@ -934,7 +953,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		case a := <-done:
 			return a.releases, false, a.err
 		case <-ticker.C:
-			ready := p.readyResults()
+			ready := p.readyResults(round)
 			why := "source discovery handed off available candidates"
 			if p.offerReady != nil {
 				why = "source discovery found an eligible disc offer"
@@ -943,7 +962,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				}
 			}
 			if len(ready) == 0 {
-				ready = p.handoffPlayableSlate(ctx)
+				ready = p.handoffPlayableSlate(ctx, round)
 				why = "source discovery handed off a playable slate"
 			}
 			if len(ready) == 0 {
@@ -1062,6 +1081,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		}
 		ls.mu.Lock()
 		rev, done, changed, answer := ls.rev, ls.done, ls.changed, ls.answer
+		round := ls.sourceRound
 		var results []core.Release
 		if rev != seen {
 			results = slices.Clone(ls.all)
@@ -1079,10 +1099,10 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 			p.arrived(results)
 		}
 		seen = rev
-		if ready := p.readyResults(); len(ready) > 0 {
+		if ready := p.readyResults(round); len(ready) > 0 {
 			return p.followPlaySearch(ls, ready), nil
 		}
-		if ready := p.handoffPlayableSlate(ctx); len(ready) > 0 {
+		if ready := p.handoffPlayableSlate(ctx, round); len(ready) > 0 {
 			return p.followPlaySearch(ls, ready), nil
 		}
 		if overdue && (len(results) > 0 || !p.search.AnimeEpisode() || p.search.AnimeNames() == nil) {

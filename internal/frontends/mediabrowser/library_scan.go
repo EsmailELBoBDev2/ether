@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -54,9 +55,13 @@ func (i *instance) writeMediaPathItems(w http.ResponseWriter, r *http.Request, v
 	if len(route.Query(r.URL.Query(), "Limit")) == 0 {
 		q.Limit, countOnly = 0, false
 	} else if countOnly {
-		q.Limit, q.Offset = 1, 0
+		q.Limit, q.Offset, q.SeekOnly = 1, 0, false
 	}
 	page, err := i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
+	if errors.Is(err, frontend.ErrLibraryPageUnavailable) {
+		http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
+		return true
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true

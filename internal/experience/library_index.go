@@ -81,7 +81,11 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	if q.SeekOnly && core.TallyOnlyFacetReads(ctx) {
 		return core.Page{}, false, core.ErrLibraryPageUnavailable
 	}
+	if q.IndexedOnly && q.After != 0 && (!core.BrowseSeekable(bq) || core.TallyOnlyFacetReads(ctx)) {
+		return core.Page{}, false, core.ErrSeekUnavailable
+	}
 	var page core.Page
+	var checkpoint string
 	if core.TallyOnlyFacetReads(ctx) {
 		page, err = s.d.Browse(ctx, bq)
 	} else if q.After != 0 && core.BrowseSeekable(bq) {
@@ -91,7 +95,8 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 			page.Total += q.Offset
 		}
 	} else {
-		page, err = s.browsePageEnd(ctx, v, bq, q.SeekOnly)
+		checkpoint = s.libraryPageCheckpoint(v, bq)
+		page, err = s.browsePageEnd(ctx, bq, checkpoint, q.SeekOnly)
 	}
 	if err != nil {
 		return core.Page{}, false, err
@@ -110,27 +115,40 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	if !s.indexedPageHolds(ctx, v, page.Items, q, ex.AvailabilityInSQL) {
 		return core.Page{}, false, nil
 	}
+	if checkpoint != "" {
+		if q.SeekOnly && checkpoint != s.libraryPageCheckpoint(v, bq) {
+			return core.Page{}, false, core.ErrLibraryPageUnavailable
+		}
+		s.rememberPageEnd(checkpoint, bq.Offset, page)
+	}
 	if ex.AvailabilityInSQL && (filter.Type == core.TypeMovie || filter.Type == core.TypeShow) && !core.TallyOnlyFacetReads(ctx) {
 		responseexpiry.ReportAvailabilityScope(ctx)
 	}
 	return page, true, nil
 }
 
-// browsePageEnd reads an indexed page, continuing from the remembered end
-// of the page before it when there is one: Jellyfin and Emby apps page by
-// StartIndex in order (Infuse walks a whole library that way), and an
-// OFFSET re-reads every row before the page, so page n cost n pages. The
-// remembered end is the last title of the previous page; the catalogue
-// seeks past it in the sort order.
-func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.BrowseQuery, seekOnly bool) (core.Page, error) {
-	var key string
-	if s.cursors != nil && q.Limit > 0 && core.BrowseSeekable(q) {
-		cf := q.Filter
-		cf.MovieGateCutoff, cf.ShowGateCutoff, cf.EpisodeGateCutoff, cf.GateNow, cf.GateRev = cf.MovieGateCutoff/60, cf.ShowGateCutoff/60, cf.EpisodeGateCutoff/60, cf.GateNow/60, 0
-		cf.GateSeedCutoff /= 60
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%+v|%s|%v|%v", v.ID, cf, q.Sort, q.Desc, q.NoTotal)))
-		key = "page|" + hex.EncodeToString(sum[:16]) + "|"
-		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok && q.Offset > 0 {
+// libraryPageCheckpoint scopes an ordinal boundary to the same viewer,
+// filter, order and catalogue generation.
+func (s *Service) libraryPageCheckpoint(v *core.User, q core.BrowseQuery) string {
+	if s.cursors == nil || q.Limit <= 0 || !core.BrowseSeekable(q) {
+		return ""
+	}
+	var generation uint64
+	if s.d.BrowseGeneration != nil {
+		generation = s.d.BrowseGeneration()
+	}
+	cf := q.Filter
+	cf.MovieGateCutoff, cf.ShowGateCutoff, cf.EpisodeGateCutoff, cf.GateNow, cf.GateRev = cf.MovieGateCutoff/60, cf.ShowGateCutoff/60, cf.EpisodeGateCutoff/60, cf.GateNow/60, 0
+	cf.GateSeedCutoff /= 60
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%+v|%s|%v", v.ID, generation, cf, q.Sort, q.Desc)))
+	return "page|" + hex.EncodeToString(sum[:16]) + "|"
+}
+
+// Jellyfin and Emby page by StartIndex. Use the preceding page's last
+// title to seek to that ordinal without walking the earlier rows again.
+func (s *Service) browsePageEnd(ctx context.Context, q core.BrowseQuery, key string, seekOnly bool) (core.Page, error) {
+	if key != "" && q.Offset > 0 {
+		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok {
 			seek := q
 			seek.AfterKey, seek.Offset = after, 0
 			if seekOnly && !q.NoTotal {
@@ -144,7 +162,6 @@ func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.Browse
 				if q.NoTotal && !page.TotalExact {
 					page.Total += q.Offset
 				}
-				s.rememberPageEnd(key, q.Offset, page)
 				return page, nil
 			}
 			if !errors.Is(err, core.ErrSeekUnavailable) {
@@ -155,11 +172,7 @@ func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.Browse
 	if seekOnly {
 		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
-	page, err := s.d.Browse(ctx, q)
-	if err == nil && key != "" {
-		s.rememberPageEnd(key, q.Offset, page)
-	}
-	return page, err
+	return s.d.Browse(ctx, q)
 }
 
 func (s *Service) rememberPageEnd(key string, offset int, page core.Page) {

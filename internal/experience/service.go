@@ -113,6 +113,7 @@ type ServiceDeps struct {
 	// uses a custom episode group and the caller must use Grandchildren.
 	SeasonEpisodes   func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
 	Browse           func(context.Context, core.BrowseQuery) (core.Page, error)
+	BrowseGeneration func() uint64
 	BrowseTitleUnion func(context.Context, core.BrowseQuery, []core.Filter, ...core.TitleBrowseRank) (core.Page, error)
 	HasBrowsable     func(context.Context, core.Filter) (bool, error)
 	// PageExclusions are viewer-specific SQL exclusions for an indexed library

@@ -1469,9 +1469,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	start := queryNonnegativeInt(r, "StartIndex", 0)
+	var start int
 	if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
-		if _, err := strconv.Atoi(values[0]); errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(values[0], "-") {
+		if n, err := strconv.Atoi(values[0]); err == nil {
+			start = n
+		} else if errors.Is(err, strconv.ErrRange) && n > 0 {
 			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
 			return
 		}

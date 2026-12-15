@@ -44,6 +44,10 @@ func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+	if q.Sort == "" || q.Sort == core.SortTitle || sortNameRangeOf(q.Filter).bounded ||
+		slices.ContainsFunc(q.SecondarySorts, func(term core.BrowseSortTerm) bool { return term.Sort == core.SortTitle }) {
+		c.requestSortTitleRepair()
+	}
 	// Share labels read live owner tags and collection membership. Their
 	// durable policy epoch lets the small-page path reuse counts and offsets
 	// across requests, including edits that bypass the catalogue write stamp.
@@ -1874,6 +1878,7 @@ func (c *Catalog) Facet(ctx context.Context, t core.MediaType, facet string) ([]
 func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
 	f = c.viewerPaging(ctx, f)
 	if facet == "firstCharacter" {
+		c.requestSortTitleRepair()
 		f.FirstCharacter = ""
 	}
 	if core.TallyOnlyFacetReads(ctx) {

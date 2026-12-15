@@ -17,14 +17,22 @@ func init() {
 	store.RegisterDialect("catalog", 43, store.Postgres, `SELECT 1;`)
 }
 
-// RunPlannerStats repairs old estimates after the listener starts, then after
-// large imports or on a timer. Daily database maintenance can wait for an
+// RunPlannerStats repairs old estimates after large imports or on a timer. Daily database maintenance can wait for an
 // owner-approved window; new TV rows need usable estimates before then.
 func (c *Catalog) RunPlannerStats(ctx context.Context) {
 	if store.DialectOf(c.db) != store.SQLite || c.plannerStatsWake == nil {
 		return
 	}
 	for ctx.Err() == nil {
+		timer := time.NewTimer(13 * time.Minute)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-c.plannerStatsWake:
+		case <-timer.C:
+		}
+		timer.Stop()
 		work, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		err := c.refreshGrownTitleStats(work)
 		cancel()
@@ -34,13 +42,6 @@ func (c *Catalog) RunPlannerStats(ctx context.Context) {
 		if !schedule.Wait(ctx, time.Now, 2*time.Minute) {
 			return
 		}
-		timer := time.NewTimer(13 * time.Minute)
-		select {
-		case <-ctx.Done():
-		case <-c.plannerStatsWake:
-		case <-timer.C:
-		}
-		timer.Stop()
 	}
 }
 

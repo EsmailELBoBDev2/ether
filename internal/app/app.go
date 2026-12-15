@@ -685,7 +685,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.db, dialect, err = store.OpenWithRetry(dbCtx, store.Options{
 		DataDir: opts.DataDir, Driver: dbCfg.Driver, URL: dbCfg.URL,
 		Logger: a.log.With("component", "store"), MigrationGate: gate,
-		SnapshotFiles: snapshotFiles, Progress: a.storeProgress,
+		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true,
 	}, store.RetryOptions{
 		MinBackoff: a.opts.DBRetryMin, MaxBackoff: a.opts.DBRetryMax,
 		OnRetry: func(attempt int, wait time.Duration, err error) {
@@ -1133,7 +1133,7 @@ func (a *App) Run(ctx context.Context) error {
 			<-workerDone
 		}()
 	}
-	runStart := time.Now()
+	clusterStarted := a.startupStep("cluster and private listener")
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
 	if a.deployment != nil && !a.cfg.Get().Server.NodeRoles.FullServer() {
 		if roles := a.cfg.Get().Server.NodeRoles; roles.Has(config.RoleServer) || roles.Has(config.RoleDelivery) {
@@ -1165,7 +1165,7 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	defer stopPrivate()
-	a.log.Info("startup phase", "phase", "cluster and private listener", "duration", time.Since(runStart))
+	clusterStarted()
 	// Seal credentials before consumers begin serving requests.
 	credentialsDone := a.startupStep("stored credentials")
 	endHold, holdErr := store.MaintenanceHold(ctx, a.db)
@@ -1269,7 +1269,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
-	background.start(func() { a.catalog.FinishStartup(ctx) })
+	background.start(func() { a.catalog.RunSortTitleRepair(ctx) })
 	background.start(func() { a.repairSourceAliases(ctx) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState) })
 	background.start(func() { a.playback.FinishStartup(ctx) })

@@ -2237,6 +2237,22 @@ type sortTitleUpdate struct {
 	sort string
 }
 
+func (c *Catalog) requestSortTitleRepair() {
+	if c.sortTitleDemand != nil {
+		c.sortTitleDemandOnce.Do(func() { close(c.sortTitleDemand) })
+	}
+}
+
+// RunSortTitleRepair waits for title ordering or alphabet navigation to be
+// requested before scanning older sort titles.
+func (c *Catalog) RunSortTitleRepair(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-c.sortTitleDemand:
+		c.FinishStartup(ctx)
+	}
+}
+
 // ensureSortTitlesFolded normalizes any pre-existing catalog_titles.sort_title
 // rows once in keyset-paged batches so /all (ORDER BY sort_title) and
 // /firstCharacter bucket counts share the same folded collation on existing

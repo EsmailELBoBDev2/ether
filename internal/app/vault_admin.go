@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -106,7 +107,7 @@ func (a *App) registerVaultAdmin(mux interface {
 			vaultError(w, err)
 			return
 		}
-		vaultJSON(w, 200, map[string]any{"releases": s.Releases, "bytes": s.Bytes, "capBytes": s.CapBytes, "grabsAvoided": s.GrabsAvoided, "searchesAvoided": s.SearchesAvoided})
+		vaultJSON(w, 200, map[string]any{"releases": s.Releases, "titles": s.Titles, "bytes": s.Bytes, "capBytes": s.CapBytes, "grabsAvoided": s.GrabsAvoided, "searchesAvoided": s.SearchesAvoided})
 	})
 	route("GET /vault/releases", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -157,17 +158,33 @@ func (a *App) registerVaultAdmin(mux interface {
 		names := a.vaultSourceNames(r)
 		var entries []vault.Entry
 		var next string
-		if pl, ok := a.vault.(vault.PageLister); ok {
-			res, err := pl.ListPage(r.Context(), vault.ListQuery{
-				Q:           q.Get("q"),
-				Kind:        kind,
-				Health:      health,
-				Sort:        sortBy,
-				Desc:        desc,
-				Limit:       limit,
-				Cursor:      q.Get("cursor"),
-				SourceNames: names,
+		listQuery := vault.ListQuery{
+			Q: q.Get("q"), Kind: kind, Health: health, Sort: sortBy, Desc: desc,
+			Limit: limit, Cursor: q.Get("cursor"), SourceNames: names,
+		}
+		if q.Get("group") == "title" || q.Get("title") != "" {
+			library, ok := a.vault.(interface {
+				ListLibraryTitles(context.Context, vault.ListQuery) (vault.ListPageResult, error)
+				ListLibraryReleases(context.Context, string, string, int) (vault.ListPageResult, error)
 			})
+			if !ok {
+				http.Error(w, "Library unavailable", 503)
+				return
+			}
+			var res vault.ListPageResult
+			var err error
+			if title := q.Get("title"); title != "" {
+				res, err = library.ListLibraryReleases(r.Context(), title, listQuery.Cursor, limit)
+			} else {
+				res, err = library.ListLibraryTitles(r.Context(), listQuery)
+			}
+			if err != nil {
+				vaultError(w, err)
+				return
+			}
+			entries, next = res.Entries, res.NextCursor
+		} else if pl, ok := a.vault.(vault.PageLister); ok {
+			res, err := pl.ListPage(r.Context(), listQuery)
 			if err != nil {
 				vaultError(w, err)
 				return
@@ -191,7 +208,18 @@ func (a *App) registerVaultAdmin(mux interface {
 		rows := make([]map[string]any, 0, len(entries))
 		for _, e := range entries {
 			sourceKind, sourceName := vault.ResolveSource(e.Source, names)
+			title := e.Info.Title
+			if title == "" {
+				title = e.Name
+			}
+			if e.Episode > 0 || e.Season > 0 {
+				title += fmt.Sprintf(" S%02dE%02d", e.Season, e.Episode)
+			} else if e.Year > 0 {
+				title += fmt.Sprintf(" (%d)", e.Year)
+			}
 			rows = append(rows, map[string]any{
+				"titleKey":   e.LibraryTitle,
+				"title":      title,
 				"key":        e.Key,
 				"kind":       e.Kind,
 				"name":       e.Name,

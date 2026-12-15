@@ -177,6 +177,7 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			transcode.WithCapabilityIdentity(a.clusterNodeID(), a.opts.Version),
 			transcode.WithCPULoad(a.transcodeCPUPercent),
 			transcode.WithRuntimeDir(filepath.Join(a.opts.DataDir, "tools")),
+			transcode.WithHardwareOnly(),
 		)
 		if err != nil {
 			return nil, err
@@ -363,6 +364,10 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 	}
 
 	sessionID := req.SessionID
+	publicSessionID := req.ManifestSessionID
+	if publicSessionID == "" {
+		publicSessionID = sessionID
+	}
 	var (
 		stateMu     sync.Mutex
 		started     bool
@@ -387,7 +392,7 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 		stateMu.Unlock()
 		if isStarted {
 			w.Stop(sessionID)
-			s.notifyPreempted(sessionID)
+			s.notifyPreempted(publicSessionID)
 		}
 	}
 
@@ -426,13 +431,16 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 	stateMu.Unlock()
 	if wasPreempted {
 		w.Stop(sessionID)
-		s.notifyPreempted(sessionID)
+		s.notifyPreempted(publicSessionID)
 	}
 
 	if token != nil && token.EncoderDone() != nil {
 		go func() {
 			<-token.EncoderDone()
 			release()
+			if hwCheck, ok := w.(interface{ WorkingHardwareEncoder() bool }); ok && !hwCheck.WorkingHardwareEncoder() {
+				s.notifyPreempted(publicSessionID)
+			}
 		}()
 	} else {
 		release()

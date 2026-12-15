@@ -805,6 +805,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
+	if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(s.info) {
+		if _, hwEnc := spec.videoEncoder(); !hwEnc {
+			return fmt.Errorf("%w: hardware video encoder required: %w", errHardwareDevice, core.ErrNotAvailable)
+		}
+	}
 	if autoQuality && spec.Decision.EncodesVideo(s.info) && !spec.usesHardwarePipeline() &&
 		autoQualityChanged(spec.Decision.Reason) {
 		// A software downshift can also skip rungs that this encoder has
@@ -1284,10 +1289,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 					busy[routeFor(spec.Accel)] = true
 				}
 			case launchAttempted:
-				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
-				if s.m.recordHardwareFailure(spec.Accel) {
-					go s.m.notifyChange()
-				}
+				s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
 			default:
 				s.noteEncoder(false, spec, args)
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)

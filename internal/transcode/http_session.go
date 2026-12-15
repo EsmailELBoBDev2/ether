@@ -719,6 +719,13 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				spec.Features.softwareToneMapOnly = true
 			}
 		}
+		if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(spec.Info) {
+			if _, hwEnc := spec.videoEncoder(); !hwEnc {
+				s.mu.Unlock()
+				http.Error(w, "hardware video encoder required", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		finishTone := s.m.admitVAAPIToneFor(hw, &spec, s.id)
 		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
 			s.mu.Unlock()
@@ -779,7 +786,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
 				} else {
-					s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
 				}
 			}
 			s.mu.Unlock()
@@ -892,7 +899,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if streamFailed && procErr != nil && hardwareInit.failed(diagnostics) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
 			if spec.usesHardwarePipeline() {
-				s.gpuFailover.reject(spec.Accel, "hardware device failed")
+				s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware device failed")
 				s.gpuFailover.softwareToneOnly = true
 			} else {
 				s.forceCPU = true
@@ -915,7 +922,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.log.Warn("progressive hardware decode failed; retrying with software decode", "hwaccel", spec.Accel.Name)
 		} else if hardwareFailed {
-			s.gpuFailover.reject(spec.Accel, "hardware video processing failed")
+			s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware video processing failed")
 		}
 		s.lastAccess = s.m.now()
 		if s.proc == proc {

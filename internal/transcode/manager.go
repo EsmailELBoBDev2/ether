@@ -58,6 +58,7 @@ type options struct {
 	renderDevices                     func() []string
 	gpuVendor                         func(string) string
 	detectHW                          bool
+	hardwareOnly                      bool
 	idleTimeout                       time.Duration
 	segmentTimeout                    time.Duration
 	// segmentPadLimit bounds padding a slow segment (segment_padding.go).
@@ -169,6 +170,12 @@ func WithRunner(r Runner) Option { return func(o *options) { o.runner = r } }
 
 // WithoutHWDetection skips the startup hardware probe and encodes on CPU.
 func WithoutHWDetection() Option { return func(o *options) { o.detectHW = false } }
+
+// WithHardwareOnly requires video-encoding runs on this manager to use a
+// hardware video encoder and never fall back to software (libx264/libx265).
+// Used by full-server remote transcode workers so a runtime GPU failure fails
+// the remote session instead of spending CPU on another node's transcode.
+func WithHardwareOnly() Option { return func(o *options) { o.hardwareOnly = true } }
 
 func withDeviceProber(stat func(string) bool, render func() []string, vendor func(string) string) Option {
 	return func(o *options) {

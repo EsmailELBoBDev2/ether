@@ -787,7 +787,7 @@ func (s *Session) finish(r *run) {
 			return
 		}
 		if r.spec.usesHardwarePipeline() {
-			s.gpuFailover.reject(r.spec.Accel, "hardware device failed")
+			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
 			s.gpuFailover.softwareToneOnly = true
 		} else {
 			s.softwareToneMapOnly = true
@@ -796,6 +796,10 @@ func (s *Session) finish(r *run) {
 		}
 		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
 			s.reportGraphLocked(retryErr)
+			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
+				s.failErr = retryErr
+				s.retireSessionAsync()
+			}
 		}
 		return
 	}
@@ -908,7 +912,7 @@ func (s *Session) finish(r *run) {
 		}
 		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
 			enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
-			s.gpuFailover.reject(r.spec.Accel, "live hardware encoder failed")
+			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "live hardware encoder failed")
 			log.Warn("live hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "encoder", enc, "segment", r.next(), "produced", r.produced, "err", err, "stderr", tail(r.stderr.String(), 1500))
 		} else if argumentError != "" && r.produced == 0 {
 			// Re-plan without a missing filter before giving up on the
@@ -1057,10 +1061,13 @@ func (s *Session) finish(r *run) {
 	// driver-specific text or a missing hardware filter. Retry the same
 	// segment with another device before classifying it as a graph error.
 	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed {
-		s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
+		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup failed")
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", r.startSeg)
 		if retryErr := s.startRunForLocked(r.startSeg, r.spec.BigProbe, "hardware startup fallback"); retryErr != nil {
 			s.failErr = retryErr
+			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
+				s.retireSessionAsync()
+			}
 		}
 		return
 	}
@@ -1078,11 +1085,14 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if !r.stalled && r.hw && !s.forceCPU && looksLikeEncoderFailure(stderr, r.spec) {
-		s.gpuFailover.reject(r.spec.Accel, "hardware encoder failed")
+		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
 		next := r.next()
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
 		if err := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); err != nil {
 			s.failErr = err
+			if s.m.opts.hardwareOnly && errors.Is(err, errHardwareDevice) {
+				s.retireSessionAsync()
+			}
 		}
 		return
 	}

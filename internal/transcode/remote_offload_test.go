@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,6 +145,138 @@ func TestWorkingHardwareEncoderAndAutoDrop(t *testing.T) {
 	}
 	if m.WorkingHardwareEncoder() {
 		t.Fatal("WorkingHardwareEncoder() = true on closed manager, want false")
+	}
+}
+
+func TestRuntimeHardwareFailureDropsNodeFromPool(t *testing.T) {
+	fr := newFakeRunner()
+	fr.failStart = func(args []string) (string, bool) {
+		if argValue(args, "-c:v") == "h264_videotoolbox" {
+			return "[h264_videotoolbox @ 0x1] Error: cannot create compression session", true
+		}
+		return "", false
+	}
+	m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"})
+	if !m.WorkingHardwareEncoder() {
+		t.Fatal("WorkingHardwareEncoder() = false before runtime failure, want true")
+	}
+	changed := make(chan struct{}, 8)
+	m.OnChange(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+
+	s := startSession(t, m, transcodeRequest(t, "hw-fail-local"))
+	if rec := get(t, s, 0); rec.Code != http.StatusOK {
+		t.Fatalf("segment 0 after local CPU fallback: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := argValue(fr.lastStart(), "-c:v"); got != "libx264" {
+		t.Fatalf("local session last encoder = %q, want libx264 fallback", got)
+	}
+	if m.WorkingHardwareEncoder() {
+		t.Fatal("WorkingHardwareEncoder() = true after runtime GPU failure, want false")
+	}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnChange did not fire after runtime GPU failure")
+	}
+}
+
+func TestHardwareOnlyRemoteSessionFailsInsteadOfSoftwareFallback(t *testing.T) {
+	fr := newFakeRunner()
+	fr.failStart = func(args []string) (string, bool) {
+		if argValue(args, "-c:v") == "h264_videotoolbox" {
+			return "[h264_videotoolbox @ 0x1] Error: cannot create compression session", true
+		}
+		return "", false
+	}
+	m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithHardwareOnly())
+	if !m.WorkingHardwareEncoder() {
+		t.Fatal("WorkingHardwareEncoder() = false before runtime failure, want true")
+	}
+	changed := make(chan struct{}, 8)
+	m.OnChange(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+
+	_, retirement, err := m.StartHLSOwned(context.Background(), transcodeRequest(t, "hw-only-remote"))
+	if err != nil {
+		t.Fatalf("StartHLSOwned: %v", err)
+	}
+
+	select {
+	case <-retirement.EncoderDone():
+	case <-time.After(3 * time.Second):
+		t.Fatal("hardware-only remote session did not retire after runtime GPU failure")
+	}
+
+	if m.WorkingHardwareEncoder() {
+		t.Fatal("WorkingHardwareEncoder() = true after hardware-only runtime GPU failure, want false")
+	}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnChange did not fire after hardware-only runtime GPU failure")
+	}
+
+	fr.mu.Lock()
+	starts := append([][]string(nil), fr.starts...)
+	fr.mu.Unlock()
+	if len(starts) == 0 {
+		t.Fatal("expected at least one hardware ffmpeg start attempt")
+	}
+	sawHW := false
+	for i, args := range starts {
+		enc := argValue(args, "-c:v")
+		if enc == "h264_videotoolbox" {
+			sawHW = true
+		}
+		if enc == "libx264" || enc == "libx265" {
+			t.Fatalf("hardware-only remote manager launched software encoder %q on attempt %d", enc, i+1)
+		}
+	}
+	if !sawHW {
+		t.Fatalf("expected hardware encoder attempt, got starts=%v", starts)
+	}
+}
+
+func TestPlainFFmpegCrashKeepsHealthyHardwareInPool(t *testing.T) {
+	var attempts atomic.Int32
+	fr := newFakeRunner()
+	fr.failStart = func(args []string) (string, bool) {
+		if attempts.Add(1) == 1 {
+			return "http://127.0.0.1:1/source/t: Connection reset by peer", true
+		}
+		return "", false
+	}
+	m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithHardwareOnly())
+	if !m.WorkingHardwareEncoder() {
+		t.Fatal("WorkingHardwareEncoder() = false before plain crash, want true")
+	}
+	var onChangeCalls atomic.Int32
+	m.OnChange(func() { onChangeCalls.Add(1) })
+
+	s := startSession(t, m, transcodeRequest(t, "hw-plain-crash"))
+	if rec := get(t, s, 0); rec.Code != http.StatusOK {
+		t.Fatalf("segment 0 after plain ffmpeg crash retry: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if fr.startCount() < 2 {
+		t.Fatalf("startCount() = %d, want >= 2 after retry", fr.startCount())
+	}
+	if got := argValue(fr.lastStart(), "-c:v"); got != "h264_videotoolbox" {
+		t.Fatalf("last encoder after plain crash = %q, want h264_videotoolbox", got)
+	}
+	if !m.WorkingHardwareEncoder() {
+		t.Fatal("WorkingHardwareEncoder() = false after non-encoder ffmpeg crash, want true")
+	}
+	if got := onChangeCalls.Load(); got != 0 {
+		t.Fatalf("onChangeCalls = %d after non-encoder ffmpeg crash, want 0", got)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
+type nzbOpeningBudgetKey struct{}
 type observationTitleKey struct{}
 type exactVersionCheckKey struct{}
 type speculativeChecksKey struct{}
@@ -362,6 +363,14 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if reusedPrepared {
 		v.nzb = bytes.Clone(prepared.NZB)
 	} else {
+		if s.beginNZBOpening != nil && protocolOf(rel) == core.ProtocolUsenet && vault.KeyOf(rel) == "" &&
+			!core.IsBackgroundCheck(ctx) && ctx.Err() == nil {
+			if budget, _ := ctx.Value(nzbOpeningBudgetKey{}).(*atomic.Bool); budget != nil && budget.CompareAndSwap(false, true) {
+				var stop func()
+				ctx, stop = s.beginNZBOpening(ctx, rel.ID)
+				defer stop()
+			}
+		}
 		v = s.grabCandidate(ctx, rel)
 	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {

@@ -818,8 +818,13 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				out.total-- // STAT observes each message ID once.
 				continue
 			}
-			statIDs = append(statIDs, id)
 			statRefs[id] = ref
+			if openingSTATPresent(ctx, id) {
+				e.noteStatPresent(id)
+				events <- event{ref: ref}
+				continue
+			}
+			statIDs = append(statIDs, id)
 		}
 	}
 	if streamer, ok := e.fetcher.(statStreamer); ok && len(statIDs) > 0 {

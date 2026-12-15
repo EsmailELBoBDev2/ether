@@ -1291,6 +1291,24 @@ func (f *Fetcher) StatMany(ctx context.Context, messageIDs []string) (map[string
 	return result, err
 }
 
+// WarmPlayConnection uses one available slot on the first serving tier.
+func (f *Fetcher) WarmPlayConnection(ctx context.Context) error {
+	f.mu.RLock()
+	var primary []*pool
+	if len(f.tiers) > 0 {
+		primary = f.tiers[0]
+	}
+	f.mu.RUnlock()
+	for _, p := range primary {
+		if p.brk.idleAllowed() != nil || !p.warmMu.TryLock() {
+			continue
+		}
+		defer p.warmMu.Unlock()
+		return p.warmLocked(ctx, 1, true)
+	}
+	return nil
+}
+
 // Warm dials, negotiates TLS, and authenticates idle connections before a
 // playback request needs them. perProvider is clamped to each provider pool.
 func (f *Fetcher) Warm(ctx context.Context, perProvider int) error {

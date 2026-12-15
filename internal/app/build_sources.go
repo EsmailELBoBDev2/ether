@@ -211,6 +211,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}
 	releaseTitleIDs := a.releaseTitleIDs
 	verifyTitleIDs := a.verifyTitleIDs
+	beginNZBOpening := a.engine.BeginNZBOpening
 	usenetServing := func() bool {
 		return a.fetcher == nil || a.fetcher.HasServingProvider()
 	}
@@ -221,6 +222,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		releaseTitleIDs = nil
 		verifyTitleIDs = nil
 		usenetServing = nil
+		beginNZBOpening = nil
 	}
 	sceneNumbers := scenenumbering.New(scenenumbering.Options{})
 	a.libProfiles = newLibraryProfiles(a)
@@ -278,7 +280,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			return nil, err
 		}
 		return a.episodeorder.SeasonSplits(ctx, show, layout)
-	}, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeNumbersByAirDate: a.catalog.EpisodeNumbersByAirDate, EpisodeIdentity: a.catalog.EpisodeIdentity, MovieTitleConflict: a.catalog.MovieTitleConflict, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases, BeginObservation: a.beginReleaseObservation, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, Logger: log.With("component", "resolver")})
+	}, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeNumbersByAirDate: a.catalog.EpisodeNumbersByAirDate, EpisodeIdentity: a.catalog.EpisodeIdentity, MovieTitleConflict: a.catalog.MovieTitleConflict, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases, BeginObservation: a.beginReleaseObservation, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, BeginNZBOpening: beginNZBOpening, Logger: log.With("component", "resolver")})
 	a.resolver.SetSourceSignals(a.debrid)
 	a.closers = append(a.closers, func() {
 		if err := a.resolver.Close(); err != nil {

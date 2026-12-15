@@ -1473,6 +1473,10 @@ func (p *pool) warm(ctx context.Context, n int) error {
 	// each provider's warming pass so they share the same bounded idle set.
 	p.warmMu.Lock()
 	defer p.warmMu.Unlock()
+	return p.warmLocked(ctx, n, false)
+}
+
+func (p *pool) warmLocked(ctx context.Context, n int, opportunistic bool) error {
 	// Reserve the first slot normally and take only immediately available
 	// siblings. A capacity refusal during checkout must never wait while a
 	// sibling is holding the remaining slot.
@@ -1481,7 +1485,11 @@ func (p *pool) warm(ctx context.Context, n int) error {
 		return nil
 	}
 	prio := commandPriority(ctx)
-	if err := p.sem.Acquire(ctx, prio); err != nil {
+	if opportunistic {
+		if ctx.Err() != nil || !p.sem.TryAcquire(prio) {
+			return ctx.Err()
+		}
+	} else if err := p.sem.Acquire(ctx, prio); err != nil {
 		return err
 	}
 	slots := 1

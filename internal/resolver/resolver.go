@@ -145,6 +145,9 @@ type Options struct {
 	// UsenetServing reports whether at least one primary Usenet provider is
 	// able to serve new picks right now (false when all are in backoff).
 	UsenetServing func() bool
+	// BeginNZBOpening overlaps the first foreground descriptor fetch with
+	// connection and article setup. The returned cleanup ends that work.
+	BeginNZBOpening func(context.Context, string) (context.Context, func())
 	// ProbedMedia returns cached probed MediaInfo for a release from memory
 	// (no I/O) so ranking and variant lists can use real tracks when available.
 	ProbedMedia   func(core.Release) (core.MediaInfo, bool)
@@ -395,6 +398,7 @@ type Service struct {
 	invalidated          func(context.Context, string)
 	pinVisibilityChanged func()
 	usenetServing        func() bool
+	beginNZBOpening      func(context.Context, string) (context.Context, func())
 	indexer              core.Indexer
 	health               core.HealthChecker
 	releaseHealth        *releasehealth.Service
@@ -529,8 +533,8 @@ var _ core.Resolver = (*Service)(nil)
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
 	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeNumbersByAirDate: opts.EpisodeNumbersByAirDate, episodeIdentity: opts.EpisodeIdentity, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
-		movieTitleConflict: opts.MovieTitleConflict,
-		indexer:            indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
+		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening,
+		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
 		contentByRelease: map[string]contentLink{}, failedGrabs: map[string]failedGrabMark{},
 		reps:  map[string]reputation{},
@@ -1099,6 +1103,11 @@ func (s *Service) logger() *slog.Logger {
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if s.beginNZBOpening != nil && core.ExplicitPlay(ctx) && playbackSearch(ctx) &&
+		!req.Client.Download && !req.Client.OriginalDownload && req.Client.BroadcastBitrateKbps == 0 &&
+		!core.IsBackgroundCheck(ctx) && !core.IsSpeculative(ctx) && !core.DiscNavigation(ctx) {
+		ctx = context.WithValue(ctx, nzbOpeningBudgetKey{}, &atomic.Bool{})
+	}
 	resolved, err := s.resolveRequest(ctx, req)
 	if resolved != nil || s.offlineLocalFile == nil || req.Title == nil || ctx.Err() != nil ||
 		!core.IsAutoVersionSelector(req.Prefer) ||

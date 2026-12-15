@@ -320,7 +320,17 @@ func (s *Session) audioTrackLocked() int {
 func (s *Session) Rungs() []core.HLSRung {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.rungsLocked()
+	rungs := s.rungsLocked()
+	if len(s.failedRungs) == 0 {
+		return rungs
+	}
+	available := rungs[:0]
+	for track, rung := range rungs {
+		if !s.failedRungs[track] {
+			available = append(available, rung)
+		}
+	}
+	return available
 }
 
 func (s *Session) rungsLocked() []core.HLSRung {
@@ -742,7 +752,7 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 		return
 	}
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.failedRungs[t] {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return

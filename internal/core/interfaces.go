@@ -30,6 +30,9 @@ const (
 	SortEpisodeSequence SortOrder = "episode_sequence" // presented season, episode and key
 	SortAdded           SortOrder = "added"            // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere
 	SortUpdated         SortOrder = "updated"          // actual catalogue metadata update time
+	// SortContentRating orders by the stored content-rating rank (youngest
+	// audience first ascending): Jellyfin/Emby "OfficialRating".
+	SortContentRating SortOrder = "contentRating"
 	// SortPlayed orders a viewer's played titles by when they last played
 	// them (Jellyfin/Emby "DatePlayed"). It is served from the viewer's watch
 	// rows, never the catalogue's sort columns.

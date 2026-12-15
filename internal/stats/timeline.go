@@ -970,7 +970,7 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 		p := pending.historyPlay()
 		startedSec, endedSec = p.Started, p.Ended
 		errText = cmp.Or(p.Error, errText)
-		measured, played, pictured, startFailed = 1, pending.measure.played, pending.measure.pictured, pending.measure.startFailed
+		measured, played, pictured, startFailed = store.BoolInt(!pending.measure.unmeasured), pending.measure.played, pending.measure.pictured, pending.measure.startFailed
 		if p := pending.p.Experience; p != nil && p.AttemptMS != nil {
 			attemptMS = sql.NullInt64{Int64: *p.AttemptMS, Valid: true}
 		}

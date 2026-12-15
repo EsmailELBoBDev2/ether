@@ -253,6 +253,7 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	rawTicketDuration    time.Duration
 	profileAudioLanguage string
 	threeDMode           string // selected release profile at admission
 	mediaDeliveryReason  string
@@ -709,6 +710,9 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	if !s.viewerAt.IsZero() {
 		offset := s.viewerPosition.Milliseconds()
 		ps.ViewOffset = &offset
+	}
+	if s.cur == nil && s.rawTicketDuration > 0 {
+		ps.Info.Duration = s.rawTicketDuration
 	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	ps.PlaybackInfoRead = s.playbackInfoRead

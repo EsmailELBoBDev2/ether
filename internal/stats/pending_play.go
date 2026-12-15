@@ -64,8 +64,9 @@ func (r playSnapshot) historyPlay() Play {
 	if m.ttffMS >= 0 && m.pictured != 0 {
 		row.StartMS = &m.ttffMS
 	}
-	row.FailedStart = m.startFailed != 0 && m.pictured == 0 ||
-		r.ended && m.played != 0 && r.channelID == "" && p.Origin != "Catch-up" && row.WatchedMS == 0 && !row.Completed
+	row.FailedStart = (m.startFailed != 0 && m.pictured == 0 ||
+		r.ended && m.played != 0 && r.channelID == "" && p.Origin != "Catch-up" && row.WatchedMS == 0 && !row.Completed) &&
+		!(row.Bytes > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:"))
 	outcome := p.AttemptOutcome
 	if outcome.IsZero() {
 		outcome = decodeAttemptOutcome(encodeAttemptOutcome(outcome, row.Error, m.pictured != 0 || row.Bytes > 0, r.ended))

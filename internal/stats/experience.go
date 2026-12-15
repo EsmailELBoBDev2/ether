@@ -34,6 +34,7 @@ const (
 // playMeasure is the experience columns of one play record.
 type playMeasure struct {
 	played, pictured, startFailed int
+	unmeasured                    bool
 	ttffMS                        int64
 	bufferEvents                  int
 	bufferMS                      int64
@@ -45,7 +46,7 @@ type playMeasure struct {
 }
 
 func measure(p *core.PlaySession, release string) playMeasure {
-	q := playMeasure{ttffMS: -1, remote: store.BoolInt(p.Client.Remote)}
+	q := playMeasure{unmeasured: p.Client.NoPlaybackTelemetry, ttffMS: -1, remote: store.BoolInt(p.Client.Remote)}
 	if e := p.Experience; e != nil {
 		q.played = store.BoolInt(e.Requested && e.AttemptMS == nil)
 		q.pictured = store.BoolInt(e.Pictured)

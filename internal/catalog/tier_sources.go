@@ -248,7 +248,7 @@ var tierUntouchedTables = []string{
 	"network_index_counts", "network_index_facets", "network_index_links", "network_index_members",
 	"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_genre_counts", "network_index_keyword_case",
 	"network_index_keyword_links", "network_index_keyword_bulk", "network_index_keyword_pending",
-	"network_index_membership_bulk", "network_index_membership_pending",
+	"network_index_membership_bulk", "network_index_membership_pending", "network_index_saved_pending",
 	"network_index_rule_fields", "network_index_rule_facts", "network_index_presence_epoch", "network_index_presence_pending",
 	// Startup upgrade markers (credential conversion progress).
 	"credentials_upgrades",

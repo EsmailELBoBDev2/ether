@@ -13,6 +13,14 @@ type SQLiteInsertBatch struct {
 	Table, Marker, Flush string
 }
 
+type sqliteInsertBatchOwnerKey struct{}
+
+// WithSQLiteInsertBatchOwner lets a transaction batch its own projection
+// for the given table instead of starting a nested statement batch.
+func WithSQLiteInsertBatchOwner(ctx context.Context, table string) context.Context {
+	return context.WithValue(ctx, sqliteInsertBatchOwnerKey{}, table)
+}
+
 var sqliteInsertBatches = map[string]SQLiteInsertBatch{}
 
 func RegisterSQLiteInsertBatch(batch SQLiteInsertBatch) {

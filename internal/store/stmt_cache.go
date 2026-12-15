@@ -403,7 +403,7 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 
 func (s stmtHold) execWrite(ctx context.Context, args []driver.NamedValue, kind statementKind) (driver.Result, error) {
 	if kind&sqliteWriter != 0 {
-		if batch, ok := sqliteBatchFor(s.query, len(args)); ok {
+		if batch, ok := sqliteBatchFor(s.query, len(args)); ok && ctx.Value(sqliteInsertBatchOwnerKey{}) != batch.Table {
 			return s.execInsertBatch(ctx, args, batch)
 		}
 	}

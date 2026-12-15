@@ -55,7 +55,7 @@ func ruleFactTriggers(d store.Dialect) string {
 	const watched = "EXISTS (SELECT 1 FROM network_index_rule_fields)"
 	addField := insertRuleFacts(ruleFacts, ruleFactMembers, "w.field=NEW.field")
 	changed := sqliteBumpChangedPresence
-	watchChanged := bumpPresenceEpoch + ";"
+	watchChanged := sqliteMarkPresence + ";"
 	if d == store.Postgres {
 		changed = pgBumpChangedPresence
 		watchChanged = "PERFORM network_presence_changed();"

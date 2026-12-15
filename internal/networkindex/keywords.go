@@ -82,17 +82,17 @@ func sqliteKeywordTriggers() string {
 	const newByKey = "NEW.keyword,NEW.scope,NEW.studio,NEW.eligible,NEW.rating_rank"
 	const oldByKey = "OLD.keyword,OLD.scope,OLD.studio,OLD.eligible,OLD.rating_rank"
 	const countInsert = "INSERT INTO network_index_keyword_counts(" + keywordDims + ",titles) VALUES"
-	const countTable = " ON network_index_keyword_members"
+	const countTable = " ON network_index_keyword_members WHEN NOT " + membershipBatchActive
 	add, remove := addTitleKeyword(store.SQLite), removeTitleKeyword(store.SQLite)
 	return "CREATE TRIGGER IF NOT EXISTS network_keyword_watch_insert AFTER INSERT ON network_index_keywords BEGIN " + backfillKeyword(store.SQLite) + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_watch_delete AFTER DELETE ON network_index_keywords BEGIN " + clearKeyword + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "NEW.keyword") + " BEGIN " + add + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "OLD.keyword") + " BEGIN " + remove + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN NOT " + freshSQLiteProjection + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "NEW.keyword") + " BEGIN " + add + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN NOT " + freshSQLiteProjection + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "OLD.keyword") + " BEGIN " + remove + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_update AFTER UPDATE OF key,keyword ON catalog_keywords " +
-		"WHEN (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) AND " + hasSavedKeywords + " BEGIN " + remove + add + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_insert AFTER INSERT ON network_index_members WHEN " + hasSavedKeywords + " BEGIN " +
+		"WHEN NOT " + freshSQLiteProjection + " AND (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) AND " + hasSavedKeywords + " BEGIN " + remove + add + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_insert AFTER INSERT ON network_index_members WHEN NOT " + membershipBatchActive + " AND " + hasSavedKeywords + " BEGIN " +
 		addMemberKeywords(store.SQLite, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.score AS score,NEW.released_ts AS released_ts) m") + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members WHEN " + hasSavedKeywords + " BEGIN " + clearTitleKeywords + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " AND " + hasSavedKeywords + " BEGIN " + clearTitleKeywords + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_facts AFTER UPDATE OF score,released_ts ON network_index_members" +
 		" WHEN (OLD.score IS NOT NEW.score OR OLD.released_ts IS NOT NEW.released_ts) AND " + hasSavedKeywords + " BEGIN " + updateKeywordFacts + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_insert AFTER INSERT" + countTable + " BEGIN " +
@@ -130,19 +130,19 @@ func postgresKeywordTriggers() string {
 	}
 	return row("network_keyword_watch_insert", "INSERT", "network_index_keywords", backfillKeyword(store.Postgres)) +
 		row("network_keyword_watch_delete", "DELETE", "network_index_keywords", clearKeyword) +
-		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
-		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
+		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", postgresSkipFresh+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
+		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", postgresSkipFresh+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
 		row("network_keyword_title_update", "UPDATE OF key,keyword", "catalog_keywords",
-			"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
+			postgresSkipFresh+"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
 				" OR "+watchedKeyword(store.Postgres, "NEW.keyword")+") THEN RETURN NULL; END IF;"+
 				"PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+
 				removeTitleKeyword(store.Postgres)+addTitleKeyword(store.Postgres)) +
-		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", "IF "+hasSavedKeywords+" THEN "+addMemberKeywords(store.Postgres, "changed m")+" END IF;") +
+		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", postgresSkipFresh+"IF "+hasSavedKeywords+" THEN "+addMemberKeywords(store.Postgres, "changed m")+" END IF;") +
 		statement("network_keyword_member_delete", "DELETE", "network_index_members", "OLD",
-			"IF "+hasSavedKeywords+" THEN DELETE FROM network_index_keyword_members v USING changed x"+
+			postgresSkipFresh+"IF "+hasSavedKeywords+" THEN DELETE FROM network_index_keyword_members v USING changed x"+
 				" WHERE v.key=x.key AND v.scope=x.scope AND v.studio=x.studio; END IF;") +
 		row("network_keyword_member_facts", "UPDATE OF score,released_ts", "network_index_members",
-			"IF (OLD.score IS DISTINCT FROM NEW.score OR OLD.released_ts IS DISTINCT FROM NEW.released_ts) AND "+hasSavedKeywords+" THEN "+updateKeywordFacts+" END IF;") +
+			postgresSkipFresh+"IF (OLD.score IS DISTINCT FROM NEW.score OR OLD.released_ts IS DISTINCT FROM NEW.released_ts) AND "+hasSavedKeywords+" THEN "+updateKeywordFacts+" END IF;") +
 		statement("network_keyword_count_insert", "INSERT", "network_index_keyword_members", "NEW", counts("COUNT(*)")+postgresKeywordMemberGenres("COUNT(*)")) +
 		statement("network_keyword_count_delete", "DELETE", "network_index_keyword_members", "OLD", counts("-COUNT(*)")+
 			"DELETE FROM network_index_keyword_counts v USING (SELECT DISTINCT "+keywordDims+" FROM changed) x"+

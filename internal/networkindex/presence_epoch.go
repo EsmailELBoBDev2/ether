@@ -9,12 +9,25 @@ import (
 
 const presenceEpochSchema = `
 CREATE TABLE network_index_presence_epoch (
- id INTEGER PRIMARY KEY CHECK(id=1), generation BIGINT NOT NULL
+ id INTEGER PRIMARY KEY CHECK(id=1), generation BIGINT NOT NULL,
+ batching INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 0
 );
-INSERT INTO network_index_presence_epoch VALUES(1,1);`
+INSERT INTO network_index_presence_epoch(id,generation) VALUES(1,1);`
 
 const bumpPresenceEpoch = "UPDATE network_index_presence_epoch SET generation=generation+1 WHERE id=1"
-const sqliteBumpChangedPresence = bumpPresenceEpoch + " AND changes()>0;"
+const sqliteMarkPresence = "UPDATE network_index_presence_epoch SET generation=generation+1-batching,dirty=batching WHERE id=1 AND dirty=0"
+const sqliteBumpChangedPresence = sqliteMarkPresence + " AND changes()>0;"
+
+func BeginSQLitePresenceBatch(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "UPDATE network_index_presence_epoch SET batching=1 WHERE id=1")
+	return err
+}
+
+func EndSQLitePresenceBatch(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "UPDATE network_index_presence_epoch SET generation=generation+dirty,batching=0,dirty=0 WHERE id=1")
+	return err
+}
+
 const pgBumpChangedPresence = "IF FOUND THEN PERFORM network_presence_changed(); END IF;"
 
 // Defer the shared generation write until commit. Projection triggers can
@@ -42,7 +55,7 @@ func presenceTitleTriggers(d store.Dialect) string {
 	const member = "EXISTS (SELECT 1 FROM network_index_members WHERE key=NEW.key)"
 	if d == store.SQLite {
 		return "CREATE TRIGGER IF NOT EXISTS network_presence_title AFTER UPDATE OF rating,year" + title +
-			" WHEN NEW.type='show' AND (OLD.rating IS NOT NEW.rating OR OLD.year IS NOT NEW.year) AND " + member + " BEGIN " + bumpPresenceEpoch + "; END;"
+			" WHEN NEW.type='show' AND (OLD.rating IS NOT NEW.rating OR OLD.year IS NOT NEW.year) AND " + member + " BEGIN " + sqliteMarkPresence + "; END;"
 	}
 	return postgresTriggerFunction("network_presence_title", "IF "+member+" THEN PERFORM network_presence_changed(); END IF;") +
 		"CREATE OR REPLACE TRIGGER network_presence_title AFTER UPDATE OF rating,year" + title +
@@ -59,7 +72,7 @@ func init() {
 			return nil, err
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "INSERT INTO "+table+" VALUES(1,?) ON CONFLICT(id) DO UPDATE"+
+			_, err := tx.ExecContext(ctx, "INSERT INTO "+table+"(id,generation) VALUES(1,?) ON CONFLICT(id) DO UPDATE"+
 				" SET generation=CASE WHEN "+table+".generation>=excluded.generation THEN "+table+".generation+1 ELSE excluded.generation END", before+1)
 			return err
 		}, nil

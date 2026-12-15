@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -187,13 +188,23 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	exec(`INSERT INTO libraries(id,key,name,source,media_type,rules,visibility_default,created_at,updated_at)
+	 VALUES(1234,'fixture','Fixture','custom','show',?,'hide',1,1)`,
+		`[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"Underwater"}]}]`)
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var titles []core.Title
 	for n := int64(1); n <= 40; n++ {
-		key := core.ShowKey(n)
-		exec("INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts) VALUES(?,'show','Fixture','Fixture',1,1,100)", key)
-		exec("INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key)
-		exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Underwater'),(?,'Documentary')", key, key)
-		titles = append(titles, core.Title{Key: key})
+		titles = append(titles, core.Title{
+			Key: core.ShowKey(n), Type: core.TypeShow, Title: "Fixture", Released: time.Unix(100, 0),
+			Studios: []string{"Harbor TV"}, Keywords: []string{"Underwater", "Documentary"},
+			Genres: []string{"Animation", "ANIMATION"},
+		})
+	}
+	if err := c.UpsertDetailedTitles(ctx, titles); err != nil {
+		t.Fatal(err)
 	}
 	const source = "fixture"
 	exec("INSERT INTO libraries_catalogue_members(source_id,key) VALUES('other',?)", titles[0].Key)
@@ -225,12 +236,23 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	const generation = "SELECT generation FROM network_index_presence_epoch WHERE id=1"
 	const links = "SELECT COUNT(*) FROM network_index_keyword_links WHERE scope=?"
 	const linksFor = links + " AND key=?"
+	const savedGenres = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='animation'"
+	if got := count(savedGenres, "nonmanual"); got != 40 {
+		t.Fatalf("fresh-title genre count = %d, want 40", got)
+	}
+	epochBefore := count(generation)
 
 	replace(titles[:24], true)
 	if got := count(links, "source:fixture"); got != 48 {
 		t.Fatalf("initial replacement links = %d, want 48", got)
 	}
+	if got := count(savedGenres, "source:fixture"); got != 24 {
+		t.Fatalf("initial saved genre count = %d, want 24", got)
+	}
 	before := count(generation)
+	if before != epochBefore+1 {
+		t.Fatalf("initial membership batch advanced the epoch by %d, want 1", before-epochBefore)
+	}
 	reshuffled := append(slices.Clone(titles[1:24]), titles[0], titles[0])
 	replace(reshuffled, true)
 	if got := count(generation); got != before {
@@ -243,6 +265,9 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	replace(titles[20:], true)
 	if got := count(links, "source:fixture"); got != 40 {
 		t.Fatalf("changed replacement links = %d, want 40", got)
+	}
+	if got := count(savedGenres, "source:fixture"); got != 20 || count(generation) != before+1 {
+		t.Fatalf("changed saved genre count = %d, want 20 and one epoch advance", got)
 	}
 	for _, item := range []struct {
 		title int

@@ -56,7 +56,7 @@ func keywordLinksDeleteFromKeywords(d store.Dialect, source string) string {
 }
 
 func sqliteKeywordLinkTriggers() string {
-	const now = "NOT EXISTS (SELECT 1 FROM network_index_keyword_bulk)"
+	const now = "NOT " + freshSQLiteProjection + " AND NOT EXISTS (SELECT 1 FROM network_index_keyword_bulk)"
 	const newKeyword = "(SELECT NEW.key AS key,NEW.keyword AS keyword) k"
 	const oldKeyword = "(SELECT OLD.key AS key,OLD.keyword AS keyword) k"
 	const newMember = "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.released_ts AS released_ts) m"
@@ -74,18 +74,18 @@ func sqliteKeywordLinkTriggers() string {
 		" AND EXISTS (SELECT 1 FROM network_index_members WHERE key=NEW.key)" +
 		" BEGIN INSERT OR IGNORE INTO network_index_keyword_pending VALUES(NEW.key); END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_delete AFTER DELETE ON catalog_keywords" +
-		" WHEN OLD.keyword<>'' AND EXISTS (SELECT 1 FROM network_index_members WHERE key=OLD.key)" +
+		" WHEN NOT " + freshSQLiteProjection + " AND OLD.keyword<>'' AND EXISTS (SELECT 1 FROM network_index_members WHERE key=OLD.key)" +
 		" BEGIN " + remove + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_update AFTER UPDATE OF key,keyword ON catalog_keywords" +
-		" WHEN (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) BEGIN " + remove + add + " END;" +
+		" WHEN NOT " + freshSQLiteProjection + " AND (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) BEGIN " + remove + add + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_insert AFTER INSERT ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " + addMember + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_delete AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " + removeMember + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_queue_add AFTER INSERT ON network_index_members WHEN " +
-		membershipBatchActive + " BEGIN " + queueMembershipKeywords("NEW", "1") + " END;" +
+		membershipBatchActive + " AND NOT " + freshSQLiteProjection + " BEGIN " + queueMembershipKeywords("NEW", "1") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_queue_remove AFTER DELETE ON network_index_members WHEN " +
-		membershipBatchActive + " BEGIN " + queueMembershipKeywords("OLD", "0") + " END;" +
+		membershipBatchActive + " AND NOT " + freshSQLiteProjection + " BEGIN " + queueMembershipKeywords("OLD", "0") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_release AFTER UPDATE OF released_ts ON network_index_members" +
-		" WHEN OLD.released_ts IS NOT NEW.released_ts BEGIN " + removeMember + addMember + " END;"
+		" WHEN NOT " + freshSQLiteProjection + " AND OLD.released_ts IS NOT NEW.released_ts BEGIN " + removeMember + addMember + " END;"
 }
 
 func postgresKeywordLinkTriggers() string {
@@ -99,20 +99,20 @@ func postgresKeywordLinkTriggers() string {
 	const oldRelease = "(SELECT o.* FROM old_rows o JOIN new_rows n USING(key,scope,studio) WHERE o.released_ts<>n.released_ts) m"
 	const newRelease = "(SELECT n.* FROM old_rows o JOIN new_rows n USING(key,scope,studio) WHERE o.released_ts<>n.released_ts) m"
 	return statement("network_keyword_links_insert", "INSERT", "catalog_keywords", "NEW TABLE AS changed",
-		lockNewKeys+keywordLinksFromKeywords(store.Postgres, keywordNew)+pgBumpChangedPresence) +
+		postgresSkipFresh+lockNewKeys+keywordLinksFromKeywords(store.Postgres, keywordNew)+pgBumpChangedPresence) +
 		statement("network_keyword_links_delete", "DELETE", "catalog_keywords", "OLD TABLE AS changed",
-			lockNewKeys+keywordLinksDeleteFromKeywords(store.Postgres, keywordNew)+pgBumpChangedPresence) +
+			postgresSkipFresh+lockNewKeys+keywordLinksDeleteFromKeywords(store.Postgres, keywordNew)+pgBumpChangedPresence) +
 		statement("network_keyword_links_update", "UPDATE", "catalog_keywords", "OLD TABLE AS old_rows NEW TABLE AS new_rows",
 			// A shadow-only or unchanged row should not write links.
-			"IF EXISTS (SELECT key,keyword FROM old_rows EXCEPT SELECT key,keyword FROM new_rows) OR "+
+			postgresSkipFresh+"IF EXISTS (SELECT key,keyword FROM old_rows EXCEPT SELECT key,keyword FROM new_rows) OR "+
 				"EXISTS (SELECT key,keyword FROM new_rows EXCEPT SELECT key,keyword FROM old_rows) THEN "+
 				lockUpdatedKeys+keywordLinksDeleteFromKeywords(store.Postgres, "old_rows k")+pgBumpChangedPresence+keywordLinksFromKeywords(store.Postgres, "new_rows k")+pgBumpChangedPresence+" END IF;") +
 		statement("network_keyword_links_member_insert", "INSERT", "network_index_members", "NEW TABLE AS changed",
-			keywordLinksFromMembers(store.Postgres, "changed m")+pgBumpChangedPresence) +
+			postgresSkipFresh+keywordLinksFromMembers(store.Postgres, "changed m")+pgBumpChangedPresence) +
 		statement("network_keyword_links_member_delete", "DELETE", "network_index_members", "OLD TABLE AS changed",
-			keywordLinksDeleteFromMembers(store.Postgres, "changed m")+pgBumpChangedPresence) +
+			postgresSkipFresh+keywordLinksDeleteFromMembers(store.Postgres, "changed m")+pgBumpChangedPresence) +
 		statement("network_keyword_links_member_release", "UPDATE", "network_index_members", "OLD TABLE AS old_rows NEW TABLE AS new_rows",
-			"IF EXISTS (SELECT 1 FROM "+oldRelease+") THEN "+
+			postgresSkipFresh+"IF EXISTS (SELECT 1 FROM "+oldRelease+") THEN "+
 				keywordLinksDeleteFromMembers(store.Postgres, oldRelease)+pgBumpChangedPresence+keywordLinksFromMembers(store.Postgres, newRelease)+pgBumpChangedPresence+" END IF;")
 }
 

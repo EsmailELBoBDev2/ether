@@ -264,3 +264,106 @@ func TestTitleRankProjectedViewerPolicy(t *testing.T) {
 	viewer.Movie.ContentRatings = []string{"PG-13"}
 	check(viewer, 0, 2, 1, drama)
 }
+
+func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
+	ctx := context.Background()
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	const (
+		pluginID                    = "community.rootfilters"
+		libraryID    core.LibraryID = 46
+		collectionID                = 97
+	)
+	decl := plugins.MediaKindMeta{
+		Key: "film", Label: "Films",
+		Library: plugins.KindLibraryDecl{Name: "Films"},
+		Levels:  []plugins.KindLevel{{Key: "film", Label: "Film", Playable: true}},
+		Fields: []plugins.KindField{
+			{Key: "genres", Type: "strings", Label: "Genres"},
+			{Key: "contentRating", Type: "string", Label: "Rating"},
+		},
+		Sync: plugins.KindSyncDecl{Mode: plugins.KindSyncPull},
+	}
+	if _, err := s.UpsertKind(ctx, pluginID, libraryID, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	items := []core.KindItem{
+		{ID: "horror", Level: "film", Title: "Movie Night", Year: 1995, Fields: map[string]json.RawMessage{
+			"genres": rawJSON(t, []string{"Horror"}), "contentRating": rawJSON(t, "R"),
+		}},
+		{ID: "comedy", Level: "film", Title: "Movie Morning", Year: 2004, Fields: map[string]json.RawMessage{
+			"genres": rawJSON(t, []string{"Comedy"}), "contentRating": rawJSON(t, "PG"),
+		}},
+		{ID: "drama", Level: "film", Title: "Afternoon", Year: 1998, Fields: map[string]json.RawMessage{
+			"genres": rawJSON(t, []string{"Drama"}), "contentRating": rawJSON(t, "PG"),
+		}},
+	}
+	if n, err := s.UpsertItems(ctx, pluginID, decl.Key, items); err != nil || n != len(items) {
+		t.Fatalf("upserted %d of %d items: %v", n, len(items), err)
+	}
+	var refs []core.ItemRef
+	for _, item := range items {
+		refs = append(refs, core.NewItemRef(pluginID, decl.Key, item.ID))
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := s.ReplaceCollectionItemsTx(ctx, tx, collectionID, refs); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.GetByRefs(ctx, refs)
+	if err != nil || len(found) != len(refs) {
+		t.Fatalf("read stored items: %d, %v", len(found), err)
+	}
+	for _, tc := range []struct {
+		name   string
+		filter core.Filter
+		want   []core.RatingKey
+	}{
+		{"name prefix", core.Filter{NameStartsWith: "Movie"}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
+		{"name lower bound", core.Filter{NameStartsWithOrGreater: "Movie"}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
+		{"one year", core.Filter{YearFrom: 1995, YearTo: 1995}, []core.RatingKey{found[refs[0]].Item.Key}},
+		{"year list", core.Filter{Years: []int{1998, 2004}}, []core.RatingKey{found[refs[2]].Item.Key, found[refs[1]].Item.Key}},
+		{"rating", core.Filter{ContentRatings: []string{"R"}}, []core.RatingKey{found[refs[0]].Item.Key}},
+		{"genre without an indexed facet", core.Filter{Genres: []string{"Horror"}}, []core.RatingKey{found[refs[0]].Item.Key}},
+		{"combined", core.Filter{NameStartsWith: "Movie", Genres: []string{"Horror"}, ContentRatings: []string{"PG"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter, _ := core.SplitPluginTitleFilter(tc.filter)
+			var ranks []core.TitleBrowseRank
+			for _, collection := range []int64{0, collectionID} {
+				q := BrowseQuery{LibraryID: libraryID, CollectionID: collection, Level: decl.Key, TitleFilter: filter, Limit: 10}
+				rank, err := s.TitleBrowseRank(ctx, q, core.SortTitle, nil, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ranks = append(ranks, rank)
+				page, err := s.Browse(ctx, q)
+				var got []core.RatingKey
+				for _, item := range page.Items {
+					got = append(got, item.Key)
+				}
+				if err != nil || page.Total != len(tc.want) || !page.TotalExact || !slices.Equal(got, tc.want) {
+					t.Fatalf("collection %d: got %v (total %d exact %t, err %v), want %v", collection, got, page.Total, page.TotalExact, err, tc.want)
+				}
+			}
+			page, err := c.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortTitle, Limit: 10}, nil, ranks...)
+			var got []core.RatingKey
+			for _, item := range page.Items {
+				got = append(got, item.Key)
+			}
+			if err != nil || page.Total != len(tc.want) || !page.TotalExact || !slices.Equal(got, tc.want) {
+				t.Fatalf("combined ranks: got %v (total %d exact %t, err %v), want %v", got, page.Total, page.TotalExact, err, tc.want)
+			}
+		})
+	}
+}

@@ -1618,7 +1618,9 @@ func (s *Service) resolveBrowseTotal(
 	isPG := store.DialectOf(s.db) == store.Postgres
 	countSQL, countArgs := plan.countSQLAndArgs(isPG)
 
-	cacheable := q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	// Filtered collection counts depend on the collection membership epoch
+	// in addition to the source catalogue revision.
+	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
 	var (
 		ckey   string
 		gen    uint64

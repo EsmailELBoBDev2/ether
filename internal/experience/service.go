@@ -772,8 +772,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if wantsCataloguePerson(q.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 			}
-			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes && len(q.Types) != 0 &&
-				!slices.ContainsFunc(q.Types, func(typ core.MediaType) bool { return typ != core.TypeMovie && typ != core.TypeShow }) {
+			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes {
 				return s.pluginLibraryItems(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, q))
 			}
 			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))

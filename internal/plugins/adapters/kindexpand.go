@@ -62,6 +62,13 @@ type expandTarget struct {
 // fill's first stored page, so the first open shows the newest titles. It
 // reports whether it gave up before that page arrived; later pages never wait.
 func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q frontend.ItemQuery) bool {
+	if f := q.PluginTitleFilter; f != nil {
+		// Expansion uses the plugin's facet names, while the browse
+		// predicates use the projected title facts.
+		q.Filter.Genres = f.Genres
+		q.Filter.Studio = f.Studio
+	}
+
 	if c == nil || c.items == nil || c.mgr == nil || lib.Source != core.LibraryPlugin {
 		return false
 	}

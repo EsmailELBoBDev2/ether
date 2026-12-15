@@ -821,6 +821,10 @@ func (s *Session) finish(r *run) {
 	defer s.mu.Unlock()
 	// watch calls finish only after Done closes, so Err cannot wait here.
 	err := redactScopedCommandError(r.proc.Err(), r.spec)
+	if err == nil && r.produced == 0 && s.cur == r && s.headerFallbackPending != "" && s.headerFallbackPending == s.input {
+		err = errors.New("The encoder exited without writing a video segment.")
+	}
+
 	if err != nil {
 		s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: "encoder exited with an error"})
 	}
@@ -868,7 +872,11 @@ func (s *Session) finish(r *run) {
 	if s.cur != r {
 		return
 	}
-	if err != nil && outputWriteFailure(r.stderr.String()) {
+	stderr := r.stderr.String()
+	copyOpeningFailed := err != nil && !s.liveInput && r.produced == 0 && r.spec.Decision.VideoCopy && !r.stalled &&
+		!outputStorageFailure(stderr) && (deterministicHeaderFailure(stderr) || invalidMediaOpening(stderr))
+	copyMuxFailed := err != nil && !s.liveInput && r.spec.Decision.VideoCopy && !r.stalled && copyMuxInputFailure(stderr)
+	if err != nil && !copyOpeningFailed && !copyMuxFailed && outputWriteFailure(stderr) {
 		s.failErr = errors.New("The server could not write the stream.")
 		s.inputFailed = true
 		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
@@ -957,16 +965,13 @@ func (s *Session) finish(r *run) {
 		}
 		s.log.Info("ffmpeg run", "event", "stop", "reason", why, "run", r.seq, "segment", r.startSeg, "maxDone", r.maxDone, "planEnd", r.planEnd, "playhead", s.lastReq, "err", err)
 	}
-	copyOpeningFailed := r.produced == 0 && r.spec.Decision.VideoCopy && !r.stalled &&
-		(deterministicHeaderFailure(r.stderr.String()) || invalidMediaOpening(r.stderr.String()))
 	headerRecoveryFailed := s.headerFallbackPending != "" && s.headerFallbackPending == s.input
 	if err != nil && !s.liveInput {
 		now := time.Now()
 		seg := r.next()
-		stderr := r.stderr.String()
 		s.lastFailStderr = tail(stderr, 1500)
 		s.lastFailureAt = now
-		if !copyOpeningFailed && !headerRecoveryFailed {
+		if !copyOpeningFailed && !copyMuxFailed && !headerRecoveryFailed {
 			s.totalFailures++
 			if s.segFailures == nil {
 				s.segFailures = make(map[int]int)
@@ -1117,7 +1122,6 @@ func (s *Session) finish(r *run) {
 		log.Info("ffmpeg finished", "lastSegment", s.endSeg)
 		return
 	}
-	stderr := r.stderr.String()
 	log.Warn("ffmpeg failed", "err", err, "segments", r.produced, "stderr", tail(stderr, 1500))
 	if s.cur != r {
 		return
@@ -1251,6 +1255,13 @@ func (s *Session) finish(r *run) {
 	if s.recoverCopyLocked(r, stderr) {
 		return
 	}
+	if copyMuxFailed {
+		s.copyHeaderRecovery = true
+		s.failErr = &core.PlaybackFileError{Cause: fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 500))}
+		s.notifyInputFailureLocked(r)
+		return
+	}
+
 	if r.produced == 0 && !r.stalled {
 		s.failures++
 		s.failErr = fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 300))
@@ -1539,15 +1550,32 @@ func (s *Session) recoverLiveLocked(r *run, err error) {
 	}
 }
 
-// Match definitive output failures, since generic trailer and mux errors
-// can also be secondary to an encoder failing to produce any packets.
-func outputWriteFailure(stderr string) bool {
-	l := strings.ToLower(stderr)
+func outputStorageFailure(stderr string) bool {
+	text := strings.ToLower(stderr)
 	for _, reason := range []string{"no space left on device", "disk quota exceeded", "read-only file system", "file too large"} {
-		if strings.Contains(l, reason) {
+		if strings.Contains(text, reason) {
 			return true
 		}
 	}
+	return false
+}
+
+// A packet that the muxer rejects is a file failure only when FFmpeg also
+// identifies malformed input. Generic output write errors can belong to disk.
+func copyMuxInputFailure(stderr string) bool {
+	text := strings.ToLower(stderr)
+	return !outputStorageFailure(text) &&
+		(strings.Contains(text, "error muxing a packet") || strings.Contains(text, "av_interleaved_write_frame")) &&
+		(looksLikeCorruptInput(text, nil) || strings.Contains(text, "error applying bitstream filters"))
+}
+
+// Match definitive output failures, since generic trailer and mux errors
+// can also be secondary to an encoder failing to produce any packets.
+func outputWriteFailure(stderr string) bool {
+	if outputStorageFailure(stderr) {
+		return true
+	}
+	l := strings.ToLower(stderr)
 	for _, line := range strings.Split(l, "\n") {
 		if strings.Contains(line, "av_interleaved_write_frame") || strings.Contains(line, "error muxing a packet") ||
 			strings.Contains(line, "error writing output") || strings.Contains(line, "failed to open segment") {

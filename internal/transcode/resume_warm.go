@@ -58,7 +58,7 @@ func (s *Session) startResumeWarm(ctx context.Context, req core.HLSRequest) {
 	}
 	child := hs.(*Session)
 	s.mu.Lock()
-	if s.closed || s.encoder.isSealed() {
+	if s.closed || s.encoder.isSealed() || s.input != req.InputURL || s.inputFailed {
 		child.encoder.seal()
 	} else {
 		s.resumeWarm, s.resumeWarmAt = child, at

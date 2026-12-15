@@ -2,6 +2,7 @@ package vela
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -74,4 +75,19 @@ func (i *instance) audioDefaults(ctx context.Context, v *frontend.Viewer) audioS
 		}
 	}
 	return defaults
+}
+
+func observedAudioShaping(raw json.RawMessage) (*core.AudioShapingState, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	var report struct {
+		audioShapingOverride
+		AppliedBy string `json:"appliedBy"`
+	}
+	if json.Unmarshal(raw, &report) != nil || report.NightMode == nil || report.DialogueBoost == nil ||
+		!report.DialogueBoost.valid() || report.Loudness == nil || (report.AppliedBy != "client" && report.AppliedBy != "server") {
+		return nil, false
+	}
+	return &core.AudioShapingState{NightMode: *report.NightMode, DialogueBoost: string(*report.DialogueBoost), Loudness: *report.Loudness, AppliedBy: report.AppliedBy}, true
 }

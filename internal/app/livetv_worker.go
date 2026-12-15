@@ -40,6 +40,7 @@ type liveTVWorkRequest struct {
 	PIN           core.LivePIN
 	PINDevice     string
 	Handover      bool
+	AudioShaping  *core.LiveAudioShapingReport
 	DeferPlaylist bool
 	Local         bool
 	CatchUp       frontend.CatchUpRequest
@@ -54,7 +55,7 @@ func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
 	pin := core.RequestedLivePIN(ctx)
 	req := liveTVWorkRequest{
 		Surface: core.LiveApp(ctx), PIN: pin, PINDevice: pin.Device,
-		Handover: core.LiveHandover(ctx), Local: frontend.LocalPlayback(ctx),
+		Handover: core.LiveHandover(ctx), Local: frontend.LocalPlayback(ctx), AudioShaping: core.LiveAudioShaping(ctx),
 	}
 	if viewer != nil {
 		req.ViewerID, req.Delegated = viewer.ID, viewer.Delegated
@@ -395,7 +396,7 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	case "seek":
 		return a.livetv.SeekCatchUp(ctx, u, in.ID, in.Offset)
 	case "touch":
-		return nil, l.TouchLiveSession(ctx, u, in.ID)
+		return nil, l.TouchLiveSession(core.WithLiveAudioShaping(ctx, in.AudioShaping), u, in.ID)
 	case "find-catch-up":
 		info, ok := h.(frontend.CatchUpSessionFinder).FindCatchUp(ctx, u, in.CatchUp, in.Caps, in.Session)
 		if !ok {

@@ -59,6 +59,7 @@ type DirectStream struct {
 }
 
 type session struct {
+	audioShaping        *core.LiveAudioShapingReport // guarded by mu
 	archiveProgress     archiveProgress
 	channelPIN          channelPINGrant
 	sweepEvidence       *sweepProbeEvidence
@@ -326,6 +327,10 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		relay.mu.Unlock()
 		applyPlayoutDecision(&p, decision)
 	}
+	if ss.audioShaping != nil {
+		p.AudioShaping = &ss.audioShaping.State
+		p.AudioEffects |= p.AudioShaping.Effects()
+	}
 	if p.LiveChannel != nil {
 		ch := *p.LiveChannel
 		ch.Provider, ch.PreviousProvider = ss.servingProviderLocked().snapshot(usage)
@@ -376,6 +381,7 @@ func applyPlayoutDecision(p *core.PlaySession, decision core.Decision) {
 		p.Decision = decision.Kind
 		p.DecisionVideoCopy = decision.VideoCopy
 		p.DecisionAudioCopy = decision.AudioCopy
+		p.AudioEffects = decision.AppliedAudioEffects()
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -1691,6 +1692,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		ThroughputBps                              json.RawMessage
 		State, SelectedPathID                      string
 		AudioTrackID, SubtitleTrackID, Error       json.RawMessage
+		AudioShaping                               json.RawMessage
 	}
 	if body(r, &b) != nil {
 		problem(w, 400, "request", "invalid_request")
@@ -1731,6 +1733,10 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var discarded []string
+	shaping, validShaping := observedAudioShaping(b.AudioShaping)
+	if !validShaping {
+		discarded = append(discarded, "audioShaping")
+	}
 	var throughput float64
 	if len(b.ThroughputBps) > 0 {
 		if json.Unmarshal(b.ThroughputBps, &throughput) != nil || !frontend.ValidClientThroughput(throughput) {
@@ -1800,13 +1806,17 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if archive {
-			err := i.playbackKeepAlive(r.Context(), i.access(r, v), r.PathValue("id"), s)
+			ctx := r.Context()
+			if shaping != nil {
+				ctx = core.WithLiveAudioShaping(ctx, &core.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
+			}
+			err := i.playbackKeepAlive(ctx, i.access(r, v), r.PathValue("id"), s)
 			if err == nil && save {
 				i.saveCatchUp(r.Context(), v, saveInfo, pos, b.State)
 			}
 			return err
 		}
-		return i.host.Sessions.Report(r.Context(), i.access(r, v), r.PathValue("id"), frontend.Timeline{Sequence: b.Sequence, Position: pos, State: b.State, ThroughputBps: throughput, SourceError: clientError != nil && clientError.Class == "source", DecoderError: playerFailed, AudioStreamIndex: audioIndex, SubtitleStreamIndex: subtitleIndex, AllowStaleTrackIndices: true})
+		return i.host.Sessions.Report(r.Context(), i.access(r, v), r.PathValue("id"), frontend.Timeline{Sequence: b.Sequence, AudioShaping: shaping, Position: pos, State: b.State, ThroughputBps: throughput, SourceError: clientError != nil && clientError.Class == "source", DecoderError: playerFailed, AudioStreamIndex: audioIndex, SubtitleStreamIndex: subtitleIndex, AllowStaleTrackIndices: true})
 	}()
 	if stale(w, s, b.SourceGeneration, b.SeekGeneration) {
 		return

@@ -106,7 +106,7 @@ func hiddenRecordingMemoKey(uid int64) string {
 }
 
 func (s *State) hiddenRecordingCopies(ctx context.Context, uid int64) ([]core.RatingKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT item_key FROM state_recording_hidden WHERE user_id = ? ORDER BY item_key LIMIT 10000`, uid)
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT item_key FROM state_recording_hidden WHERE user_id = ? ORDER BY item_key LIMIT 10000`, uid)
 	if err != nil {
 		return nil, err
 	}

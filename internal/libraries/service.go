@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 var allowedSiloTypes = map[string]bool{
@@ -87,7 +88,7 @@ func isEmptyPresentations(p core.Presentations) bool {
 
 // List returns every library in owner order: sort, then id (§1.3).
 func (s *Service) listDB(ctx context.Context) ([]core.Library, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+libraryCols+` FROM libraries WHERE deleted=0 ORDER BY sort, id`)
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT `+libraryCols+` FROM libraries WHERE deleted=0 ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
 	}

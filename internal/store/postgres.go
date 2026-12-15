@@ -38,6 +38,9 @@ func CatalogueRead(ctx context.Context) bool {
 
 func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
 	if CatalogueRead(ctx) {
+		if gate, ok := ctx.Value(sqliteCatalogueReaderKey{}).(*CatalogueReadGate); ok && gate.primary == db {
+			return gate.db
+		}
 		if reader, ok := postgresCatalogueReaders.Load(db); ok {
 			return reader.(*sql.DB)
 		}

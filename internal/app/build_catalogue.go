@@ -83,7 +83,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("open interactive catalogue readers: %w", err)
 		}
 		a.closers = append(a.closers, func() { _ = browseReader.Close() })
-		a.sqliteReadGate = store.NewCatalogueReadGate(browseReader)
+		a.sqliteReadGate = store.NewCatalogueReadGate(a.db, browseReader)
 		a.sqliteBulkAdmission = semaphore.NewWeighted(int64(sqliteBrowseCapacity))
 		a.sqliteBulkRender = semaphore.NewWeighted(int64(max(1, sqliteBrowseCapacity/2)))
 		opts = append(opts, catalog.WithMetadataReader(reader), catalog.WithCatalogueReader(browseReader))

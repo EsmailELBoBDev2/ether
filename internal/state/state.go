@@ -840,7 +840,7 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 			}
 		}
 		q += ")"
-		rows, err := s.db.QueryContext(ctx, q, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), q, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -940,7 +940,7 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 		writeIn(` UNION ALL SELECT 'f', CAST(subject_id AS BIGINT), 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0, '' FROM favorites_items WHERE viewer_id=? AND kind=? AND subject_id IN (`, true, userID, "title")
 		writeIn(` UNION ALL SELECT 'n', CAST(title_key AS BIGINT), 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0, '' FROM notinterested_titles WHERE viewer_id=? AND title_key IN (`, true, userID)
 		writeIn(` UNION ALL SELECT 'l', item_key, 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0.0, '', 0, 0, '' FROM watchlist_items WHERE user_id=? AND item_key IN (`, false, userID)
-		rows, err := s.db.QueryContext(ctx, b.String(), args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), b.String(), args...)
 		if err != nil {
 			return nil, err
 		}

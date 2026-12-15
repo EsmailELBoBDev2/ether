@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -24,25 +25,53 @@ import (
 //
 // Specials (season = 0) and unaired episodes do not keep a show unwatched.
 func (c *Catalog) watchedShowKeysSQL(userID int64) (string, []any) {
-	nowTS := c.now().Unix()
-	const sqlText = `SELECT cand.key FROM (` +
-		`SELECT DISTINCT 2000000000000000+(w.rating_key-4000000000000000)/10000000 AS key, 1 AS has_ep ` +
+	const episodes = `SELECT DISTINCT 2000000000000000+(w.rating_key-4000000000000000)/10000000 AS key, 1 AS has_ep ` +
 		`FROM state_watch w ` +
 		`WHERE w.user_id=? AND w.view_count>0 ` +
 		`AND w.rating_key>=4000000000000000 AND w.rating_key<5000000000000000 ` +
-		`AND ((w.rating_key-4000000000000000)/10000)%1000>0 ` +
-		`UNION ` +
-		`SELECT w.rating_key AS key, 0 AS has_ep ` +
+		`AND ((w.rating_key-4000000000000000)/10000)%1000>0 `
+	const roots = `SELECT w.rating_key AS key, 0 AS has_ep ` +
 		`FROM state_watch w ` +
 		`WHERE w.user_id=? AND w.view_count>0 ` +
-		`AND w.rating_key>=2000000000000000 AND w.rating_key<3000000000000000 ` +
-		`AND NOT EXISTS (` +
-		`SELECT 1 FROM catalog_titles e ` +
-		`WHERE e.show_key=w.rating_key AND e.type='episode' AND e.season>0 ` +
-		`AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?` +
-		`)` +
-		`) cand ` +
-		`WHERE (cand.has_ep=0 OR EXISTS (` +
+		`AND w.rating_key>=2000000000000000 AND w.rating_key<3000000000000000 `
+	return c.watchedShowCandidatesSQL(userID, "", episodes, roots, nil)
+}
+
+// Watch rows for a listed series can be found by the packed episode key
+// range. Drive from the requested keys so a small Latest row does not group
+// every episode the viewer has ever played.
+func (c *Catalog) watchedListedShowsSQL(userID int64, keys []any) (string, []any) {
+	args := make([]any, 0, len(keys)*3)
+	for _, raw := range keys {
+		show := core.RatingKey(raw.(int64))
+		first, end := int64(0), int64(0)
+		if id := show.TMDB(); !show.Allocated() && id >= 0 && id < 100_000_000 {
+			first = int64(core.EpisodeKey(id, 0, 0))
+			end = first + 10_000_000
+		}
+		args = append(args, show, first, end)
+	}
+	values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS BIGINT)),", len(keys)), ",")
+	with := "WITH requested(key,first_ep,end_ep) AS (VALUES " + values + ") "
+	const episodes = `SELECT r.key, 1 AS has_ep FROM requested r WHERE EXISTS (
+		SELECT 1 FROM state_watch w
+		WHERE w.user_id=? AND w.view_count>0 AND w.rating_key>=r.first_ep AND w.rating_key<r.end_ep
+		AND ((w.rating_key-4000000000000000)/10000)%1000>0 LIMIT 1 OFFSET 0
+	) `
+	const roots = `SELECT w.rating_key AS key, 0 AS has_ep
+		FROM requested r JOIN state_watch w ON w.rating_key=r.key
+		WHERE w.user_id=? AND w.view_count>0 `
+	return c.watchedShowCandidatesSQL(userID, with, episodes, roots, args)
+}
+
+func (c *Catalog) watchedShowCandidatesSQL(userID int64, with, episodes, roots string, args []any) (string, []any) {
+	nowTS := c.now().Unix()
+	const noAired = `AND NOT EXISTS (
+		SELECT 1 FROM catalog_titles e
+		WHERE e.show_key=w.rating_key AND e.type='episode' AND e.season>0
+		AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?
+	)`
+	const conditions = `WHERE (cand.has_ep=0 OR EXISTS (` +
 		`SELECT 1 FROM catalog_titles e ` +
 		`WHERE e.show_key=cand.key AND e.type='episode' AND e.season>0 ` +
 		`AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?` +
@@ -63,8 +92,8 @@ func (c *Catalog) watchedShowKeysSQL(userID int64) (string, []any) {
 		`AND NOT EXISTS (` +
 		`SELECT 1 FROM catalog_titles se ` +
 		`WHERE se.show_key=cand.key AND se.season=sn.season AND `
-	sqlFull := sqlText + airedTypeColumn(c.db) + `='episode'))`
-	return sqlFull, []any{userID, userID, nowTS, nowTS, nowTS, userID, nowTS}
+	sqlFull := with + "SELECT cand.key FROM (" + episodes + " UNION " + roots + noAired + ") cand " + conditions + airedTypeColumn(c.db) + `='episode'))`
+	return sqlFull, append(args, userID, userID, nowTS, nowTS, nowTS, userID, nowTS)
 }
 
 // watchedSeasonKeysSQL returns a SELECT yielding a single column `key` of every
@@ -180,11 +209,12 @@ func (c *Catalog) WatchedTitles(ctx context.Context, userID int64, keys []core.R
 		}
 	}
 	queryKeys := func(baseSQL string, baseArgs []any, filterKeys []any) error {
-		ph, keys := c.hydrationKeys(filterKeys)
-		args := make([]any, 0, len(baseArgs)+len(keys))
-		args = append(args, baseArgs...)
-		args = append(args, keys...)
-		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT ws.key FROM (`+baseSQL+`) ws WHERE ws.key IN (`+ph+`)`, args...)
+		if len(filterKeys) > 0 {
+			ph, keys := c.hydrationKeys(filterKeys)
+			baseSQL = `SELECT ws.key FROM (` + baseSQL + `) ws WHERE ws.key IN (` + ph + `)`
+			baseArgs = append(baseArgs, keys...)
+		}
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), baseSQL, baseArgs...)
 		if err != nil {
 			return err
 		}
@@ -203,9 +233,9 @@ func (c *Catalog) WatchedTitles(ctx context.Context, userID int64, keys []core.R
 			return nil, err
 		}
 	}
-	if len(shows) > 0 {
-		subSQL, subArgs := c.watchedShowKeysSQL(userID)
-		if err := queryKeys(subSQL, subArgs, shows); err != nil {
+	for batch := range store.Chunks(shows, 200) {
+		subSQL, subArgs := c.watchedListedShowsSQL(userID, batch)
+		if err := queryKeys(subSQL, subArgs, nil); err != nil {
 			return nil, err
 		}
 	}

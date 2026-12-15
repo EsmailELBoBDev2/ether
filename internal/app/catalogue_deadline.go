@@ -72,6 +72,9 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		admissionBudget := budget
 		if sqliteReadGate != nil {
 			ctx = sqliteReadGate.Context(ctx)
+			if (surface == "jellyfin" || surface == "emby") && mediaBrowserLatestPath(mediaBrowserCataloguePath(surface, r.URL.Path)) {
+				ctx = sqliteReadGate.ReaderContext(ctx)
+			}
 			if sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
 				ctx = store.WithBulkCatalogueRead(ctx)
 				handler, gate = bulk, sqliteBulkAdmission
@@ -160,6 +163,9 @@ func mediaBrowserCataloguePath(surface, path string) string {
 
 func jellyfinReadLeaseRoute(path string) bool {
 	path = mediaBrowserCataloguePath("jellyfin", path)
-	return path == "items/latest" || strings.HasPrefix(path, "users/") &&
-		(strings.HasSuffix(path, "/items") || strings.HasSuffix(path, "/items/latest"))
+	return mediaBrowserLatestPath(path) || strings.HasPrefix(path, "users/") && strings.HasSuffix(path, "/items")
+}
+
+func mediaBrowserLatestPath(path string) bool {
+	return path == "items/latest" || strings.HasPrefix(path, "users/") && strings.HasSuffix(path, "/items/latest")
 }

@@ -400,6 +400,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		r = i.withListedVersionPage(r, titles)
 	}
 	r = i.primeTitleLibraries(r, viewer, titles)
+	frontend.FinishCatalogueReads(r.Context())
 	perftrace.CataloguePhase(r.Context(), "activity_artwork")
 	images := i.gridListImages(r, titles)
 	if !latest && listImageKinds(r) != nil {

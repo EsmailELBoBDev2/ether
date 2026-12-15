@@ -52,6 +52,10 @@ var destructiveMigrationBaseline = map[string]bool{
 	"subtitles_auto/2":                true,
 	"watchsend/2":                     true,
 	"xtream_connections/2":            true,
+	// Test-only fixture (logical_test.go): a schema history with a renamed
+	// column, a dropped column and a dropped table, for
+	// TestLogicalRestoresAcrossDropsAndRenames. It never ships.
+	"storetest_history/1": true,
 }
 
 var destructiveDDLPatterns = []struct {

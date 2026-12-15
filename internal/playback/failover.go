@@ -212,7 +212,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var slotAudioFallback string
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
 	hdrAuto := s.caps.Protocol == "vela" && (s.caps.DolbyVision && profile.AllowDolbyVision || s.caps.HDR10 && profile.AllowHDR)
-	wanted, preferOriginal := m.wantedAudioLanguages(s, profile)
+	wanted, preferOriginal, catalogDefault := m.wantedAudioPolicy(s, profile)
+	checkPreferredAudio := s.caps.Protocol != "plex" || !catalogDefault
 	if s.offer.Release.ID != "" {
 		offer := s.offer
 		if len(offer.Info.Streams) == 0 {
@@ -234,10 +235,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			info, ok := m.CachedReleaseProbe(rel)
 			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
 				(probedRequiredAudioRejection(profile, s.title, rel, info, false) != "" ||
-					!probedAudioAcceptableFor(info, wanted, preferOriginal))
+					checkPreferredAudio && !probedAudioAcceptableFor(info, wanted, preferOriginal))
 		})
 		if s.caps.Protocol == "plex" && len(wanted) > 0 {
-			setPlexAudioEvidence(audioSearch, wanted, original, preferOriginal)
+			setPlexAudioEvidence(audioSearch, wanted, original, preferOriginal, catalogDefault)
 		} else if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
 				return audioLanguageEvidenceFor(rel, info, wanted[:1], original)
@@ -4775,7 +4776,10 @@ func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile,
 	if s.title == nil || info.Estimated || info.StreamListIncomplete {
 		return true
 	}
-	wanted, original := m.wantedAudioLanguages(s, profile)
+	wanted, original, catalogDefault := m.wantedAudioPolicy(s, profile)
+	if s.caps.Protocol == "plex" && catalogDefault {
+		return true
+	}
 	return probedAudioAcceptableFor(info, wanted, original)
 }
 
@@ -4813,7 +4817,13 @@ func probedAudioAcceptableFor(info core.MediaInfo, wanted []string, original boo
 // profile's and the viewer's general preferences, so playing the
 // Italian version defaults to the Italian track of a dual-audio file.
 func (m *Manager) wantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
-	wanted, original := m.baseWantedAudioLanguages(s, profile)
+	wanted, original, _ := m.wantedAudioPolicy(s, profile)
+	return wanted, original
+}
+
+// wantedAudioPolicy also reports when only the catalogue supplies a language.
+func (m *Manager) wantedAudioPolicy(s *session, profile core.QualityProfile) (languages []string, preferOriginal, catalogDefault bool) {
+	wanted, original, catalogDefault := m.baseWantedAudioLanguages(s, profile)
 	if lang := core.VersionSlotLanguage(s.prefer); lang != "" {
 		out := []string{lang}
 		for _, w := range wanted {
@@ -4821,9 +4831,9 @@ func (m *Manager) wantedAudioLanguages(s *session, profile core.QualityProfile) 
 				out = append(out, w)
 			}
 		}
-		return out, false
+		return out, false, false
 	}
-	return wanted, original
+	return wanted, original, catalogDefault
 }
 
 func (m *Manager) titleOriginalLanguage(t *core.Title) string {
@@ -4843,22 +4853,22 @@ func (m *Manager) titleOriginalLanguage(t *core.Title) string {
 	return orig
 }
 
-func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
+func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool, bool) {
 	if s.title == nil {
-		return nil, false
+		return nil, false, false
 	}
 	orig := m.titleOriginalLanguage(s.title)
 	// The profile's Language (Radarr-style) decides first: Any accepts
 	// every probed track, a specific language is the wanted one.
 	profileLang := strings.ToLower(strings.TrimSpace(profile.Language))
 	if profileLang == core.ProfileLanguageAny {
-		return nil, false
+		return nil, false, false
 	}
 	user := m.effectiveResolveUser(m.ctx, s.user)
 	userAudio := user.AudioLanguages
 	preferOriginal := releasepolicy.PrefersOriginalAudio(profile, &user)
 	if preferOriginal && orig != "" {
-		return []string{orig}, true
+		return []string{orig}, true, false
 	}
 	specificProfileLang := profileLang != "" && profileLang != core.ProfileLanguageOriginal && releaseparse.KnownLanguage(profileLang)
 	var wanted []string
@@ -4877,10 +4887,10 @@ func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfi
 	default:
 		if serverLang := strings.TrimSpace(m.config().Catalog.Language); serverLang != "" {
 			base, _, _ := strings.Cut(serverLang, "-")
-			wanted = append(wanted, base)
+			return []string{base}, false, true
 		}
 	}
-	return wanted, false
+	return wanted, false, false
 }
 
 // A size/runtime estimate is sufficient for admission; never publish that

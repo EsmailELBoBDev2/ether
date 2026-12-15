@@ -118,15 +118,14 @@ func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []st
 	return core.AudioUnknown
 }
 
-func setPlexAudioEvidence(search *core.AudioSearch, wanted []string, original string, preferOriginal bool) {
-	evidence := func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
-		return plexAudioEvidence(rel, info, wanted, original, preferOriginal)
-	}
-	if original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
-		search.SetPreference(evidence)
-	} else {
-		search.SetEvidence(evidence)
-	}
+func setPlexAudioEvidence(search *core.AudioSearch, wanted []string, original string, preferOriginal, catalogDefault bool) {
+	search.SetEvidence(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
+		evidence := plexAudioEvidence(rel, info, wanted, original, preferOriginal)
+		if catalogDefault {
+			return max(core.AudioUnknown, evidence)
+		}
+		return evidence
+	})
 }
 
 func plexAudioEvidence(rel core.Release, info core.MediaInfo, wanted []string, original string, preferOriginal bool) core.AudioEvidence {
@@ -201,13 +200,9 @@ func (m *Manager) plexAudioAlternates(ctx context.Context, search *core.AudioSea
 	evidence := make(map[string]core.AudioEvidence, len(alternates))
 	for _, rel := range alternates {
 		info, _ := m.cachedReleaseProbe(ctx, rel)
-		rank := search.Evidence(rel, info)
-		if !search.PrefersVerifiedAudio() {
-			// Keep the resolver's quality order among releases without
-			// evidence of an audio mismatch.
-			rank = min(core.AudioUnknown, rank)
-		}
-		evidence[rel.ID] = rank
+		// The resolver has already ranked these sources using the profile.
+		// Newly available probes can move language mismatches into fallback.
+		evidence[rel.ID] = min(core.AudioUnknown, search.Evidence(rel, info))
 	}
 	ordered := slices.Clone(alternates)
 	slices.SortStableFunc(ordered, func(a, b core.Release) int {

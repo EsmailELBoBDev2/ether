@@ -1258,10 +1258,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if playProbe {
 			resolveCtx = core.WithPlaybackProbe(ctx)
 			if caps.Protocol == "plex" {
-				if wanted, preferOriginal := m.wantedAudioLanguages(session, profile); len(wanted) > 0 {
+				if wanted, preferOriginal, catalogDefault := m.wantedAudioPolicy(session, profile); len(wanted) > 0 {
 					var search *core.AudioSearch
 					resolveCtx, search = core.WithAudioSearch(resolveCtx, nil)
-					setPlexAudioEvidence(search, wanted, m.titleOriginalLanguage(title), preferOriginal)
+					setPlexAudioEvidence(search, wanted, m.titleOriginalLanguage(title), preferOriginal, catalogDefault)
 				}
 			}
 		}

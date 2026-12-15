@@ -59,7 +59,7 @@ func titleUnionGateOffsets(f core.Filter, now int64) core.Filter {
 }
 
 func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
-	policy := c.evidencePolicy() + c.consoleGateKey(f)
+	policy := c.consoleAvailabilityCacheKey(f)
 	if hasConsoleGate(f) {
 		if provider := c.consoleGateFilter.Load(); provider != nil {
 			gate := titleUnionGateOffsets((*provider)(), now)

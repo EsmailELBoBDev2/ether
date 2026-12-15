@@ -362,6 +362,7 @@ type Catalog struct {
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
 	writeGen         atomic.Uint64
+	evidenceGen      atomic.Uint64
 	plannerStatsWake chan struct{}
 	plannerStatsRows atomic.Uint64
 	// frozenMinute drops the wall-clock minute from cache keys
@@ -801,6 +802,11 @@ func (c *Catalog) WriteGeneration() uint64 {
 	if c == nil {
 		return 0
 	}
+	return c.ContentGeneration() + c.evidenceGen.Load()
+}
+
+// ContentGeneration tracks catalogue writes independently of release checks.
+func (c *Catalog) ContentGeneration() uint64 {
 	return c.writeGen.Load()
 }
 

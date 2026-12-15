@@ -145,7 +145,7 @@ func hasConsoleGate(f core.Filter) bool {
 }
 
 func (c *Catalog) consoleAvailabilityCacheKey(f core.Filter) string {
-	key := c.evidencePolicy()
+	key := c.evidencePolicy() + "|evidence-gen:" + strconv.FormatUint(c.evidenceGen.Load(), 10)
 	if hasConsoleGate(f) {
 		if gfFn := c.consoleGateFilter.Load(); gfFn != nil {
 			gf := (*gfFn)()

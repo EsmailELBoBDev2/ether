@@ -3,6 +3,7 @@ package transcode
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -228,7 +229,11 @@ func httpMuxArgs(s runSpec) []string {
 	case "aac":
 		return []string{"-flush_packets", "1", "-f", "adts", "pipe:1"}
 	case "mp4":
-		args := []string{"-flush_packets", "1", "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"}
+		movFlags := "+frag_keyframe+empty_moov+default_base_moof"
+		if s.copyInBandHEVC() {
+			movFlags += "+delay_moov"
+		}
+		args := []string{"-flush_packets", "1", "-f", "mp4", "-movflags", movFlags}
 		if s.Info.AudioOnly() {
 			// There are no video keyframes to cut on. Flush an audio fragment
 			// about once a second so playback can begin during the encode.
@@ -456,14 +461,12 @@ func matroskaCopyParameterSets(d core.Decision, v *core.StreamInfo) string {
 	return ""
 }
 
-// mp4CopyParameterSets returns the bitstream filter that rebuilds the
-// decoder configuration record of a copied stream whose source record lacks
-// its parameter sets (they travel only in-band). The MP4 muxers write the
-// avc1/hvc1 sample entry, which promises a complete record; with an empty one
-// AVPlayer fetches the init and first segment, cannot configure its decoder,
-// and stops. The *_metadata filters parse the stream and publish the in-band
-// parameter sets as new extradata before the muxer writes its header.
+// mp4CopyParameterSets prepares copied packets for a muxer that writes
+// avc1/hvc1. Those sample entries require out-of-band parameter sets.
 func mp4CopyParameterSets(v *core.StreamInfo) string {
+	if v != nil && v.Codec == "hevc" && strings.EqualFold(v.CodecTag, "hev1") {
+		return "hevc_mp4toannexb"
+	}
 	if v == nil || !v.InBandParameterSets {
 		return ""
 	}
@@ -476,11 +479,23 @@ func mp4CopyParameterSets(v *core.StreamInfo) string {
 	return ""
 }
 
+func (s runSpec) copyInBandHEVC() bool {
+	return s.Decision.VideoCopy && inBandMP4HEVC(s.Info.Container, s.Info.Video())
+}
+
+func inBandMP4HEVC(container string, v *core.StreamInfo) bool {
+	return v != nil && v.Codec == "hevc" &&
+		(strings.EqualFold(v.CodecTag, "hev1") || (isMP4Container(container) && v.InBandParameterSets))
+}
+
 // rebuildParameterSets is the filter an fMP4 video-copy run uses to rebuild
 // its source's in-band-only decoder configuration record, or "".
 func (s runSpec) rebuildParameterSets() string {
 	if s.Decision.Container != ContainerFMP4 || s.KeepSourceRecord || !s.Decision.VideoCopy {
 		return ""
+	}
+	if s.copyInBandHEVC() {
+		return "hevc_mp4toannexb"
 	}
 	return mp4CopyParameterSets(s.Info.Video())
 }
@@ -512,6 +527,14 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	d := s.Decision
 	v := s.Info.Video()
+	input := s.Input
+	if d.Container == ContainerMatroska && s.copyInBandHEVC() && !v.HEVCParameterSets &&
+		!s.ArchiveInput && isPreviewLoopback(input) {
+		if u, err := url.Parse(input); err == nil && strings.HasPrefix(u.Path, "/src/") && u.RawQuery == "" {
+			u.RawQuery = HEVCConfigInputQuery + "=1"
+			input = u.String()
+		}
+	}
 	a := findStream(s.Info, d.AudioStream, "audio")
 	if s.SilenceAudio && a != nil {
 		if d.AudioCopy {
@@ -732,7 +755,7 @@ func buildCodecArgs(s runSpec) []string {
 	if pceBounded {
 		args = append(args, "-f", "concat", "-safe", "0", "-i", pceInput)
 	} else {
-		args = append(args, "-i", s.Input)
+		args = append(args, "-i", input)
 	}
 	if s.LoopInput {
 		args = append(args, "-t", secs(s.Info.Duration-loopStart))
@@ -847,7 +870,9 @@ func buildCodecArgs(s runSpec) []string {
 	if v != nil {
 		if d.VideoCopy {
 			args = append(args, "-c:v", "copy")
-			if container == ContainerMPEGTS && s.copiesMP4DV8ToHLS() {
+			inBandTS := d.Container == ContainerMPEGTS && s.copyInBandHEVC()
+			hevcConfigInput := input != s.Input
+			if container == ContainerMPEGTS && (s.copiesMP4DV8ToHLS() || inBandTS) {
 				// Let TS select its HEVC stream type without inheriting
 				// a MOV sample entry such as dvh1 or dvhe.
 				args = append(args, "-tag:v", "0")
@@ -857,6 +882,14 @@ func buildCodecArgs(s runSpec) []string {
 			// guessed 30fps. This does not duplicate or drop copied packets.
 			if d.AndroidMatroskaHLS && container == ContainerMatroska && v.FrameRate > 0 && !v.VariableFrameRate {
 				args = append(args, "-r:v", strconv.FormatFloat(v.FrameRate, 'f', 6, 64))
+			}
+			mp4Sets := s.rebuildParameterSets()
+			if hevcConfigInput || inBandTS || mp4Sets == "hevc_mp4toannexb" {
+				// Convert while the input hvcC still provides the NAL length
+				// size. TS carries the VPS/SPS/PPS in-band. For MP4, movenc
+				// can build hvcC from the first Annex B packet with delay_moov.
+				args = appendVideoBSF(args, "hevc_mp4toannexb")
+				mp4Sets = ""
 			}
 			if d.StripDolbyVision {
 				filter := "dovi_rpu=strip=1"
@@ -870,14 +903,14 @@ func buildCodecArgs(s runSpec) []string {
 				if ps := matroskaCopyParameterSets(d, v); ps != "" {
 					filter += "," + ps
 				}
-				if ps := s.rebuildParameterSets(); ps != "" {
-					filter += "," + ps
+				if mp4Sets != "" {
+					filter += "," + mp4Sets
 				}
-				args = append(args, "-bsf:v", filter)
+				args = appendVideoBSF(args, filter)
 			} else if ps := matroskaCopyParameterSets(d, v); ps != "" {
-				args = append(args, "-bsf:v", ps)
-			} else if ps := s.rebuildParameterSets(); ps != "" {
-				args = append(args, "-bsf:v", ps)
+				args = appendVideoBSF(args, ps)
+			} else if mp4Sets != "" {
+				args = appendVideoBSF(args, mp4Sets)
 			}
 			if s.AdaptiveCopyAligned && s.Start > 0 && container == ContainerFMP4 && s.titleClock() {
 				// The demuxer may return the previous GOP even at an indexed cut.

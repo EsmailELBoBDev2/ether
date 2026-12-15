@@ -106,6 +106,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	}
 	if a.personalize != nil {
 		deps.Pages = &appPageService{a: a}
+		deps.DescribePageCollection = a.describePageCollection
 	}
 	built := append(builtin.All(deps), a.arrTools()...)
 	built = append(built, a.directoryTools()...)

@@ -379,6 +379,14 @@ func TestHomeScreenReadAndPreviewTools(t *testing.T) {
 
 func TestPageApplyChristmasEveryoneAndReplay(t *testing.T) {
 	h, d := newFakeHomeEnv()
+	describeCalls := 0
+	d.DescribePageCollection = func(_ context.Context, prompt, mediaType string) (*core.CollectionSpec, error) {
+		describeCalls++
+		if prompt != "Top rated Christmas movies" || mediaType != "movie" {
+			t.Fatalf("unexpected description: %q (%q)", prompt, mediaType)
+		}
+		return &core.CollectionSpec{Name: "Top Rated Christmas", MediaType: "movie"}, nil
+	}
 	cat := tools.NewCatalogue()
 	if err := cat.Register(builtin.All(d)...); err != nil {
 		t.Fatal(err)
@@ -394,7 +402,7 @@ func TestPageApplyChristmasEveryoneAndReplay(t *testing.T) {
 			map[string]any{
 				"tempId":    "xmas_top",
 				"mediaType": "movie",
-				"draft":     `{"name":"Top Rated Christmas"}`,
+				"draft":     "Top rated Christmas movies",
 			},
 		},
 		"addRows": []any{
@@ -424,14 +432,18 @@ func TestPageApplyChristmasEveryoneAndReplay(t *testing.T) {
 		t.Fatalf("mutated before approval: writes=%d", h.writes)
 	}
 
-	// Re-execute with stored Proposal.Input should not call Draft again.
-	draftsBefore := h.draftCalls
-	res2, err := callTool(t, cat, ctx, p, "page_apply", res.Proposal.Input)
+	if describeCalls != 1 || h.draftCalls != 0 {
+		t.Fatalf("plain words must use Describe it: describe=%d draft=%d", describeCalls, h.draftCalls)
+	}
+	if _, err := callTool(t, cat, ctx, p, "page_apply", res.Proposal.Input); err == nil {
+		t.Fatal("a fresh tool call accepted an internal approval spec")
+	}
+	res2, err := callTool(t, cat, tools.WithApprovalReplay(ctx), p, "page_apply", res.Proposal.Input)
 	if err != nil {
 		t.Fatalf("replay failed: %v", err)
 	}
-	if h.draftCalls != draftsBefore {
-		t.Fatalf("expected replay to skip Draft (got %d -> %d)", draftsBefore, h.draftCalls)
+	if describeCalls != 1 || h.draftCalls != 0 || h.writes != 0 {
+		t.Fatalf("replay must reuse the draft without saving: describe=%d draft=%d writes=%d", describeCalls, h.draftCalls, h.writes)
 	}
 
 	applied, err := res2.Proposal.Apply(ctx)

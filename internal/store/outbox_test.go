@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -128,6 +129,54 @@ func (f *fakeDB) got() []string {
 }
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestOutboxLogsOnlyHeldWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		down     bool
+		firstErr error
+		wantLogs int
+	}{
+		{name: "healthy enqueue"},
+		{name: "known outage", down: true, wantLogs: 1},
+		{name: "writer blocked", firstErr: ErrWriteGateBusy, wantLogs: 1},
+		{name: "connection lost", firstErr: syscall.ECONNREFUSED, wantLogs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			avail := NewAvailability(nil)
+			if tc.down {
+				avail.Fail(syscall.ECONNREFUSED)
+			}
+			firstErr := tc.firstErr
+			ob := NewOutbox(OutboxOptions[string, int]{
+				Logger:       slog.New(slog.NewTextHandler(&logs, nil)),
+				Availability: avail,
+				MinBackoff:   time.Millisecond,
+				Apply: func(context.Context, string, int) error {
+					err := firstErr
+					firstErr = nil
+					return err
+				},
+			})
+			ob.Enqueue("queue", 1)
+			if tc.down {
+				avail.OK()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := ob.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Count(logs.Bytes(), []byte(`msg="store: database reachable; held writes written" writes=1`)); got != tc.wantLogs {
+				t.Fatalf("got %d recovery logs, want %d. Logs: %s", got, tc.wantLogs, &logs)
+			}
+			if tc.wantLogs == 0 && logs.Len() > 0 {
+				t.Fatalf("healthy enqueue produced logs: %s", &logs)
+			}
+		})
+	}
+}
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()

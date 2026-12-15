@@ -165,26 +165,33 @@ func (s *PlayQueues) SelectItem(userID, itemID int64) {
 }
 
 func (s *PlayQueues) Expire(now time.Time, ttl time.Duration) {
+	cutoff := now.Add(-ttl).UnixMilli()
 	s.mu.Lock()
 	for id, q := range s.queues {
 		if now.Sub(q.UpdatedAt) > ttl {
 			delete(s.queues, id)
 		}
 	}
-	if s.localWrites != nil {
-		s.localWrites.Enqueue(0, localPlayQueueWrite{expireBefore: now.Add(-ttl).UnixMilli()})
-	}
 	s.mu.Unlock()
+	if s.localWrites != nil {
+		s.expireLocalQueues(cutoff)
+	}
 	if s.cl != nil {
 		// Idempotent on every node; no leader needed.
 		ctx, cancel := context.WithTimeout(context.Background(), playQueueDBTimeout)
 		defer cancel()
-		if _, err := s.cl.DB.ExecContext(ctx, `DELETE FROM plex_playqueues WHERE updated_at<?`, now.Add(-ttl).UnixMilli()); err != nil {
-			s.cl.ExpireResult(err)
-		} else {
-			s.cl.ExpireResult(nil)
+		expired, err := hasExpiredPlayQueues(ctx, s.cl.DB, cutoff)
+		if err == nil && expired {
+			_, err = s.cl.DB.ExecContext(ctx, `DELETE FROM plex_playqueues WHERE updated_at<?`, cutoff)
 		}
+		s.cl.ExpireResult(err)
 	}
+}
+
+func hasExpiredPlayQueues(ctx context.Context, db *sql.DB, cutoff int64) (bool, error) {
+	var expired bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plex_playqueues WHERE updated_at<?)`, cutoff).Scan(&expired)
+	return expired, err
 }
 
 // AddItems appends items for keys (or inserts them after the selected

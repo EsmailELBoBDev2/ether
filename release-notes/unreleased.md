@@ -2,6 +2,7 @@
 
 ## Playback
 
+- Activity › History opens again on servers that were upgraded from v0.4.1 to a v0.4.2 beta on SQLite, instead of failing with "History unavailable"; opening History no longer writes to the database, and one unreadable row no longer fails the whole page, thanks to @roadhazard for the report and @thewikki for finding the cause (#1525, #1531).
 - Usenet playback reads ahead further and in parallel, sized to how fast articles actually arrive, so fast connections keep the picture fed and a single slow article no longer holds up the rest.
 - When a local drive is unplugged or offline, playback says so plainly, History shows the drive outage as the reason, and the drive is checked again as soon as someone presses Play.
 - History keeps every failed play with the real reason, including starts that stalled before the first picture, and no longer mixes failed attempts in with viewings that actually started.

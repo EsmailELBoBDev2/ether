@@ -56,6 +56,11 @@ func RegisterMixedPersonalRanks() {
 			_, err := tx.ExecContext(ctx, postgresMixedMembershipSchema())
 			return err
 		})
+		store.Register("localmedia_mixed", 3, "SELECT 1;")
+		store.RegisterPostgresApply("localmedia_mixed", 3, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, postgresMixedTitleFunctions())
+			return err
+		})
 		store.RegisterRestore("localmedia_mixed", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 			return func(ctx context.Context, tx *sql.Tx) error {
 				if store.RestoreSourceVersion(ctx, "localmedia_mixed") == 0 {
@@ -109,20 +114,21 @@ func mixedRankRows(dialect store.Dialect, members, filter string, ranked int) st
 
 const catalogueMembersTable = "libraries_catalogue_members"
 
+const removeMixedTitleRanks = `DELETE FROM local_personal_rank_rows WHERE kind IN (3,4) AND entry_id=OLD.key`
+
 func migrateMixedPersonalRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
-	const remove = `DELETE FROM local_personal_rank_rows WHERE kind IN (3,4) AND entry_id=OLD.key`
 	schema := `CREATE INDEX libraries_local_mixed_member ON libraries_catalogue_members(key,source_id)
 		WHERE source_id LIKE 'local:%';`
 	schema += personalRankTriggerWhen(dialect, catalogueMembersTable, "INSERT", "local_mixed",
 		"NEW.source_id LIKE 'local:%'", mixedRankRows(dialect, catalogueMembersTable, " AND m.source_id=NEW.source_id AND m.key=NEW.key", 0))
 	schema += personalRankTriggerWhen(dialect, "libraries_catalogue_members", "DELETE", "local_mixed_delete",
-		"OLD.source_id LIKE 'local:%'", remove+" AND library_id=CAST(substr(OLD.source_id,7) AS BIGINT);")
+		"OLD.source_id LIKE 'local:%'", removeMixedTitleRanks+" AND library_id=CAST(substr(OLD.source_id,7) AS BIGINT);")
 	schema += personalRankTrigger(dialect, "catalog_titles", "INSERT", "local_mixed_insert",
-		mixedRankRows(dialect, catalogueMembersTable, " AND m.key=NEW.key", 0))
+		mixedRankRows(dialect, catalogueMembersTable, " AND m.source_id LIKE 'local:%' AND m.key=NEW.key", 0))
 	schema += personalRankTriggerWhen(dialect, "catalog_titles", "UPDATE OF key,type,adult,sort_title,title", "local_mixed_update",
 		"OLD.key<>NEW.key OR OLD.type<>NEW.type OR OLD.adult<>NEW.adult OR OLD.sort_title<>NEW.sort_title OR OLD.title<>NEW.title",
-		remove+";"+mixedRankRows(dialect, catalogueMembersTable, " AND m.key=NEW.key", 0))
-	schema += personalRankTrigger(dialect, "catalog_titles", "DELETE", "local_mixed_delete", remove+";")
+		removeMixedTitleRanks+";"+mixedRankRows(dialect, catalogueMembersTable, " AND m.source_id LIKE 'local:%' AND m.key=NEW.key", 0))
+	schema += personalRankTrigger(dialect, "catalog_titles", "DELETE", "local_mixed_delete", removeMixedTitleRanks+";")
 	if _, err := tx.ExecContext(ctx, schema); err != nil {
 		return err
 	}

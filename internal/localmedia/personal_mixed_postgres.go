@@ -6,6 +6,17 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// Version 3 removes the duplicate source filter from the title trigger
+// functions. The membership filter in mixedRankRows still applies.
+func postgresMixedTitleFunctions() string {
+	add := mixedRankRows(store.Postgres, catalogueMembersTable, " AND m.key=NEW.key", 0)
+	return fmt.Sprintf(`
+		CREATE OR REPLACE FUNCTION catalog_titles_local_mixed_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN %s RETURN NULL; END; $$;
+		CREATE OR REPLACE FUNCTION catalog_titles_local_mixed_update() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN %s RETURN NULL; END; $$;`, add, removeMixedTitleRanks+";"+add)
+}
+
 func postgresMixedMembershipSchema() string {
 	const changedMembers = "SELECT source_id,key FROM %s EXCEPT SELECT source_id,key FROM %s"
 	joined := "(" + fmt.Sprintf(changedMembers, "new_members", "old_members") + ")"

@@ -88,6 +88,27 @@ func TestCgroupLimitFiles(t *testing.T) {
 			t.Fatalf("= %d,%q", n, src)
 		}
 	})
+	t.Run("v2 delegated mount uses the tightest visible ancestor", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "proc/self/cgroup", "0::/system.slice/ether.service")
+		write(t, root, "proc/self/mountinfo", "29 23 0:26 /system.slice /sys/fs/ether-cgroup rw - cgroup2 cgroup rw")
+		write(t, root, "sys/fs/ether-cgroup/ether.service/memory.max", "max")
+		write(t, root, "sys/fs/ether-cgroup/memory.max", "1610612736")
+		if n, src := CgroupLimit(root); n != 1610612736 || src != LimitSourceCgroupV2 {
+			t.Fatalf("= %d,%q", n, src)
+		}
+	})
+	t.Run("hybrid host has memory on a co-mounted v1 controller", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "proc/self/cgroup", "0::/tenant\n4:cpu,memory:/tenant/ether")
+		write(t, root, "proc/self/mountinfo", "29 23 0:26 / /sys/fs/cgroup/unified rw - cgroup2 cgroup rw\n"+
+			"30 23 0:27 / /sys/fs/cgroup/cpu,memory rw - cgroup cgroup rw,cpu,memory")
+		write(t, root, "sys/fs/cgroup/cpu,memory/tenant/memory.limit_in_bytes", "1610612736")
+		write(t, root, "sys/fs/cgroup/cpu,memory/tenant/ether/memory.limit_in_bytes", "2147483648")
+		if n, src := CgroupLimit(root); n != 1610612736 || src != LimitSourceCgroupV1 {
+			t.Fatalf("= %d,%q", n, src)
+		}
+	})
 	t.Run("v2 unlimited does not fall through to v1", func(t *testing.T) {
 		root := t.TempDir()
 		write(t, root, "sys/fs/cgroup/memory.max", "max")

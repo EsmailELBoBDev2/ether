@@ -28,24 +28,26 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal     bool
-	OrderedLibrary bool
-	Policy         *libraryfilter.Filter
-	TabPolicy      *libraryfilter.Filter
-	ViewerID       int64
-	Hidden         bool
-	LibraryID      core.LibraryID
-	CollectionID   int64
-	MemberRefs     []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
-	ScopePolicy    *libraryfilter.Filter
-	ParentRef      core.ItemRef
-	Level          string
-	Levels         []string
-	AnyLevel       bool
-	PersonID       int64
-	Sort           string              // title (default), added, released, year, rating, index, lastViewed
-	Desc           bool                // false = default direction for Sort; true = reverse
-	Facets         map[string][]string // field key -> values, any of (OR within key, AND across keys)
+	CheapTotal              bool
+	OrderedLibrary          bool
+	ProjectedVisibility     string
+	ProjectedVisibilityArgs []any
+	Policy                  *libraryfilter.Filter
+	TabPolicy               *libraryfilter.Filter
+	ViewerID                int64
+	Hidden                  bool
+	LibraryID               core.LibraryID
+	CollectionID            int64
+	MemberRefs              []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
+	ScopePolicy             *libraryfilter.Filter
+	ParentRef               core.ItemRef
+	Level                   string
+	Levels                  []string
+	AnyLevel                bool
+	PersonID                int64
+	Sort                    string              // title (default), added, released, year, rating, index, lastViewed
+	Desc                    bool                // false = default direction for Sort; true = reverse
+	Facets                  map[string][]string // field key -> values, any of (OR within key, AND across keys)
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (a single {field, values} list or {any: [...]} across
@@ -654,6 +656,10 @@ func (s *Service) buildBrowsePlan(
 	if filterWhere.Len() > 0 {
 		bw.WriteString(filterWhere.String())
 		baseArgs = append(baseArgs, filterArgs...)
+	}
+	if q.ProjectedVisibility != "" {
+		bw.WriteString(" AND (" + q.ProjectedVisibility + ")")
+		baseArgs = append(baseArgs, q.ProjectedVisibilityArgs...)
 	}
 	if q.ReleaseFrom != nil {
 		bw.WriteString(` AND i.released > 0 AND i.released >= ?`)
@@ -1302,7 +1308,7 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 	if hasActiveExcludeQuery(q.ExcludeQuery) {
 		return browseTallyInfo{}, nil
 	}
-	noExtraFilters := q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
+	noExtraFilters := q.ProjectedVisibility == "" && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
 	if parentRef != "" {
 		if !noExtraFilters || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) {
 			return browseTallyInfo{}, nil

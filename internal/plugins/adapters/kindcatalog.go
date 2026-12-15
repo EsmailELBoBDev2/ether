@@ -1037,6 +1037,10 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		Cursor:           cursor,
 		Limit:            limit,
 	}
+	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = experience.PluginProjectedPredicate(ctx, lib.ID)
+	if bq.ProjectedVisibility == "1=1" {
+		bq.ProjectedVisibility = ""
+	}
 	if filters := q.Filter.ReleasedFilters; len(filters) == 1 && filters[0].Op == ">=" {
 		bq.ReleaseFrom = &filters[0].Unix
 	}

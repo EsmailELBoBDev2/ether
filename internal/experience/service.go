@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -17,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
 )
@@ -112,7 +114,9 @@ type ServiceDeps struct {
 	// ViewerRules is the revision of a viewer's own catalogue rules and
 	// whether the rules that apply to them (their own or the household's)
 	// judge titles on their facts. Optional; ExportPolicy stamps it.
-	ViewerRules func(*core.User) (revision int64, judged bool)
+	ViewerRules             func(*core.User) (revision int64, judged bool)
+	FlatPluginBrowseRules   func(*core.User) (*libraryfilter.Filter, time.Time, time.Time, bool)
+	PluginBrowsePolicyEpoch func(context.Context) (string, error)
 	// MatchTitleKeys intersects a materialized row with indexed filters.
 	MatchTitleKeys func(context.Context, core.Filter) (map[core.RatingKey]bool, error)
 	// FacetFilter counts a facet's values over the browsable titles matching
@@ -297,6 +301,8 @@ type Service struct {
 	d             ServiceDeps
 	cursors       *episodeCursors
 	pluginCursors *pluginCursorCache
+	pluginCountMu sync.Mutex
+	pluginCounts  map[string]int
 	searchGate    *descriptiveGate
 	imports       *importJobs
 }

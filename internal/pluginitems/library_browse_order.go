@@ -2,8 +2,10 @@ package pluginitems
 
 import (
 	"context"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -46,6 +48,10 @@ func libraryBrowseRanges(plan browseQueryPlan, col, kind string, cursor browseCu
 }
 
 func (s *Service) browseRanges(ctx context.Context, plan browseQueryPlan, spans []browseRange, order string, limit int) ([]core.KindItem, error) {
+	restore, err := s.preferLibraryOrder(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
 	isPG := store.DialectOf(s.db) == store.Postgres
 	var items []core.KindItem
 	for _, span := range spans {
@@ -59,7 +65,7 @@ func (s *Service) browseRanges(ctx context.Context, plan browseQueryPlan, spans 
 			break
 		}
 	}
-	return items, nil
+	return items, restore()
 }
 
 func libraryBrowseIndex(col string, desc, singleLevel bool) string {
@@ -100,4 +106,47 @@ func libraryBrowseIndex(col string, desc, singleLevel bool) string {
 		return "plugin_items_title_ascending"
 	}
 	return ""
+}
+
+// preferLibraryOrder scopes PostgreSQL's planner preference to an ordered
+// page statement. LIMIT is small, but on a freshly loaded table PostgreSQL
+// can cost a competing rating index plus a sort below the ordered index.
+func (s *Service) preferLibraryOrder(ctx context.Context, plan browseQueryPlan) (func() error, error) {
+	if plan.keyIndex == "" || store.DialectOf(s.db) != store.Postgres {
+		return func() error { return nil }, nil
+	}
+	tx := s.snapshot(ctx).tx
+	var sortSetting, incrementalSetting string
+	err := tx.QueryRowContext(ctx, `SELECT current_setting('enable_sort'), current_setting('enable_incremental_sort')`).Scan(&sortSetting, &incrementalSetting)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `SELECT set_config('enable_sort','off',true), set_config('enable_incremental_sort','off',true)`)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		_, err := tx.ExecContext(ctx, `SELECT set_config('enable_sort',?,true), set_config('enable_incremental_sort',?,true)`, sortSetting, incrementalSetting)
+		return err
+	}, nil
+}
+
+// ProjectedBrowseVisibility compiles the viewer rule against the same row
+// that supplies the page order and exact total.
+func (s *Service) ProjectedBrowseVisibility(policy *libraryfilter.Filter, typ core.MediaType, genreKeys []string, oldest, upcoming time.Time) (string, []any, bool) {
+	where, args, ok := policy.ProjectedPluginShown(typ, genreKeys, store.DialectOf(s.db))
+	if !ok || typ != core.TypeMovie || oldest.IsZero() {
+		return where, args, ok
+	}
+	cutoff := oldest.Unix()
+	if oldest.Nanosecond() != 0 {
+		cutoff++
+	}
+	released := "(i.released>0 AND i.released<?"
+	args = append(args, cutoff)
+	if !upcoming.IsZero() {
+		released += " OR i.released>?"
+		args = append(args, upcoming.Unix())
+	}
+	return "(" + where + ") AND " + released + ")", args, true
 }

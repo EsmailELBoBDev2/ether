@@ -259,7 +259,7 @@ func TestPluginPageGateRestrictedViewerWithoutViewerRules(t *testing.T) {
 	}
 }
 
-func TestMediaBrowserPluginPageCapsProjectedCount(t *testing.T) {
+func TestMediaBrowserPluginPageKeepsExactProjectedCount(t *testing.T) {
 	lib := core.Library{ID: 7, Source: core.LibraryPlugin}
 	viewer := &core.User{ID: 5}
 	for _, sort := range []core.SortOrder{core.SortAdded, core.SortReleased, core.SortTitle, ""} {
@@ -271,7 +271,7 @@ func TestMediaBrowserPluginPageCapsProjectedCount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if page.Total != 500 || page.TotalExact || f.calls > 3 {
+		if page.Total != len(f.levels["album"]) || !page.TotalExact {
 			t.Fatalf("sort %q: count=%d exact=%v calls=%d", sort, page.Total, page.TotalExact, f.calls)
 		}
 		want := f.levels["album"][q.Offset : q.Offset+q.Limit]

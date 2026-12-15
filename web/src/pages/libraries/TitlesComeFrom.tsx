@@ -194,7 +194,7 @@ export function TitlesComeFrom({
                 {sourceLabel(source)}: {catalogueCountLabel(source)}. {catalogueCapNote(source)}{" "}
                 {source.pluginId ? (
                   <Link
-                    className="text-primary underline-offset-2 hover:underline"
+                    className="text-primary underline-offset-2 hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                     to={`/plugins/installed?plugin=${encodeURIComponent(source.pluginId)}&tab=setup`}
                   >
                     {t("Open {plugin}", { plugin: source.owner })}
@@ -212,7 +212,7 @@ export function TitlesComeFrom({
           onClose={() => setDraft(null)}
           title={t("Titles come from")}
           footer={
-            <div className="flex justify-end gap-2">
+            <div className="flex w-full flex-wrap justify-end gap-2">
               <Button variant="ghost" onClick={() => setDraft(null)}>
                 {t("Cancel")}
               </Button>

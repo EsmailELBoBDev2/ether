@@ -455,7 +455,12 @@ export function RulesPanel({
                 <p className="font-medium">
                   {inheritedPolicy.name} · {t("Rules")}
                 </p>
-                <Link to={`/libraries/${canonicalId}/rules`}>{t("Edit")}</Link>
+                <Link
+                  to={`/libraries/${canonicalId}/rules`}
+                  className="max-md:inline-flex max-md:min-h-10 max-md:items-center"
+                >
+                  {t("Edit")}
+                </Link>
               </div>
               <ul className="space-y-1 text-sm">
                 {inheritedRules.map((rule, i) => (
@@ -489,7 +494,7 @@ export function RulesPanel({
                     "{count} titles in your catalog",
                   )}
           </div>
-          <div className="ml-6 border-l-2 border-border pl-5 space-y-4">
+          <div className="ml-2 border-l-2 border-border pl-3 space-y-4 sm:ml-6 sm:pl-5">
             <ArrowDown className="text-fg-muted" size={20} aria-hidden />
             {!pluginLibrary ? (
               <p className="text-sm text-fg-muted">
@@ -533,7 +538,7 @@ export function RulesPanel({
                     </button>
                     <button
                       type="button"
-                      className="col-span-5 min-w-0 flex-1 text-left"
+                      className="col-span-5 min-w-0 flex-1 text-left max-md:min-h-10"
                       onClick={() => openExistingRule(i)}
                     >
                       <span className="block text-sm font-medium sm:truncate">
@@ -771,7 +776,7 @@ export function RulesPanel({
           }
           size="lg"
           footer={
-            <div className="flex w-full justify-end gap-2">
+            <div className="flex w-full flex-wrap justify-end gap-2">
               <Button type="button" variant="outline" size="sm" onClick={cancelRuleDrawer}>
                 {t("Cancel")}
               </Button>

@@ -188,7 +188,7 @@ export function LocalFoldersTab({
   };
 
   return (
-    <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+    <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
       <div className="mx-auto max-w-5xl px-4 pb-6 pt-4 sm:px-5 lg:px-7">
         {error ? <ErrorPanel error={error} onRetry={() => void onReload()} /> : null}
         {loading && roots.length === 0 ? <LoadingRows rows={3} /> : null}
@@ -248,7 +248,7 @@ export function LocalFoldersTab({
                         <button
                           type="button"
                           onClick={() => navigate(`/libraries/${libraryId}/needs-look`)}
-                          className="font-medium text-primary hover:underline"
+                          className="font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                         >
                           {tn(root.needsLookCount, "{count} needs a look", "{count} need a look", {
                             count: formatNumber(root.needsLookCount, 0),
@@ -445,7 +445,7 @@ export function LocalNeedsLookTab({
   };
 
   return (
-    <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+    <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
       <div className="mx-auto max-w-5xl px-4 pb-6 pt-4 sm:px-5 lg:px-7">
         {queue.error ? (
           <ErrorPanel error={queue.error} onRetry={() => void queue.reload()} />
@@ -628,7 +628,7 @@ export function LocalHomeVideosTab({ libraryId }: { libraryId: number }) {
   }, [items, folderPath]);
 
   return (
-    <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+    <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
       <div className="mx-auto max-w-5xl space-y-3 px-4 pb-6 pt-4 sm:px-5 lg:px-7">
         {personal.error ? (
           <ErrorPanel error={personal.error} onRetry={() => void personal.reload()} />
@@ -656,7 +656,7 @@ export function LocalHomeVideosTab({ libraryId }: { libraryId: number }) {
               <button
                 type="button"
                 onClick={() => setFolderPath([])}
-                className="text-fg-muted hover:text-fg hover:underline"
+                className="text-fg-muted hover:text-fg hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
               >
                 {t("Home videos")}
               </button>
@@ -670,8 +670,8 @@ export function LocalHomeVideosTab({ libraryId }: { libraryId: number }) {
                     onClick={() => setFolderPath(folderPath.slice(0, index + 1))}
                     className={
                       index === folderPath.length - 1
-                        ? "font-medium text-fg"
-                        : "text-fg-muted hover:text-fg hover:underline"
+                        ? "font-medium text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center"
+                        : "text-fg-muted hover:text-fg hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                     }
                   >
                     {segment}

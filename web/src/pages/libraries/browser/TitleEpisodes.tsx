@@ -108,7 +108,11 @@ export function NextEpisodeCard({
               : t("No new episodes announced")}
           </p>
           {last ? (
-            <button type="button" className="catalog-next-title" onClick={() => onOpen(last)}>
+            <button
+              type="button"
+              className="catalog-next-title max-md:inline-flex max-md:min-h-10 max-md:items-center max-md:text-left"
+              onClick={() => onOpen(last)}
+            >
               {t("Last aired {code} · {title}, {date}", {
                 code: shortCode(last),
                 title: last.title,
@@ -128,7 +132,7 @@ export function NextEpisodeCard({
         src={next.still}
         alt=""
         icon={<CalendarClock size={18} />}
-        className="aspect-video w-32 shrink-0 rounded-md"
+        className="aspect-video w-24 shrink-0 rounded-md sm:w-32"
       />
       <div className="min-w-0 flex-1 text-left">
         <p className="catalog-next-eyebrow">

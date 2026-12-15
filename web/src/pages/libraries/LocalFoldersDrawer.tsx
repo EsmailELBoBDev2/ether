@@ -108,7 +108,7 @@ function ServerFolderBrowser({
         ) : (
           <ul
             aria-label={t("Subfolders")}
-            className="max-h-96 divide-y divide-border overflow-auto rounded-xl border border-border bg-surface"
+            className="divide-y divide-border rounded-xl border border-border bg-surface md:max-h-96 md:overflow-auto"
           >
             {listing.folders.map((entry) => (
               <li key={entry.path}>
@@ -319,7 +319,7 @@ export function LocalFoldersDrawer({
         title={t("Choose folder")}
         size="lg"
         footer={
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3">
             <Button
               variant="ghost"
               size="sm"
@@ -328,7 +328,7 @@ export function LocalFoldersDrawer({
             >
               <ArrowLeft size={14} /> {t("Back")}
             </Button>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button variant="ghost" disabled={browseBusy} onClick={onClose}>
                 {t("Cancel")}
               </Button>
@@ -364,7 +364,7 @@ export function LocalFoldersDrawer({
       title={t("New library")}
       size="lg"
       footer={
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           {onBack ? (
             <Button variant="ghost" size="sm" disabled={saving} onClick={onBack}>
               <ArrowLeft size={14} /> {t("Back")}
@@ -372,7 +372,7 @@ export function LocalFoldersDrawer({
           ) : (
             <span />
           )}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="ghost" disabled={saving} onClick={onClose}>
               {t("Cancel")}
             </Button>
@@ -422,7 +422,7 @@ export function LocalFoldersDrawer({
                         aria-label={t("Remove {path}", { path })}
                         disabled={saving}
                         onClick={() => removeFolderPath(path)}
-                        className="rounded-md p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                        className="rounded-md p-1 text-fg-subtle hover:bg-surface-hover hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:min-w-10 max-md:items-center max-md:justify-center"
                       >
                         <X size={15} />
                       </button>
@@ -433,7 +433,7 @@ export function LocalFoldersDrawer({
             ) : null}
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-48 flex-1">
+              <div className="min-w-0 flex-1 sm:min-w-48">
                 <Input
                   value={typedPath}
                   disabled={saving}
@@ -595,7 +595,7 @@ export function FolderPickerDrawer({
       title={title}
       size="lg"
       footer={
-        <div className="flex w-full justify-end gap-2">
+        <div className="flex w-full flex-wrap justify-end gap-2">
           <Button variant="ghost" disabled={saving} onClick={onClose}>
             {t("Cancel")}
           </Button>

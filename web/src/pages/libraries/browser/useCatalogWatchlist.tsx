@@ -50,9 +50,9 @@ function WatchlistViewerPicker({
         )
       }
     >
-      <div className="grid max-h-72 min-w-48 gap-2 overflow-y-auto p-3 text-sm">
+      <div className="grid max-h-72 min-w-48 max-w-[calc(100vw-2rem)] gap-2 overflow-y-auto p-3 text-sm">
         {active.map((v) => (
-          <label key={v.id} className="flex items-center gap-2">
+          <label key={v.id} className="flex items-center gap-2 max-md:min-h-10">
             <input
               type="checkbox"
               checked={targets.includes(v.id)}

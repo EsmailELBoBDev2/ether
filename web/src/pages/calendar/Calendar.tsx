@@ -327,10 +327,10 @@ export default function Calendar() {
         </>
       }
     >
-      <div className="flex min-h-0 flex-1">
-        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+      <div className="workspace-scroll-pane flex min-w-0 flex-1 lg:min-h-0">
+        <div className="workspace-scroll-pane app-scroll flex min-w-0 flex-1 flex-col lg:min-h-0 lg:overflow-y-auto">
           {!roomy && !emptyHousehold ? spotlight : null}
-          <div className="sticky top-0 z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface/95 px-3 py-2 backdrop-blur sm:px-5">
+          <div className="z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface/95 px-3 py-2 backdrop-blur sm:px-5 lg:sticky lg:top-0">
             <div className="mr-auto flex min-w-0 items-center gap-1">
               <Button variant="ghost" size="sm" aria-label={t("Previous")} onClick={() => step(-1)}>
                 <ChevronLeft size={16} />
@@ -366,7 +366,7 @@ export default function Calendar() {
               onChange={(v) => update({ viewer: v === "all" ? null : v })}
               options={viewerOptions}
               iconOnly={!wide}
-              menuClassName="w-56"
+              menuClassName="w-56 max-w-[calc(100vw-2rem)]"
             />
             <ToolbarPicker
               ariaLabel={t("Show")}
@@ -378,7 +378,7 @@ export default function Calendar() {
                 { value: "movie", label: t("Movies only"), icon: <Film size={14} /> },
               ]}
               iconOnly={!wide}
-              menuClassName="w-48"
+              menuClassName="w-48 max-w-[calc(100vw-2rem)]"
             />
             {filters.types !== "show" ? (
               <ToolbarPicker
@@ -414,7 +414,7 @@ export default function Calendar() {
                   },
                 ]}
                 iconOnly={!wide}
-                menuClassName="w-80"
+                menuClassName="w-80 max-w-[calc(100vw-2rem)]"
               />
             ) : null}
           </div>
@@ -524,7 +524,7 @@ function ShortcutHelp() {
       open={open}
       onOpenChange={setOpen}
       align="end"
-      className="w-72 p-3"
+      className="w-72 max-w-[calc(100vw-2rem)] p-3"
       trigger={
         <Button
           variant="ghost"
@@ -582,7 +582,7 @@ function Skeleton({ view }: { view: View }) {
     >
       {Array.from({ length: 6 }, (_, i) => (
         <div key={i} className="flex gap-3 rounded-xl bg-surface p-2.5 ring-1 ring-border">
-          <div className="aspect-video w-48 animate-pulse rounded-lg bg-surface-hover" />
+          <div className="aspect-video w-32 shrink-0 animate-pulse rounded-lg bg-surface-hover sm:w-48" />
           <div className="flex-1 space-y-2 py-1">
             <div className="h-4 w-1/3 animate-pulse rounded bg-surface-hover" />
             <div className="h-3 w-1/2 animate-pulse rounded bg-surface-hover" />

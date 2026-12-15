@@ -63,7 +63,7 @@ export function Spotlight({
             today={today}
             viewers={viewers}
             onOpen={onOpen}
-            className="w-72 snap-start"
+            className="w-72 max-w-[calc(100vw-2rem)] snap-start"
           />
         ))}
       </div>

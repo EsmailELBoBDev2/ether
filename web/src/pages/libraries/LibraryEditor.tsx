@@ -184,7 +184,7 @@ export function NewLibraryDrawer({
         title={pluginChoice.library.name}
         onClose={onClose}
         footer={
-          <div className="flex justify-between gap-2">
+          <div className="flex w-full flex-wrap justify-between gap-2">
             <Button variant="ghost" onClick={() => setPluginChoice(null)}>
               {t("Back")}
             </Button>
@@ -331,7 +331,7 @@ export function NewLibraryDrawer({
       title={t("New library")}
       size="lg"
       footer={
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           {step === "narrow" ? (
             <Button variant="ghost" onClick={() => setStep("source")}>
               <ArrowLeft size={14} />
@@ -581,7 +581,7 @@ export function LibraryEditor({
       title={t("New library")}
       size="lg"
       footer={
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           {onBack ? (
             <Button variant="ghost" size="sm" onClick={onBack}>
               <ArrowLeft size={14} /> {t("Back")}
@@ -589,7 +589,7 @@ export function LibraryEditor({
           ) : (
             <span />
           )}
-          <span className="flex gap-2">
+          <span className="flex flex-wrap gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t("Cancel")}
             </Button>
@@ -775,7 +775,7 @@ export function CollectionLibraryEditor({
       title={t("New library from a collection")}
       size="lg"
       footer={
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           {onBack ? (
             <Button variant="ghost" size="sm" onClick={onBack}>
               <ArrowLeft size={14} /> {t("Back")}
@@ -783,7 +783,7 @@ export function CollectionLibraryEditor({
           ) : (
             <span />
           )}
-          <span className="flex gap-2">
+          <span className="flex flex-wrap gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t("Cancel")}
             </Button>
@@ -807,7 +807,7 @@ export function CollectionLibraryEditor({
             <Link
               to="/collections"
               onClick={onClose}
-              className="font-medium text-primary underline"
+              className="font-medium text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
             >
               {t("Create a collection")}
             </Link>

@@ -448,7 +448,7 @@ function MatchCard({
           href={`https://www.themoviedb.org/${isShow ? "tv" : "movie"}/${encodeURIComponent(title.providerId)}`}
           target="_blank"
           rel="noreferrer"
-          className="absolute right-3 top-3 inline-flex items-center gap-0.5 rounded text-xs text-fg-muted hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute right-3 top-3 inline-flex items-center gap-0.5 rounded text-xs text-fg-muted hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:right-1 max-md:top-1 max-md:min-h-10 max-md:px-2"
         >
           {t("TMDB")}
           <ArrowUpRight size={12} aria-hidden="true" />

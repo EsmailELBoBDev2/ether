@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -130,6 +131,8 @@ func (f *fakeDB) got() []string {
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+var heldWritesLogged = regexp.MustCompile(`msg="store: database reachable; held writes written"[^\n]* writes=1 `)
+
 func TestOutboxLogsOnlyHeldWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -168,7 +171,7 @@ func TestOutboxLogsOnlyHeldWrites(t *testing.T) {
 			if err := ob.Close(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if got := bytes.Count(logs.Bytes(), []byte(`msg="store: database reachable; held writes written" writes=1`)); got != tc.wantLogs {
+			if got := len(heldWritesLogged.FindAll(logs.Bytes(), -1)); got != tc.wantLogs {
 				t.Fatalf("got %d recovery logs, want %d. Logs: %s", got, tc.wantLogs, &logs)
 			}
 			if tc.wantLogs == 0 && logs.Len() > 0 {

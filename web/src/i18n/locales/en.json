@@ -6631,6 +6631,7 @@
   "m_107b5e5136d1cb": "This proxy rule is locked.",
   "m_107bd1fdb525af": "Top 10 for You",
   "m_107c55bf7f5fde": "Tints generated artwork. Automatic matches the lead poster.",
+  "m_107d174d8f2610": "{provider} is refusing connections from this server; Ether will retry at {time}",
   "m_107def225fc2ee": "Enter a public web link.",
   "m_107e66090c813c": "That address is a different Plex Media Server. Add it as a new server instead.",
   "m_107f7994b96dc5": "New Seasons of Your Shows",

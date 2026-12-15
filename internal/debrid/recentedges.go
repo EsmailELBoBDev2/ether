@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 )
 
@@ -205,6 +206,12 @@ const probeEligible int64 = 64
 // from the approved edge itself and the link's token never hops to a host
 // the provider never approved.
 func (e *Engine) probeLink(ctx context.Context, raw string, off, size int64) probeVerdict {
+	ctx = core.WithPlaybackProbe(ctx)
+	done, err := e.admitProviderRequest(ctx)
+	if err != nil {
+		return probeRejected
+	}
+	defer done()
 	end := min(off+probeSample-1, size-1)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
@@ -343,7 +350,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 		}
 		tries := 0
 		for _, host := range hosts {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || f.e.providerRefusal(f.e.mediaRoute(p.Provider)) != nil {
 				return false, false
 			}
 			if host == urlHost(failed) || f.e.backoff.down(host) {

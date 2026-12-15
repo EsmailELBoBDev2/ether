@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
 
@@ -547,12 +548,13 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			return rerr
 		case (usenetFull || recoverableSourceFailure(rerr)) && ctx.Err() == nil:
 			if freshCoordinates {
+				m.recordProviderRefusal(s, rerr)
 				m.emitSessionFailed(s, nil, "delivery", rerr)
 				return rerr
 			}
 			boundedDirect := false
 			if retry, ok := g.src.(core.DirectPlayRetrier); ok && errors.Is(rerr, core.ErrSourceUnavailable) && !permanentSourceFailure(rerr) {
-				if retry.RetryDirectPlay() {
+				if !errors.Is(rerr, debrid.ErrProviderMediaRefused) && retry.RetryDirectPlay() {
 					// Keep coordinates for a brief interruption, but arm the
 					// bounded recovery even if the client never retries.
 					m.log.Warn("temporary direct-play read failure; retaining source for range retry", "session", s.id, "release", g.releaseID(), "offset", srcpos, "err", rerr)
@@ -560,6 +562,9 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 					return rerr
 				}
 				// A paused provider or an expired link needs a replacement.
+				boundedDirect = true
+			}
+			if errors.Is(rerr, debrid.ErrProviderMediaRefused) {
 				boundedDirect = true
 			}
 			reason := "source read failed during direct play"
@@ -1234,7 +1239,7 @@ func (m *Manager) noteEncoderReadFailure(ctx context.Context, g *generation, off
 	}
 	firstPermanent := g.noteReadFailure(err)
 	s := g.sess
-	if firstPermanent || !permanentSourceFailure(err) {
+	if firstPermanent || (!permanentSourceFailure(err) && !errors.Is(err, debrid.ErrProviderMediaRefused)) {
 		m.log.Warn("source read failed", "session", s.id, "release", g.releaseID(), "offset", offset, "err", err)
 	}
 	if s.isRegistered() {

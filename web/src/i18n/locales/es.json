@@ -6780,6 +6780,7 @@
   "m_107b5e5136d1cb": "Esta regla de proxy está bloqueada.",
   "m_107bd1fdb525af": "Tus 10 mejores",
   "m_107c55bf7f5fde": "Tiñe los pósters generados. Automático coincide con el póster principal.",
+  "m_107d174d8f2610": "{provider} rechaza las conexiones desde este servidor. Ether volverá a intentarlo a las {time}",
   "m_107def225fc2ee": "Introduce un enlace web público.",
   "m_107e66090c813c": "Esa dirección es de otro Plex Media Server. Añádelo como servidor nuevo.",
   "m_107f7994b96dc5": "Nuevas temporadas de tus series",

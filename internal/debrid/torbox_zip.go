@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 )
 
@@ -103,7 +104,7 @@ func (p *torBox) acquireFromZip(
 ) (*Acquired, error) {
 	zipErr := func(detail string, cause error) error {
 		cleanup(reasonFailedTrial)
-		if errors.Is(cause, ErrTransport) || errors.Is(cause, ErrRateLimited) || errors.Is(cause, ErrTransient) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
+		if errors.Is(cause, ErrProviderMediaRefused) || errors.Is(cause, ErrTransport) || errors.Is(cause, ErrRateLimited) || errors.Is(cause, ErrTransient) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
 			return cause
 		}
 		if cause != nil {
@@ -127,7 +128,13 @@ func (p *torBox) acquireFromZip(
 		return nil, zipErr("could not link zip", err)
 	}
 
-	zr, err := newHTTPZipReaderAt(withMediaOrigin(inspectCtx, p.mediaOrigin, dl.URL), p.opts.MediaHTTPClient, dl.URL, outer.Size)
+	mediaCtx := withMediaOrigin(inspectCtx, p.mediaOrigin, dl.URL)
+	hc := p.opts.MediaHTTPClient
+	if req.mediaEngine != nil && p.defaultMediaClient {
+		mediaCtx = context.WithValue(req.mediaEngine.providerMediaContext(mediaCtx, req.mediaAccount, dl.URL), archiveMediaEngineKey{}, req.mediaEngine)
+		hc = req.mediaEngine.hc
+	}
+	zr, err := newHTTPZipReaderAt(mediaCtx, hc, dl.URL, outer.Size)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -365,17 +372,31 @@ func newHTTPZipReaderAt(ctx context.Context, hc *http.Client, rawURL string, dec
 	return r, nil
 }
 
+type archiveMediaEngineKey struct{}
+
 func (r *httpZipReaderAt) fetchRange(start, end int64) (int, string, []byte, error) {
 	if start < 0 || end < start {
 		return 0, "", nil, fmt.Errorf("invalid range %d-%d", start, end)
 	}
-	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, r.rawURL, nil)
+	ctx := r.ctx
+	if engine, _ := ctx.Value(archiveMediaEngineKey{}).(*Engine); engine != nil {
+		ctx = core.WithPlaybackProbe(ctx)
+		done, err := engine.admitProviderRequest(ctx)
+		if err != nil {
+			return 0, "", nil, err
+		}
+		defer done()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.rawURL, nil)
 	if err != nil {
 		return 0, "", nil, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	req.Header.Set("User-Agent", httpclient.UserAgent())
 	resp, err := r.hc.Do(req)
+	if errors.Is(err, ErrProviderMediaRefused) {
+		return 0, "", nil, err
+	}
 	if err != nil {
 		return 0, "", nil, fmt.Errorf("%w: %w", ErrTransport, sanitize(err))
 	}

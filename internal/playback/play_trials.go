@@ -43,9 +43,9 @@ func (m *Manager) finishPlayTrials(s *session, g *generation) {
 			unlock(s.failSem)
 		}
 		if winner != nil {
-			s.trials.Finish(winner.res.NZB, winner.src, m.protectPlayTrial(s))
+			s.trials.Finish(winner.res.NZB, winner.src)
 		} else {
-			s.trials.Finish(nil, nil, m.protectPlayTrial(s))
+			s.trials.Finish(nil, nil)
 		}
 	}()
 }

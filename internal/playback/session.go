@@ -164,8 +164,7 @@ func (g *generation) closeSource() {
 	}
 	if err == nil && g.replacement != nil && g.res != nil && g.sess.trials != nil {
 		trials := g.sess.trials
-		protect := g.sess.trialProtection
-		go trials.Reject(g.res.NZB, g.replacement.NZB, g.src, protect)
+		go trials.Reject(g.res.NZB, g.replacement.NZB, g.src)
 	}
 
 	if g.finishSource != nil {
@@ -264,7 +263,6 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
-	trialProtection      func(debrid.Payload) bool
 	trials               *debrid.PlayTrials
 	rawTicket            bool // accounting for a raw ticket response that owns its own reader
 	adapterReported      bool

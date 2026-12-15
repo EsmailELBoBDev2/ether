@@ -50,7 +50,7 @@ func forPlaybackTrial(ctx context.Context) bool {
 func TrackPlayTrials(ctx context.Context) (context.Context, func([]byte, core.MediaSource)) {
 	trials := new(PlayTrials)
 	return trials.Context(ctx), func(keep []byte, source core.MediaSource) {
-		trials.Finish(keep, source, nil)
+		trials.Finish(keep, source)
 	}
 }
 
@@ -108,7 +108,7 @@ func StagePlayVault(ctx context.Context, hash, kind string, write func(context.C
 	return true
 }
 
-func (t *PlayTrials) Finish(keep []byte, source core.MediaSource, protected func(Payload) bool) {
+func (t *PlayTrials) Finish(keep []byte, source core.MediaSource) {
 	t.mu.Lock()
 	t.closing = true
 	idle := t.idle
@@ -116,16 +116,16 @@ func (t *PlayTrials) Finish(keep []byte, source core.MediaSource, protected func
 	if idle != nil {
 		<-idle
 	}
-	t.settle(keep, source, protected, true)
+	t.settle(keep, source, true)
 }
 
-func (t *PlayTrials) RejectAlternates(keep []byte, source core.MediaSource, protected func(Payload) bool) {
-	t.settle(keep, source, protected, false)
+func (t *PlayTrials) RejectAlternates(keep []byte, source core.MediaSource) {
+	t.settle(keep, source, false)
 }
 
 // Reject retires a source after its replacement has been published and all
 // readers have released the old generation.
-func (t *PlayTrials) Reject(oldData, nextData []byte, source core.MediaSource, protected func(Payload) bool) {
+func (t *PlayTrials) Reject(oldData, nextData []byte, source core.MediaSource) {
 	old, _ := DecodePayload(oldData)
 	next, _ := DecodePayload(nextData)
 	if route, ok := source.(interface{ playTrialPayload() Payload }); ok {
@@ -151,7 +151,7 @@ func (t *PlayTrials) Reject(oldData, nextData []byte, source core.MediaSource, p
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if trial.finish(ctx, Payload{}, protected) {
+	if trial.finish(ctx, Payload{}) {
 		writeTrialVault(ctx, jobs)
 	}
 }
@@ -164,7 +164,7 @@ func writeTrialVault(ctx context.Context, jobs map[string]func(context.Context))
 	}
 }
 
-func (t *PlayTrials) settle(keep []byte, source core.MediaSource, protected func(Payload) bool, final bool) {
+func (t *PlayTrials) settle(keep []byte, source core.MediaSource, final bool) {
 	winner, _ := DecodePayload(keep)
 	if route, ok := source.(interface{ playTrialPayload() Payload }); ok {
 		winner = route.playTrialPayload()
@@ -193,7 +193,7 @@ func (t *PlayTrials) settle(keep []byte, source core.MediaSource, protected func
 		if !final && sameTrial(trial.p, winner) {
 			continue
 		}
-		if trial.finish(ctx, winner, protected) {
+		if trial.finish(ctx, winner) {
 			retain[trial.p.InfoHash] = true
 		}
 	}
@@ -271,7 +271,7 @@ func (s *Service) reusePlayTrial(ctx context.Context, p Payload, added bool) boo
 	return true
 }
 
-func (t *playTrial) finish(ctx context.Context, winner Payload, protected func(Payload) bool) bool {
+func (t *playTrial) finish(ctx context.Context, winner Payload) bool {
 	p, s, e := t.p, t.svc, t.entry
 	key := leaseKey{p.Provider, p.TorrentID}
 	removed := false
@@ -286,7 +286,7 @@ func (t *playTrial) finish(ctx context.Context, winner Payload, protected func(P
 		}
 		delete(s.playTrials, key)
 	}()
-	if sameTrial(p, winner) || (protected != nil && protected(p)) {
+	if sameTrial(p, winner) || (t.owner != nil && t.owner.protect != nil && t.owner.protect(p)) {
 		return true
 	}
 	if s.entryByID(p.Provider) != e || e.blocked(s.now()) != nil || e.acquire(ctx) != nil {

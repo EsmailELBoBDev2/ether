@@ -1825,14 +1825,13 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	s.sources = sources
 	if kind == nil && !id.staticRead && !caps.Download && !core.PrerollPreparation(ctx) {
-		s.trialProtection = m.protectPlayTrial(s)
-		s.trials = debrid.NewPlaybackTrials(s.trialProtection)
+		s.trials = debrid.NewPlaybackTrials(m.protectPlayTrial(s))
 	}
 	defer func() {
 		if !registered {
 			sources.seal()
 			if s.trials != nil {
-				s.trials.Finish(nil, nil, m.protectPlayTrial(s))
+				s.trials.Finish(nil, nil)
 			}
 		}
 	}()

@@ -40,7 +40,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		ctx = s.trials.Context(ctx)
 		defer func() {
 			if selected != nil {
-				s.trials.RejectAlternates(selected.res.NZB, selected.src, m.protectPlayTrial(s))
+				s.trials.RejectAlternates(selected.res.NZB, selected.src)
 			}
 		}()
 	}

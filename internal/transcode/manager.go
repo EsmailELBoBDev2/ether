@@ -883,6 +883,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	}
 	pol := m.policyFor(st)
 	d := Decide(info, caps, opts, pol)
+	uncapped := d
 	capacityLimited, calibrationPending := false, false
 	for range 3 {
 		route := d
@@ -907,6 +908,9 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	case d.ToneMap && calibrationPending:
 		d.ReasonCode = "encoder_tonemap_calibration_pending"
 		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map speed at higher quality has not been confirmed yet", 1)
+	}
+	if d.ToneMap && calibrationPending && uncapped.VideoCodec == d.VideoCodec && uncapped.MaxHeight > d.MaxHeight {
+		d.ToneMapCalibrationMaxHeight = uncapped.MaxHeight
 	}
 	return m.enhanceDecision(info, caps, opts, d, pol)
 }
@@ -1311,7 +1315,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.AdaptiveHLS {
 		for i := range rungs {
 			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
-			setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder, true)
+			rung := &rungs[i]
+			if i == 0 && !req.QualityPinned && !d.StartupAVC && d.ToneMapCalibrationMaxHeight > d.MaxHeight &&
+				proto == core.ProtocolHLS && (d.Container == ContainerFMP4 || d.Container == ContainerMPEGTS && !req.StableTSOpening) {
+				width, height := rung.width, rung.height
+				target := d
+				target.MaxHeight = d.ToneMapCalibrationMaxHeight
+				rung.width, rung.height = decisionOutputSize(v, target)
+				setAdaptiveRungCodecs(req.Info, rung, v, encoder, true)
+				rung.width, rung.height = width, height
+			} else {
+				setAdaptiveRungCodecs(req.Info, rung, v, encoder, true)
+			}
 		}
 		d = rungs[0].decision
 	} else if req.SDRFallbackRungID != "" && v != nil {

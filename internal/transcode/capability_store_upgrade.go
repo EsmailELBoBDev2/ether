@@ -17,7 +17,7 @@ func init() {
 		return upgradeCapabilityKeys(ctx, tx, "-rowid", "CAST(rowid AS TEXT)", "rowid=CAST(? AS BIGINT)")
 	})
 	store.RegisterPostgresApply("transcode", 6, func(ctx context.Context, tx *sql.Tx) error {
-		return upgradeCapabilityKeys(ctx, tx, "age(xmin)", "CAST(ctid AS TEXT)", "ctid=CAST(? AS tid)")
+		return upgradeCapabilityKeys(ctx, tx, "CAST(age(xmin) AS BIGINT)", "CAST(ctid AS TEXT)", "ctid=CAST(? AS tid)")
 	})
 }
 

@@ -565,7 +565,7 @@ func (s *Session) canChangeClockLocked(r *run, c clockScope) bool {
 
 func (s *Session) capacityClockChangeLocked(r *run, c clockScope) bool {
 	init := s.fmp4Inits[c]
-	return init.path != "" && init.height > 0 && autoQualityChanged(r.spec.Decision.Reason) &&
+	return init.path != "" && init.height > 0 && (autoQualityChanged(r.spec.Decision.Reason) || r.spec.toneMapQualityLift) &&
 		init.height != r.spec.hardwareLoad().height
 }
 

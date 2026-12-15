@@ -29,6 +29,7 @@ type runSpec struct {
 	CopyOrigin          bool // retain audio from the measured video presentation origin
 
 	qualityRejectedSpeed float64
+	toneMapQualityLift   bool
 
 	// CopyOriginLead is how long before its presentation the measured origin
 	// keyframe is decoded (PTS minus DTS).

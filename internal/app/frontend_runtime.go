@@ -635,7 +635,7 @@ func (r *frontendRuntime) plexHandler() http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		r.control.listeners.observe("plex", "", inst.Handler()).ServeHTTP(w, req)
+		r.control.listeners.observe("plex", "", inst.Handler(), nil).ServeHTTP(w, req)
 	})
 }
 

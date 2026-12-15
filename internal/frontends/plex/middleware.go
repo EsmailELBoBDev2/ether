@@ -13,9 +13,9 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
@@ -110,15 +110,19 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) startUnauthorizedSummary() {
+	s.unauthorized.Swap(requestlog.NewUnauthorizedSummary(s.log)).Close()
+}
+
 // requestLog logs requests at debug level and summarizes noisy 401 failures.
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	log := s.log
 	if log == nil {
 		log = slog.Default()
 	}
-	failures := faillog.New(log.With("frontend", "plex"), "authentication")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		failures := s.unauthorized.Load()
 		samplePath := supportDocumentPath(r.URL.Path)
 		sample := s.svc().support != nil && samplePath && s.svc().support.BeginSample(FromContext(r.Context()).ClientID)
 		if sample {
@@ -129,12 +133,17 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		s.observeRequest(r, sr, time.Since(start))
 		s.notifyRequestLog(r, sr.Status)
 		if sr.Status == http.StatusUnauthorized {
-			failures.Fail(errors.New("unauthorized"))
-			if traceTranscodePath(r.URL.Path) {
-				// Native players drop credentials on refetches; the path,
-				// parameter names and agent identify which one refused.
-				log.Debug("request unauthorized", "method", r.Method, "path", r.URL.Path, "params", queryParamNames(r.URL.Query()),
-					"agent", r.UserAgent(), "peer", FromContext(r.Context()).RemoteIP.String())
+			peer := FromContext(r.Context()).RemoteIP
+			if !peer.IsValid() {
+				peer, _ = clientnet.PeerAddr(r)
+			}
+			if failures != nil {
+				failures.Record(peer)
+			}
+			if log.Enabled(r.Context(), slog.LevelDebug) {
+				log.DebugContext(r.Context(), "request unauthorized", "method", r.Method,
+					"path", logredact.String(r.URL.Path), "params", logredact.String(queryParamNames(r.URL.Query())),
+					"agent", logredact.String(r.UserAgent()), "peer", peer.String())
 			}
 			return
 		}

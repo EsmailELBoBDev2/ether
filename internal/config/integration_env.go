@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 )
 
+const LogLevelEnv = "ETHER_LOG_LEVEL"
 const PublishedAddressesEnv = "ETHER_PUBLISHED_ADDRESSES"
 const PlexLANViewerEnv = "ETHER_PLEX_LAN_VIEWER_ID"
 const PlexClaimEnv = "ETHER_PLEX_CLAIM"
@@ -83,6 +85,20 @@ func IntegrationEnvironmentSet(path string) bool {
 	return ok && strings.TrimSpace(os.Getenv(variable)) != ""
 }
 
+// EnvLogLevel returns the process log level override. Invalid levels fall back
+// to info, matching the executable's startup behavior.
+func EnvLogLevel() (slog.Level, bool) {
+	raw := strings.TrimSpace(os.Getenv(LogLevelEnv))
+	level := slog.LevelInfo
+	if raw == "" {
+		return level, false
+	}
+	if err := level.UnmarshalText([]byte(strings.ToUpper(raw))); err != nil {
+		level = slog.LevelInfo
+	}
+	return level, true
+}
+
 func integrationEnvironmentLocks() (map[string]settingLock, error) {
 	locks := make(map[string]settingLock)
 	if raw := strings.TrimSpace(os.Getenv("ETHER_SIGN_IN_PROVIDERS")); raw != "" {
@@ -117,6 +133,11 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 		lock.environment = variable
 		locks[path] = lock
 		return nil
+	}
+	if level, set := EnvLogLevel(); set {
+		if err := add("server.logLevel", LogLevelEnv, strings.ToLower(level.String())); err != nil {
+			return nil, err
+		}
 	}
 	for path, variable := range map[string]string{"server.port": "ETHER_PORT", "server.consolePort": "ETHER_CONSOLE_PORT"} {
 		raw := strings.TrimSpace(os.Getenv(variable))

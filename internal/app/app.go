@@ -209,6 +209,7 @@ type App struct {
 	opts           Options
 	log            *slog.Logger
 	baseLog        *slog.Logger
+	lanRefusals    lanRefusalLogLimiter
 	logs           *admin.LogBuffer
 	playLogs       *stats.SessionLogSink
 	support        *diagnostics.Recorder
@@ -574,7 +575,8 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
 	a.startTelemetry(ctx)
 	// Subscribe independently of playback/source wiring: specialist roles also
-	// serve the console. Keep a startup --log-level override until an edit.
+	// serve the console. Subscribers receive the effective config, including
+	// an environment lock. Keep a startup --log-level flag until an edit.
 	if a.opts.LogLevel != nil {
 		if opts.Logger == nil {
 			level := slog.LevelInfo
@@ -1105,6 +1107,7 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 		front = newFrontDoorWithProxyAuth(a.tracker, a.log.With("component", "frontdoor"), a.proxyAuth)
+		front.lanRefusals = &a.lanRefusals
 		front.serve(ln)
 		defer front.close()
 	}

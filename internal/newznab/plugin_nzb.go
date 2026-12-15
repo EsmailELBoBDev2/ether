@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -659,25 +661,23 @@ func (c *Client) rememberNZBRefusal(ctx context.Context, r core.Release, until t
 
 // Leave most of the PostgreSQL pool available for vault writes and budget
 // accounting while a session connection is reserved during the network call.
-var nzbSessionSlots = make(chan struct{}, 4)
+var nzbSessionSlots = semaphore.NewWeighted(4)
 
 func (c *Client) lockNZBGrab(ctx context.Context, id string) (func(), error) {
 	if c.db == nil || c.vault == nil || store.DialectOf(c.db) != store.Postgres {
 		return nil, nil
 	}
-	select {
-	case nzbSessionSlots <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := acquireSlot(ctx, nzbSessionSlots, 1); err != nil {
+		return nil, err
 	}
 	unlock, err := store.SessionLock(ctx, c.db, "nzb-grab:"+c.indexerID()+":"+id)
 	if err != nil {
-		<-nzbSessionSlots
+		nzbSessionSlots.Release(1)
 		return nil, err
 	}
 	return func() {
 		unlock()
-		<-nzbSessionSlots
+		nzbSessionSlots.Release(1)
 	}, nil
 }
 

@@ -539,11 +539,15 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 	}
 	_, paced := e.p.(pacedProvider)
-	if paced && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
+	if (paced || core.KeepAdd(ctx) || core.KeptBackground(ctx)) && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !e.sem.tryAcquire(1) {
+			// Even a one-slot share must return a visible wait to the job.
+			if core.KeepWork(ctx) {
+				return core.ErrWaitingForSlot
+			}
 			return errBackgroundUndecided
 		}
 		return nil
@@ -767,6 +771,20 @@ func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond)
 // setKnown remembers a provider's answer for a hash and tells the other
 // cluster nodes to re-read it.
 func (s *Service) setKnown(ctx context.Context, providerID, hash, torrentID string, cached bool) {
+	if g := clusterGuard(ctx); g != nil && g.token != "" {
+		// Never enqueue a tokenless verdict after a takeover.
+		res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id=CASE WHEN ?='' THEN torrent_id ELSE ? END,cached=?,checked_at=?
+WHERE provider_id=? AND info_hash=? AND claimed_by IN (?,?)`, torrentID, torrentID, boolInt(cached), s.now().Unix(), providerID, hash, g.token, "sent/"+g.token)
+		if err != nil {
+			return
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return
+		}
+		v := s.rememberVerdict(providerID, hash, cached, false, -1)
+		s.notifyKnown(v.key())
+		return
+	}
 	v := s.rememberVerdict(providerID, hash, cached, false, -1)
 	if _, deferred := ctx.Value(verdictWritesKey{}).(*verdictWrites); deferred && torrentID == "" && !cached {
 		s.persistTorrentVerdicts(ctx, []torrentVerdict{v})
@@ -1606,7 +1624,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		p, err := s.acquireReleaseOn(hintedAdd(playCtx, marked[e]), e, rel, base, choose, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
-			if e.api != nil && !lowPriority(ctx) {
+			if e.api != nil && !yieldsToPlay(ctx) {
 				e.api.mu.Lock()
 				e.api.api.FirstPlays++
 				e.api.api.FirstPlayCalls += play.calls.Load()
@@ -2560,6 +2578,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			}
 		} else if id, err := e.p.Find(ctx, hash); err == nil {
 			torrentID = id
+		} else if errors.Is(err, core.ErrBudgetExhausted) {
+			return Payload{}, err
 		} else if !errors.Is(err, ErrUnsupported) {
 			observe(err)
 			// Real-Debrid has no atomic cached-only API. If the account
@@ -2613,7 +2633,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		cachedOnly = core.IsBackgroundCheck(ctx)
 		lane.Shadow(lane.SiteAcquireCachedOnly, laneOf(ctx), lane.Download, e.laneClass(), lane.Bool(!cachedOnly))
 	}
-	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
+	req := AcquireRequest{provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
 	if base.Private {
 		var perr error
@@ -2638,6 +2658,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		claimDownload = download
 	}
 	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
+	if s.db != nil && s.clusterNode() != nil {
+		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx) && (isDebridge || e.config().Kind == config.DebridPremiumize)})
+	}
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
 	// The owner's Real-Debrid name list stops only the add request itself
@@ -2661,6 +2684,12 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		defer release()
 		torrentID = id
 		req.TorrentID = id
+	} else if !cacheOnlyBackground {
+		release, err := s.claimReuse(ctx, e, hash)
+		if err != nil {
+			return Payload{}, err
+		}
+		defer release()
 	}
 	claimDuration = time.Since(claimStarted)
 	readyStarted := time.Now()
@@ -2677,15 +2706,35 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 				return nil, err
 			}
 		}
+		acquireProvider := e.p.Acquire
+		if strings.HasPrefix(e.config().Kind, "plugin:") {
+			// Plugins dispatch outside call. Check ownership inside the
+			// hash lock, after adopting any existing account item.
+			acquireProvider = func(ctx context.Context, r AcquireRequest) (*Acquired, error) {
+				if r.TorrentID == "" {
+					if err := guardDispatch(ctx); err != nil {
+						return nil, err
+					}
+				}
+				return e.p.Acquire(ctx, r)
+			}
+		}
 		var acq *Acquired
 		var err error
-		if e.api != nil && !trialAdd && !isDebridge {
-			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, e.p.Acquire)
-		} else {
-			acq, err = e.p.Acquire(ctx, req)
+		_, isTorrin := e.p.(*torrin)
+		switch {
+		case e.api != nil && isTorrin:
+			acq, err = e.api.acquireUnderHash(ctx, req, acquireProvider)
+		case e.api != nil && !trialAdd && !isDebridge:
+			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, acquireProvider)
+		default:
+			acq, err = acquireProvider(ctx, req)
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
 		req.claims.settle(acq, err)
+		if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
+			return nil, core.ErrBudgetExhausted
+		}
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
@@ -2772,7 +2821,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !acq.maybeHeld && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && !download && !yieldsToPlay(ctx) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}
@@ -2809,6 +2858,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	if p.Size <= 0 {
 		return Payload{}, fmt.Errorf("debrid: %s reported no size for %s: %w", displayName(e.config()), p.Name(), errNoVideo)
+	}
+	if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
+		return Payload{}, core.ErrBudgetExhausted
 	}
 	e.count(func(st *ProviderStats) { st.Cached++ })
 	if !dl.noCache {
@@ -3051,6 +3103,19 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 	timeout := providerOpTimeout
 	if e.config().Kind == config.DebridDebridge {
 		timeout = debridgeStreamTimeout
+		if s.db != nil && s.clusterNode() != nil {
+			hash := p.InfoHash
+			if hash == "" {
+				hash = p.TorrentID
+			}
+			ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx)})
+			release, err := s.claimReuse(ctx, e, hash)
+			if err != nil {
+				e.release()
+				return p, err
+			}
+			defer release()
+		}
 	}
 	lctx, cancel := context.WithTimeout(ctx, timeout)
 	lctx = context.WithValue(lctx, diagnosticKey{}, providerDiagnostic{s.log, displayName(e.config()), p.Release, p.InfoHash})

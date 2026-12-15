@@ -205,9 +205,11 @@ type File struct {
 
 // AcquireRequest asks a provider to make a torrent available.
 type AcquireRequest struct {
-	InfoHash    string
-	Magnet      string
-	torrentData []byte
+	provider          Provider
+	reconcileTransfer bool // an unconfirmed transfer permits only a cache hit
+	InfoHash          string
+	Magnet            string
+	torrentData       []byte
 	// TorrentID reuses a torrent already on the account ("" adds anew).
 	TorrentID string
 	// Choose picks the wanted file; providers that select files (Real-Debrid)
@@ -421,6 +423,7 @@ var errAPIResponseTooLarge = errors.New("debrid: provider response exceeded its 
 // apiRequest is one provider API call.
 type apiRequest struct {
 	slot             admission
+	dispatched       *bool
 	maxResponseBytes int64              // optional endpoint-specific response limit
 	classify429      func([]byte) error // optional account quota errors that share HTTP 429 with API throttling
 	retryDelay       *time.Duration
@@ -714,6 +717,12 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	// could forward authentication to an unintended endpoint.
 	claimed := class == "add" || r.path == "/v1/streams"
 	if claimed {
+		if err := guardDispatch(ctx); err != nil {
+			return 0, nil, err
+		}
+		if r.dispatched != nil {
+			*r.dispatched = true
+		}
 		claimSend(ctx) // queues the add's claim row right before it leaves; never waits
 	}
 	client := *hc
@@ -732,6 +741,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	defer resp.Body.Close()
 	if claimed {
+		if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
+			o.addStatus = resp.StatusCode
+		}
 		date, _ := http.ParseTime(resp.Header.Get("Date"))
 		claimFrom(ctx).answer(resp.StatusCode, date)
 	}
@@ -868,6 +880,7 @@ func (c *listCache) known(now time.Time, hash string) string {
 
 // listFlight publishes one shared refresh without holding mu during I/O.
 type listFlight struct {
+	cancelKeep context.CancelFunc
 	done       chan struct{}
 	background bool
 	err        error
@@ -880,16 +893,30 @@ type listFlight struct {
 // refreshes retain admission policy but outlive a speculative caller's cancel,
 // so foreground duplicate recovery can use the same account listing.
 func (c *listCache) shared(ctx context.Context, now time.Time, load func(context.Context) (map[string]string, error)) *listFlight {
-	if c.flight != nil {
-		return c.flight
+	if active := c.flight; active != nil {
+		if active.cancelKeep == nil || yieldsToPlay(ctx) {
+			return active
+		}
+		// Foreground work starts its own read. The old result must never
+		// replace a newer listing, even if the transport ignores cancellation.
+		active.cancelKeep()
 	}
-	f := &listFlight{done: make(chan struct{}), background: lowPriority(ctx)}
+	f := &listFlight{done: make(chan struct{}), background: yieldsToPlay(ctx)}
 	c.flight = f
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerOpTimeout)
+	if f.background && (core.KeepAdd(ctx) || core.KeptBackground(ctx)) {
+		f.cancelKeep = cancel
+	}
 	go func() {
 		defer cancel()
 		m, err := load(ctx)
 		c.mu.Lock()
+		if c.flight != f {
+			f.err = core.ErrBudgetExhausted
+			c.mu.Unlock()
+			close(f.done)
+			return
+		}
 		defer c.mu.Unlock()
 		if err == nil {
 			if m == nil {
@@ -955,6 +982,9 @@ func (c *listCache) reuse(ctx context.Context, now time.Time, hash string) (stri
 	}
 	c.mu.Lock()
 	f := c.flight
+	if f != nil && f.cancelKeep != nil && !yieldsToPlay(ctx) {
+		f = nil
+	}
 	c.mu.Unlock()
 	if f != nil {
 		select {
@@ -993,7 +1023,7 @@ func (c *listCache) find(ctx context.Context, now time.Time, hash string, load f
 		if f.err != nil {
 			// A foreground lookup that joined a low-priority background warm
 			// retries once at its own priority when that warm yields or fails.
-			if attempt == 0 && f.background && !lowPriority(ctx) {
+			if attempt == 0 && f.background && !yieldsToPlay(ctx) {
 				continue
 			}
 			return "", f.err

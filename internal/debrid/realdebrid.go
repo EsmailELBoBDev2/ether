@@ -409,7 +409,7 @@ func rdTotalCount(header http.Header) (int, bool) {
 // budget, playback can use a miss from a bounded scan. Low-priority work
 // that cannot add only uses positively known matches or complete lists.
 func (p *realDebrid) Find(ctx context.Context, hash string) (string, error) {
-	if lowPriority(ctx) {
+	if yieldsToPlay(ctx) {
 		id, err := p.list.known(p.opts.Now(), hash)
 		if err == nil || !listReadAllowed(ctx, lane.SiteRDFind) {
 			return id, err
@@ -444,7 +444,7 @@ func (p *realDebrid) findOther(ctx context.Context, hash, stale string, cause er
 	}
 	id, listed, err := p.list.findOther(ctx, p.opts.Now, hash, stale, p.loadRecent, p.loadAll)
 	switch {
-	case err != nil && lowPriority(ctx) && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errListUnsettled) || errors.Is(err, errRDListBudget) || ctx.Err() != nil):
+	case err != nil && yieldsToPlay(ctx) && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errListUnsettled) || errors.Is(err, errRDListBudget) || ctx.Err() != nil):
 		return "", fmt.Errorf("%w: %w", errRDListUnknown, err)
 	case err != nil:
 		return "", err
@@ -458,6 +458,9 @@ func (p *realDebrid) findOther(ctx context.Context, hash, stale string, cause er
 func (p *realDebrid) loadAll(ctx context.Context) (rdList, error) {
 	items, total, err := p.listPages(ctx, true)
 	if errors.Is(err, errRDListBudget) && len(items) > 0 {
+		if core.KeepWork(ctx) {
+			return rdList{}, errRDListUnknown
+		}
 		// Recent additions are the most likely duplicates. A match outside
 		// this prefix may be added again, but a large account can still play.
 		log := slog.Default()
@@ -678,6 +681,7 @@ func rdUnconfirmedAnswer(err error) string {
 }
 
 func (p *realDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	req.provider = p
 	return p.pace.acquireRemembered(ctx, req, p.opts.Now, p.acquire)
 }
 
@@ -757,6 +761,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 						evidence: map[string]string{"answer": answer}})
 				}
 			default:
+				keepAddRejected(ctx, err)
 				att.fail(err)
 				return nil, err
 			}

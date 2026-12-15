@@ -94,7 +94,8 @@ type accountPacer struct {
 	rdNow                                           func() time.Time // Real-Debrid add waits and marks; tests set it
 	answers                                         *answerStore
 	learned                                         *lru.Cache[answerKey, learnedAnswer]
-	acquiring                                       map[string]chan struct{}
+	acquiring                                       map[string]*hashOwner
+	keepSends                                       map[string]time.Time
 	api                                             APICallStats
 	onPause                                         func(*accountPacer, time.Time, bool)
 	onAddPause                                      func()
@@ -106,8 +107,19 @@ type pacedProvider interface {
 }
 
 func lowPriority(ctx context.Context) bool {
+	if core.KeepPlay(ctx) {
+		return false
+	}
 	previous, _ := core.NextEpisodePreparation(ctx)
-	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx)
+	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) || core.KeptBackground(ctx)
+}
+
+// yieldsToPlay is lowPriority, or a keep add without explicit Play: an owner's
+// Keep press may add, but it queues behind anyone playing on the account
+// rather than beside them. A refusal for it is a wait (ErrBudgetExhausted),
+// never a reason to skip the release.
+func yieldsToPlay(ctx context.Context) bool {
+	return lowPriority(ctx) || core.KeepAdd(ctx) && !core.ExplicitPlay(ctx)
 }
 
 // inheritedAddPermissionKey holds the context of the request that opened a
@@ -129,7 +141,7 @@ func trialAdd(ctx context.Context) (allowed, live, asked bool) {
 		return true, live, asked
 	}
 	_, playing := core.NextEpisodePreparation(ctx)
-	if playing == nil || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) {
+	if playing == nil || core.KeptBackground(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) {
 		return false, live, asked
 	}
 	live = playing()
@@ -146,6 +158,7 @@ func (p *accountPacer) clock() time.Time {
 // Capture the account generations and priority at admission. A response can
 // arrive after another request started a wait or a warm-up became a Play.
 type admission struct {
+	keepAt     time.Time
 	generation uint64
 	waitUntil  time.Time
 	duringWait bool
@@ -158,14 +171,14 @@ func rdBackgroundLane(l lane.Lane) bool {
 
 func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func(), error) {
 	var slot admission
-	// The lane is read before p.mu is taken and before lowPriority, and the
+	// The lane is read before p.mu is taken and before yieldsToPlay, and the
 	// shadow reports after p.mu is released: a Play promoting a warm-up while
 	// this call waits for the lock shows as a difference without the
 	// promoted mark.
 	read, background := laneOf(ctx), false
 	defer func() { shadowWait(lane.SiteReserve, read, kindClass(p.kind), background) }()
 	p.mu.Lock()
-	background = lowPriority(ctx)
+	background = yieldsToPlay(ctx)
 	slot.background = background || rdBackgroundLane(read.Lane)
 	if background {
 		defer p.mu.Unlock()
@@ -189,15 +202,28 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 		if err != nil {
 			return admission{}, nil, err
 		}
-		if err := ctx.Err(); err != nil {
-			return admission{}, nil, err
-		}
 		waiting = p.waiting
 		if !add {
 			waiting -= p.spacingWaiters
 		}
-		if !next.IsZero() || waiting > 0 || p.foreground > 0 || p.clock().Before(p.until) {
-			return admission{}, nil, core.ErrBudgetExhausted
+		switch {
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case !next.IsZero() && core.KeepWork(ctx):
+			err = &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrBudgetExhausted}
+		case !next.IsZero() || waiting > 0 || p.foreground > 0 || p.clock().Before(p.until):
+			err = core.ErrBudgetExhausted
+		}
+		if err != nil {
+			if !slot.keepAt.IsZero() {
+				p.mu.Unlock()
+				refundErr := p.refundKeepAdmission(ctx, slot.keepAt)
+				p.mu.Lock()
+				if refundErr != nil {
+					return admission{}, nil, refundErr
+				}
+			}
+			return admission{}, nil, err
 		}
 		p.background++
 		slot.generation = p.generation
@@ -397,7 +423,15 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	}
 	var delay time.Duration
 	r.retryDelay = &delay
+	if !slot.keepAt.IsZero() {
+		r.dispatched = new(bool)
+	}
 	value, err := request(ctx, r)
+	if r.dispatched != nil && !*r.dispatched {
+		if refundErr := p.refundKeepAdmission(ctx, slot.keepAt); refundErr != nil {
+			err = errors.Join(err, refundErr)
+		}
+	}
 	if !errors.Is(err, ErrRateLimited) {
 		release()
 		return value, err
@@ -415,7 +449,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 		return value, err
 	}
 	cause := fmt.Errorf("%w: %w", p.throttleErrorAt(p.retryAt()), err)
-	if lowPriority(ctx) {
+	if yieldsToPlay(ctx) {
 		cause = fmt.Errorf("%w: %w", cause, core.ErrBudgetExhausted)
 	}
 	return zero, cause

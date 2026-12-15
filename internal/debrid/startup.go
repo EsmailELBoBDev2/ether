@@ -76,7 +76,9 @@ func (x *Indexer) fetchTorrent(ctx context.Context, rel core.Release) ([]byte, e
 		return x.fetchTorrentOnce(ctx, rel)
 	}
 	key := payloadKey(rel) + "\x00" + strings.ToLower(rel.InfoHash) + "\x00" + rel.MagnetURL
-	if lowPriority(ctx) {
+	if core.KeepWork(ctx) {
+		key += "\x00keep"
+	} else if lowPriority(ctx) {
 		key += "\x00background"
 	}
 	if core.IsReleaseHealthCheck(ctx) {

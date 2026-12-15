@@ -256,6 +256,7 @@ type Client struct {
 // and err are set. waiters counts callers that joined it (tests); readers
 // counts those still to take the result. Both are guarded by nzbFlightMu.
 type nzbFlight struct {
+	key        string
 	done       chan struct{}
 	body       []byte
 	err        error
@@ -1031,7 +1032,7 @@ func (c *Client) Caps(ctx context.Context) (*Caps, error) {
 
 func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 	ep := c.capsEndpoint()
-	background := backgroundSearch(ctx)
+	background := backgroundFlight(ctx)
 	c.capsMu.Lock()
 	if c.caps != nil && c.capsEP == ep && c.now().Sub(c.capsAt) < 24*time.Hour {
 		defer c.capsMu.Unlock()
@@ -2258,7 +2259,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		// or background request tries them one at a time. Prowlarr can
 		// pace upstream requests even when Ether has no daily limit.
 		prowlarrPlayback := (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || fallbacks.prowlarrOnly) && c.isProwlarr()
-		if !backgroundSearch(ctx) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
+		if !backgroundFlight(ctx) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
 			const maxBurstWidth = 4
 			for base := 0; base < len(rest); {
 				if err := searchCtx.Err(); err != nil {
@@ -2872,7 +2873,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 		return AttemptResult{Releases: res, Err: err}
 	}
 	// A capped indexer's rescue goes one query at a time.
-	burst := !backgroundSearch(ctx) && c.DailyAPILimit() == 0
+	burst := !backgroundFlight(ctx) && c.DailyAPILimit() == 0
 	var numberedRows bool
 	for base := 0; base < len(attempts) && ctx.Err() == nil; {
 		width := 1
@@ -2984,7 +2985,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		case <-f.done:
 		case <-ctx.Done():
 			// An abandoned plugin grab can still reach the vault for its retry.
-			c.leaveNZB(flightKey, f)
+			c.leaveNZB(f.key, f)
 			return nil, leader, ctx.Err()
 		}
 		body := c.takeNZB(f)
@@ -2997,7 +2998,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		// A foreground caller can retry after a background grab loses
 		// admission or runs out of its reduced grab share.
 		if !leader && f.background {
-			foreground := !backgroundSearch(ctx)
+			foreground := !backgroundFlight(ctx)
 			backgroundRefused := foreground && (errors.Is(f.err, core.ErrBudgetExhausted) || errors.Is(f.err, core.ErrIndexerHostBusy))
 			grabAllowed := (foreground || core.SpeculativeGrabsAllowed(ctx)) && errors.Is(f.err, core.ErrForegroundOnly)
 			if backgroundRefused || grabAllowed {
@@ -3064,10 +3065,14 @@ func (c *Client) leaveNZB(id string, f *nzbFlight) {
 // cancellation. Plugin grabs can finish after the last caller leaves.
 // Every fetch is bounded by nzbFlightTimeout.
 func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (*nzbFlight, bool) {
+	// The same key scopes the cross-node grab lock.
+	if keepFlight(ctx) {
+		id = "keep\x00" + id
+	}
 	c.nzbFlightMu.Lock()
 	defer c.nzbFlightMu.Unlock()
 	if f, ok := c.nzbFlights[id]; ok {
-		if !f.background || backgroundSearch(ctx) || f.sent.Load() {
+		if !f.background || backgroundFlight(ctx) || f.sent.Load() {
 			f.keep = f.keep || isPluginNZB(ctx)
 			f.waiters++
 			f.readers++
@@ -3087,7 +3092,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		c.nzbFlights = map[string]*nzbFlight{}
 	}
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
-	f := &nzbFlight{done: make(chan struct{}), background: backgroundSearch(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
+	f := &nzbFlight{key: id, done: make(chan struct{}), background: backgroundFlight(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
 	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
 	go func() {

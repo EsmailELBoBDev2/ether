@@ -52,6 +52,14 @@ func (a *App) buildAdmin() http.Handler {
 	a.wireIdentityQuickConnect(quick)
 	a.wireIdentityInvite(invites)
 	deps := admin.Deps{
+		DiskUsage: func(path string) (int64, int64, error) {
+			if a.cache != nil && path == a.cache.Directory() {
+				if usage := a.cache.NASDiskUsage(); usage != nil {
+					return usage()
+				}
+			}
+			return admin.DiskUsage(path)
+		},
 		SignInPlugins:    a.signInPluginChoices,
 		SQLiteHealth:     a.sqliteHealth,
 		EventBus:         a.eventBus,

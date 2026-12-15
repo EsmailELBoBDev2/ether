@@ -601,7 +601,7 @@ func (v *validator) checkDebrid(cfg config.Config) {
 }
 
 func (v *validator) checkCache(cfg config.Config) {
-	v.cache("cache", cfg.Cache)
+	v.cache("cache", cfg.EffectiveCache())
 }
 
 func (v *validator) checkCatalog(cfg config.Config) {
@@ -931,7 +931,7 @@ func (v *validator) cache(section string, c config.Cache) {
 	if c.Storage != "" && c.Storage != "local" && c.Storage != "shared" {
 		v.add(section+".storage", "must be local or shared")
 	}
-	if c.Storage == "shared" && (!filepath.IsAbs(c.Dir) || strings.Contains(c.Dir, "://")) {
+	if c.Storage == "shared" && c.NASShare == "" && (!filepath.IsAbs(c.Dir) || strings.Contains(c.Dir, "://")) {
 		v.add(section+".dir", "use an absolute path to an already mounted NAS directory")
 	}
 

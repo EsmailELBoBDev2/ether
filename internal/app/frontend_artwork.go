@@ -114,7 +114,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		return a.tmdb.CachedArtworkVariants(title, language)
 	}
 	source.Generated = a.titlePosters()
-	source.Collages = &artworkservice.LibraryCollageCache{Dir: filepath.Join(a.opts.DataDir, "cache", "library-collages")}
+	source.Collages = &artworkservice.LibraryCollageCache{Dir: filepath.Join(a.localCacheRoot(), "library-collages")}
 	// source.Read binds a copy of source: everything Read uses is set above.
 	metadata := artworkservice.NewMetadataQueue(ctx, a.db, a.users.ActiveUser, func(ctx context.Context, req frontend.ArtworkRequest, img frontend.Image, transform frontend.ArtworkTransform) ([]byte, string, error) {
 		if a.fixtureClock() == nil || a.isPersonalLocalKey(req.Item) {
@@ -214,7 +214,7 @@ func (a *App) titlePosters() *artwork.Renderer {
 	a.titlePosterOnce.Do(func() {
 		dir := ""
 		if a.opts.DataDir != "" {
-			dir = filepath.Join(a.opts.DataDir, "cache", "title-posters")
+			dir = filepath.Join(a.localCacheRoot(), "title-posters")
 		}
 		a.titlePosterRenderer = artwork.NewRenderer(nil, dir, a.log.With("component", "artwork"))
 	})

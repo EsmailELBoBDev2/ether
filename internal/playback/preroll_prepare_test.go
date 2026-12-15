@@ -8,10 +8,10 @@ import (
 )
 
 func TestPrerollFailureDoesNotBlockExactPlay(t *testing.T) {
-	h := newHarness(t, nil, nil)
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute)}, nil)
 	ctx := core.WithExplicitPlay(t.Context())
 	caps := defaultCaps("preroll-client")
-	const release = "missing"
+	const release = "A"
 	failures := 0
 	defer h.m.Subscribe(func(ev Event) {
 		if ev.Session != nil && ev.Session.Experience != nil && ev.Session.Experience.StartFailure != "" {
@@ -26,9 +26,12 @@ func TestPrerollFailureDoesNotBlockExactPlay(t *testing.T) {
 		t.Fatalf("pre-roll preparation published %d failed starts", failures)
 	}
 	calls := h.resolver.callCount()
-	_, err := h.m.PrepareWithin(ctx, 0, owner, movieKey, caps, release, true)
-	if err == nil || h.resolver.callCount() == calls {
-		t.Fatalf("main play should resolve the missing release again, got %v after %d resolves", err, h.resolver.callCount()-calls)
+	h.resolver.mu.Lock()
+	h.resolver.candidates = newFakeResolver(release).candidates
+	h.resolver.mu.Unlock()
+	got, err := h.m.PrepareWithin(ctx, 0, owner, movieKey, caps, release, true)
+	if err != nil || got == nil || !got.Resolution.AcceptsVersion(release) || h.resolver.callCount() == calls {
+		t.Fatalf("main play should find the release warm-up missed, got %+v, %v after %d resolves", got, err, h.resolver.callCount()-calls)
 	}
 }
 

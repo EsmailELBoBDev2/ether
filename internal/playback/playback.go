@@ -1445,7 +1445,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
-		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play}
+		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
 		m.flights[fk] = f
 		u := *user
 		go m.runFlight(wctx, f, fk, &u, caps)
@@ -1461,7 +1461,6 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 	}
 	f.waiters++
-	f.preroll = f.preroll || preroll
 	f.playRequest = f.playRequest || (recordRefusal && !detail && !unattended)
 	f.warmForeground = f.warmForeground || warmForeground
 	if play && f.playAt.IsZero() {
@@ -1487,6 +1486,20 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	select {
 	case <-f.done:
 		if f.err != nil {
+			if f.preroll && !preroll {
+				// The source work inherited the intro's request. Its miss
+				// cannot answer Play, even if Play joined before it finished.
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+				if wait > 0 {
+					wait -= time.Since(prepareStarted)
+					if wait <= 0 {
+						return nil, nil, core.ErrPrepareSlow
+					}
+				}
+				return m.prepareOwnedWithin(ctx, wait, user, key, caps, picked, exact, deferSupersession, playRequested, reuseID)
+			}
 			if prior != nil && canReuseAfterPrepareFailure(f.err) &&
 				m.claimAbandonedPrepare(ctx, prior, id, user, caps, prefer, exact, deferSupersession, arrived) {
 				return m.snapshotForAdmission(ctx, prior.sess, caps, prepareStarted, wait)
@@ -1640,7 +1653,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		delete(m.flights, fk)
 		var cooldown *core.PlaybackCooldownError
 		if errors.As(err, &cooldown) && m.now().Before(cooldown.Until) && fk.id.clientID != "" &&
-			!fk.detail && (f.playRequest || !f.attemptAt.IsZero()) {
+			!fk.detail && !f.preroll && (f.playRequest || !f.attemptAt.IsZero()) {
 			if m.cooldownFailures == nil {
 				m.cooldownFailures = lru.New(lru.Options[flightKey, *core.PlaybackCooldownError]{MaxEntries: 512})
 			}
@@ -1684,6 +1697,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	f.sess, f.err = s, err
 	if err != nil {
 		f.sources.seal()
+		if preroll {
+			return // Only the feature request can establish a failed start.
+		}
 		attemptCtx := ctx
 		if attemptTrace != "" {
 			attemptCtx = core.WithPlaybackRequestTrace(ctx, attemptTrace)

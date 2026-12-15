@@ -73,7 +73,7 @@ export const entries: Record<string, Explain> = {
     },
     get what() {
       return t(
-        "This library is made from one collection, so it holds whatever the collection finds. Change opens the collection to edit its rules.",
+        "This library shows titles from one collection. Open the source row to choose a different collection.",
       );
     },
   },

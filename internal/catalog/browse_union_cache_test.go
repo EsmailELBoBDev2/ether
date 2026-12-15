@@ -177,6 +177,54 @@ func TestTitleUnionEvidenceRefreshUsesItsScope(t *testing.T) {
 	read("unknown", []core.RatingKey{second}, 1)
 }
 
+func TestPublishedBrowseGateRefreshUsesItsScope(t *testing.T) {
+	ctx := t.Context()
+	c := largeCatalogue(t, 3)
+	if _, err := c.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS availability_gate(
+		policy TEXT NOT NULL, rating_key BIGINT NOT NULL, closed BIGINT NOT NULL,
+		PRIMARY KEY(policy,rating_key))`); err != nil {
+		t.Fatal(err)
+	}
+	now := c.now().Unix()
+	for _, key := range []core.RatingKey{core.MovieKey(1), core.MovieKey(2)} {
+		if err := c.UpsertTitle(ctx, core.Title{Key: key, Type: core.TypeMovie, Title: "Film", Released: time.Unix(now-60, 0)}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch := func(keys []core.RatingKey, total int) responseexpiry.Checks {
+		t.Helper()
+		request, expiry := responseexpiry.Track(ctx, nil)
+		expiry.TrackAvailability()
+		f := core.Filter{Type: core.TypeMovie, IncludeKeys: keys, GatePolicy: "policy", GateNow: now, MovieGateCutoff: now - 1800}
+		p, err := c.BrowseTitleUnion(request, core.BrowseQuery{Limit: 10, Sort: core.SortTitle}, []core.Filter{f})
+		if err != nil || p.Total != total {
+			t.Fatalf("scope %v total %d, want %d, err %v", keys, p.Total, total, err)
+		}
+		if len(expiry.Checks()) == 0 {
+			t.Fatal("published gate did not attach a scoped dependency")
+		}
+		return expiry.Checks()
+	}
+	keys := []core.RatingKey{core.MovieKey(1), core.MovieKey(2)}
+	root, movies, clips := watch(keys, 0), watch(keys[:1], 0), watch(keys[1:], 0)
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,closed) VALUES('policy',?,0)`, keys[0]); err != nil {
+		t.Fatal(err)
+	}
+	c.ConsoleGateChanged()
+	if root.Valid(ctx) || movies.Valid(ctx) || !clips.Valid(ctx) {
+		t.Fatal("gate publication invalidated the wrong scopes")
+	}
+	movies = watch(keys[:1], 1)
+	if _, err := c.db.ExecContext(ctx, `UPDATE availability_gate SET closed=1 WHERE policy='policy' AND rating_key=?`, keys[0]); err != nil {
+		t.Fatal(err)
+	}
+	c.ConsoleGateChanged()
+	if movies.Valid(ctx) || !clips.Valid(ctx) {
+		t.Fatal("closing the gate invalidated the wrong scopes")
+	}
+	watch(keys[:1], 0)
+}
+
 func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 	ctx := context.Background()
 	db := store.OpenTest(t)

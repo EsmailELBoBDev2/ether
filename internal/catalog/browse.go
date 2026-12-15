@@ -124,6 +124,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	cfg, nowTS := c.config(), c.now().Unix()
+	c.trackBrowseGate(ctx, q.Filter, nowTS)
 	evidenceKey, err := c.browseEvidenceRevision(ctx, q.Filter, nowTS)
 	if err != nil {
 		return core.Page{}, err

@@ -52,7 +52,8 @@ func groupBrowseEvidence(g *core.FilterGroup) bool {
 }
 
 // browseEvidenceRevision shares a membership check between wire and SQL
-// caches. Heavier nested selectors retain the conservative evidence revision.
+// caches. Nested selectors check the full predicate because an episode can
+// change the membership of its parent title.
 func (c *Catalog) browseEvidenceRevision(ctx context.Context, f core.Filter, now int64) (string, error) {
 	expiry := responseexpiry.From(ctx)
 	if !directBrowseEvidence(f) && !otherBrowseEvidence(f) {
@@ -61,7 +62,8 @@ func (c *Catalog) browseEvidenceRevision(ctx context.Context, f core.Filter, now
 	complex := otherBrowseEvidence(f)
 	config := c.config()
 	content, policy := c.ContentGeneration(), c.evidencePolicy()
-	key := fmt.Sprintf("%d|%d|%+v|%s", content, now, config, c.titleUnionFilterKey(f, now))
+	key := fmt.Sprintf("%d|%d|%t|%g|%d|%s|%d|%s", content, now, config.ShowUpcomingMovies,
+		config.MinPopularity, config.MinVotes, config.ReleaseMode, config.HomeReleaseOffsetDays, c.titleUnionFilterKey(f, now))
 	c.cacheMu.Lock()
 	if c.browseEvidence == nil {
 		c.browseEvidence = lru.New(lru.Options[string, *browseEvidenceScope]{MaxEntries: 512})

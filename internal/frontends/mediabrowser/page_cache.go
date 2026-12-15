@@ -25,12 +25,14 @@ const browseCacheMaxBody = 1 << 20
 const cachedDetailWarmLimit = 5 * time.Second
 
 type cachedBody struct {
-	code   int
-	ctype  string
-	body   []byte
-	at     time.Time
-	until  time.Time
-	checks responseexpiry.Checks
+	code               int
+	ctype              string
+	body               []byte
+	at                 time.Time
+	until              time.Time
+	checks             responseexpiry.Checks
+	availability       uint64
+	availabilityScoped bool
 
 	// warm is the play warm-up the handler started for this page; a cached
 	// copy starts it again (zero Item when the handler did not).
@@ -95,8 +97,12 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 			next.ServeHTTP(w, r)
 			return
 		}
-		key := browseCacheKey(host.PageFreshness(), r)
-		if body, ok := c.get(key, host.BrowseClock()); ok && body.checks.Valid(r.Context()) {
+		fresh := host.PageFreshness()
+		availability := fresh.Availability
+		fresh.Availability = 0
+		key := browseCacheKey(fresh, r)
+		if body, ok := c.get(key, host.BrowseClock()); ok &&
+			(body.availability == availability || body.availabilityScoped) && body.checks.Valid(r.Context()) {
 			if body.warm.item != 0 && warm != nil {
 				warm(r, body.warm)
 			}
@@ -112,6 +118,9 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		var warmed detailWarm
 		var changingVersionMenu bool
 		ctx, expiry := host.TrackScopedBrowseExpiry(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+		if strings.HasSuffix(r.URL.Path, "/Items") {
+			expiry.TrackAvailability()
+		}
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
 		ctx = context.WithValue(ctx, changingVersionMenuKey{}, &changingVersionMenu)
 		next.ServeHTTP(cap, r.WithContext(ctx))
@@ -121,7 +130,8 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		until, err := expiry.Resolve(ctx)
 		checks := expiry.Checks()
 		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) && checks.Valid(ctx) {
-			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, checks: checks, warm: warmed})
+			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, checks: checks, warm: warmed,
+				availability: availability, availabilityScoped: expiry.TracksAvailability() && expiry.AvailabilityScoped()})
 		}
 	})
 }

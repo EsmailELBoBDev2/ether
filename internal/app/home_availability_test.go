@@ -177,6 +177,7 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 		}
 	}
 	t.Run("Vela", func(t *testing.T) {
+		renewKnown(t)
 		handler := mount("vela", vela.Frontend{DB: a.db, ReplayKey: make([]byte, 32)})
 		var body struct{ Rows []wireRow }
 		etag := read(handler, "/vela/v0/bootstrap", &body)

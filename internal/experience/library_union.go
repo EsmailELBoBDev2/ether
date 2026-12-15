@@ -201,6 +201,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		return core.Page{}, true, err
 	}
 	if !s.indexedPageHolds(ctx, v, nativeItems, q, availableInSQL) {
+		availableInSQL = false
 		ok, err := s.rootTitlePageHolds(ctx, v, q, nativeItems, filters, exclusions)
 		if err != nil || !ok {
 			responseexpiry.RequireFallback(ctx)
@@ -215,6 +216,9 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		start, end := paging.Bounds(len(items), q.Offset, q.Limit)
 		page.Items = items[start:end]
 		page.Total += len(pluginKeys)
+	}
+	if availableInSQL && len(fallbackPlugins) == 0 {
+		responseexpiry.ReportAvailabilityScope(ctx)
 	}
 	return page, true, nil
 }

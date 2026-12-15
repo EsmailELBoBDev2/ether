@@ -164,11 +164,14 @@ func (c *Catalog) InvalidateConsoleReleaseEvidence(ctx context.Context, id strin
 }
 
 func (c *Catalog) consoleAvailabilityConditions(f core.Filter) ([]string, []any) {
+	if !directBrowseEvidence(f) {
+		return nil, nil
+	}
 	return consoleAvailabilityConditionsAt(f, c.evidencePolicy(), c.now().Unix())
 }
 
 func consoleAvailabilityConditionsAt(f core.Filter, policy string, now int64) ([]string, []any) {
-	if f.Playable == "" && f.DebridCached == "" && len(f.Qualities) == 0 && len(f.EvidenceResolutions) == 0 && len(f.EvidenceHDR) == 0 && len(f.EvidenceAudioLanguages) == 0 {
+	if !directBrowseEvidence(f) {
 		return nil, nil
 	}
 	var conds []string

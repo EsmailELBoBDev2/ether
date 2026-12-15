@@ -808,6 +808,9 @@ func (c *Catalog) WriteGeneration() uint64 {
 
 // ContentGeneration tracks catalogue writes independently of release checks.
 func (c *Catalog) ContentGeneration() uint64 {
+	if c == nil {
+		return 0
+	}
 	return c.writeGen.Load()
 }
 

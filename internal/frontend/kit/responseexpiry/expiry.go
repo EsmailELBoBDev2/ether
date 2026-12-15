@@ -17,11 +17,14 @@ type Expiry struct {
 	fallback time.Time
 	err      error
 
-	mu            sync.Mutex
-	until         time.Time
-	scoped        bool
-	needsFallback bool
-	checks        Checks
+	mu                   sync.Mutex
+	until                time.Time
+	scoped               bool
+	needsFallback        bool
+	availabilityScoped   bool
+	availabilityFallback bool
+	trackAvailability    bool
+	checks               Checks
 }
 
 func Track(ctx context.Context, probe func(context.Context) (time.Time, error)) (context.Context, *Expiry) {
@@ -120,6 +123,38 @@ func (e *Expiry) Until() time.Time {
 // Valid has no duration cap. Each response cache can apply its own TTL too.
 func Valid(until, now time.Time) bool {
 	return until.IsZero() || now.Before(until)
+}
+
+// TrackAvailability lets a wire cache opt into scoped gate validation.
+func (e *Expiry) TrackAvailability() {
+	e.trackAvailability = true
+}
+
+func (e *Expiry) TracksAvailability() bool {
+	return e != nil && e.trackAvailability
+}
+
+// ReportAvailabilityScope marks a page whose listing used indexed availability.
+func ReportAvailabilityScope(ctx context.Context) {
+	if e := From(ctx); e != nil {
+		e.mu.Lock()
+		e.availabilityScoped = true
+		e.mu.Unlock()
+	}
+}
+
+func (e *Expiry) RequireAvailabilityFallback() {
+	if e != nil {
+		e.mu.Lock()
+		e.availabilityFallback = true
+		e.mu.Unlock()
+	}
+}
+
+func (e *Expiry) AvailabilityScoped() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.availabilityScoped && !e.availabilityFallback
 }
 
 // Checks are membership dependencies of a cached response. They can renew a

@@ -45,6 +45,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			return core.Page{}, err
 		}
 		f = c.viewerPaging(ctx, f)
+		c.trackBrowseGate(ctx, f, now.Unix())
 		evidence, err := c.browseEvidenceRevision(ctx, f, now.Unix())
 		if err != nil {
 			return core.Page{}, err

@@ -1778,10 +1778,14 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkRowCacheRevision(ctx, req, gen); err != nil {
+	if err := s.checkRowPolicyRevision(ctx, gen); err != nil {
 		return nil, err
 	}
-	s.storeRows(key, viewerID, gen, rows)
+	// A model can finish while a cold snapshot uses the previous model.
+	// Serve this policy-checked response and let the next read use the new model.
+	if s.rowRecommendationRevision(req) == gen.recommendations {
+		s.storeRows(key, viewerID, gen, rows)
+	}
 	return rows, nil
 }
 
@@ -1796,6 +1800,10 @@ func (s *surfaceExperience) checkRowCacheRevision(ctx context.Context, req front
 	if s.rowRecommendationRevision(req) != gen.recommendations {
 		return viewerpolicy.ErrChanged
 	}
+	return s.checkRowPolicyRevision(ctx, gen)
+}
+
+func (s *surfaceExperience) checkRowPolicyRevision(ctx context.Context, gen rowCacheRevision) error {
 	if s.rowConfigGen != nil && s.rowConfigGen() != gen.config {
 		return viewerpolicy.ErrChanged
 	}

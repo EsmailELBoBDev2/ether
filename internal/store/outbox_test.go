@@ -497,3 +497,57 @@ func TestOutboxWriteWaitsForASlotWithoutTheDatabase(t *testing.T) {
 		t.Fatalf("writes %v, want [a=1]", got)
 	}
 }
+
+func TestNestedOutboxApplySharesWriteSlot(t *testing.T) {
+	slots := make(chan struct{}, 1)
+	inner := NewOutbox(OutboxOptions[string, int]{
+		Name: "inner", writeSlots: slots, Apply: (&fakeDB{}).apply, Logger: quietLog(),
+	})
+	outer := NewOutbox(OutboxOptions[string, int]{
+		Name: "outer", writeSlots: slots, Apply: inner.apply, Logger: quietLog(),
+	})
+	defer inner.Close(t.Context())
+	defer outer.Close(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := outer.apply(ctx, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(slots) != 0 {
+		t.Fatal("nested Apply leaked its write slot")
+	}
+	cancel()
+	if err := outer.apply(ctx, "a", 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Apply: %v", err)
+	}
+}
+
+func TestOutboxCloseWhileReplayWaitsForSlot(t *testing.T) {
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	db := &fakeDB{}
+	avail := NewAvailability(nil)
+	ob := NewOutbox(OutboxOptions[string, int]{
+		Name: "blocked replay", writeSlots: slots, Apply: db.apply, Availability: avail,
+		Logger: quietLog(), Timeout: 25 * time.Millisecond, MinBackoff: time.Millisecond,
+	})
+	if !ob.Enqueue("a", 1) {
+		t.Fatal("could not enqueue")
+	}
+	waitFor(t, "replay slot contention", func() bool {
+		ob.mu.Lock()
+		defer ob.mu.Unlock()
+		return ob.lastErr != ""
+	})
+	if avail.Down() || ob.Depth() != 1 || len(db.got()) != 0 {
+		t.Fatal("replay slot contention lost the write or marked the database down")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+	defer cancel()
+	if err := ob.Close(ctx); !errors.Is(err, errOutboxLost) {
+		t.Fatalf("close should report its unsaved write: %v", err)
+	}
+	if ob.Depth() != 1 || len(db.got()) != 0 || len(slots) != 1 {
+		t.Fatal("close changed the queued write or the held slot")
+	}
+}

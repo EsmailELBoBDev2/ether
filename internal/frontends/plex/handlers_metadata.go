@@ -1042,6 +1042,51 @@ func (s *Server) seasonNextEpisode(ctx context.Context, pr *Request, eps []front
 	return s.exp().SeasonNextEpisode(eps, s.stateFor(ctx, pr, eps), now, s.sameDayUnavailableFunc(ctx, pr, eps))
 }
 
+// canUseSeasonSummaryCounts reports whether the rendered catalogue counts
+// already answer this season listing. Ongoing shows and alternate layouts
+// need the episodes themselves to determine what the viewer can list.
+func (s *Server) canUseSeasonSummaryCounts(ctx context.Context, pr *Request, show *frontend.Title, seasons []frontend.Title) bool {
+	if show.Status != "Ended" || show.Key.Allocated() || !viewerEpisodeOrder(show) ||
+		show.LastAirDate.After(s.now()) || show.LeafCount <= 0 ||
+		s.viewerRestricted(pr.User) || pr.User.MaxContentRating != "" {
+		return false
+	}
+	regular, leaves := 0, 0
+	for i := range seasons {
+		season := &seasons[i]
+		if season.Type != frontend.TypeSeason || season.Key.Allocated() || titleShow(season) != show.Key ||
+			virtualPlexSeason(season) || !viewerEpisodeOrder(season) || season.ChildCount <= 0 ||
+			(season.LeafCount != 0 && season.LeafCount != season.ChildCount) {
+			return false
+		}
+		if season.Season > 0 {
+			regular++
+			leaves += season.ChildCount
+		}
+	}
+	if regular != show.ChildCount || leaves != show.LeafCount {
+		return false
+	}
+	if order := s.episodeOrder(); order != nil {
+		grouped, err := order.Grouped(ctx, pr.User, []frontend.RatingKey{show.Key})
+		if err != nil || grouped[show.Key] {
+			return false
+		}
+	}
+	state := s.state()
+	if pending, ok := state.(frontend.PendingWatchKeys); ok && slices.ContainsFunc(pending.PendingKeys(pr.User.ID), func(key frontend.RatingKey) bool {
+		return key.Kind() == frontend.KindEpisode && key.Parent().Parent() == show.Key
+	}) {
+		return false
+	}
+	reader, ok := state.(watchedEpisodesOfReader)
+	if !ok {
+		return false
+	}
+	watched, err := reader.WatchedEpisodesOf(ctx, pr.User.ID, []int64{show.Key.TMDB()})
+	return err == nil && len(watched) == 0
+}
+
 func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if id := chi.URLParam(r, "key"); frontend.IsCatchUpID(id) {
 		s.catchUpBrowse(w, r, id, false)
@@ -1256,7 +1301,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if parent.Type == frontend.TypeShow {
-		s.applyLeafCounts(ctx, pr, mc.Metadata, page, nil)
+		if !s.canUseSeasonSummaryCounts(ctx, pr, parent, kids) {
+			s.applyLeafCounts(ctx, pr, mc.Metadata, page, nil)
+		}
 		if allLeaves != nil {
 			viewed, leaves := 0, 0
 			for _, m := range mc.Metadata {

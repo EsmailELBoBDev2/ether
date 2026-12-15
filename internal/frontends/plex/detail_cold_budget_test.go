@@ -111,6 +111,25 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					if w.Code != 200 {
 						t.Fatalf("%s: status=%d %s", route, w.Code, w.Body)
 					}
+					if !local && suffix == "/children" {
+						var result struct{ MediaContainer pageContainer }
+						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+							t.Fatal(err)
+						}
+						if got := len(result.MediaContainer.Metadata); got != seasonCount {
+							t.Fatalf("season list has %d seasons, want %d", got, seasonCount)
+						}
+						for _, season := range result.MediaContainer.Metadata {
+							wantLeaves(t, season.RatingKey, season, 40, 0)
+						}
+						if len(result.MediaContainer.Directory) != 1 {
+							t.Fatalf("expected an All episodes entry, got %+v", result.MediaContainer.Directory)
+						}
+						wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40, 0)
+						if got := p.foreground.Load(); got != 1 {
+							t.Fatalf("season list made %d foreground provider calls, want only show details", got)
+						}
+					}
 					if explicitLeaves {
 						var result struct {
 							MediaContainer struct{ Size int }

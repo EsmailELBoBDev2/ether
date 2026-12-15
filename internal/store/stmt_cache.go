@@ -26,9 +26,21 @@ func init() {
 // page does not re-parse SQL it already ran on that connection.
 type stmtDriver struct{ inner driver.Driver }
 
+// SQLite still allocates and frees native pager scratch buffers with a
+// custom page cache. The custom cache skips pcache1Init, so those operations
+// can update native page-cache statistics without the pcache1 mutex. Share
+// one lock across cached-driver instances while opening or closing a pager.
+var sqlitePagerLifecycle sync.Mutex
+
+func (d *stmtDriver) openSQLiteConnection(name string) (driver.Conn, error) {
+	sqlitePagerLifecycle.Lock()
+	defer sqlitePagerLifecycle.Unlock()
+	return d.inner.Open(name)
+}
+
 func (d *stmtDriver) Open(name string) (driver.Conn, error) {
 	gate := gateFor(name)
-	inner, err := d.inner.Open(name)
+	inner, err := d.openSQLiteConnection(name)
 	if err != nil {
 		return nil, gate.observeIO(err)
 	}
@@ -348,6 +360,9 @@ func (c *stmtConn) Close() error {
 		c.reserved = false
 	}
 	c.mu.Unlock()
+
+	sqlitePagerLifecycle.Lock()
+	defer sqlitePagerLifecycle.Unlock()
 	return c.gate.observeIO(c.inner.Close())
 }
 

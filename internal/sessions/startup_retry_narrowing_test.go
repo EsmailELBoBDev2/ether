@@ -147,9 +147,10 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ps := &core.PlaySession{ID: "play", Key: item, BytesServed: tc.bytes, Info: info,
-				Experience: &core.PlayExperience{Requested: true, RequestedAt: time.Now().Add(-tc.age)}}
+				Experience: &core.PlayExperience{Requested: true, RequestedAt: time.Now().Add(time.Hour)}}
 			b := newBroker(ps, "jellyfin", core.DecideOptions{DirectPlay: true, DirectStream: true},
 				core.Decision{Kind: core.DecisionDirectPlay}, core.ClientCaps{})
+			b.sessions["sess-1"].public.StartedAt = time.Now().Add(-tc.age)
 			if tc.retry {
 				req := frontend.PlanRequest{
 					Protocol: "jellyfin", Viewer: viewer, Item: item, Device: device,

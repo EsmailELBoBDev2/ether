@@ -82,6 +82,29 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 	}
 }
 
+// Explicit player failures carry stronger evidence than a stop or timeout.
+func (b *Broker) notePlayerStartupVideoFailure(ctx context.Context, s *brokerSession, requireDelivery bool) {
+	if ps := b.startupFailureSession(s, false); ps != nil && (!requireDelivery || ps.BytesServed > 0) {
+		b.recordStartupVideoFailure(ctx, s, ps)
+	}
+}
+
+// NoteEncoderStartupFailure runs before failover can retire the failed source.
+func (b *Broker) NoteEncoderStartupFailure(ctx context.Context, id, input string) {
+	b.mu.Lock()
+	var s brokerSession
+	if current := b.sessions[id]; current != nil {
+		s = *current
+	}
+	b.mu.Unlock()
+	if s.playID == "" || b.deps.Playback == nil || input != b.deps.Playback.InputURL(s.playID) {
+		return
+	}
+	if ps := b.startupFailureSession(&s, false); ps != nil {
+		b.recordStartupVideoFailure(ctx, &s, ps)
+	}
+}
+
 func (b *Broker) recordStartupVideoFailure(ctx context.Context, s *brokerSession, ps *core.PlaySession) {
 	codec, height := deliveredStartupVideo(ps, s.decision)
 	if codec != "" && height > 0 {
@@ -332,10 +355,7 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 		if prevPS == nil || prevPS.BytesServed <= 0 || prevPS.Experience == nil || !prevPS.Experience.Requested {
 			continue
 		}
-		at := prevPS.Experience.RequestedAt
-		if at.IsZero() {
-			at = s.public.StartedAt
-		}
+		at := s.public.StartedAt // Stamped by the same broker clock as now.
 		if age := now.Sub(at); at.IsZero() || age < 0 || age > startupRetryWindow {
 			continue
 		}

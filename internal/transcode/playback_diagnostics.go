@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -15,7 +16,7 @@ import (
 func (s *Session) StartupOutputFailed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.closed && !s.inputFailed && s.failErr != nil
+	return errors.Is(s.failErr, ErrStartupOutput)
 }
 
 func (s *Session) preparationLocked(stage string, track int) {

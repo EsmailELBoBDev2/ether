@@ -2265,7 +2265,12 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if t.SourceError || t.DecoderError {
 		terminal := t.State == "stopped" || t.State == "ended"
-		if t.DecoderError || terminal {
+		switch {
+		case s.public.Protocol == "vela" && t.DecoderError:
+			b.notePlayerStartupVideoFailure(ctx, s, false)
+		case s.public.Protocol == "jellyfin" && t.SourceError && terminal:
+			b.notePlayerStartupVideoFailure(ctx, s, true)
+		case t.DecoderError || terminal:
 			b.noteStartupVideoFailure(ctx, s)
 		}
 		if t.SourceError {
@@ -2601,7 +2606,11 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 			if t.SourceError {
 				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
 					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
-					b.noteStartupVideoFailure(ctx, s)
+					if s.public.Protocol == "jellyfin" {
+						b.notePlayerStartupVideoFailure(ctx, s, true)
+					} else {
+						b.noteStartupVideoFailure(ctx, s)
+					}
 				}
 				b.notePlayerFailure(s, true)
 			}

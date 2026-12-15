@@ -13,6 +13,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { Workspace } from "../../components/workspace";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
@@ -154,20 +155,34 @@ export function CodeHome({
       title={t("Studio")}
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <DraftsMenu
-            drafts={drafts}
-            disabled={busy}
-            onOpen={(id) => {
-              if (!canLeaveStarter()) return false;
-              onOpenProject(id);
-              return true;
-            }}
-            onDiscarded={(ids) =>
-              setDrafts((list) => list.filter((draft) => !ids.includes(draft.id)))
+          <ResponsiveActions
+            breakpoint="md"
+            primary={modeSwitch}
+            secondary={
+              <DraftsMenu
+                drafts={drafts}
+                disabled={busy}
+                onOpen={(id) => {
+                  if (!canLeaveStarter()) return false;
+                  onOpenProject(id);
+                  return true;
+                }}
+                onDiscarded={(ids) =>
+                  setDrafts((list) => list.filter((draft) => !ids.includes(draft.id)))
+                }
+                onDiscarding={setDiscarding}
+              />
             }
-            onDiscarding={setDiscarding}
+            menuItems={drafts.map((draft) => ({
+              key: draft.id,
+              label: draft.name,
+              disabled: busy,
+              onSelect: () => {
+                if (!canLeaveStarter()) return;
+                onOpenProject(draft.id);
+              },
+            }))}
           />
-          {modeSwitch}
         </div>
       }
     >

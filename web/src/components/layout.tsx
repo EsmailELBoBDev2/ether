@@ -66,11 +66,13 @@ export function PageBand({
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 sm:min-h-14 sm:gap-x-4 sm:py-3">
           <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2 sm:flex-[1_1_12rem]">
             {leading ? <div className="shrink-0">{leading}</div> : null}
-            <div className="min-w-0 space-y-1">
-              <h1 className="flex items-center gap-2 text-xl font-semibold text-fg sm:text-2xl">
+            <div className="min-w-0 max-md:flex-1 space-y-1">
+              <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xl font-semibold text-fg md:flex-nowrap md:gap-2 sm:text-2xl">
                 {titleIcon}
-                <span className="truncate">{title}</span>
-                {titleBadges ? <span className="flex flex-wrap gap-2">{titleBadges}</span> : null}
+                <span className="min-w-0 break-words max-md:flex-1 md:truncate">{title}</span>
+                {titleBadges ? (
+                  <span className="flex flex-wrap gap-2 max-md:basis-full">{titleBadges}</span>
+                ) : null}
               </h1>
               {subtitle ? (
                 <p className="hidden text-sm text-fg-muted sm:block">{subtitle}</p>

@@ -396,53 +396,55 @@ function CapabilityTests({ verdicts }: { verdicts: NonNullable<Hardware["hardwar
             ]}
           />
         ) : (
-          <table className="w-full table-fixed text-start text-xs">
-            <thead className="text-fg-muted">
-              <tr>
-                <th scope="col" className="w-1/3 pb-2 pe-2 text-start font-medium">
-                  {t("Test")}
-                </th>
-                <th scope="col" className="pb-2 pe-2 text-start font-medium">
-                  {t("Format")}
-                </th>
-                <th scope="col" className="w-1/4 pb-2 text-start font-medium">
-                  {t("Result")}
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle border-t border-border-subtle">
-              {verdicts.map((verdict, i) => (
-                <tr key={i} className="align-top">
-                  <td className="py-2 pe-2">
-                    {verdict.operation === "decode"
-                      ? t("Hardware decoding")
-                      : t("Hardware tone mapping")}
-                  </td>
-                  <td className="wrap-anywhere py-2 pe-2">
-                    {[verdict.codec, verdict.profile, verdict.pixelFormat]
-                      .filter(Boolean)
-                      .join(" ")}
-                    {verdict.reason ? (
-                      <p className="mt-0.5 text-fg-muted">{verdict.reason}</p>
-                    ) : null}
-                  </td>
-                  <td className="py-2">
-                    <span className="inline-flex items-baseline gap-1.5 wrap-anywhere">
-                      <StatusDot
-                        level={verdict.testing ? "warn" : verdict.supported ? "ok" : "off"}
-                        className="size-2"
-                      />
-                      {verdict.testing
-                        ? t("Checking…")
-                        : verdict.supported
-                          ? t("Available")
-                          : t("Unavailable")}
-                    </span>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed text-start text-xs">
+              <thead className="text-fg-muted">
+                <tr>
+                  <th scope="col" className="w-1/3 pb-2 pe-2 text-start font-medium">
+                    {t("Test")}
+                  </th>
+                  <th scope="col" className="pb-2 pe-2 text-start font-medium">
+                    {t("Format")}
+                  </th>
+                  <th scope="col" className="w-1/4 pb-2 text-start font-medium">
+                    {t("Result")}
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border-subtle border-t border-border-subtle">
+                {verdicts.map((verdict, i) => (
+                  <tr key={i} className="align-top">
+                    <td className="py-2 pe-2">
+                      {verdict.operation === "decode"
+                        ? t("Hardware decoding")
+                        : t("Hardware tone mapping")}
+                    </td>
+                    <td className="wrap-anywhere py-2 pe-2">
+                      {[verdict.codec, verdict.profile, verdict.pixelFormat]
+                        .filter(Boolean)
+                        .join(" ")}
+                      {verdict.reason ? (
+                        <p className="mt-0.5 text-fg-muted">{verdict.reason}</p>
+                      ) : null}
+                    </td>
+                    <td className="py-2">
+                      <span className="inline-flex items-baseline gap-1.5 wrap-anywhere">
+                        <StatusDot
+                          level={verdict.testing ? "warn" : verdict.supported ? "ok" : "off"}
+                          className="size-2"
+                        />
+                        {verdict.testing
+                          ? t("Checking…")
+                          : verdict.supported
+                            ? t("Available")
+                            : t("Unavailable")}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Disclosure>
     </div>

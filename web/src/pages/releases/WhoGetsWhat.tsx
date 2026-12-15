@@ -489,7 +489,7 @@ export function WhoGetsWhat() {
               ) : null}
 
               {/* Desktop summary table */}
-              <div className="hidden md:block">
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-border text-xs font-medium text-fg-muted">

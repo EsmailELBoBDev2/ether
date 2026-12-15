@@ -4,6 +4,7 @@ import { Import, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { DomainPage, SubtabNav } from "../../components/layout";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { ProwlarrImportDrawer } from "../../components/ProwlarrImport";
 import { IPTVProviders } from "./IPTV";
 import { DebridSources } from "./Debrid";
@@ -94,16 +95,33 @@ export default function Sources() {
       }
       actions={
         !stats ? (
-          <>
-            {top === "debrid" || (top === "usenet" && !releaseHealth) ? (
-              <Button size="sm" variant="outline" onClick={() => setProviderImport(true)}>
-                <Import size={14} /> {t("Import")}
+          <ResponsiveActions
+            breakpoint="md"
+            primary={
+              <Button size="sm" onClick={() => setGallery(true)}>
+                <Plus size={14} /> {t("Add a source")}
               </Button>
-            ) : null}
-            <Button size="sm" onClick={() => setGallery(true)}>
-              <Plus size={14} /> {t("Add a source")}
-            </Button>
-          </>
+            }
+            secondary={
+              top === "debrid" || (top === "usenet" && !releaseHealth) ? (
+                <Button size="sm" variant="outline" onClick={() => setProviderImport(true)}>
+                  <Import size={14} /> {t("Import")}
+                </Button>
+              ) : null
+            }
+            menuItems={
+              top === "debrid" || (top === "usenet" && !releaseHealth)
+                ? [
+                    {
+                      key: "import",
+                      label: t("Import"),
+                      icon: Import,
+                      onSelect: () => setProviderImport(true),
+                    },
+                  ]
+                : []
+            }
+          />
         ) : null
       }
     >

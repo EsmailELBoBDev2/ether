@@ -738,7 +738,7 @@ function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDa
                 ]}
               />
             ) : (
-              <Table containerClassName="overflow-visible rounded-none border-0 shadow-none @5xl:min-h-0 @5xl:flex-1 @5xl:overflow-y-auto">
+              <Table containerClassName="overflow-x-auto @5xl:overflow-visible rounded-none border-0 shadow-none @5xl:min-h-0 @5xl:flex-1 @5xl:overflow-y-auto">
                 <TableHeader className="sticky top-0 z-10 bg-surface">
                   <TableRow>
                     <TableHead>{t("Day")}</TableHead>

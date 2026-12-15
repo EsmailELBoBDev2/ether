@@ -323,7 +323,9 @@ export default function Calendar() {
               { value: "agenda", label: t("Agenda") },
             ]}
           />
-          <ShortcutHelp />
+          <div className="hidden md:inline-flex">
+            <ShortcutHelp />
+          </div>
         </>
       }
     >

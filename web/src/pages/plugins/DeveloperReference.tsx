@@ -11,11 +11,12 @@ import {
   type ReactNode,
   createElement,
 } from "react";
-import { Link, useParams, useSearchParams, useLocation } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button, buttonVariants, cn } from "@braedonsaunders/appkit-ui";
 import { ChevronDown } from "lucide-react";
+import { ActionMenu } from "../../components/ActionMenu";
 import { DomainPage } from "../../components/layout";
 import { t } from "../../i18n";
 import { usePageTitle } from "../../lib/document-title";
@@ -220,6 +221,7 @@ function revealActiveTopic(nav: HTMLElement | null) {
 }
 
 export default function DeveloperReference() {
+  const navigate = useNavigate();
   const location = useLocation();
   const { topic = "getting-started" } = useParams();
   const ownerAPI = topic === "owner-api";
@@ -327,11 +329,28 @@ export default function DeveloperReference() {
         <>
           <AssistantCopy />
           <Link
-            className={buttonVariants({ variant: "outline", size: "sm" })}
+            className={cn(
+              buttonVariants({ variant: "outline", size: "sm" }),
+              "hidden md:inline-flex",
+            )}
             to="/plugins/installed"
           >
             {t("Plugins")}
           </Link>
+          <div className="md:hidden">
+            <ActionMenu
+              variant="outline"
+              size="icon"
+              className="size-10"
+              items={[
+                {
+                  key: "plugins",
+                  label: t("Plugins"),
+                  onSelect: () => navigate("/plugins/installed"),
+                },
+              ]}
+            />
+          </div>
         </>
       }
     >

@@ -575,35 +575,37 @@ export function RuntimeLimitsCard({
           ) : null}
         </div>
       ) : (
-        <table className="w-full text-xs">
-          <thead>
-            <tr>
-              <th />
-              <th>{t("Requested")}</th>
-              <th>{t("Granted")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {resources.map((resource) => (
-              <tr key={resource.label}>
-                <th className="py-1 text-left">{resource.label}</th>
-                <td className="text-center">{resource.value(requested)}</td>
-                <td className="text-center">{resource.value(limits)}</td>
-              </tr>
-            ))}
-            {listItems ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
               <tr>
-                <th className="py-1 text-left">{t("Titles per list")}</th>
-                <td className="text-center">
-                  {new Intl.NumberFormat(getLocale()).format(listItems.requested)}
-                </td>
-                <td className="text-center">
-                  {new Intl.NumberFormat(getLocale()).format(listItems.granted)}
-                </td>
+                <th />
+                <th>{t("Requested")}</th>
+                <th>{t("Granted")}</th>
               </tr>
-            ) : null}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {resources.map((resource) => (
+                <tr key={resource.label}>
+                  <th className="py-1 text-left">{resource.label}</th>
+                  <td className="text-center">{resource.value(requested)}</td>
+                  <td className="text-center">{resource.value(limits)}</td>
+                </tr>
+              ))}
+              {listItems ? (
+                <tr>
+                  <th className="py-1 text-left">{t("Titles per list")}</th>
+                  <td className="text-center">
+                    {new Intl.NumberFormat(getLocale()).format(listItems.requested)}
+                  </td>
+                  <td className="text-center">
+                    {new Intl.NumberFormat(getLocale()).format(listItems.granted)}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );

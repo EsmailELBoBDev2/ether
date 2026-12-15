@@ -474,24 +474,26 @@ export function RatingSources({
                   ))}
                 </ul>
               ) : (
-                <table className="metadata-table">
-                  <thead>
-                    <tr>
-                      <th>{t("Score")}</th>
-                      <th>OMDb</th>
-                      <th>MDBList</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {availableScores.map((row) => (
-                      <tr key={row[0]}>
-                        {row.map((cell, i) => (
-                          <td key={i}>{cell}</td>
-                        ))}
+                <div className="overflow-x-auto">
+                  <table className="metadata-table">
+                    <thead>
+                      <tr>
+                        <th>{t("Score")}</th>
+                        <th>OMDb</th>
+                        <th>MDBList</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {availableScores.map((row) => (
+                        <tr key={row[0]}>
+                          {row.map((cell, i) => (
+                            <td key={i}>{cell}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </Section>
           </div>

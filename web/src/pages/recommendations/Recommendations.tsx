@@ -78,7 +78,7 @@ import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { ApiError, api, errorMessage, isAbort } from "../../lib/api";
 import type { Viewer } from "../../lib/contract";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import {
   PAGE_HOME,
   FEATURED_BANNER,
@@ -2422,136 +2422,143 @@ function PageEditor({
       </div>
     ) : null;
 
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const childViewers = (viewers ?? []).filter((viewer) => !viewer.isOwner);
+  const scopePickers = (
+    <>
+      <ToolbarPicker
+        ariaLabel={t("Page")}
+        value={pageKey}
+        onChange={(v) => {
+          setPending(null);
+          setDrawer(null);
+          setScopeRequest(null);
+          setQuery({ page: v, row: null, add: null });
+        }}
+        searchable
+        className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs max-md:h-10"
+        trigger={
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            {pageKey === PAGE_HOME ? (
+              <Sparkles size={13} className="shrink-0 text-primary" />
+            ) : (
+              <Library size={13} className="shrink-0 text-primary" />
+            )}
+            <span className="truncate">{dirty ? `${pageName} •` : pageName}</span>
+          </span>
+        }
+        options={[
+          ...(pageOptions.length
+            ? pageOptions
+            : [{ value: pageKey, label: pageName, group: "", icon: null, hint: "" }]),
+        ]}
+      />
+      <ToolbarPicker
+        ariaLabel={t("Whose screen")}
+        className="max-w-[calc(100vw-2rem)] px-1.5 sm:max-w-64 max-md:h-10"
+        value={shown}
+        searchPlaceholder={t("Search viewers by name")}
+        searchable
+        onChange={chooseScreen}
+        trigger={<span className="truncate">{shownName ?? t("Everyone")}</span>}
+        options={[
+          {
+            value: "everyone",
+            label: t("Everyone"),
+            hint: t("Typical viewer, no watch history"),
+          },
+          ...[...(viewers ?? [])]
+            .sort((a, b) => viewerSortPriority(b) - viewerSortPriority(a))
+            .map((viewer) => ({
+              value: String(viewer.id),
+              label: viewerName(viewer),
+            })),
+        ]}
+        footer={
+          (draft && editingFor != null) || childViewers.length
+            ? (close) => (
+                <>
+                  {draft && editingFor != null ? (
+                    <label className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-bg-muted max-md:min-h-10">
+                      <input
+                        type="checkbox"
+                        checked={!(variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed)}
+                        onChange={(event) => {
+                          const onlyFixed = !event.currentTarget.checked;
+                          update((page) => withOnlyFixed(page, editingFor, onlyFixed));
+                        }}
+                      />
+                      {t("Let Ether add rows")}
+                    </label>
+                  ) : null}
+                  {childViewers.length ? (
+                    <RowAction
+                      label={t("Set up a kid’s viewing")}
+                      close={close}
+                      onClick={() => {
+                        if (shownViewer && !shownViewer.isOwner) launchChild(shownViewer.id);
+                        else setChildPickerOpen(true);
+                      }}
+                    />
+                  ) : null}
+                </>
+              )
+            : undefined
+        }
+      />
+      <Popover
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        align="start"
+        className="w-80 max-w-[calc(100vw-1rem)] space-y-3 p-3"
+        trigger={
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 px-1.5 max-md:h-10"
+            onClick={() => setPreviewOpen(!previewOpen)}
+            aria-haspopup="dialog"
+            aria-expanded={previewOpen}
+          >
+            <Eye size={13} />{" "}
+            {at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview")}
+            <ChevronDown size={13} />
+          </Button>
+        }
+      >
+        <label className="inline-flex shrink-0 flex-wrap items-center gap-1.5 text-sm">
+          <span className="sr-only">{t("At")}</span>
+          <Input
+            aria-label={t("Preview at")}
+            type="datetime-local"
+            className="h-8 w-full sm:w-48 max-md:h-10"
+            value={toLocalInput(at ?? new Date())}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              setAt(v ? new Date(v) : null);
+            }}
+          />
+          {at ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs max-md:h-10 max-md:px-3"
+              onClick={() => setAt(null)}
+            >
+              {t("Now")}
+            </Button>
+          ) : null}
+        </label>
+      </Popover>
+    </>
+  );
+
   const toolbar = (
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-1">
-        <ToolbarPicker
-          ariaLabel={t("Page")}
-          value={pageKey}
-          onChange={(v) => {
-            setPending(null);
-            setDrawer(null);
-            setScopeRequest(null);
-            setQuery({ page: v, row: null, add: null });
-          }}
-          searchable
-          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs max-md:h-10"
-          trigger={
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              {pageKey === PAGE_HOME ? (
-                <Sparkles size={13} className="shrink-0 text-primary" />
-              ) : (
-                <Library size={13} className="shrink-0 text-primary" />
-              )}
-              <span className="truncate">{dirty ? `${pageName} •` : pageName}</span>
-            </span>
-          }
-          options={[
-            ...(pageOptions.length
-              ? pageOptions
-              : [{ value: pageKey, label: pageName, group: "", icon: null, hint: "" }]),
-          ]}
-        />
-        <ToolbarPicker
-          ariaLabel={t("Whose screen")}
-          className="max-w-[calc(100vw-2rem)] px-1.5 sm:max-w-64 max-md:h-10"
-          value={shown}
-          searchPlaceholder={t("Search viewers by name")}
-          searchable
-          onChange={chooseScreen}
-          trigger={<span className="truncate">{shownName ?? t("Everyone")}</span>}
-          options={[
-            {
-              value: "everyone",
-              label: t("Everyone"),
-              hint: t("Typical viewer, no watch history"),
-            },
-            ...[...(viewers ?? [])]
-              .sort((a, b) => viewerSortPriority(b) - viewerSortPriority(a))
-              .map((viewer) => ({
-                value: String(viewer.id),
-                label: viewerName(viewer),
-              })),
-          ]}
-          footer={
-            (draft && editingFor != null) || childViewers.length
-              ? (close) => (
-                  <>
-                    {draft && editingFor != null ? (
-                      <label className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-bg-muted max-md:min-h-10">
-                        <input
-                          type="checkbox"
-                          checked={!(variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed)}
-                          onChange={(event) => {
-                            const onlyFixed = !event.currentTarget.checked;
-                            update((page) => withOnlyFixed(page, editingFor, onlyFixed));
-                          }}
-                        />
-                        {t("Let Ether add rows")}
-                      </label>
-                    ) : null}
-                    {childViewers.length ? (
-                      <RowAction
-                        label={t("Set up a kid’s viewing")}
-                        close={close}
-                        onClick={() => {
-                          if (shownViewer && !shownViewer.isOwner) launchChild(shownViewer.id);
-                          else setChildPickerOpen(true);
-                        }}
-                      />
-                    ) : null}
-                  </>
-                )
-              : undefined
-          }
-        />
-        <Popover
-          open={previewOpen}
-          onOpenChange={setPreviewOpen}
-          align="start"
-          className="w-80 max-w-[calc(100vw-1rem)] space-y-3 p-3"
-          trigger={
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5 px-1.5 max-md:h-10"
-              onClick={() => setPreviewOpen(!previewOpen)}
-              aria-haspopup="dialog"
-              aria-expanded={previewOpen}
-            >
-              <Eye size={13} />{" "}
-              {at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview")}
-              <ChevronDown size={13} />
-            </Button>
-          }
-        >
-          <label className="inline-flex shrink-0 flex-wrap items-center gap-1.5 text-sm">
-            <span className="sr-only">{t("At")}</span>
-            <Input
-              aria-label={t("Preview at")}
-              type="datetime-local"
-              className="h-8 w-full sm:w-48 max-md:h-10"
-              value={toLocalInput(at ?? new Date())}
-              onChange={(e) => {
-                const v = e.currentTarget.value;
-                setAt(v ? new Date(v) : null);
-              }}
-            />
-            {at ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs max-md:h-10 max-md:px-3"
-                onClick={() => setAt(null)}
-              >
-                {t("Now")}
-              </Button>
-            ) : null}
-          </label>
-        </Popover>
-        {rowIds.length ? (
-          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-1.5 text-sm font-medium max-md:h-10 max-md:px-2.5">
+        {!isPhone ? scopePickers : null}
+        {!isPhone && rowIds.length ? (
+          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-1.5 text-sm font-medium">
             <Checkbox
               checked={allChecked}
               disabled={saving}
@@ -2614,6 +2621,16 @@ function PageEditor({
               </>
             }
             menuItems={[
+              ...(rowIds.length
+                ? [
+                    {
+                      key: "select-all",
+                      label: allChecked ? t("Clear selection") : t("Select all"),
+                      disabled: saving,
+                      onSelect: toggleAllRows,
+                    },
+                  ]
+                : []),
               ...(recovery?.page.key === pageKey
                 ? [
                     {
@@ -3170,6 +3187,9 @@ function PageEditor({
               aria-label={t("The page: edit rows right here")}
               className="flex-1 p-3 sm:px-6 sm:py-4"
             >
+              {isPhone ? (
+                <div className="mb-3 flex flex-wrap items-center gap-1.5">{scopePickers}</div>
+              ) : null}
               {draft ? (
                 pageView
               ) : (

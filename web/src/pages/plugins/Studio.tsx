@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, LayoutTemplate, Library, Sparkles } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Segmented } from "../../components/fields";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Workspace } from "../../components/workspace";
 import {
   decideAgentApproval,
@@ -699,28 +700,94 @@ function LiveWorkspace({
       title={t("Studio")}
       actions={
         <>
-          {mode === "code" && project ? <ReferenceButton template={project.template} /> : null}
-          <div className="flex flex-wrap items-center gap-2">
-            <DraftsMenu
-              drafts={drafts}
-              current={project?.id ?? initialProject}
-              disabled={saving || running || installBusy || actionBusy || !!installing}
-              onOpen={(id) => {
-                if (id === (project?.id ?? initialProject)) return true;
-                if (dirty && !window.confirm(t("Discard unsaved changes?"))) return false;
-                onOpenDraft(id);
-                return true;
-              }}
-              onDiscarded={(ids) => {
-                if (!active.current) return;
-                revision.current++;
-                setDrafts((list) => list.filter((draft) => !ids.includes(draft.id)));
-                const current = project?.id ?? initialProject;
-                if (current && ids.includes(current)) onNew();
-              }}
-              onDiscarding={setDiscarding}
+          <div className="hidden md:contents">
+            {mode === "code" && project ? <ReferenceButton template={project.template} /> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <DraftsMenu
+                drafts={drafts}
+                current={project?.id ?? initialProject}
+                disabled={saving || running || installBusy || actionBusy || !!installing}
+                onOpen={(id) => {
+                  if (id === (project?.id ?? initialProject)) return true;
+                  if (dirty && !window.confirm(t("Discard unsaved changes?"))) return false;
+                  onOpenDraft(id);
+                  return true;
+                }}
+                onDiscarded={(ids) => {
+                  if (!active.current) return;
+                  revision.current++;
+                  setDrafts((list) => list.filter((draft) => !ids.includes(draft.id)));
+                  const current = project?.id ?? initialProject;
+                  if (current && ids.includes(current)) onNew();
+                }}
+                onDiscarding={setDiscarding}
+              />
+              <ModeSwitch mode={mode} onMode={onMode} />
+            </div>
+          </div>
+          <div className="md:hidden">
+            <ActionMenu
+              variant="outline"
+              size="icon"
+              className="size-10"
+              items={[
+                ...(project
+                  ? [
+                      {
+                        key: "switch-mode",
+                        label: mode === "ai" ? t("Code") : t("Describe"),
+                        onSelect: () => onMode(mode === "ai" ? "code" : "ai"),
+                      },
+                    ]
+                  : []),
+                ...(mode === "code" && project
+                  ? [
+                      {
+                        key: "reference",
+                        label: t("Reference"),
+                        onSelect: () => navigate("/plugins/reference/getting-started"),
+                      },
+                    ]
+                  : []),
+                ...(mode === "ai" && hideConversation
+                  ? [
+                      {
+                        key: "conversation",
+                        label: t("Studio conversation"),
+                        onSelect: () => setHideConversation(false),
+                      },
+                    ]
+                  : []),
+                ...(mode === "ai" && hidePreview
+                  ? [
+                      {
+                        key: "preview",
+                        label: t("Preview"),
+                        onSelect: () => setHidePreview(false),
+                      },
+                    ]
+                  : []),
+                ...drafts
+                  .filter((draft) => draft.id !== (project?.id ?? initialProject))
+                  .map((draft) => ({
+                    key: `draft:${draft.id}`,
+                    label: draft.name,
+                    disabled: saving || running || installBusy || actionBusy || !!installing,
+                    onSelect: () => {
+                      if (dirty && !window.confirm(t("Discard unsaved changes?"))) return;
+                      onOpenDraft(draft.id);
+                    },
+                  })),
+                {
+                  key: "close-draft",
+                  label: t("Close draft"),
+                  disabled: saving || discarding || installBusy || actionBusy,
+                  onSelect: () => {
+                    if (!dirty || window.confirm(t("Discard unsaved changes?"))) onNew();
+                  },
+                },
+              ]}
             />
-            <ModeSwitch mode={mode} onMode={onMode} />
           </div>
           {project ? (
             <StudioActions
@@ -731,24 +798,30 @@ function LiveWorkspace({
               onInstall={() => void openInstall()}
               onGone={onNew}
             />
-          ) : null}
-          {mode === "ai" && hideConversation ? (
-            <Button size="sm" variant="outline" onClick={() => setHideConversation(false)}>
-              {t("Studio conversation")}
-            </Button>
-          ) : null}
-          {mode === "ai" && hidePreview ? (
-            <Button size="sm" variant="outline" onClick={() => setHidePreview(false)}>
-              {t("Preview")}
-            </Button>
-          ) : null}
-          <StudioClose
-            label={t("Close draft")}
-            disabled={saving || discarding || installBusy || actionBusy}
-            onClick={() => {
-              if (!dirty || window.confirm(t("Discard unsaved changes?"))) onNew();
-            }}
-          />
+          ) : (
+            <div className="md:hidden">
+              <ModeSwitch mode={mode} onMode={onMode} />
+            </div>
+          )}
+          <div className="hidden md:contents">
+            {mode === "ai" && hideConversation ? (
+              <Button size="sm" variant="outline" onClick={() => setHideConversation(false)}>
+                {t("Studio conversation")}
+              </Button>
+            ) : null}
+            {mode === "ai" && hidePreview ? (
+              <Button size="sm" variant="outline" onClick={() => setHidePreview(false)}>
+                {t("Preview")}
+              </Button>
+            ) : null}
+            <StudioClose
+              label={t("Close draft")}
+              disabled={saving || discarding || installBusy || actionBusy}
+              onClick={() => {
+                if (!dirty || window.confirm(t("Discard unsaved changes?"))) onNew();
+              }}
+            />
+          </div>
         </>
       }
     >

@@ -466,22 +466,24 @@ export function LookDrawer({
               />
             </Tooltip>
           )}
-          <ToolButton
-            label={t("Undo")}
-            shortcut="⌘Z"
-            disabled={!history.current.length}
-            onClick={undo}
-          >
-            <Undo2 size={16} />
-          </ToolButton>
-          <ToolButton
-            label={t("Redo")}
-            shortcut="⇧⌘Z"
-            disabled={!future.current.length}
-            onClick={redo}
-          >
-            <Redo2 size={16} />
-          </ToolButton>
+          <div className="hidden md:contents">
+            <ToolButton
+              label={t("Undo")}
+              shortcut="⌘Z"
+              disabled={!history.current.length}
+              onClick={undo}
+            >
+              <Undo2 size={16} />
+            </ToolButton>
+            <ToolButton
+              label={t("Redo")}
+              shortcut="⇧⌘Z"
+              disabled={!future.current.length}
+              onClick={redo}
+            >
+              <Redo2 size={16} />
+            </ToolButton>
+          </div>
           <Button size="sm" disabled={saving} onClick={() => void save()}>
             {t("Save")}
           </Button>
@@ -500,6 +502,28 @@ export function LookDrawer({
             }
           >
             <div className="flex flex-col gap-2 p-2">
+              <Button
+                variant="ghost"
+                className="justify-start md:hidden"
+                disabled={!history.current.length}
+                onClick={() => {
+                  undo();
+                  setMenu(false);
+                }}
+              >
+                <Undo2 size={15} /> {t("Undo")}
+              </Button>
+              <Button
+                variant="ghost"
+                className="justify-start md:hidden"
+                disabled={!future.current.length}
+                onClick={() => {
+                  redo();
+                  setMenu(false);
+                }}
+              >
+                <Redo2 size={15} /> {t("Redo")}
+              </Button>
               <Button variant="ghost" onClick={() => setUseOpen(true)}>
                 {t("Use on channels…")}
               </Button>

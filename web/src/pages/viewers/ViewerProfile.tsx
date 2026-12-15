@@ -278,7 +278,12 @@ function ViewerProfileBody() {
       actions={
         <>
           {v.profilePinRequired !== undefined && (
-            <Button size="sm" variant="outline" onClick={() => setDetailsViewer(id)}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="hidden md:inline-flex"
+              onClick={() => setDetailsViewer(id)}
+            >
               {t("Details")}
             </Button>
           )}
@@ -294,6 +299,7 @@ function ViewerProfileBody() {
             rebuilding={refreshing}
             onPreviewHome={() => setTab("home")}
             onOpenDetails={() => setDetailsViewer(id)}
+            showDetailsInMenu={v.profilePinRequired !== undefined}
           />
         </>
       }
@@ -485,9 +491,12 @@ function BackLink() {
   return (
     <Link
       to="/viewers"
-      className="inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg max-md:min-h-10"
+      aria-label={t("Viewers")}
+      className="inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg max-md:-ms-2 max-md:min-h-10 max-md:min-w-10 max-md:justify-center"
     >
-      <ArrowLeft size={14} /> {t("Viewers")}
+      <ArrowLeft size={16} className="md:hidden" aria-hidden />
+      <ArrowLeft size={14} className="hidden md:inline" aria-hidden />
+      <span className="hidden md:inline">{t("Viewers")}</span>
     </Link>
   );
 }

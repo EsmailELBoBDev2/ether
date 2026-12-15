@@ -289,6 +289,97 @@ body {
   }
 }
 
+/* Tablets and landscape phones (768px–1279px) where data tables render instead
+ * of stacked cards: enforce minimum column widths so text never crushes before
+ * horizontal scrolling engages inside the table's own container, and keep the
+ * first column pinned while scrolling. Desktop (>= 1280px) is untouched. */
+@media (min-width: 48rem) and (max-width: 79.99rem) {
+  :is(.overflow-x-auto, .overflow-auto):has(> table) {
+    overscroll-behavior-x: contain;
+  }
+
+  :is(.overflow-x-auto, .overflow-auto) > table {
+    table-layout: auto;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  :is(.overflow-x-auto, .overflow-auto) > table thead th {
+    white-space: nowrap;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  :is(.overflow-x-auto, .overflow-auto) > table tbody tr:not(:last-child) > :is(td, th) {
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  /* Zero-height block struts establish an intrinsic column width floor across
+   * all browsers (including engines that ignore min-width on table-cell). */
+  :is(.overflow-x-auto, .overflow-auto)
+    > table
+    thead
+    th:not(:empty):not([colspan]):not(:has(> input[type="checkbox"]:only-child))::after,
+  :is(.overflow-x-auto, .overflow-auto)
+    > table:not(:has(> thead))
+    tbody
+    tr:first-child
+    > td:not(:empty):not([colspan]):not(:has(> input[type="checkbox"]:only-child))::after {
+    content: "";
+    display: block;
+    width: 6.5rem;
+    height: 0;
+    line-height: 0;
+    font-size: 0;
+    overflow: hidden;
+  }
+
+  :is(.overflow-x-auto, .overflow-auto)
+    > table
+    thead
+    th:first-child:not(:empty):not([colspan]):not(:has(> input[type="checkbox"]:only-child))::after,
+  :is(.overflow-x-auto, .overflow-auto)
+    > table:not(:has(> thead))
+    tbody
+    tr:first-child
+    > td:first-child:not(:empty):not([colspan]):not(
+      :has(> input[type="checkbox"]:only-child)
+    )::after {
+    width: 10.5rem;
+  }
+
+  :is(.overflow-x-auto, .overflow-auto) > table :is(th, td):first-child:not([colspan]) {
+    position: sticky;
+    left: 0;
+    box-shadow: inset -1px 0 0 var(--color-border-subtle);
+  }
+
+  :is(.overflow-x-auto, .overflow-auto) > table thead th:first-child:not([colspan]) {
+    z-index: 20;
+    background-color: var(--color-bg-subtle);
+  }
+
+  :is(.overflow-x-auto, .overflow-auto) > table tbody :is(td, th):first-child:not([colspan]) {
+    z-index: 1;
+    background-color: var(--color-surface);
+  }
+
+  :is(.overflow-x-auto, .overflow-auto)
+    > table
+    tbody
+    tr:hover
+    > :is(td, th):first-child:not([colspan]) {
+    background-color: var(--color-surface-hover);
+  }
+
+  :is(.overflow-x-auto, .overflow-auto)
+    > table
+    tbody
+    tr[data-state="selected"]
+    > :is(td, th):first-child:not([colspan]) {
+    background-color: var(--color-bg-subtle);
+  }
+}
+
 /* Limits controls and the viewer header share a scroller so the header
  * leaves the screen as the owner moves down the form. */
 div:has(> .app-scroll > .viewer-limits-content) {

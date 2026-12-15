@@ -213,74 +213,76 @@ function CallsTable({
           })}
         </div>
       ) : (
-        <table className="w-full table-fixed text-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-xs text-fg-subtle">
-              <th className="hidden w-36 px-5 py-2 font-medium sm:table-cell">{t("When")}</th>
-              <th className="px-3 py-2 font-medium">{t("What Ether asked")}</th>
-              <th className="w-20 px-2 py-2 font-medium sm:w-24">{t("Result")}</th>
-              <th className="hidden w-28 px-5 py-2 text-right font-medium sm:table-cell">
-                {t("Took")}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((c) => {
-              const failed = isFailed(c);
-              const n = resultCount(c);
-              return (
-                <tr
-                  key={c.id}
-                  className="border-b border-border-subtle last:border-b-0 hover:bg-surface-hover"
-                >
-                  <td
-                    className="hidden truncate whitespace-nowrap px-5 py-2.5 text-xs text-fg-muted sm:table-cell"
-                    title={formatDateTime(c.created)}
+        <div className="overflow-x-auto">
+          <table className="w-full table-fixed text-sm">
+            <thead>
+              <tr className="border-b border-border text-left text-xs text-fg-subtle">
+                <th className="hidden w-36 px-5 py-2 font-medium sm:table-cell">{t("When")}</th>
+                <th className="px-3 py-2 font-medium">{t("What Ether asked")}</th>
+                <th className="w-20 px-2 py-2 font-medium sm:w-24">{t("Result")}</th>
+                <th className="hidden w-28 px-5 py-2 text-right font-medium sm:table-cell">
+                  {t("Took")}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((c) => {
+                const failed = isFailed(c);
+                const n = resultCount(c);
+                return (
+                  <tr
+                    key={c.id}
+                    className="border-b border-border-subtle last:border-b-0 hover:bg-surface-hover"
                   >
-                    {relativeTime(c.created)}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setOpen(c.id)}
-                      aria-haspopup="dialog"
-                      className="flex w-full min-w-0 cursor-pointer items-start gap-1.5 text-left"
+                    <td
+                      className="hidden truncate whitespace-nowrap px-5 py-2.5 text-xs text-fg-muted sm:table-cell"
+                      title={formatDateTime(c.created)}
                     >
-                      <ChevronRight size={13} className="shrink-0 text-fg-subtle" aria-hidden />
-                      <span className="min-w-0 break-words text-fg">
-                        {describeCall(c.route, detail, titles)}
-                      </span>
-                    </button>
-                    {c.failure ? (
-                      <p className="mt-1 break-words pl-5 text-xs text-danger">
-                        {pluginFailureSentence(c.failure)}
-                      </p>
-                    ) : null}
-                  </td>
-                  <td className="px-2 py-2.5">
-                    {failed ? (
-                      <Badge variant="destructive">{t("Failed")}</Badge>
-                    ) : n !== undefined ? (
-                      <Badge variant={n ? "success" : "secondary"}>
-                        {tn(n, "{count} result", "{count} results")}
-                      </Badge>
-                    ) : (
-                      <Badge variant="success">{t("OK")}</Badge>
-                    )}
-                  </td>
-                  <td
-                    className={cn(
-                      "hidden whitespace-nowrap px-5 py-2.5 text-right text-xs tabular-nums sm:table-cell",
-                      c.ms >= SLOW_CALL_MS ? "font-medium text-warning" : "text-fg-muted",
-                    )}
-                  >
-                    {t("{ms} ms", { ms: formatNumber(c.ms, 0) })}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                      {relativeTime(c.created)}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setOpen(c.id)}
+                        aria-haspopup="dialog"
+                        className="flex w-full min-w-0 cursor-pointer items-start gap-1.5 text-left"
+                      >
+                        <ChevronRight size={13} className="shrink-0 text-fg-subtle" aria-hidden />
+                        <span className="min-w-0 break-words text-fg">
+                          {describeCall(c.route, detail, titles)}
+                        </span>
+                      </button>
+                      {c.failure ? (
+                        <p className="mt-1 break-words pl-5 text-xs text-danger">
+                          {pluginFailureSentence(c.failure)}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-2 py-2.5">
+                      {failed ? (
+                        <Badge variant="destructive">{t("Failed")}</Badge>
+                      ) : n !== undefined ? (
+                        <Badge variant={n ? "success" : "secondary"}>
+                          {tn(n, "{count} result", "{count} results")}
+                        </Badge>
+                      ) : (
+                        <Badge variant="success">{t("OK")}</Badge>
+                      )}
+                    </td>
+                    <td
+                      className={cn(
+                        "hidden whitespace-nowrap px-5 py-2.5 text-right text-xs tabular-nums sm:table-cell",
+                        c.ms >= SLOW_CALL_MS ? "font-medium text-warning" : "text-fg-muted",
+                      )}
+                    >
+                      {t("{ms} ms", { ms: formatNumber(c.ms, 0) })}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {call ? (
         <Drawer

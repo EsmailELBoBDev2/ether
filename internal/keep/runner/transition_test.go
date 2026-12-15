@@ -1,0 +1,224 @@
+package runner
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/keep"
+)
+
+func TestTransitionSweep(t *testing.T) {
+	data := must(os.ReadFile("testdata/transitions.golden"))
+	table := map[string][]string{}
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		table[fields[0]] = fields[1:]
+	}
+	now := time.Unix(10000, 0)
+	events := []event{{action: claim}, {action: renew}, {action: cancel}, {action: recoverExpired}, {action: restart}}
+	finishEvent := func(v Verdict) event {
+		return event{action: finish, result: Result{Verdict: v, ResumeRelease: "choice", Attempts: []keep.Attempt{{ReleaseID: "old", Outcome: "again"}, {ReleaseID: "new", Outcome: "seen"}}}}
+	}
+	for _, v := range []Verdict{Matched, Retry, Downloading, Unreleased, AwaitingAdd, AccountUnreadable, Picked, Retry} {
+		events = append(events, finishEvent(v))
+	}
+	events[len(events)-1].result.Err = core.ErrWaitingForSlot
+	empty := finishEvent(AwaitingAdd)
+	empty.result.ResumeRelease = ""
+	events = append(events, empty)
+	for _, status := range []keep.JobStatus{keep.JobQueued, keep.JobParked, keep.JobRunning, keep.JobDone, keep.JobFailed, keep.JobCancelled} {
+		leases, deadlines := []string{"-"}, []string{"-"}
+		switch status {
+		case keep.JobRunning:
+			leases = []string{"ours", "other", "expired", "boundary"}
+		case keep.JobQueued, keep.JobParked:
+			deadlines = []string{"due", "later"}
+		}
+		for _, l := range leases {
+			for _, rev := range []string{"ok", "stale"} {
+				for _, due := range deadlines {
+					key := fmt.Sprintf("%s/%s/%s/%s", status, l, rev, due)
+					want := table[key]
+					if len(want) != len(events) {
+						t.Fatal(key, want)
+					}
+					delete(table, key)
+					sweepRow(t, key, status, l, rev, due, events, want, now)
+				}
+			}
+		}
+	}
+	if len(table) != 0 {
+		t.Fatal("unused golden rows", table)
+	}
+}
+
+func sweepRow(t *testing.T, key string, status keep.JobStatus, l, rev, due string, events []event, want []string, now time.Time) {
+	for _, outcome := range []keep.JobOutcome{keep.JobNone, keep.JobLooking, keep.JobLookingAnother, keep.JobDownloading, keep.JobWaiting, keep.JobWaitedTooLong, keep.JobExhausted, keep.JobUnreleased} {
+		j := keep.Job{ID: 1, KeepID: 2, TitleKey: core.MovieKey(1), Status: status, Outcome: outcome, ResumeRelease: "previous", Tried: 1, Attempts: []keep.Attempt{{ReleaseID: "old", Outcome: "seen"}}}
+		if l != "-" {
+			j.OwnerNode = "a"
+			j.LeaseUntil = now.Add(time.Minute)
+		}
+		switch l {
+		case "other":
+			j.OwnerNode = "b"
+		case "expired":
+			j.LeaseUntil = now.Add(-time.Millisecond)
+		case "boundary":
+			j.LeaseUntil = now
+		}
+		if due == "later" {
+			if status == keep.JobQueued {
+				j.RetryAt = now.Add(time.Minute)
+			} else {
+				j.WaitUntil = now.Add(time.Minute)
+			}
+		}
+		for i, e := range events {
+			e.now, e.node, e.current = now, "a", rev == "ok"
+			next, ok := transition(j, e)
+			got := symbol(next, ok)
+			if next.ResumeRelease == "" {
+				got += "-"
+			}
+			if got != want[i] {
+				t.Fatalf("%s outcome=%s column=%d got %s want %s: %+v", key, outcome, i, got, want[i], next)
+			}
+			checkTransition(t, j, e, next, ok)
+		}
+	}
+}
+
+func checkTransition(t *testing.T, j keep.Job, e event, next keep.Job, ok bool) {
+	if !ok && !reflect.DeepEqual(j, next) {
+		t.Fatal("ignored event mutated job")
+	}
+	if next.ID != j.ID || next.KeepID != j.KeepID || next.TitleKey != j.TitleKey || next.Adds != 0 || next.Tried < j.Tried || len(next.Attempts) < len(j.Attempts) || !slices.Equal(next.Attempts[:len(j.Attempts)], j.Attempts) {
+		t.Fatal("identity or history", next)
+	}
+	if !ok {
+		return
+	}
+	if j.Status == keep.JobDone || j.Status == keep.JobFailed || j.Status == keep.JobCancelled {
+		t.Fatal("resurrection")
+	}
+	if next.Status == keep.JobRunning {
+		if next.OwnerNode != "a" || !next.LeaseUntil.Equal(e.now.Add(90*time.Second)) {
+			t.Fatal("lease", next)
+		}
+	} else if next.OwnerNode != "" || !next.LeaseUntil.IsZero() {
+		t.Fatal("retained lease")
+	}
+	if e.action == finish && next.Status != keep.JobCancelled {
+		if next.Tried != 2 || len(next.Attempts) != 3 || next.ResumeRelease != "" && next.ResumeRelease != "choice" {
+			t.Fatal("lost progress", next)
+		}
+		if next.Status == keep.JobParked && !next.WaitUntil.After(e.now) {
+			t.Fatal("busy retry")
+		}
+		if j.Outcome == keep.JobUnreleased || e.result.Verdict == Unreleased {
+			if keep.StateOf(keep.Input{Job: next.Outcome}).Kind == keep.NeedsYou {
+				t.Fatal("unreleased timed out")
+			}
+		}
+	}
+}
+
+func symbol(j keep.Job, ok bool) string {
+	if !ok {
+		return "."
+	}
+	switch j.Status {
+	case keep.JobRunning:
+		return "L"
+	case keep.JobCancelled:
+		return "X"
+	case keep.JobQueued:
+		return "Q"
+	case keep.JobDone:
+		if j.Outcome == keep.JobNone {
+			return "D"
+		}
+	case keep.JobParked:
+		switch j.Outcome {
+		case keep.JobDownloading:
+			return "B"
+		case keep.JobUnreleased:
+			return "U"
+		case keep.JobWaiting:
+			return map[string]string{"": "W", keep.ReasonAwaitingAdd: "A", keep.ReasonPicked: "P", keep.ReasonAccountUnreadable: "I", keep.ReasonWaitingForSlot: "S"}[j.Reason]
+		}
+	}
+	return "?"
+}
+
+func TestDelays(t *testing.T) {
+	for _, elapsed := range []time.Duration{0, time.Minute, time.Hour, 24 * time.Hour} {
+		a, b := backoff(elapsed, 0), backoff(elapsed, 0.99)
+		if a < 30*time.Second || b > 30*time.Minute || a >= b {
+			t.Fatal(elapsed, a, b)
+		}
+	}
+	now := time.Unix(10000, 0)
+	for _, tc := range []struct {
+		r    Result
+		want time.Duration
+	}{
+		{Result{Verdict: AwaitingAdd}, 6 * time.Hour},
+		{Result{Verdict: Unreleased}, 7 * 24 * time.Hour},
+		{Result{Verdict: Unreleased, ReleaseDate: now.Add(7 * 24 * time.Hour)}, 24 * time.Hour},
+		{Result{Err: &core.SourceCooldownError{Until: now.Add(4 * time.Hour)}}, 4 * time.Hour},
+	} {
+		got := resolve(keep.Job{}, event{now: now, result: tc.r})
+		if got.WaitUntil.Sub(now) != tc.want {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestPickBackoff(t *testing.T) {
+	now := time.Unix(1e6, 0)
+	j := keep.Job{Reason: keep.ReasonPicked, WaitingSince: now.Add(-time.Hour)}
+	got := resolve(j, event{now: now, result: Result{Verdict: AccountUnreadable}})
+	if got.WaitingSince != j.WaitingSince || got.WaitUntil.Sub(now) < 20*time.Minute {
+		t.Fatal(got)
+	}
+}
+
+func TestResumeAfterRematch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result Result
+		want   string
+	}{
+		{"unreleased", Result{Verdict: Unreleased}, ""},
+		{"none", Result{Verdict: AwaitingAdd}, ""},
+		{"replacement", Result{Verdict: AwaitingAdd, ResumeRelease: "new"}, "new"},
+		{"unreadable", Result{Verdict: AccountUnreadable}, "old"},
+		{"retry", Result{Verdict: Retry}, "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, reason := range []string{keep.ReasonAwaitingAdd, keep.ReasonPicked} {
+				j := keep.Job{ResumeRelease: "old", Reason: reason}
+				got := resolve(j, event{result: tc.result})
+				want := tc.want
+				if reason == keep.ReasonPicked {
+					want = "old"
+				}
+				if got.ResumeRelease != want {
+					t.Errorf("%s resumed %q, want %q", reason, got.ResumeRelease, want)
+				}
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -19,6 +20,12 @@ type Attempt struct {
 
 // MaxAdds applies to one job for one title, including after a restart.
 const MaxAdds = 10
+
+const (
+	ReasonAwaitingAdd       = "awaiting-add"
+	ReasonAccountUnreadable = "account-unreadable"
+	ReasonPicked            = "picked"
+)
 
 // ReasonWaitingForSlot accompanies JobWaiting on a local capacity refusal.
 const ReasonWaitingForSlot = "waiting for a free slot"
@@ -142,8 +149,9 @@ func validateJob(j Job, now time.Time, recordedAdds int) error {
 			return fmt.Errorf("keep: invalid attempt")
 		}
 	}
+	known := j.Reason == ReasonAwaitingAdd || j.Reason == ReasonAccountUnreadable || j.Reason == ReasonPicked
 	slotWait := j.Reason == ReasonWaitingForSlot && j.Outcome == JobWaiting
-	if !slices.Contains([]JobKind{JobAdd, JobRetry, JobPutBack}, j.Kind) || !slices.Contains(jobOutcomes, j.Outcome) || j.Reason != "" && !slotWait && !slices.Contains(needNames[1:], j.Reason) {
+	if !slices.Contains([]JobKind{JobAdd, JobRetry, JobPutBack}, j.Kind) || !slices.Contains(jobOutcomes, j.Outcome) || j.Reason != "" && !known && !slotWait && !slices.Contains(needNames[1:], j.Reason) {
 		return fmt.Errorf("keep: invalid job kind, outcome or reason")
 	}
 	return nil
@@ -202,6 +210,7 @@ func (s *Store) Jobs(ctx context.Context, keepID int64) ([]Job, error) {
 
 const dueJobsSQL = `SELECT ` + jobColumns + ` FROM keep_jobs
 WHERE status IN ('queued','waiting') AND retry_at<=? AND (status='queued' OR wait_until<=?)
+ AND id>? AND id<=?
 ORDER BY id LIMIT ?`
 
 // DueJobs returns runnable jobs oldest first, using the same database
@@ -214,7 +223,43 @@ func (s *Store) DueJobs(ctx context.Context, limit int) ([]Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.jobs(ctx, dueJobsSQL, ms(now), ms(now), limit)
+	return s.jobs(ctx, dueJobsSQL, ms(now), ms(now), 0, int64(math.MaxInt64), limit)
+}
+
+// WalkDueJobs fixes the deadline and upper ID for a finite pass. Advancing
+// the cursor even on a failed claim prevents older jobs from monopolizing
+// the first page. Each page closes its rows before visit runs.
+func (s *Store) WalkDueJobs(ctx context.Context, pageSize int, visit func(Job) error) error {
+	if pageSize <= 0 {
+		return nil
+	}
+	now, err := s.DatabaseTime(ctx)
+	if err != nil {
+		return err
+	}
+	var after, last int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM keep_jobs`).Scan(&last); err != nil {
+		return err
+	}
+	for after < last {
+		jobs, err := s.jobs(ctx, dueJobsSQL, ms(now), ms(now), after, last, pageSize)
+		if err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := visit(j); err != nil {
+				return err
+			}
+			after = j.ID
+		}
+		if len(jobs) < pageSize {
+			break
+		}
+	}
+	return nil
 }
 
 // Requeue recovers this node after restart and any expired foreign leases.
@@ -222,12 +267,21 @@ func (s *Store) Requeue(ctx context.Context, node string) (int, error) {
 	if node == "" {
 		return 0, fmt.Errorf("keep: missing node")
 	}
+	return s.requeue(ctx, node)
+}
+
+// RequeueExpired is for ordinary ticks, including while local workers run.
+func (s *Store) RequeueExpired(ctx context.Context) (int, error) {
+	return s.requeue(ctx, "")
+}
+
+func (s *Store) requeue(ctx context.Context, node string) (int, error) {
 	at, err := s.DatabaseTime(ctx)
 	if err != nil {
 		return 0, err
 	}
 	now := ms(at)
-	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status='queued',owner_node='',lease_until=0,revision=revision+1,updated_at=? WHERE status='running' AND (owner_node=? OR lease_until<=?)`, now, node, now)
+	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status='queued',owner_node='',lease_until=0,revision=revision+1,updated_at=? WHERE status='running' AND (lease_until<=? OR (owner_node<>'' AND owner_node=?))`, now, now, node)
 	if err != nil {
 		return 0, err
 	}

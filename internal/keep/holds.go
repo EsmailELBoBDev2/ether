@@ -13,7 +13,7 @@ import (
 
 const holdColumns = `id,release_id,protocol,content_key,vault_key,name,size,selections,created_at,verified_at`
 
-func scanHold(row *sql.Row) (Hold, error) {
+func scanHold(row interface{ Scan(...any) error }) (Hold, error) {
 	var h Hold
 	var created, verified int64
 	var selections string
@@ -234,7 +234,7 @@ func (s *Store) Bind(ctx context.Context, b Binding) error {
 }
 
 func (s *Store) bindLocked(ctx context.Context, k Keep, b Binding, former int64) error {
-	if b.HoldID == 0 || b.BoundBy != BoundByAdd && b.BoundBy != BoundByMatch && b.BoundBy != BoundByDelivery {
+	if b.HoldID == 0 || b.BoundBy != BoundByAdd && b.BoundBy != BoundByMatch && b.BoundBy != BoundByDelivery && b.BoundBy != BoundByPick {
 		return fmt.Errorf("keep: invalid binding")
 	}
 	if b.BoundAt.IsZero() {
@@ -312,7 +312,13 @@ func (s *Store) UpdateHistory(ctx context.Context, b Binding) error {
 
 // Bindings includes titles awaiting a choice.
 func (s *Store) Bindings(ctx context.Context, id int64) ([]Binding, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT b.keep_id,b.title_key,COALESCE(b.hold_id,0),b.file_path,b.file_size,b.bound_by,b.bound_at,b.revision,b.history_revision,b.recent_losses,b.put_backs,k.revision FROM keep_bindings b JOIN keep_titles k ON k.id=b.keep_id WHERE b.keep_id=? ORDER BY b.title_key`, id)
+	return s.bindings(ctx, bindingQuery+` WHERE b.keep_id=? ORDER BY b.title_key`, id)
+}
+
+const bindingQuery = `SELECT b.keep_id,b.title_key,COALESCE(b.hold_id,0),b.file_path,b.file_size,b.bound_by,b.bound_at,b.revision,b.history_revision,b.recent_losses,b.put_backs,k.revision FROM keep_bindings b JOIN keep_titles k ON k.id=b.keep_id`
+
+func (s *Store) bindings(ctx context.Context, query string, args ...any) ([]Binding, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -104,7 +104,7 @@ func TestDuePlan(t *testing.T) {
 		explain = "EXPLAIN "
 	}
 	query := dueJobsSQL
-	rows := must(db.QueryContext(ctx, explain+query, 1, 1, 10))
+	rows := must(db.QueryContext(ctx, explain+query, 1, 1, 0, 10000, 10))
 	defer rows.Close()
 	var plan string
 	for rows.Next() {

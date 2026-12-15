@@ -1,0 +1,189 @@
+package runner
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/keep"
+)
+
+const (
+	lease      = 90 * time.Second
+	renewEvery = 30 * time.Second
+)
+
+// Verdict is the result of a read-only matching step.
+type Verdict uint8
+
+const (
+	Retry Verdict = iota
+	Matched
+	Downloading
+	Unreleased
+	AwaitingAdd
+	AccountUnreadable
+	Picked
+)
+
+// Result carries only new verdicts. ResumeRelease is opaque to the runner.
+// Publish receives the latest leased revision after any renewals.
+type Result struct {
+	Verdict       Verdict
+	Attempts      []keep.Attempt
+	ResumeRelease string
+	ReleaseDate   time.Time
+	Err           error
+	Publish       Publication
+}
+
+type action uint8
+
+const (
+	claim action = iota
+	renew
+	finish
+	cancel
+	recoverExpired
+	restart
+)
+
+type event struct {
+	action  action
+	node    string
+	now     time.Time
+	current bool
+	result  Result
+	jitter  float64 // [0,1)
+}
+
+// transition returns the replacement for this same job, or false if the
+// event is inapplicable. Recovery mirrors the store's set-based updates.
+func transition(j keep.Job, e event) (keep.Job, bool) {
+	running := j.Status == keep.JobRunning
+	if !running && j.Status != keep.JobQueued && j.Status != keep.JobParked {
+		return j, false
+	}
+	if !running && (e.action == renew || e.action == finish) {
+		return j, false
+	}
+	local := e.node != "" && j.OwnerNode == e.node
+	live := j.LeaseUntil.After(e.now)
+	if e.action == restart || e.action == recoverExpired {
+		if !running || live && !(local && e.action == restart) {
+			return j, false
+		}
+		j.Status = keep.JobQueued
+	} else if running && (!local || !live) {
+		return j, false
+	} else if !e.current || e.action == cancel {
+		j.Status = keep.JobCancelled
+	} else {
+		switch e.action {
+		case claim:
+			if running || e.node == "" || j.RetryAt.After(e.now) || j.Status == keep.JobParked && j.WaitUntil.After(e.now) {
+				return j, false
+			}
+			j.Status, j.OwnerNode = keep.JobRunning, e.node
+			j.LeaseUntil = e.now.Add(lease)
+			return j, true
+		case renew:
+			j.LeaseUntil = e.now.Add(lease)
+			return j, true
+		case finish:
+			j = resolve(j, e)
+		default:
+			return j, false
+		}
+	}
+	j.OwnerNode, j.LeaseUntil = "", time.Time{}
+	return j, true
+}
+
+func resolve(j keep.Job, e event) keep.Job {
+	r := e.result
+	if len(r.Attempts) > 0 {
+		seen := map[string]bool{}
+		for _, a := range j.Attempts {
+			seen[a.ReleaseID] = true
+		}
+		for _, a := range r.Attempts {
+			if !seen[a.ReleaseID] {
+				j.Tried++
+				seen[a.ReleaseID] = true
+			}
+		}
+		j.Attempts = append(slices.Clone(j.Attempts), r.Attempts...)
+	}
+	picked := j.Reason == keep.ReasonPicked
+	if !picked {
+		// A definitive search supersedes the previous automatic choice.
+		// A transient wait can resume where the last search stopped.
+		switch {
+		case r.Verdict == Unreleased:
+			j.ResumeRelease = ""
+		case r.Verdict == AwaitingAdd || r.ResumeRelease != "":
+			j.ResumeRelease = r.ResumeRelease
+		}
+	}
+	prior := j.Reason
+	j.Status, j.Outcome, j.Reason = keep.JobParked, keep.JobWaiting, ""
+	j.RetryAt, j.WaitUntil = time.Time{}, time.Time{}
+	since := j.WaitingSince
+	j.WaitingSince = time.Time{}
+	switch r.Verdict {
+	case Matched:
+		j.Status, j.Outcome = keep.JobDone, keep.JobNone
+	case Unreleased:
+		j.Outcome = keep.JobUnreleased
+		delay := 7 * 24 * time.Hour
+		if !r.ReleaseDate.IsZero() && r.ReleaseDate.Sub(e.now) <= delay {
+			delay = 24 * time.Hour
+		}
+		j.WaitUntil = e.now.Add(delay)
+	case AwaitingAdd, Picked:
+		j.Reason = keep.ReasonAwaitingAdd
+		if r.Verdict == Picked {
+			j.Reason = keep.ReasonPicked
+		}
+		j.WaitUntil = e.now.Add(6 * time.Hour)
+	case Downloading:
+		j.Outcome = keep.JobDownloading
+		j.WaitUntil = e.now.Add(5 * time.Minute)
+	default:
+		if r.Verdict == AccountUnreadable {
+			j.Reason = keep.ReasonAccountUnreadable
+		} else if errors.Is(r.Err, core.ErrWaitingForSlot) {
+			j.Reason = keep.ReasonWaitingForSlot
+		}
+		if since.IsZero() || !picked && prior != j.Reason {
+			since = e.now
+		}
+		j.WaitingSince = since
+		j.RetryAt = core.SourceRetryAt(r.Err)
+		if j.RetryAt.After(e.now) {
+			j.WaitUntil = j.RetryAt
+		} else {
+			j.RetryAt = time.Time{}
+			j.WaitUntil = e.now.Add(backoff(e.now.Sub(since), e.jitter))
+		}
+	}
+	if picked && j.Status == keep.JobParked {
+		j.Reason = keep.ReasonPicked
+	}
+	return j
+}
+
+// Use elapsed time in this wait streak so restart and lease renewals do
+// not reset the exponential schedule. Jitter stays inside both bounds.
+func backoff(elapsed time.Duration, jitter float64) time.Duration {
+	base := 30 * time.Second
+	for elapsed >= base && base < 30*time.Minute {
+		elapsed -= base
+		base *= 2
+	}
+	low := max(30*time.Second, base*3/4)
+	high := min(30*time.Minute, base*5/4)
+	return low + time.Duration(float64(high-low)*jitter)
+}

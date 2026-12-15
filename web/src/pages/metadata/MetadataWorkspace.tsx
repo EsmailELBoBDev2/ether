@@ -50,10 +50,7 @@ function MetadataKpiStrip({
   cacheOverride?: OverlayCacheStats | null;
   version?: number;
 }) {
-  const config = useAsync(
-    async () => normalizePosters((await api.getConfig()).posters),
-    [version],
-  );
+  const config = useAsync(async () => normalizePosters((await api.getConfig()).posters), [version]);
   const fetchedOverlays = useAsync(
     async () =>
       overlaysOverride

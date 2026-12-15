@@ -46,7 +46,9 @@ export function PosterCanvas({
       nonce,
       { ...scopeOpts, aspect: opts.landscape ? "landscape" : "portrait" },
     );
-    const imgClass = opts.landscape ? "metadata-landscape-image rounded-lg" : "metadata-poster-image rounded-md";
+    const imgClass = opts.landscape
+      ? "metadata-landscape-image rounded-lg"
+      : "metadata-poster-image rounded-md";
     const body = (
       <>
         <Artwork
@@ -98,11 +100,9 @@ export function PosterCanvas({
         ) : mode === "shelf" ? (
           shelfItems.map((item) => poster(item, item.title, { clickable: true }))
         ) : mode === "landscape" ? (
-          poster(
-            title,
-            settings.enabled ? t("16:9 landscape card") : t("Original backdrop"),
-            { landscape: true },
-          )
+          poster(title, settings.enabled ? t("16:9 landscape card") : t("Original backdrop"), {
+            landscape: true,
+          })
         ) : (
           poster(title, settings.enabled ? t("Your design") : t("Original artwork"))
         )}

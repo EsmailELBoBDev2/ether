@@ -123,6 +123,20 @@ func TestNewEpisodeStaysGatedAfterItsAirDate(t *testing.T) {
 	}
 }
 
+func TestGatedEpisodesKeepsOnlyAiredEpisodesWaitingForEvidence(t *testing.T) {
+	x := setup(t)
+	aired := core.Title{Key: core.EpisodeKey(7, 1, 10), Type: core.TypeEpisode, Released: x.now.Add(-48 * time.Hour)}
+	future := core.Title{Key: core.EpisodeKey(7, 1, 11), Type: core.TypeEpisode, Released: x.now.Add(48 * time.Hour)}
+	items := []core.Title{aired, future}
+	if waiting := x.s.GatedEpisodes(t.Context(), items); len(waiting) != 1 || waiting[0].Key != aired.Key {
+		t.Fatalf("waiting episodes = %+v", waiting)
+	}
+	x.s.Observe(t.Context(), &aired, x.release("ep10"))
+	if waiting := x.s.GatedEpisodes(t.Context(), items); len(waiting) != 0 {
+		t.Fatalf("verified episode still waiting: %+v", waiting)
+	}
+}
+
 func TestNewReleaseOverridesEarlierUnavailableWithoutSearching(t *testing.T) {
 	x := setup(t)
 	r := resolver.New(nil, nil, nil, x.c, resolver.Options{})

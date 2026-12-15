@@ -75,7 +75,12 @@ function normalizeTrace(raw: Record<string, unknown>, i: number): ResolverTrace 
   const nested = isPlainObject(raw.trace) ? raw.trace : {};
   const limits = isPlainObject(raw.limits) ? raw.limits : {};
   const nestedLimits = isPlainObject(nested.limits) ? nested.limits : {};
+  const details = isPlainObject(raw.limits) ? limits : nestedLimits;
+  const clientId = raw.clientId ?? nested.clientId;
   return {
+    scheduledChannel:
+      ceiling(details.broadcastSourceMaxHeight) > 0 ||
+      (typeof clientId === "string" && clientId.startsWith("channel-input/")),
     pluginKind: raw.pluginKind === true,
     playbackReason: typeof raw.playbackReason === "string" ? raw.playbackReason : undefined,
     titleKey: String(raw.titleKey ?? i),
@@ -150,15 +155,21 @@ function normalizeTrace(raw: Record<string, unknown>, i: number): ResolverTrace 
           rescue: Boolean(d.rescue),
         }))
       : undefined,
-    limits: isPlainObject(raw.limits)
-      ? {
-          profileMinHeight: Number(raw.limits.profileMinHeight ?? 0),
-          profileMaxHeight: Number(raw.limits.profileMaxHeight ?? 0),
-          profileConfiguredMaxHeight: configuredCeiling(raw.limits.profileConfiguredMaxHeight),
-          clientMaxHeight: Number(raw.limits.clientMaxHeight ?? 0),
-          clientMaxBitrateKbps: Number(raw.limits.clientMaxBitrateKbps ?? 0),
-        }
-      : undefined,
+    limits:
+      isPlainObject(raw.limits) || isPlainObject(nested.limits)
+        ? {
+            profileMinHeight: ceiling(details.profileMinHeight),
+            profileMaxHeight: ceiling(details.profileMaxHeight),
+            profileConfiguredMaxHeight: configuredCeiling(details.profileConfiguredMaxHeight),
+            profileConfiguredMinHeight: configuredCeiling(details.profileConfiguredMinHeight),
+            sourceLimitReason:
+              typeof details.sourceLimitReason === "string" ? details.sourceLimitReason : undefined,
+            broadcastBitrateKbps: ceiling(details.broadcastBitrateKbps),
+            broadcastSourceMaxHeight: ceiling(details.broadcastSourceMaxHeight),
+            clientMaxHeight: ceiling(details.clientMaxHeight),
+            clientMaxBitrateKbps: ceiling(details.clientMaxBitrateKbps),
+          }
+        : undefined,
   };
 }
 
@@ -431,9 +442,7 @@ export function HistoryTab() {
                           {capped ? (
                             <Badge
                               variant="outline"
-                              title={t("The device's limit capped this profile at {resolution}.", {
-                                resolution: heightLabel(capped),
-                              })}
+                              title={`${t("Source limit")} · ${heightLabel(capped)}`}
                             >
                               {t("→ {resolution}", { resolution: heightLabel(capped) })}
                             </Badge>
@@ -575,20 +584,70 @@ function discoveryLabel(path: string) {
   }
 }
 
-/**
- * "Profile ≤2160 · Client ≤1080 · Effective ≤1080" for a decision, or
- * null when the configured ceiling was never recorded (legacy traces:
- * unknown is not "Any"). A recorded 0 is explicitly unlimited:
- * "Profile Any", the Releases page's word for no ceiling.
- */
+function sourceLimitLabel(reason?: string) {
+  switch (reason) {
+    case "quality rule":
+      return t("Quality rule");
+    case "mobile device ceiling":
+      return t("Device limit");
+    case "offline download profile":
+      return t("Download limit");
+    case "playback stall recovery":
+      return t("Playback recovery limit");
+    default:
+      return t("Source limit");
+  }
+}
+
+/** Keep playback limits separate when they do not also limit source selection. */
 export function resolutionCeilings(trace: ResolverTrace): string | null {
   if (trace.profileMaxHeight === undefined) return null;
-  const parts: Array<[string, number | undefined]> = [
+  const playback = trace.clientMaxHeight ?? 0;
+  const effective = trace.effectiveMaxHeight ?? 0;
+  const channel = trace.limits?.broadcastSourceMaxHeight ?? 0;
+  const source = channel ? Math.min(effective || channel, channel) : effective;
+  const profileWasLimited =
+    effective > 0 && (trace.profileMaxHeight === 0 || effective < trace.profileMaxHeight);
+  const playbackOnly = playback > 0 && (source === 0 || playback < source);
+  const parts: Array<[string, number]> = [
     [t("Profile"), trace.profileMaxHeight],
-    [t("Client"), trace.clientMaxHeight],
-    [t("Effective"), trace.effectiveMaxHeight],
+    [
+      trace.scheduledChannel
+        ? t("Live TV playback limit")
+        : playbackOnly
+          ? t("Playback limit")
+          : t("Client"),
+      playback,
+    ],
   ];
+  if (channel) parts.push([t("Live TV source limit"), channel]);
+  if (profileWasLimited && trace.limits?.sourceLimitReason && effective === source) {
+    parts.push([sourceLimitLabel(trace.limits.sourceLimitReason), effective]);
+  } else if (
+    (!trace.scheduledChannel || channel || profileWasLimited) &&
+    (!channel || source < channel)
+  ) {
+    parts.push([
+      trace.scheduledChannel || playbackOnly ? t("Source limit") : t("Effective"),
+      source,
+    ]);
+  }
   return parts.map(([label, h]) => (h ? `${label} ≤${h}` : `${label} ${t("Any")}`)).join(" · ");
+}
+
+function configuredProfileResolution(trace: ResolverTrace) {
+  const limits = trace.limits;
+  if (!limits) return t("unknown");
+  const max = trace.profileMaxHeight ?? limits.profileMaxHeight;
+  // Older records only saved the result of lowering the floor to the cap.
+  const floorWasClamped =
+    trace.profileMaxHeight !== undefined &&
+    max !== limits.profileMaxHeight &&
+    limits.profileMinHeight === limits.profileMaxHeight;
+  return profileResolution(
+    limits.profileConfiguredMinHeight ?? (floorWasClamped ? 0 : limits.profileMinHeight),
+    max,
+  );
 }
 
 /** Every candidate of one decision and why it won or lost. */
@@ -678,13 +737,12 @@ export function TraceDetail({
               : t("unknown")}
           </p>
           <p>
-            {t("Effective playback limits:")}{" "}
+            {trace.scheduledChannel
+              ? t("Live TV playback limits:")
+              : t("Effective playback limits:")}{" "}
             {trace.limits
               ? t("Profile: {profile} · Resolution: {resolution} · Bitrate: {bitrate}", {
-                  profile: profileResolution(
-                    trace.limits.profileMinHeight,
-                    trace.limits.profileMaxHeight,
-                  ),
+                  profile: configuredProfileResolution(trace),
                   resolution: trace.limits.clientMaxHeight
                     ? `${trace.limits.clientMaxHeight}p`
                     : t("unlimited"),
@@ -695,6 +753,10 @@ export function TraceDetail({
               : t("unknown")}
             {trace.screen ? ` · ${screenLabel(trace.screen)}` : ""}
           </p>
+          {trace.limits?.broadcastBitrateKbps &&
+          trace.limits.broadcastBitrateKbps !== trace.limits.clientMaxBitrateKbps ? (
+            <p>{t("Channel bitrate: {rate} kbps", { rate: trace.limits.broadcastBitrateKbps })}</p>
+          ) : null}
         </div>
       ) : null}
       {trace.pinStatus && trace.pinStatus !== "used" ? (

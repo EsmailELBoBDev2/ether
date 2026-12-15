@@ -133,8 +133,8 @@
   "m_006843de87bab5": "Taux de réussite par jour et par type de source",
   "m_00696e5779ab2a": "Réglages de sélection modifiés",
   "m_006bca585cc19b": {
-    "one": "{count} nœud en retard",
     "many": "{count} nœuds en retard",
+    "one": "{count} nœud en retard",
     "other": "{count} nœuds en retard"
   },
   "m_006bf47d80f3b1": "Zones de sécurité",
@@ -845,8 +845,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Sorties 2024 les mieux notées parmi les sélections de fin d’année de Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "one": "{count} hors ligne",
     "many": "{count} hors ligne",
+    "one": "{count} hors ligne",
     "other": "{count} hors ligne"
   },
   "m_020c3f05565618": "Pour se creuser la tête",
@@ -955,6 +955,7 @@
     "other": "{count} indexeurs · {remaining} recherches restantes aujourd’hui"
   },
   "m_02442dce28684d": "Copier la commande Claude Code",
+  "m_02448b4103dbf9": "Limite de l’appareil",
   "m_02452344bc554f": "Les titres sont associés uniquement par identifiant TMDB, IMDb ou TVDB, jamais par leur nom. Ceux-ci ont été ignorés et seront vérifiés à nouveau plus tard.",
   "m_02452a511f7ccd": "Dossiers autorisés",
   "m_02459b2bae4049": "Fond d’écran seul",
@@ -2245,8 +2246,8 @@
   "m_0544b92218b71b": "Appliquer au formulaire",
   "m_05462f4f8bd659": "Les données sont enregistrées par jour",
   "m_0547e699be3f71": {
-    "one": "{count} règle bibliothèque/client",
     "many": "{count} règles bibliothèque/client",
+    "one": "{count} règle bibliothèque/client",
     "other": "{count} règles bibliothèque/client"
   },
   "m_0547eb8f20856f": "Thanksgiving",
@@ -3497,6 +3498,7 @@
   "m_085f9fe45f710b": "Ordre du spectateur",
   "m_086052882815c8": "Vérifier et optimiser la base de données",
   "m_08619bc5a1d3de": "Ouvrir la grille complète",
+  "m_0861a0e09adf6b": "Règle de qualité",
   "m_086371d855da53": "Aucun profil d’appareil",
   "m_0863b5a10b37b5": "Restauré {when} à partir de {backup}",
   "m_08646ea25c3524": "Gérer les groupes…",
@@ -4537,6 +4539,7 @@
   "m_0acf76826d3e1b": "Importez un fichier NZB que vous possédez déjà. Ether l’enregistre dans sa bibliothèque NZB et le prend en compte pour choisir la version à lire.",
   "m_0acf9282afb3c5": "{seasons} saisons · {episodes} épisodes",
   "m_0acfe12dbdae98": "Budget de l’indexeur atteint",
+  "m_0ad0687906ef31": "Limite de lecture",
   "m_0ad12520e40f09": "Inclure",
   "m_0ad1b9a5b05a17": "Pays",
   "m_0ad226c998dd73": "Jusqu’à {rating}",
@@ -5076,8 +5079,8 @@
   "m_0c37a4138ecae9": "Échecs",
   "m_0c37f91cf5b8ad": "Connecter cet appareil",
   "m_0c38b1429d339d": {
-    "one": "Aperçu rayon · {count} titre",
     "many": "Aperçu rayon · {count} titres",
+    "one": "Aperçu rayon · {count} titre",
     "other": "Aperçu rayon · {count} titres"
   },
   "m_0c38f5fdf83a7b": "Afficher l’identifiant de la chaîne",
@@ -5324,6 +5327,7 @@
   "m_0cd8b188357768": "Import en cours…",
   "m_0cd93d08a9fe6c": "Impossible de révoquer le jeton",
   "m_0cda0513476507": "Échec de la connexion",
+  "m_0cda2ede0c7041": "Limite de la source de TV en direct",
   "m_0cda87ec972d12": "Plex Media Server enregistré",
   "m_0cda99a90155e1": "La clé de paramètres de cette sauvegarde ne correspond pas à sa base de données.",
   "m_0cdc9456ae264a": "{field} est {value}",
@@ -5649,8 +5653,8 @@
   "m_0d93005ec3c644": "Plus d’options : vitesse de démarrage",
   "m_0d935686892320": "Les groupes complets de vos sources IPTV s’ajoutent aux règles ci-dessus ; les règles d’exclusion retirent toujours les chaînes indésirables.",
   "m_0d95a572ccfe1c": {
-    "one": "{count} demande votre attention",
     "many": "{count} demandent votre attention",
+    "one": "{count} demande votre attention",
     "other": "{count} demandent votre attention"
   },
   "m_0d9658913b7a60": "Sources pour {title}",
@@ -6956,6 +6960,7 @@
   "m_10b81950eea256": "Enfant",
   "m_10b85d9e995aff": "Recherches de lecture",
   "m_10b88b9c747433": "Date de sortie / diffusion",
+  "m_10b8ec0eeb99e7": "Débit de la chaîne : {rate} kbps",
   "m_10b98d6100e087": "Voir ce que chaque spectateur a lu récemment via cette extension",
   "m_10ba8b31d513a0": {
     "many": "{count} de requêtes doublées, {won} gagnées",
@@ -7001,8 +7006,8 @@
   "m_10c6526175c6d0": "Modèle {category}",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "one": "{count} transcodage",
     "many": "{count} transcodages",
+    "one": "{count} transcodage",
     "other": "{count} transcodages"
   },
   "m_10c8c249161d93": "Une liste de titres pour les collections et les rangées de l'accueil.",
@@ -7745,8 +7750,8 @@
   "m_12726d63fbb8da": "Les interrogations récentes ont échoué.",
   "m_1272a9624b5ea3": "Vous avez signalé un problème de lecture. La chronologie montre ce que l’appareil et Ether ont fait pendant l’enregistrement.",
   "m_12735242718324": {
-    "one": "{count} image",
     "many": "{count} images",
+    "one": "{count} image",
     "other": "{count} images"
   },
   "m_1273c1e9f944a6": "Utiliser cet ID de modèle",
@@ -8414,6 +8419,7 @@
   "m_140eaf233e3da3": "Le processus du serveur s’est terminé sans arrêt normal et a été relancé. Les personnes qui regardaient à ce moment-là ont été interrompues.",
   "m_140f161ce123ca": "{used} utilisés",
   "m_140f36ae738ed5": "Test des nouveaux réglages…",
+  "m_140f516f7d0b60": "Limites de lecture de la TV en direct :",
   "m_140f7b940e860e": "Jeton Plex de cette personne pour ce serveur",
   "m_140fd6f77dfc17": "Valeur d'origine : oui.",
   "m_14113753712bc2": "Un titre non terminé que personne n’a regardé pendant cette durée perd son épingle de cache. Vide utilise 30 jours.",
@@ -9033,6 +9039,7 @@
   "m_159acf6ccbc4b1": "D’où Ether diffuse",
   "m_159b4e3914df38": "Conserver les éléments existants",
   "m_159b4e40810024": "Ce changement masquerait tous les sous-titres. La synchronisation reste inchangée.",
+  "m_159b530026d0cf": "Limite de lecture de la TV en direct",
   "m_159b572a7a3b7e": "Réglages prêts depuis {host}",
   "m_159b73b23b95a5": "Protection des identifiants enregistrés…",
   "m_159dc9c2b84ca1": "NZB ajouté pour {title}",
@@ -9567,6 +9574,7 @@
   "m_16d26270152e66": "Une seule bibliothèque et un seul budget pour tout votre cluster.",
   "m_16d3ae2d10b6f9": "via {source}",
   "m_16d3eacbe42f95": "Importer les enregistrements vérifiés",
+  "m_16d42f24babb62": "Limite de la source",
   "m_16d45332340550": "Utilisez le même partage NAS dans tout le cluster. Si vous l’avez monté vous-même, chaque serveur peut utiliser son propre chemin.",
   "m_16d563bf2a8603": "Essayer une autre illustration",
   "m_16d6371b0a0073": "Pas de conversion pour les téléchargements",
@@ -10751,8 +10759,8 @@
   "m_19902efdba3051": "Afficher dans les apps…",
   "m_199060acfda9b6": "Les épisodes devenus lisibles sur ce serveur pendant la période choisie et toujours disponibles, les plus récents en premier.",
   "m_1990be68573378": {
-    "one": "Vérification des mises à jour lancée sur {count} nœud",
     "many": "Vérification des mises à jour lancée sur {count} nœuds",
+    "one": "Vérification des mises à jour lancée sur {count} nœud",
     "other": "Vérification des mises à jour lancée sur {count} nœuds"
   },
   "m_1990c0209b3d70": "Téléchargements envoyés par jour, réussis et échoués",
@@ -11269,6 +11277,7 @@
   "m_1ad81b34fdb36f": "Configuration",
   "m_1ad94c32f9d9ea": "Synthwave",
   "m_1ad98023f59772": "notes omdb mdblist clé api",
+  "m_1ada87d0231dbc": "Limite lors de la reprise de la lecture",
   "m_1adc0b11a3379c": "Flow sans titre",
   "m_1adc353d0936cb": "Rechercher dans le journal d’audit…",
   "m_1adc423f4fbe16": "Se connecter avec Plex",
@@ -12635,7 +12644,6 @@
   "m_1e43c3a3c2da74": "TRaSH Guides",
   "m_1e44010efcbd95": "Erreur de la dernière synchronisation : {error}",
   "m_1e4407b3b79af3": "Samedi et dimanche",
-  "m_1e4531febaad46": "La limite de l'appareil a plafonné ce profil à {resolution}.",
   "m_1e458196bd4597": "ex. (Enfants)",
   "m_1e45a5dbd993e1": "Commande du résolveur",
   "m_1e463b365ca30e": "Aucun enregistrement en cours",

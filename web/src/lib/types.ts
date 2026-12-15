@@ -1283,12 +1283,17 @@ export interface ResolverTrace {
   screen?: ScreenSize;
   playbackReason?: string;
   pluginKind?: boolean;
+  scheduledChannel?: boolean;
   downgrade?: string;
   discovery?: { path: string; count: number; rescue?: boolean }[];
   limits?: {
     profileMinHeight: number;
     profileMaxHeight: number;
     profileConfiguredMaxHeight?: number;
+    profileConfiguredMinHeight?: number;
+    sourceLimitReason?: string;
+    broadcastBitrateKbps?: number;
+    broadcastSourceMaxHeight?: number;
     clientMaxHeight: number;
     clientMaxBitrateKbps: number;
   };

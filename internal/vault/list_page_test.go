@@ -1,6 +1,8 @@
 package vault
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -73,13 +75,14 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 
 	kAlpha := putNZB("alpha", "alpha.Movie.2024", "idx-a", 3000, base.Add(1*time.Hour), base.Add(10*time.Hour), 5, HealthOK)
 	kBeta := putTorrent("0123456789abcdef0123456789abcdef01234567", "Beta.Show.S01E01", "idx-z", 1000, base.Add(4*time.Hour), base.Add(20*time.Hour), 2, HealthDead)
-	kEclair := putNZB("eclair", "Éclair.2025", "idx-deleted", 2000, base.Add(2*time.Hour), base.Add(20*time.Hour), 2, HealthUnknown)
+	kEclair := putNZB("eclair", "Éclair.2025", "idx-deleted-1", 2000, base.Add(2*time.Hour), base.Add(20*time.Hour), 2, HealthUnknown)
+	kGolf := putTorrent("111122223333444455556666777788889999aaaa", "golf.2019", "idx-deleted-2", 2500, base.Add(8*time.Hour), base.Add(12*time.Hour), 3, HealthOK)
 	kUpload := putNZB("upload", "charlie.2023", "owner:upload", 5000, base.Add(3*time.Hour), base.Add(5*time.Hour), 9, HealthOK)
 	kImport := putNZB("import", "Delta.2022", "import:folder", 4000, base.Add(5*time.Hour), base.Add(15*time.Hour), 1, HealthUnknown)
 	kLegacy := putNZB("legacy", "echo.2021", LegacyAliasIndexer, 1000, base.Add(6*time.Hour), base.Add(2*time.Hour), 4, HealthOK)
 	kBlank := putTorrent("fedcba9876543210fedcba9876543210fedcba98", "Foxtrot.2020", "", 6000, base.Add(7*time.Hour), base.Add(1*time.Hour), 0, HealthDead)
 
-	allKeys := []Key{kAlpha, kBeta, kEclair, kUpload, kImport, kLegacy, kBlank}
+	allKeys := []Key{kAlpha, kBeta, kEclair, kGolf, kUpload, kImport, kLegacy, kBlank}
 
 	collectPages := func(q ListQuery) []Entry {
 		t.Helper()
@@ -133,6 +136,15 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 		}
 	}
 
+	// SortName asc uses UTF-8 byte order on folded name_sort (C / BINARY) identically on SQLite and Postgres.
+	gotNameAsc := collectPages(ListQuery{Sort: SortName, Desc: false, Limit: 2})
+	wantNameOrder := []Key{kAlpha, kBeta, kUpload, kImport, kLegacy, kBlank, kGolf, kEclair}
+	for i, want := range wantNameOrder {
+		if gotNameAsc[i].Key != want {
+			t.Fatalf("SortName asc[%d] = %s (%q), want %s", i, gotNameAsc[i].Key, gotNameAsc[i].Name, want)
+		}
+	}
+
 	// Default empty sort uses SortLastUsed; verify most-recent-first when Desc=true.
 	gotDefault := collectPages(ListQuery{Desc: true, Limit: 3})
 	if len(gotDefault) != len(allKeys) {
@@ -143,16 +155,20 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 			gotDefault[0].Name, gotDefault[0].LastUsed, gotDefault[len(gotDefault)-1].Name, gotDefault[len(gotDefault)-1].LastUsed)
 	}
 
-	// SortSource asc puts "" < "imported" < "indexer a" < "indexer b" < "legacy cache" < "removed indexer" < "uploaded".
+	// SortSource asc puts "" < "imported" < "indexer a" < "indexer b" < "legacy cache" < "removed indexer" (2 merged sources by key) < "uploaded".
 	gotSrcAsc := collectPages(ListQuery{Sort: SortSource, Desc: false, Limit: 2, SourceNames: sourceNames})
-	wantSrcOrder := []Key{kBlank, kImport, kBeta, kAlpha, kLegacy, kEclair, kUpload}
+	removedFirst, removedSecond := kEclair, kGolf
+	if string(removedSecond) < string(removedFirst) {
+		removedFirst, removedSecond = removedSecond, removedFirst
+	}
+	wantSrcOrder := []Key{kBlank, kImport, kBeta, kAlpha, kLegacy, removedFirst, removedSecond, kUpload}
 	for i, want := range wantSrcOrder {
 		if gotSrcAsc[i].Key != want {
 			t.Fatalf("SortSource asc[%d] = %s (source=%q), want %s", i, gotSrcAsc[i].Key, gotSrcAsc[i].Source, want)
 		}
 	}
 
-	// Filtering combined with sort and pagination.
+	// Filtering combined with sort and pagination (including SortSource and filtered SortLastUsed).
 	okHealth := HealthOK
 	gotFiltered := collectPages(ListQuery{Kind: KindUsenet, Health: &okHealth, Sort: SortSize, Desc: true, Limit: 1})
 	wantFiltered := []Key{kUpload, kAlpha, kLegacy}
@@ -162,6 +178,28 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 	for i, want := range wantFiltered {
 		if gotFiltered[i].Key != want {
 			t.Fatalf("filtered[%d]=%s, want %s", i, gotFiltered[i].Key, want)
+		}
+	}
+
+	gotFilteredLastUsed := collectPages(ListQuery{Kind: KindUsenet, Health: &okHealth, Sort: SortLastUsed, Desc: true, Limit: 1})
+	wantFilteredLastUsed := []Key{kAlpha, kUpload, kLegacy}
+	if len(gotFilteredLastUsed) != len(wantFilteredLastUsed) {
+		t.Fatalf("filtered lastUsed count=%d, want %d", len(gotFilteredLastUsed), len(wantFilteredLastUsed))
+	}
+	for i, want := range wantFilteredLastUsed {
+		if gotFilteredLastUsed[i].Key != want {
+			t.Fatalf("filtered lastUsed[%d]=%s, want %s", i, gotFilteredLastUsed[i].Key, want)
+		}
+	}
+
+	gotFilteredSrc := collectPages(ListQuery{Kind: KindUsenet, Sort: SortSource, Desc: false, Limit: 2, SourceNames: sourceNames})
+	wantFilteredSrc := []Key{kImport, kAlpha, kLegacy, kEclair, kUpload}
+	if len(gotFilteredSrc) != len(wantFilteredSrc) {
+		t.Fatalf("filtered source count=%d, want %d", len(gotFilteredSrc), len(wantFilteredSrc))
+	}
+	for i, want := range wantFilteredSrc {
+		if gotFilteredSrc[i].Key != want {
+			t.Fatalf("filtered source[%d]=%s, want %s", i, gotFilteredSrc[i].Key, want)
 		}
 	}
 
@@ -178,6 +216,9 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 	}
 	if _, err := pl.ListPage(ctx, ListQuery{Sort: SortLastUsed, Desc: false, Cursor: page1.NextCursor}); err != ErrInvalidCursor {
 		t.Fatalf("mismatched dir cursor err=%v, want ErrInvalidCursor", err)
+	}
+	if _, err := pl.ListPage(ctx, ListQuery{Sort: SortSource, Desc: false, Cursor: page1.NextCursor}); err != ErrInvalidCursor {
+		t.Fatalf("mismatched source cursor err=%v, want ErrInvalidCursor", err)
 	}
 }
 
@@ -197,7 +238,7 @@ func assertOrdered(sortBy ListSort, desc bool, a, b Entry, names map[string]stri
 	case SortKind:
 		cmp = strings.Compare(string(a.Kind), string(b.Kind))
 	case SortName:
-		cmp = strings.Compare(asciiLower(a.Name), asciiLower(b.Name))
+		cmp = strings.Compare(foldNameSort(a.Name), foldNameSort(b.Name))
 	case SortSource:
 		cmp = strings.Compare(sourceSortKey(a.Source, names), sourceSortKey(b.Source, names))
 	}
@@ -224,14 +265,86 @@ func compareInt64(a, b int64) int {
 	}
 }
 
-func asciiLower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
+func explainListPlan(t *testing.T, ctx context.Context, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	if store.DialectOf(db) == store.Postgres {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := tx.QueryContext(ctx, "EXPLAIN "+query, args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN failed: %v\nSQL: %s", err, query)
+		}
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN failed: %v\nSQL: %s", err, query)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(details, " | ")
+}
+
+func assertListPlan(t *testing.T, isPG bool, label, plan, wantIndex string, requireSeek bool) {
+	t.Helper()
+	if isPG {
+		for _, line := range strings.Split(plan, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "Sort ") || strings.Contains(trimmed, "->  Sort ") || strings.Contains(trimmed, "Incremental Sort") {
+				t.Fatalf("%s used Postgres Sort node:\n%s", label, plan)
+			}
+		}
+		if !strings.Contains(plan, wantIndex) {
+			t.Fatalf("%s did not use index %s:\n%s", label, wantIndex, plan)
+		}
+		if !strings.Contains(plan, "Index Scan") && !strings.Contains(plan, "Index Only Scan") {
+			t.Fatalf("%s did not use an index scan:\n%s", label, plan)
+		}
+		if requireSeek && !strings.Contains(plan, "Index Cond:") {
+			t.Fatalf("%s did not push seek predicate into Index Cond:\n%s", label, plan)
+		}
+		return
+	}
+	if strings.Contains(plan, "TEMP B-TREE") {
+		t.Fatalf("%s used TEMP B-TREE: %s", label, plan)
+	}
+	if !strings.Contains(plan, wantIndex) {
+		t.Fatalf("%s did not use index %s: %s", label, wantIndex, plan)
+	}
+	if requireSeek {
+		if !strings.Contains(plan, "SEARCH") || strings.Contains(plan, "SCAN ") {
+			t.Fatalf("%s expected index SEARCH (not SCAN): %s", label, plan)
 		}
 	}
-	return string(b)
 }
 
 func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
@@ -242,6 +355,31 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := s.(*library)
+	isPG := store.DialectOf(db) == store.Postgres
+
+	sampleCursor := func(sortBy ListSort, desc bool) string {
+		t.Helper()
+		c := listCursor{Sort: sortBy, Desc: desc, Key: "deadbeef00000000000000000000000000000000"}
+		switch sortBy {
+		case SortLastUsed, SortAdded:
+			c.Int = 1_700_000_000
+		case SortSize:
+			c.Int = 1024
+		case SortUses:
+			c.Int = 5
+		case SortHealth:
+			c.Int = int64(HealthOK)
+		case SortKind:
+			c.Str = string(KindUsenet)
+		case SortName:
+			c.Str = "middle.release.2024"
+		}
+		tok, err := encodeListCursor(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
 
 	indexedSorts := []struct {
 		sort  ListSort
@@ -258,34 +396,78 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 
 	for _, tc := range indexedSorts {
 		for _, desc := range []bool{true, false} {
-			query, args, _, _, err := lib.buildListPageQuery(ListQuery{
-				Sort:  tc.sort,
+			for _, withCursor := range []bool{false, true} {
+				cur := ""
+				if withCursor {
+					cur = sampleCursor(tc.sort, desc)
+				}
+				query, args, _, _, err := lib.buildListPageQuery(ListQuery{
+					Sort:   tc.sort,
+					Desc:   desc,
+					Limit:  50,
+					Cursor: cur,
+				})
+				if err != nil {
+					t.Fatalf("buildListPageQuery(%s, desc=%v, cursor=%v): %v", tc.sort, desc, withCursor, err)
+				}
+				plan := explainListPlan(t, ctx, db, query, args...)
+				label := fmt.Sprintf("sort=%s desc=%v cursor=%v", tc.sort, desc, withCursor)
+				assertListPlan(t, isPG, label, plan, tc.index, withCursor)
+			}
+		}
+	}
+
+	// SortSource: loose index skip-scan for distinct sources + per-source bucket walk.
+	firstPlan := explainListPlan(t, ctx, db, distinctSourceFirstSQL)
+	assertListPlan(t, isPG, "SortSource distinctSources first", firstPlan, "vault_list_source", false)
+	nextPlan := explainListPlan(t, ctx, db, distinctSourceNextSQL, "idx-a")
+	assertListPlan(t, isPG, "SortSource distinctSources next", nextPlan, "vault_list_source", true)
+	for _, desc := range []bool{false, true} {
+		for _, afterKey := range []Key{"", "deadbeef00000000000000000000000000000000"} {
+			query, args := buildSourceBucketQuery("idx-a", afterKey, ListQuery{
+				Sort:  SortSource,
 				Desc:  desc,
 				Limit: 50,
-			})
-			if err != nil {
-				t.Fatalf("buildListPageQuery(%s, %v): %v", tc.sort, desc, err)
-			}
-			rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
-			if err != nil {
-				t.Fatalf("EXPLAIN(%s, %v): %v", tc.sort, desc, err)
-			}
-			var details []string
-			for rows.Next() {
-				var id, parent, notused int
-				var detail string
-				if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-					t.Fatal(err)
+			}, 51)
+			plan := explainListPlan(t, ctx, db, query, args...)
+			label := fmt.Sprintf("sort=source desc=%v afterKey=%v", desc, afterKey != "")
+			assertListPlan(t, isPG, label, plan, "vault_list_source", true)
+		}
+	}
+
+	// Filtered lastUsed sorts (kind, health, kind+health) must use composite indexes without temp sort.
+	okHealth := HealthOK
+	filteredCases := []struct {
+		name   string
+		kind   Kind
+		health *Health
+		index  string
+	}{
+		{"kind+lastUsed", KindUsenet, nil, "vault_list_kind_last_used"},
+		{"health+lastUsed", "", &okHealth, "vault_list_health_last_used"},
+		{"kind+health+lastUsed", KindUsenet, &okHealth, "vault_list_kind_health_last_used"},
+	}
+	for _, fc := range filteredCases {
+		for _, desc := range []bool{true, false} {
+			for _, withCursor := range []bool{false, true} {
+				cur := ""
+				if withCursor {
+					cur = sampleCursor(SortLastUsed, desc)
 				}
-				details = append(details, detail)
-			}
-			rows.Close()
-			plan := strings.Join(details, " | ")
-			if strings.Contains(plan, "TEMP B-TREE") {
-				t.Fatalf("sort=%s desc=%v used temp sort: %s", tc.sort, desc, plan)
-			}
-			if !strings.Contains(plan, tc.index) {
-				t.Fatalf("sort=%s desc=%v did not use index %s: %s", tc.sort, desc, tc.index, plan)
+				query, args, _, _, err := lib.buildListPageQuery(ListQuery{
+					Kind:   fc.kind,
+					Health: fc.health,
+					Sort:   SortLastUsed,
+					Desc:   desc,
+					Limit:  50,
+					Cursor: cur,
+				})
+				if err != nil {
+					t.Fatalf("buildListPageQuery(%s, desc=%v, cursor=%v): %v", fc.name, desc, withCursor, err)
+				}
+				plan := explainListPlan(t, ctx, db, query, args...)
+				label := fmt.Sprintf("%s desc=%v cursor=%v", fc.name, desc, withCursor)
+				assertListPlan(t, isPG, label, plan, fc.index, true)
 			}
 		}
 	}

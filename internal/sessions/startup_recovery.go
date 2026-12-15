@@ -224,6 +224,36 @@ func (b *Broker) startupAdmission(ctx context.Context) func(*core.PlaySession, *
 	}
 }
 
+// narrowsStartedDelivery reports whether the next request rules out the
+// delivery the previous attempt was given. A request that is narrower on paper
+// but still admits that delivery is not a retry: Plex clients follow a
+// direct-stream decision with a start request that drops direct play, and a
+// shared bitrate cap moves between two calls of one start.
+func narrowsStartedDelivery(prev, next core.DecideOptions, d core.Decision, info core.MediaInfo) bool {
+	copied := d.Kind == core.DecisionDirectPlay || d.VideoCopy
+	if prev.DirectPlay && !next.DirectPlay && d.Kind == core.DecisionDirectPlay {
+		return true
+	}
+	if prev.DirectStream && !next.DirectStream && d.Kind != core.DecisionDirectPlay && d.VideoCopy {
+		return true
+	}
+	if next.MaxHeight > 0 && (prev.MaxHeight == 0 || next.MaxHeight < prev.MaxHeight) {
+		if _, height := startupVideo(info, d); height > next.MaxHeight {
+			return true
+		}
+	}
+	if next.MaxBitrateKbps > 0 && prev.MaxBitrateKbps > next.MaxBitrateKbps {
+		delivered := d.BitrateKbps
+		if copied {
+			delivered = info.BitrateKbps
+		}
+		if delivered > next.MaxBitrateKbps {
+			return true
+		}
+	}
+	return false
+}
+
 // Some clients ask for the next delivery mode before stopping the first
 // binding. Match the old attempt under the owner gate and treat a narrower
 // delivery request as retry evidence even if its failed-stop is still in flight.
@@ -242,10 +272,7 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 			(s.playID != ps.ID && (s.sourceETag == "" || s.sourceETag != revision)) {
 			continue
 		}
-		opts := req.Intent.Options
-		if !(s.opts.DirectPlay && !opts.DirectPlay || s.opts.DirectStream && !opts.DirectStream ||
-			opts.MaxHeight > 0 && (s.opts.MaxHeight == 0 || opts.MaxHeight < s.opts.MaxHeight) ||
-			opts.MaxBitrateKbps > 0 && s.opts.MaxBitrateKbps > opts.MaxBitrateKbps) {
+		if !narrowsStartedDelivery(s.opts, req.Intent.Options, s.decision, ps.Info) {
 			continue
 		}
 		if previous != nil {

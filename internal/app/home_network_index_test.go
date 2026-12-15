@@ -34,7 +34,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation'),(?,'ANIMATION'),(?,'Animation')", other, other, harbor)
 	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Unreferenced')", harbor)
 	const groups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"  Underwater  "}]}]`
-	const tabs = `[{"key":"spoken","filters":{"rules":[{"field":"language","op":"is","value":"fr"}]}}]`
+	const tabs = `[{"key":"spoken","filters":{"rules":[{"field":"language","op":"is","value":"fr"}]}},{"key":"popular","filters":{"rules":[{"field":"votes","op":"gte","value":1000000}]}}]`
 	exec(`INSERT INTO libraries(id,key,name,source,media_type,rules,tabs,visibility_default,created_at,updated_at)
 	 VALUES(1234,'fixture','Fixture','custom','show',?,?,'hide',1,1)`, groups, tabs)
 	count := func(query string, want int, args ...any) {
@@ -87,6 +87,28 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	draft := rule("keyword", "is", `"unreferenced"`)
 	check(draft, "Harbor TV", "harbor tv", harbor)
 	check(draft, "Summit Channel", "summit channel", 0)
+	compound := func(field, op, value string) core.Filter {
+		filter := rule("keyword", "is", `"unreferenced"`)
+		filter.ExtraRules[0].Rules = append(filter.ExtraRules[0].Rules, core.CollectionRule{Field: field, Op: op, Value: []byte(value)})
+		return filter
+	}
+	draftRange := compound("rating", "between", "[9.605,9.635]")
+	draftVotes := compound("votes", "gte", "1000000")
+	draftVotes.Genres = []string{"Animation"}
+	draftLanguage := compound("language", "in", `["zz"]`)
+	draftLanguage.Genres = []string{"Animation"}
+	for _, filter := range []core.Filter{draftRange, draftVotes, draftLanguage} {
+		check(filter, "Harbor TV", "harbor tv", 0)
+		check(filter, "Harbor TV", "harbor tv", 0)
+	}
+	exec("UPDATE catalog_titles SET rating=9.62,vote_count=1000000,language='zz' WHERE key=?", harbor)
+	for _, filter := range []core.Filter{draftRange, draftVotes, draftLanguage} {
+		check(filter, "Harbor TV", "harbor tv", harbor)
+	}
+	exec("UPDATE catalog_titles SET rating=5,vote_count=0,language='en' WHERE key=?", harbor)
+	for _, filter := range []core.Filter{draftRange, draftVotes, draftLanguage} {
+		check(filter, "Harbor TV", "harbor tv", 0)
+	}
 	exec("UPDATE catalog_titles SET released_ts=4102444800 WHERE key=?", harbor)
 	check(draft, "Harbor TV", "harbor tv", 0)
 	exec("UPDATE catalog_titles SET released_ts=100 WHERE key=?", harbor)

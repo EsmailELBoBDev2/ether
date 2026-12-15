@@ -144,8 +144,23 @@ func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) 
 		switch c.op {
 		case "is", "gte", "lte", "between", "known", "unknown":
 			where, args := c.sql(dialect)
-			if c.op == "unknown" {
+			switch c.op {
+			case "unknown":
 				where = "t.rating<=0"
+			case "between":
+				// Keep a single lower bound so SQLite seeks to the actual
+				// range, instead of starting at the generic known-score floor.
+				if c.nums[0] > 0 {
+					where = "t.rating BETWEEN ? AND ?"
+				} else {
+					where, args = "t.rating>0 AND t.rating<=?", args[1:]
+				}
+			case "gte":
+				if c.nums[0] > 0 {
+					where = "t.rating>=?"
+				} else {
+					where, args = "t.rating>0", nil
+				}
 			}
 			return NetworkFacetSeek{Where: "1=1", Score: strings.ReplaceAll(where, "t.rating", "r.rating"), ScoreArgs: args}, true
 		}

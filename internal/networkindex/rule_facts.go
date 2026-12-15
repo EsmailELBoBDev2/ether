@@ -54,6 +54,12 @@ func ruleFactTriggers(d store.Dialect) string {
 	const clearField = "DELETE FROM network_index_rule_facts WHERE field=OLD.field;"
 	const watched = "EXISTS (SELECT 1 FROM network_index_rule_fields)"
 	addField := insertRuleFacts(ruleFacts, ruleFactMembers, "w.field=NEW.field")
+	changed := sqliteBumpChangedPresence
+	watchChanged := bumpPresenceEpoch + ";"
+	if d == store.Postgres {
+		changed = pgBumpChangedPresence
+		watchChanged = "PERFORM network_presence_changed();"
+	}
 	var sql strings.Builder
 	row := func(name, events, table, when, body string) {
 		if d == store.SQLite {
@@ -69,8 +75,8 @@ func ruleFactTriggers(d store.Dialect) string {
 		sql.WriteString(postgresTriggerFunction(name, body) + "CREATE OR REPLACE TRIGGER " + name + " AFTER " + events + " ON " + table +
 			" FOR EACH ROW EXECUTE FUNCTION " + name + "();")
 	}
-	row("network_rule_fact_watch_insert", "INSERT", "network_index_rule_fields", "", addField)
-	row("network_rule_fact_watch_delete", "DELETE", "network_index_rule_fields", "", clearField)
+	row("network_rule_fact_watch_insert", "INSERT", "network_index_rule_fields", "", addField+watchChanged)
+	row("network_rule_fact_watch_delete", "DELETE", "network_index_rule_fields", "", clearField+watchChanged)
 	if d == store.SQLite {
 		row("network_rule_fact_member_insert", "INSERT", "network_index_members", watched,
 			insertRuleFacts(ruleFacts, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank) m", "1=1"))
@@ -94,10 +100,10 @@ func ruleFactTriggers(d store.Dialect) string {
 		name := "network_rule_fact_" + fact.field
 		when := "EXISTS (SELECT 1 FROM network_index_rule_fields WHERE field='" + fact.field + "')"
 		clear := func(key string) string {
-			return "DELETE FROM network_index_rule_facts WHERE field='" + fact.field + "' AND key=" + key + ";"
+			return "DELETE FROM network_index_rule_facts WHERE field='" + fact.field + "' AND key=" + key + ";" + changed
 		}
 		add := func(key string) string {
-			return insertRuleFacts([]ruleFact{fact}, ruleFactMembers, "m.key="+key)
+			return insertRuleFacts([]ruleFact{fact}, ruleFactMembers, "m.key="+key) + changed
 		}
 		change := "OLD." + fact.column + different + "NEW." + fact.column
 		if fact.table == "catalog_titles" {

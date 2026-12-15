@@ -30,7 +30,7 @@ func (p networkReadPlan) keywordCandidates(alias, name string, seek libraryfilte
 		" present AS MATERIALIZED (SELECT w.keyword FROM words w WHERE EXISTS" +
 		" (SELECT 1 FROM network_index_keyword_links k WHERE k.keyword=w.keyword LIMIT 1 OFFSET 0))"
 	saved := "EXISTS (SELECT 1 FROM network_index_keywords k WHERE k.keyword=w.keyword)"
-	useSavedScore := seek.Score != "" && !seek.Genre && !seek.Year
+	useSavedScore := seek.Score != "" && !seek.Genre && !seek.Year && seek.FactField == ""
 	query += ", buckets AS MATERIALIZED (SELECT " + scope +
 		" FROM present w CROSS JOIN network_index_counts b WHERE " + dims + " AND b.titles>0"
 	args = append(args, dimsArgs...)
@@ -46,7 +46,7 @@ func (p networkReadPlan) keywordCandidates(alias, name string, seek libraryfilte
 	}
 	query += ")"
 	plain, plainArgs := p.keywordBucketLinks("buckets", "network_index_keyword_links", "", libraryfilter.NetworkFacetSeek{})
-	if seek.Genre || seek.Year || seek.Score != "" {
+	if seek.Genre || seek.Year || seek.Score != "" || seek.FactField != "" {
 		plain, plainArgs = p.keywordFacetIntersection(seek)
 	}
 	if !useSavedScore {
@@ -59,81 +59,131 @@ func (p networkReadPlan) keywordCandidates(alias, name string, seek libraryfilte
 	return query + " " + plain + " UNION ALL " + score, append(append(args, plainArgs...), scoreArgs...)
 }
 
-// For a compound selector, compare small indexed prefixes without counting a
-// dense bucket. A completed prefix gives the exact size of its side. When
-// both hit the sample size, start with the structured facet. The selected
-// join is unrestricted and the caller still applies the entire viewer policy.
+const networkRuleFactNumericIndex = "sqlite_autoindex_network_index_rule_facts_1"
+
+type networkIntersectionSide struct {
+	name, from, match, point string
+	args, pointArgs          []any
+}
+
+// Sample each indexed side separately. Sampling a filtered intersection
+// could itself walk a dense set to find out that it has no matches.
 func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFacetSeek) (string, []any) {
 	const sample = "32"
-	const keywordTable = "network_index_keyword_links k"
 	const members = "network_index_members m"
-	keywordMatch := "k.keyword=b.keyword AND " + strings.ReplaceAll(networkBucketMatch, "m.", "k.")
+	const keywordTable = "network_index_keyword_links"
+	const keywordPoint = "EXISTS (SELECT 1 FROM " + keywordTable + " k" +
+		" WHERE k.keyword=b.keyword AND k.scope=b.scope AND k.studio=b.studio AND k.eligible=b.eligible" +
+		" AND k.rating_rank=b.rating_rank AND k.released_ts=m.released_ts AND k.key=m.key LIMIT 1 OFFSET 0)"
 	memberMatch := networkBucketMatch
 	var releaseArgs []any
 	if p.browsable && !p.ignoreRelease {
-		keywordMatch += " AND k.released_ts<=?"
 		memberMatch += " AND m.released_ts<=?"
-		releaseArgs = append(releaseArgs, p.now)
+		releaseArgs = []any{p.now}
 	}
 
-	var point string
-	var pointArgs []any
-	facetFrom, facetMatch := members, memberMatch
-	facetArgs := slices.Clone(releaseArgs)
+	var sides []networkIntersectionSide
+	var ctes []string
+	var args []any
+	buckets := "buckets"
+	if seek.FactField != "" {
+		const facts = "network_index_rule_facts v"
+		index := networkRuleFactNumericIndex
+		if seek.FactText {
+			index = "network_index_rule_facts_text"
+		}
+		factMatch := "v.field=? AND " + strings.ReplaceAll(networkBucketMatch, "m.", "v.") +
+			" AND (" + strings.ReplaceAll(seek.FactWhere, "m.", "v.") + ")"
+		factArgs := append([]any{seek.FactField}, seek.FactArgs...)
+		sides = append(sides, networkIntersectionSide{
+			name: "fact", from: facts + p.indexedBy(index) + " CROSS JOIN " + members,
+			match: "b.fact_saved AND " + factMatch + " AND m.key=v.key AND " + memberMatch,
+			args:  append(slices.Clone(factArgs), releaseArgs...),
+			point: "(NOT b.fact_saved OR EXISTS (SELECT 1 FROM " + facts +
+				" WHERE v.key=m.key AND " + factMatch + " LIMIT 1 OFFSET 0))",
+			pointArgs: factArgs,
+		})
+		ctes = append(ctes, "fact_buckets AS MATERIALIZED (SELECT b.*, EXISTS"+
+			" (SELECT 1 FROM network_index_rule_fields WHERE field=?) AS fact_saved FROM buckets b)")
+		args = append(args, seek.FactField)
+		buckets = "fact_buckets"
+	}
 	if seek.Score != "" {
 		score := strings.ReplaceAll(seek.Score, "r.rating", "m.score")
-		facetFrom += p.indexedBy("network_index_score")
-		facetMatch += " AND (" + score + ")"
-		facetArgs = append(facetArgs, seek.ScoreArgs...)
-		point = " AND EXISTS (SELECT 1 FROM " + members + " WHERE m.key=k.key AND " + networkBucketMatch +
-			" AND (" + score + ") LIMIT 1 OFFSET 0)"
-		pointArgs = append(pointArgs, seek.ScoreArgs...)
+		pointScore := strings.ReplaceAll(score, "m.", "s.")
+		sides = append(sides, networkIntersectionSide{
+			name: "score", from: members + p.indexedBy("network_index_score"),
+			match: memberMatch + " AND (" + score + ")",
+			args:  append(slices.Clone(releaseArgs), seek.ScoreArgs...),
+			point: "EXISTS (SELECT 1 FROM network_index_members s WHERE s.key=m.key AND " +
+				strings.ReplaceAll(networkBucketMatch, "m.", "s.") + " AND (" + pointScore + ") LIMIT 1 OFFSET 0)",
+			pointArgs: seek.ScoreArgs,
+		})
 	}
 	if seek.Genre || seek.Year {
-		const facetTable = "network_index_facets f"
-		facetCondition := "f.scope=b.scope AND f.studio=b.studio AND f.rating_rank=b.rating_rank AND (" + seek.Where + ")"
+		const facets = "network_index_facets f"
+		facetMatch := "f.scope=b.scope AND f.studio=b.studio AND f.rating_rank=b.rating_rank AND (" + seek.Where + ")"
 		if !seek.Genre {
-			facetCondition += " AND f.genre=''"
+			facetMatch += " AND f.genre=''"
 		}
-		point += " AND EXISTS (SELECT 1 FROM " + facetTable + " WHERE f.key=k.key AND " + facetCondition + " LIMIT 1 OFFSET 0)"
-		pointArgs = append(pointArgs, seek.Args...)
-		if seek.Score == "" {
-			index := "network_index_facets_rating"
-			if seek.Year {
-				index = "network_index_facets_year"
-			}
-			facetFrom = facetTable + p.indexedBy(index) + " CROSS JOIN " + members
-			facetMatch += " AND m.key=f.key AND " + facetCondition
-		} else {
-			facetMatch += " AND EXISTS (SELECT 1 FROM " + facetTable + " WHERE f.key=m.key AND " + facetCondition + " LIMIT 1 OFFSET 0)"
+		index := "network_index_facets_rating"
+		if seek.Year {
+			index = "network_index_facets_year"
 		}
-		facetArgs = append(facetArgs, seek.Args...)
+		sides = append(sides, networkIntersectionSide{
+			name: "facet", from: facets + p.indexedBy(index) + " CROSS JOIN " + members,
+			match:     facetMatch + " AND m.key=f.key AND " + memberMatch,
+			args:      append(slices.Clone(seek.Args), releaseArgs...),
+			point:     "EXISTS (SELECT 1 FROM " + facets + " WHERE f.key=m.key AND " + facetMatch + " LIMIT 1 OFFSET 0)",
+			pointArgs: seek.Args,
+		})
 	}
+	sides = append(sides, networkIntersectionSide{
+		name: "keyword", from: keywordTable + " m", match: memberMatch + " AND m.keyword=b.keyword",
+		args: releaseArgs, point: keywordPoint,
+	})
 
-	query := "WITH keyword_sizes AS MATERIALIZED (SELECT b.*, (SELECT COUNT(*) FROM (SELECT 1 FROM " + keywordTable +
-		" WHERE " + keywordMatch + " LIMIT " + sample + ") k) AS keyword_size FROM buckets b)," +
-		" facet_sizes AS MATERIALIZED (SELECT b.*, (SELECT COUNT(*) FROM (SELECT 1 FROM " + facetFrom +
-		" WHERE " + facetMatch + " LIMIT " + sample + ") f) AS facet_size FROM keyword_sizes b WHERE b.keyword_size>0)," +
-		" by_keyword AS MATERIALIZED (SELECT * FROM facet_sizes WHERE keyword_size<facet_size)," +
-		" by_facet AS MATERIALIZED (SELECT * FROM facet_sizes WHERE facet_size>0 AND facet_size<=keyword_size) "
-	fromKeyword := keywordTable + " WHERE " + keywordMatch + point
-	// A facet candidate supplies the exact release date as well as the key.
-	// Together with the bucket and term, that is the link table's primary key.
-	fromFacet := facetFrom + " WHERE " + facetMatch + " AND EXISTS (SELECT 1 FROM " +
-		keywordTable + " WHERE k.keyword=b.keyword AND k.scope=b.scope AND k.studio=b.studio AND k.eligible=b.eligible" +
-		" AND k.rating_rank=b.rating_rank AND k.released_ts=m.released_ts AND k.key=m.key LIMIT 1 OFFSET 0)"
-	if p.dialect == store.Postgres {
-		query += "SELECT k.key FROM by_keyword b CROSS JOIN LATERAL (SELECT k.key FROM " + fromKeyword + " OFFSET 0) k" +
-			" UNION ALL SELECT f.key FROM by_facet b CROSS JOIN LATERAL (SELECT m.key FROM " + fromFacet + " OFFSET 0) f"
-	} else {
-		// CROSS JOIN fixes each SQLite driver without pinning the keyed
-		// membership probes to a facet-range index.
-		query += "SELECT k.key FROM by_keyword b CROSS JOIN " + fromKeyword +
-			" UNION ALL SELECT m.key FROM by_facet b CROSS JOIN " + fromFacet
+	var sizes []string
+	for _, side := range sides {
+		size := "(SELECT COUNT(*) FROM (SELECT 1 FROM " + side.from + " WHERE " + side.match + " LIMIT " + sample + ") sample)"
+		if side.name == "fact" {
+			// An unsaved fact has no projection. Let the remaining indexes
+			// drive and leave this condition for the full browse predicate.
+			size = "CASE WHEN b.fact_saved THEN " + size + " ELSE " + sample + "+1 END"
+		}
+		sizes = append(sizes, size+" AS "+side.name+"_size")
+		args = append(args, side.args...)
 	}
-	args := append(slices.Clone(releaseArgs), facetArgs...)
-	args = append(append(append(args, releaseArgs...), pointArgs...), facetArgs...)
-	return "SELECT q.key FROM (" + query + ") q", args
+	ctes = append(ctes, "sizes AS MATERIALIZED (SELECT b.*,"+strings.Join(sizes, ",")+" FROM "+buckets+" b)")
+
+	var paths []string
+	for i, side := range sides {
+		size := side.name + "_size"
+		guards := []string{size + ">0"}
+		match := side.match
+		args = append(args, side.args...)
+		for j, other := range sides {
+			if i == j {
+				continue
+			}
+			op := "<="
+			if j < i {
+				op = "<"
+			}
+			guards = append(guards, size+op+other.name+"_size")
+			match += " AND " + other.point
+			args = append(args, other.pointArgs...)
+		}
+		driver := "by_" + side.name
+		ctes = append(ctes, driver+" AS MATERIALIZED (SELECT * FROM sizes WHERE "+strings.Join(guards, " AND ")+")")
+		if p.dialect == store.Postgres {
+			paths = append(paths, "SELECT hit.key FROM "+driver+" b CROSS JOIN LATERAL (SELECT m.key FROM "+
+				side.from+" WHERE "+match+" OFFSET 0) hit")
+		} else {
+			paths = append(paths, "SELECT m.key FROM "+driver+" b CROSS JOIN "+side.from+" WHERE "+match)
+		}
+	}
+	return "SELECT q.key FROM (WITH " + strings.Join(ctes, ",") + " " + strings.Join(paths, " UNION ALL ") + ") q", args
 }
 
 func (p networkReadPlan) keywordBucketLinks(buckets, table, index string, seek libraryfilter.NetworkFacetSeek) (string, []any) {

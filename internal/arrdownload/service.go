@@ -61,9 +61,10 @@ type Source interface {
 }
 
 type Prepared struct {
-	ID, Name    string
-	Release     core.Release
-	ReleaseHold func() // optional vault hold, released after publication or failure
+	ID, Name          string
+	Release           core.Release
+	ReleaseHold       func()   // optional vault hold, released after publication or failure
+	SparseUsenetFiles []string // dropped file names from this submission, before vault deduplication
 }
 
 type Service struct {
@@ -272,6 +273,9 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 	job, err := s.addLocked(ctx, c, g, root, job, prepared, prepareErr)
 	if err != nil {
 		if g.Protocol == core.ProtocolUsenet && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			statusCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			s.noteGrab(statusCtx, c.ID, errUsenetImportTimeout.Error())
 			return job, errUsenetImportTimeout
 		}
 		return job, err

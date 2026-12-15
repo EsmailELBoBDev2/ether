@@ -47,6 +47,9 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 		submitted, data = resolved, fetched
 	}
 	doc, err := nzb.Parse(data)
+	if errors.Is(err, nzb.ErrTooManyMissingPieces) {
+		return arrdownload.Prepared{}, nzb.ErrTooManyMissingPieces
+	}
 	if err != nil {
 		return arrdownload.Prepared{}, errors.New("The submitted NZB is invalid")
 	}
@@ -77,7 +80,7 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 	stored.Name, stored.Info = rel.Name, rel.Info
 	stored.TitleIDs, stored.TitleIDsEchoed, stored.Private = rel.TitleIDs, rel.TitleIDsEchoed, entry.Private || rel.Private
 	rel = stored
-	return arrdownload.Prepared{ID: rel.ID, Name: name, Release: rel, ReleaseHold: releaseHold}, nil
+	return arrdownload.Prepared{ID: rel.ID, Name: name, Release: rel, ReleaseHold: releaseHold, SparseUsenetFiles: doc.SparseFiles}, nil
 }
 
 func (s arrDownloadSource) prepareTorrent(ctx context.Context, grab arrdownload.Grab) (arrdownload.Prepared, error) {
@@ -129,7 +132,7 @@ func (s arrDownloadSource) Resolve(ctx context.Context, _ string, grab arrdownlo
 	if grab.Release.Protocol == core.ProtocolTorrent {
 		return s.torrentFiles(ctx, grab.Release)
 	}
-	return s.usenetFiles(ctx, grab.Release)
+	return s.usenetFiles(ctx, grab.Release, grab.SparseUsenetFiles)
 }
 
 func (s arrDownloadSource) torrentFiles(ctx context.Context, rel core.Release) ([]arrdownload.File, error) {
@@ -192,7 +195,7 @@ func arrTarget(rel core.Release, file int, target *core.ReleaseTarget) core.Rele
 	return rel
 }
 
-func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([]arrdownload.File, error) {
+func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release, sparseFiles []string) ([]arrdownload.File, error) {
 	rec, err := s.app.vault.Get(ctx, vault.KeyOf(rel))
 	if err != nil || rec == nil {
 		return nil, errors.New("Ether could not read the NZB from its vault")
@@ -238,6 +241,14 @@ func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([
 				exact := arrTarget(rel, f.Index, target)
 				exact.ID += "-member-" + strconv.Itoa(member.Index)
 				out = append(out, arrdownload.File{Name: member.Path, Size: member.Size, Release: exact})
+			}
+		}
+	}
+	if len(out) == 0 {
+		for _, name := range sparseFiles {
+			info := nzb.Classify(name)
+			if arrVideo(name) || (info.Kind.IsArchive() && !arrBonus(name, info.SetName)) || (info.Kind == nzb.KindUnknown && nzb.IsObfuscated(name)) {
+				return nil, nzb.ErrTooManyMissingPieces
 			}
 		}
 	}

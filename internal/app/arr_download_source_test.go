@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/lane"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stream"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -198,5 +200,44 @@ func TestArrUsenetPackChecksFilesInParallel(t *testing.T) {
 	})
 	if err != nil || started.Load() != count {
 		t.Fatalf("checked %d of %d files: %v", started.Load(), count, err)
+	}
+}
+
+func TestArrUsenetReportsTooManyMissingPieces(t *testing.T) {
+	const sparse = `<file subject="Example.2024.mkv"><segments><segment bytes="32768" number="100">sparse@test</segment></segments></file>`
+	const parity = `<file subject="Example.2024.par2"><segments><segment bytes="128" number="1">parity@test</segment></segments></file>`
+	const video = `<file subject="Example.2024.1080p.mkv"><segments><segment bytes="32768" number="1">movie@test</segment></segments></file>`
+	for _, tc := range []struct {
+		name, extra string
+		wantFiles   int
+	}{
+		{name: "sparse only"},
+		{name: "parity survives", extra: parity},
+		{name: "playable video survives", extra: video, wantFiles: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := stream.New(arrTestArticles{}, nil, stream.Options{}, nil)
+			defer e.Close()
+			src := arrDownloadSource{app: &App{vault: v, engine: e}}
+			grab, err := src.Prepare(ctx, arrdownload.Grab{Protocol: core.ProtocolUsenet,
+				Name: "Example.2024.nzb", Data: []byte("<nzb>" + sparse + tc.extra + "</nzb>")})
+			var files []arrdownload.File
+			if err == nil {
+				defer grab.ReleaseHold()
+				files, err = src.Resolve(ctx, "radarr", grab)
+			}
+			if tc.wantFiles == 0 {
+				if !errors.Is(err, nzb.ErrTooManyMissingPieces) {
+					t.Fatalf("expected sparse-post refusal, got %v", err)
+				}
+			} else if err != nil || len(files) != tc.wantFiles {
+				t.Fatalf("playable files: %+v, %v", files, err)
+			}
+		})
 	}
 }

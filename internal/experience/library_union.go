@@ -2,10 +2,12 @@ package experience
 
 import (
 	"context"
+	"math"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
@@ -17,7 +19,7 @@ func recursiveRootTitleQuery(q frontend.ItemQuery) bool {
 
 // rootTitlePage handles explicit recursive Movie/Series requests. Their
 // catalogue results share one key space, even across local, Arr and TMDB
-// libraries. Keep the regular library readers for trees and plugin results.
+// libraries. Plugin keys have their own namespace and are merged separately.
 func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.ItemQuery) (core.Page, bool, error) {
 	if !recursiveRootTitleQuery(q) || s.d.BrowseTitleUnion == nil || s.d.PageExclusions == nil {
 		return core.Page{}, false, nil
@@ -38,6 +40,9 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	}
 
 	var filters []core.Filter
+	var pluginWindow []core.Title
+	var pluginKeys map[core.RatingKey]bool
+	_, window := paging.Bounds(math.MaxInt, q.Offset, q.Limit)
 	exclusions := make(map[core.MediaType]LibraryPageExclusions, len(q.Types))
 	availableInSQL := true
 	for _, lib := range libs {
@@ -52,13 +57,19 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			if (q.IndexedOnly && (q.CatalogueOnly || q.Filter.Group != nil)) || wantsCataloguePerson(q.Filter) {
 				continue
 			}
-			// A plugin can declare Movie/Series even when its root uses a
-			// different type. Probe its actual listing before using the union.
-			probe := q
-			probe.Offset, probe.Limit, probe.NoTotal = 0, 1, true
-			page, err := s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, probe))
-			if err != nil || len(page.Items) > 0 || page.Expanding {
-				return core.Page{}, false, err
+			if pluginKeys == nil {
+				pluginKeys = make(map[core.RatingKey]bool)
+			}
+			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
+			err := scanRootTitlePages(scoped, func(probe frontend.ItemQuery) (core.Page, error) {
+				return s.pluginLibraryItems(ctx, v, lib, probe)
+			}, func(items []core.Title) error {
+				var err error
+				pluginWindow, err = s.extendRootTitleWindow(ctx, q, pluginWindow, items, pluginKeys, window)
+				return err
+			})
+			if err != nil {
+				return core.Page{}, true, err
 			}
 			continue
 		}
@@ -100,19 +111,38 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	if q.Sort.IsLastViewed() {
 		bq.SortLastViewed, bq.SortViewerID = true, v.ID
 	}
+	if len(pluginKeys) > 0 {
+		bq.Offset, bq.Limit = 0, window
+	}
 	page, err := s.d.BrowseTitleUnion(ctx, bq, filters)
 	if err != nil {
 		return core.Page{}, true, err
 	}
-	if s.indexedPageHolds(ctx, v, page.Items, q, availableInSQL) {
-		return page, true, nil
+	if !s.indexedPageHolds(ctx, v, page.Items, q, availableInSQL) {
+		ok, err := s.rootTitlePageHolds(ctx, v, q, page.Items, filters, exclusions)
+		if err != nil || !ok {
+			return core.Page{}, ok, err
+		}
 	}
+	if len(pluginKeys) > 0 {
+		items, err := s.extendRootTitleWindow(ctx, q, pluginWindow, page.Items, nil, window)
+		if err != nil {
+			return core.Page{}, true, err
+		}
+		start, end := paging.Bounds(len(items), q.Offset, q.Limit)
+		page.Items = items[start:end]
+		page.Total += len(pluginKeys)
+	}
+	return page, true, nil
+}
+
+func (s *Service) rootTitlePageHolds(ctx context.Context, v *core.User, q frontend.ItemQuery, items []core.Title, filters []core.Filter, exclusions map[core.MediaType]LibraryPageExclusions) (bool, error) {
 	// An owned title can pass a library's policy even when discovery hides
 	// it globally. Validate it in a scope that actually admitted its key.
 	if s.d.MatchTitleKeys == nil {
-		return core.Page{}, false, nil
+		return false, nil
 	}
-	pending := slices.Clone(page.Items)
+	pending := slices.Clone(items)
 	for _, f := range filters {
 		if len(pending) == 0 {
 			break
@@ -129,7 +159,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		f.IncludeKeys = keys
 		matched, err := s.d.MatchTitleKeys(ctx, f)
 		if err != nil {
-			return core.Page{}, true, err
+			return false, err
 		}
 		scoped := core.WithLibraryVisibilityScope(ctx, f)
 		items := make([]core.Title, 0, len(matched))
@@ -142,5 +172,48 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			pending = slices.DeleteFunc(pending, func(title core.Title) bool { return matched[title.Key] })
 		}
 	}
-	return page, len(pending) == 0, nil
+	return len(pending) == 0, nil
+}
+
+// scanRootTitlePages is for separate key spaces and policies that cannot be
+// represented in the catalogue union. No more than one batch and the requested
+// output window need full title rows.
+func scanRootTitlePages(q frontend.ItemQuery, read func(frontend.ItemQuery) (core.Page, error), add func([]core.Title) error) error {
+	const batchSize = 500
+	q.Offset, q.Limit, q.After = 0, batchSize, 0
+	for {
+		page, err := read(q)
+		if err != nil {
+			return err
+		}
+		if err := add(page.Items); err != nil {
+			return err
+		}
+		q.Offset += len(page.Items)
+		if len(page.Items) == 0 || (page.TotalExact && q.Offset >= page.Total) {
+			return nil
+		}
+		q.SuppressExpand = true
+	}
+}
+
+func (s *Service) extendRootTitleWindow(ctx context.Context, q frontend.ItemQuery, window, items []core.Title, seen map[core.RatingKey]bool, limit int) ([]core.Title, error) {
+	for _, title := range items {
+		if !seen[title.Key] {
+			if seen != nil {
+				seen[title.Key] = true
+			}
+			window = append(window, title)
+		}
+	}
+	if q.Sort.IsLastViewed() || q.Sort == core.SortUpdated {
+		SortBrowseTimes(window, q)
+	} else if err := s.sortTitles(ctx, window, q); err != nil {
+		return nil, err
+	}
+	if len(window) > limit {
+		clear(window[limit:])
+		window = window[:limit]
+	}
+	return window, nil
 }

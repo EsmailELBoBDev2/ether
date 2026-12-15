@@ -2425,37 +2425,16 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			}
 			return err
 		}
-		const batchSize = 500
-		probe := query
-		probe.Limit, probe.After = batchSize, 0
 		// These catalogue requests name only library roots. Disable
 		// recursion so the policy fallback keeps just its requested batch.
-		probe.Recursive = plugin
-		for {
-			page, err := s.LibraryItems(ctx, v, device, view, probe)
-			if err != nil {
-				return err
-			}
-			for _, title := range page.Items {
-				if !seen[title.Key] {
-					seen[title.Key] = true
-					all = append(all, title)
-				}
-			}
-			if byTime {
-				SortBrowseTimes(all, q)
-			} else if err := s.sortTitles(ctx, all, q); err != nil {
-				return err
-			}
-			if len(all) > inner.Limit {
-				clear(all[inner.Limit:])
-				all = all[:inner.Limit]
-			}
-			probe.Offset += len(page.Items)
-			if len(page.Items) == 0 || (page.TotalExact && probe.Offset >= page.Total) {
-				return nil
-			}
-		}
+		query.Recursive = plugin
+		return scanRootTitlePages(query, func(probe frontend.ItemQuery) (core.Page, error) {
+			return s.LibraryItems(ctx, v, device, view, probe)
+		}, func(items []core.Title) error {
+			var err error
+			all, err = s.extendRootTitleWindow(ctx, q, all, items, seen, inner.Limit)
+			return err
+		})
 	}
 
 	if s.d.PluginLibraries != nil {

@@ -52,9 +52,13 @@ func (c *Catalog) lineupBoundaries(now time.Time, availability config.Availabili
 	mode := availability.ModeFor("movie")
 	if mode == config.ModeDigital || c.config().ReleaseMode == config.ModeDigital {
 		seek(home, homeOffset)
-		fallback := `SELECT MIN(t.released_ts) FROM catalog_titles t
+		// Seek upcoming fallback candidates in release order. Keep the
+		// home check correlated so PostgreSQL probes the key for each
+		// candidate instead of hashing the full home-release mirror.
+		fallback := `SELECT t.released_ts FROM catalog_titles t
 			WHERE t.type='movie' AND t.adult=0 AND t.release_known=1 AND t.released_ts>?
-			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0)`
+			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)
+			ORDER BY t.released_ts LIMIT 1`
 		seek(fallback, homeReleaseAge+time.Second)
 	}
 	if c.config().ReleaseMode == config.ModeDigital && c.config().HomeReleaseOffsetDays != availability.HomeReleaseOffsetDays {

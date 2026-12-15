@@ -729,6 +729,30 @@ func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (cor
 	return core.MediaInfo{}, false
 }
 
+// cachedReleaseProbeForPayload returns durable container facts for an opened
+// release+payload using only content-verified keys (NZB message-ID hashes,
+// vault keys, and torrent info-hashes, scoped to the selected file/episode).
+func (m *Manager) cachedReleaseProbeForPayload(ctx context.Context, rel core.Release, rawPayload []byte) (core.MediaInfo, bool) {
+	if m == nil {
+		return core.MediaInfo{}, false
+	}
+	keys := strongReleaseContentKeys(rel, rawPayload, m.deps.ContentIDOf)
+	if len(keys) == 0 {
+		return core.MediaInfo{}, false
+	}
+	if info, ok := m.cachedProbeByKeys(ctx, keys); ok {
+		return info, true
+	}
+	if ts, ok := m.deps.Vault.(vault.TrackStore); ok {
+		if vk, season, episode := vaultTrackTarget(rel, rawPayload, m.deps.ContentIDOf); vk != "" {
+			if info, hit, err := ts.Tracks(ctx, vk, season, episode); err == nil && hit {
+				return core.CloneMediaInfo(info), true
+			}
+		}
+	}
+	return core.MediaInfo{}, false
+}
+
 // strongReleaseContentKeys returns content-verified probe/index keys (exact
 // NZB message-ID hashes, vault keys, and torrent info-hashes, scoped to the
 // selected file/episode). Heuristic pre-fetch keys, bare release IDs, and

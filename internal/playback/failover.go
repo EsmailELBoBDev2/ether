@@ -2015,6 +2015,20 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 	}
+	if info == nil && !s.isKind() && fileRetry == 0 {
+		if relInfo, ok := m.cachedReleaseProbeForPayload(ctx, res.Release, res.NZB); ok {
+			if clean, valid := validCachedPlaybackProbe(relInfo, src.Size(), s.caps.Protocol); valid {
+				facts = &probeCache{
+					releaseID:    res.Release.ID,
+					info:         clean,
+					needsAugment: true,
+				}
+				copy := facts.info
+				info = &copy
+				prober = "release-cache"
+			}
+		}
+	}
 	if info == nil {
 		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}

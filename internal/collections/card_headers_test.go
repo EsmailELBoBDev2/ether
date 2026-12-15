@@ -7,7 +7,68 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 )
+
+func TestCollectionHeadersRespectGrantedLibraryRules(t *testing.T) {
+	lib := core.Library{
+		ID: 1001, Source: core.LibraryCatalog, MediaType: core.TypeMovie,
+		Rules: []core.LibraryExclusion{{
+			Name: "Hide horror", Action: "hide", MediaType: "movie", Match: "all",
+			Rules: []core.CollectionRule{rl("genre", "is", "Horror")},
+		}},
+	}
+	filter := experience.NewCollectionCardFilter(
+		func(context.Context) []core.Library { return []core.Library{lib} },
+		func(context.Context, *core.User, core.MediaType) experience.LibraryPageExclusions {
+			return experience.LibraryPageExclusions{}
+		},
+	)
+	e := newEnv(t, withOpts(collections.WithCollectionCardFilter(filter)))
+	keys := make([]core.RatingKey, 0, 2)
+	for _, genre := range []string{"Family", "Horror"} {
+		sp := spec(genre+" movies", "movie", catalogSource(), rl("genre", "is", genre))
+		sp.LocalOnly = true
+		saved, err := e.svc.CreateSpecDeferred(e.ctx, sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := core.ParseRatingKey(saved.RatingKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	family, horror := keys[0], keys[1]
+	for _, tc := range []struct {
+		name       string
+		viewer     *core.User
+		wantHorror bool
+	}{
+		{name: "single grant", viewer: &core.User{ID: 2, AllowedLibraries: []core.LibraryID{lib.ID}}},
+		{name: "unrestricted viewer", viewer: &core.User{ID: 3}, wantHorror: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cards, err := e.svc.CollectionCardHeaders(e.ctx, tc.viewer, keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads, err := e.svc.CollectionReadHeaders(e.ctx, tc.viewer, keys, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cards[family] == nil || reads[family] == nil || reads[family].ChildCount < 1 {
+				t.Fatal("missing Family card or exact-count header")
+			}
+			if got := cards[horror] != nil; got != tc.wantHorror {
+				t.Errorf("Horror card present = %v, want %v", got, tc.wantHorror)
+			}
+			if got := reads[horror] != nil; got != tc.wantHorror {
+				t.Errorf("Horror exact-count header present = %v, want %v", got, tc.wantHorror)
+			}
+		})
+	}
+}
 
 func TestCollectionCardProbesLiveFacetWithoutMaterializingMembers(t *testing.T) {
 	e := newEnv(t, withOpts(collections.WithCollectionCardFilter(func(_ context.Context, u *core.User, typ core.MediaType) (core.Filter, bool, error) {

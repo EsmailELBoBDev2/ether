@@ -265,7 +265,11 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows []HomeWindow) st
 		hash.Write(make([]byte, 8))
 	}
 	if input.availability.PreferVerified {
-		writeKeys(s.verifiedKeysSnapshot(ctx, input.now, input.policy))
+		// Prioritize only consults membership in this set. Verification can
+		// reorder its candidates without changing any prioritized row.
+		keys := s.verifiedKeysSnapshot(ctx, input.now, input.policy)
+		slices.Sort(keys)
+		writeKeys(keys)
 	}
 	if input.availability.NewlyAvailable {
 		for _, window := range windows {

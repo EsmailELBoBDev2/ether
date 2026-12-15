@@ -126,6 +126,12 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 			}
 		}
 	}
+	if revision == "" && hc.section != 0 {
+		if fresh := s.getHost().PageFreshness; fresh != nil {
+			f := fresh()
+			viewerRevision += fmt.Sprintf("|%d|%d", f.Catalog, f.Availability)
+		}
+	}
 	now := s.now()
 	if gen, cut, ok := s.liveShelfCut(ctx, identity, viewerRevision, now); ok {
 		responseexpiry.Note(ctx, cut.until)

@@ -142,8 +142,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	key := s.homeKey(route, r, pr)
-	hard, soft := s.homeStamps(pr, rev)
-	hard.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
+	hard, soft := s.homeStamps(pr, rev, route)
 	c := s.homeCache()
 	now := time.Now()
 	c.mu.Lock()
@@ -374,18 +373,19 @@ func (s *Server) sectionRecommendationRevision(route string, viewerID int64) uin
 }
 
 type homeStamp struct {
-	authorization   string
-	recommendations uint64
-	kindSync        uint64
+	authorization    string
+	recommendations  uint64
+	sectionCatalogue uint64
+	kindSync         uint64
 }
 
 func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
-	return s.authorization == other.authorization && s.recommendations == other.recommendations && (!pluginItems || s.kindSync == other.kindSync)
+	return s.authorization == other.authorization && s.recommendations == other.recommendations && s.sectionCatalogue == other.sectionCatalogue && (!pluginItems || s.kindSync == other.kindSync)
 }
 
 // homeStamps returns the hard stamp (a mismatch rebuilds on the request)
 // and the soft one (a mismatch refreshes behind the response).
-func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision) (homeStamp, string) {
+func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
 	userJSON, _ := json.Marshal(pr.User)
 	var layout, config, catalog, libs, kindSync, availability uint64
@@ -402,7 +402,13 @@ func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision) (homeStamp, 
 	}
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
-	return homeStamp{authorization: hard, kindSync: kindSync}, soft
+	stamp := homeStamp{authorization: hard, kindSync: kindSync}
+	if strings.HasPrefix(route, "hubs/sections/") {
+		// Section hub flags and cut sizes depend on the current catalogue.
+		stamp.sectionCatalogue = catalog
+		stamp.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
+	}
+	return stamp, soft
 }
 
 // detachedTemplate keeps what a background rebuild needs from a request:
@@ -524,8 +530,7 @@ func (s *Server) refreshHome(key string) {
 	if !ok || err != nil {
 		return
 	}
-	hard, soft := s.homeStamps(pr, rev)
-	hard.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
+	hard, soft := s.homeStamps(pr, rev, route)
 	if strings.HasPrefix(route, "hubs/sections/") && !recorded.matches(hard, e.pluginItems) {
 		// The next request can build under the current model and layout.
 		return

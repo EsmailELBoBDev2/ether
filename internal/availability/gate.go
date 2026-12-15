@@ -61,10 +61,12 @@ const playbackEvidenceReason = "Health check reused from playback resolution"
 // Search admissions are visible but still eligible for optional health checks.
 const searchEvidenceSource = ":search"
 
-const gateOpeningConflict = ` ON CONFLICT(policy,rating_key) DO UPDATE SET
+const gateReopenConflict = ` ON CONFLICT(policy,rating_key) DO UPDATE SET
  closed=0,first_playable_at=CASE WHEN availability_gate.closed=1 THEN excluded.first_playable_at ELSE availability_gate.first_playable_at END,
  source_id=excluded.source_id,updated_at=excluded.updated_at
- WHERE availability_gate.closed=1 OR (availability_gate.source_id='` + searchEvidenceSource + `' AND excluded.source_id<>'` + searchEvidenceSource + `')`
+ WHERE availability_gate.closed=1`
+
+const gateOpeningConflict = gateReopenConflict + ` OR (availability_gate.source_id='` + searchEvidenceSource + `' AND excluded.source_id<>'` + searchEvidenceSource + `')`
 
 // computeGatePolicy hashes the profile, resolver, provider usability, and feed
 // source generations that govern whether an accepted release opens the gate.
@@ -147,17 +149,38 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 			return err
 		}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at) VALUES(?,?,?,?,?)`+gateOpeningConflict,
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	res, err := tx.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at) VALUES(?,?,?,?,?)`+gateReopenConflict,
 		policy, int64(key), at, sourceID, at)
 	if err != nil {
 		return err
 	}
-	rows, _ := res.RowsAffected()
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 && sourceID != searchEvidenceSource {
+		// A health check can upgrade a search admission without changing
+		// visibility. Keep the upgraded source for future check scheduling.
+		if _, err := tx.ExecContext(ctx, `UPDATE availability_gate SET source_id=?,updated_at=?
+			WHERE policy=? AND rating_key=? AND closed=0 AND source_id=?`, sourceID, at, policy, int64(key), searchEvidenceSource); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE gate_policy=? AND rating_key=? AND (next_check<>0 OR state<>'found')`, policy, int64(key)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	if rows > 0 {
 		s.gateChanged()
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE gate_policy=? AND rating_key=? AND (next_check<>0 OR state<>'found')`, policy, int64(key))
-	return err
+	return nil
 }
 
 // recordVerifiedRelease marks a remembered release observation verified and

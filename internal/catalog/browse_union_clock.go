@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type titleUnionClock struct {
@@ -213,8 +214,16 @@ func (c *Catalog) addAvailabilityBoundaries(b *titleUnionBoundaries, f core.Filt
 		}
 	}
 	if (movieGate || showGate) && f.GateSeedCutoff != 0 {
-		b.add("SELECT MIN(last_seen)+? AS boundary FROM availability_releases WHERE last_seen>=? AND state='verified'",
-			now-f.GateSeedCutoff+1, f.GateSeedCutoff)
+		// Only provisional admissions can expire here. A published opening
+		// survives renewal, and an older observation cannot expire a title
+		// that still has a more recent observation.
+		b.add(`SELECT MIN(seen)+? AS boundary FROM (
+			SELECT MAX(ap.last_seen) AS seen FROM availability_releases ap
+			WHERE ap.last_seen>=? AND ap.state='verified'
+			AND NOT EXISTS (SELECT 1 FROM availability_gate_policy WHERE policy=?)
+			AND NOT `+store.AvailabilityGateVisibleSQL("ap.rating_key")+
+			" AND "+store.AvailabilityGateNotClosedSQL("ap.rating_key")+" GROUP BY ap.rating_key) provisional",
+			now-f.GateSeedCutoff+1, f.GateSeedCutoff, f.GatePolicy, f.GatePolicy, f.GatePolicy)
 	}
 }
 

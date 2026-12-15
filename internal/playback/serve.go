@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/sockerr"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // RemoteDeliveryEvent captures one sustained outbound write window on a remote
@@ -1261,6 +1262,21 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			m.noteEncoderReadFailure(r.Context(), g, start+n, rerr)
 		}
 		return rerr
+	}
+	if r.URL.Query().Get(transcode.HEVCConfigInputQuery) == "1" && preview == nil && !background &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		view, err := m.hevcCopyInput(readCtx, g)
+		if err != nil {
+			m.log.Debug("HEVC copy configuration unavailable", "session", s.id, "err", err)
+			http.Error(w, "HEVC configuration unavailable", http.StatusUnprocessableEntity)
+			return
+		}
+		rawBody := rep.body
+		rep.size = view.size
+		rep.etag = strings.TrimSuffix(rep.etag, `"`) + `-hevc"`
+		rep.body = func(w io.Writer, start, length int64) error {
+			return view.writeRange(w, start, length, rawBody)
+		}
 	}
 	if err := serveRepresentation(w, r, rep); err != nil && r.Context().Err() == nil {
 		m.log.Debug("loopback response ended early", "session", s.id, "err", err)

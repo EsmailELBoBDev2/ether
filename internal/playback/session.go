@@ -51,6 +51,8 @@ type generation struct {
 	backgroundRequests   atomic.Int64
 	indexedMu            sync.Mutex
 	indexedHeader        []byte
+	hevcCopyMu           sync.Mutex
+	hevcCopy             *hevcCopyView
 	zeroSeekCluster      int64
 	observation          core.PlaybackSourceObservation
 	reads                pendingSourceReads

@@ -3,6 +3,7 @@ package transcode
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -526,6 +527,14 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	d := s.Decision
 	v := s.Info.Video()
+	input := s.Input
+	if d.Container == ContainerMatroska && s.copyInBandHEVC() && !v.HEVCParameterSets &&
+		!s.ArchiveInput && isPreviewLoopback(input) {
+		if u, err := url.Parse(input); err == nil && strings.HasPrefix(u.Path, "/src/") && u.RawQuery == "" {
+			u.RawQuery = HEVCConfigInputQuery + "=1"
+			input = u.String()
+		}
+	}
 	a := findStream(s.Info, d.AudioStream, "audio")
 	if s.SilenceAudio && a != nil {
 		if d.AudioCopy {
@@ -746,7 +755,7 @@ func buildCodecArgs(s runSpec) []string {
 	if pceBounded {
 		args = append(args, "-f", "concat", "-safe", "0", "-i", pceInput)
 	} else {
-		args = append(args, "-i", s.Input)
+		args = append(args, "-i", input)
 	}
 	if s.LoopInput {
 		args = append(args, "-t", secs(s.Info.Duration-loopStart))
@@ -862,6 +871,7 @@ func buildCodecArgs(s runSpec) []string {
 		if d.VideoCopy {
 			args = append(args, "-c:v", "copy")
 			inBandTS := d.Container == ContainerMPEGTS && s.copyInBandHEVC()
+			hevcConfigInput := input != s.Input
 			if container == ContainerMPEGTS && (s.copiesMP4DV8ToHLS() || inBandTS) {
 				// Let TS select its HEVC stream type without inheriting
 				// a MOV sample entry such as dvh1 or dvhe.
@@ -874,7 +884,7 @@ func buildCodecArgs(s runSpec) []string {
 				args = append(args, "-r:v", strconv.FormatFloat(v.FrameRate, 'f', 6, 64))
 			}
 			mp4Sets := s.rebuildParameterSets()
-			if inBandTS || mp4Sets == "hevc_mp4toannexb" {
+			if hevcConfigInput || inBandTS || mp4Sets == "hevc_mp4toannexb" {
 				// Convert while the input hvcC still provides the NAL length
 				// size. TS carries the VPS/SPS/PPS in-band. For MP4, movenc
 				// can build hvcC from the first Annex B packet with delay_moov.

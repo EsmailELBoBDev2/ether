@@ -114,11 +114,19 @@ func TestIntegrationProfile7HDR10Packaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(muxPlaylist), `#EXT-X-MAP:URI="init-1.mp4"`) || len(parseFFmpegPlaylist(muxPlaylist).segments) < 2 {
-		t.Fatalf("missing init map or media fragments:\n%s", muxPlaylist)
+	// FFmpeg can emit an absolute local init path on Windows. Either form
+	// must refer to the same file that the muxer was asked to write.
+	initPath := filepath.Join(dir, spec.InitName)
+	initMap := `#EXT-X-MAP:URI="` + spec.InitName + `"`
+	absoluteInitMap := `#EXT-X-MAP:URI="` + initPath + `"`
+	if !strings.Contains(string(muxPlaylist), initMap) && !strings.Contains(string(muxPlaylist), absoluteInitMap) {
+		t.Fatalf("missing init map:\n%s", muxPlaylist)
+	}
+	if len(parseFFmpegPlaylist(muxPlaylist).segments) < 2 {
+		t.Fatalf("missing media fragments:\n%s", muxPlaylist)
 	}
 
-	init, err := os.ReadFile(filepath.Join(dir, spec.InitName))
+	init, err := os.ReadFile(initPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -229,9 +229,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					!probedAudioAcceptableFor(info, wanted, preferOriginal))
 		})
 		if s.caps.Protocol == "plex" && len(wanted) > 0 {
-			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
-				return plexAudioEvidence(rel, info, wanted, original, preferOriginal)
-			})
+			setPlexAudioEvidence(audioSearch, wanted, original, preferOriginal)
 		} else if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
 				return audioLanguageEvidenceFor(rel, info, wanted[:1], original)
@@ -4588,6 +4586,9 @@ func (m *Manager) effectiveResolveUser(ctx context.Context, u core.User) core.Us
 // openInitial tries the next candidate while keeping the first healthy
 // generation as a fallback if no alternate carries the wanted language.
 func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile, info core.MediaInfo) bool {
+	if s.title == nil || info.Estimated || info.StreamListIncomplete {
+		return true
+	}
 	wanted, original := m.wantedAudioLanguages(s, profile)
 	return probedAudioAcceptableFor(info, wanted, original)
 }

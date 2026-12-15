@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -8,6 +9,74 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
+
+func TestPlexAudioEvidenceForPermafrost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe core.MediaInfo
+		want  core.AudioEvidence
+	}{
+		{name: "Permafrost.2026.iTA-SWE.WEBDL.2160p.HEVC.HDR.x265-CYBER", want: core.AudioNameMismatch},
+		{name: "Permafrost.2026.1080p.NF.WEB-DL.DDP5.1.Atmos.H.264.DUAL-BiOMA", want: core.AudioDualOther},
+		{name: "Permafrost.2026.1080p.NF.WEB-DL.MULTi.DDP5.1.H.264-THD", want: core.AudioUnknown},
+		{name: "Permafrost.2026.1080p.NF.WEB-DL.H.264-GRP", want: core.AudioUnknown},
+		{name: "Permafrost.2026.1080p.NF.WEB-DL.VOSTFR.H.264-GRP", want: core.AudioNameMismatch},
+		{
+			name:  "Permafrost.2026.1080p.NF.WEB-DL.MULTi.H.264-GRP",
+			probe: core.MediaInfo{Streams: []core.StreamInfo{{Type: "audio", Language: "swe"}}},
+			want:  core.AudioProbeMismatch,
+		},
+		{
+			name:  "Permafrost.2026.iTA-SWE.WEBDL.2160p.HEVC.HDR.x265-CYBER",
+			probe: core.MediaInfo{Streams: []core.StreamInfo{{Type: "audio", Language: "eng"}}},
+			want:  core.AudioConfirmed,
+		},
+	} {
+		if got := plexAudioEvidence(core.Release{Name: tc.name}, tc.probe, []string{"en"}, "sv", false); got != tc.want {
+			t.Errorf("%s, streams %v: evidence = %v, want %v", tc.name, tc.probe.Streams, got, tc.want)
+		}
+	}
+	if got := plexAudioEvidence(core.Release{Name: "Permafrost.2026.iTA-SWE.WEBDL.2160p.HEVC.HDR.x265-CYBER"},
+		core.MediaInfo{}, []string{"sv"}, "sv", true); got != core.AudioNamed {
+		t.Errorf("original Swedish evidence = %v, want AudioNamed", got)
+	}
+}
+
+func TestPlexAudioMismatchUsesRankedTorrentAlternate(t *testing.T) {
+	first := mkv("first", 20<<20, time.Minute)
+	first.AudioLanguages = []string{"swe"}
+	second := mkv("second", 20<<20, time.Minute)
+	second.AudioLanguages = []string{"swe", "eng"}
+	h := newHarness(t, []*fakeRelease{first, second}, []string{"first", "second"}, func(h *harness, _ *Options) {
+		h.cfg.Resolver.SourcePreference = "usenet"
+		h.catalog.titles[movieKey].Language = "sv"
+	})
+	for i := range h.resolver.candidates {
+		h.resolver.candidates[i].Protocol = core.ProtocolTorrent
+	}
+	h.m.deps.SelectProfile = func(core.ClientCaps, *core.User, string) core.QualityProfile {
+		return core.QualityProfile{MaxHeight: 2160}
+	}
+	h.m.deps.FetchNZB = func(_ context.Context, rel core.Release) ([]byte, error) {
+		return []byte("nzb-" + rel.ID), nil
+	}
+	caps := defaultCaps("tv")
+	caps.Protocol, caps.Product = "plex", "Plex for Android (TV)"
+	viewer := &core.User{ID: owner.ID, IsOwner: true, AudioLanguages: []string{"en"}}
+	ps, err := h.m.PrepareSurface(core.WithExplicitPlay(t.Context()), viewer, movieKey, caps, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ps.Resolution.Release.ID; got != "second" {
+		t.Errorf("release = %q, want the alternate with English audio", got)
+	}
+	h.resolver.mu.Lock()
+	calls := h.resolver.calls
+	h.resolver.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("resolves = %d, want 1", calls)
+	}
+}
 
 func englishRequiredProfile() core.QualityProfile {
 	return core.QualityProfile{

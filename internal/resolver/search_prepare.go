@@ -700,7 +700,7 @@ func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSe
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
 	if c.autoVideo > autoVideoCopy || c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
-		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
+		audio.Exhausted() || c.audioEvidence < core.AudioUnknown || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}
 	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)

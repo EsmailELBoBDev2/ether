@@ -187,12 +187,13 @@ func (s *Service) reuseVerifiedPlay(ctx context.Context, req core.ResolveRequest
 	favorRequestedSource(ranked, req.Client)
 	prioritizeOwnerTracksAt(ranked, declaredHeight(req.Client))
 	rankAutoVideoCopy(ranked)
+	keepAudioFallbacksLast(ranked)
 	i := slices.IndexFunc(ranked, func(c candidate) bool { return pick.matches(c.rel) })
 	if i < 0 || !s.canReuseAutoWinner(req.Title.Key, ranked, i, &local) {
 		return nil
 	}
 	c := ranked[i]
-	if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
+	if c.audioEvidence < core.AudioUnknown || core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
 		return nil
 	}
 	if c.identityWeak || c.identityConflict || c.audioUnverified || !pick.matches(c.rel) ||

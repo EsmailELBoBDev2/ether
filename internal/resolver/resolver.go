@@ -3585,7 +3585,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
-		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
+		!core.PlaybackAudioSearch(ctx).HasEvidence()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
 		// Judge Auto copy at the requested output limits. Keep decoder-only

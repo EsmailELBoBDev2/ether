@@ -131,6 +131,17 @@ func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []st
 	return core.AudioUnknown
 }
 
+func setPlexAudioEvidence(search *core.AudioSearch, wanted []string, original string, preferOriginal bool) {
+	evidence := func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
+		return plexAudioEvidence(rel, info, wanted, original, preferOriginal)
+	}
+	if original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
+		search.SetPreference(evidence)
+	} else {
+		search.SetEvidence(evidence)
+	}
+}
+
 func plexAudioEvidence(rel core.Release, info core.MediaInfo, wanted []string, original string, preferOriginal bool) core.AudioEvidence {
 	matches := func(tag string) bool {
 		return slices.ContainsFunc(wanted, func(want string) bool {
@@ -196,7 +207,7 @@ func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []strin
 }
 
 func (m *Manager) plexAudioAlternates(ctx context.Context, search *core.AudioSearch, alternates []core.Release) []core.Release {
-	if len(alternates) < 2 || !search.PrefersVerifiedAudio() {
+	if len(alternates) < 2 || !search.HasEvidence() {
 		return alternates
 	}
 	ctx = m.withPreloadedReleaseProbes(ctx, alternates)

@@ -52,44 +52,57 @@ BEGIN
  FROM refreshed WHERE t.key=refreshed.key AND t.show_added_ts IS DISTINCT FROM refreshed.added;
 END $$;
 `)
+	store.Register(component, 6, `
+DROP TRIGGER catalog_season_sort_insert;
+DROP TRIGGER catalog_season_sort_delete;
+DROP TRIGGER catalog_season_sort_update;
+DROP TRIGGER catalog_show_added_insert;
+DROP TRIGGER catalog_show_added_delete;
+DROP TRIGGER catalog_show_added_update;
+`+sqliteDateProjectionTriggers(" AND "+sqliteBulkSeasonIdle))
+	store.RegisterDialect(component, 6, store.Postgres, "SELECT 1;")
 	store.RegisterLocalTable(sqliteBulkSeasonGuard)
 }
 
 func sqliteWriteProjectionTriggers(bulkGuard string) string {
-	added, premiere := sqliteSeasonSortDates(sqliteProjectionNow)
-	seasonChanged := " AND (season_added_ts IS NOT " + added + " OR season_premiere_ts IS NOT " + premiere + ")"
-	const seasonColumns = "type,show_key,season,released_ts,adult,release_epoch"
 	return `
 DROP TRIGGER catalog_season_sort_insert;
 DROP TRIGGER catalog_season_sort_delete;
 DROP TRIGGER catalog_season_sort_update;
-` + sqliteSeasonSortTriggers("season_added_ts="+added+",season_premiere_ts="+premiere, seasonColumns, seasonChanged, bulkGuard) + `
 DROP TRIGGER catalog_show_added_insert;
 DROP TRIGGER catalog_show_added_delete;
 DROP TRIGGER catalog_show_added_update;
-` + guardedShowAddedTriggers(sqliteProjectionNow, bulkGuard) + `
+` + sqliteDateProjectionTriggers(bulkGuard) + `
 DROP TRIGGER catalog_rank_update;
 ` + guardedRankUpdateTrigger()
 }
 
+func sqliteDateProjectionTriggers(bulkGuard string) string {
+	added, premiere := sqliteSeasonSortDates(sqliteProjectionNow)
+	seasonChanged := " AND (season_added_ts IS NOT " + added + " OR season_premiere_ts IS NOT " + premiere + ")"
+	const seasonColumns = "type,show_key,season,released_ts,adult,release_epoch"
+	return sqliteSeasonSortTriggers("season_added_ts="+added+",season_premiere_ts="+premiere, seasonColumns, seasonChanged, bulkGuard) +
+		guardedShowAddedTriggers(sqliteProjectionNow, bulkGuard)
+}
+
 func sqliteSeasonSortDates(now string) (added, premiere string) {
-	// Triggers must also run while the tier migration renames indexes. Use
-	// the show/season equality as the indexable input and apply the date
-	// condition in the aggregate so a global date index cannot drive it.
-	const scope = " FROM catalog_titles e WHERE e.show_key=catalog_titles.show_key AND e.season=catalog_titles.season AND +e.type='episode'"
-	aired := "e.release_known=1 AND e.released_ts<=" + now
-	return "COALESCE((SELECT MAX(CASE WHEN " + aired + " THEN e.released_ts END)" + scope +
+	const scope = " FROM catalog_titles e WHERE e.type='episode' AND likelihood(e.show_key=catalog_titles.show_key, 0.000001) AND e.season=catalog_titles.season"
+	aired := " AND e.release_known=1 AND e.released_ts<=" + now
+	return "COALESCE((SELECT e.released_ts" + scope + aired + " ORDER BY e.released_ts DESC LIMIT 1" +
 			"), CASE WHEN catalog_titles.release_known=1 AND catalog_titles.released_ts<=" + now + " THEN catalog_titles.released_ts END,0)",
 		"COALESCE(CASE WHEN catalog_titles.release_known=1 THEN catalog_titles.released_ts END," +
-			"(SELECT MIN(CASE WHEN e.adult=0 AND " + aired + " THEN e.released_ts END)" + scope + "),0)"
+			"(SELECT e.released_ts" + scope + aired + " AND e.adult=0 ORDER BY e.released_ts ASC LIMIT 1),0)"
 }
 
 // Importing older episodes rarely changes the indexed date on their parent.
 // SQLite rewrites index entries when an UPDATE assigns their columns, even
 // if the computed value stayed the same.
 func sqliteShowAddedDate(now string) string {
-	return "COALESCE((SELECT MAX(CASE WHEN e.release_known=1 AND e.released_ts<=" + now + " THEN e.released_ts END)" +
-		" FROM catalog_titles e WHERE e.show_key=catalog_titles.key AND +e.type='episode'), released_ts)"
+	// Prefer the per-show date index without naming it, since the tier swap
+	// temporarily renames the indexes while these triggers are active.
+	return "COALESCE((SELECT e.released_ts FROM catalog_titles e WHERE e.type='episode'" +
+		" AND likelihood(e.show_key=catalog_titles.key, 0.000001) AND e.release_known=1 AND e.released_ts<=" + now +
+		" ORDER BY e.released_ts DESC LIMIT 1), released_ts)"
 }
 
 func guardedShowAddedTriggers(now, bulkGuard string) string {

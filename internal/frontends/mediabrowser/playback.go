@@ -995,6 +995,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "hls"})
 							fallthrough // a rendition may be unavailable for this client
 						case frontend.SubtitleExternal:
+							if infuseCapped && format == frontend.StreamHLS && !stream.External && slot.hlsReqIdx < 0 {
+								// Use the track already advertised in the master when
+								// available. Keep the file fallback for missing renditions.
+								slot.hlsReqIdx = len(reqs)
+								reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "hls"})
+							}
 							slot.vttReqIdx = len(reqs)
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "vtt"})
 						}
@@ -1024,7 +1030,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 							dto["DeliveryMethod"] = "Hls"
 							delete(dto, "DeliveryUrl")
 							dto["IsTextSubtitleStream"] = true
-							dto["SupportsExternalStream"] = true
+							dto["SupportsExternalStream"] = !infuseCapped
 							continue
 						}
 						if slot.delivery == frontend.SubtitleEmbedded {

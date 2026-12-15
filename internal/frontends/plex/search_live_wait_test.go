@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -41,33 +42,37 @@ func (e *liveWaitExperience) LibraryItems(ctx context.Context, viewer *frontend.
 }
 
 func TestPlexLiveSearchUsesOneWaitForAllSections(t *testing.T) {
-	var exp *liveWaitExperience
-	f := newFixture(func(d *testServerDeps) {
-		exp = &liveWaitExperience{Experience: d.experienceService()}
-		d.Experience = exp
-	})
-	defer f.srv.Close()
-
-	for _, path := range []string{"/search?query=", "/hubs/search?query=", "/hubs/search/voice?query=", "/library/search?query="} {
+	for _, path := range []string{"/search", "/hubs/search", "/hubs/search/voice", "/library/search"} {
 		t.Run(path, func(t *testing.T) {
 			for _, tc := range []struct {
-				query string
-				min   time.Duration
-				max   time.Duration
+				query    string
+				wantWait time.Duration
 			}{
-				{"Alien", 0, 850 * time.Millisecond},
-				{"missing-title", 900 * time.Millisecond, 1700 * time.Millisecond},
+				{query: "Alien", wantWait: 0},
+				{query: "missing-title", wantWait: time.Second},
 			} {
-				exp.calls.Store(0)
-				start := time.Now()
-				rec := f.get(t, path+tc.query, jsonAccept...)
-				elapsed := time.Since(start)
-				if rec.Code != http.StatusOK || exp.calls.Load() != 3 {
-					t.Fatalf("%s: status=%d plugin calls=%d, body=%s", tc.query, rec.Code, exp.calls.Load(), rec.Body)
-				}
-				if elapsed < tc.min || elapsed > tc.max {
-					t.Fatalf("%s: wait %v outside [%v, %v]", tc.query, elapsed, tc.min, tc.max)
-				}
+				t.Run(tc.query, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						var exp *liveWaitExperience
+						f := newFixture(func(d *testServerDeps) {
+							exp = &liveWaitExperience{Experience: d.experienceService()}
+							d.Experience = exp
+						})
+						defer f.srv.Close()
+
+						// All three lookups stay pending. The fake clock advances only
+						// when the request blocks, so a per-section wait would add up.
+						start := time.Now()
+						rec := f.get(t, path+"?query="+tc.query, jsonAccept...)
+						elapsed := time.Since(start)
+						if rec.Code != http.StatusOK || exp.calls.Load() != 3 {
+							t.Fatalf("status=%d plugin calls=%d, want status=200 and 3 calls, body=%s", rec.Code, exp.calls.Load(), rec.Body)
+						}
+						if elapsed != tc.wantWait {
+							t.Fatalf("fake clock advanced %s, want %s", elapsed, tc.wantWait)
+						}
+					})
+				})
 			}
 		})
 	}

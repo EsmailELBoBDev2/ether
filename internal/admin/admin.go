@@ -148,9 +148,12 @@ type IndexerTestReport struct {
 }
 
 type Deps struct {
-	ConsoleStream      *StreamHub
-	SignInPlugins      func(context.Context) ([]SignInChoice, error)
-	SQLiteHealth       func() *store.SQLiteHealth
+	ConsoleStream *StreamHub
+	SignInPlugins func(context.Context) ([]SignInChoice, error)
+	SQLiteHealth  func() *store.SQLiteHealth
+	// ReadyCheck reports whether this node is ready to accept new traffic.
+	// Optional; nil reports ready.
+	ReadyCheck         func(context.Context) (bool, string)
 	ProxyAuth          *ProxyAuth
 	SetupCode          *SetupCode
 	ViewerCatalogRules ViewerCatalogRules
@@ -643,6 +646,7 @@ func (h *Handler) routes() *route.Mux {
 	// Public bootstrap: minimal, non-sensitive; the SPA needs it before auth.
 	mux.HandleFunc("GET /api/bootstrap", h.handleBootstrap)
 	mux.HandleFunc("GET /api/health", h.handleHealth)
+	mux.HandleFunc("GET /api/ready", h.handleReady)
 	mux.HandleFunc("POST /api/auth/local", h.handleLocalOwnerLogin)
 	if h.deps.OwnerReset != nil {
 		mux.HandleFunc("POST /api/auth/owner-reset/{action}", h.handleOwnerReset)

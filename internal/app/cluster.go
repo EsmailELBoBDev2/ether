@@ -180,7 +180,7 @@ func (a *App) nodeAddrs(ctx context.Context) []string {
 
 func (a *App) nodeCaps() cluster.Caps {
 	cfg := a.cfg.Get()
-	caps := cluster.Caps{Diagnostics: a.nodeDiagnostics(), Weight: cfg.Server.ClusterWeight, EgressIP: a.egress.get()}
+	caps := cluster.Caps{Weight: cfg.Server.ClusterWeight, EgressIP: a.egress.get()}
 	if cfg.Transcode.VideoTranscodingOff() {
 		caps.VideoTranscoding = "off"
 	}
@@ -201,6 +201,9 @@ func (a *App) nodeCaps() cluster.Caps {
 }
 
 func (a *App) nodeLoad() int {
+	if a.brokerPlayback != nil {
+		return len(a.brokerPlayback.Sessions())
+	}
 	if a.playback == nil {
 		return 0
 	}

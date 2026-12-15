@@ -7,17 +7,23 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
+	"github.com/braedonsaunders/ether/internal/clusterplayback"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodewire"
+	"github.com/braedonsaunders/ether/internal/placement"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -540,5 +546,129 @@ func TestFullServerPrivateMemberAndEligibility(t *testing.T) {
 	specID := nodewire.Identity{Cluster: cfg.Get().Server.MachineIdentifier, NodeID: specSelf.ID, Boot: specSelf.Incarnation}
 	if err := a.privateEligible(ctx, specID, config.RoleTranscode); err != nil {
 		t.Fatalf("specialist transcode node should remain eligible without full-server flags: %v", err)
+	}
+}
+
+func TestBuildClusterPlaybackExplicitFullDeploymentKeepsBaseOptions(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+
+	c := cluster.NewSolo(cluster.Local{
+		Identity: cluster.Identity{NodeID: "full-explicit"},
+		Caps: func() cluster.Caps {
+			return cluster.Caps{
+				Transcode:              true,
+				AcceptRemoteTranscodes: true,
+				HardwareEncoderWorking: true,
+			}
+		},
+		Protocol: func() uint32 { return 1 },
+	}, nil)
+	self := c.Self()
+	id := nodewire.Identity{Cluster: cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}
+	snap, err := issueAutoPrivateSnapshot(ctx, db, cfg, id, []string{"127.0.0.1"}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("issueAutoPrivateSnapshot: %v", err)
+	}
+	guard, err := nodewire.NewGuard(snap, func(context.Context, nodewire.Identity, *x509.Certificate) error { return nil }, time.Now)
+	if err != nil {
+		t.Fatalf("NewGuard: %v", err)
+	}
+
+	tc := newTestTranscodeManagerForNodeControl(t, true)
+	pb := newTicketTestPlayback(t, "mkv")
+	a := &App{
+		cfg:        cfg,
+		db:         db,
+		cluster:    c,
+		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		transcoder: tc,
+		playback:   pb,
+		users:      &auth.Service{},
+		deployment: &deploymentRuntime{
+			autoManaged: false, // explicit deployment file with full roles
+			guard:       guard,
+			settings: clusterconfig.Deployment{
+				Roles:           config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleBackground},
+				LedgerCapacity:  64,
+				Capacity:        2,
+				ClockBoundKnown: true,
+				ClockSkewMillis: 2000,
+			},
+		},
+	}
+	t.Cleanup(func() {
+		for i := len(a.closers) - 1; i >= 0; i-- {
+			a.closers[i]()
+		}
+	})
+
+	// Explicit full deployment must preserve base options: no full-server offload,
+	// no sharedRemoteEncoder, no RoleTranscode in runtime roles, no LocalRecovery.
+	verifier := clusterplayback.NewVerifier()
+	ledger, err := placement.New(db, placement.Options{AuthorityReady: a.privateClockReady, MaxSessions: 64, MaxLease: 10 * time.Minute, LockTimeout: 3 * time.Second}, verifier)
+	if err != nil {
+		t.Fatalf("placement.New: %v", err)
+	}
+	o, err := a.buildClusterPlaybackOptions(a.deployment, ledger)
+	if err != nil {
+		t.Fatalf("buildClusterPlaybackOptions(explicit full): %v", err)
+	}
+	wantRoles := config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleDelivery, config.RoleBackground}
+	if !slices.Equal(o.Roles, wantRoles) {
+		t.Fatalf("explicit full Roles = %v, want %v (no RoleTranscode)", o.Roles, wantRoles)
+	}
+	if o.FullServerOffload {
+		t.Fatal("explicit full FullServerOffload = true, want false")
+	}
+	if o.Encoder != nil || a.deployment.sharedEncoder != nil {
+		t.Fatalf("explicit full wired shared remote encoder (o.Encoder=%v shared=%v), want nil", o.Encoder != nil, a.deployment.sharedEncoder != nil)
+	}
+	if o.LocalRecovery != nil || o.LocalAccepting != nil || o.LocalBusy != nil {
+		t.Fatalf("explicit full wired offload callbacks (recovery=%v accepting=%v busy=%v), want all nil", o.LocalRecovery != nil, o.LocalAccepting != nil, o.LocalBusy != nil)
+	}
+	if o.Decide == nil {
+		t.Fatal("explicit full Decide = nil, want local transcoder Decide")
+	}
+
+	// End-to-end buildClusterPlayback must also succeed with no sharedEncoder.
+	if err := a.buildClusterPlayback(ctx, cfg.Read()); err != nil {
+		t.Fatalf("buildClusterPlayback(explicit full): %v", err)
+	}
+	if a.deployment.sharedEncoder != nil {
+		t.Fatal("buildClusterPlayback created sharedEncoder on explicit full deployment")
+	}
+	if a.deployment.playback == nil {
+		t.Fatal("buildClusterPlayback did not initialize runtime")
+	}
+
+	// Defence in depth: on an explicit deployment, privateMemberRole and
+	// privateEligible must exclude full servers for RoleTranscode even when
+	// AcceptRemoteTranscodes and HardwareEncoderWorking are set.
+	if err := a.privateMemberRole(ctx, id, config.RoleTranscode); !errors.Is(err, nodewire.ErrDenied) {
+		t.Fatalf("explicit deployment privateMemberRole(full, RoleTranscode) = %v, want ErrDenied", err)
+	}
+	if err := a.privateEligible(ctx, id, config.RoleTranscode); !errors.Is(err, nodewire.ErrDenied) {
+		t.Fatalf("explicit deployment privateEligible(full, RoleTranscode) = %v, want ErrDenied", err)
+	}
+
+	// Contrast: auto-managed full deployment wires full-server offload options.
+	autoDep := &deploymentRuntime{
+		autoManaged: true,
+		guard:       guard,
+		settings:    a.deployment.settings,
+	}
+	ao, err := a.buildClusterPlaybackOptions(autoDep, ledger)
+	if err != nil {
+		t.Fatalf("buildClusterPlaybackOptions(auto full): %v", err)
+	}
+	if !ao.FullServerOffload || !ao.Roles.Has(config.RoleTranscode) || ao.Encoder == nil || autoDep.sharedEncoder == nil || ao.LocalRecovery == nil || ao.LocalAccepting == nil || ao.LocalBusy == nil {
+		t.Fatalf("auto full options missing offload wiring: FullServerOffload=%v roles=%v encoder=%v shared=%v recovery=%v accepting=%v busy=%v",
+			ao.FullServerOffload, ao.Roles, ao.Encoder != nil, autoDep.sharedEncoder != nil, ao.LocalRecovery != nil, ao.LocalAccepting != nil, ao.LocalBusy != nil)
 	}
 }

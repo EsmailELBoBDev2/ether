@@ -180,7 +180,10 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 					requireJellyfinSpec(t, "GET", "/Items", w)
 				}
 				body := fmt.Sprintf(`{"Updates":[{"Path":%q,"UpdateType":"Modified"}]}`, result.Items[0].Path)
-				call("POST", "/Library/Media/Updated", token, body, http.StatusNoContent)
+				updated := call("POST", "/Library/Media/Updated", token, body, http.StatusNoContent)
+				if protocol == "jellyfin" {
+					requireJellyfinSpec(t, "POST", "/Library/Media/Updated", updated)
+				}
 			}
 			call("POST", "/Library/Media/Updated", token, `{"Updates":[]}`, http.StatusNoContent)
 			call("POST", "/Library/Media/Updated", token, `{} {}`, http.StatusBadRequest)

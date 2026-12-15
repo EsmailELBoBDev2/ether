@@ -2578,6 +2578,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			}
 		} else if id, err := e.p.Find(ctx, hash); err == nil {
 			torrentID = id
+		} else if errors.Is(err, core.ErrBudgetExhausted) {
+			return Payload{}, err
 		} else if !errors.Is(err, ErrUnsupported) {
 			observe(err)
 			// Real-Debrid has no atomic cached-only API. If the account

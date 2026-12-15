@@ -2346,17 +2346,19 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	out := make([]core.Title, 0, len(items))
 	for i := range items {
 		item := items[i]
-		if placeholder, ok := waiting[item.Key]; ok {
-			item = placeholder
+		if !visible(ctx, v, &item) {
+			var ok bool
+			item, ok = waiting[item.Key]
+			if !ok {
+				continue
+			}
 		}
-		if item.AwaitingEpisodeRelease || visible(ctx, v, &item) {
-			ok, e := s.matchesUserQuery(ctx, v, item, q)
-			if e != nil {
-				return core.Page{}, e
-			}
-			if ok {
-				out = append(out, item)
-			}
+		ok, err := s.matchesUserQuery(ctx, v, item, q)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if ok {
+			out = append(out, item)
 		}
 	}
 	if len(arrSources) == 0 {

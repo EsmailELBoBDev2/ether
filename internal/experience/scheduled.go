@@ -291,16 +291,13 @@ func (s *Service) pagedSeason(ctx context.Context, v *core.User, key core.Rating
 	if len(items) > 0 && len(matched) == 0 {
 		return core.Page{Items: []core.Title{}}, true, nil
 	}
-	waiting := s.waitingEpisodes(ctx, v, matched)
-	regular := make([]core.Title, 0, len(matched))
-	for _, title := range matched {
-		if _, ok := waiting[title.Key]; !ok {
-			regular = append(regular, title)
-		}
-	}
-	out, err := s.visibleCandidates(ctx, v, regular)
+	out, err := s.visibleCandidates(ctx, v, matched)
 	if err != nil {
 		return core.Page{}, true, err
+	}
+	var waiting map[core.RatingKey]core.Title
+	if len(out) < len(matched) {
+		waiting = s.waitingEpisodes(ctx, v, matched)
 	}
 	if len(waiting) > 0 {
 		for _, title := range out {

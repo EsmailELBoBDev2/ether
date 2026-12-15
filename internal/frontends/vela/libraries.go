@@ -761,11 +761,22 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		out["total"] = page.Total
 	}
 	expanding := page.Expanding
-	if len(page.Items) == q.Limit && (!startsAtBucket || c.Offset+len(page.Items) <= 10000) {
-		lastKey := page.Items[len(page.Items)-1].Key
+	more := len(page.Items) == q.Limit
+	var lastKey frontend.RatingKey
+	personal := false
+	if more {
+		lastKey = page.Items[len(page.Items)-1].Key
 		indexedSort := q.Sort == "" || (q.Sort == frontend.SortTitle && !q.Desc) || (q.Sort == frontend.SortAdded && q.Desc)
-		personal := lastKey.IsLocalPersonalKey() && (q.Level == "video" || q.Level == "folder") &&
+		personal = lastKey.IsLocalPersonalKey() && (q.Level == "video" || q.Level == "folder") &&
 			indexedSort && q.Favorite == nil && q.Watched == nil && q.Filter.Query == "" && len(q.Filter.TitleFilters) == 0
+	}
+	// A cursor past offset 10,000 is refused as expired (above), so a listing
+	// that would need one ends here instead of failing the next page. Local
+	// personal listings continue by key and have no offset limit.
+	if more && !personal && c.Offset+len(page.Items) > 10000 {
+		more = false
+	}
+	if more {
 		hasMore := false
 		if page.TotalExact && page.Total >= 0 {
 			hasMore = c.Offset+len(page.Items) < page.Total

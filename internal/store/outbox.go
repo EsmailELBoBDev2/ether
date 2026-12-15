@@ -111,6 +111,7 @@ type outboxEntry[K comparable, V any] struct {
 	seq       uint64 // newest Write merged into val
 	queued    time.Time
 	applying  bool
+	held      bool // deferred by a known outage or a retryable write failure
 	discarded []V
 	waiting   []outboxWrite[V] // unfolded while ordered direct attempts are outstanding
 }
@@ -156,7 +157,7 @@ func (ob *Outbox[K, V]) Enqueue(key K, v V) bool {
 		return false
 	}
 	ob.seq++
-	discarded := ob.enqueueLocked(key, v, ob.seq)
+	discarded := ob.enqueueLocked(key, v, ob.seq, ob.avail.Down())
 	ob.mu.Unlock()
 	ob.discard(discarded)
 	ob.wake()
@@ -172,9 +173,10 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	seq := ob.seq
 	_, pending := ob.entries[key]
 	closed := ob.closed
-	if !closed && (pending || ob.avail.Down()) {
+	down := !closed && ob.avail.Down()
+	if !closed && (pending || down) {
 		// Keep per-key order: a value already waiting is replayed first.
-		discarded := ob.enqueueLocked(key, v, seq)
+		discarded := ob.enqueueLocked(key, v, seq, down)
 		ob.mu.Unlock()
 		ob.discard(discarded)
 		ob.wake()
@@ -231,15 +233,17 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 		}
 		return true, nil
 	}
-	discarded = ob.enqueueLocked(key, v, seq)
+	discarded = ob.enqueueLocked(key, v, seq, true)
 	return true, nil
 }
 
 // enqueueLocked holds v until it can be folded in call order.
-func (ob *Outbox[K, V]) enqueueLocked(key K, v V, seq uint64) []V {
+func (ob *Outbox[K, V]) enqueueLocked(key K, v V, seq uint64, held bool) []V {
 	el := ob.entries[key]
 	if el != nil {
-		return ob.addLocked(el.Value.(*outboxEntry[K, V]), v, seq)
+		e := el.Value.(*outboxEntry[K, V])
+		e.held = e.held || held
+		return ob.addLocked(e, v, seq)
 	}
 	var discarded []V
 	for ob.order.Len() >= ob.o.Cap {
@@ -258,7 +262,7 @@ func (ob *Outbox[K, V]) enqueueLocked(key K, v V, seq uint64) []V {
 			ob.log.Warn("store: outbox full; dropping the oldest held write", "cap", ob.o.Cap, "dropped", ob.dropped)
 		}
 	}
-	e := &outboxEntry[K, V]{key: key, queued: time.Now()}
+	e := &outboxEntry[K, V]{key: key, queued: time.Now(), held: held}
 	ob.entries[key] = ob.order.PushBack(e)
 	return append(discarded, ob.addLocked(e, v, seq)...)
 }
@@ -418,8 +422,8 @@ func (ob *Outbox[K, V]) loop() {
 }
 
 type outboxFlush struct {
-	applied, rejected, outstanding int
-	outage                         bool
+	heldWritten, rejected, outstanding int
+	outage                             bool
 }
 
 // flush replays ready writes oldest first until no more can be attempted.
@@ -427,8 +431,8 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 	start := time.Now()
 	defer func() {
 		result.outstanding = ob.Depth()
-		if result.applied > 0 && !result.outage {
-			ob.log.Info("store: database reachable; held writes written", "writes", result.applied, "took", time.Since(start).Round(time.Millisecond))
+		if result.heldWritten > 0 && !result.outage {
+			ob.log.Info("store: database reachable; held writes written", "writes", result.heldWritten, "took", time.Since(start).Round(time.Millisecond))
 		}
 	}()
 	for ctx.Err() == nil {
@@ -453,6 +457,8 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 		e := front.Value.(*outboxEntry[K, V])
 		folded := ob.foldLocked(e)
 		key, val, gen, seq := e.key, e.val, e.gen, e.seq
+		held := e.held || ob.avail.Down()
+		e.held = false // A merge during Apply may independently mark the newer value held.
 		e.applying = true
 		ob.mu.Unlock()
 		ob.discard(folded)
@@ -470,6 +476,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			// Stopped mid-write (shutdown): keep the write for Close's
 			// final attempt rather than dropping it as rejected.
+			ob.mu.Lock()
+			e.held = e.held || held
+			ob.mu.Unlock()
 			return result
 		}
 		if err != nil && (IsRetryableWrite(err) || timedOut && errors.Is(err, sql.ErrTxDone) || ob.o.Retry != nil && ob.o.Retry(err)) {
@@ -477,6 +486,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 				ob.avail.Fail(err)
 			}
 			ob.mu.Lock()
+			e.held = true
 			ob.lastErr = err.Error()
 			ob.mu.Unlock()
 			result.outage = true
@@ -502,7 +512,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 		}
 		ob.mu.Unlock()
 		if err == nil {
-			result.applied++
+			if held {
+				result.heldWritten++
+			}
 			ob.avail.OK()
 		} else if removed {
 			ob.log.Warn("store: dropping a held write the database rejected", "err", err)

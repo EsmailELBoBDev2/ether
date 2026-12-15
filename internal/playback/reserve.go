@@ -123,17 +123,27 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	if info.Duration <= 0 {
 		return
 	}
-	s.speedMu.Lock()
-	rate, known := s.speed.rate(m.now())
-	s.speedMu.Unlock()
-	if known && rate < mediaBps(info, g.src.Size())*1.25 {
-		return
-	}
 	reserve := min(m.swapLatency.target(), cfg.PlaybackReadAhead())
 	tm := g.timeMapSnapshot()
 	source, playbackPrefetch := g.src.(interface {
 		PrefetchPlaybackRange(context.Context, int64, int64) error
 	})
+	deadline := 45 * time.Second
+	media := replacementBps(g, 0)
+	if _, reportsDelivery := g.src.(core.SourceDeliveryReporter); playbackPrefetch && reportsDelivery {
+		evidence, active := m.speedEvidence(s, g, m.now())
+		if !active {
+			return
+		}
+		maxBytes, deadline = sourceReserveBudget(maxBytes, media, evidence.sourceRate())
+	} else {
+		s.speedMu.Lock()
+		rate, known := s.speed.rate(m.now())
+		s.speedMu.Unlock()
+		if known && rate < mediaBps(info, g.src.Size())*1.25 {
+			return
+		}
+	}
 	lo := tm.WarmOffsetAt(position)
 	if playbackPrefetch {
 		lo = tm.OffsetAt(position)
@@ -166,7 +176,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	if r.cancel != nil {
 		r.cancel()
 	}
-	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(g.ctx, "playback.reserve", "resume"), g.warmReads), 45*time.Second)
+	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(g.ctx, "playback.reserve", "resume"), g.warmReads), deadline)
 	r.generation = g
 	r.until = until
 	r.running = true
@@ -224,6 +234,20 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		}
 		r.mu.Unlock()
 	}()
+}
+
+// sourceReserveBudget gives a cold source a small initial reserve, then sizes
+// later work for both the file's input bitrate and recent network delivery.
+func sourceReserveBudget(limit int64, media, rate float64) (int64, time.Duration) {
+	const deadline = 18 * time.Second
+	if rate <= 0 {
+		return min(limit, 8<<20), deadline
+	}
+	bytes := rate * deadline.Seconds() * downFailoverHeadroom
+	if media > 0 {
+		bytes = min(bytes, media*deadline.Seconds())
+	}
+	return min(limit, int64(bytes)), deadline
 }
 
 // Prepare one replacement while the current encoder and delivered buffer keep

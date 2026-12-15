@@ -2839,6 +2839,7 @@ type failoverOpts struct {
 	repeatedStalls bool
 	sourceBps      float64 // sustainable throughput of the current source
 	sourceMeasured bool
+	clientLimited  bool
 	sourceStarved  bool // sustained slow delivery with no buffered media
 	startup        bool
 	stopOnFailure  bool

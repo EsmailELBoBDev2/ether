@@ -193,6 +193,19 @@ func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e pla
 	return e, true
 }
 
+const downFailoverHeadroom = 0.7
+
+func (e playbackSpeedEvidence) sourceRate() float64 {
+	if e.hasDelivery {
+		if e.burstBps > 0 {
+			return e.burstBps
+		}
+		// Cache hits and a viewer's idle gaps cannot establish source capacity.
+		return 0
+	}
+	return e.read.bps
+}
+
 func (e playbackSpeedEvidence) stallBps(media float64) float64 {
 	rate := e.read.bps
 	if e.hasDelivery {
@@ -494,7 +507,10 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	media := mediaBps(g.infoSnapshot(), g.src.Size())
 	if media > 0 && g.res != nil {
 		protocol, release := g.res.Release.Protocol, g.releaseID()
-		rate, measuredAt := evidence.read.bps, evidence.read.last
+		rate, measuredAt := evidence.sourceRate(), evidence.read.last
+		if evidence.hasDelivery {
+			measuredAt = now
+		}
 		if protocol == core.ProtocolUsenet {
 			release = ""
 		}
@@ -535,6 +551,8 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
 		return // encoder-bound output is not evidence against the provider
 	}
+	sourceRate := evidence.sourceRate()
+	clientBudget := float64(m.clientDeliveryBudget(s)) * 1000 / 8
 	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
 		stillNeeded := func() bool {
 			s.mu.Lock()
@@ -544,6 +562,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		}
 		m.startDownFailover(s, g, viewerPosition, failoverOpts{
 			reason: "repeated playback stalls", down: true, repeatedStalls: true,
+			sourceBps: sourceRate, sourceMeasured: sourceRate > 0,
+			clientLimited: !hasHLS && media > 0 && sourceRate >= media &&
+				clientBudget > 0 && clientBudget < media,
 			followPlayer: true, preserveBuffer: true, strictDirect: !hasHLS, stillNeeded: stillNeeded,
 		})
 		return
@@ -551,7 +572,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if downs+misses >= m.opts.MaxDownFailovers {
 		return
 	}
-	if retry, ok := g.src.(core.DirectPlayRetrier); ok && retry.RetryDirectPlay() && !hasHLS && decision == core.DecisionDirectPlay {
+	if retry, ok := g.src.(core.DirectPlayRetrier); ok && retry.RetryDirectPlay() && !hasHLS && decision == core.DecisionDirectPlay && sourceRate <= 0 {
 		// Byte-range players do not renegotiate when delivery slows. Keep
 		// their representation intact; bitrate adaptation belongs to an
 		// actual HLS/DASH session, where SwapInput can restart the muxer.
@@ -587,7 +608,10 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	grace := now.Before(s.graceUntil) || age < m.opts.SpeedGrace
 	// A source that stopped delivering bytes cannot produce completed-read
 	// samples. A live blocked read is evidence; a quiet/paused encoder is not.
-	sourceBps, sourceMeasured := fetch, ok
+	if evidence.hasDelivery && sourceRate > 0 && (blocked >= time.Second || (bufferKnown && buffer < 12*time.Second)) {
+		fetch, ok = sourceRate, true
+	}
+	sourceBps, sourceMeasured := sourceRate, sourceRate > 0
 	if blocked >= 6*time.Second {
 		fetch, ok = 0, true
 	}
@@ -612,7 +636,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		}
 	}
 	ratio := fetch / media
-	eligible := ok && (!grace || (drainingBuiltBuffer && bufferRunway(buffer, ratio) <= 5*time.Second))
+	clearlySourceLimited := evidence.hasDelivery && sourceRate > 0 && sourceRate < media*m.opts.SpeedThreshold &&
+		age >= 6*time.Second && (blocked >= time.Second || (tracksSeeks && buffer <= 4*time.Second))
+	eligible := ok && (!grace || clearlySourceLimited || (drainingBuiltBuffer && bufferRunway(buffer, ratio) <= 5*time.Second))
 	freshSlow := false
 	switch {
 	case !eligible || ratio >= 1:
@@ -628,8 +654,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		if !s.slowBlockedSince.IsZero() || evidence.read.first.After(s.lastSlowRead) {
 			s.clearSlowChecksLocked()
 		}
-		if evidence.read.last.After(s.lastSlowRead) {
-			s.lastSlowRead = evidence.read.last
+		sampledAt := evidence.read.last
+		if clearlySourceLimited {
+			sampledAt = now
+		}
+		if sampledAt.After(s.lastSlowRead) {
+			s.lastSlowRead = sampledAt
 			freshSlow = true
 		}
 	}
@@ -664,9 +694,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	// The first segment can still be pending at position zero, before
 	// recoveryHorizon has an end timestamp to measure.
 	emptyBuffer := tracksSeeks && buffer == 0
-	urgent := hasHLS && slow >= 2 &&
+	urgent := slow >= 2 && (clearlySourceLimited || (hasHLS &&
 		((!grace && ratio < 1 && (emptyBuffer || (bufferKnown && bufferRunway(buffer, ratio) <= 25*time.Second))) ||
-			(grace && drainingBuiltBuffer && ratio < m.opts.SpeedThreshold && bufferRunway(buffer, ratio) <= 5*time.Second))
+			(grace && drainingBuiltBuffer && ratio < m.opts.SpeedThreshold && bufferRunway(buffer, ratio) <= 5*time.Second))))
 	if !freshSlow || (!urgent && (grace || ratio >= m.opts.SpeedThreshold || slow < m.opts.SpeedSlowChecks)) {
 		return
 	}

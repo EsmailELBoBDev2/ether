@@ -218,8 +218,8 @@ func (a *App) nodeCaps() cluster.Caps {
 
 func (a *App) nodeLoad() int {
 	if a.livetv != nil && a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
-		sessions, recordings := a.livetv.ActiveWork()
-		return sessions + recordings
+		sessions, _ := a.livetv.ActiveWork()
+		return sessions
 	}
 	if a.brokerPlayback != nil {
 		return len(a.brokerPlayback.Sessions())

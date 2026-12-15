@@ -148,6 +148,7 @@ func (a *App) liveTVDVRSettings() livetv.DVRSettings {
 	}
 	return livetv.DVRSettings{
 		Dir:          dir,
+		Placed:       a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV),
 		PrePad:       time.Duration(c.PrePadSeconds) * time.Second,
 		PostPad:      time.Duration(c.PostPadSeconds) * time.Second,
 		MaxBytes:     int64(c.MaxGB) * gb,

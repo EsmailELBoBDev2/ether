@@ -243,6 +243,10 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 		return
 	}
 	defer done()
+	stopWrite := context.AfterFunc(ctx, func() {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+	})
+	defer stopWrite()
 	r = r.WithContext(ctx)
 	switch {
 	case strings.HasPrefix(path, "control/") && r.Method == http.MethodPost:

@@ -1870,11 +1870,15 @@ function NodeDrawer({
     .filter(Boolean)
     .join(" · ");
 
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const dialog = bodyRef.current?.closest<HTMLElement>('[role="dialog"]');
-    if (dialog && !dialog.contains(document.activeElement)) {
-      dialog.focus({ preventScroll: true });
+  // AppKit Drawer mounts its portal after a state flip, then focuses
+  // `[autofocus] ?? firstFocusable` on a 0ms timer. Mark and focus the
+  // non-outlined body container via ref callback so header ⋯ never autofocuses.
+  const focusBodyRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    el.setAttribute("autofocus", "");
+    const dialog = el.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog || !dialog.contains(document.activeElement)) {
+      el.focus({ preventScroll: true });
     }
   }, []);
 
@@ -1931,7 +1935,7 @@ function NodeDrawer({
         )
       }
     >
-      <div ref={bodyRef} className="space-y-6">
+      <div ref={focusBodyRef} tabIndex={-1} className="space-y-6 outline-none">
         <div id="cluster-node-status" className="scroll-mt-4 space-y-3">
           {pending ||
           c?.state === "failed" ||
@@ -2410,11 +2414,12 @@ function JoinTokenDetailDrawer({
   onClose: () => void;
   onRevoke: (token: JoinTokenInfo) => void;
 }) {
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const dialog = bodyRef.current?.closest<HTMLElement>('[role="dialog"]');
-    if (dialog && !dialog.contains(document.activeElement)) {
-      dialog.focus({ preventScroll: true });
+  const focusBodyRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    el.setAttribute("autofocus", "");
+    const dialog = el.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog || !dialog.contains(document.activeElement)) {
+      el.focus({ preventScroll: true });
     }
   }, []);
 
@@ -2446,7 +2451,7 @@ function JoinTokenDetailDrawer({
         </div>
       }
     >
-      <div ref={bodyRef} className="space-y-4">
+      <div ref={focusBodyRef} tabIndex={-1} className="space-y-4 outline-none">
         <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
           <div className="min-w-0">
             <dt className="text-xs text-fg-muted">{t("Status")}</dt>

@@ -151,6 +151,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
+            shard: app-prism
+          - os: ubuntu-latest
             shard: app-migrations
           - os: ubuntu-latest
             shard: app-migrations-2
@@ -377,7 +379,12 @@ jobs:
               go test -race -timeout 20m ./internal/app -run '^Test[G-O]'
               ;;
             app-p)
-              go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
+              go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism'
+              ;;
+            app-prism)
+              # The P shard had already used 19m30s when the delivered SQLite
+              # upgrade began. Give the Prism acceptance tests their own budget.
+              go test -race -timeout 20m ./internal/app -run '^TestPrism' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
             app-migrations)
               # The two original shards took 19m23s and timed out at 20m

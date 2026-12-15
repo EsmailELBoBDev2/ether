@@ -158,7 +158,8 @@ func WithRuntimeDir(dir string) Option { return func(o *options) { o.runtimeDir 
 // WithDecodeStore persists device decode capability results across restarts.
 func WithDecodeStore(db *sql.DB) Option { return func(o *options) { o.decodeDB = db } }
 
-// WithCapabilityIdentity scopes persistent probes to this Ether node and release.
+// WithCapabilityIdentity identifies this cluster node and enables hardware identity probes.
+// The release is used by hardware detection, independent of persisted decode keys.
 func WithCapabilityIdentity(node, version string) Option {
 	return func(o *options) { o.capabilityNode, o.capabilityVersion = node, version }
 }

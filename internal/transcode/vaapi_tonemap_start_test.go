@@ -423,3 +423,53 @@ func TestSessionCanSwapToVideoCopy(t *testing.T) {
 		t.Fatal("Matroska session with copied contract could not recover to matching SDR copy")
 	}
 }
+
+func TestRestartRefreshesToneMapHeightAfterCalibration(t *testing.T) {
+	info := core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+		{Type: "video", Codec: "hevc", Width: 3840, Height: 2160, DolbyVision: true, DolbyVisionProfile: 7},
+	}}
+	caps := core.ClientCaps{
+		ExplicitNoHDR: true, VideoCodecs: []string{"hevc"}, HLSContainers: []string{"fmp4"},
+		TranscodeVideoCodecs: []string{"hevc"},
+	}
+	m := &Manager{}
+	st := &hardwareState{
+		hw: core.HWAccel{Name: AccelVAAPI, Device: DefaultVAAPIDevice, Encoders: []string{"hevc_vaapi"}},
+		feat: features{
+			encoders: map[string]bool{"hevc_vaapi": true},
+			filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
+		},
+	}
+	st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+	m.state.Store(st)
+	t.Cleanup(st.vaapiSpeed.close)
+	d := m.Decide(info, caps, core.DecideOptions{AudioStream: -1, SubtitleStream: -1, Protocol: core.ProtocolHLS})
+	if !d.ToneMap || d.MaxHeight != 720 || d.ToneMapCalibrationMaxHeight != 2160 {
+		t.Fatalf("unexpected provisional decision: %+v", d)
+	}
+	s := &Session{m: m, hw: st, info: info, decision: d, proto: core.ProtocolHLS, container: ContainerFMP4}
+	rp := runPlan{decision: d, planEnd: -1}
+	done := make(chan struct{})
+	key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "hevc_vaapi"}, input: 2160, output: 1080}
+	st.vaapiSpeed.runs[key] = &vaapiSpeedEntry{done: done, result: vaapiSpeedResult{cpu: 1.35, gpu: 2.39, method: vaapiToneVPP}}
+	if s.refreshToneMapHeightLocked(st, &rp, 10) || rp.decision.MaxHeight != 720 {
+		t.Fatal("pending calibration lifted the ceiling")
+	}
+	close(done)
+	if !s.refreshToneMapHeightLocked(st, &rp, 10) || rp.decision.MaxHeight != 1080 || rp.decision.BitrateKbps != d.BitrateKbps {
+		t.Fatalf("restart did not use the proven 1080p route within the published bitrate: %+v", rp.decision)
+	}
+	rp.decision = d
+	s.qualityPinned = true
+	if s.refreshToneMapHeightLocked(st, &rp, 10) {
+		t.Fatal("restart changed an explicitly selected quality")
+	}
+	s.qualityPinned = false
+	s.done = []map[int]bool{{11: true}}
+	if s.refreshToneMapHeightLocked(st, &rp, 10) {
+		t.Fatal("seek would change the configuration of an already published segment")
+	}
+	if len(st.vaapiSpeed.runs) != 1 {
+		t.Fatal("ceiling refresh started calibration")
+	}
+}

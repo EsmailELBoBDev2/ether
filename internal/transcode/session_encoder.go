@@ -1318,6 +1318,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			return ownershipErr
 		}
 		if err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
+			if toneMapQualityLift {
+				s.traceCause = "tone-map quality fallback"
+				return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
+			}
 			switch {
 			case errors.Is(err, errHardwareCoolingDown):
 				if s.m.recordHardwareFailure(spec.Accel) {
@@ -1350,7 +1354,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
-			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, allowToneMapLift && !toneMapQualityLift, busy, capacityBusy)
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, allowToneMapLift, busy, capacityBusy)
 		}
 		if err != nil {
 			s.noteEncoder(false, spec, args)
@@ -1372,7 +1376,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		s.log.Info(spec.Decision.Reason, "segment", seg, "height", spec.Decision.MaxHeight, "measuredSpeed", spec.qualityRejectedSpeed)
 	}
-	if s.wantTrack == 0 && s.container == ContainerMPEGTS && s.decision.ToneMapCalibrationMaxHeight > 0 {
+	if s.wantTrack == 0 && s.container == ContainerMPEGTS && !s.staticTSQuality && !s.qualityPinned && s.decision.ToneMapCalibrationMaxHeight > 0 {
 		_, height := decisionOutputSize(s.info.Video(), spec.Decision)
 		if seg > 0 && s.toneMapRunHeight > 0 && height != s.toneMapRunHeight {
 			if s.liveDiscontinuities == nil {

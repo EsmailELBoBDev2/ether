@@ -12,7 +12,7 @@ import (
 )
 
 func TestLANOnly(t *testing.T) {
-	h := lanOnly(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), nil, nil)
+	h := lanOnly(nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), nil, nil)
 	for addr, want := range map[string]int{
 		"127.0.0.1:5000":  http.StatusOK,
 		"192.168.1.20:1":  http.StatusOK,
@@ -36,7 +36,7 @@ func TestLANOnly(t *testing.T) {
 func TestLANOnlyForwardedPublicClient(t *testing.T) {
 	for _, header := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP"} {
 		for _, peer := range []string{"127.0.0.1:1234", "10.0.0.2:1234"} {
-			h := lanOnly(nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), func() []string { return []string{"10.0.0.2/32"} }, nil)
+			h := lanOnly(nil, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), func() []string { return []string{"10.0.0.2/32"} }, nil)
 			r := httptest.NewRequest("GET", "/ether/", nil)
 			r.RemoteAddr = peer
 			value := "203.0.113.1"
@@ -59,7 +59,7 @@ func TestLANOnlyForwardedPublicClient(t *testing.T) {
 // gates it).
 func TestLANOnlyRefusesForwardedOutsideClientsUnlessOptedIn(t *testing.T) {
 	remote := false
-	h := lanOnly(nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil, func() bool { return remote })
+	h := lanOnly(nil, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil, func() bool { return remote })
 	try := func(peer, xff string) int {
 		r := httptest.NewRequest("GET", "/ether/", nil)
 		r.RemoteAddr = peer
@@ -91,8 +91,12 @@ func TestLANOnlyLogsRefusalsPerPeer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&logs, nil))
-		h := lanOnly(log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), nil, nil)
-		try := func(path, peer, forwarded string, want int) {
+		front := newFrontDoorWithProxyAuth(nil, log, nil)
+		a := &App{opts: Options{front: front}}
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+		console := front.consoleNetwork(next)
+		mcp := lanOnly(log, a.lanRefusalLimiter(), next, nil, nil)
+		try := func(h http.Handler, path, peer, forwarded string, want int) {
 			t.Helper()
 			r := httptest.NewRequest("GET", path, nil)
 			r.RemoteAddr = peer
@@ -106,16 +110,16 @@ func TestLANOnlyLogsRefusalsPerPeer(t *testing.T) {
 				t.Fatalf("got status %d, want %d", w.Code, want)
 			}
 		}
-		try("/ether/?token=query-secret", "203.0.113.9:1", "", 403)
-		try("/ether/", "203.0.113.9:2", "", 403)
-		try("/ether/api/flows/hooks/path-secret", "127.0.0.1:1", "203.0.113.10", 403)
-		try("/ether/", "127.0.0.1:1", "", 200)
+		try(console, "/ether/?token=query-secret", "203.0.113.9:1", "", 403)
+		try(mcp, "/ether/mcp", "203.0.113.9:2", "", 403)
+		try(console, "/ether/api/flows/hooks/path-secret", "127.0.0.1:1", "203.0.113.10", 403)
+		try(console, "/ether/", "127.0.0.1:1", "", 200)
 
 		if got := strings.Count(logs.String(), "level=WARN"); got != 2 {
 			t.Fatalf("got %d warnings, want 2: %s", got, logs.String())
 		}
 		time.Sleep(time.Minute)
-		try("/ether", "203.0.113.9:3", "", 403)
+		try(mcp, "/ether/mcp", "203.0.113.9:3", "", 403)
 		line := logs.String()
 		for _, want := range []string{"path=/ether/", "peer=203.0.113.9", "path=/ether/api/flows/hooks/[redacted]", "peer=203.0.113.10"} {
 			if !strings.Contains(line, want) {

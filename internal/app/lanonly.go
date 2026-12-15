@@ -25,8 +25,7 @@ import (
 // anyone in). allowRemote is the owner's opt-in ("Open this console from
 // outside your network"); the console's own sign-in still admits only the
 // owner's Plex account.
-func lanOnly(log *slog.Logger, next http.Handler, proxyCIDRs func() []string, allowRemote func() bool, exceptions ...func(*http.Request) bool) http.Handler {
-	var refusals lanRefusalLogLimiter
+func lanOnly(log *slog.Logger, refusals *lanRefusalLogLimiter, next http.Handler, proxyCIDRs func() []string, allowRemote func() bool, exceptions ...func(*http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if allowRemote != nil && allowRemote() {
 			next.ServeHTTP(w, r)
@@ -132,13 +131,20 @@ func forwardedFromOutside(r *http.Request) bool {
 	return false
 }
 
+func (a *App) lanRefusalLimiter() *lanRefusalLogLimiter {
+	if a.opts.front != nil {
+		return a.opts.front.lanRefusals
+	}
+	return &a.lanRefusals
+}
+
 func (a *App) proxyConsoleNetwork(next http.Handler, allowRemote func() bool) http.Handler {
 	if a.proxyAuth != nil {
 		return a.proxyAuth.Require(next, func() []netip.Prefix {
 			return identity.ProxyPrefixes(a.cfg.TrustedProxyCIDRs())
 		})
 	}
-	return lanOnly(a.log, next, a.cfg.TrustedProxyCIDRs, allowRemote)
+	return lanOnly(a.log, a.lanRefusalLimiter(), next, a.cfg.TrustedProxyCIDRs, allowRemote)
 }
 
 func (a *App) consoleRedirect() http.Handler {
@@ -153,5 +159,5 @@ func (a *App) consoleRedirect() http.Handler {
 	if a.proxyAuth != nil {
 		return a.proxyConsoleNetwork(redirect, nil)
 	}
-	return lanOnly(a.log, redirect, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, a.adminRoutes.RemoteSetupAccess)
+	return lanOnly(a.log, a.lanRefusalLimiter(), redirect, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, a.adminRoutes.RemoteSetupAccess)
 }

@@ -209,6 +209,7 @@ type App struct {
 	opts           Options
 	log            *slog.Logger
 	baseLog        *slog.Logger
+	lanRefusals    lanRefusalLogLimiter
 	logs           *admin.LogBuffer
 	playLogs       *stats.SessionLogSink
 	support        *diagnostics.Recorder
@@ -1061,6 +1062,7 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 		front = newFrontDoorWithProxyAuth(a.tracker, a.log.With("component", "frontdoor"), a.proxyAuth)
+		front.lanRefusals = &a.lanRefusals
 		front.serve(ln)
 		defer front.close()
 	}

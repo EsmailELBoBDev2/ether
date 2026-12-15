@@ -276,7 +276,7 @@ func TestMediaBrowserPluginPageKeepsExactProjectedCount(t *testing.T) {
 		s := newGateService(t, f)
 		libraries := &revisionWalkFake{walkOnlyFake: walkOnlyFake{inner: f}, revision: 1}
 		s.d.PluginLibraries = libraries
-		s.d.PluginBrowsePolicyEpoch = func(context.Context, *core.User) (string, error) { return "policy", nil }
+		s.d.PluginBrowsePolicyEpoch = func(context.Context, *core.User, core.LibraryID) (string, error) { return "policy", nil }
 		q := frontend.ItemQuery{MediaBrowserTypes: true, Level: "album", Sort: sort, Offset: 10, Limit: 25}
 		page, err := s.readPluginLibraryItems(context.Background(), viewer, lib, q, nil)
 		if err != nil {

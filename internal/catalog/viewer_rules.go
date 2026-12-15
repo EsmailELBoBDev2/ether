@@ -548,29 +548,20 @@ func (c *Catalog) FlatPluginBrowseRules(u *core.User) (*libraryfilter.Filter, ti
 	if c == nil || u == nil || c.hasOwnerIncludes() {
 		return nil, time.Time{}, time.Time{}, false
 	}
+	oldest, upcoming := c.PluginBrowseReleaseTimes()
+	return c.viewerFilter(u.ID, true), oldest, upcoming, true
+}
+
+// PluginBrowseReleaseTimes returns the two clock-dependent inputs to direct
+// digital visibility: cinema age admission and optional upcoming visibility.
+func (c *Catalog) PluginBrowseReleaseTimes() (oldest, upcoming time.Time) {
 	cfg := c.config()
-	policy := c.viewerFilter(u.ID, true)
 	if cfg.ReleaseMode != config.ModeDigital {
-		return policy, time.Time{}, time.Time{}, true
+		return time.Time{}, time.Time{}
 	}
 	now := c.now()
-	var upcoming time.Time
 	if cfg.ShowUpcomingMovies {
 		upcoming = now
 	}
-	return policy, now.Add(-homeReleaseAge), upcoming, true
-}
-
-// PluginBrowseReleaseEpoch changes at the same second boundaries as the
-// flat plugin release predicates.
-func (c *Catalog) PluginBrowseReleaseEpoch() int64 {
-	if c.config().ReleaseMode != config.ModeDigital {
-		return 0
-	}
-	now := c.now()
-	epoch := now.Unix() * 2
-	if now.Nanosecond() != 0 {
-		epoch++
-	}
-	return epoch
+	return now.Add(-homeReleaseAge), upcoming
 }

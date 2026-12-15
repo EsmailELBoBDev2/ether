@@ -2,8 +2,10 @@ package pluginitems
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -95,6 +97,57 @@ func TestMediaBrowserPluginOrderPostgresPlans(t *testing.T) {
 			if !strings.Contains(planText, "Index Scan") || strings.Contains(planText, "Sort") {
 				t.Fatalf("expected ordered PostgreSQL index access, got %s", planText)
 			}
+		}
+	}
+}
+
+func TestPluginLibraryReleaseBoundaryFollowsStoredDates(t *testing.T) {
+	ctx := context.Background()
+	s, db := openTestService(t, Options{})
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO plugin_items (item_ref, seq, plugin_id, kind_key, library_id, external_id, level,
+	title, sort_title, released, added_at, updated_at, seen_at)
+VALUES ('plugin:test:clip:a', 1, 'test', 'clip', 91, 'a', 'clip', 'A', 'a', 100, 0, 0, 0),
+	('plugin:test:clip:b', 2, 'test', 'clip', 91, 'b', 'clip', 'B', 'b', 300, 0, 0, 0),
+	('plugin:test:clip:c', 3, 'test', 'clip', 92, 'c', 'clip', 'C', 'c', 201, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		oldest, upcoming time.Time
+		home, cinema     int64
+	}{
+		{time.Unix(99, 0), time.Unix(201, 0), 100, 300},
+		{time.Unix(100, 0), time.Unix(299, 0), 100, 300},
+		{time.Unix(100, 1), time.Unix(300, 0), 300, 0},
+		{time.Unix(301, 0), time.Time{}, 0, 0},
+	} {
+		home, cinema, err := s.PluginBrowseReleaseBoundary(ctx, 91, tc.oldest, tc.upcoming)
+		if err != nil || home != tc.home || cinema != tc.cinema {
+			t.Fatalf("release boundaries = %d, %d, %v, want %d, %d", home, cinema, err, tc.home, tc.cinema)
+		}
+	}
+}
+
+func TestPluginLibrarySortsShareExactCountStatement(t *testing.T) {
+	ctx := context.Background()
+	s, db := openTestService(t, Options{})
+	var wantSQL string
+	var wantArgs []any
+	for _, sort := range []string{"title:asc", "added:desc", "released:desc"} {
+		q := BrowseQuery{LibraryID: 91, Level: "clip", Sort: sort, Limit: 25, OrderedLibrary: true,
+			ProjectedVisibility:     "NOT EXISTS (SELECT 1 FROM plugin_item_fields f WHERE f.item_ref=i.item_ref AND f.field=?)",
+			ProjectedVisibilityArgs: []any{"genre"}}
+		col, kind, desc, defaultDesc := parseBrowseSort(q)
+		plan, err := s.buildBrowsePlan(ctx, q, "", q.Level, col, kind, desc, defaultDesc, q.Limit, browseTallyInfo{singleLevel: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		query, args := plan.countSQLAndArgs(store.DialectOf(db) == store.Postgres)
+		if wantSQL == "" {
+			wantSQL, wantArgs = query, args
+		}
+		if query != wantSQL || !reflect.DeepEqual(args, wantArgs) {
+			t.Fatalf("%s count differs: %s %v, want %s %v", sort, query, args, wantSQL, wantArgs)
 		}
 	}
 }

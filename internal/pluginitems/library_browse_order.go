@@ -150,15 +150,36 @@ func (s *Service) ProjectedBrowseVisibility(policy *libraryfilter.Filter, typ co
 	if !ok || typ != core.TypeMovie || oldest.IsZero() {
 		return where, args, ok
 	}
-	cutoff := oldest.Unix()
-	if oldest.Nanosecond() != 0 {
-		cutoff++
-	}
 	released := "(i.released>0 AND i.released<?"
-	args = append(args, cutoff)
+	args = append(args, pluginHomeReleaseCutoff(oldest))
 	if !upcoming.IsZero() {
 		released += " OR i.released>?"
 		args = append(args, upcoming.Unix())
 	}
 	return "(" + where + ") AND " + released + ")", args, true
+}
+
+// PluginBrowseReleaseBoundary identifies the next stored date on each side of
+// the digital admission window. The identity changes only when that boundary
+// passes an item. The caller also keys its count on the catalogue data revision.
+func (s *Service) PluginBrowseReleaseBoundary(ctx context.Context, library core.LibraryID, oldest, upcoming time.Time) (home, cinema int64, err error) {
+	const nextHome = `SELECT COALESCE((SELECT released FROM plugin_items
+		WHERE library_id=? AND released>0 AND released>=? ORDER BY released LIMIT 1),0)`
+	query := nextHome + ", 0"
+	args := []any{int64(library), pluginHomeReleaseCutoff(oldest)}
+	if !upcoming.IsZero() {
+		query = nextHome + `, COALESCE((SELECT released FROM plugin_items
+			WHERE library_id=? AND released>0 AND released>? ORDER BY released LIMIT 1),0)`
+		args = append(args, int64(library), upcoming.Unix())
+	}
+	err = s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&home, &cinema)
+	return home, cinema, err
+}
+
+func pluginHomeReleaseCutoff(oldest time.Time) int64 {
+	cutoff := oldest.Unix()
+	if oldest.Nanosecond() != 0 {
+		cutoff++
+	}
+	return cutoff
 }

@@ -65,7 +65,7 @@ func (s *Service) projectedCountKey(ctx context.Context, v *core.User, lib core.
 	if !ok {
 		return ""
 	}
-	policy, err := s.d.PluginBrowsePolicyEpoch(ctx, v)
+	policy, err := s.d.PluginBrowsePolicyEpoch(ctx, v, lib.ID)
 	if err != nil || policy == "" {
 		return ""
 	}

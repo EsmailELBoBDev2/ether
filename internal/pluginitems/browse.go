@@ -614,8 +614,10 @@ func (s *Service) buildBrowsePlan(
 	// On a single-level library where every item already belongs to the requested
 	// level, omit the redundant level/parent_ref check so SQLite can scan the
 	// sort index as a covering index until EXISTS matches.
-	omitSingleLevel := tally.singleLevel && parentRef == "" && col != "sort_title" && kind != "field"
-	sqliteSortIndexHint := driveFacetFromSort && col != "sort_title" && !isPG
+	// Ordered library pages have a level-aware index for each supported sort.
+	// Keep their scope identical so the exact count is reusable across sorts.
+	omitSingleLevel := !q.OrderedLibrary && tally.singleLevel && parentRef == "" && col != "sort_title" && kind != "field"
+	sqliteSortIndexHint := !q.OrderedLibrary && driveFacetFromSort && col != "sort_title" && !isPG
 	if parentRef != "" {
 		bw.WriteString(` AND i.parent_ref = ?`)
 		baseArgs = append(baseArgs, parentRef)

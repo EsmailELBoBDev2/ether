@@ -133,7 +133,7 @@ func TestLoadIsSharedCachedAndBacksOff(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	s := New(Options{URL: srv.URL, Client: srv.Client(), Now: func() time.Time { return now }})
 	for i := 0; i < 3; i++ {
-		if _, _, _, err := s.Lookup(context.Background(), ep(1000, 1, 1, 1), Kitsu); err != nil {
+		if _, _, _, err := s.Lookup(context.Background(), core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 5000}}, Kitsu); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -363,5 +363,35 @@ func TestDurableDiskCacheAndLookupCached(t *testing.T) {
 	}
 	if _, _, ok, err := s2.Lookup(context.Background(), ep(1000, 1, 5, 5), AniList); err != nil || !ok || hits.Load() != 2 {
 		t.Fatalf("expired Lookup refresh: ok=%v err=%v hits=%d, want hits=2", ok, err, hits.Load())
+	}
+}
+
+func TestTitleIDsCachedMapsAnimeIDsToTitles(t *testing.T) {
+	srv := serve(t, fixture, nil)
+	s := New(Options{URL: srv.URL, Client: srv.Client()})
+	if _, _, ok := s.TitleIDsCached(AniList, 301); ok {
+		t.Fatal("answered before the dataset was loaded")
+	}
+	if _, _, _, err := s.Lookup(context.Background(), core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 5000}}, Kitsu); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		db   string
+		id   int64
+		ids  core.IDs
+		typ  core.MediaType
+		ok   bool
+	}{
+		{"anilist show", AniList, 301, core.IDs{TMDB: 1000}, core.TypeShow, true},
+		{"mal cour of a show", MAL, 59131, core.IDs{TMDB: 226119}, core.TypeShow, true},
+		{"kitsu film", Kitsu, 108, core.IDs{TMDB: 5000}, core.TypeMovie, true},
+		{"same number in another database", Kitsu, 301, core.IDs{TMDB: 6000}, core.TypeMovie, true},
+		{"unknown id", AniList, 424242, core.IDs{}, "", false},
+	} {
+		ids, typ, ok := s.TitleIDsCached(tc.db, tc.id)
+		if ids != tc.ids || typ != tc.typ || ok != tc.ok {
+			t.Errorf("%s: got %+v %q %v, want %+v %q %v", tc.name, ids, typ, ok, tc.ids, tc.typ, tc.ok)
+		}
 	}
 }

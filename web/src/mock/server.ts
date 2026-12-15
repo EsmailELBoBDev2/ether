@@ -2846,8 +2846,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const draining = ov?.draining ?? base.draining;
       const roles = ov?.roles !== undefined ? ov.roles : base.caps.roles;
       const weight = ov?.weight ?? base.caps.weight;
-      const acceptRemoteTranscodes =
-        ov?.acceptRemoteTranscodes ?? base.caps.acceptRemoteTranscodes;
+      const acceptRemoteTranscodes = ov?.acceptRemoteTranscodes ?? base.caps.acceptRemoteTranscodes;
       const leader = mockLeaderId ? base.id === mockLeaderId : base.leader;
       return {
         ...base,
@@ -2918,7 +2917,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
         draining: true,
         load: 2,
         caps: {
-          roles: ["transcode", "delivery"],
           transcode: true,
           hwAccel: "nvenc",
           hardwareDevices: [
@@ -5314,9 +5312,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (!node.live) reasons.push("not_live");
       const isServing = (n: ClusterNode) =>
         !n.caps.roles?.length || n.caps.roles.includes("server");
-      const liveServingOthers = nodes.filter(
-        (n) => n.id !== node.id && n.live && isServing(n),
-      );
+      const liveServingOthers = nodes.filter((n) => n.id !== node.id && n.live && isServing(n));
       if (
         requestedRole &&
         requestedRole !== "full" &&

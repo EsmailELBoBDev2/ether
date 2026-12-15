@@ -124,12 +124,7 @@ function nodeRoleKey(roles?: string[] | null): NodeRolePreset {
   if (roles.includes("server") && roles.includes("transcode")) return "full";
   if (roles.length === 1) {
     const only = roles[0];
-    if (
-      only === "transcode" ||
-      only === "delivery" ||
-      only === "source" ||
-      only === "server"
-    ) {
+    if (only === "transcode" || only === "delivery" || only === "source" || only === "server") {
       return only;
     }
   }
@@ -584,11 +579,7 @@ function ClusterOverviewBody() {
           <Button size="sm" onClick={() => setAddingNode(true)}>
             <Plus size={14} /> {t("Add node")}
           </Button>
-          <ActionMenu
-            variant="outline"
-            label={t("Cluster actions")}
-            items={headerMenuItems}
-          />
+          <ActionMenu variant="outline" label={t("Cluster actions")} items={headerMenuItems} />
         </div>
       }
       tabs={
@@ -792,9 +783,7 @@ function FleetOverview({
 
   const liveNodes = nodes.filter((n) => !cached && nodeStatusFresh(n));
   const offlineCount = Math.max(0, nodes.length - liveNodes.length);
-  const leaderNode = !cached
-    ? nodes.find((n) => n.id === s.leader || n.leader)
-    : undefined;
+  const leaderNode = !cached ? nodes.find((n) => n.id === s.leader || n.leader) : undefined;
 
   const totalStreams = liveNodes.reduce(
     (sum, n) => sum + (Number.isFinite(n.load) ? n.load : 0),
@@ -870,34 +859,30 @@ function FleetOverview({
           },
         ]
       : []),
-    ...behindLiveNodes.map(
-      (n): HealthItem => ({
-        id: "remote",
-        key: `behind:${n.id}`,
-        label: nodeName(n),
-        level: "warn",
-        summary: latestVersion
-          ? t("Running {version} (latest {latest})", {
-              version: formatVersionLabel(n.version),
-              latest: formatVersionLabel(latestVersion),
-            })
-          : t("Behind latest cluster release"),
-        details: [],
-        href: nodeHref(n, "status"),
-      }),
-    ),
+    ...behindLiveNodes.map((n): HealthItem => ({
+      id: "remote",
+      key: `behind:${n.id}`,
+      label: nodeName(n),
+      level: "warn",
+      summary: latestVersion
+        ? t("Running {version} (latest {latest})", {
+            version: formatVersionLabel(n.version),
+            latest: formatVersionLabel(latestVersion),
+          })
+        : t("Behind latest cluster release"),
+      details: [],
+      href: nodeHref(n, "status"),
+    })),
     ...nodes.map((n) => nodeHealthItem(n, cached, healthOf(n))),
-    ...clusterWarnings(s).map(
-      (summary, i): HealthItem => ({
-        id: "storage",
-        key: `warning:${i}`,
-        label: t("Needs attention"),
-        level: "warn",
-        summary,
-        details: [],
-        href: "/cluster",
-      }),
-    ),
+    ...clusterWarnings(s).map((summary, i): HealthItem => ({
+      id: "storage",
+      key: `warning:${i}`,
+      label: t("Needs attention"),
+      level: "warn",
+      summary,
+      details: [],
+      href: "/cluster",
+    })),
   ];
 
   const attentionCount = items.filter((i) => i.level === "error" || i.level === "warn").length;
@@ -1407,9 +1392,7 @@ function Nodes({
                         ? tn(n.load, "{count} stream", "{count} streams")
                         : "—"}
                     </span>
-                    {cpuMem ? (
-                      <span className="block text-xs text-fg-muted">{cpuMem}</span>
-                    ) : null}
+                    {cpuMem ? <span className="block text-xs text-fg-muted">{cpuMem}</span> : null}
                   </div>
                 );
               },
@@ -1424,9 +1407,7 @@ function Nodes({
                 const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
                 const remoteCount = remoteTranscodeCount(n, cached, console);
                 const hasSlots =
-                  diagFresh &&
-                  d?.transcodes !== undefined &&
-                  d.transcodeCapacity !== undefined;
+                  diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined;
                 const slotText = hasSlots
                   ? t("{used}/{total} slots", {
                       used: d!.transcodes!,
@@ -1545,7 +1526,9 @@ function roleBlockReason(reason: string): string {
     case "ffmpeg_missing":
       return t("Transcoding requires FFmpeg on this node.");
     case "loopback_bind_requires_internal_address":
-      return t("This node listens on loopback only. Set an internal address before changing roles.");
+      return t(
+        "This node listens on loopback only. Set an internal address before changing roles.",
+      );
     case "private_port_unreachable":
       return t("Other nodes can't reach this node's private cluster port.");
     case "not_live":
@@ -1673,13 +1656,15 @@ function NodeDrawer({
 
   const nameEnvLocked = nameCap?.reason === "env_locked";
   const roleEnvLocked = rolesCap?.reason === "env_locked";
-  const preflightBlocked =
-    roleChanged && preflight.data != null && !preflight.data.eligible;
+  const preflightBlocked = roleChanged && preflight.data != null && !preflight.data.eligible;
   const roleBlockedReason = roleEnvLocked
     ? t("Set by environment")
     : preflightBlocked && preflight.data?.reasons[0]
       ? roleBlockReason(preflight.data.reasons[0])
-      : rolesCap && !rolesCap.supported && rolesCap.reason && rolesCap.reason !== "auto_cluster_role"
+      : rolesCap &&
+          !rolesCap.supported &&
+          rolesCap.reason &&
+          rolesCap.reason !== "auto_cluster_role"
         ? roleBlockReason(rolesCap.reason)
         : null;
 
@@ -1885,11 +1870,7 @@ function NodeDrawer({
                 {t("Cancel")}
               </Button>
               <Button disabled={!canSave} onClick={() => void saveDraft()}>
-                {busy
-                  ? t("Saving…")
-                  : roleChanged
-                    ? t("Save & restart")
-                    : t("Save changes")}
+                {busy ? t("Saving…") : roleChanged ? t("Save & restart") : t("Save changes")}
               </Button>
             </div>
           </div>
@@ -1904,7 +1885,10 @@ function NodeDrawer({
     >
       <div className="space-y-6">
         <div id="cluster-node-status" className="scroll-mt-4 space-y-3">
-          {pending || c?.state === "failed" || (c && !fresh && node.live) || (node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking) ? (
+          {pending ||
+          c?.state === "failed" ||
+          (c && !fresh && node.live) ||
+          (node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking) ? (
             <div className="flex flex-wrap items-center gap-2">
               {c && (!fresh || pending || c.state === "failed") && node.live ? (
                 <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
@@ -1946,9 +1930,7 @@ function NodeDrawer({
                 <span className="block">{formatGpuPrimary(node)}</span>
                 {(() => {
                   const slotText =
-                    diagFresh &&
-                    d?.transcodes !== undefined &&
-                    d.transcodeCapacity !== undefined
+                    diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined
                       ? t("{used}/{total} slots", {
                           used: d.transcodes,
                           total: d.transcodeCapacity,
@@ -1978,9 +1960,7 @@ function NodeDrawer({
                 <span className={cn(behind && "font-medium text-warning")}>
                   {node.version ? formatVersionLabel(node.version) : t("Unknown")}
                 </span>
-                {behind ? (
-                  <span className="ml-1.5 text-xs text-warning">{t("Behind")}</span>
-                ) : null}
+                {behind ? <span className="ml-1.5 text-xs text-warning">{t("Behind")}</span> : null}
                 {status.upgrade?.schemaAhead ? (
                   <span className="block text-xs text-warning">{t("Schema ahead")}</span>
                 ) : null}

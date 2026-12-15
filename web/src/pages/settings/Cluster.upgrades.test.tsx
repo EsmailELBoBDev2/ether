@@ -95,7 +95,10 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
     const confirm = await screen.findByRole("dialog", { name: "Remove offline node?" }, WAIT);
     fireEvent.click(within(confirm).getByRole("button", { name: "Remove node" }));
 
-    await waitFor(() => expect(calls(fake, "DELETE", "/cluster/nodes/n-garage")).toHaveLength(1), WAIT);
+    await waitFor(
+      () => expect(calls(fake, "DELETE", "/cluster/nodes/n-garage")).toHaveLength(1),
+      WAIT,
+    );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /garage/ })).toBeNull(), WAIT);
   });
 
@@ -122,8 +125,9 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
     ).toBeNull();
 
     // Changing role shows the restart note and Save & restart button.
-    const roleSelect = within(drawer).getByLabelText("Node role");
-    fireEvent.change(roleSelect, { target: { value: "transcode" } });
+    const roleSelect = within(drawer).getByRole("button", { name: "Node role" });
+    fireEvent.click(roleSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "Transcode only" }, WAIT));
     expect(
       await within(drawer).findByText(
         "Saving will pause new streams and restart this node.",
@@ -131,27 +135,21 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
         WAIT,
       ),
     ).toBeInTheDocument();
-    const saveRestart = await within(drawer).findByRole(
-      "button",
-      { name: "Save & restart" },
-      WAIT,
-    );
+    const saveRestart = await within(drawer).findByRole("button", { name: "Save & restart" }, WAIT);
     await waitFor(() => expect(saveRestart).toBeEnabled(), WAIT);
 
     // Reverting role back hides the restart note while keeping Save changes for weight.
-    fireEvent.change(roleSelect, { target: { value: "full" } });
+    fireEvent.click(roleSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "Full server" }, WAIT));
     expect(
       within(drawer).queryByText("Saving will pause new streams and restart this node."),
     ).toBeNull();
     expect(within(drawer).getByRole("button", { name: "Save changes" })).toBeInTheDocument();
 
     // Change role again and save.
-    fireEvent.change(roleSelect, { target: { value: "transcode" } });
-    const confirmSave = await within(drawer).findByRole(
-      "button",
-      { name: "Save & restart" },
-      WAIT,
-    );
+    fireEvent.click(roleSelect);
+    fireEvent.click(await screen.findByRole("option", { name: "Transcode only" }, WAIT));
+    const confirmSave = await within(drawer).findByRole("button", { name: "Save & restart" }, WAIT);
     await waitFor(() => expect(confirmSave).toBeEnabled(), WAIT);
     fireEvent.click(confirmSave);
 

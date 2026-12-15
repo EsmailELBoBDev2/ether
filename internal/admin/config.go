@@ -37,6 +37,7 @@ var configSections = map[string]string{
 	"clientIdentity": "clientIdentity", "livetv": "liveTV", "mdblist": "mdblist", "remuxdb": "remuxdb",
 	"telemetry": "telemetry",
 	"prowlarr":  "prowlarr",
+	"database":  "database",
 }
 
 func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
@@ -190,8 +191,9 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		if _, ok := plexFields["ownerusername"]; !ok || (staleEmptyIdentity && next.Plex.OwnerUsername == "") || next.Plex.OwnerUsername == oldPlex.OwnerUsername {
 			next.Plex.OwnerUsername = livePlex.OwnerUsername
 		}
-		// The database is node-local and chosen at startup (config file or
-		// ETHER_DATABASE_URL); the admin API shows it redacted, never edits it.
+		// Database driver, mode, and URL are node-local startup settings
+		// (config file or ETHER_DATABASE_URL) and are never editable via the
+		// admin API; only deferMigrations may be toggled here.
 		keepDatabase := c.Database
 		next.Server.PortExplicit = c.Server.PortExplicit || next.Server.Port != c.Server.Port
 		// Setup completion gates tokenless local-network access
@@ -205,6 +207,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		keepLLMDefaultApplied := c.LLM.DefaultApplied
 		preserveQualityMigration(&next.Quality, c.Quality)
 		*c = next
+		keepDatabase.DeferMigrations = next.Database.DeferMigrations
 		c.Database = keepDatabase
 		c.SetupComplete = keepSetup
 		c.Extras.DefaultOnMigrated = keepExtrasMigrated || c.Extras.DefaultOnMigrated
@@ -326,6 +329,7 @@ func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldErro
 		{"outbound.metadata", next.Outbound.Metadata != prev.Outbound.Metadata},
 		{"outbound.extras", next.Outbound.Extras != prev.Outbound.Extras},
 		{"outbound.plextv", next.Outbound.PlexTV != prev.Outbound.PlexTV},
+		{"database.deferMigrations", next.Database.DeferMigrations != prev.Database.DeferMigrations},
 	} {
 		if !item.changed {
 			continue
@@ -444,7 +448,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	hasCache, hasPlexServers, hasLLM, hasOutboundRules := false, false, false, false
+	hasCache, hasPlexServers, hasLLM, hasOutboundRules, hasDatabase := false, false, false, false, false
 	for field, raw := range fields {
 		if strings.EqualFold(field, "outbound") {
 			var section map[string]json.RawMessage
@@ -458,6 +462,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		hasCache = hasCache || strings.EqualFold(field, "cache")
 		hasPlexServers = hasPlexServers || strings.EqualFold(field, "plexServers")
 		hasLLM = hasLLM || strings.EqualFold(field, "llm")
+		hasDatabase = hasDatabase || strings.EqualFold(field, "database")
 	}
 	errs, err := h.saveConfig(func(prev config.Config) (config.Config, []FieldError, error) {
 		var candidate config.Config
@@ -475,6 +480,9 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if !hasOutboundRules {
 			candidate.Outbound.Rules = prev.Outbound.Rules
+		}
+		if !hasDatabase {
+			candidate.Database = prev.Database
 		}
 		candidate, errs := UnredactConfig(candidate, prev)
 		if !hasLLM && prev.LLM.UsingBuiltIn() {

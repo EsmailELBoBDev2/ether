@@ -2463,7 +2463,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			sources = append(sources, rootSource{view.ID, view.Type, libQuery, view.GeneratedCatalogue})
+			sources = append(sources, rootSource{view.ID, view.Type, libQuery, view.PluginID == "" && view.KindKey == ""})
 		}
 	} else {
 		for _, lib := range s.libraries() {

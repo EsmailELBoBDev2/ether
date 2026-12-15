@@ -741,7 +741,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	group := q.Filter.Group
 	played := group != nil && watchedOnly(*group)
 	unplayed := group != nil && unwatchedOnly(*group)
-	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && (group == nil || unplayed)
+	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && (group == nil || unplayed && group.UserID == q.SortViewerID)
 	// Legacy episode IndexNumber falls back to stored key order.
 	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))

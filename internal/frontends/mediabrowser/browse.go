@@ -1678,8 +1678,14 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		if random {
 			probe := q
 			probe.Sort, probe.Desc, probe.Limit = "", false, 1
+			if probe.NoTotal && watchEpisodes {
+				probe.Limit = maxRandomBrowseWindow
+			}
 			if first, e := i.host.Experience.LibraryItems(r.Context(), v, device(r), ids.Decimal(id), probe); e == nil {
 				pool := min(first.Total, maxRandomBrowseWindow)
+				if probe.NoTotal && watchEpisodes {
+					pool = len(first.Items)
+				}
 				if pool > q.Limit {
 					pq.Sort, pq.Desc = "", false
 					pq.Offset = rand.IntN(pool - q.Limit + 1)

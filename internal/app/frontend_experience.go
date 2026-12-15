@@ -827,11 +827,19 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.db != nil {
 		db := a.db
 		deps.HomeRevision = func(ctx context.Context, u *core.User) (frontend.HomeRevision, error) {
-			viewerRevision, err := experience.ReadViewerRevision(ctx, db, u.ID, a.state.PendingWatchRevision(u.ID))
+			pending := a.state.PendingWatchRevision(u.ID)
+			var revision frontend.HomeRevision
+			var err error
+			if protocol == "plex" {
+				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending)
+			} else {
+				var viewerRevision experience.ViewerRevision
+				viewerRevision, err = experience.ReadViewerRevision(ctx, db, u.ID, pending)
+				revision = viewerRevision.Home()
+			}
 			if err != nil {
 				return frontend.HomeRevision{}, err
 			}
-			revision := viewerRevision.Home()
 			if protocol == "plex" || protocol == "vela" {
 				now := time.Now()
 				if clock := a.fixtureClock(); clock != nil {

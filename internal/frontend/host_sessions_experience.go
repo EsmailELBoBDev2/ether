@@ -389,10 +389,16 @@ func ViewerRestricted(policy AccessPolicy, u *core.User) bool {
 // writes: it moves whenever Viewer moves for any other reason, so equal
 // Listings with different Viewers mean only resume positions changed.
 // Empty means the source does not separate the two.
+type SectionHubRevision struct {
+	Generation, Visibility int64
+}
+
 type HomeRevision struct {
-	Viewer  string
-	Listing string
-	Policy  int64
+	MovieHubs, ShowHubs SectionHubRevision
+	ScopedSectionHubs   bool
+	Viewer              string
+	Listing             string
+	Policy              int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display

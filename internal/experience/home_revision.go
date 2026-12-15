@@ -53,20 +53,41 @@ type ViewerMembershipRevision struct {
 }
 
 func ReadViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (ViewerRevision, error) {
+	return readViewerRevision(ctx, db, id, pending, nil)
+}
+
+// ReadPlexHomeRevision folds the two catalogue counters into the existing
+// viewer read, so a warm section response still needs one database query.
+func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (HomeRevision, error) {
+	var sections [2]frontend.SectionHubRevision
+	viewer, err := readViewerRevision(ctx, db, id, pending, &sections)
+	rev := viewer.Home()
+	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = sections[0], sections[1], true
+	return rev, err
+}
+
+func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, sections *[2]frontend.SectionHubRevision) (ViewerRevision, error) {
 	rev := ViewerRevision{Watch: WatchRevision{Pending: pending}}
 	m := &rev.Membership
 	m.PendingWatch = pending
-	err := db.QueryRowContext(ctx, `SELECT
-`+watchRevisionSQL+`,
+	query := `SELECT
+` + watchRevisionSQL + `,
 COALESCE((SELECT membership FROM state_watch_listing WHERE user_id=?),0),
 COALESCE((SELECT generation FROM state_continue_hidden_revision WHERE user_id=?),0),
 COALESCE((SELECT generation FROM state_playlists_revision WHERE user_id=?),0),
-`+watchlistRevisionSQL+`,
+` + watchlistRevisionSQL + `,
 COALESCE((SELECT updated_at FROM favorites_mirror WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0),
-COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`, id, id, id, id, id, id, id, id).
-		Scan(&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy)
+COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
+	dest := []any{&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy}
+	if sections != nil {
+		for i, media := range []string{"movie", "show"} {
+			query += ",(SELECT generation FROM catalog_section_hub_revision WHERE media='" + media + "'),(SELECT visibility FROM catalog_section_hub_revision WHERE media='" + media + "')"
+			dest = append(dest, &sections[i].Generation, &sections[i].Visibility)
+		}
+	}
+	err := db.QueryRowContext(ctx, query, id, id, id, id, id, id, id, id).Scan(dest...)
 	return rev, err
 }
 

@@ -1788,6 +1788,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if hit != nil && (showVC == nil || s.profileMatchesRelease(showVC.Profile, hit.Release)) {
 		return hit, nil
 	}
+	if core.ExplicitPlay(ctx) && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly &&
+		pin == nil && titleVC == nil && showVC == nil && !req.Client.Download && !req.Client.OriginalDownload &&
+		req.Client.BroadcastBitrateKbps == 0 && !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx) {
+		ctx = context.WithValue(ctx, autoPlayChecksKey{}, make(chan struct{}, 3))
+	}
 	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)
 	profileChanged := prepared != nil && prepared.ProfileIdentity != "" && prepared.ProfileIdentity != profileIdentity
 	if profileChanged {

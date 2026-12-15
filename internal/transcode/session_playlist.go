@@ -640,6 +640,32 @@ func (s *Session) awaitLiveTarget(ctx context.Context, track int) error {
 			return err
 		}
 	}
+	// The measured copy fallback can publish only completed real cuts.
+	// Give Android a short opportunity to receive a playable prefix in
+	// one response, without extending the wait on every playlist reload.
+	if s.measuredMKV && s.androidMatroskaHLS && s.base == 0 && s.measuredMKVStartAt == 0 &&
+		!s.measuredMKVEOF && len(s.measuredMKVCuts) < androidMeasuredOpeningSegments {
+		if s.measuredMKVOpeningUntil.IsZero() {
+			s.measuredMKVOpeningUntil = time.Now().Add(androidMeasuredOpeningWait)
+		}
+		opening := time.NewTimer(time.Until(s.measuredMKVOpeningUntil))
+		defer opening.Stop()
+		for !s.closed && s.failErr == nil && !s.measuredMKVEOF &&
+			len(s.measuredMKVCuts) < androidMeasuredOpeningSegments {
+			ch := s.changed
+			s.mu.Unlock()
+			select {
+			case <-ch:
+				s.mu.Lock()
+			case <-opening.C:
+				s.mu.Lock()
+				return ctx.Err()
+			case <-ctx.Done():
+				s.mu.Lock()
+				return ctx.Err()
+			}
+		}
+	}
 	return ctx.Err()
 }
 

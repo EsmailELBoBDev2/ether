@@ -957,6 +957,20 @@ func (c *listCache) shared(ctx context.Context, now time.Time, load func(context
 	return f
 }
 
+// warmForPlay starts the normal account lookup while the indexers search.
+func (c *listCache) warmForPlay(ctx context.Context, e *entry, now time.Time, load func(context.Context) (map[string]string, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx.Err() != nil || c.flight != nil || (c.byHash != nil && now.Sub(c.at) <= listTTL) ||
+		now.Before(c.nextBackground) || !e.sem.tryAcquire(0) {
+		return
+	}
+	c.shared(ctx, now, func(ctx context.Context) (map[string]string, error) {
+		defer e.release()
+		return load(ctx)
+	})
+}
+
 // background returns only fresh local state; a cold snapshot is fetched once
 // alongside the caller at low priority. Holding mu never entails waiting on network I/O.
 func (c *listCache) background(ctx context.Context, now time.Time, hash string, load func(context.Context) (map[string]string, error)) string {

@@ -189,13 +189,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		res.duration = time.Since(started)
 		return res
 	}
-	statCh := make(chan statResult, 1)
+	tentativeCh := make(chan statResult, 1)
+	var statCh <-chan statResult = tentativeCh
 	sctx, cancelStats := context.WithCancel(ctx)
 	defer cancelStats()
+	tentativeCtx, cancelTentative := context.WithCancel(sctx)
+	defer cancelTentative()
 	var sampleOnce sync.Once
+	var tentativeFiles []*postedFile
 	startSample := func(files []*postedFile) {
 		sampleOnce.Do(func() {
-			go func() { statCh <- sample(sctx, files) }()
+			tentativeFiles = files
+			go func() { tentativeCh <- sample(tentativeCtx, files) }()
 		})
 	}
 	earlySample := len(cands) > 0 && !needsIdentification && b.archiveGap(cands[0]) == nil
@@ -338,6 +343,20 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
+			if !sameFiles(tentativeFiles, ready.p.vols) {
+				// The final plan chose a different file. Retire the tentative
+				// sample and start the real one alongside PAR2 and opening reads.
+				cancelTentative()
+				finalCh := make(chan statResult, 1)
+				drainTentative := !gotStats
+				statCh, gotStats = finalCh, false
+				go func(files []*postedFile) {
+					if drainTentative {
+						<-tentativeCh
+					}
+					finalCh <- sample(sctx, files)
+				}(ready.p.vols)
+			}
 			// Beside the STAT/BODY probes and early warm-up still running:
 			// verify the first volume's head (fetched by the plan) against PAR2.
 			if done, perr := ready.p.par2Verdict(); done {
@@ -367,9 +386,6 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	}
 	p := ready.p
 	healthFile, healthSize = p.name, p.size
-	if !sameFiles(res.files, p.vols) {
-		res = sample(ctx, p.vols)
-	}
 	record(res)
 	if res.out.err != nil {
 		return false, res.out.err

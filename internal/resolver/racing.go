@@ -404,19 +404,17 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin
 	}
-	pairUsenet, pairTorrent := s.coldPlayPair(ctx, cands, margin)
-	if race != 1 && pairUsenet >= 0 {
-		// Pull forward only the interchangeable opposite protocol. All
+	peer := coldPlayPeer(ctx, cands, margin)
+	if race != 1 && peer >= 0 {
+		// Pull forward only an interchangeable source. All
 		// candidates keep their own trace and retain their fallback order.
-		peer := max(pairUsenet, pairTorrent)
 		other := cands[peer]
 		copy(cands[2:peer+1], cands[1:peer])
 		cands[1] = other
-		pairUsenet, pairTorrent = min(pairUsenet, 1), min(pairTorrent, 1)
 	}
 	if core.PlaybackAudioSearch(ctx) != nil {
 		race = 1
-	} else if (pairUsenet < 0 || race == 1) && !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
+	} else if (peer < 0 || race == 1) && !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
 		if peer := s.readyPeer(cands); peer >= 0 {
 			return s.validateReady(ctx, cands, tr, peer)
 		}
@@ -433,6 +431,9 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	attempts := &atomic.Int64{}
 	ctx = context.WithValue(ctx, healthAttemptsKey{}, attempts)
 	width := min(race, 4)
+	if coldPlay(ctx) {
+		width = min(width, 3)
+	}
 	limit := len(cands)
 	if core.IsSpeculative(ctx) {
 		limit = min(limit, maxHealthAttempts)
@@ -480,15 +481,15 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			}
 			count = same
 		}
-		pair := base == 0 && count >= 2 && pairUsenet >= 0
-		cold := coldPlayRace{usenet: pairUsenet, torrent: pairTorrent}
+		pair := base == 0 && count >= 2 && peer >= 0
 		waveStarted := time.Now()
+		waveCtx := ctx
 		if pair {
 			count = 2
-			cold.usenetFailed = make(chan struct{})
-			s.logger().DebugContext(ctx, "cold play source race", "usenet_rank", pairUsenet, "torrent_rank", pairTorrent)
+			waveCtx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
+			s.logger().DebugContext(ctx, "cold play source race", "lead_protocol", protocolOf(cands[0].rel), "peer_protocol", protocolOf(cands[1].rel))
 		}
-		workCtx, cancel := context.WithCancel(ctx)
+		workCtx, cancel := context.WithCancel(waveCtx)
 		results := make(chan validation, count)
 		var wg sync.WaitGroup
 		var tierStarts [4]int
@@ -500,12 +501,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 					tierStarts[j] = j
 				}
 			}
-			if pair {
-				claimed, cand := claimHealthAttempt(workCtx), cands[i]
-				wg.Go(func() { results <- cold.run(workCtx, s, cand, i, base+count >= limit, claimed) })
-			} else {
-				s.launchValidation(&wg, workCtx, cands[i], i, base+count >= limit, results)
-			}
+			s.launchValidation(&wg, workCtx, cands[i], i, base+count >= limit, results)
 		}
 		winner := -1
 		var nzb []byte

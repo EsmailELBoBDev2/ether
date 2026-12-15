@@ -49,6 +49,9 @@ type Session struct {
 	measuredMKVCuts    []matroskaCut
 	measuredMKVEOF     bool
 
+	// Shared by concurrent opening playlist requests.
+	measuredMKVOpeningUntil time.Time
+
 	openingSource        string
 	openingBufferedUntil time.Duration
 

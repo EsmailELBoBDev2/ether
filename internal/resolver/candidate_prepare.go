@@ -324,6 +324,18 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
+	playSlots, _ := ctx.Value(autoPlayChecksKey{}).(chan struct{})
+	if playSlots != nil {
+		select {
+		case playSlots <- struct{}{}:
+			defer func() { <-playSlots }()
+		case <-ctx.Done():
+			return validation{rel: rel, err: ctx.Err()}
+		}
+		if err := ctx.Err(); err != nil {
+			return validation{rel: rel, err: err}
+		}
+	}
 	if s.ExecutableRelease(rel) {
 		return validation{rel: rel, err: core.ErrNotMediaFile}
 	}
@@ -475,7 +487,11 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 			}
 			if !reusedVerdict {
-				healthCtx, cancelHealth := withForegroundHealthDeadline(ctx)
+				minimum := minForegroundHealthCheck
+				if playSlots != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
+					minimum = max(minUsenetHealthAfterGrab, minimum-v.fetchDuration)
+				}
+				healthCtx, cancelHealth := withHealthDeadline(ctx, minimum)
 				var evidence *core.ReleaseEvidence
 				healthKeys := s.releaseHealth.KeysForObservation(rel)
 				if s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) && s.releaseHealth.Observing() {
@@ -529,16 +545,16 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 }
 
 type candidateCheck struct {
-	retained         bool      // ownership transferred to ready-source validation
-	started          time.Time // includes time spent checking during source discovery
-	done             chan struct{}
-	cancel           context.CancelFunc
-	result           validation                       // immutable after done closes
-	finished         time.Time                        // when result was set; read only after done closes
-	retrySpeculative func(context.Context) validation // foreground may admit work speculation refused
-	shortLocalProbe  bool
-	playCacheOnly    bool
-	startNow         chan struct{} // normal validation can advance a delayed hedge
+	retained          bool      // ownership transferred to ready-source validation
+	started           time.Time // includes time spent checking during source discovery
+	done              chan struct{}
+	cancel            context.CancelFunc
+	result            validation                       // immutable after done closes
+	finished          time.Time                        // when result was set; read only after done closes
+	retrySpeculative  func(context.Context) validation // foreground may admit work speculation refused
+	shortLocalProbe   bool
+	foregroundTorrent bool
+	startNow          chan struct{} // normal validation can advance a delayed hedge
 }
 
 func (c *candidateCheck) wait(ctx context.Context) validation {
@@ -556,7 +572,8 @@ func (c *candidateCheck) wait(ctx context.Context) validation {
 			}
 			return c.result
 		}
-		if c.retrySpeculative != nil && (localProbeExpired || errors.Is(c.result.err, core.ErrNotCached) || errors.Is(c.result.err, core.ErrBudgetExhausted) || errors.Is(c.result.err, core.ErrForegroundOnly) || (!core.IsSpeculative(ctx) && errors.Is(c.result.err, errHealthBudget))) {
+		notCachedOnDiscovery := !c.foregroundTorrent && errors.Is(c.result.err, core.ErrNotCached)
+		if c.retrySpeculative != nil && (localProbeExpired || notCachedOnDiscovery || errors.Is(c.result.err, core.ErrBudgetExhausted) || errors.Is(c.result.err, core.ErrForegroundOnly) || (!core.IsSpeculative(ctx) && errors.Is(c.result.err, errHealthBudget))) {
 			return c.retrySpeculative(ctx)
 		}
 		return c.result

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
@@ -185,6 +186,14 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	var info *core.MediaInfo
 	if src != nil {
 		defer src.Close()
+	}
+	if debrid.IsPayload(nzb) {
+		defer close(ew.done)
+		if err == nil && src != nil {
+			w.warmIndex(ctx, ew, src, &core.MediaInfo{Container: containerFromName(src.Name())})
+			ew.ok = len(ew.points) > 0
+		}
+		return
 	}
 	var postWG sync.WaitGroup
 	if err == nil && src != nil && src.Size() > 0 {

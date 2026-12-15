@@ -136,6 +136,23 @@ func (l *rdList) missError(ctx context.Context, id string) error {
 	return nil
 }
 
+// warmRecentForPlay starts the same bounded inventory read Find uses. Take
+// a free account slot before publishing the shared flight so a Find holding
+// the last available slot can never wait on a warm-up queued behind it.
+func (p *realDebrid) warmRecentForPlay(ctx context.Context, e *entry) {
+	now := p.opts.Now()
+	c := &p.list
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx.Err() != nil || c.recent.fresh(now) || c.recent.flight != nil || !e.sem.tryAcquire(0) {
+		return
+	}
+	c.read(ctx, p.opts.Now, now, &c.recent, func(ctx context.Context) (rdList, error) {
+		defer e.release()
+		return p.loadRecent(ctx)
+	})
+}
+
 // find looks in the recent page and, when the account holds more than it
 // showed, in the whole list, reading each when it is not fresh.
 func (c *rdLists) find(ctx context.Context, clock func() time.Time, hash string, recent, all func(context.Context) (rdList, error)) (string, error) {

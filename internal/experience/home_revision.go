@@ -96,7 +96,7 @@ COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
 	if section != nil {
 		for i, media := range []string{"movie", "show"} {
 			query += ",(SELECT generation FROM catalog_section_hub_revision WHERE media='" + media + "'),(SELECT visibility FROM catalog_section_hub_revision WHERE media='" + media + "')"
-			query += ",COALESCE((SELECT generation FROM availability_section_hub_revision WHERE media='" + media + "' AND policy=?),0),COALESCE((SELECT visibility FROM availability_section_hub_revision WHERE media='" + media + "' AND policy=?),0)"
+			query += ",COALESCE((SELECT SUM(generation) FROM availability_section_hub_revision WHERE media='" + media + "' AND policy IN ('',?)),0),COALESCE((SELECT SUM(visibility) FROM availability_section_hub_revision WHERE media='" + media + "' AND policy IN ('',?)),0)"
 			args = append(args, section.gatePolicy, section.gatePolicy)
 			dest = append(dest, &section.media[i].Generation, &section.media[i].Visibility, &section.media[i].Admissions, &section.media[i].Revocations)
 		}

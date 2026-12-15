@@ -385,12 +385,8 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 			Released: now.Add(-24 * time.Hour), Rating: 8.8, VoteCount: 2000, Popularity: 250, Genres: []string{"Comedy"},
 		}
 	}
-	publish := func(id int64) core.RatingKey {
+	publish := func(title core.Title) core.RatingKey {
 		t.Helper()
-		title := movie(id)
-		if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := a.db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,updated_at)
 			VALUES(?,?,?,?)`, gate.GatePolicy, title.Key, now.Unix(), now.Unix()); err != nil {
 			t.Fatal(err)
@@ -401,8 +397,14 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 		a.availability.InvalidateTitleMatches()
 		return title.Key
 	}
-	for i := int64(1); i <= 4; i++ {
-		publish(i)
+	for i := int64(1); i <= 5; i++ {
+		title := movie(i)
+		if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
+			t.Fatal(err)
+		}
+		if i < 5 {
+			publish(title)
+		}
 	}
 	if err := a.personalize.Rebuild(ctx, viewer); err != nil {
 		t.Fatal(err)
@@ -458,8 +460,11 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 		t.Fatalf("metadata refresh changed warm result: %v, queries = %d (warm %d)", unchanged, queries, warmQueries)
 	}
 
-	newKey := publish(5)
-	admitted, _ := read("")
+	newKey := publish(movie(5))
+	admitted, queries := read("")
+	if queries != warmQueries {
+		t.Fatalf("admission rebuilt on the request: %d queries (warm %d)", queries, warmQueries)
+	}
 	if !slices.Contains(admitted, newKey.String()) {
 		if !a.quiesce(ctx, 5*time.Second) {
 			t.Fatal("section refresh did not finish")

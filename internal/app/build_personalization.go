@@ -176,12 +176,19 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 		return out
 	}
-	collectionLibrarySections := func(ctx context.Context) map[int]core.MediaType {
+	collectionLibraries := func(ctx context.Context) []core.Library {
 		if a.libraries == nil {
 			return nil
 		}
 		listed, err := a.libraries.List(ctx)
 		if err != nil {
+			return nil
+		}
+		return listed
+	}
+	collectionLibrarySections := func(ctx context.Context) map[int]core.MediaType {
+		listed := collectionLibraries(ctx)
+		if listed == nil {
 			return nil
 		}
 		out := make(map[int]core.MediaType, len(listed))
@@ -274,21 +281,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		ExtraHomeRows: a.extraHomeRows,
 		Dependencies: func(scorer core.PersonalScorer) (core.Recommender, core.CollectionLayoutSource, error) {
 			exclusions := newLibraryPageExclusionsFor(a, nil, "")
-			cardFilter := collections.WithCollectionCardFilter(func(ctx context.Context, u *core.User, typ core.MediaType) (core.Filter, bool, error) {
-				if !u.IsOwner && len(u.AllowedLibraries) != 0 {
-					allowed := false
-					for id, sectionType := range collectionLibrarySections(ctx) {
-						if (sectionType == typ || sectionType == "") && u.AllowsLibrary(core.LibraryID(id)) {
-							allowed = true
-							break
-						}
-					}
-					if !allowed {
-						return core.Filter{}, false, nil
-					}
-				}
-				return experience.CollectionCardFilter(u, exclusions(ctx, u, typ), typ)
-			})
+			cardFilter := collections.WithCollectionCardFilter(experience.NewCollectionCardFilter(collectionLibraries, exclusions))
 			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error
 			a.collections, err = collections.New(a.db, a.catalog, log.With("component", "collections"), opts...)

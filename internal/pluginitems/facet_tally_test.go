@@ -546,6 +546,10 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_level`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_field`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
+		`DROP TRIGGER IF EXISTS plugin_title_genres_insert`,
+		`DROP TRIGGER IF EXISTS plugin_title_genres_update`,
+		`DROP TRIGGER IF EXISTS plugin_title_genres_delete`,
+		`DROP TABLE IF EXISTS plugin_title_genres`,
 		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version NOT IN (%d, %d, %d)`, numericFacetMigrationVersion, numericFacetBatchMigrationVersion, numericFacetGuardMigrationVersion),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {

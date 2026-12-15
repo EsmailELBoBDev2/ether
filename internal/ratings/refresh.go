@@ -32,8 +32,9 @@ type refreshKey struct {
 }
 
 type lookupResult struct {
-	badges  []Badge
-	checked bool
+	badges    []Badge
+	checked   bool
+	backupErr *ProviderError
 }
 
 const retryDelay = 15 * time.Minute
@@ -100,6 +101,9 @@ func (s *Service) coordinate(ctx context.Context, t *core.Title, recheck, queued
 	for recheck && err == nil && !result.checked {
 		result, err = s.flights.Do(ctx, key, do)
 	}
+	if err == nil && result.backupErr != nil && ctx.Value(maintenanceLookup{}) != nil {
+		err = result.backupErr
+	}
 	return result.badges, err
 }
 
@@ -164,7 +168,7 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 	if skipPrimary {
 		entry, updated = row.entry, row.updated
 	} else if primaryEligible {
-		badges, label, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey)
+		badges, label, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey, recheck)
 		if err != nil {
 			return lookupResult{checked: true}, err
 		}
@@ -172,9 +176,10 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 		s.setCertification(&entry, t, label, cfg.Provider)
 	}
 
+	var backupErr *ProviderError
 	backupEligible := eligible(t, cfg.BackupProvider) && needsBackup(cfg, entry.Badges)
 	if backupEligible {
-		extra, label, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey)
+		extra, label, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey, recheck)
 		if err != nil {
 			if ctx.Err() != nil {
 				return lookupResult{checked: true}, ctx.Err()
@@ -182,6 +187,7 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 			if !primaryEligible {
 				return lookupResult{checked: true}, err
 			}
+			errors.As(err, &backupErr)
 			entry.BackupRetryAt = s.o.Now().Add(retryDelay).Unix()
 			if pausedUntil.Unix() > entry.BackupRetryAt {
 				entry.BackupRetryAt = pausedUntil.Unix()
@@ -203,7 +209,7 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 		return lookupResult{checked: true}, nil
 	}
 
-	result := lookupResult{badges: entry.Badges, checked: !skipPrimary}
+	result := lookupResult{badges: entry.Badges, checked: !skipPrimary, backupErr: backupErr}
 	s.publication.Lock()
 	defer s.publication.Unlock()
 	if !s.current(key) {
@@ -237,12 +243,15 @@ func (s *Service) setCertification(entry *cacheEntry, t *core.Title, label, prov
 	}
 }
 
-func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string) ([]Badge, string, time.Time, error) {
+func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string, recheck bool) ([]Badge, string, time.Time, error) {
 	s.qmu.Lock()
 	pause := s.cooldown[provider]
 	s.qmu.Unlock()
 	if pause != nil && (pause.RetryAt.IsZero() || s.o.Now().Before(pause.RetryAt)) {
 		return nil, "", pause.RetryAt, pause
+	}
+	if err := s.reserveLookup(ctx, provider, apiKey, recheck); err != nil {
+		return nil, "", nextQuotaDay(s.o.Now()), err
 	}
 	badges, label, err := s.fetchProvider(ctx, t, provider, apiKey)
 	var failure *ProviderError

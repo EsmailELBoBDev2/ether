@@ -19,11 +19,13 @@ type queueRetry struct {
 	until  time.Time
 }
 
+type maintenanceLookup struct{}
+
 // RefreshMissing refreshes one batch within the caller's maintenance context.
 // A failed title remains next in line for the next tick.
 func (s *Service) RefreshMissing(ctx context.Context) error {
 	return s.backfill(ctx, func(t core.Title) (bool, error) {
-		_, err := s.Refresh(ctx, &t)
+		_, err := s.Refresh(context.WithValue(ctx, maintenanceLookup{}, true), &t)
 		return err == nil, err
 	})
 }

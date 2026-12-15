@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -462,6 +463,7 @@ func valid(v, scale float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) &
 // parseMDBList returns the badges and MDBList's US certification.
 func parseMDBList(data []byte) ([]Badge, string, error) {
 	var response struct {
+		Error         json.RawMessage   `json:"error"`
 		Certification string            `json:"certification"`
 		Keywords      []json.RawMessage `json:"keywords"`
 		Ratings       []struct {
@@ -470,7 +472,7 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 			Votes  int64           `json:"votes"`
 		}
 	}
-	if json.Unmarshal(data, &response) != nil {
+	if json.Unmarshal(data, &response) != nil || (len(response.Error) > 0 && string(response.Error) != "null") {
 		return nil, "", errors.New("invalid MDBList response")
 	}
 	certifiedFresh := false
@@ -556,13 +558,16 @@ func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, ap
 		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil && resp.StatusCode != http.StatusTooManyRequests {
+		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+	}
 	if err := providerResponseError(provider, resp, data, s.o.Now()); err != nil {
 		return nil, "", err
 	}
 	if resp.StatusCode == http.StatusNotFound && provider == "mdblist" {
 		return []Badge{}, "", nil
 	}
-	if resp.StatusCode != http.StatusOK || readErr != nil {
+	if resp.StatusCode != http.StatusOK {
 		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
 	var badges []Badge

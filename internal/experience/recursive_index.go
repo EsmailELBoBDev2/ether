@@ -201,7 +201,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		// (libraryBrowseFilter); the child type travels in Types, and a
 		// show-stamped filter would fail every episode's match check.
 		check.Filter.Type = ""
-		if episodeListing {
+		if episodeListing || typ == core.TypeEpisode {
 			check.Watched, check.Resumable = nil, false // SQL already applied these predicates.
 		}
 		if typ == core.TypeEpisode || typ == core.TypeSeason {

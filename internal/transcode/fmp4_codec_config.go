@@ -454,7 +454,7 @@ func clearHEVCNonPackedAssertion(init []byte) (sampleEntry, int, bool) {
 }
 
 func clearHVCCNonPackedAssertion(p []byte) bool {
-	if !hvcCComplete(p) || p[6]&0x20 == 0 {
+	if !hvcCComplete(p) {
 		return false
 	}
 	// hvcCComplete checked array and NAL lengths. Collect the offsets first
@@ -477,16 +477,20 @@ func clearHVCCNonPackedAssertion(p []byte) bool {
 				if offset < 0 {
 					return false
 				}
-				constraints = append(constraints, i+2+offset)
+				at := i + 2 + offset
+				if p[at]&0x20 != 0 {
+					constraints = append(constraints, at)
+				}
 			}
 			i += n
 		}
 	}
+	changed := len(constraints) > 0 || p[6]&0x20 != 0
 	for _, offset := range constraints {
 		p[offset] &^= 0x20
 	}
 	p[6] &^= 0x20
-	return true
+	return changed
 }
 
 func hevcConstraintOffset(escaped []byte, nalType byte) int {

@@ -49,7 +49,12 @@ describe("plex claim actions", () => {
     );
     expect(lock).toBeDisabled();
     expect(within(lock).getByText("Plex claim code")).toBeVisible();
-    expect(within(lock).getByText("••••••••")).toBeVisible();
+    const claimCode = within(lock).getByLabelText("Plex claim code");
+    expect(claimCode).toBeDisabled();
+    expect(claimCode).toHaveValue("");
+    expect(claimCode).toHaveAttribute("type", "password");
+    expect(claimCode).toHaveAttribute("placeholder", "••••••••");
+    expect(within(lock).queryByRole("button", { name: "Show password" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Claim with code" })).toBeNull();
   });
 

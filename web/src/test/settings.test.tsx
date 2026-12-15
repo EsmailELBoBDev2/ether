@@ -1101,7 +1101,9 @@ describe("Settings", () => {
     });
     expect(calls(fake, "PUT", "/config/trakt")).toHaveLength(0);
     fireEvent.click(screen.getByRole("tab", { name: "OpenSubtitles" }));
-    expect(await screen.findByLabelText("Password", {}, WAIT)).toHaveValue("••••");
+    const password = await screen.findByLabelText("Password", {}, WAIT);
+    expect(password).toHaveValue("");
+    expect(password).toHaveAttribute("placeholder", "••••••••");
     fireEvent.click(screen.getByRole("tab", { name: "Trakt" }));
     expect(await screen.findByLabelText("Client ID", {}, WAIT)).toHaveValue("dirty-trakt");
     expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument();

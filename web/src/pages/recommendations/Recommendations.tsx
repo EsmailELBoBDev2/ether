@@ -24,6 +24,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import {
   AlertTriangle,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -2455,9 +2456,37 @@ function PageEditor({
     ) : null;
 
   const childViewers = (viewers ?? []).filter((viewer) => !viewer.isOwner);
+  const toggleSelecting = () => (selecting ? exitSelecting() : setSelecting(true));
+  const previewLabel = at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview");
+  const toolbarOverflow: ContextMenuEntry[] = [
+    ...(rowIds.length && !selecting
+      ? [
+          {
+            key: "select",
+            label: t("Select"),
+            icon: CheckSquare,
+            disabled: saving,
+            onSelect: toggleSelecting,
+          },
+        ]
+      : []),
+    { key: "compact", label: t("Compact"), icon: compact ? Check : List, onSelect: toggleCompact },
+    {
+      key: "settings",
+      label: t("How Ether picks rows"),
+      icon: SlidersHorizontal,
+      onSelect: openSettings,
+    },
+  ];
+  if (recovery?.page.key === pageKey) {
+    toolbarOverflow.push(
+      { key: "recover", label: t("Recover draft"), disabled: dirty || saving, onSelect: recover },
+      { key: "discard", label: t("Discard draft"), disabled: saving, onSelect: discardRecovery },
+    );
+  }
   const toolbar = (
     <div className="min-w-0">
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex items-center gap-1 sm:flex-wrap">
         <ToolbarPicker
           ariaLabel={t("Page")}
           value={pageKey}
@@ -2547,14 +2576,15 @@ function PageEditor({
             <Button
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5 px-1.5"
+              className="h-8 shrink-0 gap-1.5 px-1.5"
+              aria-label={previewLabel}
               onClick={() => setPreviewOpen(!previewOpen)}
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
             >
-              <Eye size={13} />{" "}
-              {at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview")}
-              <ChevronDown size={13} />
+              <Eye size={13} /> <span className="hidden sm:inline">{previewLabel}</span>
+              <span className="sm:hidden">{t("Preview")}</span>
+              <ChevronDown size={13} className="hidden sm:block" />
             </Button>
           }
         >
@@ -2587,19 +2617,19 @@ function PageEditor({
             variant="outline"
             size="sm"
             className={cn(
-              "h-8 gap-1.5 px-2",
+              "hidden h-8 gap-1.5 px-2 sm:inline-flex",
               selecting && "border-primary bg-primary-subtle text-primary",
             )}
             aria-pressed={selecting}
             disabled={saving}
-            onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+            onClick={toggleSelecting}
           >
             <CheckSquare size={14} /> {t("Select")}
           </Button>
         ) : null}
-        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:min-w-0 sm:shrink sm:flex-wrap">
           {recovery?.page.key === pageKey ? (
-            <div className="inline-flex">
+            <div className="hidden sm:inline-flex">
               <Button
                 variant="outline"
                 size="sm"
@@ -2625,14 +2655,26 @@ function PageEditor({
           <Button
             variant="outline"
             size="sm"
-            className={cn("h-8 gap-1.5 px-1.5", compact && "bg-primary-subtle text-primary")}
+            className={cn(
+              "hidden h-8 gap-1.5 px-1.5 sm:inline-flex",
+              compact && "bg-primary-subtle text-primary",
+            )}
             aria-pressed={compact}
             onClick={toggleCompact}
           >
             <List size={14} /> {t("Compact")}
           </Button>
-          {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button variant="outline" size="sm" className="h-8 gap-1.5 px-1.5" onClick={openSettings}>
+          {previewing ? (
+            <span className="hidden sm:inline-flex">
+              <Spinner size={12} label={t("Building the page")} />
+            </span>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="hidden h-8 gap-1.5 px-1.5 sm:inline-flex"
+            onClick={openSettings}
+          >
             <SlidersHorizontal size={14} />
             {t("How Ether picks rows")}
           </Button>
@@ -2644,6 +2686,12 @@ function PageEditor({
           >
             <Plus size={15} /> {t("Add a row")}
           </Button>
+          <ActionMenu
+            variant="outline"
+            className="size-8 sm:hidden"
+            items={toolbarOverflow}
+            scrollable
+          />
         </div>
       </div>
     </div>

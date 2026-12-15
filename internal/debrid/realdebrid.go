@@ -799,6 +799,10 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		return nil, fmt.Errorf("%w: %w", errRDHashChanged, ErrGone)
 	}
 	if req.Private && !core.HasTorrentTrackers(req.Magnet) && info.Status != "downloaded" {
+		if rdFailed(info.Status) || keepItemGone(ctx, id, info.Status) {
+			p.list.forget(id)
+			terminalItem(ctx, id)
+		}
 		return nil, core.ErrPrivateUncached
 	}
 	var chosen File
@@ -837,9 +841,11 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 			}
 		}
 	}
-	switch info.Status {
-	case "downloaded":
-	case "magnet_error", "error", "virus", "dead":
+	switch {
+	case info.Status == "downloaded":
+	case rdFailed(info.Status) || keepItemGone(ctx, id, info.Status):
+		p.list.forget(id)
+		terminalItem(ctx, id)
 		logProviderResponse(ctx, p.key, http.StatusOK, info.Status, "torrent ended in "+info.Status)
 		cleanup(reasonFailedTrial)
 		return nil, fmt.Errorf("real-debrid: torrent %s: %w", info.Status, core.ErrNotCached)

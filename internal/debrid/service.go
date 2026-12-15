@@ -2570,7 +2570,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 	}
 	if torrentID == "" && e.pluginHashes != nil {
-		torrentID = e.pluginHashes.answer(ctx, answerKey{hash: hash}, e.pluginHashes.clock()).torrentID
+		remembered = e.pluginHashes.answer(ctx, answerKey{hash: hash}, e.pluginHashes.clock())
+		torrentID = remembered.torrentID
+	}
+	if remembered.verdict == answerPending && torrentID == remembered.torrentID && torrentID != "" {
+		ctx = context.WithValue(ctx, pendingItemKey{}, torrentID)
 	}
 	if torrentID == "" && !remembered.needsReconciliation() {
 		if fast, ok := e.p.(knownTorrentFinder); ok {

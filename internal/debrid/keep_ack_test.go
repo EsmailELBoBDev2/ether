@@ -3,6 +3,7 @@ package debrid
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -135,5 +136,165 @@ func TestKeepAcknowledgedAdd(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A terminal job must not outlive the provider's report, whether the
+// report arrives with the add or on a later lookup of a retained ID.
+func TestKeepTorrinTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, later string
+		wantErr              error
+	}{
+		{"failed", "failed", "", ErrGone},
+		{"evicted", "evicted", "", ErrGone},
+		{"failed plan", "failed", "", ErrTooLarge},
+		{"removed", "removed", "", ErrTransient},
+		{"not found", "complete", "missing", ErrGone},
+		{"later evicted", "complete", "evicted", ErrTransport},
+		{"still valid", "complete", "complete", ErrTransport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts, lookups atomic.Int32
+			ready := func(w http.ResponseWriter, id string) {
+				fmt.Fprintf(w, `{"id":%q,"status":"complete","stream_urls":[{"file_name":"Film.mkv","size":1500000000,"signed_url":"https://media.example/film"}]}`, id)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /api/jobs":
+					w.WriteHeader(http.StatusAccepted)
+					if posts.Add(1) > 1 {
+						ready(w, "replacement")
+						return
+					}
+					msg := ""
+					if tc.wantErr == ErrTooLarge {
+						msg = "plan size limit"
+					}
+					fmt.Fprintf(w, `{"id":"original","status":%q,"error":%q}`, tc.initial, msg)
+				case "GET /api/jobs/original":
+					n := lookups.Add(1)
+					switch {
+					case tc.later == "missing" || tc.later == "":
+						http.NotFound(w, r)
+					case n == 1:
+						http.Error(w, "unavailable", http.StatusBadGateway)
+					case tc.later == "evicted":
+						fmt.Fprint(w, `{"id":"original","status":"evicted"}`)
+					default:
+						ready(w, "original")
+					}
+				case "GET /api/jobs/replacement":
+					ready(w, "replacement")
+				default:
+					t.Error("unexpected request", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			db := store.OpenTest(t)
+			cfg := config.Debrid{Providers: []config.DebridProvider{{ID: "account", Kind: config.DebridTorrin, Enabled: true, APIKey: torrinFixtureKey}}}
+			s := NewService(cfg, Options{DB: db, ProviderOptions: fastOpts(srv.URL)})
+			defer s.Close()
+			s.SetCluster(clusterbus.NewHub().Node("one"))
+			defer s.SetCluster(nil)
+			e := s.active()[0]
+			run := func(ctx context.Context) (Payload, error) {
+				return s.acquireOn(ctx, e, Payload{InfoHash: testHash, Magnet: bareMagnet(testHash)}, acquireReq(false).Choose, true, false)
+			}
+			if _, err := run(core.WithKeepAdd(t.Context())); !errors.Is(err, tc.wantErr) {
+				t.Fatal("Keep", err)
+			}
+			check := func(want string) {
+				t.Helper()
+				a := e.api.answer(t.Context(), answerKey{hash: testHash}, e.api.clock())
+				var id, holder string
+				if err := db.QueryRow(`SELECT torrent_id,claimed_by FROM debrid_torrents WHERE provider_id='account' AND info_hash=?`, testHash).Scan(&id, &holder); err != nil {
+					t.Fatal(err)
+				}
+				e.api.mu.Lock()
+				_, unresolved := e.api.keepSends[testHash]
+				e.api.mu.Unlock()
+				if a.torrentID != want || id != want || holder != "" || unresolved {
+					t.Errorf("want %q, remembered %q, clustered %q, holder %q, unresolved %v", want, a.torrentID, id, holder, unresolved)
+				}
+			}
+			if tc.wantErr == ErrTransport {
+				check("original")
+			} else {
+				check("")
+			}
+			if tc.wantErr == ErrTooLarge {
+				// The plan rejection still has its usual negative cache.
+				return
+			}
+			wantID, wantPosts := "replacement", int32(2)
+			if tc.later == "complete" {
+				wantID, wantPosts = "original", 1
+			}
+			for range 2 {
+				got, err := run(core.WithExplicitPlay(t.Context()))
+				if err != nil || got.TorrentID != wantID {
+					t.Fatal("Play", got.TorrentID, err)
+				}
+			}
+			if posts.Load() != wantPosts {
+				t.Errorf("got %d POSTs, want %d", posts.Load(), wantPosts)
+			}
+			if tc.later != "complete" && e.api.answer(t.Context(), answerKey{hash: testHash}, e.api.clock()).torrentID == "original" {
+				t.Error("retained dead ID after replacement")
+			}
+		})
+	}
+}
+
+func TestKeepTerminalReadiness(t *testing.T) {
+	for _, tc := range []struct{ kind, status string }{
+		{"torbox", "removed"}, {"realdebrid", "dead"}, {"offcloud", "error"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			var posts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+				}
+				switch r.URL.Path {
+				case "/torrents/createtorrent":
+					fmt.Fprint(w, `{"success":true,"data":{"torrent_id":77}}`)
+				case "/torrents/mylist":
+					fmt.Fprintf(w, `{"success":true,"data":{"id":77,"download_state":%q}}`, tc.status)
+				case "/torrents/addMagnet":
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprint(w, `{"id":"77"}`)
+				case "/torrents/info/77":
+					fmt.Fprintf(w, `{"id":"77","hash":%q,"status":%q}`, testHash, tc.status)
+				case "/cloud":
+					fmt.Fprintf(w, `{"requestId":"77","status":%q}`, tc.status)
+				default:
+					t.Error("unexpected endpoint", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			cfg := config.Debrid{Providers: []config.DebridProvider{{ID: "account", Kind: tc.kind, Enabled: true, APIKey: testKey}}}
+			s := NewService(cfg, Options{ProviderOptions: fastOpts(srv.URL)})
+			defer s.Close()
+			e := s.active()[0]
+			ctx := core.WithKeepAdd(t.Context())
+			req := acquireReq(false)
+			req.RemoveUncached = false
+			var err error
+			if tc.kind == "realdebrid" {
+				_, err = e.p.Acquire(ctx, req)
+			} else {
+				_, err = e.api.acquireRemembered(ctx, req, e.api.now, e.p.Acquire)
+			}
+			if err == nil || posts.Load() != 1 {
+				t.Fatalf("expected a terminal result after one POST, got %v and %d POSTs", err, posts.Load())
+			}
+			if a := e.api.answer(t.Context(), answerKey{hash: testHash}, e.api.clock()); a.torrentID != "" || len(e.api.keepSends) != 0 {
+				t.Fatalf("retained %q or unresolved send after %s", a.torrentID, tc.status)
+			}
+		})
 	}
 }

@@ -344,7 +344,9 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		if state == "downloaded" {
 			break
 		}
-		if state == "error" || state == "canceled" {
+		if state == "error" || state == "canceled" || keepItemGone(ctx, id, state) {
+			terminalItem(ctx, id)
+			p.list.forget(id)
 			logProviderResponse(ctx, p.key, http.StatusOK, state, "cloud download "+state)
 			cleanup(reasonFailedTrial)
 			return nil, fmt.Errorf("offcloud: cloud download %s: %w", state, core.ErrNotCached)

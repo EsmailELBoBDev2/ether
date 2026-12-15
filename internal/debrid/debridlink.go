@@ -357,7 +357,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 					p.list.forget(id)
 					p.forgetKnown(id)
 				}
-				if !added || !errors.Is(err, ErrGone) {
+				if !added || !errors.Is(err, ErrGone) || polls+1 == p.opts.ReadyPolls && core.KeepWork(ctx) {
 					return nil, err
 				}
 			}

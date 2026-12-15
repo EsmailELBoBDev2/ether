@@ -651,10 +651,14 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			if errors.Is(err, ErrGone) {
 				p.forgetKnown(id)
 			}
-			if !added || !errors.Is(err, ErrGone) {
+			if !added || !errors.Is(err, ErrGone) || polls+1 == p.opts.ReadyPolls && core.KeepWork(ctx) {
 				return nil, err
 			}
 		} else {
+			if keepItemGone(ctx, id, t.DownloadState) {
+				p.forgetKnown(id)
+				return nil, ErrGone
+			}
 			created = created || added && !vetoed && t.createdSince(createdBy)
 			// Only the item the add answered with proves anything about this
 			// add: a listing of another id records no proof.

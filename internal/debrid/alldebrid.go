@@ -478,6 +478,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 			break
 		}
 		if st.StatusCode > adStatusReady { // 5+ are errors
+			terminalItem(ctx, id)
 			logProviderResponse(ctx, p.key, http.StatusOK, strconv.Itoa(st.StatusCode), "magnet failed")
 			p.list.forget(id)
 			cleanup(reasonFailedTrial)

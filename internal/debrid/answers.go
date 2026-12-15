@@ -329,6 +329,7 @@ func (p *accountPacer) pruneKeepSends(now time.Time) {
 }
 
 type hashOwnerKey struct{}
+type pendingItemKey struct{}
 
 // Ownership, including whether a send crossed the dispatch boundary, is
 // protected by the pacer mutex. A late release only closes its own flight.
@@ -528,11 +529,18 @@ func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest,
 			return nil, core.ErrBudgetExhausted
 		}
 	}
+	if errors.Is(err, ErrGone) && !errors.Is(err, errFileMissing) {
+		id := owner.addID
+		if id == "" {
+			id = req.TorrentID
+		}
+		terminalItem(ctx, id)
+	}
 	switch {
 	case owner.noItem:
 		owner.confirmed()
 		clusterGuard(ctx).resolveSend(ctx, "")
-	case owner.addID != "" && err != nil && !errors.Is(err, errRDHashChanged):
+	case owner.addID != "" && err != nil:
 		// A later read or file selection failed. Preserve the item without
 		// turning the acquisition error into an availability verdict.
 		if !errors.Is(err, ErrBlockedHash) {
@@ -544,6 +552,49 @@ func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest,
 		owner.confirmed()
 	}
 	return got, err
+}
+
+// Only an explicit terminal state ends a Keep item's readiness checks.
+// An unknown state can still be temporary.
+func keepItemGone(ctx context.Context, id, state string) bool {
+	switch state {
+	case "failed", "evicted", "removed", "deleted":
+		return core.KeepWork(ctx) || ctx.Value(pendingItemKey{}) == id
+	}
+	return false
+}
+
+// A terminal report settles a sent add even without a cleanup request.
+// A later lookup can also retire a pending ID. Match the ID on every
+// removal so a late report cannot erase a replacement.
+func terminalItem(ctx context.Context, id string) {
+	o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
+	if o == nil || id == "" {
+		return
+	}
+	if o.sent {
+		if o.addID == id {
+			o.noItem = true
+		}
+		return
+	}
+	if ctx.Value(pendingItemKey{}) != id {
+		return
+	}
+	p, key := o.p, answerKey{hash: o.hash}
+	p.mu.Lock()
+	if p.learned != nil {
+		if a, ok := p.learned.Peek(key); ok && a.verdict == answerPending && a.torrentID == id {
+			p.learned.Remove(key)
+		}
+	}
+	p.mu.Unlock()
+	if p.answers != nil && p.answers.db != nil {
+		_, _ = p.answers.db.ExecContext(ctx, `DELETE FROM debrid_answers WHERE account=? AND info_hash=? AND file_key='' AND verdict=? AND torrent_id=?`, p.identity, o.hash, answerPending, id)
+	}
+	if g := clusterGuard(ctx); g != nil {
+		_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id='' WHERE provider_id=? AND info_hash=? AND torrent_id=?`, g.provider, o.hash, id)
+	}
 }
 
 // keepAddResult records only the provisioning response. An error from a
@@ -626,7 +677,9 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 	case !queued && !errors.As(err, &untracked) && errors.Is(err, core.ErrNotCached) && req.TorrentID == "" && !refusal(err) && !errors.Is(err, errSelectionMismatch) && !errors.Is(err, core.ErrDownloadLimit):
 		p.writeAnswer(ctx, key, learnedAnswer{verdict: answerCold}, now())
 	case errors.Is(err, ErrGone) && req.TorrentID != "" && req.TorrentID == a.torrentID:
-		p.writeAnswer(ctx, key, learnedAnswer{}, now())
+		if ctx.Value(pendingItemKey{}) != req.TorrentID {
+			p.writeAnswer(ctx, key, learnedAnswer{}, now())
+		}
 	}
 	return got, err
 }

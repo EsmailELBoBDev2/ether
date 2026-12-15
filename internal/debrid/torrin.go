@@ -302,6 +302,10 @@ func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			p.list.remember(req.InfoHash, job.ID)
 		} else if errors.Is(err, ErrGone) {
 			p.list.forget(job.ID)
+		} else if keepItemGone(ctx, job.ID, job.Status) {
+			// A terminal job can also report a plan limit or a generic error.
+			p.list.forget(job.ID)
+			terminalItem(ctx, job.ID)
 		}
 		return nil, err
 	}

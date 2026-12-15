@@ -484,6 +484,9 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 	if r.Name == "" && r.Info.Title == "" && len(r.Info.Seasons) == 0 && len(r.Info.Episodes) == 0 {
 		return true
 	}
+	if match, daily := datedEpisodeCandidate(r, ep); daily {
+		return match
+	}
 	if releaseparse.EpisodeMatches(r.Info, ep.Season, ep.Episode) || releaseparse.EpisodeMatchesAirDate(r.Info, cmp.Or(ep.EpisodeAirDate, ep.Released)) {
 		return true
 	}
@@ -498,6 +501,14 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 		}
 	}
 	return false
+}
+
+func datedEpisodeCandidate(rel core.Release, ep core.Title) (matches, daily bool) {
+	released := cmp.Or(ep.EpisodeAirDate, ep.Released)
+	date, daily := releaseparse.DailyEpisodeDate(rel.Info, core.SearchRequest{
+		Type: ep.Type, Season: ep.Season, Episode: ep.Episode, Released: released, Anime: ep.IsAnime(),
+	})
+	return daily && releaseparse.DailyEpisodeDateMatches(date, released), daily
 }
 
 func ensureEpisodeTarget(accepted, raw core.Release, ep core.Title) core.Release {

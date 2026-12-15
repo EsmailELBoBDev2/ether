@@ -102,6 +102,8 @@ type Options struct {
 	SeasonSplits func(context.Context, int64) ([]core.SeasonSplit, error)
 	// LocalSeasonSplit checks already mirrored episode orders without upstream work.
 	LocalSeasonSplit func(context.Context, core.SearchRequest) (core.SeasonSplit, error)
+	// EpisodeNumbersByAirDate reads the local catalogue in the selected order.
+	EpisodeNumbersByAirDate episodeNumbersByAirDate
 	// EpisodeIdentity must read only bounded local catalogue data; no upstream calls.
 	EpisodeIdentity      func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
 	SpecialTitles        func(context.Context, int64) []string
@@ -349,6 +351,7 @@ type inflight struct {
 
 // Service implements core.Resolver.
 type Service struct {
+	dailyShows                dailyShowCache
 	vault                     vault.Store
 	verifier                  vault.Verifier
 	releaseTitles             releaseTitleCache
@@ -358,6 +361,7 @@ type Service struct {
 	episodeNumbering          func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	seasonSplits              func(context.Context, int64) ([]core.SeasonSplit, error)
 	localSeasonSplit          func(context.Context, core.SearchRequest) (core.SeasonSplit, error)
+	episodeNumbersByAirDate   episodeNumbersByAirDate
 	splitMetadata             map[int64]splitMetadata // guarded by bgMu
 	splitLoads                int                     // guarded by bgMu
 	episodeIdentity           func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
@@ -522,7 +526,7 @@ var _ core.Resolver = (*Service)(nil)
 // (typically *newznab.Manager); health may be nil (health checks are
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
-	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
+	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeNumbersByAirDate: opts.EpisodeNumbersByAirDate, episodeIdentity: opts.EpisodeIdentity, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
 		movieTitleConflict: opts.MovieTitleConflict,
 		indexer:            indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
@@ -1004,6 +1008,9 @@ func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchR
 			req.Cour, req.CourEpisode = m.Cour, m.Episode
 			req.CourTVDBSeason, req.CourTVDBEpisode = m.TVDBSeason, m.TVDBEpisode
 		}
+	}
+	if s != nil {
+		req.Daily = s.dailyShows.known(req, s.now)
 	}
 	return s.withAnimeNames(req, t)
 }
@@ -2849,14 +2856,15 @@ type rescueSearcher interface {
 }
 
 func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]core.Release, string) {
+	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
 	rs, ok := s.indexer.(rescueSearcher)
 	if !ok {
 		return nil, ""
 	}
 	write := s.beginSearchWrite(req)
 	defer s.endSearchWrite(write)
-	key := searchCacheKey(req) + "|rescue"
 	primaryKey := searchCacheKey(req)
+	key := primaryKey + "|rescue"
 	s.mu.RLock()
 	e, ok := s.searchCache[key]
 	pe, primaryOK := s.searchCache[primaryKey]
@@ -2867,7 +2875,8 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	if primaryOK {
 		prior = append(prior, pe.private...)
 	}
-	if !req.Fresh && ok && s.now().Before(e.expires) && e.serves(req) {
+	if !req.Fresh && ok && e.req.Daily == req.Daily && s.now().Before(e.expires) && e.serves(req) &&
+		(!req.Daily || releaseparse.DailyEpisodeDateMatches(e.req.Released.UTC(), req.Released)) {
 		results := append([]core.Release(nil), e.results...)
 		if rctx, gather, owner := core.WithSearchGather(ctx); owner {
 			core.NotePrivateHashes(rctx, prior)
@@ -3030,6 +3039,12 @@ func (s *Service) finishSearch(ctx context.Context, req core.SearchRequest, resu
 // reports whether the answer came from the cache. Unless an enclosing
 // search owns the gather, it is one logical search and finishes as one.
 func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fresh bool) (results []core.Release, cached bool, err error) {
+	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
+	defer func() {
+		if err == nil && !req.Daily {
+			s.dailyShows.observe(ctx, req, results, s.now, s.episodeNumbersByAirDate)
+		}
+	}()
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	if owner {
 		defer func() {
@@ -3485,6 +3500,7 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 		return nil, false, core.ErrNotFound
 	}
 	sreq = s.withAnimeNames(sreq, req.Title)
+	sreq.Daily = sreq.Daily || s.dailyShows.known(sreq, s.now)
 	results = routedReleases(ctx, results)
 	if only, _ := ctx.Value(streamingVersionKey{}).(bool); only {
 		results = streamingVersionReleases(results)
@@ -4698,6 +4714,11 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 	}
 	if isEpisode {
+		date, dated := releaseparse.DailyEpisodeDate(rel.Info, sreq)
+		if dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+			return "season/episode mismatch"
+		}
+		daily := dated && (sreq.Daily || len(rel.Info.Episodes) == 0)
 		releaseYear := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
 		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) &&
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
@@ -4705,7 +4726,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		}
 		httpLookupMatch, httpLookupConflict := releaseparse.CompareTitleIDs(rel.StremioHTTPEpisodeLookup, sreq.IDs)
 		httpEpisode := rel.Protocol == core.ProtocolHTTP && httpLookupMatch && !httpLookupConflict && episodeMatchesRequest(rel.Info, sreq)
-		if sreq.Season != 0 && releaseYear == 0 && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
+		if sreq.Season != 0 && releaseYear == 0 && !daily && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
 			return "episode title mismatch"
 		}
 		if rel.Info.FullSeason {
@@ -4718,6 +4739,8 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if (anime == nil || anime.fileEpisode == 0) && !packCoversSeasonCour(rel.Info, sreq) {
 				return "season/episode mismatch"
 			}
+		} else if daily {
+			return ""
 		} else if miniseriesPart > 0 {
 			if miniseriesPart != sreq.Episode {
 				return "season/episode mismatch"
@@ -5108,6 +5131,17 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		return rel
 	}
 	aliases := core.EpisodeAliases(sreq)
+	var broadcastDate string
+	if date, dated := releaseparse.DailyEpisodeDate(rel.Info, sreq); dated &&
+		(sreq.Daily || len(rel.Info.Episodes) == 0) && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+		broadcastDate = rel.Info.AirDate
+		if len(rel.Info.Seasons) == 1 && len(rel.Info.Episodes) == 1 {
+			number := core.EpisodeNumber{Season: rel.Info.Seasons[0], Episode: rel.Info.Episodes[0]}
+			if number.Season > 0 && number.Episode > 0 && (number.Season != sreq.Season || number.Episode != sreq.Episode) && !slices.Contains(aliases, number) {
+				aliases = append(slices.Clone(aliases), number)
+			}
+		}
+	}
 	hasAliases := len(aliases) > 0
 	if rel.Info.FullSeason {
 		aliases = nil
@@ -5118,7 +5152,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	// A Usenet season or range pack is narrowed to the episode's files when its NZB
 	// is fetched; other non-torrent releases need no target unless aliases
 	// apply at open-time file verification.
-	if !alternate && len(aliases) == 0 && rel.Target == nil && rel.Protocol != core.ProtocolTorrent && !rel.UsenetEpisodePack() {
+	if !alternate && len(aliases) == 0 && broadcastDate == "" && rel.Target == nil && rel.Protocol != core.ProtocolTorrent && !rel.UsenetEpisodePack() {
 		return rel
 	}
 	if rel.Target != nil {
@@ -5141,7 +5175,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		if !sreq.Released.IsZero() {
 			target.AirDate = sreq.Released.UTC().Format("2006-01-02")
 		}
-		target.FileName = rel.FileName
+		target.FileName, target.BroadcastDate = rel.FileName, broadcastDate
 		if sreq.Season == 0 {
 			target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
 		}
@@ -5158,7 +5192,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if !sreq.Released.IsZero() {
 		airDate = sreq.Released.UTC().Format("2006-01-02")
 	}
-	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
+	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
 	if alternate || hasAliases {
 		target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 	}

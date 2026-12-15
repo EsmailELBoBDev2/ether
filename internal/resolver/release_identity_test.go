@@ -502,3 +502,101 @@ func TestRaisingDionLegacyTVDBReleaseIdentity(t *testing.T) {
 		t.Fatal("S01E09 release also accepted for S01E08")
 	}
 }
+
+func TestRejectIdentityBroadcastDate(t *testing.T) {
+	title := &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "Friday Night Showcase", Season: 28, Episode: 50,
+		EpisodeAirDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+	}
+	req := searchRequestFor(title)
+	req.Daily = true
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"Friday.Night.Showcase.S28E19.2026-12-11.1080p", ""},
+		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E19.2026-12-12.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E19.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E50.1080p", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rel := withParsed(core.Release{Name: tc.name, Protocol: core.ProtocolUsenet})
+			if got := rejectIdentity(rel, title, req, "en-US"); got != tc.reason {
+				t.Fatalf("rejectIdentity = %q, want %q", got, tc.reason)
+			}
+		})
+	}
+}
+
+func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
+	title := &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,
+		EpisodeAirDate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC),
+	}
+	req := searchRequestFor(title)
+	rel := withParsed(core.Release{Name: "Normal.Show.S02E06.2024.05.08.1080p", Protocol: core.ProtocolUsenet})
+	if got := rejectIdentity(rel, title, req, "en-US"); got == "" {
+		t.Fatal("a matching date overrode an explicit episode number")
+	}
+	if target := withTarget(rel, req).Target; target != nil {
+		t.Fatalf("the conflicting number acquired a playback target: %+v", target)
+	}
+}
+
+func TestNoteChooserKeepsStrictPinAttribution(t *testing.T) {
+	tr := Trace{Winner: "pinned", Pinned: "pinned"}
+	noteChooser(&tr, core.ResolveRequest{Prefer: "pinned"})
+	if tr.Chooser != chooserAuto || tr.ChosenVersion != "" {
+		t.Fatalf("chooser = %q, chosen version = %q", tr.Chooser, tr.ChosenVersion)
+	}
+}
+
+func TestDailyShowSearchLearnsFromMajorityOfSameShowReleases(t *testing.T) {
+	clock := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	req := core.SearchRequest{
+		Type: core.TypeEpisode, ArrTitleKey: core.ShowKey(42), Title: "Friday Night Showcase",
+		Season: 28, Episode: 50, Released: clock,
+	}
+	var cache dailyShowCache
+	dateOne := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E19.2026-05-08.1080p"})
+	dateTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E17.2026-04-24.1080p"})
+	numbered := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E50.1080p"})
+	unrelated := withParsed(core.Release{Name: "Unrelated.Series.2026-12-11.1080p"})
+	lookup := func(context.Context, core.RatingKey, core.EpisodeOrder) (map[string][]core.EpisodeNumber, error) {
+		return map[string][]core.EpisodeNumber{
+			"2026-05-08": {{Season: 28, Episode: 20}},
+			"2026-04-24": {{Season: 28, Episode: 18}},
+		}, nil
+	}
+	cache.observe(context.Background(), req, []core.Release{dateOne, dateOne, numbered, unrelated}, now, lookup)
+	if cache.known(req, now) {
+		t.Fatal("duplicate or unrelated dates established a daily naming pattern")
+	}
+	cache.observe(context.Background(), req, []core.Release{dateOne, dateTwo, numbered}, now, nil)
+	if cache.known(req, now) {
+		t.Fatal("dates without catalogue evidence established a daily naming pattern")
+	}
+	numberedOne := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E20.2026-05-08.1080p"})
+	numberedTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E18.2026-04-24.1080p"})
+	cache.observe(context.Background(), req, []core.Release{numberedOne, numberedTwo, dateOne}, now, lookup)
+	if cache.known(req, now) {
+		t.Fatal("dates that agree with catalogue numbering established a daily naming pattern")
+	}
+	cache.observe(context.Background(), req, []core.Release{dateOne, dateTwo, numbered}, now, lookup)
+	next := req
+	next.Episode++
+	next.Released = next.Released.AddDate(0, 0, 7)
+	if !cache.known(next, now) {
+		t.Fatal("the next episode did not inherit the series' daily naming pattern")
+	}
+	next.ArrTitleKey = core.ShowKey(43)
+	if cache.known(next, now) {
+		t.Fatal("daily search hint leaked to another series")
+	}
+	clock = clock.Add(dailyShowTTL)
+	if cache.known(req, now) {
+		t.Fatal("old naming evidence did not expire")
+	}
+}

@@ -4341,7 +4341,7 @@ func (m *Manager) resumeEpisodeTitle(ctx context.Context, key core.RatingKey, kn
 	if key.Kind() != core.KindEpisode {
 		return nil
 	}
-	needCatalog := key.Allocated() || (rel.Target != nil && (rel.Target.SeasonSplit ||
+	needCatalog := key.Allocated() || (rel.Target != nil && (rel.Target.SeasonSplit || rel.Target.BroadcastDate != "" ||
 		(rel.Target.CanonicalEpisode > 0 && (rel.Target.CanonicalSeason != key.Season() || rel.Target.CanonicalEpisode != key.Episode()))))
 	if needCatalog && m.deps.Catalog != nil {
 		load := func() (*core.Title, error) {

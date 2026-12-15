@@ -540,14 +540,13 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		}
 		r.Info = releaseparse.Parse(r.Name)
 		for _, t := range byName[releaseparse.NormalizeTitle(r.Info.Title)] {
-			if t.Type == core.TypeEpisode && !releaseparse.EpisodeMatches(r.Info, t.Season, t.Episode) {
-				season := false
-				for _, n := range r.Info.Seasons {
-					if n == t.Season {
-						season = true
+			if t.Type == core.TypeEpisode {
+				if match, daily := datedEpisodeCandidate(r, *t); daily {
+					if !match {
+						continue
 					}
-				}
-				if !r.Info.FullSeason || !season {
+				} else if !releaseparse.EpisodeMatches(r.Info, t.Season, t.Episode) &&
+					(!r.Info.FullSeason || !slices.Contains(r.Info.Seasons, t.Season)) {
 					continue
 				}
 			}

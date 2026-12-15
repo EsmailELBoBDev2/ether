@@ -1202,6 +1202,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	} else if order.Source != core.MetadataTMDB || order.Kind != core.OrderAired {
 		fmt.Fprintf(h, "|order:%s:%s", order.Source, order.Kind)
 	}
+	if req.Daily && req.CanSearchByAirDate() {
+		fmt.Fprintf(h, "|daily-primary:%s", req.Released.UTC().Format(time.DateOnly))
+	}
 	if date := rescueBroadcastDate(req); !date.IsZero() {
 		fmt.Fprintf(h, "|broadcast-date:%s", date.Format(time.DateOnly))
 	}
@@ -2178,7 +2181,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	if len(cats) == 0 {
 		return nil, nil
 	}
-	attempts := c.searchAttempts(req, caps)
+	attempts := c.primarySearchAttempts(req, caps, catState.mode)
 	usesDefaultCat = usesDefaultCat && !animeOnly(cfg, caps)
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
 	attempts = c.uniqueSearchAttempts(attempts, id)
@@ -2395,7 +2398,8 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	}
 	primary, packs := c.searchAttemptsSplit(req, caps)
 	alreadyFirst := ""
-	if len(primary) > 0 {
+	skipFirst := len(primary) > 0 && (!req.Daily || packsFirst || len(dailySearchAttempts(req, caps)) == 0)
+	if skipFirst {
 		alreadyFirst = primary[0].Encode()
 	}
 	seen := map[string]bool{}
@@ -2419,7 +2423,10 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 			add(p)
 		}
 	}
-	for _, p := range primary[min(1, len(primary)):] {
+	if skipFirst {
+		primary = primary[1:]
+	}
+	for _, p := range primary {
 		add(p)
 	}
 	titles := queryTitles(req)
@@ -2529,6 +2536,55 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 		v.Set("t", "search")
 		v.Set("q", title)
 		add(v)
+	}
+	return out
+}
+
+func (c *Client) primarySearchAttempts(req core.SearchRequest, caps *Caps, mode searchCatMode) []url.Values {
+	if req.Daily {
+		if daily := dailySearchAttempts(req, caps); len(daily) > 0 {
+			for _, query := range daily {
+				applyDefaultSearchCats(query, c.Config(), caps, true, mode)
+			}
+			return daily
+		}
+	}
+	return c.searchAttempts(req, caps)
+}
+
+// dailySearchAttempts builds the supported date queries for a date-identified show.
+func dailySearchAttempts(req core.SearchRequest, caps *Caps) []url.Values {
+	if !req.Daily || !req.CanSearchByAirDate() {
+		return nil
+	}
+	titles := queryTitles(req)
+	date := req.Released.UTC()
+	base := func(mode string) url.Values {
+		return url.Values{"t": {mode}, "extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}}
+	}
+	var out []url.Values
+	if caps.allowsTVParam("season") && caps.allowsTVParam("ep") {
+		v := base("tvsearch")
+		switch {
+		case req.IDs.TVDB > 0 && caps.allowsTVParam("tvdbid"):
+			v.Set("tvdbid", strconv.FormatInt(req.IDs.TVDB, 10))
+		case req.IDs.TMDB > 0 && caps.allowsTVParam("tmdbid"):
+			v.Set("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10))
+		case req.IDs.IMDB != "" && caps.allowsTVParam("imdbid"):
+			v.Set("imdbid", strings.TrimPrefix(req.IDs.IMDB, "tt"))
+		case len(titles) > 0 && caps.allowsTVParam("q"):
+			v.Set("q", titles[0])
+		}
+		if v.Get("tvdbid") != "" || v.Get("tmdbid") != "" || v.Get("imdbid") != "" || v.Get("q") != "" {
+			v.Set("season", date.Format("2006"))
+			v.Set("ep", date.Format("01/02"))
+			out = append(out, v)
+		}
+	}
+	if len(titles) > 0 && caps.allowsMode("search") {
+		v := base("search")
+		v.Set("q", titles[0]+" "+date.Format("2006.01.02"))
+		out = append(out, v)
 	}
 	return out
 }
@@ -2723,6 +2779,15 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				return merged, err
 			}
 		}
+		if cfg.IsBuiltin() && !packsFirst && req.CanSearchByAirDate() {
+			// The primary searched either by date or by episode number.
+			// Give the other representation a chance before broader queries.
+			fallback := req
+			fallback.Daily = !req.Daily
+			if err := run(fallback); err != nil {
+				return merged, err
+			}
+		}
 		if !cfg.IsStremio() && !cfg.IsAddon() {
 			if req.OriginalTitle != "" && !releaseparse.TitlesMatch(req.OriginalTitle, req.Title) {
 				alt := req
@@ -2777,13 +2842,24 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	}
 	usesDefaultCat := c.usesDefaultSearchCats(cfg, req) && !animeOnly(cfg, caps)
 	attempts := c.rescueAttempts(req, caps, packsFirst)
+	var daily []url.Values
+	if req.Daily && !packsFirst {
+		daily = dailySearchAttempts(req, caps)
+		// A structured primary response can contain unrelated rows.
+		// Try the text date before the structured form in rescue.
+		slices.Reverse(daily)
+		for _, query := range daily {
+			applyDefaultSearchCats(query, cfg, caps, true, catState.mode)
+		}
+		attempts = append(daily, attempts...)
+	}
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
 	attempts = c.uniqueSearchAttempts(attempts, id)
 	unfiltered := len(attempts) > 0 && attempts[0].Get("cat") == ""
 	if len(attempts) == 0 {
 		return nil, nil
 	}
-	if limit := rescueAttemptLimit(req); len(attempts) > limit {
+	if limit := rescueAttemptLimit(req) + len(daily); len(attempts) > limit {
 		attempts = attempts[:limit]
 	}
 	var outcome AttemptResult
@@ -2797,6 +2873,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	}
 	// A capped indexer's rescue goes one query at a time.
 	burst := !backgroundSearch(ctx) && c.DailyAPILimit() == 0
+	var numberedRows bool
 	for base := 0; base < len(attempts) && ctx.Err() == nil; {
 		width := 1
 		if burst {
@@ -2818,7 +2895,10 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 			wg.Wait()
 		}
 		stop := false
-		for _, result := range results {
+		for i, result := range results {
+			if end-len(results)+i >= len(daily) && len(result.Releases) > 0 {
+				numberedRows = true
+			}
 			if result.Err != nil {
 				if outcome.Err == nil {
 					outcome.Err = result.Err
@@ -2837,7 +2917,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				}
 			}
 		}
-		if stop || (!burst && len(outcome.Releases) > 0) {
+		if stop || (!burst && numberedRows) {
 			break
 		}
 	}

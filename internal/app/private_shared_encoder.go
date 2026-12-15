@@ -293,20 +293,51 @@ func (s *sharedRemoteEncoder) DistributedHardwareEncoder(req core.HLSRequest) st
 	return c.DistributedHardwareEncoder(req)
 }
 
+var closedEncoderDone = func() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+// completedEncoderRetirement proves that a denied StartHLSOwned never launched
+// an encoder process or retained input producers, so remotetranscode.Worker
+// retires the execution and frees its placement claim immediately instead of
+// leaving it permanently pending.
+type completedEncoderRetirement struct{}
+
+func (completedEncoderRetirement) EncoderDone() <-chan struct{} { return closedEncoderDone }
+func (completedEncoderRetirement) EncoderErr() error            { return nil }
+
+// preflightDistributedRequest clears execution-time fields populated by the
+// remote worker (gateway lease, local gateway URL, execution session IDs) so
+// DistributedHardwareEncoder evaluates the same plan shape checked during
+// capability preflight.
+func preflightDistributedRequest(req core.HLSRequest) core.HLSRequest {
+	req.InputLease = nil
+	req.InputURL = ""
+	req.SessionID = ""
+	req.ManifestSessionID = ""
+	return req
+}
+
 func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSRequest) (core.HLSSession, core.EncoderRetirement, error) {
 	if !s.accepting() {
-		return nil, nil, core.ErrNotAvailable
+		return nil, completedEncoderRetirement{}, core.ErrNotAvailable
 	}
 	w, err := s.ensureWorker()
 	if err != nil {
-		return nil, nil, err
+		return nil, completedEncoderRetirement{}, err
 	}
 	encodesVideo := req.Decision.EncodesVideo(req.Info)
-	if encodesVideo && w.DistributedHardwareEncoder(req) == "" {
-		return nil, nil, core.ErrNotAvailable
+	if encodesVideo && w.DistributedHardwareEncoder(preflightDistributedRequest(req)) == "" {
+		return nil, completedEncoderRetirement{}, core.ErrNotAvailable
 	}
 	if !encodesVideo || s.acquireSlotFunc == nil {
-		return w.StartHLSOwned(ctx, req)
+		hs, token, err := w.StartHLSOwned(ctx, req)
+		if err != nil && token == nil {
+			return nil, completedEncoderRetirement{}, err
+		}
+		return hs, token, err
 	}
 
 	sessionID := req.SessionID
@@ -339,7 +370,7 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 
 	rawRelease, err = s.acquireSlotFunc(ctx, onPreempt)
 	if err != nil {
-		return nil, nil, err
+		return nil, completedEncoderRetirement{}, err
 	}
 	if s.onSlotChange != nil {
 		s.onSlotChange()
@@ -350,13 +381,20 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 	stateMu.Unlock()
 	if alreadyPreempted {
 		release()
-		return nil, nil, transcode.ErrTooManyTranscodes
+		return nil, completedEncoderRetirement{}, transcode.ErrTooManyTranscodes
 	}
 
 	hs, token, err := w.StartHLSOwned(ctx, req)
 	if err != nil {
+		if token != nil && token.EncoderDone() != nil {
+			go func() {
+				<-token.EncoderDone()
+				release()
+			}()
+			return nil, token, err
+		}
 		release()
-		return nil, nil, err
+		return nil, completedEncoderRetirement{}, err
 	}
 
 	stateMu.Lock()

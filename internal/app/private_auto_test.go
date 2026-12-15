@@ -191,8 +191,23 @@ func (w *fakeRemoteWorker) StartHLSOwned(_ context.Context, req core.HLSRequest)
 	return fakeHLSSession{}, ret, nil
 }
 
-func (w *fakeRemoteWorker) SupportsDistributedRequest(core.HLSRequest) bool { return true }
-func (w *fakeRemoteWorker) DistributedHardwareEncoder(core.HLSRequest) string {
+type fakeInputLease struct{}
+
+func (fakeInputLease) ClaimInput(func(error)) error                      { return nil }
+func (fakeInputLease) HeadersForInput(string) (map[string]string, error) { return nil, nil }
+func (fakeInputLease) SealInput()                                        {}
+func (fakeInputLease) InputDone() <-chan struct{}                        { return closedEncoderDone }
+func (fakeInputLease) InputErr() error                                   { return nil }
+
+func (w *fakeRemoteWorker) SupportsDistributedRequest(req core.HLSRequest) bool {
+	return req.InputLease == nil && req.InputURL == ""
+}
+func (w *fakeRemoteWorker) DistributedHardwareEncoder(req core.HLSRequest) string {
+	// Mirror transcode.Manager.supportsDistributedRequestFor, which rejects
+	// execution-time gateway leases and input URLs during capability preflight.
+	if req.InputLease != nil || req.InputURL != "" {
+		return ""
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.hwEnc
@@ -297,14 +312,38 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 			},
 		}
 	}
+	// Mirror remotetranscode.Worker.start, which populates InputLease and InputURL
+	// on StartHLSOwned calls after capability preflight.
+	startReq := func(id string) core.HLSRequest {
+		req := videoReq(id)
+		req.InputLease = fakeInputLease{}
+		req.InputURL = "http://127.0.0.1:45678/gateway"
+		return req
+	}
+	assertRetiredDenial := func(t *testing.T, tok core.EncoderRetirement, label string) {
+		t.Helper()
+		if tok == nil {
+			t.Fatalf("%s: returned nil retirement token; worker would stay permanently pending", label)
+		}
+		select {
+		case <-tok.EncoderDone():
+		default:
+			t.Fatalf("%s: denial retirement token not closed", label)
+		}
+		if err := tok.EncoderErr(); err != nil {
+			t.Fatalf("%s: denial retirement EncoderErr=%v; want nil", label, err)
+		}
+	}
 
 	// 1. Lazy init: while AcceptRemoteTranscodes is OFF, zero workers are built
-	// and all distributed calls refuse.
+	// and all distributed calls refuse with a completed retirement token.
 	if enc.SupportsDistributedRequest(videoReq("off")) {
 		t.Fatal("SupportsDistributedRequest returned true while AcceptRemoteTranscodes=false")
 	}
-	if _, _, err := enc.StartHLSOwned(context.Background(), videoReq("off")); !errors.Is(err, core.ErrNotAvailable) {
+	if _, tok, err := enc.StartHLSOwned(context.Background(), startReq("off")); !errors.Is(err, core.ErrNotAvailable) {
 		t.Fatalf("StartHLSOwned while OFF err=%v; want ErrNotAvailable", err)
+	} else {
+		assertRetiredDenial(t, tok, "StartHLSOwned while OFF")
 	}
 	if workerBuilds.Load() != 0 {
 		t.Fatalf("worker built %d times while OFF; want 0", workerBuilds.Load())
@@ -319,6 +358,11 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 	if enc.SupportsDistributedRequest(videoReq("cpu-only")) {
 		t.Fatal("full server must not accept remote video transcode without hardware encoder")
 	}
+	if _, tok, err := enc.StartHLSOwned(context.Background(), startReq("cpu-only")); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("StartHLSOwned without hw encoder err=%v; want ErrNotAvailable", err)
+	} else {
+		assertRetiredDenial(t, tok, "StartHLSOwned without hw encoder")
+	}
 	worker.mu.Lock()
 	worker.hwEnc = "h264_nvenc"
 	worker.mu.Unlock()
@@ -329,14 +373,17 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 		t.Fatalf("worker builds=%d; want 1", workerBuilds.Load())
 	}
 
-	// 3. Single MaxTranscodes=1 budget: first remote start succeeds, second is
-	// rejected immediately without launching FFmpeg on the worker.
-	_, tok1, err := enc.StartHLSOwned(context.Background(), videoReq("s1"))
+	// 3. Single MaxTranscodes=1 budget: first remote start succeeds even with
+	// gateway InputLease/InputURL populated; second is rejected immediately
+	// without launching FFmpeg and returns a completed retirement token.
+	_, tok1, err := enc.StartHLSOwned(context.Background(), startReq("s1"))
 	if err != nil {
 		t.Fatalf("first remote start failed: %v", err)
 	}
-	if _, _, err := enc.StartHLSOwned(context.Background(), videoReq("s2")); !errors.Is(err, transcode.ErrTooManyTranscodes) {
+	if _, tok, err := enc.StartHLSOwned(context.Background(), startReq("s2")); !errors.Is(err, transcode.ErrTooManyTranscodes) {
 		t.Fatalf("second concurrent remote start err=%v; want ErrTooManyTranscodes", err)
+	} else {
+		assertRetiredDenial(t, tok, "second concurrent remote start")
 	}
 	worker.mu.Lock()
 	startsAfterReject := worker.starts
@@ -359,7 +406,7 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 	}
 
 	// 5. Local viewer preemption invokes onPreempt -> stops session -> releases slot.
-	_, tok3, err := enc.StartHLSOwned(context.Background(), videoReq("s3-preempt"))
+	_, tok3, err := enc.StartHLSOwned(context.Background(), startReq("s3-preempt"))
 	if err != nil {
 		t.Fatalf("remote start after release failed: %v", err)
 	}
@@ -381,12 +428,15 @@ func TestSharedRemoteEncoderBudgetAndPreemption(t *testing.T) {
 		t.Fatal("preempted remote slot was not released")
 	}
 
-	// 6. Worker start error immediately releases the acquired slot.
+	// 6. Worker start error immediately releases the acquired slot and returns
+	// a completed retirement token when the worker returned none.
 	worker.mu.Lock()
 	worker.startErr = errors.New("ffmpeg boom")
 	worker.mu.Unlock()
-	if _, _, err := enc.StartHLSOwned(context.Background(), videoReq("s4-fail")); err == nil {
+	if _, tok, err := enc.StartHLSOwned(context.Background(), startReq("s4-fail")); err == nil {
 		t.Fatal("expected start failure")
+	} else {
+		assertRetiredDenial(t, tok, "worker start error")
 	}
 	select {
 	case <-releaseCh:

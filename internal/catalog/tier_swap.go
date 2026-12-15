@@ -99,6 +99,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_keywords_console_lower":             true,
 		"network_index_bucket_key":                   true,
 		"network_index_score":                        true,
+		"network_index_keyword_score":                true,
 		"network_index_rule_facts_text":              true,
 		"network_index_facets_year":                  true,
 		"network_index_facets_rating":                true,

@@ -82,8 +82,14 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	check(score, "Harbor TV", "harbor tv", harbor)
 	check(language, "Harbor TV", "harbor tv", harbor)
 	check(keyword, "Harbor TV", "harbor tv", other)
+	savedScore := keyword
+	savedScore.MinRating = 6
+	check(savedScore, "Harbor TV", "harbor tv", 0)
+	exec("UPDATE catalog_titles SET rating=8 WHERE key=?", other)
+	check(savedScore, "Harbor TV", "harbor tv", other)
 	exec("UPDATE catalog_titles SET content_rating_rank=4 WHERE key=?", other)
 	check(keyword, "Harbor TV", "harbor tv", 0)
+	check(savedScore, "Harbor TV", "harbor tv", 0)
 	exec("UPDATE catalog_keywords SET keyword='Above Water' WHERE key=? AND keyword='Underwater'", other)
 	count(keywordCount, 0, "underwater")
 	exec("UPDATE libraries SET rules='[]', tabs='' WHERE id=1234")

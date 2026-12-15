@@ -376,3 +376,49 @@ func TestHomeNetworkDenseRulesUseScopedIntersections(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeNetworkDraftFindsLateMatchAfterSeekLimit(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const titles = 160
+	for i := 1; i <= titles; i++ {
+		key := core.ShowKey(int64(i))
+		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,rating)
+		 VALUES(?,'show','Fixture','Fixture',1,1,100,8)`, key)
+		if i%2 == 0 {
+			exec("INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key)
+			exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation')", key)
+		} else {
+			exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", key)
+		}
+	}
+	filter := core.Filter{Type: core.TypeShow, LocalOnly: true, Keywords: []string{"underwater"}, Genres: []string{"Animation"}, MinRating: 6}
+	check := func(want core.RatingKey) {
+		t.Helper()
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv"})
+		if err != nil || proofs["harbor tv"] != want {
+			t.Fatalf("presence=%v want=%v err=%v", proofs, want, err)
+		}
+		items, err := c.HomeNetworkFacet(ctx, filter, "Harbor TV", 5)
+		var got core.RatingKey
+		if len(items) > 0 {
+			got = items[0].Key
+		}
+		if err != nil || got != want || len(items) > 1 {
+			t.Fatalf("items=%v want=%v err=%v", items, want, err)
+		}
+	}
+	check(0)
+	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", core.ShowKey(titles))
+	check(core.ShowKey(titles))
+}

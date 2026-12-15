@@ -17,10 +17,11 @@ func keywordSchema(d store.Dialect) string {
 CREATE TABLE network_index_keywords (keyword TEXT PRIMARY KEY);
 CREATE TABLE network_index_keyword_members (
  keyword TEXT NOT NULL, scope TEXT NOT NULL, studio TEXT NOT NULL, eligible BIGINT NOT NULL,
- rating_rank BIGINT NOT NULL, released_ts BIGINT NOT NULL, key BIGINT NOT NULL,
+ rating_rank BIGINT NOT NULL, score DOUBLE PRECISION NOT NULL, released_ts BIGINT NOT NULL, key BIGINT NOT NULL,
  PRIMARY KEY(keyword,scope,studio,eligible,rating_rank,released_ts,key)
 )` + layout + `
 CREATE INDEX network_index_keyword_member_key ON network_index_keyword_members(key,scope,studio,keyword);
+CREATE INDEX network_index_keyword_score ON network_index_keyword_members(keyword,scope,studio,eligible,rating_rank,score,released_ts,key);
 CREATE TABLE network_index_keyword_counts (
  keyword TEXT NOT NULL, scope TEXT NOT NULL, studio TEXT NOT NULL, eligible BIGINT NOT NULL,
  rating_rank BIGINT NOT NULL, titles BIGINT NOT NULL,
@@ -29,8 +30,8 @@ CREATE TABLE network_index_keyword_counts (
 }
 
 const keywordDims = "keyword,scope,studio,eligible,rating_rank"
-const insertKeywordMembers = "INSERT INTO network_index_keyword_members(" + keywordDims + ",released_ts,key) "
-const memberKeywordFields = "m.scope,m.studio,m.eligible,m.rating_rank,m.released_ts,m.key"
+const insertKeywordMembers = "INSERT INTO network_index_keyword_members(" + keywordDims + ",score,released_ts,key) "
+const memberKeywordFields = "m.scope,m.studio,m.eligible,m.rating_rank,m.score,m.released_ts,m.key"
 const ignoreKeywordMember = " ON CONFLICT DO NOTHING;"
 const clearTitleKeywords = "DELETE FROM network_index_keyword_members WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio;"
 const countKeywordUpsert = " ON CONFLICT(" + keywordDims + ") DO UPDATE SET titles=network_index_keyword_counts.titles+excluded.titles;"
@@ -56,7 +57,8 @@ func backfillKeyword(d store.Dialect) string {
 		" FROM (" + keys + ") k CROSS JOIN network_index_members m WHERE m.key=k.key" + ignoreKeywordMember
 }
 
-const moveKeywordRelease = "UPDATE network_index_keyword_members SET released_ts=NEW.released_ts WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio;"
+const updateKeywordFacts = "UPDATE network_index_keyword_members SET score=NEW.score,released_ts=NEW.released_ts" +
+	" WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio;"
 
 func addTitleKeyword(d store.Dialect) string {
 	return insertKeywordMembers + "SELECT w.keyword," + memberKeywordFields +
@@ -89,10 +91,10 @@ func sqliteKeywordTriggers() string {
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_update AFTER UPDATE OF key,keyword ON catalog_keywords " +
 		"WHEN (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) AND " + hasSavedKeywords + " BEGIN " + remove + add + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_insert AFTER INSERT ON network_index_members WHEN " + hasSavedKeywords + " BEGIN " +
-		addMemberKeywords(store.SQLite, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.released_ts AS released_ts) m") + " END;" +
+		addMemberKeywords(store.SQLite, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.score AS score,NEW.released_ts AS released_ts) m") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members WHEN " + hasSavedKeywords + " BEGIN " + clearTitleKeywords + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_release AFTER UPDATE OF released_ts ON network_index_members" +
-		" WHEN OLD.released_ts IS NOT NEW.released_ts AND " + hasSavedKeywords + " BEGIN " + moveKeywordRelease + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_facts AFTER UPDATE OF score,released_ts ON network_index_members" +
+		" WHEN (OLD.score IS NOT NEW.score OR OLD.released_ts IS NOT NEW.released_ts) AND " + hasSavedKeywords + " BEGIN " + updateKeywordFacts + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_insert AFTER INSERT" + countTable + " BEGIN " +
 		countInsert + "(" + newByKey + ",1)" + countKeywordUpsert + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_delete AFTER DELETE" + countTable + " BEGIN " +
@@ -136,8 +138,8 @@ func postgresKeywordTriggers() string {
 		statement("network_keyword_member_delete", "DELETE", "network_index_members", "OLD",
 			"IF "+hasSavedKeywords+" THEN DELETE FROM network_index_keyword_members v USING changed x"+
 				" WHERE v.key=x.key AND v.scope=x.scope AND v.studio=x.studio; END IF;") +
-		row("network_keyword_member_release", "UPDATE OF released_ts", "network_index_members",
-			"IF OLD.released_ts IS DISTINCT FROM NEW.released_ts AND "+hasSavedKeywords+" THEN "+moveKeywordRelease+" END IF;") +
+		row("network_keyword_member_facts", "UPDATE OF score,released_ts", "network_index_members",
+			"IF (OLD.score IS DISTINCT FROM NEW.score OR OLD.released_ts IS DISTINCT FROM NEW.released_ts) AND "+hasSavedKeywords+" THEN "+updateKeywordFacts+" END IF;") +
 		statement("network_keyword_count_insert", "INSERT", "network_index_keyword_members", "NEW", counts("COUNT(*)")) +
 		statement("network_keyword_count_delete", "DELETE", "network_index_keyword_members", "OLD", counts("-COUNT(*)")+
 			"DELETE FROM network_index_keyword_counts v USING (SELECT DISTINCT "+keywordDims+" FROM changed) x"+

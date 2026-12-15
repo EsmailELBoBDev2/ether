@@ -328,7 +328,9 @@ var tierUntouchedTables = []string{
 	"backup_", "notify_channels", "notify_once", "notify_push_keys", "notify_settings", "overlays_settings",
 	"prerolls", "prerolls_settings", "stats_costs", "stats_device_registry", "stats_device_registry_counter", "stats_indexer_days",
 	"stats_debrid_days", "stats_stream_days",
-	"stats_history_labels", // Activity search labels are derived from stats_plays, which already pins titles.
+	"stats_history_labels",   // Activity search labels are derived from stats_plays, which already pins titles.
+	"stats_history_daily",    // Per-user daily play totals; no title references.
+	"section_hub_membership", // Per-source membership generations; no title references.
 	"stats_newsletter_", "stats_provider_days", "stats_play_timeline", "plugins_artifacts", "plugins_calls", "plugins_catalogue_",
 	"plugins_remote_hashes", "plugins_remote_hash_budget", "plugins_hash_cache", "plugins_kv_usage", "plugins_event_log", "plugins_grants", "plugins_health", "plugins_installed", "plugins_logs",
 	"plugins_proposals", "season_viewer_prefs", "plugins_settings", "plugins_derived_secrets", "agent_approvals", "agent_audit", "agent_secret_requests",

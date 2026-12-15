@@ -575,7 +575,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	opts.QualityPinned = body.ExplicitMaxBitrate || (infusePlayback && channel == "" && !mbDeclaredNonVideo(playbackItem))
+	opts.UserSelectedQuality = infusePlayback && channel == "" && !mbDeclaredNonVideo(playbackItem)
+	opts.QualityPinned = body.ExplicitMaxBitrate || opts.UserSelectedQuality
 	if channel == "" && !mbDeclaredNonVideo(playbackItem) {
 		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
 	}
@@ -2296,7 +2297,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		capability.Client.Screen = playbackScreen(r, dev.Client, dev.Platform, "", "")
-		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, QualityPinned: infuseVideoClient(i.protocol, dev.Client)}}}
+		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, UserSelectedQuality: infuseVideoClient(i.protocol, dev.Client)}}}
 		lazy.ServeAuthenticated(w, r, credential, request)
 		return
 	}

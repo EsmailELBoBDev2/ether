@@ -55,17 +55,6 @@ func TestNarrowsStartedDelivery(t *testing.T) {
 	}
 }
 
-type startupErrorSession struct{ core.HLSSession }
-
-func (startupErrorSession) StartupOutputFailed() bool { return true }
-
-type startupErrorTranscoder struct {
-	core.Transcoder
-	session core.HLSSession
-}
-
-func (t startupErrorTranscoder) Session(string) (core.HLSSession, bool) { return t.session, true }
-
 func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.T) {
 	ctx := t.Context()
 	viewer := &core.Viewer{ID: 7}
@@ -75,7 +64,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 
 	newBroker := func(ps *core.PlaySession, protocol frontend.Protocol, opts core.DecideOptions, dec core.Decision, caps core.ClientCaps) *Broker {
 		binding := &brokerSession{
-			public:   frontend.Session{ID: "sess-1", Protocol: protocol, Item: item, ViewerID: viewer.ID, Device: device},
+			public:   frontend.Session{ID: "sess-1", Protocol: protocol, Item: item, ViewerID: viewer.ID, Device: device, StartedAt: time.Now()},
 			playID:   ps.ID,
 			caps:     caps,
 			opts:     opts,
@@ -103,8 +92,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			t.Fatalf("upload budget drop recorded failure: %v", got)
 		}
 
-		// Simulate a server-observed failure before a client-requested retry.
-		b.deps.Transcoder = startupErrorTranscoder{session: startupErrorSession{}}
+		// A client-requested drop below the upload budget still counts.
 		req.Caps.UploadBudgetCapKbps = 0
 		req.Intent.Options.MaxBitrateKbps = 4000
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
@@ -125,8 +113,8 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: false, DirectStream: true, MaxBitrateKbps: 11000}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); len(got) != 0 {
-			t.Fatalf("direct play drop recorded a failure without server evidence: %v", got)
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); got["h264"] != 1080 {
+			t.Fatalf("direct play drop missed failure: %v", got)
 		}
 	})
 
@@ -142,8 +130,39 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: false, DirectStream: true}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, "", ""); len(got) != 0 {
-			t.Fatalf("StreamDirect fallback recorded a failure without server evidence: %v", got)
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, "", ""); got["h264"] != 1080 {
+			t.Fatalf("StreamDirect fallback missed failure: %v", got)
 		}
 	})
+
+	for _, tc := range []struct {
+		name  string
+		bytes int64
+		age   time.Duration
+		retry bool
+	}{
+		{name: "narrower request before first byte", retry: true},
+		{name: "narrower request outside startup window", bytes: 1024, age: startupRetryWindow + time.Second, retry: true},
+		{name: "stop without narrower retry", bytes: 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := &core.PlaySession{ID: "play", Key: item, BytesServed: tc.bytes, Info: info,
+				Experience: &core.PlayExperience{Requested: true, RequestedAt: time.Now().Add(-tc.age)}}
+			b := newBroker(ps, "jellyfin", core.DecideOptions{DirectPlay: true, DirectStream: true},
+				core.Decision{Kind: core.DecisionDirectPlay}, core.ClientCaps{})
+			if tc.retry {
+				req := frontend.PlanRequest{
+					Protocol: "jellyfin", Viewer: viewer, Item: item, Device: device,
+					Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectStream: true}},
+				}
+				b.noteClientStartupRetry(ctx, req, ps, "sess-1")
+			} else {
+				b.noteStartupVideoFailure(ctx, b.sessions["sess-1"])
+			}
+			if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, "", ""); len(got) != 0 {
+				t.Fatalf("unexpected remembered failure: %v", got)
+			}
+		})
+	}
+
 }

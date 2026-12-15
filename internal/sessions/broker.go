@@ -2254,7 +2254,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 	}
 	if t.StartupStalled && s.public.Protocol == "plex" && t.State == "stopped" {
-		b.observeStartupVideoFailure(ctx, s, true, true)
+		b.observeStartupVideoFailure(ctx, s, true)
 		if playback, ok := b.deps.Playback.(interface{ NoteStalledStart(string) }); ok {
 			playback.NoteStalledStart(s.playID)
 		}
@@ -2266,7 +2266,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	if t.SourceError || t.DecoderError {
 		terminal := t.State == "stopped" || t.State == "ended"
 		if t.DecoderError || terminal {
-			b.noteStartupVideoFailure(ctx, s, true)
+			b.noteStartupVideoFailure(ctx, s)
 		}
 		if t.SourceError {
 			b.notePlayerFailure(s, terminal)
@@ -2299,7 +2299,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if mediaBrowserStopWithoutProgress(s.public.Protocol, t) {
 		if !t.SourceError {
-			b.noteStartupVideoFailure(ctx, s, false)
+			b.noteStartupVideoFailure(ctx, s)
 		}
 		return b.stopLocked(ctx, s)
 	}
@@ -2403,7 +2403,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if t.State == "stopped" {
 		if !t.SourceError && !t.DecoderError {
-			b.noteStartupVideoFailure(ctx, s, false)
+			b.noteStartupVideoFailure(ctx, s)
 		}
 		return b.stopLocked(ctx, s)
 	}
@@ -2601,7 +2601,7 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 			if t.SourceError {
 				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
 					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
-					b.noteStartupVideoFailure(ctx, s, true)
+					b.noteStartupVideoFailure(ctx, s)
 				}
 				b.notePlayerFailure(s, true)
 			}

@@ -74,7 +74,7 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 		Info:       core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}}}}
 	device := core.Device{ID: "fire-cube"}
 	binding := &brokerSession{
-		public: frontend.Session{ID: "plex-session", Protocol: "plex", Item: ps.Key, ViewerID: 7, Device: device},
+		public: frontend.Session{ID: "plex-session", Protocol: "plex", Item: ps.Key, ViewerID: 7, Device: device, StartedAt: time.Now()},
 		playID: ps.ID, caps: caps, opts: core.DecideOptions{DirectPlay: true, DirectStream: true},
 		decision: core.Decision{Kind: core.DecisionRemux, VideoCopy: true},
 	}
@@ -91,8 +91,8 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 
 	binding.decision.Kind = core.DecisionDirectPlay
 	b.noteClientStartupRetry(ctx, start, ps, binding.public.ID)
-	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
-		t.Fatalf("retry after serving a direct file recorded a failure without server evidence: %v", got)
+	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); got["h264"] != 1080 {
+		t.Fatalf("retry after serving a direct file lost its failure evidence: %v", got)
 	}
 }
 
@@ -120,9 +120,14 @@ func TestStartupFailureLifetimeAndDeclaration(t *testing.T) {
 			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
 			ps := &core.PlaySession{Info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}}}}
 			req := frontend.PlanRequest{Viewer: viewer, Protocol: key.protocol, Device: device, Item: item, Caps: caps}
-			req.Intent.Options.QualityPinned = true
+			req.Intent.Options.UserSelectedQuality = true
 			if b.applyStartupRecovery(ctx, &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}) {
 				t.Fatal("remembered failure overrode explicit playback quality")
+			}
+			req.Intent.Options.UserSelectedQuality = false
+			req.Intent.Options.QualityPinned = true // a routine MediaBrowser bitrate limit
+			if !b.applyStartupRecovery(ctx, &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}) {
+				t.Fatal("routine bitrate limit disabled automatic startup recovery")
 			}
 			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); got[startupAVCEncode] != 1080 {
 				t.Fatalf("missing current failure: %v", got)

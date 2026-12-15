@@ -2866,6 +2866,9 @@ func (c *Client) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 // the indexer: false for an NZB read from the vault or one taken from
 // another caller's download. Only the indexer's own downloads are grabs.
 func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte, bool, error) {
+	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
+		return nil, false, core.ErrNotMediaFile
+	}
 	if !c.Config().Enabled {
 		return nil, false, core.ErrNotAvailable
 	}
@@ -3127,8 +3130,13 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			}
 			return nil, reserved, err
 		}
-		if err := c.keepPlaybackNZB(ctx, r, body); err != nil && isPluginSearchNZB(r) {
-			return nil, reserved, errPluginNZB
+		if err := c.keepPlaybackNZB(ctx, r, body); err != nil {
+			if errors.Is(err, core.ErrNotMediaFile) {
+				return nil, reserved, err
+			}
+			if isPluginSearchNZB(r) {
+				return nil, reserved, errPluginNZB
+			}
 		}
 		return body, reserved, nil
 	}
@@ -3202,7 +3210,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		return nil, true, fmt.Errorf("newznab: response for %q is not an NZB: the indexer sent %s", r.Name, kind)
 	}
 	body = nzb
-	_ = c.keepPlaybackNZB(ctx, r, body)
+	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {
+		return nil, true, err
+	}
 	return body, true, nil
 }
 
@@ -3675,6 +3685,9 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		if record == nil || len(record.XML) == 0 {
 			return nil, vault.ErrPayloadMissing
 		}
+		if record.NZB.HasExecutablePayload() {
+			return nil, core.ErrNotMediaFile
+		}
 		if c.cacheWriter != nil && playbackAccounting(ctx) {
 			c.queueUsageJob(func(ctx context.Context) error { return c.vault.Touch(ctx, key, true) })
 		} else {
@@ -3735,7 +3748,9 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		if c.legacyDir != nil {
 			if dir := c.legacyDir(); dir != "" {
 				if body, err := os.ReadFile(filepath.Join(dir, id+".nzb")); err == nil && len(body) > 0 {
-					c.keepNZB(ctx, r, body)
+					if err := c.keepNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {
+						return nil, err
+					}
 					return body, nil
 				}
 			}
@@ -3766,6 +3781,9 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	if err := c.putNZB(writeCtx, r, body, ids[1:]); err != nil {
+		if errors.Is(err, core.ErrNotMediaFile) {
+			return err
+		}
 		const nzbStoreFailureCap = 4096
 		until := c.now().Add(5 * time.Minute)
 		c.nzbFlightMu.Lock()

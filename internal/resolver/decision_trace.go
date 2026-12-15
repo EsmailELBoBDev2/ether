@@ -296,6 +296,7 @@ func rejectionBucket(c CandidateTrace) string {
 	case strings.Contains(r, "resolution"),
 		strings.Contains(r, "transcode"),
 		strings.Contains(r, "not a video file"),
+		c.Reason == core.ReasonNotMediaFile,
 		strings.Contains(r, "score"),
 		strings.Contains(r, "quality"),
 		strings.Contains(r, "cam"),

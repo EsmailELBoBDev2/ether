@@ -49,6 +49,9 @@ func (r *KindResolver) kindDiagnosticRelease(ctx context.Context, src core.Playa
 }
 
 func (r *KindResolver) fetchPluginNZB(ctx context.Context, rel core.Release) ([]byte, error) {
+	if r.resolver.ExecutableRelease(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	if r.pluginNZBs == nil {
 		return r.indexer.FetchNZB(ctx, rel)
 	}
@@ -275,8 +278,11 @@ func (r *KindResolver) requestPluginNZB(ctx context.Context, q core.SourceQuery)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
+		if errors.Is(err, core.ErrNotMediaFile) {
+			return nil, err
+		}
 		return nil, core.ErrReleaseRejected
 	}
 	files := make([]core.ReleaseFile, 0, min(len(doc.Files), 2000))

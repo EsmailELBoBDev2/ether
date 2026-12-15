@@ -3,6 +3,8 @@ package vault
 import (
 	"context"
 	"errors"
+
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 )
 
@@ -16,6 +18,9 @@ func VerifyRecord(ctx context.Context, r *Record, v Verifier) (bool, error) {
 	var largest *nzb.File
 	var size int64
 	if r != nil && r.NZB != nil {
+		if r.NZB.HasExecutablePayload() {
+			return false, core.ErrNotMediaFile
+		}
 		for _, f := range r.NZB.Files {
 			if f != nil && len(f.Segments) > 0 {
 				if n := f.Bytes(); largest == nil || n > size {

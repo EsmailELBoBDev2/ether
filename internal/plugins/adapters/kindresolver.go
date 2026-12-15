@@ -39,6 +39,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
+	"github.com/braedonsaunders/ether/internal/releasename"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
@@ -503,6 +504,9 @@ func (r *KindResolver) openSingleSource(ctx context.Context, rec pluginitems.Kin
 		}
 		r.recordKindDecision(ctx, rec.PluginID, item, targetSrc, resolved.sources, false, resolved.skipReason, err)
 	}()
+	if r.executableKindSource(targetSrc) {
+		return nil, core.ErrNotMediaFile
+	}
 	ksDeps := r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil)
 	bs, err := kindstream.Open(ctx, targetSrc, ksDeps)
 	if err != nil {
@@ -969,6 +973,9 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	rejectedLocal := false
 	for _, src := range sources {
 		if src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt {
+			continue
+		}
+		if r.executableKindSource(src) {
 			continue
 		}
 		var localPath string
@@ -2406,6 +2413,7 @@ func (r *KindResolver) resolveIndexerSearch(ctx context.Context, pluginID string
 }
 
 func (r *KindResolver) finishIndexerSearch(ctx context.Context, query, profile string, rels []core.Release, statuses []core.IndexerSearchStatus, pending []core.IndexerRef) (core.SourceResolveResult, error) {
+	rels = r.indexerMediaReleases(rels)
 	if query == "" {
 		rels = append([]core.Release(nil), rels...)
 		sort.SliceStable(rels, func(i, j int) bool {
@@ -2626,6 +2634,9 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 			}
 		}
 		if cand.PluginRelease != nil && cand.InfoHash == "" && cand.Magnet == "" && cand.TorrentURL == "" && cand.TorrentRef == "" && cand.NZBURL == "" && cand.NZBRef == "" {
+			if releasename.IsExecutable(cand.Title) {
+				return nil, core.ErrNotMediaFile
+			}
 			cand.FileIndex = nil
 			cand.Files = nil
 			return r.pluginReleaseFiles(ctx, cand)
@@ -2640,6 +2651,9 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 		rel, err := releaseFromHint(core.ReleaseHint{Candidate: &listCand, FileCount: fileCount}, "")
 		if err != nil {
 			return nil, err
+		}
+		if r.resolver.ExecutableRelease(rel) {
+			return nil, core.ErrNotMediaFile
 		}
 		if rel.Protocol == core.ProtocolUsenet {
 			if r.indexer == nil {
@@ -3199,7 +3213,7 @@ func flightKeyForItemSource(ref core.ItemRef, partIdx *int, source string) resol
 // failed in playback. It does not look at exclusions or provider backoff.
 func (r *KindResolver) savedWinnerForOpen(ctx context.Context, item core.KindItem, partIdx *int) (src core.PlayableSource, ok, expired bool, err error) {
 	src, ok, expired, err = r.items.GetPartResolutionForOpen(ctx, item.Ref, partIdx)
-	if err != nil || !ok {
+	if err != nil || !ok || r.executableKindSource(src) {
 		return src, false, expired, err
 	}
 	// Saving a candidate list can refresh the row TTL without refreshing the
@@ -4060,7 +4074,7 @@ func (r *KindResolver) filterAndOrderCandidates(pluginID string, sources []core.
 		if src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt {
 			continue
 		}
-		if r.stereoKindSource(pluginID, src, defaultTitle) || sourceExcluded(src, defaultTitle, exclude) {
+		if r.executableKindSource(src) || r.stereoKindSource(pluginID, src, defaultTitle) || sourceExcluded(src, defaultTitle, exclude) {
 			continue
 		}
 		if r.isSourceBackingOff(src) {
@@ -4591,6 +4605,10 @@ func stereoKindSource(src core.PlayableSource, title string) bool {
 	return releaseparse.IsStereo(releaseparse.StereoLayout(playableSourceRelease(src, title), "", core.MediaInfo{}))
 }
 
+func (r *KindResolver) executableKindSource(src core.PlayableSource) bool {
+	return r.resolver.ExecutableRelease(playableSourceRelease(src, ""))
+}
+
 func (r *KindResolver) stereoKindSource(pluginID string, src core.PlayableSource, title string) bool {
 	if info, ok := r.cachedSourceProbe(pluginID, src, "", 0); ok {
 		if video := info.Video(); video != nil && video.Stereo3D != "" {
@@ -4814,7 +4832,7 @@ func (r *KindResolver) listNZBFiles(ctx context.Context, releaseID string, data 
 			return nil, core.ReleaseListStats{}, err
 		}
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, core.ReleaseListStats{}, err
 	}
@@ -4912,6 +4930,9 @@ func (r *KindResolver) stripCandidateAuth(cand core.SourceCandidate) core.Source
 
 func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release) (_ core.MediaSource, err error) {
 	defer func() { err = logredact.SourceError(err) }()
+	if r.resolver.ExecutableRelease(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	start := time.Now()
 	rel = r.stripReleaseAuth(rel)
 	if rel.Protocol == core.ProtocolTorrent || rel.InfoHash != "" || rel.MagnetURL != "" {

@@ -201,6 +201,9 @@ func candidateErrorReason(err error) string {
 	if errors.Is(err, core.ErrDebridAddPaced) {
 		return core.CopyCheckTimeoutMessage
 	}
+	if errors.Is(err, core.ErrNotMediaFile) {
+		return core.ReasonNotMediaFile
+	}
 	if errors.Is(err, core.ErrPrivateUncached) {
 		return core.PrivateTorrentReason
 	}

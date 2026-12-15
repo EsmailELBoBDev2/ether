@@ -169,6 +169,9 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		}
 		return source.Read(ctx, req, img, transform)
 	})
+	if a.spikeLibrary == nil && a.availability != nil {
+		metadata.BatchVisibility(*source)
+	}
 	if a.images != nil {
 		metadata.RememberHashes = a.images.RememberHashes
 	}

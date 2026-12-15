@@ -221,7 +221,7 @@ func WithSearchPending(ctx context.Context) (context.Context, *core.SearchPendin
 }
 
 // SearchPendingFrom returns the collector owned by the outer search, if any.
-func SearchPendingFrom(ctx context.Context) *SearchPending {
+func SearchPendingFrom(ctx context.Context) *core.SearchPending {
 	return core.SearchPendingFrom(ctx)
 }
 

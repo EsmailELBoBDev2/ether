@@ -70,7 +70,7 @@ func (e *Engine) repairFailedSegment(ctx context.Context, r *release, pf *posted
 		return nil, err
 	}
 	// Dependency fetches are not the article the foreground reader awaits.
-	fo.windowHead = nil
+	fo.windowRead = windowRead{}
 	if fixed, ok := e.repairArticle(ctx, r, pf, i, prio, fo); ok {
 		return fixed, nil
 	}

@@ -364,7 +364,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	fo.afterJump = afterJump
 	fo.views = views
 	if cur != nil && !afterJump && prio == core.PriorityLive {
-		fo.windowHead = func() bool { return ctx.Err() == nil && s.readAheadFull(cur, off) }
+		fo.windowRead = windowRead{source: s, cursor: cur, ctx: ctx, offset: off}
 	}
 	n, err := s.read(ctx, want, off, prio, fo)
 	if err != nil {
@@ -443,7 +443,7 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 	}
 	v := verifier{e: e, prio: prio, fo: fo}
 	v.fo.views = nil // volume checks read headers into their own buffers
-	v.fo.windowHead = nil
+	v.fo.windowRead = windowRead{}
 	for attempt := 0; ; attempt++ {
 		lay := p.layout()
 		pcs := lay.pieces(off, int64(len(buf)))
@@ -496,7 +496,7 @@ func speculate(ctx context.Context, e *Engine, rel *release, p *plan, pcs []piec
 	ctx, cancel := context.WithCancel(ctx)
 	fo.noRepair = true
 	fo.views = nil
-	fo.windowHead = nil
+	fo.windowRead = windowRead{}
 	var wg sync.WaitGroup
 	for _, pc := range pcs {
 		pf := p.vols[pc.vol]
@@ -550,10 +550,21 @@ func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
 // already in flight.
 func (s *source) readAheadShare(now time.Time) (cutoff time.Time, limit int64) {
 	cutoff = now.Add(-activeStreamWindow)
+	limit = s.e.opts.HotBufferBytes / 2
+	// There is no peer share to scan on the common single-cursor path.
+	if s.e.active.Load() == 1 {
+		s.mu.Lock()
+		single := len(s.cursors) <= 1
+		s.mu.Unlock()
+		if single {
+			return cutoff, limit
+		}
+	}
+	cutoffNanos := cutoff.UnixNano()
 	var readers int64
 	s.e.sources.Range(func(k, _ any) bool {
 		src := k.(*source)
-		if src.lastRead.Load() <= cutoff.UnixNano() {
+		if src.lastRead.Load() <= cutoffNanos {
 			return true
 		}
 		src.mu.Lock()
@@ -567,7 +578,7 @@ func (s *source) readAheadShare(now time.Time) (cutoff time.Time, limit int64) {
 		src.mu.Unlock()
 		return true
 	})
-	return cutoff, s.e.opts.HotBufferBytes / 2 / max(1, readers)
+	return cutoff, limit / max(1, readers)
 }
 
 // isTailProbe reports whether a small read near the end of a large media file
@@ -809,15 +820,24 @@ func (s *source) kickReadAhead() {
 		s.mu.Unlock()
 		return
 	}
-	s.raPending = true
 	if s.raPumping {
+		s.raPending = true
 		s.mu.Unlock()
 		return
 	}
-	s.raPumping = true
-	s.raWG.Add(1)
+	// A cursor already scheduled through its full desired window (or EOF)
+	// cannot add work even if its share grows.
+	for _, c := range s.cursors {
+		if max(c.frontier, c.next) < min(c.next+c.window, s.plan.size) {
+			s.raPending = true
+			s.raPumping = true
+			s.raWG.Add(1)
+			s.mu.Unlock()
+			go s.pumpReadAhead()
+			return
+		}
+	}
 	s.mu.Unlock()
-	go s.pumpReadAhead()
 }
 
 func (s *source) pumpReadAhead() {
@@ -830,7 +850,8 @@ func (s *source) pumpReadAhead() {
 			return
 		}
 		s.raPending = false
-		cursors := slices.Clone(s.cursors)
+		var snapshot [maxCursors]*cursor
+		cursors := snapshot[:copy(snapshot[:], s.cursors)]
 		// After a seek the new demand cursor gets the next available slot.
 		// An old cursor may still serve another active reader, so leave its
 		// in-flight reads alone and service it when the new window is filled.

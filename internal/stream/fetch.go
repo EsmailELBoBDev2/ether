@@ -98,6 +98,17 @@ func (fl *flight) notifyStateLocked() {
 	}
 }
 
+// windowRead is passed by value through cache lookups. Only a new flight
+// needs to retain a predicate for the provider and the peer flight.
+type windowRead struct {
+	source *source
+	cursor *cursor
+	ctx    context.Context
+	offset int64
+	head   *atomic.Int64
+	direct bool
+}
+
 // fetchOpts says where a fetched segment may be stored.
 type fetchOpts struct {
 	allowance      *repairAllowance // charged only for transfers this work starts
@@ -112,7 +123,8 @@ type fetchOpts struct {
 	prefix         *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
 	progress       *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
 	prefixFailure  *prefixFailure        // the provisional read already tried the first slot
-	windowHead     func() bool           // eligible window, narrowed to the blocking slot in readFile
+	windowRead     windowRead            // foreground read eligible for the full-window hedge
+	windowHead     func() bool           // predicate owned by an actual flight
 	views          *viewSink             // readFile lends segment bytes here instead of copying (ReadViewsAtContext)
 
 	// Keep the flags together so fetch options retain their ordinary size.
@@ -270,6 +282,20 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		}
 		fctx, cancel := context.WithCancelCause(parent)
 		liveCtx, liveCancel := context.WithCancel(fctx)
+		if w := fo.windowRead; prio == core.PriorityLive && w.cursor != nil {
+			if w.direct {
+				// A synchronous cache hit needs no head marker. For a
+				// flight, keep the marker only while its owner waits.
+				w.head = new(atomic.Int64)
+				w.head.Store(int64(i) + 1)
+				defer w.head.Store(0)
+			}
+			fo.windowHead = func() bool {
+				return (w.head == nil || w.head.Load() == int64(i)+1) &&
+					w.ctx.Err() == nil && w.source.readAheadFull(w.cursor, w.offset)
+			}
+			fo.windowRead = windowRead{}
+		}
 		fl = &flight{
 			decoded:    make(chan struct{}),
 			stored:     make(chan struct{}),
@@ -1289,16 +1315,13 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 		err error
 	}
 	results := make(map[int]chan res, len(slots))
-	windowFull := fo.windowHead
-	fo.windowHead = nil
+	window := fo.windowRead
+	fo.windowRead = windowRead{}
 	// Workers can fetch later articles in parallel. Only the slot assembly
 	// is waiting on can qualify for the full-window hedge.
-	var head atomic.Int64
 	fetch := func(i int) (*segData, error) {
 		opts := fo
-		if prio == core.PriorityLive && windowFull != nil {
-			opts.windowHead = func() bool { return head.Load() == int64(i)+1 && windowFull() }
-		}
+		opts.windowRead = window
 		return e.segment(ctx, rel, pf, i, prio, opts)
 	}
 	if f := fo.prefixFailure; f != nil && f.pf == pf {
@@ -1317,6 +1340,9 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 	}
 
 	if len(slots) > 1 {
+		if window.cursor != nil {
+			window.head = new(atomic.Int64)
+		}
 		parallel := e.readParallel()
 		if fo.parallel > 0 {
 			parallel = fo.parallel
@@ -1354,10 +1380,14 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 				}
 			}()
 		}
+	} else {
+		window.direct = true
 	}
 	get := func(i int) (*segData, error) {
-		head.Store(int64(i) + 1)
-		defer head.Store(0)
+		if window.head != nil {
+			window.head.Store(int64(i) + 1)
+			defer window.head.Store(0)
+		}
 		if ch, ok := results[i]; ok {
 			delete(results, i)
 			select {

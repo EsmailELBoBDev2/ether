@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -892,6 +893,9 @@ func TestAutoPrivateSwitchOffPromise(t *testing.T) {
 	if a.deployment == nil || !a.deployment.autoManaged {
 		t.Fatal("expected dormant autoManaged deploymentRuntime")
 	}
+	// Production frontends bind the delivery callback through the broker
+	// (autoDistributedHLS.BindDelivery); activation requires it to be Ready.
+	a.deployment.setDeliveryCallback(func(http.ResponseWriter, *http.Request, string) {})
 	stop := a.startAutoPrivateSupervisor(ctx)
 	defer stop()
 

@@ -47,6 +47,8 @@ func init() {
 	store.RegisterDialect(component, 1, store.Postgres,
 		"LOCK TABLE catalog_titles,catalog_studios,catalog_genres,catalog_keywords IN SHARE ROW EXCLUSIVE MODE;"+
 			initial(store.Postgres)+pgPresenceEpoch+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+postgresKeywordPresenceTriggers()+ruleFactTriggers(store.Postgres)+presenceTitleTriggers(store.Postgres)+"INSERT INTO network_index_keywords VALUES('anime');")
+	store.RegisterDialect(component, 2, store.SQLite,
+		"DROP TRIGGER IF EXISTS network_keyword_watch_insert;"+sqliteWatchKeywordInsertTrigger())
 
 	store.RegisterLocalTable("network_index_links")
 	store.RegisterLocalTable("network_index_members")

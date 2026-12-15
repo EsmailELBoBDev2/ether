@@ -46,6 +46,8 @@ func watchedKeyword(d store.Dialect, expression string) string {
 func backfillKeyword(d store.Dialect) string {
 	keys := "SELECT k.key FROM catalog_keywords k WHERE LOWER(k.keyword)=NEW.keyword"
 	if d == store.SQLite {
+		// Strip NEW.keyword's TEXT affinity so SQLite can seek the LOWER index.
+		keys = "SELECT k.key FROM catalog_keywords k WHERE LOWER(k.keyword)=+NEW.keyword"
 		raw := "k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "'"
 		// This trigger also runs during migrations, before the catalogue's
 		// optional Unicode shadow column is installed. Fold the raw spelling
@@ -78,13 +80,17 @@ func addMemberKeywords(d store.Dialect, members string) string {
 		keywordFold(d, "k.keyword") + ignoreKeywordMember
 }
 
+func sqliteWatchKeywordInsertTrigger() string {
+	return "CREATE TRIGGER IF NOT EXISTS network_keyword_watch_insert AFTER INSERT ON network_index_keywords BEGIN " + backfillKeyword(store.SQLite) + " END;"
+}
+
 func sqliteKeywordTriggers() string {
 	const newByKey = "NEW.keyword,NEW.scope,NEW.studio,NEW.eligible,NEW.rating_rank"
 	const oldByKey = "OLD.keyword,OLD.scope,OLD.studio,OLD.eligible,OLD.rating_rank"
 	const countInsert = "INSERT INTO network_index_keyword_counts(" + keywordDims + ",titles) VALUES"
 	const countTable = " ON network_index_keyword_members WHEN NOT " + membershipBatchActive
 	add, remove := addTitleKeyword(store.SQLite), removeTitleKeyword(store.SQLite)
-	return "CREATE TRIGGER IF NOT EXISTS network_keyword_watch_insert AFTER INSERT ON network_index_keywords BEGIN " + backfillKeyword(store.SQLite) + " END;" +
+	return sqliteWatchKeywordInsertTrigger() +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_watch_delete AFTER DELETE ON network_index_keywords BEGIN " + clearKeyword + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN NOT " + titleBatchSQLite + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "NEW.keyword") + " BEGIN " + add + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN NOT " + titleBatchSQLite + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "OLD.keyword") + " BEGIN " + remove + " END;" +

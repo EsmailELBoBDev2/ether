@@ -230,21 +230,24 @@ func endSQLiteProjection(ctx context.Context, tx *sql.Tx) error {
 }
 
 func stageSQLiteSavedKeywords(ctx context.Context, tx *sql.Tx, scope string, keys []int64) error {
-	const ascii = "EXISTS (SELECT 1 FROM catalog_keywords k INDEXED BY catalog_keywords_console_lower WHERE LOWER(k.keyword)=w.keyword"
-	// ASCII terms seek the migration-owned expression index. Fold only
-	// non-ASCII associations for the touched keys, including stock SQLite
-	// writes, without depending on the background shadow-column backfill.
-	query := ", words AS MATERIALIZED (SELECT w.keyword FROM network_index_keywords w WHERE " + ascii + "))," +
-		" unicode_matches AS MATERIALIZED (SELECT q.key," + keywordFold(store.SQLite, "k.keyword") + " AS keyword" +
-		" FROM keys q CROSS JOIN catalog_keywords k WHERE k.key=q.key AND k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "')," +
-		" matched AS MATERIALIZED (SELECT w.keyword,q.key FROM words w CROSS JOIN keys q WHERE " +
-		ascii + " AND k.key=q.key) UNION SELECT w.keyword,u.key FROM unicode_matches u" +
-		" CROSS JOIN network_index_keywords w WHERE w.keyword=u.keyword)" +
-		" INSERT INTO " + savedPending + " SELECT w.keyword," + memberKeywordFields + ",1" +
-		" FROM matched w CROSS JOIN " + sqliteKeyedMembers + " WHERE m.key=w.key"
 	restrict, args := sqliteProjectionScope(scope)
-	return execSQLiteKeys(ctx, tx, keys, query+restrict, args...)
+	return execSQLiteKeys(ctx, tx, keys, sqliteStageSavedKeywords+restrict, args...)
 }
+
+// Unary plus removes the term's TEXT affinity so SQLite can seek the LOWER index.
+const sqliteSavedKeywordExists = "EXISTS (SELECT 1 FROM catalog_keywords k INDEXED BY catalog_keywords_console_lower WHERE LOWER(k.keyword)=+w.keyword"
+
+// ASCII terms seek the migration-owned expression index. Fold only
+// non-ASCII associations for the touched keys, including stock SQLite
+// writes, without depending on the background shadow-column backfill.
+var sqliteStageSavedKeywords = ", words AS MATERIALIZED (SELECT w.keyword FROM network_index_keywords w WHERE " + sqliteSavedKeywordExists + "))," +
+	" unicode_matches AS MATERIALIZED (SELECT q.key," + keywordFold(store.SQLite, "k.keyword") + " AS keyword" +
+	" FROM keys q CROSS JOIN catalog_keywords k WHERE k.key=q.key AND k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "')," +
+	" matched AS MATERIALIZED (SELECT w.keyword,q.key FROM words w CROSS JOIN keys q WHERE " +
+	sqliteSavedKeywordExists + " AND k.key=q.key) UNION SELECT w.keyword,u.key FROM unicode_matches u" +
+	" CROSS JOIN network_index_keywords w WHERE w.keyword=u.keyword)" +
+	" INSERT INTO " + savedPending + " SELECT w.keyword," + memberKeywordFields + ",1" +
+	" FROM matched w CROSS JOIN " + sqliteKeyedMembers + " WHERE m.key=w.key"
 
 func flushSQLiteSavedKeywords(ctx context.Context, tx *sql.Tx, removing bool) error {
 	const pending = savedPending

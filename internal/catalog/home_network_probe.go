@@ -234,6 +234,10 @@ func (p networkReadPlan) rawKeywordLookup(unicode bool, term string) (string, st
 		return table, "((k.keyword_fold IS NOT NULL AND k.keyword_fold=" + term + ") OR " +
 			"(k.keyword_fold IS NULL AND k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "' AND unicode_lower(k.keyword)=" + term + "))"
 	}
+	if p.dialect == store.SQLite {
+		// Strip TEXT affinity from the term so SQLite can seek the LOWER index.
+		term = "+" + term
+	}
 	return table + p.indexedBy("catalog_keywords_console_lower"), "LOWER(k.keyword)=" + term
 }
 

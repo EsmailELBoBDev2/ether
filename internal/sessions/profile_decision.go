@@ -69,16 +69,7 @@ func decisionEncodes(d core.Decision, info core.MediaInfo) bool {
 }
 
 func decisionEncodesVideo(d core.Decision, info core.MediaInfo) bool {
-	if info.Video() == nil {
-		return false
-	}
-	if d.Kind == core.DecisionTranscode {
-		return true
-	}
-	if d.Kind != core.DecisionRemux {
-		return false
-	}
-	return !d.VideoCopy
+	return (d.Kind == core.DecisionTranscode || d.Kind == core.DecisionRemux) && d.EncodesVideo(info)
 }
 
 func profileEqualsAny(value, want string) bool {
@@ -1386,7 +1377,9 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		d, err = Decide(b.deps.Playback, b.deps.Transcoder, r)
 	}
 	if err == nil && !selectedBitmapDelivered(ps.Info, req.Caps, req.Intent.Options, d) {
-		return d, core.ErrNotAvailable
+		return d, &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "subtitles", Reasons: []string{"the selected image subtitle cannot be shown with this playback mode"}}},
+		}
 	}
 	if err == nil && d.Reason == "remux for failover safety: health unverified" && b.deps.Logger != nil {
 		b.deps.Logger.Debug(d.Reason, "session", ps.ID)

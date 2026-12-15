@@ -208,6 +208,11 @@ func (r *Runtime) releaseObsoleteOutput(ctx context.Context, x *execution) {
 }
 
 func (s *bufferedSession) LastAccess() time.Time {
+	if s.controlledSession != nil {
+		if local := s.controlledSession.localFallbackSession(); local != nil {
+			return local.LastAccess()
+		}
+	}
 	access := time.Unix(0, s.access.Load())
 	if original := s.Session.LastAccess(); original.After(access) {
 		return original
@@ -270,11 +275,17 @@ func (s *bufferedSession) degrade(reason string) {
 }
 
 func (s *bufferedSession) ServeSegment(w http.ResponseWriter, q *http.Request, n int) {
+	if (&recoverySession{s}).serveLocalFallbackSegment(w, q, "", n) {
+		return
+	}
 	s.serveSegment(w, q, n, func(out http.ResponseWriter, request *http.Request) remotetranscode.RepresentationCompletion {
 		return s.Session.ServeSegmentObserved(out, request, n)
 	})
 }
 func (s *bufferedSession) ServeRungSegment(w http.ResponseWriter, q *http.Request, rung string, n int) {
+	if (&recoverySession{s}).serveLocalFallbackSegment(w, q, rung, n) {
+		return
+	}
 	if rung != "base" {
 		s.Session.ServeRungSegment(w, q, rung, n)
 		return

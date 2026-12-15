@@ -40,6 +40,11 @@ type execution struct {
 	obsoleteOutput                int64     // prior route still owns the session's local buffer slot
 	outputReleased                bool      // ReleaseOutput succeeded after durable retirement
 	forgetAt                      time.Time // forgetTerminal grace deadline
+	localFallback                 core.HLSSession
+	localFallbackFrom             int
+	localFallbackClosed           bool
+	abandonedForLocal             bool
+	localRecoverDone              chan struct{}
 }
 
 func (x *execution) hasOutput() bool { return x.output != nil || x.obsoleteOutput != 0 }
@@ -295,7 +300,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if encoderRecoverySupported(q, rt.Encoder) {
 		slog.Warn("encoder recovery unavailable", "session", rt.Fence.Session, "generation", rt.Fence.Generation, "detector", "output-buffer-unavailable", "rungs", len(x.session.Rungs()), "protocol", q.Protocol)
 	}
-	return &controlledSession{Session: x.session, r: r}, nil
+	return &controlledSession{Session: x.session, r: r, sessionID: rt.Fence.Session}, nil
 }
 func (r *Runtime) selectTarget(ctx context.Context, q core.HLSRequest, source nodewire.Identity) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
 	return r.selectTargetExcept(ctx, q, "", source)
@@ -452,14 +457,27 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 	x := r.executions[id]
 	var a *remotetranscode.Adapter
 	var output *bufferedSession
-	active := x != nil && !x.stopping && !x.retired && !r.closed
+	var localFallback core.HLSSession
+	var abandoned bool
+	active := x != nil && !x.stopping && !x.retired && !x.abandonedForLocal && !r.closed
 	if x != nil {
 		a = x.adapter
 		output = x.output
+		localFallback = x.localFallback
+		abandoned = x.abandonedForLocal
 	}
 	r.mu.Unlock()
+	if abandoned {
+		return nil, false
+	}
 	if x != nil && !active {
 		return nil, false
+	}
+	if localFallback != nil {
+		if output != nil {
+			return r.recoveryDelivery(output), true
+		}
+		return &controlledSession{r: r, sessionID: id}, true
 	}
 	if a == nil {
 		if x != nil && !active {
@@ -483,7 +501,7 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 		return r.recoveryDelivery(output), true
 	}
 	if ok {
-		return &controlledSession{Session: session.(*remotetranscode.Session), r: r}, true
+		return &controlledSession{Session: session.(*remotetranscode.Session), r: r, sessionID: id}, true
 	}
 	return session, ok
 }
@@ -491,7 +509,7 @@ func (r *Runtime) EncoderRetirement(id string) (core.EncoderRetirement, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	x := r.executions[id]
-	if x == nil || x.retired {
+	if x == nil || x.retired || x.abandonedForLocal {
 		return nil, false
 	}
 	return executionRetirement{r: r, id: id, x: x}, true
@@ -563,12 +581,20 @@ func (r *Runtime) stop(ctx context.Context, id string) {
 }
 
 func (r *Runtime) stopLocal(id string) {
+	var local core.HLSSession
 	r.mu.Lock()
 	x := r.executions[id]
 	if x != nil {
 		x.stopping = true
+		if x.localFallback != nil && !x.localFallbackClosed {
+			x.localFallbackClosed = true
+			local = x.localFallback
+		}
 	}
 	r.mu.Unlock()
+	if local != nil {
+		retireLocalFallbackSession(local)
+	}
 }
 
 // Tick owns only bounded control work; Cleanup runs separately. A lost renewal
@@ -614,7 +640,9 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				_ = r.closeRetiredOutput(x.route.Fence.Session, x.route.Fence)
 			}
 			if x.replacement != nil || r.hasUnretiredDisplaced(x) {
-				if !r.reconcileStaleExecution(ctx, x) {
+				if x.localFallback != nil {
+					r.reconcileLocalFallbackFailed(ctx, x)
+				} else if !r.reconcileStaleExecution(ctx, x) {
 					r.reconcileDisplaced(ctx, x)
 				}
 			}
@@ -622,6 +650,12 @@ func (r *Runtime) Tick(ctx context.Context) error {
 		}
 		if x.obsoleteOutput != 0 {
 			r.releaseObsoleteOutput(ctx, x)
+		}
+		if x.localFallback != nil {
+			if err := r.tickLocalFallback(ctx, x); err != nil {
+				result = err
+			}
+			continue
 		}
 		if x.reserved && !r.ownsExecution(ctx, x) {
 			if r.reconcileStaleExecution(ctx, x) || !x.stopping {
@@ -695,7 +729,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 		// Remux (and a session that gave up buffering) has no recovery probe.
 		// Without status reconciliation an encoder closed by its idle reaper
 		// leaves a durable claim charged forever.
-		if !x.stopping && x.session != nil && (x.output == nil || x.output.isUnbuffered()) {
+		if !x.stopping && x.session != nil && (x.output == nil || x.output.isUnbuffered()) && (r.o.LocalRecovery == nil || x.initial == nil) {
 			c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
 			err := x.session.Reconcile(c)
 			cancel()
@@ -781,6 +815,14 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			}
 			if probeErr != nil {
 				result = probeErr
+				continue
+			}
+		} else if r.o.LocalRecovery != nil && x.localFallback == nil && x.initial != nil {
+			handled, probeErr := r.probeUnbufferedForLocalRecovery(ctx, x)
+			if probeErr != nil {
+				result = probeErr
+			}
+			if handled {
 				continue
 			}
 		}
@@ -901,8 +943,12 @@ func (r *Runtime) verifyRetired(ctx context.Context, f placement.Fence) error {
 		for _, old := range x.failed {
 			if old.route.Fence == f {
 				session := old.session
+				localFallback := x.localFallback != nil
 				r.mu.Unlock()
 				if session != nil && session.EncoderErr() == nil {
+					return nil
+				}
+				if localFallback && r.retiredWorkerBoot(ctx, f) == nil {
 					return nil
 				}
 				return ErrPending

@@ -606,7 +606,7 @@ type versionEncoderRetirer interface {
 }
 
 func (b *Broker) retireVersionPrimary(ctx context.Context, id string) error {
-	if remote, ok := b.deps.DistributedHLS.(versionEncoderRetirer); ok {
+	if remote, ok := b.deps.DistributedHLS.(versionEncoderRetirer); ok && ownsDistributed(b.deps.DistributedHLS, id) {
 		if err := remote.RetireForVersionSwitch(ctx, id); err != nil {
 			return err
 		}
@@ -616,7 +616,7 @@ func (b *Broker) retireVersionPrimary(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	if remote := b.deps.DistributedHLS; remote != nil && remote.Allocated(id) {
+	if remote := b.deps.DistributedHLS; ownsDistributed(remote, id) {
 		// The coordinator seals delivery with its own bounded control call.
 		remote.Stop(id)
 	}

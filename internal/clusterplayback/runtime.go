@@ -52,23 +52,25 @@ type Options struct {
 	SourcePolicy func(context.Context, *core.Viewer, *core.PlaySession) error
 	MemberRole   func(context.Context, nodewire.Identity, config.NodeRole) error
 	// Eligible checks live exact boot membership, role, protocol and drain policy.
-	Eligible        func(context.Context, nodewire.Identity, config.NodeRole) error
-	DB              *sql.DB
-	Guard           *nodewire.Guard
-	Self            nodewire.Identity
-	Roles           config.NodeRoles
-	Placement       *placement.Service
-	Endpoint        func(context.Context, nodewire.Identity) (string, error)
-	ActiveViewer    func(context.Context, int64) (*core.Viewer, error)
-	Playback        *playback.Manager
-	SourceAccess    *playback.SourceAccess
-	Encoder         core.OwnedTranscoder
-	Decide          func(core.MediaInfo, core.ClientCaps, core.DecideOptions) core.Decision
-	Hardware        core.HWAccel
-	HardwareFunc    func() core.HWAccel
-	Capacity        int
-	ClockSkew       time.Duration
-	ClockBoundKnown bool
+	Eligible               func(context.Context, nodewire.Identity, config.NodeRole) error
+	DB                     *sql.DB
+	Guard                  *nodewire.Guard
+	Self                   nodewire.Identity
+	Roles                  config.NodeRoles
+	Placement              *placement.Service
+	Endpoint               func(context.Context, nodewire.Identity) (string, error)
+	ActiveViewer           func(context.Context, int64) (*core.Viewer, error)
+	Playback               *playback.Manager
+	SourceAccess           *playback.SourceAccess
+	Encoder                core.OwnedTranscoder
+	Decide                 func(core.MediaInfo, core.ClientCaps, core.DecideOptions) core.Decision
+	Hardware               core.HWAccel
+	HardwareFunc           func() core.HWAccel
+	Capacity               int
+	ClockSkew              time.Duration
+	ClockBoundKnown        bool
+	LocalRecovery          LocalRecovery
+	OnTranscodeNodeChanged func(playID, sessionID, nodeID string)
 }
 type Runtime struct {
 	displacedRetirementCursor maintenanceKey // guarded by control

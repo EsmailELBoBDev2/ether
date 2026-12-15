@@ -1715,7 +1715,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	ctx = preparedCtx
 	r = r.WithContext(ctx)
 	phase = "owner gate"
+	ownerGateStarted := time.Now()
 	unlockOwner, locked := s.lockPlaybackRequest(w, r)
+	ownerGateDur := time.Since(ownerGateStarted)
 	if !locked {
 		if pr.User != nil {
 			playbackAdmissionInterrupted(w, r, ctx)
@@ -1734,7 +1736,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	phase = "encoder gate"
+	encoderGateStarted := time.Now()
 	unlockEncoder, lockErr := s.lockEncoder(ctx, p.sessionID)
+	encoderGateDur := time.Since(encoderGateStarted)
 	if lockErr != nil {
 		playbackAdmissionInterrupted(w, r, ctx)
 		return
@@ -1808,12 +1812,16 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		"audioStream", p.audioSel, "subtitles", p.subtitles, "subtitleStream", p.subSel,
 		"audioTracks", audio, "subtitleTracks", subtitles, "selectedSubtitle", selectedSubtitle,
 		"renderTime", renderTime)
+	total := time.Since(decisionStarted)
 	s.log.Info("plex decision timing",
 		"session", p.sessionID,
 		"resolve_open_ms", sourceWaitDur.Milliseconds(),
+		"owner_gate_ms", ownerGateDur.Milliseconds(),
+		"encoder_gate_ms", encoderGateDur.Milliseconds(),
 		"decide_ms", decideDur.Milliseconds(),
 		"render_ms", renderTime.Milliseconds(),
-		"total_ms", time.Since(decisionStarted).Milliseconds(),
+		"other_ms", max(0, total-sourceWaitDur-ownerGateDur-encoderGateDur-decideDur-renderTime).Milliseconds(),
+		"total_ms", total.Milliseconds(),
 	)
 	s.write(w, r, mc)
 }

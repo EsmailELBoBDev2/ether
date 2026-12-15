@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -260,7 +261,7 @@ func FetchNZBWithIdentity(ctx context.Context, client *http.Client, origin, inde
 	if reader != resp.Body {
 		defer reader.Close()
 	}
-	body, err := io.ReadAll(io.LimitReader(reader, maxNZB+1))
+	body, err := nzb.ReadWithOpeningObserver(io.LimitReader(reader, maxNZB+1), core.NZBSegmentObserver(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("stremio: NZB from %s: %w: %v", link.Host, core.ErrSourceUnavailable, err)
 	}

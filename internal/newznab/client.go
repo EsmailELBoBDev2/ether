@@ -948,7 +948,11 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	if derr != nil {
 		return nil, sent, derr
 	}
-	body, err := io.ReadAll(io.LimitReader(decoded, limit+1))
+	var observe func(string, time.Time)
+	if kind == "grab" && resp.StatusCode == http.StatusOK {
+		observe = core.NZBSegmentObserver(ctx)
+	}
+	body, err := nzb.ReadWithOpeningObserver(io.LimitReader(decoded, limit+1), observe)
 	if err != nil {
 		return nil, sent, err
 	}

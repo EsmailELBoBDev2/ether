@@ -11,6 +11,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+type playCacheOnlyKey struct{}
+type atomicPlayCacheKey struct{}
+
+// WithPlayCacheOnly limits the torrent side of a Play race to existing
+// items and providers that can serve cached content without a trial download.
+func WithPlayCacheOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, playCacheOnlyKey{}, true)
+}
+
+// PlayCacheOnly reports whether an acquisition can race an opening NZB.
+func PlayCacheOnly(ctx context.Context) bool {
+	return ctx.Value(playCacheOnlyKey{}) != nil
+}
+
+// ErrPlayCacheDeferred means regular acquisition may still serve this torrent.
+var ErrPlayCacheDeferred = errors.New("torrent acquisition deferred while Usenet is checking")
+
 type quickTorrentDescriptorKey struct{}
 
 const quickTorrentDescriptorBudget = 600 * time.Millisecond
@@ -34,7 +51,7 @@ func quickTorrentDescriptors(ctx context.Context) bool {
 // not hide a complete descriptor already persisted by an earlier play.
 func (s *Service) reusablePayload(ctx context.Context, rel core.Release) (Payload, bool) {
 	p, ok := s.storedPayload(ctx, payloadKey(rel))
-	if !ok || p.ReleaseID != rel.ID || (p.Kind == config.DebridDebridge && !s.fresh(p)) {
+	if !ok || p.ReleaseID != rel.ID || ((p.Kind == config.DebridDebridge || PlayCacheOnly(ctx)) && !s.fresh(p)) {
 		return Payload{}, false
 	}
 	e := s.entryByID(p.Provider)
@@ -80,6 +97,9 @@ func (x *Indexer) fetchTorrent(ctx context.Context, rel core.Release) ([]byte, e
 		key += "\x00keep"
 	} else if lowPriority(ctx) {
 		key += "\x00background"
+	}
+	if PlayCacheOnly(ctx) {
+		key += "\x00play-cache-only"
 	}
 	if core.IsReleaseHealthCheck(ctx) {
 		key += "\x00health"

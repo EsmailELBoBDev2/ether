@@ -45,7 +45,7 @@ const (
 )
 
 // shouldWarmOpening reports whether an initial selection may prefetch the
-// opening bytes of one UHD Matroska candidate before its health verdict.
+// opening bytes of one candidate before its health verdict.
 func shouldWarmOpening(ctx context.Context, caps core.ClientCaps) bool {
 	return !caps.Download && !caps.OriginalDownload && caps.BroadcastBitrateKbps == 0 && core.ExplicitPlay(ctx) && !core.DiscNavigation(ctx)
 }
@@ -186,7 +186,11 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	if src != nil {
 		defer src.Close()
 	}
+	var postWG sync.WaitGroup
 	if err == nil && src != nil && src.Size() > 0 {
+		// Start the first media read as soon as the plan opens. The native
+		// probe and health sample continue alongside it using the same cache.
+		postWG.Go(func() { w.prefetchOpening(ctx, ew, src, nil) })
 		probeStarted := time.Now()
 		ew.probeStarted.Store(probeStarted.UnixNano())
 		info, err = w.m.deps.NativeProbe(ctx, earlyProbeSource{src})
@@ -201,7 +205,6 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		"since_plan_ms", time.Since(ew.hooked).Milliseconds(), "verdict", earlyVerdictName(verdict),
 		"outcome", logredact.ErrorKind(err))
 	close(ew.done)
-	var postWG sync.WaitGroup
 	if ew.ok && info != nil && !info.Estimated && src != nil && src.Size() > 0 && ctx.Err() == nil {
 		postWG.Add(1)
 		go func() {
@@ -247,13 +250,15 @@ func (w *earlyWarms) warmIndex(ctx context.Context, ew *earlyWarm, src core.Medi
 }
 
 func (w *earlyWarms) prefetchOpening(ctx context.Context, ew *earlyWarm, src core.MediaSource, info *core.MediaInfo) {
-	if !w.warmOpening || ctx.Err() != nil || info == nil || info.Estimated ||
-		(info.Container != "mkv" && info.Container != "matroska") {
+	if !w.warmOpening || ctx.Err() != nil {
 		return
 	}
-	video := info.Video()
+	container := containerFromName(src.Name())
+	if info != nil && !info.Estimated && info.Container != "" {
+		container = info.Container
+	}
 	reader, ok := src.(core.PrefetchReaderAt)
-	if !ok || video == nil || video.Codec != "hevc" || (video.Width < 3840 && video.Height < 2160) {
+	if !ok || !indexableContainer(container) {
 		return
 	}
 	w.mu.Lock()
@@ -263,11 +268,12 @@ func (w *earlyWarms) prefetchOpening(ctx context.Context, ew *earlyWarm, src cor
 	}
 	w.openingStarted = true
 	w.mu.Unlock()
-	ctx = core.WithReadOrigin(ctx, "playback.early_opening", "Matroska encoder input")
+	ctx = core.WithReadOrigin(ctx, "playback.early_opening", "first playback bytes")
 	start := time.Now()
 	n, err := reader.ReadAtPrefetchContext(ctx, make([]byte, min(src.Size(), earlyOpeningBytes)), 0)
-	w.m.log.Debug("early encoder input prefetch", "release_ref", ew.ref, "bytes", n,
-		"elapsed_ms", time.Since(start).Milliseconds(), "outcome", logredact.ErrorKind(err))
+	w.m.log.Debug("early playback opening prefetch", "release_ref", ew.ref, "bytes", n,
+		"elapsed_ms", time.Since(start).Milliseconds(), "since_plan_ms", time.Since(ew.hooked).Milliseconds(),
+		"outcome", logredact.ErrorKind(err))
 }
 
 func (w *earlyWarms) verdict(ew *earlyWarm, healthy bool, elapsed time.Duration) {

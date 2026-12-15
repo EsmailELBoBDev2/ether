@@ -400,9 +400,23 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 // Losing checks are cancelled and joined, except an already-running fallback
 // retained by ready-source validation under the service shutdown lifecycle.
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
+	margin := s.resolverCfg().SourceScoreMargin
+	if margin <= 0 {
+		margin = defaultSourceScoreMargin
+	}
+	pairUsenet, pairTorrent := s.coldPlayPair(ctx, cands, margin)
+	if race != 1 && pairUsenet >= 0 {
+		// Pull forward only the interchangeable opposite protocol. All
+		// candidates keep their own trace and retain their fallback order.
+		peer := max(pairUsenet, pairTorrent)
+		other := cands[peer]
+		copy(cands[2:peer+1], cands[1:peer])
+		cands[1] = other
+		pairUsenet, pairTorrent = min(pairUsenet, 1), min(pairTorrent, 1)
+	}
 	if core.PlaybackAudioSearch(ctx) != nil {
 		race = 1
-	} else if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
+	} else if (pairUsenet < 0 || race == 1) && !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
 		if peer := s.readyPeer(cands); peer >= 0 {
 			return s.validateReady(ctx, cands, tr, peer)
 		}
@@ -466,6 +480,14 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			}
 			count = same
 		}
+		pair := base == 0 && count >= 2 && pairUsenet >= 0
+		cold := coldPlayRace{usenet: pairUsenet, torrent: pairTorrent}
+		waveStarted := time.Now()
+		if pair {
+			count = 2
+			cold.usenetFailed = make(chan struct{})
+			s.logger().DebugContext(ctx, "cold play source race", "usenet_rank", pairUsenet, "torrent_rank", pairTorrent)
+		}
 		workCtx, cancel := context.WithCancel(ctx)
 		results := make(chan validation, count)
 		var wg sync.WaitGroup
@@ -478,14 +500,19 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 					tierStarts[j] = j
 				}
 			}
-			s.launchValidation(&wg, workCtx, cands[i], i, base+count >= limit, results)
+			if pair {
+				claimed, cand := claimHealthAttempt(workCtx), cands[i]
+				wg.Go(func() { results <- cold.run(workCtx, s, cand, i, base+count >= limit, claimed) })
+			} else {
+				s.launchValidation(&wg, workCtx, cands[i], i, base+count >= limit, results)
+			}
 		}
 		winner := -1
 		var nzb []byte
 		var settled [4]bool
 		settledPrefix := 0
 		for j := 0; j < count; j++ {
-			if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
+			if winner >= 0 && (pair || settledPrefix >= tierStarts[winner-base]) {
 				break
 			}
 			v := <-results
@@ -540,6 +567,9 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				return -1, nil, v.err
 			}
 			if ct.Healthy {
+				if pair {
+					cancel()
+				}
 				if v.healthChecked && !v.healthCached && v.stagedHealth == nil {
 					// A real check always counts, even when a coarse clock
 					// (Windows) measured it as taking no time.
@@ -571,7 +601,14 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		}
 		cancel()
 		wg.Wait()
-		if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
+		if pair {
+			s.logger().DebugContext(ctx, "cold play source race finished", "winner_rank", winner,
+				"elapsed_ms", time.Since(waveStarted).Milliseconds())
+		}
+		if winner >= 0 && (pair || settledPrefix >= tierStarts[winner-base]) {
+			if pair {
+				drainValidations(ctx, cands, results)
+			}
 			return winner, nzb, nil
 		}
 		base += count

@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
+type nzbOpeningBudgetKey struct{}
 type observationTitleKey struct{}
 type exactVersionCheckKey struct{}
 type speculativeChecksKey struct{}
@@ -325,6 +328,17 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		return validation{rel: rel, err: core.ErrNotMediaFile}
 	}
 	defer func() { rememberVerifiedAlternate(ctx, result) }()
+	if protocolOf(rel) == core.ProtocolTorrent && core.ExplicitPlay(ctx) && playbackSearch(ctx) {
+		started := time.Now()
+		defer func() {
+			total := time.Since(started)
+			s.logger().DebugContext(ctx, "cold debrid candidate validation", "release_ref", logredact.Fingerprint(rel.ID),
+				"fetch_ms", result.fetchDuration.Milliseconds(), "health_ms", result.healthDuration.Milliseconds(),
+				"other_ms", max(0, total-result.fetchDuration-result.healthDuration).Milliseconds(),
+				"cache_race", debrid.PlayCacheOnly(ctx), "total_ms", total.Milliseconds(),
+				"outcome", logredact.ErrorKind(result.err))
+		}()
+	}
 	defer vault.HoldRelease(s.vault, rel)()
 	pinned := core.IsOwnerPinnedRelease(ctx, rel.ID)
 	if !reserveSpeculativeCheck(ctx) {
@@ -363,6 +377,14 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if reusedPrepared {
 		v.nzb = bytes.Clone(prepared.NZB)
 	} else {
+		if s.beginNZBOpening != nil && protocolOf(rel) == core.ProtocolUsenet && vault.KeyOf(rel) == "" &&
+			!core.IsBackgroundCheck(ctx) && ctx.Err() == nil {
+			if budget, _ := ctx.Value(nzbOpeningBudgetKey{}).(*atomic.Bool); budget != nil && budget.CompareAndSwap(false, true) {
+				var stop func()
+				ctx, stop = s.beginNZBOpening(ctx, rel.ID)
+				defer stop()
+			}
+		}
 		v = s.grabCandidate(ctx, rel).validation
 	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
@@ -515,6 +537,7 @@ type candidateCheck struct {
 	finished         time.Time                        // when result was set; read only after done closes
 	retrySpeculative func(context.Context) validation // foreground may admit work speculation refused
 	shortLocalProbe  bool
+	playCacheOnly    bool
 	startNow         chan struct{} // normal validation can advance a delayed hedge
 }
 
@@ -527,6 +550,12 @@ func (c *candidateCheck) wait(ctx context.Context) validation {
 	case <-c.done:
 		localProbeExpired := c.shortLocalProbe && ctx.Err() == nil &&
 			!core.IsBackgroundFileProbe(ctx) && errors.Is(c.result.err, context.DeadlineExceeded)
+		if c.retrySpeculative != nil && errors.Is(c.result.err, debrid.ErrPlayCacheDeferred) {
+			if !debrid.PlayCacheOnly(ctx) {
+				return c.retrySpeculative(ctx)
+			}
+			return c.result
+		}
 		if c.retrySpeculative != nil && (localProbeExpired || errors.Is(c.result.err, core.ErrNotCached) || errors.Is(c.result.err, core.ErrBudgetExhausted) || errors.Is(c.result.err, core.ErrForegroundOnly) || (!core.IsSpeculative(ctx) && errors.Is(c.result.err, errHealthBudget))) {
 			return c.retrySpeculative(ctx)
 		}

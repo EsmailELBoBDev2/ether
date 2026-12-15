@@ -315,7 +315,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 		e.block = defaultBlockSize
 	}
 	if svc != nil {
-		svc.setMediaPauseHooks(e.checkMediaPause, e.pauseMedia)
+		svc.setMediaPauseHooks(e)
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	return e
@@ -1107,6 +1107,11 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	p, g, expired := f.linkSnapshot()
 	if err := ctx.Err(); err != nil {
 		return p, g, err
+	}
+	if !p.IsDirect() && !p.IsPluginProvider() {
+		if err := f.e.providerRefusal(f.e.mediaRoute(p.Provider)); err != nil {
+			return p, g, err
+		}
 	}
 	if !force && !expired && f.usableMediaLink(p) {
 		return p, g, nil

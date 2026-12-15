@@ -140,6 +140,7 @@ type Service struct {
 	direct directClients // direct HTTP streams (direct.go)
 
 	mediaPausedMu sync.RWMutex
+	mediaEngine   *Engine
 	mediaPaused   func(provider, rawURL string) error
 	mediaPause    func(provider, rawURL string, status int, after time.Duration) error
 
@@ -2644,7 +2645,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		cachedOnly = core.IsBackgroundCheck(ctx)
 		lane.Shadow(lane.SiteAcquireCachedOnly, laneOf(ctx), lane.Download, e.laneClass(), lane.Bool(!cachedOnly))
 	}
-	req := AcquireRequest{provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
+	s.mediaPausedMu.RLock()
+	mediaEngine := s.mediaEngine
+	s.mediaPausedMu.RUnlock()
+	req := AcquireRequest{mediaEngine: mediaEngine, mediaAccount: e.config().ID, provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
 	if base.Private {
 		var perr error
@@ -2880,10 +2884,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	return p, nil
 }
 
-func (s *Service) setMediaPauseHooks(check func(string, string) error, pause func(string, string, int, time.Duration) error) {
+func (s *Service) setMediaPauseHooks(e *Engine) {
 	s.mediaPausedMu.Lock()
-	s.mediaPaused = check
-	s.mediaPause = pause
+	s.mediaEngine = e
+	s.mediaPaused = e.checkMediaPause
+	s.mediaPause = e.pauseMedia
 	s.mediaPausedMu.Unlock()
 }
 
@@ -3054,7 +3059,7 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 		note(err)
 	}
 	joined := errors.Join(errs...)
-	if errors.Is(joined, core.ErrDebridThrottled) {
+	if errors.Is(joined, core.ErrDebridThrottled) || errors.Is(joined, ErrProviderMediaRefused) {
 		return p, joined
 	}
 	if joined == nil {

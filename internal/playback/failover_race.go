@@ -76,8 +76,21 @@ func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch fu
 		return prepared.NZB, nil
 	}
 	ctx = core.WithDebridFailover(ctx)
-	if alt.Protocol == core.ProtocolTorrent && (!core.IsDebridActiveRecovery(ctx) || ctx.Value(refusingSourceRecoveryKey{}) == true) {
-		ctx = core.WithDebridPlaybackDeadline(ctx, time.Now().Add(2*time.Second))
+	if alt.Protocol == core.ProtocolTorrent {
+		if ctx.Value(refusingSourceRecoveryKey{}) == true {
+			// Protect the request time available to alternatives while a
+			// different delivery service is being considered.
+			budget := 4 * time.Second
+			if deadline, ok := ctx.Deadline(); ok {
+				budget = min(budget, time.Until(deadline)/3)
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, budget)
+			defer cancel()
+		}
+		if !core.IsDebridActiveRecovery(ctx) || ctx.Value(refusingSourceRecoveryKey{}) == true {
+			ctx = core.WithDebridPlaybackDeadline(ctx, time.Now().Add(2*time.Second))
+		}
 	}
 	return fetch(ctx, alt)
 }

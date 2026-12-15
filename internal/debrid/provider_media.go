@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -47,6 +49,7 @@ func ProviderMediaRefusal(err error) (name string, retryAt time.Time) {
 type providerDialState struct {
 	open, waitingPlayback int
 	next                  time.Time
+	nextIdleSweep         time.Time
 	failedAddr            string
 	failedAt              time.Time
 	retryAt               time.Time
@@ -74,7 +77,14 @@ func (e *Engine) mediaRoute(provider string) mediaRoute {
 		if account := e.svc.entryByID(provider); account != nil {
 			cfg := account.config()
 			// Accounts of the same service share the server's network identity.
-			return mediaRoute{string(cfg.Kind), displayName(cfg)}
+			key := cfg.Kind
+			if cfg.Kind == config.DebridDebridge {
+				// Independently hosted instances have separate delivery networks.
+				if base, err := url.Parse(cfg.BaseURL); err == nil && base.Host != "" {
+					key += "|" + base.Host
+				}
+			}
+			return mediaRoute{key, displayName(cfg)}
 		}
 	}
 	return mediaRoute{provider, provider}
@@ -176,10 +186,13 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 				b.mu.Unlock()
 				return nil, errSpeedDialBusy
 			}
-			full := s.open >= providerConnections
+			sweepIdle := s.open >= providerConnections && time.Until(s.nextIdleSweep) <= 0
+			if sweepIdle {
+				s.nextIdleSweep = time.Now().Add(providerDialGap)
+			}
 			changed := b.changed
 			b.mu.Unlock()
-			if full && e.limit.closeIdle != nil {
+			if sweepIdle && e.limit != nil && e.limit.closeIdle != nil {
 				e.limit.closeIdle()
 			}
 			// The timer also revisits a full pool when an in-use socket

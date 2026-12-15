@@ -1239,7 +1239,7 @@ func (m *Manager) noteEncoderReadFailure(ctx context.Context, g *generation, off
 	}
 	firstPermanent := g.noteReadFailure(err)
 	s := g.sess
-	if firstPermanent || !permanentSourceFailure(err) {
+	if firstPermanent || (!permanentSourceFailure(err) && !errors.Is(err, debrid.ErrProviderMediaRefused)) {
 		m.log.Warn("source read failed", "session", s.id, "release", g.releaseID(), "offset", offset, "err", err)
 	}
 	if s.isRegistered() {

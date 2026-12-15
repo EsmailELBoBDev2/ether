@@ -124,7 +124,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 					}
 					for _, existing := range running.dedicatedSharedPrefixes {
 						if spec.SharedOnDedicated && existing == prefix {
-							err = errors.New("shared dedicated listener path already in use")
+							err = errors.New("shared listener path already in use")
 						}
 					}
 				}

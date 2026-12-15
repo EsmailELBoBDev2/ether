@@ -1134,7 +1134,7 @@ func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary,
 	}
 	p := core.RowPresentation{RowID: row.RowID, Layout: row.Look.Style, Card: row.Look.Card, Personal: row.Personal,
 		Library: row.Library, ExplicitLibrary: row.ExplicitLibrary, Numbered: row.Hub.RankedTop10, Trailer: row.Hub.PreviewOnFocus, HideWatched: row.Look.HideWatched,
-		HideEpisodeCount: row.Look.EpisodeCount != nil && !*row.Look.EpisodeCount}
+		HideEpisodeCount: row.Look.EpisodeCount != nil && !*row.Look.EpisodeCount, CleanBackdrop: row.Look.CleanBackdrop}
 	if p.Card == "" && (row.Kind == KindContinue || row.Kind == KindUpNext) &&
 		slices.ContainsFunc(row.Items, func(item core.Title) bool { return item.Type == core.TypeEpisode }) {
 		p.Card = "landscape"

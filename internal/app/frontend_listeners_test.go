@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"io"
 	"log/slog"
 	"net"
@@ -15,7 +14,10 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 type listenerFrontend struct {
@@ -449,24 +451,54 @@ func TestFrontendToggleUnderLoad(t *testing.T) {
 }
 
 func TestFrontendUnauthorizedLogThrottle(t *testing.T) {
-	var logs bytes.Buffer
-	m := newFrontendListeners(frontend.NewRegistry(nil))
-	m.log = slog.New(slog.NewTextHandler(&logs, nil))
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "Unauthorized", 401) })
-	for _, id := range []frontend.Protocol{"silo", "jellyfin"} {
-		// Recreating wrappers must not reset the protocol's failure budget.
-		for n := 0; n < 100; n++ {
-			h := m.observe(id, "", next)
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		m := newFrontendListeners(frontend.NewRegistry(nil))
+		m.log = slog.New(slog.NewTextHandler(&logs, nil))
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "Unauthorized", 401) })
+		refuse := func(id frontend.Protocol, peer string) {
+			// Recreating wrappers must preserve the protocol's current window.
+			h := m.observeTraffic(id, "", next)
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest("GET", "/secret?token=secret", nil))
+			r := httptest.NewRequest("GET", "/library?token=secret", nil)
+			r.RemoteAddr = peer
+			h.ServeHTTP(w, r)
 			if w.Code != 401 || w.Body.String() != "Unauthorized\n" {
 				t.Fatal("wire changed")
 			}
 		}
-	}
-	if bytes.Count(logs.Bytes(), []byte("authentication failed")) != 2 || bytes.Contains(logs.Bytes(), []byte("secret")) {
-		t.Fatal(logs.String())
-	}
+
+		for n := 0; n < 100; n++ {
+			refuse("silo", "192.0.2.1:1000")
+		}
+		refuse("jellyfin", "192.0.2.1:1001")
+		refuse("jellyfin", "192.0.2.2:1001")
+		if logs.Len() != 0 {
+			t.Fatal(logs.String())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		for _, want := range []string{
+			"100 unauthorized requests from 1 addresses in the last minute",
+			"2 unauthorized requests from 2 addresses in the last minute",
+		} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatalf("log missing %q: %s", want, logs.String())
+			}
+		}
+
+		refuse("silo", "192.0.2.2:1002")
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !strings.Contains(logs.String(), "1 unauthorized requests from 1 addresses in the last minute") {
+			t.Fatal(logs.String())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if strings.Count(logs.String(), "level=WARN") != 3 || strings.Contains(logs.String(), "secret") {
+			t.Fatal(logs.String())
+		}
+	})
 }
 
 func TestFrontendNon2xxLogsRouteStatusReason(t *testing.T) {

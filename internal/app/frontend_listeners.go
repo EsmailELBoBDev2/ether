@@ -22,8 +22,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/debrid"
-	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
 
@@ -33,7 +34,7 @@ type frontendListeners struct {
 	log                *slog.Logger
 	perf               *perfObserver
 	catalogueAdmission *semaphore.Weighted
-	failures401        map[frontend.Protocol]*faillog.Tracker
+	failures401        map[frontend.Protocol]*requestlog.UnauthorizedSummary
 	observed           *observedAddresses
 	trustedProxies     func() []netip.Prefix
 	mu                 sync.Mutex
@@ -627,15 +628,15 @@ func (w *playbackDiscoveryWriter) FlushError() error {
 func (w *playbackDiscoveryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix string, next http.Handler) http.Handler {
-	var tracker *faillog.Tracker
+	var tracker *requestlog.UnauthorizedSummary
 	if m.log != nil && id != "plex" {
 		m.mu.Lock()
 		if m.failures401 == nil {
-			m.failures401 = make(map[frontend.Protocol]*faillog.Tracker)
+			m.failures401 = make(map[frontend.Protocol]*requestlog.UnauthorizedSummary)
 		}
 		tracker = m.failures401[id]
 		if tracker == nil {
-			tracker = faillog.New(m.log.With("frontend", id), "authentication")
+			tracker = requestlog.NewUnauthorizedSummary(m.log.With("frontend", id))
 			m.failures401[id] = tracker
 		}
 		m.mu.Unlock()
@@ -648,7 +649,15 @@ func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix str
 			next.ServeHTTP(recorder, r)
 			status = recorder.Status()
 			if status == http.StatusUnauthorized {
-				tracker.Fail(errors.New("unauthorized"))
+				var trusted []netip.Prefix
+				if m.trustedProxies != nil {
+					trusted = m.trustedProxies()
+				}
+				peer, _ := clientnet.ClientNet(r, trusted...)
+				if !peer.IsValid() {
+					peer, _ = clientnet.PeerAddr(r)
+				}
+				tracker.Record(peer)
 			}
 			if (id == "jellyfin" || id == "emby") && status >= http.StatusBadRequest && status != http.StatusUnauthorized {
 				// Errors only: 304 revalidations and redirects are normal. Path only:

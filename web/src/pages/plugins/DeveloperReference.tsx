@@ -14,13 +14,13 @@ import {
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Button, buttonVariants, cn } from "@braedonsaunders/appkit-ui";
-import { ChevronDown } from "lucide-react";
-import { ActionMenu } from "../../components/ActionMenu";
+import { Button, Popover, buttonVariants, cn } from "@braedonsaunders/appkit-ui";
+import { BookOpen, ChevronDown, Download, MoreHorizontal, Puzzle } from "lucide-react";
 import { DomainPage } from "../../components/layout";
 import { t } from "../../i18n";
 import { usePageTitle } from "../../lib/document-title";
-import OwnerApiReference, { DownloadOpenAPIFile, useOwnerApiSpec } from "./OwnerApiReference";
+import { MenuItem } from "./MenuItem";
+import OwnerApiReference, { downloadSpec, useOwnerApiSpec } from "./OwnerApiReference";
 import reference from "./developer-reference.json";
 import guides from "./reference-guides.json";
 import "./reference.css";
@@ -226,6 +226,7 @@ export default function DeveloperReference() {
   const location = useLocation();
   const { topic = "getting-started" } = useParams();
   const ownerAPI = topic === "owner-api";
+  const [actionsOpen, setActionsOpen] = useState(false);
   const spec = useOwnerApiSpec(ownerAPI);
   const [params, setParams] = useSearchParams();
   const [query, setQuery] = useUrlSearchDraft(
@@ -329,27 +330,66 @@ export default function DeveloperReference() {
       actions={
         <>
           <AssistantCopy />
-          {isPhone ? (
-            <ActionMenu
-              variant="outline"
-              size="icon"
-              className="size-10"
-              items={[
-                {
-                  key: "plugins",
-                  label: t("Plugins"),
-                  onSelect: () => navigate("/plugins/installed"),
-                },
-              ]}
-            />
-          ) : (
+          <Popover
+            open={actionsOpen}
+            onOpenChange={setActionsOpen}
+            align="end"
+            className="w-56 p-1"
+            trigger={
+              <Button
+                variant="ghost"
+                size="sm"
+                className="max-md:size-10"
+                aria-label={t("More actions")}
+                aria-haspopup="menu"
+                aria-expanded={actionsOpen}
+                onClick={() => setActionsOpen((open) => !open)}
+              >
+                <MoreHorizontal size={16} />
+              </Button>
+            }
+          >
+            <div role="menu" aria-label={t("More actions")}>
+              {ownerAPI ? (
+                <MenuItem
+                  icon={<Download size={14} />}
+                  label={t("Download OpenAPI file")}
+                  disabled={!spec.data}
+                  onClick={() => {
+                    if (spec.data) downloadSpec(spec.data);
+                    setActionsOpen(false);
+                  }}
+                />
+              ) : (
+                <MenuItem
+                  icon={<BookOpen size={14} />}
+                  label={t("Owner API docs")}
+                  onClick={() => {
+                    setActionsOpen(false);
+                    void navigate("/plugins/reference/owner-api");
+                  }}
+                />
+              )}
+              {isPhone ? (
+                <MenuItem
+                  icon={<Puzzle size={14} />}
+                  label={t("Plugins")}
+                  onClick={() => {
+                    setActionsOpen(false);
+                    void navigate("/plugins/installed");
+                  }}
+                />
+              ) : null}
+            </div>
+          </Popover>
+          {!isPhone ? (
             <Link
               className={buttonVariants({ variant: "outline", size: "sm" })}
               to="/plugins/installed"
             >
               {t("Plugins")}
             </Link>
-          )}
+          ) : null}
         </>
       }
     >
@@ -364,7 +404,6 @@ export default function DeveloperReference() {
           placeholder={t("Search API reference")}
           className="h-9 w-full min-w-0 max-w-md rounded-md border border-border bg-surface px-3 text-sm"
         />
-        {ownerAPI ? <DownloadOpenAPIFile spec={spec.data} /> : null}
       </div>
       <div className="grid flex-1 gap-4 lg:min-h-0 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-6">
         <div className="lg:hidden">

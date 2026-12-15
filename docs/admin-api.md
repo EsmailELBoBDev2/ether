@@ -5,13 +5,15 @@
 `GET /ether/api/openapi.json` returns the OpenAPI 3.1 document for the owner
 routes registered on the running server. In the Console, open **Plugins ›
 Developer reference › Owner API docs** to search the operations and download
-the same document for tools that read OpenAPI.
+the same document from the more actions menu for tools that read OpenAPI.
 
 Send the current owner credential in `X-Ether-Admin-Token`,
 `Authorization: Bearer`, or `X-Plex-Token`. To change settings, also send
 `X-Ether-Request: 1` and use `Content-Type: application/json` for JSON bodies.
 The document records route identities and includes method-less mounts under
-`x-ether-route-mounts` where operations cannot yet be enumerated. The access levels below list the operations available to scoped API tokens.
+`x-ether-route-mounts` where operations cannot yet be enumerated. Both token scopes
+can download the document, which lists only the operations and restricted path
+parameter values available to the caller.
 
 See [Settings API parity](settings-api-parity.md) for read/write paths,
 environment precedence and settings that belong to the deployment.

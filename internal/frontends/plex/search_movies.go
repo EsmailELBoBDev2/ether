@@ -26,13 +26,13 @@ func uniqueHubSearchMovies(hubs []model.Hub) {
 // can rank different rating keys for the same movie, so compare identities
 // after rendering has applied the cached Plex GUIDs.
 func uniqueSearchMovies[T any](rows []T, seen map[string]bool, metadata func(*T) *model.Metadata) []T {
-	out := rows[:0]
+	n := 0
 	positions := make(map[string]int)
-	for _, row := range rows {
-		md := metadata(&row)
+	for i := range rows {
+		md := metadata(&rows[i])
 		if md != nil && md.Type == "movie" && md.GUID != "" {
 			if pos, exists := positions[md.GUID]; exists {
-				first := metadata(&out[pos])
+				first := metadata(&rows[pos])
 				if len(first.Media) == 0 && len(md.Media) > 0 {
 					// Keep the original match position and score while using
 					// the complete metadata and key of the copy with media.
@@ -46,10 +46,13 @@ func uniqueSearchMovies[T any](rows []T, seen map[string]bool, metadata func(*T)
 				continue
 			}
 			seen[md.GUID] = true
-			positions[md.GUID] = len(out)
+			positions[md.GUID] = n
 		}
-		out = append(out, row)
+		if n != i {
+			rows[n] = rows[i]
+		}
+		n++
 	}
-	clear(rows[len(out):])
-	return out
+	clear(rows[n:])
+	return rows[:n]
 }

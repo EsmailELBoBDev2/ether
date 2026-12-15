@@ -440,6 +440,9 @@ func TestVelaIsAnEditableApp(t *testing.T) {
 			if got := a.AllProducts(); len(got) == 0 || got[0] != "Vela" {
 				t.Fatalf("Vela products = %v", got)
 			}
+			if a.DirectPlay != "reported" || len(a.VideoCodecs) != 0 || len(a.Subtitles) != 0 {
+				t.Fatalf("Vela should use client-reported capabilities: %+v", a)
+			}
 			return
 		}
 	}

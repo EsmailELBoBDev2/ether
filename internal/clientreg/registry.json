@@ -344,7 +344,6 @@
       "identity": {"product": "Vela", "platform": "desktop"},
       "devices": ["Browser"],
       "directPlay": "reported",
-      "note": "The web player reports what the browser can decode. Add HEVC here when the browser can play it.",
       "certification": "builtin"
     },
     {

@@ -7862,6 +7862,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
               certification: "pending",
             },
             {
+              protocol: "vela",
+              name: "Vela",
+              devices: ["Browser"],
+              videoCodecs: null,
+              subtitles: null,
+              directPlay: "reported",
+              note: "",
+              certification: "builtin",
+            },
+            {
               protocol: "webdav",
               name: "Kodi",
               devices: ["Kodi", "Home theater PC", "Android TV"],

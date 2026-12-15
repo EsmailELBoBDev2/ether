@@ -847,6 +847,26 @@ func (s *Session) finish(r *run) {
 	if s.cur != r {
 		return
 	}
+	if err != nil {
+		s.drainFailedCopyInputLocked(r)
+		if drained := s.copyInputDrain; drained != nil {
+			// Reopen the scoped input for recovery preflights only after
+			// the failed run's reads have actually returned.
+			canceled := s.encoder.cancel
+			s.mu.Unlock()
+			select {
+			case <-drained:
+			case <-canceled:
+				s.mu.Lock()
+				return
+			}
+			s.mu.Lock()
+			if s.closed || r.stopped || s.cur != r {
+				return
+			}
+			s.resumeCopyInputLocked(drained)
+		}
+	}
 	if err != nil && outputWriteFailure(r.stderr.String()) {
 		s.failErr = errors.New("The server could not write the stream.")
 		s.inputFailed = true
@@ -1107,12 +1127,14 @@ func (s *Session) finish(r *run) {
 		}
 		return
 	}
-	// An MP4 can demux successfully yet run out of analysis before a
-	// mapped stream supplies the packet data required by the output header.
-	// Retry the original copy at the same segment with the full probe budget.
+	// A larger probe can help when input analysis did not find the moov or
+	// codec parameters. A DV8 mux error alone supplies no such evidence.
+	inputDiagnostics := strings.ToLower(stderr)
+	needsMP4Probe := strings.Contains(inputDiagnostics, "moov atom not found") ||
+		strings.Contains(inputDiagnostics, "could not find codec parameters") ||
+		(!r.spec.copiesMP4DV8ToHLS() && deterministicHeaderFailure(stderr))
 	if !s.liveInput && r.produced == 0 && !r.spec.BigProbe && r.spec.Decision.VideoCopy &&
-		isMP4Container(r.spec.Info.Container) && !outputWriteFailure(stderr) &&
-		(deterministicHeaderFailure(stderr) || strings.Contains(strings.ToLower(stderr), "moov atom not found")) {
+		isMP4Container(r.spec.Info.Container) && needsMP4Probe {
 		if retryErr := s.startRunForLocked(r.startSeg, true, "MP4 copy header probe"); retryErr == nil {
 			return
 		}

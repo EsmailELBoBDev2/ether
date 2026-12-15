@@ -576,6 +576,25 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, true, nil, nil)
 }
 
+func (s *Session) drainFailedCopyInputLocked(r *run) {
+	if !r.spec.Decision.VideoCopy || s.copyInputDrain != nil {
+		return
+	}
+	if input, ok := s.inputLease.(core.PausableEncoderInput); ok {
+		s.copyInputDrain = input.PauseInput()
+	}
+}
+
+func (s *Session) resumeCopyInputLocked(drained <-chan struct{}) {
+	if s.copyInputDrain != drained {
+		return
+	}
+	if !s.pauseReleased {
+		s.inputLease.(core.PausableEncoderInput).ResumeInput()
+	}
+	s.copyInputDrain = nil
+}
+
 func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
 	s.traceCause = reason
 	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, false, nil, nil)
@@ -627,6 +646,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// Software renditions can briefly overlap while the replacement publishes.
 	// Hardware handoffs drain first, even when there is spare device capacity.
 	s.stopHandoffLocked()
+	if s.cur != nil && s.cur.proc != nil && s.cur.spec.Decision.VideoCopy {
+		// Demand may reach this transition before watch has recorded exit.
+		select {
+		case <-s.cur.proc.Done():
+			if s.cur.proc.Err() != nil {
+				s.drainFailedCopyInputLocked(s.cur)
+			}
+		default:
+		}
+	}
 	hw := s.hardware()
 	next := s.runPlanLocked(seg).decision
 	mayUseHardware := !s.forceCPU && next.EncodesVideo(s.info) && (hw.hw.Name != AccelNone && hw.hw.Name != "")
@@ -665,10 +694,13 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.broadcastLocked()
 		}
 	}()
-	for s.reaping != nil || s.starting != nil {
+	for s.reaping != nil || s.starting != nil || s.copyInputDrain != nil {
 		barrier := s.reaping
 		if s.starting != nil {
 			barrier = s.starting
+		}
+		if barrier == nil {
+			barrier = s.copyInputDrain
 		}
 		var canceled <-chan struct{}
 		if s.encoder != nil {
@@ -693,6 +725,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if s.starting == barrier {
 			s.starting = nil
 		}
+		s.resumeCopyInputLocked(barrier)
 	}
 	// Only a restart at the very start that just published nothing is
 	// moved past it. An earlier start (a seek back, another rung) has

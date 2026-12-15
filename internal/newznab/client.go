@@ -2533,6 +2533,46 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	return out
 }
 
+// dailySearchAttempts are a bounded fallback for a dated episode. An empty
+// or unusable numbered search is enough to try the calendar before we have
+// any release names from which to recognize the show's naming convention.
+func dailySearchAttempts(req core.SearchRequest, caps *Caps) []url.Values {
+	if req.Type != core.TypeEpisode || req.Anime || req.Season <= 0 || req.Episode <= 0 ||
+		req.Category != "" || req.ManualQuery != "" || req.Released.IsZero() {
+		return nil
+	}
+	titles := queryTitles(req)
+	date := req.Released.UTC()
+	base := func(mode string) url.Values {
+		return url.Values{"t": {mode}, "extended": {"1"}, "limit": {strconv.Itoa(caps.maxResults(defaultSearchLimit))}}
+	}
+	var out []url.Values
+	if caps.allowsTVParam("season") && caps.allowsTVParam("ep") {
+		v := base("tvsearch")
+		switch {
+		case req.IDs.TVDB > 0 && caps.allowsTVParam("tvdbid"):
+			v.Set("tvdbid", strconv.FormatInt(req.IDs.TVDB, 10))
+		case req.IDs.TMDB > 0 && caps.allowsTVParam("tmdbid"):
+			v.Set("tmdbid", strconv.FormatInt(req.IDs.TMDB, 10))
+		case req.IDs.IMDB != "" && caps.allowsTVParam("imdbid"):
+			v.Set("imdbid", strings.TrimPrefix(req.IDs.IMDB, "tt"))
+		case len(titles) > 0 && caps.allowsTVParam("q"):
+			v.Set("q", titles[0])
+		}
+		if len(v) > 3 {
+			v.Set("season", date.Format("2006"))
+			v.Set("ep", date.Format("01/02"))
+			out = append(out, v)
+		}
+	}
+	if len(titles) > 0 && caps.allowsMode("search") {
+		v := base("search")
+		v.Set("q", titles[0]+" "+date.Format("2006.01.02"))
+		out = append(out, v)
+	}
+	return out
+}
+
 // rescueBroadcastDate is the date used by the wire queries and their cache key.
 func rescueBroadcastDate(req core.SearchRequest) time.Time {
 	if isTVRequest(req) && req.Season > 0 && req.Episode > 0 &&
@@ -2631,6 +2671,9 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	catState := c.loadSearchCatState(ctx, searchIdentity(cfg))
 	packsFirst := core.SeasonLookupFrom(ctx) != nil
 	key := cacheKey(c, req) + "|rescue"
+	if !packsFirst && !cfg.UsesBackend() && len(dailySearchAttempts(req, nil)) > 0 {
+		key += "|daily:" + req.Released.UTC().Format(time.DateOnly)
+	}
 	stremioFilmNZB := req.UsenetOnly && req.Type == core.TypeMovie && cfg.IsStremio()
 	if stremioFilmNZB {
 		// Ordinary film rescues never queried the add-on.
@@ -2777,13 +2820,18 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	}
 	usesDefaultCat := c.usesDefaultSearchCats(cfg, req) && !animeOnly(cfg, caps)
 	attempts := c.rescueAttempts(req, caps, packsFirst)
+	var daily []url.Values
+	if !packsFirst {
+		daily = dailySearchAttempts(req, caps)
+		attempts = append(daily, attempts...)
+	}
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
 	attempts = c.uniqueSearchAttempts(attempts, id)
 	unfiltered := len(attempts) > 0 && attempts[0].Get("cat") == ""
 	if len(attempts) == 0 {
 		return nil, nil
 	}
-	if limit := rescueAttemptLimit(req); len(attempts) > limit {
+	if limit := rescueAttemptLimit(req) + len(daily); len(attempts) > limit {
 		attempts = attempts[:limit]
 	}
 	var outcome AttemptResult
@@ -2797,6 +2845,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	}
 	// A capped indexer's rescue goes one query at a time.
 	burst := !backgroundSearch(ctx) && c.DailyAPILimit() == 0
+	var numberedRows bool
 	for base := 0; base < len(attempts) && ctx.Err() == nil; {
 		width := 1
 		if burst {
@@ -2818,7 +2867,10 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 			wg.Wait()
 		}
 		stop := false
-		for _, result := range results {
+		for i, result := range results {
+			if end-len(results)+i >= len(daily) && len(result.Releases) > 0 {
+				numberedRows = true
+			}
 			if result.Err != nil {
 				if outcome.Err == nil {
 					outcome.Err = result.Err
@@ -2837,7 +2889,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				}
 			}
 		}
-		if stop || (!burst && len(outcome.Releases) > 0) {
+		if stop || (!burst && numberedRows) {
 			break
 		}
 	}

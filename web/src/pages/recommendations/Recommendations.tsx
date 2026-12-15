@@ -2194,6 +2194,10 @@ function PageEditor({
   }
 
   const changeCount = tn(changes, "{count} change", "{count} changes");
+  const changeSummary =
+    affected.length > 0
+      ? `${changeCount} · ${tn(affected.length, "{count} viewer", "{count} viewers")}`
+      : changeCount;
   const actions = (
     <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 sm:flex sm:flex-wrap sm:gap-2">
       {dirty ? (
@@ -2201,18 +2205,12 @@ function PageEditor({
           variant="ghost"
           size="sm"
           className="max-sm:h-auto max-sm:min-h-8 max-sm:justify-start max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-start max-sm:text-xs"
+          aria-label={changeSummary}
           aria-expanded={changeDetails}
           onClick={() => setChangeDetails(!changeDetails)}
         >
-          <span>
-            {changeCount}
-            {affected.length > 0 ? (
-              <span className="sm:hidden">
-                {" · "}
-                {tn(affected.length, "{count} viewer", "{count} viewers")}
-              </span>
-            ) : null}
-          </span>
+          <span className="sm:hidden">{changeSummary}</span>
+          <span className="hidden sm:inline">{changeCount}</span>
         </Button>
       ) : null}
       {dirty && affected.length > 0 ? (
@@ -2509,7 +2507,7 @@ function PageEditor({
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
-          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold max-sm:h-auto max-sm:min-h-8 sm:max-w-xs"
+          className="min-w-0 justify-start px-1.5 text-left font-semibold max-sm:shrink-0 max-sm:whitespace-nowrap sm:max-w-xs"
           chevronClassName="hidden sm:block"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -2518,9 +2516,7 @@ function PageEditor({
               ) : (
                 <Library size={13} className="hidden shrink-0 text-primary sm:block" />
               )}
-              <span className="min-w-0 max-sm:break-words sm:truncate">
-                {dirty ? `${pageName} •` : pageName}
-              </span>
+              <span className="min-w-0 sm:truncate">{dirty ? `${pageName} •` : pageName}</span>
             </span>
           }
           options={[

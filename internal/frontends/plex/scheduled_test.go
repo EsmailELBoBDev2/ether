@@ -245,3 +245,27 @@ func TestScheduledEpisodeViewerGuardsAndAlternateOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitingEpisodeSurvivesWhenUpcomingEpisodesAreDisabled(t *testing.T) {
+	f := newFixture(func(d *testServerDeps) {
+		old := depsConfig(d)
+		setDepsConfig(d, func() config.Config {
+			c := old()
+			c.Catalog.ShowUpcomingEpisodes = false
+			return c
+		})
+	})
+	defer f.srv.Close()
+	waiting := bbE2
+	waiting.Released = fixedNow.Add(-48 * time.Hour)
+	f.catalog.titles[waiting.Key] = waiting
+	f.srv.setCatalog(&gatedScheduleCatalog{scheduledCatalog: &scheduledCatalog{fakeCatalog: f.catalog}, waiting: waiting.Key})
+	f.srv.setFilterAvailable(func(_ context.Context, items []core.Title) []core.Title {
+		return slices.DeleteFunc(slices.Clone(items), func(item core.Title) bool { return item.Key == waiting.Key })
+	})
+
+	r := f.get(t, "/library/metadata/"+bbS1.Key.String()+"/children")
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "No playable release confirmed yet") {
+		t.Fatalf("aired episode did not survive with future episodes disabled: %d %s", r.Code, r.Body.String())
+	}
+}

@@ -99,8 +99,9 @@ func (s *Server) gatedSeasonEpisodes(ctx context.Context, pr *Request, parent *f
 	}
 	var aired []frontend.Title
 	now := s.now()
+	show := titleShow(parent)
 	for _, ep := range items {
-		if ep.Type == frontend.TypeEpisode && ep.Key.Kind() == frontend.KindEpisode && (titleParent(&ep) == parent.Key || ep.ShowKey == titleShow(parent)) && ep.IsReleased(now) {
+		if ep.Type == frontend.TypeEpisode && ep.Key.Kind() == frontend.KindEpisode && (titleParent(&ep) == parent.Key || show != 0 && titleShow(&ep) == show) && ep.IsReleased(now) {
 			aired = append(aired, ep)
 		}
 	}
@@ -135,25 +136,36 @@ func (s *Server) gatedEpisode(ctx context.Context, pr *Request, title *frontend.
 	return nil
 }
 
-func appendEpisodePlaceholders(playable, waiting, future []frontend.Title) ([]frontend.Title, map[frontend.RatingKey]bool) {
+func appendEpisodePlaceholders(ordered, playable, waiting, future []frontend.Title) ([]frontend.Title, map[frontend.RatingKey]bool) {
 	if len(waiting) == 0 && len(future) == 0 {
 		return playable, nil
 	}
-	seen := make(map[frontend.RatingKey]bool, len(playable)+len(waiting)+len(future))
+	selected := make(map[frontend.RatingKey]frontend.Title, len(playable)+len(waiting)+len(future))
 	for _, ep := range playable {
-		seen[ep.Key] = true
+		selected[ep.Key] = ep
 	}
-	out := append([]frontend.Title(nil), playable...)
 	placeholders := make(map[frontend.RatingKey]bool, len(waiting)+len(future))
-	for _, episodes := range [][]frontend.Title{waiting, future} {
-		for _, ep := range episodes {
-			if !seen[ep.Key] {
-				seen[ep.Key] = true
-				placeholders[ep.Key] = true
-				out = append(out, ep)
-			}
+	for _, ep := range waiting {
+		if _, seen := selected[ep.Key]; !seen {
+			selected[ep.Key], placeholders[ep.Key] = ep, true
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Episode < out[j].Episode })
+	out := make([]frontend.Title, 0, len(selected)+len(future))
+	for _, ep := range ordered {
+		if item, ok := selected[ep.Key]; ok {
+			out = append(out, item)
+		}
+	}
+	for _, ep := range future {
+		if _, seen := selected[ep.Key]; !seen {
+			selected[ep.Key], placeholders[ep.Key] = ep, true
+			out = append(out, ep)
+		}
+	}
+	// Future episodes have no position in the aired list. Only canonical
+	// seasons have a scheduled tail; a viewer's custom order stays intact.
+	if len(future) > 0 {
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Episode < out[j].Episode })
+	}
 	return out, placeholders
 }

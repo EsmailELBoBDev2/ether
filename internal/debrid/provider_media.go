@@ -1,0 +1,248 @@
+package debrid
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/safefetch"
+)
+
+const (
+	providerConnections   = 8
+	providerDialGap       = 250 * time.Millisecond
+	providerRefusalWindow = 15 * time.Second
+	providerFirstBackoff  = 30 * time.Second
+	providerMaxBackoff    = 5 * time.Minute
+)
+
+type providerMediaKey struct{}
+type mediaRoute struct{ key, name string }
+
+var ErrProviderMediaRefused = errors.New("media source temporarily unavailable")
+
+type providerMediaError struct {
+	Name  string
+	Until time.Time
+}
+
+func (e *providerMediaError) Error() string { return ErrProviderMediaRefused.Error() }
+func (e *providerMediaError) Unwrap() []error {
+	return []error{ErrProviderMediaRefused, core.ErrSourceUnavailable}
+}
+func (e *providerMediaError) RetryAt() time.Time { return e.Until }
+
+func ProviderMediaRefusal(err error) (name string, retryAt time.Time) {
+	var refusal *providerMediaError
+	if errors.As(err, &refusal) {
+		return refusal.Name, refusal.Until
+	}
+	return "", time.Time{}
+}
+
+type providerDialState struct {
+	open, waitingPlayback int
+	next                  time.Time
+	failedAddr            string
+	failedAt              time.Time
+	retryAt               time.Time
+	backoff               time.Duration
+	probing               bool
+}
+
+type providerMediaBudget struct {
+	mu       sync.Mutex
+	states   map[string]*providerDialState
+	changed  chan struct{}
+	requests *hostGate
+}
+
+func newProviderMediaBudget() *providerMediaBudget {
+	return &providerMediaBudget{
+		states:   make(map[string]*providerDialState),
+		changed:  make(chan struct{}),
+		requests: newHostGate(newConnCap(providerConnections)),
+	}
+}
+
+func (e *Engine) mediaRoute(provider string) mediaRoute {
+	if e.svc != nil {
+		if account := e.svc.entryByID(provider); account != nil {
+			cfg := account.config()
+			// Accounts of the same service share the server's network identity.
+			return mediaRoute{string(cfg.Kind), displayName(cfg)}
+		}
+	}
+	return mediaRoute{provider, provider}
+}
+
+func (e *Engine) providerRefusal(route mediaRoute) error {
+	if e.providerMedia == nil || route.key == "" {
+		return nil
+	}
+	b := e.providerMedia
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s := b.states[route.key]; s != nil && (e.now().Before(s.retryAt) || s.probing) {
+		return s.refusal(route)
+	}
+	return nil
+}
+
+func (s *providerDialState) refusal(route mediaRoute) error {
+	return &providerMediaError{route.name, s.retryAt}
+}
+
+func providerPlayback(ctx context.Context) bool {
+	if core.IsPlaybackProbe(ctx) || core.IsReleaseHealthCheck(ctx) || core.IsWarmExtras(ctx) ||
+		core.IsSubtitleRead(ctx) || isTailPrefetch(ctx) || !callerUrgent(ctx) {
+		return false
+	}
+	if demand, _ := ctx.Value(playheadDemandKey{}).(*atomic.Bool); demand != nil && demand.Load() {
+		return true
+	}
+	mode, ok := ctx.Value(fetchModeKey{}).(fetchMode)
+	return ok && (mode == fetchUrgent || mode == fetchReadAhead)
+}
+
+func (b *providerMediaBudget) signalLocked() {
+	close(b.changed)
+	b.changed = make(chan struct{})
+}
+
+func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		route, _ := ctx.Value(providerMediaKey{}).(mediaRoute)
+		if route.key == "" {
+			return next(ctx, network, addr)
+		}
+		b := e.providerMedia
+		b.mu.Lock()
+		s := b.states[route.key]
+		if s == nil {
+			s = &providerDialState{}
+			b.states[route.key] = s
+		}
+		playback := providerPlayback(ctx)
+		if playback {
+			s.waitingPlayback++
+		}
+		for {
+			err := ctx.Err()
+			if err == nil && (e.now().Before(s.retryAt) || s.probing) {
+				err = s.refusal(route)
+			}
+			if err != nil {
+				if playback {
+					s.waitingPlayback--
+					b.signalLocked()
+				}
+				b.mu.Unlock()
+				return nil, err
+			}
+			gap := time.Until(s.next)
+			if s.open < providerConnections && gap <= 0 && (playback || s.waitingPlayback == 0) {
+				if playback {
+					s.waitingPlayback--
+				}
+				recovery := !s.retryAt.IsZero()
+				s.probing = recovery
+				s.open++
+				s.next = time.Now().Add(providerDialGap)
+				b.mu.Unlock()
+
+				conn, err := next(ctx, network, addr)
+				e.finishProviderDial(ctx, s, route, addr, recovery, err)
+				release := func() {
+					b.mu.Lock()
+					s.open--
+					b.signalLocked()
+					b.mu.Unlock()
+				}
+				if err != nil {
+					release()
+					if refusal := e.providerRefusal(route); refusal != nil {
+						return nil, refusal
+					}
+					return nil, err
+				}
+				return &cappedConn{Conn: conn, release: release}, nil
+			}
+			full := s.open >= providerConnections
+			changed := b.changed
+			b.mu.Unlock()
+			if full && e.limit.closeIdle != nil {
+				e.limit.closeIdle()
+			}
+			// The timer also revisits a full pool when an in-use socket
+			// becomes idle without closing.
+			if gap <= 0 {
+				gap = providerDialGap
+			}
+			timer := time.NewTimer(gap)
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			case <-timer.C:
+			}
+			timer.Stop()
+			b.mu.Lock()
+		}
+	}
+}
+
+func (e *Engine) finishProviderDial(ctx context.Context, s *providerDialState, route mediaRoute, addr string, recovery bool, err error) {
+	b := e.providerMedia
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	defer b.signalLocked()
+	if recovery {
+		s.probing = false
+	}
+	if err == nil {
+		if recovery || s.retryAt.IsZero() {
+			s.retryAt, s.backoff, s.failedAddr = time.Time{}, 0, ""
+		}
+		return
+	}
+	if ctx.Err() != nil || safefetch.UsesProxy(ctx) {
+		return
+	}
+	now := e.now()
+	refused := isConnRefused(err) || isConnReset(err)
+	if !recovery {
+		if !refused || !s.retryAt.IsZero() {
+			return
+		}
+		// One bad edge still gets normal edge rotation. A second distinct
+		// endpoint refusing TCP without an intervening success trips the circuit.
+		if s.failedAddr == "" || now.Sub(s.failedAt) > providerRefusalWindow || addr == s.failedAddr {
+			s.failedAddr, s.failedAt = addr, now
+			return
+		}
+	}
+	s.backoff = min(providerMaxBackoff, max(providerFirstBackoff, 2*s.backoff))
+	s.retryAt = now.Add(s.backoff)
+	e.log.Warn("media provider is refusing connections from this server", "provider", route.name, "retryAt", s.retryAt)
+}
+
+func (e *Engine) admitProviderRequest(ctx context.Context, urgent func() bool, stop context.CancelFunc) (func(), error) {
+	route, _ := ctx.Value(providerMediaKey{}).(mediaRoute)
+	if route.key == "" {
+		return func() {}, nil
+	}
+	if err := e.providerRefusal(route); err != nil {
+		return nil, err
+	}
+	return e.providerMedia.requests.acquire(ctx, route.key, urgent, stop)
+}
+
+type providerRampKey struct{}
+
+func newProviderSeekEpoch(ctx context.Context) (context.Context, context.CancelFunc) {
+	return newSeekEpoch(context.WithValue(ctx, providerRampKey{}, time.Now()))
+}

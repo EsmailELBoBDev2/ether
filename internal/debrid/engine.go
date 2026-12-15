@@ -148,15 +148,16 @@ type Engine struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu           sync.Mutex
-	closed       bool
-	wg           sync.WaitGroup
-	files        map[string]*remoteFile
-	openFiles    map[string]int
-	clearingDisk map[string]chan struct{}
-	mediaPauseMu sync.Mutex
-	mediaPauses  map[string]mediaPause
-	speedChecks  sync.Map // per-file connection channel -> context.CancelFunc
+	mu            sync.Mutex
+	closed        bool
+	wg            sync.WaitGroup
+	files         map[string]*remoteFile
+	openFiles     map[string]int
+	clearingDisk  map[string]chan struct{}
+	providerMedia *providerMediaBudget
+	mediaPauseMu  sync.Mutex
+	mediaPauses   map[string]mediaPause
+	speedChecks   sync.Map // per-file connection channel -> context.CancelFunc
 
 	stats engineCounters
 
@@ -221,9 +222,12 @@ func newStreamingTransport(limit *connCap) *http.Transport {
 	return streamingTransport(limit, egress.CapDebrid)
 }
 
-func streamingTransport(limit *connCap, cap egress.Capability) *http.Transport {
+func streamingTransport(limit *connCap, cap egress.Capability, wrap ...func(dialFunc) dialFunc) *http.Transport {
 	d := &net.Dialer{Timeout: mediaDialTimeout, KeepAlive: 30 * time.Second}
 	dial := d.DialContext
+	for _, apply := range wrap {
+		dial = apply(dial)
+	}
 	if limit != nil {
 		dial = limit.wrap(dial)
 	}
@@ -251,11 +255,12 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	}
 	// The primary and hedge pools share one per-host connection cap: the
 	// CDN counts every open connection from this server.
+	e.providerMedia = newProviderMediaBudget()
 	limit := newConnCap(defaultHostConnections)
 	limit.dialGap = 250 * time.Millisecond
 	var owned []*http.Client
 	client := func() *http.Client {
-		t := newStreamingTransport(limit)
+		t := streamingTransport(limit, egress.CapDebrid, e.wrapProviderDial)
 		guard := &safefetch.Guard{Dial: t.DialContext}
 		guarded := guard.Client(&http.Client{Transport: t})
 		owned = append(owned, guarded)
@@ -406,7 +411,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
 	}
-	s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
+	s.raCtx, s.raCancel = newProviderSeekEpoch(f.ctx)
 	if p.isCompressedZip() {
 		return &zipDeflateSource{
 			httpSource: s,
@@ -2041,7 +2046,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		body = &analysisBody{ReadCloser: body, counters: &f.analysis, totals: &f.e.svc.analysisTotals, ctx: reqCtx}
 	}
 	if err != nil {
-		if ctx.Err() == nil && reqCtx.Err() == nil {
+		if ctx.Err() == nil && reqCtx.Err() == nil && !errors.Is(err, ErrProviderMediaRefused) {
 			f.e.log.Warn("debrid range failed", "release", f.id, "offset", start, "origin", core.SourceReadOrigin(ctx).Component, "reason", core.SourceReadOrigin(ctx).Reason, "mode", mode.String(), "err", sanitize(err))
 		}
 		fail(err)
@@ -2259,6 +2264,9 @@ func callerUrgent(ctx context.Context) bool {
 func inheritReadPriority(dst, src context.Context) context.Context {
 	origin := core.SourceReadOrigin(src)
 	dst = core.WithReadOrigin(dst, origin.Component, origin.Reason)
+	if core.IsPlaybackProbe(src) {
+		dst = core.WithPlaybackProbe(dst)
+	}
 	if core.IsWarmExtras(src) {
 		dst = core.WithWarmExtras(dst)
 	}
@@ -2485,6 +2493,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			return nil, timing{}, servedBy{}, err
 		}
 		u := snap.URL
+		if err := f.e.providerRefusal(f.e.mediaRoute(snap.Provider)); err != nil && !snap.IsDirect() && !snap.IsPluginProvider() {
+			return nil, timing{}, servedBy{}, err
+		}
 		if !core.IsSubtitleRead(ctx) && attempt == 0 && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) && f.reroute(ctx, u, gen, start) {
 			// The link points at a node other requests just found dead.
 			if snap, gen, err = f.link(ctx, false); err != nil {
@@ -2583,7 +2594,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			wireStart, wireEnd, wireSize = payload.wireRange(start, end)
 			return admittedRequest{rctx, u, wireStart, wireEnd, wireSize}, nil
 		})
-		if relinkFailed || errors.Is(err, errLinkMoved) {
+		if relinkFailed || errors.Is(err, errLinkMoved) || errors.Is(err, ErrProviderMediaRefused) {
 			return nil, tm, servedBy{}, err // as a failed link above
 		}
 		if errors.Is(err, errLinkExpired) {
@@ -2617,6 +2628,11 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			if f.reroute(ctx, u, gen, start) {
 				rerouted = true
 				continue
+			}
+			if !payload.IsDirect() && !payload.IsPluginProvider() {
+				if refusal := f.e.providerRefusal(f.e.mediaRoute(payload.Provider)); refusal != nil {
+					return nil, tm, servedBy{}, refusal
+				}
 			}
 			if isConnRefused(err) && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) {
 				// No other route for now and the node refuses connections:
@@ -2980,6 +2996,14 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 		var once sync.Once
 		release := func() { once.Do(func() { host(); <-slots }) }
 		c, stop := context.WithCancel(c)
+		done, err := e.admitProviderRequest(c, func() bool { return providerPlayback(c) }, stop)
+		if err != nil {
+			stop()
+			release()
+			return nil, timing{}, err
+		}
+		hostRelease := release
+		release = func() { done(); hostRelease() }
 		resp, tm, err := e.send(c, hc, u, start, end, w)
 		if err != nil {
 			stop()
@@ -3454,6 +3478,7 @@ func (e *Engine) reduceHostCap(raw string) {
 // providerMediaContext grants the current configured provider endpoint. A
 // returned media URL can use this grant only at that exact origin.
 func (e *Engine) providerMediaContext(ctx context.Context, provider, target string) context.Context {
+	ctx = context.WithValue(ctx, providerMediaKey{}, e.mediaRoute(provider))
 	if e.svc != nil {
 		if entry := e.svc.entryByID(provider); entry != nil {
 			ctx = withMediaOrigin(ctx, entry.config().BaseURL, target)
@@ -3543,8 +3568,8 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 	} else {
 		resp, err = hc.Do(req)
 	}
-	if errors.Is(err, errSpeedDialBusy) {
-		return nil, timing{}, errSpeedDialBusy
+	if errors.Is(err, errSpeedDialBusy) || errors.Is(err, ErrProviderMediaRefused) {
+		return nil, timing{}, err
 	}
 	switch {
 	case err == nil:
@@ -3887,7 +3912,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			oldRuns, _ = s.raCtx.Value(seekRunsKey{}).(*seekRuns)
 			s.sustain.playhead = off
 			s.raCancel()
-			s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
+			s.raCtx, s.raCancel = newProviderSeekEpoch(f.ctx)
 			f.beginUrgentSeek()
 			defer func() {
 				if !seekEnded {
@@ -4145,6 +4170,9 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		if parallel == 1 && capRuns > 1 && s.readAheadDialUrgent(epoch) {
 			parallel = 2
 		}
+	}
+	if began, ok := epoch.Value(providerRampKey{}).(time.Time); ok {
+		parallel = min(parallel, 1+int(max(0, time.Since(began))/providerDialGap))
 	}
 	if adaptive {
 		run = max(run, span)

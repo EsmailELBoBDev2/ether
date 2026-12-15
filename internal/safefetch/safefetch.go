@@ -354,6 +354,12 @@ func decisionFromContext(ctx context.Context) (*routeDecision, bool) {
 	return dec, ok && dec != nil
 }
 
+// UsesProxy reports whether this guarded dial goes through a proxy.
+func UsesProxy(ctx context.Context) bool {
+	dec, ok := decisionFromContext(ctx)
+	return ok && dec.proxy != nil
+}
+
 // OriginalDialAddress returns the hostname and port for a direct guarded
 // dial. Connection accounting can use this key while dialing the pinned IP.
 func OriginalDialAddress(ctx context.Context, addr string) string {

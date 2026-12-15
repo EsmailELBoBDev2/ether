@@ -13,7 +13,13 @@ import {
 import { SettingsRow } from "../../components/SettingsRow";
 import { localized, t, tn } from "../../i18n";
 import { api, ApiError, errorMessage } from "../../lib/api";
-import { formatDateTime, isPlainObject, parseTime, relativeTime } from "../../lib/format";
+import {
+  formatDate,
+  formatDateTime,
+  isPlainObject,
+  parseTime,
+  relativeTime,
+} from "../../lib/format";
 import { plexDirectHealth, remoteHealth } from "../../lib/health";
 import { useAsync } from "../../lib/hooks";
 import { phaseText } from "../../lib/startup-text";
@@ -196,7 +202,8 @@ function installPlanText(s: UpdateStatus): string | null {
   const a = s.available;
   if (!a || s.capability !== "self-apply" || s.state === "applying") return null;
   if (s.requested) return null; // the toast and state already say it
-  if (!s.autoUpdate) return t("Installs when you choose Update now.");
+  if (!s.autoUpdate || s.automaticUpdateHold || s.automaticUpdateStateUnavailable)
+    return t("Installs when you choose Update now.");
   if (a.critical) return t("Security fix: installs the next time nobody is watching.");
   if (s.channel === "beta") return null;
   if (a.installAfter)
@@ -403,6 +410,18 @@ export function UpdatesStatus({
       setBusy(false);
     }
   };
+  const resumeAutomaticUpdates = async () => {
+    setBusy(true);
+    try {
+      status.setData(await api.resumeAutomaticUpdates());
+      void app?.refreshDashboard();
+    } catch {
+      toast.error(t("Could not resume automatic updates."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const hold = s.automaticUpdateHold;
   const canApply = s.capability === "self-apply" && s.state !== "applying";
   const lastError = describeUpdaterMessage(s.lastError);
   let availableText = t("Ether is up to date");
@@ -464,6 +483,39 @@ export function UpdatesStatus({
           </div>
         }
       />
+      {hold || s.automaticUpdateStateUnavailable ? (
+        <SettingsRow
+          title={t("Automatic updates")}
+          description={
+            s.automaticUpdateStateUnavailable
+              ? t(
+                  "Automatic updates are paused because Ether could not read or save its update settings.",
+                )
+              : hold?.reason === "restore"
+                ? t("Automatic updates are paused because you restored a backup on {date}.", {
+                    date: formatDate(hold.at),
+                  })
+                : t(
+                    "Automatic updates are paused because you switched to an older version on {date}.",
+                    {
+                      date: formatDate(hold?.at),
+                    },
+                  )
+          }
+          control={
+            hold && !s.automaticUpdateStateUnavailable ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void resumeAutomaticUpdates()}
+              >
+                {t("Resume automatic updates")}
+              </Button>
+            ) : null
+          }
+        />
+      ) : null}
       <SettingsRow
         title={t("Available")}
         description={

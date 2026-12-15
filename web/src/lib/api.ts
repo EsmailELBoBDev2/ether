@@ -787,6 +787,7 @@ export const api = {
     }),
 
   // ---- Updates -----------------------------------------------------------------
+  resumeAutomaticUpdates: () => post<UpdateStatus>("/updates/resume-automatic", {}),
   checkUpdates: () => post<UpdateStatus>("/updates/check", {}),
   updateStatus: () => apiFetch<UpdateStatus>("/updates/"),
   updateNow: (force = false) => post<UpdateStatus>("/updates/apply", { force }),

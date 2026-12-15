@@ -91,7 +91,7 @@ func readTools(d Deps) []tools.Tool {
 	return []tools.Tool{
 		tool(tools.Tool{
 			Name: "server_status", Title: "Server status", ReadOnly: true,
-			Description: "A snapshot of this Ether server: version, uptime, active play sessions and how many sources are on. Start here for general questions about the server.",
+			Description: "A snapshot of this Ether server: version, uptime, active play sessions and how many sources are on, and whether automatic updates are paused. Start here for general questions about the server.",
 			InputSchema: schema(map[string]any{}),
 			Execute: func(ctx context.Context, _ tools.Principal, _ map[string]any) (tools.Result, error) {
 				s, err := d.Status.ServerStatus(ctx)
@@ -103,6 +103,12 @@ func readTools(d Deps) []tools.Tool {
 					"setupComplete": s.SetupComplete, "activeSessions": s.ActiveSessions,
 					"indexersEnabled": s.IndexersEnabled, "indexersTotal": s.IndexersTotal,
 					"liveChannels": s.LiveChannels,
+				}
+				if s.AutomaticUpdateHold != nil {
+					data["automaticUpdateHold"] = s.AutomaticUpdateHold
+				}
+				if s.AutomaticUpdateStateUnavailable {
+					data["automaticUpdateStateUnavailable"] = true
 				}
 				if !s.StartedAt.IsZero() {
 					data["startedAt"] = s.StartedAt.UTC().Format(time.RFC3339)

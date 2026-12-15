@@ -151,6 +151,8 @@ type ManagerOptions struct {
 	RequestRestart func(reason string)
 	// Boot is the result of ConfirmStartup for this process.
 	Boot StartupResult
+	// VersionRecordError blocks automatic installs if startup could not save version history.
+	VersionRecordError error
 	// Coordinator, when set (a clustered node that can self-apply),
 	// coordinates installs with the other nodes; nil keeps the standalone
 	// behaviour (install after the server has been idle for QuietPeriod).
@@ -213,7 +215,11 @@ type Manager struct {
 	log  *slog.Logger
 	kick chan struct{}
 
-	mu             sync.Mutex
+	mu sync.Mutex
+
+	automatic         automaticState
+	automaticStateErr error
+
 	announced      map[string]struct{} // releases OnAvailable accepted in this process
 	client         Checker
 	clientKey      string
@@ -324,6 +330,11 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	m := &Manager{opts: opts, log: opts.Logger, kick: make(chan struct{}, 1), state: StateIdle,
 		bucket: RolloutBucket(opts.InstallID)}
+	m.automatic, _, m.automaticStateErr = readAutomaticState(opts.Dir)
+	m.automaticStateErr = errors.Join(m.automaticStateErr, opts.VersionRecordError)
+	if m.automaticStateErr != nil {
+		m.log.Warn("could not load automatic update settings", "err", m.automaticStateErr)
+	}
 	if opts.Boot.Confirming == nil {
 		m.confirmed = true
 	}
@@ -398,9 +409,9 @@ func (m *Manager) statusSig() string {
 	if m.failed != nil {
 		fail = m.failed.Version + "|" + m.failed.Reason
 	}
-	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%s|%s|%s|%s|%s",
+	return fmt.Sprintf("%s|%s|%t|%t|%t|%t|%t|%s|%s|%s|%s|%s|%t",
 		m.state, m.lastErr, m.checking, m.checkPending, m.confirmed, m.requested, m.force,
-		m.disabledReason, m.staged, avail, inst, fail)
+		m.disabledReason, m.staged, avail, inst, fail, m.automatic.Hold != nil)
 }
 
 func (m *Manager) notifyStatusChanged(prev string) {
@@ -882,7 +893,8 @@ func (m *Manager) advance(ctx context.Context) {
 // offerStateLocked returns a waiting state if the selected offer cannot
 // proceed. An empty state permits staging and restart planning.
 func (m *Manager) offerStateLocked(now time.Time, cfg config.Updates, upd *Update) string {
-	if upd == nil || m.available != upd || !(cfg.AutoUpdate || m.requested) {
+	auto := cfg.AutoUpdate && m.automatic.Hold == nil && m.automaticStateErr == nil
+	if upd == nil || m.available != upd || !(auto || m.requested) {
 		return StateIdle
 	}
 	if ok, _ := m.selfApplicableLocked(upd); !ok {
@@ -1314,6 +1326,9 @@ type ManagerStatus struct {
 	FailedReason       string           `json:"failedReason,omitempty"`
 	Note               string           `json:"note,omitempty"`
 	Channel            string           `json:"channel"`
+
+	AutomaticUpdateHold             *AutomaticUpdateHold `json:"automaticUpdateHold,omitempty"`
+	AutomaticUpdateStateUnavailable bool                 `json:"automaticUpdateStateUnavailable,omitempty"`
 	// NotifyKind says how a notify-only install is updated (NotifyKind*
 	// constants), so the console can show the exact steps.
 	NotifyKind string `json:"notifyKind,omitempty"`
@@ -1367,6 +1382,9 @@ func (m *Manager) Status() ManagerStatus {
 		Note:               m.opts.Boot.Note,
 		Channel:            cfg.Channel,
 		Arch:               m.opts.GOARCH,
+
+		AutomaticUpdateHold:             m.automatic.Hold,
+		AutomaticUpdateStateUnavailable: m.automaticStateErr != nil,
 	}
 	if st.Channel == "" {
 		st.Channel = ChannelStable

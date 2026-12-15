@@ -1124,6 +1124,8 @@ export interface UpdateNotes {
 
 /** GET /api/updates/ — the server's self-update manager. */
 export interface UpdateStatus {
+  automaticUpdateHold?: { reason: "restore" | "downgrade"; at: string };
+  automaticUpdateStateUnavailable?: boolean;
   checking?: boolean;
   enabled: boolean;
   disabledReason?: string;

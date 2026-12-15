@@ -95,7 +95,7 @@ type homeEntry struct {
 	impressions []homeImpression
 	warm        frontend.RatingKey
 	section     int
-	library     frontend.LibraryID
+	scope       frontend.SectionHubScope
 	build       homeBuildFunc
 	tmpl        *http.Request // the latest request of this shape, detached
 	pr          Request
@@ -143,7 +143,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	key := s.homeKey(route, r, pr)
-	hard, soft := s.homeStamps(pr, rev, route)
+	hard, soft := s.homeStamps(ctx, pr, rev, route)
 	c := s.homeCache()
 	now := time.Now()
 	c.mu.Lock()
@@ -197,7 +197,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	tmpl, prc := detachedTemplate(r, pr)
 	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, library: frontend.SectionHubLibrary(ctx), build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
+		generation: generation, scope: frontend.SectionHubScopeFrom(ctx), build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
@@ -261,7 +261,7 @@ func (s *Server) homeRevision(ctx context.Context, viewer *frontend.User) (front
 		revision  frontend.HomeRevision
 		supported bool
 	}
-	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d", s, viewer.ID), func() (snapshot, error) {
+	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d", s, viewer.ID, frontend.SectionHubScopeFrom(ctx).Library), func() (snapshot, error) {
 		revision, supported, err := s.exp().HomeRevision(ctx, viewer)
 		return snapshot{revision, supported}, err
 	})
@@ -390,7 +390,7 @@ func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
 
 // homeStamps returns the hard stamp (a mismatch rebuilds on the request)
 // and the soft one (a mismatch refreshes behind the response).
-func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
+func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
 	userJSON, _ := json.Marshal(pr.User)
 	var layout, config, catalog, libs, kindSync, availability, pins uint64
@@ -404,18 +404,15 @@ func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision, route string
 	var sectionHard string
 	soft := strconv.FormatUint(catalog, 36)
 	if section && rev.ScopedSectionHubs {
-		id, _, _ := strings.Cut(strings.TrimPrefix(route, sectionHomePrefix), "/")
+		scope := frontend.SectionHubScopeFrom(ctx)
 		selected := []frontend.SectionHubRevision{rev.MovieHubs, rev.ShowHubs}
-		switch id {
-		case "1":
+		switch scope.Media {
+		case frontend.TypeMovie:
 			selected = selected[:1]
-		case "2":
+		case frontend.TypeShow:
 			selected = selected[1:]
-		default:
-			// Custom libraries can restrict membership with rules that
-			// depend on additional catalogue facts.
-			restricted = true
 		}
+		restricted = restricted || rev.SectionUsesRules
 		viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
 		sectionHard = fmt.Sprintf("|%q|%d|%d", rev.SectionGatePolicy, pins, rev.SectionMembershipLoss)
 		soft += fmt.Sprintf("|%d", rev.SectionMembership)
@@ -550,7 +547,7 @@ func (s *Server) refreshHome(key string) {
 	c := s.homeCache()
 	c.mu.Lock()
 	e := c.entries[key]
-	if e == nil {
+	if e == nil || e.flight != nil {
 		c.mu.Unlock()
 		return
 	}
@@ -573,7 +570,7 @@ func (s *Server) refreshHome(key string) {
 	}()
 	ctx, cancel := context.WithTimeout(s.ctx, homeRefreshTimeout)
 	defer cancel()
-	ctx = frontend.WithSectionHubLibrary(withRequest(ctx, &prc), e.library)
+	ctx = frontend.WithSectionHubScope(withRequest(ctx, &prc), e.scope)
 	if s.plexMetaOn() {
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
@@ -583,7 +580,7 @@ func (s *Server) refreshHome(key string) {
 	if !ok || err != nil {
 		return
 	}
-	hard, soft := s.homeStamps(pr, rev, route)
+	hard, soft := s.homeStamps(ctx, pr, rev, route)
 	if isSectionHome(route) && !recorded.matches(hard, e.pluginItems) {
 		// This entry cannot be served under the new visibility rules.
 		return
@@ -601,7 +598,7 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, library: e.library, build: build, flight: flight, until: expiry.Until(), checks: expiry.Checks()})
+		generation: generation, scope: e.scope, build: build, flight: flight, until: expiry.Until(), checks: expiry.Checks()})
 	if err == nil {
 		s.collectHomeEntryFacts(r, b, entry)
 		s.storeHome(ctx, entry)

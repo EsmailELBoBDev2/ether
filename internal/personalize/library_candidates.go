@@ -230,8 +230,8 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 	id := core.LibraryID(hc.SectionID)
 	refreshBuiltin := e.opts.LibraryCandidateGeneration != nil && core.IsBuiltinLibrary(id) &&
 		(model == nil || model.degraded || model.librarySource != e.libraryCandidateSource())
-	pool, _ := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
-	if refreshBuiltin {
+	pool, scoped := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
+	if refreshBuiltin || scoped {
 		responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool {
 			return pool != nil && pool.retryAt.IsZero()
 		}})

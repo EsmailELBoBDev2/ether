@@ -830,7 +830,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			pending := a.state.PendingWatchRevision(u.ID)
 			var revision frontend.HomeRevision
 			var err error
-			if protocol == "plex" {
+			if scope := frontend.SectionHubScopeFrom(ctx); protocol == "plex" && scope.Library > 0 {
 				var policy string
 				var fallback uint64
 				if a.availability != nil {
@@ -841,11 +841,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				}
 				var sources []string
 				var collectionID int64
-				if id := frontend.SectionHubLibrary(ctx); id > 0 && !core.IsBuiltinLibrary(id) {
-					lib, libErr := a.libraries.Get(ctx, id)
-					if libErr != nil {
+				usesRules := false
+				if a.libraries != nil {
+					lib, libErr := a.libraries.Get(ctx, scope.Library)
+					if libErr != nil && !errors.Is(libErr, core.ErrNotFound) {
 						return frontend.HomeRevision{}, libErr
 					}
+					usesRules = len(lib.Rules) > 0 || lib.RulesBroken || lib.VisibilityDefault == "hide"
 					switch lib.Source {
 					case core.LibraryLocalFolders:
 						sources = []string{core.LocalCatalogueSource(lib.ID)}
@@ -858,7 +860,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 					}
 				}
 				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy, sources, collectionID)
-				revision.SectionGateFallback = fallback
+				revision.SectionGateFallback, revision.SectionUsesRules = fallback, usesRules
 			} else {
 				var viewerRevision experience.ViewerRevision
 				viewerRevision, err = experience.ReadViewerRevision(ctx, db, u.ID, pending)

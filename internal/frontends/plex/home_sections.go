@@ -165,7 +165,14 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 		s.write(w, r, mc)
 		return
 	}
-	r = r.WithContext(frontend.WithSectionHubLibrary(s.exp().NoProviderWait(r.Context()), sec.LibraryID))
+	scope := frontend.SectionHubScope{Library: sec.LibraryID, Media: sec.Type}
+	if scope.Library == 0 {
+		scope.Library = frontend.LibraryID(sec.ID)
+	}
+	if sec.Mixed {
+		scope.Media = ""
+	}
+	r = r.WithContext(frontend.WithSectionHubScope(s.exp().NoProviderWait(r.Context()), scope))
 	route := "hubs/sections/" + strconv.Itoa(sec.ID)
 	if promotedOnly {
 		route += "/promoted"

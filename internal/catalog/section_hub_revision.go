@@ -72,7 +72,7 @@ func sectionHubRevisionSQL(postgres bool) string {
 	// library or a restricted viewer's scope. Credit artwork and names do
 	// not change that membership.
 	for _, table := range []string{"catalog_genres", "catalog_keywords", "catalog_countries", "catalog_studios", "catalog_credits"} {
-		trigger(table, "INSERT", "", stmt("media="+point("NEW"), "1"))
+		trigger(table, "INSERT", "", stmt("media="+point("NEW"), "0"))
 		trigger(table, "DELETE", "", stmt("media="+point("OLD"), "1"))
 	}
 	trigger("catalog_credits", "UPDATE", changed("key", "person_tmdb", "kind"),

@@ -396,13 +396,13 @@ type SectionHubRevision struct {
 type HomeRevision struct {
 	SectionMembership, SectionMembershipLoss int64
 
-	SectionViewer, SectionGatePolicy string
-	SectionGateFallback              uint64
-	MovieHubs, ShowHubs              SectionHubRevision
-	ScopedSectionHubs                bool
-	Viewer                           string
-	Listing                          string
-	Policy                           int64
+	SectionViewer, SectionGatePolicy    string
+	SectionGateFallback                 uint64
+	MovieHubs, ShowHubs                 SectionHubRevision
+	ScopedSectionHubs, SectionUsesRules bool
+	Viewer                              string
+	Listing                             string
+	Policy                              int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display

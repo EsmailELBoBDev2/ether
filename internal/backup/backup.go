@@ -646,7 +646,19 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e = os.WriteFile(filepath.Join(stage, "manifest.json"), b, 0600); e != nil {
 		return out, e
 	}
-	name := "ether-" + manifest.Created.Format("20060102T150405.000000000Z") + ".tar.gz"
+	name := "ether-" + manifest.Created.Format("20060102T150405.000000000Z")
+	version := strings.Map(func(r rune) rune {
+		switch {
+		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r == '.', r == '-':
+			return r
+		default:
+			return -1
+		}
+	}, manifest.EtherVersion)
+	if version != "" {
+		name += "-v" + version
+	}
+	name += ".tar.gz"
 	temp := filepath.Join(stage, "bundle")
 	f, e := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {

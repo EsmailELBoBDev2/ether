@@ -275,19 +275,14 @@ function ConnectAppsSession({
         size="lg"
         footer={
           selectedApp === "plex" ? (
-            <>
-              <Button variant="outline" type="button" onClick={closeDrawer}>
-                {t("Close")}
-              </Button>
-              <a
-                className={buttonVariants({ variant: "default" })}
-                href="https://app.plex.tv"
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t("Open Plex")}
-              </a>
-            </>
+            <a
+              className={buttonVariants({ variant: "default" })}
+              href="https://app.plex.tv"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("Open Plex")}
+            </a>
           ) : connection ? (
             <>
               {connection.surface === "stremio" ? (

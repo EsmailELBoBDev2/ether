@@ -29,7 +29,7 @@ describe("Local folders console UI", () => {
         "true",
       );
     }
-    fireEvent.click(picker.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await picker.findByRole("button", { name: "Continue" }, wait));
     fireEvent.click(picker.getByRole("button", { name: /Everything from this source/ }));
     fireEvent.change(await screen.findByLabelText("Library name"), {
       target: { value: "Family Media" },
@@ -56,7 +56,7 @@ describe("Local folders console UI", () => {
       target: { value: "/srv/media/Mixed" },
     });
     fireEvent.click(picker.getByRole("button", { name: "Add folder" }));
-    fireEvent.click(picker.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await picker.findByRole("button", { name: "Continue" }, wait));
     fireEvent.click(picker.getByRole("button", { name: /Everything from this source/ }));
     expect(await screen.findByRole("radio", { name: "Movies & TV shows" })).toBeChecked();
     fireEvent.change(await screen.findByLabelText("Library name"), {
@@ -90,7 +90,7 @@ describe("Local folders console UI", () => {
     expect(preview).not.toHaveTextContent("0 shows");
 
     fireEvent.click(picker.getByRole("button", { name: "Add folder" }));
-    fireEvent.click(picker.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await picker.findByRole("button", { name: "Continue" }, wait));
     fireEvent.click(picker.getByRole("button", { name: /Everything from this source/ }));
     expect(await screen.findByRole("radio", { name: "Home videos" })).toBeChecked();
     expect(screen.queryByText("Details from")).not.toBeInTheDocument();

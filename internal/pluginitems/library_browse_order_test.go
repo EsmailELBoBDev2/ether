@@ -16,7 +16,7 @@ func TestMediaBrowserPluginOrderSQLitePlans(t *testing.T) {
 	}
 	for _, sort := range []string{"added:desc", "added:asc", "title:desc", "title:asc", "released:desc", "released:asc"} {
 		t.Run(sort, func(t *testing.T) {
-			q := BrowseQuery{LibraryID: 91, Level: "work", Sort: sort, Limit: 25, BoundedTotal: 500, MaxContentRating: "PG"}
+			q := BrowseQuery{LibraryID: 91, Level: "work", Sort: sort, Limit: 25, OrderedLibrary: true, MaxContentRating: "PG"}
 			col, kind, desc, defaultDesc := parseBrowseSort(q)
 			plan, err := s.buildBrowsePlan(ctx, q, "", q.Level, col, kind, desc, defaultDesc, q.Limit, browseTallyInfo{})
 			if err != nil {

@@ -1017,12 +1017,12 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		}
 	}
 	bq = pluginitems.BrowseQuery{
-		NoTotal:      q.NoTotal,
-		CheapTotal:   q.CheapTotal,
-		BoundedTotal: experience.PluginLibraryBrowseTotalCap(lib, q),
-		Policy:       policy,
-		LibraryID:    rec.LibraryID,
-		CollectionID: lib.CollectionID, ScopePolicy: scopePolicy,
+		NoTotal:        q.NoTotal,
+		CheapTotal:     q.CheapTotal,
+		OrderedLibrary: experience.IndexedPluginLibraryBrowse(lib, q),
+		Policy:         policy,
+		LibraryID:      rec.LibraryID,
+		CollectionID:   lib.CollectionID, ScopePolicy: scopePolicy,
 		ViewerID:         core.CatalogViewerID(ctx),
 		Level:            level,
 		Levels:           levels,

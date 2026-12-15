@@ -123,7 +123,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 	querySQL := browseBoundarySQL(col, desc, pageWhere)
 	queryArgs := append(append([]any(nil), pageArgs...), n-1)
-	if q.CollectionID > 0 || col == "seq" || q.BoundedTotal > 0 && plan.driver == nil {
+	if q.CollectionID > 0 || col == "seq" || q.OrderedLibrary && plan.driver == nil {
 		// A cold numeric offset is relative to the filtered order. Use the
 		// same indexed scope as Browse and read just its two boundary keys.
 		isPG := store.DialectOf(s.db) == store.Postgres

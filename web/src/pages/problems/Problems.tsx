@@ -3,6 +3,7 @@ import { CircleDot, ShieldCheck } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
+import { useMediaQuery } from "../../lib/hooks";
 import { ActionMenu } from "../../components/ActionMenu";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
 import { t, tc } from "../../i18n";
@@ -26,6 +27,7 @@ type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
  */
 export default function Problems() {
   const { boot } = useApp();
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const admins = boot.admins;
   const owner = !admins;
   const canList = canReadProblems(admins);
@@ -91,16 +93,7 @@ export default function Problems() {
             >
               <CircleDot size={14} /> {t("Record a problem")}
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="hidden md:inline-flex"
-              aria-haspopup="dialog"
-              onClick={() => setChecks(true)}
-            >
-              <ShieldCheck size={14} /> {t("Server checks")}
-            </Button>
-            <div className="md:hidden">
+            {isPhone ? (
               <ActionMenu
                 variant="outline"
                 size="icon"
@@ -114,7 +107,16 @@ export default function Problems() {
                   },
                 ]}
               />
-            </div>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-haspopup="dialog"
+                onClick={() => setChecks(true)}
+              >
+                <ShieldCheck size={14} /> {t("Server checks")}
+              </Button>
+            )}
           </>
         ) : canReadLogs || owner ? (
           <>

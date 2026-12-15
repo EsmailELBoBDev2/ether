@@ -14,6 +14,7 @@ import { SubtabNav } from "../../../components/layout";
 import { useUnsavedGuard } from "../../../components/SaveBar";
 import { t } from "../../../i18n";
 import { api, apiBlob } from "../../../lib/api";
+import { useMediaQuery } from "../../../lib/hooks";
 import type { EtherUser } from "../../../lib/types";
 import { tv, type ChannelSummary } from "../model";
 import { onair } from "./model";
@@ -117,6 +118,7 @@ export function LookDrawer({
   initialTab?: string;
   stacked?: boolean;
 }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const [state, dispatch] = useReducer(lookReducer, undefined, (): LookState => ({
     draft: look,
     saved: look,
@@ -466,24 +468,26 @@ export function LookDrawer({
               />
             </Tooltip>
           )}
-          <div className="hidden md:contents">
-            <ToolButton
-              label={t("Undo")}
-              shortcut="⌘Z"
-              disabled={!history.current.length}
-              onClick={undo}
-            >
-              <Undo2 size={16} />
-            </ToolButton>
-            <ToolButton
-              label={t("Redo")}
-              shortcut="⇧⌘Z"
-              disabled={!future.current.length}
-              onClick={redo}
-            >
-              <Redo2 size={16} />
-            </ToolButton>
-          </div>
+          {!isPhone ? (
+            <>
+              <ToolButton
+                label={t("Undo")}
+                shortcut="⌘Z"
+                disabled={!history.current.length}
+                onClick={undo}
+              >
+                <Undo2 size={16} />
+              </ToolButton>
+              <ToolButton
+                label={t("Redo")}
+                shortcut="⇧⌘Z"
+                disabled={!future.current.length}
+                onClick={redo}
+              >
+                <Redo2 size={16} />
+              </ToolButton>
+            </>
+          ) : null}
           <Button size="sm" disabled={saving} onClick={() => void save()}>
             {t("Save")}
           </Button>
@@ -502,28 +506,32 @@ export function LookDrawer({
             }
           >
             <div className="flex flex-col gap-2 p-2">
-              <Button
-                variant="ghost"
-                className="justify-start md:hidden"
-                disabled={!history.current.length}
-                onClick={() => {
-                  undo();
-                  setMenu(false);
-                }}
-              >
-                <Undo2 size={15} /> {t("Undo")}
-              </Button>
-              <Button
-                variant="ghost"
-                className="justify-start md:hidden"
-                disabled={!future.current.length}
-                onClick={() => {
-                  redo();
-                  setMenu(false);
-                }}
-              >
-                <Redo2 size={15} /> {t("Redo")}
-              </Button>
+              {isPhone ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    className="justify-start"
+                    disabled={!history.current.length}
+                    onClick={() => {
+                      undo();
+                      setMenu(false);
+                    }}
+                  >
+                    <Undo2 size={15} /> {t("Undo")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="justify-start"
+                    disabled={!future.current.length}
+                    onClick={() => {
+                      redo();
+                      setMenu(false);
+                    }}
+                  >
+                    <Redo2 size={15} /> {t("Redo")}
+                  </Button>
+                </>
+              ) : null}
               <Button variant="ghost" onClick={() => setUseOpen(true)}>
                 {t("Use on channels…")}
               </Button>

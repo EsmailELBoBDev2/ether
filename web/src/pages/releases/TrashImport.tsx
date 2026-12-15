@@ -35,7 +35,7 @@ import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
 import { api, ApiError, errorMessage, isAbort } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { itemName } from "../../lib/qualityRanking";
 import {
   appForMedia,
@@ -1228,6 +1228,7 @@ function ImportPreview({
   keepInSync: boolean;
   onKeepInSync: (v: boolean) => void;
 }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const p = plan.profile;
   const counts = plan.formats.reduce<Record<string, number>>((acc, f) => {
     acc[f.status] = (acc[f.status] ?? 0) + 1;
@@ -1321,8 +1322,8 @@ function ImportPreview({
         }
       >
         {plan.formats.length ? (
-          <>
-            <div className="hidden max-h-80 overflow-auto rounded-lg border border-border md:block">
+          !isPhone ? (
+            <div className="max-h-80 overflow-auto rounded-lg border border-border">
               <table className="w-full text-left text-sm" aria-label={t("Custom formats")}>
                 <thead className="sticky top-0 bg-bg-subtle text-xs text-fg-muted">
                   <tr>
@@ -1357,8 +1358,9 @@ function ImportPreview({
                 </tbody>
               </table>
             </div>
+          ) : (
             <ul
-              className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface md:hidden"
+              className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface"
               aria-label={t("Custom formats")}
             >
               {plan.formats.map((f) => (
@@ -1382,7 +1384,7 @@ function ImportPreview({
                 </li>
               ))}
             </ul>
-          </>
+          )
         ) : null}
       </SettingsSection>
 

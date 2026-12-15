@@ -16,7 +16,7 @@ import {
   parseTime,
   relativeTime,
 } from "../../lib/format";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { qualityLabel, rangeLabel, type ReleaseInfo } from "../../lib/releases";
 import { useTitle } from "../../lib/titles";
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
@@ -358,6 +358,7 @@ export function CacheReleaseDrawer({
     ? snapshot?.preload.selection?.find((s) => s.key === ratingKey)
     : undefined;
 
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const causes = release?.reason?.causes ?? [];
   const primaryCode = causes[0]?.code ?? "unrecorded";
   const shelfCause = causes.find((c) => c.code === "shelf" && c.shelf);
@@ -553,8 +554,7 @@ export function CacheReleaseDrawer({
                     className="min-w-0 rounded bg-bg-subtle px-2 py-1 font-mono text-xs text-fg-muted max-md:whitespace-normal max-md:break-all md:truncate"
                     title={release.ReleaseID}
                   >
-                    <span className="md:hidden">{release.ReleaseID}</span>
-                    <span className="hidden md:inline">{compactKey(release.ReleaseID)}</span>
+                    {isPhone ? release.ReleaseID : compactKey(release.ReleaseID)}
                   </code>
                   <CopyButton value={release.ReleaseID} label={t("Copy cache key")} />
                 </span>

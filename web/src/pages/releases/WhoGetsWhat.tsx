@@ -19,7 +19,7 @@ import { useLocale } from "../../i18n/react";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { api } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { fallbackOfRuleId, fallbackTitle, type RuleRef } from "../../lib/qualityRules";
 import type {
   QualityAnswer,
@@ -312,6 +312,7 @@ function partitionExceptions(
  */
 export function WhoGetsWhat() {
   const { locale } = useLocale();
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const { viewers, error: viewersError } = useViewers();
   const config = useAsync(() => api.getConfig(), []);
   const quality = config.data?.quality ?? null;
@@ -488,178 +489,183 @@ export function WhoGetsWhat() {
                 </div>
               ) : null}
 
-              {/* Desktop summary table */}
-              <div className="hidden overflow-x-auto md:block">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs font-medium text-fg-muted">
-                      <th className="w-[34%] px-5 py-2.5 font-medium">{t("Library")}</th>
-                      <th className="w-[33%] px-5 py-2.5 font-medium">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Home size={13} aria-hidden />
-                          {t("At home")}
-                        </span>
-                      </th>
-                      <th className="w-[33%] px-5 py-2.5 font-medium">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Globe size={13} aria-hidden />
-                          {t("Away")}
-                        </span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {summary.data.rows.map((row) => {
-                      const rowExceptions = row.exceptions.filter(
-                        (ex) => !globalRuleIds.has(ex.ruleId),
-                      );
-                      const split = row.cells.length > 1;
-                      return (
-                        <Fragment key={row.libraryId}>
-                          {row.cells.map((pair, idx) => (
-                            <tr key={`${row.libraryId}-${pair.kind || idx}`} className="align-top">
-                              <td className="px-5 py-3.5">
-                                <div className="flex flex-wrap items-baseline gap-1.5">
-                                  <span
-                                    className={cn(
-                                      "font-medium",
-                                      split && idx > 0 ? "text-fg-muted" : "text-fg",
-                                    )}
-                                  >
-                                    {row.library}
-                                  </span>
-                                  {split && pair.kind ? (
-                                    <span className="text-xs text-fg-muted">
-                                      · {summaryKindLabel(pair.kind)}
+              {!isPhone ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-border text-xs font-medium text-fg-muted">
+                        <th className="w-[34%] px-5 py-2.5 font-medium">{t("Library")}</th>
+                        <th className="w-[33%] px-5 py-2.5 font-medium">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Home size={13} aria-hidden />
+                            {t("At home")}
+                          </span>
+                        </th>
+                        <th className="w-[33%] px-5 py-2.5 font-medium">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Globe size={13} aria-hidden />
+                            {t("Away")}
+                          </span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {summary.data.rows.map((row) => {
+                        const rowExceptions = row.exceptions.filter(
+                          (ex) => !globalRuleIds.has(ex.ruleId),
+                        );
+                        const split = row.cells.length > 1;
+                        return (
+                          <Fragment key={row.libraryId}>
+                            {row.cells.map((pair, idx) => (
+                              <tr
+                                key={`${row.libraryId}-${pair.kind || idx}`}
+                                className="align-top"
+                              >
+                                <td className="px-5 py-3.5">
+                                  <div className="flex flex-wrap items-baseline gap-1.5">
+                                    <span
+                                      className={cn(
+                                        "font-medium",
+                                        split && idx > 0 ? "text-fg-muted" : "text-fg",
+                                      )}
+                                    >
+                                      {row.library}
                                     </span>
+                                    {split && pair.kind ? (
+                                      <span className="text-xs text-fg-muted">
+                                        · {summaryKindLabel(pair.kind)}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  {row.chosenByPlugin && idx === 0 ? (
+                                    <p className="mt-1 flex items-center gap-1.5 text-xs text-fg-muted">
+                                      <Plug size={12} aria-hidden />
+                                      {t("Releases chosen by {plugin}", {
+                                        plugin: row.plugin || t("plugin"),
+                                      })}
+                                    </p>
                                   ) : null}
-                                </div>
-                                {row.chosenByPlugin && idx === 0 ? (
-                                  <p className="mt-1 flex items-center gap-1.5 text-xs text-fg-muted">
-                                    <Plug size={12} aria-hidden />
-                                    {t("Releases chosen by {plugin}", {
-                                      plugin: row.plugin || t("plugin"),
-                                    })}
-                                  </p>
-                                ) : null}
-                              </td>
-                              <td className="px-5 py-3.5">
-                                <SummaryCellView
-                                  cell={pair.home}
-                                  kind={pair.kind}
-                                  where="home"
-                                  chosenByPlugin={row.chosenByPlugin}
-                                  quality={quality}
-                                  resolveRule={resolveRule}
-                                  onOpenRule={setRule}
-                                />
-                              </td>
-                              <td className="px-5 py-3.5">
-                                <SummaryCellView
-                                  cell={pair.away}
-                                  kind={pair.kind}
-                                  where="away"
-                                  chosenByPlugin={row.chosenByPlugin}
-                                  quality={quality}
-                                  resolveRule={resolveRule}
-                                  onOpenRule={setRule}
-                                />
-                              </td>
-                            </tr>
-                          ))}
-                          {rowExceptions.length > 0 ? (
-                            <tr className="bg-bg-subtle/40">
-                              <td colSpan={3} className="px-5 py-2.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs text-fg-muted">{t("Exceptions:")}</span>
-                                  {rowExceptions.map((ex) => (
-                                    <ExceptionPill
-                                      key={ex.ruleId}
-                                      exception={ex}
-                                      resolveRule={resolveRule}
-                                      onOpenRule={setRule}
-                                    />
-                                  ))}
-                                </div>
-                              </td>
-                            </tr>
-                          ) : null}
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Mobile stacked cards */}
-              <div className="divide-y divide-border md:hidden">
-                {summary.data.rows.map((row) => {
-                  const rowExceptions = row.exceptions.filter(
-                    (ex) => !globalRuleIds.has(ex.ruleId),
-                  );
-                  const split = row.cells.length > 1;
-                  return (
-                    <div key={row.libraryId} className="space-y-3 px-4 py-4">
-                      <div>
-                        <p className="font-medium text-fg">{row.library}</p>
-                        {row.chosenByPlugin ? (
-                          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-fg-muted">
-                            <Plug size={12} aria-hidden />
-                            {t("Releases chosen by {plugin}", {
-                              plugin: row.plugin || t("plugin"),
-                            })}
-                          </p>
-                        ) : null}
-                      </div>
-                      {row.cells.map((pair, idx) => (
-                        <div key={`${row.libraryId}-m-${pair.kind || idx}`} className="space-y-3">
-                          {split && pair.kind ? (
-                            <p className="text-xs font-medium text-fg-muted">
-                              {summaryKindLabel(pair.kind)}
+                                </td>
+                                <td className="px-5 py-3.5">
+                                  <SummaryCellView
+                                    cell={pair.home}
+                                    kind={pair.kind}
+                                    where="home"
+                                    chosenByPlugin={row.chosenByPlugin}
+                                    quality={quality}
+                                    resolveRule={resolveRule}
+                                    onOpenRule={setRule}
+                                  />
+                                </td>
+                                <td className="px-5 py-3.5">
+                                  <SummaryCellView
+                                    cell={pair.away}
+                                    kind={pair.kind}
+                                    where="away"
+                                    chosenByPlugin={row.chosenByPlugin}
+                                    quality={quality}
+                                    resolveRule={resolveRule}
+                                    onOpenRule={setRule}
+                                  />
+                                </td>
+                              </tr>
+                            ))}
+                            {rowExceptions.length > 0 ? (
+                              <tr className="bg-bg-subtle/40">
+                                <td colSpan={3} className="px-5 py-2.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs text-fg-muted">
+                                      {t("Exceptions:")}
+                                    </span>
+                                    {rowExceptions.map((ex) => (
+                                      <ExceptionPill
+                                        key={ex.ruleId}
+                                        exception={ex}
+                                        resolveRule={resolveRule}
+                                        onOpenRule={setRule}
+                                      />
+                                    ))}
+                                  </div>
+                                </td>
+                              </tr>
+                            ) : null}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {summary.data.rows.map((row) => {
+                    const rowExceptions = row.exceptions.filter(
+                      (ex) => !globalRuleIds.has(ex.ruleId),
+                    );
+                    const split = row.cells.length > 1;
+                    return (
+                      <div key={row.libraryId} className="space-y-3 px-4 py-4">
+                        <div>
+                          <p className="font-medium text-fg">{row.library}</p>
+                          {row.chosenByPlugin ? (
+                            <p className="mt-0.5 flex items-center gap-1.5 text-xs text-fg-muted">
+                              <Plug size={12} aria-hidden />
+                              {t("Releases chosen by {plugin}", {
+                                plugin: row.plugin || t("plugin"),
+                              })}
                             </p>
                           ) : null}
-                          <div className="space-y-1">
-                            <p className="text-xs text-fg-muted">{t("At home")}</p>
-                            <SummaryCellView
-                              cell={pair.home}
-                              kind={pair.kind}
-                              where="home"
-                              chosenByPlugin={row.chosenByPlugin}
-                              quality={quality}
-                              resolveRule={resolveRule}
-                              onOpenRule={setRule}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <p className="text-xs text-fg-muted">{t("Away")}</p>
-                            <SummaryCellView
-                              cell={pair.away}
-                              kind={pair.kind}
-                              where="away"
-                              chosenByPlugin={row.chosenByPlugin}
-                              quality={quality}
-                              resolveRule={resolveRule}
-                              onOpenRule={setRule}
-                            />
-                          </div>
                         </div>
-                      ))}
-                      {rowExceptions.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {rowExceptions.map((ex) => (
-                            <ExceptionPill
-                              key={ex.ruleId}
-                              exception={ex}
-                              resolveRule={resolveRule}
-                              onOpenRule={setRule}
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
+                        {row.cells.map((pair, idx) => (
+                          <div key={`${row.libraryId}-m-${pair.kind || idx}`} className="space-y-3">
+                            {split && pair.kind ? (
+                              <p className="text-xs font-medium text-fg-muted">
+                                {summaryKindLabel(pair.kind)}
+                              </p>
+                            ) : null}
+                            <div className="space-y-1">
+                              <p className="text-xs text-fg-muted">{t("At home")}</p>
+                              <SummaryCellView
+                                cell={pair.home}
+                                kind={pair.kind}
+                                where="home"
+                                chosenByPlugin={row.chosenByPlugin}
+                                quality={quality}
+                                resolveRule={resolveRule}
+                                onOpenRule={setRule}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <p className="text-xs text-fg-muted">{t("Away")}</p>
+                              <SummaryCellView
+                                cell={pair.away}
+                                kind={pair.kind}
+                                where="away"
+                                chosenByPlugin={row.chosenByPlugin}
+                                quality={quality}
+                                resolveRule={resolveRule}
+                                onOpenRule={setRule}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                        {rowExceptions.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {rowExceptions.map((ex) => (
+                              <ExceptionPill
+                                key={ex.ruleId}
+                                exception={ex}
+                                resolveRule={resolveRule}
+                                onOpenRule={setRule}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </>
           )}
         </Section>

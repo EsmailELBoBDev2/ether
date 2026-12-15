@@ -19,6 +19,7 @@ import { ArrowDown, ArrowUp, ArrowDownUp } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { t } from "../i18n";
 import { pagedTableLabels } from "../i18n/appkit-labels";
+import { useLocale } from "../i18n/react";
 import { useMediaQuery } from "../lib/hooks";
 import { ToolbarPicker } from "./ToolbarPicker";
 
@@ -150,6 +151,7 @@ function DefaultStackedRow<T>({
  * (< 768px) with one DOM item per entity.
  */
 export function PagedTable<T>(props: PagedTableProps<T>) {
+  const { locale } = useLocale();
   const isPhone = useMediaQuery("(max-width: 767px)");
   const {
     rows,
@@ -165,7 +167,10 @@ export function PagedTable<T>(props: PagedTableProps<T>) {
     renderMobileRow,
   } = props;
 
-  const labels = useMemo(() => ({ ...pagedTableLabels(), ...labelOverrides }), [labelOverrides]);
+  const labels = useMemo(
+    () => ({ ...pagedTableLabels(), ...labelOverrides }),
+    [labelOverrides, locale],
+  );
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [sort, setSort] = useState<PagedTableSort | null>(defaultSort ?? null);

@@ -6,6 +6,7 @@ import { ActionMenu } from "../../components/ActionMenu";
 import { Section } from "../../components/layout";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { flowsApi } from "../../lib/flowsApi";
+import { useMediaQuery } from "../../lib/hooks";
 import { useRegistry } from "../../lib/extend";
 import { BrowserPush } from "./BrowserPush";
 import { ChannelDrawer } from "./ChannelDrawer";
@@ -31,6 +32,7 @@ export function Channels({
   onFlowCreated?: (flowId: string) => void;
 }) {
   const { descriptors } = useRegistry("channelKind", "eventKind");
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const [editing, setEditing] = useState<{ channel: Channel; isNew: boolean } | null>(null);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -178,96 +180,99 @@ export function Channels({
                       : ""}
                   </p>
                 </div>
-                <div className="hidden md:flex md:flex-wrap md:gap-2">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy === c.id}
-                    onClick={toggleEnabled}
-                  >
-                    {c.enabled ? t("Pause") : t("Resume")}
-                  </Button>
-                  {canTest ? (
+                {isPhone ? (
+                  <div className="flex items-center gap-2">
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={busy === c.id}
-                      onClick={() => void test(c)}
+                      className="max-md:min-h-10"
+                      onClick={() => edit(c)}
                     >
-                      <Send size={14} /> {t("Send test")}
+                      <Pencil size={14} /> {t("Edit")}
                     </Button>
-                  ) : null}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy === c.id || c.events.length === 0}
-                    onClick={() => void customizeAsFlow(c)}
-                  >
-                    <Workflow size={14} /> {t("Customize as Flow")}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => edit(c)}>
-                    <Pencil size={14} /> {t("Edit")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy === c.id}
-                    onClick={() => void remove(c)}
-                    aria-label={t("Delete {channel}", { channel: channelName(c, descriptors) })}
-                  >
-                    <Trash2 size={14} />
-                  </Button>
-                </div>
-                <div className="flex items-center gap-2 md:hidden">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="max-md:min-h-10"
-                    onClick={() => edit(c)}
-                  >
-                    <Pencil size={14} /> {t("Edit")}
-                  </Button>
-                  <ActionMenu
-                    variant="outline"
-                    size="icon"
-                    className="size-10"
-                    items={[
-                      {
-                        key: "toggle",
-                        label: c.enabled ? t("Pause") : t("Resume"),
-                        icon: c.enabled ? Pause : Play,
-                        disabled: busy === c.id,
-                        onSelect: toggleEnabled,
-                      },
-                      ...(canTest
-                        ? [
-                            {
-                              key: "test",
-                              label: t("Send test"),
-                              icon: Send,
-                              disabled: busy === c.id,
-                              onSelect: () => void test(c),
-                            },
-                          ]
-                        : []),
-                      {
-                        key: "flow",
-                        label: t("Customize as Flow"),
-                        icon: Workflow,
-                        disabled: busy === c.id || c.events.length === 0,
-                        onSelect: () => void customizeAsFlow(c),
-                      },
-                      {
-                        key: "delete",
-                        label: t("Delete"),
-                        icon: Trash2,
-                        danger: true,
-                        disabled: busy === c.id,
-                        onSelect: () => void remove(c),
-                      },
-                    ]}
-                  />
-                </div>
+                    <ActionMenu
+                      variant="outline"
+                      size="icon"
+                      className="size-10"
+                      items={[
+                        {
+                          key: "toggle",
+                          label: c.enabled ? t("Pause") : t("Resume"),
+                          icon: c.enabled ? Pause : Play,
+                          disabled: busy === c.id,
+                          onSelect: toggleEnabled,
+                        },
+                        ...(canTest
+                          ? [
+                              {
+                                key: "test",
+                                label: t("Send test"),
+                                icon: Send,
+                                disabled: busy === c.id,
+                                onSelect: () => void test(c),
+                              },
+                            ]
+                          : []),
+                        {
+                          key: "flow",
+                          label: t("Customize as Flow"),
+                          icon: Workflow,
+                          disabled: busy === c.id || c.events.length === 0,
+                          onSelect: () => void customizeAsFlow(c),
+                        },
+                        {
+                          key: "delete",
+                          label: t("Delete"),
+                          icon: Trash2,
+                          danger: true,
+                          disabled: busy === c.id,
+                          onSelect: () => void remove(c),
+                        },
+                      ]}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy === c.id}
+                      onClick={toggleEnabled}
+                    >
+                      {c.enabled ? t("Pause") : t("Resume")}
+                    </Button>
+                    {canTest ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy === c.id}
+                        onClick={() => void test(c)}
+                      >
+                        <Send size={14} /> {t("Send test")}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy === c.id || c.events.length === 0}
+                      onClick={() => void customizeAsFlow(c)}
+                    >
+                      <Workflow size={14} /> {t("Customize as Flow")}
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => edit(c)}>
+                      <Pencil size={14} /> {t("Edit")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy === c.id}
+                      onClick={() => void remove(c)}
+                      aria-label={t("Delete {channel}", { channel: channelName(c, descriptors) })}
+                    >
+                      <Trash2 size={14} />
+                    </Button>
+                  </div>
+                )}
               </div>
             );
           })

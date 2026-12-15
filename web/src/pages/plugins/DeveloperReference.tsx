@@ -1,5 +1,5 @@
 import { copyText } from "../../components/CopyButton";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
 import {
   useEffect,
@@ -221,6 +221,7 @@ function revealActiveTopic(nav: HTMLElement | null) {
 }
 
 export default function DeveloperReference() {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const navigate = useNavigate();
   const location = useLocation();
   const { topic = "getting-started" } = useParams();
@@ -328,16 +329,7 @@ export default function DeveloperReference() {
       actions={
         <>
           <AssistantCopy />
-          <Link
-            className={cn(
-              buttonVariants({ variant: "outline", size: "sm" }),
-              "hidden md:inline-flex",
-            )}
-            to="/plugins/installed"
-          >
-            {t("Plugins")}
-          </Link>
-          <div className="md:hidden">
+          {isPhone ? (
             <ActionMenu
               variant="outline"
               size="icon"
@@ -350,7 +342,14 @@ export default function DeveloperReference() {
                 },
               ]}
             />
-          </div>
+          ) : (
+            <Link
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+              to="/plugins/installed"
+            >
+              {t("Plugins")}
+            </Link>
+          )}
         </>
       }
     >

@@ -27,6 +27,7 @@ import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { api, errorMessage, newId } from "../../lib/api";
+import { useMediaQuery } from "../../lib/hooks";
 import type {
   IdentityMediaType,
   IdentityRule,
@@ -1192,6 +1193,7 @@ export function IdentityRulesDrawer({
   onClose: () => void;
   onSaved: () => Promise<void> | void;
 }) {
+  const isNarrow = useMediaQuery("(max-width: 639px)");
   const [editing, setEditing] = useState<{ index: number; rule: IdentityRule } | null>(null);
   const [openPreviews, setOpenPreviews] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
@@ -1384,29 +1386,31 @@ export function IdentityRulesDrawer({
                           <h4 className="min-w-0 break-words font-semibold text-fg">
                             {baseTargetName}
                           </h4>
-                          <Badge
-                            variant="outline"
-                            className="hidden whitespace-nowrap sm:inline-flex"
-                          >
-                            {targetKindBadge(rule.target)}
-                          </Badge>
-                          {mediaLabel ? (
-                            <Badge
-                              variant="outline"
-                              className="hidden whitespace-nowrap sm:inline-flex"
-                            >
-                              {mediaLabel}
-                            </Badge>
+                          {!isNarrow ? (
+                            <>
+                              <Badge variant="outline" className="whitespace-nowrap">
+                                {targetKindBadge(rule.target)}
+                              </Badge>
+                              {mediaLabel ? (
+                                <Badge variant="outline" className="whitespace-nowrap">
+                                  {mediaLabel}
+                                </Badge>
+                              ) : null}
+                            </>
                           ) : null}
                         </div>
                         <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-fg-muted sm:col-span-1 sm:col-start-2">
-                          <Badge variant="outline" className="whitespace-nowrap sm:hidden">
-                            {targetKindBadge(rule.target)}
-                          </Badge>
-                          {mediaLabel ? (
-                            <Badge variant="outline" className="whitespace-nowrap sm:hidden">
-                              {mediaLabel}
-                            </Badge>
+                          {isNarrow ? (
+                            <>
+                              <Badge variant="outline" className="whitespace-nowrap">
+                                {targetKindBadge(rule.target)}
+                              </Badge>
+                              {mediaLabel ? (
+                                <Badge variant="outline" className="whitespace-nowrap">
+                                  {mediaLabel}
+                                </Badge>
+                              ) : null}
+                            </>
                           ) : null}
                           <span>{t("Identifies as")}</span>
                           <Badge

@@ -220,7 +220,9 @@ export function CacheExplorer({
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(0);
   const [params, setParams] = useSearchParams();
-  const compact = useMediaQuery("(max-width: 767px)");
+  const isPhone = useMediaQuery("(max-width: 767px)");
+  const isNarrow = useMediaQuery("(max-width: 639px)");
+  const compact = isPhone || isNarrow;
   const selectedId = params.get("release");
 
   const openRelease = (id: string | null) =>
@@ -380,15 +382,54 @@ export function CacheExplorer({
                           </div>
                         )}
                       </div>
-                      {pills.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex flex-wrap gap-1">
                           {pills.map((pill) => (
                             <Badge key={pill.label} variant={pill.active ? "default" : "secondary"}>
                               {pill.label}
                             </Badge>
                           ))}
                         </div>
-                      )}
+                        <div
+                          className="ml-auto flex flex-wrap items-center gap-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={
+                              r.Pins?.includes("owner")
+                                ? t("Unpin {title}", { title: name })
+                                : t("Pin {title}", { title: name })
+                            }
+                            disabled={busy}
+                            onClick={() => onPin(r.ReleaseID, !r.Pins?.includes("owner"))}
+                          >
+                            <Pin
+                              size={14}
+                              className={
+                                r.Pins?.includes("owner") ? "fill-primary text-primary" : ""
+                              }
+                            />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void onClear(r.ReleaseID, name, false)}
+                          >
+                            {t("Clear")}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void onClear(r.ReleaseID, name, true)}
+                          >
+                            {t("Clear & block")}
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}

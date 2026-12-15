@@ -1732,24 +1732,26 @@ export function ChannelsWorkspace({
                   menuClassName="w-48"
                 />
               </div>
-              <div className="space-y-1 md:hidden">
-                <div className="text-xs font-medium text-fg-muted">{t("Sort channels")}</div>
-                <ToolbarPicker
-                  ariaLabel={t("Sort channels")}
-                  value={sort}
-                  onChange={onSortChange}
-                  options={[
-                    { value: "number", label: t("Channel #") },
-                    { value: "name", label: t("Channel Name") },
-                    { value: "id", label: t("Channel ID") },
-                    { value: "source", label: t("Source") },
-                  ]}
-                  menuClassName="w-40"
-                />
-              </div>
+              {isPhone ? (
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-fg-muted">{t("Sort channels")}</div>
+                  <ToolbarPicker
+                    ariaLabel={t("Sort channels")}
+                    value={sort}
+                    onChange={onSortChange}
+                    options={[
+                      { value: "number", label: t("Channel #") },
+                      { value: "name", label: t("Channel Name") },
+                      { value: "id", label: t("Channel ID") },
+                      { value: "source", label: t("Source") },
+                    ]}
+                    menuClassName="w-40"
+                  />
+                </div>
+              ) : null}
             </div>
           </Popover>
-          <div className="hidden md:block">
+          {!isPhone ? (
             <ToolbarPicker
               ariaLabel={t("Sort channels")}
               value={sort}
@@ -1762,7 +1764,7 @@ export function ChannelsWorkspace({
               ]}
               menuClassName="w-40"
             />
-          </div>
+          ) : null}
         </div>
         <div className="flex min-w-0 basis-full items-center gap-2 md:contents">
           {toolbarActions}

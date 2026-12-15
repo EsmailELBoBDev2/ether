@@ -25,7 +25,7 @@ import {
   relativeTime,
 } from "../../lib/format";
 import { decisionErrorSummary, qualityFallback } from "../../lib/quality-fallback";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { releaseConsole, releaseReasonLabel, type HistoryRecord } from "../../lib/releases";
 import type { CandidateTrace, ResolverTrace } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
@@ -605,6 +605,7 @@ export function TraceDetail({
   played?: boolean;
   playbackReason?: string;
 }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const reason = playbackReason || trace.playbackReason;
   const reasonText =
     reason === "Higher-ranked releases did not pass their playback checks."
@@ -716,158 +717,153 @@ export function TraceDetail({
             description={t("The indexers returned nothing usable for this title.")}
           />
         )
-      ) : (
-        <>
-          <div className="hidden md:block">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t("Release")}</TableHead>
-                  {!played && !trace.pluginKind ? (
-                    <>
-                      <TableHead className="text-right">{t("Score")}</TableHead>
-                      <TableHead>{t("Health")}</TableHead>
-                    </>
-                  ) : null}
-                  <TableHead>{t("Verdict")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {cands.map((c: CandidateTrace, i) => (
-                  <TableRow key={`${c.releaseId || c.name}-${i}`}>
-                    <TableCell>
-                      <span className="block break-all font-mono text-xs text-fg">{c.name}</span>
-                      <span className="text-xs text-fg-muted">
-                        {c.indexer}
-                        {c.size ? ` · ${formatBytes(c.size)}` : ""}
-                        {c.fetchDuration
-                          ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
-                          : ""}
-                      </span>
-                      {c.pinned || c.customFormats?.length ? (
-                        <span className="mt-1 flex flex-wrap gap-1">
-                          {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
-                          {(c.customFormats ?? []).map((f) => (
-                            <Badge key={f.id} variant="outline">
-                              {f.name} {f.score > 0 ? `+${f.score}` : f.score}
-                            </Badge>
-                          ))}
-                        </span>
-                      ) : null}
-                    </TableCell>
-                    {!played && !trace.pluginKind ? (
-                      <>
-                        <TableCell className="text-right tabular-nums">
-                          {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
-                        </TableCell>
-                        <TableCell>
-                          {c.healthChecked ? (
-                            c.healthy ? (
-                              <Badge variant="success">{t("Healthy")}</Badge>
-                            ) : (
-                              <Badge variant="destructive">{t("Failed")}</Badge>
-                            )
-                          ) : (
-                            <span className="text-xs text-fg-subtle">{t("Not checked")}</span>
-                          )}
-                          {c.healthDuration ? (
-                            <span className="block text-[11px] text-fg-subtle">
-                              {formatNanos(c.healthDuration)}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                      </>
-                    ) : null}
-                    <TableCell>
-                      {verdict(c, trace, played)}
-                      {c.reason ? (
-                        <span className="mt-1 block text-xs text-fg-muted">
-                          {releaseReasonLabel(c.reason)}
-                        </span>
-                      ) : null}
-                      {c.compatibilityReason ? (
-                        <span className="mt-1 block text-[11px] text-fg-subtle">
-                          {c.compatibilityReason}
-                        </span>
-                      ) : null}
-                      {c.route ? (
-                        <span className="mt-1 block text-[11px] text-fg-subtle">{c.route}</span>
-                      ) : null}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-          <ul
-            aria-label={t("Releases")}
-            className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface md:hidden"
-          >
-            {cands.map((c: CandidateTrace, i) => (
-              <li key={`${c.releaseId || c.name}-${i}`} className="min-w-0 space-y-2 px-3.5 py-3">
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <span className="min-w-0 flex-1 break-all font-mono text-xs text-fg">
-                    {c.name}
-                  </span>
-                  <span className="shrink-0">{verdict(c, trace, played)}</span>
+      ) : isPhone ? (
+        <ul
+          aria-label={t("Releases")}
+          className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface"
+        >
+          {cands.map((c: CandidateTrace, i) => (
+            <li key={`${c.releaseId || c.name}-${i}`} className="min-w-0 space-y-2 px-3.5 py-3">
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <span className="min-w-0 flex-1 break-all font-mono text-xs text-fg">{c.name}</span>
+                <span className="shrink-0">{verdict(c, trace, played)}</span>
+              </div>
+              <p className="text-xs text-fg-muted">
+                {c.indexer}
+                {c.size ? ` · ${formatBytes(c.size)}` : ""}
+                {c.fetchDuration
+                  ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
+                  : ""}
+              </p>
+              {c.pinned || c.customFormats?.length ? (
+                <div className="flex flex-wrap gap-1">
+                  {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
+                  {(c.customFormats ?? []).map((f) => (
+                    <Badge key={f.id} variant="outline">
+                      {f.name} {f.score > 0 ? `+${f.score}` : f.score}
+                    </Badge>
+                  ))}
                 </div>
-                <p className="text-xs text-fg-muted">
-                  {c.indexer}
-                  {c.size ? ` · ${formatBytes(c.size)}` : ""}
-                  {c.fetchDuration
-                    ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
-                    : ""}
-                </p>
-                {c.pinned || c.customFormats?.length ? (
-                  <div className="flex flex-wrap gap-1">
-                    {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
-                    {(c.customFormats ?? []).map((f) => (
-                      <Badge key={f.id} variant="outline">
-                        {f.name} {f.score > 0 ? `+${f.score}` : f.score}
-                      </Badge>
-                    ))}
+              ) : null}
+              {!played && !trace.pluginKind ? (
+                <dl className="space-y-1 text-xs">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="shrink-0 text-fg-muted">{t("Score")}</dt>
+                    <dd className="tabular-nums text-fg">
+                      {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
+                    </dd>
                   </div>
-                ) : null}
-                {!played && !trace.pluginKind ? (
-                  <dl className="space-y-1 text-xs">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <dt className="shrink-0 text-fg-muted">{t("Score")}</dt>
-                      <dd className="tabular-nums text-fg">
-                        {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
-                      </dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <dt className="shrink-0 text-fg-muted">{t("Health")}</dt>
-                      <dd className="flex flex-wrap items-center justify-end gap-1.5">
-                        {c.healthChecked ? (
-                          c.healthy ? (
-                            <Badge variant="success">{t("Healthy")}</Badge>
-                          ) : (
-                            <Badge variant="destructive">{t("Failed")}</Badge>
-                          )
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="shrink-0 text-fg-muted">{t("Health")}</dt>
+                    <dd className="flex flex-wrap items-center justify-end gap-1.5">
+                      {c.healthChecked ? (
+                        c.healthy ? (
+                          <Badge variant="success">{t("Healthy")}</Badge>
                         ) : (
-                          <span className="text-fg-subtle">{t("Not checked")}</span>
-                        )}
-                        {c.healthDuration ? (
-                          <span className="text-[11px] text-fg-subtle">
-                            {formatNanos(c.healthDuration)}
-                          </span>
-                        ) : null}
-                      </dd>
-                    </div>
-                  </dl>
+                          <Badge variant="destructive">{t("Failed")}</Badge>
+                        )
+                      ) : (
+                        <span className="text-fg-subtle">{t("Not checked")}</span>
+                      )}
+                      {c.healthDuration ? (
+                        <span className="text-[11px] text-fg-subtle">
+                          {formatNanos(c.healthDuration)}
+                        </span>
+                      ) : null}
+                    </dd>
+                  </div>
+                </dl>
+              ) : null}
+              {c.reason ? (
+                <p className="text-xs text-fg-muted">{releaseReasonLabel(c.reason)}</p>
+              ) : null}
+              {c.compatibilityReason ? (
+                <p className="text-[11px] text-fg-subtle">{c.compatibilityReason}</p>
+              ) : null}
+              {c.route ? <p className="text-[11px] text-fg-subtle">{c.route}</p> : null}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("Release")}</TableHead>
+              {!played && !trace.pluginKind ? (
+                <>
+                  <TableHead className="text-right">{t("Score")}</TableHead>
+                  <TableHead>{t("Health")}</TableHead>
+                </>
+              ) : null}
+              <TableHead>{t("Verdict")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {cands.map((c: CandidateTrace, i) => (
+              <TableRow key={`${c.releaseId || c.name}-${i}`}>
+                <TableCell>
+                  <span className="block break-all font-mono text-xs text-fg">{c.name}</span>
+                  <span className="text-xs text-fg-muted">
+                    {c.indexer}
+                    {c.size ? ` · ${formatBytes(c.size)}` : ""}
+                    {c.fetchDuration
+                      ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
+                      : ""}
+                  </span>
+                  {c.pinned || c.customFormats?.length ? (
+                    <span className="mt-1 flex flex-wrap gap-1">
+                      {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
+                      {(c.customFormats ?? []).map((f) => (
+                        <Badge key={f.id} variant="outline">
+                          {f.name} {f.score > 0 ? `+${f.score}` : f.score}
+                        </Badge>
+                      ))}
+                    </span>
+                  ) : null}
+                </TableCell>
+                {!played && !trace.pluginKind ? (
+                  <>
+                    <TableCell className="text-right tabular-nums">
+                      {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
+                    </TableCell>
+                    <TableCell>
+                      {c.healthChecked ? (
+                        c.healthy ? (
+                          <Badge variant="success">{t("Healthy")}</Badge>
+                        ) : (
+                          <Badge variant="destructive">{t("Failed")}</Badge>
+                        )
+                      ) : (
+                        <span className="text-xs text-fg-subtle">{t("Not checked")}</span>
+                      )}
+                      {c.healthDuration ? (
+                        <span className="block text-[11px] text-fg-subtle">
+                          {formatNanos(c.healthDuration)}
+                        </span>
+                      ) : null}
+                    </TableCell>
+                  </>
                 ) : null}
-                {c.reason ? (
-                  <p className="text-xs text-fg-muted">{releaseReasonLabel(c.reason)}</p>
-                ) : null}
-                {c.compatibilityReason ? (
-                  <p className="text-[11px] text-fg-subtle">{c.compatibilityReason}</p>
-                ) : null}
-                {c.route ? <p className="text-[11px] text-fg-subtle">{c.route}</p> : null}
-              </li>
+                <TableCell>
+                  {verdict(c, trace, played)}
+                  {c.reason ? (
+                    <span className="mt-1 block text-xs text-fg-muted">
+                      {releaseReasonLabel(c.reason)}
+                    </span>
+                  ) : null}
+                  {c.compatibilityReason ? (
+                    <span className="mt-1 block text-[11px] text-fg-subtle">
+                      {c.compatibilityReason}
+                    </span>
+                  ) : null}
+                  {c.route ? (
+                    <span className="mt-1 block text-[11px] text-fg-subtle">{c.route}</span>
+                  ) : null}
+                </TableCell>
+              </TableRow>
             ))}
-          </ul>
-        </>
+          </TableBody>
+        </Table>
       )}
       {trace.omitted ? (
         <p className="text-xs text-fg-muted">

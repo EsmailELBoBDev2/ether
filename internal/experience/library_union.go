@@ -40,8 +40,12 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	}
 
 	var filters []core.Filter
-	var pluginWindow []core.Title
-	var pluginKeys map[core.RatingKey]bool
+	var plugins []core.Library
+	var pluginRanks []core.TitleBrowseRank
+	ranker, canRankPlugins := s.d.PluginLibraries.(interface {
+		RootTitleBrowseRank(context.Context, core.Library, frontend.ItemQuery) (core.TitleBrowseRank, error)
+	})
+	canRankPlugins = canRankPlugins && q.Sort != core.SortIndex && !q.Resumable
 	_, window := paging.Bounds(math.MaxInt, q.Offset, q.Limit)
 	exclusions := make(map[core.MediaType]LibraryPageExclusions, len(q.Types))
 	availableInSQL := true
@@ -54,23 +58,11 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			continue
 		}
 		if lib.IsPluginBacked() {
-			if (q.IndexedOnly && (q.CatalogueOnly || q.Filter.Group != nil)) || wantsCataloguePerson(q.Filter) {
+			if (q.IndexedOnly && (q.CatalogueOnly || q.Filter.Group != nil)) || wantsCataloguePerson(q.Filter) ||
+				(q.Favorite != nil && *q.Favorite) || s.pluginTitlesHidden(v) {
 				continue
 			}
-			if pluginKeys == nil {
-				pluginKeys = make(map[core.RatingKey]bool)
-			}
-			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
-			err := scanRootTitlePages(scoped, func(probe frontend.ItemQuery) (core.Page, error) {
-				return s.pluginLibraryItems(ctx, v, lib, probe)
-			}, func(items []core.Title) error {
-				var err error
-				pluginWindow, err = s.extendRootTitleWindow(ctx, q, pluginWindow, items, pluginKeys, window)
-				return err
-			})
-			if err != nil {
-				return core.Page{}, true, err
-			}
+			plugins = append(plugins, lib)
 			continue
 		}
 		if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
@@ -107,6 +99,48 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			}
 		}
 	}
+	var pluginWindow []core.Title
+	pluginKeys := make(map[core.RatingKey]bool)
+	for _, lib := range plugins {
+		if !canRankPlugins {
+			break
+		}
+		scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
+		sqlQ, ready := s.pluginBrowseQuery(ctx, v, lib, scoped)
+		if !ready {
+			canRankPlugins = false
+			break
+		}
+		sqlQ.Sort, sqlQ.Desc = q.Sort, q.Desc
+		if !q.SuppressExpand {
+			if exp, ok := s.d.PluginLibraries.(PluginSliceExpander); ok {
+				exp.MaybeExpand(ctx, lib, scoped)
+			}
+		}
+		rank, err := ranker.RootTitleBrowseRank(ctx, lib, sqlQ)
+		if err != nil {
+			return core.Page{}, true, err
+		}
+		if rank.SQL != "" {
+			pluginRanks = append(pluginRanks, rank)
+		}
+	}
+	if !canRankPlugins {
+		pluginRanks = nil
+		for _, lib := range plugins {
+			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
+			err := scanRootTitlePages(scoped, func(probe frontend.ItemQuery) (core.Page, error) {
+				return s.pluginLibraryItems(ctx, v, lib, probe)
+			}, func(items []core.Title) error {
+				var err error
+				pluginWindow, err = s.extendRootTitleWindow(ctx, q, pluginWindow, items, pluginKeys, window)
+				return err
+			})
+			if err != nil {
+				return core.Page{}, true, err
+			}
+		}
+	}
 	bq := core.BrowseQuery{Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit}
 	if q.Sort.IsLastViewed() {
 		bq.SortLastViewed, bq.SortViewerID = true, v.ID
@@ -114,12 +148,40 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	if len(pluginKeys) > 0 {
 		bq.Offset, bq.Limit = 0, window
 	}
-	page, err := s.d.BrowseTitleUnion(ctx, bq, filters)
+	page, err := s.d.BrowseTitleUnion(ctx, bq, filters, pluginRanks...)
 	if err != nil {
 		return core.Page{}, true, err
 	}
-	if !s.indexedPageHolds(ctx, v, page.Items, q, availableInSQL) {
-		ok, err := s.rootTitlePageHolds(ctx, v, q, page.Items, filters, exclusions)
+	nativeItems := page.Items
+	if len(pluginRanks) > 0 {
+		nativeItems = nil
+		var keys []core.RatingKey
+		for _, item := range page.Items {
+			if item.Key.IsPluginKey() {
+				keys = append(keys, item.Key)
+			} else {
+				nativeItems = append(nativeItems, item)
+			}
+		}
+		if len(keys) > 0 {
+			views, err := s.d.PluginLibraries.ItemsMany(core.WithNoContainerExpand(ctx), keys)
+			if err != nil {
+				return core.Page{}, true, err
+			}
+			for n, item := range page.Items {
+				if item.Key.IsPluginKey() {
+					view, ok := views[item.Key]
+					if !ok {
+						return core.Page{}, false, nil
+					}
+					view.Title.LastViewedSortAt = item.LastViewedSortAt
+					page.Items[n] = view.Title
+				}
+			}
+		}
+	}
+	if !s.indexedPageHolds(ctx, v, nativeItems, q, availableInSQL) {
+		ok, err := s.rootTitlePageHolds(ctx, v, q, nativeItems, filters, exclusions)
 		if err != nil || !ok {
 			return core.Page{}, ok, err
 		}

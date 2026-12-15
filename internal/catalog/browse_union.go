@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -11,12 +12,13 @@ import (
 // filters. Each filter carries its own source, rules and viewer policy. Using
 // those as predicates on catalog_titles (key is its primary key) means both
 // COUNT and LIMIT see each title exactly once, even when libraries overlap.
-func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filters []core.Filter) (core.Page, error) {
+func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filters []core.Filter, pluginRanks ...core.TitleBrowseRank) (core.Page, error) {
 	page := core.Page{Items: []core.Title{}, TotalExact: true}
-	if len(filters) == 0 {
+	if len(filters) > 0 {
+		c.ensureBrowseCredits(ctx, filters[0]) // Credits are common to every library filter.
+	} else if len(pluginRanks) == 0 {
 		return page, nil
 	}
-	c.ensureBrowseCredits(ctx, filters[0]) // Credits are common to every library filter.
 	cfg, now := c.config(), c.now()
 	predicates := make([]string, 0, len(filters))
 	var args []any
@@ -35,6 +37,13 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 
 	const from = " FROM catalog_titles t"
 	where := " WHERE (" + strings.Join(predicates, " OR ") + ")"
+	if len(pluginRanks) > 0 {
+		var catalogueRank core.TitleBrowseRank
+		if len(predicates) > 0 {
+			catalogueRank = c.catalogueTitleRank(q, from+where, args)
+		}
+		return c.browseCombinedTitleRanks(ctx, q, catalogueRank, pluginRanks)
+	}
 	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+from+where, args...).Scan(&page.Total); err != nil {
 		return core.Page{}, err
 	}
@@ -99,5 +108,114 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		page.Items = items
 	}
 	c.kickBrowseMovieYears(ctx, items)
+	return page, nil
+}
+
+// catalogueTitleRank projects the same sort values as the standalone page.
+// Only the selected keys are hydrated after the combined OFFSET/LIMIT.
+func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []any) core.TitleBrowseRank {
+	value := browseSortColumn("t", "", q.Sort)
+	switch q.Sort {
+	case core.SortAdded:
+		value = c.airAddedProjection()
+		args = append(airAddedArgs(c.now()), args...)
+	case core.SortPlayed, core.SortLastViewed:
+		value = "(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND w.last_viewed_at>0)"
+		args = append([]any{q.SortViewerID}, args...)
+	case core.SortReleased, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration:
+		value = "NULLIF(" + value + ",0)"
+	case core.SortEpisodeSequence:
+		value = "t.key"
+	}
+	return core.TitleBrowseRank{
+		SQL:  "SELECT t.key AS rating_key, " + value + " AS sort_value, t.sort_title" + scope,
+		Args: args,
+	}
+}
+
+func (c *Catalog) browseCombinedTitleRanks(ctx context.Context, q core.BrowseQuery, catalogue core.TitleBrowseRank, plugins []core.TitleBrowseRank) (core.Page, error) {
+	parts := make([]string, 0, len(plugins)+1)
+	var args []any
+	if catalogue.SQL != "" {
+		parts = append(parts, catalogue.SQL)
+		args = append(args, catalogue.Args...)
+	}
+	for _, rank := range plugins {
+		parts = append(parts, rank.SQL)
+		args = append(args, rank.Args...)
+	}
+	ranks := strings.Join(parts, " UNION ALL ")
+	from := " FROM (" + ranks + ") ranked"
+	count := "COUNT(*)"
+	if len(plugins) > 1 {
+		// A plugin title can also occur in one or more collection libraries.
+		count = "COUNT(DISTINCT rating_key)"
+		from = " FROM (SELECT rating_key, MIN(sort_value) AS sort_value, MIN(sort_title) AS sort_title FROM (" +
+			ranks + ") candidates GROUP BY rating_key) ranked"
+	}
+	page := core.Page{Items: []core.Title{}, TotalExact: true}
+	if err := c.db.QueryRowContext(ctx, "SELECT "+count+" FROM ("+ranks+") counted", args...).Scan(&page.Total); err != nil {
+		return core.Page{}, err
+	}
+	if q.Offset >= page.Total {
+		return page, nil
+	}
+	direction, keyOrder := " ASC", ", rating_key ASC"
+	if q.Desc && q.Sort != core.SortEpisodeSequence {
+		direction = " DESC"
+	}
+	if q.Sort == core.SortReleased && !q.Desc {
+		keyOrder = ", rating_key DESC"
+	}
+	viewed := "0"
+	if q.SortLastViewed {
+		viewed = "sort_value"
+		keyOrder = ", sort_title ASC" + keyOrder
+	}
+	rows, err := c.db.QueryContext(ctx, "SELECT rating_key, "+viewed+from+" ORDER BY sort_value"+direction+
+		" NULLS LAST"+keyOrder+" LIMIT ? OFFSET ?", append(args, q.Limit, q.Offset)...)
+	if err != nil {
+		return core.Page{}, err
+	}
+	defer rows.Close()
+	var nativeKeys []core.RatingKey
+	for rows.Next() {
+		var item core.Title
+		var lastViewed sql.NullInt64
+		if err := rows.Scan(&item.Key, &lastViewed); err != nil {
+			return core.Page{}, err
+		}
+		item.LastViewedSortAt = lastViewed.Int64
+		page.Items = append(page.Items, item)
+		if !item.Key.IsPluginKey() {
+			nativeKeys = append(nativeKeys, item.Key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return core.Page{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return core.Page{}, err
+	}
+	titles, err := c.titlesInKeyOrder(ctx, nativeKeys)
+	if err != nil {
+		return core.Page{}, err
+	}
+	if q.Sort == core.SortAdded {
+		if err := c.applyAirAddedTimes(ctx, titles, c.now()); err != nil {
+			return core.Page{}, err
+		}
+	}
+	c.kickBrowseMovieYears(ctx, titles)
+	native := make(map[core.RatingKey]core.Title, len(titles))
+	for _, title := range titles {
+		native[title.Key] = title
+	}
+	for i, item := range page.Items {
+		if title, ok := native[item.Key]; ok {
+			title.LastViewedSortAt = item.LastViewedSortAt
+			page.Items[i] = title
+		}
+	}
 	return page, nil
 }

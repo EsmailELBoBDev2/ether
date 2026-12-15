@@ -83,7 +83,7 @@ func (b *Broker) emitAdmissionDenied(v *core.Viewer, key core.RatingKey, titleNa
 }
 
 func (b *Broker) reportPlaybackFailure(ctx context.Context, stage string, req frontend.PlanRequest, title *core.Title, err error, requested time.Time) {
-	if b.deps.DomainEvents == nil || req.Intent.Estimate || req.Intent.Queued || errors.Is(err, frontend.ErrSessionBusy) || !events.ReportablePlaybackFailure(ctx, req.Caps, err) {
+	if errors.Is(ctx.Err(), context.Canceled) || b.deps.DomainEvents == nil || req.Intent.Estimate || req.Intent.Queued || errors.Is(err, frontend.ErrSessionBusy) || !events.ReportablePlaybackFailure(ctx, req.Caps, err) {
 		return
 	}
 	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {

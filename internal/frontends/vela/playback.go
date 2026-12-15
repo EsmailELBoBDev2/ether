@@ -420,6 +420,12 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		}
 		return
 	}
+	if clientCaps.GuidePreview && r.Context().Err() != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		_ = i.host.Sessions.Stop(cleanupCtx, i.access(r, v), s.ID)
+		return
+	}
 	openedAt := time.Now()
 	support.BindSession(r, s.ID)
 	if b.ChannelID != "" && s.Media != nil && !s.Media.Estimated {

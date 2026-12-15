@@ -560,11 +560,13 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	if err != nil {
 		return nil, err
 	}
-	attached := false
+	attached, keepWarm := false, false
 	defer func() {
 		if !attached {
 			lease.close()
-			s.broadcasts.discardCold(lease.broadcast)
+			if !keepWarm || ctx.Err() != nil {
+				s.broadcasts.discardCold(lease.broadcast)
+			}
 		}
 	}()
 	deferOpening := c.Kind == "virtual" && initialTune && caps.DeferLivePlaylist && !core.LiveHandover(ctx) && !lease.joined && !browserRelayStartup(caps)
@@ -572,6 +574,13 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		if err := s.awaitBroadcastStart(startCtx, ss, lease, c, caps); err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return nil, ctx.Err()
+			}
+			if c.Kind == "virtual" && initialTune && caps.GuidePreview && errors.Is(err, errBroadcastFirstMediaPending) && !lease.joined {
+				// Let the guide show its pending state while the existing
+				// broadcast keeps preparing. Its normal idle deadline
+				// releases the output if the viewer leaves instead.
+				keepWarm = true
+				return nil, core.ErrPrepareSlow
 			}
 			if c.Kind == "virtual" && errors.Is(err, core.ErrNotAvailable) {
 				err = &TuneError{Code: "programme_could_not_start", Stage: "broadcast_start", cause: err}

@@ -326,6 +326,7 @@ type Broker struct {
 	shutdownTimeout      time.Duration
 	mu                   sync.Mutex
 	plans                map[string]brokerPlan
+	openingGuidePreviews map[string]*openingGuidePreview
 	sessions             map[string]*brokerSession
 	multiviewGroups      map[string]*multiviewGroup
 	nonGroupEpoch        map[string]uint64
@@ -1600,6 +1601,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	gateKey := ownerGateKey(v.ID, p.request.Caps.ClientID)
 	if p.live && p.request.Multiview != nil && p.request.Multiview.GroupID != "" {
 		gateKey = tileGateKey(v.ID, p.request.Caps.ClientID, p.request.Multiview.GroupID, p.request.Multiview.Tile)
+	}
+	if p.live && p.request.Caps.GuidePreview && p.request.Caps.ClientID != "" {
+		var done func()
+		ctx, done = b.beginGuidePreview(ctx, gateKey)
+		defer done()
 	}
 	gateCtx, cancelGate := context.WithTimeout(ctx, 10*time.Second)
 	unlock, err := b.gates.Acquire(gateCtx, gateKey)

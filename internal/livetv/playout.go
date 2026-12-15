@@ -93,6 +93,7 @@ type session struct {
 	copyFirst           bool                // effective tune policy, fixed across failover
 	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
 
+	clientMediaCancelled  bool      // a media request disconnected before delivery
 	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
 
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
@@ -455,7 +456,7 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	if owned != nil {
 		relayFailure = owned.tl.relayFailure()
 	}
-	if ready && !delivered && clientStopped && ss.caps.GuidePreview {
+	if ready && !delivered && archive == nil && (clientStopped || ss.clientMediaCancelled) {
 		s.observePreviewCancellation(&snap)
 	} else if ready && relayFailure != nil {
 		s.sessionLog(ss).Warn("live relay recovery timed out", relayFailure.LogAttrs()...)
@@ -511,10 +512,13 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		if cancelled {
 			resultErr = context.Canceled
 			log.Debug("live tune cancelled", attrs...)
+		} else if errors.Is(resultErr, core.ErrPrepareSlow) || errors.Is(resultErr, core.ErrPreparing) {
+			log.Debug("live tune is still preparing", attrs...)
+			return
 		} else {
 			log.Info("live tune failed", append(attrs, Diagnose("tune", resultErr).LogAttrs()...)...)
 		}
-		if !admitted || u == nil || tunedCh.ID == "" || (cancelled && !caps.GuidePreview) ||
+		if !admitted || u == nil || tunedCh.ID == "" ||
 			(!cancelled && tunedSess != nil && errors.Is(resultErr, core.ErrNotFound) && tunedSess.isClosed()) {
 			return
 		}
@@ -1723,7 +1727,7 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	w.Header().Set("Content-Length", strconv.Itoa(len(seg.data)))
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	armWriteDeadline(w)
-	observed := s.observeMedia(w, ss)
+	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	observed.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {

@@ -218,6 +218,7 @@ func (s *Service) sessionLog(ss *session) *slog.Logger {
 // first successful media response separately from a request or a ready encoder.
 // Repeated failures are bounded to one warning per session per five seconds.
 type mediaObservation struct {
+	requestCtx context.Context
 	http.ResponseWriter
 	s           *Service
 	ss          *session
@@ -287,6 +288,12 @@ func (w *mediaObservation) Flush() {
 func (s *Service) observeMedia(w http.ResponseWriter, ss *session) *mediaObservation {
 	return &mediaObservation{ResponseWriter: w, s: s, ss: ss, started: time.Now()}
 }
+func (s *Service) observeRequestedMedia(w http.ResponseWriter, r *http.Request, ss *session) *mediaObservation {
+	observation := s.observeMedia(w, ss)
+	observation.requestCtx = r.Context()
+	return observation
+}
+
 func (s *Service) observeContinuousMedia(w http.ResponseWriter, ss *session) *mediaObservation {
 	return &mediaObservation{ResponseWriter: w, s: s, ss: ss, started: time.Now(), continuous: true}
 }
@@ -301,7 +308,10 @@ func (w *mediaObservation) done() {
 		ss.bytesServed += int64(rem)
 		w.credited = w.bytes
 	}
-	first := success && !ss.firstMediaDelivered
+	first := success && !ss.closed && !ss.firstMediaDelivered
+	if !success && w.requestCtx != nil && errors.Is(w.requestCtx.Err(), context.Canceled) {
+		ss.clientMediaCancelled = true
+	}
 	if first {
 		obsNow := w.s.clockNow()
 		ss.firstMediaDelivered = true

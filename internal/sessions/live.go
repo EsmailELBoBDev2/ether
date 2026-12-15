@@ -98,6 +98,34 @@ type DirectLiveBackend interface {
 	TuneDirect(context.Context, *core.Viewer, *frontend.DirectLiveTarget, core.ClientCaps, string) (string, *core.MediaInfo, error)
 }
 
+type openingGuidePreview struct {
+	cancel context.CancelFunc
+}
+
+// Cancel an obsolete preview before waiting for the current one to release
+// the owner gate. Other playback keeps the usual serialized handover.
+func (b *Broker) beginGuidePreview(ctx context.Context, key string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	preview := &openingGuidePreview{cancel: cancel}
+	b.mu.Lock()
+	if b.openingGuidePreviews == nil {
+		b.openingGuidePreviews = make(map[string]*openingGuidePreview)
+	}
+	if old := b.openingGuidePreviews[key]; old != nil {
+		old.cancel()
+	}
+	b.openingGuidePreviews[key] = preview
+	b.mu.Unlock()
+	return ctx, func() {
+		b.mu.Lock()
+		if b.openingGuidePreviews[key] == preview {
+			delete(b.openingGuidePreviews, key)
+		}
+		b.mu.Unlock()
+		cancel()
+	}
+}
+
 func liveAttemptTitle(req frontend.PlanRequest) *core.Title {
 	if req.DirectLive != nil {
 		return &core.Title{Title: req.DirectLive.Title}
@@ -236,6 +264,12 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 			b.recordAdmissionAttempt(ctx, viewer, liveAttemptTitle(p.request), p.request.Caps, started, err)
 			return frontend.Session{}, capacityError(err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.deps.Live.Stop(cleanupCtx, viewer, liveID)
+		return frontend.Session{}, err
 	}
 	id, err := sessionID(req.Protocol)
 	if err != nil {

@@ -117,6 +117,7 @@ var liveTVWorkErrors = map[string]error{
 	"forbidden":             core.ErrUnauthorized,
 	"missing":               core.ErrNotFound,
 	"cancelled":             context.Canceled,
+	"preparation_pending":   core.ErrPrepareSlow,
 	"stream_limit":          core.ErrStreamLimit,
 	"video_transcoding_off": core.ErrVideoTranscodingDisabled,
 	"pin-setup":             core.ErrLivePINSetup,
@@ -159,8 +160,8 @@ func liveTVFailure(err error) *liveTVWorkFailure {
 			return &liveTVWorkFailure{Code: code}
 		}
 	}
-	if code, _, message := frontend.PlaybackSourceProblem(err); code == frontend.PlaybackCapacityCode && message != "" {
-		return &liveTVWorkFailure{Code: code, Retry: 5 * time.Second}
+	if frontend.VideoEncoderCapacityMessage(err) != "" {
+		return &liveTVWorkFailure{Code: frontend.PlaybackCapacityCode, Retry: 5 * time.Second}
 	}
 	var archive *frontend.CatchUpError
 	if errors.As(err, &archive) {

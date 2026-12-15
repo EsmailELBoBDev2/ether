@@ -302,6 +302,29 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 			t.Fatalf("removed title %s still has %d projected keyword members", title.Key, got)
 		}
 	}
+	// Re-import existing titles with changed facts while a source scope
+	// still references them. The projection must discard the old genres.
+	refreshed := slices.Clone(titles[36:])
+	for i := range refreshed {
+		refreshed[i].Studios = []string{"Summit Channel"}
+		refreshed[i].Keywords = []string{"Underwater", "Reef"}
+		refreshed[i].Genres = []string{"Documentary"}
+		refreshed[i].Rating = 8
+		refreshed[i].ContentRating = "TV-PG"
+	}
+	if err := c.UpsertDetailedTitles(ctx, refreshed); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(savedGenres, "source:fixture"); got != 0 {
+		t.Fatalf("re-import left %d old genre memberships", got)
+	}
+	const updated = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='documentary' AND studio='summit channel'"
+	if got := count(updated, "source:fixture"); got != 4 {
+		t.Fatalf("re-import projected %d updated source memberships, want 4", got)
+	}
+	if got := count(links+" AND score=8", "source:fixture"); got != 4 {
+		t.Fatalf("re-import projected %d updated scores, want 4", got)
+	}
 	replace(nil, true)
 	if got := count(links, "source:fixture"); got != 0 {
 		t.Fatalf("empty replacement left %d links", got)

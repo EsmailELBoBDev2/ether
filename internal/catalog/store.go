@@ -1174,7 +1174,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	var changed []bool
 	var txOpts *sql.TxOptions
 	const networkBatchMin = 4
-	tryFreshNetworkBatch := anyShows && len(items) >= networkBatchMin
+	tryNetworkBatch := anyShows && len(items) >= networkBatchMin
 	for _, item := range items {
 		if item.committed != nil {
 			visible = make(map[int64]bool, len(items))
@@ -1208,10 +1208,18 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		batchNetwork := !postgres && tryFreshNetworkBatch && len(fresh) == len(items)
+		batchNetwork := tryNetworkBatch && (!postgres || len(fresh) == 0)
+		var batchKeys []int64
 		if batchNetwork {
-			err = networkindex.BeginFreshSQLiteTitles(ctx, tx)
-			if err != nil {
+			seen := make(map[int64]bool, len(items))
+			for _, t := range titles {
+				key := int64(t.Key)
+				if !seen[key] {
+					seen[key] = true
+					batchKeys = append(batchKeys, key)
+				}
+			}
+			if err := networkindex.BeginTitleBatch(ctx, tx, dialect, batchKeys, len(fresh) == len(batchKeys)); err != nil {
 				return err
 			}
 		}
@@ -1262,7 +1270,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			return err
 		}
 		if batchNetwork {
-			if err := networkindex.FinishFreshSQLiteTitles(ctx, tx, fresh); err != nil {
+			if err := networkindex.FinishTitleBatch(ctx, tx, dialect, batchKeys); err != nil {
 				return err
 			}
 		}

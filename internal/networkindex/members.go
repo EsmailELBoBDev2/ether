@@ -10,7 +10,10 @@ const memberIgnore = " ON CONFLICT(key,scope,studio) DO NOTHING;"
 // The complete catalogue is the union of nonmanual and manual-all. Keeping
 // one copy of a title in that partition also removes its duplicate facet rows.
 func memberRows(key, studio string) string {
-	from := studioJoin
+	return memberRowsFrom(studioJoin, key, studio)
+}
+
+func memberRowsFrom(from, key, studio string) string {
 	if studio == "" {
 		studio = "s.studio"
 	} else {
@@ -45,8 +48,8 @@ func sqliteMemberTriggers() string {
 			row + ".scope," + row + ".studio," + row + ".eligible," + row + ".rating_rank," + delta + ")" +
 			" ON CONFLICT(scope,studio,eligible,rating_rank) DO UPDATE SET titles=network_index_counts.titles+excluded.titles;"
 	}
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_insert AFTER INSERT ON network_index_members BEGIN " + countChange("NEW", "1") + sqliteMarkPresence + "; END;")
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_delete AFTER DELETE ON network_index_members BEGIN " + countChange("OLD", "-1") +
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_insert AFTER INSERT ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " + countChange("NEW", "1") + sqliteMarkPresence + "; END;")
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_delete AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " + countChange("OLD", "-1") +
 		"DELETE FROM network_index_counts WHERE scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank AND titles=0; " + sqliteMarkPresence + "; END;")
 	for _, change := range []struct {
 		table, watched, changed, add, remove string
@@ -56,10 +59,14 @@ func sqliteMemberTriggers() string {
 		{"network_index_links", "key,scope", "OLD.key IS NOT NEW.key OR OLD.scope IS NOT NEW.scope", addLink(), removeLink},
 	} {
 		prefix := "a_network_" + change.table
-		out.WriteString("CREATE TRIGGER IF NOT EXISTS " + prefix + "_insert AFTER INSERT ON " + change.table + " BEGIN " + change.add + " END;")
-		out.WriteString("CREATE TRIGGER IF NOT EXISTS " + prefix + "_delete AFTER DELETE ON " + change.table + " BEGIN " + change.remove + " END;")
+		batch := titleBatchSQLite
+		if change.table == "network_index_links" {
+			batch = membershipBatchActive
+		}
+		out.WriteString("CREATE TRIGGER IF NOT EXISTS " + prefix + "_insert AFTER INSERT ON " + change.table + " WHEN NOT " + batch + " BEGIN " + change.add + " END;")
+		out.WriteString("CREATE TRIGGER IF NOT EXISTS " + prefix + "_delete AFTER DELETE ON " + change.table + " WHEN NOT " + batch + " BEGIN " + change.remove + " END;")
 		out.WriteString("CREATE TRIGGER IF NOT EXISTS " + prefix + "_update AFTER UPDATE OF " + change.watched + " ON " + change.table +
-			" WHEN " + change.changed + " BEGIN " + change.remove + change.add + " END;")
+			" WHEN NOT " + batch + " AND (" + change.changed + ")" + " BEGIN " + change.remove + change.add + " END;")
 	}
 	const titleChanged = "OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.adult IS NOT NEW.adult OR " +
 		"OLD.browsable IS NOT NEW.browsable OR OLD.content_rating_rank IS NOT NEW.content_rating_rank OR " +
@@ -67,12 +74,12 @@ func sqliteMemberTriggers() string {
 		"OLD.release_known IS NOT NEW.release_known"
 	add := projection + memberRows("NEW.key", "") + ";"
 	const remove = "DELETE FROM network_index_members WHERE key=OLD.key;"
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_insert AFTER INSERT ON catalog_titles WHEN NEW.type='show' AND" +
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_insert AFTER INSERT ON catalog_titles WHEN NOT " + titleBatchSQLite + " AND NEW.type='show' AND" +
 		" EXISTS (SELECT 1 FROM catalog_studios WHERE key=NEW.key LIMIT 1) BEGIN " + add + " END;")
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN " + remove + " END;")
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_delete AFTER DELETE ON catalog_titles WHEN NOT " + titleBatchSQLite + " AND OLD.type='show' BEGIN " + remove + " END;")
 	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_update AFTER UPDATE OF " + titleColumns + " ON catalog_titles WHEN " +
-		"(OLD.type='show' OR NEW.type='show') AND (" + titleChanged + ") BEGIN " + remove + add + " END;")
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_member_dates_rank AFTER UPDATE OF released_ts,popularity,rating ON catalog_titles WHEN NEW.type='show' AND NOT (" +
+		"NOT " + titleBatchSQLite + " AND (OLD.type='show' OR NEW.type='show') AND (" + titleChanged + ") BEGIN " + remove + add + " END;")
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_member_dates_rank AFTER UPDATE OF released_ts,popularity,rating ON catalog_titles WHEN NOT " + titleBatchSQLite + " AND NEW.type='show' AND NOT (" +
 		titleChanged + ") AND (OLD.released_ts IS NOT NEW.released_ts OR OLD.popularity IS NOT NEW.popularity OR OLD.rating IS NOT NEW.rating)" +
 		" BEGIN UPDATE network_index_members SET released_ts=NEW.released_ts,popularity=NEW.popularity,score=NEW.rating WHERE key=NEW.key; END;")
 	return out.String()

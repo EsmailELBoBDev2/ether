@@ -78,9 +78,9 @@ func ruleFactTriggers(d store.Dialect) string {
 	row("network_rule_fact_watch_insert", "INSERT", "network_index_rule_fields", "", addField+watchChanged)
 	row("network_rule_fact_watch_delete", "DELETE", "network_index_rule_fields", "", clearField+watchChanged)
 	if d == store.SQLite {
-		row("network_rule_fact_member_insert", "INSERT", "network_index_members", watched,
+		row("network_rule_fact_member_insert", "INSERT", "network_index_members", "NOT "+membershipBatchActive+" AND "+watched,
 			insertRuleFacts(ruleFacts, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank) m", "1=1"))
-		row("network_rule_fact_member_delete", "DELETE", "network_index_members", watched, clearMember)
+		row("network_rule_fact_member_delete", "DELETE", "network_index_members", "NOT "+membershipBatchActive+" AND "+watched, clearMember)
 	} else {
 		add := "IF " + watched + " THEN " + insertRuleFacts(ruleFacts, "changed m", "1=1") + " END IF;"
 		del := "IF " + watched + " THEN DELETE FROM network_index_rule_facts f USING changed m" +
@@ -99,6 +99,11 @@ func ruleFactTriggers(d store.Dialect) string {
 	for _, fact := range ruleFacts {
 		name := "network_rule_fact_" + fact.field
 		when := "EXISTS (SELECT 1 FROM network_index_rule_fields WHERE field='" + fact.field + "')"
+		if d == store.SQLite {
+			when = "NOT " + titleBatchSQLite + " AND " + when
+		} else {
+			when = "NOT (" + titleBatchPG + ") AND " + when
+		}
 		clear := func(key string) string {
 			return "DELETE FROM network_index_rule_facts WHERE field='" + fact.field + "' AND key=" + key + ";" + changed
 		}

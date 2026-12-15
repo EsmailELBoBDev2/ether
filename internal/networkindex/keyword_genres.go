@@ -42,11 +42,11 @@ func sqliteKeywordGenreTriggers() string {
 		" WHERE genre=LOWER(OLD.genre) AND titles=0 AND (keyword,scope,studio,eligible,rating_rank) IN" +
 		" (SELECT " + keywordDims + " FROM network_index_keyword_members WHERE key=OLD.key);"
 	return "CREATE TRIGGER IF NOT EXISTS network_keyword_genre_insert AFTER INSERT ON catalog_genres WHEN " +
-		"NOT " + freshSQLiteProjection + " AND " + hasSavedKeywords + " AND " + watched("NEW") + " BEGIN " + add + " END;" +
+		"NOT " + titleBatchSQLite + " AND " + hasSavedKeywords + " AND " + watched("NEW") + " BEGIN " + add + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_genre_delete AFTER DELETE ON catalog_genres WHEN " +
-		"NOT " + freshSQLiteProjection + " AND " + hasSavedKeywords + " AND " + watched("OLD") + " BEGIN " + remove + " END;" +
+		"NOT " + titleBatchSQLite + " AND " + hasSavedKeywords + " AND " + watched("OLD") + " BEGIN " + remove + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_genre_update AFTER UPDATE OF key,genre ON catalog_genres" +
-		" WHEN NOT " + freshSQLiteProjection + " AND (OLD.key<>NEW.key OR LOWER(OLD.genre)<>LOWER(NEW.genre)) AND " + hasSavedKeywords +
+		" WHEN NOT " + titleBatchSQLite + " AND (OLD.key<>NEW.key OR LOWER(OLD.genre)<>LOWER(NEW.genre)) AND " + hasSavedKeywords +
 		" AND (" + watched("OLD") + " OR " + watched("NEW") + ") BEGIN " + remove + add + " END;"
 }
 
@@ -78,7 +78,7 @@ func postgresKeywordGenreTriggers() string {
 		cleanup := "DELETE FROM " + keywordGenreTable + " v USING (" + changes +
 			") e JOIN network_index_keyword_members m ON m.key=e.key WHERE v.titles=0 AND v.genre=e.genre" +
 			" AND v.keyword=m.keyword AND v.scope=m.scope AND v.studio=m.studio AND v.eligible=m.eligible AND v.rating_rank=m.rating_rank;"
-		body := "IF " + hasSavedKeywords + " THEN " + upsert + cleanup + " END IF;"
+		body := pgSkipTitleBatch + "IF " + hasSavedKeywords + " THEN " + upsert + cleanup + " END IF;"
 		name := "network_keyword_genre_" + strings.ToLower(event.name)
 		sql += "CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
 			body + " RETURN NULL; END $$;" +

@@ -44,16 +44,16 @@ func sqliteFacetTriggers() string {
 	addSQLite := facetGenreAdded(fold) + sqliteBumpChangedPresence
 	delSQLite := facetGenreRemoved(fold) + sqliteBumpChangedPresence
 	const updateYear = "UPDATE network_index_facets SET year=NEW.year WHERE key=NEW.key;"
-	return "CREATE TRIGGER IF NOT EXISTS network_facet_member_add AFTER INSERT ON network_index_members BEGIN " +
+	return "CREATE TRIGGER IF NOT EXISTS network_facet_member_add AFTER INSERT ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " +
 		facetMembers("(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.rating_rank AS rating_rank) m", "LOWER") + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_facet_member_remove AFTER DELETE ON network_index_members BEGIN " +
+		"CREATE TRIGGER IF NOT EXISTS network_facet_member_remove AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " +
 		"DELETE FROM network_index_facets WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio; END;" +
-		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_add AFTER INSERT ON catalog_genres BEGIN " + addSQLite + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_remove AFTER DELETE ON catalog_genres BEGIN " + delSQLite + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_add AFTER INSERT ON catalog_genres WHEN NOT " + titleBatchSQLite + " BEGIN " + addSQLite + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_remove AFTER DELETE ON catalog_genres WHEN NOT " + titleBatchSQLite + " BEGIN " + delSQLite + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
-		"WHEN OLD.key IS NOT NEW.key OR OLD.genre IS NOT NEW.genre BEGIN " + delSQLite + addSQLite + " END;" +
+		"WHEN NOT " + titleBatchSQLite + " AND (OLD.key IS NOT NEW.key OR OLD.genre IS NOT NEW.genre) BEGIN " + delSQLite + addSQLite + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_facet_year AFTER UPDATE OF year ON catalog_titles " +
-		"WHEN NEW.type='show' AND OLD.year IS NOT NEW.year BEGIN " + updateYear + " END;"
+		"WHEN NOT " + titleBatchSQLite + " AND NEW.type='show' AND OLD.year IS NOT NEW.year BEGIN " + updateYear + " END;"
 }
 
 func postgresFacetTriggers() string {
@@ -67,7 +67,7 @@ func postgresFacetTriggers() string {
 		"CREATE OR REPLACE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members REFERENCING OLD TABLE AS changed " +
 		"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_remove();" +
 		"CREATE FUNCTION network_facet_genre() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-		"IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; " +
+		pgSkipTitleBatch + "IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; " +
 		"IF FOUND THEN " + facetGenreRemoved("LOWER") + pgBumpChangedPresence + " END IF; END IF;" +
 		"IF TG_OP<>'DELETE' THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key AND type='show' FOR NO KEY UPDATE; " +
 		"IF FOUND THEN " + facetGenreAdded("LOWER") + pgBumpChangedPresence + " END IF; END IF;" +
@@ -77,7 +77,7 @@ func postgresFacetTriggers() string {
 		"CREATE OR REPLACE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
 		"FOR EACH ROW WHEN (OLD.key IS DISTINCT FROM NEW.key OR OLD.genre IS DISTINCT FROM NEW.genre) EXECUTE FUNCTION network_facet_genre();" +
 		"CREATE FUNCTION network_facet_year() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-		updateYear + " RETURN NULL; END $$;" +
+		pgSkipTitleBatch + updateYear + " RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles " +
 		"FOR EACH ROW WHEN (NEW.type='show' AND OLD.year IS DISTINCT FROM NEW.year) EXECUTE FUNCTION network_facet_year();"
 }

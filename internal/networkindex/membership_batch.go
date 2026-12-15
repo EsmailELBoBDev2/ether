@@ -17,12 +17,18 @@ CREATE TABLE network_index_saved_pending (
 ) WITHOUT ROWID;`
 
 const membershipBatchActive = "EXISTS (SELECT 1 FROM network_index_membership_bulk)"
-const freshSQLiteProjection = "EXISTS (SELECT 1 FROM network_index_membership_bulk WHERE fresh=1)"
+const titleBatchSQLite = "EXISTS (SELECT 1 FROM network_index_membership_bulk WHERE fresh=1)"
 const savedPending = "network_index_saved_pending"
 const savedMemberColumns = keywordDims + ",score,released_ts,key"
 
-// BatchCatalogueMembershipChanges applies disjoint additions and removals in
-// the caller's SQLite write transaction. The caller rolls back on error.
+const titleBatchPG = "current_setting('ether.network_title_batch',true) IS NOT DISTINCT FROM 'on'"
+const pgSkipTitleBatch = "IF " + titleBatchPG + " THEN RETURN NULL; END IF;"
+const sqliteKeys = "WITH keys AS MATERIALIZED (SELECT q.value AS key FROM json_each(?) q) "
+const pgKeys = "WITH keys AS MATERIALIZED (SELECT CAST(q.value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON)) q(value)) "
+const keyedStudios = " FROM keys q JOIN catalog_titles t ON t.key=q.key JOIN catalog_studios s ON s.key=t.key"
+const rowsByKeys = "(SELECT m.* FROM keys q CROSS JOIN network_index_members m WHERE m.key=q.key) m"
+
+// BatchCatalogueMembershipChanges handles an already-computed indexed diff.
 func BatchCatalogueMembershipChanges(ctx context.Context, tx *sql.Tx, scope string, added, removed []int64, apply func() error) error {
 	if err := BeginSQLitePresenceBatch(ctx, tx); err != nil {
 		return err
@@ -30,46 +36,169 @@ func BatchCatalogueMembershipChanges(ctx context.Context, tx *sql.Tx, scope stri
 	if _, err := tx.ExecContext(ctx, "INSERT INTO network_index_membership_bulk VALUES(1,0)"); err != nil {
 		return err
 	}
+	if err := removeSQLiteProjection(ctx, tx, scope, removed); err != nil {
+		return err
+	}
+	if err := execSQLiteKeys(ctx, tx, removed, "DELETE FROM network_index_links WHERE key IN (SELECT q.key FROM keys q) AND scope=?", scope); err != nil {
+		return err
+	}
 	if err := apply(); err != nil {
 		return err
 	}
-	if len(removed) > 0 {
-		payload, err := json.Marshal(removed)
-		if err != nil {
-			return err
-		}
-		const removedColumns = "v.keyword,v.scope,v.studio,v.eligible,v.rating_rank,v.score,v.released_ts,v.key"
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+savedPending+" SELECT "+removedColumns+",-1"+
-			" FROM json_each(?) q CROSS JOIN network_index_keyword_members v WHERE v.key=q.value AND v.scope=?", string(payload), scope); err != nil {
-			return err
-		}
-	}
-	if err := stageSQLiteSavedKeywords(ctx, tx, scope, added); err != nil {
+	if err := execSQLiteKeys(ctx, tx, added, "INSERT INTO network_index_links(key,scope) SELECT q.key,? FROM keys q", scope); err != nil {
 		return err
 	}
-	if err := flushSQLiteSavedKeywords(ctx, tx, len(removed) > 0); err != nil {
+	if err := execSQLiteKeys(ctx, tx, added, projection+"SELECT DISTINCT ?,LOWER(s.studio),"+memberData+
+		keyedStudios+" WHERE "+networkTitle+" AND s.studio<>''", scope); err != nil {
+		return err
+	}
+	if err := addSQLiteProjection(ctx, tx, scope, added); err != nil {
+		return err
+	}
+	if err := endSQLiteProjection(ctx, tx); err != nil {
 		return err
 	}
 	return EndSQLitePresenceBatch(ctx, tx)
 }
 
-// BeginFreshSQLiteTitles suppresses keyword maintenance while the write
-// transaction creates titles. Before their primary rows exist they have no links.
-func BeginFreshSQLiteTitles(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO network_index_membership_bulk VALUES(1,1)")
+// BeginTitleBatch removes the old projection before changing the source
+// facets, so saved keyword/genre deltas use the old genres.
+func BeginTitleBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, keys []int64, fresh bool) error {
+	if dialect == store.Postgres {
+		payload, err := json.Marshal(keys)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, pgKeys+"SELECT t.key FROM catalog_titles t JOIN keys q ON q.key=t.key ORDER BY t.key FOR NO KEY UPDATE OF t", string(payload)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, pgKeys+"DELETE FROM network_index_members m USING keys q WHERE m.key=q.key", string(payload)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "SELECT set_config('ether.network_title_batch','on',true)")
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO network_index_membership_bulk VALUES(1,1)"); err != nil {
+		return err
+	}
+	if fresh {
+		return nil
+	}
+	return removeSQLiteProjection(ctx, tx, "", keys)
+}
+
+func FinishTitleBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, keys []int64) error {
+	insert := projection + memberRowsFrom(keyedStudios, "", "") + ";"
+	if dialect == store.Postgres {
+		payload, err := json.Marshal(keys)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('ether.network_title_batch','off',true),network_presence_changed()"); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, pgKeys+insert, string(payload))
+		return err
+	}
+	if err := execSQLiteKeys(ctx, tx, keys, insert); err != nil {
+		return err
+	}
+	if err := addSQLiteProjection(ctx, tx, "", keys); err != nil {
+		return err
+	}
+	return endSQLiteProjection(ctx, tx)
+}
+
+func execSQLiteKeys(ctx context.Context, tx *sql.Tx, keys []int64, query string, args ...any) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	payload, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, sqliteKeys+query, append([]any{string(payload)}, args...)...)
 	return err
 }
 
-// FinishFreshSQLiteTitles projects the watched terms after their source
-// facets have been written, then restores immediate maintenance.
-func FinishFreshSQLiteTitles(ctx context.Context, tx *sql.Tx, keys []int64) error {
-	if err := stageSQLiteSavedKeywords(ctx, tx, "", keys); err != nil {
+func sqliteProjectionScope(scope string) (string, []any) {
+	if scope != "" {
+		return " AND m.scope=?", []any{scope}
+	}
+	return "", nil
+}
+
+func removeSQLiteProjection(ctx context.Context, tx *sql.Tx, scope string, keys []int64) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	restrict, args := sqliteProjectionScope(scope)
+	const oldColumns = "m.keyword,m.scope,m.studio,m.eligible,m.rating_rank,m.score,m.released_ts,m.key"
+	if err := execSQLiteKeys(ctx, tx, keys, "INSERT INTO "+savedPending+" SELECT "+oldColumns+
+		",-1 FROM keys q CROSS JOIN network_index_keyword_members m WHERE m.key=q.key"+restrict, args...); err != nil {
 		return err
 	}
-	if err := flushSQLiteSavedKeywords(ctx, tx, false); err != nil {
+	if err := flushSQLiteSavedKeywords(ctx, tx, true); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, sqliteMarkPresence)
+	if err := updateSQLiteCounts(ctx, tx, scope, keys, "-COUNT(*)"); err != nil {
+		return err
+	}
+	for _, table := range []string{"network_index_facets", "network_index_rule_facts", "network_index_members"} {
+		if err := execSQLiteKeys(ctx, tx, keys, "DELETE FROM "+table+" AS m WHERE m.key IN (SELECT q.key FROM keys q)"+restrict, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func updateSQLiteCounts(ctx context.Context, tx *sql.Tx, scope string, keys []int64, delta string) error {
+	restrict, args := sqliteProjectionScope(scope)
+	const dims = "scope,studio,eligible,rating_rank"
+	const fields = "m.scope,m.studio,m.eligible,m.rating_rank"
+	from := " FROM keys q CROSS JOIN network_index_members m WHERE m.key=q.key" + restrict
+	if err := execSQLiteKeys(ctx, tx, keys, "INSERT INTO network_index_counts("+dims+",titles) SELECT "+fields+","+delta+
+		from+" GROUP BY "+fields+" ON CONFLICT("+dims+") DO UPDATE SET titles=network_index_counts.titles+excluded.titles", args...); err != nil {
+		return err
+	}
+	if delta != "COUNT(*)" {
+		return execSQLiteKeys(ctx, tx, keys, "DELETE FROM network_index_counts WHERE titles=0 AND ("+dims+
+			") IN (SELECT "+fields+from+")", args...)
+	}
+	return nil
+}
+
+func addSQLiteProjection(ctx context.Context, tx *sql.Tx, scope string, keys []int64) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	restrict, args := sqliteProjectionScope(scope)
+	if err := updateSQLiteCounts(ctx, tx, scope, keys, "COUNT(*)"); err != nil {
+		return err
+	}
+	// Scope membership has two facet arms and six fact arms. Bind the
+	// scope once in a CTE shared by all of them.
+	members := rowsByKeys
+	if restrict != "" {
+		members = "(SELECT m.* FROM keys q CROSS JOIN network_index_members m WHERE m.key=q.key AND m.scope=(SELECT s.scope FROM batch_scope s)) m"
+	}
+	for _, query := range []string{facetMembers(members, "LOWER"), insertRuleFacts(ruleFacts, members, "1=1")} {
+		if restrict != "" {
+			// The keys CTE is already present in execSQLiteKeys.
+			query = ", batch_scope(scope) AS (VALUES (?)) " + query
+		}
+		if err := execSQLiteKeys(ctx, tx, keys, query, args...); err != nil {
+			return err
+		}
+	}
+	if err := stageSQLiteSavedKeywords(ctx, tx, scope, keys); err != nil {
+		return err
+	}
+	return flushSQLiteSavedKeywords(ctx, tx, false)
+}
+
+func endSQLiteProjection(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM network_index_membership_bulk; "+sqliteMarkPresence+";")
 	return err
 }
 
@@ -115,7 +244,7 @@ func flushSQLiteSavedKeywords(ctx context.Context, tx *sql.Tx, removing bool) er
 			keywordDims + " FROM " + pending + " WHERE delta=-1);"
 	}
 	statements += insertKeywordMembers + "SELECT " + memberColumns + " FROM " + pending + " WHERE delta=1;" +
-		"DELETE FROM " + pending + "; DELETE FROM network_index_membership_bulk;"
+		"DELETE FROM " + pending + ";"
 	_, err := tx.ExecContext(ctx, statements)
 	return err
 }

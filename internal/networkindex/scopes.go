@@ -25,10 +25,14 @@ func RegisterScope(component, table, scopePrefix, scopeColumn, predicate, watch 
 		" AND NOT EXISTS(SELECT 1 FROM " + table + " m WHERE m.key=OLD.key AND m." + scopeColumn +
 		"=OLD." + scopeColumn + " AND " + active("m") + ");"
 	trigger := "a_network_scope_" + component
+	sqliteWhen := ""
+	if component == "libraries" {
+		sqliteWhen = " WHEN NOT EXISTS (SELECT 1 FROM network_index_membership_bulk WHERE fresh=0)"
+	}
 	store.Register(name, 1, backfill+
-		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_insert AFTER INSERT ON "+table+" BEGIN "+upsert+" END;"+
-		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_delete AFTER DELETE ON "+table+" BEGIN "+remove+" END;"+
-		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_update AFTER UPDATE OF "+watch+" ON "+table+" BEGIN "+remove+upsert+" END;")
+		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_insert AFTER INSERT ON "+table+sqliteWhen+" BEGIN "+upsert+" END;"+
+		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_delete AFTER DELETE ON "+table+sqliteWhen+" BEGIN "+remove+" END;"+
+		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_update AFTER UPDATE OF "+watch+" ON "+table+sqliteWhen+" BEGIN "+remove+upsert+" END;")
 	pgUpsert := "INSERT INTO network_index_links(key,scope) SELECT DISTINCT c.key," + scope("c") +
 		" FROM changed c WHERE " + active("c") + " ON CONFLICT(key,scope) DO NOTHING;"
 	pgRemove := "DELETE FROM network_index_links l USING changed c WHERE l.key=c.key AND l.scope=" + scope("c") +

@@ -11,7 +11,7 @@ func postgresMemberTriggers() string {
 		for _, col := range strings.Split(columns, ",") {
 			changed = append(changed, "OLD."+col+" IS DISTINCT FROM NEW."+col)
 		}
-		return "CREATE FUNCTION " + function + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		return "CREATE FUNCTION " + function + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " + pgSkipTitleBatch +
 			"IF TG_OP<>'INSERT' THEN " + keyLookup + "OLD.key FOR NO KEY UPDATE; " + remove + " END IF;" +
 			"IF TG_OP<>'DELETE' THEN " + keyLookup + "NEW.key FOR NO KEY UPDATE; " + insert + " END IF;" +
 			"RETURN NULL; END $$;" +
@@ -37,7 +37,7 @@ func postgresMemberTriggers() string {
 			" FROM changed) d WHERE n.scope=d.scope AND n.studio=d.studio AND n.eligible=d.eligible AND n.rating_rank=d.rating_rank AND n.titles=0;") +
 		deltaTriggers("catalog_studios", "key,studio", removeStudio(), projection+memberRows("NEW.key", "NEW.studio")+memberIgnore) +
 		postgresLinkMemberTriggers() +
-		"CREATE FUNCTION network_rank_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE network_index_members" +
+		"CREATE FUNCTION network_rank_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " + pgSkipTitleBatch + "UPDATE network_index_members" +
 		" SET popularity=NEW.popularity,score=NEW.rating WHERE key=NEW.key; RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER network_rank_update AFTER UPDATE OF popularity,rating ON catalog_titles FOR EACH ROW" +
 		" WHEN (NEW.type='show' AND (OLD.popularity IS DISTINCT FROM NEW.popularity OR OLD.rating IS DISTINCT FROM NEW.rating)) EXECUTE FUNCTION network_rank_update();" +
@@ -47,13 +47,13 @@ func postgresMemberTriggers() string {
 		"IF EXISTS(SELECT 1 FROM catalog_studios WHERE key=target AND studio<>'' LIMIT 1) THEN " +
 		projection + memberRows("target", "") + "; END IF; END $$;" +
 		"CREATE FUNCTION network_refresh_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-		"IF TG_OP='DELETE' THEN PERFORM network_refresh_key(OLD.key); ELSE PERFORM network_refresh_key(NEW.key); END IF; RETURN NULL; END $$;" +
+		pgSkipTitleBatch + "IF TG_OP='DELETE' THEN PERFORM network_refresh_key(OLD.key); ELSE PERFORM network_refresh_key(NEW.key); END IF; RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER a_network_catalog_titles_insert AFTER INSERT ON catalog_titles FOR EACH ROW WHEN (NEW.type='show')" +
 		" EXECUTE FUNCTION network_refresh_trigger();" +
 		"CREATE OR REPLACE TRIGGER a_network_catalog_titles_delete AFTER DELETE ON catalog_titles FOR EACH ROW WHEN (OLD.type='show')" +
 		" EXECUTE FUNCTION network_refresh_trigger();" +
 		"CREATE FUNCTION network_refresh_changed_show() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-		"IF OLD.key=NEW.key AND OLD.type=NEW.type AND OLD.adult=NEW.adult AND OLD.browsable=NEW.browsable " +
+		pgSkipTitleBatch + "IF OLD.key=NEW.key AND OLD.type=NEW.type AND OLD.adult=NEW.adult AND OLD.browsable=NEW.browsable " +
 		"AND OLD.content_rating_rank=NEW.content_rating_rank AND OLD.manual_type=NEW.manual_type AND OLD.manual_library=NEW.manual_library " +
 		"AND OLD.release_known=NEW.release_known THEN " +
 		"UPDATE network_index_members SET released_ts=NEW.released_ts WHERE key=NEW.key; " +

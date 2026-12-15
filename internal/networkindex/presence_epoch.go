@@ -80,7 +80,7 @@ func init() {
 }
 
 func sqliteKeywordPresenceTriggers() string {
-	const active = " WHEN NOT " + freshSQLiteProjection
+	const active = " WHEN NOT " + titleBatchSQLite
 	const body = " BEGIN " + sqliteMarkPresence + "; END;"
 	return "CREATE TRIGGER IF NOT EXISTS network_keyword_presence_insert AFTER INSERT ON catalog_keywords" + active + body +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_presence_delete AFTER DELETE ON catalog_keywords" + active + body +

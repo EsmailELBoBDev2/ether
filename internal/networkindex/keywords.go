@@ -86,10 +86,10 @@ func sqliteKeywordTriggers() string {
 	add, remove := addTitleKeyword(store.SQLite), removeTitleKeyword(store.SQLite)
 	return "CREATE TRIGGER IF NOT EXISTS network_keyword_watch_insert AFTER INSERT ON network_index_keywords BEGIN " + backfillKeyword(store.SQLite) + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_watch_delete AFTER DELETE ON network_index_keywords BEGIN " + clearKeyword + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN NOT " + freshSQLiteProjection + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "NEW.keyword") + " BEGIN " + add + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN NOT " + freshSQLiteProjection + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "OLD.keyword") + " BEGIN " + remove + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN NOT " + titleBatchSQLite + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "NEW.keyword") + " BEGIN " + add + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN NOT " + titleBatchSQLite + " AND " + hasSavedKeywords + " AND " + watchedKeyword(store.SQLite, "OLD.keyword") + " BEGIN " + remove + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_update AFTER UPDATE OF key,keyword ON catalog_keywords " +
-		"WHEN NOT " + freshSQLiteProjection + " AND (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) AND " + hasSavedKeywords + " BEGIN " + remove + add + " END;" +
+		"WHEN NOT " + titleBatchSQLite + " AND (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) AND " + hasSavedKeywords + " BEGIN " + remove + add + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_insert AFTER INSERT ON network_index_members WHEN NOT " + membershipBatchActive + " AND " + hasSavedKeywords + " BEGIN " +
 		addMemberKeywords(store.SQLite, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.score AS score,NEW.released_ts AS released_ts) m") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " AND " + hasSavedKeywords + " BEGIN " + clearTitleKeywords + " END;" +
@@ -130,10 +130,10 @@ func postgresKeywordTriggers() string {
 	}
 	return row("network_keyword_watch_insert", "INSERT", "network_index_keywords", backfillKeyword(store.Postgres)) +
 		row("network_keyword_watch_delete", "DELETE", "network_index_keywords", clearKeyword) +
-		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
-		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
+		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", pgSkipTitleBatch+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
+		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", pgSkipTitleBatch+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
 		row("network_keyword_title_update", "UPDATE OF key,keyword", "catalog_keywords",
-			"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
+			pgSkipTitleBatch+"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
 				" OR "+watchedKeyword(store.Postgres, "NEW.keyword")+") THEN RETURN NULL; END IF;"+
 				"PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+
 				removeTitleKeyword(store.Postgres)+addTitleKeyword(store.Postgres)) +

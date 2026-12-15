@@ -1176,8 +1176,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	// Join that exact input's bounded index task before committing an MKV
 	// copy timeline, even when the admission snapshot preceded its result.
 	var keyframeIndexWait time.Duration
+	waitedForMKVIndex := false
 	if input, ok := req.InputLease.(core.IndexedEncoderInput); ok && d.Container == ContainerMatroska &&
 		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && len(req.Info.Keyframes) == 0 {
+		waitedForMKVIndex = true
 		indexCtx, cancel := context.WithTimeout(ctx, inputKeyframeWait)
 		waitStarted := time.Now()
 		req.Info.Keyframes = input.AwaitInputKeyframes(indexCtx, req.InputURL)
@@ -1697,16 +1699,17 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			waitForRampIndex := indexInput != nil && d.Container == ContainerMPEGTS && adapt.FastStart
 			if replayProbe.packetOffset == offset && len(replayProbe.packets.peakPoints) > 0 {
 				sample = replayProbe.packets
-			} else if !shortenOpening && copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
+			} else if copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
 				(waitForRampIndex || !(d.Container == ContainerMPEGTS && adapt.FastStart)) {
 				// A high-bitrate source cannot deliver the packet budget
 				// within the sample's bound; the probe would time out with
-				// the same empty sample. Nothing here needs a partial one:
-				// no TS ramp handover and no shortened opening.
+				// the same empty sample, so it cannot shorten the opening
+				// either. Skip the doomed ffprobe scan and check whether
+				// the background container index already landed.
 				m.log.Debug("copy packet sample skipped: budget exceeds what its bound can read", "session", req.SessionID)
 				replayProbe.packetOffset, replayProbe.packets = offset, copyPacketSample{}
 				if indexInput != nil {
-					if waitForRampIndex {
+					if waitForRampIndex && !waitedForMKVIndex {
 						// The background index reads the small Cues table
 						// without competing for the opening media bytes. It
 						// can make the encoded opening available even when
@@ -1751,6 +1754,14 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		rampBoundary := d.Container == ContainerMPEGTS && adapt.FastStart && hasSampledRampBoundary(points, offset, nominal)
 		sampledRamp := offset > 0 && rampBoundary
 		oldOpeningCount := len(opening)
+		if !shortenOpening && fromIndex && req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
+			d.AndroidMatroskaHLS && d.Container == ContainerMatroska && d.VideoCopy &&
+			req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
+			offset == 0 && plan.span > 0 && !req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS {
+			openingCount = req.IndexedCopyOpening
+			opened.skipped = ""
+			shortenOpening = true
+		}
 		if shortenOpening {
 			opening = shortCopyOpening(points, opening, segDur, openingCount)
 		}

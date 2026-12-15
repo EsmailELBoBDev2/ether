@@ -265,6 +265,7 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	observedAudioEffects core.AudioEffects       // guarded by mu
 	audioShaping         *core.AudioShapingState // guarded by mu
 	trials               *debrid.PlayTrials
 	rawTicket            bool // accounting for a raw ticket response that owns its own reader
@@ -708,35 +709,36 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	}
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
-		PreparedOnly:         s.preparedOnly,
-		IndependentRead:      s.ident.staticRead || s.ident.discNavigation,
-		OriginalRevision:     s.originalRevision,
-		ID:                   s.id,
-		UserID:               s.ident.userID,
-		ClientID:             s.ident.clientID,
-		PlaybackGroup:        s.playbackGroup,
-		Key:                  s.ident.key,
-		StartedAt:            s.startedAt,
-		TitleName:            s.titleName,
-		Username:             s.user.Username,
-		Client:               caps,
-		Decision:             s.decision,
-		DeliveryDecision:     s.deliveryDecision,
-		DecisionReason:       s.decisionReason,
-		DecisionVideoCopy:    s.decisionVideoCopy,
-		DecisionAudioCopy:    s.decisionAudioCopy,
 		ObservedAudioEffects: s.observedAudioEffects,
-		AudioShaping:         s.audioShaping,
-		AudioEffects:         s.deliveryDecision.AppliedAudioEffects() | s.audioShaping.Effects(),
-		TranscodeNodeID:      s.transcodeNodeID,
-		BytesServed:          s.mediaBytes.Load(),
-		SpeedBps:             s.rate.rate(now),
-		LastActive:           s.lastActive,
-		ViewerState:          s.viewerState,
-		Failovers:            s.failovers,
-		DownFailovers:        s.downFailovers,
-		RequiresRemux:        s.requiresRemux,
-		DirectRestartAt:      s.directRestartAt,
+
+		PreparedOnly:      s.preparedOnly,
+		IndependentRead:   s.ident.staticRead || s.ident.discNavigation,
+		OriginalRevision:  s.originalRevision,
+		ID:                s.id,
+		UserID:            s.ident.userID,
+		ClientID:          s.ident.clientID,
+		PlaybackGroup:     s.playbackGroup,
+		Key:               s.ident.key,
+		StartedAt:         s.startedAt,
+		TitleName:         s.titleName,
+		Username:          s.user.Username,
+		Client:            caps,
+		Decision:          s.decision,
+		DeliveryDecision:  s.deliveryDecision,
+		DecisionReason:    s.decisionReason,
+		DecisionVideoCopy: s.decisionVideoCopy,
+		DecisionAudioCopy: s.decisionAudioCopy,
+		AudioShaping:      s.audioShaping,
+		AudioEffects:      s.deliveryDecision.AppliedAudioEffects() | s.audioShaping.Effects(),
+		TranscodeNodeID:   s.transcodeNodeID,
+		BytesServed:       s.mediaBytes.Load(),
+		SpeedBps:          s.rate.rate(now),
+		LastActive:        s.lastActive,
+		ViewerState:       s.viewerState,
+		Failovers:         s.failovers,
+		DownFailovers:     s.downFailovers,
+		RequiresRemux:     s.requiresRemux,
+		DirectRestartAt:   s.directRestartAt,
 	}
 	ps.RestartBitrateKbps = s.directRestartBitrate
 	if s.requiresRemux && s.cur != nil {

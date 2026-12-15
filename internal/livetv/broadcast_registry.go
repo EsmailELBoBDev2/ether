@@ -31,6 +31,7 @@ type broadcastLease struct {
 	mu                sync.Mutex
 	closed            bool
 	height            int
+	audioEffects      core.AudioEffects // fixed across rendition fallback
 	registry          *broadcastRegistry
 	broadcast         *broadcast
 	rendition         string
@@ -172,7 +173,7 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 	}
 	b.logger.Debug("broadcast viewer attached", "running", running, "rendition", id)
 	return &broadcastLease{
-		registry: r, broadcast: b, rendition: id, height: decision.MaxHeight,
+		registry: r, broadcast: b, rendition: id, height: decision.MaxHeight, audioEffects: decision.AppliedAudioEffects(),
 		attached: rendition, joined: running, reusedRendition: reused, discardWhenUnused: key.recoveryID != "",
 	}, nil
 }
@@ -200,7 +201,7 @@ func (l *broadcastLease) renditionOutput(allowFallback bool) (transcode.SegmentI
 	}
 	var fallback *broadcastRendition
 	for _, r := range b.renditions {
-		if l.height > 0 && r.height > l.height {
+		if r.audioEffects != l.audioEffects || (l.height > 0 && r.height > l.height) {
 			continue
 		}
 		if fallback == nil || r.height < fallback.height {

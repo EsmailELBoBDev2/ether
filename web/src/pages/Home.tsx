@@ -539,7 +539,7 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
         <StatusDot level={h.level} pulse={fix} />
         <Link
           to={h.href}
-          className="shrink-0 text-sm font-medium text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
+          className="min-w-0 text-sm font-medium text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
         >
           {h.label}
         </Link>
@@ -551,18 +551,9 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
             />
           ) : null}
         </span>
-        {fix ? (
-          <Link
-            to={h.href}
-            className="relative z-10 shrink-0 text-xs font-medium text-primary hover:underline"
-          >
-            {t("Fix")}
-          </Link>
-        ) : (
-          <span className={cn("shrink-0 text-xs font-medium", LEVEL_TONE[h.level])}>
-            {h.statusLabel ?? LEVEL_TEXT[h.level]}
-          </span>
-        )}
+        <span className={cn("shrink-0 text-xs font-medium", LEVEL_TONE[h.level])}>
+          {h.statusLabel ?? LEVEL_TEXT[h.level]}
+        </span>
       </span>
       {explain ? (
         <span className="block text-pretty pl-5 text-xs text-fg-muted [overflow-wrap:anywhere]">

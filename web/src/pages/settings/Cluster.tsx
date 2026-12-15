@@ -585,6 +585,7 @@ function ClusterOverviewBody() {
       tabs={
         <>
           <PageTabBar
+            overflow
             ariaLabel={t("Cluster")}
             active={tab}
             onSelect={(key) => setTab(key as typeof tab)}
@@ -645,19 +646,23 @@ function RollingUpdatesDrawer({ onClose }: { onClose: () => void }) {
       footer={<div ref={setFooter} className="w-full" />}
     >
       <SaveBarHost drawerFooter={{ target: footer, onClose }}>
-        <div className="space-y-6">
+        <div className="space-y-5">
           <ConfigSection
+            plain
             configKey="updates"
             endpoint="updates"
             groups={CLUSTER_UPDATES}
             label={t("Rolling updates")}
           />
-          <ConfigSection
-            configKey="database"
-            endpoint="database"
-            groups={CLUSTER_DATABASE_UPDATES}
-            label={t("Database migrations")}
-          />
+          <div className="border-t border-border pt-5">
+            <ConfigSection
+              plain
+              configKey="database"
+              endpoint="database"
+              groups={CLUSTER_DATABASE_UPDATES}
+              label={t("Database migrations")}
+            />
+          </div>
         </div>
       </SaveBarHost>
     </Drawer>
@@ -892,6 +897,7 @@ function FleetOverview({
     <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
       <KpiRow>
         <Kpi
+          wrap
           label={t("Nodes")}
           value={`${liveNodes.length} / ${nodes.length}`}
           tone={offlineCount > 0 ? "warning" : "primary"}
@@ -918,6 +924,7 @@ function FleetOverview({
           }
         />
         <Kpi
+          wrap
           label={t("Active streams")}
           value={!cached ? totalStreams.toLocaleString() : t("Unknown")}
           tone="info"
@@ -936,6 +943,7 @@ function FleetOverview({
           }
         />
         <Kpi
+          wrap
           label={t("Release")}
           value={latestVersion ? formatVersionLabel(latestVersion) : t("Unknown")}
           tone={skewed || s.upgrade?.schemaAhead ? "warning" : "success"}
@@ -968,6 +976,7 @@ function FleetOverview({
           }
         />
         <Kpi
+          wrap
           label={t("Cluster health")}
           value={
             attentionCount === 0
@@ -1264,7 +1273,7 @@ function Nodes({
         />
       </div>
 
-      <div className="min-w-0 max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
+      <div className="min-w-0 max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:min-w-0 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
         <PagedTable<ClusterNode>
           rows={filtered}
           onRowClick={setManage}
@@ -1304,10 +1313,10 @@ function Nodes({
               header: t("Node"),
               cell: (n) => (
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap sm:whitespace-nowrap">
                     <Link
                       to={nodeLink(n)}
-                      className="max-w-[180px] truncate font-medium text-fg hover:underline"
+                      className="max-sm:break-words sm:max-w-[180px] sm:truncate font-medium text-fg hover:underline"
                       title={nodeName(n)}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -1323,7 +1332,7 @@ function Nodes({
                   </div>
                   {n.caps?.egressIp ? (
                     <span
-                      className="block whitespace-nowrap font-mono text-xs text-fg-muted"
+                      className="block max-sm:break-all sm:whitespace-nowrap font-mono text-xs text-fg-muted"
                       title={t(
                         "The public address this computer uses for indexers, debrid and Usenet.",
                       )}
@@ -1339,9 +1348,11 @@ function Nodes({
               header: t("Role"),
               cell: (n) => (
                 <div className="min-w-0">
-                  <span className="block whitespace-nowrap text-sm">{nodeRoleLabel(n)}</span>
+                  <span className="block text-sm max-sm:whitespace-normal sm:whitespace-nowrap">
+                    {nodeRoleLabel(n)}
+                  </span>
                   {n.caps?.acceptRemoteTranscodes && n.caps.hardwareEncoderWorking ? (
-                    <Badge variant="outline" className="mt-1 whitespace-nowrap">
+                    <Badge variant="outline" className="mt-1 sm:whitespace-nowrap">
                       {t("Accepting transcodes")}
                     </Badge>
                   ) : null}
@@ -1363,7 +1374,7 @@ function Nodes({
               cell: (n) => {
                 const behind = isNodeBehind(status, n);
                 return (
-                  <div className="whitespace-nowrap tabular-nums">
+                  <div className="min-w-0 tabular-nums max-sm:whitespace-normal max-sm:break-words sm:whitespace-nowrap">
                     <span className={cn("block text-sm", behind && "font-medium text-warning")}>
                       {n.version ? formatVersionLabel(n.version) : t("Unknown")}
                     </span>
@@ -1383,7 +1394,7 @@ function Nodes({
                 const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
                 const cpuMem = diagFresh ? formatCpuMem(d) : null;
                 return (
-                  <div className="whitespace-nowrap tabular-nums">
+                  <div className="min-w-0 tabular-nums max-sm:whitespace-normal sm:whitespace-nowrap">
                     <span
                       className="block text-sm"
                       aria-label={t("{node} streams", { node: nodeName(n) })}
@@ -1423,13 +1434,13 @@ function Nodes({
                 return (
                   <div className="min-w-0">
                     <span
-                      className="block max-w-[200px] truncate whitespace-nowrap text-sm"
+                      className="block text-sm max-sm:whitespace-normal max-sm:break-words sm:max-w-[200px] sm:truncate sm:whitespace-nowrap"
                       title={gpuPrimary}
                     >
                       {gpuPrimary}
                     </span>
                     {subline ? (
-                      <span className="block whitespace-nowrap text-xs text-fg-muted tabular-nums">
+                      <span className="block text-xs text-fg-muted tabular-nums max-sm:whitespace-normal sm:whitespace-nowrap">
                         {subline}
                       </span>
                     ) : null}
@@ -1909,7 +1920,7 @@ function NodeDrawer({
             </Alert>
           ) : null}
           <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 text-sm">
-            <div>
+            <div className="min-w-0">
               <dt className="text-xs text-fg-muted">{t("Active streams")}</dt>
               <dd className="mt-0.5 tabular-nums">
                 {live && Number.isFinite(node.load) ? node.load.toLocaleString() : "—"}
@@ -1920,14 +1931,14 @@ function NodeDrawer({
                 ) : null}
               </dd>
             </div>
-            <div>
+            <div className="min-w-0">
               <dt className="text-xs text-fg-muted">{t("CPU & memory")}</dt>
-              <dd className="mt-0.5 tabular-nums">{cpuMem ?? "—"}</dd>
+              <dd className="mt-0.5 break-words tabular-nums">{cpuMem ?? "—"}</dd>
             </div>
-            <div>
+            <div className="min-w-0">
               <dt className="text-xs text-fg-muted">{t("GPU")}</dt>
               <dd className="mt-0.5">
-                <span className="block">{formatGpuPrimary(node)}</span>
+                <span className="block break-words">{formatGpuPrimary(node)}</span>
                 {(() => {
                   const slotText =
                     diagFresh && d?.transcodes !== undefined && d.transcodeCapacity !== undefined
@@ -1949,14 +1960,16 @@ function NodeDrawer({
                         : null;
                   const meta = [slotText, hwHealth].filter(Boolean).join(" · ");
                   return meta ? (
-                    <span className="block text-xs text-fg-muted tabular-nums">{meta}</span>
+                    <span className="block break-words text-xs text-fg-muted tabular-nums">
+                      {meta}
+                    </span>
                   ) : null;
                 })()}
               </dd>
             </div>
-            <div>
+            <div className="min-w-0">
               <dt className="text-xs text-fg-muted">{t("Version")}</dt>
-              <dd className="mt-0.5 tabular-nums">
+              <dd className="mt-0.5 break-words tabular-nums">
                 <span className={cn(behind && "font-medium text-warning")}>
                   {node.version ? formatVersionLabel(node.version) : t("Unknown")}
                 </span>
@@ -1972,7 +1985,7 @@ function NodeDrawer({
               </dd>
             </div>
             {d?.clock ? (
-              <div>
+              <div className="min-w-0">
                 <dt className="text-xs text-fg-muted">{t("Clock skew")}</dt>
                 <dd className="mt-0.5 tabular-nums">
                   {diagFresh && runtimeFresh(d.clock.sampledAt, now)
@@ -1982,13 +1995,13 @@ function NodeDrawer({
               </div>
             ) : null}
             {node.caps?.egressIp ? (
-              <div>
+              <div className="min-w-0">
                 <dt className="text-xs text-fg-muted">{t("Outbound IP")}</dt>
-                <dd className="mt-0.5 font-mono text-xs">{node.caps.egressIp}</dd>
+                <dd className="mt-0.5 break-all font-mono text-xs">{node.caps.egressIp}</dd>
               </div>
             ) : null}
             {d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined ? (
-              <div>
+              <div className="min-w-0">
                 <dt className="text-xs text-fg-muted">{t("Source connections")}</dt>
                 <dd className="mt-0.5 tabular-nums">
                   {diagFresh
@@ -1998,7 +2011,7 @@ function NodeDrawer({
               </div>
             ) : null}
             {rt ? (
-              <div>
+              <div className="min-w-0">
                 <dt className="text-xs text-fg-muted">{t("Accepting new work")}</dt>
                 <dd className="mt-0.5">{rt.acceptingNew ? t("Yes") : t("No")}</dd>
               </div>
@@ -2006,71 +2019,87 @@ function NodeDrawer({
           </dl>
         </div>
 
-        <div id="cluster-node-roles" className="scroll-mt-4">
-          <SettingsSection title={t("Role")}>
+        <section
+          id="cluster-node-roles"
+          className="scroll-mt-4 space-y-3 border-t border-border pt-5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+              {t("Role")}
+            </h3>
             {c?.observed.roleRestartPending ? (
-              <div className="px-4 pt-3">
-                <Badge variant="warning">{t("Restart required")}</Badge>
-              </div>
+              <Badge variant="warning">{t("Restart required")}</Badge>
             ) : null}
-            {status.deploymentManaged ? (
-              <SettingsRow
-                title={t("Configured role")}
-                description={t("Managed by deployment file")}
-                control={<Badge variant="outline">{nodeRoleLabel(node)}</Badge>}
-              />
-            ) : (
-              <div className="space-y-2 px-4 py-3">
-                <Field
-                  label={t("Node role")}
-                  htmlFor="cluster-node-role"
-                  hint={roleBlockedReason ?? undefined}
-                >
-                  <Select
-                    id="cluster-node-role"
-                    sheetTitle={t("Node role")}
-                    aria-label={t("Node role")}
-                    value={effectiveRole}
-                    disabled={
-                      !node.live ||
-                      busy ||
-                      pending ||
-                      roleEnvLocked ||
-                      (rolesCap != null && !rolesCap.supported)
-                    }
-                    onChange={(e) => setDraftRole(e.target.value as NodeRolePreset)}
-                  >
-                    <option value="full">{t("Full server")}</option>
-                    <option value="transcode">{t("Transcode only")}</option>
-                    <option value="delivery">{t("Delivery only")}</option>
-                    <option value="source">{t("Source only")}</option>
-                    <option value="server">{t("Server only")}</option>
-                  </Select>
-                </Field>
+          </div>
+          {status.deploymentManaged ? (
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-sm font-medium text-fg">{t("Configured role")}</p>
+                <p className="text-xs text-fg-muted">{t("Managed by deployment file")}</p>
               </div>
-            )}
-          </SettingsSection>
-        </div>
+              <Badge variant="outline" className="shrink-0">
+                {nodeRoleLabel(node)}
+              </Badge>
+            </div>
+          ) : (
+            <Field
+              label={t("Node role")}
+              htmlFor="cluster-node-role"
+              hint={roleBlockedReason ?? undefined}
+            >
+              <Select
+                id="cluster-node-role"
+                sheetTitle={t("Node role")}
+                aria-label={t("Node role")}
+                value={effectiveRole}
+                disabled={
+                  !node.live ||
+                  busy ||
+                  pending ||
+                  roleEnvLocked ||
+                  (rolesCap != null && !rolesCap.supported)
+                }
+                onChange={(e) => setDraftRole(e.target.value as NodeRolePreset)}
+              >
+                <option value="full">{t("Full server")}</option>
+                <option value="transcode">{t("Transcode only")}</option>
+                <option value="delivery">{t("Delivery only")}</option>
+                <option value="source">{t("Source only")}</option>
+                <option value="server">{t("Server only")}</option>
+              </Select>
+            </Field>
+          )}
+        </section>
 
-        <div id="cluster-node-settings" className="scroll-mt-4">
-          <SettingsSection title={t("Controls")}>
-            <SettingsRow
-              title={t("Pause new streams")}
-              description={drainDescription}
-              control={
-                <Switch
-                  aria-label={t("Pause new streams")}
-                  checked={isDraining}
-                  disabled={!can("draining")}
-                  onChange={(e) => void sendControlPatch({ draining: e.currentTarget.checked })}
-                />
-              }
-            />
-            {showAcceptSwitch ? (
-              <SettingsRow
-                title={t("Accept transcodes from other nodes")}
-                description={
-                  acceptEnvLocked
+        <section
+          id="cluster-node-settings"
+          className="scroll-mt-4 space-y-4 border-t border-border pt-5"
+        >
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+            {t("Controls")}
+          </h3>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-fg">{t("Pause new streams")}</p>
+              <p className="text-xs text-fg-muted">{drainDescription}</p>
+            </div>
+            <div className="shrink-0 pt-0.5">
+              <Switch
+                aria-label={t("Pause new streams")}
+                checked={isDraining}
+                disabled={!can("draining")}
+                onChange={(e) => void sendControlPatch({ draining: e.currentTarget.checked })}
+              />
+            </div>
+          </div>
+          {showAcceptSwitch ? (
+            <div className="flex items-start justify-between gap-4 border-t border-border pt-4">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-sm font-medium text-fg">
+                  {t("Accept transcodes from other nodes")}
+                </p>
+                <p className="text-xs text-fg-muted">
+                  {acceptEnvLocked
                     ? t("Set by environment")
                     : loopbackBlocked
                       ? t(
@@ -2082,56 +2111,59 @@ function NodeDrawer({
                           ? t("Hardware encoder unavailable")
                           : t(
                               "Let other nodes send video conversions here when this node has room.",
-                            )
-                }
-                control={
-                  <Switch
-                    aria-label={t("Accept transcodes from other nodes")}
-                    checked={acceptingRemote}
-                    disabled={!can("acceptRemoteTranscodes") || acceptEnvLocked}
-                    onChange={(e) =>
-                      void sendControlPatch({
-                        acceptRemoteTranscodes: e.currentTarget.checked,
-                      })
-                    }
-                  />
-                }
-              />
-            ) : null}
-            <div className="space-y-4 px-4 py-3">
-              <Field
-                label={t("Share weight")}
-                htmlFor="cluster-weight"
-                hint={t("Share of provider connections, relative to other nodes.")}
-              >
-                <Input
-                  id="cluster-weight"
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={Number.isNaN(effectiveWeight) ? "" : effectiveWeight}
-                  disabled={!can("weight")}
-                  onChange={(e) => setDraftWeight(e.target.valueAsNumber)}
+                            )}
+                </p>
+              </div>
+              <div className="shrink-0 pt-0.5">
+                <Switch
+                  aria-label={t("Accept transcodes from other nodes")}
+                  checked={acceptingRemote}
+                  disabled={!can("acceptRemoteTranscodes") || acceptEnvLocked}
+                  onChange={(e) =>
+                    void sendControlPatch({
+                      acceptRemoteTranscodes: e.currentTarget.checked,
+                    })
+                  }
                 />
-              </Field>
-              <Field
-                label={t("Display name")}
-                htmlFor="cluster-node-name"
-                hint={nameEnvLocked ? t("Set by environment") : undefined}
-              >
-                <Input
-                  id="cluster-node-name"
-                  value={effectiveName}
-                  disabled={!can("name") || nameEnvLocked}
-                  onChange={(e) => setDraftName(e.target.value)}
-                />
-              </Field>
+              </div>
             </div>
-          </SettingsSection>
-        </div>
+          ) : null}
+          <div className="space-y-4 border-t border-border pt-4">
+            <Field
+              label={t("Share weight")}
+              htmlFor="cluster-weight"
+              hint={t("Share of provider connections, relative to other nodes.")}
+            >
+              <Input
+                id="cluster-weight"
+                type="number"
+                min={1}
+                max={100}
+                value={Number.isNaN(effectiveWeight) ? "" : effectiveWeight}
+                disabled={!can("weight")}
+                onChange={(e) => setDraftWeight(e.target.valueAsNumber)}
+              />
+            </Field>
+            <Field
+              label={t("Display name")}
+              htmlFor="cluster-node-name"
+              hint={nameEnvLocked ? t("Set by environment") : undefined}
+            >
+              <Input
+                id="cluster-node-name"
+                value={effectiveName}
+                disabled={!can("name") || nameEnvLocked}
+                onChange={(e) => setDraftName(e.target.value)}
+              />
+            </Field>
+          </div>
+        </section>
 
         {remoteEncodes.length > 0 ? (
-          <SettingsSection title={t("Transcodes for other nodes")}>
+          <section className="space-y-3 border-t border-border pt-5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+              {t("Transcodes for other nodes")}
+            </h3>
             <ul className="divide-y divide-border">
               {remoteEncodes.map((a) => {
                 const source = nodeNameById(status, a.sourceNodeId);
@@ -2142,10 +2174,10 @@ function NodeDrawer({
                 return (
                   <li
                     key={`${a.sessionId}-${a.generation}`}
-                    className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
+                    className="flex items-start justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0"
                   >
                     <div className="min-w-0">
-                      <p className="truncate font-medium text-fg">
+                      <p className="break-words font-medium text-fg">
                         {a.playback?.title || a.sessionId}
                       </p>
                       <p className="text-xs text-fg-muted">{sub}</p>
@@ -2159,7 +2191,7 @@ function NodeDrawer({
                 );
               })}
             </ul>
-          </SettingsSection>
+          </section>
         ) : null}
       </div>
     </Drawer>

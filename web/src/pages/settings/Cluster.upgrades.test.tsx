@@ -23,7 +23,13 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
     await screen.findByText("Active streams", {}, WAIT);
     expect(screen.getByText("Release")).toBeInTheDocument();
     expect(screen.getByText("Cluster health")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Needs attention" })).toBeInTheDocument();
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(attention).toBeInTheDocument();
+    expect(within(attention).queryByRole("link", { name: "Fix" })).toBeNull();
+    expect(within(attention).getByRole("link", { name: "garage" })).toHaveAttribute(
+      "href",
+      "/cluster?tab=nodes&node=n-garage&area=status",
+    );
 
     // Leader name links directly to the node drawer on the Nodes tab.
     const leaderLink = screen.getAllByRole("link", { name: "den" })[0]!;
@@ -59,6 +65,8 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
     renderApp("/cluster?tab=nodes", { cluster: true });
 
     const drawer = await openNodeDrawer("den");
+    // Drawers must use plain section headings with dividers, never bordered inset cards.
+    expect(drawer.querySelector(".rounded-xl.border")).toBeNull();
     const pauseSwitch = await within(drawer).findByRole(
       "switch",
       { name: "Pause new streams" },
@@ -188,10 +196,27 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
     expect(within(drawer).queryByRole("button", { name: "Unavailable" })).toBeNull();
   });
 
-  it("shows rolling update settings at the bottom of Maintenance › Updates when clustered", async () => {
+  it("shows rolling update settings by default in Essentials mode on Maintenance › Updates when clustered", async () => {
     renderApp("/maintenance/updates", { cluster: true });
 
-    await screen.findByText("Rolling updates", {}, WAIT);
+    await screen.findByText("Wait for playback to finish", {}, WAIT);
+    await screen.findByText("Wait for older nodes before migrating", {}, WAIT);
+    expect(screen.getByText("Rolling updates")).toBeInTheDocument();
     expect(screen.getByText("Database migrations")).toBeInTheDocument();
+  });
+
+  it("renders Rolling update settings drawer with plain headings and no inset bordered cards", async () => {
+    renderApp("/cluster?tab=nodes", { cluster: true });
+
+    const menu = await screen.findByRole("button", { name: "Cluster actions" }, WAIT);
+    fireEvent.click(menu);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rolling update settings" }, WAIT));
+
+    const drawer = await screen.findByRole("dialog", { name: "Rolling update settings" }, WAIT);
+    await within(drawer).findByText("Wait for playback to finish", {}, WAIT);
+    await within(drawer).findByText("Wait for older nodes before migrating", {}, WAIT);
+    expect(within(drawer).getByText("Rolling updates")).toBeInTheDocument();
+    expect(within(drawer).getByText("Database migrations")).toBeInTheDocument();
+    expect(drawer.querySelector(".rounded-xl.border")).toBeNull();
   });
 });

@@ -44,7 +44,7 @@ import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
 import { configFieldMessage, translateConfigMessage } from "../../lib/config-fields";
-import { formatBytes, formatNumber } from "../../lib/format";
+import { formatBytes, formatNumber, relativeTime } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import type { ReleaseInfo } from "../../lib/releases";
 import { REDACTED, type EtherConfig } from "../../lib/types";
@@ -131,6 +131,10 @@ type PreloadStatus = {
   failed: number;
   paused: boolean;
   viewers?: number;
+  lastSelectedAt?: string;
+  emptySelectionReason?: string;
+  deferredReason?: string;
+  failureSummary?: Record<string, number>;
   selection?: {
     key: number;
     title: string;
@@ -152,6 +156,54 @@ type PreloadStatus = {
     state?: string;
   }[];
 };
+
+function preloadWaitMessage(preload?: PreloadStatus) {
+  if (preload?.paused) return t("Preloading is paused");
+  switch (preload?.deferredReason) {
+    case "playback":
+      return t("Paused while someone is watching. The next check can run after playback stops.");
+    case "disk-reserve":
+      return t("Waiting for more free disk space");
+    case "disk-unknown":
+      return t("Could not check free disk space");
+    case "owner":
+      return t("Waiting for the server owner to sign in");
+    case "disabled":
+      return t("Preloading is turned off by the cache settings");
+    case "retry":
+      return t("Preloading will try again at the next check");
+    default:
+      return preload?.state === "disabled"
+        ? t("Preloading is turned off by the cache settings")
+        : "";
+  }
+}
+
+function emptyPreloadSelection(preload?: PreloadStatus) {
+  if (!preload?.lastSelectedAt) return t("Waiting for the first selection");
+  switch (preload.emptySelectionReason) {
+    case "no-viewers":
+      return t("No titles selected. There was no recent viewing activity to use.");
+    case "no-requested-titles":
+      return t(
+        "No titles selected. Only requested titles and titles already being watched can be chosen with these settings.",
+      );
+    default:
+      return t("No titles selected. No available titles matched your preload settings.");
+  }
+}
+
+function preloadFailureReasons(summary: PreloadStatus["failureSummary"]) {
+  return [
+    { count: summary?.unavailable, label: t("No matching source was available") },
+    { count: summary?.unplayable, label: t("The source contained no playable file") },
+    { count: summary?.service, label: t("Could not find or open a source") },
+    { count: summary?.read, label: t("Could not finish fetching the file") },
+    { count: summary?.storage, label: t("The file did not stay in the cache") },
+    { count: summary?.space, label: t("The source did not fit in the preload allocation") },
+  ];
+}
+
 export type CacheSnapshot = {
   files?: {
     libraryKey: string;
@@ -544,6 +596,11 @@ function CachePage() {
   const enabled = draft.mode !== "off",
     speculate = enabled && !draft.disableSpeculation,
     shelfEnabled = enabled && Boolean(draft.preloadEnabled);
+
+  const preloadWait = preloadWaitMessage(snap?.preload);
+  const preloadFailures = preloadFailureReasons(snap?.preload.failureSummary).filter(
+    (reason) => reason.count,
+  );
 
   return (
     <Workspace
@@ -1401,7 +1458,8 @@ function CachePage() {
                                     : t("Waiting for the next pass")}
                       </p>
                       <p className="mt-1 text-xs text-fg-muted">
-                        {snap?.preload.message ||
+                        {preloadWait ||
+                          snap?.preload.message ||
                           t("Enable movie and TV preloading to build a local shelf.")}
                       </p>
                       {snap?.preload.state === "filling" && (
@@ -1437,14 +1495,18 @@ function CachePage() {
                           : t("No bandwidth cap")}
                       </p>
                     </div>
-                    {(snap?.preload.failed ?? 0) > 0 && (
-                      <p className="text-xs text-fg-muted">
-                        {tn(
-                          snap?.preload.failed ?? 0,
-                          "{count} attempt skipped or interrupted this run. Unavailable or oversized titles do not stop the shelf.",
-                          "{count} attempts skipped or interrupted this run. Unavailable or oversized titles do not stop the shelf.",
-                        )}
-                      </p>
+                    {preloadFailures.length > 0 && (
+                      <div className="border-t border-border pt-3">
+                        <h3 className="text-sm font-medium">{t("Recent preload problems")}</h3>
+                        <ul className="mt-2 space-y-1 text-xs text-fg-muted">
+                          {preloadFailures.map(({ count, label }) => (
+                            <li key={label} className="flex justify-between gap-2">
+                              <span>{label}</span>
+                              <span>{formatNumber(count ?? 0)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                     {!!snap?.preload.items?.length && (
                       <div className="border-t border-border pt-3">
@@ -1482,13 +1544,19 @@ function CachePage() {
                       <h2 className="flex items-center gap-2 text-sm font-semibold">
                         <Sparkles size={16} className="text-primary" /> {t("Preload selection")}
                       </h2>
-                      <p className="mt-1 text-xs text-fg-muted">
-                        {tn(
-                          snap?.preload.viewers ?? 0,
-                          "Titles chosen for the local shelf from the last pass · {count} active viewer considered",
-                          "Titles chosen for the local shelf from the last pass · {count} active viewers considered",
-                        )}
-                      </p>
+                      {snap?.preload.lastSelectedAt && (
+                        <p className="mt-1 text-xs text-fg-muted">
+                          {tn(
+                            snap.preload.viewers ?? 0,
+                            "Selected {time} · {count} viewer considered",
+                            "Selected {time} · {count} viewers considered",
+                            { time: relativeTime(snap.preload.lastSelectedAt) },
+                          )}
+                        </p>
+                      )}
+                      {saved.preloadEnabled && preloadWait && (
+                        <p className="mt-1 text-xs text-fg-muted">{preloadWait}</p>
+                      )}
                     </div>
                   </div>
                   {snap?.preload.selection?.length ? (
@@ -1548,9 +1616,11 @@ function CachePage() {
                     </div>
                   ) : (
                     <p className="px-5 py-4 text-sm leading-relaxed text-fg-muted">
-                      {t(
-                        "Enable preloading and save to build your first selection. Movies blend discovery with household favourites; TV keeps a rolling window of episodes ready. Scores appear after the next selection pass.",
-                      )}
+                      {saved.preloadEnabled
+                        ? emptyPreloadSelection(snap?.preload)
+                        : t(
+                            "Enable preloading and save to build your first selection. Movies blend discovery with household favourites; TV keeps a rolling window of episodes ready. Scores appear after the next selection pass.",
+                          )}
                     </p>
                   )}
                 </section>

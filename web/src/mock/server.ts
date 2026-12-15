@@ -1190,7 +1190,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
     opts.viewerConnectionDemo,
   );
   const sites = createSitesMock();
-  const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
+  const preloadPreview = previewParams.get("preloadPreview");
+  const cacheMock = createCacheMock(
+    opts.cacheRestart,
+    (key) => byKey.get(String(key))?.title,
+    preloadPreview,
+  );
   const liveTV = createLiveTVMock(catalog, opts.liveTVEmpty);
   const onAir = createOnAirMock(liveTV, opts.onAirLayout);
   const calendar = createCalendarMock();
@@ -1408,6 +1413,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
     } as Bootstrap,
     config: {
       ...initialConfig,
+      ...(preloadPreview
+        ? {
+            cache: {
+              ...initialConfig.cache,
+              preloadEnabled: preloadPreview !== "disabled",
+              preloadBudgetBytes: 100 * 1024 ** 3,
+            },
+          }
+        : {}),
       ...(opts.envBuiltInAI
         ? {
             llm: {

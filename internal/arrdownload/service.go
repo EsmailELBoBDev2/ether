@@ -80,6 +80,8 @@ func (s *Service) jobLock(id string) *sync.Mutex {
 	return &s.jobs[maphash.String(jobHashSeed, id)%uint64(len(s.jobs))]
 }
 
+var errUsenetImportTimeout = errors.New("Ether ran out of time checking the download. Try again.")
+
 var errReleaseFolderExists = errors.New("Ether could not create the release folder")
 
 type Status struct {
@@ -269,6 +271,9 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 	root := filepath.Join(row.DownloadClient.CompletedPath, row.ID)
 	job, err := s.addLocked(ctx, c, g, root, job, prepared, prepareErr)
 	if err != nil {
+		if g.Protocol == core.ProtocolUsenet && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return job, errUsenetImportTimeout
+		}
 		return job, err
 	}
 	if job.Failure != "" && g.Protocol != core.ProtocolUsenet {
@@ -320,6 +325,15 @@ func (s *Service) addLocked(ctx context.Context, c Connection, g Grab, root stri
 		job.Files, err = videoFiles(job.Files)
 		if job.Name == "" && len(job.Files) == 1 {
 			job.Name = strings.TrimSuffix(path.Base(job.Files[0].Name), path.Ext(job.Files[0].Name))
+		}
+	}
+	if g.Protocol == core.ProtocolUsenet {
+		// Return an add error so Arr can retry without blocklisting a failed job.
+		if ctx.Err() != nil {
+			return job, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return job, err
 		}
 	}
 	job.Name = safeName(job.Name)

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -159,5 +161,42 @@ func TestArrDownloadUsesVaultForNZB(t *testing.T) {
 				t.Fatalf("resolve: %+v, %v", files, err)
 			}
 		})
+	}
+}
+
+func TestArrUsenetPackChecksFilesInParallel(t *testing.T) {
+	const count = 180
+	var xml strings.Builder
+	xml.WriteString("<nzb>")
+	files := make([]arrdownload.File, count)
+	for i := range files {
+		name := fmt.Sprintf("Show.S01E%03d.mkv", i)
+		fmt.Fprintf(&xml, `<file subject="%s"><segments><segment bytes="4096" number="1">%d@test</segment></segments></file>`, name, i)
+		files[i].Release = core.Release{ID: name, Target: &core.ReleaseTarget{FileIndex: &i}}
+	}
+	xml.WriteString("</nzb>")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var started atomic.Int32
+	var active atomic.Int32
+	firstBatch := make(chan struct{})
+	err := checkArrUsenetFiles(ctx, []byte(xml.String()), files, func(ctx context.Context, _ string, _ []byte) (bool, error) {
+		if n := active.Add(1); n > 4 {
+			t.Errorf("too many simultaneous file checks: %d", n)
+		}
+		defer active.Add(-1)
+		if started.Add(1) == 4 {
+			close(firstBatch)
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-firstBatch:
+			return true, nil
+		}
+	})
+	if err != nil || started.Load() != count {
+		t.Fatalf("checked %d of %d files: %v", started.Load(), count, err)
 	}
 }

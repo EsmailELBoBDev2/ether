@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -239,17 +241,47 @@ func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([
 			}
 		}
 	}
-	for _, f := range out {
-		selection, err := debrid.EpisodeNZB(rec.XML, f.Release.Target)
-		if err != nil {
-			return nil, errors.New("Ether could not select a video file from the NZB")
-		}
-		healthy, err := s.app.engine.CheckRelease(ctx, f.Release.ID, selection)
-		if err != nil || !healthy {
-			return nil, arrReadError{"The NZB is missing playable Usenet articles", err}
-		}
+	if err := checkArrUsenetFiles(ctx, rec.XML, out, s.app.engine.CheckRelease); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+func checkArrUsenetFiles(ctx context.Context, data []byte, files []arrdownload.File, check func(context.Context, string, []byte) (bool, error)) error {
+	// Each check already probes multiple articles. Bound the number of files
+	// in flight so large packs cannot flood the shared article pool.
+	checks, checkCtx := errgroup.WithContext(ctx)
+	checks.SetLimit(4)
+	for _, file := range files {
+		if checkCtx.Err() != nil {
+			break
+		}
+		checks.Go(func() error {
+			if err := checkCtx.Err(); err != nil {
+				return err
+			}
+			selection, err := debrid.EpisodeNZB(data, file.Release.Target)
+			if err != nil {
+				return errors.New("Ether could not select a video file from the NZB")
+			}
+			healthy, err := check(checkCtx, file.Release.ID, selection)
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				return err
+			case errors.Is(err, core.ErrArticleMissing), errors.Is(err, archive.ErrMissingVolume):
+				return arrReadError{"The NZB is missing playable Usenet articles", err}
+			case err != nil || !healthy:
+				return arrReadError{"Ether could not check a video file in the NZB", err}
+			default:
+				return nil
+			}
+		})
+	}
+	err := checks.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func (s arrDownloadSource) Pin(ctx context.Context, connection string, files []arrdownload.File) error {

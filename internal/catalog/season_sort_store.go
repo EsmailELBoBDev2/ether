@@ -70,7 +70,7 @@ DROP TRIGGER catalog_season_sort_delete;
 DROP TRIGGER catalog_season_sort_update;
 `+sqliteTriggers)
 	store.RegisterDialect(component, 3, store.Postgres, dropIndexes)
-	store.RegisterDialect(component, 1, store.Postgres, seasonSortBackfill("BIGINT", pgNow)+`
+	pgTriggers := `
 CREATE FUNCTION catalog_season_sort_change() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE old_show BIGINT; old_season INTEGER; new_show BIGINT; new_season INTEGER; season_key BIGINT;
 BEGIN
@@ -82,13 +82,28 @@ BEGIN
     ((show_key=old_show AND season=old_season) OR (show_key=new_show AND season=new_season))
     ORDER BY key FOR NO KEY UPDATE
  LOOP
-  UPDATE catalog_titles SET `+seasonSortValues(pgNow)+` WHERE key=season_key;
+  UPDATE catalog_titles SET ` + seasonSortValues(pgNow) + ` WHERE key=season_key;
  END LOOP;
  RETURN NULL;
 END $$;
-CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF `+cols+` ON catalog_titles
+CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF ` + cols + ` ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION catalog_season_sort_change();
-`)
+`
+	store.RegisterDialect(component, 1, store.Postgres, seasonSortBackfill("BIGINT", pgNow)+pgTriggers)
+	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
+		// catalog/93's table rewrite fills both columns when it runs in the
+		// same upgrade (pgRewriteSeeds); then only the indexes remain.
+		seeded, err := catalogTitleColumnExists(ctx, tx, "season_added_ts")
+		if err != nil {
+			return err
+		}
+		schema := seasonSortBackfill("BIGINT", pgNow)
+		if seeded {
+			schema = seasonSortIndexes
+		}
+		_, err = tx.ExecContext(ctx, schema+pgTriggers)
+		return err
+	})
 }
 
 func sqliteSeasonSortTriggers(values, cols, changed, bulkGuard string) string {
@@ -124,6 +139,14 @@ ALTER TABLE catalog_titles ADD COLUMN season_premiere_ts ` + integer + ` NOT NUL
 // Group the backfill once. On a new index without statistics a correlated
 // lookup can otherwise choose to read all episodes for every season.
 func seasonSortRebuild(asOf string) string {
+	return seasonSortDatesCTE(asOf) + `
+UPDATE catalog_titles SET season_added_ts=dates.added,season_premiere_ts=dates.premiere
+ FROM dates WHERE catalog_titles.key=dates.key AND (dates.added<>0 OR dates.premiere<>0);
+`
+}
+
+// seasonSortDatesCTE defines dates(key, added, premiere) for every season.
+func seasonSortDatesCTE(asOf string) string {
 	return `WITH aired AS (
  SELECT show_key,season,MAX(released_ts) AS latest,MIN(CASE WHEN adult=0 THEN released_ts END) AS earliest
  FROM catalog_titles WHERE type='episode' AND release_known=1 AND released_ts<=` + asOf + `
@@ -132,10 +155,7 @@ func seasonSortRebuild(asOf string) string {
  SELECT s.key, COALESCE(a.latest,CASE WHEN s.released_ts<=` + asOf + ` THEN s.released_ts END,0) AS added,
         COALESCE(CASE WHEN s.release_known=1 THEN s.released_ts END,a.earliest,0) AS premiere
  FROM catalog_titles s LEFT JOIN aired a ON a.show_key=s.show_key AND a.season=s.season WHERE s.type='season'
-)
-UPDATE catalog_titles SET season_added_ts=dates.added,season_premiere_ts=dates.premiere
- FROM dates WHERE catalog_titles.key=dates.key AND (dates.added<>0 OR dates.premiere<>0);
-`
+)`
 }
 
 // RebuildSeasonSort recomputes every season's indexed latest-aired and

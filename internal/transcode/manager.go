@@ -2047,6 +2047,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	m.mu.Unlock()
 	life.mu.Unlock()
 	s.startResumeWarm(ctx, req)
+	m.log.Info("hls start timing",
+		"session", id,
+		"container", d.Container,
+		"video_copy", d.VideoCopy,
+		"measured_mkv", measuredMKV,
+		"keyframes", len(req.Info.Keyframes),
+		"keyframe_wait_ms", keyframeIndexWait.Milliseconds(),
+		"damage_probe_ms", damageProbeTime.Milliseconds(),
+		"copy_origin_ms", copyOriginProbeTime.Milliseconds(),
+		"packet_sample_ms", packetSampleTime.Milliseconds(),
+		"total_ms", time.Since(setupStarted).Milliseconds(),
+	)
 	return s, nil
 }
 

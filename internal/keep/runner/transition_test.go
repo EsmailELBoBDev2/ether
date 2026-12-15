@@ -25,10 +25,16 @@ func TestTransitionSweep(t *testing.T) {
 	}
 	now := time.Unix(10000, 0)
 	events := []event{{action: claim}, {action: renew}, {action: cancel}, {action: recoverExpired}, {action: restart}}
+	finishEvent := func(v Verdict) event {
+		return event{action: finish, result: Result{Verdict: v, ResumeRelease: "choice", Attempts: []keep.Attempt{{ReleaseID: "old", Outcome: "again"}, {ReleaseID: "new", Outcome: "seen"}}}}
+	}
 	for _, v := range []Verdict{Matched, Retry, Downloading, Unreleased, AwaitingAdd, AccountUnreadable, Picked, Retry} {
-		events = append(events, event{action: finish, result: Result{Verdict: v, ResumeRelease: "choice", Attempts: []keep.Attempt{{ReleaseID: "old", Outcome: "again"}, {ReleaseID: "new", Outcome: "seen"}}}})
+		events = append(events, finishEvent(v))
 	}
 	events[len(events)-1].result.Err = core.ErrWaitingForSlot
+	empty := finishEvent(AwaitingAdd)
+	empty.result.ResumeRelease = ""
+	events = append(events, empty)
 	for _, status := range []keep.JobStatus{keep.JobQueued, keep.JobParked, keep.JobRunning, keep.JobDone, keep.JobFailed, keep.JobCancelled} {
 		leases, deadlines := []string{"-"}, []string{"-"}
 		switch status {
@@ -58,7 +64,7 @@ func TestTransitionSweep(t *testing.T) {
 
 func sweepRow(t *testing.T, key string, status keep.JobStatus, l, rev, due string, events []event, want []string, now time.Time) {
 	for _, outcome := range []keep.JobOutcome{keep.JobNone, keep.JobLooking, keep.JobLookingAnother, keep.JobDownloading, keep.JobWaiting, keep.JobWaitedTooLong, keep.JobExhausted, keep.JobUnreleased} {
-		j := keep.Job{ID: 1, KeepID: 2, TitleKey: core.MovieKey(1), Status: status, Outcome: outcome, Tried: 1, Attempts: []keep.Attempt{{ReleaseID: "old", Outcome: "seen"}}}
+		j := keep.Job{ID: 1, KeepID: 2, TitleKey: core.MovieKey(1), Status: status, Outcome: outcome, ResumeRelease: "previous", Tried: 1, Attempts: []keep.Attempt{{ReleaseID: "old", Outcome: "seen"}}}
 		if l != "-" {
 			j.OwnerNode = "a"
 			j.LeaseUntil = now.Add(time.Minute)
@@ -81,7 +87,11 @@ func sweepRow(t *testing.T, key string, status keep.JobStatus, l, rev, due strin
 		for i, e := range events {
 			e.now, e.node, e.current = now, "a", rev == "ok"
 			next, ok := transition(j, e)
-			if got := symbol(next, ok); got != want[i] {
+			got := symbol(next, ok)
+			if next.ResumeRelease == "" {
+				got += "-"
+			}
+			if got != want[i] {
 				t.Fatalf("%s outcome=%s column=%d got %s want %s: %+v", key, outcome, i, got, want[i], next)
 			}
 			checkTransition(t, j, e, next, ok)
@@ -110,7 +120,7 @@ func checkTransition(t *testing.T, j keep.Job, e event, next keep.Job, ok bool) 
 		t.Fatal("retained lease")
 	}
 	if e.action == finish && next.Status != keep.JobCancelled {
-		if next.Tried != 2 || len(next.Attempts) != 3 || next.ResumeRelease != "choice" {
+		if next.Tried != 2 || len(next.Attempts) != 3 || next.ResumeRelease != "" && next.ResumeRelease != "choice" {
 			t.Fatal("lost progress", next)
 		}
 		if next.Status == keep.JobParked && !next.WaitUntil.After(e.now) {
@@ -182,5 +192,33 @@ func TestPickBackoff(t *testing.T) {
 	got := resolve(j, event{now: now, result: Result{Verdict: AccountUnreadable}})
 	if got.WaitingSince != j.WaitingSince || got.WaitUntil.Sub(now) < 20*time.Minute {
 		t.Fatal(got)
+	}
+}
+
+func TestResumeAfterRematch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result Result
+		want   string
+	}{
+		{"unreleased", Result{Verdict: Unreleased}, ""},
+		{"none", Result{Verdict: AwaitingAdd}, ""},
+		{"replacement", Result{Verdict: AwaitingAdd, ResumeRelease: "new"}, "new"},
+		{"unreadable", Result{Verdict: AccountUnreadable}, "old"},
+		{"retry", Result{Verdict: Retry}, "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, reason := range []string{keep.ReasonAwaitingAdd, keep.ReasonPicked} {
+				j := keep.Job{ResumeRelease: "old", Reason: reason}
+				got := resolve(j, event{result: tc.result})
+				want := tc.want
+				if reason == keep.ReasonPicked {
+					want = "old"
+				}
+				if got.ResumeRelease != want {
+					t.Errorf("%s resumed %q, want %q", reason, got.ResumeRelease, want)
+				}
+			}
+		})
 	}
 }

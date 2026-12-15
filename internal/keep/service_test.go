@@ -2,8 +2,10 @@ package keep
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/admins"
@@ -159,5 +161,43 @@ func TestWishPage(t *testing.T) {
 	}
 	if len(must(s.Page(ctx, show.ID, 10, e)).Keeps) != 0 {
 		t.Fatal("empty page")
+	}
+}
+
+// Hide the middle ID only from the opening query, as if it committed
+// between reads in a caller's read-committed transaction.
+type lateEntry struct {
+	querier
+	id int64
+}
+
+func (q lateEntry) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.HasPrefix(query, "SELECT "+keepColumns+" FROM keep_titles") {
+		query = strings.Replace(query, "WHERE id>?", "WHERE id<>? AND id>?", 1)
+		args = append([]any{q.id}, args...)
+	}
+	return q.querier.QueryContext(ctx, query, args...)
+}
+
+func TestLatePageEntry(t *testing.T) {
+	for _, part := range []string{"reason", "binding"} {
+		t.Run(part, func(t *testing.T) {
+			ctx := t.Context()
+			s, db, _ := newTestStore(t)
+			var middle int64
+			for i := int64(1); i <= 3; i++ {
+				k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(i)}, owner))
+				if i == 2 {
+					middle = k.ID
+				}
+			}
+			if part == "binding" {
+				must(db.ExecContext(ctx, `DELETE FROM keep_reasons WHERE keep_id=?`, middle))
+			}
+			s.db = lateEntry{s.db, middle}
+			if err := s.readPage(ctx, &Page{}, 0, 3, Evidence{}); !errors.Is(err, ErrStale) {
+				t.Fatalf("late %s: %v", part, err)
+			}
+		})
 	}
 }

@@ -47,6 +47,7 @@ func (s Service) List(ctx context.Context, p Principal, after int64, limit int, 
 
 // Page reads a single snapshot in a bounded number of statements even for
 // large shows. A caller supplying a transaction controls its isolation.
+// At read committed, retry ErrStale if a new ID appears between reads.
 func (s *Store) Page(ctx context.Context, after int64, limit int, e Evidence) (Page, error) {
 	if limit <= 0 {
 		return Page{}, nil
@@ -106,7 +107,11 @@ func (s *Store) readPage(ctx context.Context, p *Page, after int64, limit int, e
 		if err := rows.Scan(&id, &r.Reason, &r.Source); err != nil {
 			return err
 		}
-		entries[id].Reasons = append(entries[id].Reasons, r)
+		entry := entries[id]
+		if entry == nil {
+			return ErrStale
+		}
+		entry.Reasons = append(entry.Reasons, r)
 		return nil
 	}, first, last)
 	if err != nil {
@@ -170,6 +175,10 @@ func (s *Store) readPage(ctx context.Context, p *Page, after int64, limit int, e
 	}
 	p.Counts = map[State]int{}
 	for _, b := range bindings {
+		entry := entries[b.KeepID]
+		if entry == nil {
+			return ErrStale
+		}
 		row := TitleRow{Binding: b, Hold: holds[b.HoldID], Routes: routes[b.HoldID]}
 		in := Input{Bound: b.HoldID != 0, Pin: e.Pins[b.TitleKey], Losses: LossesWithin(b.RecentLosses, now)}
 		in.Payload = row.Hold.VaultKey != "" && e.Payload != nil && e.Payload(row.Hold, b)
@@ -189,7 +198,6 @@ func (s *Store) readPage(ctx context.Context, p *Page, after int64, limit int, e
 		}
 		row.State = StateOf(in)
 		p.Counts[row.State]++
-		entry := entries[b.KeepID]
 		entry.Rows = append(entry.Rows, row)
 	}
 	return nil

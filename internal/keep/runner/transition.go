@@ -65,6 +65,9 @@ func transition(j keep.Job, e event) (keep.Job, bool) {
 	if !running && j.Status != keep.JobQueued && j.Status != keep.JobParked {
 		return j, false
 	}
+	if !running && (e.action == renew || e.action == finish) {
+		return j, false
+	}
 	local := e.node != "" && j.OwnerNode == e.node
 	live := j.LeaseUntil.After(e.now)
 	if e.action == restart || e.action == recoverExpired {
@@ -86,15 +89,9 @@ func transition(j keep.Job, e event) (keep.Job, bool) {
 			j.LeaseUntil = e.now.Add(lease)
 			return j, true
 		case renew:
-			if !running {
-				return j, false
-			}
 			j.LeaseUntil = e.now.Add(lease)
 			return j, true
 		case finish:
-			if !running {
-				return j, false
-			}
 			j = resolve(j, e)
 		default:
 			return j, false
@@ -120,8 +117,15 @@ func resolve(j keep.Job, e event) keep.Job {
 		j.Attempts = append(slices.Clone(j.Attempts), r.Attempts...)
 	}
 	picked := j.Reason == keep.ReasonPicked
-	if !picked && r.ResumeRelease != "" {
-		j.ResumeRelease = r.ResumeRelease
+	if !picked {
+		// A definitive search supersedes the previous automatic choice.
+		// A transient wait can resume where the last search stopped.
+		switch {
+		case r.Verdict == Unreleased:
+			j.ResumeRelease = ""
+		case r.Verdict == AwaitingAdd || r.ResumeRelease != "":
+			j.ResumeRelease = r.ResumeRelease
+		}
 	}
 	prior := j.Reason
 	j.Status, j.Outcome, j.Reason = keep.JobParked, keep.JobWaiting, ""

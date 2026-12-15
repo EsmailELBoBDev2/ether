@@ -9,6 +9,20 @@ type searchPendingKey struct{}
 type searchLocalOnlyKey struct{}
 type scopedSearchKey struct{}
 type coldSearchKey struct{}
+type searchWaitsForLiveKey struct{}
+
+// WithSearchWaitsForLive marks a search whose client never asks again for a
+// pending answer (Jellyfin, Emby, Plex): a plugin live search it started may
+// still answer within that plugin's live-search budget.
+func WithSearchWaitsForLive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, searchWaitsForLiveKey{}, true)
+}
+
+// SearchWaitsForLive reports WithSearchWaitsForLive.
+func SearchWaitsForLive(ctx context.Context) bool {
+	ok, _ := ctx.Value(searchWaitsForLiveKey{}).(bool)
+	return ok
+}
 
 // WithColdSearch lets the catalogue briefly check for missing search results
 // while the rest of the request keeps its local-response budget.

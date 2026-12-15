@@ -2637,7 +2637,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
-	ctx, pending := core.WithSearchPending(ctx)
+	ctx, pending := core.WithSearchPending(s.withLiveSearchWait(ctx))
 	externalID := catalog.IsExternalTitleSearch(query)
 	personID := catalog.IsPersonIDSearch(query)
 	if personID {

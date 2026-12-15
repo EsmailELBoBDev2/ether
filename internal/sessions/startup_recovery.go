@@ -101,6 +101,14 @@ func (b *Broker) NoteEncoderStartupFailure(ctx context.Context, id, input string
 		return
 	}
 	if ps := b.startupFailureSession(&s, false); ps != nil {
+		if hs, ok := b.transcodeSession(id); ok {
+			if output, ok := hs.(interface{ Decision() core.Decision }); ok {
+				snapshot := *ps
+				decision := output.Decision()
+				snapshot.DeliveryDecision = &decision
+				ps = &snapshot
+			}
+		}
 		b.recordStartupVideoFailure(ctx, &s, ps)
 	}
 }

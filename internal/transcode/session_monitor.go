@@ -768,8 +768,13 @@ func (s *Session) finish(r *run) {
 	}
 	if err != nil && outputWriteFailure(r.stderr.String()) {
 		s.failErr = errors.New("The server could not write the stream.")
-		s.inputFailed = true
-		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
+		stderr := r.stderr.String()
+		if r.produced == 0 && encoderStartupOutputError(stderr) {
+			s.notifyInputFailureLocked(r)
+		} else {
+			s.inputFailed = true
+		}
+		s.log.Warn("could not write stream output", "err", err, "stderr", tail(stderr, 1500))
 		return
 	}
 	if r.spec.RelayCopyStream && r.produced > 0 {
@@ -1413,7 +1418,7 @@ func encoderStartupOutputError(stderr string) bool {
 	for _, marker := range []string{
 		"error while opening encoder", "error opening encoder", "could not open encoder",
 		"error initializing output stream", "error submitting a frame to the encoder",
-		"error encoding a frame", "could not write header",
+		"error encoding a frame", "could not write header", "error muxing a packet",
 	} {
 		if strings.Contains(text, marker) {
 			return true

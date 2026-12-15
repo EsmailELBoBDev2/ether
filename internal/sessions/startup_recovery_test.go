@@ -1,6 +1,8 @@
 package sessions
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -148,6 +150,75 @@ func TestStartupFailureLifetimeAndDeclaration(t *testing.T) {
 			b.storePlayCaps(ctx, key.viewer, key.protocol, key.device, caps)
 			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); len(got) != 0 {
 				t.Fatalf("changed decoder declaration inherited a failure: %v", got)
+			}
+		})
+	}
+}
+
+func TestVelaExplicitStartupFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		retry bool
+		bytes int64
+		want  bool
+	}{
+		{name: "decoder report", want: true},
+		{name: "retry after delivery", retry: true, bytes: 1024, want: true},
+		{name: "retry before delivery", retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			playback := &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2}
+			encoder := &fakeMediaTranscoder{sessions: map[string]*fakeMediaSession{}}
+			active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+			bus := NewEventBus(nil, active)
+			defer bus.Close()
+			b, err := NewBroker(BrokerDeps{
+				SurfacePolicy: testSessionPolicy, Playback: playback, Transcoder: encoder, Events: bus,
+				ActiveViewer: active, Progress: &fakeProgress{},
+				CanPlay:      func(*core.Viewer, bool, time.Time) bool { return true },
+				BitrateLimit: func(*core.Viewer) int { return 0 },
+				OnTimeline:   func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+				Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+					return &core.Title{Key: key}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close(context.Background())
+			viewer := &core.Viewer{ID: 7}
+			device := core.Device{ID: "vela-device"}
+			plan, err := b.Plan(ctx, frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "vela", Item: core.MovieKey(7),
+				Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: true, DirectStream: true}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, err := b.Open(ctx, frontend.OpenRequest{Viewer: viewer, Device: device, Protocol: "vela", PlanID: plan.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := b.sessions[session.ID]
+			ps := playback.sessions[binding.playID]
+			ps.Info = core.MediaInfo{Container: "mp4", Duration: time.Hour, Streams: []core.StreamInfo{
+				{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+				{Type: "audio", Codec: "aac", Index: 1, Channels: 2},
+			}}
+			ps.BytesServed = tc.bytes
+			access := frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "vela"}
+			if tc.retry {
+				binding.format = frontend.StreamHLS
+				binding.decision = core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true}
+				_, err := b.StartStream(ctx, access, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS, StartupRetry: true})
+				if !tc.want && !errors.Is(err, core.ErrNotAvailable) {
+					t.Fatalf("retry without delivery returned %v", err)
+				}
+			} else if err := b.Report(ctx, access, session.ID, frontend.Timeline{State: "buffering", DecoderError: true}); err != nil {
+				t.Fatal(err)
+			}
+			got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "vela", device: device.ID}, "", "")
+			if (got["h264"] == 1080) != tc.want || !tc.want && len(got) != 0 {
+				t.Fatalf("startup failures = %v, want learned = %v", got, tc.want)
 			}
 		})
 	}

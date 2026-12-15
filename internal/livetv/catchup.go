@@ -143,6 +143,9 @@ func (s *Service) recordCatchUpPlaybackFailure(ctx context.Context, view core.Pl
 // StartCatchUp opens a provider archive through the IPTV input relay and
 // returns a session ID for ServePlaylist, ServeRelaySegment, SeekCatchUp and Stop.
 func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpRequest, caps core.ClientCaps, clientSessionID string) (_ CatchUpInfo, resultErr error) {
+	if !s.WorkAllowed() {
+		return CatchUpInfo{}, core.ErrNotAvailable
+	}
 	now := s.clockNow()
 	var view core.PlaySession
 	attemptViewer := u

@@ -469,6 +469,9 @@ func (s *Service) Tune(ctx context.Context, u *core.User, channelID string, caps
 // TuneWithSession preserves the client's playback-session identity independently
 // of the server's stream, subscription and activity identities.
 func (s *Service) TuneWithSession(ctx context.Context, u *core.User, channelID string, caps core.ClientCaps, clientSessionID string) (SessionInfo, error) {
+	if !s.WorkAllowed() {
+		return SessionInfo{}, core.ErrNotAvailable
+	}
 	return s.tuneWithSession(ctx, u, channelID, caps, clientSessionID)
 }
 
@@ -797,6 +800,9 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 // library live tab item) through Ether's HLS passthrough and relay pipeline
 // without requiring Live TV channels to exist or registering one in Live TV.
 func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectStream, caps core.ClientCaps, clientSessionID string) (result SessionInfo, resultErr error) {
+	if !s.WorkAllowed() {
+		return SessionInfo{}, core.ErrNotAvailable
+	}
 	if !validHTTP(ds.URL) && ds.Resolve == nil {
 		return SessionInfo{}, core.ErrNotAvailable
 	}

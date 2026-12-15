@@ -281,7 +281,7 @@ func New(o Options) (*Service, error) {
 			case <-s.lifetimeWake:
 				s.ReconcileEnabled()
 				if s.o.ActivityChanged != nil {
-					s.o.ActivityChanged(s.Enabled())
+					s.o.ActivityChanged(s.WorkAllowed() && s.Enabled())
 				}
 			}
 		}
@@ -312,10 +312,14 @@ func (s *Service) enabled(ctx context.Context) bool {
 }
 
 // ReconcileEnabled drains workers before changing their lifetime context.
+func (s *Service) WorkAllowed() bool {
+	return s.o.WorkAllowed == nil || s.o.WorkAllowed()
+}
+
 func (s *Service) ReconcileEnabled() {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	enabled := s.Enabled()
+	enabled := s.WorkAllowed() && s.Enabled()
 	if enabled == s.running {
 		return
 	}

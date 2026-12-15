@@ -36,6 +36,7 @@ import { useAsync } from "../../../lib/hooks";
 import {
   MEDIA_MOVIE,
   MEDIA_TV,
+  NOT_MEDIA_FILE_REASON,
   PROFILE_DOWNLOAD,
   PROFILE_NONE,
   ageDays,
@@ -861,7 +862,11 @@ function ReleaseCard({
           </span>
         ))}
       </p>
-      <ReleaseHealthBadge health={r.health} />
+      {r.rejected && r.reason === NOT_MEDIA_FILE_REASON ? null : (
+        <div className="max-w-full self-start">
+          <ReleaseHealthBadge health={r.health} />
+        </div>
+      )}
     </article>
   );
 }

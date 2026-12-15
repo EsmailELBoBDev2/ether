@@ -12,6 +12,8 @@
 
 - Dolby Vision profile 7 titles played as HDR10 no longer stall at the start: the stream announces exactly the format its video carries, and players that can't show it get an SDR version to fall back to.
 - Vela keeps playing the original file and its lossless audio for Dolby Vision profile 7 titles when the device says it can play profile 7, instead of being switched to a converted stream. Your profile 7 restrictions still apply (thanks natedoggio, Refs #1510, #1512).
+- Infuse's lower quality picks, such as 4 Mbps 720p, now play at the size you chose through Jellyfin and Emby, and apps that only report their screen size still play the original file.
+- A local file Ether can't read no longer hides the readable films in the same folder.
 - With cinema mode on, the movie starts sooner after the trailers. If the copy prepared during the trailers isn't ready, Play finds one itself instead of failing. Trailers no longer appear in History.
 
 ### Jellyfin and Emby
@@ -25,6 +27,7 @@
 
 ### Releases
 
+- Searching the release vault is much faster on large vaults.
 - A release named only by a year, such as "1992", is no longer matched to a different show just because the indexer reported that show's ID. Shows whose title is a year, such as "1923", are still matched correctly (thanks EsmailELBoBDev2, Refs #1511).
 
 ### Server

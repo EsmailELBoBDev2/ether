@@ -53,7 +53,7 @@ type Filter struct {
 	pluginCataloguePreview bool
 	dialect                store.Dialect
 	rules                  []rule
-	seasonRules            []seasonRule // core.RuleMediaSeason groups, judged by SeasonHidden only
+	seasonRules            []seasonRule // core.RuleMediaSeason groups, evaluated on child rows
 	movieFallback          string       // show or hide
 	showFallback           string       // show or hide
 }

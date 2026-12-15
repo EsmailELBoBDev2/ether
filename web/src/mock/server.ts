@@ -4013,7 +4013,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       (lib.mediaType === "show" || !lib.mediaType) &&
       lib.source !== "local-folders" &&
       lib.source !== "plugin" &&
-      !(lib.source === "collection" && lib.pluginId && lib.kindKey);;
+      !(lib.source === "collection" && lib.pluginId && lib.kindKey);
     const rules = (lib.rules ?? []) as VisibilityGroup[];
     const fallback = String(lib.visibilityDefault ?? "show");
     if (lib.source === "local-folders") {

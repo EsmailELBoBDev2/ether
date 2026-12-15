@@ -11,9 +11,8 @@ import (
 )
 
 // Season rules (core.RuleMediaSeason groups) judge a show's seasons, not
-// titles. They are compiled apart from the title rules so no title path (SQL,
-// counts, previews, first-match indices) ever sees them; SeasonHidden is the
-// only reader.
+// titles. They are compiled apart from the title rules and evaluated against
+// season coordinates in memory and in the stored child index.
 
 type seasonCondition struct {
 	field, op string

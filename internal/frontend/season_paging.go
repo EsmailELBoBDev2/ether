@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+
 	"github.com/braedonsaunders/ether/internal/core"
 )
 

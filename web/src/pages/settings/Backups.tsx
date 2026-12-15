@@ -412,9 +412,6 @@ export function Backups() {
         footer={
           activeSnapshot ? (
             <div className="flex w-full flex-wrap justify-end gap-2">
-              <Button variant="outline" onClick={closeSnapshot}>
-                {t("Close")}
-              </Button>
               <Button
                 variant="outline"
                 disabled={busy || activeSnapshot.remote}

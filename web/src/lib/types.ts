@@ -478,6 +478,7 @@ export interface EtherConfig {
     port: number;
     consolePort?: number;
     disableConsoleOnMainPort?: boolean;
+    privatePort?: number;
     bindAddress: string;
     friendlyName: string;
     contact?: ContactFields;

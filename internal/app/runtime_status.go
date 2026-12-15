@@ -47,7 +47,7 @@ func (p *deploymentRuntime) quotaStatus() *placement.QuotaStatus {
 // keeps each metric's original At/State; response time never refreshes its age.
 func (a *App) selfRuntimeSnapshot(self cluster.Node) *selfRuntimeStatus {
 	p := a.deployment
-	if p == nil || self.ID == "" || self.Incarnation == "" {
+	if p == nil || p.autoManaged || self.ID == "" || self.Incarnation == "" {
 		return nil
 	}
 	st := &selfRuntimeStatus{NodeID: self.ID, Boot: self.Incarnation, RuntimeSampledAt: time.Now().UTC(), Protocol: p.protocol.Load(), Started: p.started.Load(), ReadyExisting: p.ready.Load(), AcceptingNew: a.privateAdmissionReady(), Draining: a.nodeDraining()}
@@ -55,8 +55,8 @@ func (a *App) selfRuntimeSnapshot(self cluster.Node) *selfRuntimeStatus {
 		copy := *q
 		st.Quota = &copy
 	}
-	if p.telemetry != nil {
-		resources := p.telemetry.Snapshot()
+	if tel := p.getTelemetry(); tel != nil {
+		resources := tel.Snapshot()
 		st.Resources = &resources
 	}
 	return st
@@ -114,18 +114,20 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 }
 
 // fullServerClockSkewWarn matches SKEW_WARN_NS in the cluster console.
-// Full servers without a deployment file have no configured pairwise placement
-// clock bound (ClockBoundKnown is false, so ClockStatus.Ready is always false);
-// warn on measured skew beyond this threshold without relaxing placement fences.
+// Full servers without an active private offload runtime have no pairwise
+// placement clock bound (Bound is 0 and ClockBoundKnown is false), so they
+// warn only when measured skew exceeds this threshold. When auto-managed
+// transcode offload is active, the node enables a 2 s pairwise bound and
+// enforces ClockReady until offload deactivates.
 const fullServerClockSkewWarn = 2 * time.Second
 
 // fullServerDiagnostics is readiness for a cluster node started without a
 // deployment file: the Docker, desktop and binary installs that join with a
-// token. They have no private playback runtime, so readiness is the public
-// listener itself: it serves existing streams once it is open, and takes new
-// ones unless the node drains or its clock is too far off the database's.
-// Without this the console has nothing to show for these nodes and reports
-// "Playback readiness is not reported" for every one of them.
+// token. Readiness is the public listener itself: it serves existing streams
+// once it is open, and takes new ones unless the node drains or its clock is
+// too far off the database's. Without this the console has nothing to show for
+// these nodes and reports "Playback readiness is not reported" for every one
+// of them.
 func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 	serving := a.serving.Load()
 	draining := a.nodeDraining()

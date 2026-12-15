@@ -31,8 +31,8 @@ func (a *App) clusterConsoleHandler() http.Handler {
 			Events      []clusterplayback.RecoveryEvent `json:"events"`
 			Truncated   bool                            `json:"truncated"`
 		}{SampledAt: time.Now().UTC(), Assignments: []clusterplayback.Assignment{}, Events: []clusterplayback.RecoveryEvent{}}
-		if p := a.deployment; p != nil && p.playback != nil {
-			if reader, ok := p.playback.(interface {
+		if pb := a.deployment.getPlayback(); pb != nil {
+			if reader, ok := pb.(interface {
 				Assignments(context.Context) ([]clusterplayback.Assignment, error)
 			}); ok {
 				assignments, err := reader.Assignments(ctx)
@@ -64,7 +64,7 @@ func (a *App) clusterConsoleHandler() http.Handler {
 					out.Assignments = assignments
 				}
 			}
-			if reader, ok := p.playback.(clusterplayback.RecoveryEventReader); ok {
+			if reader, ok := pb.(clusterplayback.RecoveryEventReader); ok {
 				events, err := reader.RecoveryEvents(ctx, 100)
 				if err != nil {
 					http.Error(w, `{"error":"recovery_unavailable"}`, 503)

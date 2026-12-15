@@ -54,8 +54,10 @@ func (a *App) localRemoteEncodingCount() int {
 	if a.transcoder != nil {
 		return a.transcoder.RemoteEncodingCount()
 	}
-	if a.deployment != nil && a.deployment.sharedEncoder != nil {
-		return a.deployment.sharedEncoder.EncodingCount()
+	if a.deployment != nil {
+		if sh := a.deployment.getSharedEncoder(); sh != nil {
+			return sh.EncodingCount()
+		}
 	}
 	return 0
 }
@@ -65,7 +67,7 @@ func (a *App) localAcceptingRemoteTranscodes() bool {
 		return false
 	}
 	cfg := a.cfg.Get()
-	return cfg.Transcode.AcceptRemoteTranscodes && !cfg.Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining()
+	return cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg) && !cfg.Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining()
 }
 
 func (a *App) localVideoEncoderBusy() bool {
@@ -111,13 +113,14 @@ type sharedRemoteEncoder struct {
 	closed bool
 	worker remoteWorkerBackend
 
-	cfgFunc         func() config.Config
-	hwWorkingFunc   func() bool
-	acquireSlotFunc func(ctx context.Context, onPreempt func()) (func(), error)
-	fallbackChecker distributedSupportChecker
-	newWorkerFunc   func(cfg config.Config) (remoteWorkerBackend, error)
-	onSlotChange    func()
-	onPreemptNotify func(sessionID string)
+	cfgFunc             func() config.Config
+	hwWorkingFunc       func() bool
+	loopbackBlockedFunc func(config.Config) bool
+	acquireSlotFunc     func(ctx context.Context, onPreempt func()) (func(), error)
+	fallbackChecker     distributedSupportChecker
+	newWorkerFunc       func(cfg config.Config) (remoteWorkerBackend, error)
+	onSlotChange        func()
+	onPreemptNotify     func(sessionID string)
 }
 
 func (s *sharedRemoteEncoder) setPreemptNotify(fn func(sessionID string)) {
@@ -149,7 +152,8 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			}
 			return a.cfg.Read()
 		},
-		hwWorkingFunc: a.localHardwareEncoderWorking,
+		hwWorkingFunc:       a.localHardwareEncoderWorking,
+		loopbackBlockedFunc: a.autoPrivateLoopbackBlocked,
 		onSlotChange: func() {
 			if beat, ok := a.cluster.(interface{ Beat() }); ok {
 				beat.Beat()
@@ -199,12 +203,6 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 		})
 		return w, nil
 	}
-	if a.cfg != nil {
-		a.cfg.Subscribe(func(c config.Config) {
-			s.UpdateConfig(c)
-			a.wakePrivateReconcile()
-		})
-	}
 	return s
 }
 
@@ -213,6 +211,9 @@ func (s *sharedRemoteEncoder) accepting() bool {
 		return false
 	}
 	cfg := s.cfgFunc()
+	if s.loopbackBlockedFunc != nil && s.loopbackBlockedFunc(cfg) {
+		return false
+	}
 	return cfg.Transcode.AcceptRemoteTranscodes && !cfg.Transcode.VideoTranscodingOff() && s.hwWorkingFunc()
 }
 

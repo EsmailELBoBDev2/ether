@@ -222,9 +222,14 @@ type Server struct {
 	// DisableConsoleOnMainPort stops serving /ether on Port while ConsolePort
 	// is bound. Ignored if ConsolePort is unset or fails to bind so the owner
 	// is never locked out.
-	DisableConsoleOnMainPort bool   `json:"disableConsoleOnMainPort,omitempty"`
-	BindAddress              string `json:"bindAddress"`
-	FriendlyName             string `json:"friendlyName"`
+	DisableConsoleOnMainPort bool `json:"disableConsoleOnMainPort,omitempty"`
+	// PrivatePort, when non-zero, pins the TCP port used by the auto-managed
+	// private mTLS listener for cluster transcode offload (useful when
+	// publishing a fixed port from Docker or across a firewall). Zero picks an
+	// ephemeral port.
+	PrivatePort  int    `json:"privatePort,omitempty"`
+	BindAddress  string `json:"bindAddress"`
+	FriendlyName string `json:"friendlyName"`
 	// ResumeAfterSeconds is how far into a title a viewer must be before
 	// their position is kept as a resume point. 0 keeps the app defaults,
 	// one minute for Plex and 5% of the title for shared progress.

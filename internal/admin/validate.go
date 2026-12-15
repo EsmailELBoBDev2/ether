@@ -391,6 +391,13 @@ func (v *validator) checkServer(cfg config.Config) {
 	if cfg.Server.DisableConsoleOnMainPort && cfg.Server.ConsolePort == 0 {
 		v.add("server.disableConsoleOnMainPort", "requires a dedicated console port")
 	}
+	v.port("server.privatePort", cfg.Server.PrivatePort, true)
+	if cfg.Server.PrivatePort > 0 && cfg.Server.PrivatePort == cfg.Server.Port {
+		v.add("server.privatePort", "must be different from the main server port")
+	}
+	if cfg.Server.PrivatePort > 0 && cfg.Server.ConsolePort > 0 && cfg.Server.PrivatePort == cfg.Server.ConsolePort {
+		v.add("server.privatePort", "must be different from the console port")
+	}
 	if _, err := frameOrigins(cfg.Server.WebFrameOrigins); err != nil {
 		v.add("server.webFrameOrigins", "%s", err)
 	}

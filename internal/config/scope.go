@@ -77,6 +77,7 @@ var mixedSections = map[string]map[string]Scope{
 		"homeNetworks":             Local,
 		"port":                     Local,
 		"consolePort":              Local,
+		"privatePort":              Local,
 		"disableConsoleOnMainPort": Local,
 		"portExplicit":             Local,
 		"bindAddress":              Local,

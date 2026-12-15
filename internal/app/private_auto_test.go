@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -91,8 +92,8 @@ func TestLoadOrCreateClusterCAIdempotent(t *testing.T) {
 	if !caCert.IsCA || !caCert.BasicConstraintsValid || caCert.KeyUsage&x509.KeyUsageCertSign == 0 {
 		t.Fatalf("invalid CA flags: isCA=%v basic=%v usage=%v", caCert.IsCA, caCert.BasicConstraintsValid, caCert.KeyUsage)
 	}
-	if caCert.NotAfter.Sub(caCert.NotBefore) < 9*365*24*time.Hour {
-		t.Fatalf("expected ~10-year CA validity, got %s", caCert.NotAfter.Sub(caCert.NotBefore))
+	if dur := caCert.NotAfter.Sub(caCert.NotBefore); dur < 89*24*time.Hour || dur > 91*24*time.Hour {
+		t.Fatalf("expected ~90-day CA validity, got %s", dur)
 	}
 
 	// Verify issueAutoPrivateSnapshot produces a valid guard-ready mTLS snapshot.
@@ -670,5 +671,290 @@ func TestBuildClusterPlaybackExplicitFullDeploymentKeepsBaseOptions(t *testing.T
 	if !ao.FullServerOffload || !ao.Roles.Has(config.RoleTranscode) || ao.Encoder == nil || autoDep.sharedEncoder == nil || ao.LocalRecovery == nil || ao.LocalAccepting == nil || ao.LocalBusy == nil {
 		t.Fatalf("auto full options missing offload wiring: FullServerOffload=%v roles=%v encoder=%v shared=%v recovery=%v accepting=%v busy=%v",
 			ao.FullServerOffload, ao.Roles, ao.Encoder != nil, autoDep.sharedEncoder != nil, ao.LocalRecovery != nil, ao.LocalAccepting != nil, ao.LocalBusy != nil)
+	}
+}
+
+type fakeCASealer struct {
+	fp  string
+	tag string
+}
+
+func (f fakeCASealer) KeyFingerprint() string { return f.fp }
+
+func (f fakeCASealer) Seal(_ string, plain []byte) (string, error) {
+	return f.tag + ":" + string(plain), nil
+}
+
+func (f fakeCASealer) Unseal(_ string, sealed string) ([]byte, error) {
+	prefix := f.tag + ":"
+	if !strings.HasPrefix(sealed, prefix) {
+		return nil, errors.New("wrong credential key")
+	}
+	return []byte(strings.TrimPrefix(sealed, prefix)), nil
+}
+
+func TestClusterCARotationOnExpiryAndKeyChange(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	sealer1 := fakeCASealer{fp: "fp-key-1", tag: "k1"}
+
+	t0 := time.Now().UTC().Truncate(time.Second)
+	rec1, err := loadOrCreateClusterCARecord(ctx, db, sealer1, t0)
+	if err != nil {
+		t.Fatalf("initial CA create: %v", err)
+	}
+	if dur := rec1.cert.NotAfter.Sub(rec1.cert.NotBefore); dur < 89*24*time.Hour || dur > 91*24*time.Hour {
+		t.Fatalf("CA validity = %s, want ~90d", dur)
+	}
+
+	// Issue a leaf signed by CA #1.
+	id := nodewire.Identity{Cluster: "cluster-1", NodeID: "node-a", Boot: "boot-1"}
+	snap1, err := issueAutoPrivateSnapshotAt(ctx, db, sealer1, id, []string{"127.0.0.1"}, 2*time.Second, t0)
+	if err != nil {
+		t.Fatalf("issue leaf 1: %v", err)
+	}
+	guard1, err := nodewire.NewGuard(snap1, func(context.Context, nodewire.Identity, *x509.Certificate) error { return nil }, time.Now)
+	if err != nil {
+		t.Fatalf("NewGuard leaf 1: %v", err)
+	}
+	tc1, err := guard1.ClientTLS(id, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("ClientTLS leaf 1: %v", err)
+	}
+	leaf1, err := x509.ParseCertificate(tc1.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf 1: %v", err)
+	}
+
+	// At t0 + 65 days (<30d remaining), CA renews with dual-root rollover
+	// keeping CA #1 in rootsPEM so existing leaves remain valid.
+	tRenew := t0.Add(65 * 24 * time.Hour)
+	rec2, err := loadOrCreateClusterCARecord(ctx, db, sealer1, tRenew)
+	if err != nil {
+		t.Fatalf("CA renewal: %v", err)
+	}
+	if bytes.Equal(rec2.certPEM, rec1.certPEM) {
+		t.Fatal("expected CA to rotate when fewer than 30 days remain")
+	}
+	poolRenew := x509.NewCertPool()
+	if !poolRenew.AppendCertsFromPEM(rec2.rootsPEM) {
+		t.Fatal("failed to parse renewed rootsPEM")
+	}
+	if _, err := leaf1.Verify(x509.VerifyOptions{
+		Roots:       poolRenew,
+		CurrentTime: leaf1.NotBefore.Add(time.Minute),
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		t.Fatalf("leaf signed by previous CA failed dual-root rollover verification: %v", err)
+	}
+
+	// Rotating the cluster credential key must rotate the CA immediately AND
+	// drop prev_cert_pem so leaves signed under the old CA are no longer trusted.
+	sealer2 := fakeCASealer{fp: "fp-key-2", tag: "k2"}
+	rec3, err := loadOrCreateClusterCARecord(ctx, db, sealer2, tRenew.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("CA key rotation: %v", err)
+	}
+	if bytes.Equal(rec3.certPEM, rec2.certPEM) {
+		t.Fatal("expected CA to rotate immediately on credential key change")
+	}
+	if !bytes.Equal(rec3.rootsPEM, rec3.certPEM) {
+		t.Fatal("expected credential key rotation to drop prev_cert_pem from rootsPEM")
+	}
+	poolRotated := x509.NewCertPool()
+	if !poolRotated.AppendCertsFromPEM(rec3.rootsPEM) {
+		t.Fatal("failed to parse rotated rootsPEM")
+	}
+	if _, err := leaf1.Verify(x509.VerifyOptions{
+		Roots:       poolRotated,
+		CurrentTime: leaf1.NotBefore.Add(time.Minute),
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err == nil {
+		t.Fatal("leaf signed by old CA unexpectedly verified after credential key rotation")
+	}
+}
+
+func TestResolveAutoPrivateTarget(t *testing.T) {
+	ifaces := []netInterfaceInfo{
+		{
+			name:  "lo0",
+			up:    true,
+			loop:  true,
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)}},
+		},
+		{
+			name:  "docker0",
+			up:    true,
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("172.17.0.1"), Mask: net.CIDRMask(16, 32)}},
+		},
+		{
+			name:  "vmnet0",
+			up:    true,
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("192.168.56.1"), Mask: net.CIDRMask(24, 32)}},
+		},
+		{
+			name:  "eth0",
+			up:    true,
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("192.168.1.42"), Mask: net.CIDRMask(24, 32)}},
+		},
+		{
+			name:  "eth1",
+			up:    true,
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("10.20.30.40"), Mask: net.CIDRMask(24, 32)}},
+		},
+	}
+
+	// 1. Default without advertised address prefers physical LAN over docker0/vmnet0.
+	cfg := config.Defaults(t.TempDir())
+	tgt := resolveAutoPrivateTargetFrom(cfg, nil, ifaces)
+	if tgt.loopbackBlocked || tgt.bindIP != "192.168.1.42" || tgt.advertiseHost != "192.168.1.42" || tgt.port != 0 {
+		t.Fatalf("default target = %+v, want bindIP/advertiseHost=192.168.1.42 port=0", tgt)
+	}
+	if strings.HasPrefix(tgt.listenAddr(), ":") {
+		t.Fatalf("listenAddr() must never be wildcard, got %q", tgt.listenAddr())
+	}
+
+	// 2. Advertised cluster address is preferred over default interface order.
+	tgtAdv := resolveAutoPrivateTargetFrom(cfg, []string{"http://10.20.30.40:32400"}, ifaces)
+	if tgtAdv.bindIP != "10.20.30.40" || tgtAdv.advertiseHost != "10.20.30.40" {
+		t.Fatalf("advertised target = %+v, want 10.20.30.40", tgtAdv)
+	}
+
+	// 3. Explicit server.bindAddress and server.privatePort are honored.
+	cfgBind := config.Defaults(t.TempDir())
+	cfgBind.Server.BindAddress = "10.20.30.40"
+	cfgBind.Server.PrivatePort = 32455
+	tgtBind := resolveAutoPrivateTargetFrom(cfgBind, nil, ifaces)
+	if tgtBind.bindIP != "10.20.30.40" || tgtBind.listenAddr() != "10.20.30.40:32455" {
+		t.Fatalf("explicit bind+port target = %+v listen=%q", tgtBind, tgtBind.listenAddr())
+	}
+
+	// 4. Loopback public bind without explicit internalAddress blocks offload.
+	cfgLoop := config.Defaults(t.TempDir())
+	cfgLoop.Server.BindAddress = "127.0.0.1"
+	tgtLoop := resolveAutoPrivateTargetFrom(cfgLoop, []string{"http://192.168.1.42:32400"}, ifaces)
+	if !tgtLoop.loopbackBlocked || tgtLoop.bindIP != "" {
+		t.Fatalf("loopback without internalAddress = %+v, want loopbackBlocked=true bindIP=''", tgtLoop)
+	}
+
+	// 5. Loopback public bind WITH explicit internalAddress succeeds on single loopback IP.
+	cfgLoopExplicit := config.Defaults(t.TempDir())
+	cfgLoopExplicit.Server.BindAddress = "127.0.0.1"
+	cfgLoopExplicit.Server.InternalAddress = "https://127.0.0.1:32555"
+	tgtLoopExplicit := resolveAutoPrivateTargetFrom(cfgLoopExplicit, nil, ifaces)
+	if tgtLoopExplicit.loopbackBlocked || tgtLoopExplicit.bindIP != "127.0.0.1" || tgtLoopExplicit.listenAddr() != "127.0.0.1:32555" {
+		t.Fatalf("loopback with explicit internalAddress = %+v listen=%q", tgtLoopExplicit, tgtLoopExplicit.listenAddr())
+	}
+}
+
+type fakeClusteredPG struct {
+	cluster.Cluster
+}
+
+func (fakeClusteredPG) Mode() string { return cluster.ModePostgres }
+
+func TestAutoPrivateSwitchOffPromise(t *testing.T) {
+	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Server.InternalAddress = "https://127.0.0.1"
+		c.Transcode.AcceptRemoteTranscodes = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tc := newTestTranscodeManagerForNodeControl(t, true)
+	pb := newTicketTestPlayback(t, "mkv")
+	a := &App{
+		cfg:        cfg,
+		db:         db,
+		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		transcoder: tc,
+		playback:   pb,
+		users:      &auth.Service{},
+		egress:     &egressIP{},
+	}
+	solo := cluster.NewSolo(cluster.Local{
+		Identity: cluster.Identity{NodeID: "auto-node-a"},
+		Caps:     a.nodeCaps,
+		Protocol: a.privateProtocol,
+	}, nil)
+	a.cluster = fakeClusteredPG{Cluster: solo}
+
+	a.prepareAutoPrivateRuntime(ctx)
+	if a.deployment == nil || !a.deployment.autoManaged {
+		t.Fatal("expected dormant autoManaged deploymentRuntime")
+	}
+	stop := a.startAutoPrivateSupervisor(ctx)
+	defer stop()
+
+	// Switch OFF across cluster: no CA row, no bound listener, protocol=0, no guard/playback.
+	var caRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cluster_private_ca`).Scan(&caRows); err != nil {
+		t.Fatalf("count cluster_private_ca: %v", err)
+	}
+	if caRows != 0 {
+		t.Fatalf("cluster_private_ca has %d rows while offload is off, want 0", caRows)
+	}
+	if addr := a.privateInternalAddress(); addr != "" {
+		t.Fatalf("bound internal address = %q while offload is off, want empty", addr)
+	}
+	if proto := a.privateProtocol(); proto != 0 {
+		t.Fatalf("privateProtocol() = %d while offload is off, want 0", proto)
+	}
+	if a.deployment.getGuard() != nil || a.deployment.getPlayback() != nil {
+		t.Fatal("expected guard and playback to remain nil while offload is off")
+	}
+
+	// Flip switch ON: supervisor lazily creates CA, binds single-IP listener, and advertises internal address.
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Transcode.AcceptRemoteTranscodes = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.privateInternalAddress() != "" && a.privateProtocol() == 1 && a.deployment.getGuard() != nil && a.deployment.getPlayback() != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if addr := a.privateInternalAddress(); !strings.HasPrefix(addr, "https://127.0.0.1:") {
+		t.Fatalf("expected bound loopback internal address after enabling offload, got %q", addr)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cluster_private_ca`).Scan(&caRows); err != nil || caRows != 1 {
+		t.Fatalf("cluster_private_ca count = %d (err=%v), want 1 after activation", caRows, err)
+	}
+
+	// Flip switch OFF: supervisor tears down listener and returns node to dormant state.
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Transcode.AcceptRemoteTranscodes = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.privateInternalAddress() == "" && a.privateProtocol() == 0 && a.deployment.getGuard() == nil && a.deployment.getPlayback() == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if addr := a.privateInternalAddress(); addr != "" {
+		t.Fatalf("bound internal address = %q after turning offload off, want empty", addr)
+	}
+	if proto := a.privateProtocol(); proto != 0 {
+		t.Fatalf("privateProtocol() = %d after turning offload off, want 0", proto)
+	}
+	if a.deployment.getGuard() != nil || a.deployment.getPlayback() != nil {
+		t.Fatal("expected guard and playback to be torn down after turning offload off")
 	}
 }

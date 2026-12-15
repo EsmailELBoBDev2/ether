@@ -64,9 +64,6 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	if p := a.deployment; p != nil {
 		clockBound = time.Duration(p.settings.ClockSkewMillis) * time.Millisecond
 		clockKnown = p.settings.ClockBoundKnown
-	} else if server.NodeRoles.FullServer() {
-		clockBound = fullServerClockSkewWarn
-		clockKnown = true
 	}
 	pg, err := cluster.NewPostgres(cluster.Options{
 		ClockSkew: clockBound, ClockBoundKnown: clockKnown,
@@ -187,7 +184,7 @@ func (a *App) nodeCaps() cluster.Caps {
 		Diagnostics:            a.nodeDiagnostics(),
 		Weight:                 cfg.Server.ClusterWeight,
 		EgressIP:               a.egress.get(),
-		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes,
+		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg),
 	}
 	if cfg.Transcode.VideoTranscodingOff() {
 		caps.VideoTranscoding = "off"

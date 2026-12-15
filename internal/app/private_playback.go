@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterplayback"
@@ -20,8 +21,12 @@ func (a *App) autoManagedPrivate() bool {
 }
 
 func (a *App) buildClusterPlaybackOptions(p *deploymentRuntime, ledger *placement.Service) (clusterplayback.Options, error) {
+	return a.buildClusterPlaybackOptionsWithGuard(p, ledger, p.getGuard())
+}
+
+func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger *placement.Service, guard *nodewire.Guard) (clusterplayback.Options, error) {
 	self := a.cluster.Self()
-	o := clusterplayback.Options{SurfacePolicy: sessionPolicy, Delivery: deliveryPolicy(), ProtocolSealer: a.cfg, ClockReady: a.privateClockReady, Bus: a.clusterNode(), DB: a.db, Guard: p.guard, Self: nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}, Roles: p.settings.Roles, Placement: ledger, Endpoint: a.privateEndpoint, MemberRole: a.privateMemberRole, Eligible: a.privateEligible, Capacity: p.settings.Capacity, ClockSkew: time.Duration(p.settings.ClockSkewMillis) * time.Millisecond, ClockBoundKnown: p.settings.ClockBoundKnown, OnTranscodeNodeChanged: a.recordPlayTranscodeNode}
+	o := clusterplayback.Options{SurfacePolicy: sessionPolicy, Delivery: deliveryPolicy(), ProtocolSealer: a.cfg, ClockReady: a.privateClockReady, Bus: a.clusterNode(), DB: a.db, Guard: guard, Self: nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}, Roles: p.settings.Roles, Placement: ledger, Endpoint: a.privateEndpoint, MemberRole: a.privateMemberRole, Eligible: a.privateEligible, Capacity: p.settings.Capacity, ClockSkew: time.Duration(p.settings.ClockSkewMillis) * time.Millisecond, ClockBoundKnown: p.settings.ClockBoundKnown, OnTranscodeNodeChanged: a.recordPlayTranscodeNode}
 	o.AuthorRamp = func(q core.HLSRequest) core.HLSRequest {
 		return transcode.AuthorDistributedRamp(q, a.cfg.Get().Transcode)
 	}
@@ -52,9 +57,10 @@ func (a *App) buildClusterPlaybackOptions(p *deploymentRuntime, ledger *placemen
 			if a.transcoder != nil {
 				roles = config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleBackground}
 				shared := newSharedRemoteEncoder(a)
+				p.mu.Lock()
 				p.sharedEncoder = shared
+				p.mu.Unlock()
 				o.Encoder = shared
-				a.closers = append(a.closers, func() { _ = shared.Close() })
 			}
 			o.FullServerOffload = true
 			o.LocalAccepting = a.localAcceptingRemoteTranscodes
@@ -105,69 +111,104 @@ func (a *App) buildClusterPlaybackOptions(p *deploymentRuntime, ledger *placemen
 
 func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 	p := a.deployment
-	if p == nil {
-		return nil
-	}
-	failAuto := func(err error) error {
-		if p.sharedEncoder != nil {
-			_ = p.sharedEncoder.Close()
-			p.sharedEncoder = nil
-		}
-		if a.log != nil {
-			a.log.Warn("auto private playback unavailable; continuing with local transcoding", "err", err)
-		}
-		a.deployment = nil
+	if p == nil || p.autoManaged {
+		// Auto-managed full servers construct their playback runtime lazily
+		// inside startAutoPrivateSupervisor only when offload is active.
 		return nil
 	}
 	verifier := clusterplayback.NewVerifier()
 	ledger, err := placement.New(a.db, placement.Options{AuthorityReady: a.privateClockReady, MaxSessions: p.settings.LedgerCapacity, MaxLease: 10 * time.Minute, LockTimeout: 3 * time.Second}, verifier)
 	if err != nil {
-		if p.autoManaged {
-			return failAuto(err)
-		}
 		return err
 	}
 	if err := ledger.EnsureLedgerQuota(ctx); err != nil {
-		if p.autoManaged {
-			return failAuto(err)
-		}
 		return err
 	}
 	o, err := a.buildClusterPlaybackOptions(p, ledger)
 	if err != nil {
-		if p.autoManaged {
-			return failAuto(err)
-		}
 		return err
 	}
 	runtime, err := clusterplayback.NewRuntime(o)
 	if err != nil {
-		if p.autoManaged {
-			return failAuto(err)
-		}
 		return err
 	}
 	if err := verifier.Bind(runtime); err != nil {
 		_ = runtime.Close()
-		if p.autoManaged {
-			return failAuto(err)
-		}
 		return err
 	}
-	if p.sharedEncoder != nil {
-		p.sharedEncoder.setPreemptNotify(runtime.NotifyEncoderPreempted)
-	}
+	p.mu.Lock()
 	p.playback = runtime
 	p.placement = ledger
+	p.mu.Unlock()
 	a.closers = append(a.closers, func() { _ = runtime.Close() })
-	if err := a.buildSourceAdmin(); err != nil {
-		if p.autoManaged {
-			_ = runtime.Close()
-			return failAuto(err)
-		}
-		return err
+	return a.buildSourceAdmin()
+}
+
+func (a *App) buildAutoClusterPlayback(ctx context.Context, p *deploymentRuntime, guard *nodewire.Guard) (*clusterplayback.Runtime, *placement.Service, *sharedRemoteEncoder, http.Handler, error) {
+	verifier := clusterplayback.NewVerifier()
+	ledger, err := placement.New(a.db, placement.Options{AuthorityReady: a.privateClockReady, MaxSessions: p.settings.LedgerCapacity, MaxLease: 10 * time.Minute, LockTimeout: 3 * time.Second}, verifier)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
-	return nil
+	if err := ledger.EnsureLedgerQuota(ctx); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	o, err := a.buildClusterPlaybackOptionsWithGuard(p, ledger, guard)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	shared, _ := o.Encoder.(*sharedRemoteEncoder)
+	cleanup := func(rt *clusterplayback.Runtime) {
+		if rt != nil {
+			_ = rt.Close()
+		}
+		if shared != nil {
+			_ = shared.Close()
+		}
+	}
+	runtime, err := clusterplayback.NewRuntime(o)
+	if err != nil {
+		cleanup(nil)
+		return nil, nil, nil, nil, err
+	}
+	if err := verifier.Bind(runtime); err != nil {
+		cleanup(runtime)
+		return nil, nil, nil, nil, err
+	}
+	if shared != nil {
+		shared.setPreemptNotify(runtime.NotifyEncoderPreempted)
+	}
+	if fn := p.getDeliveryCallback(); fn != nil {
+		if err := runtime.BindDelivery(fn); err != nil {
+			cleanup(runtime)
+			return nil, nil, nil, nil, err
+		}
+	}
+	if fn := p.getNeutralControlCallback(); fn != nil {
+		if err := runtime.BindNeutralControl(fn); err != nil {
+			cleanup(runtime)
+			return nil, nil, nil, nil, err
+		}
+	}
+	mediaBrowser, plex := p.getDeliveryHandlers()
+	if mediaBrowser != nil {
+		if err := runtime.BindMediaBrowserDelivery(mediaBrowser); err != nil {
+			cleanup(runtime)
+			return nil, nil, nil, nil, err
+		}
+	}
+	if plex != nil {
+		if err := runtime.BindPlexDelivery(plex); err != nil {
+			cleanup(runtime)
+			return nil, nil, nil, nil, err
+		}
+	}
+	sourceAdmin, err := a.newSourceAdminHandler(p, guard)
+	if err != nil {
+		cleanup(runtime)
+		return nil, nil, nil, nil, err
+	}
+	return runtime, ledger, shared, sourceAdmin, nil
 }
 
 func (a *App) privateMemberRole(ctx context.Context, id nodewire.Identity, role config.NodeRole) error {
@@ -211,8 +252,14 @@ func (a *App) privateEligible(ctx context.Context, id nodewire.Identity, role co
 // Scope survives boots, so unresolved old encoders continue consuming capacity.
 func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privateReadinessSnapshot) error {
 	p := a.deployment
+	pb := p.getPlayback()
+	pl := p.getPlacement()
+	if p == nil || pb == nil || pl == nil {
+		return errors.New("private playback inactive")
+	}
 	self := a.cluster.Self()
-	id := nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}
+	cfg := a.cfg.Get()
+	id := nodewire.Identity{Cluster: cfg.Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}
 	if err := a.privateSelfReady(id, observation); err != nil {
 		return err
 	}
@@ -224,12 +271,12 @@ func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privat
 	}
 	var roles config.NodeRoles
 	scopes := map[config.NodeRole][]string{}
-	if p.settings.Roles.Has(config.RoleTranscode) && !p.settings.Roles.FullServer() && !a.nodeDraining() && p.playback.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
+	if p.settings.Roles.Has(config.RoleTranscode) && !p.settings.Roles.FullServer() && !a.nodeDraining() && pb.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
 		scope := p.settings.ResourceScope
 		if scope == "" {
 			scope = "node:" + self.ID
 		}
-		if err := p.placement.SetPool(ctx, scope, config.RoleTranscode, int64(p.settings.Capacity)); err != nil {
+		if err := pl.SetPool(ctx, scope, config.RoleTranscode, int64(p.settings.Capacity)); err != nil {
 			observation.reason, observation.at = readinessPool, time.Now()
 			observation.errorClass = privateReadinessError(err)
 			observation.deadline, _ = ctx.Deadline()
@@ -237,13 +284,13 @@ func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privat
 		}
 		roles = config.NodeRoles{config.RoleTranscode}
 		scopes[config.RoleTranscode] = []string{scope}
-	} else if p.autoManaged && p.settings.Roles.FullServer() && a.transcoder != nil && a.cfg.Get().Transcode.AcceptRemoteTranscodes && !a.cfg.Get().Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining() && p.playback.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
+	} else if p.autoManaged && p.settings.Roles.FullServer() && a.transcoder != nil && cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg) && !cfg.Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining() && pb.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
 		scope := p.settings.ResourceScope
 		if scope == "" {
 			scope = "node:" + self.ID
 		}
 		poolCap := a.fullServerRemotePoolCapacity()
-		err := p.placement.SetPool(ctx, scope, config.RoleTranscode, poolCap)
+		err := pl.SetPool(ctx, scope, config.RoleTranscode, poolCap)
 		if err == nil {
 			roles = config.NodeRoles{config.RoleTranscode}
 			scopes[config.RoleTranscode] = []string{scope}
@@ -258,7 +305,7 @@ func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privat
 			return err
 		}
 	}
-	err := p.placement.SetTarget(ctx, placement.Target{NodeID: self.ID, Boot: self.Incarnation}, roles, scopes)
+	err := pl.SetTarget(ctx, placement.Target{NodeID: self.ID, Boot: self.Incarnation}, roles, scopes)
 	observation.reason, observation.at = readinessTarget, time.Now()
 	observation.errorClass = privateReadinessError(err)
 	observation.deadline, _ = ctx.Deadline()
@@ -289,7 +336,11 @@ func (a *App) privateSourcePolicy(ctx context.Context, v *core.Viewer, s *core.P
 
 func (a *App) refreshPrivateQuota(ctx context.Context) error {
 	p := a.deployment
-	status, err := p.placement.LedgerStatus(ctx)
+	pl := p.getPlacement()
+	if p == nil || pl == nil {
+		return errors.New("private placement inactive")
+	}
+	status, err := pl.LedgerStatus(ctx)
 	open := err == nil && status.Matches && !status.Exhausted
 	previous := p.quotaOpen.Swap(open)
 	if err == nil {

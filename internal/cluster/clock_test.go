@@ -216,3 +216,47 @@ func TestContinuousClockAuthorityInvariant(t *testing.T) {
 	}
 	t.Logf("paired +/-70ms corrections, drift, -3s step, RTT uncertainty, outage, stale sample and hysteretic recovery verified; existing placement preserved")
 }
+
+func TestClockGuardDynamicSetBound(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	f := &fakeClockDB{wall: now.Round(0), mono: now, db: now.Round(0)}
+	db := sql.OpenDB(f)
+	defer db.Close()
+
+	// Start with no clock bound (standard PG full server with offload off).
+	p, err := NewPostgres(Options{
+		DB:          db,
+		Local:       Local{Identity: Identity{NodeID: "dynamic-clock-node"}},
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:         func() time.Time { return f.wall },
+		ClockSample: func() (time.Time, time.Time) { return f.wall, f.mono },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ClockReady() {
+		t.Fatal("expected ClockReady == false while clock bound is unknown")
+	}
+	if st := p.ClockStatus(); st.Bound != 0 {
+		t.Fatalf("initial Bound = %s, want 0", st.Bound)
+	}
+
+	// Engage 2s clock bound dynamically (offload activated).
+	p.SetClockBound(ctx, 2*time.Second, true)
+	if !p.ClockReady() {
+		t.Fatalf("expected ClockReady == true after SetClockBound(2s, true); status=%+v", p.ClockStatus())
+	}
+	if st := p.ClockStatus(); st.Bound != 2*time.Second {
+		t.Fatalf("active Bound = %s, want 2s", st.Bound)
+	}
+
+	// Disengage clock bound when offload returns to dormant.
+	p.SetClockBound(ctx, 0, false)
+	if p.ClockReady() {
+		t.Fatal("expected ClockReady == false after SetClockBound(0, false)")
+	}
+	if st := p.ClockStatus(); st.Bound != 0 {
+		t.Fatalf("reset Bound = %s, want 0", st.Bound)
+	}
+}

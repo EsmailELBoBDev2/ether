@@ -382,6 +382,7 @@
   "server.pausedStreamMinutes",
   "server.port",
   "server.portExplicit",
+  "server.privatePort",
   "server.resumeAfterSeconds",
   "server.startupAnimation",
   "server.trustedProxyCIDRs",

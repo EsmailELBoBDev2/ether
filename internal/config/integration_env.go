@@ -19,6 +19,9 @@ const OwnerContactEnv = "ETHER_OWNER_CONTACT"
 // AcceptRemoteTranscodesEnv fixes transcode.acceptRemoteTranscodes (true or false).
 const AcceptRemoteTranscodesEnv = "ETHER_ACCEPT_REMOTE_TRANSCODES"
 
+// PrivatePortEnv fixes server.privatePort (0 for automatic, or 1-65535).
+const PrivatePortEnv = "ETHER_PRIVATE_PORT"
+
 // UsenetServeArticlePrefixEnv fixes usenet.serveArticlePrefix (true or false).
 const UsenetServeArticlePrefixEnv = "ETHER_USENET_SERVE_ARTICLE_PREFIX"
 
@@ -94,6 +97,15 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, fmt.Errorf("%s: want a port between 1 and 65535", variable)
 		}
 		if err := add(path, variable, port); err != nil {
+			return nil, err
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(PrivatePortEnv)); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 0 || port > 65535 {
+			return nil, fmt.Errorf("%s: want 0 or a port between 1 and 65535", PrivatePortEnv)
+		}
+		if err := add("server.privatePort", PrivatePortEnv, port); err != nil {
 			return nil, err
 		}
 	}

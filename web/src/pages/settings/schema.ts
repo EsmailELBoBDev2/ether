@@ -74,6 +74,15 @@ export const SERVER: FieldGroup[] = localized(() => [
         help: t("0.0.0.0 listens on every network interface."),
       },
       {
+        key: "privatePort",
+        label: t("Cluster transcode port"),
+        kind: "number",
+        min: 0,
+        max: 65535,
+        step: 1,
+        help: t("Fixed port for cluster transcode offload. 0 picks a port automatically."),
+      },
+      {
         key: "machineIdentifier",
         label: t("Machine identifier"),
         kind: "readonly",
@@ -164,6 +173,7 @@ export const STREAM_LIMITS: FieldGroup[] = localized(() => [
 const ON_THIS_COMPUTER = new Set([
   "port",
   "bindAddress",
+  "privatePort",
   "machineIdentifier",
   "trustedProxyCIDRs",
   "homeNetworks",

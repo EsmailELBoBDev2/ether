@@ -541,18 +541,22 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 		r.publishLibrarySections()
 	}
-	if a.deployment != nil && a.deployment.playback != nil {
-		// Resolve the current protocol mounts through the original public dispatcher.
-		if receiver, ok := a.deployment.playback.(interface{ BindMediaBrowserDelivery(http.Handler) error }); ok {
-			if err := receiver.BindMediaBrowserDelivery(r.plexHandler()); err != nil {
-				return nil, err
+	if a.deployment != nil {
+		handler := r.plexHandler()
+		a.deployment.setDeliveryHandlers(handler, handler)
+		if pb := a.deployment.getPlayback(); pb != nil {
+			// Resolve the current protocol mounts through the original public dispatcher.
+			if receiver, ok := pb.(interface{ BindMediaBrowserDelivery(http.Handler) error }); ok {
+				if err := receiver.BindMediaBrowserDelivery(handler); err != nil {
+					return nil, err
+				}
 			}
-		}
-		if receiver, ok := a.deployment.playback.(interface{ BindPlexDelivery(http.Handler) error }); ok {
-			// Replay the entire public protocol handler, including current auth/grant
-			// middleware and dynamic mount. Never bind a bare representation callback.
-			if err := receiver.BindPlexDelivery(r.plexHandler()); err != nil {
-				return nil, err
+			if receiver, ok := pb.(interface{ BindPlexDelivery(http.Handler) error }); ok {
+				// Replay the entire public protocol handler, including current auth/grant
+				// middleware and dynamic mount. Never bind a bare representation callback.
+				if err := receiver.BindPlexDelivery(handler); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

@@ -835,6 +835,27 @@ func (p *Postgres) checkClock(ctx context.Context) {
 	}
 }
 
+// SetClockBound updates the pairwise clock bound at runtime when an auto-managed
+// full server enters or leaves remote transcode offload. When enabling a known
+// bound, it runs up to two immediate clock samples against PostgreSQL so
+// ClockReady can become true without waiting for two heartbeat intervals.
+func (p *Postgres) SetClockBound(ctx context.Context, bound time.Duration, known bool) {
+	if !p.clock.setBound(bound, known) {
+		return
+	}
+	if known && bound > 0 {
+		for i := 0; i < 2; i++ {
+			if ctx.Err() != nil {
+				return
+			}
+			p.checkClock(ctx)
+			if p.ClockReady() {
+				return
+			}
+		}
+	}
+}
+
 // ---- leadership --------------------------------------------------------------
 
 func (p *Postgres) electionLoop(ctx context.Context) {

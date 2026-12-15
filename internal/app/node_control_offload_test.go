@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/nodecontrol"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -234,5 +236,103 @@ func TestNodeControlAcceptRemoteTranscodesRejectsOnSpecialistNode(t *testing.T) 
 	on := true
 	if code := tgt.Apply(context.Background(), nodecontrol.Patch{AcceptRemoteTranscodes: &on}); code != "specialist_node" {
 		t.Fatalf("Apply(true) = %q, want specialist_node", code)
+	}
+}
+
+func TestNodeControlAcceptRemoteTranscodesLoopbackGuard(t *testing.T) {
+	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Server.BindAddress = "127.0.0.1"
+		c.Server.InternalAddress = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tc := newTestTranscodeManagerForNodeControl(t, true)
+	a := &App{cfg: cfg, transcoder: tc, egress: &egressIP{}}
+	tgt := nodeControlTarget{a}
+
+	_, caps := tgt.Observe()
+	cap := findNodeCap(t, caps, "acceptRemoteTranscodes")
+	if cap.Supported || cap.Reason != "loopback_bind_requires_internal_address" {
+		t.Fatalf("cap = %+v, want unsupported loopback_bind_requires_internal_address", cap)
+	}
+	on := true
+	if code := tgt.Apply(context.Background(), nodecontrol.Patch{AcceptRemoteTranscodes: &on}); code != "loopback_bind_requires_internal_address" {
+		t.Fatalf("Apply(true) = %q, want loopback_bind_requires_internal_address", code)
+	}
+	if nc := a.nodeCaps(); nc.AcceptRemoteTranscodes {
+		t.Fatal("nodeCaps().AcceptRemoteTranscodes = true while loopback-blocked")
+	}
+
+	// Configuring an explicit internalAddress lifts the loopback guard.
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Server.InternalAddress = "https://127.0.0.1:32455"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, caps = tgt.Observe()
+	cap = findNodeCap(t, caps, "acceptRemoteTranscodes")
+	if !cap.Supported || cap.Reason != "live_transcode_pool" {
+		t.Fatalf("after internalAddress set, cap = %+v, want supported live_transcode_pool", cap)
+	}
+}
+
+func TestNodeControlAcceptRemoteTranscodesPrivatePortUnreachable(t *testing.T) {
+	t.Setenv(config.AcceptRemoteTranscodesEnv, "")
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Transcode.AcceptRemoteTranscodes = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tc := newTestTranscodeManagerForNodeControl(t, true)
+	c := cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: "node-b"}}, nil)
+	self := c.Self()
+	dep := &deploymentRuntime{autoManaged: true}
+	dep.setBoundInternalAddr("https://192.168.1.20:32455")
+	now := time.Now()
+	dep.recordPeerReachability(self.ID, self.Incarnation, "https://192.168.1.20:32455", privateReachabilityReport{
+		TargetNodeID: self.ID,
+		TargetBoot:   self.Incarnation,
+		Address:      "https://192.168.1.20:32455",
+		FromNodeID:   "node-a",
+		FromBoot:     "boot-a",
+		Reachable:    false,
+		AtUnix:       now.Unix(),
+	}, now)
+
+	a := &App{cfg: cfg, transcoder: tc, cluster: c, deployment: dep, egress: &egressIP{}}
+	tgt := nodeControlTarget{a}
+
+	_, caps := tgt.Observe()
+	cap := findNodeCap(t, caps, "acceptRemoteTranscodes")
+	if !cap.Supported || cap.Reason != "private_port_unreachable" {
+		t.Fatalf("cap = %+v, want supported private_port_unreachable", cap)
+	}
+
+	// A reachable report from a peer clears the unreachable reason.
+	dep.recordPeerReachability(self.ID, self.Incarnation, "https://192.168.1.20:32455", privateReachabilityReport{
+		TargetNodeID: self.ID,
+		TargetBoot:   self.Incarnation,
+		Address:      "https://192.168.1.20:32455",
+		FromNodeID:   "node-a",
+		FromBoot:     "boot-a",
+		Reachable:    true,
+		AtUnix:       now.Unix(),
+	}, now)
+	_, caps = tgt.Observe()
+	cap = findNodeCap(t, caps, "acceptRemoteTranscodes")
+	if !cap.Supported || cap.Reason != "live_transcode_pool" {
+		t.Fatalf("after peer reachable, cap = %+v, want supported live_transcode_pool", cap)
 	}
 }

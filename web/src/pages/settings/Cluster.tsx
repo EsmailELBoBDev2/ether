@@ -1272,6 +1272,8 @@ function NodeControls({
     c?.observed.acceptRemoteTranscodes ?? node.caps.acceptRemoteTranscodes ?? false;
   const acceptCap = c?.capabilities.find((x) => x.key === "acceptRemoteTranscodes");
   const envLocked = acceptCap?.reason === "env_locked";
+  const loopbackBlocked = acceptCap?.reason === "loopback_bind_requires_internal_address";
+  const portUnreachable = acceptCap?.reason === "private_port_unreachable";
   const showAcceptSwitch = isFullServer && (workingHW || acceptingRemote);
   const can = (key: string) =>
     fresh &&
@@ -1414,9 +1416,13 @@ function NodeControls({
               description={
                 envLocked
                   ? t("Set by environment")
-                  : !workingHW
-                    ? t("Hardware encoder unavailable")
-                    : t("Let other nodes send video conversions here when this node has room.")
+                  : loopbackBlocked
+                    ? t("This node listens on loopback only. Set an internal address to accept transcodes from other nodes.")
+                    : portUnreachable
+                      ? t("Other nodes can't reach this node's transcode port")
+                      : !workingHW
+                        ? t("Hardware encoder unavailable")
+                        : t("Let other nodes send video conversions here when this node has room.")
               }
               control={
                 <Switch

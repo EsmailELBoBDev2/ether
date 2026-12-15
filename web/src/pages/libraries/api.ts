@@ -314,6 +314,7 @@ export interface ContentIntegration {
 }
 
 export interface CatalogueKindCounts {
+  titles?: number;
   matched: number;
   unmatched: number;
   listed: number;

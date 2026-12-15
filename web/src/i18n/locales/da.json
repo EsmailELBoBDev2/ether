@@ -6844,6 +6844,10 @@
   "m_113432b5d0276c": "Erstatter den indbyggede liste, så medtag alle codecs, som appen understøtter.",
   "m_1134e9826a5c80": "Der blev trykket på Afspil",
   "m_1136269dec7f35": "Ingen kørsler {period}",
+  "m_113994b0337e68": {
+    "one": "{count} umatchet post",
+    "other": "{count} umatchede poster"
+  },
   "m_1139a88869b932": "Sen aften",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Streamingplugin",

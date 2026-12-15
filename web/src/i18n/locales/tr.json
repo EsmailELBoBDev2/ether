@@ -6835,6 +6835,10 @@
   "m_113432b5d0276c": "Yerleşik listenin yerini alır; bu nedenle uygulamanın desteklediği tüm kodekleri ekleyin.",
   "m_1134e9826a5c80": "Oynat düğmesine basıldı",
   "m_1136269dec7f35": "{period} çalıştırma yok",
+  "m_113994b0337e68": {
+    "one": "{count} eşleşmeyen kayıt",
+    "other": "{count} eşleşmeyen kayıt"
+  },
   "m_1139a88869b932": "Gece yarısı",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Akış eklentisi",

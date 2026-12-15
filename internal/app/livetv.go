@@ -65,7 +65,6 @@ func (a *App) buildLiveTV() error {
 		}
 	}, RemoteUploadCap: a.remoteUploadCap, SourcesChanged: func() {
 		a.publishDashboard()
-		a.onIPTVVODChanged()
 		if a.streamRT != nil {
 			if err := a.streamRT.Publish(context.Background(), admin.StreamLiveTVChanged, nil); err != nil {
 				a.log.Warn("publish live TV source change", "error", err)
@@ -75,8 +74,7 @@ func (a *App) buildLiveTV() error {
 		if a.resolver != nil {
 			a.resolver.VODCatalogChanged(context.Background())
 		}
-		a.onIPTVVODChanged()
-	}, BreakInput: a.channelBreakInput, BreakAnalyzer: &markers.BreakAnalyzer{DB: a.db, FFmpeg: ffmpeg, OnEvidence: a.opts.BreakEvidenceObserver, Hardware: func() core.HWAccel {
+	}, VODSourceChanged: a.onIPTVVODSourceChanged, BreakInput: a.channelBreakInput, BreakAnalyzer: &markers.BreakAnalyzer{DB: a.db, FFmpeg: ffmpeg, OnEvidence: a.opts.BreakEvidenceObserver, Hardware: func() core.HWAccel {
 		if a.transcoder == nil {
 			return core.HWAccel{}
 		}

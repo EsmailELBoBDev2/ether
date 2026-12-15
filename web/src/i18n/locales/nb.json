@@ -6844,6 +6844,10 @@
   "m_113432b5d0276c": "Erstatter den innebygde listen, så ta med alle kodeker appen støtter.",
   "m_1134e9826a5c80": "Noen trykket på Spill av",
   "m_1136269dec7f35": "Ingen kjøringer {period}",
+  "m_113994b0337e68": {
+    "one": "{count} ukoblet oppføring",
+    "other": "{count} ukoblede oppføringer"
+  },
   "m_1139a88869b932": "Sen kveld",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Strømmeutvidelse",

@@ -6844,6 +6844,10 @@
   "m_113432b5d0276c": "Ersätter den inbyggda listan, så ta med alla kodekar som appen stöder.",
   "m_1134e9826a5c80": "Någon tryckte på Spela upp",
   "m_1136269dec7f35": "Inga körningar {period}",
+  "m_113994b0337e68": {
+    "one": "{count} omatchad post",
+    "other": "{count} omatchade poster"
+  },
   "m_1139a88869b932": "Sen kväll",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Strömningsplugin",

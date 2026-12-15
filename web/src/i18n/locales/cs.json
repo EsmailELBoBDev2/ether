@@ -7047,9 +7047,9 @@
   "m_10eccfb05e9511": "Toto odebírání patří jednomu profilu prohlížeče na jednom zařízení. Použijte Připojit toto zařízení na každém zařízení, na které chcete upozornění přijímat.",
   "m_10ed420081fa75": "Zadejte adresu URL proxy serveru s hostitelem a portem, například http://broker:8888.",
   "m_10ed82cea022d1": {
-    "one": "Nespárované soubory: {count}",
     "few": "Nespárované soubory: {count}",
     "many": "Nespárované soubory: {count}",
+    "one": "Nespárované soubory: {count}",
     "other": "Nespárované soubory: {count}"
   },
   "m_10edbf26e41e2d": "Úspěšnost",
@@ -7168,6 +7168,12 @@
   "m_113432b5d0276c": "Nahrazuje vestavěný seznam, proto zahrňte všechny kodeky, které aplikace podporuje.",
   "m_1134e9826a5c80": "Bylo stisknuto tlačítko Přehrát",
   "m_1136269dec7f35": "Žádné běhy {period}",
+  "m_113994b0337e68": {
+    "few": "{count} nespárované položky",
+    "many": "{count} nespárované položky",
+    "one": "{count} nespárovaná položka",
+    "other": "{count} nespárovaných položek"
+  },
   "m_1139a88869b932": "Pozdní noc",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Streamovací plugin",

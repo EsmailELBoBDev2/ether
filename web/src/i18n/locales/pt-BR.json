@@ -6886,8 +6886,8 @@
   "m_10eccfb05e9511": "Esta assinatura pertence a um perfil de navegador em um dispositivo. Use Conectar este dispositivo em cada dispositivo que deve receber alertas.",
   "m_10ed420081fa75": "Digite uma URL de proxy com host e porta, como http://broker:8888.",
   "m_10ed82cea022d1": {
-    "one": "Arquivos sem correspondência: {count}",
     "many": "Arquivos sem correspondência: {count}",
+    "one": "Arquivos sem correspondência: {count}",
     "other": "Arquivos sem correspondência: {count}"
   },
   "m_10edbf26e41e2d": "Taxa de sucesso",
@@ -7005,6 +7005,11 @@
   "m_113432b5d0276c": "Substitui a lista integrada, então inclua todos os codecs compatíveis com o app.",
   "m_1134e9826a5c80": "O botão Reproduzir foi pressionado",
   "m_1136269dec7f35": "Nenhuma execução {period}",
+  "m_113994b0337e68": {
+    "many": "{count} entradas sem correspondência",
+    "one": "{count} entrada sem correspondência",
+    "other": "{count} entradas sem correspondência"
+  },
   "m_1139a88869b932": "Madrugada",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Plugin de streaming",

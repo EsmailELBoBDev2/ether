@@ -215,6 +215,7 @@ type App struct {
 	cfg            *config.Store
 	proxyMu        sync.Mutex
 	pluginLiveTVMu sync.Mutex
+	iptvSyncMu     sync.Mutex
 	arrMu          sync.Mutex
 	arrDownloads   *arrdownload.Service
 	arrSweeps      map[string]*arrCataloguePass // guarded by arrMu

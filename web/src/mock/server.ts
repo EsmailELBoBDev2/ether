@@ -4240,11 +4240,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
               kindCounts: synced
                 ? {
                     movie: {
+                      titles: moviesMatched,
                       matched: moviesMatched,
                       unmatched: moviesUnmatched,
                       listed: moviesListed,
                     },
-                    show: { matched: showsMatched, unmatched: showsUnmatched, listed: showsListed },
+                    show: {
+                      titles: showsMatched,
+                      matched: showsMatched,
+                      unmatched: showsUnmatched,
+                      listed: showsListed,
+                    },
                   }
                 : undefined,
               libraries: mockLibs

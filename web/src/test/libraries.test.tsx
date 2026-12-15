@@ -908,7 +908,7 @@ describe("Libraries workspace", () => {
     );
     expect(within(sourcesList).getByText("Demo Xtream panel")).toBeInTheDocument();
     expect(
-      within(sourcesList).getByText(/102,383 titles · 48 unmatched titles/),
+      within(sourcesList).getByText(/102,383 titles · 48 unmatched entries/),
     ).toBeInTheDocument();
     fireEvent.click(within(sourcesList).getByRole("button", { name: "More actions" }));
     expect(await screen.findByRole("menuitem", { name: "Manage in IPTV" })).toBeInTheDocument();

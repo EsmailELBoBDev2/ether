@@ -191,25 +191,33 @@ export function tvdbSourceError(message?: string) {
 export function iptvSourceCounts(
   source: Pick<CatalogueSource, "itemCount" | "listed" | "unmatched" | "kindCounts">,
   mediaType?: string,
-): { matched: number; unmatched: number; listed: number } | null {
+): { titles: number; matched: number; unmatched: number; listed: number } | null {
   if (source.kindCounts) {
     if (mediaType && source.kindCounts[mediaType]) {
-      return source.kindCounts[mediaType];
+      const entry = source.kindCounts[mediaType];
+      return {
+        titles: entry.titles ?? entry.matched,
+        matched: entry.matched,
+        unmatched: entry.unmatched,
+        listed: entry.listed,
+      };
     }
     const entries = Object.values(source.kindCounts);
     if (entries.length > 0) {
-      return entries.reduce(
+      return entries.reduce<{ titles: number; matched: number; unmatched: number; listed: number }>(
         (acc, entry) => ({
+          titles: acc.titles + (entry.titles ?? entry.matched),
           matched: acc.matched + entry.matched,
           unmatched: acc.unmatched + entry.unmatched,
           listed: acc.listed + entry.listed,
         }),
-        { matched: 0, unmatched: 0, listed: 0 },
+        { titles: 0, matched: 0, unmatched: 0, listed: 0 },
       );
     }
   }
   if (source.itemCount !== undefined || source.listed || source.unmatched) {
     return {
+      titles: source.itemCount ?? 0,
       matched: source.itemCount ?? 0,
       unmatched: source.unmatched ?? 0,
       listed: source.listed ?? 0,
@@ -224,12 +232,12 @@ export function iptvStatusLabel(
 ): string {
   const counts = iptvSourceCounts(source, mediaType);
   if (!counts) return t("Waiting to index");
-  const matched = tn(counts.matched, "{count} title", "{count} titles");
+  const titles = tn(counts.titles, "{count} title", "{count} titles");
   if (counts.unmatched > 0) {
-    const unmatched = tn(counts.unmatched, "{count} unmatched title", "{count} unmatched titles");
-    return `${matched} · ${unmatched}`;
+    const unmatched = tn(counts.unmatched, "{count} unmatched entry", "{count} unmatched entries");
+    return `${titles} · ${unmatched}`;
   }
-  return matched;
+  return titles;
 }
 
 export function iptvSourceError(message?: string): string {

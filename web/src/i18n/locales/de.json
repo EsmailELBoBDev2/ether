@@ -6844,6 +6844,10 @@
   "m_113432b5d0276c": "Ersetzt die integrierte Liste. Gib daher alle Codecs an, die die App unterstützt.",
   "m_1134e9826a5c80": "Jemand hat auf Wiedergabe gedrückt",
   "m_1136269dec7f35": "Keine Ausführungen {period}",
+  "m_113994b0337e68": {
+    "one": "{count} nicht zugeordneter Eintrag",
+    "other": "{count} nicht zugeordnete Einträge"
+  },
   "m_1139a88869b932": "Späte Nacht",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Stream-Plugin",

@@ -6844,6 +6844,10 @@
   "m_113432b5d0276c": "Korvaa sisäänrakennetun luettelon, joten sisällytä kaikki sovelluksen tukemat koodekit.",
   "m_1134e9826a5c80": "Toistopainiketta painettiin",
   "m_1136269dec7f35": "Ei ajoja {period}",
+  "m_113994b0337e68": {
+    "one": "{count} yhdistämätön merkintä",
+    "other": "{count} yhdistämätöntä merkintää"
+  },
   "m_1139a88869b932": "Myöhäisilta",
   "m_1139ceb4f62e59": "Filter by username…",
   "m_1139d79be48012": "Suoratoistoliitännäinen",

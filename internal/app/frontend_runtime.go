@@ -476,6 +476,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			return revision, judged || a.safety.Restricted(u)
 		}, LineupBoundary: func(ctx context.Context, now time.Time) (time.Time, error) {
 			return a.catalog.NextLineupBoundary(ctx, now, a.cfg.Read().Availability)
+		}, BrowseBoundary: func(ctx context.Context, now time.Time) (time.Time, error) {
+			hasPluginItems := a.pluginsRT != nil && a.pluginsRT.pluginitems != nil
+			return a.catalog.NextBrowseBoundary(ctx, now, a.cfg.Read().Availability, hasPluginItems)
 		}, ObserveLineupBuild: func(ctx context.Context, build func(context.Context) error) error {
 			return a.perf.observeLineupBuild(ctx, build)
 		}, PageFreshness: pageFreshness, CollectionRevision: func(ctx context.Context) (string, error) {

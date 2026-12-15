@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
 // Keep wire grants comfortably inside the row cursor (10m), row visit (15m)
@@ -30,9 +31,14 @@ type bootstrapEntry struct {
 	revision  frontend.HomeRevision
 	freshness frontend.PageFreshness
 	expires   time.Time
+	until     time.Time
 	payload   json.RawMessage
 	rows      []frontend.RowViewPageRequest
 	previous  *bootstrapEntry
+}
+
+func (i *instance) bootstrapEntryLive(entry *bootstrapEntry) bool {
+	return time.Now().Before(entry.expires) && responseexpiry.Valid(entry.until, i.host.BrowseClock())
 }
 
 type bootstrapDeadlineKey struct{}
@@ -169,17 +175,17 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				joined = true
 				continue
 			}
-			if entry != nil && time.Now().Before(entry.expires) && entry.revision == before && entry.freshness == freshness {
+			if entry != nil && i.bootstrapEntryLive(entry) && entry.revision == before && entry.freshness == freshness {
 				i.bootstrapMu.Unlock()
 				// The wire cache can outlive a replaced snapshot even when the
 				// viewer revision and grant deadlines still match.
 				err := i.validateBootstrapRows(r.Context(), entry.rows, entry.expires)
-				if err == nil {
+				if err == nil && i.bootstrapEntryLive(entry) {
 					varyLanguage(w)
 					cacheWithRevision(w, r, entry.payload, before.Viewer)
 					return
 				}
-				if !retryBootstrap(err) {
+				if err != nil && !retryBootstrap(err) {
 					fail(w, bootstrapTransientError(err), r)
 					return
 				}
@@ -194,15 +200,18 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			// Only layout and listing changes can fall back. All access and
 			// publication inputs still have to match the current request.
 			if entry != nil && entry.payload != nil && i.bootstraps[scope] == entry &&
-				time.Now().Before(entry.expires) && entry.revision.Policy == before.Policy && sameBootstrapAccess(entry.freshness, freshness) {
+				i.bootstrapEntryLive(entry) && entry.revision.Policy == before.Policy && sameBootstrapAccess(entry.freshness, freshness) {
 				fallback = entry
+			}
+			if entry != nil && !responseexpiry.Valid(entry.until, i.host.BrowseClock()) {
+				refresh = true
 			}
 			if i.bootstraps == nil {
 				i.bootstraps = make(map[string]*bootstrapEntry)
 			}
 			total := 0
 			for key, old := range i.bootstraps {
-				if old.payload != nil && !time.Now().Before(old.expires) {
+				if old.payload != nil && !i.bootstrapEntryLive(old) {
 					delete(i.bootstraps, key)
 					continue
 				}
@@ -219,7 +228,8 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			i.bootstrapMu.Unlock()
 		}
 		lease := &bootstrapDeadline{expires: time.Now().Add(bootstrapTTL)}
-		buildRequest := r.WithContext(context.WithValue(r.Context(), bootstrapDeadlineKey{}, lease))
+		buildCtx, expiry, temporalCacheable := i.host.TrackBrowseExpiry(r.Context())
+		buildRequest := r.WithContext(context.WithValue(buildCtx, bootstrapDeadlineKey{}, lease))
 		if cacheable {
 			if source, ok := i.host.Experience.(interface {
 				BeginBootstrapRead(context.Context, *frontend.Viewer, frontend.HomeRevision) context.Context
@@ -261,6 +271,11 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			buildErr = i.validateBootstrapRows(finalCtx, lease.rows, lease.expires)
 			refreshRows = retryBootstrap(buildErr)
 		}
+		until := expiry.Until()
+		if buildErr == nil && temporalCacheable && !responseexpiry.Valid(until, i.host.BrowseClock()) {
+			buildErr = frontend.ErrRowViewStale
+			refreshRows = true
+		}
 		if pending != nil {
 			i.bootstrapMu.Lock()
 			total := len(payload)
@@ -269,11 +284,12 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 					total += old.bytes()
 				}
 			}
-			if buildErr == nil && !lease.partial && !playheadMoved && total <= bootstrapBytes {
+			if buildErr == nil && temporalCacheable && !lease.partial && !playheadMoved && total <= bootstrapBytes {
 				pending.payload = payload
 				pending.expires = lease.expires
+				pending.until = until
 				pending.rows = lease.rows
-			} else if retryBootstrap(buildErr) && fallback != nil && time.Now().Before(fallback.expires) {
+			} else if retryBootstrap(buildErr) && fallback != nil && i.bootstrapEntryLive(fallback) {
 				i.bootstraps[scope] = fallback
 			} else {
 				delete(i.bootstraps, scope)
@@ -283,7 +299,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			i.bootstrapMu.Unlock()
 		}
 		if retryBootstrap(buildErr) {
-			if attempt+1 == bootstrapAttempts && fallback != nil &&
+			if attempt+1 == bootstrapAttempts && fallback != nil && i.bootstrapEntryLive(fallback) &&
 				i.validateBootstrapRows(finalCtx, fallback.rows, fallback.expires) == nil {
 				ctx := frontend.WithFreshRequestMemo(reqmemo.With(request.Context()))
 				currentViewer, currentToken, authErr := i.viewer(request.WithContext(ctx))

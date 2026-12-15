@@ -18,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -85,6 +86,7 @@ type homeEntry struct {
 	total       *int
 	size        int64
 	builtAt     time.Time
+	until       time.Time
 	usedAt      time.Time
 	outcome     homeOutcome
 	generation  uint64
@@ -145,7 +147,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	now := time.Now()
 	c.mu.Lock()
 	e := c.entries[key]
-	if e != nil && e.hard.matches(hard, e.pluginItems) {
+	if e != nil && e.hard.matches(hard, e.pluginItems) && responseexpiry.Valid(e.until, s.now()) {
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
 		if age < homeMaxStale || refreshing {
@@ -178,6 +180,8 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	c.generation++
 	generation := c.generation
 	c.mu.Unlock()
+	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(ctx)
+	r = r.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, build)
 	if b.err != nil {
 		writePluginShelfError(w, b.err)
@@ -185,7 +189,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	tmpl, prc := detachedTemplate(r, pr)
 	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, build: build, tmpl: tmpl, pr: prc})
+		generation: generation, build: build, tmpl: tmpl, pr: prc, until: expiry.Until()})
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
@@ -198,7 +202,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	s.collectHomeEntryFacts(r, b, e)
 	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
 	s.warmKey(ctx, pr, e.warm)
-	if !b.skipCache {
+	if !b.skipCache && cacheable {
 		s.storeHome(ctx, e)
 	}
 }
@@ -401,7 +405,7 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 }
 
 func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
-	if e.outcome == homeFailed {
+	if e.outcome == homeFailed || !responseexpiry.Valid(e.until, s.now()) {
 		return
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
@@ -427,7 +431,8 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
 			return
 		}
-		if e.outcome == homeProvisional && old.outcome < homeProvisional && old.hard.matches(e.hard, old.pluginItems) {
+		if e.outcome == homeProvisional && old.outcome < homeProvisional && old.hard.matches(e.hard, old.pluginItems) &&
+			responseexpiry.Valid(old.until, s.now()) {
 			return
 		}
 		c.bytes -= old.size
@@ -532,13 +537,17 @@ func (s *Server) refreshHome(key string) {
 		}
 		c.mu.Unlock()
 	}()
-	r := tmpl.WithContext(ctx)
+	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(ctx)
+	if !cacheable {
+		return
+	}
+	r := tmpl.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, build)
 	if b.err != nil || b.skipCache || b.outcome == homeFailed || ctx.Err() != nil {
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, build: build, flight: flight})
+		generation: generation, build: build, flight: flight, until: expiry.Until()})
 	if err == nil {
 		s.collectHomeEntryFacts(r, b, entry)
 		s.storeHome(ctx, entry)

@@ -648,6 +648,7 @@ type Host struct {
 	// catalogue changes can alter the policy's admission decisions.
 	LineupPolicy       func(viewerID int64) (revision int64, judged bool)
 	LineupBoundary     func(context.Context, time.Time) (time.Time, error)
+	BrowseBoundary     func(context.Context, time.Time) (time.Time, error)
 	ObserveLineupBuild func(context.Context, func(context.Context) error) error
 	PageFreshness      func() PageFreshness
 	// CollectionRevision changes independently of the catalogue generation.

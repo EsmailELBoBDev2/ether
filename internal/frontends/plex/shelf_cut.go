@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -36,6 +37,7 @@ CREATE INDEX plex_shelf_generations_expiry ON plex_shelf_generations(expires_at)
 
 type shelfCut struct {
 	at         time.Time
+	until      time.Time
 	generation string
 	revision   string
 }
@@ -125,9 +127,11 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	}
 	s.shelfMu.Lock()
 	now := s.now()
-	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) {
+	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) &&
+		responseexpiry.Valid(cut.until, now) {
 		if gen, ok := s.shelfGenerations[cut.generation]; ok {
 			s.shelfMu.Unlock()
+			responseexpiry.Note(ctx, cut.until)
 			return gen.items, cut.generation, nil
 		}
 	}
@@ -168,9 +172,11 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		return nil, "", err
 	}
 	// Concurrent screen builds must publish the same winning generation.
-	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) {
+	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) &&
+		responseexpiry.Valid(cut.until, s.now()) {
 		if gen, ok := s.shelfGenerations[cut.generation]; ok {
 			s.shelfMu.Unlock()
+			responseexpiry.Note(ctx, cut.until)
 			return gen.items, cut.generation, nil
 		}
 	}
@@ -185,7 +191,11 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		s.shelfGenerations[generation] = shelfGeneration{scope: scope, path: shelfPath(hubItemsKey(h, hc)), keys: keys, expires: now.Add(shelfRetention).Unix(), items: unique, bytes: len(footprint), serial: s.shelfSerial}
 		s.shelfBytes += len(footprint)
 	}
-	s.shelfCuts[identity] = shelfCut{now, generation, viewerRevision}
+	var until time.Time
+	if expiry := responseexpiry.From(ctx); expiry != nil {
+		until = expiry.Until()
+	}
+	s.shelfCuts[identity] = shelfCut{at: now, until: until, generation: generation, revision: viewerRevision}
 	// The memory cache is an acceleration only; shared keys survive its eviction.
 	for (s.shelfBytes > shelfMaxBytes || len(s.shelfGenerations) > 512) && len(s.shelfGenerations) > 1 {
 		oldest := generation

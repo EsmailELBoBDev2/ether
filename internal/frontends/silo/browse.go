@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
 func notFound(w http.ResponseWriter) {
@@ -419,12 +420,16 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cacheKey := siloSectionKey(v, freshness, policyGen, device(r), i.pathPrefix(r), r.URL.RequestURI())
+	var expiry *responseexpiry.Expiry
+	var cacheable bool
 	if !layout && rowID == "" {
 		if cached, ok := i.cachedSections(cacheKey); ok {
 			reply(w, 200, map[string]any{"sections": cached.sections})
 			i.recordDeliveredRows(v, cached.impressions)
 			return
 		}
+		ctx, deadline, canCache := i.host.TrackBrowseExpiry(r.Context())
+		r, expiry, cacheable = r.WithContext(ctx), deadline, canCache
 	}
 	gen := i.sectionsGeneration(v.ID)
 	fetchLimit := 0
@@ -558,8 +563,8 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, sections[0])
 	default:
-		if !partial {
-			i.storeSections(cacheKey, v.ID, gen, sections, impressions)
+		if !partial && cacheable {
+			i.storeSections(cacheKey, v.ID, gen, sections, impressions, expiry.Until())
 		}
 		reply(w, 200, map[string]any{"sections": sections})
 	}
@@ -570,6 +575,7 @@ const siloSectionTTL = 15 * time.Second
 
 type siloSectionPage struct {
 	at          time.Time
+	until       time.Time
 	sections    []any
 	impressions []frontend.NeutralImpression
 }
@@ -654,7 +660,7 @@ func (i *instance) cachedSections(key string) (siloSectionPage, bool) {
 	i.sectionsMu.Lock()
 	defer i.sectionsMu.Unlock()
 	page, ok := i.sectionsCache[key]
-	if !ok || time.Since(page.at) >= siloSectionTTL {
+	if !ok || time.Since(page.at) >= siloSectionTTL || !responseexpiry.Valid(page.until, i.host.BrowseClock()) {
 		return siloSectionPage{}, false
 	}
 	return page, true
@@ -662,8 +668,8 @@ func (i *instance) cachedSections(key string) (siloSectionPage, bool) {
 
 // storeSections keeps a page built from the viewer's state at generation
 // gen; a page built across one of the viewer's own changes is not kept.
-func (i *instance) storeSections(key string, viewerID int64, gen uint64, sections []any, impressions []frontend.NeutralImpression) {
-	if i == nil {
+func (i *instance) storeSections(key string, viewerID int64, gen uint64, sections []any, impressions []frontend.NeutralImpression, until time.Time) {
+	if i == nil || !responseexpiry.Valid(until, i.host.BrowseClock()) {
 		return
 	}
 	i.sectionsMu.Lock()
@@ -689,7 +695,7 @@ func (i *instance) storeSections(key string, viewerID int64, gen uint64, section
 			delete(i.sectionsCache, oldest)
 		}
 	}
-	i.sectionsCache[key] = siloSectionPage{at: time.Now(), sections: sections, impressions: impressions}
+	i.sectionsCache[key] = siloSectionPage{at: time.Now(), until: until, sections: sections, impressions: impressions}
 }
 
 func (i *instance) sectionsGeneration(viewerID int64) uint64 {

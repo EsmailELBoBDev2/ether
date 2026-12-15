@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/lru"
 )
 
@@ -133,10 +135,12 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 		return c.readTitleUnionPage(ctx, q, plan)
 	}
 	countKey := titleUnionCountKey{stamp: stamp, scope: scope}
+	noteTitleUnionExpiry(ctx, stamp.release)
 	if gate, err := c.titleUnionBoundary(ctx, countKey, plan.clock.at, plan.clock.membership, plan.sources); err != nil {
 		return core.Page{}, err
 	} else {
 		countKey.gate = gate
+		noteTitleUnionExpiry(ctx, gate)
 	}
 	c.cacheMu.Lock()
 	if c.titleUnionCounts == nil {
@@ -182,6 +186,7 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 			return core.Page{}, err
 		}
 		windowKey.gate = gate
+		noteTitleUnionExpiry(ctx, gate)
 	}
 	pageKey := fmt.Sprintf("title-union:%+v:%d:%d", windowKey, q.Offset, q.Limit)
 	c.cacheMu.Lock()
@@ -225,6 +230,12 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 	}
 	c.rememberTitleUnion(ctx, plan, countKey, total, &windowKey, window, pageKey, page)
 	return page, nil
+}
+
+func noteTitleUnionExpiry(ctx context.Context, boundary int64) {
+	if boundary != 0 {
+		responseexpiry.Note(ctx, time.Unix(boundary, 0))
+	}
 }
 
 // Recover from an incomplete window without treating its length as an end

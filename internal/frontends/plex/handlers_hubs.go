@@ -20,6 +20,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/namematch"
@@ -161,7 +162,13 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 		s.emittedHubBytes = 0
 		previous.bytes = 0
 	}
-	s.emittedHubs[key] = emittedHub{hs, hc.related, s.now().Add(shelfRetention), len(data)}
+	expires := s.now().Add(shelfRetention)
+	if expiry := responseexpiry.From(ctx); expiry != nil {
+		if until := expiry.Until(); !until.IsZero() && until.Before(expires) {
+			expires = until
+		}
+	}
+	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
 	s.emittedHubBytes += len(data) - previous.bytes
 }
 

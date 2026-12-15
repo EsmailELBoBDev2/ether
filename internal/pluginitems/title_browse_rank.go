@@ -219,7 +219,9 @@ func positiveRankField(postgres bool, fields []string, integral bool) string {
 		raw := "CASE WHEN json_valid(" + text + ") THEN CASE WHEN json_type(" + text + ") IN ('integer','real') THEN CAST(" + text + " AS DOUBLE PRECISION) END END"
 		if postgres {
 			text = "trim(i.fields::jsonb ->> " + literal + ")"
-			raw = "CASE WHEN " + text + " ~ '^[+]?[0-9]{1,300}([.][0-9]{1,300})?([eE][+-]?[0-9]{1,3})?$' THEN CAST(" + text + " AS NUMERIC) END"
+			// PostgreSQL caps regex repetition counts at 255. Bound the
+			// input before casting so legacy strings stay safe to parse.
+			raw = "CASE WHEN length(" + text + ")<=608 AND " + text + " ~ '^[+]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]{1,3})?$' THEN CAST(" + text + " AS NUMERIC) END"
 		}
 		value := "CASE WHEN (" + raw + ")>0 THEN (" + raw + ") END"
 		if integral {

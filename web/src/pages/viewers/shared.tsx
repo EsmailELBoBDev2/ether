@@ -300,6 +300,7 @@ export type StreamRules = {
   loudness: boolean;
   nightMode: boolean;
   dialogueBoost: boolean;
+  plexBoostDialog: string;
 };
 
 export type ShowMemory = {
@@ -319,6 +320,7 @@ const INITIAL_RULES: StreamRules = {
   loudness: false,
   nightMode: false,
   dialogueBoost: false,
+  plexBoostDialog: "dialogue",
 };
 
 /** Fill gaps in a server response (older servers send null language lists). */
@@ -342,6 +344,12 @@ const SUBTITLE_MODES = localized(() => [
   { value: "forced-only", label: t("Forced tracks only") },
   { value: "foreign-only", label: t("Only for foreign audio") },
   { value: "always", label: t("Always on") },
+]);
+
+const PLEX_BOOST_DIALOG_OPTIONS = localized(() => [
+  { value: "dialogue", label: t("Dialogue boost") },
+  { value: "night", label: t("Night mode") },
+  { value: "both", label: t("Both") },
 ]);
 
 function subtitleModeHelp(mode: string): string {
@@ -608,8 +616,8 @@ export function StreamRulesFields({
             {(
               [
                 ["loudness", t("Normalize loudness")],
-                ["nightMode", t("Night mode compression")],
                 ["dialogueBoost", t("Boost centre-channel dialogue")],
+                ["nightMode", t("Night mode compression")],
               ] as const
             ).map(([key, label]) => (
               <SettingsRow
@@ -632,6 +640,26 @@ export function StreamRulesFields({
                 }
               />
             ))}
+            <SettingsRow
+              setting="plex-boost-dialog"
+              title={t('Plex "Boost Dialog" switch turns on')}
+              control={
+                <div className="w-full sm:w-64">
+                  <Select
+                    aria-label={t('Plex "Boost Dialog" switch turns on')}
+                    value={value.plexBoostDialog}
+                    disabled={disabled}
+                    onChange={(e) => set("plexBoostDialog", e.target.value)}
+                  >
+                    {PLEX_BOOST_DIALOG_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              }
+            />
           </MoreOptions>
         </SettingsSection>
       ) : null}

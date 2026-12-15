@@ -1445,6 +1445,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           loudness: false,
           nightMode: false,
           dialogueBoost: false,
+          plexBoostDialog: "dialogue",
         }
       : null) as null | {
       audioLanguages: string[];
@@ -1455,6 +1456,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       loudness: boolean;
       nightMode: boolean;
       dialogueBoost: boolean;
+      plexBoostDialog: string;
     },
     pausedViewers: new Set<number>(),
     removedViewers: new Set<number>(),
@@ -5700,6 +5702,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "DELETE") viewerStreamRules.delete(id);
       return json(
         viewerStreamRules.get(id) ??
+          viewerStreamRules.get("0") ??
           state.streamDefaults ?? {
             audioLanguages: ["en"],
             subtitleLanguages: ["en"],
@@ -5709,6 +5712,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             loudness: false,
             nightMode: false,
             dialogueBoost: false,
+            plexBoostDialog: "dialogue",
           },
       );
     }

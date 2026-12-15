@@ -1202,6 +1202,7 @@ func (a *App) Run(ctx context.Context) error {
 	// Every node that serves search keeps its own long-tail index.
 	background.start(func() { a.catalog.RunTail(ctx) })
 	background.start(func() { a.catalog.RunPostgresSearchIndexes(ctx) })
+	background.start(func() { vault.RunPostgresSearchIndexes(ctx, a.db, a.log) })
 	if parityRunCatalogueWorkers() {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
 	}

@@ -66,6 +66,9 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	var releases []core.Release
 	var torrents []int // indexes preparation could promote
 	for i, c := range cands {
+		if min(core.AudioUnknown, c.audioEvidence) < min(core.AudioUnknown, lead.audioEvidence) {
+			continue
+		}
 		if c.rel.Protocol == core.ProtocolTorrent && (eligible(c) || (s.usenetBackingOff() && protocolOf(lead.rel) == core.ProtocolUsenet)) {
 			releases = append(releases, c.rel)
 			torrents = append(torrents, i)

@@ -405,6 +405,24 @@ func preferredSource(mode string) string {
 // delivery promotions, keeping identity and required-audio checks first.
 func prioritizeOwnerTracks(cands []candidate) { prioritizeOwnerTracksAt(cands, 0) }
 
+// keepAudioFallbacksLast restores the audio demotions after quality, device
+// and provider promotions. The existing order within each tier still applies.
+func keepAudioFallbacksLast(cands []candidate) {
+	tier := func(c candidate) core.AudioEvidence { return min(core.AudioUnknown, c.audioEvidence) }
+	if len(cands) < 2 || !slices.ContainsFunc(cands, func(c candidate) bool { return tier(c) < core.AudioUnknown }) {
+		return
+	}
+	slices.SortStableFunc(cands, func(a, b candidate) int {
+		if a.identityWeak != b.identityWeak {
+			if a.identityWeak {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(tier(b), tier(a))
+	})
+}
+
 // prioritizeOwnerTracksAt is prioritizeOwnerTracks for a request that declared
 // an explicitly declared height cap (preferred >= 720, see declaredHeight): a
 // copy at that height keeps its place ahead of taller copies, whatever their

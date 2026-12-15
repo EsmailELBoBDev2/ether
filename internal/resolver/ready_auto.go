@@ -156,7 +156,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			s.recentlyFailedForTitle(req.Title.Key, c.rel) || (!isPrepared && s.recentlyUncachedTorrent(c.rel)) {
 			continue
 		}
-		if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
+		if c.audioEvidence < core.AudioUnknown || core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
 			continue
 		}
 		if !isPrepared && prepared != nil && (c.rel.Info.Edition != baseline.rel.Info.Edition ||

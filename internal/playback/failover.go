@@ -204,7 +204,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var slotAudioFallback string
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
 	hdrAuto := s.caps.Protocol == "vela" && (s.caps.DolbyVision && profile.AllowDolbyVision || s.caps.HDR10 && profile.AllowHDR)
-	wanted, _ := m.wantedAudioLanguages(s, profile)
+	wanted, preferOriginal := m.wantedAudioLanguages(s, profile)
 	if s.offer.Release.ID != "" {
 		offer := s.offer
 		if len(offer.Info.Streams) == 0 {
@@ -226,9 +226,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			info, ok := m.CachedReleaseProbe(rel)
 			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
 				(probedRequiredAudioRejection(profile, s.title, rel, info, false) != "" ||
-					!m.probedAudioAcceptable(s, profile, info))
+					!probedAudioAcceptableFor(info, wanted, preferOriginal))
 		})
-		if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
+		if s.caps.Protocol == "plex" && len(wanted) > 0 {
+			setPlexAudioEvidence(audioSearch, wanted, original, preferOriginal)
+		} else if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
 				return audioLanguageEvidenceFor(rel, info, wanted[:1], original)
 			})
@@ -653,6 +655,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				}
 			})
 		}
+		if s.caps.Protocol == "plex" {
+			alternates = m.plexAudioAlternates(ctx, audioSearch, alternates)
+		}
 		if !slowPrepared && !capFallbackAttempted && res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
 			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
@@ -735,7 +740,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if res == nil {
 			fromResume = false
 			var err error
-			if len(audioRejected) > 0 {
+			if len(audioRejected) > 0 && s.caps.Protocol != "plex" {
 				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, original, alternates)
 			}
 			resolveCtx := context.WithValue(ctx, verifiedAlternatesKey{}, verifiedAlternates)
@@ -759,7 +764,21 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if slotAudioFallback != "" {
 				mode = searchAutoLanguageFallback
 			}
-			res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, mode)
+			if s.caps.Protocol == "plex" && len(audioRejected) > 0 && len(alternates) > 0 && mode == searchAllAlternates {
+				// A usable source is already held. Try the ranked alternates
+				// before widening discovery or switching search strategy.
+				res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, searchKnownAlternates)
+				if res == nil && ctx.Err() == nil && !audioSearch.Exhausted() && !transientDatabaseOpen(err) {
+					if !searchExhausted(err) {
+						noteTransientSearch(resolveCtx)
+					}
+					// The alternate receipt is bounded and can omit sources
+					// from late discovery, rescue, or a lower quality tier.
+					res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, nil, mode)
+				}
+			} else {
+				res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, mode)
+			}
 			if mode == searchAllAlternates && s.offer.Release.ID == "" && !s.caps.Download &&
 				s.offlineOriginal == nil && ctx.Err() == nil && errors.Is(err, core.ErrVersionLanguageMissing) {
 				if lang := core.VersionSlotLanguage(s.prefer); lang != "" {
@@ -1050,6 +1069,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 						}
 					}
 				} else if !checkedAudioPool && supportsAudioVerdicts && len(tried) == 0 &&
+					(s.caps.Protocol != "plex" || len(res.Alternates) == 0) &&
 					s.offlineOriginal == nil && !s.isKind() && s.caps.BroadcastReadyRelease == "" {
 					// Ask for the whole pool before excluding the prepared release.
 					// Exclusion retries skip feed and vault discovery.
@@ -4633,14 +4653,18 @@ func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile,
 		return true
 	}
 	wanted, original := m.wantedAudioLanguages(s, profile)
+	return probedAudioAcceptableFor(info, wanted, original)
+}
+
+func probedAudioAcceptableFor(info core.MediaInfo, wanted []string, original bool) bool {
+	if info.Estimated || info.StreamListIncomplete || len(wanted) == 0 {
+		return true
+	}
 	if original {
 		langs := releasepolicy.ProbedAudioLanguages(info.Streams)
 		return len(langs) == 0 || slices.ContainsFunc(langs, func(lang string) bool {
 			return releaseparse.LanguageMatch(lang, wanted[0]) != releaseparse.LanguageNoMatch
 		})
-	}
-	if len(wanted) == 0 {
-		return true
 	}
 	audioCount := 0
 	for _, st := range info.Streams {

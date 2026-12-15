@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -33,8 +34,11 @@ func drasticDowngrade(c candidate, reference int) bool {
 
 // splitDowngrades keeps rank order and separates the drastic downgrades.
 func splitDowngrades(cands []candidate, reference int) (primary, downgrades []candidate) {
+	hasAudioFallbacks := slices.ContainsFunc(cands, func(c candidate) bool { return c.audioEvidence < core.AudioUnknown })
 	for _, c := range cands {
-		if drasticDowngrade(c, reference) {
+		// A low-resolution copy that may have the wanted audio still
+		// precedes copies whose language evidence puts them in fallback.
+		if drasticDowngrade(c, reference) && (!hasAudioFallbacks || c.audioEvidence < core.AudioUnknown) {
 			downgrades = append(downgrades, c)
 		} else {
 			primary = append(primary, c)

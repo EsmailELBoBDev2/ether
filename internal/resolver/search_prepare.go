@@ -309,6 +309,7 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked)
 	rankAutoVideoCopy(p.ranked)
 	preferScreenFit(p.ranked, p.req)
+	keepAudioFallbacksLast(p.ranked)
 	// Allow concurrent indexers to contribute before spending probe budget.
 	// A completed search proceeds directly to normal ranked validation.
 	if time.Since(p.first) >= discoveryWindow {
@@ -485,6 +486,7 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked)
 		rankAutoVideoCopy(p.ranked)
 		preferScreenFit(p.ranked, p.req)
+		keepAudioFallbacksLast(p.ranked)
 	}
 	screenHeight := screenCeiling(p.req)
 	// Audio selection, optimistic start, and on-demand links need the normal
@@ -698,7 +700,7 @@ func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSe
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
 	if c.autoVideo > autoVideoCopy || c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
-		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
+		audio.Exhausted() || c.audioEvidence < core.AudioUnknown || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}
 	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)

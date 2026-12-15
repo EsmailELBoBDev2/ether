@@ -256,8 +256,9 @@ func parseName(name string) core.ReleaseInfo {
 		seen[LanguageMulti] = true
 		info.Languages = append(info.Languages, LanguageMulti)
 	}
-	subs := subtitlePositions(spaced, floor)
-	shortAudio, subOnly := shortLanguageTags(spaced, floor, subs)
+	languageText := splitJoinedLanguageTags(spaced, floor)
+	subs := subtitlePositions(languageText, floor)
+	shortAudio, subOnly := shortLanguageTags(languageText, floor, subs)
 	for _, name := range shortAudio {
 		if !seen[name] {
 			seen[name] = true
@@ -265,7 +266,7 @@ func parseName(name string) core.ReleaseInfo {
 		}
 	}
 	for _, l := range languages {
-		audio, sub := languageTagRole(spaced, l.token, floor, subs)
+		audio, sub := languageTagRole(languageText, l.token, floor, subs)
 		switch {
 		case audio && !seen[l.name]:
 			seen[l.name] = true
@@ -283,7 +284,9 @@ func parseName(name string) core.ReleaseInfo {
 			info.Languages = append(info.Languages, LanguageDual)
 		}
 	}
-	info.SubtitleLanguages = parseSubtitleLanguages(spaced, floor)
+	info.SubtitleLanguages = parseSubtitleLanguages(languageText, floor)
+	info.OriginalAudioTagged = languageTagAfter(languageText, "VOSTFR", floor) ||
+		languageTagAfter(languageText, "VOST", floor) || languageTagAfter(languageText, "VOSE", floor)
 	for _, name := range subOnly {
 		if !seen[name] && !slices.Contains(info.SubtitleLanguages, name) {
 			info.SubtitleLanguages = append(info.SubtitleLanguages, name)

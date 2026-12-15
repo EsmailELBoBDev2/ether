@@ -1375,6 +1375,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			"title_key", t.Key,
 			"speculative", trace.Speculative,
 			"failover", hasExclude,
+			"excluded_ids", len(req.Exclude),
+			"excluded_content", len(req.ExcludeReleases),
 			"has_preference", req.Prefer != "",
 			"preferred_only", req.PreferredOnly,
 		)
@@ -2433,6 +2435,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if core.IsAutoVersionSelector(req.Prefer) {
 		rankAutoVideoCopy(cands)
 	}
+	keepAudioFallbacksLast(cands)
 	prepareStart := time.Now()
 	var checks candidateChecks
 	defer checks.close()
@@ -2441,6 +2444,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rankAutoVideoCopy(cands)
 		preferScreenFit(cands, req)
 	}
+	keepAudioFallbacksLast(cands)
 	if screenHeight == 0 && shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
 		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
 		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace, profileIdentity); res != nil {
@@ -2570,9 +2574,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		early.attach(batch)
 		at := time.Now()
 		rankAutoVideoCopy(batch)
+		keepAudioFallbacksLast(batch)
 		batch = s.prepareSources(ctx, batch, req.Title, &trace, &checks)
 		rankAutoVideoCopy(batch)
 		preferScreenFit(batch, early.req)
+		keepAudioFallbacksLast(batch)
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
@@ -2623,6 +2629,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			rescueCands = s.prepareSources(ctx, rescueCands, req.Title, &trace, &rescueChecks)
 			rankAutoVideoCopy(rescueCands)
 			preferScreenFit(rescueCands, early.req)
+			keepAudioFallbacksLast(rescueCands)
 			rescueCands = groupRepostCandidates(rescueCands, pinID, req.Prefer)
 			trace.SourcePreparationDuration += time.Since(at)
 			var rescueDowngrades []candidate
@@ -3624,7 +3631,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
-		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
+		!core.PlaybackAudioSearch(ctx).HasEvidence()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
 		// Judge Auto copy at the requested output limits. Keep decoder-only
@@ -4283,6 +4290,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	if pinID == "" && !inferAddonOrder {
 		preferScreenFit(ordered, req)
+	}
+	if pinID == "" {
+		keepAudioFallbacksLast(ordered)
 	}
 	return ordered, clientRejected, titleRej, nil
 }

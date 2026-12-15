@@ -172,8 +172,7 @@ func (s *liveDecodeSpeeds) load(ctx context.Context, st *hardwareState, c *decod
 		return err
 	}
 	rows, err := c.db.QueryContext(read, `SELECT format, expires_at FROM transcode_live_decode_speed
- WHERE node=? AND backend=? AND device=? AND identity=? AND build=? AND expires_at>?
- ORDER BY expires_at`, append(scope, now)...)
+ WHERE node=? AND backend=? AND device=? AND identity=? AND build=? AND expires_at>?`, append(scope, now)...)
 	if err != nil {
 		return err
 	}

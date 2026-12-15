@@ -987,8 +987,8 @@ type providerBroadcastDecoder struct {
 	cur, cand      *decoderPump
 	nextMu         sync.Mutex // protects splice state during Next and Close
 	lastCandidate  time.Time
-	changeAired    int64 // aired ticks at the previous distinct change
-	slowVideo      atomic.Bool
+	changeAired    int64         // aired ticks at the previous distinct change
+	slowVideo      atomic.Uint64 // decode epoch + 1, or zero when idle
 	slowPending    bool
 	hardwareTrial  bool
 	decodeEpoch    atomic.Uint64

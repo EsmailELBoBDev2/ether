@@ -105,7 +105,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			}
 		}
 		if !failed && d.cand == nil {
-			if d.slowVideo.Swap(false) {
+			if epoch := d.slowVideo.Swap(0); epoch == d.decodeEpoch.Load()+1 {
 				if source, ok := d.cur.dec.(slowLiveVideoRetrier); ok {
 					d.slowPending, d.hardwareTrial = source.RetrySlowLiveVideo()
 				}
@@ -230,11 +230,11 @@ func (d *providerBroadcastDecoder) switchPump(failed bool, starved time.Duration
 	d.cur.close()
 	d.decoderMu.Lock()
 	d.decoder = d.cand.dec
+	d.decodeEpoch.Add(1)
 	d.decoderMu.Unlock()
 	d.cur, d.cand = d.cand, nil
 	d.slowPending = false
 	d.slowAttempts = 0
-	d.decodeEpoch.Add(1)
 	d.planner.logger().Info("live input spliced to a new decoder", "input", d.sourceID, "reason", reason, "starved", starved, "confirmed", failed)
 	return frame
 }

@@ -3318,9 +3318,15 @@ func (s *Service) recordTorrentFiles(ctx context.Context, r core.Release, files 
 	for i, f := range files {
 		list[i] = vault.TorrentFile{Path: f.Path, Size: f.Size}
 	}
+	write := func(ctx context.Context) {
+		_, _ = s.vault.Put(ctx, vault.TorrentRecord(r, list, nil))
+	}
+	if StagePlayVault(ctx, r.InfoHash, "files", write) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_, _ = s.vault.Put(ctx, vault.TorrentRecord(r, list, nil))
+		write(ctx)
 	}()
 }

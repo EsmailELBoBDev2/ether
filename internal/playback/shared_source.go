@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso"
 )
@@ -110,6 +111,10 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 			m.shared = map[string]*sharedHold{}
 		}
 		if winner != nil && winner.key == key && winner.hold.refs > 0 && !winner.hold.draining {
+			if !debrid.ReusePlaySource(ctx, winner.inner) {
+				m.sharedMu.Unlock()
+				return nil, debrid.ErrGone
+			}
 			winner.hold.refs++
 			m.sharedMu.Unlock()
 			return &sharedSource{inner: winner.inner, hold: winner.hold, m: m, key: key}, nil
@@ -121,6 +126,10 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 			h = nil
 		}
 		if h != nil && h.ready && h.err == nil && h.src != nil {
+			if !debrid.ReusePlaySource(ctx, h.src) {
+				m.sharedMu.Unlock()
+				return nil, debrid.ErrGone
+			}
 			h.refs++
 			m.sharedMu.Unlock()
 			return &sharedSource{inner: h.src, hold: h, m: m, key: key}, nil

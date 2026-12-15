@@ -1302,7 +1302,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				if r.Protocol == core.ProtocolTorrent {
 					payload = resolved.NZB
 				}
-				s.persistChoice(ctx, func(ctx context.Context) error { return s.recordChoice(ctx, r, choiceFP, payload) })
+				write := func(ctx context.Context) error { return s.recordChoice(ctx, r, choiceFP, payload) }
+				if p, err := debrid.DecodePayload(payload); err == nil &&
+					debrid.StagePlayVault(ctx, p.InfoHash, "choice", func(ctx context.Context) { _ = write(ctx) }) {
+					return
+				}
+				s.persistChoice(ctx, write)
 			}
 		}()
 	}

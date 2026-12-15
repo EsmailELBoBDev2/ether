@@ -3,6 +3,7 @@ package debrid
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,13 +13,15 @@ import (
 
 type playTrialsKey struct{}
 
-type playTrials struct {
-	mu   sync.Mutex
-	adds []*playTrial
+type PlayTrials struct {
+	mu     sync.Mutex
+	adds   []*playTrial
+	writes map[string]map[string]func(context.Context)
+	closed bool
 }
 
 type playTrial struct {
-	owner            *playTrials
+	owner            *PlayTrials
 	svc              *Service
 	entry            *entry
 	p                Payload
@@ -28,22 +31,109 @@ type playTrial struct {
 // TrackPlayTrials records account items created during preparation of one
 // Play. After rejecting or closing candidates, call finish with the winner.
 func TrackPlayTrials(ctx context.Context) (context.Context, func([]byte, core.MediaSource)) {
-	trials := new(playTrials)
-	return context.WithValue(ctx, playTrialsKey{}, trials), func(keep []byte, source core.MediaSource) {
-		winner, _ := DecodePayload(keep)
-		if route, ok := source.(interface{ playTrialPayload() Payload }); ok {
-			winner = route.playTrialPayload()
-		}
-		trials.mu.Lock()
-		adds := trials.adds
-		trials.adds = nil
-		trials.mu.Unlock()
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	trials := new(PlayTrials)
+	return trials.Context(ctx), func(keep []byte, source core.MediaSource) {
+		trials.Finish(keep, source, nil)
+	}
+}
+
+func (t *PlayTrials) Context(ctx context.Context) context.Context {
+	if existing, _ := ctx.Value(playTrialsKey{}).(*PlayTrials); existing == t {
+		return ctx
+	}
+	return context.WithValue(ctx, playTrialsKey{}, t)
+}
+
+// StagePlayVault holds descriptor writes until Play knows which candidate won.
+// The same hash may have both a file listing and a resolver choice to persist.
+func StagePlayVault(ctx context.Context, hash, kind string, write func(context.Context)) bool {
+	t, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
+	if t == nil || hash == "" {
+		return false
+	}
+	hash = strings.ToLower(hash)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return true
+	}
+	if t.writes == nil {
+		t.writes = make(map[string]map[string]func(context.Context))
+	}
+	if t.writes[hash] == nil {
+		t.writes[hash] = make(map[string]func(context.Context))
+	}
+	t.writes[hash][kind] = write
+	return true
+}
+
+func (t *PlayTrials) Finish(keep []byte, source core.MediaSource, protected func(Payload) bool) {
+	t.settle(keep, source, protected, true)
+}
+
+func (t *PlayTrials) RejectAlternates(keep []byte, source core.MediaSource, protected func(Payload) bool) {
+	t.settle(keep, source, protected, false)
+}
+
+func (t *PlayTrials) settle(keep []byte, source core.MediaSource, protected func(Payload) bool, final bool) {
+	winner, _ := DecodePayload(keep)
+	if route, ok := source.(interface{ playTrialPayload() Payload }); ok {
+		winner = route.playTrialPayload()
+	}
+	t.mu.Lock()
+	adds, writes := t.adds, t.writes
+	t.adds, t.writes = nil, nil
+	if final {
+		t.closed = true
+	} else {
 		for _, trial := range adds {
-			trial.finish(cleanup, winner)
+			if sameTrial(trial.p, winner) {
+				t.adds = append(t.adds, trial)
+			}
+		}
+		if winner.InfoHash != "" && writes[winner.InfoHash] != nil {
+			t.writes = map[string]map[string]func(context.Context){winner.InfoHash: writes[winner.InfoHash]}
+			delete(writes, winner.InfoHash)
 		}
 	}
+	t.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	retain := map[string]bool{winner.InfoHash: true}
+	for _, trial := range adds {
+		if !final && sameTrial(trial.p, winner) {
+			continue
+		}
+		if trial.finish(ctx, winner, protected) {
+			retain[trial.p.InfoHash] = true
+		}
+	}
+	for hash, jobs := range writes {
+		if retain[hash] {
+			for _, kind := range []string{"choice", "files", "health"} {
+				if write := jobs[kind]; write != nil {
+					write(ctx)
+				}
+			}
+		}
+	}
+}
+
+func sameTrial(p, other Payload) bool {
+	return p.Provider == other.Provider && p.TorrentID == other.TorrentID
+}
+
+// ReusePlaySource protects a shared open that bypasses Engine.Open.
+func ReusePlaySource(ctx context.Context, source core.MediaSource) bool {
+	if route, ok := source.(interface{ playTrialService() (*Service, Payload) }); ok {
+		svc, p := route.playTrialService()
+		return svc.reusePlayTrial(ctx, p, false)
+	}
+	return true
+}
+
+func (s *httpSource) playTrialService() (*Service, Payload) {
+	return s.f.e.svc, s.playTrialPayload()
 }
 
 func (s *httpSource) playTrialPayload() Payload {
@@ -52,7 +142,7 @@ func (s *httpSource) playTrialPayload() Payload {
 }
 
 func (s *Service) trackPlayTrial(ctx context.Context, e *entry, p Payload) bool {
-	owner, _ := ctx.Value(playTrialsKey{}).(*playTrials)
+	owner, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
 	if owner == nil || p.TorrentID == "" {
 		return false
 	}
@@ -62,7 +152,7 @@ func (s *Service) trackPlayTrial(ctx context.Context, e *entry, p Payload) bool 
 	defer owner.mu.Unlock()
 	s.playTrialsMu.Lock()
 	defer s.playTrialsMu.Unlock()
-	if s.playTrials[key] != nil {
+	if owner.closed || s.playTrials[key] != nil {
 		return false
 	}
 	if s.playTrials == nil {
@@ -74,7 +164,7 @@ func (s *Service) trackPlayTrial(ctx context.Context, e *entry, p Payload) bool 
 }
 
 func (s *Service) reusePlayTrial(ctx context.Context, p Payload, added bool) bool {
-	owner, _ := ctx.Value(playTrialsKey{}).(*playTrials)
+	owner, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
 	key := leaseKey{p.Provider, p.TorrentID}
 	s.playTrialsMu.Lock()
 	defer s.playTrialsMu.Unlock()
@@ -96,7 +186,7 @@ func (s *Service) reusePlayTrial(ctx context.Context, p Payload, added bool) boo
 	return true
 }
 
-func (t *playTrial) finish(ctx context.Context, winner Payload) {
+func (t *playTrial) finish(ctx context.Context, winner Payload, protected func(Payload) bool) bool {
 	p, s, e := t.p, t.svc, t.entry
 	key := leaseKey{p.Provider, p.TorrentID}
 	removed := false
@@ -111,30 +201,30 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 		}
 		delete(s.playTrials, key)
 	}()
-	if p.Provider == winner.Provider && p.TorrentID == winner.TorrentID {
-		return
+	if sameTrial(p, winner) || (protected != nil && protected(p)) {
+		return true
 	}
 	if s.entryByID(p.Provider) != e || e.blocked(s.now()) != nil || e.acquire(ctx) != nil {
-		return
+		return false
 	}
 	defer e.release()
-	if mayRemove := s.mayRemove(p.Provider); mayRemove != nil && !mayRemove(ctx, p.TorrentID) {
-		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, vetoInUse, false)
-		return
-	}
 	s.playTrialsMu.Lock()
 	if t.reused {
 		s.playTrialsMu.Unlock()
-		return
+		return true
 	}
 	t.removing = true
 	s.playTrialsMu.Unlock()
+	if mayRemove := s.mayRemove(p.Provider); mayRemove != nil && !mayRemove(ctx, p.TorrentID) {
+		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, vetoInUse, false)
+		return true
+	}
 	err := e.p.Remove(ctx, p.TorrentID)
 	s.observe(e, err)
 	if err != nil && !errors.Is(err, ErrGone) {
 		s.log.Debug("debrid: rejected Play trial retained", "provider", p.Provider)
 		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, "", false)
-		return
+		return false
 	}
 	removed = true
 	s.claimRemoval(e, p.TorrentID, reasonReadyLoser, "", true)
@@ -149,4 +239,5 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 			p.Provider, p.InfoHash, p.TorrentID)
 		s.verdictWriter.enqueuePayload(s, p.Key, payloadWrite{provider: p.Provider, torrentID: p.TorrentID})
 	}
+	return false
 }

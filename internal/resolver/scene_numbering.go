@@ -75,7 +75,7 @@ func (s *Service) explicitNumberedRequest(ctx context.Context, req core.SearchRe
 func (s *Service) searchWithNumbering(ctx context.Context, req *core.SearchRequest, fresh bool) ([]core.Release, bool, error) {
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	results, cached, err := s.searchNumbered(ctx, req, fresh)
-	if err == nil {
+	if err == nil && !req.Daily {
 		// Inside the gather: the later-season queries are part of this search.
 		results = s.addSeasonSplit(ctx, *req, results)
 	}
@@ -87,8 +87,9 @@ func (s *Service) searchWithNumbering(ctx context.Context, req *core.SearchReque
 
 func (s *Service) searchNumbered(ctx context.Context, req *core.SearchRequest, fresh bool) ([]core.Release, bool, error) {
 	*req = s.explicitNumberedRequest(ctx, *req)
+	req.Daily = req.Daily || s.dailyShows.known(*req, s.now)
 	results, cached, err := s.searchCached(ctx, *req, fresh)
-	if err != nil || ctx.Err() != nil || req.Type != core.TypeEpisode || req.ReleaseNumberingKnown || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
+	if req.Daily || err != nil || ctx.Err() != nil || req.Type != core.TypeEpisode || req.ReleaseNumberingKnown || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
 		return results, cached, err
 	}
 	for _, r := range results {

@@ -1202,6 +1202,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	} else if order.Source != core.MetadataTMDB || order.Kind != core.OrderAired {
 		fmt.Fprintf(h, "|order:%s:%s", order.Source, order.Kind)
 	}
+	if req.Daily && req.CanSearchByAirDate() {
+		fmt.Fprintf(h, "|daily-primary:%s", req.Released.UTC().Format(time.DateOnly))
+	}
 	if date := rescueBroadcastDate(req); !date.IsZero() {
 		fmt.Fprintf(h, "|broadcast-date:%s", date.Format(time.DateOnly))
 	}
@@ -2178,7 +2181,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	if len(cats) == 0 {
 		return nil, nil
 	}
-	attempts := c.searchAttempts(req, caps)
+	attempts := c.primarySearchAttempts(req, caps, catState.mode)
 	usesDefaultCat = usesDefaultCat && !animeOnly(cfg, caps)
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
 	attempts = c.uniqueSearchAttempts(attempts, id)
@@ -2395,7 +2398,8 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	}
 	primary, packs := c.searchAttemptsSplit(req, caps)
 	alreadyFirst := ""
-	if len(primary) > 0 {
+	skipFirst := len(primary) > 0 && (!req.Daily || packsFirst || len(dailySearchAttempts(req, caps)) == 0)
+	if skipFirst {
 		alreadyFirst = primary[0].Encode()
 	}
 	seen := map[string]bool{}
@@ -2419,7 +2423,10 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 			add(p)
 		}
 	}
-	for _, p := range primary[min(1, len(primary)):] {
+	if skipFirst {
+		primary = primary[1:]
+	}
+	for _, p := range primary {
 		add(p)
 	}
 	titles := queryTitles(req)
@@ -2533,12 +2540,23 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 	return out
 }
 
+func (c *Client) primarySearchAttempts(req core.SearchRequest, caps *Caps, mode searchCatMode) []url.Values {
+	if req.Daily {
+		if daily := dailySearchAttempts(req, caps); len(daily) > 0 {
+			for _, query := range daily {
+				applyDefaultSearchCats(query, c.Config(), caps, true, mode)
+			}
+			return daily
+		}
+	}
+	return c.searchAttempts(req, caps)
+}
+
 // dailySearchAttempts are a bounded fallback for a dated episode. An empty
 // or unusable numbered search is enough to try the calendar before we have
 // any release names from which to recognize the show's naming convention.
 func dailySearchAttempts(req core.SearchRequest, caps *Caps) []url.Values {
-	if req.Type != core.TypeEpisode || req.Anime || req.Season <= 0 || req.Episode <= 0 ||
-		req.Category != "" || req.ManualQuery != "" || req.Released.IsZero() {
+	if !req.CanSearchByAirDate() {
 		return nil
 	}
 	titles := queryTitles(req)
@@ -2671,7 +2689,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	catState := c.loadSearchCatState(ctx, searchIdentity(cfg))
 	packsFirst := core.SeasonLookupFrom(ctx) != nil
 	key := cacheKey(c, req) + "|rescue"
-	if !packsFirst && !cfg.UsesBackend() && len(dailySearchAttempts(req, nil)) > 0 {
+	if !packsFirst && (!cfg.UsesBackend() || cfg.IsBuiltin()) && req.CanSearchByAirDate() {
 		key += "|daily:" + req.Released.UTC().Format(time.DateOnly)
 	}
 	stremioFilmNZB := req.UsenetOnly && req.Type == core.TypeMovie && cfg.IsStremio()
@@ -2766,6 +2784,15 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				return merged, err
 			}
 		}
+		if cfg.IsBuiltin() && !packsFirst && req.CanSearchByAirDate() {
+			// The primary searched either by date or by episode number.
+			// Give the other representation a chance before broader queries.
+			fallback := req
+			fallback.Daily = !req.Daily
+			if err := run(fallback); err != nil {
+				return merged, err
+			}
+		}
 		if !cfg.IsStremio() && !cfg.IsAddon() {
 			if req.OriginalTitle != "" && !releaseparse.TitlesMatch(req.OriginalTitle, req.Title) {
 				alt := req
@@ -2823,6 +2850,11 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	var daily []url.Values
 	if !packsFirst {
 		daily = dailySearchAttempts(req, caps)
+		if req.Daily {
+			// A successful structured primary response can still contain
+			// unrelated rows. Try the text date before retrying the structured form.
+			slices.Reverse(daily)
+		}
 		for _, query := range daily {
 			applyDefaultSearchCats(query, cfg, caps, true, catState.mode)
 		}

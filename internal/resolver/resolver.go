@@ -350,6 +350,7 @@ type inflight struct {
 
 // Service implements core.Resolver.
 type Service struct {
+	dailyShows                dailyShowCache
 	vault                     vault.Store
 	verifier                  vault.Verifier
 	releaseTitles             releaseTitleCache
@@ -1006,6 +1007,9 @@ func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchR
 			req.Cour, req.CourEpisode = m.Cour, m.Episode
 			req.CourTVDBSeason, req.CourTVDBEpisode = m.TVDBSeason, m.TVDBEpisode
 		}
+	}
+	if s != nil {
+		req.Daily = s.dailyShows.known(req, s.now)
 	}
 	return s.withAnimeNames(req, t)
 }
@@ -2896,6 +2900,7 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 		core.NoteSearchIncomplete(ctx)
 	}
 	results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
+	s.dailyShows.observe(req, results, s.now)
 	if rctx.Err() != nil {
 		gather.MarkIncomplete()
 	}
@@ -3032,6 +3037,12 @@ func (s *Service) finishSearch(ctx context.Context, req core.SearchRequest, resu
 // reports whether the answer came from the cache. Unless an enclosing
 // search owns the gather, it is one logical search and finishes as one.
 func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fresh bool) (results []core.Release, cached bool, err error) {
+	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
+	defer func() {
+		if err == nil {
+			s.dailyShows.observe(req, results, s.now)
+		}
+	}()
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	if owner {
 		defer func() {

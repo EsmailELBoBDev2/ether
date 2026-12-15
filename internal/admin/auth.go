@@ -243,6 +243,24 @@ func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, status, body)
 }
 
+// handleReady reports whether this node is ready to accept new traffic.
+// Unlike handleHealth (liveness), it returns 503 while draining or when the
+// shared database is unavailable.
+func (h *Handler) handleReady(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.deps.ReadyCheck != nil {
+		if ready, reason := h.deps.ReadyCheck(r.Context()); !ready {
+			body := map[string]any{"ok": false, "version": h.version}
+			if reason != "" {
+				body["reason"] = reason
+			}
+			writeJSON(w, http.StatusServiceUnavailable, body)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": h.version})
+}
+
 // handleBootstrap is intentionally public and minimal: version, whether
 // setup is complete, and whether the caller will need a token. It carries
 // no secrets and no configuration.

@@ -567,6 +567,9 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				return -1, nil, v.err
 			}
 			if ct.Healthy {
+				if pair {
+					cancel()
+				}
 				if v.healthChecked && !v.healthCached && v.stagedHealth == nil {
 					// A real check always counts, even when a coarse clock
 					// (Windows) measured it as taking no time.

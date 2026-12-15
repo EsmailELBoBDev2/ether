@@ -349,14 +349,16 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 		inflight--
 		res := item.res
 		done[item.index] = &res
+		succeeded := cfg.Succeeded(res)
+		if succeeded && firstReady < 0 && cfg.FirstReady != nil && cfg.FirstReady(item.index) {
+			firstReady = item.index
+			cancelWork()
+		}
 		if cfg.OnResult != nil {
 			cfg.OnResult(item.index, res)
 		}
-		if cfg.Succeeded(res) {
+		if succeeded {
 			readyAt[item.index] = time.Now()
-			if firstReady < 0 && cfg.FirstReady != nil && cfg.FirstReady(item.index) {
-				firstReady = item.index
-			}
 			return
 		}
 		if cfg.IgnoreFailure != nil && cfg.IgnoreFailure(res) {
@@ -692,6 +694,11 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		ReadyCap:        readyCap,
 		EarlyEquivalent: early,
 		BeforeLaunch: func(lead, next, inflight int, leadStarted time.Time, leadDone bool) (LaunchAction, time.Time) {
+			// While the pair can still win, another torrent must not start an
+			// unrestricted trial in a slot the cache-only check just vacated.
+			if pair && next >= 2 && lead < 2 && inflight > 0 {
+				return LaunchHold, time.Time{}
+			}
 			// A verified or on-demand lead runs alone: reusing a known working
 			// release must not start speculative downloads, and each on-demand
 			// open makes an add-on fetch a release.

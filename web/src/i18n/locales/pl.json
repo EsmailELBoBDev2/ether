@@ -3723,7 +3723,6 @@
   "m_08d3ef94d84154": "Każdy widz wkleja własny klucz API MDBList na karcie Logowanie i urządzenia (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Połączone próbki wykraczały poza początek lub koniec nagrania. Pominięte próbki: {count}.",
   "m_08d54bf0bd3ba8": "Wyszukaj w SkipDB",
-  "m_08d57f765a4b27": "Unieważnij token {id}",
   "m_08d7198bd7d8cb": "Heartbeat dostępności nie dociera",
   "m_08d75cd1070347": "{value} (domyślnie)",
   "m_08d7e1fa49e428": "Zatrzymaj Ether i uruchom go ponownie bez opuszczania tej strony.",

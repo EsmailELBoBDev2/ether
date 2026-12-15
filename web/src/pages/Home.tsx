@@ -465,7 +465,6 @@ export function HealthPanel({
 }) {
   const problems = healthProblems(items);
   const rest = items.filter((h) => !problems.includes(h));
-  const severe = problems.some((h) => h.level === "error");
   return (
     <DashboardPanel
       title={t("Health")}
@@ -484,10 +483,7 @@ export function HealthPanel({
             <section
               role="region"
               aria-label={t("Needs attention")}
-              className={cn(
-                "mb-1.5 rounded-lg p-1",
-                severe ? "bg-danger-subtle" : "bg-warning-subtle",
-              )}
+              className={rest.length ? "mb-1.5 border-b border-border pb-1.5" : undefined}
             >
               <ul className="space-y-0.5">
                 {problems.map((h) => (

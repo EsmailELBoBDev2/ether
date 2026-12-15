@@ -3723,7 +3723,6 @@
   "m_08d3ef94d84154": "Každý divák vloží svůj vlastní klíč API MDBList na kartě Přihlášení a zařízení (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Sloučené vzorky přesáhly začátek nebo konec záznamu. Vynechané vzorky: {count}.",
   "m_08d54bf0bd3ba8": "Vyhledat ve SkipDB",
-  "m_08d57f765a4b27": "Zrušit platnost tokenu {id}",
   "m_08d7198bd7d8cb": "Heartbeat dostupnosti neprochází",
   "m_08d75cd1070347": "{value} (výchozí)",
   "m_08d7e1fa49e428": "Zastavit Ether a znovu ho spustit, aniž byste opustili tuto stránku.",

@@ -3561,7 +3561,6 @@
   "m_08d3ef94d84154": "Kukin katsoja liittää oman MDBList API -avaimensa Kirjautuminen ja laitteet -välilehdellä (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Yhdistetyt näytteet ulottuivat tallenteen alun tai lopun yli. Pois jätetyt näytteet: {count}.",
   "m_08d54bf0bd3ba8": "Hae SkipDB:stä",
-  "m_08d57f765a4b27": "Peruuta token {id}",
   "m_08d7198bd7d8cb": "Käytettävyyden heartbeat ei mene perille",
   "m_08d75cd1070347": "{value} (oletus)",
   "m_08d7e1fa49e428": "Pysäytä Ether ja käynnistä se uudelleen poistumatta tältä sivulta.",

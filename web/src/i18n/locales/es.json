@@ -3642,7 +3642,6 @@
   "m_08d3ef94d84154": "Cada espectador pega su propia clave API de MDBList desde su pestaña Acceso y dispositivos (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Las muestras agrupadas se extendían más allá del inicio o del fin de la grabación. Muestras omitidas: {count}.",
   "m_08d54bf0bd3ba8": "Consultar SkipDB",
-  "m_08d57f765a4b27": "Revocar el token {id}",
   "m_08d7198bd7d8cb": "El heartbeat de disponibilidad no llega",
   "m_08d75cd1070347": "{value} (predeterminado)",
   "m_08d7e1fa49e428": "Detén Ether y vuelve a iniciarlo sin salir de esta página.",

@@ -3642,7 +3642,6 @@
   "m_08d3ef94d84154": "Chaque spectateur colle sa propre clé API MDBList depuis son onglet Connexion & appareils (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Les échantillons regroupés chevauchaient le début ou la fin de l’enregistrement. Échantillons écartés : {count}.",
   "m_08d54bf0bd3ba8": "Rechercher dans SkipDB",
-  "m_08d57f765a4b27": "Révoquer le jeton {id}",
   "m_08d7198bd7d8cb": "Le heartbeat de disponibilité ne passe pas",
   "m_08d75cd1070347": "{value} (par défaut)",
   "m_08d7e1fa49e428": "Arrêtez Ether puis relancez-le, sans quitter cette page.",

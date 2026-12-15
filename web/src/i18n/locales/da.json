@@ -3561,7 +3561,6 @@
   "m_08d3ef94d84154": "Hver seer indsætter sin egen MDBList API-nøgle under fanen Login og enheder (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Sammenlagte målinger gik ud over optagelsens start eller slutning. Udeladte målinger: {count}.",
   "m_08d54bf0bd3ba8": "Slå op i SkipDB",
-  "m_08d57f765a4b27": "Tilbagekald token {id}",
   "m_08d7198bd7d8cb": "Oppetidens heartbeat kommer ikke igennem",
   "m_08d75cd1070347": "{value} (standard)",
   "m_08d7e1fa49e428": "Stop Ether, og start den igen uden at forlade denne side.",

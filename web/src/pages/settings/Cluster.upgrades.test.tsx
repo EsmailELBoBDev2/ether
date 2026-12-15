@@ -25,6 +25,7 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
     expect(screen.getByText("Cluster health")).toBeInTheDocument();
     const attention = screen.getByRole("region", { name: "Needs attention" });
     expect(attention).toBeInTheDocument();
+    expect(attention.className).not.toMatch(/bg-danger|bg-warning/);
     expect(within(attention).queryByRole("link", { name: "Fix" })).toBeNull();
     expect(within(attention).getByRole("link", { name: "garage" })).toHaveAttribute(
       "href",
@@ -95,6 +96,8 @@ describe("Cluster › Upgrades, owner review fixes and node controls", () => {
 
     const drawer = await openNodeDrawer("garage");
     const menuBtn = await within(drawer).findByRole("button", { name: "Node actions" }, WAIT);
+    // Header overflow button must not autofocus when opening the drawer.
+    expect(menuBtn).not.toHaveFocus();
     fireEvent.click(menuBtn);
 
     const removeItem = await screen.findByRole("menuitem", { name: "Remove offline node" }, WAIT);

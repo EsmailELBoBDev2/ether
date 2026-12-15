@@ -3561,7 +3561,6 @@
   "m_08d3ef94d84154": "Varje tittare klistrar in sin egen MDBList API-nyckel under fliken Inloggning och enheter (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Sammanlagda mätvärden sträckte sig förbi inspelningens början eller slut. Utelämnade mätvärden: {count}.",
   "m_08d54bf0bd3ba8": "Slå upp i SkipDB",
-  "m_08d57f765a4b27": "Återkalla token {id}",
   "m_08d7198bd7d8cb": "Drifttidens heartbeat kommer inte fram",
   "m_08d75cd1070347": "{value} (standard)",
   "m_08d7e1fa49e428": "Stoppa Ether och starta det igen utan att lämna den här sidan.",

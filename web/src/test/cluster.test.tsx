@@ -282,7 +282,10 @@ describe("Server › Cluster", () => {
     expect(within(tokens).queryByText("expired-example")).toBeNull();
     const open = rowOf(tokens, "Join token 1");
     expect(within(open).getByText("Unused")).toBeInTheDocument();
-    expect(within(open).getByRole("button", { name: "Revoke token 1" })).toBeEnabled();
+    expect(within(open).queryByRole("button", { name: /Revoke/ })).toBeNull();
+    fireEvent.click(open);
+    const drawer = await screen.findByRole("dialog", { name: /Join token 1/ }, WAIT);
+    expect(within(drawer).getByRole("button", { name: "Revoke" })).toBeEnabled();
   });
 
   it("creates a join token in a drawer and shows it only once", async () => {
@@ -320,7 +323,11 @@ describe("Server › Cluster", () => {
     const { fake } = renderApp("/cluster", { cluster: true });
     fireEvent.click(await screen.findByRole("tab", { name: "Join tokens" }, WAIT));
     const tokens = await screen.findByRole("region", { name: "Join tokens" }, WAIT);
-    fireEvent.click(await within(tokens).findByRole("button", { name: "Revoke token 1" }, WAIT));
+    await within(tokens).findByText("Join token 1", {}, WAIT);
+    const row = rowOf(tokens, "Join token 1");
+    fireEvent.click(row);
+    const drawer = await screen.findByRole("dialog", { name: /Join token 1/ }, WAIT);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Revoke" }));
     const confirm = await screen.findByRole("dialog", { name: "Revoke join token?" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls(fake, "DELETE", "/cluster/join-tokens/q9wd")).toHaveLength(1));

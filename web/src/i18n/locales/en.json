@@ -3564,7 +3564,6 @@
   "m_08d3ef94d84154": "Each viewer pastes their own MDBList API key from their Sign-in & devices tab (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Combined samples crossed the start or end of the recording. Samples left out: {count}.",
   "m_08d54bf0bd3ba8": "Look up SkipDB",
-  "m_08d57f765a4b27": "Revoke token {id}",
   "m_08d7198bd7d8cb": "The uptime heartbeat isn't getting through",
   "m_08d75cd1070347": "{value} (default)",
   "m_08d7e1fa49e428": "Stop Ether and start it again, without leaving this page.",

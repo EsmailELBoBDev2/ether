@@ -3642,7 +3642,6 @@
   "m_08d3ef94d84154": "Ogni spettatore incolla la propria chiave API MDBList nella scheda Accesso e dispositivi (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "I campioni raggruppati superavano l’inizio o la fine della registrazione. Campioni omessi: {count}.",
   "m_08d54bf0bd3ba8": "Cerca in SkipDB",
-  "m_08d57f765a4b27": "Revoca il token {id}",
   "m_08d7198bd7d8cb": "L’heartbeat di uptime non arriva",
   "m_08d75cd1070347": "{value} (predefinito)",
   "m_08d7e1fa49e428": "Arresta Ether e avvialo di nuovo, senza lasciare questa pagina.",

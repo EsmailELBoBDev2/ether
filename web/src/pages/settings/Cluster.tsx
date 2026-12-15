@@ -1248,10 +1248,13 @@ function Nodes({
 
   const filtersActive = Boolean(needle || roleFilter !== "all" || statusFilter !== "all");
 
+  const mobileCellLabel =
+    "max-sm:before:mb-0.5 max-sm:before:block max-sm:before:text-[11px] max-sm:before:font-medium max-sm:before:text-fg-subtle max-sm:before:content-[attr(data-label)]";
+
   return (
     <section aria-label={t("Nodes")} className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] max-w-xs flex-1">
+      <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2">
+        <div className="relative min-w-0 flex-1 sm:max-w-xs">
           <Search
             size={14}
             className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
@@ -1263,7 +1266,7 @@ function Nodes({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("Filter nodes…")}
             aria-label={t("Filter nodes")}
-            className="h-8 pl-8 text-sm"
+            className="h-8 pl-8 text-sm max-sm:text-xs"
           />
         </div>
         <ToolbarPicker
@@ -1271,16 +1274,18 @@ function Nodes({
           value={roleFilter}
           onChange={setRoleFilter}
           options={roleOptions}
+          className="shrink-0 max-sm:max-w-[100px] max-sm:px-2 max-sm:text-xs"
         />
         <ToolbarPicker
           ariaLabel={t("Status")}
           value={statusFilter}
           onChange={setStatusFilter}
           options={statusOptions}
+          className="shrink-0 max-sm:max-w-[100px] max-sm:px-2 max-sm:text-xs"
         />
       </div>
 
-      <div className="min-w-0 max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:min-w-0 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
+      <div className="min-w-0 max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_tr]:gap-x-3 max-sm:[&_tr]:gap-y-2 max-sm:[&_tr]:py-2.5 max-sm:[&_td]:min-w-0 max-sm:[&_td]:px-3 max-sm:[&_td]:py-0 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
         <PagedTable<ClusterNode>
           rows={filtered}
           onRowClick={setManage}
@@ -1354,7 +1359,7 @@ function Nodes({
               key: "role",
               header: t("Role"),
               cell: (n) => (
-                <div className="min-w-0">
+                <div data-label={t("Role")} className={cn("min-w-0", mobileCellLabel)}>
                   <span className="block text-sm max-sm:whitespace-normal sm:whitespace-nowrap">
                     {nodeRoleLabel(n)}
                   </span>
@@ -1370,9 +1375,12 @@ function Nodes({
               key: "status",
               header: t("Status"),
               cell: (n) => (
-                <span className="whitespace-nowrap">
+                <div
+                  data-label={t("Status")}
+                  className={cn("min-w-0 whitespace-nowrap", mobileCellLabel)}
+                >
                   <NodeStatusBadge status={status} node={n} cached={cached} />
-                </span>
+                </div>
               ),
             },
             {
@@ -1381,7 +1389,13 @@ function Nodes({
               cell: (n) => {
                 const behind = isNodeBehind(status, n);
                 return (
-                  <div className="min-w-0 tabular-nums max-sm:whitespace-normal max-sm:break-words sm:whitespace-nowrap">
+                  <div
+                    data-label={t("Version")}
+                    className={cn(
+                      "min-w-0 tabular-nums max-sm:whitespace-normal max-sm:break-words sm:whitespace-nowrap",
+                      mobileCellLabel,
+                    )}
+                  >
                     <span className={cn("block text-sm", behind && "font-medium text-warning")}>
                       {n.version ? formatVersionLabel(n.version) : t("Unknown")}
                     </span>
@@ -1401,7 +1415,13 @@ function Nodes({
                 const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
                 const cpuMem = diagFresh ? formatCpuMem(d) : null;
                 return (
-                  <div className="min-w-0 tabular-nums max-sm:whitespace-normal sm:whitespace-nowrap">
+                  <div
+                    data-label={t("Load")}
+                    className={cn(
+                      "min-w-0 tabular-nums max-sm:whitespace-normal sm:whitespace-nowrap",
+                      mobileCellLabel,
+                    )}
+                  >
                     <span
                       className="block text-sm"
                       aria-label={t("{node} streams", { node: nodeName(n) })}
@@ -1439,7 +1459,7 @@ function Nodes({
                   .filter(Boolean)
                   .join(" · ");
                 return (
-                  <div className="min-w-0">
+                  <div data-label={t("GPU")} className={cn("min-w-0", mobileCellLabel)}>
                     <span
                       className="block text-sm max-sm:whitespace-normal max-sm:break-words sm:max-w-[200px] sm:truncate sm:whitespace-nowrap"
                       title={gpuPrimary}
@@ -1460,12 +1480,14 @@ function Nodes({
               header: t("Weight"),
               align: "right",
               cell: (n) => (
-                <span
-                  className="whitespace-nowrap tabular-nums"
-                  aria-label={t("{node} weight", { node: nodeName(n) })}
-                >
-                  {hasSourceRole(n) ? n.caps?.weight || 1 : "—"}
-                </span>
+                <div data-label={t("Weight")} className={cn("min-w-0", mobileCellLabel)}>
+                  <span
+                    className="whitespace-nowrap tabular-nums"
+                    aria-label={t("{node} weight", { node: nodeName(n) })}
+                  >
+                    {hasSourceRole(n) ? n.caps?.weight || 1 : "—"}
+                  </span>
+                </div>
               ),
             },
             {
@@ -1473,12 +1495,14 @@ function Nodes({
               header: t("Last seen"),
               align: "right",
               cell: (n) => (
-                <span
-                  className="whitespace-nowrap text-xs text-fg-muted tabular-nums"
-                  title={formatDateTime(n.lastSeen)}
-                >
-                  {compactRelativeTime(n.lastSeen, now)}
-                </span>
+                <div data-label={t("Last seen")} className={cn("min-w-0", mobileCellLabel)}>
+                  <span
+                    className="whitespace-nowrap text-xs text-fg-muted tabular-nums"
+                    title={formatDateTime(n.lastSeen)}
+                  >
+                    {compactRelativeTime(n.lastSeen, now)}
+                  </span>
+                </div>
               ),
             },
           ]}
@@ -1846,6 +1870,14 @@ function NodeDrawer({
     .filter(Boolean)
     .join(" · ");
 
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const dialog = bodyRef.current?.closest<HTMLElement>('[role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) {
+      dialog.focus({ preventScroll: true });
+    }
+  }, []);
+
   const drainDescription =
     drainCap?.reason === "rolling_update_active" ||
     drainCap?.reason === "controlled_by_other_operation"
@@ -1899,7 +1931,7 @@ function NodeDrawer({
         )
       }
     >
-      <div className="space-y-6">
+      <div ref={bodyRef} className="space-y-6">
         <div id="cluster-node-status" className="scroll-mt-4 space-y-3">
           {pending ||
           c?.state === "failed" ||
@@ -2216,12 +2248,17 @@ const TOKEN_STATE: Record<
 
 function JoinTokens({ settings }: { settings: SettingsState }) {
   const [open, setOpen] = useState(false);
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [, tick] = useState(0);
   useInterval(() => tick((n) => n + 1), 1000);
   const tokens = (settings.data?.joinTokens ?? []).filter(
     (token) => tokenState(token) === "unused",
   );
+  const selectedIndex = selectedTokenId
+    ? tokens.findIndex((token) => token.id === selectedTokenId)
+    : -1;
+  const selectedToken = selectedIndex >= 0 ? tokens[selectedIndex] : null;
 
   const revoke = async (token: JoinTokenInfo) => {
     const ok = await confirmDialog({
@@ -2238,6 +2275,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
     try {
       await api.revokeJoinToken(token.id);
       await settings.reload();
+      setSelectedTokenId((prev) => (prev === token.id ? null : prev));
       toast.success(t("Join token revoked"));
     } catch (e) {
       toast.error(t("Couldn't revoke the token"), { description: errorMessage(e) });
@@ -2252,6 +2290,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
       description={t(
         "A new node joins with a one-time token created here. Each token works once and expires within the hour.",
       )}
+      bodyClassName="p-0"
       actions={
         <Button size="sm" onClick={() => setOpen(true)}>
           <Plus size={14} /> {t("Create join token")}
@@ -2259,13 +2298,18 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
       }
     >
       {settings.error ? (
-        <ErrorPanel error={settings.error} onRetry={() => void settings.reload()} />
+        <div className="px-5 py-4">
+          <ErrorPanel error={settings.error} onRetry={() => void settings.reload()} />
+        </div>
       ) : !settings.data ? (
-        <LoadingRows rows={2} />
+        <div className="px-5 py-4">
+          <LoadingRows rows={2} />
+        </div>
       ) : (
-        <div className="max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td]:text-left">
+        <div className="[&_div:has(>table)]:rounded-none [&_div:has(>table)]:border-0 [&_div:has(>table)]:bg-transparent [&_div:has(>table)]:shadow-none [&_div:has(>table)+div]:px-5 [&_div:has(>table)+div]:pb-4 sm:[&_tr>:first-child]:pl-5 sm:[&_tr>:last-child]:pr-5 max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_tr]:gap-x-3 max-sm:[&_tr]:gap-y-2 max-sm:[&_tr]:py-2.5 max-sm:[&_td]:px-4 max-sm:[&_td]:py-0 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
           <PagedTable<JoinTokenInfo>
             rows={tokens}
+            onRowClick={(token) => setSelectedTokenId(token.id)}
             rowKey={(token) => token.id}
             pageSize={10}
             searchable={false}
@@ -2286,7 +2330,9 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
                 header: t("Created"),
                 cell: (token) => (
                   <span className="text-fg-muted" title={formatDateTime(token.createdAt)}>
-                    <span className="block text-xs sm:hidden">{t("Created")}</span>
+                    <span className="block text-[11px] font-medium text-fg-subtle sm:hidden">
+                      {t("Created")}
+                    </span>
                     {relativeTime(token.createdAt)}
                   </span>
                 ),
@@ -2296,7 +2342,9 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
                 header: t("Expires"),
                 cell: (token) => (
                   <span className="text-fg-muted" title={formatDateTime(token.expiresAt)}>
-                    <span className="block text-xs sm:hidden">{t("Expires")}</span>
+                    <span className="block text-[11px] font-medium text-fg-subtle sm:hidden">
+                      {t("Expires")}
+                    </span>
                     {tokenState(token) === "used" ? "—" : relativeTime(token.expiresAt)}
                   </span>
                 ),
@@ -2308,6 +2356,9 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
                   const state = tokenState(token);
                   return (
                     <span className="flex flex-col items-start gap-0.5">
+                      <span className="block text-[11px] font-medium text-fg-subtle sm:hidden">
+                        {t("Status")}
+                      </span>
                       <Badge variant={TOKEN_STATE[state].variant}>{TOKEN_STATE[state].label}</Badge>
                       {state === "used" ? (
                         <span
@@ -2326,31 +2377,96 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
                   );
                 },
               },
-              {
-                key: "actions",
-                header: "",
-                align: "right",
-                cell: (token) =>
-                  tokenState(token) === "used" ? null : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy === token.id}
-                      aria-label={t("Revoke token {id}", { id: tokens.indexOf(token) + 1 })}
-                      onClick={() => void revoke(token)}
-                    >
-                      {t("Revoke")}
-                    </Button>
-                  ),
-              },
             ]}
           />
         </div>
       )}
+      {selectedToken ? (
+        <JoinTokenDetailDrawer
+          token={selectedToken}
+          number={selectedIndex + 1}
+          busy={busy === selectedToken.id}
+          onClose={() => setSelectedTokenId(null)}
+          onRevoke={(token) => void revoke(token)}
+        />
+      ) : null}
       {open ? (
         <JoinTokenDrawer onClose={() => setOpen(false)} onCreated={() => void settings.reload()} />
       ) : null}
     </Section>
+  );
+}
+
+function JoinTokenDetailDrawer({
+  token,
+  number,
+  busy,
+  onClose,
+  onRevoke,
+}: {
+  token: JoinTokenInfo;
+  number: number;
+  busy: boolean;
+  onClose: () => void;
+  onRevoke: (token: JoinTokenInfo) => void;
+}) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const dialog = bodyRef.current?.closest<HTMLElement>('[role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) {
+      dialog.focus({ preventScroll: true });
+    }
+  }, []);
+
+  const state = tokenState(token);
+  const title = t("Join token {number}", { number });
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      documentTitle={title}
+      title={
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate">{title}</span>
+          <Badge variant={TOKEN_STATE[state].variant}>{TOKEN_STATE[state].label}</Badge>
+        </span>
+      }
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          {state !== "used" ? (
+            <Button variant="destructive" disabled={busy} onClick={() => onRevoke(token)}>
+              {t("Revoke")}
+            </Button>
+          ) : (
+            <span />
+          )}
+          <Button variant="outline" onClick={onClose}>
+            {t("Done")}
+          </Button>
+        </div>
+      }
+    >
+      <div ref={bodyRef} className="space-y-4">
+        <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
+          <div className="min-w-0">
+            <dt className="text-xs text-fg-muted">{t("Status")}</dt>
+            <dd className="mt-0.5">{TOKEN_STATE[state].label}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-xs text-fg-muted">{t("Created")}</dt>
+            <dd className="mt-0.5" title={formatDateTime(token.createdAt)}>
+              {relativeTime(token.createdAt)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-xs text-fg-muted">{t("Expires")}</dt>
+            <dd className="mt-0.5" title={formatDateTime(token.expiresAt)}>
+              {state === "used" ? "—" : relativeTime(token.expiresAt)}
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </Drawer>
   );
 }
 

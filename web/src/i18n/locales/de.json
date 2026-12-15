@@ -3561,7 +3561,6 @@
   "m_08d3ef94d84154": "Jeder Zuschauer fügt seinen eigenen MDBList-API-Schlüssel im Tab „Anmeldung & Geräte“ ein (MDBList Preferences → API).",
   "m_08d4cc0f6218b4": "Zusammengefasste Stichproben lagen teilweise vor Beginn oder nach Ende der Aufzeichnung. Weggelassene Stichproben: {count}.",
   "m_08d54bf0bd3ba8": "In SkipDB nachschlagen",
-  "m_08d57f765a4b27": "Token {id} widerrufen",
   "m_08d7198bd7d8cb": "Der Uptime-Heartbeat kommt nicht durch",
   "m_08d75cd1070347": "{value} (Standard)",
   "m_08d7e1fa49e428": "Ether beenden und wieder starten, ohne diese Seite zu verlassen.",

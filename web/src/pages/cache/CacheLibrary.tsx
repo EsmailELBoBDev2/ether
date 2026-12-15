@@ -8,8 +8,9 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  cn,
 } from "@braedonsaunders/appkit-ui";
-import { Search, Upload } from "lucide-react";
+import { ArrowDown, ArrowDownUp, ArrowUp, Search, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -20,6 +21,7 @@ import { formatBytes, formatDateTime, formatNumber } from "../../lib/format";
 import { useAsync, useDebouncedValue, useInterval, useMediaQuery } from "../../lib/hooks";
 
 const base = "/cache/vault";
+type SourceKind = "indexer" | "removed" | "upload" | "import" | "legacy" | "";
 type Release = {
   key: string;
   name: string;
@@ -30,7 +32,11 @@ type Release = {
   uses: number;
   health: string;
   source: string;
+  sourceName?: string;
+  sourceKind?: SourceKind;
 };
+type SortKey = "name" | "kind" | "size" | "added" | "lastUsed" | "uses" | "health" | "source";
+type SortDir = "asc" | "desc";
 type Page = { rows: Release[]; nextCursor?: string };
 type Progress = {
   id: string;
@@ -38,22 +44,46 @@ type Progress = {
   imported: number;
   failed: number;
 };
+
+function defaultSortDir(key: SortKey): SortDir {
+  return key === "lastUsed" || key === "added" || key === "size" || key === "uses" ? "desc" : "asc";
+}
+
 function health(value: string) {
   return value === "ok" ? t("Healthy") : value === "dead" ? t("Unavailable") : t("Unknown");
 }
+
+function formatLastUsed(value: string) {
+  return value && !value.startsWith("0001") ? formatDateTime(value) : "—";
+}
+
+function sourceLabel(r: Release) {
+  switch (r.sourceKind) {
+    case "removed":
+      return t("Removed indexer");
+    case "upload":
+      return t("Uploaded");
+    case "import":
+      return t("Imported");
+    case "legacy":
+      return t("Legacy cache");
+    case "indexer":
+      return r.sourceName || t("Removed indexer");
+    default:
+      return r.sourceName || "—";
+  }
+}
+
 function fields(r: Release) {
   return [
     [t("Name"), r.name],
     [t("Kind"), r.kind === "usenet" ? t("Usenet") : t("Torrent")],
     [t("Size"), formatBytes(r.size)],
     [t("Added"), formatDateTime(r.added)],
-    [
-      t("Last used"),
-      r.lastUsed && !r.lastUsed.startsWith("0001") ? formatDateTime(r.lastUsed) : "—",
-    ],
+    [t("Last used"), formatLastUsed(r.lastUsed)],
     [t("Uses"), formatNumber(r.uses)],
     [t("Health"), <Badge variant="secondary">{health(r.health)}</Badge>],
-    [t("Source"), r.source || "—"],
+    [t("Source"), sourceLabel(r)],
   ] as const;
 }
 
@@ -61,6 +91,10 @@ export function CacheLibrary() {
   const [search, setSearch] = useState(""),
     [kind, setKind] = useState(""),
     [status, setStatus] = useState("");
+  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({
+    key: "lastUsed",
+    dir: "desc",
+  });
   const compact = useMediaQuery("(max-width: 767px)");
   const query = useDebouncedValue(search, 200);
   const [pages, setPages] = useState<string[]>([""]);
@@ -78,12 +112,14 @@ export function CacheLibrary() {
             q: query,
             kind,
             health: status,
+            sort: sort.key,
+            dir: sort.dir,
             cursor: pages.at(-1) ?? "",
             limit: "50",
           }),
         { signal },
       ),
-    [query, kind, status, pages],
+    [query, kind, status, sort.key, sort.dir, pages],
   );
   const [path, setPath] = useState(""),
     [file, setFile] = useState<File | null>(null),
@@ -102,10 +138,36 @@ export function CacheLibrary() {
   useEffect(() => {
     if (current && current.state !== "running") void list.reload();
   }, [current?.state, current?.id, list.reload]);
+
   function reset() {
     setError(null);
     setConfirm(false);
   }
+
+  function toggleSort(key: SortKey) {
+    setSort((currentSort) =>
+      currentSort.key === key
+        ? { key, dir: currentSort.dir === "asc" ? "desc" : "asc" }
+        : { key, dir: defaultSortDir(key) },
+    );
+    setPages([""]);
+  }
+
+  function selectSort(key: SortKey) {
+    setSort((currentSort) =>
+      currentSort.key === key ? currentSort : { key, dir: defaultSortDir(key) },
+    );
+    setPages([""]);
+  }
+
+  function flipSortDir() {
+    setSort((currentSort) => ({
+      key: currentSort.key,
+      dir: currentSort.dir === "asc" ? "desc" : "asc",
+    }));
+    setPages([""]);
+  }
+
   async function act(action: "check" | "remove" | "import") {
     setBusy(true);
     setError(null);
@@ -135,16 +197,19 @@ export function CacheLibrary() {
       setBusy(false);
     }
   }
-  const headings = [
-    t("Name"),
-    t("Kind"),
-    t("Size"),
-    t("Added"),
-    t("Last used"),
-    t("Uses"),
-    t("Health"),
-    t("Source"),
+
+  const columns: { key: SortKey; label: string }[] = [
+    { key: "name", label: t("Name") },
+    { key: "kind", label: t("Kind") },
+    { key: "size", label: t("Size") },
+    { key: "added", label: t("Added") },
+    { key: "lastUsed", label: t("Last used") },
+    { key: "uses", label: t("Uses") },
+    { key: "health", label: t("Health") },
+    { key: "source", label: t("Source") },
   ];
+  const sortOptions = columns.map((col) => ({ value: col.key, label: col.label }));
+
   return (
     <section className="flex min-h-0 flex-1 flex-col rounded-xl border border-border bg-surface lg:overflow-hidden">
       <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
@@ -189,6 +254,36 @@ export function CacheLibrary() {
             ...["ok", "unknown", "dead"].map((value) => ({ value, label: health(value) })),
           ]}
         />
+        {compact ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <ToolbarPicker
+              ariaLabel={t("Sort by")}
+              value={sort.key}
+              options={sortOptions}
+              searchable={false}
+              onChange={(v) => selectSort(v as SortKey)}
+              trigger={
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <ArrowDownUp size={14} className="shrink-0 text-fg-muted" aria-hidden />
+                  <span className="truncate">
+                    {sortOptions.find((o) => o.value === sort.key)?.label ?? t("Sort by")}
+                  </span>
+                </span>
+              }
+              className="max-w-[11rem]"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-10 shrink-0"
+              aria-label={t("Order")}
+              onClick={flipSortDir}
+            >
+              {sort.dir === "asc" ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
+            </Button>
+          </div>
+        ) : null}
         <Button
           variant="secondary"
           onClick={() => {
@@ -203,28 +298,41 @@ export function CacheLibrary() {
       <div className="app-scroll min-h-0 flex-1 lg:overflow-auto">
         {list.error ? (
           <ErrorPanel error={list.error} onRetry={list.reload} />
-        ) : list.loading ? (
+        ) : list.loading && !list.data ? (
           <LoadingRows />
         ) : compact ? (
           list.data?.rows?.length ? (
             <ul className="divide-y divide-border">
-              {list.data.rows.map((r) => (
-                <li key={r.key}>
-                  <button
-                    className="block w-full space-y-2 p-4 text-left"
-                    onClick={() => {
-                      reset();
-                      setRow(r);
-                    }}
-                  >
-                    <span className="block truncate font-medium">{r.name}</span>
-                    <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                      {r.kind === "usenet" ? t("Usenet") : t("Torrent")} · {formatBytes(r.size)}{" "}
-                      <Badge variant="secondary">{health(r.health)}</Badge>
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {list.data.rows.map((r) => {
+                const source = sourceLabel(r);
+                return (
+                  <li key={r.key}>
+                    <button
+                      type="button"
+                      className="block w-full space-y-1.5 p-4 text-left"
+                      onClick={() => {
+                        reset();
+                        setRow(r);
+                      }}
+                    >
+                      <span className="block truncate font-medium">{r.name}</span>
+                      <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                        <span>
+                          {r.kind === "usenet" ? t("Usenet") : t("Torrent")} · {formatBytes(r.size)}
+                          {source !== "—" ? <> · {source}</> : null}
+                        </span>
+                        <Badge variant="secondary">{health(r.health)}</Badge>
+                      </span>
+                      <span className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-subtle">
+                        <span>{formatLastUsed(r.lastUsed)}</span>
+                        <span className="tabular-nums">
+                          {t("Uses")}: {formatNumber(r.uses)}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <div className="px-4 py-10 text-center text-sm text-fg-muted">
@@ -234,10 +342,37 @@ export function CacheLibrary() {
         ) : (
           <Table>
             <TableHeader>
-              <TableRow>
-                {headings.map((h) => (
-                  <TableHead key={h}>{h}</TableHead>
-                ))}
+              <TableRow noAnimate>
+                {columns.map((col) => {
+                  const active = sort.key === col.key;
+                  return (
+                    <TableHead
+                      key={col.key}
+                      aria-sort={
+                        active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSort(col.key)}
+                        aria-label={t("Sort by {column}", { column: col.label })}
+                        className={cn(
+                          "inline-flex items-center gap-1 whitespace-nowrap rounded-sm uppercase tracking-wide transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                          active && "text-fg",
+                        )}
+                      >
+                        {col.label}
+                        {active ? (
+                          sort.dir === "asc" ? (
+                            <ArrowUp className="size-3" aria-hidden />
+                          ) : (
+                            <ArrowDown className="size-3" aria-hidden />
+                          )
+                        ) : null}
+                      </button>
+                    </TableHead>
+                  );
+                })}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -253,7 +388,11 @@ export function CacheLibrary() {
                   {fields(r).map(([h, v], i) => (
                     <TableCell key={h} className="whitespace-nowrap">
                       {i === 0 ? (
-                        <button className="max-w-96 truncate font-medium" title={r.name}>
+                        <button
+                          type="button"
+                          className="max-w-96 truncate font-medium"
+                          title={r.name}
+                        >
                           {r.name}
                         </button>
                       ) : (

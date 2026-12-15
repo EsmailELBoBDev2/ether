@@ -3,8 +3,10 @@ package vault
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,6 +62,15 @@ CREATE INDEX vault_catalog_key ON vault_releases(catalog_key);
 CREATE INDEX vault_tvdb ON vault_releases(tvdb);
 CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
+	store.Register("vault", 9, `
+CREATE INDEX vault_list_last_used ON vault_releases(last_used DESC, key DESC) WHERE dead=0;
+CREATE INDEX vault_list_added ON vault_releases(added DESC, key DESC) WHERE dead=0;
+CREATE INDEX vault_list_size ON vault_releases(size DESC, key DESC) WHERE dead=0;
+CREATE INDEX vault_list_name ON vault_releases(lower(name), key) WHERE dead=0;
+CREATE INDEX vault_list_uses ON vault_releases(uses DESC, key DESC) WHERE dead=0;
+CREATE INDEX vault_list_kind ON vault_releases(kind, key) WHERE dead=0;
+CREATE INDEX vault_list_health ON vault_releases(health, key) WHERE dead=0;
+`)
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
@@ -113,7 +124,10 @@ func (v *library) Entry(ctx context.Context, k Key) (Entry, error) {
 	return scan(v.DB.QueryRowContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE key=? AND dead=0", k))
 }
 func (v *library) entries(ctx context.Context, where string, args ...any) ([]Entry, error) {
-	rows, e := v.DB.QueryContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE dead=0 AND "+where, args...)
+	return v.queryEntries(ctx, "SELECT "+columns+" FROM vault_releases WHERE dead=0 AND "+where, args...)
+}
+func (v *library) queryEntries(ctx context.Context, query string, args ...any) ([]Entry, error) {
+	rows, e := v.DB.QueryContext(ctx, query, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -160,6 +174,208 @@ func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit i
 	}
 	return v.entries(ctx, where+" ORDER BY key LIMIT ?", append(a, limit)...)
 }
+
+type listCursor struct {
+	Sort ListSort `json:"s"`
+	Desc bool     `json:"d"`
+	Key  Key      `json:"k"`
+	Str  string   `json:"v,omitempty"`
+	Int  int64    `json:"n,omitempty"`
+}
+
+func encodeListCursor(c listCursor) (string, error) {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func decodeListCursor(token string) (listCursor, error) {
+	var c listCursor
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return c, ErrInvalidCursor
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return c, ErrInvalidCursor
+	}
+	return c, nil
+}
+
+func sourceSortSQL(names map[string]string) (string, []any) {
+	seen := make(map[string]string, len(names))
+	ids := make([]string, 0, len(names))
+	for id, name := range names {
+		id = strings.TrimSpace(id)
+		name = strings.TrimSpace(name)
+		if id == "" || name == "" {
+			continue
+		}
+		if _, exists := seen[id]; !exists {
+			ids = append(ids, id)
+		}
+		seen[id] = strings.ToLower(name)
+	}
+	slices.Sort(ids)
+	var b strings.Builder
+	args := make([]any, 0, len(ids)*2)
+	b.WriteString("CASE WHEN trim(source)='' THEN ''")
+	for _, id := range ids {
+		b.WriteString(" WHEN trim(source)=? THEN CAST(? AS TEXT)")
+		args = append(args, id, seen[id])
+	}
+	b.WriteString(" WHEN trim(source)='owner:upload' THEN 'uploaded'")
+	b.WriteString(" WHEN trim(source)='")
+	b.WriteString(LegacyAliasIndexer)
+	b.WriteString("' THEN 'legacy cache'")
+	b.WriteString(" WHEN trim(source) LIKE 'import:%' THEN 'imported'")
+	b.WriteString(" ELSE 'removed indexer' END")
+	return b.String(), args
+}
+
+func cursorForEntry(sortBy ListSort, desc bool, e Entry, names map[string]string) listCursor {
+	c := listCursor{Sort: sortBy, Desc: desc, Key: e.Key}
+	switch sortBy {
+	case SortLastUsed:
+		c.Int = e.LastUsed.Unix()
+	case SortAdded:
+		c.Int = e.Added.Unix()
+	case SortSize:
+		c.Int = e.Size
+	case SortUses:
+		c.Int = int64(e.Uses)
+	case SortHealth:
+		c.Int = int64(e.Health)
+	case SortKind:
+		c.Str = string(e.Kind)
+	case SortName:
+		c.Str = e.Name
+	case SortSource:
+		c.Str = sourceSortKey(e.Source, names)
+	}
+	return c
+}
+
+func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int, error) {
+	sortBy, ok := ParseListSort(string(q.Sort))
+	if !ok {
+		return "", nil, "", 0, errors.New("vault: invalid sort")
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	var cur *listCursor
+	if q.Cursor != "" {
+		decoded, err := decodeListCursor(q.Cursor)
+		if err != nil || decoded.Sort != sortBy || decoded.Desc != q.Desc || decoded.Key == "" {
+			return "", nil, "", 0, ErrInvalidCursor
+		}
+		cur = &decoded
+	}
+	dirSQL, cmpOp := "ASC", ">"
+	if q.Desc {
+		dirSQL, cmpOp = "DESC", "<"
+	}
+	where := []string{"dead=0"}
+	var args []any
+	if q.Q != "" {
+		where = append(where, "lower(name) LIKE ?")
+		args = append(args, "%"+strings.ToLower(q.Q)+"%")
+	}
+	if q.Kind != "" {
+		where = append(where, "kind=?")
+		args = append(args, q.Kind)
+	}
+	if q.Health != nil {
+		where = append(where, "health=?")
+		args = append(args, *q.Health)
+	}
+	if sortBy == SortSource {
+		srcExpr, srcArgs := sourceSortSQL(q.SourceNames)
+		allArgs := make([]any, 0, len(srcArgs)+len(args)+3)
+		allArgs = append(allArgs, srcArgs...)
+		allArgs = append(allArgs, args...)
+		query := "SELECT " + columns + " FROM (SELECT " + columns + ",(" + srcExpr + ") AS _sort_source FROM vault_releases WHERE " + strings.Join(where, " AND ") + ") t"
+		if cur != nil {
+			query += " WHERE (_sort_source, key) " + cmpOp + " (?, ?)"
+			allArgs = append(allArgs, cur.Str, cur.Key)
+		}
+		query += " ORDER BY _sort_source " + dirSQL + ", key " + dirSQL + " LIMIT ?"
+		allArgs = append(allArgs, limit+1)
+		return query, allArgs, sortBy, limit, nil
+	}
+	var orderExpr string
+	switch sortBy {
+	case SortLastUsed:
+		orderExpr = "last_used"
+		if cur != nil {
+			where = append(where, "(last_used, key) "+cmpOp+" (?, ?)")
+			args = append(args, cur.Int, cur.Key)
+		}
+	case SortAdded:
+		orderExpr = "added"
+		if cur != nil {
+			where = append(where, "(added, key) "+cmpOp+" (?, ?)")
+			args = append(args, cur.Int, cur.Key)
+		}
+	case SortSize:
+		orderExpr = "size"
+		if cur != nil {
+			where = append(where, "(size, key) "+cmpOp+" (?, ?)")
+			args = append(args, cur.Int, cur.Key)
+		}
+	case SortUses:
+		orderExpr = "uses"
+		if cur != nil {
+			where = append(where, "(uses, key) "+cmpOp+" (?, ?)")
+			args = append(args, cur.Int, cur.Key)
+		}
+	case SortHealth:
+		orderExpr = "health"
+		if cur != nil {
+			where = append(where, "(health, key) "+cmpOp+" (?, ?)")
+			args = append(args, cur.Int, cur.Key)
+		}
+	case SortKind:
+		orderExpr = "kind"
+		if cur != nil {
+			where = append(where, "(kind, key) "+cmpOp+" (?, ?)")
+			args = append(args, cur.Str, cur.Key)
+		}
+	case SortName:
+		orderExpr = "lower(name)"
+		if cur != nil {
+			where = append(where, "(lower(name), key) "+cmpOp+" (lower(?), ?)")
+			args = append(args, cur.Str, cur.Key)
+		}
+	}
+	query := "SELECT " + columns + " FROM vault_releases WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
+	args = append(args, limit+1)
+	return query, args, sortBy, limit, nil
+}
+
+func (v *library) ListPage(ctx context.Context, q ListQuery) (ListPageResult, error) {
+	query, args, sortBy, limit, err := v.buildListPageQuery(q)
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	entries, err := v.queryEntries(ctx, query, args...)
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	var next string
+	if len(entries) > limit {
+		entries = entries[:limit]
+		next, err = encodeListCursor(cursorForEntry(sortBy, q.Desc, entries[limit-1], q.SourceNames))
+		if err != nil {
+			return ListPageResult{}, err
+		}
+	}
+	return ListPageResult{Entries: entries, NextCursor: next}, nil
+}
+
 func (v *library) ByAlias(ctx context.Context, i, id string) (Key, bool, error) {
 	var k Key
 	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR (r.kind='usenet' AND r.dead<>?))`, i, id, quotaEvicted).Scan(&k)

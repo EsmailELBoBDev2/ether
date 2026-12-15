@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/vault/importer"
 )
@@ -26,6 +27,10 @@ func vaultJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func vaultError(w http.ResponseWriter, err error) {
+	if errors.Is(err, vault.ErrInvalidCursor) {
+		http.Error(w, "Invalid cursor", http.StatusBadRequest)
+		return
+	}
 	if errors.Is(err, vault.ErrNZBRetained) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -35,6 +40,44 @@ func vaultError(w http.ResponseWriter, err error) {
 		return
 	}
 	http.Error(w, "Library unavailable", 503)
+}
+
+func (a *App) vaultSourceNames(r *http.Request) map[string]string {
+	names := make(map[string]string)
+	if a.cfg != nil {
+		for _, ix := range a.cfg.Read().Indexers {
+			if name := strings.TrimSpace(ix.Name); ix.ID != "" && name != "" {
+				names[ix.ID] = name
+			}
+		}
+	}
+	if a.indexers != nil {
+		for _, client := range a.indexers.Clients() {
+			ix := client.Config()
+			if name := strings.TrimSpace(ix.Name); ix.ID != "" && name != "" {
+				if _, exists := names[ix.ID]; !exists {
+					names[ix.ID] = name
+				}
+			}
+		}
+	}
+	if recs, err := a.pluginRecords(r); err == nil {
+		for _, rec := range recs {
+			name := strings.TrimSpace(rec.Name)
+			if name == "" || rec.ID == "" {
+				continue
+			}
+			if _, exists := names[rec.ID]; !exists {
+				names[rec.ID] = name
+			}
+			if pid := config.PluginIndexerID(rec.ID); pid != "" {
+				if _, exists := names[pid]; !exists {
+					names[pid] = name
+				}
+			}
+		}
+	}
+	return names
 }
 
 type vaultProgress struct {
@@ -66,11 +109,6 @@ func (a *App) registerVaultAdmin(mux interface {
 		vaultJSON(w, 200, map[string]any{"releases": s.Releases, "bytes": s.Bytes, "capBytes": s.CapBytes, "grabsAvoided": s.GrabsAvoided, "searchesAvoided": s.SearchesAvoided})
 	})
 	route("GET /vault/releases", func(w http.ResponseWriter, r *http.Request) {
-		l, ok := a.vault.(vault.Lister)
-		if !ok {
-			http.Error(w, "Library unavailable", 503)
-			return
-		}
 		q := r.URL.Query()
 		limit := 50
 		if v := q.Get("limit"); v != "" {
@@ -100,19 +138,72 @@ func (a *App) registerVaultAdmin(mux interface {
 				return
 			}
 		}
-		entries, err := l.List(r.Context(), q.Get("q"), kind, health, limit+1, q.Get("cursor"))
-		if err != nil {
-			vaultError(w, err)
+		sortBy, ok := vault.ParseListSort(q.Get("sort"))
+		if !ok {
+			http.Error(w, "Invalid sort", 400)
 			return
 		}
-		next := ""
-		if len(entries) > limit {
-			entries = entries[:limit]
-			next = string(entries[limit-1].Key)
+		desc := vault.DefaultSortDesc(sortBy)
+		switch q.Get("dir") {
+		case "":
+		case "asc":
+			desc = false
+		case "desc":
+			desc = true
+		default:
+			http.Error(w, "Invalid dir", 400)
+			return
+		}
+		names := a.vaultSourceNames(r)
+		var entries []vault.Entry
+		var next string
+		if pl, ok := a.vault.(vault.PageLister); ok {
+			res, err := pl.ListPage(r.Context(), vault.ListQuery{
+				Q:           q.Get("q"),
+				Kind:        kind,
+				Health:      health,
+				Sort:        sortBy,
+				Desc:        desc,
+				Limit:       limit,
+				Cursor:      q.Get("cursor"),
+				SourceNames: names,
+			})
+			if err != nil {
+				vaultError(w, err)
+				return
+			}
+			entries, next = res.Entries, res.NextCursor
+		} else if l, ok := a.vault.(vault.Lister); ok {
+			var err error
+			entries, err = l.List(r.Context(), q.Get("q"), kind, health, limit+1, q.Get("cursor"))
+			if err != nil {
+				vaultError(w, err)
+				return
+			}
+			if len(entries) > limit {
+				entries = entries[:limit]
+				next = string(entries[limit-1].Key)
+			}
+		} else {
+			http.Error(w, "Library unavailable", 503)
+			return
 		}
 		rows := make([]map[string]any, 0, len(entries))
 		for _, e := range entries {
-			rows = append(rows, map[string]any{"key": e.Key, "kind": e.Kind, "name": e.Name, "size": e.Size, "added": e.Added, "lastUsed": e.LastUsed, "uses": e.Uses, "health": vaultHealthNames[e.Health], "source": e.Source})
+			sourceKind, sourceName := vault.ResolveSource(e.Source, names)
+			rows = append(rows, map[string]any{
+				"key":        e.Key,
+				"kind":       e.Kind,
+				"name":       e.Name,
+				"size":       e.Size,
+				"added":      e.Added,
+				"lastUsed":   e.LastUsed,
+				"uses":       e.Uses,
+				"health":     vaultHealthNames[e.Health],
+				"source":     e.Source,
+				"sourceName": sourceName,
+				"sourceKind": sourceKind,
+			})
 		}
 		vaultJSON(w, 200, map[string]any{"rows": rows, "nextCursor": next})
 	})

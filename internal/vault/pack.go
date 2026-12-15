@@ -86,6 +86,7 @@ var (
 	_ Membership    = (*library)(nil)
 	_ SearchCounter = (*library)(nil)
 	_ Lister        = (*library)(nil)
+	_ PageLister    = (*library)(nil)
 	_ Capper        = (*library)(nil)
 	_ TrackStore    = (*library)(nil)
 	_ AliasResolver = (*library)(nil)

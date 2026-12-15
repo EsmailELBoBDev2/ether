@@ -133,9 +133,7 @@ func (c *Client) RemoveDevice(ctx context.Context, token string) (bool, error) {
 type ServerRegistration struct {
 	Name           string
 	Address        string // registration IP; empty lets plex.tv use the request's source address
-	Port           int    // registration port; 0 uses PrivatePort
-	PrivateAddress string // primary LAN address (not part of the PMS body)
-	PrivatePort    int    // listener port (not part of the PMS body)
+	Port           int    // registration port; 0 omits it
 	Version        string
 	LocalAddresses []string // LAN IPs
 	// MappingState mirrors PMS's states: "mapped", "unmapped", "unknown".
@@ -192,12 +190,6 @@ func registrationXML(machineID string, reg ServerRegistration) ([]byte, error) {
 	if address == "0.0.0.0" {
 		address = ""
 	}
-	// plex.tv can reject a body without a port with 422. Keep the listener
-	// port fallback so registration can refresh library and LAN metadata.
-	port := reg.Port
-	if port == 0 {
-		port = reg.PrivatePort
-	}
 	type serverElement struct {
 		XMLName           xml.Name `xml:"Server"`
 		Name              string   `xml:"name,attr,omitempty"`
@@ -216,7 +208,7 @@ func registrationXML(machineID string, reg ServerRegistration) ([]byte, error) {
 		Libraries []LibrarySection `xml:"Directory"`
 	}
 	body, err := xml.Marshal(container{Size: 1 + len(reg.Libraries), Libraries: reg.Libraries, Server: serverElement{
-		Name: reg.Name, Address: address, LocalAddresses: strings.Join(locals, ","), Port: port,
+		Name: reg.Name, Address: address, LocalAddresses: strings.Join(locals, ","), Port: reg.Port,
 		MachineIdentifier: machineID, Version: reg.Version, Date: registrationDate(now), Relay: "0",
 	}})
 	if err != nil {
@@ -248,7 +240,7 @@ func (c *Client) RegisterServer(ctx context.Context, serverToken string, reg Ser
 	if err != nil {
 		return fmt.Errorf("plextv: encode server registration: %w", err)
 	}
-	_, err = c.do(ctx, request{
+	req := request{
 		method:         http.MethodPost,
 		host:           c.serversHost(),
 		path:           "/servers.xml",
@@ -258,7 +250,13 @@ func (c *Client) RegisterServer(ctx context.Context, serverToken string, reg Ser
 		body:           body,
 		contentType:    "application/xml",
 		accept:         "application/xml",
-	})
+	}
+	// Plex can reject a registration without a port, as it does for PMS
+	// when Remote Access is off. Device connections are published separately.
+	if reg.Port == 0 {
+		req.okStatus = []int{http.StatusUnprocessableEntity}
+	}
+	_, err = c.do(ctx, req)
 	return err
 }
 

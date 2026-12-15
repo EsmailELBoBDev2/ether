@@ -27,7 +27,7 @@ func TestRegistrarRegistersPublicPortWithoutRemoteAccess(t *testing.T) {
 		{name: "configured public port", publicPort: 32450, wantPort: "32450"},
 		{name: "private LAN only", wantPort: "32400", wantAddr: "10.42.1.251"},
 		{name: "private IPv6 only", lanIP: "fd00::5", wantPort: "32400", wantAddr: "fd00::5"},
-		{name: "no private address", lanIP: "203.0.113.9", wantPort: "32400"},
+		{name: "no private address", lanIP: "203.0.113.9"},
 		{name: "custom URL", customURL: "https://plex.example.test:8443", wantPort: "32400"},
 		{name: "environment public URL", envURL: "https://plex.example.test:8443", wantPort: "8443"},
 	} {
@@ -55,7 +55,7 @@ func TestRegistrarRegistersPublicPortWithoutRemoteAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.PublishNow(context.Background()); err != nil {
+			if err := r.CheckPlexReachability(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if len(f.registered) != 1 {

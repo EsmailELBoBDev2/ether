@@ -1381,25 +1381,28 @@ func (r *Registrar) publishNow(ctx context.Context, waitConnectivity bool) error
 	}
 	reg := ServerRegistration{
 		Name: cfg.Server.FriendlyName, Version: r.o.Version, LocalAddresses: mergeURIs(localAddrs, peerLAN), MappingState: mapping,
-		PrivatePort: serverPort(cfg),
-		Libraries:   libraries,
+		Libraries: libraries,
 	}
-	if len(localAddrs) > 0 {
-		reg.PrivateAddress = localAddrs[0]
+	hasPublicRoute := remoteAccess || cfg.Plex.PublicPort > 0 || envPublic || len(cfg.Plex.CustomURLs) > 0
+	if hasPublicRoute {
+		reg.Port = r.wanPort(cfg)
+		if reg.Port == 0 {
+			reg.Port = serverPort(cfg)
+		}
 	}
-	reg.Port = r.wanPort(cfg)
 	if remoteAccess {
 		if ip := net.ParseIP(wan); ip != nil && !remote.IsCGNAT(ip) {
 			reg.Address = wan
 		}
-	} else if cfg.Plex.PublicPort <= 0 && !envPublic && len(cfg.Plex.CustomURLs) == 0 {
+	} else if !hasPublicRoute {
 		// A portless registration can get 422, losing the library list and
 		// peer LAN metadata. Give plex.tv an explicit private endpoint
-		// that matches localAddresses. Without a private address, retain
-		// the source-IP registration to keep refreshing the metadata.
+		// that matches localAddresses. Without a private address, omit
+		// the port so plex.tv cannot pair it with the request's source IP.
 		for _, addr := range localAddrs {
 			if net.ParseIP(addr).IsPrivate() {
 				reg.Address = addr
+				reg.Port = serverPort(cfg)
 				break
 			}
 		}

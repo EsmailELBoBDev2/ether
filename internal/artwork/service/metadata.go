@@ -655,6 +655,8 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) art
 	result := artworkMetadataResult{key: job.key, persist: q.persistable(ctx, job.request)}
 	viewer, err := q.active(ctx, job.request.Viewer.ID)
 	if err != nil || viewer == nil || viewer.ID != job.request.Viewer.ID {
+		// Viewer lookup failures are local to this queue and may recover.
+		result.retry = nextArtworkMetadataRetry(artworkMetadataRetry{}, core.ErrUnauthorized)
 		return result
 	}
 	job.request.Viewer = viewer

@@ -43,6 +43,10 @@ func TestArtworkMetadataQueuedAndPersisted(t *testing.T) {
 	})
 	req := frontend.ArtworkRequest{Viewer: &core.User{ID: 1}, Item: core.MovieKey(1)}
 	ref := frontend.Image{Kind: "poster", Path: "opaque", Tag: "v1"}
+	key := artworkMetadataKey(req, ref)
+	if _, err := db.ExecContext(ctx, `INSERT INTO artwork_image_metadata_claims(image_key,token,expires_at) VALUES(?,?,?)`, key, "legacy", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
 	got := q.Get(ctx, req, ref)
 	if got.Width != 0 || got.BlurHash != "" || got.ThumbHash != "" {
 		t.Fatalf("cold read fabricated metadata: %+v", got)
@@ -76,6 +80,10 @@ func TestArtworkMetadataQueuedAndPersisted(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("duplicate jobs after publication: %d", calls.Load())
+	}
+	var token string
+	if err := db.QueryRowContext(ctx, `SELECT token FROM artwork_image_metadata_claims WHERE image_key=?`, key).Scan(&token); err != nil || token != "legacy" {
+		t.Fatalf("legacy claim changed: %q, %v", token, err)
 	}
 	q2 := NewMetadataQueue(ctx, db, active, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
 		t.Error("cached metadata fetched again")
@@ -195,7 +203,8 @@ func waitMetadata(t *testing.T, q *MetadataQueue) {
 
 func TestArtworkMetadataPersistsBackoffAfterEvictionAndRestart(t *testing.T) {
 	db := store.OpenTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	statsCtx, stats := store.WithQueryStats(context.Background())
+	ctx, cancel := context.WithCancel(statsCtx)
 	active := func(_ context.Context, id int64) (*core.User, error) { return &core.User{ID: id}, nil }
 	var calls atomic.Int32
 	read := func(ctx context.Context, _ frontend.ArtworkRequest, img frontend.Image, _ frontend.ArtworkTransform) ([]byte, string, error) {
@@ -219,12 +228,18 @@ func TestArtworkMetadataPersistsBackoffAfterEvictionAndRestart(t *testing.T) {
 	temporary := frontend.Image{Kind: "poster", Path: "no-store"}
 	missing := frontend.Image{Kind: "poster", Path: "404"}
 	outage := frontend.Image{Kind: "poster", Path: "outage"}
-	for _, ref := range []frontend.Image{temporary, missing, outage, temporary} {
+	for _, ref := range []frontend.Image{temporary, missing, outage} {
 		q.Get(ctx, req, ref)
 		waitMetadata(t, q)
 	}
+	before := stats.WriteTransactions()
+	q.Get(ctx, req, temporary)
+	waitMetadata(t, q)
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("evicted failure fetched again: %d total reads", got)
+	}
+	if got := stats.WriteTransactions(); got != before {
+		t.Fatalf("browse during backoff began %d write transactions", got-before)
 	}
 	key := artworkMetadataKey(req, temporary)
 	initial, err := q.loadRetry(ctx, key)
@@ -254,6 +269,28 @@ func TestArtworkMetadataPersistsBackoffAfterEvictionAndRestart(t *testing.T) {
 	retry, err := q2.loadRetry(ctx2, key)
 	if err != nil || calls.Load() != 4 || retry.failures != 2 || retry.until < time.Now().Add(110*time.Second).Unix() {
 		t.Fatalf("retry did not double: %+v, %v, %d reads", retry, err, calls.Load())
+	}
+	cancel2()
+	q2.Wait()
+	if _, err := db.Exec(`UPDATE artwork_image_metadata_retry SET retry_at=0 WHERE image_key=?`, key); err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	q3 := NewMetadataQueue(ctx3, db, active, func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
+		return encoded.Bytes(), "image/png", nil
+	})
+	t.Cleanup(func() { cancel3(); q3.Wait() })
+	q3.Get(ctx3, req, temporary)
+	waitMetadata(t, q3)
+	if img := q3.Get(ctx3, req, temporary); img.Width != 8 || img.ThumbHash == "" {
+		t.Fatalf("recovered artwork missing metadata: %+v", img)
+	}
+	if retry, err := q3.loadRetry(ctx3, key); err != nil || retry != (artworkMetadataRetry{}) {
+		t.Fatalf("successful retry left failure state: %+v, %v", retry, err)
 	}
 }
 

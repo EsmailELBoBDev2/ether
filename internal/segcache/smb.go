@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 )
 
 type NAS struct{ Share, Username, Password string }
@@ -110,19 +110,6 @@ func smbStatus(err error) uint32 {
 	return 0
 }
 
-func smbTimedOut(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var ctxErr *smb2.ContextError
-	return errors.As(err, &ctxErr) && errors.Is(ctxErr.Err, context.DeadlineExceeded)
-}
-
-func smbIsContextErr(err error) bool {
-	var ctxErr *smb2.ContextError
-	return errors.As(err, &ctxErr)
-}
-
 func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.Share, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -130,7 +117,8 @@ func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.
 	if port == 0 {
 		port = 445
 	}
-	tcpConn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(s.address.host, strconv.Itoa(port)))
+	address := net.JoinHostPort(s.address.host, strconv.Itoa(port))
+	tcpConn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, nil, nil, s.unreachable()
 	}
@@ -145,7 +133,7 @@ func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.
 			Domain:   s.domain,
 		},
 	}
-	session, err := dialer.DialContext(ctx, tcpConn)
+	session, err := dialer.DialConn(ctx, tcpConn, address)
 	if err != nil {
 		_ = tcpConn.Close()
 		if errors.Is(err, os.ErrPermission) {
@@ -157,7 +145,7 @@ func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.
 		}
 		var network net.Error
 		var transport *smb2.TransportError
-		if ctx.Err() != nil || smbIsContextErr(err) || errors.As(err, &network) || errors.As(err, &transport) {
+		if ctx.Err() != nil || errors.As(err, &network) || errors.As(err, &transport) {
 			return nil, nil, nil, s.unreachable()
 		}
 		return nil, nil, nil, errors.New("Ether couldn't sign in to the NAS. Check its file sharing settings.")
@@ -174,7 +162,7 @@ func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.
 	}
 	var network net.Error
 	var transport *smb2.TransportError
-	if ctx.Err() != nil || smbIsContextErr(err) || errors.As(err, &network) || errors.As(err, &transport) {
+	if ctx.Err() != nil || errors.As(err, &network) || errors.As(err, &transport) {
 		return nil, nil, nil, s.unreachable()
 	}
 	return nil, nil, nil, errNASOpen
@@ -227,7 +215,7 @@ func (s *smbFiles) result(share *smb2.Share, err error) error {
 	}
 	var transport *smb2.TransportError
 	status := smbStatus(err)
-	if !smbTimedOut(err) && !errors.As(err, &transport) &&
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &transport) &&
 		status != 0xc00000c9 && status != 0xc0000203 && status != 0xc000035c {
 		return err
 	}

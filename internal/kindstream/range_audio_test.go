@@ -18,6 +18,8 @@ func flacStartupFixture() []byte {
 	clear(data[:42])
 	copy(data, "fLaC")
 	data[4], data[7] = 0x80, 34
+	binary.BigEndian.PutUint16(data[8:10], 4096)
+	binary.BigEndian.PutUint16(data[10:12], 4096)
 	const rate, channels, depth = 96000, 2, 24
 	const samples = rate*30 + rate/4
 	binary.BigEndian.PutUint64(data[18:26], rate<<44|(channels-1)<<41|(depth-1)<<36|samples)
@@ -59,6 +61,11 @@ func TestVerifiedFLACFacts(t *testing.T) {
 		{"wrong depth", func(src *core.PlayableSource, _ []byte) { src.MediaFacts = &core.PlayableAudioFacts{BitDepth: 16} }},
 		{"wrong channels", func(src *core.PlayableSource, _ []byte) { src.MediaFacts = &core.PlayableAudioFacts{Channels: 1} }},
 		{"wrong bitrate", func(src *core.PlayableSource, _ []byte) { src.MediaFacts = &core.PlayableAudioFacts{BitrateKbps: 310} }},
+		{"contradictory MIME", func(src *core.PlayableSource, _ []byte) {
+			src.MIME = "audio/mpeg"
+			src.MediaFacts = explicit.MediaFacts
+		}},
+		{"invalid block size", func(_ *core.PlayableSource, b []byte) { clear(b[8:10]) }},
 		{"wrong magic", func(_ *core.PlayableSource, b []byte) { b[0] = 0 }},
 		{"zero sample count", func(_ *core.PlayableSource, b []byte) { clear(b[22:26]); b[21] &= 0xf0 }},
 		{"cue sheet", func(_ *core.PlayableSource, b []byte) { b[4] = 0; b[42] = 0x85 }},

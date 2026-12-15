@@ -19,8 +19,13 @@ func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaI
 	}
 	declared := normalizeMIME(src.MIME)
 	facts := src.MediaFacts
-	if declared != "audio/flac" && declared != "audio/x-flac" &&
-		(facts == nil || !strings.EqualFold(facts.Container, "flac") || !strings.EqualFold(facts.Codec, "flac")) {
+	switch declared {
+	case "audio/flac", "audio/x-flac":
+	case "", "application/octet-stream":
+		if facts == nil || !strings.EqualFold(facts.Container, "flac") || !strings.EqualFold(facts.Codec, "flac") {
+			return nil
+		}
+	default:
 		return nil
 	}
 	if facts != nil && ((facts.Container != "" && !strings.EqualFold(facts.Container, "flac")) ||
@@ -29,6 +34,11 @@ func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaI
 	}
 	if len(head) < 42 || string(head[:4]) != "fLaC" ||
 		head[4]&0x7f != 0 || head[5] != 0 || head[6] != 0 || head[7] != 34 {
+		return nil
+	}
+	minBlock := binary.BigEndian.Uint16(head[8:10])
+	maxBlock := binary.BigEndian.Uint16(head[10:12])
+	if minBlock < 16 || maxBlock < minBlock {
 		return nil
 	}
 	packed := binary.BigEndian.Uint64(head[18:26])
@@ -58,12 +68,9 @@ func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaI
 		last = head[off]&0x80 != 0
 		length := int(head[off+1])<<16 | int(head[off+2])<<8 | int(head[off+3])
 		off += 4 + length
-		// A final block may extend past the sniff prefix. No other
-		// metadata can follow it, but there must still be audio bytes.
-		if int64(off) >= size {
-			return nil
-		}
 	}
+	// The final block may extend past the sniff prefix, but there must
+	// still be audio bytes after it.
 	if int64(off) >= size {
 		return nil
 	}

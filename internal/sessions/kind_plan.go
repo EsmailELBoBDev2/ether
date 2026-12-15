@@ -284,7 +284,7 @@ func (b *Broker) withKindAudioDecision(ctx context.Context, req frontend.PlanReq
 	return core.WithSourceDecision(ctx, core.SourceDecision{
 		Options: req.Intent.Options,
 		Decide: func(info core.MediaInfo, res *core.Resolution) core.Decision {
-			if len(info.Streams) != 1 || !info.AudioOnly() {
+			if info.Estimated || len(info.Streams) != 1 || !info.AudioOnly() {
 				return core.Decision{}
 			}
 			candidate := copyRequest(req)

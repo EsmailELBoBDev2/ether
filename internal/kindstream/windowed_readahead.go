@@ -236,17 +236,12 @@ func (w *windowedReadAhead) prime() {
 }
 
 func (w *windowedReadAhead) startFetchLocked(off int64, fetchLen, window int, bg, prime bool) *windowedFetch {
-	parent := w.bgCtx
-	var stop context.CancelFunc
+	var fetchCtx context.Context
+	var fetchCancel context.CancelFunc
 	if prime {
-		parent, stop = context.WithTimeout(parent, 5*time.Second)
-	}
-	fetchCtx, cancel := context.WithCancel(parent)
-	fetchCancel := func() {
-		cancel()
-		if stop != nil {
-			stop()
-		}
+		fetchCtx, fetchCancel = context.WithTimeout(w.bgCtx, 5*time.Second)
+	} else {
+		fetchCtx, fetchCancel = context.WithCancel(w.bgCtx)
 	}
 	f := &windowedFetch{
 		off:    off,

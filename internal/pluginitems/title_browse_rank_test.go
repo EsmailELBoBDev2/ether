@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
+	_ "github.com/braedonsaunders/ether/internal/watchlist"
 )
 
 func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
@@ -114,6 +116,54 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 	}
 	read(1598, 1600, false, pluginKey(2), pluginKey(1))
 	read(1598, 1600, true, pluginKey(2), pluginKey(1))
+
+	viewerCtx := core.WithCatalogViewer(ctx, &core.User{ID: 7})
+	cached := func(offset, limit, total int, expectCount, expectRank bool, want ...core.RatingKey) {
+		t.Helper()
+		req, stats := store.WithQueryStats(viewerCtx)
+		rank, err := pluginsStore.TitleBrowseRank(req, BrowseQuery{
+			LibraryID: libraryID, Level: decl.Key, ViewerID: 7, Watched: &unplayed,
+		}, core.SortPopularity, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := c.BrowseCachedTitleUnion(req, core.BrowseQuery{Sort: core.SortPopularity, Desc: true, Offset: offset, Limit: limit},
+			[]core.Filter{{Type: core.TypeMovie}}, rank)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []core.RatingKey
+		for _, item := range page.Items {
+			got = append(got, item.Key)
+		}
+		if !page.TotalExact || page.Total != total || !slices.Equal(got, want) {
+			t.Fatalf("cached offset %d: keys=%v total=%d exact=%t, want %v and exact total %d", offset, got, page.Total, page.TotalExact, want, total)
+		}
+		var counted, ranked bool
+		for _, stmt := range stats.Statements() {
+			counted = counted || strings.Contains(stmt.SQL, ") counted")
+			ranked = ranked || strings.Contains(stmt.SQL, "ORDER BY sort_value")
+		}
+		if counted != expectCount || ranked != expectRank {
+			t.Fatalf("cached offset %d limit %d: count=%t rank=%t, want count=%t rank=%t", offset, limit, counted, ranked, expectCount, expectRank)
+		}
+	}
+	last := pluginKey(1599)
+	cached(0, 0, 1600, true, false)
+	cached(0, 2, 1600, false, true, native, last)
+	cached(0, 2, 1600, false, false, native, last)
+	cached(0, 0, 1600, false, false)
+	cached(1598, 2, 1600, false, false, pluginKey(2), pluginKey(1))
+
+	// A committed watch change invalidates the ranks even though no title
+	// or library changed. A plugin import invalidates the same viewer page.
+	if _, err := db.ExecContext(ctx, "INSERT INTO state_watch(user_id,rating_key,view_count) VALUES(?,?,1)", 7, last); err != nil {
+		t.Fatal(err)
+	}
+	cached(0, 2, 1599, true, true, native, pluginKey(1598))
+	insert(1600, 1601)
+	cached(0, 2, 1600, true, true, native, pluginKey(1600))
+
 }
 
 func TestTitleRankProjectedViewerPolicy(t *testing.T) {

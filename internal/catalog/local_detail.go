@@ -175,8 +175,12 @@ func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) erro
 
 func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error {
 	ready, err := c.seasonPageReady(ctx, key)
-	if ready || err != nil {
+	if err != nil {
 		return err
+	}
+	if ready {
+		c.refreshOpenSeason(ctx, key)
+		return nil
 	}
 	refresh := seasonRefreshKey(key.TMDB(), key.Season())
 	if c.refreshMissed(refresh) {
@@ -206,6 +210,25 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 		return err
 	}
 	return fmt.Errorf("%w: %v", core.ErrNotAvailable, err)
+}
+
+// Refresh a warm on-demand page through the same bounded flight as a cold
+// fill. Keep serving its mirrored rows while TMDB catches up.
+func (c *Catalog) refreshOpenSeason(ctx context.Context, key core.RatingKey) {
+	if key.Allocated() || key.Season() <= 0 || c.refreshMissed(seasonRefreshKey(key.TMDB(), key.Season())) {
+		return
+	}
+	var detailAt int64
+	err := c.db.QueryRowContext(ctx, `SELECT season.detail_at FROM catalog_titles season
+		JOIN catalog_titles series ON series.key=?
+		WHERE season.key=? AND season.manual_type='' AND LOWER(series.status)='returning series'
+		AND series.child_count<=season.season`, key.Parent(), key).Scan(&detailAt)
+	if err != nil || !c.activeSeasonDatesDue(ctx, key, time.Unix(detailAt, 0)) {
+		return
+	}
+	if show, err := c.StoredTitle(ctx, key.Parent()); err == nil {
+		_ = c.refreshSeason(ctx, key.TMDB(), show, key.Season(), 0, false)
+	}
 }
 
 func (c *Catalog) writeSeasonPage(ctx context.Context, key core.RatingKey) error {

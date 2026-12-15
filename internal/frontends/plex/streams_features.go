@@ -188,6 +188,19 @@ func parseAudioProcessing(q url.Values) frontend.AudioProcessing {
 	}
 }
 
+// Start requests can omit controls already supplied on the decision request.
+func (p *playRequest) inheritAudioProcessing(previous frontend.AudioProcessing) {
+	if p.audioProcessing.Dialogue == nil {
+		p.audioProcessing.Dialogue = previous.Dialogue
+	}
+	if p.audioProcessing.Loudness == nil {
+		p.audioProcessing.Loudness = previous.Loudness
+	}
+	if p.audioProcessing.VolumePercent == 0 {
+		p.audioProcessing.VolumePercent = previous.VolumePercent
+	}
+}
+
 func (s *Server) applyAudioProcessing(ctx context.Context, pr *Request, p *playRequest, info frontend.MediaInfo) {
 	if s.svc().trackPrefs == nil && p.audioProcessing == (frontend.AudioProcessing{}) {
 		return

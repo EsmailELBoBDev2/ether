@@ -2773,15 +2773,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	expected := entryExpectedStart(entry)
 	if entry != nil && entry.key == p.key && entry.userID == pr.User.ID {
-		if p.audioProcessing.Dialogue == nil {
-			p.audioProcessing.Dialogue = expected.audioProcessing.Dialogue
-		}
-		if p.audioProcessing.Loudness == nil {
-			p.audioProcessing.Loudness = expected.audioProcessing.Loudness
-		}
-		if p.audioProcessing.VolumePercent == 0 {
-			p.audioProcessing.VolumePercent = expected.audioProcessing.VolumePercent
-		}
+		p.inheritAudioProcessing(expected.audioProcessing)
 	}
 	if reboundPrior {
 		expected.sessionID = p.sessionID

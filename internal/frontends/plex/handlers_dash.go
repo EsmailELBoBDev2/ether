@@ -116,7 +116,11 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !ok || ps == nil || !p.sameSettings(entryExpectedStart(entry)) {
+	expected := entryExpectedStart(entry)
+	if entry != nil && entry.key == p.key && entry.userID == pr.User.ID {
+		p.inheritAudioProcessing(expected.audioProcessing)
+	}
+	if !ok || ps == nil || !p.sameSettings(expected) {
 		_, ps, _, err = s.prepare(ctx, startPR, &p)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return

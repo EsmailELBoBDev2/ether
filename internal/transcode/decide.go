@@ -858,7 +858,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleImageWindow {
 		opts.SubtitleStream = -1
 	}
-	sourceCaps := caps
 	v := info.Video()
 	a := pickAudio(info, opts.AudioStream)
 	sourceKbps, sourceVideo := sourceRates(info, v)

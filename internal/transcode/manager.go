@@ -1515,6 +1515,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if picked.Decision.MaxHeight != d.MaxHeight {
 			d = picked.Decision
 			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
+			if basePeak > 0 {
+				rungs[0].peakKbps = min(rungs[0].peakKbps, basePeak)
+			}
 			if req.AdaptiveHLS {
 				encoder, _ := picked.videoEncoder()
 				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder, true)

@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,8 +127,8 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			if adaptive, ok := hs.(frontend.AdaptiveHLSSession); ok {
 				adaptiveRungs = adaptive.AdaptiveRungs()
 			}
-			if params.Has("maxBitrate") {
-				adaptiveRungs = frontend.AdaptiveRungsAtOrBelow(adaptiveRungs, pathBitrate(path))
+			if cap, err := strconv.Atoi(params.Get("maxBitrate")); err == nil && cap > 0 {
+				adaptiveRungs = frontend.AdaptiveRungsAtOrBelow(adaptiveRungs, cap)
 				if len(adaptiveRungs) == 1 {
 					path["maxBitrate"] = max(pathBitrate(path), adaptiveRungs[0].Bandwidth)
 				}

@@ -333,6 +333,14 @@ func (s *Session) rungsLocked() []core.HLSRung {
 	for t, r := range s.rungs {
 		peak := s.rungPeakKbpsLocked(t)
 		video, videoPeak, codec, dr := qualityMetadata(s.info, r)
+		avg := r.avgKbps
+		if s.adaptiveHLS && !r.decision.VideoCopy && r.decision.EncodesVideo(s.info) {
+			rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, s.hlsPeakWindowLocked())
+			if rate.TargetKbps > 0 {
+				avg = rate.TargetKbps + decisionAudioKbps(s.info, r.decision)
+				video, videoPeak = rate.TargetKbps*1000, rate.MaxrateKbps*1000
+			}
+		}
 
 		frameRate := fr
 		if s.adaptiveHLS && r.decision.H264FrameRate > 0 {
@@ -345,7 +353,7 @@ func (s *Session) rungsLocked() []core.HLSRung {
 		out = append(out, core.HLSRung{
 			SupplementalCodecs: supplemental,
 			VideoCopy:          r.decision.VideoCopy, VideoBitrate: video, PeakVideoBitrate: videoPeak, Codec: codec, DynamicRange: dr,
-			ID: r.id, Bandwidth: peak * 1000, AverageBandwidth: r.avgKbps * 1000,
+			ID: r.id, Bandwidth: peak * 1000, AverageBandwidth: avg * 1000,
 			Width: r.width, Height: r.height, Codecs: r.codecs, OutputCodecs: s.outputCodecs[t], OutputAudioChannels: s.outputAudioChannels[t], FrameRate: frameRate,
 		})
 	}

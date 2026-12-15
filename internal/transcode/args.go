@@ -2147,7 +2147,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			// detection. The planned encode carries the HDR10 base layer.
 			e = append(e, "-dolbyvision", "0")
 		}
-		if s.Decision.Container == ContainerFMP4 && s.ChunkDir != "" && len(s.KeyTimes) > 0 {
+		if (s.Decision.Container == ContainerFMP4 || s.AdaptiveHLS) && s.ChunkDir != "" && len(s.KeyTimes) > 0 {
 			// An ordinary forced I-frame near a scene cut need not be an
 			// IDR. The HLS muxer needs a marked keyframe at each planned cut.
 			e = append(e, "-forced-idr", "1")

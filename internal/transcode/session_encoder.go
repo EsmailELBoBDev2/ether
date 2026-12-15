@@ -510,18 +510,20 @@ func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
 	if s.done[primed][start] && s.done[primed][start+1] {
 		return
 	}
-	s.adaptiveOpeningWarm = true
 	seq := s.runSeq
 	go func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
+		if s.closed || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
 			s.lastReq >= end-1 || s.pausedAt.Load() != 0 {
 			return
 		}
+		s.adaptiveOpeningWarm = true
 		s.wantTrack = primed
 		if err := s.tryStartRunForLocked(start, false, "warm adaptive opening"); err == nil {
-			s.adaptiveOpeningWarmSeq = s.runSeq
+			if s.cur != nil && s.cur.track == primed {
+				s.adaptiveOpeningWarmSeq = s.cur.seq
+			}
 		} else if s.runSeq == seq+1 && s.cur == nil {
 			s.wantTrack = track
 		}
@@ -1575,7 +1577,9 @@ func (s *Session) chunkedLocked(d core.Decision) bool {
 	if s.liveInput || s.isDASH() || s.plan == nil || s.info.Video() == nil {
 		return false
 	}
-	return s.plan.shortOpening || s.plan.Keyframed() || d.VideoCopy || s.copyFallback || s.sourceLimitKbps > 0 || s.container == ContainerMatroska
+	// Adaptive encodes also use authored cuts on the steady grid. This
+	// keeps a restart from shifting the cut to the run's first-frame clock.
+	return s.adaptiveHLS && len(s.rungs) > 1 || s.plan.shortOpening || s.plan.Keyframed() || d.VideoCopy || s.copyFallback || s.sourceLimitKbps > 0 || s.container == ContainerMatroska
 }
 
 // stopRunLocked detaches the current run immediately. Process reaping happens

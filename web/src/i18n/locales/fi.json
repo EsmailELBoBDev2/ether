@@ -413,6 +413,7 @@
   "m_0106e7584d1a87": "Lataa mallit uudelleen",
   "m_010729f4f560e9": "Lisättävä laatu",
   "m_010740ef679838": "Kohteiden kokonaismäärä, jonka laajennus voi tallentaa kirjastoihinsa. Tyhjennä kenttä palauttaaksesi oletuksen.",
+  "m_0107aee5692b08": "Merkitäänkö kaikki avoimet ongelmat ratkaistuiksi?",
   "m_0107b1077779ba": "Toiston välimuisti",
   "m_0107b7faa9cac4": "Debrid-palvelu",
   "m_0107e95646e3b4": {
@@ -3017,6 +3018,7 @@
   "m_074ba2f160c506": "Tyyppi",
   "m_074bcf8ff5b5ab": "+{hours} t uudelleenkatseluhyvitystä ennen tilan vapautusta",
   "m_074d26e8c6e228": "Sekoita järjestys",
+  "m_074e260e503f6a": "Merkitäänkö hakua vastaavat ongelmat ratkaistuiksi?",
   "m_074e532da9d7d1": "Sulje ilmoitus",
   "m_074eafe6042c9f": "Onko sinulla jo tili? Kirjaudu",
   "m_074faf31c78b79": "Piti muutokset tallessa myöhempää tallennusta varten",
@@ -3664,6 +3666,7 @@
   "m_08ea20074b7d47": "Lisää toimintoja",
   "m_08ecac9b8a0ae5": "Tarkista, mitä katsoja näkee",
   "m_08ed9693580059": "Poistetaanko määritys?",
+  "m_08eed993d1bdcf": "Ratkaise kaikki",
   "m_08ef44e3478912": "Mainoskatko",
   "m_08f0050ff816e1": "ZIPistä jätettiin pois: {items}",
   "m_08f1334fc312cf": "Saatavilla oleva laatu",
@@ -5028,6 +5031,10 @@
   "m_0c6585291788ed": "Itsenäinen (SQLite)",
   "m_0c6602a4b69b55": "Viimeisimmät ensin",
   "m_0c664ba74604a5": "Lähetys",
+  "m_0c66bc80556e7e": {
+    "one": "{count} ongelma ratkaistu",
+    "other": "{count} ongelmaa ratkaistu"
+  },
   "m_0c68b5068311c6": "Tallennetaan. {seconds} s kulunut.",
   "m_0c6986f5deed1e": "Nimike / katselija",
   "m_0c6c435b0855a6": "Täytyy poiketa muista profiileistasi.",
@@ -10040,6 +10047,7 @@
   "m_187d88266f91b9": "Nopeus",
   "m_187eb956b12544": "Luettu kohteesta {host}. Muutokset kokeillaan ennen tallennusta.",
   "m_187f3eebdf5970": "Keskustelun asetukset",
+  "m_1880e9d2d4100a": "Ongelmat siirretään Ratkaistut-välilehdelle. Jos jokin niistä toistuu, Ether avaa sen uudelleen.",
   "m_18810c4c17c344": "Yksikään malli ei täsmää",
   "m_188145a46cc907": "Ladataan henkilöitä",
   "m_188271574d39e2": "Mitä tallennetaan",

@@ -1,7 +1,13 @@
+import { confirmDialog } from "@braedonsaunders/appkit-ui";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { resetProblemSummaryForTests } from "../../lib/problems";
 import { calls, renderApp } from "../../test/harness";
+
+vi.mock("@braedonsaunders/appkit-ui", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@braedonsaunders/appkit-ui")>()),
+  confirmDialog: vi.fn(async () => true),
+}));
 
 const WAIT = { timeout: 4000 };
 const TV = "Living Room TV couldn't start 3 titles";
@@ -49,6 +55,23 @@ describe("Problems", () => {
       expect(screen.queryByRole("dialog", { name: TV })).not.toBeInTheDocument();
       expect(screen.queryByText(TV)).not.toBeInTheDocument();
     }, WAIT);
+  });
+
+  it("resolves every open problem at once after confirming", async () => {
+    const { fake } = renderApp("/problems/open", { problemsEmpty: false });
+    expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(await screen.findByText("Resolve all", {}, WAIT));
+    await waitFor(
+      () =>
+        expect(confirmDialog).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Resolve all open problems?" }),
+        ),
+      WAIT,
+    );
+    await waitFor(() => expect(calls(fake, "POST", "/problems/resolve-all")).toHaveLength(1), WAIT);
+    expect(await screen.findByText("No open problems", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
   });
 
   it("shows the reference, returns, raw error, related problems and asks Ether", async () => {

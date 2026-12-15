@@ -562,6 +562,33 @@ func (s *Service) Resolve(ctx context.Context, id string) error {
 	return s.setStatus(ctx, id, StatusResolved, "owner", "Marked fixed")
 }
 
+// ResolveAll marks every open problem that matches q fixed by the owner, as
+// Resolve would one at a time, and returns how many it resolved. A burst of
+// problems (after a power cut, say) is cleared in one go, so it sends no
+// "Fixed" notification per problem; the console and the flows still see each
+// one resolve.
+func (s *Service) ResolveAll(ctx context.Context, q Query) (int, error) {
+	s.recordMu.Lock()
+	resolved, err := s.resolveOpen(ctx, q, s.now())
+	if err == nil {
+		for _, r := range resolved {
+			s.endFocus(r)
+		}
+	}
+	s.recordMu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range resolved {
+		s.publish(events.EventSystemProblemResolved, r)
+	}
+	if len(resolved) > 0 {
+		s.refreshBadge(ctx)
+		s.changed()
+	}
+	return len(resolved), nil
+}
+
 // Reopen reopens a resolved or muted problem.
 func (s *Service) Reopen(ctx context.Context, id string) error {
 	r, err := s.get(ctx, s.db, id)

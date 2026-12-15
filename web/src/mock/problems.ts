@@ -1197,13 +1197,11 @@ export function createProblemsMock(
     if (seg[0] === "support") return support(method, seg, body);
     if (seg[0] !== "problems") return null;
     const route = `${method} ${seg.length}`;
-    if (route === "GET 1") {
-      const status = q.get("status") || "open";
+    // The list's filters, shared by Resolve all so it clears what is shown.
+    const filtered = (status: string) => {
       const text = (q.get("q") ?? "").trim().toLowerCase();
       const ref = /^p-?(\d+)$/.exec(text)?.[1];
       const type = q.get("type") ?? "";
-      const limit = Math.min(Number(q.get("limit")) || 50, 200);
-      const offset = Number(q.get("cursor") ?? 0) || 0;
       const matching = [...problems.values()]
         .filter((p) => (status === "open" ? p.status === "open" : p.status !== "open"))
         .filter((p) => !type || p.type === type)
@@ -1218,10 +1216,26 @@ export function createProblemsMock(
         .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
       const severity = q.get("severity");
       const area = q.get("area");
-      const areas = [...new Set(matching.map((p) => problemArea(p.type)))];
       const items = matching.filter(
         (p) => (!severity || p.severity === severity) && (!area || problemArea(p.type) === area),
       );
+      return { matching, items };
+    };
+    if (route === "POST 2" && seg[1] === "resolve-all") {
+      const { items } = filtered("open");
+      for (const p of items) {
+        p.status = "resolved";
+        p.resolvedAt = stamp();
+        note(p, "action", "Marked fixed");
+      }
+      return { status: 200, body: { resolved: items.length } };
+    }
+    if (route === "GET 1") {
+      const status = q.get("status") || "open";
+      const limit = Math.min(Number(q.get("limit")) || 50, 200);
+      const offset = Number(q.get("cursor") ?? 0) || 0;
+      const { matching, items } = filtered(status);
+      const areas = [...new Set(matching.map((p) => problemArea(p.type)))];
       const page = items.slice(offset, offset + limit).map(summaryOf);
       return {
         status: 200,

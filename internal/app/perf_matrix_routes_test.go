@@ -54,6 +54,7 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 	add("console", http.MethodPost, "requires a problem Ether detected from a failure during the run",
 		"/ether/api/problems/{id}/resolve", "/ether/api/problems/{id}/reopen", "/ether/api/problems/{id}/mute",
 		"/ether/api/problems/{id}/actions/{action}")
+	add("console", http.MethodPost, "requires open problems to exercise the bulk resolution work", "/ether/api/problems/resolve-all")
 	add("console", http.MethodPost, "requires a problem Ether detected from a failure during the run", "/ether/api/problems/{id}/ask")
 	add("console", http.MethodGet, "requires a linked Plex Media Server with imported accounts",
 		"/ether/api/plex-servers/{id}/accounts/{account}/backfill",

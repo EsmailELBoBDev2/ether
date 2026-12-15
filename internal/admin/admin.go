@@ -835,6 +835,7 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/problems", h.problems)
 	api("GET /api/problems/summary", h.problems)
 	api("GET /api/problems/{id}", h.problems)
+	api("POST /api/problems/resolve-all", withAuditOperation(auditlog.ConsoleMutation, h.problems))
 	api("GET /api/problems/{id}/bundle", h.problems)
 	api("POST /api/problems/{id}/resolve", withAuditOperation(auditlog.ConsoleMutation, h.problems))
 	api("POST /api/problems/{id}/reopen", h.problems)

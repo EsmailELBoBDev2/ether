@@ -63,14 +63,20 @@ export function useProblemParam(): [string | null, (id: string | null) => void] 
   return [params.get("problem"), open];
 }
 
+export type ProblemFilters = Parameters<typeof problemsApi.resolveAll>[0];
+
 export function ProblemList({
   status,
   canChange,
   onCounts,
+  onFilters,
+  revision,
 }: {
   status: "open" | "resolved";
   canChange: boolean;
   onCounts?: (counts: ProblemListResponse["counts"]) => void;
+  onFilters?: (filters: ProblemFilters) => void;
+  revision: number;
 }) {
   const isPhone = useMediaQuery("(max-width: 767px)");
   const [q, setQ] = useState("");
@@ -86,16 +92,20 @@ export function ProblemList({
   const [openId, setOpenId] = useProblemParam();
 
   const request = useRef<AbortController | null>(null);
-  const params = useMemo(() => {
+  const filters = useMemo(() => {
     const [kind, value] = filter.split(":");
     return {
-      status,
-      q: query,
-      limit: PAGE,
+      q: q.trim(),
       severity: kind === "severity" ? value : undefined,
       area: kind === "area" ? value : undefined,
     };
-  }, [status, query, filter]);
+  }, [q, filter]);
+  useEffect(() => onFilters?.(filters), [filters, onFilters]);
+  const { severity, area } = filters;
+  const params = useMemo(
+    () => ({ q: query, severity, area, status, limit: PAGE }),
+    [query, severity, area, status],
+  );
 
   const load = useCallback(async () => {
     request.current?.abort();
@@ -120,7 +130,7 @@ export function ProblemList({
     setError(null);
     void load();
     return () => request.current?.abort();
-  }, [load]);
+  }, [load, revision]);
   useProblemsChanged(() => void load());
 
   const loadMore = async () => {

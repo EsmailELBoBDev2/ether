@@ -123,6 +123,17 @@ export const problemsApi = {
   summary: (signal?: AbortSignal) => apiFetch<ProblemCounts>("/problems/summary", { signal }),
   resolve: (id: string) =>
     apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
+  /** Resolves every open problem that matches the filters; answers how many. */
+  resolveAll: (params: { q?: string; type?: string; severity?: string; area?: string }) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") query.set(key, String(value));
+    }
+    const qs = query.toString();
+    return apiFetch<{ resolved: number }>(`/problems/resolve-all${qs ? `?${qs}` : ""}`, {
+      method: "POST",
+    });
+  },
   reopen: (id: string) =>
     apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
   mute: (id: string) =>

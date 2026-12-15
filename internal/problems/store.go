@@ -452,18 +452,7 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 	default:
 		return page, errProblemStatus
 	}
-	if t := strings.TrimSpace(q.Type); t != "" {
-		where = append(where, "type=?")
-		args = append(args, t)
-	}
-	if ref, ok := ParseRef(q.Q); ok {
-		where = append(where, "ref=?")
-		args = append(args, ref)
-	} else if text := strings.ToLower(strings.TrimSpace(q.Q)); text != "" {
-		like := "%" + escapeLike(text) + "%"
-		where = append(where, `(LOWER(headline) LIKE ? ESCAPE '\' OR LOWER(subject_name) LIKE ? ESCAPE '\' OR LOWER(type) LIKE ? ESCAPE '\')`)
-		args = append(args, like, like, like)
-	}
+	where, args = problemSearch(q, where, args)
 	// Facets describe the search across all pages, so the filter remains
 	// usable for switching to another area.
 	if q.Cursor == "" {
@@ -473,14 +462,7 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 			return page, err
 		}
 	}
-	if severity := strings.TrimSpace(q.Severity); severity != "" {
-		where = append(where, "severity=?")
-		args = append(args, severity)
-	}
-	if area := strings.TrimSpace(q.Area); area != "" {
-		where = append(where, areaExpression+"=?")
-		args = append(args, area)
-	}
+	where, args = problemFilters(q, where, args)
 	if q.Cursor != "" {
 		ms, id, ok := strings.Cut(q.Cursor, ":")
 		at, err := strconv.ParseInt(ms, 10, 64)
@@ -513,6 +495,105 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 	}
 	page.Counts, err = s.counts(ctx)
 	return page, err
+}
+
+func problemSearch(q Query, where []string, args []any) ([]string, []any) {
+	if t := strings.TrimSpace(q.Type); t != "" {
+		where = append(where, "type=?")
+		args = append(args, t)
+	}
+	if ref, ok := ParseRef(q.Q); ok {
+		where = append(where, "ref=?")
+		args = append(args, ref)
+	} else if text := strings.ToLower(strings.TrimSpace(q.Q)); text != "" {
+		like := "%" + escapeLike(text) + "%"
+		where = append(where, `(LOWER(headline) LIKE ? ESCAPE '\' OR LOWER(subject_name) LIKE ? ESCAPE '\' OR LOWER(type) LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like)
+	}
+	return where, args
+}
+
+func problemFilters(q Query, where []string, args []any) ([]string, []any) {
+	if severity := strings.TrimSpace(q.Severity); severity != "" {
+		where = append(where, "severity=?")
+		args = append(args, severity)
+	}
+	if area := strings.TrimSpace(q.Area); area != "" {
+		where = append(where, areaExpression+"=?")
+		args = append(args, area)
+	}
+	return where, args
+}
+
+// resolveOpen updates only rows that are still open and uses the returned
+// IDs for the timeline writes. The JSON set keeps the number of parameters
+// fixed even when the console resolves thousands of problems.
+func (s *Service) resolveOpen(ctx context.Context, q Query, at time.Time) ([]*record, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	where, args := problemSearch(q, []string{"status=?"}, []any{StatusOpen})
+	where, args = problemFilters(q, where, args)
+	rows, err := tx.QueryContext(ctx, `UPDATE problems SET status=?, resolved_at=?, resolved_by=?
+		WHERE `+strings.Join(where, " AND ")+`
+		RETURNING id,type,severity,headline,subject_kind,subject_id,subject_name,occurrences`,
+		append([]any{StatusResolved, at.UnixMilli(), "owner"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []*record
+	var ids []string
+	for rows.Next() {
+		r := &record{}
+		if err := rows.Scan(&r.ID, &r.Type, &r.Severity, &r.Headline, &r.Subject.Kind, &r.Subject.ID, &r.Subject.Name, &r.Occurrences); err != nil {
+			return nil, err
+		}
+		records = append(records, r)
+		ids = append(ids, r.ID)
+	}
+	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, tx.Commit()
+	}
+
+	idJSON, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	idRows := "SELECT value FROM json_each(?)"
+	if store.DialectOf(s.db) == store.Postgres {
+		idRows = "SELECT jsonb_array_elements_text(CAST(? AS jsonb))"
+	}
+	resolvedIDs := "WITH resolved_ids(id) AS (" + idRows + ") "
+	if _, err := tx.ExecContext(ctx, resolvedIDs+`
+		INSERT INTO problem_timeline(problem_id,seq,at,kind,text)
+		SELECT p.id, (SELECT COALESCE(MAX(seq),0)+1 FROM problem_timeline WHERE problem_id=p.id),
+			?, ?, CASE WHEN p.type=? THEN 'Report dismissed' ELSE 'Marked fixed' END
+		FROM resolved_ids r JOIN problems p ON p.id=r.id`,
+		string(idJSON), at.UnixMilli(), KindAction, TypeViewerRelease); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, resolvedIDs+`
+		DELETE FROM problem_timeline
+		WHERE problem_id IN (SELECT id FROM resolved_ids) AND seq>1
+		AND seq <= (SELECT MAX(latest.seq) FROM problem_timeline latest WHERE latest.problem_id=problem_timeline.problem_id)
+			- ? + 1 - CASE WHEN substr(problem_id,1,?)=? THEN ? ELSE 0 END`,
+		string(idJSON), MaxTimeline, len(recordedProblemPrefix), recordedProblemPrefix, maxRecordedEarlierSteps); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE problem_counts SET open_count=open_count-?,resolved_count=resolved_count+? WHERE id=1`, len(ids), len(ids)); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return records, nil
 }
 
 func (s *Service) listAreas(ctx context.Context, where []string, args []any) ([]string, error) {

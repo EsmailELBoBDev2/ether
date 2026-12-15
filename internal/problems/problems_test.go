@@ -291,6 +291,69 @@ func TestHTTPRoutes(t *testing.T) {
 	}
 }
 
+func TestResolveAllClearsTheMatchingOpenProblemsQuietly(t *testing.T) {
+	ctx := context.Background()
+	var notes []string
+	var changes int
+	s, c := newTestService(t, Options{
+		Notify:  func(_ context.Context, kind, title, _, _ string) { notes = append(notes, kind+" "+title) },
+		Changed: func() { changes++ },
+	})
+	outage := func(id, name string) events.IndexerServiceOutagePayload {
+		return events.IndexerServiceOutagePayload{IndexerID: id, IndexerName: name, ConsecutiveFailures: 3, Error: "timeout"}
+	}
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, c.t, outage("idx-1", "First Indexer")))
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, c.t, outage("idx-2", "Second Indexer")))
+	s.HandleEvent(ctx, envelope(t, events.EventSystemBackupFailed, c.t, events.SystemBackupFailedPayload{Kind: "scheduled", Error: "disk full", ConsecutiveFailures: 2}))
+	if page, _ := s.List(ctx, Query{}); len(page.Items) != 3 || page.Counts.Open != 3 {
+		t.Fatalf("open page %+v", page)
+	}
+
+	// A filter limits what is resolved to what the console shows.
+	c.t = c.t.Add(time.Minute)
+	if n, err := s.ResolveAll(ctx, Query{Area: "indexers"}); err != nil || n != 2 {
+		t.Fatalf("resolve indexers = %d, %v", n, err)
+	}
+	page, _ := s.List(ctx, Query{})
+	if len(page.Items) != 1 || strings.HasPrefix(page.Items[0].Type, "indexer") || page.Counts.Open != 1 || page.Counts.Resolved != 2 {
+		t.Fatalf("after indexers %+v", page)
+	}
+
+	before := changes
+	if n, err := s.ResolveAll(ctx, Query{}); err != nil || n != 1 {
+		t.Fatalf("resolve rest = %d, %v", n, err)
+	}
+	if changes != before+1 {
+		t.Fatalf("one console refresh per call, got %d", changes-before)
+	}
+	if b := s.Summary(ctx); b.Open != 0 {
+		t.Fatalf("badge %+v", b)
+	}
+	if n, err := s.ResolveAll(ctx, Query{}); err != nil || n != 0 {
+		t.Fatalf("nothing left = %d, %v", n, err)
+	}
+	for _, note := range notes {
+		if strings.HasPrefix(note, "problem.resolved") {
+			t.Fatalf("bulk resolve notified %q", notes)
+		}
+	}
+
+	// A resolved problem still comes back when it happens again.
+	c.t = c.t.Add(time.Hour)
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, c.t, outage("idx-1", "First Indexer")))
+	if page, _ = s.List(ctx, Query{}); len(page.Items) != 1 || page.Items[0].CameBack != 1 {
+		t.Fatalf("comeback %+v", page)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/problems/resolve-all", s)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/problems/resolve-all?area=indexers", nil))
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"resolved":1}` {
+		t.Fatalf("http %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestQuietProblemsResolveAndRetentionPrunes(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestService(t, Options{})

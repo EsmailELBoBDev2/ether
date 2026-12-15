@@ -848,6 +848,9 @@ func (s *Service) insertTimelineRow(
 		}
 	}
 	delete(seqByPlay, playID)
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn("playback timeline entry skipped after sequence conflicts", "play_id", playID, "seq", cur, "attempts", maxConflictRetries)
+	}
 	return cur, nil
 }
 

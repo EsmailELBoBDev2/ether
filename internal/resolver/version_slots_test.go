@@ -15,6 +15,68 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+func TestPickedOpenAlternativeUsesAnotherCopyAtAutoResolution(t *testing.T) {
+	releases := []core.Release{
+		rel("extended-remux", "The.Signal.1999.Extended.BluRay.2160p.Remux.DV.HDR10+.HEVC.DTS-HD.MA.7.1-ALPHA", 49900),
+		rel("extended-web", "The.Signal.1999.Extended.Cut.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-BETA", 28700),
+		rel("extended-hdr", "The.Signal.1999.Extended.2160p.UHD.BluRay.DTS-HD.HR.7.1.HDR.x265-GAMMA", 27400),
+		rel("theatrical-dv", "The.Signal.1999.2160p.WEB-DL.DDP5.1.DV.HDR.H.265-DELTA", 16200),
+		rel("theatrical-sdr", "The.Signal.1999.2160p.WEB-DL.DDP.5.1.H.265-EPSILON", 15900),
+		rel("extended-encode", "The.Signal.1999.Extended.2160p.UHD.BDRip.HEVC.10bit.HDR.DTS-HR.7.1-ZETA", 28900),
+		rel("extended-hd", "The.Signal.1999.Extended.1080p.BluRay.x265-ETA", 7500),
+	}
+	for _, unhealthy := range []string{"", "extended-web", "theatrical-sdr", "extended-hdr"} {
+		t.Run("unhealthy="+unhealthy, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Resolver.SameQualityAlternatives = 1
+			health := fakeHealth{}
+			if unhealthy != "" {
+				health.unhealthy = map[string]bool{unhealthy: true}
+			}
+			svc := New(&fakeIndexer{releases: releases}, health, nil, cfg, Options{})
+			defer svc.Close()
+			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+			auto, err := svc.Resolve(t.Context(), req)
+			if err != nil || auto == nil || auto.Release.Info.ResolutionTier() != 2160 {
+				t.Fatalf("Auto = %+v, %v; want a playable 2160p copy", auto, err)
+			}
+			req.Prefer, req.PreferredOnly = (versionSlot{Kind: "alternative"}).id(), true
+			for attempt := 1; attempt <= 2; attempt++ {
+				picked, err := svc.Resolve(t.Context(), req)
+				if err != nil || picked == nil || !picked.MatchesVersion(req.Prefer) || picked.Release.Info.ResolutionTier() != 2160 ||
+					sameReleaseFile(picked.Release, auto.Release) || picked.Release.ID == unhealthy {
+					t.Fatalf("attempt %d: picked %+v, %v; want a different healthy 2160p copy than Auto (%s)", attempt, picked, err, auto.Release.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestPickedOpenAlternativeDoesNotStepDownAndRecordsUnavailableReason(t *testing.T) {
+	cfg := testCfg()
+	cfg.Resolver.SameQualityAlternatives = 1
+	releases := []core.Release{
+		rel("uhd", "The.Signal.1999.2160p.BluRay.Remux.DV.HEVC-ALPHA", 42000),
+		rel("hd", "The.Signal.1999.1080p.BluRay.x264-BETA", 8500),
+	}
+	svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, nil, cfg, Options{})
+	defer svc.Close()
+	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+	auto, err := svc.Resolve(t.Context(), req)
+	if err != nil || auto == nil || auto.Release.ID != "uhd" {
+		t.Fatalf("Auto = %+v, %v; want uhd", auto, err)
+	}
+	req.Prefer, req.PreferredOnly = (versionSlot{Kind: "alternative"}).id(), true
+	picked, err := svc.Resolve(t.Context(), req)
+	if picked != nil || !errors.Is(err, core.ErrNotAvailable) || !strings.Contains(err.Error(), "picked version unavailable") {
+		t.Fatalf("picked = %+v, %v; want a picked-version availability error", picked, err)
+	}
+	rows, _, historyErr := svc.History(t.Context(), HistoryFilter{Limit: 10})
+	if historyErr != nil || !slices.ContainsFunc(rows, func(row HistoryRecord) bool { return row.Error == err.Error() }) {
+		t.Fatalf("History = %+v, %v; want the picked-version reason", rows, historyErr)
+	}
+}
+
 // Verify configured slots before discovery, the filled menu after discovery,
 // and admission of an explicit choice including its unavailable-source fallback.
 func TestConfiguredVersionSlots(t *testing.T) {

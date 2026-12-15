@@ -46,6 +46,12 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			historyJoin = " CROSS JOIN " + sqliteEpisodeHistoryTitles
 			historyLink = "e.key=w.rating_key"
 			key = "w.rating_key"
+		} else if alias == "e" && q.Filter.Group != nil && unwatchedOnly(*q.Filter.Group) {
+			// Resume history can belong to an unplayed episode. Probe only
+			// this viewer's dated rows for the first run of DatePlayed.
+			historyJoin = postgresEpisodeKeyJoins("w.rating_key")
+			historyLink = "1=1"
+			key = "w.rating_key"
 		}
 		order += ", " + key + " ASC"
 		fromHistory := " FROM " + watchFrom + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where

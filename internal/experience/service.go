@@ -2548,7 +2548,14 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			return s.LibraryItems(ctx, v, device, view, probe)
 		}, addBatch)
 	}
-
+	type rootSource struct {
+		id        string
+		typ       core.MediaType
+		query     frontend.ItemQuery
+		catalogue bool
+		plugin    bool
+	}
+	var sources []rootSource
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
 		if err != nil {
@@ -2573,9 +2580,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			if err := collect(view.ID, view.Type, libQuery, view.KindKey != ""); err != nil {
-				return core.Page{}, err
-			}
+			sources = append(sources, rootSource{view.ID, view.Type, libQuery, view.PluginID == "" && view.KindKey == "", view.KindKey != ""})
 		}
 	} else {
 		for _, lib := range s.libraries() {
@@ -2598,10 +2603,26 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			source := strconv.Itoa(lib.ID)
-			if err := collect(source, lib.Type, libQuery, false); err != nil {
-				return core.Page{}, err
-			}
+			sources = append(sources, rootSource{strconv.Itoa(lib.ID), lib.Type, libQuery, true, false})
+		}
+	}
+	// With one catalogue source and a matching sort, the source's window
+	// is the root window. Send the absolute offset so the stored episode
+	// reader can seek instead of returning the whole prefix to Go.
+	directOrder := byTime || q.Sort == core.SortKey || q.Sort == core.SortTitle ||
+		q.Sort == core.SortEpisodeSequence || q.Sort == core.SortReleased || q.Sort == core.SortPopularity && q.Desc
+	if !scanUnique && len(sources) == 1 && sources[0].catalogue && directOrder && q.MediaBrowserTypes &&
+		q.Recursive && q.Watched != nil && len(q.Types) == 1 && q.Types[0] == core.TypeEpisode &&
+		indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+		source := sources[0]
+		source.query.Offset, source.query.Limit = q.Offset, q.Limit
+		page, err := s.LibraryItems(ctx, v, device, source.id, source.query)
+		page.TotalExact = q.IndexedOnly && page.TotalExact
+		return page, err
+	}
+	for _, source := range sources {
+		if err := collect(source.id, source.typ, source.query, source.plugin); err != nil {
+			return core.Page{}, err
 		}
 	}
 	if scanUnique {

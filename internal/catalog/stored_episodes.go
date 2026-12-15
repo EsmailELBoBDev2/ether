@@ -1152,16 +1152,17 @@ func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, 
 	return c.queryPagedTitles(ctx, c.ratingKeyPageSQL(alias, from, where, desc), append(args, limit, offset)...)
 }
 
-// storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
-// passes the browse filter f. The public catalogue uses the shared season
-// projection for listability. Owned libraries use their source membership.
 func (c *Catalog) storedSeasonParentJoin(f core.Filter) string {
 	if f.IncludeKeys != nil && store.DialectOf(c.db) != store.Postgres {
-		return "catalog_titles s CROSS JOIN catalog_titles t ON t.key=s.show_key"
+		// Seek the requested seasons first, then read each series by rowid.
+		return "catalog_titles s CROSS JOIN catalog_titles t NOT INDEXED ON t.key=s.show_key"
 	}
 	return "catalog_titles s JOIN catalog_titles t ON t.key=s.show_key"
 }
 
+// storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
+// passes the browse filter f. The public catalogue uses the shared season
+// projection for listability. Owned libraries use their source membership.
 func (c *Catalog) storedSeasonsWhere(f core.Filter, probeParent bool) (string, []any, error) {
 	show, childExclude := splitStoredFilter(f, core.KindSeason)
 	where, args, err := c.browseWhere(show)

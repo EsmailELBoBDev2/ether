@@ -82,9 +82,9 @@ type earlyWarm struct {
 	pointsSource core.KeyframeIndexSource
 
 	// Guarded by earlyWarms.mu.
-	verdict int
-	used    bool
- retained bool
+	verdict  int
+	used     bool
+	retained bool
 }
 
 // earlyWarms belongs to one initial source selection.
@@ -171,9 +171,7 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		w.active--
 		w.mu.Unlock()
 	}()
-	defer efor _, ew := range cancel {
- ew.cancel()
- }
+	defer ew.cancel()
 	var indexOnce sync.Once
 	closeIndex := func() { indexOnce.Do(func() { close(ew.indexDone) }) }
 	defer closeIndex()
@@ -365,7 +363,7 @@ func (w *earlyWarms) indexPoints(releaseID string, size int64, name string) ([]I
 }
 
 func (ew *earlyWarm) completedIndex(size int64, name string) ([]IndexPoint, core.KeyframeIndexSource) {
- if ew == nil || ew.indexDone == nil {
+	if ew == nil || ew.indexDone == nil {
 		return nil, ""
 	}
 	select {
@@ -381,17 +379,17 @@ func (ew *earlyWarm) completedIndex(size int64, name string) ([]IndexPoint, core
 
 // retainIndex transfers an in-flight warm-up to the selected generation.
 func (w *earlyWarms) retainIndex(releaseID string) *earlyWarm {
- if w == nil {
-  return nil
- }
- w.mu.Lock()
- defer w.mu.Unlock()
- ew := w.byID[releaseID]
- if ew == nil || w.closed || ew.verdict == earlyVerdictFailed {
-  return nil
- }
- ew.retained, ew.used = true, true
- return ew
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ew := w.byID[releaseID]
+	if ew == nil || w.closed || ew.verdict == earlyVerdictFailed {
+		return nil
+	}
+	ew.retained, ew.used = true, true
+	return ew
 }
 
 // close cancels every warm-up of the selection. It does not wait for them:
@@ -407,17 +405,19 @@ func (w *earlyWarms) close() {
 	}
 	w.closed = true
 	var unused []*earlyWarm
- var cancel []*earlyWarm
+	var cancel []*earlyWarm
 	for _, ew := range w.byID {
 		if !ew.retained {
- cancel = append(cancel, ew)
- }
- if !ew.used && ew.verdict != earlyVerdictFailed {
+			cancel = append(cancel, ew)
+		}
+		if !ew.used && ew.verdict != earlyVerdictFailed {
 			unused = append(unused, ew)
 		}
 	}
 	w.mu.Unlock()
-	w.cancel()
+	for _, warm := range cancel {
+		warm.cancel()
+	}
 	for _, ew := range unused {
 		w.m.log.Info("early source warm discarded", "release_ref", ew.ref, "reason", "release not played",
 			"since_plan_ms", time.Since(ew.hooked).Milliseconds())

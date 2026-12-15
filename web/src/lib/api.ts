@@ -225,6 +225,7 @@ export class ApiError extends Error {
   status: number;
   code: string;
   fields?: FieldError[];
+  configSaveFailure = false;
   phase?: string;
   /** The parsed error response, for endpoints that explain more (e.g. flow validation). */
   body?: unknown;
@@ -372,6 +373,7 @@ export async function apiFetch<T>(
       /^(PUT|PATCH)$/.test(init.method ?? "") &&
       /^\/config(?:\/|$)/.test(path)
     ) {
+      error.configSaveFailure = true;
       window.dispatchEvent(new CustomEvent(CONFIG_SAVE_FAILURE, { detail: error }));
     }
     throw error;
@@ -797,9 +799,9 @@ export const api = {
     post<{ state: string }>("/cluster/setup/apply", request),
   updateClusterNode: (body: { weight?: number; draining?: boolean }) =>
     send<{ weight: number; draining: boolean }>("PATCH", "/cluster/node", body),
-  clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal) =>
+  clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal, roles?: string) =>
     apiFetch<ClusterRolePreflight>(
-      `/cluster/nodes/${encodeURIComponent(id)}/role-preflight?boot=${encodeURIComponent(boot)}`,
+      `/cluster/nodes/${encodeURIComponent(id)}/role-preflight${qs({ boot, roles })}`,
       { signal },
     ),
   clusterControl: (id: string, boot: string, signal?: AbortSignal) =>
@@ -809,6 +811,8 @@ export const api = {
     ),
   updateClusterControl: (id: string, request: ClusterControlRequest) =>
     post<ClusterControl>(`/cluster/nodes/${encodeURIComponent(id)}/control`, request),
+  removeClusterNode: (id: string) =>
+    apiFetch<null>(`/cluster/nodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
   clusterConsole: (signal?: AbortSignal) =>
     apiFetch<import("./types").ClusterConsole>("/cluster/console", { signal }),
   clusterStatus: (signal?: AbortSignal) => apiFetch<ClusterStatus>("/cluster/", { signal }),
@@ -1097,9 +1101,18 @@ export function errorMessage(err: unknown): string {
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
     if (err.code === "plugin_review_changed")
       return t("Review this plugin again before installing it.");
+    if (err.code === "marketplace_file_update")
+      return t(
+        "This plugin was installed from the Marketplace. To use this file, remove the plugin first, then install the file.",
+      );
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");
+    if (err.code === "node_still_live")
+      return t("This node is still online. Stop it before removing it from the cluster.");
+    if (err.code === "cannot_remove_self")
+      return t("You cannot remove the node you are currently connected to.");
+    if (err.code === "node_not_found") return t("This node has already been removed.");
     return err.message;
   }
   if (err instanceof Error) return err.message;
@@ -1112,4 +1125,6 @@ export interface MaintenanceTask {
   nextRun?: string;
   running: boolean;
   failure?: string;
+  failureCode?: string;
+  failureProvider?: string;
 }

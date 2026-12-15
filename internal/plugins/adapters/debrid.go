@@ -108,13 +108,20 @@ func (p *debridProvider) Acquire(ctx context.Context, q debrid.AcquireRequest) (
 	}
 	// Callbacks stay in the host. The plugin supplies files; Ether chooses the
 	// wanted movie/episode with the same chooser all built-in providers use.
+	// The claim row is queued, never waited for (an acquire that adds
+	// nothing must not depend on the database).
+	var claim *debrid.AddClaim
+	if q.TorrentID == "" {
+		claim = q.ClaimAdd(ctx)
+	}
 	err := p.call(ctx, "acquire", map[string]any{"infoHash": q.InfoHash, "magnet": q.Magnet, "torrentId": q.TorrentID, "cachedOnly": q.CachedOnly}, &out)
+	claim = q.ClaimAnswered(ctx, claim, out.TorrentID, out.Added, err)
 	if err != nil {
 		return nil, err
 	}
 	if !out.Ready {
-		if out.Added && out.TorrentID != "" && q.CachedOnly && q.RemoveUncached && (q.MayRemove == nil || q.MayRemove(ctx, out.TorrentID)) {
-			_ = p.Remove(ctx, out.TorrentID)
+		if out.Added && out.TorrentID != "" && q.CachedOnly {
+			q.RemoveAdded(ctx, claim, out.TorrentID, p.Remove)
 		}
 		return nil, core.ErrNotCached
 	}

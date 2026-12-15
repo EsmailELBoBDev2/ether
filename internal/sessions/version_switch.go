@@ -606,7 +606,7 @@ type versionEncoderRetirer interface {
 }
 
 func (b *Broker) retireVersionPrimary(ctx context.Context, id string) error {
-	if remote, ok := b.deps.DistributedHLS.(versionEncoderRetirer); ok {
+	if remote, ok := b.deps.DistributedHLS.(versionEncoderRetirer); ok && ownsDistributed(b.deps.DistributedHLS, id) {
 		if err := remote.RetireForVersionSwitch(ctx, id); err != nil {
 			return err
 		}
@@ -616,7 +616,7 @@ func (b *Broker) retireVersionPrimary(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	if remote := b.deps.DistributedHLS; remote != nil && remote.Allocated(id) {
+	if remote := b.deps.DistributedHLS; ownsDistributed(remote, id) {
 		// The coordinator seals delivery with its own bounded control call.
 		remote.Stop(id)
 	}
@@ -689,7 +689,7 @@ func admittedAutoReason(res *core.Resolution) core.AutoSelectionReason {
 
 func exactVersionOpenError(err error) error {
 	switch {
-	case errors.Is(err, core.ErrVersionUnavailable), errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow),
+	case errors.Is(err, core.ErrLocalRootOffline), errors.Is(err, core.ErrVersionUnavailable), errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow),
 		errors.Is(err, core.ErrDownloadQueued), errors.Is(err, core.ErrDownloadRefused), errors.Is(err, core.ErrDownloadLimit),
 		errors.Is(err, core.ErrReleaseIdentity):
 		return err

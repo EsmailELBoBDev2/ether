@@ -478,6 +478,7 @@ export interface EtherConfig {
     port: number;
     consolePort?: number;
     disableConsoleOnMainPort?: boolean;
+    privatePort?: number;
     bindAddress: string;
     friendlyName: string;
     contact?: ContactFields;
@@ -576,6 +577,9 @@ export interface EtherConfig {
   sharedCache?: EtherConfig["cache"];
   cache: {
     storage?: "local" | "shared";
+    nasShare?: string;
+    username?: string;
+    password?: string;
     preloadEnabled?: boolean;
     preloadBudgetBytes?: number;
     preloadMaxTitles?: number;
@@ -761,6 +765,11 @@ export interface EtherConfig {
     speechBaseUrl?: string;
     speechApiKey?: string;
     speechModel?: string;
+  };
+  database?: {
+    driver?: string;
+    url?: string;
+    deferMigrations?: boolean;
   };
   updates: {
     enabled?: boolean;
@@ -1323,6 +1332,15 @@ export interface SourceStartup {
 
 // ---- Cluster (GET /cluster/, /cluster/settings) ------------------------------------------
 
+export interface ClusterHardwareDevice {
+  name: string;
+  device?: string;
+  vendor?: string;
+  encoder?: string;
+  encoders?: string[];
+  available?: boolean;
+}
+
 /** One Ether node (internal/cluster.Node). */
 export interface ClusterNode {
   /** Exact process boot; absent on older servers. */
@@ -1338,6 +1356,9 @@ export interface ClusterNode {
     transcode: boolean;
     videoTranscoding?: string;
     hwAccel?: string;
+    hardwareDevices?: ClusterHardwareDevice[];
+    acceptRemoteTranscodes?: boolean;
+    hardwareEncoderWorking?: boolean;
     weight?: number;
     egressIp?: string;
   };
@@ -1389,9 +1410,34 @@ export interface ClusterStatus {
   epoch: number;
   nodes: ClusterNode[] | null;
   health?: ClusterHealth;
+  /** True only when node topology is managed by ETHER_DEPLOYMENT_FILE. */
+  deploymentManaged?: boolean;
+  selfUpdateSupported?: boolean;
+  upgrade?: ClusterUpgradeSummary;
   /** Membership could not be read (usually the database). */
   error?: string;
   warnings?: string[] | null;
+}
+
+export interface ClusterUpgradeLease {
+  nodeId: string;
+  nodeName?: string;
+  version: string;
+  acquiredAt?: string;
+  expiresAt?: string;
+}
+
+export interface ClusterUpgradeSummary {
+  latestVersion?: string;
+  skewed?: boolean;
+  versions?: Record<string, string[]>;
+  behindNodes?: string[];
+  schemaAhead?: boolean;
+  lease?: ClusterUpgradeLease;
+  leaseHolder?: string;
+  leaseHolderName?: string;
+  leaseVersion?: string;
+  leaseExpiresAt?: string;
 }
 
 export interface JoinTokenInfo {
@@ -1688,34 +1734,54 @@ export interface ClusterControl {
   requestId?: string;
   errorCode?: string;
   updatedAt: string;
-  observed: { weight: number; draining: boolean };
+  observed: {
+    weight: number;
+    draining: boolean;
+    acceptRemoteTranscodes?: boolean;
+    hardwareEncoderWorking?: boolean;
+    name?: string;
+    roles?: string[];
+    drainingReason?: string;
+    roleRestartPending?: boolean;
+    selfUpdateSupported?: boolean;
+    updateState?: string;
+  };
   capabilities: { key: string; scope: "node" | "fleet"; supported: boolean; reason: string }[];
 }
 export interface ClusterControlRequest {
   requestId: string;
   boot: string;
   expectedVersion: number;
-  patch: { weight?: number; draining?: boolean };
+  patch: {
+    weight?: number;
+    draining?: boolean;
+    acceptRemoteTranscodes?: boolean;
+    name?: string;
+    stepDown?: boolean;
+    roles?: string[];
+    triggerUpdate?: boolean;
+  };
 }
 
-/** Read-only refusal evidence; there is no role mutation executor. */
+/** Role change preflight check from GET /cluster/nodes/{id}/role-preflight. */
 export interface ClusterRolePreflight {
   nodeId: string;
   boot: string;
   observedAt: string;
-  membershipSampledAt: string;
-  eligible: false;
-  executor: "none";
+  membershipSampledAt?: string;
+  eligible: boolean;
+  executor: "none" | "nodecontrol";
   reasons: string[];
-  safety: {
-    membership: "observed";
-    ownershipRetirement: "unknown";
-    activeSessions: "unknown";
-    restart: "unsupported";
+  restartSupported?: boolean;
+  safety?: {
+    membership: string;
+    ownershipRetirement: string;
+    activeSessions: string;
+    restart: string;
   };
-  guidance: {
-    scope: "deployment_pool";
-    deploymentOwnership: "unknown";
+  guidance?: {
+    scope: string;
+    deploymentOwnership: string;
     verifiedAgainst: string[];
     exampleValues: string;
     impact: string;
@@ -1741,10 +1807,14 @@ export interface ClusterDiagnostics {
   readinessReason?: string;
   transcodeCapacity?: number;
   transcodes?: number;
+  remoteTranscodes?: number;
   sourceConnections?: number;
   sourceConnectionCapacity?: number;
   deliveryBytesPerSecond?: number;
   codecs?: string[];
+  cpuPercent?: number;
+  memoryUsedBytes?: number;
+  memoryTotalBytes?: number;
 }
 export interface ClusterConsole {
   sampledAt: string;

@@ -22,6 +22,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 	if a.Keep != nil && req.Viewer != nil && req.Item != 0 && a.Keep(ctx, req.Item) {
 		ctx = artwork.WithKeptArtwork(ctx)
 	}
+	viewerLang := req.Device.Language
 	if a.LandscapeThumb {
 		req.Device.Language = ""
 	}
@@ -52,11 +53,23 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		if err != nil {
 			return nil, "", err
 		}
-		data, ct, err := a.Discovery.Overlays.Ranked(ctx, data, rank, wide, sourceWidth)
+		var ct string
+		if wide {
+			data, ct, err = a.Discovery.Overlays.Ranked(ctx, data, rank, true, sourceWidth)
+		} else {
+			data, ct, err = a.Discovery.Overlays.RankedPoster(ctx, data, rank, sourceWidth)
+		}
 		if err != nil {
 			return nil, "", err
 		}
 		return a.transform(ctx, img.Path, data, ct, transform)
+	}
+	wcBase, wideCard, wcErr := frontend.UnwrapWideCardArtwork(img)
+	if wcErr != nil {
+		return nil, "", wcErr
+	}
+	if wideCard {
+		return a.readWideCard(ctx, req, wcBase, img, transform, viewerLang)
 	}
 	if strings.HasPrefix(img.Path, frontend.ViewerAvatarPrefix) {
 		if a.ViewerAvatar == nil {
@@ -454,9 +467,10 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 		return nil, "", core.ErrUnauthorized
 	}
 	var t *core.Title
+	var rawImages []frontend.Image
 	var err error
 	if req.PluginNetwork && a.PluginItem != nil {
-		t, _, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
+		t, rawImages, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
 	} else {
 		t, err = a.title(ctx, req.Item)
 	}
@@ -464,10 +478,26 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 		return nil, "", core.ErrNotFound
 	}
 	own := false
-	for _, p := range []string{t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath} {
+	for _, p := range []string{t.PosterPath, t.ThumbPath, t.BackdropPath, t.StillPath, t.LogoPath} {
 		if p != "" && p == img.Path {
 			own = true
 			break
+		}
+	}
+	if !own {
+		for _, raw := range rawImages {
+			if strings.TrimSpace(raw.Path) == img.Path {
+				own = true
+				break
+			}
+		}
+	}
+	if !own && req.PluginNetwork {
+		for _, caaURL := range t.CoverArtArchiveURLs() {
+			if caaURL == img.Path {
+				own = true
+				break
+			}
 		}
 	}
 	if !own {

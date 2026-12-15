@@ -50,8 +50,12 @@ func (h *Handler) ownerAccess(r *http.Request, token string) (bool, int64) {
 	if core.IsGrantCredential(token) {
 		return false, 0
 	}
-	if h.deps.ResolveOwnerToken != nil {
-		u, err := h.deps.ResolveOwnerToken(r.Context(), token)
+	resolve := h.deps.ResolveOwnerToken
+	if r.Method == http.MethodGet && r.URL.Path == "/api/stats/history" && h.deps.ResolveHistoryOwnerToken != nil {
+		resolve = h.deps.ResolveHistoryOwnerToken
+	}
+	if resolve != nil {
+		u, err := resolve(r.Context(), token)
 		if err != nil || u == nil {
 			return false, 0
 		}
@@ -241,6 +245,24 @@ func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	writeJSON(w, status, body)
+}
+
+// handleReady reports whether this node is ready to accept new traffic.
+// Unlike handleHealth (liveness), it returns 503 while draining or when the
+// shared database is unavailable.
+func (h *Handler) handleReady(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.deps.ReadyCheck != nil {
+		if ready, reason := h.deps.ReadyCheck(r.Context()); !ready {
+			body := map[string]any{"ok": false, "version": h.version}
+			if reason != "" {
+				body["reason"] = reason
+			}
+			writeJSON(w, http.StatusServiceUnavailable, body)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": h.version})
 }
 
 // handleBootstrap is intentionally public and minimal: version, whether

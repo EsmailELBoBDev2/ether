@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/coder/websocket"
 )
@@ -449,7 +450,10 @@ func TestMixedProtocolOperability(t *testing.T) {
 		if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), embySecret) {
 			t.Fatal("failure log kept a client credential")
 		}
-		if strings.Count(logs.String(), `frontend=jellyfin`) != 1 || strings.Count(logs.String(), `frontend=emby`) != 1 {
+		// Refusals are summarised once per window per front end, so 40
+		// requests each never become 40 lines. The summary itself lands when
+		// the window closes; this test does not wait for it.
+		if strings.Count(logs.String(), `frontend=jellyfin`) > 1 || strings.Count(logs.String(), `frontend=emby`) > 1 {
 			t.Fatal(logs.String())
 		}
 	})
@@ -793,12 +797,15 @@ func TestMixedProtocolOperability(t *testing.T) {
 	})
 
 	t.Run("vela-restart-activity", func(t *testing.T) {
+		// Restart activity is inspected after delivery. Join the source
+		// preparation flight before opening the Vela session.
+		planCtx := sessions.WithPreparationCompletion(core.WithPlaybackDelivery(ctx))
 		for _, format := range []frontend.StreamFormat{frontend.StreamDirect, frontend.StreamHLS} {
 			device := core.Device{ID: "vela-" + string(format), Product: "Vela"}
 			access := frontend.SessionAccess{Viewer: owner, Device: device, Protocol: "vela"}
 			broker := a.frontends.broker
 			opts := core.DecideOptions{DirectPlay: format == frontend.StreamDirect}
-			plan, err := broker.Plan(core.WithPlaybackDelivery(ctx), frontend.PlanRequest{
+			plan, err := broker.Plan(planCtx, frontend.PlanRequest{
 				Viewer: owner, Device: device, Protocol: "vela", Item: title.Key,
 				Caps: core.ClientCaps{Product: device.Product}, Intent: frontend.PlayIntent{Options: opts},
 			})

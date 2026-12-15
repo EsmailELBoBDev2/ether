@@ -603,6 +603,7 @@ func resetPlacement(row core.HomeRow) core.HomeRow {
 		row.Hidden, row.HiddenCode, row.HiddenReason = false, "", ""
 	}
 	row.Slot, row.Pinned = 0, false
+	row.ExplicitLibrary = false
 	row.Layer, row.Mode, row.RowID, row.Why = core.RowLayerEther, "", "", "Fits what this viewer plays"
 	return row
 }
@@ -617,6 +618,7 @@ func applyRule(row *core.HomeRow, p *rule) {
 		return
 	}
 	row.RowID, row.Library, row.Mode, row.Layer = p.RowID, p.Library, p.Mode, p.Layer
+	row.ExplicitLibrary = p.row != nil && len(p.row.Scope.Libraries) > 0
 	row.Look = p.Look
 	row.Why = p.why(p.Slot)
 	if p.Slot > 0 && p.Status == "always" {
@@ -630,8 +632,8 @@ func applyRule(row *core.HomeRow, p *rule) {
 	}
 	if p.Name != "" && !(p.Source == KindWatchlist && row.Hub.TitleMessage != nil &&
 		(core.WatchlistHubAvailable(row.HubID) || core.WatchlistHubComing(row.HubID))) {
-		// A fan-out rule carries the name's template on each derived row;
-		// ordinary rows use the same owner-supplied name without expansion.
+		// Fill "{library}" when the rule belongs to a single library (a fan-out
+		// row, a library page, or a Home row scoped to one library); strip it otherwise.
 		if name := core.FillRowLibraryName(p.Name, p.libraryName); name != "" {
 			row.Title = name
 			row.Hub.Title = name
@@ -639,7 +641,7 @@ func applyRule(row *core.HomeRow, p *rule) {
 			return
 		}
 	}
-	if p.libraryName != "" && isPreparedHomeTitleSource(p.Source) {
+	if p.Library != 0 && p.libraryName != "" && isPreparedHomeTitleSource(p.Source) {
 		row.Title += " " + p.libraryName
 		row.Hub.Title = row.Title
 		row.Hub.TitleMessage = rowtext.Template("{row} {library}", "row", strings.TrimSuffix(row.Title, " "+p.libraryName), "library", p.libraryName)
@@ -902,8 +904,20 @@ func stableRowID(key core.PageKey, s string) string {
 // HomeRowEnabled checks whether Home shows an app-built row (Continue
 // Watching) for the viewer now.
 func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {
+	ctx = core.WithCatalogViewer(ctx, user)
 	hc.SectionID = 0
-	return e.PageRowEnabled(ctx, user, hc, id)
+	if hc.Now.IsZero() {
+		hc.Now = e.now()
+	}
+	hc.Now = hc.Now.In(e.loc)
+	viewer := userID(user)
+	row := core.HomeRow{HubID: id, Kind: hubKind(id)}
+	pl := e.homeGatePlan(ctx, viewer, row)
+	p := pl.match(row)
+	if p == nil {
+		return false
+	}
+	return p.active(viewer, hc)
 }
 
 // HomeRowPinnedPosition returns a saved, active slot for the requesting viewer.
@@ -914,25 +928,31 @@ func (e *Engine) HomeRowPinnedPosition(ctx context.Context, user *core.User, hc 
 	}
 	hc.Now = hc.Now.In(e.loc)
 	viewer := userID(user)
-	plan := e.planFor(ctx, viewer, surfHome)
-	if !plan.saved {
+	p, saved := e.homePageCached(ctx)
+	if !saved {
 		return 0
 	}
-	row := plan.match(core.HomeRow{HubID: id, Kind: hubKind(id)})
-	if row == nil || row.Status != "always" || !row.active(viewer, hc) {
+	row := core.HomeRow{HubID: id, Kind: hubKind(id)}
+	_, _, isRowID := pageRowID(row.HubID)
+	if !isRowID && e.rowNeedsEtherOptions(row) {
+		p = e.resolveEtherOptions(ctx, p)
+	}
+	plan := compilePage(p, true, viewer, nil)
+	matched := plan.match(row)
+	if matched == nil || matched.Status != "always" || !matched.active(viewer, hc) {
 		return 0
 	}
-	return row.Slot
+	return matched.Slot
 }
 
 // PageRowEnabled checks the configured visibility of a native activity row
 // without building the page or applying its row count.
 func (e *Engine) PageRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {
-	ctx = core.WithCatalogViewer(ctx, user)
-	section := surfHome
-	if hc.SectionID > 0 {
-		section = librarySectionName(hc.SectionID)
+	if hc.SectionID <= 0 {
+		return e.HomeRowEnabled(ctx, user, hc, id)
 	}
+	ctx = core.WithCatalogViewer(ctx, user)
+	section := librarySectionName(hc.SectionID)
 	if hc.Now.IsZero() {
 		hc.Now = e.now()
 	}
@@ -1083,7 +1103,7 @@ func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *p
 		if _, dup := existing[id]; dup {
 			continue
 		}
-		title := r.Name
+		title := core.FillRowLibraryName(r.Name, r.libraryName)
 		if title == "" {
 			title = info.Title
 		}
@@ -1131,8 +1151,8 @@ func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary,
 		return row.Present
 	}
 	p := core.RowPresentation{RowID: row.RowID, Layout: row.Look.Style, Card: row.Look.Card, Personal: row.Personal,
-		Library: row.Library, Numbered: row.Hub.RankedTop10, Trailer: row.Hub.PreviewOnFocus, HideWatched: row.Look.HideWatched,
-		HideEpisodeCount: row.Look.EpisodeCount != nil && !*row.Look.EpisodeCount}
+		Library: row.Library, ExplicitLibrary: row.ExplicitLibrary, Numbered: row.Hub.RankedTop10, Trailer: row.Hub.PreviewOnFocus, HideWatched: row.Look.HideWatched,
+		HideEpisodeCount: row.Look.EpisodeCount != nil && !*row.Look.EpisodeCount, CleanBackdrop: row.Look.CleanBackdrop}
 	if p.Card == "" && (row.Kind == KindContinue || row.Kind == KindUpNext) &&
 		slices.ContainsFunc(row.Items, func(item core.Title) bool { return item.Type == core.TypeEpisode }) {
 		p.Card = "landscape"

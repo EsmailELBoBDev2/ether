@@ -1364,6 +1364,7 @@ class _FrontendClient:
         absolute: bool = False,
         viewer_token: Optional[str] = None,
         fallback: bool = False,
+        device_name: Optional[str] = None,
     ) -> str:
         checked = _check_part_index(part_index)
         checked_source = _check_stream_source(source)
@@ -1380,6 +1381,8 @@ class _FrontendClient:
                 payload["fallback"] = True
         if absolute:
             payload["absolute"] = True
+        if device_name is not None:
+            payload["deviceName"] = device_name
         tok = (
             viewer_token
             if viewer_token is not None
@@ -1399,6 +1402,22 @@ class _FrontendClient:
                 payload,
             )
         return str((result or {}).get("url") or "")
+
+
+    def report_playback(self, report: Dict[str, Any], viewer_token: Optional[str] = None) -> None:
+        tok = (
+            viewer_token
+            if viewer_token is not None
+            else (self._default_viewer_token() if self._default_viewer_token else "")
+        ).strip()
+        if not tok:
+            raise RuntimeError("playback report needs an authenticated adapter request")
+        self._call(
+            "POST",
+            "/ether/plugin-host/frontend/report-playback",
+            report,
+            extra_headers={HEADER_VIEWER_TOKEN: tok},
+        )
 
 
 class RemoteHostClient:
@@ -1623,6 +1642,7 @@ class PluginContext:
         source: Optional[str] = None,
         absolute: bool = False,
         fallback: bool = False,
+        device_name: Optional[str] = None,
     ) -> str:
         """Mint a scoped Ether stream URL for one of this plugin's own kind
         items (spec §6.5), optionally scoped to a zero-based part (#576), a
@@ -1652,6 +1672,8 @@ class PluginContext:
                 kwargs["fallback"] = True
         if absolute:
             kwargs["absolute"] = True
+        if device_name is not None:
+            kwargs["device_name"] = device_name
         if kwargs:
             return self.ether.frontend.stream_url(
                 viewer_id, str(item_ref), checked, **kwargs
@@ -1659,6 +1681,13 @@ class PluginContext:
         if checked is None:
             return self.ether.frontend.stream_url(viewer_id, str(item_ref))
         return self.ether.frontend.stream_url(viewer_id, str(item_ref), checked)
+
+
+    def report_playback(self, report: Dict[str, Any]) -> None:
+        """Report state and position for a stream URL issued to this viewer."""
+        if self.ether is None:
+            raise RuntimeError("playback reports are unavailable")
+        self.ether.frontend.report_playback(report, viewer_token=self._viewer_token())
 
     def _viewer_token(self) -> str:
         raw = _get_header(self.headers, HEADER_VIEWER_TOKEN)
@@ -3290,6 +3319,7 @@ class MockHostClient:
         self.last_stream_url_source: Optional[str] = None
         self.last_stream_url_fallback: bool = False
         self.last_stream_url_absolute: bool = False
+        self.last_stream_url_device_name: Optional[str] = None
         self.stream_origin: str = "http://ether.test"
         self.http_handler: Callable[[Dict[str, Any]], Dict[str, Any]] = lambda req: {
             "status": 200,
@@ -3353,6 +3383,7 @@ class MockHostClient:
             source: Optional[str] = None,
             absolute: bool = False,
             fallback: bool = False,
+            device_name: Optional[str] = None,
         ) -> str:
             checked = _check_part_index(part_index)
             checked_source = _check_stream_source(source)
@@ -3365,6 +3396,7 @@ class MockHostClient:
             self._p.last_stream_url_source = checked_source
             self._p.last_stream_url_fallback = fallback
             self._p.last_stream_url_absolute = absolute
+            self._p.last_stream_url_device_name = device_name
             base = f"/ether/v1/kind-media/mock-{int(viewer_id)}"
             rel = base if checked is None else f"{base}?part={checked}"
             if absolute:
@@ -4720,6 +4752,17 @@ class HTTPBasicAuth(TypedDict):
     passwordSecret: str
 
 
+class PlayableAudioFacts(TypedDict, total=False):
+    """Optional audio facts Ether checks against the file before direct play."""
+
+    container: str
+    codec: str
+    bitrateKbps: int
+    sampleRate: int
+    bitDepth: int
+    channels: int
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -4740,6 +4783,7 @@ class PlayableSource(TypedDict, total=False):
     size: int
     sizeApproximate: bool
     durationSec: float
+    mediaFacts: PlayableAudioFacts
     durationToleranceSec: float
     url: str
     headers: Dict[str, str]
@@ -4957,12 +5001,13 @@ def stream_url(
     source: Optional[str] = None,
     absolute: bool = False,
     fallback: bool = False,
+    device_name: Optional[str] = None,
 ) -> str:
     """Mint an Ether stream URL for one of this plugin's own kind items
     (spec §6.5), optionally pinned to a zero-based part (#576), a resolver
     PlayableSource.id (#661), and/or resolved to an absolute URL (#772). Kept
     as a thin wrapper over PluginContext.stream_url."""
-    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback)
+    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback, device_name=device_name)
 
 
 def kinds_visible(

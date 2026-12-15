@@ -41,6 +41,8 @@ func typeNumber(t frontend.MediaType) int {
 		return typeNumEpisode
 	case frontend.MediaType(plexBaseArtist):
 		return typeNumArtist
+	case frontend.MediaType(plexBaseAlbum):
+		return typeNumAlbum
 	case frontend.MediaType(plexBaseTrack):
 		return typeNumTrack
 	case plexTypeClip:
@@ -375,11 +377,54 @@ var filterDefs = []filterDef{
 	{"unwatched", "boolean", "Unwatched"},
 }
 
+func metaTypeTitle(sec Section, t frontend.MediaType) string {
+	if t == sec.Type {
+		title, _ := sectionTypeTitle(sec)
+		return title
+	}
+	switch string(t) {
+	case plexBaseArtist:
+		return "Artists"
+	case plexBaseAlbum:
+		return "Albums"
+	case plexBaseTrack:
+		return "Tracks"
+	case plexBaseShow:
+		return "TV Shows"
+	case string(frontend.TypeSeason):
+		return "Seasons"
+	case string(frontend.TypeEpisode):
+		return "Episodes"
+	case plexBasePhoto:
+		return "Photos"
+	case string(frontend.TypeMovie):
+		return "Movies"
+	default:
+		title, _ := sectionTypeTitle(sec)
+		return title
+	}
+}
+
+func metaTypesForSection(sec Section, active frontend.MediaType) []frontend.MediaType {
+	if sec.Type == frontend.MediaType(plexBaseArtist) && !sec.SpokenAudio {
+		return []frontend.MediaType{
+			frontend.MediaType(plexBaseArtist),
+			frontend.MediaType(plexBaseAlbum),
+			frontend.MediaType(plexBaseTrack),
+		}
+	}
+	return []frontend.MediaType{active}
+}
+
 func (s *Server) metaType(sec Section, t frontend.MediaType, activeSort string) model.MetaType {
+	return s.metaTypeActive(sec, t, true, activeSort)
+}
+
+func (s *Server) metaTypeActive(sec Section, t frontend.MediaType, active bool, activeSort string) model.MetaType {
 	id := strconv.Itoa(sec.ID)
 	tn := strconv.Itoa(typeNumber(t))
-	typeTitle, _ := sectionTypeTitle(sec)
-	mt := model.MetaType{Key: "/library/sections/" + id + "/all?type=" + tn, Type: string(t), Title: typeTitle, Active: true}
+	musicSection := sec.Type == frontend.MediaType(plexBaseArtist) && !sec.SpokenAudio
+	mt := model.MetaType{Key: "/library/sections/" + id + "/all?type=" + tn, Type: string(t), Title: metaTypeTitle(sec, t), Active: active}
 	sorts, filters := sortDefs, filterDefs
 	var catchUpLabels frontend.CatchUpPresentation
 	if sec.ID == catchUpSectionID {
@@ -390,6 +435,9 @@ func (s *Server) metaType(sec Section, t frontend.MediaType, activeSort string) 
 	}
 	for _, f := range filters {
 		key := "/library/sections/" + id + "/" + f.filter
+		if musicSection {
+			key += "?type=" + tn
+		}
 		mt.Filter = append(mt.Filter, model.Filter{Filter: f.filter, FilterType: f.filterType, Key: key, Title: f.title, Type: "filter"})
 	}
 	activeKey, activeDir := parseSortParam(activeSort)
@@ -402,11 +450,14 @@ func (s *Server) metaType(sec Section, t frontend.MediaType, activeSort string) 
 			}
 		} else if sd.key == "titleSort" {
 			so.FirstCharacterKey = "/library/sections/" + id + "/firstCharacter"
+			if musicSection {
+				so.FirstCharacterKey += "?type=" + tn
+			}
 		}
 		if i == 0 {
 			so.Default = sd.defDir
 		}
-		if (activeKey == "" && i == 0) || activeKey == sd.key {
+		if active && ((activeKey == "" && i == 0) || activeKey == sd.key) {
 			so.Active = model.Ptr(true)
 			dir := activeDir
 			if dir == "" {
@@ -441,11 +492,27 @@ func (s *Server) metaType(sec Section, t frontend.MediaType, activeSort string) 
 }
 
 func (s *Server) meta(sec Section, t frontend.MediaType, activeSort string) *model.Meta {
+	if t == "" {
+		t = sec.Type
+	}
 	if sec.ID == catchUpSectionID {
-		return &model.Meta{Type: []model.MetaType{s.metaType(sec, t, activeSort)}}
+		return &model.Meta{Type: []model.MetaType{s.metaTypeActive(sec, t, true, activeSort)}}
+	}
+	list := metaTypesForSection(sec, t)
+	types := make([]model.MetaType, 0, len(list))
+	anyActive := false
+	for _, mt := range list {
+		isActive := mt == t
+		if isActive {
+			anyActive = true
+		}
+		types = append(types, s.metaTypeActive(sec, mt, isActive, activeSort))
+	}
+	if !anyActive && len(types) > 0 {
+		types[0] = s.metaTypeActive(sec, list[0], true, activeSort)
 	}
 	return &model.Meta{
-		Type: []model.MetaType{s.metaType(sec, t, activeSort)},
+		Type: types,
 		FieldType: []model.FieldType{
 			{Type: "tag", Operator: []model.Operator{{Key: "=", Title: "is"}, {Key: "!=", Title: "is not"}}},
 			{Type: "integer", Operator: []model.Operator{{Key: "=", Title: "is"}, {Key: "!=", Title: "is not"}, {Key: ">>=", Title: "is greater than"}, {Key: "<<=", Title: "is less than"}}},
@@ -2327,6 +2394,13 @@ func (s *Server) sectionOnDeck(w http.ResponseWriter, r *http.Request, sec Secti
 func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	if r.URL.Path == "/hubs/home/onDeck" && !s.homeContinueEnabled(ctx, pr) {
+		mc := libraryContainer()
+		mc.Mixed = model.Ptr(true)
+		mc.SetPage(pr.Start, 0)
+		s.write(w, r, mc)
+		return
+	}
 	pendingVisible := false
 	if pr.Start == 0 && pr.User != nil {
 		if pending, ok := s.state().(frontend.PendingWatchState); ok {

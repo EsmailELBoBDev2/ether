@@ -93,7 +93,7 @@ import {
 import { createMetadataMock } from "./metadata";
 import { createExperienceMock, mockViewerConnectionFallback } from "./experience";
 import { createMaintenance } from "./maintenance";
-import { createProblemsMock } from "./problems";
+import { createProblemsMock, windowsMappedCacheError } from "./problems";
 import { createOpsMock, UNREACHABLE } from "./ops";
 import { createReleaseConsoleMock } from "./releases";
 import { createQualityMock } from "./quality";
@@ -160,6 +160,9 @@ export interface FakeOptions {
   viewers?: number;
   /** The cache storage changed and needs a restart. */
   cacheRestart?: boolean;
+  windowsCache?: boolean;
+  nasError?: string;
+  cacheFolderFallback?: boolean;
   /** Report a damaged SQLite database in the health checklist. */
   damagedDatabase?: boolean;
   /** Start with a restore report ("restored", "failed") or a scheduled restore ("pending"). */
@@ -541,6 +544,9 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
     subdl: { enabled: false, apiKey: "" },
     subsource: { enabled: false, apiKey: "" },
     llm: { enabled: true, provider: "ollama", baseUrl: "", apiKey: "", model: "llama3" },
+    database: {
+      deferMigrations: false,
+    },
     updates: {
       enabled: true,
       channel: "stable",
@@ -1195,6 +1201,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     empty: opts.problemsEmpty,
     recording: opts.recording,
     sharedDatabaseFolder: opts.sharedDatabaseFolder,
+    cacheFolderFallback: opts.cacheFolderFallback,
     viewerReports: opts.viewerReports,
     sourceCooldown: opts.sourceCooldown,
     consolidated: opts.problemsConsolidated,
@@ -2806,27 +2813,68 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let mockMoveStarted = 0;
   let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;
+  let mockLeaderId: string | undefined;
+  const removedClusterNodes = new Set<string>();
+  const nodeOverrides = new Map<
+    string,
+    {
+      name?: string;
+      roles?: string[];
+      weight?: number;
+      draining?: boolean;
+      acceptRemoteTranscodes?: boolean;
+      updateState?: string;
+    }
+  >();
   const nodeControls = new Map<
     string,
     { control: ClusterControl; patch?: ClusterControlRequest["patch"]; due?: number }
   >();
   function clusterNodes(): ClusterNode[] {
     const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
-    const node = (n: Partial<ClusterNode> & { id: string; name: string }): ClusterNode => ({
-      incarnation: `boot-${n.id}`,
-      version: state.boot.version,
-      addrs: [`http://${n.id}.test:32400`],
-      caps: { transcode: true, hwAccel: "videotoolbox", egressIp: "203.0.113.7" },
-      load: 0,
-      startedAt: ago(86400),
-      lastSeen: ago(3),
-      leader: false,
-      live: true,
-      ...n,
-    });
+    const nowIso = new Date().toISOString();
+    const node = (n: Partial<ClusterNode> & { id: string; name: string }): ClusterNode => {
+      const ov = nodeOverrides.get(n.id);
+      const base: ClusterNode = {
+        incarnation: `boot-${n.id}`,
+        version: state.boot.version,
+        addrs: [`http://${n.id}.test:32400`],
+        caps: { transcode: true, hwAccel: "videotoolbox", egressIp: "203.0.113.7" },
+        load: 0,
+        startedAt: ago(86400),
+        lastSeen: ago(3),
+        leader: false,
+        live: true,
+        ...n,
+      };
+      const draining = ov?.draining ?? base.draining;
+      const roles = ov?.roles !== undefined ? ov.roles : base.caps.roles;
+      const weight = ov?.weight ?? base.caps.weight;
+      const acceptRemoteTranscodes = ov?.acceptRemoteTranscodes ?? base.caps.acceptRemoteTranscodes;
+      const leader = mockLeaderId ? base.id === mockLeaderId : base.leader;
+      return {
+        ...base,
+        name: ov?.name ?? base.name,
+        leader,
+        draining,
+        caps: {
+          ...base.caps,
+          roles,
+          weight,
+          acceptRemoteTranscodes,
+          diagnostics: base.caps.diagnostics
+            ? {
+                ...base.caps.diagnostics,
+                draining: !!draining,
+                acceptingNew: !draining,
+              }
+            : undefined,
+        },
+      };
+    };
     if (!state.clustered)
       return [node({ id: "n-solo", name: state.boot.serverName, leader: true, load: 1 })];
-    return [
+    const all: ClusterNode[] = [
       node({
         id: "n-den",
         name: "den",
@@ -2836,8 +2884,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
         caps: {
           transcode: true,
           hwAccel: "videotoolbox",
+          hardwareDevices: [
+            {
+              name: "videotoolbox",
+              device: "Apple M5 Max",
+              encoder: "VideoToolbox",
+              encoders: ["h264_videotoolbox", "hevc_videotoolbox"],
+              available: true,
+            },
+          ],
+          hardwareEncoderWorking: true,
+          acceptRemoteTranscodes: false,
           weight: state.config.server.clusterWeight || 1,
           egressIp: "203.0.113.7",
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: !nodePaused,
+            draining: nodePaused,
+            cpuPercent: 18,
+            memoryUsedBytes: Math.round(1.4 * 1024 ** 3),
+            memoryTotalBytes: 64 * 1024 ** 3,
+            transcodes: 1,
+            transcodeCapacity: 4,
+            sourceConnections: 4,
+            sourceConnectionCapacity: 20,
+          },
         },
       }),
       ...(opts.clusterFollower
@@ -2849,24 +2921,72 @@ export function createFakeServer(opts: FakeOptions = {}) {
         draining: true,
         load: 2,
         caps: {
-          roles: ["transcode", "delivery"],
           transcode: true,
           hwAccel: "nvenc",
+          hardwareDevices: [
+            {
+              name: "nvenc",
+              device: "RTX 4080",
+              encoder: "NVENC",
+              encoders: ["h264_nvenc", "hevc_nvenc"],
+              available: true,
+            },
+          ],
+          hardwareEncoderWorking: true,
           weight: 2,
           egressIp: "198.51.100.20",
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: false,
+            draining: true,
+            cpuPercent: 42,
+            memoryUsedBytes: Math.round(6.2 * 1024 ** 3),
+            memoryTotalBytes: 32 * 1024 ** 3,
+            transcodes: 2,
+            transcodeCapacity: 6,
+          },
         },
       }),
       node({
         id: "n-source",
         name: "source-02",
         load: 3,
-        caps: { roles: ["source"], transcode: false, weight: 2 },
+        caps: {
+          roles: ["source"],
+          transcode: false,
+          weight: 2,
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: true,
+            draining: false,
+            cpuPercent: 12,
+            memoryUsedBytes: Math.round(2.1 * 1024 ** 3),
+            memoryTotalBytes: 16 * 1024 ** 3,
+            sourceConnections: 8,
+            sourceConnectionCapacity: 30,
+          },
+        },
       }),
       node({
         id: "n-edge",
         name: "edge-01",
         load: 4,
-        caps: { roles: ["delivery"], transcode: false, weight: 1 },
+        caps: {
+          roles: ["delivery"],
+          transcode: false,
+          weight: 1,
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: true,
+            draining: false,
+            cpuPercent: 9,
+            memoryUsedBytes: Math.round(1.2 * 1024 ** 3),
+            memoryTotalBytes: 8 * 1024 ** 3,
+          },
+        },
       }),
       node({
         id: "n-garage",
@@ -2877,11 +2997,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         caps: { transcode: true, egressIp: "198.51.100.20" },
       }),
     ];
+    return all.filter((n) => !removedClusterNodes.has(n.id));
   }
 
   function clusterStatus(): ClusterStatus {
     const nodes = clusterNodes();
-    const self = nodes[opts.clusterFollower ? 1 : 0]!;
+    const self = nodes[opts.clusterFollower ? 1 : 0] ?? nodes[0]!;
+    const leader = nodes.find((n) => n.leader)?.id ?? nodes[0]!.id;
     // Mirrors internal/app egressWarning: live nodes reaching out from several IPs.
     const byIP = new Map<string, string[]>();
     for (const n of nodes)
@@ -2898,6 +3020,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
               )}); a debrid account can be limited when it is used from more than one address`,
           ]
         : undefined;
+    const versions: Record<string, string[]> = {};
+    for (const n of nodes) {
+      if (!n.live) continue;
+      versions[n.version] = [...(versions[n.version] ?? []), n.name];
+    }
+    const versionKeys = Object.keys(versions).sort();
+    const latestVersion = versionKeys[versionKeys.length - 1] ?? self.version;
+    const behindNodes = nodes
+      .filter((n) => n.live && n.version !== latestVersion)
+      .map((n) => n.name);
+    const selfDraining = Boolean(self.draining);
     return {
       mockConsole: {
         // Explicit synthetic diagnostic evidence, independent of heartbeat liveness.
@@ -2932,16 +3065,25 @@ export function createFakeServer(opts: FakeOptions = {}) {
         protocol: 1,
         started: true,
         readyExisting: true,
-        acceptingNew: !nodePaused,
-        draining: nodePaused,
+        acceptingNew: !selfDraining,
+        draining: selfDraining,
       },
       warnings,
       mode: state.clustered ? "postgres" : "solo",
       engine: state.clustered || standalonePostgres ? "postgres" : "sqlite",
       self,
-      leader: nodes[0]!.id,
+      leader,
       epoch: state.clustered ? 4 : 1,
       nodes,
+      deploymentManaged: false,
+      selfUpdateSupported: true,
+      upgrade: {
+        latestVersion,
+        skewed: versionKeys.length > 1,
+        versions,
+        behindNodes,
+        schemaAhead: false,
+      },
       ...(state.clustered
         ? {
             health: {
@@ -3155,6 +3297,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     downloadStatus?: {
       registered: boolean;
       lastGrab?: number;
+      lastSuccessfulGrabAt?: number;
+      lastGrabErrorAt?: number;
+      grabError?: string;
+      grabErrorAction?: "retry" | "failed_history";
       etherUrl?: string;
       folderPath?: string;
       folderState?: "visible" | "missing";
@@ -3184,7 +3330,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       defaultCompletedFolder: "/data/arr-completed",
       downloadStatus: {
         registered: true,
-        lastGrab: 1796317200,
+        lastGrab: Date.parse("2026-12-15T00:05:00Z") / 1000,
+        lastSuccessfulGrabAt: 1796317200 * 1_000_000,
+        lastGrabErrorAt: Date.parse("2026-12-15T00:05:00Z") * 1000,
+        grabError: "The download has too many missing pieces",
+        grabErrorAction: "failed_history",
         etherUrl: "http://ether.example:32400",
         folderPath: "/downloads/ether",
         folderState: "visible",
@@ -5152,43 +5302,57 @@ export function createFakeServer(opts: FakeOptions = {}) {
     ) {
       return mockLibraries(method, seg, url, body);
     }
+    if (seg[0] === "cluster" && seg[1] === "nodes" && seg[2] && !seg[3] && method === "DELETE") {
+      const nodes = clusterNodes();
+      const node = nodes.find((n) => n.id === seg[2]);
+      if (!node) return err(404, "node_not_found", "Node not found");
+      const selfNode = nodes[opts.clusterFollower ? 1 : 0] ?? nodes[0];
+      if (selfNode && node.id === selfNode.id)
+        return err(409, "cannot_remove_self", "Cannot remove this node");
+      if (node.live) return err(409, "node_still_live", "Node is still live");
+      removedClusterNodes.add(node.id);
+      nodeControls.delete(node.id);
+      return new Response(null, { status: 204 });
+    }
     if (seg[0] === "cluster" && seg[1] === "nodes" && seg[3] === "role-preflight") {
-      const node = clusterNodes().find((n) => n.id === seg[2]);
+      const nodes = clusterNodes();
+      const node = nodes.find((n) => n.id === seg[2]);
       if (!node || q.get("boot") !== node.incarnation)
         return err(409, "stale_boot", "Refresh the node");
+      const requestedRole = q.get("roles") ?? "";
+      const reasons: string[] = [];
+      if (!node.live) reasons.push("not_live");
+      const isServing = (n: ClusterNode) =>
+        !n.caps.roles?.length || n.caps.roles.includes("server");
+      const liveServingOthers = nodes.filter((n) => n.id !== node.id && n.live && isServing(n));
+      if (
+        requestedRole &&
+        requestedRole !== "full" &&
+        requestedRole !== "server" &&
+        isServing(node) &&
+        liveServingOthers.length === 0
+      ) {
+        reasons.push("last_serving_node");
+      }
       return json({
         nodeId: node.id,
         boot: node.incarnation,
         observedAt: new Date().toISOString(),
         membershipSampledAt: node.lastSeen,
-        eligible: false,
-        executor: "none",
-        reasons: [
-          "executor_unavailable",
-          "runtime_guard_not_verified",
-          "ownership_retirement_unknown",
-          "active_sessions_unknown",
-          ...(node.leader ? ["last_full_server", "leader_handoff_unverified"] : []),
-        ],
-        safety: {
-          membership: "observed",
-          ownershipRetirement: "unknown",
-          activeSessions: "unknown",
-          restart: "unsupported",
-        },
-        guidance: {
-          scope: "deployment_pool",
-          deploymentOwnership: "unknown",
-          verifiedAgainst: ["packaging/helm/ether/values.yaml"],
-          exampleValues: "pools:\n  full:\n    replicas: 2",
-          impact: "",
-          execution: "",
-        },
+        eligible: reasons.length === 0,
+        executor: node.live ? "nodecontrol" : "none",
+        restartSupported: node.live,
+        reasons,
       });
     }
     if (seg[0] === "cluster" && seg[1] === "nodes" && seg[3] === "control") {
-      const node = clusterNodes().find((n) => n.id === seg[2]);
+      const nodes = clusterNodes();
+      const node = nodes.find((n) => n.id === seg[2]);
       if (!node) return err(404, "unavailable", "Unknown node");
+      const liveCount = nodes.filter((n) => n.live).length;
+      const isFull =
+        !node.caps.roles?.length ||
+        (node.caps.roles.includes("server") && node.caps.roles.includes("transcode"));
       let saved = nodeControls.get(node.id);
       if (!saved) {
         saved = {
@@ -5199,15 +5363,49 @@ export function createFakeServer(opts: FakeOptions = {}) {
             appliedVersion: 0,
             state: "idle",
             updatedAt: new Date().toISOString(),
-            observed: { weight: node.caps.weight || 1, draining: !!node.draining },
+            observed: {
+              weight: node.caps.weight || 1,
+              draining: !!node.draining,
+              acceptRemoteTranscodes: !!node.caps.acceptRemoteTranscodes,
+              hardwareEncoderWorking: !!node.caps.hardwareEncoderWorking,
+              name: node.name,
+              roles: node.caps.roles ? [...node.caps.roles] : [],
+              drainingReason: node.draining ? "manual_maintenance" : "",
+              roleRestartPending: false,
+              selfUpdateSupported: true,
+              updateState: "idle",
+            },
             capabilities: [
-              { key: "weight", scope: "node", supported: true, reason: "" },
-              ...["draining", "pause", "roles"].map((key) => ({
-                key,
-                scope: "node" as const,
-                supported: false,
-                reason: "ownership_interlock_required",
-              })),
+              { key: "weight", scope: "node", supported: node.live, reason: "" },
+              {
+                key: "draining",
+                scope: "node",
+                supported: node.live,
+                reason: node.live ? "manual_maintenance" : "not_live",
+              },
+              {
+                key: "acceptRemoteTranscodes",
+                scope: "node",
+                supported:
+                  node.live &&
+                  isFull &&
+                  (!!node.caps.hardwareEncoderWorking || !!node.caps.acceptRemoteTranscodes),
+                reason: "",
+              },
+              { key: "name", scope: "node", supported: node.live, reason: "" },
+              {
+                key: "stepDown",
+                scope: "node",
+                supported: node.live && node.leader && liveCount > 1,
+                reason: "",
+              },
+              {
+                key: "roles",
+                scope: "node",
+                supported: node.live,
+                reason: node.live ? "auto_cluster_role" : "not_live",
+              },
+              { key: "triggerUpdate", scope: "node", supported: node.live, reason: "" },
               ...["maxStreams", "defaultStreamLimit"].map((key) => ({
                 key,
                 scope: "fleet" as const,
@@ -5232,7 +5430,39 @@ export function createFakeServer(opts: FakeOptions = {}) {
         nodeControls.set(node.id, saved);
       }
       if (saved.due && Date.now() >= saved.due && node.live) {
-        Object.assign(saved.control.observed, saved.patch);
+        const patch = saved.patch ?? {};
+        const ov = { ...(nodeOverrides.get(node.id) ?? {}) };
+        if (patch.weight !== undefined) {
+          saved.control.observed.weight = patch.weight;
+          ov.weight = patch.weight;
+          if (node.id === "n-den") state.config.server.clusterWeight = patch.weight;
+        }
+        if (patch.draining !== undefined) {
+          saved.control.observed.draining = patch.draining;
+          saved.control.observed.drainingReason = patch.draining ? "manual_maintenance" : "";
+          ov.draining = patch.draining;
+          if (node.id === "n-den") nodePaused = patch.draining;
+        }
+        if (patch.acceptRemoteTranscodes !== undefined) {
+          saved.control.observed.acceptRemoteTranscodes = patch.acceptRemoteTranscodes;
+          ov.acceptRemoteTranscodes = patch.acceptRemoteTranscodes;
+        }
+        if (patch.name !== undefined) {
+          saved.control.observed.name = patch.name;
+          ov.name = patch.name;
+        }
+        if (patch.roles !== undefined) {
+          saved.control.observed.roles = [...patch.roles];
+          ov.roles = [...patch.roles];
+        }
+        if (patch.stepDown) {
+          const nextLeader = nodes.find((n) => n.id !== node.id && n.live);
+          if (nextLeader) mockLeaderId = nextLeader.id;
+        }
+        if (patch.triggerUpdate) {
+          saved.control.observed.updateState = "idle";
+        }
+        nodeOverrides.set(node.id, ov);
         saved.control.appliedVersion = saved.control.requestedVersion;
         saved.control.state = "applied";
         saved.due = undefined;
@@ -5251,7 +5481,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
           saved.control.state === "pending"
         )
           return err(409, "conflict", "Refresh the node");
-        if (request.patch.draining !== undefined) return err(422, "unsupported", "No safe setter");
         saved.control.requestedVersion++;
         saved.control.state = "pending";
         saved.control.requestId = request.requestId;
@@ -8187,6 +8416,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json(databaseAttempt, 202);
       case "GET /cluster":
         return json(clusterStatus());
+      case "GET /cluster/console":
+        return json({
+          sampledAt: new Date().toISOString(),
+          truncated: false,
+          assignments: [],
+          events: [],
+        });
       case "GET /cluster/setup":
         return json({
           available: true,
@@ -10233,6 +10469,44 @@ export function createFakeServer(opts: FakeOptions = {}) {
         !Array.isArray(body)
           ? { ...(prev as Record<string, unknown>), ...(body as Record<string, unknown>) }
           : body;
+      if (key === "cache" && (value as EtherConfig["cache"]).nasShare) {
+        const cache = value as EtherConfig["cache"];
+        const message =
+          opts.nasError === "password"
+            ? "The NAS rejected that username or password."
+            : opts.nasError === "unreachable"
+              ? "Can't reach the NAS at nas."
+              : "";
+        if (message) {
+          return json(
+            {
+              error: {
+                code: "validation",
+                message: "configuration is invalid",
+                fields: [{ field: "cache.nasShare", message }],
+              },
+            },
+            400,
+          );
+        }
+        if (cache.password) cache.password = "••••";
+      }
+      if (
+        key === "cache" &&
+        opts.windowsCache &&
+        /^[zZ]:/.test((value as EtherConfig["cache"]).dir)
+      ) {
+        return json(
+          {
+            error: {
+              code: "validation",
+              message: "configuration is invalid",
+              fields: [{ field: "cache.dir", message: windowsMappedCacheError }],
+            },
+          },
+          400,
+        );
+      }
       if (
         key === "plex" &&
         body !== null &&

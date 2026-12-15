@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,11 +17,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/newznab"
-	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/scenenumbering"
-	"github.com/braedonsaunders/ether/internal/segcache"
 	"github.com/braedonsaunders/ether/internal/stream"
 	"github.com/braedonsaunders/ether/internal/stremio"
 	"github.com/braedonsaunders/ether/internal/sysload"
@@ -34,58 +31,20 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	cfg = admin.RuntimeSourceConfig(cfg)
 	log := a.log
 	dataDir := a.opts.DataDir
-	var err error
 	// Usenet, cache, stream engine. The dialer reads the live proxy policy.
 	a.applyOutbound(cfg)
 	a.fetcher = usenet.New(cfg.Usenet.Providers, usenet.Options{Logger: log.With("component", "usenet"), MinIdle: cfg.Usenet.MinIdle, Balanced: cfg.Usenet.Balanced(), PrefetchFraction: cfg.Usenet.PrefetchFraction(), TraceProtocol: os.Getenv("ETHER_USENET_TRACE") == "1", DialContext: egress.Dial, OnStateChange: a.publishDashboard, Events: a.eventBus})
 	a.closers = append(a.closers, func() { a.fetcher.Close() })
-	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
-		a.cache = segcache.OpenPassThrough(cfg.Cache.Dir, log)
-	} else if cfg.Cache.Storage == "shared" {
-		if cfg.SharedCache == nil {
-			return errors.New("configure the shared cache policy in Server → Cache before starting a NAS-backed node")
-		}
-		a.cache, err = segcache.OpenShared(cfg.Cache.Dir, cfg.Cache.BudgetBytes, a.db, a.cacheNodeID(), log)
-	} else {
-		a.cache, err = segcache.Open(cfg.Cache.Dir, cfg.Cache.BudgetBytes, log)
-	}
+	local, err := a.openStartupCache(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("segment cache: %w", err)
-	}
-	a.closers = append(a.closers, func() {
-		if err := a.cache.Close(); err != nil {
-			log.Warn("close segment cache", "err", err)
-		}
-	})
-	// Keep part of the cache's volume free whatever the budget says.
-	cacheDir := a.cache.Directory()
-	diskUsage := a.opts.diskUsage
-	if diskUsage == nil {
-		diskUsage = func() (int64, int64, error) { return admin.DiskUsage(cacheDir) }
-	}
-	a.cache.SetDiskUsage(diskUsage)
-	a.cache.SetEventBus(a.eventBus)
-	a.configureCache(cfg.Cache)
-	if err := a.openMediaFiles(diskUsage); err != nil {
-		return fmt.Errorf("media files: %w", err)
+		return err
 	}
 	a.engine = stream.New(a.fetcher, a.cache, a.vaultStreamOptions(cfg), log.With("component", "stream"))
 	a.closers = append(a.closers, func() { a.engine.Close() })
 
-	shared := cfg.Cache.Storage == "shared"
-	local, err := vault.Open(ctx, vault.Options{
-		Dir: filepath.Join(cacheDir, "vault"), DB: a.db, Sealer: a.cfg,
-		NodeID: a.cacheNodeID(), Shared: shared, CapBytes: cfg.Cache.LibraryBudgetBytes,
-		Logger: log.With("component", "vault"), Events: a.eventBus,
-		PinnedReleases: a.vaultPinnedReleases(shared),
-	})
-	if err != nil {
-		return fmt.Errorf("open vault: %w", err)
-	}
-	a.vault = a.clusterVault(ctx, local, shared)
 	legacyDir := filepath.Join(dataDir, "nzb")
 	var migrated atomic.Bool
-	if m, ok := local.(vault.Migrator); ok {
+	if m, ok := local.(vault.Migrator); ok && a.cacheStartupIssue == nil {
 		migrationCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		done := make(chan struct{})
 		go func() {
@@ -180,12 +139,17 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			a.publishDashboard()
 		}
 	})
+	installID, installErr := debrid.LoadInstallID(a.opts.DataDir)
+	if installErr != nil {
+		// Claims are still written; they name no installation.
+		log.Warn("debrid: installation id unavailable", "err", installErr)
+	}
 	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
 		if a.livetv == nil {
 			return nil, core.ErrSourceUnavailable
 		}
 		return a.livetv.AcquireProvider(ctx, id)
-	}, DB: a.db, Logger: log.With("component", "debrid"), OnChange: a.publishDashboard, Events: a.eventBus})
+	}, DB: a.db, Logger: log.With("component", "debrid"), OnChange: a.publishDashboard, Events: a.eventBus, InstallID: installID})
 	// Own the writer even if startup ends before the plugin runtime is built.
 	a.closers = append(a.closers, a.debrid.Close)
 	a.debrid.SetVault(a.vault)
@@ -225,6 +189,15 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	health := core.HealthChecker(parityHealth(a.media, dataDir))
 	animeCour := resolver.AnimeCour(a.addons)
 	animeIDs := resolver.AnimeIDs(animeMap)
+	if a.catalog != nil {
+		a.catalog.SetAnimeTitleIDs(animeMap.TitleIDsCached)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			animeMap.WarmTitleCache()
+		}()
+		a.closers = append(a.closers, func() { <-done })
+	}
 	releaseTitleIDs := a.releaseTitleIDs
 	verifyTitleIDs := a.verifyTitleIDs
 	usenetServing := func() bool {
@@ -244,7 +217,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.releaseHealth.Close)
 	a.sources.SetUsenetDescriptorCheck(a.releaseHealth.CheckBlocklist)
 	a.cfg.Subscribe(func(c config.Config) { a.releaseHealth.UpdateSubscriptions(c.Usenet.ReleaseHealth) })
-	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{ReleaseHealth: a.releaseHealth, PinVisibilityChanged: a.invalidatePinVisibility, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), EpisodeNumbering: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
+	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{OfflineLocalFile: a.hasOfflineLocalFile, ReleaseHealth: a.releaseHealth, PinVisibilityChanged: a.invalidatePinVisibility, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), EpisodeNumbering: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
 		if a.episodeorder == nil {
 			return core.ReleaseNumbering{}, nil
 		}
@@ -294,7 +267,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			return nil, err
 		}
 		return a.episodeorder.SeasonSplits(ctx, show, layout)
-	}, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeIdentity: a.catalog.EpisodeIdentity, MovieTitleConflict: a.catalog.MovieTitleConflict, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases, BeginObservation: a.beginReleaseObservation, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, Logger: log.With("component", "resolver")})
+	}, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeNumbersByAirDate: a.catalog.EpisodeNumbersByAirDate, EpisodeIdentity: a.catalog.EpisodeIdentity, MovieTitleConflict: a.catalog.MovieTitleConflict, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases, BeginObservation: a.beginReleaseObservation, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, Logger: log.With("component", "resolver")})
 	a.resolver.SetSourceSignals(a.debrid)
 	a.closers = append(a.closers, func() {
 		if err := a.resolver.Close(); err != nil {

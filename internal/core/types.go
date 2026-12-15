@@ -159,15 +159,17 @@ type Title struct {
 
 	// Media class, role, and structured non-video presentation metadata
 	// (docs/plugin-kinds.md, additive). Never serialized to catalogue caches.
-	MediaClass   MediaClass    `json:"-"`
-	MediaRole    MediaRole     `json:"-"`
-	RecordingID  string        `json:"-"` // shared by every release of one recording (KindItem.Recording)
-	IndexDisplay string        `json:"-"` // optional display string for fractional/non-integer series index (e.g. "1.5")
-	Disc         int           `json:"-"` // disc / volume number for multi-disc albums
-	MediaParents []TitleParent `json:"-"` // ancestors nearest first
-	MediaCredits []MediaCredit `json:"-"` // declared credits preserving role
-	MediaReading *TitleReading `json:"-"` // readable document metadata (format, pages)
-	MediaFacts   []TitleFact   `json:"-"` // plain label/value detail facts
+	MediaClass       MediaClass    `json:"-"`
+	MediaRole        MediaRole     `json:"-"`
+	RecordingID      string        `json:"-"` // shared by every release of one recording (KindItem.Recording)
+	ReleaseGroupMBID string        `json:"-"` // MusicBrainz release-group UUID for on-demand Cover Art Archive fallback
+	ReleaseMBID      string        `json:"-"` // MusicBrainz release UUID for on-demand Cover Art Archive fallback
+	IndexDisplay     string        `json:"-"` // optional display string for fractional/non-integer series index (e.g. "1.5")
+	Disc             int           `json:"-"` // disc / volume number for multi-disc albums
+	MediaParents     []TitleParent `json:"-"` // ancestors nearest first
+	MediaCredits     []MediaCredit `json:"-"` // declared credits preserving role
+	MediaReading     *TitleReading `json:"-"` // readable document metadata (format, pages)
+	MediaFacts       []TitleFact   `json:"-"` // plain label/value detail facts
 
 	// Seasons and episodes.
 	EpisodeOrder      EpisodeOrder `json:"-"`
@@ -261,6 +263,11 @@ type Title struct {
 	StillPath    string `json:"stillPath,omitempty"` // episodes
 	LogoPath     string `json:"logoPath,omitempty"`
 	ThumbPath    string `json:"-"` // plugin item 16:9 thumb role when present
+	// TitledBackdropPath holds the best language-tagged landscape artwork path
+	// captured alongside title details, with TitledBackdropLanguage recording its
+	// ISO 639-1 tag.
+	TitledBackdropPath     string `json:"-"`
+	TitledBackdropLanguage string `json:"-"`
 
 	Cast      []Person `json:"cast,omitempty"`
 	Directors []Person `json:"directors,omitempty"`
@@ -333,6 +340,13 @@ func CompareEpisodeSequence(a, b Title) int {
 		return order
 	}
 	return cmp.Compare(a.Key, b.Key)
+}
+
+// HasEpisodeNumbering reports whether to show TV season and episode numbers.
+// Plugin hierarchy projections can use TypeEpisode for any playable child.
+func (t Title) HasEpisodeNumbering() bool {
+	return t.Type == TypeEpisode && (!t.Key.IsPluginKey() ||
+		t.MediaRole == MediaRoleEpisode && (t.MediaClass == "" || t.MediaClass == MediaClassVideo))
 }
 
 // EpisodeShowKey identifies the series of an episode, including episodes
@@ -445,6 +459,16 @@ var ErrSourceLayoutUnknown = errors.New("media files could not be identified")
 // ErrKindCandidatesRejected means the plugin received releases but returned
 // no playable candidate.
 var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", ErrReleaseRejected)
+
+const ReasonNotMediaFile = "Not a media file"
+
+// ErrNotMediaFile identifies a release rejected for executable content.
+var ErrNotMediaFile = notMediaFileError{}
+
+type notMediaFileError struct{}
+
+func (notMediaFileError) Error() string { return ReasonNotMediaFile }
+func (notMediaFileError) Unwrap() error { return ErrReleaseRejected }
 
 const KindNoPlayableVersionMessage = "No playable version found"
 
@@ -731,6 +755,9 @@ type ClientCaps struct {
 	DVProfilesExplicit bool `json:"dvProfilesExplicit,omitempty"` // preserves an explicit empty profile set
 	// DVProfileVariants restricts client-declared profiles to the exact input variants.
 	DVProfileVariants []string `json:"dvProfileVariants,omitempty"`
+	// DV7Declared preserves Vela's profile 7 declaration for original playback
+	// independently of the registry profiles used for streams.
+	DV7Declared bool `json:"dv7Declared,omitempty"`
 	// DV81Declared records an affirmative 8.1 declaration from a client
 	// whose protocol represents Dolby Vision variants outside that list.
 	DV81Declared bool `json:"dv81Declared,omitempty"`

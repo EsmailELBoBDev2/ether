@@ -225,6 +225,9 @@ func (s *Service) AskSearchCacheHints(ctx context.Context, rels []core.Release, 
 func (s *Service) Close() {
 	s.hintJobs.close()
 	s.verdictWriter.close()
+	ctx, cancel := context.WithTimeout(context.Background(), claimDrainWait)
+	defer cancel()
+	s.claims.close(ctx)
 }
 
 // WaitSearchCacheHints blocks until no search-time ask is queued or

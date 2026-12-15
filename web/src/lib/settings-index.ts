@@ -404,7 +404,14 @@ function builtInIndex(): SettingHit[] {
       "updates",
     ),
     ...groupHits(S.UPDATES, "/maintenance/updates", t("Updates"), undefined, "updates"),
-    ...groupHits(S.CLUSTER_UPDATES, "/cluster?tab=nodes", t("Cluster"), undefined, "updates"),
+    ...groupHits(S.CLUSTER_UPDATES, "/maintenance/updates", t("Updates"), undefined, "updates"),
+    ...groupHits(
+      S.CLUSTER_DATABASE_UPDATES,
+      "/maintenance/updates",
+      t("Updates"),
+      undefined,
+      "database",
+    ),
     // Problems
     ...rows("/problems?checks=1", `${t("Problems")} › ${t("Server checks")}`, [
       ["send-uptime-heartbeat", t("Send uptime heartbeat")],

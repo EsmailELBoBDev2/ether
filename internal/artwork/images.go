@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	_ "image/gif" // decode GIF plugin artwork
 	"io"
 	"log/slog"
 	"net"
@@ -65,6 +66,7 @@ const (
 	// backoff instead of 15-minute host blackouts when no Retry-After is sent.
 	maxImmutableFetches         = 16
 	maxImmutablePending         = 128 // distinct keys admitted (active + waiting for a slot)
+	maxPluginArtworkFetches     = 12
 	immutableTransientNegTTL    = 15 * time.Second
 	immutableHostBackoffDefault = 5 * time.Second
 
@@ -158,10 +160,11 @@ type Images struct {
 
 	inflight flight.Group[string, *memImage]
 
-	immutableSlots  chan struct{}
-	posterSlots     chan struct{}
-	posterHosts     map[string]*posterHost
-	posterRefreshes int
+	immutableSlots     chan struct{}
+	pluginArtworkSlots chan struct{}
+	posterSlots        chan struct{}
+	posterHosts        map[string]*posterHost
+	posterRefreshes    int
 	// diskMu guards the in-memory index of the disk cache (diskIdx, diskLRU,
 	// diskUsed) and every file replace or removal under o.Dir, so eviction
 	// and accounting never disagree with a concurrent write.
@@ -244,13 +247,14 @@ func NewImages(o ImagesOptions) *Images {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	im := &Images{
-		immutableSlots: make(chan struct{}, maxImmutableFetches),
-		posterSlots:    make(chan struct{}, maxPosterFetches),
-		posterHosts:    make(map[string]*posterHost),
-		o:              o,
-		log:            o.Logger,
-		guardedClient:  guard.Client(o.HTTPClient),
-		urlRaster:      NewSVGRasterizer(),
+		immutableSlots:     make(chan struct{}, maxImmutableFetches),
+		pluginArtworkSlots: make(chan struct{}, maxPluginArtworkFetches),
+		posterSlots:        make(chan struct{}, maxPosterFetches),
+		posterHosts:        make(map[string]*posterHost),
+		o:                  o,
+		log:                o.Logger,
+		guardedClient:      guard.Client(o.HTTPClient),
+		urlRaster:          NewSVGRasterizer(),
 		items: lru.New(lru.Options[string, *memImage]{MaxCost: o.MemoryBytes, Cost: func(_ string, img *memImage) int64 {
 			return int64(len(img.data))
 		}}),
@@ -265,7 +269,7 @@ func NewImages(o ImagesOptions) *Images {
 	im.revalCond = sync.NewCond(&im.mu)
 	if o.Database != nil && o.PackDir != "" {
 		v := &packStore{db: o.Database, dir: o.PackDir, node: o.Node, log: o.Logger, diskUsage: o.DiskUsage,
-			files: make(map[string]*os.File), wake: make(chan struct{}, 1), touches: make(chan string, 2048), initialized: make(chan struct{}), syncPack: o.syncPack,
+			files: make(map[string]*os.File), wake: make(chan struct{}, 1), touches: make(chan string, 2048), keeps: make(chan string, 2048), initialized: make(chan struct{}), syncPack: o.syncPack,
 			queue: packQueue{wake: make(chan struct{}, 1), pending: make(map[string]*packWrite)}}
 		if o.LockedBudget != nil {
 			v.locked = true
@@ -420,7 +424,7 @@ func (im *Images) GetPluginArtworkURL(ctx context.Context, rawURL, scope string,
 	client := *im.guardedClient
 	client.Transport = pluginArtworkTransport{base: client.Transport, authorize: authorize}
 	sum := sha1.Sum([]byte(scope + "\x00" + rawURL))
-	data, ct, err := im.getRevalidatingURL(ctx, "plugin-artwork/"+hex.EncodeToString(sum[:]), &client, rawURL)
+	data, ct, err := im.getRevalidatingURLWithOptions(ctx, "plugin-artwork/"+hex.EncodeToString(sum[:]), &client, rawURL, true)
 	return im.rasterizeURLImage(ctx, data, ct, err)
 }
 
@@ -745,6 +749,10 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 }
 
 func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *http.Client, rawURL string) ([]byte, string, error) {
+	return im.getRevalidatingURLWithOptions(ctx, key, client, rawURL, false)
+}
+
+func (im *Images) getRevalidatingURLWithOptions(ctx context.Context, key string, client *http.Client, rawURL string, pluginArtwork bool) ([]byte, string, error) {
 	defer im.recordVaultUse(ctx, key)
 	host := urlHost(rawURL)
 	im.mu.Lock()
@@ -798,9 +806,27 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 
 		fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		if pluginArtwork {
+			// Bound concurrent cold-cache fetches (for example a 40-100 album
+			// library grid) so public artwork CDNs do not 429/503 or time out.
+			select {
+			case im.pluginArtworkSlots <- struct{}{}:
+				defer func() { <-im.pluginArtworkSlots }()
+			case <-fctx.Done():
+				return nil, fctx.Err()
+			}
+		}
 		res := im.fetchURL(fctx, client, rawURL, nil, true)
 		if res.err != nil {
-			if !res.hostPaused && ctx.Err() != context.Canceled {
+			if pluginArtwork {
+				if !res.hostPaused && !errors.Is(res.err, context.Canceled) && !isTimeoutErr(res.err) && ctx.Err() == nil {
+					if !res.permanent && !res.hasRetry {
+						res.hasRetry = true
+						res.retryAfter = im.now().Add(immutableTransientNegTTL)
+					}
+					im.recordNeg(key, res, im.now(), false)
+				}
+			} else if !res.hostPaused && ctx.Err() != context.Canceled {
 				im.recordNeg(key, res, im.now(), false)
 			}
 			return nil, res.err
@@ -939,7 +965,8 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		retryDelay := parseRetryAfter(resp.Header, now, hostMaxBackoff)
-		if !withValidators && retryDelay == 0 {
+		_, isPluginArtwork := client.Transport.(pluginArtworkTransport)
+		if (!withValidators || isPluginArtwork) && retryDelay == 0 {
 			retryDelay = immutableHostBackoffDefault
 		}
 		until := im.hostBackoff.Pause(host, now, retryDelay)
@@ -1072,6 +1099,14 @@ func (im *Images) clearNeg(key string) {
 	im.mu.Lock()
 	im.negCache.Remove(key)
 	im.mu.Unlock()
+}
+
+func isTimeoutErr(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func (im *Images) hostPausedUntil(host string, now time.Time) (time.Time, bool) {

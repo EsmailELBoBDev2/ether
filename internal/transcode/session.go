@@ -338,6 +338,7 @@ type sessionAdaptation struct {
 	// Adaptive HLS engine: the shared segment plan (HLS only), the config
 	// snapshot, the ABR ladder and measured delivery goodput.
 	plan              *Timeline
+	vodTarget         time.Duration // cached advertised target for the immutable VOD timing plan
 	adapt             adaptiveSettings
 	rungs             []rung
 	initFiles         []string // per HLS track: init path relative to dir
@@ -386,11 +387,12 @@ type run struct {
 	decodeFallback      string // guarded by Session.mu
 	releaseID           string
 	previewTap          *previewTap
-	archivePrepared     bool           // written by the output watcher before publishing segment zero
-	pollNext            int            // next playlist segment the watcher has yet to consume
-	pollDisk            chan struct{}  // fences unlocked file work before a replacement can reuse paths
-	playlist            playlistCache  // the watcher's last parse of ffmpeg's playlist
-	copyCut             relayCopyClock // read only under Session.mu
+	archivePrepared     bool            // written by the output watcher before publishing segment zero
+	pollNext            int             // next playlist segment the watcher has yet to consume
+	pollDisk            chan struct{}   // fences unlocked file work before a replacement can reuse paths
+	playlist            playlistCache   // the watcher's last parse of ffmpeg's playlist
+	copyCut             relayCopyClock  // read only under Session.mu
+	hevcInBand          hevcInBandTrack // owned by the output collector
 	relayCopyInitReady  bool
 	textSubtitles       map[int]*textSubtitleRead
 	textSubtitleThrough map[int]time.Duration // Protected by Session.mu.

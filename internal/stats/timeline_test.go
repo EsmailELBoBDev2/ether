@@ -273,3 +273,87 @@ func TestPlayTimelineCaptureCapRetentionAndEmptyState(t *testing.T) {
 		t.Fatalf("orphan timeline rows remaining after Prune = %d, want 0", orphanCount)
 	}
 }
+
+func TestPlayTimelineHandlesConcurrentPeerSeqAdvance(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	now := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
+	svc := New(db, Options{Now: func() time.Time { return now }, Logger: logger})
+	defer svc.Close(ctx)
+
+	play := &core.PlaySession{
+		ID:          "sess-cluster-1",
+		UserID:      7,
+		ClientID:    "web",
+		Key:         1001,
+		Username:    "Sam",
+		TitleName:   "Dune (2021)",
+		Client:      core.ClientCaps{ClientID: "web", DeviceName: "Browser", Platform: "Web"},
+		Decision:    core.DecisionTranscode,
+		StartedAt:   now,
+		BytesServed: 8 << 20,
+	}
+	if err := svc.Record(ctx, play, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	svc.ObserveTimeline(playback.TimelineEvent{
+		SessionID: play.ID,
+		At:        now,
+		Kind:      "started",
+		Level:     "info",
+		Message:   "Playback requested",
+	})
+	if err := svc.FlushTimeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a peer cluster node inserting rows for the same play_id in the
+	// shared database while this node holds a cached seqByPlay[play.ID] == 1.
+	for _, seq := range []int64{2, 3} {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?)`,
+			play.ID, seq, now.Add(time.Duration(seq)*time.Second).UnixMilli(), "log", "", "info", fmt.Sprintf("peer-entry-%d", seq), "",
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc.ObserveTimeline(playback.TimelineEvent{
+		SessionID: play.ID,
+		At:        now.Add(4 * time.Second),
+		Kind:      "fallback",
+		Level:     "info",
+		Message:   "Switched to local transcode",
+	})
+	svc.ObserveTimeline(playback.TimelineEvent{
+		SessionID: play.ID,
+		At:        now.Add(5 * time.Second),
+		Kind:      "playing",
+		Level:     "info",
+		Message:   "Local playback active",
+	})
+	if err := svc.FlushTimeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "playback timeline batch unfinished") {
+		t.Fatalf("unexpected timeline batch warning after peer seq advance: %s", logs.String())
+	}
+
+	tl, err := svc.PlayTimeline(ctx, play.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tl == nil || len(tl.Entries) != 5 {
+		t.Fatalf("timeline entries = %+v, want 5 entries", tl)
+	}
+	if tl.Entries[3].Seq != 4 || tl.Entries[3].Message != "Switched to local transcode" || tl.Entries[4].Seq != 5 || tl.Entries[4].Message != "Local playback active" {
+		t.Fatalf("local entries after peer advance = %+v", tl.Entries[3:])
+	}
+}

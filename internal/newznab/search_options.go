@@ -723,8 +723,11 @@ func (m *Manager) searchClientCoalescedWith(ctx context.Context, cl *Client, req
 // than it would alone. OwnSourceRequests turns both off.
 func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core.Release), run func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 	fg := key + "|fg"
+	if keepFlight(ctx) {
+		fg += "|keep"
+	}
 	key = fg
-	background := backgroundSearch(ctx)
+	background := backgroundFlight(ctx)
 	if background {
 		key += "|bg"
 	}

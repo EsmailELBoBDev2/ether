@@ -2572,6 +2572,10 @@
                   "every": {
                     "description": "Go duration, at least 15m.",
                     "type": "string"
+                  },
+                  "name": {
+                    "description": "Optional display name or $t: key.",
+                    "type": "string"
                   }
                 },
                 "required": [

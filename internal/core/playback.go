@@ -267,8 +267,17 @@ type SubtitleExtractor interface {
 
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
-	// QualityPinned carries a viewer choice independently of device and policy limits.
+	// QualityPinned preserves the per-play quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
+	// UserSelectedQuality marks a client request known to come from its quality menu.
+	UserSelectedQuality bool `json:",omitempty"`
+	// AllowStreamSizeLimit carries the quality intent of an Infuse preset
+	// to later playlist requests that supply explicit dimensions.
+	AllowStreamSizeLimit bool `json:",omitempty"`
+	// EncodeMaxWidth and EncodeMaxHeight bound an already necessary video
+	// encode. They leave the original and video copy eligible.
+	EncodeMaxWidth  int `json:",omitempty"`
+	EncodeMaxHeight int `json:",omitempty"`
 	// ScreenMaxHeight limits the output of an already necessary video encode.
 	ScreenMaxHeight int
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct
@@ -344,8 +353,11 @@ type PlaySession struct {
 	// restart when the player does not supply its own position.
 	DirectRestartAt time.Duration `json:"-"`
 
-	Encoder       *EncoderStatus `json:"encoder,omitempty"`
-	PlaybackGroup string         `json:"playbackGroup,omitempty"`
+	Encoder *EncoderStatus `json:"encoder,omitempty"`
+	// TranscodeNodeID identifies the cluster node performing transcoding for
+	// this play (empty for direct play or standalone servers).
+	TranscodeNodeID string `json:"transcodeNodeId,omitempty"`
+	PlaybackGroup   string `json:"playbackGroup,omitempty"`
 	// DeliveryEncoderIDs associate local Live TV encoders with their viewer.
 	DeliveryEncoderIDs []string `json:"-"`
 	// PreparedOnly marks a source reserved for planning but not opened by a
@@ -540,6 +552,8 @@ type PlayExperience struct {
 	StartPaused time.Duration `json:"startPaused,omitempty"`
 	// StartFailure is the reported reason an attempt failed before its first picture.
 	StartFailure string `json:"startFailure,omitempty"`
+	// StartupStalled records playing reports that stayed at the starting position.
+	StartupStalled bool `json:"startupStalled,omitempty"`
 	// BufferEvents counts mid-play stalls after the first picture; Buffering
 	// is their total length (startup excluded).
 	BufferEvents int           `json:"bufferEvents"`

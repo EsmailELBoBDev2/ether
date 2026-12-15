@@ -410,7 +410,7 @@ func (s *Service) Resolve(ctx context.Context, idOrURL string, version string) (
 				}
 				return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s has no published versions", e.ID)
 			}
-			return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s version %s not found", e.ID, version)
+			return plugins.CatalogueArtifact{}, fmt.Errorf("%w: %s %s", plugins.ErrCatalogueVersionNotFound, e.ID, version)
 		}
 		if err := plugins.CheckMinEther(v.MinEther); err != nil {
 			return plugins.CatalogueArtifact{}, err
@@ -585,7 +585,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if _, err := s.Refresh(r.Context()); err != nil {
+		refresh := s.Refresh
+		if r.URL.Query().Get("ifStale") == "1" {
+			refresh = func(ctx context.Context) (Index, error) {
+				_, err := s.RefreshForUpdateCheck(ctx)
+				return Index{}, err
+			}
+		}
+		if _, err := refresh(r.Context()); err != nil {
 			code := "refresh_failed"
 			status := http.StatusBadGateway
 			msg := "Could not refresh the plugin catalogue."

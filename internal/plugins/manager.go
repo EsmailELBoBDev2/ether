@@ -92,6 +92,7 @@ type Backends struct {
 	// items for one viewer and returns the Ether stream URL (spec §6.5).
 	StreamURL        func(ctx context.Context, pluginID string, viewerID int64, itemRef string) (string, error)
 	StreamPartURL    func(ctx context.Context, pluginID string, viewerID int64, itemRef string, partIndex *int) (string, error)
+	ReportPlayback   func(ctx context.Context, pluginID string, viewerID int64, report FrontendPlaybackReport) error
 	StreamURLOptions func(ctx context.Context, pluginID string, viewerID int64, itemRef string, opts StreamURLOptions) (string, error)
 	// ResolveBadgeTitles maps (type, tmdb, imdb) refs to local canonical rating keys (#594).
 	ResolveBadgeTitles func(ctx context.Context, refs []BadgeTitleRef) ([]string, error)
@@ -728,23 +729,25 @@ func (m *Manager) beginRuntimeReplacement(id string) bool {
 	return true
 }
 
-func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool) {
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool, replacement *Record) []string {
 	m.mu.Lock()
 	if !committed {
 		delete(m.runtimeReplacing, id)
 		m.mu.Unlock()
-		return
+		return nil
 	}
 	m.store.invalidateSettings()
 	runtimes := m.detachRuntimesLocked(id)
 	m.mu.Unlock()
+	retry := m.stopActionJobs(id, replacement)
 	if m.store.publishSettingsChange != nil {
 		m.store.publishSettingsChange(ctx)
 	}
-	m.finishRuntimeClose(id, runtimes)
+	m.closeDetachedRuntimes(id, runtimes)
 	m.mu.Lock()
 	delete(m.runtimeReplacing, id)
 	m.mu.Unlock()
+	return retry
 }
 
 func (m *Manager) closeRuntime(id string) {
@@ -770,6 +773,10 @@ func (m *Manager) detachRuntimesLocked(id string) [2]Runtime {
 
 func (m *Manager) finishRuntimeClose(id string, runtimes [2]Runtime) {
 	m.cancelActionJobs(id)
+	m.closeDetachedRuntimes(id, runtimes)
+}
+
+func (m *Manager) closeDetachedRuntimes(id string, runtimes [2]Runtime) {
 	m.cancelRemoteHashes(id)
 	for _, r := range runtimes {
 		if r != nil {

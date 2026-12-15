@@ -552,6 +552,7 @@ func (s *Session) noteInitLocked(r *run, t int) error {
 		s.initFiles = append(s.initFiles, "")
 	}
 	s.noteOutputCodecsLocked(t, filepath.Join(s.dir, rel))
+	s.noteProfile7HDR10CodecsLocked(t)
 	s.preparationLocked("init-segment", t)
 	s.initFiles[t] = rel
 	if t == 0 {
@@ -787,7 +788,7 @@ func (s *Session) finish(r *run) {
 			return
 		}
 		if r.spec.usesHardwarePipeline() {
-			s.gpuFailover.reject(r.spec.Accel, "hardware device failed")
+			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
 			s.gpuFailover.softwareToneOnly = true
 		} else {
 			s.softwareToneMapOnly = true
@@ -796,6 +797,10 @@ func (s *Session) finish(r *run) {
 		}
 		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
 			s.reportGraphLocked(retryErr)
+			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
+				s.failErr = retryErr
+				s.retireSessionAsync()
+			}
 		}
 		return
 	}
@@ -908,7 +913,11 @@ func (s *Session) finish(r *run) {
 		}
 		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
 			enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
-			s.gpuFailover.reject(r.spec.Accel, "live hardware encoder failed")
+			if looksLikeEncoderFailure(r.stderr.String(), r.spec) {
+				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "live hardware encoder failed")
+			} else {
+				s.gpuFailover.reject(r.spec.Accel, "live hardware encoder failed")
+			}
 			log.Warn("live hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "encoder", enc, "segment", r.next(), "produced", r.produced, "err", err, "stderr", tail(r.stderr.String(), 1500))
 		} else if argumentError != "" && r.produced == 0 {
 			// Re-plan without a missing filter before giving up on the
@@ -1057,10 +1066,17 @@ func (s *Session) finish(r *run) {
 	// driver-specific text or a missing hardware filter. Retry the same
 	// segment with another device before classifying it as a graph error.
 	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed {
-		s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
+		if looksLikeEncoderFailure(stderr, r.spec) {
+			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup failed")
+		} else {
+			s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
+		}
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", r.startSeg)
 		if retryErr := s.startRunForLocked(r.startSeg, r.spec.BigProbe, "hardware startup fallback"); retryErr != nil {
 			s.failErr = retryErr
+			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
+				s.retireSessionAsync()
+			}
 		}
 		return
 	}
@@ -1078,11 +1094,14 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if !r.stalled && r.hw && !s.forceCPU && looksLikeEncoderFailure(stderr, r.spec) {
-		s.gpuFailover.reject(r.spec.Accel, "hardware encoder failed")
+		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
 		next := r.next()
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
 		if err := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); err != nil {
 			s.failErr = err
+			if s.m.opts.hardwareOnly && errors.Is(err, errHardwareDevice) {
+				s.retireSessionAsync()
+			}
 		}
 		return
 	}
@@ -1200,7 +1219,9 @@ func (s *Session) notifyInputFailureLocked(r *run) {
 		return
 	}
 	s.inputFailed = true
-	if s.input != "" {
+	if r.produced == 0 && !r.stalled && encoderStartupOutputError(r.stderr.String()) {
+		s.failErr = fmt.Errorf("%w: %w", ErrStartupOutput, s.failErr)
+	} else if s.input != "" {
 		if s.failedInputs == nil {
 			s.failedInputs = make(map[string]bool)
 		}
@@ -1387,6 +1408,23 @@ func outputWriteFailure(stderr string) bool {
 	return false
 }
 
+func encoderStartupOutputError(stderr string) bool {
+	if outputWriteFailure(stderr) {
+		return false
+	}
+	text := strings.ToLower(stderr)
+	for _, marker := range []string{
+		"error while opening encoder", "error opening encoder", "could not open encoder",
+		"error initializing output stream", "error submitting a frame to the encoder",
+		"error encoding a frame", "could not write header",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // looksLikeEncoderFailure tells a hardware encoder/filter failure apart
 // from an input failure, so only the former switches the session to CPU.
 func looksLikeEncoderFailure(stderr string, spec runSpec) bool {
@@ -1401,7 +1439,7 @@ func looksLikeEncoderFailure(stderr string, spec runSpec) bool {
 	for _, k := range []string{strings.ToLower(enc), "encoder", "hwaccel", "hwupload", "hw_frames", "hardware",
 		"device", "vaapi", "cuda", "nvenc", "qsv", "videotoolbox", "amf", "d3d11", "dxva2", "scale_vt", "tonemap_vaapi", "tonemap_d3d11", "impossible to convert",
 		"function not implemented", "filter", "pixel format"} {
-		if strings.Contains(l, k) {
+		if k != "" && strings.Contains(l, k) {
 			return true
 		}
 	}

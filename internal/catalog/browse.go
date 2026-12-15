@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // Local-only readers use the stored catalogue without scheduling metadata work.
@@ -29,6 +30,32 @@ func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) 
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+	// Share labels read live owner tags and collection membership. Their
+	// durable policy epoch lets the small-page path reuse counts and offsets
+	// across requests, including edits that bypass the catalogue write stamp.
+	if q.Filter.Type == core.TypeEpisode || !c.hasLiveCollectionLabels(q.Filter) || q.PlaylistSource != nil || q.AfterKey != 0 ||
+		filterHasViewerState(q.Filter) || !smallTitleWalkPage(useIndexedSort(q), q.Limit) ||
+		c.indexedBy(titleBrowseIndex) == "" {
+		return c.browse(ctx, q, 0)
+	}
+	db := c.metadataReader(ctx)
+	epoch, err := viewerpolicy.Read(ctx, db)
+	if err != nil || epoch <= 0 {
+		return c.browse(ctx, q, 0)
+	}
+	page, err := c.browse(ctx, q, epoch)
+	if err != nil {
+		return page, err
+	}
+	if current, err := viewerpolicy.Read(ctx, db); err == nil && current == epoch {
+		return page, nil
+	}
+	// A concurrent edit can move the ordinal of a previously cached title
+	// or change the total. Read both again with the live predicates.
+	return c.browse(ctx, q, 0)
+}
+
+func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int64) (core.Page, error) {
 	q.Filter.MovieFilter, q.Filter.EpisodeFilter = nil, nil
 	if core.TallyOnlyFacetReads(ctx) {
 		q.Filter = c.viewerPaging(ctx, q.Filter)
@@ -92,6 +119,9 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	ckey := c.browseCountKey(q.Filter)
+	if labelEpoch != 0 {
+		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
+	}
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
 	if q.ListPolicyFacts {
 		facts := c.policyFacts(c.visibilityFor(ctx)) | c.viewerPolicyFacts(ctx) | core.FactHomeRelease
@@ -101,11 +131,12 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factsVisibility)
 		bkey += "|list-display"
 	}
-	cacheable := !filterHasViewerState(q.Filter) && q.Filter.CollectionMembers == 0 && !c.hasLiveCollectionLabels(q.Filter)
+	liveLabels := c.hasLiveCollectionLabels(q.Filter)
+	cacheable := !filterHasViewerState(q.Filter) && q.Filter.CollectionMembers == 0 && (!liveLabels || labelEpoch != 0)
 	// An export page holds partial titles (ListRows) and is read once per
 	// export: it neither serves from nor fills the page cache.
 	listRows := q.ListRows != nil && q.Sort == core.SortKey
-	pageCacheable := cacheable && !listRows && len(q.SortTerms) == 0
+	pageCacheable := cacheable && !liveLabels && !listRows && len(q.SortTerms) == 0
 	// A ranking window (core.WithRankingCandidates) reads its titles
 	// partial and caches that page apart, under rkey; a full page serves it.
 	var rank *rankProjection
@@ -157,10 +188,11 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 	}
 	cfg, nowTS := c.config(), c.now().Unix()
-	where, args, err := c.browseWhereTier(q.Filter, false, browseAllTiers, cfg, nowTS)
+	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false)
 	if err != nil {
 		return core.Page{}, err
 	}
+	where := strings.Join(conditions, " AND ")
 	var total int
 	totalExact := true
 	switch {
@@ -188,7 +220,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			// listing's total still comes from the tally (tallyTotal).
 			var ok bool
 			if total, ok, err = c.tallyTotal(ctx, q.Filter, where, args); err == nil && !ok {
-				err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where, args...).Scan(&total)
+				err = store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where, args, &total)
 			}
 		} else {
 			total, err = c.countBrowse(ctx, q.Filter, ckey, where, args)
@@ -371,6 +403,10 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	}
 	var items []core.Title
 	years, byYear := yearMergeable(q, offset, limit)
+	titleHint := ""
+	if smallTitleWalkPage(q, limit) && slices.Contains(conditions, browsableTitlePredicate) {
+		titleHint = c.indexedBy(titleBrowseIndex)
+	}
 	switch {
 	case q.Sort == core.SortReleased:
 		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
@@ -379,6 +415,15 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 	case byYear:
 		keys, err := c.yearMergedKeys(ctx, pageWhere, pageArgs, q, years, offset, limit)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if items, err = c.titlesInKeyOrder(ctx, keys); err != nil {
+			return core.Page{}, err
+		}
+	case titleHint != "":
+		scope := titlePageScope{filter: ckey, viewer: q.Filter.CatalogViewerID, gen: gen, minute: minBucket}
+		keys, err := c.smallTitlePageKeys(ctx, titleHint, c.genreProbe(pageWhere, q.Filter), pageArgs, offset, limit, scope, cacheable)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -613,7 +658,7 @@ func (c *Catalog) LibraryPosters(ctx context.Context, typ core.MediaType, limit 
 	if c.rankReady.Load() && store.DialectOf(c.db) != store.Postgres {
 		q = postersByRank
 	}
-	rows, err := c.db.QueryContext(ctx, q, string(typ), limit)
+	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), q, string(typ), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +825,7 @@ func (c *Catalog) titlesInFilterChunk(ctx context.Context, f core.Filter, keys [
 	if err != nil {
 		return err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT t.key FROM catalog_titles AS t WHERE `+where, args...)
+	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT t.key FROM catalog_titles AS t WHERE `+where, args...)
 	if err != nil {
 		return err
 	}
@@ -817,6 +862,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 }
 
 func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
+	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership)
+	return strings.Join(conditions, " AND "), args, err
+}
+
+func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -881,13 +931,13 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((CAST(? AS DOUBLE PRECISION)<=0 AND ?<=0) OR (CAST(? AS DOUBLE PRECISION)>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
-				conds = append(conds, "NOT "+c.orPlaybackPin("t", "t.browsable=1"), upcoming)
+				conds = append(conds, "NOT "+c.orPlaybackPin("t", browsableTitlePredicate), upcoming)
 			} else {
 				conds = append(conds, c.orPlaybackPin("t", "(t.browsable=1 OR ("+upcoming+"))"))
 			}
 			args = append(args, nowTS, cfg.MinPopularity, cfg.MinVotes, cfg.MinPopularity, cfg.MinPopularity, cfg.MinVotes, cfg.MinVotes)
 		} else {
-			conds = append(conds, c.orPlaybackPin("t", "t.browsable=1"))
+			conds = append(conds, c.orPlaybackPin("t", browsableTitlePredicate))
 		}
 		conds = append(conds, "t.adult=0")
 		// queryTitles keeps released titles, plus explicitly enabled upcoming
@@ -953,7 +1003,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		if f.RuleVisibility != "all" {
 			policy, err := c.compileLibraryRulesModeForViewer(f.PreviewRules, f.PreviewFallback, false, f.CatalogViewerID)
 			if err != nil {
-				return "", nil, err
+				return nil, nil, err
 			}
 			clause, values := libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db)).SQLHidden()
 			if f.RuleVisibility == "shown" {
@@ -970,7 +1020,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if len(f.ExtraRules) > 0 || f.ExtraFallback != "" {
 		extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, membershipOnly, f.CatalogViewerID)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		extra = libraryBrowsePolicy(f, extra)
 		if !extra.Passive() {
@@ -982,7 +1032,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if len(f.TabRules) > 0 || f.TabFallback != "" {
 		tabPolicy, err := c.compileLibraryRulesModeForViewer(f.TabRules, f.TabFallback, membershipOnly, f.CatalogViewerID)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		tabPolicy = libraryBrowsePolicy(f, tabPolicy)
 		if !tabPolicy.Passive() {
@@ -1084,7 +1134,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	case f.Type == "":
 		conds = append(conds, "t.type IN ('movie','show')")
 	default:
-		return "", nil, fmt.Errorf("catalog: browse: unsupported type %q", f.Type)
+		return nil, nil, fmt.Errorf("catalog: browse: unsupported type %q", f.Type)
 	}
 	if f.UpdatedAfter != 0 {
 		conds = append(conds, "t.fetched_at>=?")
@@ -1493,12 +1543,12 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if f.Group != nil {
 		clause, values, err := c.compileBrowseGroup(f.Group, "t", 0, f.Type)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		conds = append(conds, "("+clause+")")
 		args = append(args, values...)
 	}
-	return strings.Join(conds, " AND "), args, nil
+	return conds, args, nil
 }
 
 func (c *Catalog) browseViewerRules(f core.Filter) ([]string, []any) {
@@ -1574,7 +1624,7 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 				SELECT COUNT(*), COUNT(CASE WHEN ` + where + ` THEN 1 END)
 				FROM candidates k JOIN catalog_titles t ON t.key=k.key`
 				bind := append(append(rangeArgs, maxLetterCandidates+1), args...)
-				err := c.db.QueryRowContext(ctx, query, bind...).Scan(&candidates, &total)
+				err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), query, bind, &candidates, &total)
 				if err != nil || candidates > maxLetterCandidates {
 					return 0, false, err
 				}
@@ -1586,7 +1636,7 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 			return 0, false, nil
 		}
 		if !ok {
-			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
+			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args, &total); err != nil {
 				return 0, false, err
 			}
 		}
@@ -1619,6 +1669,9 @@ func (c *Catalog) countBrowse(ctx context.Context, f core.Filter, ckey, where st
 		}
 		return c.readBrowseCount(ctx, f, read, where, args)
 	}
+	if store.BulkCatalogueRead(ctx) {
+		return c.bulkCountReads.Do(ctx, read, count)
+	}
 	if core.PublishedAvailability(ctx) || store.CatalogueRead(ctx) {
 		return count(ctx)
 	}
@@ -1631,7 +1684,7 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 		return 0, err
 	}
 	if !ok {
-		if err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
+		if err := store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args, &total); err != nil {
 			return 0, err
 		}
 	}
@@ -1649,7 +1702,7 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 
 // MatchTitleKeys intersects an explicit title set with indexed browse filters.
 func (c *Catalog) MatchTitleKeys(ctx context.Context, f core.Filter) (map[core.RatingKey]bool, error) {
-	return c.matchTitleKeys(ctx, c.db, f)
+	return c.matchTitleKeys(ctx, c.sqliteCatalogueReader(ctx), f)
 }
 
 func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter) (map[core.RatingKey]bool, error) {
@@ -1901,7 +1954,7 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 		return v, true, nil
 	}
 	if tallied == nil {
-		rows, err := c.metadataReader(ctx).QueryContext(ctx, q, args...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1982,7 +2035,7 @@ func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, 
 		if q.Filter.LocalOnly && q.Sort == core.SortPopularity && len(q.SecondarySorts) == 0 && store.DialectOf(c.db) != store.Postgres && !consoleHasSparseCandidates(q.Filter) {
 			hint = c.indexHint("catalog_titles_console_pop_page")
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT t.key, `+col+` FROM catalog_titles t`+hint+` WHERE `+where+` AND t.type=? ORDER BY `+order+", t.key ASC"+` LIMIT ?`, append(append([]any{}, args...), string(typ), offset+limit)...)
+		rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT t.key, `+col+` FROM catalog_titles t`+hint+` WHERE `+where+` AND t.type=? ORDER BY `+order+", t.key ASC"+` LIMIT ?`, append(append([]any{}, args...), string(typ), offset+limit)...)
 		if err != nil {
 			return nil, err
 		}
@@ -2136,7 +2189,7 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 	// deep pages cost what the first one does.
 	if q.AfterKey > 0 {
 		var rk float64
-		if err := c.db.QueryRowContext(ctx, `SELECT rk FROM catalog_rank WHERE key=?`, int64(q.AfterKey)).Scan(&rk); err != nil {
+		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT rk FROM catalog_rank WHERE key=?`, []any{int64(q.AfterKey)}, &rk); err != nil {
 			return "", "", false
 		}
 		op := ">"
@@ -2175,7 +2228,7 @@ func (c *Catalog) rankMergedKeys(ctx context.Context, where string, args []any, 
 			return nil, false, nil
 		}
 		desc = dir == "DESC"
-		rows, err := c.db.QueryContext(ctx, sqlQ, append(append([]any{}, args...), offset+limit, 0)...)
+		rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), sqlQ, append(append([]any{}, args...), offset+limit, 0)...)
 		if err != nil {
 			return nil, true, err
 		}

@@ -78,6 +78,10 @@ var tierTouchSources = []touchSource{
 	{table: "state_playlist_items", column: "rating_key", tierA: true},
 	{table: "state_playlists", column: "smart_uri", form: touchScan},
 	{table: "collections_members", column: "key", tierA: true},
+	// Titles the owner asked to keep ready, and the titles their chosen
+	// releases are bound to (an episode of a kept show).
+	{table: "keep_titles", column: "title_key", tierA: true},
+	{table: "keep_bindings", column: "title_key", tierA: true},
 	{table: "arr_titles", column: "key", tierA: true},
 	{table: "local_files", column: "title_key", tierA: true, where: "match_state='matched'"},
 	// Imported folder overrides store a bare TMDB id.
@@ -197,6 +201,9 @@ var tierUntouchedTables = []string{
 	"clusterplayback_unpublished",
 	"plexwatch_pms_export_clock",
 	"transcode_decode_caps", // Device capabilities hold no title references.
+	// Jobs reference a permanent keep_bindings row, already a touch
+	// source. Other keep metadata carries no title keys.
+	"keep_reasons", "keep_holds", "keep_routes", "keep_account_reads", "keep_jobs",
 	// Per-viewer Home generations hold no title references.
 	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
 	// Per-viewer counters track changes to watchlist_items, which holds the title keys.
@@ -234,7 +241,9 @@ var tierUntouchedTables = []string{
 	// Admins roles name people and permissions, never titles.
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.
-	"resolver_viewer_choices", "resolver_bad_release_cleanup",
+	"resolver_viewer_choices",
+	// Release switch jobs are transient. Title block jobs cascade from their block.
+	"resolver_bad_release_cleanup", "resolver_title_block_switches",
 	// Health generations fence verdicts for release and content IDs.
 	"resolver_verification_generation",
 	// Preferred pins upkeep results are keyed by torrent hash, not title,
@@ -248,7 +257,7 @@ var tierUntouchedTables = []string{
 	"markers_cache", "markers_plugin_cache", "markers_breaks_", "ratings_cache", "ratings_settings",
 	"plexmeta_titles", "plexguid_", "resolver_availability", "resolver_hardsub", "resolver_reputation",
 	"resolver_chapter_files", "resolver_release_titles", "resolver_seadex", "resolver_source_wait", "resolver_seadex_keys", "resolver_subtitle_checks", "resolver_verified", "collections_air_dates", "collections_external",
-	"collections_names", "collections_meta", "release_observations", "release_probes", "vault_tracks", "availability_",
+	"collections_names", "collections_meta", "release_observations", "release_probes", "release_indexes", "vault_tracks", "availability_",
 	"cachefill_shared", "plex_ultrablur", "plex_shelf_generations", "onair_", "xtream_vod", "xtream_vod_refresh", "experience_row_",
 	"mediabrowser_personal_home", "segcache_", "debrid_", "newznab_", "cardigann_",
 	// DVR rules, jobs and recordings name channels and guide programmes,

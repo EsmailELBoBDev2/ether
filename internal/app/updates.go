@@ -166,13 +166,53 @@ func (a *App) initUpdates() {
 }
 
 // activeSessionCount is everything an update or maintenance restart would
-// interrupt under the shared liveness rule: actively playing local streams
-// (excluding paused, starting/abandoned, idle, prepared-only, and stopped).
+// interrupt under the shared liveness rule: actively playing local streams,
+// active brokered playback sessions, and active remote transcode worker
+// sessions (excluding paused, starting/abandoned, idle, prepared-only, and
+// stopped).
 func (a *App) activeSessionCount() int {
 	if a == nil {
 		return 0
 	}
-	return len((ownerPlayback{Playback: a.playback, app: a}).activeLocalSessions())
+	local := (ownerPlayback{Playback: a.playback, app: a}).activeLocalSessions()
+	seen := make(map[string]struct{}, len(local))
+	count := 0
+	add := func(id string) {
+		if id != "" {
+			if _, dup := seen[id]; dup {
+				return
+			}
+			seen[id] = struct{}{}
+		}
+		count++
+	}
+	for _, s := range local {
+		if s == nil {
+			continue
+		}
+		add(s.ID)
+	}
+	if a.brokerPlayback != nil {
+		for _, s := range a.brokerPlayback.Sessions() {
+			if s == nil || !core.SessionActiveStream(s) || liveProgrammeSource(s) {
+				continue
+			}
+			add(s.ID)
+		}
+	}
+	if a.deployment != nil && a.deployment.encoder != nil {
+		for _, enc := range a.deployment.encoder.ActiveMediaSessions() {
+			if enc == nil {
+				continue
+			}
+			id := enc.ID
+			if enc.ActivitySourceID != "" {
+				id = enc.ActivitySourceID
+			}
+			add(id)
+		}
+	}
+	return count
 }
 
 // runUpdates drives the manager for the lifetime of Run; an installed

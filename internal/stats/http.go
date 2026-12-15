@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/usenet"
 )
@@ -86,6 +87,7 @@ func (s *Service) Handler() http.Handler {
 		if params.Get("include") == "year-range" {
 			span, err := s.historyRange(r.Context())
 			if err != nil {
+				s.opts.Logger.WarnContext(r.Context(), "read history year range", "err", err)
 				fail(w, 500, "History unavailable")
 				return
 			}
@@ -96,8 +98,12 @@ func (s *Service) Handler() http.Handler {
 		withTotals := params.Get("include") == "totals"
 		page, err := s.readHistory(r.Context(), since, until, user, params.Get("q"), withTotals)
 		if err != nil {
+			s.opts.Logger.WarnContext(r.Context(), "read playback history", "err", err)
 			fail(w, 500, "History unavailable")
 			return
+		}
+		for i := range page.Rows {
+			page.Rows[i].PluginItem = core.RatingKey(page.Rows[i].Key).IsPluginKey()
 		}
 		if withTotals {
 			reply(w, 200, page)

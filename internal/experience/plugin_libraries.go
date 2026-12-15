@@ -421,7 +421,20 @@ func (s *Service) PublishedViews(ctx context.Context) ([]frontend.View, error) {
 }
 
 func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.View, error) {
-	libs, err := s.d.PluginLibraries.Libraries(ctx)
+	if v == nil || frontend.RequestMemoFrom(ctx) == nil || !reqmemo.Active(ctx) {
+		return s.loadStoredViews(ctx, v)
+	}
+	views, err := reqmemo.Do(ctx, "experience:stored-views:"+strconv.FormatInt(v.ID, 10), func() ([]frontend.View, error) {
+		return s.loadStoredViews(ctx, v)
+	})
+	// Search narrows this slice in place. Keep the request snapshot intact.
+	return slices.Clone(views), err
+}
+
+func (s *Service) loadStoredViews(ctx context.Context, v *core.User) ([]frontend.View, error) {
+	libs, err := reqmemo.Do(ctx, "experience:pluginlibs", func() ([]core.Library, error) {
+		return s.d.PluginLibraries.Libraries(ctx)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1239,6 +1252,8 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		}
 		return rev, nil
 	}
+	var lastPage core.Page
+	var havePage bool
 	for range 3 {
 		revisionScope, err := revision()
 		if err != nil {
@@ -1264,11 +1279,15 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		if err != nil {
 			return core.Page{}, err
 		}
+		lastPage, havePage = page, true
+		if revisionScope == "" {
+			return page, nil
+		}
 		current, err := revision()
 		if err != nil {
 			return core.Page{}, err
 		}
-		if revisionScope != "" && current == revisionScope {
+		if current == revisionScope {
 			s.pluginCursors.put(prefix, older.offset, older.cursor)
 			s.pluginCursors.put(prefix, latest.offset, latest.cursor)
 			return page, nil
@@ -1276,6 +1295,12 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		if err := ctx.Err(); err != nil {
 			return core.Page{}, err
 		}
+	}
+	if havePage {
+		// Under sustained catalogue writes (such as a large background sync),
+		// serve the latest freshly read page without caching unstable cursor
+		// checkpoints rather than returning a 500 to a paging client.
+		return lastPage, nil
 	}
 	return core.Page{}, fmt.Errorf("plugin catalogue changed while paging")
 }

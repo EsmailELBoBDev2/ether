@@ -381,6 +381,16 @@ func (r *KindResolver) folderFileRefs(ctx context.Context, rels []core.Release) 
 	return refs
 }
 
+func (r *KindResolver) indexerMediaReleases(rels []core.Release) []core.Release {
+	kept := rels[:0:0]
+	for _, rel := range rels {
+		if !r.resolver.ExecutableRelease(rel) {
+			kept = append(kept, rel)
+		}
+	}
+	return kept
+}
+
 func (r *KindResolver) scoreIndexerReleases(ctx context.Context, query, profile string, rels []core.Release) ([]core.SourceCandidate, error) {
 	if len(rels) == 0 {
 		return []core.SourceCandidate{}, nil
@@ -603,6 +613,9 @@ func (r *KindResolver) startStreamingIndexerSearch(ctx context.Context, pluginID
 			}
 			added := 0
 			for _, rel := range batch {
+				if r.resolver.ExecutableRelease(rel) {
+					continue
+				}
 				key := streamReleaseDedupeKey(rel)
 				if _, dup := sess.seenKeys[key]; dup {
 					continue

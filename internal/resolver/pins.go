@@ -210,6 +210,9 @@ func (s *Service) PinWithFallback(ctx context.Context, key core.RatingKey, title
 	if rel.ID == "" {
 		return Pin{}, fmt.Errorf("resolver: empty release id")
 	}
+	if s.ExecutableRelease(rel) {
+		return Pin{}, core.ErrNotMediaFile
+	}
 	s.con.pinActions.Lock()
 	defer s.con.pinActions.Unlock()
 	block, err := s.unblock(ctx, rel.ID, s.releaseContentKeys(rel), key)
@@ -631,6 +634,8 @@ func autoVersion(prefer string) bool {
 // rememberedChoiceRejectReason checks a viewer's saved version before ranking.
 func (s *Service) rememberedChoiceRejectReason(rel core.Release, sreq core.SearchRequest, exclude map[string]bool) string {
 	switch {
+	case s.ExecutableRelease(rel):
+		return core.ReasonNotMediaFile
 	case rel.Password && rel.Protocol == core.ProtocolTorrent:
 		return "passworded"
 	case exclude[rel.ID]:

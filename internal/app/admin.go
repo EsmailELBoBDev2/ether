@@ -52,8 +52,17 @@ func (a *App) buildAdmin() http.Handler {
 	a.wireIdentityQuickConnect(quick)
 	a.wireIdentityInvite(invites)
 	deps := admin.Deps{
+		DiskUsage: func(path string) (int64, int64, error) {
+			if a.cache != nil && path == a.cache.Directory() {
+				if usage := a.cache.NASDiskUsage(); usage != nil {
+					return usage()
+				}
+			}
+			return admin.DiskUsage(path)
+		},
 		SignInPlugins:    a.signInPluginChoices,
 		SQLiteHealth:     a.sqliteHealth,
+		ReadyCheck:       a.readyCheck,
 		EventBus:         a.eventBus,
 		AuditLog:         a.auditLog(),
 		Problems:         a.problemsHandler(),
@@ -134,8 +143,9 @@ func (a *App) buildAdmin() http.Handler {
 			}
 			return a.users.Authenticate(ctx, token)
 		},
-		Sessions:          a.users,
-		TestProviderSpeed: a.testProviderSpeed,
+		ResolveHistoryOwnerToken: a.users.ReadOwner,
+		Sessions:                 a.users,
+		TestProviderSpeed:        a.testProviderSpeed,
 		TestUsenet: func(ctx context.Context, p config.UsenetProvider) error {
 			if a.fetcher != nil {
 				return a.fetcher.TestProvider(ctx, p)
@@ -144,9 +154,15 @@ func (a *App) buildAdmin() http.Handler {
 		},
 		TestIndexer: func(ctx context.Context, ix config.Indexer) error {
 			if ix.IsStremio() {
+				if a.addons == nil {
+					return core.ErrNotAvailable
+				}
 				return a.addons.Test(ctx, ix)
 			}
 			if ix.IsBuiltin() {
+				if a.sites == nil {
+					return core.ErrNotAvailable
+				}
 				if res := a.sites.Test(ctx, ix, false); !res.OK {
 					return errors.New(res.Error)
 				}
@@ -166,9 +182,15 @@ func (a *App) buildAdmin() http.Handler {
 		},
 		TestIndexerDetailed: func(ctx context.Context, ix config.Indexer) (admin.IndexerTestReport, error) {
 			if ix.IsStremio() {
+				if a.addons == nil {
+					return admin.IndexerTestReport{}, core.ErrNotAvailable
+				}
 				return admin.IndexerTestReport{}, a.addons.Test(ctx, ix)
 			}
 			if ix.IsBuiltin() {
+				if a.sites == nil {
+					return admin.IndexerTestReport{}, core.ErrNotAvailable
+				}
 				if res := a.sites.Test(ctx, ix, false); !res.OK {
 					return admin.IndexerTestReport{}, errors.New(res.Error)
 				}
@@ -210,6 +232,9 @@ func (a *App) buildAdmin() http.Handler {
 			})
 		},
 		TestDebrid: func(ctx context.Context, p config.DebridProvider) error {
+			if a.debrid == nil {
+				return core.ErrNotAvailable
+			}
 			return a.debrid.Test(ctx, p)
 		},
 		TestTMDB: func(ctx context.Context, key string) error {
@@ -248,8 +273,16 @@ func (a *App) buildAdmin() http.Handler {
 		},
 		CacheStatus:          a.cacheStatus,
 		CacheRestartRequired: a.cacheRestartRequired,
-		ProvidersStatus:      func(context.Context) any { return a.fetcher.Stats() },
+		ProvidersStatus: func(context.Context) any {
+			if a.fetcher == nil {
+				return nil
+			}
+			return a.fetcher.Stats()
+		},
 		IndexersStatus: func(ctx context.Context) any {
+			if a.indexers == nil {
+				return nil
+			}
 			r, err := a.indexers.Remaining(ctx)
 			if err != nil {
 				return map[string]string{"error": err.Error()}
@@ -271,13 +304,8 @@ func (a *App) buildAdmin() http.Handler {
 		},
 		CheckPlexRemote: func(ctx context.Context) (any, error) { return a.checkRemoteAccess(ctx) },
 		RemoteStatus:    func(ctx context.Context) any { return a.remoteStatus(ctx) },
-		SystemLoad:      func(context.Context) any { return a.load.Snapshot() },
-		RetestHardware: func() {
-			a.transcoder.RetestHardware()
-			if a.deployment != nil && a.deployment.encoder != nil {
-				a.deployment.encoder.RetestHardware()
-			}
-		},
+		SystemLoad:      a.systemLoadStatus,
+		RetestHardware:  a.retestHardware,
 		HWAccelStatus: func(context.Context) any {
 			if a.transcoder == nil {
 				return map[string]string{"error": "ffmpeg not found"}
@@ -323,12 +351,27 @@ func (a *App) buildAdmin() http.Handler {
 		RunMaintenance:        a.requestMaintenance,
 		DatabaseCompact:       a.startCompaction,
 		ExtraStatus: map[string]admin.StatusFunc{
-			"catalog-jobs":  a.catalog.JobsStatus,
-			"stream":        func(context.Context) any { return a.engine.Stats() },
-			"widget":        a.widgetStatus,
-			"prefetch":      func(context.Context) any { return a.prefetch.Stats() },
-			"debrid":        a.debridStatus,
-			"sources":       func(context.Context) any { return map[string]any{"startup": a.resolver.SourceStartups()} },
+			"catalog-jobs": a.catalog.JobsStatus,
+			"stream": func(context.Context) any {
+				if a.engine == nil {
+					return nil
+				}
+				return a.engine.Stats()
+			},
+			"widget": a.widgetStatus,
+			"prefetch": func(context.Context) any {
+				if a.prefetch == nil {
+					return nil
+				}
+				return a.prefetch.Stats()
+			},
+			"debrid": a.debridStatus,
+			"sources": func(context.Context) any {
+				if a.resolver == nil {
+					return nil
+				}
+				return map[string]any{"startup": a.resolver.SourceStartups()}
+			},
 			"database":      a.databaseStatus,
 			"upload-budget": a.uploadBudgetStatus,
 			"updates":       a.updateStatus,
@@ -336,7 +379,12 @@ func (a *App) buildAdmin() http.Handler {
 			"clients":       a.clientsStatus,
 			"artwork":       a.artworkStatus,
 		},
-		ResolverTraces:  func(context.Context) (any, error) { return a.resolver.Traces(), nil },
+		ResolverTraces: func(context.Context) (any, error) {
+			if a.resolver == nil {
+				return nil, nil
+			}
+			return a.resolver.Traces(), nil
+		},
 		Users:           a.users,
 		ViewerDirectory: a.viewerDirectory,
 		Personalization: a.personalize,
@@ -486,11 +534,11 @@ func (a *App) buildAdmin() http.Handler {
 	a.startCatalogStatus()
 	// A preview can wait for a fresh personalization model. Reserve the
 	// client catalogue slots for interactive pages even while previews run.
-	console := catalogueDeadline("console", sourceOwnerContext(h), semaphore.NewWeighted(1))
+	console := catalogueDeadline("console", sourceOwnerContext(h), semaphore.NewWeighted(1), nil, nil, nil)
 	if a.proxyAuth != nil {
 		return console
 	}
-	return lanOnly(console, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, h.RemoteSetupAccess)
+	return lanOnly(a.log, a.lanRefusalLimiter(), console, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, h.RemoteSetupAccess)
 }
 
 func (a *App) plexWatchAPI() admin.PlexWatch {
@@ -700,14 +748,54 @@ func (a *App) artworkStatus(context.Context) any {
 	return status
 }
 
+func (a *App) readyCheck(context.Context) (bool, string) {
+	if a.nodeDraining() {
+		return false, "draining"
+	}
+	if a.dbAvail != nil && a.dbAvail.Down() {
+		return false, "database_unavailable"
+	}
+	if p := a.deployment; p != nil && !p.settings.Roles.FullServer() && !p.ready.Load() {
+		if loss := p.readinessLoss.Load(); loss != nil && loss.reason != "" {
+			return false, string(loss.reason)
+		}
+		return false, "not_ready"
+	}
+	return true, ""
+}
+
+func (a *App) systemLoadStatus(context.Context) any {
+	if a.load == nil {
+		return nil
+	}
+	return a.load.Snapshot()
+}
+
+func (a *App) retestHardware() {
+	if a.transcoder != nil {
+		a.transcoder.RetestHardware()
+	}
+	if a.deployment != nil && a.deployment.encoder != nil {
+		a.deployment.encoder.RetestHardware()
+	}
+}
+
 func (a *App) debridStatus(context.Context) any {
+	if a.debrid == nil {
+		return nil
+	}
 	st := a.debrid.Status()
-	es := a.media.Stats()
-	st.Engine = &es
+	if a.media != nil {
+		es := a.media.Stats()
+		st.Engine = &es
+	}
 	return st
 }
 
 func (a *App) cacheStatus(context.Context) any {
+	if a.cache == nil {
+		return nil
+	}
 	used, budget := a.cache.Usage()
 	return map[string]any{"used": used, "budget": budget, "mode": a.cfg.Read().Cache.Mode}
 }

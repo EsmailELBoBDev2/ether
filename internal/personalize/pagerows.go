@@ -225,9 +225,13 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 		// placeholder shows, not by its source kind ("Collection Movies").
 		sourceTitle = base.title
 	}
+	nameLibrary := library
+	if nameLibrary == "" {
+		nameLibrary = r.libraryName
+	}
 	title := sourceTitle
 	if r.Name != "" {
-		title = core.FillRowLibraryName(r.Name, library)
+		title = core.FillRowLibraryName(r.Name, nameLibrary)
 	} else if library != "" {
 		title = sourceTitle + " " + library
 	}

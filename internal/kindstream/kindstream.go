@@ -943,7 +943,11 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, digests expec
 		}
 		hr.mime = resolvedMIME
 		key := downloadCacheKey(src.URL, deps.ItemIndex)
-		return applyDigests(ctx, hr, digests, src.MaxBytes, key, deps)
+		bs, err := applyDigests(ctx, hr, digests, src.MaxBytes, key, deps)
+		if err != nil || bs != hr {
+			return bs, err
+		}
+		return startRangeAudio(ctx, hr, src), nil
 	}
 
 	var noRange *noRangeSupportError
@@ -2019,9 +2023,18 @@ type byteSourceMediaAdapter struct {
 
 func (a *byteSourceMediaAdapter) ReleaseID() string { return a.releaseID }
 
+func (a *byteSourceMediaAdapter) VerifiedPluginAudio() *core.MediaInfo {
+	return VerifiedPluginAudio(a.ByteSource)
+}
+
 func (a *byteSourceMediaAdapter) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
 	if cr, ok := a.ByteSource.(core.ContextReaderAt); ok {
 		return cr.ReadAtContext(ctx, p, off)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 	}
 	return a.ByteSource.ReadAt(p, off)
 }

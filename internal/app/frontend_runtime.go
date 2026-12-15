@@ -448,7 +448,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 				return a.mountVelaPreparedDownloads(ctx, preparedDownloads, hostConfig, now)
 			}
 		}
-		return frontend.Host{NewPreparedDownloads: newPreparedDownloads, ViewerReports: frontendViewerReports{viewerReports{a}}, AwaitingDigitalRelease: a.awaitingDigitalRelease, AwaitingDigitalReleases: a.availability.AwaitingDigitalReleases, ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, TitleDetails: surfaceTitleDetails{app: a}, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSourcesForKind(r.broker.Playback(), a.kindSourceFunc(), a.isKindPlaybackKey), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state, broker: r.broker}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
+		return frontend.Host{NewPreparedDownloads: newPreparedDownloads, ViewerReports: frontendViewerReports{viewerReports{a}}, AwaitingDigitalRelease: a.awaitingDigitalRelease, AwaitingDigitalReleases: a.availability.AwaitingDigitalReleases, ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, TitleDetails: surfaceTitleDetails{app: a}, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSourcesForKind(r.broker.Playback(), a.kindSourceFunc(), a.isKindPlaybackKey), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state, broker: r.broker}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, LibraryScanner: a, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
 			if v == nil || a.catalog == nil || a.cfg == nil {
 				return ""
 			}
@@ -505,6 +505,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control.listeners.log = a.log.With("component", "frontend-listeners")
 	r.control.listeners.perf = a.perf
 	r.control.listeners.catalogueAdmission = a.catalogueAdmission
+	r.control.listeners.sqliteBulkAdmission = a.sqliteBulkAdmission
+	r.control.listeners.sqliteBulkRender = a.sqliteBulkRender
+	r.control.listeners.sqliteReadGate = a.sqliteReadGate
 	r.control.listeners.trustedProxies = a.trustedProxyPrefixes
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)
 	r.control.listeners.discoveryEndpoint = r.discoveryEndpoint
@@ -541,18 +544,22 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 		r.publishLibrarySections()
 	}
-	if a.deployment != nil && a.deployment.playback != nil {
-		// Resolve the current protocol mounts through the original public dispatcher.
-		if receiver, ok := a.deployment.playback.(interface{ BindMediaBrowserDelivery(http.Handler) error }); ok {
-			if err := receiver.BindMediaBrowserDelivery(r.plexHandler()); err != nil {
-				return nil, err
+	if a.deployment != nil {
+		handler := r.plexHandler()
+		a.deployment.setDeliveryHandlers(handler, handler)
+		if pb := a.deployment.getPlayback(); pb != nil {
+			// Resolve the current protocol mounts through the original public dispatcher.
+			if receiver, ok := pb.(interface{ BindMediaBrowserDelivery(http.Handler) error }); ok {
+				if err := receiver.BindMediaBrowserDelivery(handler); err != nil {
+					return nil, err
+				}
 			}
-		}
-		if receiver, ok := a.deployment.playback.(interface{ BindPlexDelivery(http.Handler) error }); ok {
-			// Replay the entire public protocol handler, including current auth/grant
-			// middleware and dynamic mount. Never bind a bare representation callback.
-			if err := receiver.BindPlexDelivery(r.plexHandler()); err != nil {
-				return nil, err
+			if receiver, ok := pb.(interface{ BindPlexDelivery(http.Handler) error }); ok {
+				// Replay the entire public protocol handler, including current auth/grant
+				// middleware and dynamic mount. Never bind a bare representation callback.
+				if err := receiver.BindPlexDelivery(handler); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -631,7 +638,7 @@ func (r *frontendRuntime) plexHandler() http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		r.control.listeners.observe("plex", "", inst.Handler()).ServeHTTP(w, req)
+		r.control.listeners.observe("plex", "", inst.Handler(), nil).ServeHTTP(w, req)
 	})
 }
 
@@ -946,7 +953,7 @@ func (a *App) frontendCacheDir(id frontend.Protocol) string {
 	if a == nil || a.opts.DataDir == "" {
 		return ""
 	}
-	return filepath.Join(a.opts.DataDir, "cache", "frontends", string(id))
+	return filepath.Join(a.localCacheRoot(), "frontends", string(id))
 }
 
 // frontendClientsDir is the persistent directory for third-party client

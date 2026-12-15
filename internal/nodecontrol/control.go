@@ -6,19 +6,76 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 const Topic = "nodecontrol.changed"
 const Freshness = 30 * time.Second
 
 type Patch struct {
-	Weight   *int  `json:"weight,omitempty"`
-	Draining *bool `json:"draining,omitempty"`
+	Weight                 *int              `json:"weight,omitempty"`
+	Draining               *bool             `json:"draining,omitempty"`
+	AcceptRemoteTranscodes *bool             `json:"acceptRemoteTranscodes,omitempty"`
+	Name                   *string           `json:"name,omitempty"`
+	StepDown               *bool             `json:"stepDown,omitempty"`
+	Roles                  *config.NodeRoles `json:"roles,omitempty"`
+	TriggerUpdate          *bool             `json:"triggerUpdate,omitempty"`
 }
+
+func (p Patch) empty() bool {
+	return p.Weight == nil &&
+		p.Draining == nil &&
+		p.AcceptRemoteTranscodes == nil &&
+		p.Name == nil &&
+		p.StepDown == nil &&
+		p.Roles == nil &&
+		p.TriggerUpdate == nil
+}
+
+// ValidNodeName reports whether raw is a valid node display name: valid UTF-8,
+// trimmed non-empty, at most 64 characters, and free of control characters.
+func ValidNodeName(raw string) bool {
+	if !utf8.ValidString(raw) {
+		return false
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	return trimmed != "" && utf8.RuneCountInString(trimmed) <= 64
+}
+
+func (p Patch) validate() error {
+	if p.empty() {
+		return ErrInvalid
+	}
+	if p.Weight != nil && (*p.Weight < 1 || *p.Weight > 100) {
+		return ErrInvalid
+	}
+	if p.Name != nil && !ValidNodeName(*p.Name) {
+		return ErrInvalid
+	}
+	if p.StepDown != nil && !*p.StepDown {
+		return ErrInvalid
+	}
+	if p.TriggerUpdate != nil && !*p.TriggerUpdate {
+		return ErrInvalid
+	}
+	if p.Roles != nil && p.Roles.Validate() != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
 type Request struct {
 	RequestID       string `json:"requestId"`
 	Boot            string `json:"boot"`
@@ -32,8 +89,16 @@ type Capability struct {
 	Reason    string `json:"reason"`
 }
 type Observed struct {
-	Weight   int  `json:"weight"`
-	Draining bool `json:"draining"`
+	Weight                 int              `json:"weight"`
+	Draining               bool             `json:"draining"`
+	AcceptRemoteTranscodes bool             `json:"acceptRemoteTranscodes,omitempty"`
+	HardwareEncoderWorking bool             `json:"hardwareEncoderWorking,omitempty"`
+	Name                   string           `json:"name,omitempty"`
+	Roles                  config.NodeRoles `json:"roles,omitempty"`
+	DrainingReason         string           `json:"drainingReason,omitempty"`
+	RoleRestartPending     bool             `json:"roleRestartPending,omitempty"`
+	SelfUpdateSupported    bool             `json:"selfUpdateSupported,omitempty"`
+	UpdateState            string           `json:"updateState,omitempty"`
 }
 type Control struct {
 	NodeID           string       `json:"nodeId"`
@@ -79,7 +144,7 @@ func (s *Service) Get(ctx context.Context, node, boot string) (Control, error) {
 	return d.Control, err
 }
 func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, error) {
-	if node == "" || len(node) > 128 || r.Boot == "" || len(r.Boot) > 128 || r.RequestID == "" || len(r.RequestID) > 128 || r.ExpectedVersion < 0 || (r.Patch.Weight == nil && r.Patch.Draining == nil) || (r.Patch.Weight != nil && (*r.Patch.Weight < 1 || *r.Patch.Weight > 100)) {
+	if node == "" || len(node) > 128 || r.Boot == "" || len(r.Boot) > 128 || r.RequestID == "" || len(r.RequestID) > 128 || r.ExpectedVersion < 0 || r.Patch.validate() != nil {
 		return Control{}, ErrInvalid
 	}
 	payload, _ := json.Marshal(r)
@@ -100,7 +165,15 @@ func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, 
 	if d.State == "pending" || d.RequestedVersion != r.ExpectedVersion || time.Since(d.UpdatedAt) > Freshness || time.Until(d.UpdatedAt) > 5*time.Second {
 		return Control{}, clusterconfig.ErrNodeControlConflict
 	}
-	for key, present := range map[string]bool{"weight": r.Patch.Weight != nil, "draining": r.Patch.Draining != nil} {
+	for key, present := range map[string]bool{
+		"weight":                 r.Patch.Weight != nil,
+		"draining":               r.Patch.Draining != nil,
+		"acceptRemoteTranscodes": r.Patch.AcceptRemoteTranscodes != nil,
+		"name":                   r.Patch.Name != nil,
+		"stepDown":               r.Patch.StepDown != nil,
+		"roles":                  r.Patch.Roles != nil,
+		"triggerUpdate":          r.Patch.TriggerUpdate != nil,
+	} {
 		if !present {
 			continue
 		}

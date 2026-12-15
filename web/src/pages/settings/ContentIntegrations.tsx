@@ -208,9 +208,16 @@ function ServiceFields({
       null,
       values[String(field.key)],
     );
-    return def
-      ? [{ ...def, environmentLock: source.service.locks?.[String(field.key)] } as FieldDef]
-      : [];
+    if (!def) return [];
+    const lockedDef: FieldDef = {
+      ...def,
+      environmentLock: source.service.locks?.[String(field.key)],
+    };
+    return [
+      lockedDef.kind === "text" || lockedDef.kind === "secret"
+        ? { ...lockedDef, wide: false }
+        : lockedDef,
+    ];
   });
   if (!fields.length) return null;
   return (
@@ -385,6 +392,7 @@ export function ContentIntegrationPanel({
     <IntegrationTab
       id={source.id}
       name={source.name}
+      description={source.service.description}
       logo={<SourceIcon source={source} size={40} />}
       enabled={source.enabled}
       statusLabel={statusLabel(source)}
@@ -412,11 +420,6 @@ export function ContentIntegrationPanel({
         ) : undefined
       }
     >
-      {source.service.description && (
-        <SettingsSection title={undefined} description={source.service.description}>
-          {null}
-        </SettingsSection>
-      )}
       {source.service.role === "catalog" && (
         <SettingsSection
           title={t("Catalogue")}

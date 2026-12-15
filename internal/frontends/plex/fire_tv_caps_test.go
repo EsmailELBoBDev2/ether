@@ -29,6 +29,42 @@ func TestFireTVAutoSourceBudgetDoesNotCapDelivery(t *testing.T) {
 	}
 }
 
+func TestFireTVCubeOriginalQualityAddsNoDeliveryCap(t *testing.T) {
+	cfg := config.Defaults(t.TempDir())
+	f := newFixture(func(d *testServerDeps) {
+		setDepsConfig(d, func() config.Config { return cfg })
+	})
+	defer f.srv.Close()
+	for _, tc := range []struct {
+		endpoint   string
+		directPlay string
+	}{
+		{"decision", "1"},
+		{"start.m3u8", "0"},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			pr := &Request{User: &ownerUser, ClientID: "fire-cube", Product: "Plex for Amazon FireTV", Platform: "Android", Model: "AFTR", Remote: true,
+				ProfileExtra: "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=h264,hevc&audioCodec=eac3)" +
+					"+add-limitation(scope=videoTranscodeTarget&scopeName=h264,hevc&type=upperBound&name=video.width&value=3840)" +
+					"+add-limitation(scope=videoTranscodeTarget&scopeName=h264,hevc&type=upperBound&name=video.height&value=2160)",
+			}
+			path := "/video/:/transcode/universal/" + tc.endpoint + "?path=/library/metadata/" + fightClub.Key.String() +
+				"&protocol=hls&videoQuality=100&videoResolution=&directStream=1&directStreamAudio=1&directPlay=" + tc.directPlay
+			r := httptest.NewRequest("GET", path, nil)
+			p, err := f.srv.parsePlayRequest(r.WithContext(withRequest(r.Context(), pr)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.caps.MaxHeight != 2160 || p.caps.MaxBitrateKbps != 0 || p.opts.MaxHeight != 0 || p.opts.MaxBitrateKbps != 0 {
+				t.Fatalf("Original quality set a delivery limit: caps=%+v options=%+v", p.caps, p.opts)
+			}
+			if p.opts.DirectPlay != (tc.directPlay == "1") || !p.opts.DirectStream {
+				t.Fatalf("loader flags changed during parsing: %+v", p.opts)
+			}
+		})
+	}
+}
+
 func TestFireTV4KMaxModelDoesNotUsePhoneHeight(t *testing.T) {
 	quality := config.Quality{Default: "4K", Profiles: []core.QualityProfile{{Name: "4K", MaxHeight: 2160, AllowHDR: true, AllowDolbyVision: true}}}
 	for _, model := range []string{"AFTKA", "AFTKRT", "AFTKM", "AFTMA08C15", "AFTR", "AFTGAZL"} {

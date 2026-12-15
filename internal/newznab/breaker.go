@@ -269,12 +269,15 @@ func callerLeft(ctx context.Context) bool {
 }
 
 func backgroundSearch(ctx context.Context) bool {
-	return core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) ||
+	if core.KeepPlay(ctx) {
+		return false
+	}
+	return core.KeptBackground(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) ||
 		core.IndexerPurpose(ctx) == core.IndexerPurposeFeed
 }
 
 func (c *Client) searchBreaker(ctx context.Context) *breaker {
-	if backgroundSearch(ctx) {
+	if backgroundFlight(ctx) {
 		return &c.backgroundBR
 	}
 	return &c.br
@@ -435,7 +438,7 @@ func (c *Client) noteCapsTimeout(ctx context.Context, br *breaker, err error, st
 // every caller until a known time is a gap (searchGapError).
 func (c *Client) searchPaused(ctx context.Context) error {
 	now := c.now()
-	if c.br.blocked(now) || (backgroundSearch(ctx) && c.backgroundBR.blocked(now)) {
+	if c.br.blocked(now) || (backgroundFlight(ctx) && c.backgroundBR.blocked(now)) {
 		err := fmt.Errorf("indexer %q: %w", c.Name(), ErrIndexerPaused)
 		if at := c.br.pausedUntil(now); at > 0 {
 			return &searchGapError{until: time.Unix(at, 0), err: err}
@@ -443,4 +446,15 @@ func (c *Client) searchPaused(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// backgroundFlight selects the background breaker and host admission.
+func backgroundFlight(ctx context.Context) bool {
+	return backgroundSearch(ctx) || keepFlight(ctx)
+}
+
+// Keep flights stay separate across every departure. Admission for one
+// request says nothing about a later fallback's turn at the pacer.
+func keepFlight(ctx context.Context) bool {
+	return core.KeepWork(ctx)
 }

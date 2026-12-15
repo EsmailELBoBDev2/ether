@@ -356,8 +356,6 @@ type Manager struct {
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
-	prerollFailures *lru.Cache[flightKey, prerollFailure]
-
 	abandonedPrepares map[*flight]flightKey
 	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
 
@@ -428,6 +426,7 @@ type flightKey struct {
 	unattended        bool
 	noVideoTranscode  bool
 	clientCopyOnly    bool
+	fullKindProbe     bool
 	copyMaxHeight     int
 	copyMaxKbps       int
 }
@@ -513,7 +512,20 @@ func (m *Manager) attemptAllowed(attempt int) bool {
 
 // cacheTitle is the display title stored with cache metadata.
 func cacheTitle(t core.Title) string {
-	if t.Type == core.TypeEpisode {
+	if part, ok := t.AudiobookPart(); ok {
+		label := t.Title
+		if part.Number > 0 {
+			label = fmt.Sprintf("Part %d", part.Number)
+		}
+		var chunks []string
+		for _, value := range []string{part.Author, part.Book, label} {
+			if value != "" {
+				chunks = append(chunks, value)
+			}
+		}
+		return strings.Join(chunks, " · ")
+	}
+	if t.HasEpisodeNumbering() {
 		return fmt.Sprintf("%s · S%02dE%02d · %s", t.ShowTitle, t.Season, t.Episode, t.Title)
 	}
 	return t.Title
@@ -1138,6 +1150,7 @@ func (m *Manager) PrepareVersionSwitch(ctx context.Context, wait time.Duration, 
 
 func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (prepared *core.PlaySession, retired core.SourceRetirement, prepareErr error) {
 	prepareStarted := time.Now()
+	preroll := core.PrerollPreparation(ctx)
 	if user == nil {
 		return nil, nil, core.ErrUnauthorized
 	}
@@ -1147,7 +1160,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			storedTitle = title
 			if title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) && !m.arrLibraryDownloaded(ctx, key) {
 				err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
-				if !deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
+				if !preroll && (!deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)) {
 					m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
 				}
 				return nil, nil, err
@@ -1168,7 +1181,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		// Newly indexed facts about it must not start a second flight.
 		offerID = ""
 	}
-	arrived, play := m.now(), !deferSupersession || playRequested
+	arrived, play := m.now(), !preroll && (!deferSupersession || playRequested)
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	// A new Auto start must revisit local files after a passive preparation
 	// or a stopped session. A paused seek or resume can reuse its source.
@@ -1285,7 +1298,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						m.stopReplaced(promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, userLimit, userN)
 						err := &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: userN, Limit: userLimit}
-						if recordRefusal {
+						if recordRefusal && !preroll {
 							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
 						}
 						return nil, nil, err
@@ -1298,7 +1311,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						if automaticUsenet {
 							err.UsenetConnectionsPerStream = m.opts.ConnectionsPerStream
 						}
-						if recordRefusal {
+						if recordRefusal && !preroll {
 							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
 						}
 						return nil, nil, err
@@ -1327,7 +1340,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					s.mu.Unlock()
 				}
-				if recordRefusal && !core.PrerollPreparation(ctx) {
+				if recordRefusal && !preroll {
 					m.admitForegroundWarmLocked(id)
 					s.warmForeground = true
 				}
@@ -1421,21 +1434,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			m.cooldownFailures.Remove(cacheKey)
 		}
 	}
-	// A confirmed pre-roll failure belongs to the imminent play of the same
-	// source. Let that play surface the original error, then allow a retry.
-	if f == nil && m.prerollFailures != nil && (recordRefusal || core.PrerollPreparation(ctx)) {
-		if failed, ok := m.prerollFailures.Get(fk); ok {
-			valid := m.now().Before(failed.until)
-			if !core.PrerollPreparation(ctx) || !valid {
-				m.prerollFailures.Remove(fk)
-			}
-			if valid {
-				m.mu.Unlock()
-				return nil, nil, failed.err
-			}
-		}
-	}
-	warmForeground := recordRefusal && !detail && !unattended && !core.PrerollPreparation(ctx)
+	warmForeground := recordRefusal && !detail && !unattended && !preroll
 	if warmForeground {
 		m.admitForegroundWarmLocked(id)
 	}
@@ -1446,7 +1445,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
-		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play}
+		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
 		m.flights[fk] = f
 		u := *user
 		go m.runFlight(wctx, f, fk, &u, caps)
@@ -1462,13 +1461,16 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 	}
 	f.waiters++
-	f.preroll = f.preroll || core.PrerollPreparation(ctx)
 	f.playRequest = f.playRequest || (recordRefusal && !detail && !unattended)
 	f.warmForeground = f.warmForeground || warmForeground
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
 	}
-	f.noteAttempt(ctx, caps, play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx), arrived)
+	// Intro preparation uses explicit source acquisition, but a real play
+	// is the only waiter that can start the clock or record a failed start.
+	if !preroll {
+		f.noteAttempt(ctx, caps, recordRefusal, arrived)
+	}
 	m.mu.Unlock()
 	var timeout <-chan time.Time
 	if wait > 0 {
@@ -1484,6 +1486,20 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	select {
 	case <-f.done:
 		if f.err != nil {
+			if f.preroll && !preroll {
+				// The source work inherited the intro's request. Its miss
+				// cannot answer Play, even if Play joined before it finished.
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+				if wait > 0 {
+					wait -= time.Since(prepareStarted)
+					if wait <= 0 {
+						return nil, nil, core.ErrPrepareSlow
+					}
+				}
+				return m.prepareOwnedWithin(ctx, wait, user, key, caps, picked, exact, deferSupersession, playRequested, reuseID)
+			}
 			if prior != nil && canReuseAfterPrepareFailure(f.err) &&
 				m.claimAbandonedPrepare(ctx, prior, id, user, caps, prefer, exact, deferSupersession, arrived) {
 				return m.snapshotForAdmission(ctx, prior.sess, caps, prepareStarted, wait)
@@ -1601,11 +1617,6 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 // Keep the result long enough for a feature to follow its trailers.
 const prerollHandoffWindow = 10 * time.Minute
 
-type prerollFailure struct {
-	err   error
-	until time.Time
-}
-
 func cooldownFlightKey(fk flightKey) flightKey {
 	fk.deferSupersession = false
 	fk.id.replacement = false
@@ -1642,19 +1653,13 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		delete(m.flights, fk)
 		var cooldown *core.PlaybackCooldownError
 		if errors.As(err, &cooldown) && m.now().Before(cooldown.Until) && fk.id.clientID != "" &&
-			!fk.detail && (f.playRequest || !f.attemptAt.IsZero()) {
+			!fk.detail && !f.preroll && (f.playRequest || !f.attemptAt.IsZero()) {
 			if m.cooldownFailures == nil {
 				m.cooldownFailures = lru.New(lru.Options[flightKey, *core.PlaybackCooldownError]{MaxEntries: 512})
 			}
 			m.cooldownFailures.Add(cooldownFlightKey(fk), cooldown)
 		}
-		var pin *core.PinnedReleaseError
-		if f.preroll && (fk.exact || errors.As(err, &pin)) && core.PrerollSourceFailed(err) {
-			if m.prerollFailures == nil {
-				m.prerollFailures = lru.New(lru.Options[flightKey, prerollFailure]{MaxEntries: 256})
-			}
-			m.prerollFailures.Add(fk, prerollFailure{err: err, until: m.now().Add(prerollHandoffWindow)})
-		}
+
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)
@@ -1682,9 +1687,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		// client polls until a retry finds the session. Only the first
 		// poll is the viewer's Play, and it is recorded as the attempt,
 		// not as playAt; without it the start time would count from the
-		// last poll. The earliest request wins. A pre-roll preparation
-		// starts before the trailers, so its attempt is not the start.
-		if !preroll && !attemptAt.IsZero() {
+		// last poll. This also covers a real play joining an intro's
+		// source flight while preparation is still in progress.
+		if !attemptAt.IsZero() {
 			s.exp.noteRequest(attemptAt)
 		}
 		s.mu.Unlock()
@@ -1692,6 +1697,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	f.sess, f.err = s, err
 	if err != nil {
 		f.sources.seal()
+		if preroll {
+			return // Only the feature request can establish a failed start.
+		}
 		attemptCtx := ctx
 		if attemptTrace != "" {
 			attemptCtx = core.WithPlaybackRequestTrace(ctx, attemptTrace)
@@ -1728,7 +1736,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			errSess.mu.Unlock()
 		}
 		if errSess == nil && !attemptAt.IsZero() {
-			m.ReportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err)
+			m.reportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err, attemptAt)
 			if !pending || queuedChoice {
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
 			}
@@ -2009,6 +2017,11 @@ func (m *Manager) matchVersionSwitchSource(candidate *session, g *generation, id
 		candidate.ident.surface != active.ident.surface || candidate.ident.key != active.ident.key {
 		return nil
 	}
+	if currentGen := active.current(); currentGen != nil && currentGen.pluginAudioHeader {
+		// A version switch may request conversion on the same file. Keep
+		// the newly prepared generation and its request-specific probe.
+		return nil
+	}
 	current := active.snapshot(m.now())
 	if current.SourceReleaseID() != g.releaseID() || current.SegmentStart != segmentStart(candidate.title, g.res.Release, g.src, g.infoSnapshot().Duration) {
 		return nil
@@ -2112,7 +2125,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 // sessionCountsForLimit reports whether s occupies a stream-limit slot under
 // the shared liveness rule and any surface-specific retention.
 func (m *Manager) sessionCountsForLimit(s *session, now time.Time) bool {
-	return m.sessionLiveness(s, now).CountsForLimit()
+	return s != nil && !s.rawTicket && m.sessionLiveness(s, now).CountsForLimit()
 }
 
 func sourceLiveness(s *session, l core.SessionLiveness, now time.Time) core.SessionLiveness {
@@ -2729,6 +2742,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			// Direct play copies existing streams by definition; callers may
 			// pass a zero-value Decision beyond the kind.
 			s.decisionVideoCopy, s.decisionAudioCopy = hasVideo, true
+			s.transcodeNodeID = ""
 		}
 		if d.Kind == core.DecisionRemux || d.Kind == core.DecisionTranscode {
 			s.requiresRemux = false
@@ -2747,6 +2761,28 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			}
 		}
 		m.noteDecisionTimeline(s, d)
+		m.emitEvent("update", s, nil)
+	}
+}
+
+// SetTranscodeNode records the cluster node performing transcoding for a live
+// session and emits an update event so snapshots, cluster live sessions, and
+// stats_plays reflect the active transcoding node immediately when a transcode
+// starts or moves on mid-stream recovery.
+func (m *Manager) SetTranscodeNode(playID, nodeID string) {
+	if m == nil || playID == "" {
+		return
+	}
+	s := m.lookup(playID)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	changed := s.transcodeNodeID != nodeID
+	s.transcodeNodeID = nodeID
+	s.mu.Unlock()
+	if changed {
+		m.reg.poke()
 		m.emitEvent("update", s, nil)
 	}
 }

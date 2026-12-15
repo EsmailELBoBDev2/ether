@@ -13,10 +13,11 @@ import (
 
 // Event contains a playback snapshot; subscribers must not retain live Sources.
 type Event struct {
-	Kind    string
-	Session *core.PlaySession
-	At      time.Time
-	Error   string
+	Kind          string
+	Session       *core.PlaySession
+	At            time.Time
+	Error         string
+	ConsoleReason string
 }
 type eventBus struct {
 	mu   sync.RWMutex
@@ -41,11 +42,13 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 	ev := Event{Kind: kind, At: m.now()}
 	if s != nil {
 		ev.Session = s.snapshot(ev.At)
+		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
 		ev.Session.Source = nil
 		ev.Session.Resolution = nil
 	}
 	if err != nil {
 		ev.Error = OwnerError(err)
+		ev.ConsoleReason = events.PlaybackConsoleReason(err)
 		if ev.Session != nil {
 			ev.Session.AttemptOutcome = events.ClassifyAttempt("playback", err, s.title, ev.Error)
 		}
@@ -80,12 +83,16 @@ func (m *Manager) noteStreamRefusal(ctx context.Context, user *core.User, key co
 			title, _ = lookup.StoredTitle(ctx, key)
 		}
 	}
-	m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
+	m.reportPlaybackFailure(ctx, user, key, title, caps, err, started)
 	m.publishPlaybackAttempt(ctx, user, key, title, caps, started, m.now(), err, "", "refusal")
 }
 
 // ReportPlaybackFailure publishes a terminal failure that has no source session.
 func (m *Manager) ReportPlaybackFailure(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, err error) {
+	m.reportPlaybackFailure(ctx, user, key, title, caps, err, time.Time{})
+}
+
+func (m *Manager) reportPlaybackFailure(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, err error, requested time.Time) {
 	if m.deps.Events == nil || user == nil || !events.ReportablePlaybackFailure(ctx, caps, err) {
 		return
 	}
@@ -97,7 +104,7 @@ func (m *Manager) ReportPlaybackFailure(ctx context.Context, user *core.User, ke
 			title, _ = lookup.StoredTitle(ctx, key)
 		}
 	}
-	m.deps.Events.PublishPlaybackAttemptFailure(ctx, "admission", user, key, title, caps, err, OwnerError(err), time.Time{})
+	m.deps.Events.PublishPlaybackAttemptFailure(ctx, "admission", user, key, title, caps, err, OwnerError(err), requested)
 }
 
 // NotePlaybackAttempt records a frontend refusal before a source session exists.
@@ -147,7 +154,7 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 			At: started, Kind: "started", Level: "info", Message: "Playback requested", Detail: trace,
 		})
 	}
-	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason})
+	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err)})
 }
 
 func (f *flight) noteAttempt(ctx context.Context, caps core.ClientCaps, play bool, at time.Time) {

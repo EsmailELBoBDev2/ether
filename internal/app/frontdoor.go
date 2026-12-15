@@ -35,10 +35,11 @@ import (
 // recovery page. If binding the dedicated console port fails, frontDoor falls
 // back to the main port and logs it so the owner is never locked out.
 type frontDoor struct {
-	proxyAuth *admin.ProxyAuth
-	tracker   *startup.Tracker
-	gate      *startup.Gate
-	log       *slog.Logger
+	lanRefusals *lanRefusalLogLimiter
+	proxyAuth   *admin.ProxyAuth
+	tracker     *startup.Tracker
+	gate        *startup.Gate
+	log         *slog.Logger
 
 	ln   net.Listener
 	srv  *http.Server
@@ -80,11 +81,12 @@ func newFrontDoor(tracker *startup.Tracker, log *slog.Logger) *frontDoor {
 
 func newFrontDoorWithProxyAuth(tracker *startup.Tracker, log *slog.Logger, proxyAuth *admin.ProxyAuth) *frontDoor {
 	f := &frontDoor{
-		proxyAuth: proxyAuth,
-		tracker:   tracker,
-		log:       log,
-		errc:      make(chan error, 1),
-		retry:     make(chan struct{}, 1),
+		lanRefusals: new(lanRefusalLogLimiter),
+		proxyAuth:   proxyAuth,
+		tracker:     tracker,
+		log:         log,
+		errc:        make(chan error, 1),
+		retry:       make(chan struct{}, 1),
 	}
 	f.consoleOnMain.Store(true)
 	f.gate = &startup.Gate{
@@ -123,7 +125,7 @@ func (f *frontDoor) consoleNetwork(h http.Handler) http.Handler {
 	if f.proxyAuth != nil {
 		return f.proxyAuth.Require(h, func() []netip.Prefix { return identity.ProxyPrefixes(f.trustedProxies()) })
 	}
-	return lanOnly(h, f.trustedProxies, f.remoteConsole)
+	return lanOnly(f.log, f.lanRefusals, h, f.trustedProxies, f.remoteConsole)
 }
 
 func (f *frontDoor) bound() bool { return f.ln != nil }

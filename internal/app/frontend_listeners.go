@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5/middleware"
 	"golang.org/x/sync/semaphore"
@@ -22,29 +23,33 @@ import (
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/debrid"
-	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
 
 // frontendListeners owns listeners and announcers for independently mounted
 // protocol instances. A failed bind is retained as status, not a process error.
 type frontendListeners struct {
-	log                *slog.Logger
-	perf               *perfObserver
-	catalogueAdmission *semaphore.Weighted
-	failures401        map[frontend.Protocol]*faillog.Tracker
-	observed           *observedAddresses
-	trustedProxies     func() []netip.Prefix
-	mu                 sync.Mutex
-	opMu               sync.Mutex
-	registry           *frontend.Registry
-	running            map[frontend.Protocol]*runningFrontend
-	failures           map[frontend.Protocol]string
-	discovery          *sharedDiscovery
-	discoveryEndpoint  func(context.Context, frontend.Protocol, netip.AddrPort) (string, error)
+	log                 *slog.Logger
+	perf                *perfObserver
+	catalogueAdmission  *semaphore.Weighted
+	sqliteReadGate      *store.CatalogueReadGate
+	sqliteBulkAdmission *semaphore.Weighted
+	sqliteBulkRender    *semaphore.Weighted
+	observed            *observedAddresses
+	trustedProxies      func() []netip.Prefix
+	mu                  sync.Mutex
+	opMu                sync.Mutex
+	registry            *frontend.Registry
+	running             map[frontend.Protocol]*runningFrontend
+	failures            map[frontend.Protocol]string
+	discovery           *sharedDiscovery
+	discoveryEndpoint   func(context.Context, frontend.Protocol, netip.AddrPort) (string, error)
 }
 type runningFrontend struct {
+	unauthorized    *requestlog.UnauthorizedSummary
 	servers         []*http.Server
 	listeners       []net.Listener
 	announcers      []frontend.Announcer
@@ -77,7 +82,11 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 		return err
 	}
 	run := &runningFrontend{}
+	if m.log != nil && id != "plex" {
+		run.unauthorized = requestlog.NewUnauthorizedSummary(m.log.With("frontend", id))
+	}
 	rollback := func() {
+		run.unauthorized.Close()
 		for _, ln := range run.listeners {
 			_ = ln.Close()
 		}
@@ -145,7 +154,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 		if mountPrefix == "/" {
 			mountPrefix = ""
 		}
-		handler := m.observe(id, mountPrefix, inst.Handler())
+		handler := m.observe(id, mountPrefix, inst.Handler(), run.unauthorized)
 		if handler == nil {
 			err = errors.New("frontend returned nil handler")
 			break
@@ -230,6 +239,7 @@ func (m *frontendListeners) sharedHandler(path string) http.Handler {
 	mount, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	m.mu.Lock()
 	var chosen frontend.Protocol
+	var tracker *requestlog.UnauthorizedSummary
 	var matchedPrefix string
 	for id, running := range m.running {
 		for _, prefix := range running.sharedPrefixes {
@@ -237,6 +247,7 @@ func (m *frontendListeners) sharedHandler(path string) http.Handler {
 			if (path == prefix || strings.HasPrefix(path, prefix+"/") ||
 				prefix == "/emby" && strings.EqualFold(mount, "emby")) && len(prefix) > len(matchedPrefix) {
 				chosen, matchedPrefix = id, prefix
+				tracker = running.unauthorized
 			}
 		}
 	}
@@ -245,7 +256,7 @@ func (m *frontendListeners) sharedHandler(path string) http.Handler {
 		return nil
 	}
 	if instance, ok := m.registry.Instance(chosen); ok {
-		return m.observe(chosen, matchedPrefix, instance.Handler())
+		return m.observe(chosen, matchedPrefix, instance.Handler(), tracker)
 	}
 	return nil
 }
@@ -253,11 +264,13 @@ func (m *frontendListeners) sharedHandler(path string) http.Handler {
 func (m *frontendListeners) sharedHandlerWithPrefix(path, mountPrefix string) http.Handler {
 	m.mu.Lock()
 	var chosen frontend.Protocol
+	var tracker *requestlog.UnauthorizedSummary
 	longest := 0
 	for id, running := range m.running {
 		for _, prefix := range running.sharedPrefixes {
 			if (path == prefix || strings.HasPrefix(path, prefix+"/")) && len(prefix) > longest {
 				chosen, longest = id, len(prefix)
+				tracker = running.unauthorized
 			}
 		}
 	}
@@ -266,7 +279,7 @@ func (m *frontendListeners) sharedHandlerWithPrefix(path, mountPrefix string) ht
 		return nil
 	}
 	if instance, ok := m.registry.Instance(chosen); ok {
-		return m.observe(chosen, mountPrefix, instance.Handler())
+		return m.observe(chosen, mountPrefix, instance.Handler(), tracker)
 	}
 	return nil
 }
@@ -282,6 +295,7 @@ func (m *frontendListeners) stop(ctx context.Context, id frontend.Protocol) erro
 	if !ok {
 		return nil
 	}
+	run.unauthorized.Close()
 	if run.sharedDiscovery && m.discovery != nil {
 		m.discovery.remove(id)
 	}
@@ -520,12 +534,12 @@ type frontendQueryContextKey struct{}
 // observe aggregates authentication failures per protocol and records recent
 // client-visible base addresses in memory on successful responses. Request
 // paths, credentials and client identifiers never enter failure summaries.
-func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, next http.Handler) http.Handler {
+func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, next http.Handler, tracker *requestlog.UnauthorizedSummary) http.Handler {
 	if next == nil {
 		return nil
 	}
-	next = m.observeTraffic(id, mountPrefix, next)
-	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission))
+	next = m.observeTraffic(id, mountPrefix, next, tracker)
+	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
@@ -626,29 +640,24 @@ func (w *playbackDiscoveryWriter) FlushError() error {
 
 func (w *playbackDiscoveryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix string, next http.Handler) http.Handler {
-	var tracker *faillog.Tracker
-	if m.log != nil && id != "plex" {
-		m.mu.Lock()
-		if m.failures401 == nil {
-			m.failures401 = make(map[frontend.Protocol]*faillog.Tracker)
-		}
-		tracker = m.failures401[id]
-		if tracker == nil {
-			tracker = faillog.New(m.log.With("frontend", id), "authentication")
-			m.failures401[id] = tracker
-		}
-		m.mu.Unlock()
-	}
+func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix string, next http.Handler, tracker *requestlog.UnauthorizedSummary) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(frontend.WithMountPrefix(r.Context(), id, mountPrefix))
 		var status int
-		if tracker != nil {
+		if m.log != nil && id != "plex" {
 			recorder := &statusReasonWriter{ResponseWriter: middleware.NewWrapResponseWriter(w, r.ProtoMajor)}
 			next.ServeHTTP(recorder, r)
 			status = recorder.Status()
-			if status == http.StatusUnauthorized {
-				tracker.Fail(errors.New("unauthorized"))
+			if status == http.StatusUnauthorized && tracker != nil {
+				var trusted []netip.Prefix
+				if m.trustedProxies != nil {
+					trusted = m.trustedProxies()
+				}
+				peer, _ := clientnet.ClientNet(r, trusted...)
+				if !peer.IsValid() {
+					peer, _ = clientnet.PeerAddr(r)
+				}
+				tracker.Record(peer)
 			}
 			if (id == "jellyfin" || id == "emby") && status >= http.StatusBadRequest && status != http.StatusUnauthorized {
 				// Errors only: 304 revalidations and redirects are normal. Path only:

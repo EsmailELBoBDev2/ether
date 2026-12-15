@@ -281,7 +281,7 @@ func (r *registry) desired() []unitRow {
 	now := m.now()
 	for _, s := range sessions {
 		l := m.sessionLiveness(s, now)
-		if !l.CountsForLimit() {
+		if s.rawTicket || !l.CountsForLimit() {
 			continue
 		}
 		ps := s.snapshot(now)

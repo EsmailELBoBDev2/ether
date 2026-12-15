@@ -344,6 +344,16 @@ type kindMediaSource struct {
 
 func (k *kindMediaSource) StoredMedia() *core.MediaInfo { return k.media.StoredMedia }
 
+func (k *kindMediaSource) VerifiedPluginAudio() *core.MediaInfo {
+	if src, ok := k.inner.(interface{ VerifiedPluginAudio() *core.MediaInfo }); ok {
+		return src.VerifiedPluginAudio()
+	}
+	if src, ok := k.media.ReaderAt.(kindstream.ByteSource); ok {
+		return kindstream.VerifiedPluginAudio(src)
+	}
+	return nil
+}
+
 func (k *kindMediaSource) ReadAt(p []byte, off int64) (int, error) { return k.media.ReadAt(p, off) }
 func (k *kindMediaSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
 	if cr, ok := k.inner.(core.ContextReaderAt); ok {
@@ -351,6 +361,11 @@ func (k *kindMediaSource) ReadAtContext(ctx context.Context, p []byte, off int64
 	}
 	if cr, ok := k.media.ReaderAt.(core.ContextReaderAt); ok {
 		return cr.ReadAtContext(ctx, p, off)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 	}
 	return k.media.ReadAt(p, off)
 }

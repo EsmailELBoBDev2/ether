@@ -119,10 +119,11 @@ func (c *Catalog) reportDetailPending(ctx context.Context, key core.RatingKey) {
 	}
 	c.hydrateMu.Lock()
 	running := c.seasonLoading[key.TMDB()] != nil
+	showFlight := key.Kind() == core.KindShow && c.hydrating[showRefreshKey(key.TMDB())] != nil
 	seasonFlight := c.hydrating[seasonRefreshKey(key.TMDB(), key.Season())] != nil
 	c.hydrateMu.Unlock()
 	if key.Kind() == core.KindShow {
-		if running {
+		if running || showFlight {
 			core.ReportDetailPending(ctx, key, "seasons", "episodes")
 		}
 		return

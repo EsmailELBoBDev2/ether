@@ -571,12 +571,40 @@ func buildCodecArgs(s runSpec) []string {
 	if !pceBounded {
 		args = appendInputHeaders(args, s.commandHeaders())
 	}
-	sub := matroskaSubtitle(s)
-	bitmap := sub != nil && IsImageSubtitle(sub.Codec)
+	sub := selectedInputBitmapSubtitle(s)
+	bitmap := sub != nil
+	mappedCanvasKnown := false
 	if bitmap && sub.Width > 0 && sub.Height > 0 {
 		// PGS packets may be minutes apart. The persisted canvas avoids
-		// scanning for a subtitle packet at every seek.
+		// scanning for a subtitle packet at every seek, whether the track is
+		// muxed into Matroska or burned into the video.
 		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), fmt.Sprintf("%dx%d", sub.Width, sub.Height))
+		mappedCanvasKnown = true
+	} else if bitmap && !s.LiveInput && !s.BigProbe && core.SubtitleCodecName(sub.Codec) == "pgs" {
+		// Blu-ray PGS subtitles use a 1920x1080 canvas; supplying it for a
+		// muxed or burned-in PGS track avoids a 50 MB probe stall when a fast
+		// container probe had no PGS packet yet. Failed starts still retry
+		// with BigProbe.
+		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), "1920x1080")
+		mappedCanvasKnown = true
+	}
+	if !s.LiveInput && !s.BigProbe {
+		// Unselected bitmap subtitle tracks (e.g. 10-30 PGS tracks on a 4K REMUX)
+		// often lack header dimensions and carry no packets near the start,
+		// forcing avformat_find_stream_info to scan the entire probesize.
+		for _, st := range s.Info.Streams {
+			if st.Type != "subtitle" || st.External || st.Index < 0 || !IsImageSubtitle(st.Codec) {
+				continue
+			}
+			if (v != nil && st.Index == v.Index) || (sub != nil && st.Index == sub.Index) {
+				continue
+			}
+			canvas := bitmapSubtitleFallbackCanvas(st.Codec)
+			if st.Width > 0 && st.Height > 0 {
+				canvas = fmt.Sprintf("%dx%d", st.Width, st.Height)
+			}
+			args = append(args, fmt.Sprintf("-canvas_size:%d", st.Index), canvas)
+		}
 	}
 	var liveProbeKbps int
 	if s.LiveInput && s.Info.Container == "mpegts" && v != nil && (d.VideoCopy || v.MalformedHEVC) {
@@ -585,7 +613,7 @@ func buildCodecArgs(s runSpec) []string {
 			liveProbeKbps = max(liveProbeKbps, 40_000)
 		}
 	}
-	if s.BigProbe || (bitmap && (sub.Width <= 0 || sub.Height <= 0)) {
+	if s.BigProbe || (bitmap && !mappedCanvasKnown) {
 		args = append(args, "-probesize", "50000000", "-analyzeduration", "10000000")
 	} else if s.RelayCutEncode && s.Decision.Container == ContainerFMP4 {
 		// The init already describes both mapped tracks. FPS sampling can
@@ -619,6 +647,11 @@ func buildCodecArgs(s runSpec) []string {
 		// Keep normal analysis for copies too; otherwise a successful remux
 		// can publish unknown pixel formats and broken DTS without a retry.
 		args = append(args, "-probesize", "5000000", "-analyzeduration", "2000000")
+		if !s.LiveInput && !s.BigProbe && v != nil && v.FrameRate > 0 {
+			// Container headers already declare the VOD frame rate; skip
+			// probing 20 extra video frames to estimate r_frame_rate.
+			args = append(args, "-fpsprobesize", "0")
+		}
 	}
 	if !transcodeVideo && !s.LiveInput {
 		args = append(args, "-fflags", "+genpts")
@@ -855,12 +888,26 @@ func buildCodecArgs(s runSpec) []string {
 			args = append(args, vp.encodeArgs...)
 			args = append(args, videotoolboxCaptionArgs(v, vp.encodeArgs)...)
 			if d.Container == ContainerMatroska || s.InBandHeaders {
-				// Encoders emit Annex B with the global header as extradata;
-				// matroskaenc converts both to length-prefixed form.
+				// Matroska uses repeated parameter sets at random access.
+				// fMP4 restarts may also need them when the player retains
+				// the original init across a change of encoder or settings.
+				// The collector keeps repeated HEVC constraints in sync
+				// with the hvcC it publishes.
 				args = append(args, "-bsf:v", "dump_extra=freq=keyframe")
 			}
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {
 				args = appendVideoBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
+			}
+			if s.AdaptiveHLS && d.Container == ContainerFMP4 && d.VideoCodec == "h264" &&
+				d.H264Level > 0 && s.Features.bsfs["h264_metadata"] {
+				// Some hardware encoders set the constrained-high bits
+				// (0x0c). The adaptive High declaration uses compat 0x00.
+				args = appendVideoBSF(args, "h264_metadata=zero_new_constraint_set_flags=1")
+			}
+			if s.Features.bsfs["dovi_rpu"] && profile7HDR10Encode(s.Info, d) {
+				// Strip coded Dolby Vision side data as well as any RPU NALs
+				// before the MP4 muxer writes the HDR10 sample description.
+				args = appendVideoBSF(args, "dovi_rpu=strip=1")
 			}
 			if len(s.KeyTimes) > 0 {
 				keys := make([]string, len(s.KeyTimes))
@@ -1663,6 +1710,29 @@ func (s runSpec) hasStagedSubtitle(sub *core.StreamInfo) bool {
 	return s.SubtitleDir != "" && sub.ExternalURL == stagedSubtitlePath(s.SubtitleDir, sub.Index)
 }
 
+func bitmapSubtitleFallbackCanvas(codec string) string {
+	switch core.SubtitleCodecName(codec) {
+	case "vobsub":
+		return "720x480"
+	default:
+		return "1920x1080"
+	}
+}
+
+// selectedInputBitmapSubtitle returns the embedded bitmap subtitle stream from
+// input 0 that this command muxes (Matroska) or burns into video, or nil when
+// no embedded bitmap subtitle is selected.
+func selectedInputBitmapSubtitle(s runSpec) *core.StreamInfo {
+	sub := matroskaSubtitle(s)
+	if sub == nil && s.Decision.BurnSubtitles && s.Decision.SubtitleStream >= 0 {
+		sub = findStream(s.Info, s.Decision.SubtitleStream, "subtitle")
+	}
+	if sub == nil || sub.External || sub.Index < 0 || !IsImageSubtitle(sub.Codec) {
+		return nil
+	}
+	return sub
+}
+
 // matroskaSubtitle is the selected track Plex tvOS reads from
 // inside segmented Matroska. Burned and non-Matroska decisions keep the
 // sidecar path. A nil return means the run stays subtitle-free (-sn).
@@ -2064,6 +2134,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		}
 	case "libx265":
 		params := "log-level=error"
+		if profile7HDR10Encode(s.Info, s.Decision) {
+			e = append(e, "-profile:v", "main10")
+		}
 		if v := s.Info.Video(); s.Features.x265DolbyVisionOption && v != nil &&
 			v.DolbyVision && core.EffectiveDolbyVisionProfile(v) == 7 {
 			// Some profile 7 RPUs can look like profile 8 to x265's auto

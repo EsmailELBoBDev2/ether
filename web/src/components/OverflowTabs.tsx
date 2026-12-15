@@ -100,6 +100,7 @@ export function OverflowTabs({
             <Button
               variant="ghost"
               size="sm"
+              className="max-md:min-h-10"
               aria-haspopup="menu"
               aria-expanded={open}
               onClick={() => setOpen(!open)}
@@ -113,7 +114,7 @@ export function OverflowTabs({
               <button
                 key={tab.key}
                 role="menuitem"
-                className="block w-full rounded-md px-3 py-2 text-left text-sm text-fg hover:bg-bg-subtle"
+                className="flex min-h-10 w-full items-center rounded-md px-3 py-2 text-left text-sm text-fg hover:bg-bg-subtle md:min-h-0"
                 onClick={() => {
                   setOpen(false);
                   onSelect(tab.key);

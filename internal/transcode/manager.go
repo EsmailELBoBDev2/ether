@@ -58,8 +58,10 @@ type options struct {
 	renderDevices                     func() []string
 	gpuVendor                         func(string) string
 	detectHW                          bool
+	hardwareOnly                      bool
 	idleTimeout                       time.Duration
 	segmentTimeout                    time.Duration
+	segmentTimeoutSet                 bool
 	// segmentPadLimit bounds padding a slow segment (segment_padding.go).
 	segmentPadLimit time.Duration
 	stallTimeout    time.Duration
@@ -170,6 +172,12 @@ func WithRunner(r Runner) Option { return func(o *options) { o.runner = r } }
 // WithoutHWDetection skips the startup hardware probe and encodes on CPU.
 func WithoutHWDetection() Option { return func(o *options) { o.detectHW = false } }
 
+// WithHardwareOnly requires video-encoding runs on this manager to use a
+// hardware video encoder and never fall back to software (libx264/libx265).
+// Used by full-server remote transcode workers so a runtime GPU failure fails
+// the remote session instead of spending CPU on another node's transcode.
+func WithHardwareOnly() Option { return func(o *options) { o.hardwareOnly = true } }
+
 func withDeviceProber(stat func(string) bool, render func() []string, vendor func(string) string) Option {
 	return func(o *options) {
 		o.statDevice = stat
@@ -202,9 +210,13 @@ func withNow(fn func() time.Time) Option {
 	return func(o *options) { o.now = fn }
 }
 
-// WithSegmentTimeout bounds how long ServeSegment waits for ffmpeg
-// (default 45s).
-func WithSegmentTimeout(d time.Duration) Option { return func(o *options) { o.segmentTimeout = d } }
+// WithSegmentTimeout overrides the publication wait for segmented output.
+func WithSegmentTimeout(d time.Duration) Option {
+	return func(o *options) {
+		o.segmentTimeout = d
+		o.segmentTimeoutSet = true
+	}
+}
 
 // WithSegmentPadLimit bounds how long a slow segment's response is padded
 // before the request aborts (default segmentPadMax).
@@ -215,7 +227,8 @@ func WithSegmentPadLimit(d time.Duration) Option { return func(o *options) { o.s
 func WithStallTimeout(d time.Duration) Option { return func(o *options) { o.stallTimeout = d } }
 
 // WithInputFailureHandler includes the failed input generation, so delayed
-// encoder exits cannot fail over a healthy replacement that is already playing.
+// encoder exits cannot fail over a healthy replacement. ErrStartupOutput
+// identifies encoder or muxer failures before the first output.
 func WithInputFailureHandler(f func(sessionID, inputURL string, at time.Duration, err error)) Option {
 	return func(o *options) { o.onInputFailure = f }
 }
@@ -292,22 +305,29 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
-	replayOpenings replayOpenings
-	openingSpeeds  openingSpeeds
-	encodeSpeedsMu sync.Mutex
-	encodeSpeeds   *lru.Cache[encodeSpeedKey, encodeSpeedSample]
-	state          atomic.Pointer[hardwareState]
-	detecting      atomic.Bool
-	hwDetect       *hwDetectWorker
-	retired        []*hardwareState
-	textCues       textCueStore
-	slotChanged    chan struct{}
-	slotViewers    list.List
-	slotHolders    []*transcodeSlot
-	subtitleMu     sync.Mutex
-	continuousWG   sync.WaitGroup
-	slateMu        sync.Mutex
-	subtitles      subtitleCache
+	replayOpenings  replayOpenings
+	openingSpeeds   openingSpeeds
+	encodeSpeedsMu  sync.Mutex
+	encodeSpeeds    *lru.Cache[encodeSpeedKey, encodeSpeedSample]
+	state           atomic.Pointer[hardwareState]
+	detecting       atomic.Bool
+	hwDetect        *hwDetectWorker
+	retired         []*hardwareState
+	textCues        textCueStore
+	slotChanged     chan struct{}
+	slotViewers     list.List
+	slotHolders     []*transcodeSlot
+	onSlotChange    []func()
+	onChangeHooks   []func()
+	hwGate          *hardwareCapacity
+	hwFailed        map[hardwareRoute]time.Time
+	hwLastWorking   bool
+	hwWorkingKnown  bool
+	hwCooldownTimer *time.Timer
+	subtitleMu      sync.Mutex
+	continuousWG    sync.WaitGroup
+	slateMu         sync.Mutex
+	subtitles       subtitleCache
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh    chan struct{}
 	pgsIndexes         pgsIndexCache
@@ -390,6 +410,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	if _, real := o.runner.(ExecRunner); real {
 		gate = &hostHardwareCapacity
 	}
+	m.hwGate = gate
 	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
@@ -404,6 +425,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		return nil, err
 	}
 	m.state.Store(st)
+	m.syncHardwareHealth()
 	m.cleanStale()
 	m.primeHardwareDecode(st, nil, cfg, false)
 	m.wg.Add(1)
@@ -601,8 +623,8 @@ func (m *Manager) noteGraphError(err error) {
 	m.graphErr = err.Error()
 	m.mu.Unlock()
 	m.log.Warn("transcode graph unavailable", "err", err)
-	if changed && m.opts.onChange != nil {
-		m.opts.onChange()
+	if changed {
+		m.notifyChange()
 	}
 }
 
@@ -731,6 +753,7 @@ func (m *Manager) HardwareDevices() []core.HWAccel {
 // detection when HWAccel, VAAPIDevice, FFmpegPath, or FFprobePath change.
 // Running sessions keep the encoder state they started with.
 func (m *Manager) UpdateConfig(cfg config.Transcode) {
+	prevWorking := m.workingHardwareEncoder()
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.mu.Lock()
 	previous := m.cfg.RTXVideo
@@ -744,8 +767,9 @@ func (m *Manager) UpdateConfig(cfg config.Transcode) {
 		scheduled = m.scheduleHWDetectLocked(false)
 	}
 	m.mu.Unlock()
-	if scheduled && m.opts.onChange != nil {
-		m.opts.onChange()
+	afterWorking, healthChanged := m.refreshHardwareHealth()
+	if scheduled || healthChanged || prevWorking != afterWorking {
+		m.notifyChange()
 	}
 }
 
@@ -1176,8 +1200,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	// Join that exact input's bounded index task before committing an MKV
 	// copy timeline, even when the admission snapshot preceded its result.
 	var keyframeIndexWait time.Duration
+	waitedForMKVIndex := false
 	if input, ok := req.InputLease.(core.IndexedEncoderInput); ok && d.Container == ContainerMatroska &&
 		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && len(req.Info.Keyframes) == 0 {
+		waitedForMKVIndex = true
 		indexCtx, cancel := context.WithTimeout(ctx, inputKeyframeWait)
 		waitStarted := time.Now()
 		req.Info.Keyframes = input.AwaitInputKeyframes(indexCtx, req.InputURL)
@@ -1285,7 +1311,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.AdaptiveHLS {
 		for i := range rungs {
 			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
-			setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder)
+			setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder, true)
 		}
 		d = rungs[0].decision
 	} else if req.SDRFallbackRungID != "" && v != nil {
@@ -1293,7 +1319,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		for i := 1; i < len(rungs); i++ {
 			if rungs[i].id == req.SDRFallbackRungID && !rungs[i].decision.VideoCopy {
 				encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
-				setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder)
+				setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder, false)
 			}
 		}
 	}
@@ -1466,7 +1492,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
 			if req.AdaptiveHLS {
 				encoder, _ := picked.videoEncoder()
-				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder)
+				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder, true)
 			}
 			qualityReason = d.Reason
 		} else if picked.hardwareSkipReason == keepSelectedQuality {
@@ -1612,13 +1638,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// when a copy timeline can cut on the source's indexed keyframes.
 		openingCount = req.StartupSegments
 		opened.skipped = shortCopyOpeningSkipped(req, d, adapt.FastStart, offset, span)
-		if req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
-			d.AndroidMatroskaHLS && d.Container == ContainerMatroska && d.VideoCopy &&
-			req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
-			offset == 0 && span > 0 && !req.LiveInput && !req.ArchiveInput &&
-			!req.AdaptiveHLS && len(req.Info.Keyframes) > 0 {
+		indexedOpening := false
+		if indexedCopyOpeningAllowed(req, d, offset, span, segDur) &&
+			verifiedIndexedCopyKeyframes(req.Info, d, req.Info.Keyframes, false, span, segDur) {
 			openingCount = req.IndexedCopyOpening
 			opened.skipped = ""
+			indexedOpening = true
 		}
 		shortenOpening = opened.skipped == ""
 		if shortenOpening {
@@ -1664,7 +1689,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			keyframes:       req.Info.Keyframes,
 			base:            base,
 			snap:            d.VideoCopy && len(req.Info.Keyframes) > 0,
-			strictKeyframes: adaptiveCopyAligned || (d.AndroidMatroskaHLS && d.Container == ContainerMatroska),
+			strictKeyframes: adaptiveCopyAligned || (d.AndroidMatroskaHLS && d.Container == ContainerMatroska) || (indexedOpening && len(opening) > 0),
 		})
 		total = plan.Total()
 		tracks = len(rungs) // one segment track per rung
@@ -1697,16 +1722,17 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			waitForRampIndex := indexInput != nil && d.Container == ContainerMPEGTS && adapt.FastStart
 			if replayProbe.packetOffset == offset && len(replayProbe.packets.peakPoints) > 0 {
 				sample = replayProbe.packets
-			} else if !shortenOpening && copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
+			} else if copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
 				(waitForRampIndex || !(d.Container == ContainerMPEGTS && adapt.FastStart)) {
 				// A high-bitrate source cannot deliver the packet budget
 				// within the sample's bound; the probe would time out with
-				// the same empty sample. Nothing here needs a partial one:
-				// no TS ramp handover and no shortened opening.
+				// the same empty sample, so it cannot shorten the opening
+				// either. Skip the doomed ffprobe scan and check whether
+				// the background container index already landed.
 				m.log.Debug("copy packet sample skipped: budget exceeds what its bound can read", "session", req.SessionID)
 				replayProbe.packetOffset, replayProbe.packets = offset, copyPacketSample{}
 				if indexInput != nil {
-					if waitForRampIndex {
+					if waitForRampIndex && !waitedForMKVIndex {
 						// The background index reads the small Cues table
 						// without competing for the opening media bytes. It
 						// can make the encoded opening available even when
@@ -1751,6 +1777,14 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		rampBoundary := d.Container == ContainerMPEGTS && adapt.FastStart && hasSampledRampBoundary(points, offset, nominal)
 		sampledRamp := offset > 0 && rampBoundary
 		oldOpeningCount := len(opening)
+		indexedOpeningFromIndex := false
+		if !shortenOpening && fromIndex && indexedCopyOpeningAllowed(req, d, offset, plan.span, segDur) &&
+			verifiedIndexedCopyKeyframes(req.Info, d, points, true, plan.span, segDur) {
+			openingCount = req.IndexedCopyOpening
+			opened.skipped = ""
+			shortenOpening = true
+			indexedOpeningFromIndex = true
+		}
 		if shortenOpening {
 			opening = shortCopyOpening(points, opening, segDur, openingCount)
 		}
@@ -1770,7 +1804,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			// imposing its incomplete index on the remaining timeline.
 			plan = buildTimeline(plan.span, segDur, timelineOptions{steadyMode: ModeCopy, opening: opening,
 				fastStart: indexed && rampBoundary, rampSegs: adapt.RampSegs, rampDur: adapt.RampDur,
-				keyframes: points, base: base, snap: indexed, strictKeyframes: adaptiveCopyAligned || (sample.complete && d.Container == ContainerMatroska)})
+				keyframes: points, base: base, snap: indexed, strictKeyframes: adaptiveCopyAligned || (sample.complete && d.Container == ContainerMatroska) || (indexedOpeningFromIndex && len(opening) > 0)})
 			total = plan.Total()
 		}
 		if len(rungs) > 0 {
@@ -2036,6 +2070,19 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	m.mu.Unlock()
 	life.mu.Unlock()
 	s.startResumeWarm(ctx, req)
+	m.log.Info("hls start timing",
+		"session", id,
+		"container", d.Container,
+		"video_copy", d.VideoCopy,
+		"measured_mkv", measuredMKV,
+		"shortened_opening", opened.shortened,
+		"keyframes", len(req.Info.Keyframes),
+		"keyframe_wait_ms", keyframeIndexWait.Milliseconds(),
+		"damage_probe_ms", damageProbeTime.Milliseconds(),
+		"copy_origin_ms", copyOriginProbeTime.Milliseconds(),
+		"packet_sample_ms", packetSampleTime.Milliseconds(),
+		"total_ms", time.Since(setupStarted).Milliseconds(),
+	)
 	return s, nil
 }
 
@@ -2209,6 +2256,7 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	if !m.closed {
 		m.closed = true
+		m.stopCooldownTimerLocked()
 		if m.rtxSetup != nil {
 			m.rtxSetup.cancel()
 		}
@@ -2220,7 +2268,7 @@ func (m *Manager) Close() error {
 		}
 		close(m.stop)
 		for _, holder := range append([]*transcodeSlot(nil), m.slotHolders...) {
-			if holder.priority == SlotBackground {
+			if holder.priority == SlotBackground || holder.priority == SlotRemote {
 				m.releaseSlotLocked(holder)
 			}
 		}
@@ -2580,4 +2628,54 @@ func segmentableAudio(info core.MediaInfo, d core.Decision) core.Decision {
 	d.AudioChannels = outputChannels(d.AudioCodec, a)
 	d.Reason += "; audio " + a.Codec + " cannot be segmented, re-encoded to " + d.AudioCodec
 	return d
+}
+
+// indexedCopyOpeningAllowed reports whether a copy HLS start may shorten its
+// leading segments onto verified source keyframes in one continuous copy run.
+// It enforces three player invariants:
+//   - VOD only (!LiveInput && !ArchiveInput) so live playlist deadlines are untouched.
+//   - Full steady segments (segDur >= DefaultSegmentDuration) on a title longer
+//     than count*segDur so every opening cut is an interior keyframe and the
+//     first VOD playlist response always carries >= 4 segments (>= 3 required
+//     by Chrome native HLS) with a single matching init segment.
+//   - Non-adaptive, non-ladder, non-resumed start at offset 0 so one continuous
+//     copy run produces the entire opening with no restart or discontinuity.
+func indexedCopyOpeningAllowed(req core.HLSRequest, d core.Decision, offset, span, segDur time.Duration) bool {
+	return req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
+		(d.Container == ContainerFMP4 || d.Container == ContainerMatroska) && d.VideoCopy &&
+		req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
+		offset == 0 && segDur >= DefaultSegmentDuration &&
+		span > time.Duration(req.IndexedCopyOpening)*segDur &&
+		!req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS && !req.QualityRungs
+}
+
+// verifiedIndexedCopyKeyframes reports whether points come from a verified
+// container keyframe index covering the title so strict keyframe snapping
+// places every segment (opening and steady) on a real keyframe. Android
+// Matroska HLS keeps its established contract when callers supply pre-resolved
+// keyframes without KeyframesSource metadata.
+func verifiedIndexedCopyKeyframes(info core.MediaInfo, d core.Decision, points []core.KeyframePoint, fromIndex bool, span, segDur time.Duration) bool {
+	if len(points) == 0 {
+		return false
+	}
+	if d.AndroidMatroskaHLS && d.Container == ContainerMatroska {
+		return true
+	}
+	if !fromIndex && !isVerifiedContainerKeyframeSource(info.KeyframesSource) {
+		return false
+	}
+	if info.FormatStartTime != nil && (*info.FormatStartTime < -time.Millisecond || *info.FormatStartTime > 100*time.Millisecond) {
+		return false
+	}
+	tailLimit := max(snapDriftSegments*max(segDur, DefaultSegmentDuration), 30*time.Second)
+	return span-points[len(points)-1].Time <= tailLimit
+}
+
+func isVerifiedContainerKeyframeSource(src core.KeyframeIndexSource) bool {
+	switch src {
+	case core.KeyframeIndexMKVCues, core.KeyframeIndexMP4STSS, core.KeyframeIndexMP4SIDX:
+		return true
+	default:
+		return false
+	}
 }

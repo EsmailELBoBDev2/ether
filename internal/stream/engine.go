@@ -60,8 +60,8 @@ type Options struct {
 	// sources (default 256 MiB).
 	HotBufferBytes int64
 	// ReadAheadMin is the initial read-ahead window of a sequential reader
-	// (default 4 MiB); it grows with the bytes read up to ReadAheadMax
-	// (default 64 MiB).
+	// (default 4 MiB). It grows with delivery up to ReadAheadMax
+	// (default 128 MiB), subject to the decoded cache budget.
 	ReadAheadMin int64
 	ReadAheadMax int64
 	// ReadAheadParallel caps concurrent read-ahead fetches per source
@@ -135,7 +135,7 @@ func (o Options) withDefaults() Options {
 	}
 	def(&o.HotBufferBytes, 256<<20)
 	def(&o.ReadAheadMin, 4<<20)
-	def(&o.ReadAheadMax, 64<<20)
+	def(&o.ReadAheadMax, 128<<20)
 	if o.ReadAheadMax < o.ReadAheadMin {
 		o.ReadAheadMax = o.ReadAheadMin
 	}
@@ -271,6 +271,7 @@ type HealthTrace struct {
 	Warm    time.Duration `json:"warm"`
 	Parse   time.Duration `json:"parse"`
 	Plan    time.Duration `json:"plan"`
+	Par2    time.Duration `json:"par2,omitempty"`
 	STAT    time.Duration `json:"stat"`
 	Samples int           `json:"samples"`
 	// BODY probe results: the mid-file segments verified with a real
@@ -615,7 +616,7 @@ func (e *Engine) acquire(nzbData []byte, aliases ...string) (*release, error) {
 		return rel, nil
 	}
 
-	doc, err := nzb.Parse(nzbData)
+	doc, err := nzb.ParseMedia(nzbData)
 	if err != nil {
 		return nil, err
 	}

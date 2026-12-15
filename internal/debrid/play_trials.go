@@ -119,6 +119,7 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 	}
 	defer e.release()
 	if mayRemove := s.mayRemove(p.Provider); mayRemove != nil && !mayRemove(ctx, p.TorrentID) {
+		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, vetoInUse, false)
 		return
 	}
 	s.playTrialsMu.Lock()
@@ -132,9 +133,11 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 	s.observe(e, err)
 	if err != nil && !errors.Is(err, ErrGone) {
 		s.log.Debug("debrid: rejected Play trial retained", "provider", p.Provider)
+		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, "", false)
 		return
 	}
 	removed = true
+	s.claimRemoval(e, p.TorrentID, reasonReadyLoser, "", true)
 	if e.api != nil {
 		key := answerKey{hash: p.InfoHash}
 		if a := e.api.answer(ctx, key, e.api.now()); a.torrentID == p.TorrentID {

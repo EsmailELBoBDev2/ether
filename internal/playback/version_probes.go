@@ -187,51 +187,9 @@ func vaultTrackTarget(rel core.Release, rawPayload []byte, contentIDOf func(stri
 	return vk, 0, 0
 }
 
-func (m *Manager) preloadReleaseProbes() {
-	if m.deps.DB == nil {
-		return
-	}
+func (m *Manager) registerReleaseProbeCache() {
 	releaseProbePublication.Lock()
 	defer releaseProbePublication.Unlock()
-	rows, err := m.deps.DB.Query(`SELECT content_key, info_json FROM release_probes ORDER BY updated_at DESC LIMIT ?`, maxReleaseProbeCache+1)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	type probeEntry struct {
-		key  string
-		info core.MediaInfo
-	}
-	var loaded []probeEntry
-	count := 0
-	for rows.Next() {
-		var key, raw string
-		if err := rows.Scan(&key, &raw); err != nil {
-			continue
-		}
-		count++
-		if count > maxReleaseProbeCache {
-			break
-		}
-		if len(raw) > maxPersistedProbeBytes {
-			continue
-		}
-		if info, ok := decodePersistedProbe(raw); ok {
-			if facts, ok := persistedProbeFacts(info); ok {
-				loaded = append(loaded, probeEntry{key, facts})
-			}
-		}
-	}
-	if rows.Err() != nil {
-		return
-	}
-	m.releaseProbeMu.Lock()
-	m.releaseProbes = lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache})
-	for _, entry := range slices.Backward(loaded) {
-		m.releaseProbes.Add(entry.key, entry.info)
-	}
-	m.releaseProbesLoaded = count <= maxReleaseProbeCache
-	m.releaseProbeMu.Unlock()
 	releaseProbePublication.managers[weak.Make(m)] = struct{}{}
 }
 
@@ -326,7 +284,7 @@ func (m *Manager) RecordReleaseProbe(ctx context.Context, rel core.Release, rawP
 	}
 }
 
-// releaseProbePublication serializes durable merges and preload registration.
+// releaseProbePublication serializes durable merges and cache registration.
 // Peers are weakly held, so a closed manager or test store can be collected.
 var releaseProbePublication = struct {
 	sync.Mutex
@@ -354,9 +312,6 @@ func (m *Manager) recentReleaseProbeLocked(key string) (core.MediaInfo, bool) {
 func (m *Manager) cacheReleaseProbeLocked(key string, facts core.MediaInfo) {
 	if m.releaseProbes == nil {
 		m.releaseProbes = lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache})
-	}
-	if !m.releaseProbes.Contains(key) && m.releaseProbes.Len() >= maxReleaseProbeCache {
-		m.releaseProbesLoaded = false
 	}
 	m.releaseProbes.Add(key, core.CloneMediaInfo(facts))
 }
@@ -404,12 +359,8 @@ func (m *Manager) writeReleaseProbeFacts(ctx context.Context, keys, verified []s
 	releaseProbePublication.Lock()
 	defer releaseProbePublication.Unlock()
 
-	// A partial preload can be missing durable enrichment. A complete
-	// preload already includes successful writes from peers on this store.
-	m.releaseProbeMu.RLock()
-	complete := m.releaseProbesLoaded
-	m.releaseProbeMu.RUnlock()
-	if !complete && len(verified) > 0 {
+	// Merge durable enrichment for the verified keys before saving the new facts.
+	if len(verified) > 0 {
 		previous, err := m.loadReleaseProbeKeys(ctx, verified)
 		if err != nil {
 			return m.mergeAndCacheReleaseProbe(keys, verified, facts, aliasID), err
@@ -473,7 +424,6 @@ func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.Me
 		preloaded = batch.facts
 	}
 	m.releaseProbeMu.RLock()
-	complete := m.releaseProbesLoaded
 	var fallback core.MediaInfo
 	var missing []string
 	for _, key := range keys {
@@ -483,9 +433,6 @@ func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.Me
 		if info, ok := m.recentReleaseProbeLocked(key); ok {
 			fallback = info
 			break
-		}
-		if complete {
-			continue
 		}
 		if info, ok := preloaded[key]; ok {
 			if len(info.Streams) != 0 {
@@ -627,10 +574,7 @@ type preloadedReleaseProbes struct {
 
 // withPreloadedReleaseProbes batches cold durable probe reads for a candidate pool.
 func (m *Manager) withPreloadedReleaseProbes(ctx context.Context, pool []core.Release) context.Context {
-	m.releaseProbeMu.RLock()
-	complete := m.releaseProbesLoaded
-	m.releaseProbeMu.RUnlock()
-	if complete || m.deps.DB == nil {
+	if m.deps.DB == nil {
 		return ctx
 	}
 	var keys []string

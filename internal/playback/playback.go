@@ -382,10 +382,9 @@ type Manager struct {
 	sharedMu sync.Mutex
 	shared   map[string]*sharedHold
 
-	releaseProbeMu      sync.RWMutex
-	releaseProbes       *lru.Cache[string, core.MediaInfo]
-	releaseProbeKeys    *lru.Cache[string, string]
-	releaseProbesLoaded bool
+	releaseProbeMu   sync.RWMutex
+	releaseProbes    *lru.Cache[string, core.MediaInfo]
+	releaseProbeKeys *lru.Cache[string, string]
 
 	versionProbeMu       sync.Mutex
 	versionProbeClosed   bool
@@ -635,7 +634,7 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 			rs.hold(deps.Availability, m.log)
 		}
 		m.resume = rs
-		m.preloadReleaseProbes()
+		m.registerReleaseProbeCache()
 	}
 	if deps.Cluster != nil {
 		if deps.DB == nil {

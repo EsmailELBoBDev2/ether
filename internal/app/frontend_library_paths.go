@@ -136,7 +136,7 @@ func (a *App) localItemPaths(ctx context.Context, in string, args []any, out map
 	// A stored episode points at its show's title key. Select one local
 	// representative per key with the partial title-key index.
 	rows, err := a.db.QueryContext(ctx, `SELECT title_key,path,relpath,match_kind FROM (
-		SELECT f.title_key,r.path,f.relpath,f.match_kind,
+		SELECT f.title_key,r.path,COALESCE(NULLIF(f.disk_relpath,''),f.relpath) AS relpath,f.match_kind,
 		ROW_NUMBER() OVER (PARTITION BY f.title_key ORDER BY f.root_id,f.id) AS rank
 		FROM local_files f JOIN local_roots r ON r.id=f.root_id`+localmedia.RootNodeJoinSQL+`
 		WHERE f.match_state='matched' AND f.title_key<>0 AND f.title_key IN (`+in+`)

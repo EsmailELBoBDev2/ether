@@ -159,18 +159,6 @@ func (a *App) scanUpdatedMedia(ctx context.Context, paths []string) {
 	}
 }
 
-func mappedMediaPath(mappings []ArrPathMapping, raw string) string {
-	for _, m := range mappings {
-		if sameArrPath(raw, m.ArrRoot) {
-			return m.EtherRoot
-		}
-		if rel, ok := relativeArrPath(m.ArrRoot, raw); ok {
-			return filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
-		}
-	}
-	return ""
-}
-
 func (a *App) updatedArrIDs(ctx context.Context, source, url string, mappings []ArrPathMapping, paths []string) ([]int, error) {
 	pathExpr := store.JSONText(store.DialectOf(a.db), "data", "path")
 	rows, err := a.db.QueryContext(ctx, `SELECT arr_id,COALESCE(`+pathExpr+`,'') FROM arr_titles WHERE source_id=? AND arr_url=?`, source, url)

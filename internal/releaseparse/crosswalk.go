@@ -27,11 +27,18 @@ func CrosswalkEpisodeEvidence(info core.ReleaseInfo, name string, rules *core.Ep
 	if info.FullSeason || info.Cour != 0 || len(info.Seasons) > 1 || len(info.Episodes) > 1 || len(info.AbsoluteEpisodes) > 1 {
 		return false
 	}
-	if info.AirDate != "" {
-		return EpisodeMatchesAirDateString(info, rules.AirDate) &&
-			(rules.Title == "" || name == "" || EpisodeTitleMatches(name, rules.Title))
+	title := rules.Title != "" && EpisodeTitleEvidence(name, rules.Title)
+	if info.AirDate == "" {
+		return title
 	}
-	return rules.Title != "" && EpisodeTitleEvidence(name, rules.Title)
+	if !EpisodeMatchesAirDateString(info, rules.ExpectedDate) {
+		return false
+	}
+	if rules.Title != "" && name != "" && !EpisodeTitleMatches(name, rules.Title) {
+		return false
+	}
+	_, safe := CrosswalkEpisodeNumber(info, rules.Safe)
+	return safe || title || EpisodeMatchesAirDateString(info, rules.AirDate)
 }
 
 // CrosswalkPackFileMatches is the final gate for a pack whose season label

@@ -1449,6 +1449,11 @@ func (c *Client) searchAttemptsSplit(req core.SearchRequest, caps *Caps) (primar
 		if n.Season != req.Season || n.Episode != req.Episode {
 			numbered = core.AliasSearchRequest(req, n)
 		}
+		if req.EpisodeCrosswalk != nil {
+			// An anime-specific TVDB ID adaptation would otherwise replace
+			// the displayed numbers on the second primary query.
+			numbered.CourTVDBSeason, numbered.CourTVDBEpisode = 0, 0
+		}
 		ep, pk := c.numberedSearchAttemptsSplit(numbered, caps)
 		epLists = append(epLists, ep)
 		packLists = append(packLists, pk)
@@ -2587,6 +2592,10 @@ func (c *Client) primarySearchAttempts(req core.SearchRequest, caps *Caps, mode 
 			}
 			slices.Reverse(daily)
 			numbered := c.searchAttempts(req, caps)
+			if req.EpisodeCrosswalk != nil {
+				n := min(len(core.EpisodeSearchNumbers(req)), len(numbered))
+				return slices.Concat(numbered[:n], daily, numbered[n:])
+			}
 			if len(numbered) > 0 {
 				// Give the two representations the first hits when the
 				// indexer has only a little budget left.

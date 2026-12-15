@@ -304,7 +304,11 @@ var ErrDebridAuth = errors.New("debrid: authentication failed")
 // multi-file release, so health, pins, cache and bad marks apply to the
 // episode file rather than the whole pack.
 func TargetReleaseID(releaseID string, t ReleaseTarget) string {
-	h := sha1.Sum([]byte(fmt.Sprintf("%s|s%de%d", releaseID, t.Season, t.Episode)))
+	key := fmt.Sprintf("%s|s%de%d", releaseID, t.Season, t.Episode)
+	if t.CrosswalkPack != nil {
+		key += fmt.Sprintf("|%s:%s:s%de%d", t.EpisodeOrder.Source, t.EpisodeOrder.Kind, t.CanonicalSeason, t.CanonicalEpisode)
+	}
+	h := sha1.Sum([]byte(key))
 	return hex.EncodeToString(h[:])
 }
 

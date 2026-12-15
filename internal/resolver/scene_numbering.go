@@ -37,13 +37,16 @@ func (s *Service) crosswalkRequest(ctx context.Context, req core.SearchRequest, 
 		return req
 	}
 	if numbering, err := s.episodeCrosswalk(ctx, req, cachedOnly); err == nil && numbering.Crosswalk != nil {
-		return applyReleaseNumbering(req, numbering)
+		req = applyReleaseNumbering(req, numbering)
+		if len(numbering.Crosswalk.Safe) == 0 && numbering.Crosswalk.AirDate != "" && req.CanSearchByAirDate() {
+			req.Daily = true
+		}
 	}
 	return req
 }
 
 func (s *Service) numberedRequest(ctx context.Context, req core.SearchRequest, cachedOnly bool) core.SearchRequest {
-	req = s.crosswalkRequest(ctx, req, cachedOnly)
+	req = s.crosswalkRequest(ctx, req, true)
 	if req.EpisodeCrosswalk != nil {
 		return req
 	}
@@ -210,9 +213,11 @@ func crosswalkEpisodeMatches(rel core.Release, req core.SearchRequest) bool {
 	if info.AirDate == "" {
 		info.AirDate = releaseparse.Parse(rel.Name).AirDate
 	}
-	if info.AirDate != "" || len(info.Seasons) == 1 && len(info.Episodes) == 1 &&
-		rules.Title != "" && !releaseparse.EpisodeTitleMatches(rel.Name, rules.Title) {
-		return releaseparse.CrosswalkEpisodeEvidence(info, rel.Name, rules)
+	if releaseparse.AbsoluteConflict(info, rules.Absolute) {
+		return false
+	}
+	if rules.Title != "" && !releaseparse.EpisodeTitleMatches(rel.Name, rules.Title) {
+		return false
 	}
 	return releaseparse.EpisodeMatchesRequest(info, req) ||
 		releaseparse.CrosswalkEpisodeEvidence(info, rel.Name, rules)
@@ -248,4 +253,16 @@ func crosswalkPackNumbers(info core.ReleaseInfo, req core.SearchRequest) ([]core
 		return possible, len(possible) > 0
 	}
 	return nil, false
+}
+
+// File rules in remembered packs must still match the current metadata.
+func sameCrosswalkPack(rel core.Release, req core.SearchRequest) bool {
+	numbers, needsEvidence := crosswalkPackNumbers(rel.Info, req)
+	current := rel.Target.CrosswalkPack
+	if !needsEvidence {
+		return current == nil
+	}
+	return current != nil && slices.Equal(current.Possible, numbers) &&
+		current.Title == req.EpisodeCrosswalk.Title && current.AirDate == req.EpisodeCrosswalk.AirDate &&
+		current.ExpectedDate == req.EpisodeCrosswalk.ExpectedDate
 }

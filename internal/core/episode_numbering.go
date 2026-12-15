@@ -25,8 +25,9 @@ type EpisodeLayout struct {
 
 // EpisodeCrosswalkMatch holds the evidence for one episode in two orders.
 type EpisodeCrosswalkMatch struct {
-	Safe, Possible []EpisodeNumber
-	Title, AirDate string
+	Safe, Possible               []EpisodeNumber
+	Title, AirDate, ExpectedDate string
+	Absolute                     int
 }
 
 type ReleaseNumbering struct {
@@ -46,7 +47,7 @@ type ReleaseNumbering struct {
 func EpisodeAliases(req SearchRequest) []EpisodeNumber {
 	var out []EpisodeNumber
 	add := func(n EpisodeNumber) {
-		if n.Season < 0 || n.Episode <= 0 || (n.Season == req.Season && n.Episode == req.Episode) {
+		if n.Season < 0 || (n.Season == 0 && req.EpisodeCrosswalk == nil) || n.Episode <= 0 || (n.Season == req.Season && n.Episode == req.Episode) {
 			return
 		}
 		for _, prev := range out {

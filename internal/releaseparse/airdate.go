@@ -225,26 +225,26 @@ const ReasonAirDateMismatch = "air date mismatch"
 // BroadcastMatch returns the release date and any identity rejection. A zero
 // date means regular episode matching applies.
 func BroadcastMatch(rel core.Release, req core.SearchRequest) (time.Time, string) {
-	if req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime || req.Released.IsZero() {
+	if req.EpisodeCrosswalk == nil && (req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime || req.Released.IsZero()) {
 		return time.Time{}, ""
 	}
 	info := rel.Info
 	if info.AirDate == "" && !info.FullSeason {
 		info = Parse(rel.Name)
 	}
-	return broadcastMatch(info, req)
-}
-
-func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, string) {
 	if rules := req.EpisodeCrosswalk; rules != nil {
 		if date, ok := SingleBroadcastDate(info); ok {
-			if !CrosswalkEpisodeEvidence(info, "", rules) {
+			if !CrosswalkEpisodeEvidence(info, rel.Name, rules) {
 				return date, ReasonAirDateMismatch
 			}
 			return date, ""
 		}
 		return time.Time{}, ""
 	}
+	return broadcastMatch(info, req)
+}
+
+func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, string) {
 	date, dated := DailyEpisodeDate(info, req)
 	if !dated {
 		return time.Time{}, ""

@@ -854,11 +854,14 @@ func SeasonNumberingUnderCour(cour int, courRelative bool, reqCour int, anime bo
 // Stremio stream name selection.
 func EpisodeMatchesRequest(info core.ReleaseInfo, req core.SearchRequest) bool {
 	if rules := req.EpisodeCrosswalk; rules != nil {
+		if AbsoluteConflict(info, rules.Absolute) {
+			return false
+		}
 		if info.AirDate != "" {
 			return CrosswalkEpisodeEvidence(info, "", rules)
 		}
 		_, ok := CrosswalkEpisodeNumber(info, rules.Safe)
-		return ok
+		return ok || req.Anime && len(info.Seasons) == 0 && EpisodeMatchesAbsolute(info, rules.Absolute)
 	}
 	if date, reason := broadcastMatch(info, req); !date.IsZero() {
 		return reason == ""

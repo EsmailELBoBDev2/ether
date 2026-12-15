@@ -247,7 +247,7 @@ func animeTitleStem(raw string) string {
 }
 
 func (a animeReleaseIdentity) targetRelease(rel core.Release, req core.SearchRequest) core.Release {
-	if a.fileEpisode == 0 {
+	if a.fileEpisode == 0 || req.EpisodeCrosswalk != nil {
 		return withSeasonShowTitle(withTarget(rel, req), req, a.title)
 	}
 	if rel.Info.FullSeason {

@@ -37,7 +37,7 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	}
 	if req.Type == core.TypeEpisode {
 		season, episode := releaseNumbers(rel, req)
-		if anime != nil && anime.fileEpisode > 0 {
+		if anime != nil && anime.fileEpisode > 0 && req.EpisodeCrosswalk == nil {
 			season, episode = req.Season, anime.fileEpisode
 		}
 		if rel.Target != nil {
@@ -45,6 +45,8 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 				if !seasonSplitTarget(rel, req) {
 					return false
 				}
+			} else if req.EpisodeCrosswalk != nil && rel.Info.FullSeason && !sameCrosswalkPack(rel, req) {
+				return false
 			} else if rel.Target.Season != season || rel.Target.Episode != episode ||
 				(rel.Target.CanonicalEpisode > 0 && (rel.Target.CanonicalSeason != req.Season || rel.Target.CanonicalEpisode != req.Episode)) {
 				return false

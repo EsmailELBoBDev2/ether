@@ -214,6 +214,10 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if title.Type != core.TypeEpisode {
 		return ""
 	}
+	if rel.Target != nil && rel.Target.CrosswalkPack != nil &&
+		rel.Target.EpisodeOrder.Normalized() != title.EpisodeOrder.Normalized() {
+		return "episode_order"
+	}
 	if !seasonSplitOrderMatches(rel.Target, title.EpisodeOrder) {
 		if title.EpisodeOrder.Source == core.MetadataTVDB {
 			return "tvdb_season_split"

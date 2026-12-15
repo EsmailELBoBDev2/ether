@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -174,6 +175,10 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 			if !any {
 				break
 			}
+		}
+		if req.EpisodeCrosswalk != nil && len(broadcast) > 0 {
+			first := min(len(lists), len(combined))
+			return slices.Concat(combined[:first], broadcast, combined[first:])
 		}
 		out = combined
 	}
@@ -463,7 +468,10 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		required = 2 // date and numbered searches both contribute candidates
 	}
 	if req.EpisodeCrosswalk != nil && req.Category == "" && req.ManualQuery == "" {
-		required += len(core.EpisodeAliases(req))
+		required = len(core.EpisodeSearchNumbers(req))
+		if slices.ContainsFunc(attempts, func(q query) bool { return q.broadcast }) {
+			required++
+		}
 	}
 	run(attempts, 1, required)
 	if out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {

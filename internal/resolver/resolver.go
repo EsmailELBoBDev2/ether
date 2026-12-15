@@ -5336,6 +5336,10 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 			target.CanonicalSeason, target.CanonicalEpisode = 0, 0
 		}
 		target.Aliases, target.SeasonSplit, target.EpisodeOrder = aliases, false, core.EpisodeOrder{}
+		target.CrosswalkPack = crosswalkPack
+		if sreq.EpisodeCrosswalk != nil {
+			target.EpisodeOrder = sreq.EffectiveEpisodeOrder()
+		}
 		if alternate || hasAliases || sreq.EpisodeCrosswalk != nil {
 			target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 		}
@@ -5350,7 +5354,6 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 			target.AirDate = sreq.Released.UTC().Format("2006-01-02")
 		}
 		target.FileName, target.BroadcastDate = rel.FileName, broadcastDate
-		target.CrosswalkPack = crosswalkPack
 		if sreq.Season == 0 {
 			target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
 		}
@@ -5373,6 +5376,9 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	}
 	if !keepCour {
 		target.Cour, target.CourEpisode = 0, 0
+	}
+	if sreq.EpisodeCrosswalk != nil {
+		target.EpisodeOrder = sreq.EffectiveEpisodeOrder()
 	}
 	if sreq.Season == 0 {
 		target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles

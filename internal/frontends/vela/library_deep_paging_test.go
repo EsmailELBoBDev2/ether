@@ -17,15 +17,35 @@ import (
 // refused as expired. The page that reaches that limit ends the listing
 // instead of handing the app a cursor that fails the next request.
 func TestVelaLibraryListingEndsAtTheOffsetLimit(t *testing.T) {
+	checkVelaDeepPaging(t, "lastViewed", false)
+}
+
+func TestVelaLibraryListingContinuesByKey(t *testing.T) {
+	for _, sort := range []string{"rating", "year", "title"} {
+		t.Run(sort, func(t *testing.T) { checkVelaDeepPaging(t, sort, true) })
+	}
+}
+
+func checkVelaDeepPaging(t *testing.T, sort string, seekable bool) {
+	t.Helper()
+	boundaryGone := false
 	views := []frontend.View{{ID: "1", Name: "Movies", Type: frontend.TypeMovie}}
 	exp := frontendtest.Experience{
 		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) { return views, nil },
 		LibraryItemsFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, _ string, q frontend.ItemQuery) (frontend.Page, error) {
+			if q.Offset > 10_000 {
+				if !q.IndexedOnly || q.After != core.MovieKey(int64(q.Offset)) {
+					t.Errorf("deep query has incorrect boundary: %+v", q)
+				}
+				if boundaryGone {
+					return frontend.Page{}, frontend.ErrSeekUnavailable
+				}
+			}
 			items := make([]frontend.Title, q.Limit)
 			for n := range items {
 				items[n] = frontend.Title{Key: core.MovieKey(int64(q.Offset + n + 1)), Title: "Movie"}
 			}
-			return frontend.Page{Items: items}, nil
+			return frontend.Page{Items: items, Total: 20_000, TotalExact: true}, nil
 		},
 	}
 	seal, err := encryption(make([]byte, 32))
@@ -47,7 +67,7 @@ func TestVelaLibraryListingEndsAtTheOffsetLimit(t *testing.T) {
 		}
 		return w.Code, out
 	}
-	const list = "/vela/v0/libraries/1/items?limit=10&sort=rating"
+	list := "/vela/v0/libraries/1/items?limit=10&sort=" + sort
 	status, page := request(list)
 	if status != 200 || page["continuation"] != "more" {
 		t.Fatal(status, page)
@@ -65,6 +85,9 @@ func TestVelaLibraryListingEndsAtTheOffsetLimit(t *testing.T) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		t.Fatal(err)
 	}
+	if seekable {
+		c.After = core.MovieKey(9995)
+	}
 	near, err := i.nextLiveCursor(c, 9995, c.Snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +95,24 @@ func TestVelaLibraryListingEndsAtTheOffsetLimit(t *testing.T) {
 	status, page = request(list + "&cursor=" + url.QueryEscape(near))
 	if status != 200 || len(page["items"].([]any)) != 10 {
 		t.Fatal("page before the limit failed", status, page)
+	}
+	if seekable {
+		for _, offset := range []int64{10005, 10015} {
+			next, ok := page["nextCursor"].(string)
+			if !ok {
+				t.Fatal("missing keyset cursor", page)
+			}
+			status, page = request(list + "&cursor=" + url.QueryEscape(next))
+			if status != 200 || len(page["items"].([]any)) != 10 {
+				t.Fatal(offset, status, page)
+			}
+		}
+		boundaryGone = true
+		next := page["nextCursor"].(string)
+		if status, _ = request(list + "&cursor=" + url.QueryEscape(next)); status != 409 {
+			t.Fatalf("missing boundary: status = %d, want 409", status)
+		}
+		return
 	}
 	if page["continuation"] != "exhausted" || page["nextCursor"] != nil {
 		t.Fatalf("listing handed out a cursor past offset 10,000: %v", page)

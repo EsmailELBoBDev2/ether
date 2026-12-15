@@ -571,23 +571,25 @@ func buildCodecArgs(s runSpec) []string {
 	if !pceBounded {
 		args = appendInputHeaders(args, s.commandHeaders())
 	}
-	sub := matroskaSubtitle(s)
-	bitmap := sub != nil && IsImageSubtitle(sub.Codec)
+	sub := selectedInputBitmapSubtitle(s)
+	bitmap := sub != nil
 	mappedCanvasKnown := false
 	if bitmap && sub.Width > 0 && sub.Height > 0 {
 		// PGS packets may be minutes apart. The persisted canvas avoids
-		// scanning for a subtitle packet at every seek.
+		// scanning for a subtitle packet at every seek, whether the track is
+		// muxed into Matroska or burned into the video.
 		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), fmt.Sprintf("%dx%d", sub.Width, sub.Height))
 		mappedCanvasKnown = true
 	} else if bitmap && !s.LiveInput && !s.BigProbe && core.SubtitleCodecName(sub.Codec) == "pgs" {
-		// Blu-ray PGS subtitles use a 1920x1080 canvas; supplying it avoids a
-		// 50 MB probe stall when a fast container probe had no PGS packet yet.
-		// Failed starts still retry with BigProbe.
+		// Blu-ray PGS subtitles use a 1920x1080 canvas; supplying it for a
+		// muxed or burned-in PGS track avoids a 50 MB probe stall when a fast
+		// container probe had no PGS packet yet. Failed starts still retry
+		// with BigProbe.
 		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), "1920x1080")
 		mappedCanvasKnown = true
 	}
 	if !s.LiveInput && !s.BigProbe {
-		// Unmapped bitmap subtitle tracks (e.g. 10-30 PGS tracks on a 4K REMUX)
+		// Unselected bitmap subtitle tracks (e.g. 10-30 PGS tracks on a 4K REMUX)
 		// often lack header dimensions and carry no packets near the start,
 		// forcing avformat_find_stream_info to scan the entire probesize.
 		for _, st := range s.Info.Streams {
@@ -1701,6 +1703,20 @@ func bitmapSubtitleFallbackCanvas(codec string) string {
 	default:
 		return "1920x1080"
 	}
+}
+
+// selectedInputBitmapSubtitle returns the embedded bitmap subtitle stream from
+// input 0 that this command muxes (Matroska) or burns into video, or nil when
+// no embedded bitmap subtitle is selected.
+func selectedInputBitmapSubtitle(s runSpec) *core.StreamInfo {
+	sub := matroskaSubtitle(s)
+	if sub == nil && s.Decision.BurnSubtitles && s.Decision.SubtitleStream >= 0 {
+		sub = findStream(s.Info, s.Decision.SubtitleStream, "subtitle")
+	}
+	if sub == nil || sub.External || sub.Index < 0 || !IsImageSubtitle(sub.Codec) {
+		return nil
+	}
+	return sub
 }
 
 // matroskaSubtitle is the selected track Plex tvOS reads from

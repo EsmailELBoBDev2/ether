@@ -169,4 +169,104 @@ func TestBuildArgsBitmapSubtitleCanvasSizes(t *testing.T) {
 		mustNotContain(t, inputArgs, "-canvas_size:2", "-canvas_size:4", "-canvas_size:5", "-fpsprobesize")
 		mustContain(t, inputArgs, "-probesize 50000000 -analyzeduration 10000000")
 	})
+
+	t.Run("burned-in PGS with known dimensions emits canvas once and keeps it on BigProbe", func(t *testing.T) {
+		d := core.Decision{
+			Kind:           core.DecisionTranscode,
+			VideoCopy:      false,
+			VideoCodec:     "h264",
+			MaxHeight:      1080,
+			BitrateKbps:    8000,
+			AudioCopy:      false,
+			AudioCodec:     "aac",
+			AudioStream:    1,
+			SubtitleStream: 3,
+			BurnSubtitles:  true,
+			Container:      ContainerFMP4,
+		}
+		s := baseSpec(info, d)
+		s.Protocol = core.ProtocolHLS
+		args := buildArgs(s)
+		inputArgs := args[:inputIndex(args)]
+
+		if got := argValue(inputArgs, "-canvas_size:3"); got != "1280x720" {
+			t.Errorf("-canvas_size:3 = %q, want 1280x720", got)
+		}
+		if got := countArg(inputArgs, "-canvas_size:3"); got != 1 {
+			t.Errorf("expected 1 -canvas_size:3 flag, got %d", got)
+		}
+		if got := argValue(inputArgs, "-canvas_size:2"); got != "1920x1080" {
+			t.Errorf("unselected -canvas_size:2 = %q, want 1920x1080", got)
+		}
+		mustContain(t, inputArgs, "-probesize 5000000 -analyzeduration 2000000 -fpsprobesize 0")
+
+		s.BigProbe = true
+		bigArgs := buildArgs(s)
+		bigInput := bigArgs[:inputIndex(bigArgs)]
+		if got := argValue(bigInput, "-canvas_size:3"); got != "1280x720" {
+			t.Errorf("BigProbe known burned-in -canvas_size:3 = %q, want 1280x720", got)
+		}
+		mustNotContain(t, bigInput, "-canvas_size:2", "-canvas_size:4", "-canvas_size:5", "-fpsprobesize")
+		mustContain(t, bigInput, "-probesize 50000000 -analyzeduration 10000000")
+	})
+
+	t.Run("burned-in PGS with unknown dimensions uses 1920x1080 fallback and omits it on BigProbe", func(t *testing.T) {
+		d := core.Decision{
+			Kind:           core.DecisionTranscode,
+			VideoCopy:      false,
+			VideoCodec:     "h264",
+			MaxHeight:      1080,
+			BitrateKbps:    8000,
+			AudioCopy:      false,
+			AudioCodec:     "aac",
+			AudioStream:    1,
+			SubtitleStream: 2,
+			BurnSubtitles:  true,
+			Container:      ContainerFMP4,
+		}
+		s := baseSpec(info, d)
+		s.Protocol = core.ProtocolHLS
+		args := buildArgs(s)
+		inputArgs := args[:inputIndex(args)]
+
+		if got := argValue(inputArgs, "-canvas_size:2"); got != "1920x1080" {
+			t.Errorf("-canvas_size:2 = %q, want 1920x1080", got)
+		}
+		if got := countArg(inputArgs, "-canvas_size:2"); got != 1 {
+			t.Errorf("expected 1 -canvas_size:2 flag, got %d", got)
+		}
+		mustContain(t, inputArgs, "-probesize 5000000 -analyzeduration 2000000 -fpsprobesize 0")
+
+		s.BigProbe = true
+		bigArgs := buildArgs(s)
+		bigInput := bigArgs[:inputIndex(bigArgs)]
+		mustNotContain(t, bigInput, "-canvas_size:2", "-canvas_size:4", "-canvas_size:5", "-fpsprobesize")
+		mustContain(t, bigInput, "-probesize 50000000 -analyzeduration 10000000")
+	})
+
+	t.Run("burned-in VobSub with unknown dimensions does not get unmapped fallback and keeps 50MB probe", func(t *testing.T) {
+		d := core.Decision{
+			Kind:           core.DecisionTranscode,
+			VideoCopy:      false,
+			VideoCodec:     "h264",
+			MaxHeight:      1080,
+			BitrateKbps:    8000,
+			AudioCopy:      false,
+			AudioCodec:     "aac",
+			AudioStream:    1,
+			SubtitleStream: 4,
+			BurnSubtitles:  true,
+			Container:      ContainerFMP4,
+		}
+		s := baseSpec(info, d)
+		s.Protocol = core.ProtocolHLS
+		args := buildArgs(s)
+		inputArgs := args[:inputIndex(args)]
+
+		mustNotContain(t, inputArgs, "-canvas_size:4")
+		if got := argValue(inputArgs, "-canvas_size:2"); got != "1920x1080" {
+			t.Errorf("unselected -canvas_size:2 = %q, want 1920x1080", got)
+		}
+		mustContain(t, inputArgs, "-probesize 50000000 -analyzeduration 10000000")
+	})
 }

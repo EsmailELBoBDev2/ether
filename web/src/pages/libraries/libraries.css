@@ -14,6 +14,15 @@
   flex-direction: column;
   gap: 0.6rem;
 }
+.library-card-interactive {
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+.library-card-interactive:hover {
+  background: var(--color-surface-hover);
+}
 .library-card-head {
   display: flex;
   align-items: flex-start;

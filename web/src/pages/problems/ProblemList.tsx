@@ -1,8 +1,17 @@
-import { Badge, Button, EmptyState, Input, SearchSelect } from "@braedonsaunders/appkit-ui";
-import { CheckCircle2, History, Search } from "lucide-react";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  SearchSelect,
+  Select,
+  cn,
+} from "@braedonsaunders/appkit-ui";
+import { ArrowDown, ArrowUp, CheckCircle2, History, Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { PagedTable } from "../../components/PagedTable";
+import { Drawer } from "../../components/Drawer";
+import { PagedTable, type PagedTableSort } from "../../components/PagedTable";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
 import { t, tn } from "../../i18n";
@@ -10,7 +19,7 @@ import { pagedTableLabels, searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
 import { errorMessage } from "../../lib/api";
 import { formatDateTime, formatNumber, relativeTime } from "../../lib/format";
-import { useDebouncedValue } from "../../lib/hooks";
+import { useDebouncedValue, useMediaQuery } from "../../lib/hooks";
 import {
   AREA_LABEL,
   SEVERITY_LABEL,
@@ -63,9 +72,12 @@ export function ProblemList({
   canChange: boolean;
   onCounts?: (counts: ProblemListResponse["counts"]) => void;
 }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const [q, setQ] = useState("");
   const query = useDebouncedValue(q.trim(), 250);
   const [filter, setFilter] = useState<Filter>("");
+  const [sort, setSort] = useState<PagedTableSort | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [areas, setAreas] = useState<ProblemArea[]>([]);
   const [items, setItems] = useState<ProblemSummary[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>();
@@ -146,36 +158,155 @@ export function ProblemList({
     ];
   }, [areas, filter, locale]);
 
+  const phoneFilterActive = filter !== "" || sort !== null;
+
   return (
     <section aria-label={STATUS_LABEL[status]} className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2" role="search">
-        <div className="relative min-w-0 basis-full flex-1 sm:basis-auto sm:min-w-52 sm:max-w-sm">
-          <Search
-            size={14}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
-            aria-hidden
-          />
-          <Input
-            type="search"
-            className="h-9 pl-8 max-md:h-10"
-            placeholder={t("Search problems…")}
-            value={q}
-            onChange={(e) => setQ(e.currentTarget.value)}
-            aria-label={t("Search problems")}
-          />
+      {isPhone ? (
+        <>
+          <div className="flex flex-nowrap items-center gap-2" role="search">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                size={14}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+                aria-hidden
+              />
+              <Input
+                type="search"
+                className="h-10 pl-8"
+                placeholder={t("Search problems…")}
+                value={q}
+                onChange={(e) => setQ(e.currentTarget.value)}
+                aria-label={t("Search problems")}
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={cn(
+                "h-10 shrink-0",
+                phoneFilterActive && "border-primary/40 bg-primary-subtle",
+              )}
+              onClick={() => setFilterOpen(true)}
+            >
+              <SlidersHorizontal size={14} aria-hidden />
+              {t("Filter")}
+            </Button>
+          </div>
+          <Drawer
+            open={filterOpen}
+            onClose={() => setFilterOpen(false)}
+            size="sm"
+            title={t("Filters")}
+            footer={
+              <div className="flex items-center justify-between gap-2">
+                {phoneFilterActive ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setFilter("");
+                      setSort(null);
+                    }}
+                  >
+                    {t("Clear filters")}
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Button size="sm" onClick={() => setFilterOpen(false)}>
+                  {t("Done")}
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-fg-muted">{t("Filter")}</span>
+                <SearchSelect
+                  {...searchSelectLabels()}
+                  ariaLabel={t("Filter")}
+                  searchable={false}
+                  className="w-full"
+                  value={filter}
+                  onChange={(value) => setFilter(value as Filter)}
+                  options={filterOptions}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-fg-muted">{t("Sort by")}</span>
+                <div className="flex items-center gap-2">
+                  <Select
+                    aria-label={t("Sort by")}
+                    className="h-10 min-w-0 flex-1 text-sm"
+                    value={sort?.key ?? ""}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setSort(next ? { key: next, dir: sort?.dir ?? "asc" } : null);
+                    }}
+                  >
+                    <option value="">{t("Default")}</option>
+                    <option value="severity">{t("Severity")}</option>
+                    <option value="headline">{t("Problem")}</option>
+                    <option value="affected">{t("Affected")}</option>
+                    <option value="firstSeen">{t("First seen")}</option>
+                    <option value="lastSeen">{t("Last seen")}</option>
+                    <option value="occurrences">{t("Times")}</option>
+                  </Select>
+                  {sort ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      className="size-10 shrink-0"
+                      aria-label={t("Sort direction")}
+                      onClick={() =>
+                        setSort((current) =>
+                          current
+                            ? { key: current.key, dir: current.dir === "asc" ? "desc" : "asc" }
+                            : null,
+                        )
+                      }
+                    >
+                      {sort.dir === "asc" ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </Drawer>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2" role="search">
+          <div className="relative min-w-0 basis-full flex-1 sm:basis-auto sm:min-w-52 sm:max-w-sm">
+            <Search
+              size={14}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              className="h-9 pl-8"
+              placeholder={t("Search problems…")}
+              value={q}
+              onChange={(e) => setQ(e.currentTarget.value)}
+              aria-label={t("Search problems")}
+            />
+          </div>
+          <div className="w-full sm:ml-auto sm:w-auto">
+            <SearchSelect
+              {...searchSelectLabels()}
+              ariaLabel={t("Filter")}
+              searchable={false}
+              className="w-full sm:w-44"
+              value={filter}
+              onChange={(value) => setFilter(value as Filter)}
+              options={filterOptions}
+            />
+          </div>
         </div>
-        <div className="w-full sm:ml-auto sm:w-auto">
-          <SearchSelect
-            {...searchSelectLabels()}
-            ariaLabel={t("Filter")}
-            searchable={false}
-            className="w-full sm:w-44"
-            value={filter}
-            onChange={(value) => setFilter(value as Filter)}
-            options={filterOptions}
-          />
-        </div>
-      </div>
+      )}
 
       {error && !items ? (
         <ErrorPanel error={error} onRetry={() => void load()} />
@@ -188,6 +319,9 @@ export function ProblemList({
             rowKey={(p) => p.id}
             pageSize={25}
             onRowClick={(p) => setOpenId(p.id)}
+            sort={isPhone ? sort : undefined}
+            onSortChange={isPhone ? setSort : undefined}
+            hideMobileControls={isPhone}
             labels={pagedTableLabels()}
             empty={
               status === "open" && !query && !filter ? (
@@ -241,7 +375,9 @@ export function ProblemList({
                   return (
                     <span className="block min-w-0">
                       {p.subject.name ? (
-                        <span className="block truncate text-fg">{p.subject.name}</span>
+                        <span className="block text-fg max-md:whitespace-normal max-md:break-words md:truncate">
+                          {p.subject.name}
+                        </span>
                       ) : null}
                       {counts.length ? (
                         <span className="block whitespace-normal text-xs text-fg-muted">

@@ -231,6 +231,11 @@ export default function Activity() {
                   />
                 </div>
               }
+              filter={filter}
+              onFilterChange={changeFilter}
+              viewers={viewers.data ?? []}
+              years={years}
+              searchDraft={searchDraft}
               history={history.data?.rows}
               query={historySearch}
               totals={history.data?.totals}

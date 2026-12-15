@@ -9,7 +9,16 @@ import {
   toast,
   type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, ArrowRight, Clapperboard, EyeOff, Plus, RefreshCw, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpDown,
+  Clapperboard,
+  EyeOff,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { useApp } from "../../app-context";
@@ -21,7 +30,7 @@ import { LevelBadge } from "../../components/status";
 import { t, tn, tx } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { librariesApi, publishedTo, type Library, type LibrarySync } from "./api";
 import { NewLibraryDrawer } from "./LibraryEditor";
 import { LibraryPage } from "./LibraryPage";
@@ -105,11 +114,17 @@ function LibrariesList() {
   const { health } = useApp();
   const list = useAsync((signal) => librariesApi.list(signal), []);
   const registry = useAsync((signal) => librariesApi.catalogueSources(signal), []);
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const [creating, setCreating] = useState(false);
+  const [editingOrder, setEditingOrder] = useState(false);
   const [busy, setBusy] = useState(false);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const libs = list.data ?? [];
   const needsRefresh = libs.some((l) => l.sync?.running || l.visibilityPending);
+
+  useEffect(() => {
+    if (!isPhone || libs.length === 0) setEditingOrder(false);
+  }, [isPhone, libs.length]);
 
   useEffect(() => {
     if (!needsRefresh) return;
@@ -175,9 +190,37 @@ function LibrariesList() {
       title={t("Libraries")}
       base="/libraries"
       actions={
-        <Button size="sm" onClick={() => setCreating(true)}>
-          <Plus size={14} /> {t("New library")}
-        </Button>
+        isPhone ? (
+          editingOrder ? (
+            <Button size="sm" onClick={() => setEditingOrder(false)}>
+              {t("Done")}
+            </Button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={() => setCreating(true)}>
+                <Plus size={14} /> {t("New library")}
+              </Button>
+              {libs.length > 0 ? (
+                <ActionMenu
+                  variant="outline"
+                  label={t("More actions")}
+                  items={[
+                    {
+                      key: "edit-order",
+                      label: t("Edit order"),
+                      icon: ArrowUpDown,
+                      onSelect: () => setEditingOrder(true),
+                    },
+                  ]}
+                />
+              ) : null}
+            </div>
+          )
+        ) : (
+          <Button size="sm" onClick={() => setCreating(true)}>
+            <Plus size={14} /> {t("New library")}
+          </Button>
+        )
       }
     >
       {list.error ? <ErrorPanel error={list.error} onRetry={() => void list.reload()} /> : null}
@@ -247,8 +290,21 @@ function LibrariesList() {
                   ] satisfies ContextMenuEntry[])
                 : []),
             ];
+            const tapCardOpens = isPhone && !editingOrder;
             return (
-              <section data-card-actions className="library-card" aria-label={lib.name}>
+              <section
+                data-card-actions={tapCardOpens ? undefined : true}
+                className={tapCardOpens ? "library-card library-card-interactive" : "library-card"}
+                aria-label={lib.name}
+                onClick={
+                  tapCardOpens
+                    ? (event) => {
+                        if ((event.target as Element).closest("a, button, input, label")) return;
+                        navigate(`/libraries/${lib.id}`);
+                      }
+                    : undefined
+                }
+              >
                 <div className="library-card-head">
                   <span className="library-card-icon">
                     <LibrarySourceIcon library={lib} />
@@ -338,31 +394,35 @@ function LibrariesList() {
                 {lib.sync?.failure && !syncGuard ? (
                   <PluginFailureDetails failure={lib.sync.failure} />
                 ) : null}
-                <div className="library-card-actions">
-                  <Button size="sm" onClick={() => navigate(`/libraries/${lib.id}`)}>
-                    {t("Open")}
-                  </Button>
-                  <label className="library-card-hide">
-                    <Switch
-                      aria-label={t("Hide {name} from apps", { name: lib.name })}
-                      checked={lib.hidden}
-                      disabled={busy}
-                      onChange={(e) =>
-                        void act(() => librariesApi.patch(lib.id, { hidden: e.target.checked }))
-                      }
+                {!tapCardOpens ? (
+                  <div className="library-card-actions">
+                    {!isPhone ? (
+                      <Button size="sm" onClick={() => navigate(`/libraries/${lib.id}`)}>
+                        {t("Open")}
+                      </Button>
+                    ) : null}
+                    <label className="library-card-hide">
+                      <Switch
+                        aria-label={t("Hide {name} from apps", { name: lib.name })}
+                        checked={lib.hidden}
+                        disabled={busy}
+                        onChange={(e) =>
+                          void act(() => librariesApi.patch(lib.id, { hidden: e.target.checked }))
+                        }
+                      />
+                      <span>{t("Hidden")}</span>
+                    </label>
+                    <span className="flex-1" />
+                    {libs.length > 1 ? (
+                      <DragHandle handle={handle} label={t("Reorder {name}", { name: lib.name })} />
+                    ) : null}
+                    <ActionMenu
+                      card
+                      label={t("More actions for {name}", { name: lib.name })}
+                      items={menuItems}
                     />
-                    <span>{t("Hidden")}</span>
-                  </label>
-                  <span className="flex-1" />
-                  {libs.length > 1 ? (
-                    <DragHandle handle={handle} label={t("Reorder {name}", { name: lib.name })} />
-                  ) : null}
-                  <ActionMenu
-                    card
-                    label={t("More actions for {name}", { name: lib.name })}
-                    items={menuItems}
-                  />
-                </div>
+                  </div>
+                ) : null}
               </section>
             );
           }}

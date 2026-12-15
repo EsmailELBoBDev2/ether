@@ -63,7 +63,7 @@ export function Spotlight({
             today={today}
             viewers={viewers}
             onOpen={onOpen}
-            className="w-72 max-w-[calc(100vw-2rem)] snap-start"
+            className="w-80 max-w-[calc(100vw-2rem)] snap-start"
           />
         ))}
       </div>
@@ -109,7 +109,7 @@ function Card({
       onClick={() => onOpen(e)}
       aria-label={entryLabel(e, state)}
       className={cn(
-        "group relative flex h-[6.5rem] shrink-0 overflow-hidden rounded-xl border border-border text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "group relative flex min-h-[6.5rem] shrink-0 overflow-hidden rounded-xl border border-border text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:h-[6.5rem]",
         className,
       )}
       style={{
@@ -130,10 +130,10 @@ function Card({
         <EntryArt
           entry={e}
           variant="poster"
-          className="aspect-[2/3] h-full shrink-0 rounded-md shadow-lg ring-1 ring-white/10"
+          className="aspect-[2/3] w-[3.5rem] shrink-0 self-start rounded-md shadow-lg ring-1 ring-white/10 md:h-full md:w-auto md:self-stretch"
         />
-        <span className="flex min-w-0 flex-1 flex-col justify-between pr-10">
-          <span className="flex items-center gap-1.5">
+        <span className="flex min-w-0 flex-1 flex-col justify-between gap-1 pr-1 md:gap-0 md:pr-10">
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 md:flex-nowrap">
             <span
               className={
                 state === "today"
@@ -144,16 +144,22 @@ function Card({
               {when}
             </span>
             {badge ? (
-              <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-white/75">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-white/85 max-md:whitespace-normal md:truncate">
                 {BADGE_LABEL[badge]}
               </span>
             ) : null}
           </span>
           <span className="min-w-0">
-            <span className="block truncate text-sm font-semibold text-white">{e.title}</span>
-            <span className="flex items-center gap-1 truncate text-[11px] text-white/70">
-              <KindIcon entry={e} size={11} />
-              <span className="truncate">{entrySubtitle(e)}</span>
+            <span className="block text-sm font-semibold text-white max-md:whitespace-normal max-md:break-words md:truncate">
+              {e.title}
+            </span>
+            <span className="flex items-start gap-1 text-[11px] text-white/75 md:items-center md:truncate">
+              <span className="mt-0.5 shrink-0 md:mt-0">
+                <KindIcon entry={e} size={11} />
+              </span>
+              <span className="min-w-0 max-md:whitespace-normal max-md:break-words md:truncate">
+                {entrySubtitle(e)}
+              </span>
             </span>
           </span>
           <span className="flex items-center justify-between gap-2">

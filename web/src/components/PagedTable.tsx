@@ -36,6 +36,14 @@ export interface PagedTableProps<T> extends Omit<AppKitPagedTableProps<T>, "colu
   columns: PagedColumn<T>[];
   /** Custom stacked row renderer on narrow screens (< 768px). */
   renderMobileRow?: (row: T, index: number) => ReactNode;
+  /** Controlled search query when a parent phone toolbar owns search. */
+  searchQuery?: string;
+  /** Controlled sort state when a parent phone filter sheet owns sorting. */
+  sort?: PagedTableSort | null;
+  /** Called when sort changes in controlled mode. */
+  onSortChange?: (next: PagedTableSort | null) => void;
+  /** Hide the built-in mobile search/sort bar when the parent renders a single-row toolbar. */
+  hideMobileControls?: boolean;
 }
 
 function compareValues(a: PagedSortValue, b: PagedSortValue): number {
@@ -165,15 +173,26 @@ export function PagedTable<T>(props: PagedTableProps<T>) {
     onRowClick,
     labels: labelOverrides,
     renderMobileRow,
+    searchQuery,
+    sort: controlledSort,
+    onSortChange,
+    hideMobileControls = false,
   } = props;
 
   const labels = useMemo(
     () => ({ ...pagedTableLabels(), ...labelOverrides }),
     [labelOverrides, locale],
   );
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
   const [page, setPage] = useState(0);
-  const [sort, setSort] = useState<PagedTableSort | null>(defaultSort ?? null);
+  const [internalSort, setInternalSort] = useState<PagedTableSort | null>(defaultSort ?? null);
+  const query = searchQuery ?? internalQuery;
+  const sort = controlledSort !== undefined ? controlledSort : internalSort;
+  const updateSort = (updater: (current: PagedTableSort | null) => PagedTableSort | null) => {
+    const next = updater(sort);
+    if (controlledSort === undefined) setInternalSort(next);
+    onSortChange?.(next);
+  };
 
   const sortableColumns = useMemo(() => columns.filter((col) => Boolean(col.sortValue)), [columns]);
 
@@ -222,19 +241,19 @@ export function PagedTable<T>(props: PagedTableProps<T>) {
     label: typeof col.header === "string" ? col.header : (col.mobileLabel ?? col.key),
   }));
 
-  const showControls = searchable || sortOptions.length > 0;
+  const showControls = !hideMobileControls && (searchable || sortOptions.length > 0);
 
   return (
     <div className="space-y-3">
       {showControls ? (
         <div className="paged-table-mobile-controls flex flex-wrap items-center gap-2">
-          {searchable ? (
+          {searchable && searchQuery === undefined ? (
             <Input
               type="search"
               aria-label={labels.searchLabel}
               value={query}
               onChange={(event) => {
-                setQuery(event.target.value);
+                setInternalQuery(event.target.value);
                 setPage(0);
               }}
               placeholder={labels.searchPlaceholder}
@@ -248,7 +267,7 @@ export function PagedTable<T>(props: PagedTableProps<T>) {
                 value={sort?.key ?? sortOptions[0]!.value}
                 options={sortOptions}
                 onChange={(key) => {
-                  setSort((current) =>
+                  updateSort((current) =>
                     current?.key === key
                       ? { key, dir: current.dir === "asc" ? "desc" : "asc" }
                       : { key, dir: "asc" },
@@ -273,7 +292,7 @@ export function PagedTable<T>(props: PagedTableProps<T>) {
                   className="size-10 shrink-0"
                   aria-label={t("Order")}
                   onClick={() => {
-                    setSort((current) =>
+                    updateSort((current) =>
                       current
                         ? { key: current.key, dir: current.dir === "asc" ? "desc" : "asc" }
                         : null,

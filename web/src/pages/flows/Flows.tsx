@@ -51,7 +51,7 @@ import { localized, t, tn } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { flowsApi } from "../../lib/flowsApi";
 import { relativeTime } from "../../lib/format";
-import { useAsync, useInterval } from "../../lib/hooks";
+import { useAsync, useInterval, useMediaQuery } from "../../lib/hooks";
 import { useStreamEvent } from "../../lib/stream";
 import type { NotificationsData } from "../notifications/types";
 import { DescribeFlowDialog } from "./DescribeFlowDialog";
@@ -175,6 +175,7 @@ function FlowEditorRoute() {
 }
 
 function FlowsHome({ tab }: { tab: TabKey }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const location = useLocation();
   const navigate = useNavigate();
   const promotedIdRef = useRef<string | null>(null);
@@ -203,7 +204,8 @@ function FlowsHome({ tab }: { tab: TabKey }) {
           tabs={TABS}
           active={tab}
           tabHref={(key) => (key === "overview" ? "/flows" : `/flows/${key}`)}
-          tabActions={tab === "overview" ? <StatsRangePicker /> : undefined}
+          actions={isPhone && tab === "overview" ? <StatsRangePicker compact /> : undefined}
+          tabActions={!isPhone && tab === "overview" ? <StatsRangePicker /> : undefined}
           fit={tab === "overview" || tab === "list"}
         >
           {tab === "overview" ? (

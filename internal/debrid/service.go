@@ -2730,7 +2730,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
 		req.claims.settle(acq, err)
-		if !clusterGuard(ctx).current(ctx) {
+		if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
 			return nil, core.ErrBudgetExhausted
 		}
 		var slate *debridgeSlateError
@@ -2857,7 +2857,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	if p.Size <= 0 {
 		return Payload{}, fmt.Errorf("debrid: %s reported no size for %s: %w", displayName(e.config()), p.Name(), errNoVideo)
 	}
-	if !clusterGuard(ctx).current(ctx) {
+	if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
 		return Payload{}, core.ErrBudgetExhausted
 	}
 	e.count(func(st *ProviderStats) { st.Cached++ })

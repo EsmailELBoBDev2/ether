@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
@@ -316,6 +317,7 @@ type hashOwner struct {
 	hash       string
 	done       chan struct{}
 	cancelKeep context.CancelFunc
+	parallel   int
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -394,6 +396,11 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 
 func (o *hashOwner) release() {
 	o.p.mu.Lock()
+	if o.parallel > 1 {
+		o.parallel--
+		o.p.mu.Unlock()
+		return
+	}
 	if o.p.acquiring[o.hash] == o {
 		delete(o.p.acquiring, o.hash)
 	}
@@ -406,9 +413,18 @@ func (o *hashOwner) release() {
 
 func (p *accountPacer) lockHash(ctx context.Context, hash string) (context.Context, *hashOwner, error) {
 	hash = strings.ToLower(hash)
+	// These providers have independent foreground acquisitions. Count
+	// them together so Keep yields until the last one leaves.
+	parallel := (p.kind == config.DebridDebridge || p.kind == config.DebridTorrin || strings.HasPrefix(p.kind, "plugin:")) &&
+		!yieldsToPlay(ctx) && !clusterGuard(ctx).reconciling()
 	for {
 		p.mu.Lock()
 		old := p.acquiring[hash]
+		if parallel && old != nil && old.parallel > 0 {
+			old.parallel++
+			p.mu.Unlock()
+			return context.WithValue(ctx, hashOwnerKey{}, old), old, nil
+		}
 		if old == nil || old.cancelKeep != nil && !yieldsToPlay(ctx) {
 			if p.acquiring == nil {
 				p.acquiring = make(map[string]*hashOwner)
@@ -416,6 +432,8 @@ func (p *accountPacer) lockHash(ctx context.Context, hash string) (context.Conte
 			o := &hashOwner{p: p, hash: hash, done: make(chan struct{})}
 			if core.KeepWork(ctx) {
 				ctx, o.cancelKeep = context.WithCancel(ctx)
+			} else if _, pending := p.keepSends[hash]; parallel && !pending {
+				o.parallel = 1
 			}
 			p.acquiring[hash] = o
 			p.mu.Unlock()

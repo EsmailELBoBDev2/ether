@@ -488,8 +488,8 @@ var errNotCachedElsewhere = fmt.Errorf("torrent is not cached (checked by anothe
 // one of e's slots (released while waiting). It returns the
 // torrent id another node added meanwhile (use it; nothing to add), or ""
 // with release (call it when done) when this node won the claim. Without a
-// cluster it returns at once. If the claim cannot be read we cannot
-// rule out a dispatched add. Let playback try another candidate.
+// cluster it returns at once. A claim database failure leaves playback
+// free to proceed unclaimed. Keep still needs a claim.
 func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, func(), error) {
 	noop := func() {}
 	node := s.clusterNode()
@@ -512,7 +512,7 @@ func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, 
 				return "", noop, err
 			}
 			s.log.Warn("debrid: claim torrent add", "provider", displayName(e.config()), "err", err)
-			return "", noop, errKeepUnconfirmed
+			return "", noop, nil
 		case tid != "":
 			return tid, noop, nil
 		case won:

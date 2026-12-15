@@ -10155,7 +10155,7 @@
   "m_161aed1d4df6ff": "Vorlade-Zuteilung",
   "m_161b01282d60be": "Quellmedien",
   "m_161baa9a6c4962": "Ein weiterer Server-Knoten muss online sein, bevor die Rolle dieses Knotens geändert wird.",
-  "m_161c4451d5efff": "Nach einem Sprung gibt Ether den bereits entschlüsselten Anfang des Artikels an den Player weiter, während der Rest ankommt und die Prüfsumme noch nicht geprüft wurde. Der Rest der Antwort und alle Daten im Cache warten auf die Prüfung. Weicht der geprüfte Artikel von den gesendeten Daten ab, beendet Ether die Antwort.",
+  "m_161c4451d5efff": "Nach einem Sprung gibt Ether den bereits dekodierten Anfang des Artikels an den Player weiter, während der Rest ankommt und die Prüfsumme noch nicht geprüft wurde. Der Rest der Antwort und alle Daten im Cache warten auf die Prüfung. Weicht der geprüfte Artikel von den gesendeten Daten ab, beendet Ether die Antwort.",
   "m_161cac3bb454a3": "TS funktioniert mit fast jedem Panel; wähle HLS, wenn dein Panel es bevorzugt.",
   "m_161e17ce5bff92": "Suchen oder springen zu…",
   "m_161e3a7f6f4863": "Plugins melden ihre eigenen Limits. Ether erfasst für sie noch keine Nutzung.",

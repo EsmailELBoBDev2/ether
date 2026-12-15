@@ -42,6 +42,7 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 	ev := Event{Kind: kind, At: m.now()}
 	if s != nil {
 		ev.Session = s.snapshot(ev.At)
+		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
 		ev.Session.Source = nil
 		ev.Session.Resolution = nil
 	}

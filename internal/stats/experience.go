@@ -748,10 +748,13 @@ func (s *Service) PlayByID(ctx context.Context, id string) (map[string]any, erro
 }
 
 func liveRelease(p *core.PlaySession) string {
-	if p == nil || p.Resolution == nil {
+	if p == nil {
 		return ""
 	}
 	r := frontend.PlayingReleaseName(p)
+	if p.Resolution == nil && p.PlaybackSource != nil {
+		r = p.PlaybackSource.ReleaseName
+	}
 	if len(r) > maxReleaseName {
 		r = r[:maxReleaseName]
 	}

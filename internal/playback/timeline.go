@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
@@ -43,6 +44,9 @@ func OwnerError(err error) string {
 	}
 	if errors.Is(err, core.ErrLocalRootOffline) {
 		return core.LocalRootOfflineMessage
+	}
+	if name, retry := debrid.ProviderMediaRefusal(err); !retry.IsZero() {
+		return logredact.String(fmt.Sprintf("%s is refusing connections from this server; Ether will retry at %s", name, retry.Local().Format(time.RFC1123)))
 	}
 	var cooldown core.EarliestSourceCooldown
 	cooldown.Add(err)

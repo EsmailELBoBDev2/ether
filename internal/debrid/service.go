@@ -274,23 +274,24 @@ func (addNameSkipped) Unwrap() error { return ErrBlockedHash }
 
 // ProviderStats are one provider's counters and latency EWMAs.
 type ProviderStats struct {
-	ID               string        `json:"id"`
-	Name             string        `json:"name"`
-	Kind             string        `json:"kind"`
-	Enabled          bool          `json:"enabled"`
-	Priority         int           `json:"priority"`
-	State            string        `json:"state"` // ok, backoff, auth_failed, disabled
-	LastError        string        `json:"lastError,omitempty"`
-	BackoffUntil     *time.Time    `json:"backoffUntil,omitempty"`
-	RateLimitedUntil *time.Time    `json:"rateLimitedUntil,omitempty"`
-	API              *APICallStats `json:"api,omitempty"`
-	Requests         int64         `json:"requests"`
-	Failures         int64         `json:"failures"`
-	Cached           int64         `json:"cached"`
-	NotCached        int64         `json:"notCached"`
-	Blocked          int64         `json:"blocked"` // cached files the provider refused to serve
-	LinksRefreshed   int64         `json:"linksRefreshed"`
-	Reused           int64         `json:"reused"`
+	ID                string        `json:"id"`
+	Name              string        `json:"name"`
+	Kind              string        `json:"kind"`
+	Enabled           bool          `json:"enabled"`
+	Priority          int           `json:"priority"`
+	State             string        `json:"state"` // ok, backoff, auth_failed, disabled
+	LastError         string        `json:"lastError,omitempty"`
+	BackoffUntil      *time.Time    `json:"backoffUntil,omitempty"`
+	RateLimitedUntil  *time.Time    `json:"rateLimitedUntil,omitempty"`
+	MediaRefusedUntil *time.Time    `json:"mediaRefusedUntil,omitempty"`
+	API               *APICallStats `json:"api,omitempty"`
+	Requests          int64         `json:"requests"`
+	Failures          int64         `json:"failures"`
+	Cached            int64         `json:"cached"`
+	NotCached         int64         `json:"notCached"`
+	Blocked           int64         `json:"blocked"` // cached files the provider refused to serve
+	LinksRefreshed    int64         `json:"linksRefreshed"`
+	Reused            int64         `json:"reused"`
 	// Slots is how many API calls this node makes to the provider at once:
 	// AccountSlots on a standalone server, this node's share of it in a
 	// cluster.
@@ -702,6 +703,12 @@ func (s *Service) Stats() []ProviderStats {
 			}
 		}
 		e.mu.Unlock()
+		if st.Enabled {
+			_, retry := ProviderMediaRefusal(s.checkMediaPaused(st.ID, ""))
+			if !retry.IsZero() {
+				st.MediaRefusedUntil = &retry
+			}
+		}
 		out = append(out, st)
 	}
 	return out
@@ -1573,6 +1580,10 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	entries := s.active()
 	if len(entries) == 0 {
 		return nil, ErrNoProvider
+	}
+	entries, err := s.mediaAvailableEntries(entries)
+	if err != nil {
+		return nil, err
 	}
 	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
 	if hash == "" {
@@ -3062,7 +3073,10 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 // a media host refuses connections. It never treats a different signed URL
 // on the same host as a change of route.
 func (s *Service) alternateProvider(ctx context.Context, p Payload) (Payload, error) {
-	entries := s.active()
+	entries, err := s.mediaAvailableEntries(s.active())
+	if err != nil {
+		return p, err
+	}
 	if !core.IsReleaseHealthCheck(ctx) {
 		// Playback may move to another account when the current CDN fails.
 		entries = slices.DeleteFunc(entries, func(e *entry) bool { return e.config().ID == p.Provider })

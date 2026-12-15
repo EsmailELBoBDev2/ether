@@ -1328,6 +1328,9 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 	if replay() {
 		return true
 	}
+	if p, _ := f.payload(); f.e.providerRefusal(f.e.mediaRoute(p.Provider)) != nil {
+		return false
+	}
 	f.mu.Lock()
 	apiDue := !f.e.now().Before(f.rerouteAt)
 	f.mu.Unlock()
@@ -3555,6 +3558,10 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 		}
 	}
 	host := req.URL.Host
+	route, _ := ctx.Value(providerMediaKey{}).(mediaRoute)
+	if err := e.providerRefusal(route); err != nil {
+		return nil, timing{}, err
+	}
 	if err := e.backoff.wait(ctx, host); err != nil {
 		return nil, timing{}, err
 	}

@@ -172,6 +172,10 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 				}
 				return &cappedConn{Conn: conn, release: release}, nil
 			}
+			if ctx.Value(speedDialKey{}) != nil {
+				b.mu.Unlock()
+				return nil, errSpeedDialBusy
+			}
 			full := s.open >= providerConnections
 			changed := b.changed
 			b.mu.Unlock()
@@ -238,11 +242,49 @@ func (e *Engine) admitProviderRequest(ctx context.Context, urgent func() bool, s
 	if err := e.providerRefusal(route); err != nil {
 		return nil, err
 	}
-	return e.providerMedia.requests.acquire(ctx, route.key, urgent, stop)
+	done, err := e.providerMedia.requests.acquire(ctx, route.key, urgent, stop)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.providerRefusal(route); err != nil {
+		done()
+		return nil, err
+	}
+	return done, nil
 }
 
 type providerRampKey struct{}
 
 func newProviderSeekEpoch(ctx context.Context) (context.Context, context.CancelFunc) {
 	return newSeekEpoch(context.WithValue(ctx, providerRampKey{}, time.Now()))
+}
+
+// UnreachableRelease reports when none of the configured delivery services
+// can currently serve a torrent. Cache hints are advisory, so a healthy
+// service still gets its normal chance to serve the release.
+func (s *Service) UnreachableRelease(rel core.Release) error {
+	if s == nil || rel.Protocol != core.ProtocolTorrent {
+		return nil
+	}
+	_, err := s.mediaAvailableEntries(s.active())
+	return err
+}
+
+func (s *Service) mediaAvailableEntries(entries []*entry) ([]*entry, error) {
+	var earliest error
+	available := make([]*entry, 0, len(entries))
+	for _, entry := range entries {
+		err := s.checkMediaPaused(entry.config().ID, "")
+		if errors.Is(err, ErrProviderMediaRefused) {
+			if earliest == nil || core.SourceRetryAt(err).Before(core.SourceRetryAt(earliest)) {
+				earliest = err
+			}
+			continue
+		}
+		available = append(available, entry)
+	}
+	if len(available) == 0 {
+		return nil, earliest
+	}
+	return available, nil
 }

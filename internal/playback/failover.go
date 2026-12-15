@@ -1479,7 +1479,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				(cfg.SourceAlwaysFirst || !knownOnly && !exact && isAutoVersionSelector(prefer)) {
 				continue
 			}
-			if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
+			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}
 			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
@@ -3046,6 +3046,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: session %s gave up after %d failovers", core.ErrNotAvailable, s.id, failovers)
 	}
+	refused := errors.Is(sourceErr, debrid.ErrProviderMediaRefused)
+	if refused {
+		ctx = context.WithValue(ctx, refusingSourceRecoveryKey{}, true)
+		fo.reason = OwnerError(sourceErr)
+	}
 	if errors.Is(sourceErr, debrid.ErrRateLimited) {
 		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
 	}
@@ -3462,7 +3467,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if copySearchCancel != nil {
 			copySearchCancel()
 		}
-		if g == nil && fo.stallRecovery && direct && !fo.encoder && !fo.down {
+		if g == nil && fo.stallRecovery && direct && !fo.encoder && !fo.down && !refused {
 			if fo.stillNeeded != nil && !fo.stillNeeded() {
 				// Progress during the candidate search already cleared the
 				// stall: leave recovery as it is without spending the grace,

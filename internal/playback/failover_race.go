@@ -62,6 +62,12 @@ func verifiedAlternate(ctx context.Context, alt core.Release) []byte {
 	return payloads[alt.ID]
 }
 
+type refusingSourceRecoveryKey struct{}
+
+func (m *Manager) alternateUnreachable(alt core.Release) bool {
+	return m.deps.UnreachableRelease != nil && m.deps.UnreachableRelease(alt) != nil
+}
+
 func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
 	if payload := verifiedAlternate(ctx, alt); len(payload) > 0 {
 		return payload, nil
@@ -70,7 +76,7 @@ func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch fu
 		return prepared.NZB, nil
 	}
 	ctx = core.WithDebridFailover(ctx)
-	if alt.Protocol == core.ProtocolTorrent && !core.IsDebridActiveRecovery(ctx) {
+	if alt.Protocol == core.ProtocolTorrent && (!core.IsDebridActiveRecovery(ctx) || ctx.Value(refusingSourceRecoveryKey{}) == true) {
 		ctx = core.WithDebridPlaybackDeadline(ctx, time.Now().Add(2*time.Second))
 	}
 	return fetch(ctx, alt)
@@ -105,7 +111,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		gate.untried = ""
 	}
 	for _, alt := range alternates {
-		if alt.ID != "" && m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID) && !gate.blocks(alt.ID) && !alt.OpensOnDemand() && !slices.Contains(tried, alt.ID) && !m.titleReleaseRejected(ctx, s.ident.key, alt) && m.releaseMatchesTitle(ctx, alt, s.title) {
+		if alt.ID != "" && !m.alternateUnreachable(alt) && m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID) && !gate.blocks(alt.ID) && !alt.OpensOnDemand() && !slices.Contains(tried, alt.ID) && !m.titleReleaseRejected(ctx, s.ident.key, alt) && m.releaseMatchesTitle(ctx, alt, s.title) {
 			cands = append(cands, alt)
 		}
 	}
@@ -120,9 +126,12 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 	altSel, altFallback, screen := s.alternateMeta()
 	next, running := 0, 0
 	launch := func() {
-		budget.charge()
 		alt := cands[next]
 		next++
+		if m.alternateUnreachable(alt) {
+			return
+		}
+		budget.charge()
 		running++
 		go func() {
 			nzb, err := m.fetchAlternate(rctx, alt, m.deps.FetchNZB)

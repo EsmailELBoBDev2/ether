@@ -138,7 +138,13 @@ func (i *instance) serveAliasVideoHLS(w http.ResponseWriter, r *http.Request, it
 	if vod && resource == "master.m3u8" && strings.EqualFold(r.PathValue("name"), "main.m3u8") {
 		resource = "base/index.m3u8"
 	}
-	i.serveScopedVideoHLS(w, r, item, session, grant, resource, url.Values{}, false)
+	query := url.Values{}
+	for _, name := range []string{"MaxWidth", "MaxHeight", "Width", "Height"} {
+		if value := singleHLSParam(r.URL.Query(), name); value != "" {
+			query.Set(name, value)
+		}
+	}
+	i.serveScopedVideoHLS(w, r, item, session, grant, resource, query, false)
 	return true
 }
 

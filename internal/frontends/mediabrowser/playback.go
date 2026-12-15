@@ -552,9 +552,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	opts.QualityPinned = body.ExplicitMaxBitrate
 	if infuseCapped {
-		width, height := videoSizeQuery(r.URL.Query())
-		opts.MaxWidth = tighterVideoSize(body.MaxWidth, width)
-		opts.MaxHeight = tighterVideoSize(body.MaxHeight, height)
+		width, height := caps.VideoSizeLimits(r.URL.Query())
+		opts.MaxWidth = caps.TighterVideoSize(body.MaxWidth, width)
+		opts.MaxHeight = caps.TighterVideoSize(body.MaxHeight, height)
+		if opts.MaxWidth == 0 && opts.MaxHeight == 0 && body.DeviceProfile.MaxStreamingBitrate == 6_000_000 {
+			// Infuse 8.5.12's reported 6 Mbps, 1080p preset can send only
+			// the bitrate. Preserve the preset's frame size in that case.
+			opts.MaxWidth, opts.MaxHeight = 1920, 1080
+		}
+		opts.AllowStreamSizeLimit = true
 		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
 		opts.QualityPinned = true
 		// Request a segmented delivery path. DirectStream here permits video

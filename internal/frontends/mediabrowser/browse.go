@@ -1455,6 +1455,9 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	if i.writeMediaPathItems(w, r, v, q) {
+		return
+	}
 	if i.host.Experience != nil && slices.Contains(q.Types, frontend.TypeEpisode) && q.Filter.Query == "" {
 		// The listing and its parent/artwork decoration use stored metadata.
 		// Provider refreshes can populate a subsequent poll independently.

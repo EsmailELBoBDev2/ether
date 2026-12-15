@@ -25,6 +25,21 @@ CREATE INDEX arr_titles_key ON arr_titles(key);
 
 	registerArrDownloads()
 	registerArrLocalRoots()
+	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
+		index := `CREATE INDEX arr_titles_folder ON arr_titles(source_id,arr_url,` + ArrTitleFolderSQL(dialect) + `);`
+		store.RegisterDialect("arr_sync", 5, dialect, index)
+	}
+}
+
+// ArrTitleFolderSQL is the indexed key for the Arr snapshot's title path.
+// The key folds slashes and case for lookup. Callers still check the
+// original path so case-sensitive paths keep their exact meaning.
+func ArrTitleFolderSQL(d store.Dialect) string {
+	backslash := "CHAR(92)"
+	if d == store.Postgres {
+		backslash = "CHR(92)"
+	}
+	return "LOWER(RTRIM(REPLACE(TRIM(" + store.JSONText(d, "data", "path") + ")," + backslash + ",'/'),'/'))"
 }
 
 // registerArrLocalRoots stores the Arr root folder -> Ether folder

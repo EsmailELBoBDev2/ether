@@ -192,6 +192,7 @@ type App struct {
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
 	background       appWork
+	mediaScan        mediaScanQueue
 	proxyAuth        *admin.ProxyAuth
 	adminRoutes      *admin.Handler
 	deployment       *deploymentRuntime

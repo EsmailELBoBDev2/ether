@@ -152,7 +152,11 @@ func (s *Session) throttleLocked() {
 		// native HLS player buffers subtitles ahead of video and stalls
 		// playback when a subtitle fragment fails (subtitleDemandLocked).
 		want := s.subtitleDemandLocked(s.wantTrack)
-		if s.resumeAt >= 0 && s.endSeg < 0 && (s.resumeAt-playhead <= limit/2 || want >= s.resumeAt) && !s.closed {
+		resumeLead := limit / 2
+		if s.usesPublishedLead(s.trackDecisionLocked(s.wantTrack)) {
+			resumeLead = limit
+		}
+		if s.resumeAt >= 0 && s.endSeg < 0 && (s.resumeAt-playhead <= resumeLead || want >= s.resumeAt) && !s.closed {
 			at := s.resumeAt
 			s.log.Debug("throttle: restarting ffmpeg", "segment", at)
 			if err := s.startRunForLocked(at, false, "throttle resume"); err != nil {
@@ -173,6 +177,18 @@ func (s *Session) throttleLocked() {
 	ahead := 0
 	if hasEncoderSeg {
 		ahead = encoderSeg - playhead
+	}
+	pauseAhead, resumeLead := ahead, limit/2
+	if s.usesPublishedLead(r.spec.Decision) {
+		// Encoder progress can be ahead of the closed fragments a player
+		// can download. Keep producing until the playable lead is full,
+		// and wake before a fast client drains the rest of that lead.
+		pauseAhead = 0
+		if r.produced > 0 {
+			pauseAhead = r.maxDone - playhead
+		}
+		resumeLead = limit - 1
+		limit = max(limit, s.startupLeadLocked(r.track))
 	}
 	backlogPause, backlogStop := s.dashBacklogLimits()
 	backlogOver := r.dashBacklogBytes >= backlogPause
@@ -199,7 +215,7 @@ func (s *Session) throttleLocked() {
 		}
 	}
 	switch {
-	case !r.paused && (((ahead > limit && !subtitlePending) || backlogOver) && (!starved || backlogHard)):
+	case !r.paused && (((pauseAhead > limit && !subtitlePending) || backlogOver) && (!starved || backlogHard)):
 		if !s.noPause {
 			err := r.proc.Pause()
 			if err == nil {
@@ -218,7 +234,7 @@ func (s *Session) throttleLocked() {
 				return
 			}
 			s.noPause = true
-			limit = s.aheadLimit()
+			limit = max(s.aheadLimit(), s.startupLeadLocked(r.track))
 		}
 		if r.produced > 0 && r.maxDone-playhead > limit {
 			resume := r.maxDone + 1
@@ -230,12 +246,23 @@ func (s *Session) throttleLocked() {
 		if ahead > max(2*limit, limit+8) || backlogHard {
 			s.stopForLeadLocked(r, ahead)
 		}
-	case r.paused && ((ahead <= limit/2 && !backlogOver) || (starved && !backlogHard) || (subtitlePending && !backlogOver)):
+	case r.paused && ((pauseAhead <= resumeLead && !backlogOver) || (starved && !backlogHard) || (subtitlePending && !backlogOver)):
 		if err := r.proc.Resume(); err == nil {
 			r.paused = false
 			s.log.Debug("throttle: resumed ffmpeg", "ahead", ahead, "backlogBytes", r.dashBacklogBytes, "starved", starved, "subtitleWant", want)
 		}
 	}
+}
+
+func (s *Session) usesPublishedLead(d core.Decision) bool {
+	return s.proto == core.ProtocolHLS && !s.liveInput && !s.speculative && d.EncodesVideo(s.info)
+}
+
+func (s *Session) startupLeadLocked(track int) int {
+	if s.usesPublishedLead(s.trackDecisionLocked(track)) && s.waitsForStartupBufferLocked(track, s.startupSegment) {
+		return s.startupBufferEndLocked() - 1 - s.encoderPlayheadLocked()
+	}
+	return 0
 }
 
 // subtitleDemandTTL is how long a text subtitle request keeps pulling the
@@ -299,7 +326,7 @@ func (s *Session) subtitleKeepLocked() (track, from, to int) {
 // leadLimitLocked is the throttle window in segments past the playhead for
 // a run producing track, stretched to a waiting subtitle request.
 func (s *Session) leadLimitLocked(track int) int {
-	limit := s.aheadLimit()
+	limit := max(s.aheadLimit(), s.startupLeadLocked(track))
 	if want := s.subtitleDemandLocked(track); want-s.lastReq > limit {
 		limit = want - s.lastReq
 	}

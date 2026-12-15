@@ -8,6 +8,11 @@ import (
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
+const (
+	maxAlbumTrackCoverScan     = 25
+	maxAlbumTrackCoverAttempts = 5
+)
+
 func (s *Server) musicParentThumb(keyPath string, parent frontend.TitleParent) string {
 	title := frontend.Title{Key: parent.Key, UpdatedAt: parent.UpdatedAt}
 	stamp := s.ownerArtworkVersion(&title, frontend.ImagePoster)
@@ -18,6 +23,18 @@ func (s *Server) musicParentThumb(keyPath string, parent frontend.TitleParent) s
 		stamp = s.posterStamp(stamp)
 	}
 	return keyPath + "/thumb/" + stamp
+}
+
+func musicAlbumArtistKey(title *frontend.Title) frontend.RatingKey {
+	if title == nil {
+		return 0
+	}
+	for _, parent := range title.MediaParents {
+		if parent.Role == frontend.MediaRoleArtist && parent.Key != 0 {
+			return parent.Key
+		}
+	}
+	return title.ShowKey
 }
 
 func (s *Server) serveMusicCover(w http.ResponseWriter, r *http.Request, title *frontend.Title, element string, width int) {
@@ -45,32 +62,37 @@ func (s *Server) serveMusicCover(w http.ResponseWriter, r *http.Request, title *
 	if s.tryMusicCover(r, title, element, width, write) {
 		return
 	}
-	// A track may have a cover of its own that has since become unavailable.
-	// Resolve its album and artist under the same outer viewer as the track.
-	var parents []frontend.RatingKey
-	if track, ok := title.MusicTrack(); ok {
-		parents = []frontend.RatingKey{track.Album.Key, track.Artist.Key}
-	} else if s.plexTypeFor(ctx, title) == plexBaseTrack {
-		parents = []frontend.RatingKey{title.ParentKey, title.ShowKey}
-	} else if s.plexTypeFor(ctx, title) == plexBaseAlbum {
-		// A track without its own cover can point directly at the album URL.
-		// Retain the artist fallback when the request starts there.
-		artist := title.ShowKey
-		for _, parent := range title.MediaParents {
-			if parent.Role == frontend.MediaRoleArtist && parent.Key != 0 {
-				artist = parent.Key
-				break
+	// Resolve fallback artwork on demand under the same outer viewer:
+	//   - track: own -> album (own -> release/release-group -> sibling track) -> artist
+	//   - album: own -> release/release-group -> child track -> artist
+	if track, ok := title.MusicTrack(); ok || s.plexTypeFor(ctx, title) == plexBaseTrack {
+		albumKey, artistKey := title.ParentKey, title.ShowKey
+		if ok {
+			albumKey, artistKey = track.Album.Key, track.Artist.Key
+		}
+		if albumKey != 0 && albumKey != title.Key && ctx.Err() == nil {
+			if album, err := s.kindItem(ctx, pr, albumKey); err == nil && s.canSeePluginTitle(ctx, pr.User, album) {
+				if s.tryMusicCover(r, album, "thumb", width, write) ||
+					s.tryMusicAlbumTrackCover(r, album, title.Key, width, write) {
+					return
+				}
 			}
 		}
-		parents = []frontend.RatingKey{artist}
-	}
-	for _, key := range parents {
-		if key == 0 || key == title.Key || ctx.Err() != nil {
-			continue
+		if artistKey != 0 && artistKey != title.Key && artistKey != albumKey && ctx.Err() == nil {
+			if artist, err := s.kindItem(ctx, pr, artistKey); err == nil && s.canSeePluginTitle(ctx, pr.User, artist) &&
+				s.tryMusicCover(r, artist, "thumb", width, write) {
+				return
+			}
 		}
-		if parent, err := s.kindItem(ctx, pr, key); err == nil && s.canSeePluginTitle(ctx, pr.User, parent) &&
-			s.tryMusicCover(r, parent, "thumb", width, write) {
+	} else if s.plexTypeFor(ctx, title) == plexBaseAlbum {
+		if s.tryMusicAlbumTrackCover(r, title, 0, width, write) {
 			return
+		}
+		if artistKey := musicAlbumArtistKey(title); artistKey != 0 && artistKey != title.Key && ctx.Err() == nil {
+			if artist, err := s.kindItem(ctx, pr, artistKey); err == nil && s.canSeePluginTitle(ctx, pr.User, artist) &&
+				s.tryMusicCover(r, artist, "thumb", width, write) {
+				return
+			}
 		}
 	}
 	// Keep a temporary failure retryable. No image bytes have been written.
@@ -78,18 +100,64 @@ func (s *Server) serveMusicCover(w http.ResponseWriter, r *http.Request, title *
 	writeHTTPError(w, http.StatusNotFound)
 }
 
+func (s *Server) tryMusicAlbumTrackCover(r *http.Request, album *frontend.Title, skipTrack frontend.RatingKey, width int, write func([]byte, string, error) bool) bool {
+	ctx := r.Context()
+	if album == nil || album.Key == 0 || s.exp() == nil || ctx.Err() != nil {
+		return false
+	}
+	pr := FromContext(ctx)
+	page, err := s.exp().Children(ctx, pr.User, plexDevice(pr), album.Key, frontend.ItemQuery{Limit: maxAlbumTrackCoverScan})
+	if err != nil || len(page.Items) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, maxAlbumTrackCoverAttempts)
+	attempts := 0
+	for i := range page.Items {
+		if ctx.Err() != nil || attempts >= maxAlbumTrackCoverAttempts {
+			break
+		}
+		child := &page.Items[i]
+		if child.Key == 0 || child.Key == album.Key || child.Key == skipTrack || child.SelfChild {
+			continue
+		}
+		if !s.canSeePluginTitle(ctx, pr.User, child) {
+			continue
+		}
+		dedup := pluginTitleElementPath(child, "thumb")
+		if dedup == "" {
+			dedup = child.BackdropPath
+		}
+		if dedup == "" {
+			if caa := child.CoverArtArchiveURLs(); len(caa) > 0 {
+				dedup = caa[0]
+			}
+		}
+		if dedup == "" || seen[dedup] {
+			continue
+		}
+		seen[dedup] = true
+		attempts++
+		if s.tryMusicCover(r, child, "thumb", width, write) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) tryMusicCover(r *http.Request, title *frontend.Title, element string, width int, write func([]byte, string, error) bool) bool {
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	art := s.getHost().Artwork
 	req := frontend.ArtworkRequest{Viewer: pr.User, Device: plexDevice(pr), Item: title.Key, PluginNetwork: true}
+	listedCount := 0
 	if art != nil {
 		if images, _, err := art.List(ctx, req); err == nil {
+			listedCount = len(images)
 			kinds := []string{frontend.ImagePoster, frontend.ImageThumb, frontend.ImageStill, frontend.ImageBackdrop}
 			if element == "thumb" && title.Type == frontend.TypeEpisode {
 				kinds[0], kinds[1] = kinds[1], kinds[0]
 			}
-			if title.PosterPath == "" && title.StillPath == "" && title.BackdropPath != "" {
+			if title.PosterPath == "" && title.StillPath == "" && title.ThumbPath == "" && title.BackdropPath != "" {
 				kinds = []string{frontend.ImageBackdrop, frontend.ImageThumb, frontend.ImageStill, frontend.ImagePoster}
 			}
 			for _, kind := range kinds {
@@ -111,17 +179,18 @@ func (s *Server) tryMusicCover(r *http.Request, title *frontend.Title, element s
 		path = title.BackdropPath
 		kind = frontend.ImageBackdrop
 	}
-	switch {
-	case ctx.Err() != nil || path == "":
-		return false
-	case strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://"):
-		if art != nil {
-			return write(art.Read(ctx, req, frontend.Image{Kind: kind, Path: path}, frontend.ArtworkTransform{Width: width}))
+	tryRemote := func(rawURL, imgKind string) bool {
+		if ctx.Err() != nil || rawURL == "" {
+			return false
 		}
-		return s.channelLogos != nil && write(s.channelLogos.GetUntrustedURL(ctx, path))
-	default:
+		if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
+			if art != nil {
+				return write(art.Read(ctx, req, frontend.Image{Kind: imgKind, Path: rawURL}, frontend.ArtworkTransform{Width: width}))
+			}
+			return s.channelLogos != nil && write(s.channelLogos.GetUntrustedURL(ctx, rawURL))
+		}
 		for _, size := range []string{tmdbSize(width), "original"} {
-			if img, err := s.svc().images.Get(ctx, s.svc().imageURL(path, size), s.now()); err == nil && img != nil && write(img.Data, img.ContentType, nil) {
+			if img, err := s.svc().images.Get(ctx, s.svc().imageURL(rawURL, size), s.now()); err == nil && img != nil && write(img.Data, img.ContentType, nil) {
 				return true
 			}
 			if size == "original" || ctx.Err() != nil {
@@ -130,4 +199,18 @@ func (s *Server) tryMusicCover(r *http.Request, title *frontend.Title, element s
 		}
 		return false
 	}
+	if tryRemote(path, kind) {
+		return true
+	}
+	if art == nil || listedCount == 0 {
+		for _, caaURL := range title.CoverArtArchiveURLs() {
+			if caaURL == path {
+				continue
+			}
+			if tryRemote(caaURL, frontend.ImagePoster) {
+				return true
+			}
+		}
+	}
+	return false
 }

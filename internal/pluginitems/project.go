@@ -119,6 +119,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 
 	reading := extractTitleReading(item)
 	effIndex, indexDisplay := extractIndexAndDisplay(item)
+	releaseGroupMBID, releaseMBID := extractMusicBrainzCoverIDs(item)
 	seriesField := SeriesFacetField(decl)
 	seriesParents := synthesizeSeriesParents(item, seriesField, mediaRole, effIndex, indexDisplay)
 
@@ -156,6 +157,8 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 		MBItemType:        mbItemType,
 		LyricsDeclared:    decl.Lyrics && declared && level.Playable && item.Playable && item.Unavailable == nil,
 		RecordingID:       item.Recording,
+		ReleaseGroupMBID:  releaseGroupMBID,
+		ReleaseMBID:       releaseMBID,
 		KindLevel:         item.Level,
 		KindLaunchable:    declared && level.Launchable,
 		OrderedList:       declared && level.Members,
@@ -534,6 +537,49 @@ func projectMediaType(level string, decl plugins.MediaKindMeta, present core.Pre
 		return core.TypeEpisode
 	}
 	return core.TypeSeason
+}
+
+func extractMusicBrainzCoverIDs(item core.KindItem) (releaseGroupMBID, releaseMBID string) {
+	readField := func(keys ...string) string {
+		for _, key := range keys {
+			raw, ok := item.Fields[key]
+			if !ok || len(raw) == 0 {
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				if id := core.NormalizeMBID(s); id != "" {
+					return id
+				}
+			}
+		}
+		return ""
+	}
+	releaseGroupMBID = readField("releaseGroupMbid", "release_group_mbid")
+	releaseMBID = readField("releaseMbid", "release_mbid")
+	if (releaseGroupMBID == "" || releaseMBID == "") && len(item.Hints) > 0 {
+		var h struct {
+			ReleaseGroupMBID      string `json:"releaseGroupMbid"`
+			ReleaseGroupMBIDSnake string `json:"release_group_mbid"`
+			ReleaseMBID           string `json:"releaseMbid"`
+			ReleaseMBIDSnake      string `json:"release_mbid"`
+		}
+		if json.Unmarshal(item.Hints, &h) == nil {
+			if releaseGroupMBID == "" {
+				releaseGroupMBID = core.NormalizeMBID(h.ReleaseGroupMBID)
+				if releaseGroupMBID == "" {
+					releaseGroupMBID = core.NormalizeMBID(h.ReleaseGroupMBIDSnake)
+				}
+			}
+			if releaseMBID == "" {
+				releaseMBID = core.NormalizeMBID(h.ReleaseMBID)
+				if releaseMBID == "" {
+					releaseMBID = core.NormalizeMBID(h.ReleaseMBIDSnake)
+				}
+			}
+		}
+	}
+	return releaseGroupMBID, releaseMBID
 }
 
 func extractDiscNumber(item core.KindItem) int {

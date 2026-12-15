@@ -610,6 +610,9 @@ func pluginTitleElementPath(t *frontend.Title, element string) string {
 		if t.PosterPath != "" {
 			return t.PosterPath
 		}
+		if t.ThumbPath != "" {
+			return t.ThumbPath
+		}
 		return t.StillPath
 	default:
 		return ""

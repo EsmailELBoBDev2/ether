@@ -3,17 +3,20 @@ package plex
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/png"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/HugoSmits86/nativewebp"
 
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -225,6 +228,313 @@ func TestPlexPluginMusicArtPassesPluginNetwork(t *testing.T) {
 			last := art.readReqs[len(art.readReqs)-1]
 			if !last.PluginNetwork {
 				t.Fatalf("Artwork.Read PluginNetwork = false, want true")
+			}
+		})
+	}
+}
+
+type musicAlbumFallbackExperience struct {
+	*kindExperience
+	items    map[core.RatingKey]core.Title
+	children map[core.RatingKey][]core.Title
+}
+
+func (e *musicAlbumFallbackExperience) Item(_ context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
+	if t, ok := e.items[req.Key]; ok {
+		return frontend.ItemDetail{Title: t}, nil
+	}
+	return frontend.ItemDetail{}, core.ErrNotFound
+}
+
+func (e *musicAlbumFallbackExperience) Children(_ context.Context, _ *frontend.Viewer, _ frontend.Device, key core.RatingKey, _ frontend.ItemQuery) (core.Page, error) {
+	if kids, ok := e.children[key]; ok {
+		return core.Page{Items: kids, Total: len(kids)}, nil
+	}
+	return core.Page{}, nil
+}
+
+func solidPNGBytes(t *testing.T, c color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func decodedPixelColor(t *testing.T, body []byte) color.RGBA {
+	t.Helper()
+	img, _, err := image.Decode(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("decode image: %v", err)
+	}
+	r, g, b, a := img.At(4, 4).RGBA()
+	return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+}
+
+func TestPlexMusicAlbumWithoutOwnPosterEmitsOwnThumbURL(t *testing.T) {
+	srv := newTestServer(testServerDeps{Experience: newKindExperience()})
+	artistKey := kindMusicArtist().Key.String()
+	albumKey := kindMusicAlbum().Key.String()
+	wantPrefix := "/library/metadata/" + albumKey + "/thumb/"
+
+	// 1. Album listed under artist's children keeps its own thumb URL instead
+	// of short-circuiting to the artist's thumb.
+	albums := decodeMetadata(t, serveKindRoute(t, srv, srv.handleChildren, "/library/metadata/"+artistKey+"/children", map[string]string{"key": artistKey}, &ownerUser).Body.Bytes())
+	if len(albums) != 1 {
+		t.Fatalf("albums = %d, want 1", len(albums))
+	}
+	thumb, _ := albums[0]["thumb"].(string)
+	if !strings.HasPrefix(thumb, wantPrefix) {
+		t.Fatalf("album child thumb = %q, want prefix %q (must not point to artist %s)", thumb, wantPrefix, artistKey)
+	}
+
+	// 2. Album detail metadata emits its own thumb and coverPoster.
+	detail := decodeMetadata(t, serveKindRoute(t, srv, srv.handleMetadata, "/library/metadata/"+albumKey, map[string]string{"key": albumKey}, &ownerUser).Body.Bytes())
+	if len(detail) != 1 {
+		t.Fatalf("album detail = %d, want 1", len(detail))
+	}
+	if got, _ := detail[0]["thumb"].(string); !strings.HasPrefix(got, wantPrefix) {
+		t.Fatalf("album detail thumb = %q, want prefix %q", got, wantPrefix)
+	}
+	imgs, _ := detail[0]["Image"].([]any)
+	coverPoster := ""
+	for _, raw := range imgs {
+		m, _ := raw.(map[string]any)
+		if m["type"] == "coverPoster" {
+			coverPoster, _ = m["url"].(string)
+		}
+	}
+	if !strings.HasPrefix(coverPoster, wantPrefix) {
+		t.Fatalf("album coverPoster = %q, want prefix %q", coverPoster, wantPrefix)
+	}
+
+	// 3. Album children container header carries the album's own thumb.
+	var container struct {
+		MediaContainer struct {
+			Thumb string `json:"thumb"`
+		} `json:"MediaContainer"`
+	}
+	rec := serveKindRoute(t, srv, srv.handleChildren, "/library/metadata/"+albumKey+"/children", map[string]string{"key": albumKey}, &ownerUser)
+	if err := json.Unmarshal(rec.Body.Bytes(), &container); err != nil {
+		t.Fatalf("decode album children container: %v", err)
+	}
+	if !strings.HasPrefix(container.MediaContainer.Thumb, wantPrefix) {
+		t.Fatalf("album children container thumb = %q, want prefix %q", container.MediaContainer.Thumb, wantPrefix)
+	}
+}
+
+func TestPlexMusicAlbumArtworkFallbackOrder(t *testing.T) {
+	const (
+		rgWithCover = "11111111-2222-3333-4444-555555555555"
+		rgMissing   = "22222222-2222-3333-4444-555555555555"
+		ownURL      = "https://covers.example.test/album-own.png"
+		brokenURL   = "https://covers.example.test/album-broken.png"
+		trackURL    = "https://covers.example.test/track-art.png"
+		artistURL   = "https://covers.example.test/artist-art.png"
+		caaGoodURL  = "https://coverartarchive.org/release-group/" + rgWithCover + "/front-500"
+	)
+
+	ownColor := color.RGBA{R: 220, G: 30, B: 30, A: 255}
+	caaColor := color.RGBA{R: 30, G: 200, B: 60, A: 255}
+	trackColor := color.RGBA{R: 40, G: 80, B: 230, A: 255}
+	artistColor := color.RGBA{R: 220, G: 180, B: 30, A: 255}
+
+	pngByURL := map[string][]byte{
+		ownURL:     solidPNGBytes(t, ownColor),
+		caaGoodURL: solidPNGBytes(t, caaColor),
+		trackURL:   solidPNGBytes(t, trackColor),
+		artistURL:  solidPNGBytes(t, artistColor),
+	}
+
+	artist := core.Title{
+		Key:        core.PluginKey(500),
+		LibraryID:  7,
+		Type:       core.TypeShow,
+		Title:      "Fallback Artist",
+		KindLevel:  "artist",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleArtist,
+		PosterPath: artistURL,
+	}
+	albumOwn := core.Title{
+		Key:              core.PluginKey(501),
+		LibraryID:        7,
+		Type:             core.TypeSeason,
+		Title:            "Album Own Cover",
+		ShowKey:          artist.Key,
+		KindLevel:        "album",
+		MediaClass:       core.MediaClassMusic,
+		MediaRole:        core.MediaRoleAlbum,
+		PosterPath:       ownURL,
+		ReleaseGroupMBID: rgWithCover,
+	}
+	albumCAA := core.Title{
+		Key:              core.PluginKey(502),
+		LibraryID:        7,
+		Type:             core.TypeSeason,
+		Title:            "Album Release Group Cover",
+		ShowKey:          artist.Key,
+		KindLevel:        "album",
+		MediaClass:       core.MediaClassMusic,
+		MediaRole:        core.MediaRoleAlbum,
+		ReleaseGroupMBID: rgWithCover,
+	}
+	albumBrokenOwnCAA := core.Title{
+		Key:              core.PluginKey(503),
+		LibraryID:        7,
+		Type:             core.TypeSeason,
+		Title:            "Album Broken Own Falls Back To CAA",
+		ShowKey:          artist.Key,
+		KindLevel:        "album",
+		MediaClass:       core.MediaClassMusic,
+		MediaRole:        core.MediaRoleAlbum,
+		PosterPath:       brokenURL,
+		ReleaseGroupMBID: rgWithCover,
+	}
+	albumTrack := core.Title{
+		Key:              core.PluginKey(504),
+		LibraryID:        7,
+		Type:             core.TypeSeason,
+		Title:            "Album Track Art Fallback",
+		ShowKey:          artist.Key,
+		KindLevel:        "album",
+		MediaClass:       core.MediaClassMusic,
+		MediaRole:        core.MediaRoleAlbum,
+		ReleaseGroupMBID: rgMissing,
+	}
+	albumArtist := core.Title{
+		Key:        core.PluginKey(505),
+		LibraryID:  7,
+		Type:       core.TypeSeason,
+		Title:      "Album Artist Art Fallback",
+		ShowKey:    artist.Key,
+		KindLevel:  "album",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleAlbum,
+	}
+	trackWithArt := core.Title{
+		Key:        core.PluginKey(601),
+		LibraryID:  7,
+		Type:       core.TypeEpisode,
+		Title:      "Track With Art",
+		ParentKey:  albumTrack.Key,
+		ShowKey:    artist.Key,
+		KindLevel:  "track",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleTrack,
+		PosterPath: trackURL,
+	}
+	trackNoArt := core.Title{
+		Key:        core.PluginKey(602),
+		LibraryID:  7,
+		Type:       core.TypeEpisode,
+		Title:      "Track Without Art",
+		ParentKey:  albumArtist.Key,
+		ShowKey:    artist.Key,
+		KindLevel:  "track",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleTrack,
+	}
+
+	exp := &musicAlbumFallbackExperience{
+		kindExperience: newKindExperience(),
+		items: map[core.RatingKey]core.Title{
+			artist.Key:            artist,
+			albumOwn.Key:          albumOwn,
+			albumCAA.Key:          albumCAA,
+			albumBrokenOwnCAA.Key: albumBrokenOwnCAA,
+			albumTrack.Key:        albumTrack,
+			albumArtist.Key:       albumArtist,
+			trackWithArt.Key:      trackWithArt,
+			trackNoArt.Key:        trackNoArt,
+		},
+		children: map[core.RatingKey][]core.Title{
+			albumCAA.Key:    {trackWithArt},
+			albumTrack.Key:  {trackNoArt, trackWithArt},
+			albumArtist.Key: {trackNoArt},
+		},
+	}
+
+	art := artworkservice.Source{
+		PluginItem: func(_ context.Context, _ *core.User, _ core.Device, k core.RatingKey) (*core.Title, []frontend.Image, error) {
+			item, ok := exp.items[k]
+			if !ok {
+				return nil, nil, core.ErrNotFound
+			}
+			var imgs []frontend.Image
+			if item.PosterPath != "" {
+				imgs = append(imgs, frontend.Image{Kind: frontend.ImagePoster, Path: item.PosterPath})
+			}
+			return &item, imgs, nil
+		},
+		PluginArtworkURL: func(_ context.Context, lib core.LibraryID, rawURL string) ([]byte, string, error) {
+			if lib != 7 {
+				return nil, "", core.ErrNotFound
+			}
+			if data, ok := pngByURL[rawURL]; ok {
+				return data, "image/png", nil
+			}
+			return nil, "", core.ErrNotFound
+		},
+	}
+
+	f := newFixture(func(d *testServerDeps) {
+		d.Experience = exp
+		d.Host.Artwork = art
+	})
+	t.Cleanup(func() { _ = f.srv.Close() })
+
+	cases := []struct {
+		name      string
+		album     core.Title
+		wantColor color.RGBA
+	}{
+		{name: "own cover wins over CAA/track/artist", album: albumOwn, wantColor: ownColor},
+		{name: "release-group CAA wins over track/artist", album: albumCAA, wantColor: caaColor},
+		{name: "broken own cover falls back to release-group CAA", album: albumBrokenOwnCAA, wantColor: caaColor},
+		{name: "missing CAA falls back to child track cover over artist", album: albumTrack, wantColor: trackColor},
+		{name: "no CAA and no track art falls back to artist cover", album: albumArtist, wantColor: artistColor},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			directPath := "/library/metadata/" + tc.album.Key.String() + "/thumb/1"
+			transcodePath := "/photo/:/transcode?" + url.Values{
+				"url":     {directPath},
+				"width":   {"32"},
+				"height":  {"32"},
+				"minSize": {"1"},
+				"format":  {"png"},
+			}.Encode()
+
+			for _, req := range []struct {
+				label   string
+				product string
+				path    string
+			}{
+				{label: "plex web transcode", product: "Plex Web", path: transcodePath},
+				{label: "android tv direct", product: "Plex for Android (TV)", path: directPath},
+				{label: "ios transcode", product: "Plex for iOS", path: transcodePath},
+			} {
+				rec := f.get(t, req.path, "X-Plex-Product", req.product)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s (%s): status=%d, want 200", req.label, req.product, rec.Code)
+				}
+				got := decodedPixelColor(t, rec.Body.Bytes())
+				// Allow small JPEG quantization tolerance on Android TV direct JPEG normalization.
+				dr := int(got.R) - int(tc.wantColor.R)
+				dg := int(got.G) - int(tc.wantColor.G)
+				db := int(got.B) - int(tc.wantColor.B)
+				if dr < -15 || dr > 15 || dg < -15 || dg > 15 || db < -15 || db > 15 {
+					t.Fatalf("%s (%s): pixel=%+v, want near %+v", req.label, req.product, got, tc.wantColor)
+				}
 			}
 		})
 	}

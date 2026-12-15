@@ -7,7 +7,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// Backfill pacing keeps scheduled work within the free provider quotas.
+// Bound each maintenance run so other tasks get a turn. Provider responses
+// control daily limits and backoff separately.
 const (
 	backfillEvery = 10 * time.Minute
 	backfillBatch = 4

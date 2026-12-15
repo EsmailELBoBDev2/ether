@@ -168,7 +168,7 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 	if skipPrimary {
 		entry, updated = row.entry, row.updated
 	} else if primaryEligible {
-		badges, label, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey, recheck)
+		badges, label, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey)
 		if err != nil {
 			return lookupResult{checked: true}, err
 		}
@@ -179,7 +179,7 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 	var backupErr *ProviderError
 	backupEligible := eligible(t, cfg.BackupProvider) && needsBackup(cfg, entry.Badges)
 	if backupEligible {
-		extra, label, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey, recheck)
+		extra, label, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey)
 		if err != nil {
 			if ctx.Err() != nil {
 				return lookupResult{checked: true}, ctx.Err()
@@ -243,31 +243,28 @@ func (s *Service) setCertification(entry *cacheEntry, t *core.Title, label, prov
 	}
 }
 
-func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string, recheck bool) ([]Badge, string, time.Time, error) {
+func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string) ([]Badge, string, time.Time, error) {
 	s.qmu.Lock()
 	pause := s.cooldown[provider]
 	s.qmu.Unlock()
 	if pause != nil && (pause.RetryAt.IsZero() || s.o.Now().Before(pause.RetryAt)) {
 		return nil, "", pause.RetryAt, pause
 	}
-	if err := s.reserveLookup(ctx, provider, apiKey, recheck); err != nil {
-		var failure *ProviderError
-		if errors.As(err, &failure) {
-			return nil, "", failure.RetryAt, err
-		}
-		return nil, "", time.Time{}, err
+	reply, err := s.fetchProvider(ctx, t, provider, apiKey)
+	failure := reply.dailyPause
+	if err != nil {
+		errors.As(err, &failure)
 	}
-	badges, label, err := s.fetchProvider(ctx, t, provider, apiKey)
-	var failure *ProviderError
-	if errors.As(err, &failure) && failure.Code != ProviderUnavailable {
-		s.qmu.Lock()
-		pause := s.cooldown[provider]
-		if key.generation == s.generation && (pause == nil ||
-			(!pause.RetryAt.IsZero() && (failure.RetryAt.IsZero() || pause.RetryAt.Before(failure.RetryAt)))) {
-			s.cooldown[provider] = failure
-		}
-		s.qmu.Unlock()
-		return badges, label, failure.RetryAt, err
+	if failure == nil || failure.Code == ProviderUnavailable {
+		return reply.badges, reply.certification, time.Time{}, err
 	}
-	return badges, label, time.Time{}, err
+
+	s.qmu.Lock()
+	pause = s.cooldown[provider]
+	if key.generation == s.generation && (pause == nil ||
+		(!pause.RetryAt.IsZero() && (failure.RetryAt.IsZero() || pause.RetryAt.Before(failure.RetryAt)))) {
+		s.cooldown[provider] = failure
+	}
+	s.qmu.Unlock()
+	return reply.badges, reply.certification, failure.RetryAt, err
 }

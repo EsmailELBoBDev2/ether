@@ -3,10 +3,14 @@ package ratings
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -38,7 +42,11 @@ func TestProviderResponseRetry(t *testing.T) {
 	}
 }
 
-func TestLookupBudgetIsSharedAndResets(t *testing.T) {
+type quotaTransport func(*http.Request) (*http.Response, error)
+
+func (f quotaTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMDBListUsesProviderAllowance(t *testing.T) {
 	ctx := context.Background()
 	db, err := store.OpenMemory(ctx)
 	if err != nil {
@@ -46,26 +54,44 @@ func TestLookupBudgetIsSharedAndResets(t *testing.T) {
 	}
 	defer db.Close()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	options := Options{Now: func() time.Time { return now }}
-	first, second := New(db, options), New(db, options)
-	for i := 0; i < freeDailyLookups; i++ {
-		if err := first.reserveLookup(ctx, "omdb", "key", false); err != nil {
-			t.Fatalf("reservation %d: %v", i+1, err)
+	reset := now.Add(90 * time.Minute)
+	const lastLookup = 1001
+	calls := 0
+	client := &http.Client{Transport: quotaTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		remaining := "5000"
+		if calls == lastLookup {
+			remaining = "0"
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Ratelimit-Limit":     {"10000"},
+				"X-Ratelimit-Remaining": {remaining},
+				"X-Ratelimit-Reset":     {strconv.FormatInt(reset.Unix(), 10)},
+			},
+			Body: io.NopCloser(strings.NewReader(`{"ratings":[{"source":"imdb","value":8.2}]}`)),
+		}, nil
+	})}
+	s := New(db, Options{Client: client, Now: func() time.Time { return now }})
+	if err := s.SaveSettings(ctx, Settings{Enabled: true, Provider: "mdblist", APIKey: "key", CacheHours: 24}); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func(id int64) ([]Badge, error) {
+		return s.Refresh(ctx, &core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, IDs: core.IDs{TMDB: id}})
+	}
+	for id := int64(1); id <= lastLookup; id++ {
+		if badges, err := refresh(id); err != nil || len(badges) != 1 {
+			t.Fatalf("lookup %d: badges=%v, err=%v", id, badges, err)
 		}
 	}
+	_, err = refresh(lastLookup + 1)
 	var failure *ProviderError
-	err = second.reserveLookup(ctx, "omdb", "key", false)
-	if !errors.As(err, &failure) || failure.Code != ProviderDailyLimit || !failure.RetryAt.Equal(nextQuotaDay(now)) {
-		t.Fatalf("expected daily limit from another service, got %v", err)
+	if calls != lastLookup || !errors.As(err, &failure) || failure.Code != ProviderDailyLimit || !failure.RetryAt.Equal(reset) {
+		t.Fatalf("expected provider's daily pause: calls=%d, err=%v", calls, err)
 	}
-	if err := second.reserveLookup(ctx, "omdb", "key", true); err != nil {
-		t.Fatalf("explicit title recheck: %v", err)
-	}
-	if err := second.reserveLookup(ctx, "omdb", "other key", false); err != nil {
-		t.Fatalf("other key: %v", err)
-	}
-	now = nextQuotaDay(now)
-	if err := second.reserveLookup(ctx, "omdb", "key", false); err != nil {
-		t.Fatalf("new day: %v", err)
+	now = reset
+	if badges, err := refresh(lastLookup + 1); calls != lastLookup+1 || err != nil || len(badges) != 1 {
+		t.Fatalf("expected lookup after reset: calls=%d, badges=%v, err=%v", calls, badges, err)
 	}
 }

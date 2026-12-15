@@ -512,25 +512,31 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	return CanonicalBadges(out), response.Certification, nil
 }
 
-func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, apiKey string) ([]Badge, string, error) {
+type providerReply struct {
+	badges        []Badge
+	certification string
+	dailyPause    *ProviderError
+}
+
+func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, apiKey string) (providerReply, error) {
 	base := s.o.OMDbBaseURL
 	if provider == "mdblist" {
 		if t.IDs.TMDB <= 0 {
-			return nil, "", nil
+			return providerReply{}, nil
 		}
 		typ := "movie"
 		if t.Type == core.TypeShow {
 			typ = "show"
 		} else if t.Type != core.TypeMovie {
-			return nil, "", nil
+			return providerReply{}, nil
 		}
 		base = strings.TrimRight(s.o.MDBListBaseURL, "/") + "/tmdb/" + typ + "/" + strconv.FormatInt(t.IDs.TMDB, 10) + "/"
 	} else if t.IDs.IMDB == "" {
-		return nil, "", nil
+		return providerReply{}, nil
 	}
 	u, e := url.Parse(base)
 	if e != nil {
-		return nil, "", errors.New("rating provider URL invalid")
+		return providerReply{}, errors.New("rating provider URL invalid")
 	}
 	q := u.Query()
 	q.Set("apikey", apiKey)
@@ -544,41 +550,45 @@ func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, ap
 	u.RawQuery = q.Encode()
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if e != nil {
-		return nil, "", errors.New("rating request invalid")
+		return providerReply{}, errors.New("rating request invalid")
 	}
 	resp, e := s.o.Client.Do(req)
 	if e != nil {
 		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
+			return providerReply{}, ctx.Err()
 		}
-		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+		return providerReply{}, &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 500 {
-		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+		return providerReply{}, &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if readErr != nil && resp.StatusCode != http.StatusTooManyRequests {
-		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+		return providerReply{}, &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
-	if err := providerResponseError(provider, resp, data, s.o.Now()); err != nil {
-		return nil, "", err
+	now := s.o.Now()
+	if err := providerResponseError(provider, resp, data, now); err != nil {
+		return providerReply{}, err
+	}
+	var reply providerReply
+	if provider == "mdblist" && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		reply.dailyPause = &ProviderError{Provider: provider, Code: ProviderDailyLimit, RetryAt: dailyLimitRetryAt(resp.Header, now)}
 	}
 	if resp.StatusCode == http.StatusNotFound && provider == "mdblist" {
-		return []Badge{}, "", nil
+		reply.badges = []Badge{}
+		return reply, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+		return providerReply{}, &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
-	var badges []Badge
-	var certification string
 	if provider == "omdb" {
-		badges, certification, e = parseOMDb(data)
+		reply.badges, reply.certification, e = parseOMDb(data)
 	} else {
-		badges, certification, e = parseMDBList(data)
+		reply.badges, reply.certification, e = parseMDBList(data)
 	}
 	if e != nil {
-		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+		return providerReply{}, &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
-	return badges, certification, nil
+	return reply, nil
 }

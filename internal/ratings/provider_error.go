@@ -85,14 +85,7 @@ func providerResponseError(provider string, resp *http.Response, data []byte, no
 	failure := &ProviderError{Provider: provider, Code: code}
 	switch code {
 	case ProviderDailyLimit:
-		reset, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
-		failure.RetryAt = time.Unix(reset, 0)
-		if !failure.RetryAt.After(now) {
-			failure.RetryAt = retryAfter(resp.Header, now)
-		}
-		if !failure.RetryAt.After(now) {
-			failure.RetryAt = nextQuotaDay(now)
-		}
+		failure.RetryAt = dailyLimitRetryAt(resp.Header, now)
 	case ProviderSlowDown:
 		failure.RetryAt = retryAfter(resp.Header, now)
 		if !failure.RetryAt.After(now) {
@@ -100,6 +93,17 @@ func providerResponseError(provider string, resp *http.Response, data []byte, no
 		}
 	}
 	return failure
+}
+
+func dailyLimitRetryAt(header http.Header, now time.Time) time.Time {
+	reset, _ := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
+	if end := time.Unix(reset, 0); end.After(now) {
+		return end
+	}
+	if end := retryAfter(header, now); end.After(now) {
+		return end
+	}
+	return nextQuotaDay(now)
 }
 
 func retryAfter(header http.Header, now time.Time) time.Time {

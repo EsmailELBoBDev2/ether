@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"sort"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -28,11 +27,13 @@ func (c *Catalog) titlePageFloor(scope titlePageScope, offset int) titlePageCurs
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 	cursors, _ := c.titlePageWalks.Get(scope)
-	i := sort.Search(len(cursors), func(i int) bool { return cursors[i].offset > offset })
-	if i == 0 {
-		return titlePageCursor{}
+	var nearest titlePageCursor
+	for _, cursor := range cursors {
+		if cursor.offset <= offset && cursor.offset > nearest.offset {
+			nearest = cursor
+		}
 	}
-	return cursors[i-1]
+	return nearest
 }
 
 func (c *Catalog) rememberTitlePage(scope titlePageScope, cursor titlePageCursor) {
@@ -40,20 +41,20 @@ func (c *Catalog) rememberTitlePage(scope titlePageScope, cursor titlePageCursor
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 	cursors, _ := c.titlePageWalks.Get(scope)
-	i := sort.Search(len(cursors), func(i int) bool { return cursors[i].offset >= cursor.offset })
-	switch {
-	case i < len(cursors) && cursors[i].offset == cursor.offset:
-		cursors[i] = cursor
-	case len(cursors) < maxCheckpoints:
-		cursors = append(cursors, titlePageCursor{})
-		copy(cursors[i+1:], cursors[i:])
-		cursors[i] = cursor
-	case i > 0:
-		// Keep checkpoints for the deepest reads when the window is full.
-		copy(cursors[:i-1], cursors[1:i])
-		cursors[i-1] = cursor
+	for i, previous := range cursors {
+		if previous.offset == cursor.offset {
+			copy(cursors[i:], cursors[i+1:])
+			cursors[len(cursors)-1] = cursor
+			c.titlePageWalks.Add(scope, cursors)
+			return
+		}
 	}
-	c.titlePageWalks.Add(scope, cursors)
+	// Retain recent offsets even when another client browses much deeper.
+	if len(cursors) == maxCheckpoints {
+		copy(cursors, cursors[1:])
+		cursors = cursors[:maxCheckpoints-1]
+	}
+	c.titlePageWalks.Add(scope, append(cursors, cursor))
 }
 
 func (c *Catalog) smallTitlePageKeys(ctx context.Context, hint, where string, args []any, offset, limit int, scope titlePageScope, cacheable bool) ([]core.RatingKey, error) {

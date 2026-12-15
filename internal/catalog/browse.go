@@ -372,7 +372,10 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	}
 	var items []core.Title
 	years, byYear := yearMergeable(q, offset, limit)
-	titleHint := c.indexedBy(titleBrowseIndex)
+	titleHint := ""
+	if smallTitleWalkPage(q, limit) && slices.Contains(conditions, browsableTitlePredicate) {
+		titleHint = c.indexedBy(titleBrowseIndex)
+	}
 	switch {
 	case q.Sort == core.SortReleased:
 		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
@@ -387,7 +390,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if items, err = c.titlesInKeyOrder(ctx, keys); err != nil {
 			return core.Page{}, err
 		}
-	case smallTitleWalkPage(q, limit) && slices.Contains(conditions, browsableTitlePredicate) && titleHint != "":
+	case titleHint != "":
 		scope := titlePageScope{filter: ckey, viewer: q.Filter.CatalogViewerID, gen: gen, minute: minBucket}
 		keys, err := c.smallTitlePageKeys(ctx, titleHint, c.genreProbe(pageWhere, q.Filter), pageArgs, offset, limit, scope, cacheable)
 		if err != nil {

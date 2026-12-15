@@ -314,6 +314,7 @@ func (v *library) DropCache() {
 	v.cacheMu.Lock()
 	v.cache = nil
 	v.cacheMu.Unlock()
+	v.invalidateSearchProbeCache()
 }
 func (v *library) InstallFrame(ctx context.Context, k Key, b []byte) error {
 	if len(b) > 64<<20 || !check(b) {

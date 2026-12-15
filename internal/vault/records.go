@@ -599,7 +599,7 @@ func (v *library) SetLayout(ctx context.Context, k Key, l Layout) error {
 		}
 	}
 	l.FirstArticles = first
-	return v.write(ctx, func(tx *sql.Tx) error {
+	err := v.write(ctx, func(tx *sql.Tx) error {
 		loc, e := v.loc(ctx, tx, k)
 		if e != nil {
 			return e
@@ -630,6 +630,10 @@ func (v *library) SetLayout(ctx context.Context, k Key, l Layout) error {
 		}
 		return v.evict(ctx, tx, k)
 	})
+	if err == nil {
+		v.invalidateSearchProbeCache()
+	}
+	return err
 }
 
 var passwordFields = []string{"password", "pass", "pwd"}

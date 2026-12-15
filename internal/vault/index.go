@@ -212,16 +212,51 @@ END;
 CREATE TRIGGER vault_releases_fts_update AFTER UPDATE OF name_sort ON vault_releases WHEN old.name_sort IS NOT new.name_sort BEGIN
  INSERT INTO vault_releases_fts(vault_releases_fts, rowid, name_sort) VALUES ('delete', old.rowid, old.name_sort);
  INSERT INTO vault_releases_fts(rowid, name_sort) VALUES (new.rowid, new.name_sort);
+END;`+vaultSearchGenSchema+`
+CREATE TRIGGER vault_releases_search_gen_insert AFTER INSERT ON vault_releases BEGIN
+ UPDATE vault_search_gen SET gen=gen+1 WHERE id=1;
+END;
+CREATE TRIGGER vault_releases_search_gen_delete AFTER DELETE ON vault_releases BEGIN
+ UPDATE vault_search_gen SET gen=gen+1 WHERE id=1;
+END;
+CREATE TRIGGER vault_releases_search_gen_update AFTER UPDATE OF name_sort, dead, kind, health, source ON vault_releases WHEN old.name_sort IS NOT new.name_sort OR old.dead IS NOT new.dead OR old.kind IS NOT new.kind OR old.health IS NOT new.health OR old.source IS NOT new.source BEGIN
+ UPDATE vault_search_gen SET gen=gen+1 WHERE id=1;
 END;`)
 	store.RegisterDialect("vault", 10, store.Postgres,
-		store.PostgresEmptyTrigramIndexDDL("vault_releases", vaultNameTrgmIndex, vaultNameTrgmIndexDef),
+		store.PostgresEmptyTrigramIndexDDL("vault_releases", vaultNameTrgmIndex, vaultNameTrgmIndexDef)+
+			vaultSearchGenSchema+`
+CREATE FUNCTION vault_bump_search_gen() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE vault_search_gen SET gen=gen+1 WHERE id=1;
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER vault_releases_search_gen
+ AFTER INSERT OR UPDATE OF name_sort, dead, kind, health, source OR DELETE ON vault_releases
+ FOR EACH STATEMENT EXECUTE FUNCTION vault_bump_search_gen();`,
 	)
+	store.RegisterLocalTable("vault_search_gen")
+	store.RegisterRestore("vault_search_gen", restoreVaultSearchGen, "vault_search_gen")
 }
 
 const (
 	vaultNameTrgmIndex    = "vault_list_name_trgm"
 	vaultNameTrgmIndexDef = `USING gin (name_sort %1$s) WHERE dead=0`
+	vaultSearchGenSchema  = `
+CREATE TABLE vault_search_gen(id INTEGER PRIMARY KEY CHECK (id=1), gen BIGINT NOT NULL DEFAULT 1);
+INSERT INTO vault_search_gen(id, gen) VALUES(1, 1) ON CONFLICT(id) DO NOTHING;
+`
 )
+
+// restoreVaultSearchGen advances the local search generation once after a
+// logical restore so no live vault instance retains pre-restore cached key sets.
+func restoreVaultSearchGen(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO vault_search_gen(id,gen) VALUES(1,2)
+			ON CONFLICT(id) DO UPDATE SET gen=vault_search_gen.gen+1`)
+		return err
+	}, nil
+}
 
 // RunPostgresSearchIndexes builds vault_list_name_trgm concurrently in the
 // background on existing PostgreSQL databases upgraded to migration 10, so
@@ -283,10 +318,12 @@ const (
 )
 
 type searchProbeEntry struct {
-	count int
-	limit int
-	gen   uint64
-	at    time.Time
+	count    int
+	limit    int
+	gen      uint64
+	dbGen    uint64
+	hasDBGen bool
+	at       time.Time
 }
 
 type sourcedKey struct {
@@ -303,10 +340,10 @@ type sourceSortCacheKey struct {
 }
 
 type sourceSortCacheEntry struct {
-	items     []sourcedKey // sorted ASC by (label, key)
-	gen       uint64
-	createdAt time.Time
-	lastUsed  time.Time
+	items    []sourcedKey // sorted ASC by (label, key)
+	localGen uint64
+	dbGen    uint64
+	lastUsed time.Time
 }
 
 type searchPlan struct {
@@ -325,6 +362,20 @@ func (v *library) invalidateSearchProbeCache() {
 		v.sourceCacheRows = 0
 	}
 	v.sourceCacheMu.Unlock()
+}
+
+// dbSearchGen reads the trigger-maintained database generation for vault_releases
+// search/filter/source columns. Returns (0, false) when unavailable so callers
+// can skip cross-request caching rather than serving stale results.
+func (v *library) dbSearchGen(ctx context.Context) (uint64, bool) {
+	if v.DB == nil {
+		return 0, false
+	}
+	var gen int64
+	if err := v.DB.QueryRowContext(ctx, `SELECT gen FROM vault_search_gen WHERE id=1`).Scan(&gen); err != nil || gen <= 0 {
+		return 0, false
+	}
+	return uint64(gen), true
 }
 
 func (v *library) pgTrgmAvailable(ctx context.Context) (bool, error) {
@@ -396,10 +447,25 @@ func sqliteFTSSearchPlan(folded, probeTerm string) searchPlan {
 // Decisions are cached per probe term across paginated requests and upgraded
 // transparently if a subsequent caller asks for a higher limit.
 func (v *library) searchTermSelective(ctx context.Context, probeTerm string, limit int) (bool, error) {
+	dbGen, hasDBGen := v.dbSearchGen(ctx)
+	return v.searchTermSelectiveWithGen(ctx, probeTerm, limit, dbGen, hasDBGen)
+}
+
+func (v *library) searchTermSelectiveWithGen(ctx context.Context, probeTerm string, limit int, dbGen uint64, hasDBGen bool) (bool, error) {
 	gen := v.searchProbeGen.Load()
 	now := time.Now()
+	probeFresh := func(ent searchProbeEntry) bool {
+		if ent.gen != gen {
+			return false
+		}
+		if hasDBGen {
+			return ent.hasDBGen && ent.dbGen == dbGen
+		}
+		return !ent.hasDBGen && now.Sub(ent.at) < searchProbeTTL
+	}
+
 	v.searchProbeMu.Lock()
-	if ent, ok := v.searchProbe[probeTerm]; ok && ent.gen == gen && now.Sub(ent.at) < searchProbeTTL {
+	if ent, ok := v.searchProbe[probeTerm]; ok && probeFresh(ent) {
 		if ent.count < ent.limit {
 			v.searchProbeMu.Unlock()
 			return ent.count < limit, nil
@@ -431,19 +497,26 @@ func (v *library) searchTermSelective(ctx context.Context, probeTerm string, lim
 	}
 	selective := count < limit
 
-	if v.searchProbeGen.Load() == gen {
+	canStore := v.searchProbeGen.Load() == gen
+	if canStore && hasDBGen {
+		afterGen, ok := v.dbSearchGen(ctx)
+		canStore = ok && afterGen == dbGen
+	}
+	if canStore {
 		v.searchProbeMu.Lock()
 		if v.searchProbeGen.Load() == gen {
 			if v.searchProbe == nil || len(v.searchProbe) >= searchProbeCacheMax {
 				v.searchProbe = make(map[string]searchProbeEntry, 16)
 			}
 			prev, hasPrev := v.searchProbe[probeTerm]
-			if !hasPrev || prev.gen != gen || limit >= prev.limit || now.Sub(prev.at) >= searchProbeTTL {
+			if !hasPrev || !probeFresh(prev) || limit >= prev.limit {
 				v.searchProbe[probeTerm] = searchProbeEntry{
-					count: count,
-					limit: limit,
-					gen:   gen,
-					at:    time.Now(),
+					count:    count,
+					limit:    limit,
+					gen:      gen,
+					dbGen:    dbGen,
+					hasDBGen: hasDBGen,
+					at:       time.Now(),
 				}
 			}
 		}
@@ -511,6 +584,11 @@ func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, 
 // walking every source bucket, while very common terms still walk buckets with
 // GIN suppressed on PostgreSQL.
 func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLimit int) (searchPlan, error) {
+	dbGen, hasDBGen := v.dbSearchGen(ctx)
+	return v.resolveSourceSearchPlanWithGen(ctx, q, probeLimit, dbGen, hasDBGen)
+}
+
+func (v *library) resolveSourceSearchPlanWithGen(ctx context.Context, q string, probeLimit int, dbGen uint64, hasDBGen bool) (searchPlan, error) {
 	if q == "" {
 		return searchPlan{fromSQL: "vault_releases"}, nil
 	}
@@ -518,7 +596,7 @@ func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLi
 	if store.DialectOf(v.DB) == store.SQLite {
 		probeTerm, probeRunes := longestLiteralRun(folded)
 		if probeRunes >= 3 {
-			selective, err := v.searchTermSelective(ctx, probeTerm, probeLimit)
+			selective, err := v.searchTermSelectiveWithGen(ctx, probeTerm, probeLimit, dbGen, hasDBGen)
 			if err != nil {
 				return searchPlan{}, err
 			}
@@ -548,7 +626,7 @@ func (v *library) resolveSourceSearchPlan(ctx context.Context, q string, probeLi
 	if hasTrgm {
 		// On PostgreSQL, probe with the full escaped folded term so literal
 		// '%' and '_' narrow the count directly through pg_trgm.
-		selective, err := v.searchTermSelective(ctx, folded, probeLimit)
+		selective, err := v.searchTermSelectiveWithGen(ctx, folded, probeLimit, dbGen, hasDBGen)
 		if err != nil {
 			return searchPlan{}, err
 		}
@@ -987,7 +1065,7 @@ func (v *library) buildSourceSingleShotQuery(plan searchPlan, q ListQuery) (stri
 	return query, args
 }
 
-func (v *library) entriesByKeys(ctx context.Context, keys []Key) (map[Key]Entry, error) {
+func (v *library) entriesByKeys(ctx context.Context, keys []Key, kind Kind, health *Health) (map[Key]Entry, error) {
 	out := make(map[Key]Entry, len(keys))
 	if len(keys) == 0 {
 		return out, nil
@@ -1003,15 +1081,23 @@ func (v *library) entriesByKeys(ctx context.Context, keys []Key) (map[Key]Entry,
 		b.WriteString("SELECT ")
 		b.WriteString(columns)
 		b.WriteString(" FROM vault_releases WHERE dead=0 AND key IN (")
-		args := make([]any, len(chunk))
+		args := make([]any, 0, len(chunk)+2)
 		for i, k := range chunk {
 			if i > 0 {
 				b.WriteByte(',')
 			}
 			b.WriteByte('?')
-			args[i] = k
+			args = append(args, k)
 		}
 		b.WriteByte(')')
+		if kind != "" {
+			b.WriteString(" AND kind=?")
+			args = append(args, kind)
+		}
+		if health != nil {
+			b.WriteString(" AND health=?")
+			args = append(args, *health)
+		}
 		rows, err := v.queryEntries(ctx, b.String(), args...)
 		if err != nil {
 			return nil, err
@@ -1067,18 +1153,18 @@ func makeSourceSortCacheKey(q ListQuery) sourceSortCacheKey {
 	return k
 }
 
-func (v *library) storeSourceSortKeys(key sourceSortCacheKey, items []sourcedKey, gen uint64) {
+func (v *library) storeSourceSortKeys(key sourceSortCacheKey, items []sourcedKey, localGen, dbGen uint64) {
 	now := time.Now()
 	v.sourceCacheMu.Lock()
 	defer v.sourceCacheMu.Unlock()
-	if v.searchProbeGen.Load() != gen {
+	if v.searchProbeGen.Load() != localGen {
 		return
 	}
 	if v.sourceCache == nil {
 		v.sourceCache = make(map[sourceSortCacheKey]sourceSortCacheEntry, sourceSortCacheMaxEntries)
 	}
 	for k, ent := range v.sourceCache {
-		if ent.gen != gen || now.Sub(ent.createdAt) >= searchProbeTTL {
+		if ent.localGen != localGen || ent.dbGen != dbGen {
 			v.sourceCacheRows -= len(ent.items)
 			delete(v.sourceCache, k)
 		}
@@ -1102,28 +1188,43 @@ func (v *library) storeSourceSortKeys(key sourceSortCacheKey, items []sourcedKey
 		delete(v.sourceCache, oldestKey)
 	}
 	v.sourceCache[key] = sourceSortCacheEntry{
-		items:     items,
-		gen:       gen,
-		createdAt: now,
-		lastUsed:  now,
+		items:    items,
+		localGen: localGen,
+		dbGen:    dbGen,
+		lastUsed: now,
 	}
 	v.sourceCacheRows += len(items)
 }
 
-func (v *library) loadSourceSortKeys(ctx context.Context, plan searchPlan, q ListQuery) ([]sourcedKey, error) {
-	gen := v.searchProbeGen.Load()
-	key := makeSourceSortCacheKey(q)
-	now := time.Now()
-
+func (v *library) dropSourceSortCacheKey(key sourceSortCacheKey) {
 	v.sourceCacheMu.Lock()
-	if ent, ok := v.sourceCache[key]; ok && ent.gen == gen && now.Sub(ent.createdAt) < searchProbeTTL {
-		ent.lastUsed = now
-		v.sourceCache[key] = ent
-		items := ent.items
-		v.sourceCacheMu.Unlock()
-		return items, nil
+	if prev, ok := v.sourceCache[key]; ok {
+		v.sourceCacheRows -= len(prev.items)
+		delete(v.sourceCache, key)
 	}
 	v.sourceCacheMu.Unlock()
+}
+
+func (v *library) loadSourceSortKeys(ctx context.Context, plan searchPlan, q ListQuery, dbGen uint64, hasDBGen, allowCache bool) ([]sourcedKey, error) {
+	localGen := v.searchProbeGen.Load()
+	var key sourceSortCacheKey
+	if hasDBGen && allowCache {
+		key = makeSourceSortCacheKey(q)
+		now := time.Now()
+		v.sourceCacheMu.Lock()
+		if ent, ok := v.sourceCache[key]; ok {
+			if ent.localGen == localGen && ent.dbGen == dbGen {
+				ent.lastUsed = now
+				v.sourceCache[key] = ent
+				items := ent.items
+				v.sourceCacheMu.Unlock()
+				return items, nil
+			}
+			v.sourceCacheRows -= len(ent.items)
+			delete(v.sourceCache, key)
+		}
+		v.sourceCacheMu.Unlock()
+	}
 
 	query, args := v.buildSourceSingleShotQuery(plan, q)
 	rows, err := v.DB.QueryContext(ctx, query, args...)
@@ -1155,94 +1256,119 @@ func (v *library) loadSourceSortKeys(ctx context.Context, plan searchPlan, q Lis
 	}
 	slices.SortFunc(items, compareSourcedKeyAsc)
 
-	if len(items) <= sourceSortCacheMaxRows && v.searchProbeGen.Load() == gen {
-		v.storeSourceSortKeys(key, items, gen)
+	if hasDBGen && allowCache && len(items) <= sourceSortCacheMaxRows && v.searchProbeGen.Load() == localGen {
+		if afterGen, ok := v.dbSearchGen(ctx); ok && afterGen == dbGen {
+			v.storeSourceSortKeys(key, items, localGen, dbGen)
+		}
 	}
 	return items, nil
 }
 
-// listPageBySourceSingleShot loads (or reuses from the bounded generation-keyed
+// listPageBySourceSingleShot loads (or reuses from the bounded DB-generation-keyed
 // cache) the ASC-sorted (key, source) match set (< sourceSearchProbeLimit rows),
 // binary-searches to the cursor for either ASC or DESC, and hydrates only the
-// winning page's full rows.
-func (v *library) listPageBySourceSingleShot(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
-	items, err := v.loadSourceSortKeys(ctx, plan, q)
-	if err != nil {
-		return ListPageResult{}, err
-	}
-	if len(items) == 0 {
-		return ListPageResult{}, nil
-	}
-	var pageItems []sourcedKey
-	var hasMore bool
-	if !q.Desc {
-		start := 0
-		if cur != nil {
-			idx, found := slices.BinarySearchFunc(items, sourcedKey{key: cur.Key, label: cur.Str}, compareSourcedKeyAsc)
-			if found {
-				idx++
-			}
-			start = idx
-		}
-		if start >= len(items) {
-			return ListPageResult{}, nil
-		}
-		rem := len(items) - start
-		hasMore = rem > limit
-		take := min(limit, rem)
-		pageItems = items[start : start+take]
-	} else {
-		end := len(items)
-		if cur != nil {
-			end, _ = slices.BinarySearchFunc(items, sourcedKey{key: cur.Key, label: cur.Str}, compareSourcedKeyAsc)
-		}
-		if end <= 0 {
-			return ListPageResult{}, nil
-		}
-		hasMore = end > limit
-		take := min(limit, end)
-		pageItems = make([]sourcedKey, take)
-		for i := 0; i < take; i++ {
-			pageItems[i] = items[end-1-i]
-		}
-	}
-	keys := make([]Key, len(pageItems))
-	for i, item := range pageItems {
-		keys[i] = item.key
-	}
-	byKey, err := v.entriesByKeys(ctx, keys)
-	if err != nil {
-		return ListPageResult{}, err
-	}
-	out := make([]Entry, 0, len(pageItems))
-	for _, item := range pageItems {
-		if e, ok := byKey[item.key]; ok {
-			out = append(out, e)
-		}
-	}
-	var next string
-	if hasMore && len(out) > 0 {
-		last := out[len(out)-1]
-		next, err = encodeListCursor(listCursor{
-			Sort: SortSource,
-			Desc: q.Desc,
-			Key:  last.Key,
-			Str:  sourceSortKey(last.Source, q.SourceNames),
-		})
+// winning page's full rows while re-verifying existence, filters, and sort label.
+func (v *library) listPageBySourceSingleShot(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int, dbGen uint64, hasDBGen bool) (ListPageResult, error) {
+	foldedQ := foldNameSort(q.Q)
+	for attempt := 0; attempt < 2; attempt++ {
+		allowCache := attempt == 0
+		items, err := v.loadSourceSortKeys(ctx, plan, q, dbGen, hasDBGen, allowCache)
 		if err != nil {
 			return ListPageResult{}, err
 		}
+		if len(items) == 0 {
+			return ListPageResult{}, nil
+		}
+		var pageItems []sourcedKey
+		var hasMore bool
+		if !q.Desc {
+			start := 0
+			if cur != nil {
+				idx, found := slices.BinarySearchFunc(items, sourcedKey{key: cur.Key, label: cur.Str}, compareSourcedKeyAsc)
+				if found {
+					idx++
+				}
+				start = idx
+			}
+			if start >= len(items) {
+				return ListPageResult{}, nil
+			}
+			rem := len(items) - start
+			hasMore = rem > limit
+			take := min(limit, rem)
+			pageItems = items[start : start+take]
+		} else {
+			end := len(items)
+			if cur != nil {
+				end, _ = slices.BinarySearchFunc(items, sourcedKey{key: cur.Key, label: cur.Str}, compareSourcedKeyAsc)
+			}
+			if end <= 0 {
+				return ListPageResult{}, nil
+			}
+			hasMore = end > limit
+			take := min(limit, end)
+			pageItems = make([]sourcedKey, take)
+			for i := 0; i < take; i++ {
+				pageItems[i] = items[end-1-i]
+			}
+		}
+		keys := make([]Key, len(pageItems))
+		for i, item := range pageItems {
+			keys[i] = item.key
+		}
+		byKey, err := v.entriesByKeys(ctx, keys, q.Kind, q.Health)
+		if err != nil {
+			return ListPageResult{}, err
+		}
+		out := make([]Entry, 0, len(pageItems))
+		stale := false
+		for _, item := range pageItems {
+			e, ok := byKey[item.key]
+			if !ok {
+				stale = true
+				continue
+			}
+			if (q.Kind != "" && e.Kind != q.Kind) ||
+				(q.Health != nil && e.Health != *q.Health) ||
+				sourceSortKey(e.Source, q.SourceNames) != item.label ||
+				(foldedQ != "" && !strings.Contains(foldNameSort(e.Name), foldedQ)) {
+				stale = true
+				continue
+			}
+			out = append(out, e)
+		}
+		if stale && attempt == 0 {
+			if hasDBGen {
+				v.dropSourceSortCacheKey(makeSourceSortCacheKey(q))
+			}
+			continue
+		}
+		var next string
+		if hasMore && len(out) > 0 {
+			last := out[len(out)-1]
+			next, err = encodeListCursor(listCursor{
+				Sort: SortSource,
+				Desc: q.Desc,
+				Key:  last.Key,
+				Str:  sourceSortKey(last.Source, q.SourceNames),
+			})
+			if err != nil {
+				return ListPageResult{}, err
+			}
+		}
+		return ListPageResult{Entries: out, NextCursor: next}, nil
 	}
-	return ListPageResult{Entries: out, NextCursor: next}, nil
+	return ListPageResult{}, nil
 }
 
 func (v *library) listPageBySource(ctx context.Context, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
-	plan, err := v.resolveSourceSearchPlan(ctx, q.Q, sourceSearchProbeLimit)
+	dbGen, hasDBGen := v.dbSearchGen(ctx)
+	plan, err := v.resolveSourceSearchPlanWithGen(ctx, q.Q, sourceSearchProbeLimit, dbGen, hasDBGen)
 	if err != nil {
 		return ListPageResult{}, err
 	}
 	if plan.singleShot {
-		return v.listPageBySourceSingleShot(ctx, plan, q, cur, limit)
+		return v.listPageBySourceSingleShot(ctx, plan, q, cur, limit, dbGen, hasDBGen)
 	}
 	rawSources, err := v.distinctSources(ctx)
 	if err != nil {
@@ -1539,6 +1665,7 @@ func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
 	if err := v.update(ctx, k, "health=?,health_at=?", h, v.Now().Unix()); err != nil {
 		return err
 	}
+	v.invalidateSearchProbeCache()
 	if h == HealthDead && v.Events != nil {
 		var kind, titleKey, releaseName string
 		if v.DB != nil {

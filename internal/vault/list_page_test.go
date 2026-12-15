@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -1336,5 +1338,269 @@ func TestListPageSearchTrigramPlans(t *testing.T) {
 		if err != nil || !valid {
 			t.Fatalf("after concurrent build, PostgresIndexValid = (%v, %v), want (true, nil)", valid, err)
 		}
+	}
+}
+
+func TestListPageSourceCacheInvalidation(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	isPG := store.DialectOf(db) == store.Postgres
+	pgHasTrgm := false
+	if isPG {
+		var err error
+		pgHasTrgm, err = store.PostgresIndexValid(ctx, db, vaultNameTrgmIndex)
+		if err != nil {
+			t.Fatalf("PostgresIndexValid(%s): %v", vaultNameTrgmIndex, err)
+		}
+	}
+	expectCached := !isPG || pgHasTrgm
+
+	now := time.Unix(1_700_000_000, 0)
+	nowFn := func() time.Time { return now }
+	s1, err := Open(ctx, Options{Dir: t.TempDir(), DB: db, Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(ctx, Options{Dir: t.TempDir(), DB: db, Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib1 := s1.(*library)
+	pl1 := s1.(PageLister)
+
+	putNZB := func(st Store, tag, name, source string) Key {
+		t.Helper()
+		now = now.Add(time.Minute)
+		doc := strings.Replace(fixture, "aa@a", tag+"@a", 1)
+		k, err := st.Put(ctx, PutRequest{
+			NZB:     []byte(doc),
+			Source:  source,
+			Release: core.Release{ID: "rel-" + tag, IndexerID: source, Name: name, Size: 2048},
+		})
+		if err != nil {
+			t.Fatalf("Put(%s): %v", tag, err)
+		}
+		return k
+	}
+
+	srcNames := map[string]string{
+		"idx-a":          "Indexer A",
+		"idx-b":          "Indexer B",
+		"idx-m":          "Mid Indexer",
+		ArrPendingSource: "Alpha Pending",
+		"import:arr":     "Zulu Retained",
+	}
+
+	// 1. MarkHealth invalidates filtered SortSource cache immediately (no stale row or short page).
+	k1 := putNZB(s1, "mh1", "SrcCache.One.2025", "idx-a")
+	k2 := putNZB(s1, "mh2", "SrcCache.Two.2025", "idx-a")
+	k3 := putNZB(s1, "mh3", "SrcCache.Three.2025", "idx-b")
+	for _, k := range []Key{k1, k2, k3} {
+		if err := s1.MarkHealth(ctx, k, HealthOK); err != nil {
+			t.Fatalf("MarkHealth(%s, OK): %v", k, err)
+		}
+	}
+	okHealth := HealthOK
+	filteredQ := ListQuery{Q: "srccache", Sort: SortSource, Health: &okHealth, Limit: 2, SourceNames: srcNames}
+	page, err := pl1.ListPage(ctx, filteredQ)
+	if err != nil || len(page.Entries) != 2 {
+		t.Fatalf("initial filtered SortSource = (len=%d, err=%v), want 2", len(page.Entries), err)
+	}
+	if expectCached {
+		lib1.sourceCacheMu.Lock()
+		_, cached := lib1.sourceCache[makeSourceSortCacheKey(filteredQ)]
+		lib1.sourceCacheMu.Unlock()
+		if !cached {
+			t.Fatalf("expected filtered SortSource query to populate sourceCache")
+		}
+	}
+	genBefore := lib1.searchProbeGen.Load()
+	dbGenBefore, ok := lib1.dbSearchGen(ctx)
+	if !ok {
+		t.Fatalf("dbSearchGen unavailable after migration 10")
+	}
+	if err := s1.MarkHealth(ctx, k1, HealthDead); err != nil {
+		t.Fatalf("MarkHealth(%s, Dead): %v", k1, err)
+	}
+	if lib1.searchProbeGen.Load() <= genBefore {
+		t.Fatalf("MarkHealth did not advance searchProbeGen")
+	}
+	if dbGenAfter, ok := lib1.dbSearchGen(ctx); !ok || dbGenAfter <= dbGenBefore {
+		t.Fatalf("MarkHealth did not advance vault_search_gen: before=%d after=%d ok=%v", dbGenBefore, dbGenAfter, ok)
+	}
+	page, err = pl1.ListPage(ctx, filteredQ)
+	if err != nil || len(page.Entries) != 2 {
+		t.Fatalf("post-MarkHealth filtered SortSource = (len=%d, err=%v), want 2", len(page.Entries), err)
+	}
+	for _, e := range page.Entries {
+		if e.Key == k1 || e.Health != HealthOK {
+			t.Fatalf("post-MarkHealth returned stale row: %+v", e)
+		}
+	}
+
+	// 2. RetainArrStream changes source via standalone tx helper -> DB trigger bumps gen and re-sorts.
+	kPending := putNZB(s1, "arrp", "ArrRetain.Pending.2025", ArrPendingSource)
+	kMid := putNZB(s1, "arrm", "ArrRetain.Mid.2025", "idx-m")
+	arrQ := ListQuery{Q: "arrretain", Sort: SortSource, Limit: 10, SourceNames: srcNames}
+	arrPage, err := pl1.ListPage(ctx, arrQ)
+	if err != nil || len(arrPage.Entries) != 2 || arrPage.Entries[0].Key != kPending {
+		t.Fatalf("pre-RetainArrStream = (%+v, %v), want pending first", arrPage.Entries, err)
+	}
+	dbGenBefore, _ = lib1.dbSearchGen(ctx)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RetainArrStream(ctx, tx, kPending); err != nil {
+		tx.Rollback()
+		t.Fatalf("RetainArrStream: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if dbGenAfter, ok := lib1.dbSearchGen(ctx); !ok || dbGenAfter <= dbGenBefore {
+		t.Fatalf("RetainArrStream did not advance vault_search_gen: before=%d after=%d ok=%v", dbGenBefore, dbGenAfter, ok)
+	}
+	arrPage, err = pl1.ListPage(ctx, arrQ)
+	if err != nil || len(arrPage.Entries) != 2 || arrPage.Entries[0].Key != kMid || arrPage.Entries[1].Key != kPending || arrPage.Entries[1].Source != "import:arr" {
+		t.Fatalf("post-RetainArrStream = (%+v, %v), want mid then retained", arrPage.Entries, err)
+	}
+
+	// 3. Cross-instance writes (s2 on the same DB) invalidate s1 via DB generation without waiting for any TTL.
+	page, err = pl1.ListPage(ctx, filteredQ)
+	if err != nil || len(page.Entries) != 2 {
+		t.Fatalf("pre-cross-instance filtered SortSource = (len=%d, err=%v), want 2", len(page.Entries), err)
+	}
+	k4 := putNZB(s2, "mh4", "SrcCache.Four.2025", "idx-b")
+	if err := s2.MarkHealth(ctx, k4, HealthOK); err != nil {
+		t.Fatalf("s2.MarkHealth(k4, OK): %v", err)
+	}
+	if err := s2.MarkHealth(ctx, k2, HealthDead); err != nil {
+		t.Fatalf("s2.MarkHealth(k2, Dead): %v", err)
+	}
+	page, err = pl1.ListPage(ctx, filteredQ)
+	if err != nil || len(page.Entries) != 2 {
+		t.Fatalf("post-cross-instance SortSource = (len=%d, err=%v), want 2 (k3, k4)", len(page.Entries), err)
+	}
+	gotKeys := []Key{page.Entries[0].Key, page.Entries[1].Key}
+	if slices.Contains(gotKeys, k2) || !slices.Contains(gotKeys, k3) || !slices.Contains(gotKeys, k4) {
+		t.Fatalf("post-cross-instance keys = %v, want {k3=%s, k4=%s} without k2=%s", gotKeys, k3, k4, k2)
+	}
+
+	// 4. Hydration re-check catches a stale cached key list (wrong health / wrong label / missing) and retries fresh.
+	if expectCached {
+		cacheKey := makeSourceSortCacheKey(filteredQ)
+		curDBGen, _ := lib1.dbSearchGen(ctx)
+		curLocalGen := lib1.searchProbeGen.Load()
+		lib1.storeSourceSortKeys(cacheKey, []sourcedKey{
+			{key: k1, label: "indexer a"},                 // HealthDead in DB -> must not surface
+			{key: Key("missing-key"), label: "indexer a"}, // does not exist -> must not shorten page
+			{key: k3, label: "wrong label"},               // source label mismatch -> must retry fresh
+			{key: k4, label: "indexer b"},
+		}, curLocalGen, curDBGen)
+		page, err = pl1.ListPage(ctx, filteredQ)
+		if err != nil || len(page.Entries) != 2 {
+			t.Fatalf("hydration retry SortSource = (len=%d, err=%v), want 2", len(page.Entries), err)
+		}
+		for _, e := range page.Entries {
+			if e.Health != HealthOK || e.Key == k1 {
+				t.Fatalf("hydration retry surfaced invalid row: %+v", e)
+			}
+		}
+	}
+
+	// 5. SetLayout eviction clears sourceCache and prevents short pages when a cached row is evicted.
+	dbEvict := store.OpenTest(t)
+	sEvict, err := Open(ctx, Options{Dir: t.TempDir(), DB: dbEvict, Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	libEvict := sEvict.(*library)
+	plEvict := sEvict.(PageLister)
+	kl1 := putNZB(sEvict, "lay1", "EvictLay.One.2025", "idx-a")
+	kl2 := putNZB(sEvict, "lay2", "EvictLay.Two.2025", "idx-a")
+	kl3 := putNZB(sEvict, "lay3", "EvictLay.Three.2025", "idx-b")
+	layQ := ListQuery{Q: "evictlay", Sort: SortSource, Limit: 2, SourceNames: srcNames}
+	layPage, err := plEvict.ListPage(ctx, layQ)
+	if err != nil || len(layPage.Entries) != 2 || layPage.NextCursor == "" {
+		t.Fatalf("pre-SetLayout SortSource = (len=%d next=%q err=%v)", len(layPage.Entries), layPage.NextCursor, err)
+	}
+	var totalLen int64
+	if err := dbEvict.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=0`).Scan(&totalLen); err != nil {
+		t.Fatal(err)
+	}
+	// Cap leaves room for kl2+kl3 but forces SetLayout(kl3) to evict the oldest record (kl1).
+	sEvict.(Capper).SetCapBytes(totalLen - 1)
+	genBefore = libEvict.searchProbeGen.Load()
+	dbGenBefore, _ = libEvict.dbSearchGen(ctx)
+	if err := sEvict.SetLayout(ctx, kl3, Layout{
+		Container:     "raw",
+		Members:       []Member{{Name: "EvictLay.Three.2025.mkv", Size: 2048}},
+		FirstArticles: map[int][]byte{0: []byte("hdr")},
+	}); err != nil {
+		t.Fatalf("SetLayout: %v", err)
+	}
+	sEvict.(Capper).SetCapBytes(0)
+	if libEvict.searchProbeGen.Load() <= genBefore {
+		t.Fatalf("SetLayout did not advance searchProbeGen")
+	}
+	if dbGenAfter, ok := libEvict.dbSearchGen(ctx); !ok || dbGenAfter <= dbGenBefore {
+		t.Fatalf("SetLayout eviction did not advance vault_search_gen: before=%d after=%d ok=%v", dbGenBefore, dbGenAfter, ok)
+	}
+	layPage, err = plEvict.ListPage(ctx, layQ)
+	if err != nil || len(layPage.Entries) != 2 || layPage.NextCursor != "" {
+		t.Fatalf("post-SetLayout SortSource = (len=%d next=%q err=%v), want exact 2-row page [kl2, kl3]", len(layPage.Entries), layPage.NextCursor, err)
+	}
+	if layPage.Entries[0].Key != kl2 || layPage.Entries[1].Key != kl3 {
+		t.Fatalf("post-SetLayout keys = [%s, %s], want [%s, %s] (kl1=%s evicted)", layPage.Entries[0].Key, layPage.Entries[1].Key, kl2, kl3, kl1)
+	}
+
+	// 6. MigrateDir eviction invalidates sourceCache.
+	legacyDir := t.TempDir()
+	legacyDoc := strings.Replace(fixture, "aa@a", "mig1@a", 1)
+	if err := os.WriteFile(filepath.Join(legacyDir, "legacy-mig1.nzb"), []byte(legacyDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pl1.ListPage(ctx, filteredQ); err != nil {
+		t.Fatal(err)
+	}
+	genBefore = lib1.searchProbeGen.Load()
+	if err := s1.(Migrator).MigrateDir(ctx, legacyDir); err != nil {
+		t.Fatalf("MigrateDir: %v", err)
+	}
+	if lib1.searchProbeGen.Load() <= genBefore {
+		t.Fatalf("MigrateDir did not advance searchProbeGen")
+	}
+	lib1.sourceCacheMu.Lock()
+	cacheLen := len(lib1.sourceCache)
+	lib1.sourceCacheMu.Unlock()
+	if cacheLen != 0 {
+		t.Fatalf("MigrateDir left %d entries in sourceCache", cacheLen)
+	}
+
+	// 7. When DB generation is unavailable, sourceCache is skipped rather than caching unversioned keys.
+	dbNoGen := store.OpenTest(t)
+	sNoGen, err := Open(ctx, Options{Dir: t.TempDir(), DB: dbNoGen, Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putNZB(sNoGen, "ng1", "NoGenTag.One.2025", "idx-a")
+	putNZB(sNoGen, "ng2", "NoGenTag.Two.2025", "idx-b")
+	if _, err := dbNoGen.ExecContext(ctx, `DELETE FROM vault_search_gen`); err != nil {
+		t.Fatalf("clear vault_search_gen: %v", err)
+	}
+	libNoGen := sNoGen.(*library)
+	if _, ok := libNoGen.dbSearchGen(ctx); ok {
+		t.Fatalf("expected dbSearchGen=false when vault_search_gen row is absent")
+	}
+	ngPage, err := sNoGen.(PageLister).ListPage(ctx, ListQuery{Q: "nogentag", Sort: SortSource, Limit: 10, SourceNames: srcNames})
+	if err != nil || len(ngPage.Entries) != 2 {
+		t.Fatalf("no-gen SortSource = (len=%d, err=%v), want 2", len(ngPage.Entries), err)
+	}
+	libNoGen.sourceCacheMu.Lock()
+	noGenCached := len(libNoGen.sourceCache)
+	libNoGen.sourceCacheMu.Unlock()
+	if noGenCached != 0 {
+		t.Fatalf("sourceCache populated %d entries when DB generation was unavailable", noGenCached)
 	}
 }

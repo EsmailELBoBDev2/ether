@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"reflect"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -285,6 +286,69 @@ func (s *Server) visibleTitleWith(ctx context.Context, vis frontend.Visibility, 
 		return vis.TitleAllowedContext(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 	}
 	return vis.Visible(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
+}
+
+// visibleCreditTitles checks the same policy as visibleTitleWith and groups
+// availability reads by library scope. The search supplies one row per key.
+func (s *Server) visibleCreditTitles(ctx context.Context, vis frontend.Visibility, u *frontend.User, titles []frontend.Title) map[frontend.RatingKey]bool {
+	type scopedCredits struct {
+		ctx    context.Context
+		scope  frontend.Filter
+		scoped bool
+		titles []frontend.Title
+	}
+	var groups []scopedCredits
+	visible := make(map[frontend.RatingKey]bool, len(titles))
+	_, local := localLibraryScope(ctx)
+	ctx = frontend.WithCatalogViewer(ctx, u)
+	rowVis := vis
+	if vis.TitleScope != nil {
+		rowVis.TitleScope, rowVis.SectionFor = nil, nil
+	}
+	if vis.TitleScope != nil && u != nil && !u.IsOwner && len(u.AllowedLibraries) > 0 {
+		s.playbackSections(ctx, u, titles)
+	}
+	for i := range titles {
+		title := &titles[i]
+		if !local && !s.admittedTitle(title) {
+			continue
+		}
+		if _, pinned := shelfMember(ctx, title.Key); pinned {
+			if vis.TitleAllowedContext(ctx, u, title) && s.plexMetaRatingAllowed(ctx, u, title) {
+				visible[title.Key] = true
+			}
+			continue
+		}
+		rowCtx := ctx
+		if vis.TitleScope != nil {
+			var ok bool
+			rowCtx, ok = vis.TitleScope(ctx, u, title)
+			if !ok {
+				continue
+			}
+		}
+		if !rowVis.Playable(rowCtx, u, title) || !s.plexMetaRatingAllowed(ctx, u, title) {
+			continue
+		}
+		scope, scoped := frontend.LibraryVisibilityScope(rowCtx)
+		// Plex's TitleScope only overrides the library visibility scope.
+		j := 0
+		for ; j < len(groups); j++ {
+			if groups[j].scoped == scoped && (!scoped || reflect.DeepEqual(groups[j].scope, scope)) {
+				break
+			}
+		}
+		if j == len(groups) {
+			groups = append(groups, scopedCredits{ctx: rowCtx, scope: scope, scoped: scoped})
+		}
+		groups[j].titles = append(groups[j].titles, *title)
+	}
+	for _, group := range groups {
+		for _, title := range vis.Available(group.ctx, u, group.titles) {
+			visible[title.Key] = true
+		}
+	}
+	return visible
 }
 
 func (s *Server) futurePlaybackTitle(t *frontend.Title) bool {

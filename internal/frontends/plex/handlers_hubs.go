@@ -2334,6 +2334,18 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	}
 	titleSecs := s.sectionsForTitles(ctx, credited)
 	ctx = s.withRatingBatch(ctx, pr.User, credited)
+	eligible := make([]frontend.Title, 0, len(credited))
+	seenCredits := make(map[frontend.RatingKey]bool, len(credited))
+	for i := range credited {
+		t := &credited[i]
+		if seenCredits[t.Key] || t.Key.IsPluginKey() || !allowedSet[t.Type] ||
+			!searchVisible(t) || t.Adult || !t.IsReleased(now) {
+			continue
+		}
+		seenCredits[t.Key] = true
+		eligible = append(eligible, *t)
+	}
+	visibleCredits := s.visibleCreditTitles(ctx, vis, pr.User, eligible)
 	var actorTitles, directorTitles []reasonedTitle
 	for ci, cand := range walked {
 		titles, browsable, role := byPerson[ci].titles, byPerson[ci].browsable, byPerson[ci].role
@@ -2350,16 +2362,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 		idStr := strconv.FormatInt(cand.TMDB, 10)
 		for i := range titles {
 			t := titles[i]
-			if t.Key.IsPluginKey() || !allowedSet[t.Type] {
-				continue
-			}
-			if !searchVisible(&t) {
-				continue
-			}
-			if t.Adult || !t.IsReleased(now) {
-				continue
-			}
-			if !s.visibleTitleWith(ctx, vis, pr.User, &t) {
+			if !visibleCredits[t.Key] {
 				continue
 			}
 			sec, hasSec := titleSecs[t.Key]

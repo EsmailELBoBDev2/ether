@@ -724,11 +724,16 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 	s.rememberTitle(t)
 	memo := showEpisodes{}
 	ts := []frontend.Title{*t}
-	items := s.renderTitles(ctx, pr, ts, renderOpts{detail: true, media: true})
+	items := s.renderTitles(ctx, pr, ts, renderOpts{detail: true, media: true, skipLeafCounts: true})
 	if len(items) == 0 {
 		return model.Metadata{}
 	}
-	s.applyLeafCounts(ctx, pr, items, ts, memo)
+	countCtx := ctx
+	if t.Type == frontend.TypeShow {
+		// A show header can use the mirrored counts while season details fill.
+		countCtx = frontend.WithLocalResponse(ctx)
+	}
+	s.applyLeafCounts(countCtx, pr, items, ts, memo)
 	md := items[0]
 
 	// Per-viewer decision header (#31); detail pages only, never lists.

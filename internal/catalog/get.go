@@ -1093,6 +1093,10 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		}
 		return nil, fmt.Errorf("%w: key %s", core.ErrNotFound, key)
 	}
+	complete := core.CompleteEpisodeList(ctx, key)
+	if !complete && core.LocalResponse(ctx) && !noReadWait(ctx) {
+		ctx = WithReadWaitBudget(ctx, 0)
+	}
 	_, show, order, err := c.orderForParent(ctx, key)
 	if err != nil {
 		return nil, err
@@ -1127,7 +1131,6 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		}
 	}
 
-	complete := core.CompleteEpisodeList(ctx, key)
 	cold := core.ColdDetail(ctx, key) && !noReadWait(ctx)
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()

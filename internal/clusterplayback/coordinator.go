@@ -125,7 +125,11 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	}
 	q = cloneAdmissionRequest(q)
 	q = transcode.AuthorCopyTimeline(q)
-	if r.o.AuthorRamp != nil {
+	// Full-server offload targets hardware workers, whose private contract
+	// rejects the libx264-only fast-start ramp (distributed_support.go). Defer
+	// ramp authoring until target selection for full servers so hardware workers
+	// stay on the steady contract while specialist libx264 workers keep ramps.
+	if r.o.AuthorRamp != nil && !r.o.FullServerOffload {
 		q = r.o.AuthorRamp(q)
 	}
 	if !matchesCopyTimeline(prepared, q) {
@@ -209,9 +213,20 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	}
 	// The authored namespace survives encoder recovery, but never a new start.
 	q.MediaGeneration = operation[:32]
+	baseQ := cloneAdmissionRequest(q)
 	request := placement.Request{Session: q.SessionID, Operation: operation, ExpectedGeneration: expected, Controller: placement.Controller{ID: r.o.Self.NodeID, Boot: r.o.Self.Boot}, Target: target, Role: config.RoleTranscode, Claims: claims, Lease: 2 * time.Minute}
 	var rec placement.Record
-	e = r.retryTargetCapacity(ctx, q, prepared.Owner, "", target, claims, capabilities, encoder, func(t placement.Target, c []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+	e = r.retryTargetCapacity(ctx, baseQ, prepared.Owner, "", target, claims, capabilities, encoder, func(t placement.Target, c []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+		effectiveQ := cloneAdmissionRequest(baseQ)
+		if r.o.FullServerOffload && chosenEncoder == "cpu" && r.o.AuthorRamp != nil && effectiveQ.Ramp == (core.HLSRamp{}) {
+			ramped := r.o.AuthorRamp(cloneAdmissionRequest(effectiveQ))
+			if ramped.Ramp.Segments > 0 && supportedRequest(ramped, caps) {
+				if _, hwEnc, rampErr := r.workerCapabilities(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: t.NodeID, Boot: t.Boot}, ramped); rampErr == nil && hwEnc == "" {
+					effectiveQ = ramped
+				}
+			}
+		}
+		q = effectiveQ
 		target, capabilities, encoder = t, caps, chosenEncoder
 		request.Target, request.Claims = t, c
 		r.mu.Lock()

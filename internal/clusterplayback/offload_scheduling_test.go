@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,7 +13,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
+	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 func fullServerVideoTranscodeRequest(sessionID string) core.HLSRequest {
@@ -358,4 +361,204 @@ func TestSpecialistSchedulingUnaffectedByFullServerPolicy(t *testing.T) {
 	if target.NodeID != specID.NodeID || enc != "h264_nvenc" {
 		t.Fatalf("specialist target=%+v enc=%q; want spec-1 / h264_nvenc", target, enc)
 	}
+}
+
+type hwRampAwareEncoder struct {
+	*fixtureEncoder
+	hardware string
+	mu       sync.Mutex
+	lastReq  core.HLSRequest
+}
+
+func (e *hwRampAwareEncoder) SupportsDistributedRequest(req core.HLSRequest) bool {
+	// Mirrors internal/transcode/distributed_support.go:144: authored ramps are
+	// proven only for libx264; hardware workers reject req.Ramp.Segments > 0.
+	if req.Ramp.Segments > 0 && e.hardware != "" {
+		return false
+	}
+	return true
+}
+
+func (e *hwRampAwareEncoder) DistributedHardwareEncoder(req core.HLSRequest) string {
+	if !e.SupportsDistributedRequest(req) {
+		return ""
+	}
+	return e.hardware
+}
+
+func (e *hwRampAwareEncoder) StartHLSOwned(ctx context.Context, q core.HLSRequest) (core.HLSSession, core.EncoderRetirement, error) {
+	if !e.SupportsDistributedRequest(q) {
+		return nil, nil, remotetranscode.ErrUnsupported
+	}
+	e.mu.Lock()
+	e.lastReq = cloneAdmissionRequest(q)
+	e.mu.Unlock()
+	return e.fixtureEncoder.StartHLSOwned(ctx, q)
+}
+
+func TestFullServerFastStartOffloadsToHardwareWorker(t *testing.T) {
+	defaultCfg := config.Defaults(t.TempDir()).Transcode
+	if !defaultCfg.FastStart {
+		t.Fatal("expected default Transcode.FastStart == true")
+	}
+
+	runCase := func(t *testing.T, sessionID string, fullServerOffload bool, workerHW string, wantRamp bool) {
+		t.Helper()
+		started := time.Now()
+		db := openFixtureDB(t)
+		v := NewVerifier()
+		p, err := placement.New(db, placement.Options{
+			MaxSessions: 16,
+			MaxLease:    10 * time.Minute,
+			LockTimeout: fixtureSQLBudget(),
+		}, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		workerEnc := &hwRampAwareEncoder{
+			fixtureEncoder: &fixtureEncoder{},
+			hardware:       workerHW,
+		}
+		manager, err := playback.New(playback.Deps{
+			Catalog:       fixtureCatalog{},
+			Resolver:      fixtureResolver{},
+			Engine:        fixtureEngine{},
+			Transcoder:    workerEnc.fixtureEncoder,
+			SelectProfile: func(core.ClientCaps, *core.User, string) core.QualityProfile { return core.QualityProfile{} },
+		}, config.Defaults(t.TempDir()), playback.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { manager.Close() })
+		access, err := playback.NewSourceAccess(manager, 16, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		selfID := nodewire.Identity{Cluster: "faststart", NodeID: "node-a", Boot: "a-1"}
+		workerID := nodewire.Identity{Cluster: "faststart", NodeID: "node-b", Boot: "b-1"}
+		guards := fixtureGuards(t, selfID, workerID)
+		endpoints := map[nodewire.Identity]string{}
+
+		caps := remotetranscode.Supported()
+		caps.Keyframes, caps.CopyTimeline, caps.AuthoredRamp = true, true, true
+
+		base := Options{
+			SurfacePolicy:      testSessionPolicy,
+			Delivery:           testDeliveryPolicy(),
+			DB:                 db,
+			Placement:          p,
+			Endpoint:           func(_ context.Context, id nodewire.Identity) (string, error) { return endpoints[id], nil },
+			Eligible:           func(context.Context, nodewire.Identity, config.NodeRole) error { return nil },
+			MemberRole:         func(context.Context, nodewire.Identity, config.NodeRole) error { return nil },
+			Capacity:           16,
+			ClockBoundKnown:    true,
+			ClockSkew:          time.Millisecond,
+			RemoteCapabilities: caps,
+			WorkerCapabilities: caps,
+			Decide:             func(core.MediaInfo, core.ClientCaps, core.DecideOptions) core.Decision { return core.Decision{} },
+		}
+
+		workerOpts := base
+		workerOpts.Self = workerID
+		workerOpts.Guard = guards[1]
+		workerOpts.Encoder = workerEnc
+		workerRT, err := NewRuntime(workerOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = workerRT.Close() })
+		workerSrv := httptest.NewUnstartedServer(workerRT.Handler())
+		workerSrv.TLS = guards[1].ServerTLS()
+		workerSrv.StartTLS()
+		t.Cleanup(workerSrv.Close)
+		endpoints[workerID] = workerSrv.URL
+
+		frontOpts := base
+		frontOpts.Self = selfID
+		frontOpts.Guard = guards[0]
+		frontOpts.Roles = config.NodeRoles{config.RoleServer}
+		frontOpts.Playback = manager
+		frontOpts.SourceAccess = access
+		frontOpts.SourcePolicy = func(context.Context, *core.Viewer, *core.PlaySession) error { return nil }
+		frontOpts.ActiveViewer = func(context.Context, int64) (*core.Viewer, error) { return &core.Viewer{ID: 9}, nil }
+		frontOpts.FullServerOffload = fullServerOffload
+		frontOpts.AuthorRamp = func(q core.HLSRequest) core.HLSRequest {
+			return transcode.AuthorDistributedRamp(q, defaultCfg)
+		}
+		frontRT, err := NewRuntime(frontOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = frontRT.Close() })
+		frontSrv := httptest.NewUnstartedServer(frontRT.Handler())
+		frontSrv.TLS = guards[0].ServerTLS()
+		frontSrv.StartTLS()
+		t.Cleanup(frontSrv.Close)
+		endpoints[selfID] = frontSrv.URL
+
+		if err := v.Bind(frontRT); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), fixtureExecutionBudget(started, 10*time.Second))
+		defer cancel()
+
+		scope := workerID.NodeID + "/streams"
+		if err := p.SetPool(ctx, scope, config.RoleTranscode, 2); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetTarget(ctx, placement.Target{NodeID: workerID.NodeID, Boot: workerID.Boot}, config.NodeRoles{config.RoleTranscode}, map[config.NodeRole][]string{config.RoleTranscode: {scope}}); err != nil {
+			t.Fatal(err)
+		}
+
+		prepared, err := frontRT.PrepareSource(ctx, selfID, PrepareRequest{
+			Operation: "prepare",
+			Viewer:    9,
+			Key:       core.MovieKey(1),
+			Caps:      core.ClientCaps{ClientID: "faststart"},
+			Protocol:  "hls",
+		})
+		if err != nil {
+			t.Fatalf("PrepareSource: %v", err)
+		}
+
+		q := fullServerVideoTranscodeRequest(sessionID)
+		q.Info.Duration = 10 * time.Minute
+		q.SegmentDuration = 4 * time.Second
+		// Sanity check: default FastStart config would indeed author a ramp on this request.
+		if probe := transcode.AuthorDistributedRamp(q, defaultCfg); probe.Ramp.Segments == 0 {
+			t.Fatalf("expected AuthorDistributedRamp to author segments under default FastStart, got %+v", probe.Ramp)
+		}
+
+		sess, err := frontRT.StartPreparedHLS(ctx, 9, prepared, q)
+		if err != nil || sess == nil {
+			t.Fatalf("StartPreparedHLS failed: sess=%v err=%v", sess, err)
+		}
+		t.Cleanup(func() {
+			stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer stopCancel()
+			frontRT.Stop(q.SessionID)
+			_ = frontRT.Tick(stopCtx)
+			workerRT.Cleanup()
+			frontRT.Cleanup()
+		})
+
+		workerEnc.mu.Lock()
+		gotRamp := workerEnc.lastReq.Ramp
+		workerEnc.mu.Unlock()
+		if wantRamp && gotRamp.Segments == 0 {
+			t.Fatalf("specialist libx264 worker expected authored ramp, got %+v", gotRamp)
+		}
+		if !wantRamp && gotRamp.Segments != 0 {
+			t.Fatalf("full-server HW worker expected unramped steady request, got %+v", gotRamp)
+		}
+	}
+
+	t.Run("full-server-hw-worker-default-faststart", func(t *testing.T) {
+		runCase(t, "fs-hw-offload", true, "h264_videotoolbox", false)
+	})
+	t.Run("specialist-libx264-worker-keeps-ramp", func(t *testing.T) {
+		runCase(t, "fs-spec-ramp", false, "", true)
+	})
 }

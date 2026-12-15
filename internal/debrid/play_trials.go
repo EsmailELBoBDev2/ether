@@ -15,6 +15,7 @@ type playTrialsKey struct{}
 
 type PlayTrials struct {
 	playback bool
+	protect  func(Payload) bool
 	mu       sync.Mutex
 	adds     []*playTrial
 	writes   map[string]map[string]func(context.Context)
@@ -35,8 +36,8 @@ type playTrial struct {
 	reused, removing bool // guarded by svc.playTrialsMu
 }
 
-func NewPlaybackTrials() *PlayTrials {
-	return &PlayTrials{playback: true}
+func NewPlaybackTrials(protect func(Payload) bool) *PlayTrials {
+	return &PlayTrials{playback: true, protect: protect}
 }
 
 func forPlaybackTrial(ctx context.Context) bool {

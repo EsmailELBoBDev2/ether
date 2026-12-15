@@ -119,6 +119,26 @@ func (s *claimScope) settle(acq *Acquired, err error) {
 	}
 }
 
+// failedPlayItems returns only acknowledged items this acquisition created
+// and still owns. Reconciled, reused and provider-queue IDs are ineligible.
+func (s *claimScope) failedPlayItems() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []string
+	for _, a := range s.attempts {
+		a.mu.Lock()
+		if a.origin == originCreated && (a.itemKind == itemTorrent || a.itemKind == itemPlugin) &&
+			a.itemID != "" && !a.removedOK {
+			ids = append(ids, a.itemID)
+		}
+		a.mu.Unlock()
+	}
+	return ids
+}
+
 // safeFileID is f's id, or "" when the id is a provider link (AllDebrid
 // identifies files by a provider-side URL), as answerFiles reads it.
 func safeFileID(f File) string {

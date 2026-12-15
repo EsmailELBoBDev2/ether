@@ -2656,6 +2656,16 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	s.mediaPausedMu.RUnlock()
 	req := AcquireRequest{mediaEngine: mediaEngine, mediaAccount: e.config().ID, provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
+	account := e.config()
+	track := !download && !core.KeepWork(ctx) && (!yieldsToPlay(ctx) || forPlaybackTrial(ctx))
+	if trial, _ := ctx.Value(playTrialsKey{}).(*PlayTrials); track && trial != nil && trial.protect != nil {
+		mayRemove := req.MayRemove
+		req.MayRemove = func(ctx context.Context, id string) bool {
+			p := base
+			p.Provider, p.Kind, p.TorrentID = account.ID, account.Kind, id
+			return !trial.protect(p) && (mayRemove == nil || mayRemove(ctx, id))
+		}
+	}
 	if base.Private {
 		var perr error
 		req, perr = prepareAcquire(ctx, e.p, req, knownCached)
@@ -2753,6 +2763,14 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
 		req.claims.settle(acq, err)
+		if err != nil && track {
+			for _, id := range req.claims.failedPlayItems() {
+				p := base
+				p.torrentData = nil
+				p.Provider, p.Kind, p.TorrentID = account.ID, account.Kind, id
+				s.trackPlayTrial(ctx, e, p)
+			}
+		}
 		if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
 			return nil, core.ErrBudgetExhausted
 		}
@@ -2842,8 +2860,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !acq.maybeHeld && !download && (!core.KeepWork(ctx) || core.ExplicitPlay(ctx)) &&
-		(!yieldsToPlay(ctx) || forPlaybackTrial(ctx)) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && track && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}

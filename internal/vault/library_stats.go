@@ -18,9 +18,11 @@ CREATE TABLE vault_library_stats (
  bytes BIGINT NOT NULL, grabs BIGINT NOT NULL, searches BIGINT NOT NULL
 );
 `
-	rebuild := `
+	rebuildCounts := `
 INSERT INTO vault_library_counts SELECT ` + libraryTitleKey + `, count(*)
  FROM vault_releases WHERE dead=0 GROUP BY 1;
+`
+	rebuildStats := `
 INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_counts),
  count(CASE WHEN dead=0 THEN 1 END), COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),
  COALESCE(sum(avoided),0), COALESCE(sum(searches_avoided),0) FROM vault_releases;
@@ -52,7 +54,7 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
 	unchanged := `old.dead=new.dead AND old.len=new.len AND old.avoided=new.avoided
  AND old.searches_avoided=new.searches_avoided AND ` + oldKey + `=` + newKey
 
-	store.Register("vault", 12, schema+rebuild+`
+	store.Register("vault", 12, schema+rebuildCounts+rebuildStats+`
 CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
 BEGIN`+add+`END;
 CREATE TRIGGER vault_library_stats_delete AFTER DELETE ON vault_releases
@@ -60,7 +62,7 @@ BEGIN`+remove+`END;
 CREATE TRIGGER vault_library_stats_update AFTER UPDATE ON vault_releases
 WHEN NOT (`+unchanged+`) BEGIN`+remove+add+`END;
 `)
-	store.RegisterDialect("vault", 12, store.Postgres, schema+rebuild+`
+	store.RegisterDialect("vault", 12, store.Postgres, schema+rebuildCounts+rebuildStats+`
 CREATE FUNCTION vault_update_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' THEN
@@ -80,7 +82,7 @@ CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON va
 	store.RegisterLocalTable("vault_library_stats")
 	store.RegisterRestore("vault_library_stats", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", rebuild} {
+			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", rebuildCounts, rebuildStats} {
 				if _, err := tx.ExecContext(ctx, query); err != nil {
 					return err
 				}
@@ -88,5 +90,4 @@ CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON va
 			return nil
 		}, nil
 	}, "vault_library_counts", "vault_library_stats")
-
 }

@@ -31,6 +31,8 @@ type playbackRequest struct {
 	ItemId              string             `json:"ItemId"`
 	PlaySessionId       string             `json:"PlaySessionId"`
 	DeviceProfile       caps.DeviceProfile `json:"DeviceProfile"`
+	MaxWidth            int                `json:"MaxWidth"`
+	MaxHeight           int                `json:"MaxHeight"`
 	ExplicitMaxBitrate  bool               `json:"-"`
 	IsPlayback          *bool              `json:"IsPlayback"`
 	AutoOpenLiveStream  *bool              `json:"AutoOpenLiveStream"`
@@ -50,6 +52,8 @@ type playbackRequest struct {
 // a number inside DeviceProfile) still plays instead of 400ing (#404).
 func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
+		MaxWidth            json.RawMessage
+		MaxHeight           json.RawMessage
 		ScreenResolution    json.RawMessage
 		ScreenWidth         json.RawMessage
 		ScreenHeight        json.RawMessage
@@ -129,6 +133,12 @@ func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 	// Jellyfin's PlaybackInfoDto carries the player's quality choice as its
 	// own MaxStreamingBitrate; Jellyfin Web leaves the device profile's at the
 	// device maximum. The lower of the two is the limit, as with the query.
+	if width := flexInt(raw.MaxWidth); width != nil && *width > 0 {
+		p.MaxWidth = *width
+	}
+	if height := flexInt(raw.MaxHeight); height != nil && *height > 0 {
+		p.MaxHeight = *height
+	}
 	if limit := int64(raw.MaxStreamingBitrate); limit > 0 && limit <= 1<<31-1 {
 		p.ExplicitMaxBitrate = true
 		if p.DeviceProfile.MaxStreamingBitrate == 0 || int(limit) < p.DeviceProfile.MaxStreamingBitrate {
@@ -488,8 +498,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	// A queue prefetch from a device playing another title is answered from
 	// the plan alone; its stream opens the session when the player gets to it.
+	infuseCapped := playback && channel == "" && !mbDeclaredNonVideo(playbackItem) &&
+		infuseVideoClient(i.protocol, dev.Client) && body.DeviceProfile.MaxStreamingBitrate > 0 &&
+		body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
 	queued := false
-	if playback && channel == "" && i.deferQueuedPlayback(r, v, dev, key) {
+	if playback && channel == "" && !infuseCapped && i.deferQueuedPlayback(r, v, dev, key) {
 		playback, queued = false, true
 	}
 	timings.playback = playback
@@ -538,6 +551,16 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	opts.QualityPinned = body.ExplicitMaxBitrate
+	if infuseCapped {
+		width, height := videoSizeQuery(r.URL.Query())
+		opts.MaxWidth = tighterVideoSize(body.MaxWidth, width)
+		opts.MaxHeight = tighterVideoSize(body.MaxHeight, height)
+		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
+		opts.QualityPinned = true
+		// Request a segmented delivery path. DirectStream here permits video
+		// copy inside HLS, independently of the response's direct-stream flag.
+		opts.DirectPlay, opts.DirectStream, opts.Protocol = false, true, "hls"
+	}
 	intent := frontend.PlayIntent{Estimate: !playback, Options: opts, Position: delivery.position, AllowTranscoding: &delivery.transcoding, AudioSet: audioSet, SubtitleSet: subtitleSet}
 	product := strings.TrimSpace(dev.Client)
 	intent.PlaybackInfoPlay = playback && explicitPlayback && channel == "" && i.protocol == "jellyfin" &&
@@ -659,7 +682,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		intent.SubtitleSet = false
 	}
 	autoSwitchedRelease := ""
-	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate
+	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate || infuseCapped
 	planBase := frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Item: key, Channel: channel, Version: version, ResolvedRelease: resolvedRelease, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: intent}
 	planCtx := r.Context()
 	if playback && channel == "" {
@@ -743,7 +766,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// A declared device profile is authoritative. Static-file clients without
 	// one can use the generic static endpoint; Roku must follow the broker
 	// decision instead of being told to direct-play an incompatible source.
-	staticClient := jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
+	staticClient := !infuseCapped && jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
 	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client)
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
@@ -837,7 +860,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					format = frontend.StreamHLS
 				}
 			}
-			if adaptiveHLS && plan.Media.Video() != nil && plan.HLS {
+			if infuseCapped || (adaptiveHLS && plan.Media.Video() != nil && plan.HLS) {
 				format = frontend.StreamHLS
 			}
 			// The progressive client requires an active playback demuxer. A
@@ -1026,6 +1049,13 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						if !findroidVideo || format != frontend.StreamHTTP {
 							source["Protocol"] = "Http"
 						}
+						delete(source, "Path")
+					}
+					if infuseCapped {
+						source["SupportsDirectPlay"] = false
+						source["SupportsDirectStream"] = false
+						source["SupportsTranscoding"] = true
+						source["IsRemote"] = false
 						delete(source, "Path")
 					}
 					source["TranscodingUrl"] = url

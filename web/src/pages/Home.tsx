@@ -286,7 +286,7 @@ function NowPlayingPanel({
       title={t("Now playing")}
       icon={<PlayCircle size={16} />}
       className="@5xl:h-full @5xl:[contain:size] [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
-      bodyClassName="app-scroll overflow-y-auto [scrollbar-gutter:stable]"
+      bodyClassName="app-scroll @5xl:overflow-y-auto @5xl:[scrollbar-gutter:stable]"
       actions={
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {activeSessions.length ? (

@@ -54,9 +54,8 @@ func pluginTitleRequestPredicate(d store.Dialect, q BrowseQuery, decl plugins.Me
 		studios := projectedTextValues(d, []string{"studio", "studios", "channel", "publisher", "author"})
 		add("EXISTS (SELECT 1 FROM ("+studios+") st WHERE "+match+")", bind...)
 	}
-	key := memberKeySQL(q.CollectionID > 0)
-	for _, tag := range f.Tags {
-		match, bind := sharefilter.OwnerTagMatchSQL([]string{key}, []string{tag})
+	if len(f.Tags) > 0 {
+		match, bind := sharefilter.OwnerTagMatchSQL([]string{memberKeySQL(q.CollectionID > 0)}, f.Tags)
 		add(match, bind...)
 	}
 	year := projectedTitleYear(d)

@@ -325,6 +325,10 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 	if err != nil || len(found) != len(refs) {
 		t.Fatalf("read stored items: %d, %v", len(found), err)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'a'),(?,'b'),(?,'b')`,
+		found[refs[0]].Item.Key, found[refs[0]].Item.Key, found[refs[1]].Item.Key); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name   string
 		filter core.Filter
@@ -337,6 +341,7 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 		{"studios", core.Filter{StudioNames: []string{"Studio, Inc.", "Second Studio"}}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
 		{"rating", core.Filter{ContentRatings: []string{"R"}}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"genre without an indexed facet", core.Filter{Genres: []string{"Horror"}}, []core.RatingKey{found[refs[0]].Item.Key}},
+		{"any owner tag", core.Filter{Tags: []string{" A ", "B"}}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
 		{"combined", core.Filter{NameStartsWith: "Movie", Genres: []string{"Horror"}, ContentRatings: []string{"PG"}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

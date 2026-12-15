@@ -73,13 +73,9 @@ func splitCSV(value string) []string {
 }
 
 // itemTextList follows Jellyfin's pipe-delimited Items text parameters.
-// Repeated query keys are individual values. Keep accepting the legacy
-// single-value CSV spelling when there is no pipe.
+// Repeated query keys are individual values.
 func itemTextList(values []string) []string {
 	if len(values) == 1 {
-		if !strings.Contains(values[0], "|") {
-			return splitCSV(values[0])
-		}
 		values = strings.Split(values[0], "|")
 	}
 	var out []string

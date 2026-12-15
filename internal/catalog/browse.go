@@ -883,9 +883,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		conds = append(conds, match)
 		args = append(args, topicArgs...)
 	}
-	for _, tag := range f.Tags {
-		conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag=?)")
-		args = append(args, strings.ToLower(strings.TrimSpace(tag)))
+	if len(f.Tags) > 0 {
+		conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag IN ("+placeholders(len(f.Tags))+"))")
+		for _, tag := range f.Tags {
+			args = append(args, strings.ToLower(strings.TrimSpace(tag)))
+		}
 	}
 	tagConds, tagArgs := safetyTagConds(f, "t.key", "t.show_key")
 	conds = append(conds, tagConds...)

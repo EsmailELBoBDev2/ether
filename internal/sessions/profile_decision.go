@@ -320,6 +320,9 @@ func stampEncodedVideoRange(s *core.StreamInfo, d core.Decision) {
 		if !d.StripDolbyVision {
 			return
 		}
+		if core.DolbyVisionBaseRange(s) == "hdr10" {
+			s.ColorTransfer = "smpte2084"
+		}
 		no := false
 		s.DolbyVision = false
 		s.DolbyVisionConfigurationPresent = &no

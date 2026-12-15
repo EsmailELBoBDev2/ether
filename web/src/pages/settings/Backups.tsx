@@ -3,7 +3,6 @@ import {
   AlertDescription,
   Button,
   Input,
-  PagedTable,
   SettingsSection,
   Switch,
   toast,
@@ -14,6 +13,7 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { useClustered } from "./Cluster";
 import { NumberInput, PasswordInput } from "../../components/fields";
 import { Section } from "../../components/layout";
+import { PagedTable } from "../../components/PagedTable";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { restoreApi, type RestoreState } from "../../lib/ops";
@@ -291,97 +291,103 @@ export function Backups() {
                 </div>
               ) : null}
               {data ? (
-                <PagedTable
-                  rows={data.snapshots ?? []}
-                  rowKey={(s) => s.name}
-                  pageSize={10}
-                  empty={
-                    <p className="px-5 py-4 text-sm text-fg-muted">
-                      {t(
-                        "No snapshots available here. If you saved a backup elsewhere, choose it below.",
-                      )}
-                    </p>
-                  }
-                  defaultSort={{ key: "created", dir: "desc" }}
-                  labels={pagedTableLabels({ searchLabel: t("Search backups") })}
-                  columns={[
-                    {
-                      key: "created",
-                      header: t("Created"),
-                      search: (s) => s.name,
-                      sortValue: (s) => s.created,
-                      cell: (s) => new Date(s.created).toLocaleString(getLocale()),
-                    },
-                    {
-                      key: "size",
-                      header: t("Size"),
-                      align: "right",
-                      sortValue: (s) => s.size,
-                      cell: (s) => <span className="tabular-nums">{formatBytes(s.size)}</span>,
-                    },
-                    ...((data.snapshots ?? []).some((s) => snapshotLocation(s))
-                      ? [
-                          {
-                            key: "location",
-                            header: t("Location"),
-                            search: snapshotLocation,
-                            sortValue: snapshotLocation,
-                            cell: (s: Snapshot) => (
-                              <span className="text-fg-muted">{snapshotLocation(s) || "—"}</span>
-                            ),
-                          },
-                        ]
-                      : []),
-                    {
-                      key: "download",
-                      header: "",
-                      align: "right",
-                      cell: (s) => (
-                        <div className="flex flex-col items-end gap-1">
-                          <div className="flex flex-wrap justify-end gap-2">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={busy || s.remote || restoring !== null}
-                              aria-label={t("Restore {name}", { name: s.name })}
-                              onClick={() => setRestoring({ kind: "snapshot", name: s.name })}
-                            >
-                              <RotateCcw size={14} /> {t("Restore")}
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={busy || s.remote}
-                              aria-label={t("Download {name}", { name: s.name })}
-                              onClick={() => {
-                                if (!passwordOK) {
-                                  setPasswordPrompt(true);
-                                  passwordInput.current?.focus();
-                                  passwordInput.current?.scrollIntoView?.({ block: "center" });
-                                  return;
-                                }
-                                void run(() => exportBackup(s.name, password));
-                              }}
-                            >
-                              <Download size={14} /> {t("Download")}
-                            </Button>
+                <div className="max-md:p-3">
+                  <PagedTable
+                    rows={data.snapshots ?? []}
+                    rowKey={(s) => s.name}
+                    pageSize={10}
+                    empty={
+                      <p className="px-5 py-4 text-sm text-fg-muted">
+                        {t(
+                          "No snapshots available here. If you saved a backup elsewhere, choose it below.",
+                        )}
+                      </p>
+                    }
+                    defaultSort={{ key: "created", dir: "desc" }}
+                    labels={pagedTableLabels({ searchLabel: t("Search backups") })}
+                    columns={[
+                      {
+                        key: "created",
+                        header: t("Created"),
+                        mobileRole: "primary",
+                        search: (s) => s.name,
+                        sortValue: (s) => s.created,
+                        cell: (s) => new Date(s.created).toLocaleString(getLocale()),
+                      },
+                      {
+                        key: "size",
+                        header: t("Size"),
+                        mobileRole: "badge",
+                        align: "right",
+                        sortValue: (s) => s.size,
+                        cell: (s) => <span className="tabular-nums">{formatBytes(s.size)}</span>,
+                      },
+                      ...((data.snapshots ?? []).some((s) => snapshotLocation(s))
+                        ? [
+                            {
+                              key: "location",
+                              header: t("Location"),
+                              mobileRole: "meta" as const,
+                              search: snapshotLocation,
+                              sortValue: snapshotLocation,
+                              cell: (s: Snapshot) => (
+                                <span className="text-fg-muted">{snapshotLocation(s) || "—"}</span>
+                              ),
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "download",
+                        header: "",
+                        mobileRole: "meta",
+                        align: "right",
+                        cell: (s) => (
+                          <div className="flex flex-col items-start gap-1 md:items-end">
+                            <div className="flex flex-wrap justify-start gap-2 md:justify-end">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy || s.remote || restoring !== null}
+                                aria-label={t("Restore {name}", { name: s.name })}
+                                onClick={() => setRestoring({ kind: "snapshot", name: s.name })}
+                              >
+                                <RotateCcw size={14} /> {t("Restore")}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy || s.remote}
+                                aria-label={t("Download {name}", { name: s.name })}
+                                onClick={() => {
+                                  if (!passwordOK) {
+                                    setPasswordPrompt(true);
+                                    passwordInput.current?.focus();
+                                    passwordInput.current?.scrollIntoView?.({ block: "center" });
+                                    return;
+                                  }
+                                  void run(() => exportBackup(s.name, password));
+                                }}
+                              >
+                                <Download size={14} /> {t("Download")}
+                              </Button>
+                            </div>
+                            {s.remote ? (
+                              <p className="max-w-xs text-xs text-fg-muted">
+                                {s.node
+                                  ? t("Stored on {node}: download it from that node's admin page", {
+                                      node: s.node,
+                                    })
+                                  : t(
+                                      "Stored on another node: download it from that node's admin page",
+                                    )}
+                              </p>
+                            ) : null}
                           </div>
-                          {s.remote ? (
-                            <p className="max-w-xs text-xs text-fg-muted">
-                              {s.node
-                                ? t("Stored on {node}: download it from that node's admin page", {
-                                    node: s.node,
-                                  })
-                                : t(
-                                    "Stored on another node: download it from that node's admin page",
-                                  )}
-                            </p>
-                          ) : null}
-                        </div>
-                      ),
-                    },
-                  ]}
-                />
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
               ) : (
                 <div className="px-5 py-4">
                   <LoadingRows rows={3} />

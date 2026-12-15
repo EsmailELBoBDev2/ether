@@ -367,7 +367,7 @@ export function VelaSkins({
         title={t("Install skin")}
         size="md"
         footer={
-          <div className="flex w-full justify-end gap-2">
+          <div className="flex w-full flex-wrap justify-end gap-2">
             <Button
               type="button"
               variant="outline"
@@ -416,7 +416,7 @@ export function VelaSkins({
                       setInstallError("");
                       if (fileInputRef.current) fileInputRef.current.value = "";
                     }}
-                    className="text-fg-muted hover:text-fg"
+                    className="text-fg-muted hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:min-w-10 max-md:items-center max-md:justify-center"
                   >
                     <X size={14} aria-hidden />
                   </button>

@@ -209,7 +209,7 @@ export function WeekendRow({
       description={t("The days that use the weekend limit, and the nights before them.")}
       control={
         <Select
-          className="w-52"
+          className="w-full sm:w-52"
           aria-label={t("Weekend")}
           value={friSatWeekend(policy) ? "fri-sat" : "sat-sun"}
           onChange={(e) =>

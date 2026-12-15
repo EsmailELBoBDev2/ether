@@ -196,7 +196,7 @@ function KidSettings({
         description={dirty ? t("Save or discard your changes first.") : undefined}
         control={
           <Select
-            className="w-36"
+            className="w-full sm:w-36"
             aria-label={t("Age group")}
             value={draft.kidsAge}
             disabled={dirty || saving}
@@ -215,7 +215,7 @@ function KidSettings({
         description={t("From G up to PG-13. Only the server owner can allow more.")}
         control={
           <Select
-            className="w-60"
+            className="w-full sm:w-60"
             aria-label={t("Content rating limit")}
             value={draft.maxContentRating}
             onChange={(e) => patch({ maxContentRating: e.currentTarget.value })}

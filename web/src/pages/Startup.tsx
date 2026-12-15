@@ -105,7 +105,7 @@ export default function Startup({ onReady }: { onReady: () => void }) {
               }),
           }}
         />
-        <LanguagePicker side="bottom" className="h-8 px-2 text-xs" />
+        <LanguagePicker side="bottom" className="h-8 px-2 text-xs max-md:min-h-10" />
       </div>
       <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center px-4 py-16">
         <div className="reveal mb-6 flex flex-col items-center text-center">
@@ -313,7 +313,7 @@ function Recovery({
             ) : (
               <>
                 {data.undo ? (
-                  <div className="flex items-center gap-3 rounded-lg border border-primary/30 bg-primary-subtle px-3 py-2.5">
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-primary-subtle px-3 py-2.5">
                     <RotateCcw size={16} className="shrink-0 text-primary" aria-hidden />
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-fg">{t("Undo the last restore")}</p>
@@ -324,7 +324,13 @@ function Recovery({
                         })}
                       </p>
                     </div>
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void undo()}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="max-md:min-h-10"
+                      disabled={busy}
+                      onClick={() => void undo()}
+                    >
                       {t("Undo restore")}
                     </Button>
                   </div>
@@ -335,7 +341,7 @@ function Recovery({
                     className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border"
                   >
                     {data.snapshots.slice(0, 6).map((b, i) => (
-                      <li key={b.name} className="flex items-center gap-3 px-3 py-2.5">
+                      <li key={b.name} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                         <Archive size={16} className="shrink-0 text-fg-subtle" aria-hidden />
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium text-fg">{formatDateTime(b.created)}</p>
@@ -348,6 +354,7 @@ function Recovery({
                         </div>
                         <Button
                           size="sm"
+                          className="max-md:min-h-10"
                           variant={i === 0 && !data.undo ? "default" : "outline"}
                           disabled={busy}
                           aria-label={t("Restore the backup from {date}", {
@@ -368,7 +375,7 @@ function Recovery({
               </>
             )}
             <details className="group rounded-lg border border-border px-3 py-2.5">
-              <summary className="cursor-pointer select-none text-sm font-medium text-fg">
+              <summary className="cursor-pointer select-none text-sm font-medium text-fg max-md:flex max-md:min-h-10 max-md:items-center">
                 {t("Upload a downloaded backup")}
               </summary>
               <form

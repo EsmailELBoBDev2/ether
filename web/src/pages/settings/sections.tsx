@@ -473,7 +473,7 @@ export function UpdatesStatus({
               <span className="block">
                 <button
                   type="button"
-                  className="underline"
+                  className="underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                   onClick={() => setNotes({ version: availableVersion, available: true })}
                 >
                   {t("Release notes")}

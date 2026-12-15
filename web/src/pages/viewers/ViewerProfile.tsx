@@ -32,7 +32,7 @@ import { getToken } from "../../lib/api";
 import { api, apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer, ViewerDetail } from "../../lib/contract";
 import { formatDateTime, formatPercent, relativeTime } from "../../lib/format";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { titlePosterURL } from "../../lib/titles";
 import { PAGE_HOME } from "../../lib/pages";
 import { RowBody } from "../recommendations/RowVisuals";
@@ -485,7 +485,7 @@ function BackLink() {
   return (
     <Link
       to="/viewers"
-      className="inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg"
+      className="inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg max-md:min-h-10"
     >
       <ArrowLeft size={14} /> {t("Viewers")}
     </Link>
@@ -493,9 +493,51 @@ function BackLink() {
 }
 
 function Activity({ viewer }: { viewer: ViewerDetail }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const recent = viewer.recent ?? [];
   if (recent.length === 0)
     return <EmptyState icon={<History />} title={t("Nothing watched recently")} />;
+  if (isPhone) {
+    return (
+      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
+        {recent.map((r, i) => (
+          <li key={`${r.title.key}-${i}`} className="space-y-2.5 p-3">
+            <div className="flex items-start gap-3">
+              <Artwork
+                src={r.title.poster}
+                alt=""
+                title={r.title.title}
+                className="aspect-[2/3] w-12 shrink-0 rounded"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium text-fg">{r.title.title}</p>
+                <p className="truncate text-xs text-fg-muted">{titleSubtitle(r.title)}</p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {r.completed ? (
+                    <Badge variant="success">
+                      <CheckCircle2 size={11} /> {t("Finished")}
+                    </Badge>
+                  ) : (
+                    <Badge variant="warning">{t("In progress")}</Badge>
+                  )}
+                  <span className="text-xs text-fg-subtle" title={formatDateTime(r.at)}>
+                    {relativeTime(r.at)}
+                  </span>
+                </div>
+              </div>
+            </div>
+            {!r.completed ? (
+              <Meter
+                value={r.progress}
+                valueLabel={formatPercent(r.progress)}
+                label={t("Stopped at")}
+              />
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return (
     <div className="overflow-auto rounded-xl border border-border bg-surface">
       <table className="w-full text-left">
@@ -567,7 +609,7 @@ function TheirHome({ viewer }: { viewer: Viewer }) {
       <div className="flex justify-end">
         <Link
           to={`/recommendations?page=home&editing=${viewer.id}`}
-          className="text-sm font-medium text-primary hover:underline"
+          className="inline-flex items-center text-sm font-medium text-primary hover:underline max-md:min-h-10"
         >
           {t("Shape it in Home Screens →")}
         </Link>

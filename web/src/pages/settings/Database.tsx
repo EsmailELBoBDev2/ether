@@ -351,7 +351,7 @@ export function DatabaseSettings() {
 
         {shownPhase === "review" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <LevelBadge level="ok" label={t("The database is reachable and empty.")} />
               <Button size="sm" variant="outline" onClick={() => setPhase("connection")}>
                 {t("Edit")}

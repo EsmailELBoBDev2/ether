@@ -1,12 +1,14 @@
 import { ConsoleAvatar } from "../../components/ConsoleImage";
-import { Button, EmptyState, PagedTable, Skeleton, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Skeleton, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { MonitorSmartphone, Plus, RefreshCw, Users } from "lucide-react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
 import { ErrorPanel } from "../../components/feedback";
 import { DomainPage } from "../../components/layout";
+import { PagedTable } from "../../components/PagedTable";
 import { loadViewers, viewerName } from "../../components/pickers";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { localized, t, tn } from "../../i18n";
 import { api, errorMessage } from "../../lib/api";
 import { ratingLevelLabel } from "../../lib/contentRatings";
@@ -110,22 +112,49 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
             key={version}
             actions={
               <div className="flex flex-wrap items-center gap-2">
-                {canSyncPlex ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={syncing}
-                    onClick={() => void syncPlex()}
-                  >
-                    <RefreshCw size={14} /> {syncing ? t("Syncing…") : t("Sync shared users")}
-                  </Button>
-                ) : null}
-                <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
-                  <MonitorSmartphone size={14} /> {t("Import from Plex")}
-                </Button>
-                <Button size="sm" onClick={() => setAdding(true)}>
-                  <Plus size={14} /> {t("Add viewer")}
-                </Button>
+                <ResponsiveActions
+                  primary={
+                    <Button size="sm" onClick={() => setAdding(true)}>
+                      <Plus size={14} /> {t("Add viewer")}
+                    </Button>
+                  }
+                  secondary={
+                    <>
+                      {canSyncPlex ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={syncing}
+                          onClick={() => void syncPlex()}
+                        >
+                          <RefreshCw size={14} /> {syncing ? t("Syncing…") : t("Sync shared users")}
+                        </Button>
+                      ) : null}
+                      <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
+                        <MonitorSmartphone size={14} /> {t("Import from Plex")}
+                      </Button>
+                    </>
+                  }
+                  menuItems={[
+                    ...(canSyncPlex
+                      ? [
+                          {
+                            key: "sync-plex",
+                            label: syncing ? t("Syncing…") : t("Sync shared users"),
+                            icon: RefreshCw,
+                            disabled: syncing,
+                            onSelect: () => void syncPlex(),
+                          },
+                        ]
+                      : []),
+                    {
+                      key: "import-plex",
+                      label: t("Import from Plex"),
+                      icon: MonitorSmartphone,
+                      onSelect: () => setImporting(true),
+                    },
+                  ]}
+                />
               </div>
             }
           />
@@ -216,8 +245,8 @@ function People({ actions }: { actions: ReactNode }) {
               onClick={() => setStatus(f.value)}
               className={
                 status === f.value
-                  ? "rounded-full border border-primary/40 bg-primary-subtle px-3 py-1 text-sm font-medium text-primary"
-                  : "rounded-full border border-border bg-surface px-3 py-1 text-sm font-medium text-fg-muted hover:border-border-strong hover:text-fg"
+                  ? "rounded-full border border-primary/40 bg-primary-subtle px-3 py-1 text-sm font-medium text-primary max-md:min-h-10"
+                  : "rounded-full border border-border bg-surface px-3 py-1 text-sm font-medium text-fg-muted hover:border-border-strong hover:text-fg max-md:min-h-10"
               }
             >
               {f.label}
@@ -256,6 +285,7 @@ function People({ actions }: { actions: ReactNode }) {
               {
                 key: "name",
                 header: t("Viewer"),
+                mobileRole: "primary",
                 search: (v) => `${v.title} ${v.username}`,
                 // The owner ("You") always leads the default name sort.
                 sortValue: (v) => `${v.isOwner ? "0" : "1"}${viewerName(v).toLowerCase()}`,
@@ -277,6 +307,7 @@ function People({ actions }: { actions: ReactNode }) {
               {
                 key: "active",
                 header: t("Last active"),
+                mobileRole: "meta",
                 sortValue: (v) => parseTime(v.lastActive) ?? null,
                 cell: (v) => (
                   <span title={formatDateTime(v.lastActive)} className="text-fg-muted">
@@ -287,6 +318,7 @@ function People({ actions }: { actions: ReactNode }) {
               {
                 key: "plays",
                 header: t("Plays · 30d"),
+                mobileRole: "meta",
                 align: "right",
                 sortValue: (v) => v.plays30d,
                 cell: (v) => <span className="tabular-nums">{formatNumber(v.plays30d, 0)}</span>,
@@ -294,6 +326,7 @@ function People({ actions }: { actions: ReactNode }) {
               {
                 key: "hours",
                 header: t("Hours · 30d"),
+                mobileRole: "meta",
                 align: "right",
                 sortValue: (v) => v.hoursWatched30d,
                 cell: (v) => (
@@ -303,6 +336,7 @@ function People({ actions }: { actions: ReactNode }) {
               {
                 key: "limits",
                 header: t("Viewing limits"),
+                mobileRole: "meta",
                 cell: (v) => (
                   <span className="text-fg-muted">
                     {users.data ? limitsSummary(byId.get(v.id)) : ""}

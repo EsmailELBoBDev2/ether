@@ -25,7 +25,6 @@ import {
   confirmDialog,
   EmptyState,
   Input,
-  PagedTable,
   SettingsSection,
   Textarea,
   toast,
@@ -34,6 +33,7 @@ import { Copy, KeyRound, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
+import { PagedTable } from "../../components/PagedTable";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Field, Segmented } from "../../components/fields";
 import { ClusterRecovery } from "./ClusterRecovery";
@@ -356,7 +356,7 @@ function ClusterOverviewBody() {
       <div
         className={cn(
           pageGutters,
-          "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden py-4 sm:py-6",
+          "flex min-h-0 flex-1 flex-col gap-4 py-4 sm:py-6 lg:overflow-hidden",
         )}
       >
         {tab === "overview" ? (
@@ -364,7 +364,7 @@ function ClusterOverviewBody() {
         ) : tab === "recovery" ? (
           <ClusterRecovery status={s} />
         ) : (
-          <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
+          <div className="app-scroll min-w-0 space-y-4 lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:[scrollbar-gutter:stable]">
             {tab === "nodes" ? (
               <>
                 <Nodes
@@ -582,7 +582,7 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
           <DashboardPanel
             title={t("Nodes")}
             className="min-h-0 flex-1"
-            bodyClassName="overflow-auto p-3"
+            bodyClassName="p-3 lg:overflow-auto"
           >
             <div className="mb-3 flex flex-wrap gap-2">
               {[...new Set(nodes.flatMap(nodeRoles))].map((role) => (
@@ -629,7 +629,7 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
                     </div>
                   ) : null}
                   {preview ? (
-                    <dl className="mt-2 grid grid-cols-4 gap-2 text-[11px] sm:text-xs">
+                    <dl className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4 sm:text-xs">
                       {[
                         [t("Streams"), !cached && nodeStatusFresh(n) ? n.load : t("Unknown")],
                         [
@@ -665,14 +665,14 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
           className={`${panel !== "nodes" ? "grid" : "hidden"} min-h-0 gap-3 lg:grid lg:grid-rows-[minmax(0,1fr)_minmax(0,0.65fr)]`}
         >
           <div
-            className={`${panel === "health" ? "block" : "hidden"} min-h-0 overflow-auto lg:block [&_.text-fg-subtle]:text-fg-muted`}
+            className={`${panel === "health" ? "block" : "hidden"} lg:block lg:min-h-0 lg:overflow-auto [&_.text-fg-subtle]:text-fg-muted`}
           >
             <HealthPanel loading={false} items={items} />
           </div>
           <DashboardPanel
             title={t("Recent activity")}
             className={`${panel === "activity" ? "flex" : "hidden"} min-h-0 lg:flex`}
-            bodyClassName="overflow-auto p-3"
+            bodyClassName="p-3 lg:overflow-auto"
           >
             {preview ? (
               <ul className="space-y-3 text-xs">
@@ -866,7 +866,7 @@ function Nodes({
   };
   return (
     <section aria-label={t("Nodes")} className="min-w-0 space-y-4">
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button size="sm" onClick={onAdd}>
           <Plus size={14} /> {t("Add node")}
         </Button>
@@ -874,7 +874,7 @@ function Nodes({
           {t("Manage this node")}
         </Button>
       </div>
-      <div className="min-w-0 [&_td]:[overflow-wrap:anywhere] max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
+      <div className="min-w-0 [&_td]:[overflow-wrap:anywhere]">
         <PagedTable<ClusterNode>
           rows={nodes}
           onRowClick={setManage}
@@ -892,6 +892,7 @@ function Nodes({
             {
               key: "name",
               header: t("Node"),
+              mobileRole: "primary",
               search: (n) => `${nodeName(n)} ${n.version}`,
               cell: (n) => (
                 <div className="min-w-0">
@@ -929,18 +930,19 @@ function Nodes({
             {
               key: "status",
               header: t("Status"),
+              mobileRole: "meta",
               cell: (n) => <NodePlainStatus status={status} node={n} cached={cached} />,
             },
             {
               key: "load",
               header: t("Streams"),
+              mobileRole: "meta",
               align: "right",
               cell: (n) => (
                 <span
                   className="tabular-nums"
                   aria-label={t("{node} streams", { node: nodeName(n) })}
                 >
-                  <span className="block text-xs text-fg-muted sm:hidden">{t("Streams")}</span>
                   {!cached && nodeStatusFresh(n) && Number.isFinite(n.load) ? n.load : t("Unknown")}
                 </span>
               ),
@@ -948,23 +950,19 @@ function Nodes({
             {
               key: "transcode",
               header: t("Transcoding"),
-              cell: (n) => (
-                <span className="text-fg-muted">
-                  <span className="block text-xs sm:hidden">{t("Transcoding")}</span>
-                  {transcodeLabel(n)}
-                </span>
-              ),
+              mobileRole: "meta",
+              cell: (n) => <span className="text-fg-muted">{transcodeLabel(n)}</span>,
             },
             {
               key: "weight",
               header: t("Weight"),
+              mobileRole: "meta",
               align: "right",
               cell: (n) => (
                 <span
                   className="tabular-nums"
                   aria-label={t("{node} weight", { node: nodeName(n) })}
                 >
-                  <span className="block text-xs text-fg-muted sm:hidden">{t("Weight")}</span>
                   {n.caps?.weight || 1}
                 </span>
               ),
@@ -972,6 +970,7 @@ function Nodes({
             {
               key: "ip",
               header: t("Source address"),
+              mobileRole: "meta",
               cell: (n) => (
                 <code
                   className="text-xs text-fg-muted"
@@ -979,7 +978,6 @@ function Nodes({
                     "The public address this computer uses for indexers, debrid and Usenet.",
                   )}
                 >
-                  <span className="block text-xs sm:hidden">{t("Source address")}</span>
                   {n.caps?.egressIp || "—"}
                 </code>
               ),
@@ -1479,7 +1477,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
       ) : !settings.data ? (
         <LoadingRows rows={2} />
       ) : (
-        <div className="max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td]:text-left">
+        <div className="min-w-0">
           <PagedTable<JoinTokenInfo>
             rows={tokens}
             rowKey={(token) => token.id}
@@ -1491,6 +1489,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
               {
                 key: "id",
                 header: t("Token"),
+                mobileRole: "primary",
                 cell: (token) => (
                   <span className="text-sm font-medium">
                     {t("Join token {number}", { number: tokens.indexOf(token) + 1 })}
@@ -1500,9 +1499,9 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
               {
                 key: "created",
                 header: t("Created"),
+                mobileRole: "meta",
                 cell: (token) => (
                   <span className="text-fg-muted" title={formatDateTime(token.createdAt)}>
-                    <span className="block text-xs sm:hidden">{t("Created")}</span>
                     {relativeTime(token.createdAt)}
                   </span>
                 ),
@@ -1510,9 +1509,9 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
               {
                 key: "expires",
                 header: t("Expires"),
+                mobileRole: "meta",
                 cell: (token) => (
                   <span className="text-fg-muted" title={formatDateTime(token.expiresAt)}>
-                    <span className="block text-xs sm:hidden">{t("Expires")}</span>
                     {tokenState(token) === "used" ? "—" : relativeTime(token.expiresAt)}
                   </span>
                 ),
@@ -1520,6 +1519,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
               {
                 key: "state",
                 header: t("Status"),
+                mobileRole: "badge",
                 cell: (token) => {
                   const state = tokenState(token);
                   return (
@@ -1545,6 +1545,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
               {
                 key: "actions",
                 header: "",
+                mobileRole: "meta",
                 align: "right",
                 cell: (token) =>
                   tokenState(token) === "used" ? null : (

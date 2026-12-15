@@ -1032,12 +1032,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		for _, parent := range visibleParents {
 			var children []core.Title
 			if expand && parent.Type == core.TypeShow && (wantShowEpisodes || wantShowChildren) {
-				arrSources := s.arrChildSources(ctx, v, parent, q.Filter.CatalogueSources)
+				arrSources := s.arrChildSources(ctx, v, &parent, q.Filter.CatalogueSources)
 				if wantShowEpisodes {
 					var eps []core.Title
 					var e error
 					if len(arrSources) > 0 {
-						eps, e = s.d.ArrChildren(ctx, *parent, true, arrSources)
+						eps, e = s.d.ArrChildren(ctx, parent, true, arrSources)
 						if e == nil && s.d.StepAside != nil && len(eps) > 0 {
 							eps = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), eps)
 						}
@@ -1053,7 +1053,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 					var seasons []core.Title
 					var e error
 					if len(arrSources) > 0 {
-						seasons, e = s.d.ArrChildren(ctx, *parent, false, arrSources)
+						seasons, e = s.d.ArrChildren(ctx, parent, false, arrSources)
 						if e == nil && s.d.StepAside != nil && len(seasons) > 0 {
 							seasons = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), seasons)
 						}

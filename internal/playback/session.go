@@ -50,6 +50,7 @@ type generation struct {
 	backgroundRequests   atomic.Int64
 	indexedMu            sync.Mutex
 	indexedHeader        []byte
+	zeroSeekCluster      int64
 	observation          core.PlaybackSourceObservation
 	reads                pendingSourceReads
 	trialSourceBps       float64      // recorded by candidate admission before selection
@@ -92,14 +93,15 @@ type generation struct {
 	retryEpoch             uint64
 	retryPending           bool
 
-	mu             sync.Mutex
-	needIndex      bool
-	needTrailer    bool
-	needTrackProbe bool
-	warmTrackProbe context.Context
-	refs           int
-	retired        bool
-	closed         bool
+	mu              sync.Mutex
+	needIndex       bool
+	needTrailer     bool
+	needTrackProbe  bool
+	needOpeningWarm bool
+	warmTrackProbe  context.Context
+	refs            int
+	retired         bool
+	closed          bool
 }
 
 // acquire takes a read reference; false once the generation is retired.

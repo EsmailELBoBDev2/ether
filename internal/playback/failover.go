@@ -531,6 +531,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			g.historyReason = g.res.SelectionDetail
 		}
 		if s.offlineOriginal == nil {
+			g.mu.Lock()
+			g.needOpeningWarm = shouldWarmOpening(ctx, s.caps)
+			g.mu.Unlock()
 			m.startGenerationFills(g.ctx, g)
 		}
 		if g.res != nil && (s.caps.Protocol == "vela" || g.res.SelectionDetail != "" || len(tried) > 0) {
@@ -2303,6 +2306,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	g.needIndex = needIndex
 	g.needTrackProbe = s.caps.Protocol == "plex" && mi.StreamListIncomplete && s.offlineOriginal == nil
 	g.needTrailer = prober == "native" || (facts != nil && facts.needsAugment)
+	g.needOpeningWarm = shouldWarmOpening(ctx, s.caps)
 	g.mu.Unlock()
 	if holdRuntimeFallback {
 		if !rt.tryStashFallback(g, res, mi.Duration) {
@@ -2327,8 +2331,8 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		return
 	}
 	g.mu.Lock()
-	needIndex, needTrailer, needTrackProbe := g.needIndex, g.needTrailer, g.needTrackProbe
-	g.needIndex, g.needTrailer, g.needTrackProbe = false, false, false
+	needIndex, needTrailer, needTrackProbe, needOpeningWarm := g.needIndex, g.needTrailer, g.needTrackProbe, g.needOpeningWarm
+	g.needIndex, g.needTrailer, g.needTrackProbe, g.needOpeningWarm = false, false, false, false
 	g.mu.Unlock()
 	if !core.IsWarmExtras(ctx) && g.res != nil && g.res.DeferredPlaybackHealth && !g.res.HealthVerified {
 		if checker, ok := m.deps.Resolver.(deferredPlaybackHealthChecker); ok {
@@ -2349,6 +2353,13 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		// Persisted facts predate any tail fill; it only fills facts
 		// that are still unknown, so a running decision never changes.
 		m.startTrailerFill(ctx, g)
+	}
+	if !core.IsWarmExtras(ctx) && g.sess != nil && g.sess.offlineOriginal == nil &&
+		g.src != nil && g.src.Size() > openingWarmMinFileSize &&
+		(needOpeningWarm || shouldWarmOpening(ctx, g.sess.caps)) &&
+		!g.sess.caps.Download && !g.sess.caps.OriginalDownload &&
+		g.sess.caps.BroadcastBitrateKbps == 0 && !g.sess.ident.discNavigation {
+		m.warmGenerationOpening(g)
 	}
 }
 

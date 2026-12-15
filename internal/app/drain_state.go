@@ -12,6 +12,7 @@ const (
 	drainOwnerUpdater
 	drainOwnerCLI
 	drainOwnerShutdown
+	drainOwnerRoleChange
 )
 
 // setDrainOwner sets or clears a single owner's drain bit and synchronizes the
@@ -70,6 +71,29 @@ func (a *App) hasOtherDrainOwner(except drainOwner) bool {
 	return owners == 0 && a.draining.Load()
 }
 
+// drainReason returns the primary active reason this node is draining, or ""
+// when the node is not draining.
+func (a *App) drainReason() string {
+	if a == nil || !a.draining.Load() {
+		return ""
+	}
+	owners := a.activeDrainOwners()
+	switch {
+	case owners&drainOwnerUpdater != 0:
+		return "updater"
+	case owners&drainOwnerRoleChange != 0:
+		return "role_change"
+	case owners&drainOwnerShutdown != 0:
+		return "shutdown"
+	case owners&drainOwnerCLI != 0:
+		return "cli"
+	case owners&drainOwnerManual != 0:
+		return "manual"
+	default:
+		return "cli"
+	}
+}
+
 // applyDrainState propagates the effective draining flag to playback admission,
 // cluster drain events, and the cluster heartbeat.
 func (a *App) applyDrainState(reason string) {
@@ -98,6 +122,8 @@ func (a *App) drainConflictMessage(updaterDraining bool) string {
 	switch {
 	case updaterDraining || owners&drainOwnerUpdater != 0:
 		return "A rolling update controls this node's maintenance state."
+	case owners&drainOwnerRoleChange != 0:
+		return "A role change controls this node's maintenance state."
 	case owners&drainOwnerShutdown != 0:
 		return "This node is draining for shutdown."
 	case owners&drainOwnerCLI != 0:

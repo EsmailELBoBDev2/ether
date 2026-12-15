@@ -11,9 +11,15 @@ import (
 // version and one entry in each of the table's indexes per row (about 45
 // indexes cover episodes); on a large catalogue that is hours of random
 // reads inside the upgrade transaction. A table rewrite instead builds
-// every index once, in bulk. So the column is added as a stored generated
-// column, which PostgreSQL computes during the rewrite, and then turned
-// into an ordinary column (DROP EXPRESSION changes only the catalogue).
+// every index once, in bulk. So the column is added with its zero default
+// (a catalogue-only change), then filled by ALTER COLUMN ... TYPE ... USING
+// a lookup function, which PostgreSQL evaluates while it rewrites the table.
+//
+// Not a stored generated column plus DROP EXPRESSION: before PostgreSQL 16
+// the generated column itself depends on the lookup function (deptype
+// auto) and DROP EXPRESSION leaves that dependency, so dropping the
+// function silently dropped the column. A USING expression records no
+// dependency on any version.
 //
 // When catalog/93 is pending it already rewrites catalog_titles, and the
 // seeded columns ride along in that rewrite at no extra cost.
@@ -72,7 +78,8 @@ func catalogTitleColumnExists(ctx context.Context, tx *sql.Tx, column string) (b
 }
 
 // preparePGSeeds stages the lookups of the seeds whose columns do not
-// exist yet, and returns the ALTER TABLE subcommands that add them.
+// exist yet, adds those columns at their zero default (no rewrite), and
+// returns the ALTER TABLE subcommands that fill them in a rewrite.
 func preparePGSeeds(ctx context.Context, tx *sql.Tx, seeds []pgCatalogSeed) (*pgSeeding, []string, error) {
 	p := &pgSeeding{}
 	var clauses []string
@@ -86,39 +93,28 @@ func preparePGSeeds(ctx context.Context, tx *sql.Tx, seeds []pgCatalogSeed) (*pg
 		}
 		table, fn := "catalog_seed_"+s.column, "catalog_seed_"+s.column+"_v"
 		// The function reads the temporary table by name; a SQL function
-		// body records no dependency on it. Declared IMMUTABLE only so a
-		// generated column may call it: it lives for this transaction.
+		// body records no dependency on it. It lives for this transaction.
 		for _, stmt := range []string{
 			"CREATE TEMP TABLE " + table + "(key BIGINT PRIMARY KEY, v " + s.sqlType + " NOT NULL) ON COMMIT DROP",
 			"INSERT INTO pg_temp." + table + "(key, v) " + s.source,
 			"ANALYZE pg_temp." + table,
 			"CREATE FUNCTION " + fn + "(k BIGINT) RETURNS " + s.sqlType +
-				" LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT v FROM pg_temp." + table + " WHERE key=k $$",
+				" LANGUAGE sql STABLE STRICT AS $$ SELECT v FROM pg_temp." + table + " WHERE key=k $$",
+			"ALTER TABLE catalog_titles ADD COLUMN " + s.column + " " + s.sqlType + " NOT NULL DEFAULT " + s.zero,
 		} {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return nil, nil, err
 			}
 		}
-		clauses = append(clauses, "ADD COLUMN "+s.column+" "+s.sqlType+
-			" NOT NULL GENERATED ALWAYS AS (COALESCE("+fn+"("+s.arg+"),"+s.zero+")) STORED")
+		clauses = append(clauses, "ALTER COLUMN "+s.column+" TYPE "+s.sqlType+
+			" USING COALESCE("+fn+"("+s.arg+"),"+s.zero+")")
 		p.seeds = append(p.seeds, s)
 	}
 	return p, clauses, nil
 }
 
-// finish turns the seeded columns into ordinary columns and drops the
-// staging objects.
+// finish drops the staging objects once the rewrite has filled the columns.
 func (p *pgSeeding) finish(ctx context.Context, tx *sql.Tx) error {
-	if len(p.seeds) == 0 {
-		return nil
-	}
-	var alter []string
-	for _, s := range p.seeds {
-		alter = append(alter, "ALTER COLUMN "+s.column+" DROP EXPRESSION", "ALTER COLUMN "+s.column+" SET DEFAULT "+s.zero)
-	}
-	if _, err := tx.ExecContext(ctx, "ALTER TABLE catalog_titles "+strings.Join(alter, ", ")); err != nil {
-		return err
-	}
 	for _, s := range p.seeds {
 		if _, err := tx.ExecContext(ctx, "DROP FUNCTION catalog_seed_"+s.column+"_v(BIGINT); DROP TABLE pg_temp.catalog_seed_"+s.column); err != nil {
 			return err

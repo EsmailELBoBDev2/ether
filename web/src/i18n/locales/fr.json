@@ -410,6 +410,7 @@
   "m_0106e7584d1a87": "Recharger les modèles",
   "m_010729f4f560e9": "Qualité à ajouter",
   "m_010740ef679838": "Nombre total d’éléments qu’un plugin peut stocker dans ses bibliothèques. Videz le champ pour rétablir la valeur par défaut.",
+  "m_0107aee5692b08": "Marquer tous les problèmes ouverts comme résolus ?",
   "m_0107b1077779ba": "Cache de lecture",
   "m_0107b7faa9cac4": "Fournisseur debrid",
   "m_0107e95646e3b4": {
@@ -3036,6 +3037,7 @@
   "m_074ba2f160c506": "Type",
   "m_074bcf8ff5b5ab": "+{hours} h de crédit de relecture avant éviction",
   "m_074d26e8c6e228": "Ordre aléatoire",
+  "m_074e260e503f6a": "Marquer les problèmes correspondants comme résolus ?",
   "m_074e532da9d7d1": "Classer le signalement",
   "m_074eafe6042c9f": "Vous avez déjà un compte ? Se connecter",
   "m_074faf31c78b79": "Mis de côté les modifications pour les enregistrer plus tard",
@@ -3696,6 +3698,7 @@
   "m_08ea20074b7d47": "Plus d’actions",
   "m_08ecac9b8a0ae5": "Vérifier ce qui sera visible",
   "m_08ed9693580059": "Supprimer la définition ?",
+  "m_08eed993d1bdcf": "Tout résoudre",
   "m_08ef44e3478912": "Séquence publicitaire",
   "m_08f0050ff816e1": "Hors du ZIP : {items}",
   "m_08f1334fc312cf": "Qualité disponible",
@@ -5067,6 +5070,11 @@
   "m_0c6585291788ed": "Autonome (SQLite)",
   "m_0c6602a4b69b55": "Plus récents d’abord",
   "m_0c664ba74604a5": "Diffusion",
+  "m_0c66bc80556e7e": {
+    "one": "{count} problème résolu",
+    "many": "{count} problèmes résolus",
+    "other": "{count} problèmes résolus"
+  },
   "m_0c68b5068311c6": "Enregistrement. {seconds} s écoulées.",
   "m_0c6986f5deed1e": "Titre / spectateur",
   "m_0c6c435b0855a6": "Doit être différent de vos autres profils.",
@@ -10144,6 +10152,7 @@
   "m_187d88266f91b9": "Vitesse",
   "m_187eb956b12544": "Lu depuis {host}. Les modifications sont testées avant d’être enregistrées.",
   "m_187f3eebdf5970": "Options de conversation",
+  "m_1880e9d2d4100a": "Les problèmes passent dans l’onglet Résolus. Si l’un d’eux se reproduit, Ether le rouvre.",
   "m_18810c4c17c344": "Aucun modèle ne correspond",
   "m_188145a46cc907": "Chargement des personnes",
   "m_188271574d39e2": "Ce qui est enregistré",

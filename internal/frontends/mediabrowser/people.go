@@ -286,10 +286,11 @@ func (i *instance) writePersonItem(w http.ResponseWriter, r *http.Request, v *fr
 // item. Jellyfin Web (itemsByName.js) and Emby build a person's Movies and
 // Shows sections only when these counts are set, then list each with
 // IncludeItemTypes and PersonIds; the counts come from that same query so a
-// shown section is never empty. Plugin people (authors, narrators) have no
-// catalogue credits.
+// shown section is never empty. Plugin people count too: a plugin library
+// that lists its titles as movies (a performer's scenes) needs the Movies
+// section, and an author or narrator simply has no movie or show to count.
 func (i *instance) addPersonWorkCounts(r *http.Request, v *frontend.Viewer, person frontend.PersonDetail, dto map[string]any) {
-	if r == nil || person.TMDB <= 0 || frontend.IsPluginPersonID(person.TMDB) || person.KnownFor == "MusicArtist" {
+	if r == nil || person.TMDB <= 0 || person.KnownFor == "MusicArtist" {
 		return
 	}
 	for _, c := range []struct {

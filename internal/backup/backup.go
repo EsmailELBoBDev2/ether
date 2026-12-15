@@ -33,6 +33,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/updater"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -55,6 +56,7 @@ CREATE TABLE backup_files(
 CREATE INDEX backup_files_created ON backup_files(created);`)
 	store.Register("backup", 3, `ALTER TABLE backup_settings ADD COLUMN skip_onair_media INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("backup", 4, `ALTER TABLE backup_settings ADD COLUMN skip_vault INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("backup", 5, `ALTER TABLE backup_files ADD COLUMN ether_version TEXT NOT NULL DEFAULT '';`)
 }
 
 const maxBundleFile int64 = 8 << 30
@@ -67,6 +69,7 @@ const LogicalDumpFile = "database.jsonl"
 type Service struct {
 	db              *sql.DB
 	configPath, dir string
+	version         string
 	retain          int
 	mu              sync.Mutex
 	// node is set on a clustered server (SetCluster).
@@ -161,11 +164,15 @@ func New(db *sql.DB, configPath, dir string, retain int) *Service {
 	if retain < 1 {
 		retain = 7
 	}
-	return &Service{db: db, configPath: configPath, dir: dir, retain: retain}
+	return &Service{db: db, configPath: configPath, dir: dir, retain: retain, version: updater.Version}
 }
 
+// SetVersion sets the running Ether build version before the service is used.
+func (s *Service) SetVersion(version string) { s.version = version }
+
 type Snapshot struct {
-	Name string `json:"name"`
+	EtherVersion string `json:"etherVersion,omitempty"`
+	Name         string `json:"name"`
 	// Size is the archive plus the companions referenced by this backup.
 	Size    int64     `json:"size"`
 	Created time.Time `json:"created"`
@@ -192,6 +199,7 @@ type Settings struct {
 	SkipOnAirMedia bool `json:"skipOnAirMedia"`
 }
 type Manifest struct {
+	EtherVersion   string            `json:"etherVersion,omitempty"`
 	VaultPackCount int               `json:"vaultPackCount,omitempty"`
 	Version        int               `json:"version"`
 	Created        time.Time         `json:"created"`
@@ -320,6 +328,10 @@ func listDir(dir string) ([]Snapshot, error) {
 		return nil, err
 	}
 	for i := range snaps {
+		// Leave unreadable and older bundles visible without a version label.
+		if m, err := archiveManifest(filepath.Join(dir, snaps[i].Name)); err == nil {
+			snaps[i].EtherVersion = m.EtherVersion
+		}
 		if err := snaps[i].includeCompanionSize(dir); err != nil {
 			return nil, err
 		}
@@ -571,7 +583,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	} else if strings.Contains(string(conf), sealedPrefix) {
 		return out, errors.New("encrypted config has no credential key")
 	}
-	manifest := Manifest{Version: 1, Created: time.Now().UTC(), SHA256: map[string]string{}, Dialect: dialect}
+	manifest := Manifest{Version: 1, EtherVersion: s.version, Created: time.Now().UTC(), SHA256: map[string]string{}, Dialect: dialect}
 	if len(names) == 3 {
 		manifest.Version = 2
 	}
@@ -634,7 +646,19 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e = os.WriteFile(filepath.Join(stage, "manifest.json"), b, 0600); e != nil {
 		return out, e
 	}
-	name := "ether-" + manifest.Created.Format("20060102T150405.000000000Z") + ".tar.gz"
+	name := "ether-" + manifest.Created.Format("20060102T150405.000000000Z")
+	version := strings.Map(func(r rune) rune {
+		switch {
+		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r == '.', r == '-':
+			return r
+		default:
+			return -1
+		}
+	}, manifest.EtherVersion)
+	if version != "" {
+		name += "-v" + version
+	}
+	name += ".tar.gz"
 	temp := filepath.Join(stage, "bundle")
 	f, e := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
@@ -704,6 +728,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	for _, snap := range snaps {
 		if snap.Name == name {
 			out = snap
+			out.EtherVersion = manifest.EtherVersion
 			if e := out.includeCompanionSize(dir); e != nil {
 				return out, e
 			}

@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/agent/builtin"
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/backup"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -48,11 +49,17 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 			}
 			return a.safety.SetViewerTags(ctx, id, tags)
 		},
-		Status:       &appStatusService{a: a, startedAt: startedAt},
-		Playback:     a.state,
-		Resolver:     &appResolverService{a: a},
-		Logs:         &appLogService{a: a},
-		AuditLog:     a.auditLog(),
+		Status:   &appStatusService{a: a, startedAt: startedAt},
+		Playback: a.state,
+		Resolver: &appResolverService{a: a},
+		Logs:     &appLogService{a: a},
+		AuditLog: a.auditLog(),
+		ListBackups: func(ctx context.Context) ([]backup.Snapshot, error) {
+			if a.backups == nil {
+				return nil, core.ErrNotAvailable
+			}
+			return a.backups.Snapshots(ctx)
+		},
 		Catalog:      a.catalog,
 		Collections:  a.collections,
 		Sources:      &appSourceService{a: a},
@@ -163,6 +170,8 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Release health")
 	case "logs_tail":
 		return extend.T("Recent logs")
+	case "backup_list":
+		return extend.T("Backups")
 	case "audit_log_list":
 		return extend.T("Audit log")
 	case "catalog_search":

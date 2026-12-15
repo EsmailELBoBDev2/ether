@@ -228,7 +228,18 @@ export interface BackupMediaCoverage {
   onairMissing?: number;
 }
 
+export function newerBackupWarning(backup: StagedBackup): string | undefined {
+  if (backup.newerEther || backup.newerSchema) {
+    return t(
+      "This backup needs a newer version of Ether. Update Ether before restoring it. If you continue, Ether may not start.",
+    );
+  }
+}
+
 export interface StagedBackup extends BackupMediaCoverage {
+  etherVersion?: string;
+  newerEther?: boolean;
+  newerSchema?: boolean;
   id: string;
   kind: "snapshot" | "upload" | "undo";
   source: string;
@@ -413,6 +424,7 @@ async function recoveryFetch<T>(path: string, token: string, init: RequestInit =
 }
 
 export interface LocalBackup {
+  etherVersion?: string;
   name: string;
   size: number;
   created: string;
@@ -468,20 +480,28 @@ export const recoveryApi = {
       snapshots: r.snapshots ?? [],
       undo: r.undo ?? null,
     })),
-  restoreSnapshot: (name: string, token: string) =>
-    recoveryFetch<StagedBackup>(`/restore/snapshot/${encodeURIComponent(name)}`, token, {
+  stageSnapshot: (name: string, token: string) =>
+    recoveryFetch<StagedBackup>(`/restore/snapshot/${encodeURIComponent(name)}?prepare=1`, token, {
       method: "POST",
     }),
   undo: (token: string) =>
     recoveryFetch<{ ok: boolean }>("/restore/undo", token, { method: "POST" }),
-  restoreUpload: (
+  apply: (id: string, token: string) =>
+    recoveryFetch<StagedBackup>(`/restore/staged/${encodeURIComponent(id)}`, token, {
+      method: "POST",
+    }),
+  discard: (id: string, token: string) =>
+    recoveryFetch<{ ok: boolean }>(`/restore/staged/${encodeURIComponent(id)}`, token, {
+      method: "DELETE",
+    }),
+  stageUpload: (
     file: File,
     password: string,
     token: string,
     onUpload?: (percent: number | null) => void,
   ) =>
     uploadBackup<StagedBackup>(
-      RECOVERY + "/restore",
+      RECOVERY + "/restore?prepare=1",
       file,
       {
         ...(token ? { [RECOVERY_TOKEN]: token } : {}),

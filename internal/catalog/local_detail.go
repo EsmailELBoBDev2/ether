@@ -50,11 +50,10 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if key.Kind() != core.KindShow {
 		refresh = seasonRefreshKey(key.TMDB(), key.Season())
 	}
+	var fillErr error
 	if !c.refreshMissed(refresh) {
 		waitctx, cancel := context.WithTimeout(WithReadWaitBudget(ctx, coldDetailWait), coldDetailWait)
-		_, _ = c.hydrateValue(waitctx, refresh, coldDetailWait, func(bg context.Context) (any, error) {
-			bg, done := context.WithTimeout(bg, coldDetailWait)
-			defer done()
+		_, fillErr = c.hydrateValue(waitctx, refresh, coldDetailWait, func(bg context.Context) (any, error) {
 			// A queued viewer may win admission just after another flight
 			// committed. Recheck the row itself before spending an API call.
 			var detailed int
@@ -87,12 +86,18 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if !core.CompleteEpisodeList(ctx, key) {
 		c.loadSeasonsLater(ctx, key.TMDB(), nil)
 	}
-	title, readErr := c.StoredTitle(ctx, key)
+	title, readErr := c.StoredTitle(lookup, key)
 	if readErr == nil {
 		return title, nil
 	}
 	if !errors.Is(readErr, core.ErrNotFound) {
 		return nil, readErr
+	}
+	if key.Kind() == core.KindShow && fillErr != nil {
+		if errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
+		}
+		return nil, fillErr
 	}
 	return nil, errHydrating
 }
@@ -187,7 +192,10 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	if err == nil {
 		return core.ErrNotAvailable
 	}
-	if err != errHydrating && errors.Is(err, core.ErrNotFound) {
+	if errors.Is(err, errHydrating) || errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrDetailPending)
+	}
+	if errors.Is(err, core.ErrNotFound) {
 		return err
 	}
 	return fmt.Errorf("%w: %v", core.ErrNotAvailable, err)

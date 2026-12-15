@@ -236,6 +236,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		defer c.background.Done()
 		defer cancel()
 		worker := context.WithValue(context.WithValue(bg, deferAiredCountsKey{}, true), waitBudgetKey{}, struct{}{})
+		worker = core.WithCompleteEpisodeList(core.WithColdDetail(worker, 0), 0)
 		if len(seasons) == 0 {
 			if _, err := c.ensureShow(worker, showID); err == nil {
 				// Discovery must include undated summaries: their first aired

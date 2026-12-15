@@ -297,6 +297,10 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, ctx.Err())
 				return
 			}
+			if errors.Is(err, frontend.ErrDetailPending) {
+				continue
+			}
+
 			if err != nil && q.Get("collection") == "" {
 				if waiting := s.gatedEpisode(ctx, pr, t); waiting != nil {
 					if variants := s.svc().variants; variants != nil && pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, k) {
@@ -1051,6 +1055,10 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			err = frontend.ErrNotFound
 		}
 	}
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, libraryContainer())
+		return
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -1286,6 +1294,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = frontend.ErrNotFound
 		}
+	}
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, libraryContainer())
+		return
 	}
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1549,6 +1561,10 @@ func (s *Server) handleItemOnDeck(w http.ResponseWriter, r *http.Request) {
 		show, err := s.metadataTitle(ctx, pr, k)
 		if err == nil && !s.visibleOrWatchlistTitle(ctx, pr, show) {
 			err = frontend.ErrNotFound
+		}
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, libraryContainer())
+			return
 		}
 		if err != nil {
 			s.writeErr(w, r, err)

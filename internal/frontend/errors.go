@@ -15,6 +15,9 @@ import (
 // It shares identity with the domain error for errors.Is checks.
 var ErrNotFound = core.ErrNotFound
 
+// ErrDetailPending marks a cold catalogue page awaiting hydration.
+var ErrDetailPending = core.ErrDetailPending
+
 // ErrUnauthorized identifies a viewer who cannot see or change the resource.
 // It shares identity with the domain error for errors.Is checks.
 var ErrUnauthorized = core.ErrUnauthorized

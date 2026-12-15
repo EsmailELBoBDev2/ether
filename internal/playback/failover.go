@@ -1034,10 +1034,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true
 			}
-			if !audioOK && required == "" && !burned && len(wanted) > 0 && m.keepPlexCatalogAudioFallback(ctx, s, profile, g, info) {
-				audioOK = true
-				m.selectAudioFallback(ctx, s, g, wanted[0])
-			}
 			if !audioOK && required == "" && !burned && len(wanted) > 0 {
 				if reuseAudioVerdict && searchScopeOK && !searchIncomplete && !evidence.transient.Load() && !evidence.coverage.Incomplete() {
 					if m.audioFallbackCached(ctx, s.ident.key, s.profileKey, searchScope, res.Release.ID) {
@@ -4607,7 +4603,7 @@ func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile,
 // profile's and the viewer's general preferences, so playing the
 // Italian version defaults to the Italian track of a dual-audio file.
 func (m *Manager) wantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
-	wanted, original, _ := m.baseWantedAudioLanguages(s, profile)
+	wanted, original := m.baseWantedAudioLanguages(s, profile)
 	if lang := core.VersionSlotLanguage(s.prefer); lang != "" {
 		out := []string{lang}
 		for _, w := range wanted {
@@ -4637,24 +4633,25 @@ func (m *Manager) titleOriginalLanguage(t *core.Title) string {
 	return orig
 }
 
-func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfile) (wanted []string, original, catalogDefault bool) {
+func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
 	if s.title == nil {
-		return nil, false, false
+		return nil, false
 	}
 	orig := m.titleOriginalLanguage(s.title)
 	// The profile's Language (Radarr-style) decides first: Any accepts
 	// every probed track, a specific language is the wanted one.
 	profileLang := strings.ToLower(strings.TrimSpace(profile.Language))
 	if profileLang == core.ProfileLanguageAny {
-		return nil, false, false
+		return nil, false
 	}
 	user := m.effectiveResolveUser(m.ctx, s.user)
 	userAudio := user.AudioLanguages
 	preferOriginal := releasepolicy.PrefersOriginalAudio(profile, &user)
 	if preferOriginal && orig != "" {
-		return []string{orig}, true, false
+		return []string{orig}, true
 	}
 	specificProfileLang := profileLang != "" && profileLang != core.ProfileLanguageOriginal && releaseparse.KnownLanguage(profileLang)
+	var wanted []string
 	switch {
 	case specificProfileLang:
 		wanted = append(wanted, profileLang)
@@ -4670,10 +4667,10 @@ func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfi
 	default:
 		if serverLang := strings.TrimSpace(m.config().Catalog.Language); serverLang != "" {
 			base, _, _ := strings.Cut(serverLang, "-")
-			return []string{base}, false, true
+			wanted = append(wanted, base)
 		}
 	}
-	return wanted, false, false
+	return wanted, false
 }
 
 // A size/runtime estimate is sufficient for admission; never publish that

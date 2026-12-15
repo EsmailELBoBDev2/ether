@@ -23,53 +23,6 @@ func englishRequiredProfile() core.QualityProfile {
 	}
 }
 
-func TestPlexDirectPlayKeepsSourceWhenOnlyCatalogAudioDiffers(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		viewerAudio []string
-		openErr     error
-		wantRelease string
-		wantCalls   int
-	}{
-		{name: "catalog default", wantRelease: "first", wantCalls: 1},
-		{name: "viewer preference", viewerAudio: []string{"en"}, wantRelease: "second", wantCalls: 2},
-		{name: "failed open", openErr: core.ErrNotCached, wantRelease: "second", wantCalls: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			first := mkv("first", 10_000, time.Minute)
-			first.AudioLanguages, first.OpenErr = []string{"fra"}, tc.openErr
-			second := mkv("second", 10_000, time.Minute)
-			second.AudioLanguages = []string{"eng"}
-			h := newHarness(t, []*fakeRelease{first, second}, []string{"first", "second"}, func(h *harness, _ *Options) {
-				h.cfg.Catalog.Language = "en-US"
-				h.catalog.titles[movieKey].Language = "fr"
-			})
-			h.m.deps.SelectProfile = func(core.ClientCaps, *core.User, string) core.QualityProfile {
-				return core.QualityProfile{MaxHeight: 1080}
-			}
-			caps := defaultCaps("tv")
-			caps.Protocol, caps.Product = "plex", "Plex for Android (TV)"
-			ctx := core.WithSourceDecision(core.WithExplicitPlay(t.Context()), core.SourceDecision{
-				Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1},
-			})
-			viewer := &core.User{ID: owner.ID, IsOwner: true, AudioLanguages: tc.viewerAudio}
-			ps, err := h.m.PrepareSurface(ctx, viewer, movieKey, caps, "", false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := ps.Resolution.Release.ID; got != tc.wantRelease {
-				t.Errorf("release = %q, want %q", got, tc.wantRelease)
-			}
-			h.resolver.mu.Lock()
-			calls := h.resolver.calls
-			h.resolver.mu.Unlock()
-			if calls != tc.wantCalls {
-				t.Errorf("resolves = %d, want %d", calls, tc.wantCalls)
-			}
-		})
-	}
-}
-
 func TestOpenInitialVerifiesUnknownAudioAndKeepsPlayableFallback(t *testing.T) {
 	jpnOnly := mkv("jpn-untagged", 10_000, time.Minute)
 	jpnOnly.AudioLanguages = []string{"jpn"}

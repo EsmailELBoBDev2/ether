@@ -71,7 +71,7 @@ func (s *Store) AddJob(ctx context.Context, j Job) (Job, error) {
 		if err != nil {
 			return err
 		}
-		if err := validateJob(j, at); err != nil {
+		if err := validateJob(j, at, 0); err != nil {
 			return err
 		}
 		now := ms(at)
@@ -110,25 +110,31 @@ func (s *Store) SupersedeJob(ctx context.Context, old Job, kind JobKind) (Job, e
 		if _, err := lockKeep(ctx, tx, old.KeepID); err != nil {
 			return err
 		}
-		if err := changed(tx.ExecContext(ctx, `UPDATE keep_jobs SET status='cancelled',revision=revision+1,owner_node='',lease_until=0,updated_at=?
- WHERE id=? AND keep_id=? AND title_key=? AND revision=? AND status IN ('queued','running','waiting')`, ms(s.now()), old.ID, old.KeepID, old.TitleKey, old.Revision)); err != nil {
+		st := s.WithTx(tx)
+		at, err := st.DatabaseTime(ctx)
+		if err != nil {
 			return err
 		}
-		var err error
-		out, err = s.WithTx(tx).AddJob(ctx, Job{KeepID: old.KeepID, TitleKey: old.TitleKey, Kind: kind, Batch: old.Batch})
+		if err := changed(tx.ExecContext(ctx, `UPDATE keep_jobs SET status='cancelled',revision=revision+1,owner_node='',lease_until=0,updated_at=?
+ WHERE id=? AND keep_id=? AND title_key=? AND revision=? AND status IN ('queued','running','waiting')`, ms(at), old.ID, old.KeepID, old.TitleKey, old.Revision)); err != nil {
+			return err
+		}
+		out, err = st.AddJob(ctx, Job{KeepID: old.KeepID, TitleKey: old.TitleKey, Kind: kind, Batch: old.Batch})
 		return err
 	})
 	return out, err
 }
 
-func validateJob(j Job, now time.Time) error {
+func validateJob(j Job, now time.Time, recordedAdds int) error {
 	if j.Status == JobRunning && (j.OwnerNode == "" || ms(j.LeaseUntil) <= ms(now)) {
 		return fmt.Errorf("keep: missing owner or valid lease")
 	}
 	if !j.active() && j.Status != JobDone && j.Status != JobFailed && j.Status != JobCancelled {
 		return fmt.Errorf("keep: invalid job status")
 	}
-	if j.Tried < 0 || j.Adds < 0 || j.Adds > MaxAdds {
+	// A late publication can take a job over the dispatch cap. Allow
+	// closing it with the exact count already recorded.
+	if j.Tried < 0 || j.Adds < 0 || j.Adds > MaxAdds && (j.active() || j.Adds != recordedAdds) {
 		return fmt.Errorf("keep: invalid add count")
 	}
 	for _, a := range j.Attempts {
@@ -167,7 +173,7 @@ func (s *Store) UpdateJob(ctx context.Context, j Job) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	if err := validateJob(j, at); err != nil {
+	if err := validateJob(j, at, current.Adds); err != nil {
 		return Job{}, err
 	}
 	now := ms(at)

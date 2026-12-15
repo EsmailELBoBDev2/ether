@@ -3,6 +3,9 @@ package newznab
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -141,5 +144,32 @@ func TestKeepBreaker(t *testing.T) {
 	}
 	if !errors.Is(c.searchPaused(ctx), ErrIndexerPaused) || c.searchPaused(core.WithExplicitPlay(ctx)) != nil || c.br.failures != 0 {
 		t.Error("Keep failures escaped the background breaker")
+	}
+}
+
+func TestKeepCapsFailure(t *testing.T) {
+	for _, mark := range []func(context.Context) context.Context{core.WithKeepAdd, core.WithKeptBackground} {
+		var healthy atomic.Bool
+		caps := loadFixture(t, "caps.xml", "")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !healthy.Load() {
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+				return
+			}
+			w.Write([]byte(caps))
+		}))
+		t.Cleanup(srv.Close)
+		c := New(testConfig(srv.URL), nil, Options{})
+		ctx := mark(t.Context())
+		if _, err := c.Caps(ctx); err == nil {
+			t.Fatal("expected failed Keep fetch")
+		}
+		healthy.Store(true)
+		if _, err := c.Caps(ctx); !errors.Is(err, errCapsUnavailable) {
+			t.Fatal("Keep lost its own backoff", err)
+		}
+		if got, err := c.Caps(core.WithExplicitPlay(ctx)); err != nil || got == nil {
+			t.Errorf("Play refresh suppressed: %v", err)
+		}
 	}
 }

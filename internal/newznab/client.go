@@ -1032,7 +1032,7 @@ func (c *Client) Caps(ctx context.Context) (*Caps, error) {
 
 func (c *Client) capsForEndpoint(ctx context.Context) (*Caps, error) {
 	ep := c.capsEndpoint()
-	background := backgroundSearch(ctx)
+	background := backgroundFlight(ctx)
 	c.capsMu.Lock()
 	if c.caps != nil && c.capsEP == ep && c.now().Sub(c.capsAt) < 24*time.Hour {
 		defer c.capsMu.Unlock()

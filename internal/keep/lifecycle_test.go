@@ -361,3 +361,47 @@ func TestSlotReason(t *testing.T) {
 		t.Fatal(j)
 	}
 }
+
+func TestOverspentJobRecovery(t *testing.T) {
+	for _, status := range []JobStatus{JobDone, JobFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			s, _, _ := newTestStore(t)
+			ctx := t.Context()
+			k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+			late := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd, Adds: MaxAdds - 1}))
+			j := late
+			j.Adds = MaxAdds
+			must(s.UpdateJob(ctx, j))
+			h := Hold{ReleaseID: "late", Protocol: "torrent", ContentKey: "abc"}
+			r := Route{ProviderID: "p", AccountFP: "a", ItemID: "1", Origin: OriginAdded, Status: RoutePresent}
+			if err := s.Publish(ctx, late, h, r, Binding{BoundBy: BoundByAdd}); !errors.Is(err, ErrStale) {
+				t.Fatal("late publication", err)
+			}
+			j = must(s.Job(ctx, late.ID))
+			j.Status = status
+			extra := j
+			extra.Adds++
+			if _, err := s.UpdateJob(ctx, extra); err == nil {
+				t.Fatal("terminal update increased the overspend")
+			}
+			got, err := s.UpdateJob(ctx, j)
+			check(t, err)
+			if got.Status != status || got.Adds != MaxAdds+1 || !slices.Equal(got.Attempts, []Attempt{{"late", "added"}}) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestSupersedeDatabaseTime(t *testing.T) {
+	s, _, clock := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	clock.t = clock.t.Add(24 * time.Hour)
+	next := must(s.SupersedeJob(ctx, j, JobRetry))
+	old := must(s.Job(ctx, j.ID))
+	if old.UpdatedAt.Before(j.CreatedAt) || old.UpdatedAt.After(next.CreatedAt) {
+		t.Fatalf("cancellation %v outside job creation times %v to %v", old.UpdatedAt, j.CreatedAt, next.CreatedAt)
+	}
+}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -722,8 +723,26 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factsVisibility)
 		bkey += "|list-display"
 	}
-	cursorPrefix := fmt.Sprintf("cursor:%s|%s|%v|%v|", ckey, q.Sort, q.Desc, q.SecondarySorts)
-	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Sort == core.SortKey
+	cursorQuery := q
+	cursorQuery.Filter = normalizeGateCacheFilter(q.Filter)
+	if child := q.Filter.ChildVisibility; child != nil {
+		normalized := normalizeGateCacheFilter(*child)
+		cursorQuery.Filter.ChildVisibility = &normalized
+	}
+	// An empty episode sort means key order. BrowseContinuationKey's
+	// generic default is descending popularity, so include the raw sort.
+	cursorPrefix := fmt.Sprintf("cursor:episode:%s%s|%s|%v|%v|", core.BrowseContinuationKey(cursorQuery), c.consoleGateKey(q.Filter), q.Sort, q.Desc, published)
+	seekSpecs := episodeSeekSpecs(q)
+	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && q.Filter.Group == nil
+	rememberEnd := func(items []core.Title) {
+		if len(items) > 0 {
+			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
+				page: core.Page{Items: []core.Title{{Key: items[len(items)-1].Key}}}, gen: gen, minute: minBucket, at: time.Now(),
+			})
+		}
+	}
+	// Legacy episode IndexNumber falls back to stored key order.
+	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	scope := core.BrowseScope(ctx)
 	scopedWalk := scope != "" && keyOrder && !uncacheable
@@ -751,7 +770,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
-	if offset > 0 && !scopedWalk && !uncacheable && !q.SortLastViewed {
+	if offset > 0 && !scopedWalk && !uncacheable && (!q.SortLastViewed || historySeek) {
 		if cur, ok := c.browseCache.Get(cursorPrefix + strconv.Itoa(offset)); ok && pageCursorLive(cur, gen, minBucket) {
 			afterKey = cur.page.Items[0].Key
 		}
@@ -798,9 +817,20 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if err != nil {
 			return core.Page{}, err
 		}
-		items, err := c.browseHistoryPage(ctx, q, where, args, "e", offset, limit)
+		var items []core.Title
+		if historySeek && afterKey != 0 {
+			items, err = c.seekEpisodeHistory(ctx, q, where, args, afterKey, limit)
+		}
+		if afterKey == 0 || !historySeek || errors.Is(err, core.ErrSeekUnavailable) {
+			items, err = c.browseHistoryPage(ctx, q, where, args, "e", offset, limit)
+		}
 		if err != nil {
 			return core.Page{}, err
+		}
+		if historySeek && !uncacheable {
+			c.cacheMu.Lock()
+			rememberEnd(items)
+			c.cacheMu.Unlock()
 		}
 		if q.NoTotal {
 			total = offset + len(items)
@@ -815,7 +845,17 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
 	var items []core.Title
+	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable {
+		items, err = c.seekEpisodePage(ctx, q, seekSpecs, afterKey, limit)
+		if err != nil && !errors.Is(err, core.ErrSeekUnavailable) {
+			return core.Page{}, err
+		}
+	} else {
+		err = core.ErrSeekUnavailable
+	}
 	switch {
+	case err == nil:
+		// The cursor already supplied this page.
 	case ratingKeyOrder:
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
@@ -947,11 +987,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		// The cursor is stored even when a write landed during the read:
 		// it only names where this sequential walk reached, and losing it
 		// to background writes would break the chain on a busy catalogue.
-		if !scopedWalk && (keyOrder || ratingKeyOrder) && len(items) > 0 {
-			last := items[len(items)-1].Key
-			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
-				page: core.Page{Items: []core.Title{{Key: last}}}, gen: gen, minute: minBucket, at: time.Now(),
-			})
+		if !scopedWalk && (keyOrder || ratingKeyOrder || len(seekSpecs) != 0) {
+			rememberEnd(items)
 		}
 		c.cacheMu.Unlock()
 	}

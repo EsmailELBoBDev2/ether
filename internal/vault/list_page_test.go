@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,7 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 		}
 	}
 
-	// SortName asc uses UTF-8 byte order on folded name_sort (C / BINARY) identically on SQLite and Postgres.
+	// SortName asc uses UTF-8 byte order on folded names (C / BINARY) identically on SQLite and Postgres.
 	gotNameAsc := collectPages(ListQuery{Sort: SortName, Desc: false, Limit: 2})
 	wantNameOrder := []Key{kAlpha, kBeta, kUpload, kImport, kLegacy, kBlank, kGolf, kEclair}
 	for i, want := range wantNameOrder {
@@ -219,6 +220,194 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 	}
 	if _, err := pl.ListPage(ctx, ListQuery{Sort: SortSource, Desc: false, Cursor: page1.NextCursor}); err != ErrInvalidCursor {
 		t.Fatalf("mismatched source cursor err=%v, want ErrInvalidCursor", err)
+	}
+}
+
+func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
+	ctx := t.Context()
+	// Open at migration ceiling vault/8 so pre-existing rows exist before migration 9 runs.
+	db, err := store.OpenMemory(store.WithMigrationCeiling(ctx, map[string]int{"vault": 8}))
+	if err != nil {
+		t.Fatalf("open pre-v9 test db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	backfillNames := []string{
+		"Éclair.Backfill.2024",
+		"Über.Backfill.2023",
+		"Ångström.Backfill.2022",
+		"Alpha.Backfill.2021",
+		"ВОЙНА.Backfill.2020",
+		"Ωμέγα.Backfill.2019",
+	}
+	baseTS := int64(1_700_000_000)
+	backfillKeys := make([]Key, len(backfillNames))
+	for i, name := range backfillNames {
+		k := Key(fmt.Sprintf("%064x", i+1))
+		backfillKeys[i] = k
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO vault_releases(key,kind,name,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			k, KindUsenet, name, "title", 0, 2024, 0, 0, 1024, 1, "p0", 0, 10, 1, "n1", "idx-a", baseTS+int64(i), baseTS+int64(i), 0, "", "{}",
+		); err != nil {
+			t.Fatalf("seed pre-v9 row %q: %v", name, err)
+		}
+	}
+
+	// Apply migration 9 (SQLite batched Go backfill; Postgres zero-UPDATE expression index).
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatalf("migrate to v9: %v", err)
+	}
+
+	s, err := Open(ctx, Options{
+		Dir: t.TempDir(),
+		DB:  db,
+		Now: func() time.Time { return time.Unix(baseTS+1000, 0) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl := s.(PageLister)
+	lister := s.(Lister)
+
+	// Write matching live rows via the normal Put write path.
+	liveNames := []string{
+		"Éclair.Live.2025",
+		"Über.Live.2025",
+		"Ångström.Live.2025",
+		"alpha.Live.2025",
+		"ВОЙНА.Live.2025",
+		"Ωμέγα.Live.2025",
+	}
+	for i, name := range liveNames {
+		tag := fmt.Sprintf("live%d", i)
+		doc := strings.Replace(fixture, "aa@a", tag+"@a", 1)
+		if _, err := s.Put(ctx, PutRequest{
+			NZB:     []byte(doc),
+			Source:  "idx-a",
+			Release: core.Release{ID: "rel-" + tag, IndexerID: "idx-a", Name: name, Size: 2048},
+		}); err != nil {
+			t.Fatalf("Put(%q): %v", name, err)
+		}
+	}
+
+	// Verify dialect-specific storage invariants:
+	// - SQLite backfilled name_sort equals foldNameSort(name) for every row.
+	// - Postgres did not rewrite pre-existing rows (name_sort remains '') while
+	//   ether_search_lower(name) matches foldNameSort(name) on every row.
+	if store.DialectOf(db) == store.Postgres {
+		for i, k := range backfillKeys {
+			var stored, expr string
+			if err := db.QueryRowContext(ctx, `SELECT name_sort, ether_search_lower(name) FROM vault_releases WHERE key=?`, k).Scan(&stored, &expr); err != nil {
+				t.Fatal(err)
+			}
+			if stored != "" {
+				t.Fatalf("postgres pre-v9 row %q had name_sort=%q, expected '' (no startup rewrite)", backfillNames[i], stored)
+			}
+			if want := foldNameSort(backfillNames[i]); expr != want {
+				t.Fatalf("postgres ether_search_lower(%q) = %q, want %q", backfillNames[i], expr, want)
+			}
+		}
+	} else {
+		rows, err := db.QueryContext(ctx, `SELECT name, name_sort FROM vault_releases WHERE dead=0`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, nameSort string
+			if err := rows.Scan(&name, &nameSort); err != nil {
+				t.Fatal(err)
+			}
+			if want := foldNameSort(name); nameSort != want {
+				t.Fatalf("sqlite name_sort(%q) = %q, want %q", name, nameSort, want)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Lowercase Unicode search must match BOTH backfilled and newly written rows.
+	searches := []struct {
+		q    string
+		want []string
+	}{
+		{"éclair", []string{"Éclair.Backfill.2024", "Éclair.Live.2025"}},
+		{"über", []string{"Über.Backfill.2023", "Über.Live.2025"}},
+		{"ångström", []string{"Ångström.Backfill.2022", "Ångström.Live.2025"}},
+		{"alpha", []string{"Alpha.Backfill.2021", "alpha.Live.2025"}},
+		{"война", []string{"ВОЙНА.Backfill.2020", "ВОЙНА.Live.2025"}},
+		{"ωμέγα", []string{"Ωμέγα.Backfill.2019", "Ωμέγα.Live.2025"}},
+	}
+	for _, tc := range searches {
+		res, err := pl.ListPage(ctx, ListQuery{Q: tc.q, Sort: SortName, Desc: false, Limit: 20})
+		if err != nil {
+			t.Fatalf("ListPage(q=%q): %v", tc.q, err)
+		}
+		got := make([]string, len(res.Entries))
+		for i, e := range res.Entries {
+			got[i] = e.Name
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("ListPage(q=%q) = %v, want %v", tc.q, got, tc.want)
+		}
+	}
+
+	// Legacy Lister.List and SortSource search must also match both backfilled and live rows.
+	legacyMatches, err := lister.List(ctx, "éclair", "", nil, 20, "")
+	if err != nil {
+		t.Fatalf("List(q=éclair): %v", err)
+	}
+	if len(legacyMatches) != 2 {
+		t.Fatalf("List(q=éclair) returned %d rows, want 2", len(legacyMatches))
+	}
+	srcMatches, err := pl.ListPage(ctx, ListQuery{Q: "éclair", Sort: SortSource, Desc: false, Limit: 20, SourceNames: map[string]string{"idx-a": "Indexer A"}})
+	if err != nil {
+		t.Fatalf("ListPage(sort=source, q=éclair): %v", err)
+	}
+	if len(srcMatches.Entries) != 2 {
+		t.Fatalf("ListPage(sort=source, q=éclair) returned %d rows, want 2", len(srcMatches.Entries))
+	}
+
+	// Full SortName pagination (asc & desc, limit=2) must interleave backfilled and live rows identically.
+	wantAsc := []string{
+		"Alpha.Backfill.2021",
+		"alpha.Live.2025",
+		"Ångström.Backfill.2022",
+		"Ångström.Live.2025",
+		"Éclair.Backfill.2024",
+		"Éclair.Live.2025",
+		"Über.Backfill.2023",
+		"Über.Live.2025",
+		"Ωμέγα.Backfill.2019",
+		"Ωμέγα.Live.2025",
+		"ВОЙНА.Backfill.2020",
+		"ВОЙНА.Live.2025",
+	}
+	for _, desc := range []bool{false, true} {
+		var got []string
+		cur := ""
+		for page := 0; page < 20; page++ {
+			res, err := pl.ListPage(ctx, ListQuery{Sort: SortName, Desc: desc, Limit: 2, Cursor: cur})
+			if err != nil {
+				t.Fatalf("SortName desc=%v page=%d: %v", desc, page, err)
+			}
+			for _, e := range res.Entries {
+				got = append(got, e.Name)
+			}
+			if res.NextCursor == "" {
+				break
+			}
+			cur = res.NextCursor
+		}
+		want := slices.Clone(wantAsc)
+		if desc {
+			slices.Reverse(want)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("SortName desc=%v:\n got: %v\nwant: %v", desc, got, want)
+		}
 	}
 }
 
@@ -424,7 +613,7 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 	assertListPlan(t, isPG, "SortSource distinctSources next", nextPlan, "vault_list_source", true)
 	for _, desc := range []bool{false, true} {
 		for _, afterKey := range []Key{"", "deadbeef00000000000000000000000000000000"} {
-			query, args := buildSourceBucketQuery("idx-a", afterKey, ListQuery{
+			query, args := lib.buildSourceBucketQuery("idx-a", afterKey, ListQuery{
 				Sort:  SortSource,
 				Desc:  desc,
 				Limit: 50,

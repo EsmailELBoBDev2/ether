@@ -16,22 +16,113 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const vaultListIndexesDDL = `
-UPDATE vault_releases SET name_sort = lower(name);
-CREATE INDEX vault_list_last_used ON vault_releases(last_used DESC, key DESC) WHERE dead=0;
-CREATE INDEX vault_list_added ON vault_releases(added DESC, key DESC) WHERE dead=0;
-CREATE INDEX vault_list_size ON vault_releases(size DESC, key DESC) WHERE dead=0;
-CREATE INDEX vault_list_name ON vault_releases(name_sort, key) WHERE dead=0;
-CREATE INDEX vault_list_uses ON vault_releases(uses DESC, key DESC) WHERE dead=0;
-CREATE INDEX vault_list_kind ON vault_releases(kind, key) WHERE dead=0;
-CREATE INDEX vault_list_health ON vault_releases(health, key) WHERE dead=0;
-CREATE INDEX vault_list_source ON vault_releases(source, key) WHERE dead=0;
-CREATE INDEX vault_list_kind_last_used ON vault_releases(kind, last_used DESC, key DESC) WHERE dead=0;
-CREATE INDEX vault_list_health_last_used ON vault_releases(health, last_used DESC, key DESC) WHERE dead=0;
-CREATE INDEX vault_list_kind_health_last_used ON vault_releases(kind, health, last_used DESC, key DESC) WHERE dead=0;
-`
+var vaultListCommonIndexes = []string{
+	`CREATE INDEX vault_list_last_used ON vault_releases(last_used DESC, key DESC) WHERE dead=0`,
+	`CREATE INDEX vault_list_added ON vault_releases(added DESC, key DESC) WHERE dead=0`,
+	`CREATE INDEX vault_list_size ON vault_releases(size DESC, key DESC) WHERE dead=0`,
+	`CREATE INDEX vault_list_uses ON vault_releases(uses DESC, key DESC) WHERE dead=0`,
+	`CREATE INDEX vault_list_kind ON vault_releases(kind, key) WHERE dead=0`,
+	`CREATE INDEX vault_list_health ON vault_releases(health, key) WHERE dead=0`,
+	`CREATE INDEX vault_list_source ON vault_releases(source, key) WHERE dead=0`,
+	`CREATE INDEX vault_list_kind_last_used ON vault_releases(kind, last_used DESC, key DESC) WHERE dead=0`,
+	`CREATE INDEX vault_list_health_last_used ON vault_releases(health, last_used DESC, key DESC) WHERE dead=0`,
+	`CREATE INDEX vault_list_kind_health_last_used ON vault_releases(kind, health, last_used DESC, key DESC) WHERE dead=0`,
+}
+
+func vaultListPostgresDDL() string {
+	var b strings.Builder
+	// ADD COLUMN ... DEFAULT '' is instant (metadata-only) on PostgreSQL 11+.
+	// Indexing ether_search_lower(name) directly avoids a full-table UPDATE
+	// rewrite at startup while matching Go strings.ToLower on every row.
+	b.WriteString("ALTER TABLE vault_releases ADD COLUMN name_sort TEXT NOT NULL DEFAULT '';\n")
+	for _, ddl := range vaultListCommonIndexes {
+		b.WriteString(ddl)
+		b.WriteString(";\n")
+	}
+	b.WriteString("CREATE INDEX vault_list_name ON vault_releases((ether_search_lower(name)) COLLATE \"C\", key) WHERE dead=0;\n")
+	return b.String()
+}
+
+func migrateVaultListSQLite(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE vault_releases ADD COLUMN name_sort TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	// Pure 7-bit ASCII rows fold identically in SQLite C lower() and Go strings.ToLower.
+	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = lower(name) WHERE name NOT GLOB '`+store.SQLiteNonASCIIGlob+`'`); err != nil {
+		return err
+	}
+	// Fold non-ASCII rows in Go batches using the exact same helper as the write path.
+	const batchSize = 1000
+	type item struct {
+		key  string
+		name string
+	}
+	stmt, err := tx.PrepareContext(ctx, `UPDATE vault_releases SET name_sort=? WHERE key=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	first := true
+	var lastKey string
+	for {
+		var rows *sql.Rows
+		if first {
+			rows, err = tx.QueryContext(ctx,
+				`SELECT key, name FROM vault_releases WHERE name GLOB '`+store.SQLiteNonASCIIGlob+`' ORDER BY key LIMIT ?`,
+				batchSize,
+			)
+		} else {
+			rows, err = tx.QueryContext(ctx,
+				`SELECT key, name FROM vault_releases WHERE key>? AND name GLOB '`+store.SQLiteNonASCIIGlob+`' ORDER BY key LIMIT ?`,
+				lastKey, batchSize,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		batch := make([]item, 0, batchSize)
+		for rows.Next() {
+			var it item
+			if err := rows.Scan(&it.key, &it.name); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, it)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, it := range batch {
+			if _, err := stmt.ExecContext(ctx, foldNameSort(it.name), it.key); err != nil {
+				return err
+			}
+		}
+		first = false
+		lastKey = batch[len(batch)-1].key
+		if len(batch) < batchSize {
+			break
+		}
+	}
+	for _, ddl := range vaultListCommonIndexes {
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX vault_list_name ON vault_releases(name_sort, key) WHERE dead=0`); err != nil {
+		return err
+	}
+	return nil
+}
 
 func init() {
+	store.RegisterAfter("vault", "search_unicode")
 	store.Register("vault", 1, `
 CREATE TABLE vault_releases(key TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,title_key TEXT NOT NULL,tmdb BIGINT NOT NULL,year INTEGER NOT NULL,season INTEGER NOT NULL,episode INTEGER NOT NULL,size BIGINT NOT NULL,segments INTEGER NOT NULL,pack TEXT NOT NULL,off BIGINT NOT NULL,len INTEGER NOT NULL,crc BIGINT NOT NULL,holders TEXT NOT NULL,source TEXT NOT NULL,added BIGINT NOT NULL,last_used BIGINT NOT NULL,uses INTEGER NOT NULL DEFAULT 1,health INTEGER NOT NULL DEFAULT 0,health_at BIGINT NOT NULL DEFAULT 0,dead INTEGER NOT NULL DEFAULT 0,private INTEGER NOT NULL,profile_fp TEXT NOT NULL,avoided BIGINT NOT NULL DEFAULT 0,searches_avoided BIGINT NOT NULL DEFAULT 0,info TEXT NOT NULL);
 CREATE TABLE vault_aliases(indexer_id TEXT NOT NULL,release_id TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(indexer_id,release_id));
@@ -77,14 +168,27 @@ CREATE INDEX vault_catalog_key ON vault_releases(catalog_key);
 CREATE INDEX vault_tvdb ON vault_releases(tvdb);
 CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
-	store.Register("vault", 9, `
-ALTER TABLE vault_releases ADD COLUMN name_sort TEXT NOT NULL DEFAULT '';`+vaultListIndexesDDL)
-	store.RegisterDialect("vault", 9, store.Postgres, `
-ALTER TABLE vault_releases ADD COLUMN name_sort TEXT COLLATE "C" NOT NULL DEFAULT '';`+vaultListIndexesDDL)
+	store.Register("vault", 9, `SELECT 1;`)
+	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
+	store.RegisterDialect("vault", 9, store.Postgres, vaultListPostgresDDL())
 }
 
 func foldNameSort(name string) string {
 	return strings.ToLower(name)
+}
+
+func (v *library) nameFoldExpr() string {
+	if store.DialectOf(v.DB) == store.Postgres {
+		return "ether_search_lower(name)"
+	}
+	return "name_sort"
+}
+
+func (v *library) nameSortExpr() string {
+	if store.DialectOf(v.DB) == store.Postgres {
+		return `ether_search_lower(name) COLLATE "C"`
+	}
+	return "name_sort"
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
@@ -221,7 +325,7 @@ func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit i
 	where := "key>?"
 	a := []any{cursor}
 	if q != "" {
-		where += " AND name_sort LIKE ?"
+		where += " AND " + v.nameFoldExpr() + " LIKE ?"
 		a = append(a, "%"+foldNameSort(q)+"%")
 	}
 	if k != "" {
@@ -266,8 +370,7 @@ func decodeListCursor(token string) (listCursor, error) {
 	return c, nil
 }
 
-func cursorForRow(sortBy ListSort, desc bool, row pageRow, names map[string]string) listCursor {
-	e := row.entry
+func cursorForEntry(sortBy ListSort, desc bool, e Entry, nameSort string, names map[string]string) listCursor {
 	c := listCursor{Sort: sortBy, Desc: desc, Key: e.Key}
 	switch sortBy {
 	case SortLastUsed:
@@ -283,7 +386,7 @@ func cursorForRow(sortBy ListSort, desc bool, row pageRow, names map[string]stri
 	case SortKind:
 		c.Str = string(e.Kind)
 	case SortName:
-		c.Str = row.nameSort
+		c.Str = nameSort
 	case SortSource:
 		c.Str = sourceSortKey(e.Source, names)
 	}
@@ -322,7 +425,7 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 	where := []string{"dead=0"}
 	var args []any
 	if q.Q != "" {
-		where = append(where, "name_sort LIKE ?")
+		where = append(where, v.nameFoldExpr()+" LIKE ?")
 		args = append(args, "%"+foldNameSort(q.Q)+"%")
 	}
 	if q.Kind != "" {
@@ -333,6 +436,7 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 		where = append(where, "health=?")
 		args = append(args, *q.Health)
 	}
+	selectCols := columns
 	var orderExpr string
 	switch sortBy {
 	case SortLastUsed:
@@ -372,13 +476,14 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 			args = append(args, cur.Str, cur.Key)
 		}
 	case SortName:
-		orderExpr = "name_sort"
+		selectCols = columns + "," + v.nameFoldExpr()
+		orderExpr = v.nameSortExpr()
 		if cur != nil {
-			where = append(where, "(name_sort, key) "+cmpOp+" (?, ?)")
+			where = append(where, "("+orderExpr+", key) "+cmpOp+" (?, ?)")
 			args = append(args, cur.Str, cur.Key)
 		}
 	}
-	query := "SELECT " + columns + ",name_sort FROM vault_releases WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
+	query := "SELECT " + selectCols + " FROM vault_releases WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
 	args = append(args, limit+1)
 	return query, args, sortBy, limit, nil
 }
@@ -435,7 +540,7 @@ func (v *library) distinctSources(ctx context.Context) ([]string, error) {
 	}
 }
 
-func buildSourceBucketQuery(src string, afterKey Key, q ListQuery, limit int) (string, []any) {
+func (v *library) buildSourceBucketQuery(src string, afterKey Key, q ListQuery, limit int) (string, []any) {
 	dirSQL, cmpOp := "ASC", ">"
 	if q.Desc {
 		dirSQL, cmpOp = "DESC", "<"
@@ -447,7 +552,7 @@ func buildSourceBucketQuery(src string, afterKey Key, q ListQuery, limit int) (s
 		args = append(args, afterKey)
 	}
 	if q.Q != "" {
-		where = append(where, "name_sort LIKE ?")
+		where = append(where, v.nameFoldExpr()+" LIKE ?")
 		args = append(args, "%"+foldNameSort(q.Q)+"%")
 	}
 	if q.Kind != "" {
@@ -493,14 +598,14 @@ func (v *library) listPageBySource(ctx context.Context, q ListQuery, cur *listCu
 		}
 		var batch []Entry
 		if len(bucket.sources) == 1 {
-			query, args := buildSourceBucketQuery(bucket.sources[0], afterKey, q, rem)
+			query, args := v.buildSourceBucketQuery(bucket.sources[0], afterKey, q, rem)
 			batch, err = v.queryEntries(ctx, query, args...)
 			if err != nil {
 				return ListPageResult{}, err
 			}
 		} else {
 			for _, src := range bucket.sources {
-				query, args := buildSourceBucketQuery(src, afterKey, q, rem)
+				query, args := v.buildSourceBucketQuery(src, afterKey, q, rem)
 				rows, err := v.queryEntries(ctx, query, args...)
 				if err != nil {
 					return ListPageResult{}, err
@@ -552,21 +657,37 @@ func (v *library) ListPage(ctx context.Context, q ListQuery) (ListPageResult, er
 	if err != nil {
 		return ListPageResult{}, err
 	}
-	rows, err := v.queryPageRows(ctx, query, args...)
+	if sortBy == SortName {
+		rows, err := v.queryPageRows(ctx, query, args...)
+		if err != nil {
+			return ListPageResult{}, err
+		}
+		var next string
+		if len(rows) > limit {
+			rows = rows[:limit]
+			last := rows[limit-1]
+			next, err = encodeListCursor(cursorForEntry(sortBy, q.Desc, last.entry, last.nameSort, q.SourceNames))
+			if err != nil {
+				return ListPageResult{}, err
+			}
+		}
+		entries := make([]Entry, len(rows))
+		for i, row := range rows {
+			entries[i] = row.entry
+		}
+		return ListPageResult{Entries: entries, NextCursor: next}, nil
+	}
+	entries, err := v.queryEntries(ctx, query, args...)
 	if err != nil {
 		return ListPageResult{}, err
 	}
 	var next string
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next, err = encodeListCursor(cursorForRow(sortBy, q.Desc, rows[limit-1], q.SourceNames))
+	if len(entries) > limit {
+		entries = entries[:limit]
+		next, err = encodeListCursor(cursorForEntry(sortBy, q.Desc, entries[limit-1], "", q.SourceNames))
 		if err != nil {
 			return ListPageResult{}, err
 		}
-	}
-	entries := make([]Entry, len(rows))
-	for i, row := range rows {
-		entries[i] = row.entry
 	}
 	return ListPageResult{Entries: entries, NextCursor: next}, nil
 }

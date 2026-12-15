@@ -75,6 +75,7 @@ export function LibrarySourcesTab({
   const load = fromCollection ? collections : registry;
 
   const attached = registry.data?.filter((source) => ids.includes(source.id)) ?? [];
+  const editedSource = attached.find((source) => source.id === editor?.id);
   useInterval(
     registry.reloadIfIdle,
     attached.some(
@@ -129,6 +130,7 @@ export function LibrarySourcesTab({
                   icon={<Layers size={18} />}
                   title={t("Collection")}
                   description={t("Unavailable")}
+                  muted
                   onClick={() => setEditor({})}
                 />
               )}
@@ -148,9 +150,10 @@ export function LibrarySourcesTab({
                     : id === "tmdb-movies" || id === "tmdb-tv"
                       ? "/services/tmdb"
                       : "/services/overview";
-                const label = source ? sourceLabel(source) : t("Unavailable");
+                const label = source ? sourceLabel(source) : t("Source");
+                const unavailable = !source || source.enabled === false;
                 return (
-                  <li key={id} className="flex items-center gap-2">
+                  <li key={id}>
                     <LibrarySourceRow
                       icon={
                         source ? (
@@ -161,82 +164,85 @@ export function LibrarySourcesTab({
                       }
                       title={label}
                       description={
-                        iptv
-                          ? iptvStatusLabel(source, library.mediaType)
-                          : source
-                            ? pickerDescription(source, library.mediaType)
-                            : ""
+                        unavailable
+                          ? t("Unavailable")
+                          : iptv
+                            ? iptvStatusLabel(source, library.mediaType)
+                            : pickerDescription(source, library.mediaType)
                       }
-                      disabled={busy || id === fixed}
+                      disabled={busy}
+                      muted={unavailable}
                       onClick={() => setEditor({ id })}
-                    />
-                    <Popover
-                      open={menuID === id}
-                      onOpenChange={(open) => setMenuID(open ? id : null)}
-                      align="end"
-                      className="w-56 p-1"
-                      trigger={
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={t("More actions")}
-                          aria-haspopup="menu"
-                          aria-expanded={menuID === id}
-                          disabled={busy}
-                          onClick={() => setMenuID(menuID === id ? null : id)}
-                        >
-                          <Ellipsis size={18} />
-                        </Button>
-                      }
-                    >
-                      <div role="menu" aria-label={label}>
-                        {iptv || source?.parameters ? (
-                          <MenuItem
-                            icon={<RefreshCw size={14} />}
-                            label={source.health === "loading" ? t("Syncing…") : t("Sync now")}
-                            disabled={source.health === "loading" || (iptv && !source.enabled)}
-                            onClick={() =>
-                              void mutate(async () => {
-                                if (iptv) await librariesApi.syncCatalogueSource(id);
-                                else await librariesApi.sync(library.id);
-                                await registry.reload();
-                              })
-                            }
-                          />
-                        ) : null}
-                        <MenuItem
-                          icon={<ExternalLink size={14} />}
-                          label={
-                            iptv
-                              ? t("Manage in IPTV")
-                              : source?.pluginId
-                                ? t("Manage {app}", { app: source.owner })
-                                : t("Manage in Integrations")
+                      actions={
+                        <Popover
+                          open={menuID === id}
+                          onOpenChange={(open) => setMenuID(open ? id : null)}
+                          align="end"
+                          className="w-56 p-1"
+                          trigger={
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={t("More actions")}
+                              aria-haspopup="menu"
+                              aria-expanded={menuID === id}
+                              disabled={busy}
+                              onClick={() => setMenuID(menuID === id ? null : id)}
+                            >
+                              <Ellipsis size={18} />
+                            </Button>
                           }
-                          onClick={() => {
-                            setMenuID(null);
-                            navigate(manageHref);
-                          }}
-                        />
-                        {id !== fixed ? (
-                          <MenuItem
-                            icon={<Trash2 size={14} />}
-                            label={t("Remove")}
-                            danger
-                            disabled={ids.length <= 1}
-                            onClick={() =>
-                              void mutate(async () => {
-                                await onSaved(
-                                  await librariesApi.patch(library.id, {
-                                    sources: ids.filter((item) => item !== id),
-                                  }),
-                                );
-                              })
-                            }
-                          />
-                        ) : null}
-                      </div>
-                    </Popover>
+                        >
+                          <div role="menu" aria-label={label}>
+                            {iptv || source?.parameters ? (
+                              <MenuItem
+                                icon={<RefreshCw size={14} />}
+                                label={source.health === "loading" ? t("Syncing…") : t("Sync now")}
+                                disabled={source.health === "loading" || (iptv && !source.enabled)}
+                                onClick={() =>
+                                  void mutate(async () => {
+                                    if (iptv) await librariesApi.syncCatalogueSource(id);
+                                    else await librariesApi.sync(library.id);
+                                    await registry.reload();
+                                  })
+                                }
+                              />
+                            ) : null}
+                            <MenuItem
+                              icon={<ExternalLink size={14} />}
+                              label={
+                                iptv
+                                  ? t("Manage in IPTV")
+                                  : source?.pluginId
+                                    ? t("Manage {app}", { app: source.owner })
+                                    : t("Manage in Integrations")
+                              }
+                              onClick={() => {
+                                setMenuID(null);
+                                navigate(manageHref);
+                              }}
+                            />
+                            {id !== fixed ? (
+                              <MenuItem
+                                icon={<Trash2 size={14} />}
+                                label={t("Remove")}
+                                danger
+                                disabled={ids.length <= 1}
+                                onClick={() =>
+                                  void mutate(async () => {
+                                    await onSaved(
+                                      await librariesApi.patch(library.id, {
+                                        sources: ids.filter((item) => item !== id),
+                                      }),
+                                    );
+                                  })
+                                }
+                              />
+                            ) : null}
+                          </div>
+                        </Popover>
+                      }
+                    />
                   </li>
                 );
               })
@@ -246,11 +252,25 @@ export function LibrarySourcesTab({
       {load.data && (fromCollection || ids.length === 1) ? (
         <p className="text-sm text-fg-muted">{t("A library needs at least one source.")}</p>
       ) : null}
-      {editor ? (
+      {editor?.id && editor.id === fixed ? (
+        <Drawer
+          open
+          size="lg"
+          title={editedSource ? sourceLabel(editedSource) : t("Source")}
+          onClose={() => setEditor(null)}
+          footer={<Button onClick={() => setEditor(null)}>{t("Close")}</Button>}
+        >
+          <p className="text-sm text-fg-muted">
+            {editedSource && editedSource.enabled !== false
+              ? pickerDescription(editedSource, library.mediaType)
+              : t("Unavailable")}
+          </p>
+        </Drawer>
+      ) : editor ? (
         <LibrarySourceDrawer
           library={library}
           sourceID={editor.id}
-          source={registry.data?.find((entry) => entry.id === editor.id)}
+          source={editedSource}
           collections={collections}
           onClose={() => setEditor(null)}
           onSaved={async (saved) => {

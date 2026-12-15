@@ -9,6 +9,7 @@ import (
 )
 
 const localAddedSchemaVersion = 24
+const localAddedMemberUpdatesVersion = 25
 
 const localAddedColumn = `ALTER TABLE libraries_catalogue_members ADD COLUMN local_added_at BIGINT;`
 
@@ -39,6 +40,10 @@ func init() {
 	store.RegisterPostgresApply("localmedia", localAddedSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return execWithCatalogueMembers(ctx, tx, store.Postgres,
 			localAddedColumn+localAddedBackfill+localAddedIndexes+postgresLocalAddedTriggers())
+	})
+	store.Register("localmedia", localAddedMemberUpdatesVersion, "SELECT 1;")
+	store.RegisterPostgresApply("localmedia", localAddedMemberUpdatesVersion, func(ctx context.Context, tx *sql.Tx) error {
+		return execWithCatalogueMembers(ctx, tx, store.Postgres, postgresLocalAddedMemberUpdates())
 	})
 	store.RegisterRestore("localmedia_added_times", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -119,6 +124,27 @@ func localAddedPairs(rows string) string {
 		WHERE f.match_state='matched' AND f.title_key<>0`
 }
 
+func postgresLocalAddedMemberUpdates() string {
+	// A date-only update preserves the membership key. EXCEPT also avoids
+	// repeating work when an update keeps the same set of membership keys.
+	return postgresLocalAddedTrigger("libraries_catalogue_members", "UPDATE", "members_update",
+		"OLD TABLE AS old_members NEW TABLE AS new_members", `
+		SELECT source_id,key,CAST(substr(source_id,7) AS BIGINT) AS library_id
+		FROM (
+			SELECT source_id,key FROM new_members WHERE source_id LIKE 'local:%'
+			EXCEPT
+			SELECT source_id,key FROM old_members WHERE source_id LIKE 'local:%'
+		) joined_members`) + `
+		CREATE FUNCTION local_added_time_members_leave() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			NEW.local_added_at := NULL;
+			RETURN NEW;
+		END; $$;
+		CREATE TRIGGER local_added_time_members_leave BEFORE UPDATE OF source_id ON libraries_catalogue_members
+		FOR EACH ROW WHEN (OLD.source_id LIKE 'local:%' AND NEW.source_id NOT LIKE 'local:%')
+		EXECUTE FUNCTION local_added_time_members_leave();`
+}
+
 func postgresLocalAddedTrigger(table, event, suffix, references, pairs string) string {
 	name := "local_added_time_" + suffix
 	// Take one lock per affected library for both file and membership
@@ -132,6 +158,7 @@ func postgresLocalAddedTrigger(table, event, suffix, references, pairs string) s
 			PERFORM pg_advisory_xact_lock(lock_id) FROM (
 				SELECT DISTINCT hashtextextended('ether.local-added:' || source_id, 0) AS lock_id FROM (%[5]s) p
 			) locks ORDER BY lock_id;
+			IF NOT FOUND THEN RETURN NULL; END IF;
 			WITH dates AS (
 				SELECT p.source_id,p.key,d.added_at
 				FROM (%[5]s) p CROSS JOIN LATERAL (

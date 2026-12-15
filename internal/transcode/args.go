@@ -888,8 +888,11 @@ func buildCodecArgs(s runSpec) []string {
 			args = append(args, vp.encodeArgs...)
 			args = append(args, videotoolboxCaptionArgs(v, vp.encodeArgs)...)
 			if d.Container == ContainerMatroska || s.InBandHeaders {
-				// Encoders emit Annex B with the global header as extradata;
-				// matroskaenc converts both to length-prefixed form.
+				// Matroska uses repeated parameter sets at random access.
+				// fMP4 restarts may also need them when the player retains
+				// the original init across a change of encoder or settings.
+				// The collector keeps repeated HEVC constraints in sync
+				// with the hvcC it publishes.
 				args = append(args, "-bsf:v", "dump_extra=freq=keyframe")
 			}
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {

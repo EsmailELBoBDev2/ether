@@ -433,14 +433,13 @@ func hvcCSets(p []byte) (have map[byte]bool, nals int, ok bool) {
 }
 
 // clearHEVCNonPackedAssertion makes the optional general constraint bit
-// independent of the encoder route. Only authored hvc1 uses this path:
-// movenc stores the VPS and SPS in hvcC and removes them from the samples
-// when converting encoder Annex B to MP4. Clearing the flag allows both
-// packed and unpacked pictures and leaves the profile, tier and level intact.
-func clearHEVCNonPackedAssertion(init []byte) bool {
+// independent of the encoder route in authored hvc1. Runs may also have
+// in-band copies of the VPS and SPS, which need the same change. Clearing
+// the flag leaves the profile, tier and level intact.
+func clearHEVCNonPackedAssertion(init []byte) (sampleEntry, int, bool) {
 	entries, err := initSampleEntries(init)
 	if err != nil {
-		return false
+		return sampleEntry{}, 0, false
 	}
 	for _, e := range entries {
 		if e.box.typ != "hvc1" {
@@ -448,10 +447,10 @@ func clearHEVCNonPackedAssertion(init []byte) bool {
 		}
 		hvcc, ok := e.child(init, "hvcC")
 		if ok && clearHVCCNonPackedAssertion(hvcc.payload(init)) {
-			return true
+			return e, int(hvcc.payload(init)[21]&3) + 1, true
 		}
 	}
-	return false
+	return sampleEntry{}, 0, false
 }
 
 func clearHVCCNonPackedAssertion(p []byte) bool {
@@ -474,12 +473,7 @@ func clearHVCCNonPackedAssertion(p []byte) bool {
 				if n < 3 || array&0x80 == 0 {
 					return false
 				}
-				// ProfileTierLevel follows 4 RBSP bytes in VPS and 1 in SPS.
-				constraintIndex := 6
-				if array&0x3f == 32 {
-					constraintIndex = 9
-				}
-				offset := hevcConstraintOffset(p[i+2:i+n], constraintIndex)
+				offset := hevcConstraintOffset(p[i+2:i+n], array&0x3f)
 				if offset < 0 {
 					return false
 				}
@@ -495,7 +489,12 @@ func clearHVCCNonPackedAssertion(p []byte) bool {
 	return true
 }
 
-func hevcConstraintOffset(escaped []byte, index int) int {
+func hevcConstraintOffset(escaped []byte, nalType byte) int {
+	// ProfileTierLevel follows 4 RBSP bytes in VPS and 1 in SPS.
+	index := 6
+	if nalType == 32 {
+		index = 9
+	}
 	zeros := 0
 	for i, b := range escaped {
 		if zeros >= 2 && b == 3 {
@@ -540,14 +539,7 @@ func (s *Session) initCodecConfigLocked(r *run, exited bool) (bool, error) {
 	if video != "" {
 		s.log.Warn("fMP4 init carries an incomplete video configuration", "run", r.seq, "detail", video)
 	}
-	normalized := r.spec.AdaptiveHLS && r.spec.AdaptiveHEVCLevel > 0 &&
-		!r.spec.Decision.VideoCopy && r.spec.Decision.VideoCodec == "hevc" && clearHEVCNonPackedAssertion(b)
 	if err != nil || !missing {
-		if normalized {
-			if err := writeFileAtomic(initPath, b); err != nil {
-				return false, fmt.Errorf("transcode: normalize HEVC init: %w", err)
-			}
-		}
 		r.initConfigured = true
 		return true, nil
 	}

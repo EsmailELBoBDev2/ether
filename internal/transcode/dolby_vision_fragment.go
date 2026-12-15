@@ -42,67 +42,12 @@ type dvSample struct {
 var errDVLayout = errors.New("unsupported Dolby Vision fMP4 fragment layout")
 
 func parseDVFragment(data []byte, moof, mdat mp4Box, init dv81Init, input *bytes.Buffer) (dvFragment, int, error) {
-	f := dvFragment{moof: moof, mdat: mdat}
-	children, err := readBoxes(data, moof.start+moof.hdr, moof.end)
+	f, err := parseFMP4FragmentLayout(data, moof, mdat, init.track)
 	if err != nil {
 		return f, 0, err
 	}
-	for _, box := range children {
-		if box.typ != "traf" {
-			continue
-		}
-		traf := dvTraf{box: box}
-		tfhd, ok := child(data, box, "tfhd")
-		if !ok {
-			return f, 0, errDVLayout
-		}
-		header := tfhd.payload(data)
-		if len(header) < 8 || binary.BigEndian.Uint32(header)&1 != 0 {
-			return f, 0, errDVLayout // no absolute base_data_offset
-		}
-		flags := binary.BigEndian.Uint32(header)
-		video := binary.BigEndian.Uint32(header[4:]) == init.track
-		var defaultSize uint32
-		if flags&0x10 != 0 {
-			at := 8
-			if flags&2 != 0 {
-				at += 4
-			}
-			if flags&8 != 0 {
-				at += 4
-			}
-			if len(header) < at+4 {
-				return f, 0, errShortBox
-			}
-			defaultSize = binary.BigEndian.Uint32(header[at:])
-		}
-		kids, err := readBoxes(data, box.start+box.hdr, box.end)
-		if err != nil {
-			return f, 0, err
-		}
-		for _, trun := range kids {
-			switch trun.typ {
-			case "trun":
-				r, err := parseDVTrun(data, moof, mdat, trun, video, defaultSize)
-				if err != nil {
-					return f, 0, err
-				}
-				traf.runs = append(traf.runs, r)
-				f.runs = append(f.runs, r)
-			case "saio", "saiz", "senc":
-				return f, 0, errDVLayout // encrypted samples or auxiliary offsets
-			}
-		}
-		f.tracks = append(f.tracks, traf)
-	}
-	sort.SliceStable(f.runs, func(i, j int) bool { return f.runs[i].start < f.runs[j].start })
-	end := mdat.start + mdat.hdr
 	count := 0
 	for _, r := range f.runs {
-		if r.start < end {
-			return f, 0, errDVLayout
-		}
-		end = r.end
 		at := r.start
 		for i, sample := range r.samples {
 			parsed, err := extractDVSample(data[at:at+sample.size], init.nalLength, input)
@@ -115,6 +60,71 @@ func parseDVFragment(data []byte, moof, mdat mp4Box, init dv81Init, input *bytes
 		}
 	}
 	return f, count, nil
+}
+
+func parseFMP4FragmentLayout(data []byte, moof, mdat mp4Box, videoTrack uint32) (dvFragment, error) {
+	f := dvFragment{moof: moof, mdat: mdat}
+	children, err := readBoxes(data, moof.start+moof.hdr, moof.end)
+	if err != nil {
+		return f, err
+	}
+	for _, box := range children {
+		if box.typ != "traf" {
+			continue
+		}
+		traf := dvTraf{box: box}
+		tfhd, ok := child(data, box, "tfhd")
+		if !ok {
+			return f, errDVLayout
+		}
+		header := tfhd.payload(data)
+		if len(header) < 8 || binary.BigEndian.Uint32(header)&1 != 0 {
+			return f, errDVLayout // no absolute base_data_offset
+		}
+		flags := binary.BigEndian.Uint32(header)
+		video := binary.BigEndian.Uint32(header[4:]) == videoTrack
+		var defaultSize uint32
+		if flags&0x10 != 0 {
+			at := 8
+			if flags&2 != 0 {
+				at += 4
+			}
+			if flags&8 != 0 {
+				at += 4
+			}
+			if len(header) < at+4 {
+				return f, errShortBox
+			}
+			defaultSize = binary.BigEndian.Uint32(header[at:])
+		}
+		kids, err := readBoxes(data, box.start+box.hdr, box.end)
+		if err != nil {
+			return f, err
+		}
+		for _, trun := range kids {
+			switch trun.typ {
+			case "trun":
+				r, err := parseDVTrun(data, moof, mdat, trun, video, defaultSize)
+				if err != nil {
+					return f, err
+				}
+				traf.runs = append(traf.runs, r)
+				f.runs = append(f.runs, r)
+			case "saio", "saiz", "senc":
+				return f, errDVLayout // encrypted samples or auxiliary offsets
+			}
+		}
+		f.tracks = append(f.tracks, traf)
+	}
+	sort.SliceStable(f.runs, func(i, j int) bool { return f.runs[i].start < f.runs[j].start })
+	end := mdat.start + mdat.hdr
+	for _, r := range f.runs {
+		if r.start < end {
+			return f, errDVLayout
+		}
+		end = r.end
+	}
+	return f, nil
 }
 
 func parseDVTrun(data []byte, moof, mdat, box mp4Box, video bool, defaultSize uint32) (*dvTrun, error) {

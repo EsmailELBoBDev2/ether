@@ -100,6 +100,10 @@ func TestRandomBrowseUsesTheCatalogueShuffle(t *testing.T) {
 	if first.scope == "" || first.scope != next.scope {
 		t.Fatalf("pages of one listing have scopes %q and %q", first.scope, next.scope)
 	}
+	count := get("parentId=" + movies + "&sortBy=Random&sortOrder=Descending&startIndex=0&limit=0&includeItemTypes=Movie&recursive=true")
+	if count.sort == frontend.SortRandom || count.scope != "" {
+		t.Fatalf("count-only request started a shuffle: %+v", count)
+	}
 	other := get("parentId=" + shows + "&sortBy=Random&sortOrder=Descending&startIndex=0&limit=100&includeItemTypes=Series&recursive=true")
 	flipped := get("parentId=" + movies + "&sortBy=Random&sortOrder=Ascending&startIndex=0&limit=100&includeItemTypes=Movie&recursive=true")
 	if other.scope == first.scope || flipped.scope == first.scope {

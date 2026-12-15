@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -19,7 +20,7 @@ func TestBrowsePlainRandomShufflesTheWholeLibrary(t *testing.T) {
 	for i := range n {
 		ti := core.Title{
 			Key: core.MovieKey(int64(7000 + i)), Type: core.TypeMovie, IDs: core.IDs{TMDB: int64(7000 + i)},
-			Title: fmt.Sprintf("Movie %02d", i), SortTitle: fmt.Sprintf("movie %02d", i), Popularity: float64(i),
+			Title: fmt.Sprintf("Movie %02d", i), SortTitle: fmt.Sprintf("movie %02d", i), Popularity: float64(i), Released: time.Unix(1_600_000_000, 0),
 		}
 		if err := c.UpsertTitle(ctx, ti, true); err != nil {
 			t.Fatal(err)

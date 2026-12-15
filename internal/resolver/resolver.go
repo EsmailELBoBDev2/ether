@@ -5218,6 +5218,13 @@ func releaseNumbers(rel core.Release, req core.SearchRequest) (int, int) {
 
 // packNumbers selects a file only when one coordinate fits the pack.
 func packNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int, bool) {
+	if req.EpisodeCrosswalk != nil {
+		numbers, _ := crosswalkPackNumbers(info, req)
+		if len(numbers) > 0 {
+			return numbers[0].Season, numbers[0].Episode, true
+		}
+		return 0, 0, false
+	}
 	mappedCour := info.Cour > 0 && info.Cour == req.Cour && req.CourEpisode > 0
 	seasonCounted := releaseparse.SeasonNumberingUnderCour(info.Cour, info.CourRelative, req.Cour, req.Anime)
 	if info.Cour == 1 && req.Cour > 1 || !mappedCour && !seasonCounted {
@@ -5300,8 +5307,18 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		}
 	}
 	hasAliases := len(aliases) > 0
+	var crosswalkPack *core.EpisodeCrosswalkMatch
 	if rel.Info.FullSeason {
 		aliases = nil
+		if sreq.EpisodeCrosswalk != nil {
+			numbers, needsEvidence := crosswalkPackNumbers(rel.Info, sreq)
+			if needsEvidence {
+				rules := *sreq.EpisodeCrosswalk
+				rules.Possible = numbers
+				crosswalkPack = &rules
+				aliases = numbers[1:]
+			}
+		}
 	}
 	alternate := targetSeason != sreq.Season || targetEpisode != sreq.Episode
 	keepCour := !alternate || (rel.Info.FullSeason && rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour &&
@@ -5319,7 +5336,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 			target.CanonicalSeason, target.CanonicalEpisode = 0, 0
 		}
 		target.Aliases, target.SeasonSplit, target.EpisodeOrder = aliases, false, core.EpisodeOrder{}
-		if alternate || hasAliases {
+		if alternate || hasAliases || sreq.EpisodeCrosswalk != nil {
 			target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 		}
 		if alternate || sreq.EpisodeCrosswalk != nil {
@@ -5333,6 +5350,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 			target.AirDate = sreq.Released.UTC().Format("2006-01-02")
 		}
 		target.FileName, target.BroadcastDate = rel.FileName, broadcastDate
+		target.CrosswalkPack = crosswalkPack
 		if sreq.Season == 0 {
 			target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
 		}
@@ -5349,8 +5367,8 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if !sreq.Released.IsZero() {
 		airDate = sreq.Released.UTC().Format("2006-01-02")
 	}
-	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
-	if alternate || hasAliases {
+	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, CrosswalkPack: crosswalkPack, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
+	if alternate || hasAliases || sreq.EpisodeCrosswalk != nil {
 		target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 	}
 	if !keepCour {

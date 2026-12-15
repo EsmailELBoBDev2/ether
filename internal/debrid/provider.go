@@ -1433,6 +1433,28 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 		return chosen, nil
 	}
 
+	if target != nil && target.CrosswalkPack != nil {
+		var matches []File
+		for _, f := range files {
+			if !playableVideo(f) || !fileIdentityMatches(f, target) {
+				continue
+			}
+			normPath := strings.ReplaceAll(f.Path, "\\", "/")
+			base := path.Base(normPath)
+			info := releaseparse.Parse(base)
+			if len(info.Seasons) == 0 {
+				info.Seasons = releaseparse.FolderSeasons(normPath)
+			}
+			if releaseparse.CrosswalkPackFileMatches(info, base, target.CrosswalkPack) {
+				matches = append(matches, f)
+			}
+		}
+		if len(matches) != 1 {
+			return File{}, core.ErrWrongContent
+		}
+		return matches[0], nil
+	}
+
 	if target != nil && target.Season == 0 && target.AddonSpecialEpisode > 0 {
 		copy := *target
 		copy.Episode = target.AddonSpecialEpisode
@@ -1777,7 +1799,7 @@ func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 	if idConflict {
 		return false
 	}
-	if target.Season == 0 && target.Episode > 0 {
+	if target.CrosswalkPack == nil && target.Season == 0 && target.Episode > 0 {
 		if !releaseparse.SpecialMatches(f.Path, target.EpisodeTitle, target.SpecialTitles, target.ShowTitles) {
 			return false
 		}

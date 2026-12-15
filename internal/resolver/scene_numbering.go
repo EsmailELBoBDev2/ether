@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -222,4 +223,29 @@ func exactRequestedEpisode(rel core.Release, req core.SearchRequest) bool {
 		return crosswalkEpisodeMatches(rel, req)
 	}
 	return releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, req.Season, req.Episode)
+}
+
+// A season label shared by both layouts cannot settle a file coordinate.
+// Keep such packs eligible only if the file picker has independent evidence
+// it can require from the contents.
+func crosswalkPackNumbers(info core.ReleaseInfo, req core.SearchRequest) ([]core.EpisodeNumber, bool) {
+	if info.Cour != 0 {
+		return nil, false
+	}
+	covers := func(n core.EpisodeNumber) bool {
+		return packCoversSeason(info, n.Season) && (len(info.Episodes) == 0 || slices.Contains(info.Episodes, n.Episode))
+	}
+	var possible []core.EpisodeNumber
+	for _, n := range req.EpisodeCrosswalk.Possible {
+		if covers(n) {
+			possible = append(possible, n)
+		}
+	}
+	if len(possible) == 1 && slices.Contains(req.ReleasePackTargets, possible[0]) {
+		return possible, false
+	}
+	if req.EpisodeCrosswalk.Title != "" || req.EpisodeCrosswalk.AirDate != "" {
+		return possible, len(possible) > 0
+	}
+	return nil, false
 }

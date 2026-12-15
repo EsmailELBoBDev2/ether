@@ -33,3 +33,23 @@ func CrosswalkEpisodeEvidence(info core.ReleaseInfo, name string, rules *core.Ep
 	}
 	return rules.Title != "" && EpisodeTitleEvidence(name, rules.Title)
 }
+
+// CrosswalkPackFileMatches is the final gate for a pack whose season label
+// could refer to either order. The file must name the episode independently.
+func CrosswalkPackFileMatches(info core.ReleaseInfo, name string, rules *core.EpisodeCrosswalkMatch) bool {
+	if !CrosswalkEpisodeEvidence(info, name, rules) {
+		return false
+	}
+	if len(info.Seasons) == 0 && len(info.Episodes) == 0 && len(info.AbsoluteEpisodes) == 0 {
+		return true // a dated file can carry only its date
+	}
+	if len(info.Seasons) == 0 && len(info.AbsoluteEpisodes) == 0 {
+		for _, n := range rules.Possible {
+			if EpisodeMatches(info, n.Season, n.Episode) {
+				return true
+			}
+		}
+	}
+	_, ok := CrosswalkEpisodeNumber(info, rules.Possible)
+	return ok
+}

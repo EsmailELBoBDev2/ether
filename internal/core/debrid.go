@@ -32,6 +32,9 @@ const (
 type ReleaseTarget struct {
 	// BroadcastDate is the exact catalogue date matched by a dated release.
 	BroadcastDate string `json:"broadcastDate,omitempty"`
+	// CrosswalkPack requires positive file evidence when a pack's season can
+	// refer to different episodes in the two metadata orders.
+	CrosswalkPack *EpisodeCrosswalkMatch `json:"crosswalkPack,omitempty"`
 	// CanonicalSeason/CanonicalEpisode retain TMDB identity when Season/Episode
 	// select a file using the owner's alternate release numbering.
 	CanonicalSeason  int `json:"canonicalSeason,omitempty"`

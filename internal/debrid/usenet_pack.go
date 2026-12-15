@@ -242,7 +242,7 @@ func episodeNZBDoc(doc *nzb.NZB, t *core.ReleaseTarget) ([]byte, error) {
 	units := packUnits(doc)
 	chosen := pickPackUnits(units, t)
 	var extra map[string]string
-	if len(chosen) == 0 {
+	if len(chosen) == 0 && t.CrosswalkPack == nil {
 		// No file name carries the episode, but an archive set whose name
 		// says nothing may hold the season. Keep it whole and tell the stream
 		// engine which member to play; it rejects the release if none matches.
@@ -527,6 +527,16 @@ func packUnits(doc *nzb.NZB) []packUnit {
 // pickPackUnits returns the plausible units for the target episode. Keeping
 // multiple versions lets playback retry the same episode after a bad probe.
 func pickPackUnits(units []packUnit, t *core.ReleaseTarget) []packUnit {
+	if rules := t.CrosswalkPack; rules != nil {
+		var chosen []packUnit
+		for _, u := range units {
+			info := releaseparse.Parse(u.name)
+			if releaseparse.CrosswalkPackFileMatches(info, u.name, rules) {
+				chosen = append(chosen, u)
+			}
+		}
+		return chosen
+	}
 	sized := make([]releaseparse.PackSizedFile, 0, len(units))
 	for _, u := range units {
 		if fileCourMatchesTarget(u.name+".mkv", t) {

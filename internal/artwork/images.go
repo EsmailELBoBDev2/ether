@@ -163,8 +163,8 @@ type Images struct {
 	immutableSlots     chan struct{}
 	pluginArtworkSlots chan struct{}
 	posterSlots        chan struct{}
-	posterHosts     map[string]*posterHost
-	posterRefreshes int
+	posterHosts        map[string]*posterHost
+	posterRefreshes    int
 	// diskMu guards the in-memory index of the disk cache (diskIdx, diskLRU,
 	// diskUsed) and every file replace or removal under o.Dir, so eviction
 	// and accounting never disagree with a concurrent write.
@@ -250,11 +250,11 @@ func NewImages(o ImagesOptions) *Images {
 		immutableSlots:     make(chan struct{}, maxImmutableFetches),
 		pluginArtworkSlots: make(chan struct{}, maxPluginArtworkFetches),
 		posterSlots:        make(chan struct{}, maxPosterFetches),
-		posterHosts:    make(map[string]*posterHost),
-		o:              o,
-		log:            o.Logger,
-		guardedClient:  guard.Client(o.HTTPClient),
-		urlRaster:      NewSVGRasterizer(),
+		posterHosts:        make(map[string]*posterHost),
+		o:                  o,
+		log:                o.Logger,
+		guardedClient:      guard.Client(o.HTTPClient),
+		urlRaster:          NewSVGRasterizer(),
 		items: lru.New(lru.Options[string, *memImage]{MaxCost: o.MemoryBytes, Cost: func(_ string, img *memImage) int64 {
 			return int64(len(img.data))
 		}}),

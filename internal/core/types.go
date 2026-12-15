@@ -164,12 +164,12 @@ type Title struct {
 	RecordingID      string        `json:"-"` // shared by every release of one recording (KindItem.Recording)
 	ReleaseGroupMBID string        `json:"-"` // MusicBrainz release-group UUID for on-demand Cover Art Archive fallback
 	ReleaseMBID      string        `json:"-"` // MusicBrainz release UUID for on-demand Cover Art Archive fallback
-	IndexDisplay string        `json:"-"` // optional display string for fractional/non-integer series index (e.g. "1.5")
-	Disc         int           `json:"-"` // disc / volume number for multi-disc albums
-	MediaParents []TitleParent `json:"-"` // ancestors nearest first
-	MediaCredits []MediaCredit `json:"-"` // declared credits preserving role
-	MediaReading *TitleReading `json:"-"` // readable document metadata (format, pages)
-	MediaFacts   []TitleFact   `json:"-"` // plain label/value detail facts
+	IndexDisplay     string        `json:"-"` // optional display string for fractional/non-integer series index (e.g. "1.5")
+	Disc             int           `json:"-"` // disc / volume number for multi-disc albums
+	MediaParents     []TitleParent `json:"-"` // ancestors nearest first
+	MediaCredits     []MediaCredit `json:"-"` // declared credits preserving role
+	MediaReading     *TitleReading `json:"-"` // readable document metadata (format, pages)
+	MediaFacts       []TitleFact   `json:"-"` // plain label/value detail facts
 
 	// Seasons and episodes.
 	EpisodeOrder      EpisodeOrder `json:"-"`

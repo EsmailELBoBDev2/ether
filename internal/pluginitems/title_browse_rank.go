@@ -11,7 +11,7 @@ import (
 
 // TitleBrowseRank uses the same scope and predicates as Browse. The root
 // catalogue owns the ordering and offset across plugin and catalogue rows.
-func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.SortOrder, durationFields []string, resumable bool) (core.TitleBrowseRank, error) {
+func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.SortOrder, durationFields []string, resumable bool, policies ...TitleRankPolicy) (core.TitleBrowseRank, error) {
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
 	// Keep viewer-state candidate predicates inside the WHERE rather than
 	// creating a separate driver. The union needs a self-contained SELECT.
@@ -35,6 +35,24 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		where += " AND EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=" + key + " AND w.view_offset_ns>0)"
 		args = append(append([]any(nil), args...), plan.viewerID)
 	}
+	popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
+	duration := positiveRankField(isPG, durationFields, true)
+	parentTitle := "COALESCE((SELECT lower(parent.title) FROM plugin_items parent WHERE parent.item_ref=i.parent_ref),'')"
+	parentKey := "COALESCE((SELECT " + pluginRatingKeySQL("parent.seq") + " FROM plugin_items parent WHERE parent.item_ref=i.parent_ref),0)"
+	index := "i.browse_item_index"
+	if q.CollectionID > 0 {
+		parentTitle = "CASE WHEN r.part_key>0 THEN lower(i.title) ELSE " + parentTitle + " END"
+		parentKey = "CASE WHEN r.part_key>0 THEN " + pluginRatingKeySQL("i.seq") + " ELSE " + parentKey + " END"
+		index = "CASE WHEN r.part_key>0 THEN r.idx ELSE " + index + " END"
+	}
+	for _, policy := range policies {
+		predicate, bind := policy.predicate(store.DialectOf(s.db), key, popularity, duration)
+		if predicate == "0=1" {
+			return core.TitleBrowseRank{}, nil
+		}
+		where += " AND (" + predicate + ")"
+		args = append(append([]any(nil), args...), bind...)
+	}
 	value := key
 	switch sort {
 	case core.SortTitle:
@@ -48,9 +66,11 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 	case core.SortRating:
 		value = "NULLIF(i.rating,0)"
 	case core.SortPopularity:
-		value = positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
+		value = popularity
 	case core.SortDuration:
-		value = positiveRankField(isPG, durationFields, true)
+		value = duration
+	case core.SortIndex:
+		value = core.TitleIndexOrderSQL(isPG, parentTitle, parentKey, "i.browse_disc", index, sortTitle)
 	case core.SortUpdated:
 		value = "i.updated_at"
 	case core.SortPlayed, core.SortLastViewed:

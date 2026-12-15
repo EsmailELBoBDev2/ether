@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // BrowseTitleUnion pages movie and series rows that match any of the library
@@ -47,7 +48,7 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+from+where, args...).Scan(&page.Total); err != nil {
 		return core.Page{}, err
 	}
-	if q.Offset >= page.Total {
+	if q.Limit <= 0 || q.Offset >= page.Total {
 		return page, nil
 	}
 
@@ -124,6 +125,8 @@ func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []an
 		args = append([]any{q.SortViewerID}, args...)
 	case core.SortReleased, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration:
 		value = "NULLIF(" + value + ",0)"
+	case core.SortIndex:
+		value = core.TitleIndexOrderSQL(store.DialectOf(c.db) == store.Postgres, "''", "0", "1", "0", "t.sort_title")
 	case core.SortEpisodeSequence:
 		value = "t.key"
 	}
@@ -160,7 +163,7 @@ func (c *Catalog) browseCombinedTitleRanks(ctx context.Context, q core.BrowseQue
 	if err := c.db.QueryRowContext(ctx, "SELECT "+count+" FROM ("+ranks+") counted", args...).Scan(&page.Total); err != nil {
 		return core.Page{}, err
 	}
-	if q.Offset >= page.Total {
+	if q.Limit <= 0 || q.Offset >= page.Total {
 		return page, nil
 	}
 	direction, keyOrder := " ASC", ", rating_key ASC"

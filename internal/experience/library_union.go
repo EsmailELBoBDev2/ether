@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
@@ -43,9 +44,8 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	var plugins []core.Library
 	var pluginRanks []core.TitleBrowseRank
 	ranker, canRankPlugins := s.d.PluginLibraries.(interface {
-		RootTitleBrowseRank(context.Context, core.Library, frontend.ItemQuery) (core.TitleBrowseRank, error)
+		RootTitleBrowseRank(context.Context, core.Library, frontend.ItemQuery, libraryfilter.PluginTitlePolicy) (core.TitleBrowseRank, error)
 	})
-	canRankPlugins = canRankPlugins && q.Sort != core.SortIndex
 	_, window := paging.Bounds(math.MaxInt, q.Offset, q.Limit)
 	exclusions := make(map[core.MediaType]LibraryPageExclusions, len(q.Types))
 	availableInSQL := true
@@ -82,7 +82,14 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			}
 			f := s.libraryBrowseFilter(ctx, v, lib, q.Filter)
 			f.Type = typ
+			// The union binds large key sets in one array and can carry
+			// viewer blocks without falling back to per-library scans.
+			keys, genres, keywords := ex.Keys, ex.ExcludeGenres, ex.ExcludeKeywords
+			ex.Keys, ex.ExcludeGenres, ex.ExcludeKeywords = nil, nil, nil
 			f, fits, none := viewerBrowseFilter(f, v, ex, typ)
+			f.ExcludeKeys = append(f.ExcludeKeys, keys...)
+			f.ExcludeGenres = append(slices.Clone(f.ExcludeGenres), genres...)
+			f.ExcludeKeywords = append(slices.Clone(f.ExcludeKeywords), keywords...)
 			if !fits {
 				return core.Page{}, false, nil
 			}
@@ -101,15 +108,48 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	}
 	var pluginWindow []core.Title
 	pluginKeys := make(map[core.RatingKey]bool)
+	basePolicy, complete := s.rootPluginTitlePolicy(ctx, v, q, exclusions)
+	var fallbackPlugins []core.Library
 	for _, lib := range plugins {
-		if !canRankPlugins {
-			break
-		}
 		scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
-		sqlQ, ready := s.pluginBrowseQuery(ctx, v, lib, scoped)
-		if !ready {
-			canRankPlugins = false
-			break
+		if !canRankPlugins {
+			fallbackPlugins = append(fallbackPlugins, lib)
+			continue
+		}
+		policy, sqlQ := basePolicy, scoped
+		shape := scoped
+		if f := shape.Filter.ReleasedFilters; len(f) == 1 && f[0].Op == ">=" {
+			shape.Filter.ReleasedFilters = nil
+		}
+		if !complete || !pluginQuerySQLReady(shape) {
+			var ready bool
+			if !complete {
+				sqlQ, ready = s.pluginBrowseQuery(ctx, v, lib, scoped)
+			}
+			if !ready {
+				// An opaque host policy may still reject a rated title.
+				// Prove an empty candidate domain from the mandatory cap
+				// before invoking any per-item policy.
+				if v.MaxContentRating != "" && pluginQuerySQLReady(shape) {
+					scoped.Sort = core.SortKey
+					rank, err := ranker.RootTitleBrowseRank(ctx, lib, scoped, libraryfilter.PluginTitlePolicy{RatingCap: v.MaxContentRating})
+					if err != nil {
+						return core.Page{}, true, err
+					}
+					if rank.SQL == "" {
+						continue
+					}
+					probe, err := s.d.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortKey, Limit: 0}, nil, rank)
+					if err != nil {
+						return core.Page{}, true, err
+					}
+					if probe.Total == 0 {
+						continue
+					}
+				}
+				fallbackPlugins = append(fallbackPlugins, lib)
+				continue
+			}
 		}
 		sqlQ.Sort, sqlQ.Desc = q.Sort, q.Desc
 		if !q.SuppressExpand {
@@ -117,7 +157,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 				exp.MaybeExpand(ctx, lib, scoped)
 			}
 		}
-		rank, err := ranker.RootTitleBrowseRank(ctx, lib, sqlQ)
+		rank, err := ranker.RootTitleBrowseRank(ctx, lib, sqlQ, policy)
 		if err != nil {
 			return core.Page{}, true, err
 		}
@@ -125,7 +165,10 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			pluginRanks = append(pluginRanks, rank)
 		}
 	}
-	if !canRankPlugins {
+
+	if len(fallbackPlugins) > 0 {
+		// A fallback scope may overlap an indexed collection of the same
+		// kind. Use one cursor walk for each plugin scope in that request.
 		pluginRanks = nil
 		for _, lib := range plugins {
 			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
@@ -199,6 +242,32 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		page.Total += len(pluginKeys)
 	}
 	return page, true, nil
+}
+
+func (s *Service) rootPluginTitlePolicy(ctx context.Context, v *core.User, q frontend.ItemQuery, exclusions map[core.MediaType]LibraryPageExclusions) (libraryfilter.PluginTitlePolicy, bool) {
+	var policy libraryfilter.PluginTitlePolicy
+	provider, known := s.d.Visibility.Policy.(interface {
+		PluginTitleCataloguePolicy(*core.User) libraryfilter.PluginTitlePolicy
+	})
+	if known {
+		policy = provider.PluginTitleCataloguePolicy(v)
+	}
+	if !known && s.d.Visibility.Policy != nil {
+		return policy, false
+	}
+	typ := q.Types[0]
+	ex, ok := exclusions[typ]
+	if !ok {
+		ex = s.d.PageExclusions(ctx, v, typ)
+	}
+	if ex.Err != nil {
+		return policy, false
+	}
+	policy.RatingCap = v.MaxContentRating
+	policy.BlockedGenres = ex.ExcludeGenres
+	policy.HiddenKeys = ex.Keys
+	policy.Movie, policy.Show = ex.Movie, ex.Television
+	return policy, true
 }
 
 func (s *Service) rootTitlePageHolds(ctx context.Context, v *core.User, q frontend.ItemQuery, items []core.Title, filters []core.Filter, exclusions map[core.MediaType]LibraryPageExclusions) (bool, error) {

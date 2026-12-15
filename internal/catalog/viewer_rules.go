@@ -540,3 +540,22 @@ func (c *Catalog) compileStoredLibraryPolicies(p LibraryPolicies) *libraryfilter
 	f, _ := c.compileLibraryPolicies(p)
 	return f
 }
+
+// PluginTitleCataloguePolicy exposes the same direct-access policy used when
+// a plugin title is judged after projection.
+func (c *Catalog) PluginTitleCataloguePolicy(v *core.User) libraryfilter.PluginTitlePolicy {
+	now := c.now()
+	cfg := c.config()
+	var viewerID int64
+	if v != nil {
+		viewerID = v.ID
+	}
+	return libraryfilter.PluginTitlePolicy{
+		Rules:              c.viewerFilter(viewerID, true),
+		AllowOwnerIncludes: !c.hasCustomViewerRules(viewerID) && c.hasOwnerIncludes(),
+		DigitalOnly:        cfg.ReleaseMode == config.ModeDigital,
+		AllowUpcoming:      cfg.ShowUpcomingMovies,
+		Now:                now.Unix(),
+		ReleaseCutoff:      homeReleaseCutoff(now),
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
 type surfaceViewerPolicy struct{ app *App }
@@ -224,4 +225,13 @@ func (s surfaceViewerPolicy) ReservePreparedDownload(ctx context.Context, tx *sq
 		return core.DownloadLimitDecision{}, core.ErrNotAvailable
 	}
 	return s.app.safety.ReservePreparedDownload(ctx, tx, u, key, id, bytes, finish)
+}
+
+func (s surfaceViewerPolicy) PluginTitleCataloguePolicy(u *core.User) libraryfilter.PluginTitlePolicy {
+	if s.app == nil || s.app.catalog == nil || s.app.safety == nil {
+		return libraryfilter.PluginTitlePolicy{}
+	}
+	policy := s.app.catalog.PluginTitleCataloguePolicy(u)
+	policy.UseOwnerTags, policy.UseOwnerCollectionLabels = s.app.safety.LabelSources()
+	return policy
 }

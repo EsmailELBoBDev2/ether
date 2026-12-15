@@ -10,3 +10,19 @@ type TitleBrowseRank struct {
 	// surfaced in a collection. Distinct owners have disjoint keys.
 	PluginLibrary LibraryID
 }
+
+// TitleIndexOrderSQL packs the parent, disc, index and title tuple into one
+// value so native roots and plugin rows can share the same ordered union.
+func TitleIndexOrderSQL(postgres bool, parentTitle, parentKey, disc, index, title string) string {
+	fixed := func(value string) string {
+		if postgres {
+			return "lpad(CAST((" + value + ") AS TEXT),20,'0')"
+		}
+		return "printf('%020d',(" + value + "))"
+	}
+	separator := "char(1)"
+	if postgres {
+		separator = "chr(1)"
+	}
+	return "(" + parentTitle + " || " + separator + " || " + fixed(parentKey) + " || " + fixed(disc) + " || " + fixed(index) + " || " + title + ")"
+}

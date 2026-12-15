@@ -13,17 +13,20 @@ import (
 // direction. Store both representatives and all kind/health filter variants
 // so a page can seek directly into title rows, including filtered pages.
 const librarySourceTable = "vault_library_source_titles"
-const librarySourceSort = `COALESCE(
- (SELECT sort_key FROM vault_library_source_names n WHERE n.source=vault_releases.source),
- CASE WHEN source='' THEN '' WHEN source='owner:upload' THEN 'uploaded'
- WHEN source='` + LegacyAliasIndexer + `' THEN 'legacy cache'
- WHEN source LIKE 'import:%' THEN 'imported' ELSE 'removed indexer' END)`
+
+func librarySourceSort(source string) string {
+	return `COALESCE(
+ (SELECT sort_key FROM vault_library_source_names n WHERE n.source=` + source + `),
+ CASE WHEN ` + source + `='' THEN '' WHEN ` + source + `='owner:upload' THEN 'uploaded'
+ WHEN ` + source + `='` + LegacyAliasIndexer + `' THEN 'legacy cache'
+ WHEN ` + source + ` LIKE 'import:%' THEN 'imported' ELSE 'removed indexer' END)`
+}
 
 func librarySourceRebuild(where string) string {
 	return `INSERT INTO vault_library_source_titles
  (descending,kind_filter,health_filter,title_group,source_sort_key,release_key)
  SELECT * FROM (WITH members AS (
- SELECT key,kind,health,` + libraryTitleKey + ` AS title_group,` + librarySourceSort + ` AS source_sort_key
+ SELECT key,kind,health,` + libraryTitleKey + ` AS title_group,` + librarySourceSort("vault_releases.source") + ` AS source_sort_key
  FROM vault_releases WHERE dead=0` + where + `
 ), filtered AS (
  SELECT key,title_group,source_sort_key,
@@ -41,6 +44,34 @@ func librarySourceRebuild(where string) string {
  SELECT 0,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE first_source=1
  UNION ALL
  SELECT 1,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE last_source=1) source_rows`
+}
+
+// An insert can only replace a representative with the new release. Compare
+// its eight sort/filter variants against the stored winners instead of
+// re-ranking every release in the title group after each insert.
+func sqliteLibrarySourceInsertTrigger() string {
+	group := strings.ReplaceAll(titleKeyExpression, "@", "new.")
+	return `
+DROP TRIGGER vault_library_source_insert;
+CREATE TRIGGER vault_library_source_insert AFTER INSERT ON vault_releases WHEN new.dead=0
+BEGIN
+ INSERT INTO vault_library_source_titles
+  (descending,kind_filter,health_filter,title_group,source_sort_key,release_key)
+ SELECT d.enabled,CASE WHEN k.enabled=1 THEN new.kind ELSE '' END,
+  CASE WHEN h.enabled=1 THEN new.health ELSE -1 END,
+  candidate.title_group,candidate.source_sort_key,new.key
+ FROM (SELECT ` + group + ` AS title_group,` + librarySourceSort("new.source") + ` AS source_sort_key) candidate
+ CROSS JOIN (SELECT 0 AS enabled UNION ALL SELECT 1) d
+ CROSS JOIN (SELECT 0 AS enabled UNION ALL SELECT 1) k
+ CROSS JOIN (SELECT 0 AS enabled UNION ALL SELECT 1) h
+ WHERE true
+ ON CONFLICT(title_group,descending,kind_filter,health_filter) DO UPDATE SET
+  source_sort_key=excluded.source_sort_key,release_key=excluded.release_key
+ WHERE (excluded.descending=0 AND (excluded.source_sort_key,excluded.release_key) <
+  (vault_library_source_titles.source_sort_key,vault_library_source_titles.release_key))
+ OR (excluded.descending=1 AND (excluded.source_sort_key,excluded.release_key) >
+  (vault_library_source_titles.source_sort_key,vault_library_source_titles.release_key));
+END;`
 }
 
 func init() {

@@ -26,7 +26,11 @@ func librarySearchInsert(fields string) string {
 }
 
 func librarySearchFields(prefix, lower string) string {
-	return prefix + "key," + prefix + "name_sort || ' ' || " +
+	return prefix + "key," + librarySearchBody(prefix, lower)
+}
+
+func librarySearchBody(prefix, lower string) string {
+	return prefix + "name_sort || ' ' || " +
 		prefix + "title_key || ' ' || " + lower + "(" + prefix + "library_name)"
 }
 
@@ -71,6 +75,8 @@ CREATE TRIGGER vault_library_search_change AFTER INSERT OR DELETE OR UPDATE OF d
 	store.Register("vault", 15, "SELECT 1;")
 	store.RegisterDialect("vault", 15, store.Postgres,
 		postgresLibrarySearchTriggers()+postgresLibrarySourceTriggers()+postgresLibraryStatsInsertTrigger())
+	store.Register("vault", 16, sqliteLibrarySourceInsertTrigger()+sqliteLibrarySearchTriggers())
+	store.RegisterDialect("vault", 16, store.Postgres, "SELECT 1;")
 	store.RegisterLocalTable(librarySearchTable)
 	store.RegisterRestore("vault_library_search", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		rebuildSQL := rebuild("lower")
@@ -86,6 +92,33 @@ CREATE TRIGGER vault_library_search_change AFTER INSERT OR DELETE OR UPDATE OF d
 			return err
 		}, nil
 	}, librarySearchTable)
+}
+
+// For SQLite's row triggers, generate positions from the new row alone and
+// let the posting key deduplicate repeated grams as they are inserted.
+func sqliteLibrarySearchTriggers() string {
+	add := `INSERT INTO vault_library_search_grams(gram,release_key)
+ SELECT gram,new.key FROM (
+  WITH RECURSIVE field(body) AS (SELECT ` + librarySearchBody("new.", "lower") + `),
+  positions(n,last) AS (
+   SELECT 1,length(body) FROM field WHERE new.dead=0
+   UNION ALL SELECT n+1,last FROM positions WHERE n<last
+  ), widths(w) AS (VALUES (1),(2),(3))
+  SELECT substr(body,n,w) AS gram FROM field CROSS JOIN positions CROSS JOIN widths
+  WHERE n+w-1<=last
+ ) WHERE true ON CONFLICT(gram,release_key) DO NOTHING;`
+	return `
+DROP TRIGGER vault_library_search_insert;
+DROP TRIGGER vault_library_search_update;
+CREATE TRIGGER vault_library_search_insert AFTER INSERT ON vault_releases WHEN new.dead=0
+BEGIN ` + add + ` END;
+CREATE TRIGGER vault_library_search_update AFTER UPDATE OF key,dead,name_sort,title_key,library_name ON vault_releases
+WHEN old.key<>new.key OR old.dead<>new.dead OR old.name_sort<>new.name_sort
+ OR old.title_key<>new.title_key OR old.library_name<>new.library_name
+BEGIN
+ DELETE FROM vault_library_search_grams WHERE release_key=old.key;
+ ` + add + `
+END;`
 }
 
 // Generate and deduplicate grams per release before inserting the statement's
@@ -205,7 +238,7 @@ func (v *library) listLibrarySearch(ctx context.Context, q ListQuery, sortBy Lis
 	}
 	order := libraryOrder(sortBy)
 	if sortBy == SortSource {
-		order = librarySourceSort
+		order = librarySourceSort("vault_releases.source")
 	}
 	dir, cmp := "ASC", ">"
 	if q.Desc {

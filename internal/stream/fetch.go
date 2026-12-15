@@ -1298,11 +1298,6 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 		views = nil
 	}
 	fo.views = nil
-	ctx, cancel := context.WithCancel(ctx)
-	var workers sync.WaitGroup
-	// Join the bounded queue on every return, including health cancellation.
-	// Unscheduled slots have no worker/result to drain after cancellation.
-	defer func() { cancel(); workers.Wait() }()
 	fo.deferObserve = true
 	size := pf.Size()
 	if off >= size && pf.SizeKnown() {
@@ -1319,7 +1314,7 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 	fo.windowRead = windowRead{}
 	// Workers can fetch later articles in parallel. Only the slot assembly
 	// is waiting on can qualify for the full-window hedge.
-	fetch := func(i int) (*segData, error) {
+	fetch := func(ctx context.Context, i int) (*segData, error) {
 		opts := fo
 		opts.windowRead = window
 		return e.segment(ctx, rel, pf, i, prio, opts)
@@ -1339,7 +1334,13 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 		}
 	}
 
+	assemblyCtx := ctx
 	if len(slots) > 1 {
+		workerCtx, cancel := context.WithCancel(ctx)
+		assemblyCtx = workerCtx
+		var workers sync.WaitGroup
+		// Join the bounded queue on every return, including health cancellation.
+		defer func() { cancel(); workers.Wait() }()
 		if window.cursor != nil {
 			window.head = new(atomic.Int64)
 		}
@@ -1359,7 +1360,7 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 			for _, i := range slots {
 				select {
 				case jobs <- i:
-				case <-ctx.Done():
+				case <-workerCtx.Done():
 					return
 				}
 			}
@@ -1375,7 +1376,7 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 			go func() {
 				defer workers.Done()
 				for i := range jobs {
-					seg, err := fetch(i)
+					seg, err := fetch(workerCtx, i)
 					channels[i] <- res{seg, err}
 				}
 			}()
@@ -1393,11 +1394,11 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 			select {
 			case r := <-ch:
 				return r.seg, r.err
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-assemblyCtx.Done():
+				return nil, assemblyCtx.Err()
 			}
 		}
-		return fetch(i)
+		return fetch(assemblyCtx, i)
 	}
 
 	n := 0

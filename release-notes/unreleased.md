@@ -69,6 +69,7 @@
 - Overview's Now playing panel grows with its streams on narrower screens instead of scrolling inside itself, thanks to @machetie (#1541).
 - Playback › Devices lists Vela, so its video codecs can be changed from the console instead of the config file, thanks to @aZuiZui (#1316).
 - Plugins › Reference serves the owner API documentation for each token's scope, with the OpenAPI file in the page's ⋯ menu, thanks to @thedancingdeveloper for the proposal (#1226).
+- Ask Ether and owner MCP clients can read viewers, preview and edit Home screens (also as a given viewer or on a given date), and set per-viewer catalogue visibility and taste overrides, with every change shown for approval first, thanks to @drondeseries (#1300).
 
 ## Server
 

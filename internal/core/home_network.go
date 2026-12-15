@@ -10,7 +10,3 @@ func HomeNetworkKey(hash uint64) RatingKey {
 func (k RatingKey) IsHomeNetwork() bool {
 	return k.IsEphemeral() && k.payload() >= homeNetworkKeyStart
 }
-
-// HomeNetworkMemo caches the bounded network proof batch by policy and
-// catalogue revision. Returned proofs are read-only.
-type HomeNetworkMemo func(string, func() (map[string]RatingKey, error)) (map[string]RatingKey, error)

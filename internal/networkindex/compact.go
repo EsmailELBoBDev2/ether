@@ -1,6 +1,8 @@
 package networkindex
 
 import (
+	"context"
+	"database/sql"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -51,7 +53,7 @@ func init() {
 }
 
 func sqliteCompactDeltas() string {
-	const fold = "unicode_lower"
+	const fold = "LOWER"
 	var out strings.Builder
 	for _, change := range []struct {
 		table, watched, changed, add, remove string
@@ -102,4 +104,29 @@ func postgresCompactDeltas() string {
 		"DELETE FROM network_index_members WHERE key=target;" +
 		"IF EXISTS(SELECT 1 FROM catalog_studios WHERE key=target AND studio<>'' LIMIT 1) THEN " +
 		projection + compactMemberRows(fold, "target", "") + "; END IF; END $$;"
+}
+
+func init() {
+	// Earlier queue builds used a connection-local Unicode function in their
+	// SQLite triggers. Replace those triggers before rebuilding the stored
+	// SQLite keys with built-in LOWER so stock SQLite can write the tables.
+	var drop strings.Builder
+	for _, trigger := range []string{
+		"network_facet_member_add", "network_facet_member_remove", "a_network_facet_genre_add",
+		"a_network_facet_genre_remove", "a_network_facet_genre_update", "network_facet_year",
+	} {
+		drop.WriteString("DROP TRIGGER " + trigger + ";")
+	}
+	store.Register("network_index", 5, "SELECT 1;")
+	store.RegisterSQLiteApply("network_index", 5, func(ctx context.Context, tx *sql.Tx) error {
+		var legacy bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger'"+
+			" AND name='network_facet_member_add' AND instr(LOWER(sql),'unicode_lower')>0)").Scan(&legacy); err != nil || !legacy {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, sqliteCompactDeltas()+drop.String()+sqliteFacetTriggers()+
+			"DELETE FROM network_index_members;"+projection+compactMemberRows("LOWER", "", "")+";")
+		return err
+	})
+	store.RegisterDialect("network_index", 5, store.Postgres, "SELECT 1;")
 }

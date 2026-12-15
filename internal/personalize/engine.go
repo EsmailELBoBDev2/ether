@@ -1071,7 +1071,6 @@ func limitPageCards(rows []core.HomeRow, requested, assembled int) []core.HomeRo
 // new model, layout, statistics snapshot, owner rows or Continue Watching
 // change produces a new key, so entries never need invalidating.
 type memoKey struct {
-	networkPresence   string
 	page              core.PageKey
 	user              int64
 	section           core.MediaType
@@ -1099,11 +1098,10 @@ type memoKey struct {
 }
 
 type memoEntry struct {
-	networkProofs map[string]core.RatingKey
-	rows          []core.HomeRow
-	deduped       int
-	at            time.Time
-	bytes         int64
+	rows    []core.HomeRow
+	deduped int
+	at      time.Time
+	bytes   int64
 }
 
 // memoTTL bounds how long an assembled screen is reused; clients poll
@@ -1166,12 +1164,12 @@ func (e *Engine) memoGet(k memoKey) (memoEntry, bool) {
 	}
 	// Callers may append to or reorder the slice; the rows themselves are
 	// read-only.
-	return memoEntry{rows: append([]core.HomeRow(nil), ent.rows...), deduped: ent.deduped, networkProofs: ent.networkProofs, at: ent.at}, true
+	return memoEntry{rows: append([]core.HomeRow(nil), ent.rows...), deduped: ent.deduped, at: ent.at}, true
 }
 
 func (e *Engine) memoPut(k memoKey, ent memoEntry) {
 	rows := append([]core.HomeRow(nil), ent.rows...)
-	size := int64(512) + memoSize(reflect.ValueOf(k)) + memoSize(reflect.ValueOf(rows)) + memoSize(reflect.ValueOf(ent.networkProofs))
+	size := int64(512) + memoSize(reflect.ValueOf(k)) + memoSize(reflect.ValueOf(rows))
 	e.memoMu.Lock()
 	defer e.memoMu.Unlock()
 	now := e.now()
@@ -1198,7 +1196,7 @@ func (e *Engine) memoPut(k memoKey, ent memoEntry) {
 		used -= e.memo[oldest].bytes
 		delete(e.memo, oldest)
 	}
-	e.memo[k] = &memoEntry{rows: rows, deduped: ent.deduped, networkProofs: ent.networkProofs, at: now, bytes: size}
+	e.memo[k] = &memoEntry{rows: rows, deduped: ent.deduped, at: now, bytes: size}
 }
 
 // progressSig summarises Continue Watching for the memo key.

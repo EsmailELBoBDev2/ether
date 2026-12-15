@@ -42,10 +42,9 @@ type homeNetwork struct {
 	names []string
 }
 
-func WithHomeNetworkCollections(names func() []string, filters func(context.Context, *core.User) ([]core.Filter, error),
-	memo core.HomeNetworkMemo) Option {
+func WithHomeNetworkCollections(names func() []string, filters func(context.Context, *core.User) ([]core.Filter, error)) Option {
 	return func(s *Service) {
-		s.homeNetworkNames, s.homeNetworkFilters, s.homeNetworkMemo = names, filters, memo
+		s.homeNetworkNames, s.homeNetworkFilters = names, filters
 	}
 }
 
@@ -90,7 +89,7 @@ func (s *Service) HomeNetworkKeys() []core.RatingKey {
 }
 
 type networkFacetSource interface {
-	HomeNetworkPresence(context.Context, []core.Filter, []string, core.HomeNetworkMemo) (map[string]core.RatingKey, error)
+	HomeNetworkPresence(context.Context, []core.Filter, []string) (map[string]core.RatingKey, error)
 	HomeNetworkFacet(context.Context, core.Filter, string, int) ([]core.Title, error)
 }
 
@@ -121,7 +120,7 @@ func (s *Service) networkPresence(ctx context.Context, u *core.User, networks []
 				}
 			}
 		}
-		return source.HomeNetworkPresence(ctx, filters, names, s.homeNetworkMemo)
+		return source.HomeNetworkPresence(ctx, filters, names)
 	})
 }
 

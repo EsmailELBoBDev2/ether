@@ -140,17 +140,3 @@ func orderedCollectionCards(keys []core.RatingKey, headers map[core.RatingKey]*c
 	}
 	return cards
 }
-
-// MemoNetworkPresence uses the Home memo for the batch of indexed proofs.
-func (e *Engine) MemoNetworkPresence(signature string, load func() (map[string]core.RatingKey, error)) (map[string]core.RatingKey, error) {
-	key := memoKey{page: core.PageHome, networkPresence: signature}
-	if entry, ok := e.memoGet(key); ok {
-		return entry.networkProofs, nil
-	}
-	proofs, err := load()
-	if err != nil {
-		return nil, err
-	}
-	e.memoPut(key, memoEntry{networkProofs: proofs})
-	return proofs, nil
-}

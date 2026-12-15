@@ -3,8 +3,6 @@ package catalog
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -14,56 +12,39 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // HomeNetworkPresence batches each probe round across the unresolved aliases.
 // The normal count-backed read completes in one round.
-func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter, names []string, memo core.HomeNetworkMemo) (map[string]core.RatingKey, error) {
+func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter, names []string) (map[string]core.RatingKey, error) {
 	if len(filters) == 0 || len(names) == 0 {
 		return nil, nil
 	}
 	now := c.now().Unix()
 	plans := make([]networkReadPlan, 0, len(filters))
-	gateRevisions := make([]uint64, 0, len(filters))
 	for _, filter := range filters {
 		p, err := c.networkPlan(ctx, filter, now)
 		if err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
-		gateRevisions = append(gateRevisions, filter.GateRev)
 	}
-	query, args := networkPresenceQuery(plans, names, networkProbeBatch)
-	read := func() (map[string]core.RatingKey, error) {
-		found := make(map[string]core.RatingKey, len(names))
-		for budget := networkProbeBatch; ; budget *= 2 {
-			pending, err := c.networkPresenceRound(ctx, query, args, found)
-			if err != nil {
-				return nil, err
-			}
-			if len(pending) == 0 {
-				return found, nil
-			}
-			query, args = networkPresenceQuery(plans, pending, budget*2)
+	query, args := networkPresenceQuery(plans, names, networkProbeBatch, store.DialectOf(c.db))
+	found := make(map[string]core.RatingKey, len(names))
+	for budget := networkProbeBatch; ; budget *= 2 {
+		pending, err := c.networkPresenceRound(ctx, query, args, found)
+		if err != nil {
+			return nil, err
 		}
+		if len(pending) == 0 {
+			return found, nil
+		}
+		query, args = networkPresenceQuery(plans, pending, budget*2, store.DialectOf(c.db))
 	}
-	if memo == nil {
-		return read()
-	}
-	epoch, err := reqmemo.Do(ctx, "home-network-policy-epoch", func() (int64, error) {
-		return viewerpolicy.Read(ctx, c.db)
-	})
-	if err != nil {
-		return read()
-	}
-	key := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%v:%q:%#v", c.WriteGeneration(), epoch, gateRevisions, query, args))
-	return memo(string(key[:]), read)
 }
 
-func networkPresenceQuery(plans []networkReadPlan, names []string, budget int) (string, []any) {
+func networkPresenceQuery(plans []networkReadPlan, names []string, budget int, dialect store.Dialect) (string, []any) {
 	var aliases, probes []string
 	var args []any
 	for _, name := range names {
@@ -80,9 +61,21 @@ func networkPresenceQuery(plans []networkReadPlan, names []string, budget int) (
 	if len(probes) == 0 {
 		probes = append(probes, "SELECT NULL AS hit")
 	}
-	query := "WITH aliases(alias) AS (VALUES " + strings.Join(aliases, ",") +
-		") SELECT a.alias,COALESCE((SELECT MAX(hit) FROM (" + strings.Join(probes, " UNION ALL ") + ") probes),0) FROM aliases a"
-	return query, args
+	head := "WITH aliases(alias) AS (VALUES " + strings.Join(aliases, ",") + ")"
+	best := "(SELECT MAX(hit) FROM (" + strings.Join(probes, " UNION ALL ") + ") probes)"
+	if dialect == store.SQLite && slices.ContainsFunc(names, func(name string) bool { return !store.IsASCII(name) }) {
+		// SQLite stores built-in LOWER keys so the write triggers can run on
+		// stock connections. Use the existing vocabulary to resolve Unicode
+		// aliases to those same stored keys.
+		head += ", spellings(name,alias) AS (SELECT alias,alias FROM aliases UNION " +
+			"SELECT a.alias,LOWER(n.studio) FROM aliases a CROSS JOIN catalog_studio_names n " +
+			"WHERE a.alias GLOB '" + store.SQLiteNonASCIIGlob + "' AND n.studio_fold=a.alias UNION " +
+			"SELECT a.alias,LOWER(n.studio) FROM aliases a CROSS JOIN catalog_studio_names n " +
+			"WHERE a.alias GLOB '" + store.SQLiteNonASCIIGlob + "' AND n.studio_fold IS NULL AND n.studio GLOB '" +
+			store.SQLiteNonASCIIGlob + "' AND unicode_lower(n.studio)=a.alias)"
+		return head + " SELECT a.name,COALESCE(MAX(" + best + "),0) FROM spellings a GROUP BY a.name", args
+	}
+	return head + " SELECT a.alias,COALESCE(" + best + ",0) FROM aliases a", args
 }
 
 func (c *Catalog) networkPresenceRound(ctx context.Context, query string, args []any, found map[string]core.RatingKey) ([]string, error) {
@@ -108,16 +101,17 @@ func (c *Catalog) networkPresenceRound(ctx context.Context, query string, args [
 }
 
 type networkReadPlan struct {
-	scopes     []string
-	lo, hi     int
-	owned      bool
-	now        int64
-	where      string // nonempty when the indexed bucket alone cannot prove visibility
-	params     []any
-	seeks      []libraryfilter.NetworkFacetSeek
-	dialect    store.Dialect
-	browsable  bool
-	scoreIndex string
+	scopes          []string
+	lo, hi          int
+	owned           bool
+	now             int64
+	where           string // nonempty when the indexed bucket alone cannot prove visibility
+	params          []any
+	seeks           []libraryfilter.NetworkFacetSeek
+	dialect         store.Dialect
+	browsable       bool
+	indexedBy       func(string) string
+	recordingViewer int64
 }
 
 func networkScopes(f core.Filter) []string {
@@ -150,7 +144,7 @@ func networkScopes(f core.Filter) []string {
 func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64) (networkReadPlan, error) {
 	f := c.viewerPaging(ctx, normalizeConsoleFilter(filter))
 	f.CatalogCandidates = false
-	p := networkReadPlan{scopes: networkScopes(f), hi: math.MaxInt32, owned: ownedLibrarySource(f), now: now}
+	p := networkReadPlan{scopes: networkScopes(f), hi: math.MaxInt32, owned: ownedLibrarySource(f), now: now, dialect: store.DialectOf(c.db), recordingViewer: f.CatalogViewerID}
 	if f.MaxContentRating != "" {
 		p.lo, p.hi = 1, int(contentrating.EnforceLevelOf(f.MaxContentRating))
 	}
@@ -190,8 +184,11 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	if err != nil {
 		return p, err
 	}
-	p.dialect = store.DialectOf(c.db)
-	p.scoreIndex = c.indexedBy("catalog_titles_type_browse_rating_adult")
+	if clause, args := p.recordingPredicate("t.key"); clause != "" {
+		p.where += " AND " + clause
+		p.params = append(p.params, args...)
+	}
+	p.indexedBy = c.indexedBy
 	p.seeks, err = c.networkSeeks(f, p.dialect)
 	return p, err
 }
@@ -201,10 +198,17 @@ func (p networkReadPlan) dims(table, alias, name string) (string, []any) {
 	for _, scope := range p.scopes {
 		args = append(args, scope)
 	}
+	studio := table + ".studio=" + alias
 	if alias == "?" {
-		args = append(args, name)
+		if p.dialect == store.SQLite && !store.IsASCII(name) {
+			fold, values := store.FoldShadowEqSQL(p.dialect, "n.studio", "n.studio_fold", name)
+			studio = table + ".studio IN (SELECT LOWER(n.studio) FROM catalog_studio_names n WHERE " + fold + ")"
+			args = append(args, values...)
+		} else {
+			args = append(args, name)
+		}
 	}
-	q := table + ".scope IN (" + placeholders(len(p.scopes)) + ") AND " + table + ".studio=" + alias +
+	q := table + ".scope IN (" + placeholders(len(p.scopes)) + ") AND " + studio +
 		" AND " + table + ".rating_rank BETWEEN ? AND ?"
 	return q, append(args, p.lo, p.hi)
 }
@@ -239,9 +243,9 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []bool)
 			}
 			if p.dialect == store.SQLite {
 				if seek.Year {
-					from += " INDEXED BY network_index_facets_year"
+					from += p.indexedBy("network_index_facets_year")
 				} else {
-					from += " INDEXED BY network_index_facets_rating"
+					from += p.indexedBy("network_index_facets_rating")
 				}
 			}
 		}
@@ -272,7 +276,7 @@ func (p networkReadPlan) policyDriver(seek libraryfilter.NetworkFacetSeek) (stri
 		pred, args := store.FoldShadowInSQL(p.dialect, "k.keyword", "k.keyword_fold", seek.Keywords)
 		hint := ""
 		if p.dialect == store.SQLite && !slices.ContainsFunc(seek.Keywords, func(value string) bool { return !store.IsASCII(value) }) {
-			hint = " INDEXED BY catalog_keywords_console_lower"
+			hint = p.indexedBy("catalog_keywords_console_lower")
 		}
 		return "(SELECT k.key FROM catalog_keywords k" + hint + " WHERE " + pred + tail + ") d", args
 	}
@@ -283,7 +287,7 @@ func (p networkReadPlan) policyDriver(seek libraryfilter.NetworkFacetSeek) (stri
 		if p.browsable {
 			browsable = "r.browsable=1"
 		}
-		return "(SELECT r.key FROM catalog_titles r" + p.scoreIndex + " WHERE r.type='show' AND r.adult=0 AND " +
+		return "(SELECT r.key FROM catalog_titles r" + p.indexedBy("catalog_titles_type_browse_rating_adult") + " WHERE r.type='show' AND r.adult=0 AND " +
 			browsable + " AND (" + seek.Score + ")" + tail + ") d", seek.ScoreArgs
 	}
 	return "", nil
@@ -392,7 +396,11 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 				marks = append(marks, fold)
 				seek.Args = append(seek.Args, genre)
 			}
-			seek.Where += " AND f.genre IN (" + strings.Join(marks, ",") + ")"
+			genreColumn := "f.genre"
+			if dialect == store.SQLite && slices.ContainsFunc(genres, func(genre string) bool { return !store.IsASCII(genre) }) {
+				genreColumn = "unicode_lower(f.genre)"
+			}
+			seek.Where += " AND " + genreColumn + " IN (" + strings.Join(marks, ",") + ")"
 			seek.Genre = true
 		}
 		if f.YearFrom > 0 {
@@ -416,15 +424,28 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 	return seeks, nil
 }
 
+func (p networkReadPlan) recordingPredicate(key string) (string, []any) {
+	if p.recordingViewer == 0 {
+		return "", nil
+	}
+	return "NOT EXISTS (SELECT 1 FROM state_recording_hidden h WHERE h.user_id=? AND h.item_key=" + key + ")", []any{p.recordingViewer}
+}
+
 func (p networkReadPlan) bucketWitness(alias, name string) (string, []any) {
-	dims, args := p.dims("b", alias, "")
+	dims, args := p.dims("b", alias, name)
 	dims += " AND b.titles>0"
 	witness := "(SELECT m.key FROM network_index_members m WHERE " + networkBucketMatch
+	var witnessArgs []any
 	if p.browsable {
 		witness += " AND m.released_ts<=?"
 		dims += " AND b.eligible=1"
-		args = append(append([]any{p.now}, args...), p.now)
+		witnessArgs = append(witnessArgs, p.now)
 	}
+	if clause, values := p.recordingPredicate("m.key"); clause != "" {
+		witness += " AND " + clause
+		witnessArgs = append(witnessArgs, values...)
+	}
+	args = append(append(slices.Clone(witnessArgs), args...), witnessArgs...)
 	witness += " ORDER BY m.released_ts,m.key LIMIT 1)"
 	return "SELECT " + witness + " FROM network_index_counts b WHERE " + dims +
 		" AND " + witness + " IS NOT NULL LIMIT 1", args
@@ -447,7 +468,7 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 			dims+" AND t.key=m.key AND ("+p.where+") ORDER BY t.popularity DESC,t.released_ts DESC,t.key LIMIT ?", append(append(args, p.params...), limit))
 	}
 	dims, args := p.dims("b", "?", name)
-	query := "SELECT b.scope,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"
+	query := "SELECT b.scope,b.studio,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"
 	if !p.owned {
 		query += " AND b.eligible=1"
 	}
@@ -456,13 +477,13 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 		return nil, err
 	}
 	type bucket struct {
-		scope          string
+		scope, studio  string
 		eligible, rank int
 	}
 	var existing []bucket
 	for buckets.Next() {
 		var b bucket
-		if err := buckets.Scan(&b.scope, &b.eligible, &b.rank); err != nil {
+		if err := buckets.Scan(&b.scope, &b.studio, &b.eligible, &b.rank); err != nil {
 			buckets.Close()
 			return nil, err
 		}
@@ -476,10 +497,14 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 	seen := map[core.RatingKey]bool{}
 	for _, b := range existing {
 		q := "SELECT m.key,m.popularity,m.released_ts FROM network_index_members m WHERE m.scope=? AND m.studio=? AND m.eligible=? AND m.rating_rank=?"
-		params := []any{b.scope, name, b.eligible, b.rank}
+		params := []any{b.scope, b.studio, b.eligible, b.rank}
 		if !p.owned {
 			q += " AND m.released_ts<=?"
 			params = append(params, p.now)
+		}
+		if clause, values := p.recordingPredicate("m.key"); clause != "" {
+			q += " AND " + clause
+			params = append(params, values...)
 		}
 		group, err := c.networkTitles(ctx, q+order, append(params, limit))
 		if err != nil {

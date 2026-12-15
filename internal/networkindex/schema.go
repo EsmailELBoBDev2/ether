@@ -57,7 +57,7 @@ func init() {
 	deleteKey := func(key string) string { return "DELETE FROM network_index_members WHERE key=" + key + ";" }
 	refresh := func(fold, key string) string { return deleteKey(key) + projection + memberRows(fold, key) + ";" }
 	var sqlite strings.Builder
-	sqlite.WriteString(schema + projection + memberRows("unicode_lower", "") + ";")
+	sqlite.WriteString(schema + projection + memberRows("LOWER", "") + ";")
 	sqlite.WriteString("INSERT INTO network_index_counts SELECT scope,studio,eligible,rating_rank,COUNT(*) FROM network_index_members GROUP BY scope,studio,eligible,rating_rank;")
 	sqlite.WriteString("CREATE TRIGGER network_count_insert AFTER INSERT ON network_index_members BEGIN " + countChange("NEW", "1") + " END;")
 	sqlite.WriteString("CREATE TRIGGER network_count_delete AFTER DELETE ON network_index_members BEGIN " + countChange("OLD", "-1") + cleanCount + " END;")
@@ -67,14 +67,14 @@ func init() {
 		{"catalog_titles", titleColumns}, {"catalog_studios", "key,studio"}, {"network_index_links", "key,scope"},
 	} {
 		prefix := "CREATE TRIGGER a_network_" + t.table
-		sqlite.WriteString(prefix + "_insert AFTER INSERT ON " + t.table + " BEGIN " + refresh("unicode_lower", "NEW.key") + " END;")
-		sqlite.WriteString(prefix + "_delete AFTER DELETE ON " + t.table + " BEGIN " + refresh("unicode_lower", "OLD.key") + " END;")
+		sqlite.WriteString(prefix + "_insert AFTER INSERT ON " + t.table + " BEGIN " + refresh("LOWER", "NEW.key") + " END;")
+		sqlite.WriteString(prefix + "_delete AFTER DELETE ON " + t.table + " BEGIN " + refresh("LOWER", "OLD.key") + " END;")
 		var changes []string
 		for _, col := range strings.Split(t.cols, ",") {
 			changes = append(changes, "OLD."+col+" IS NOT NEW."+col)
 		}
 		sqlite.WriteString(prefix + "_update AFTER UPDATE OF " + t.cols + " ON " + t.table +
-			" WHEN " + strings.Join(changes, " OR ") + " BEGIN " + deleteKey("OLD.key") + refresh("unicode_lower", "NEW.key") + " END;")
+			" WHEN " + strings.Join(changes, " OR ") + " BEGIN " + deleteKey("OLD.key") + refresh("LOWER", "NEW.key") + " END;")
 	}
 	store.Register(component, 1, sqlite.String())
 
@@ -121,7 +121,7 @@ func init() {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM network_index_members"); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, projection+compactMemberRows("unicode_lower", "", ""))
+			_, err := tx.ExecContext(ctx, projection+compactMemberRows("LOWER", "", ""))
 			return err
 		}, nil
 	}, "network_index_members", "network_index_counts")

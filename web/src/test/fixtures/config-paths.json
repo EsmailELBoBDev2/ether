@@ -186,6 +186,7 @@
   "outbound.username",
   "personalize",
   "personalize.clockFormat",
+  "personalize.homeNetworkCollections",
   "personalize.microReasons",
   "personalize.postPlay",
   "personalize.postPlayPrebuffer",

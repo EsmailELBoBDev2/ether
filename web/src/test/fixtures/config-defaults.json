@@ -508,6 +508,18 @@
       "enabled": false
     },
     "personalize": {
+      "homeNetworkCollections": [
+        "HBO Max",
+        "Netflix",
+        "Disney+",
+        "Hulu",
+        "Prime Video",
+        "Apple TV+",
+        "Paramount+",
+        "Peacock",
+        "Starz",
+        "AMC+"
+      ],
       "postPlay": true,
       "postPlayPrebuffer": true,
       "microReasons": true,

@@ -272,7 +272,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			networks := collections.WithHomeNetworkCollections(func() []string {
 				return a.cfg.Read().Personalize.EffectiveHomeNetworkCollections()
 			}, func(ctx context.Context, u *core.User) ([]core.Filter, error) {
-				base, fits, err := experience.CollectionCardFilter(u, exclusions(ctx, u, core.TypeShow), core.TypeShow)
+				base, fits, err := experience.CollectionCardFilter(u, libraryPageExclusions(ctx, a, nil, "", u, core.TypeShow, false), core.TypeShow)
 				if err != nil || !fits {
 					return nil, err
 				}
@@ -290,11 +290,6 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 					filters = append(filters, libraryScopeFilter(lib, base))
 				}
 				return filters, nil
-			}, func(key string, load func() (map[string]core.RatingKey, error)) (map[string]core.RatingKey, error) {
-				if a.personalize == nil {
-					return load()
-				}
-				return a.personalize.MemoNetworkPresence(key, load)
 			})
 			opts := append(a.collectionOptions(cfg), cardFilter, networks, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error

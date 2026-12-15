@@ -102,7 +102,6 @@ type Service struct {
 	librarySections     func(context.Context) map[int]core.MediaType
 	homeNetworkNames    func() []string
 	homeNetworkFilters  func(context.Context, *core.User) ([]core.Filter, error)
-	homeNetworkMemo     core.HomeNetworkMemo
 	cardFilter          func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error)
 	kinds               *KindRegistry
 	rowPlugins          func(context.Context) (map[string]EtherRowPlugin, error)

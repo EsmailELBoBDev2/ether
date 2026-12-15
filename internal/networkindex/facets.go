@@ -39,22 +39,27 @@ func facetGenreRemoved(fold string) string {
 		" AND NOT EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=OLD.key AND " + fold + "(g.genre)=" + fold + "(OLD.genre));"
 }
 
+func sqliteFacetTriggers() string {
+	const fold = "LOWER"
+	addSQLite := facetGenreAdded(fold)
+	delSQLite := facetGenreRemoved(fold)
+	const updateYear = "UPDATE network_index_facets SET year=NEW.year WHERE key=NEW.key;"
+	return "CREATE TRIGGER network_facet_member_add AFTER INSERT ON network_index_members BEGIN " +
+		facetMembers("(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.rating_rank AS rating_rank) m", "LOWER") + " END;" +
+		"CREATE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members BEGIN " +
+		"DELETE FROM network_index_facets WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio; END;" +
+		"CREATE TRIGGER a_network_facet_genre_add AFTER INSERT ON catalog_genres BEGIN " + addSQLite + " END;" +
+		"CREATE TRIGGER a_network_facet_genre_remove AFTER DELETE ON catalog_genres BEGIN " + delSQLite + " END;" +
+		"CREATE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
+		"WHEN OLD.key IS NOT NEW.key OR OLD.genre IS NOT NEW.genre BEGIN " + delSQLite + addSQLite + " END;" +
+		"CREATE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles " +
+		"WHEN NEW.type='show' AND OLD.year IS NOT NEW.year BEGIN " + updateYear + " END;"
+}
+
 func init() {
 	const component = "network_index"
-	addSQLite := facetGenreAdded("unicode_lower")
-	delSQLite := facetGenreRemoved("unicode_lower")
 	const updateYear = "UPDATE network_index_facets SET year=NEW.year WHERE key=NEW.key;"
-	store.Register(component, 3, facetSchema+facetMembers("network_index_members m", "unicode_lower")+
-		"CREATE TRIGGER network_facet_member_add AFTER INSERT ON network_index_members BEGIN "+
-		facetMembers("(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.rating_rank AS rating_rank) m", "unicode_lower")+" END;"+
-		"CREATE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members BEGIN "+
-		"DELETE FROM network_index_facets WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio; END;"+
-		"CREATE TRIGGER a_network_facet_genre_add AFTER INSERT ON catalog_genres BEGIN "+addSQLite+" END;"+
-		"CREATE TRIGGER a_network_facet_genre_remove AFTER DELETE ON catalog_genres BEGIN "+delSQLite+" END;"+
-		"CREATE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres "+
-		"WHEN OLD.key IS NOT NEW.key OR OLD.genre IS NOT NEW.genre BEGIN "+delSQLite+addSQLite+" END;"+
-		"CREATE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles "+
-		"WHEN NEW.type='show' AND OLD.year IS NOT NEW.year BEGIN "+updateYear+" END;")
+	store.Register(component, 3, facetSchema+facetMembers("network_index_members m", "LOWER")+sqliteFacetTriggers())
 	store.RegisterDialect(component, 3, store.Postgres,
 		"LOCK TABLE catalog_titles,catalog_genres,network_index_members IN SHARE ROW EXCLUSIVE MODE;"+
 			facetSchema+facetMembers("network_index_members m", "LOWER")+
@@ -91,7 +96,7 @@ func init() {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM network_index_facets"); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, facetMembers("network_index_members m", "unicode_lower"))
+			_, err := tx.ExecContext(ctx, facetMembers("network_index_members m", "LOWER"))
 			return err
 		}, nil
 	}, "network_index_facets")

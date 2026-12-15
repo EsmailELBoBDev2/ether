@@ -1,6 +1,7 @@
 package libraryfilter
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -81,7 +82,11 @@ func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) 
 			for i, name := range c.values {
 				args[i] = name
 			}
-			return NetworkFacetSeek{Where: "f.genre IN (" + store.Placeholders(len(args)) + ")", Args: args, Genre: true}, true
+			column := "f.genre"
+			if dialect == store.SQLite && slices.ContainsFunc(c.values, func(value string) bool { return !store.IsASCII(value) }) {
+				column = "unicode_lower(f.genre)"
+			}
+			return NetworkFacetSeek{Where: column + " IN (" + store.Placeholders(len(args)) + ")", Args: args, Genre: true}, true
 		}
 	case "keyword":
 		if c.op == "is" || c.op == "in" {

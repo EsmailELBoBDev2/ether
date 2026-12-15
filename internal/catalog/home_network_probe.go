@@ -91,9 +91,9 @@ func (p networkReadPlan) scopedCandidates(alias, name string, seek libraryfilter
 		}
 		if p.dialect == store.SQLite {
 			if seek.Year {
-				from += " INDEXED BY network_index_facets_year"
+				from += p.indexedBy("network_index_facets_year")
 			} else {
-				from += " INDEXED BY network_index_facets_rating"
+				from += p.indexedBy("network_index_facets_rating")
 			}
 		}
 		return "SELECT f.key FROM " + from + " WHERE " + dims + " AND (" + seek.Where + ")", append(params, seek.Args...)

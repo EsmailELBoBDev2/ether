@@ -55,9 +55,39 @@ func TestHomeNetworkFacetVisibilityAndRanking(t *testing.T) {
 		}
 	}
 	filter.ExcludeKeys = append(filter.ExcludeKeys, core.ShowKey(1), core.ShowKey(2))
-	proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "harbor tv extra"}, nil)
+	proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "harbor tv extra"})
 	if err != nil || proofs["harbor tv"] != 0 || proofs["harbor tv extra"] != core.ShowKey(4) {
 		t.Fatalf("batch presence = %v, err = %v", proofs, err)
+	}
+}
+
+func TestHomeNetworkUnicodeAliasFindsStoredSpellings(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, studio := range []string{"Étoile TV", "étoile TV"} {
+		key := core.ShowKey(int64(i + 1))
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,rating)
+			VALUES(?,'show','Fixture','Fixture',1,1,100,8)`, key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_studios(key,studio) VALUES(?,?)", key, studio); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, score := range []float64{0, 6} {
+		filter := core.Filter{Type: core.TypeShow, LocalOnly: true, MinRating: score}
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"étoile tv", "harbor tv"})
+		if err != nil || len(proofs) != 1 || proofs["étoile tv"] == 0 {
+			t.Fatalf("minimum score %v: proofs=%v err=%v", score, proofs, err)
+		}
+		items, err := c.HomeNetworkFacet(ctx, filter, "Étoile TV", 10)
+		if err != nil || len(items) != 2 {
+			t.Fatalf("minimum score %v: rail=%v err=%v", score, items, err)
+		}
 	}
 }
 
@@ -101,7 +131,7 @@ func TestHomeNetworkPresenceFindsNarrowLibraryOutsideFacetWindow(t *testing.T) {
 		{Type: core.TypeShow, LocalOnly: true, CatalogueSources: []string{"narrow"}},
 	} {
 		want := core.ShowKey(largeFacet + 1)
-		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"}, nil)
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"})
 		if err != nil || len(proofs) != 1 || proofs["harbor tv"] != want {
 			t.Fatalf("scoped proofs = %v, want harbor tv=%s, err=%v", proofs, want, err)
 		}
@@ -139,7 +169,7 @@ func TestHomeNetworkIndexedRulesFindLateMatchesAfterRatingChange(t *testing.T) {
 	}
 	check := func(filter core.Filter, want core.RatingKey) {
 		t.Helper()
-		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv"}, nil)
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv"})
 		if err != nil || proofs["harbor tv"] != want {
 			t.Fatalf("proof=%v, want %s, err=%v", proofs, want, err)
 		}
@@ -219,7 +249,7 @@ func TestHomeNetworkKeywordAndScoreSeekOnlyAcceptVisibleNetworkMembers(t *testin
 	check := func(want core.RatingKey) {
 		t.Helper()
 		for _, filter := range filters {
-			proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"}, nil)
+			proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"})
 			if err != nil || proofs["harbor tv"] != want || proofs["summit channel"] != summit {
 				t.Fatalf("network proofs=%v, want Harbor=%s and Summit=%s, err=%v", proofs, want, summit, err)
 			}
@@ -289,13 +319,13 @@ func TestHomeNetworkDenseRulesProbeTheSmallerVisibleSet(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		query, args := networkPresenceQuery([]networkReadPlan{p}, names, networkProbeBatch)
+		query, args := networkPresenceQuery([]networkReadPlan{p}, names, networkProbeBatch, store.DialectOf(db))
 		found := map[string]core.RatingKey{}
 		pending, err := c.networkPresenceRound(ctx, query, args, found)
 		if err != nil || !slices.Equal(pending, []string{"family harbor"}) || found["other channel"] == 0 || len(found) != 1 {
 			t.Fatalf("%s round found=%v pending=%v err=%v", rule.Field, found, pending, err)
 		}
-		all, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, names, nil)
+		all, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, names)
 		if err != nil || len(all) != 1 || all["other channel"] == 0 {
 			t.Fatalf("%s proof=%v err=%v", rule.Field, all, err)
 		}

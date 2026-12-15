@@ -18,6 +18,12 @@ import (
 // rows per statement and batch facet/credit maintenance instead of upsertOne's
 // per-title side work. The background enrichment path still uses small chunks.
 func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
+	return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+		return c.tryWriteLocalPage(ctx, items, warmSnapshots)
+	})
+}
+
+func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

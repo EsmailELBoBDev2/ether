@@ -1198,6 +1198,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 	}
 	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+		fresh = fresh[:0]
+		clear(visible)
+		clear(outcomes)
+		clear(added)
+		clear(changed)
 		stored, err := storedKeys(ctx, tx, titles, visible)
 		if err != nil {
 			return err

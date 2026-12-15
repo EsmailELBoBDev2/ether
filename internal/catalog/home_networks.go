@@ -13,7 +13,9 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
@@ -78,14 +80,14 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 }
 
 type networkReadPlan struct {
-	scopes     []string
-	lo, hi     int
-	owned      bool
-	now        int64
-	where      string // nonempty when the indexed bucket alone cannot prove visibility
-	params     []any
-	ruleWindow bool
-	ruleIndex  string
+	scopes  []string
+	lo, hi  int
+	owned   bool
+	now     int64
+	where   string // nonempty when the indexed bucket alone cannot prove visibility
+	params  []any
+	seeks   []libraryfilter.NetworkFacetSeek
+	dialect store.Dialect
 }
 
 func networkScopes(f core.Filter) []string {
@@ -141,10 +143,6 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	clearGateFields(&rest)
 	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false)
 	passive := policy == nil || policy.Passive()
-	p.ruleWindow = len(f.ExtraRules) > 0 || (f.ExtraFallback != "" && f.ExtraFallback != "show")
-	if p.ruleWindow {
-		p.ruleIndex = c.indexedBy("network_index_policy")
-	}
 	gate, _ := c.showGateSQL("t", f, now)
 	pinned := false
 	if c.playbackPins.Load() != nil {
@@ -158,6 +156,11 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	}
 	var err error
 	p.where, p.params, err = c.browseWhereForCandidates(f, false, browseAllTiers, c.config(), now, false, true)
+	if err != nil {
+		return p, err
+	}
+	p.dialect = store.DialectOf(c.db)
+	p.seeks, err = c.networkSeeks(f, p.dialect)
 	return p, err
 }
 
@@ -176,19 +179,125 @@ func (p networkReadPlan) dims(table, alias, name string) (string, []any) {
 
 const networkBucketMatch = "m.scope=b.scope AND m.studio=b.studio AND m.eligible=b.eligible AND m.rating_rank=b.rating_rank"
 
-// Rule libraries can evaluate arbitrary metadata predicates. Check them
-// against a fixed, ordered index window and fail closed when no title in
-// that window proves visibility. Use the same window when opening the card.
-const networkRuleWindow = 256
-
+// policyMembers intersects the network and its safe indexed rule selectors
+// first. The calling query still evaluates the full SQL visibility predicate.
 func (p networkReadPlan) policyMembers(alias, name string) (string, string, []any) {
-	dims, args := p.dims("m", alias, name)
-	if !p.ruleWindow {
+	if p.seeks == nil {
+		dims, args := p.dims("m", alias, name)
 		return "network_index_members m", dims, args
 	}
-	query := "(SELECT m.key,m.popularity,m.released_ts FROM network_index_members m" + p.ruleIndex + " WHERE " + dims +
-		" ORDER BY m.scope,m.studio,m.rating_rank,m.eligible,m.released_ts,m.key LIMIT ?) m"
-	return query, "1=1", append(args, networkRuleWindow)
+	if len(p.seeks) == 0 {
+		return "network_index_members m", "1=0", nil
+	}
+	var queries []string
+	var args []any
+	for _, seek := range p.seeks {
+		dims, params := p.dims("f", alias, name)
+		args = append(args, params...)
+		args = append(args, seek.Args...)
+		if !seek.Genre {
+			dims += " AND f.genre=''"
+		}
+		from := "network_index_facets f"
+		if p.dialect == store.SQLite {
+			if seek.Year {
+				from += " INDEXED BY network_index_facets_year"
+			} else {
+				from += " INDEXED BY network_index_facets_rating"
+			}
+		}
+		queries = append(queries, "SELECT f.key FROM "+from+" WHERE "+dims+" AND ("+seek.Where+")")
+	}
+	return "(" + strings.Join(queries, " UNION ALL ") + ") m", "1=1", args
+}
+
+func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryfilter.NetworkFacetSeek, error) {
+	var seeks []libraryfilter.NetworkFacetSeek
+	for _, group := range []struct {
+		rules    []core.LibraryExclusion
+		fallback string
+	}{{f.ExtraRules, f.ExtraFallback}, {f.TabRules, f.TabFallback}} {
+		if group.fallback != "hide" {
+			continue
+		}
+		policy, err := c.compileLibraryRulesModeForViewer(group.rules, group.fallback, false, f.CatalogViewerID)
+		if err != nil {
+			return nil, err
+		}
+		covered := libraryBrowsePolicy(f, policy).ForDialect(dialect).NetworkFacetSeeks()
+		switch {
+		case covered == nil || len(covered) > 64:
+			continue
+		case len(covered) == 0:
+			return covered, nil
+		case seeks == nil:
+			seeks = covered
+		default:
+			// Conditions from the two policies are conjunctive. Keep the
+			// leading restrictive policy when both have positive genres,
+			// since the two genre terms can match different facet rows.
+			if len(seeks)*len(covered) <= 64 {
+				var combined []libraryfilter.NetworkFacetSeek
+				for _, a := range seeks {
+					for _, b := range covered {
+						if a.Genre && b.Genre {
+							combined = append(combined, a)
+							continue
+						}
+						combined = append(combined, libraryfilter.NetworkFacetSeek{
+							Where: "(" + a.Where + ") AND (" + b.Where + ")",
+							Args:  append(slices.Clone(a.Args), b.Args...), Genre: a.Genre || b.Genre, Year: a.Year || b.Year,
+						})
+					}
+				}
+				seeks = combined
+			}
+		}
+	}
+	genres := f.Genres
+	if f.Kids {
+		genres = []string{"Kids"}
+	}
+	if seeks == nil {
+		if len(genres) == 0 && f.YearFrom <= 0 && f.YearTo <= 0 && len(f.Years) == 0 {
+			return nil, nil
+		}
+		seeks = []libraryfilter.NetworkFacetSeek{{Where: "1=1"}}
+	}
+	for i := range seeks {
+		seek := &seeks[i]
+		if !seek.Genre && len(genres) > 0 {
+			fold := "LOWER(?)"
+			if dialect == store.SQLite {
+				fold = "unicode_lower(?)"
+			}
+			marks := make([]string, 0, len(genres))
+			for _, genre := range genres {
+				marks = append(marks, fold)
+				seek.Args = append(seek.Args, genre)
+			}
+			seek.Where += " AND f.genre IN (" + strings.Join(marks, ",") + ")"
+			seek.Genre = true
+		}
+		if f.YearFrom > 0 {
+			seek.Where += " AND f.year>=?"
+			seek.Args = append(seek.Args, f.YearFrom)
+			seek.Year = true
+		}
+		if f.YearTo > 0 {
+			seek.Where += " AND f.year BETWEEN 1 AND ?"
+			seek.Args = append(seek.Args, f.YearTo)
+			seek.Year = true
+		}
+		if len(f.Years) > 0 {
+			seek.Where += " AND f.year IN (" + placeholders(len(f.Years)) + ")"
+			for _, year := range f.Years {
+				seek.Args = append(seek.Args, year)
+			}
+			seek.Year = true
+		}
+	}
+	return seeks, nil
 }
 
 func (p networkReadPlan) presence(alias string) (string, []any) {
@@ -219,8 +328,8 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
 	if p.where != "" {
 		from, dims, args := p.policyMembers("?", name)
-		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM "+from+" CROSS JOIN catalog_titles t WHERE "+
-			dims+" AND t.key=m.key AND ("+p.where+")"+order, append(append(args, p.params...), limit))
+		return c.networkTitles(ctx, "SELECT DISTINCT t.key,t.popularity,t.released_ts FROM "+from+" CROSS JOIN catalog_titles t WHERE "+
+			dims+" AND t.key=m.key AND ("+p.where+") ORDER BY t.popularity DESC,t.released_ts DESC,t.key LIMIT ?", append(append(args, p.params...), limit))
 	}
 	dims, args := p.dims("b", "?", name)
 	query := "SELECT b.scope,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"

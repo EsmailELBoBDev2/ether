@@ -145,24 +145,39 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 				}
 			}
 
-			type folder struct {
-				Locations []string
-			}
 			folders := call("GET", "/Library/MediaFolders", token, "", http.StatusOK)
-			var media struct{ Items []folder }
+			var media struct {
+				Items []struct {
+					ID        string
+					Locations json.RawMessage
+				}
+			}
 			if err := json.Unmarshal(folders.Body.Bytes(), &media); err != nil {
 				t.Fatal(err)
 			}
 			virtual := call("GET", "/Library/VirtualFolders", token, "", http.StatusOK)
-			var virtualFolders []folder
+			var virtualFolders []struct {
+				ItemID    string
+				Locations []string
+			}
 			if err := json.Unmarshal(virtual.Body.Bytes(), &virtualFolders); err != nil {
 				t.Fatal(err)
 			}
-			for _, result := range [][]folder{media.Items, virtualFolders} {
-				if len(result) != 3 || !slices.Equal(result[0].Locations, []string{"/tv"}) ||
-					!slices.Equal(result[1].Locations, []string{"/movies"}) ||
-					result[2].Locations == nil || len(result[2].Locations) != 0 {
-					t.Fatalf("unexpected locations: %#v", result)
+			if len(media.Items) != 3 || len(virtualFolders) != 3 {
+				t.Fatalf("expected three media folders and three virtual folders, got %d and %d", len(media.Items), len(virtualFolders))
+			}
+			byID := make(map[string][]string, len(virtualFolders))
+			for _, folder := range virtualFolders {
+				byID[folder.ItemID] = folder.Locations
+			}
+			for idx, want := range [][]string{{"/tv"}, {"/movies"}, {}} {
+				item := media.Items[idx]
+				if item.Locations != nil {
+					t.Fatalf("MediaFolders item %q has unexpected Locations: %s", item.ID, item.Locations)
+				}
+				got := byID[item.ID]
+				if item.ID == "" || got == nil || !slices.Equal(got, want) {
+					t.Fatalf("VirtualFolders locations for MediaFolders item %q: got %v, want %v", item.ID, got, want)
 				}
 			}
 			if protocol == "jellyfin" {

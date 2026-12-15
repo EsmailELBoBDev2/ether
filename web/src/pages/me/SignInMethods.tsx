@@ -10,7 +10,8 @@ import {
   Input,
   SettingsSection,
 } from "@braedonsaunders/appkit-ui";
-import { KeyRound, MonitorSmartphone } from "lucide-react";
+import { ChevronRight, KeyRound, MonitorSmartphone } from "lucide-react";
+import { Drawer } from "../../components/Drawer";
 import { LoadingRows } from "../../components/feedback";
 import { PasswordInput } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -50,6 +51,46 @@ function lastUsedLabel(value: string | number): string {
   return t("Last used {when}", { when: formatDateTime(date) });
 }
 
+function SectionBlock({
+  grouped,
+  title,
+  description,
+  footer,
+  children,
+}: {
+  grouped: boolean;
+  title?: string;
+  description?: string;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  if (!grouped) {
+    return (
+      <SettingsSection title={title} description={description} footer={footer}>
+        {children}
+      </SettingsSection>
+    );
+  }
+  return (
+    <section>
+      {title || description ? (
+        <div className="px-5 pt-4 pb-2">
+          {title ? (
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">
+              {title}
+            </h3>
+          ) : null}
+          {description ? <p className="mt-0.5 text-sm text-fg-muted">{description}</p> : null}
+        </div>
+      ) : null}
+      <div className="divide-y divide-border">{children}</div>
+      {footer ? (
+        <div className="flex items-center justify-end gap-2 px-5 py-3">{footer}</div>
+      ) : null}
+    </section>
+  );
+}
+
 export default function SignInMethods({
   base,
   token,
@@ -73,6 +114,7 @@ export default function SignInMethods({
 }) {
   const [methods, setMethods] = useState<Method[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [username, setUsername] = useState("");
   const [hasPassword, setHasPassword] = useState(false);
@@ -160,6 +202,7 @@ export default function SignInMethods({
     setError("");
     try {
       await call("/devices/revoke", { hash });
+      setSelectedDevice(null);
       await load();
     } catch {
       setError(t("The request could not be completed. Try again."));
@@ -223,19 +266,25 @@ export default function SignInMethods({
       (owner && methods.findIndex((other) => other.provider === "invite") === index),
   );
   const plexLinked = methods.some((m) => m.provider === "plex");
+  const selectedDeviceLastUsed = selectedDevice ? lastUsedLabel(selectedDevice.lastUsed) : "";
   return (
-    <div className={grouped ? "space-y-3 p-3" : "space-y-6"}>
-      {error ? (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+    <div className={grouped ? "divide-y divide-border" : "space-y-6"}>
+      {error && !selectedDevice ? (
+        <div className={grouped ? "px-5 py-3" : undefined}>
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        </div>
       ) : null}
       {message ? (
-        <Alert role="status">
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
+        <div className={grouped ? "px-5 py-3" : undefined}>
+          <Alert role="status">
+            <AlertDescription>{message}</AlertDescription>
+          </Alert>
+        </div>
       ) : null}
-      <SettingsSection
+      <SectionBlock
+        grouped={grouped}
         title={grouped ? undefined : t("Sign-in methods")}
         description={
           grouped
@@ -290,11 +339,12 @@ export default function SignInMethods({
             <EmptyState icon={<KeyRound />} title={t("No sign-in method yet")} />
           </div>
         )}
-      </SettingsSection>
+      </SectionBlock>
       {quickConnect}
       {!owner ? (
         <form onSubmit={update}>
-          <SettingsSection
+          <SectionBlock
+            grouped={grouped}
             title={t("Password")}
             description={
               grouped
@@ -365,11 +415,12 @@ export default function SignInMethods({
                 </p>
               ) : null}
             </SettingsRow>
-          </SettingsSection>
+          </SectionBlock>
         </form>
       ) : null}
       {showInvite ? (
-        <SettingsSection
+        <SectionBlock
+          grouped={grouped}
           title={t("Invite")}
           footer={
             <Button
@@ -389,10 +440,10 @@ export default function SignInMethods({
               {t("A new link is created when you ask for one. It is shown here once.")}
             </div>
           )}
-        </SettingsSection>
+        </SectionBlock>
       ) : null}
       {beforeDevices}
-      <SettingsSection title={t("Devices")}>
+      <SectionBlock grouped={grouped} title={t("Devices")}>
         {!loaded ? (
           <div className="px-5 py-4">
             <LoadingRows rows={2} />
@@ -405,22 +456,21 @@ export default function SignInMethods({
               .filter(Boolean)
               .join(" · ");
             return (
-              <SettingsRow
+              <button
                 key={device.hash}
-                title={name}
-                description={detail || undefined}
-                control={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void revoke(device.hash)}
-                  >
-                    {t("Revoke")}
-                  </Button>
-                }
-              />
+                type="button"
+                className="flex w-full min-w-0 items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                onClick={() => {
+                  setError("");
+                  setSelectedDevice(device);
+                }}
+              >
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block text-sm font-medium text-fg">{name}</span>
+                  {detail ? <span className="block text-sm text-fg-muted">{detail}</span> : null}
+                </span>
+                <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+              </button>
             );
           })
         ) : (
@@ -429,7 +479,78 @@ export default function SignInMethods({
             {t("No devices.")}
           </p>
         )}
-      </SettingsSection>
+      </SectionBlock>
+      <Drawer
+        open={Boolean(selectedDevice)}
+        onClose={() => {
+          if (!busy) setSelectedDevice(null);
+        }}
+        title={selectedDevice ? deviceName(selectedDevice) : ""}
+        size="md"
+        footer={
+          selectedDevice ? (
+            <>
+              <Button
+                variant="outline"
+                type="button"
+                disabled={busy}
+                onClick={() => setSelectedDevice(null)}
+              >
+                {t("Cancel")}
+              </Button>
+              <Button
+                variant="destructive"
+                type="button"
+                disabled={busy}
+                onClick={() => void revoke(selectedDevice.hash)}
+              >
+                {t("Revoke")}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {selectedDevice ? (
+          <div className="space-y-4">
+            <dl className="space-y-2 text-sm">
+              {selectedDevice.surface ? (
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-fg-muted">{t("App")}</dt>
+                  <dd className="font-medium text-fg">{selectedDevice.surface}</dd>
+                </div>
+              ) : null}
+              {selectedDevice.product &&
+              selectedDevice.product !== deviceName(selectedDevice) &&
+              selectedDevice.product !== selectedDevice.surface ? (
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-fg-muted">{t("Device")}</dt>
+                  <dd className="font-medium text-fg">{selectedDevice.product}</dd>
+                </div>
+              ) : null}
+              {selectedDevice.version ? (
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-fg-muted">{t("Version")}</dt>
+                  <dd className="font-medium text-fg">{selectedDevice.version}</dd>
+                </div>
+              ) : null}
+              {selectedDeviceLastUsed ? (
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-fg-muted">{t("Last used")}</dt>
+                  <dd className="font-medium text-fg">{selectedDeviceLastUsed}</dd>
+                </div>
+              ) : null}
+            </dl>
+            <p className="text-sm text-fg-muted">
+              {t("Revoking this device signs it out. It will need to sign in again.")}
+            </p>
+            {error ? (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            ) : null}
+          </div>
+        ) : null}
+      </Drawer>
     </div>
   );
 }

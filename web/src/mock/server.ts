@@ -1202,6 +1202,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   const qualityMock = createQualityMock();
   const reportedPlays = new Set<string>();
+  const revokedPortalDevices = new Set<string>();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
   const profileEdits = new Map<number, { name: string; photo: string }>();
   const clearedProfileHistory = new Set<number>();
@@ -5585,8 +5586,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
         case "POST /login":
         case "POST /me/login":
           return json({ token: "mock-portal-viewer" });
-        case "GET /me/apps":
-          return json({ apps: ["plex", "jellyfin", "emby", "silo", "stremio"] });
         case "GET /me/identities":
           return json({
             identities: [
@@ -5604,8 +5603,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 client: "Living Room TV",
                 lastUsed: new Date(Date.now() - 86400000).toISOString(),
               },
-            ],
+            ].filter((d) => !revokedPortalDevices.has(d.hash)),
           });
+        case "POST /me/devices/revoke": {
+          const hash = (body as { hash?: string } | null)?.hash;
+          if (hash) revokedPortalDevices.add(hash);
+          return json({ ok: true });
+        }
         case "POST /me/trakt":
           return json({ configured: true, connected: true, username: "samrivera" });
         case "GET /me/season":

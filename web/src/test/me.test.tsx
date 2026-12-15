@@ -159,8 +159,9 @@ it("renders Connect apps and Sign-in methods for a Plex-signed-in viewer and cre
   expect(screen.getByRole("heading", { name: "Password" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Devices" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "TV & apps" }));
-  const buttons = await screen.findAllByRole("button", { name: "Create connection" });
-  fireEvent.click(buttons[0]!);
+  fireEvent.click(await screen.findByRole("button", { name: "Jellyfin" }));
+  const appDrawer = await screen.findByRole("dialog", { name: "Jellyfin" });
+  fireEvent.click(within(appDrawer).getByRole("button", { name: "Create connection" }));
   expect(await screen.findByDisplayValue("https://ether.example/jellyfin")).toBeInTheDocument();
   expect(screen.getByDisplayValue("alice")).toBeInTheDocument();
   expect(screen.getByDisplayValue("ethg_app_password_secret")).toBeInTheDocument();

@@ -1,5 +1,5 @@
 import { ViewerContactForm } from "../../components/ViewerContactForm";
-import { parseViewerContact } from "../../lib/contact";
+import { hasContact, parseViewerContact } from "../../lib/contact";
 import { useAsync } from "../../lib/hooks";
 import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
@@ -27,7 +27,12 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
 import { EtherLogo } from "../../components/brand";
-import { ContactOwnerHint, ServerOwnerCard, useOwnerContact } from "../../components/ContactLinks";
+import {
+  ContactLinks,
+  ContactOwnerHint,
+  ServerOwnerCard,
+  useOwnerContact,
+} from "../../components/ContactLinks";
 import { SettingsRow } from "../../components/SettingsRow";
 import type { Bootstrap } from "../../lib/types";
 import { useRouteDocumentTitle } from "../../lib/document-title";
@@ -597,10 +602,14 @@ export default function Me() {
                 {viewer.hasSeasons ? <SeasonalThemes token={token} /> : null}
               </>
             ) : (
-              <>
-                <ServerOwnerCard contact={ownerContact} />
-                <ReportProblem token={token} />
-              </>
+              <SettingsSection title={hasContact(ownerContact) ? t("Server owner") : t("Help")}>
+                {hasContact(ownerContact) ? (
+                  <div className="px-5 py-4">
+                    <ContactLinks contact={ownerContact} />
+                  </div>
+                ) : null}
+                <ReportProblem token={token} asRow />
+              </SettingsSection>
             )}
           </section>
         </div>

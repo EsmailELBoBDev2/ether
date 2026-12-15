@@ -609,7 +609,7 @@ func (i *instance) browseRoutes() error {
 			}
 			i.fillSeriesTitles(r, v, page)
 			i.prefetchParentArtwork(r, page)
-			i.primeTitleLibraries(r, v, page)
+			r = i.primeTitleLibraries(r, v, page)
 			for index, title := range page {
 				item := i.itemDTO(r, title, state[title.Key])
 				if p := paths[title.Key]; p != "" {
@@ -1216,7 +1216,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	if i.protocol == "jellyfin" {
 		i.prefetchSeriesFacts(r, v, titles)
 	}
-	i.primeTitleLibraries(r, v, titles)
+	r = i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
 	var rankedEditions map[frontend.RatingKey][]jellyfinEdition
 	if len(rankedRowRanks(r)) > 0 {
@@ -1837,7 +1837,7 @@ func (i *instance) ancestors(w http.ResponseWriter, r *http.Request) {
 	items := make([]any, 0, len(titles))
 	paths := i.virtualPaths(r, v, keys)
 	ratingFacts := i.pageRatingFacts(r, v, titles)
-	i.primeTitleLibraries(r, v, titles)
+	r = i.primeTitleLibraries(r, v, titles)
 	for _, t := range titles {
 		item := i.itemDTO(r, t, state[t.Key])
 		if p := paths[t.Key]; p != "" {

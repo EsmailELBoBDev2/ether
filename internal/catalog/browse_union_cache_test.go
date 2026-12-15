@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +72,22 @@ func TestTitleUnionRetriesIncompleteThirdWindow(t *testing.T) {
 	c.cacheMu.Unlock()
 	check(q, 8600, 50)
 
+	q.Offset = 0
+	check(q, 8600, 50)
+	q.Offset = titleUnionWindowSize
+	req, stats := store.WithQueryStats(ctx)
+	page, err := c.cachedTitleUnionPage(req, q, plan, filters, nil, stamp)
+	if err != nil || len(page.Items) != 50 || page.Items[0].Key != core.PluginKey(int64(8600-titleUnionWindowSize)) {
+		t.Fatalf("sequential window: %+v, %v", page, err)
+	}
+	var sought bool
+	for _, stmt := range stats.Statements() {
+		sought = sought || strings.Contains(stmt.SQL, " seek_source WHERE ")
+	}
+	if !sought {
+		t.Fatal("sequential window did not seek from the preceding key")
+	}
+
 	// Simulate an older count that outlived a short rank read. A direct
 	// recount distinguishes a real end-of-list from an incomplete window.
 	c.cacheMu.Lock()
@@ -78,4 +95,58 @@ func TestTitleUnionRetriesIncompleteThirdWindow(t *testing.T) {
 	c.cacheMu.Unlock()
 	q.Offset = 8700
 	check(q, 8600, 0)
+}
+
+func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	release := now.Add(3*time.Minute + 17*time.Second)
+	c, err := New(db, nil, config.Catalog{}, nil, WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	for _, ddl := range []string{
+		"CREATE TABLE IF NOT EXISTS state_watch_listing(user_id BIGINT PRIMARY KEY, committed BIGINT NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS watchlist_items_revision(user_id BIGINT PRIMARY KEY, generation BIGINT NOT NULL)",
+	} {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Future titles can already be in the mirror. Only their release gate
+	// changes during this test.
+	for n, at := range []time.Time{now.Add(-time.Hour), release} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,browsable,adult,release_known,released_ts)
+			VALUES(?,'movie',?,'Movie','movie',1,0,1,?)`, core.MovieKey(int64(n+1)), n+1, at.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int, cold bool) {
+		t.Helper()
+		req, stats := store.WithQueryStats(ctx)
+		page, err := c.BrowseCachedTitleUnion(req, core.BrowseQuery{Sort: core.SortTitle, Limit: 10}, []core.Filter{{Type: core.TypeMovie}})
+		if err != nil || page.Total != want || len(page.Items) != want {
+			t.Fatalf("at %s: total %d items %d, want %d, err %v", now, page.Total, len(page.Items), want, err)
+		}
+		for _, stmt := range stats.Statements() {
+			if strings.Contains(stmt.SQL, " AS title_union_total") {
+				if !cold {
+					t.Fatal("stable scope was recounted")
+				}
+				return
+			}
+		}
+		if cold {
+			t.Fatal("changed scope was served without recounting")
+		}
+	}
+	check(1, true)
+	now = release.Add(-time.Second)
+	check(1, false)
+	now = release
+	check(2, true)
+	now = release.Add(time.Minute)
+	check(2, false)
 }

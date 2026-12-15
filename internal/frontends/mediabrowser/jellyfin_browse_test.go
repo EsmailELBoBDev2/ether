@@ -1052,6 +1052,39 @@ func TestJellyfinShowParentIsTheVisibleLibrary(t *testing.T) {
 	}
 }
 
+func TestJellyfinMoviePageReadsLibraryViewsOnce(t *testing.T) {
+	parent, err := ids.GUID(ids.View, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{1, 500} {
+		titles := make([]frontend.Title, size)
+		for n := range titles {
+			titles[n] = frontend.Title{Key: core.MovieKey(int64(n + 1)), Type: core.TypeMovie, Title: "Film"}
+		}
+		reads := 0
+		exp := frontendtest.Experience{
+			ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+				reads++
+				return []frontend.View{{ID: "1", Name: "Movies", Type: core.TypeMovie}}, nil
+			},
+		}
+		i := &instance{protocol: "jellyfin", host: frontend.Host{Experience: exp}}
+		r := httptest.NewRequest(http.MethodGet, "/Items?ParentId="+parent, nil)
+		r = i.primeTitleLibraries(r, &frontend.Viewer{ID: 1}, titles)
+		for _, title := range titles {
+			item := map[string]any{}
+			i.attachTitleLibrary(r, &frontend.Viewer{ID: 1}, item, title)
+			if item["ParentId"] != parent {
+				t.Fatalf("title %d: ParentId = %v, want %s", title.Key, item["ParentId"], parent)
+			}
+		}
+		if reads != 1 {
+			t.Fatalf("%d titles triggered %d library view reads, want 1", size, reads)
+		}
+	}
+}
+
 func requireJellyfinSpec(t *testing.T, method, path string, w *httptest.ResponseRecorder) {
 	t.Helper()
 	doc := spectest.Document(t, "jellyfin")

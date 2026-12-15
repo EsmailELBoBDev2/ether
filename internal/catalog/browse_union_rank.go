@@ -122,7 +122,7 @@ func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int
 		return 0, nil
 	}
 	var total int
-	err := c.db.QueryRowContext(ctx, "SELECT "+strings.Join(parts, " + "), args...).Scan(&total)
+	err := c.db.QueryRowContext(ctx, "SELECT "+strings.Join(parts, " + ")+" AS title_union_total", args...).Scan(&total)
 	return total, err
 }
 

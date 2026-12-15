@@ -399,7 +399,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 			r = r.WithContext(batch.WithListedVersionPage(r.Context(), titles))
 		}
 	}
-	i.primeTitleLibraries(r, viewer, titles)
+	r = i.primeTitleLibraries(r, viewer, titles)
 	items := make([]any, 0, len(titles))
 	for _, title := range titles {
 		item := i.itemDTO(r, title, states[title.Key])

@@ -98,13 +98,15 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 	}
 	// Scope equality is only used for whole items. Their projected key and
 	// source facts are identical in every pick of that item.
-	if q.TitleFilter == nil {
+	if q.TitleFilter == nil || (q.TitleFilter.MinRuntime == 0 && q.TitleFilter.MaxRuntime == 0) {
 		scopeWhere, scopeArgs := where, cacheArgs
 		if q.CollectionID > 0 {
 			predicate, _ := collectionPredicate(q.CollectionID, q.LibraryID)
 			scopeWhere, scopeArgs = strings.TrimPrefix(where, predicate+" AND "), cacheArgs[2:]
-			scopeWhere = strings.NewReplacer(memberKeySQL(true), pluginRatingKeySQL("i.seq"), "r.rating_key", pluginRatingKeySQL("i.seq"), "r.rating_level", "i.rating_level").Replace(scopeWhere)
+			scopeWhere = strings.NewReplacer(memberKeySQL(true), pluginRatingKeySQL("i.seq"), "r.rating_key", pluginRatingKeySQL("i.seq"),
+				"r.rating_level", "i.rating_level", "r.sort_title", "i.sort_title").Replace(scopeWhere)
 		}
+		scopeWhere, scopeArgs = titleRankWholeItemLevels(q, scopeWhere, scopeArgs, policies)
 		encoded, err := json.Marshal(scopeArgs)
 		if err == nil {
 			rank.WholeItemScope = scopeWhere + "\n" + string(encoded)
@@ -165,6 +167,39 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		rank.PartsCountSQL = membershipSQL + " AND r.part_key>0"
 	}
 	return rank, nil
+}
+
+// A recursive collection can browse all levels while the source passes a
+// level explicitly. The projected type policy already restricts the same
+// rows when every one of its levels is in the explicit list.
+func titleRankWholeItemLevels(q BrowseQuery, where string, args []any, policies []TitleRankPolicy) (string, []any) {
+	levels := q.Levels
+	clause := ""
+	switch {
+	case len(levels) > 0:
+		clause = " AND i.level IN (" + store.Placeholders(len(levels)) + ")"
+	case q.Level != "":
+		levels = []string{q.Level}
+		clause = " AND i.level = ?"
+	default:
+		return where, args
+	}
+	for _, policy := range policies {
+		matched := true
+		for _, allowed := range policy.LevelTypes {
+			for _, level := range allowed {
+				matched = matched && level != "" && slices.Contains(levels, level)
+			}
+		}
+		const scope = "i.library_id = ?"
+		if matched && strings.HasPrefix(where, scope+clause) {
+			return scope + strings.TrimPrefix(where, scope+clause), append([]any{args[0]}, args[1+len(levels):]...)
+		}
+	}
+	if len(levels) == 1 && q.Level == "" {
+		return strings.Replace(where, clause, " AND i.level = ?", 1), args
+	}
+	return where, args
 }
 
 func pluginReleaseBoundary(from, where string, bind []any, policy TitleRankPolicy, query string, args []any) (string, []any) {

@@ -141,7 +141,7 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 		}
 		var counted, ranked bool
 		for _, stmt := range stats.Statements() {
-			counted = counted || strings.Contains(stmt.SQL, ") counted")
+			counted = counted || strings.Contains(stmt.SQL, " AS title_union_total")
 			ranked = ranked || strings.Contains(stmt.SQL, "ORDER BY sort_value")
 		}
 		if counted != expectCount || ranked != expectRank {
@@ -151,6 +151,7 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 	last := pluginKey(1599)
 	cached(0, 0, 1600, true, false)
 	cached(0, 2, 1600, false, true, native, last)
+	now = now.Add(2 * time.Minute)
 	cached(0, 2, 1600, false, false, native, last)
 	cached(0, 0, 1600, false, false)
 	cached(1598, 2, 1600, false, false, pluginKey(2), pluginKey(1))
@@ -328,6 +329,28 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'a'),(?,'b'),(?,'b')`,
 		found[refs[0]].Item.Key, found[refs[0]].Item.Key, found[refs[1]].Item.Key); err != nil {
 		t.Fatal(err)
+	}
+	policy := TitleRankPolicy{Decl: decl, LevelTypes: map[core.MediaType][]string{core.TypeMovie: {decl.Key}}}
+	rank, err := s.TitleBrowseRank(ctx, BrowseQuery{LibraryID: libraryID, Level: decl.Key}, core.SortTitle, nil, false, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picks, err := s.TitleBrowseRank(ctx, BrowseQuery{LibraryID: libraryID, CollectionID: collectionID, AnyLevel: true}, core.SortTitle, nil, false, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rank.WholeItemScope == "" || rank.WholeItemScope != picks.WholeItemScope {
+		t.Fatalf("equivalent recursive scopes: source %q, collection %q", rank.WholeItemScope, picks.WholeItemScope)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, rank.CountSQL, rank.CountArgs...).Scan(&count); err != nil || count != len(items) {
+		t.Fatalf("source tally: count %d, err %v", count, err)
+	}
+	page, err := c.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortTitle, Offset: 1, Limit: 2}, nil, picks, rank)
+	want := []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}
+	if err != nil || page.Total != len(items) || len(page.Items) != len(want) ||
+		page.Items[0].Key != want[0] || page.Items[1].Key != want[1] {
+		t.Fatalf("overlapping scopes returned %+v, err %v", page, err)
 	}
 	for _, tc := range []struct {
 		name   string

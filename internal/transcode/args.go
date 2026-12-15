@@ -573,10 +573,36 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	sub := matroskaSubtitle(s)
 	bitmap := sub != nil && IsImageSubtitle(sub.Codec)
+	mappedCanvasKnown := false
 	if bitmap && sub.Width > 0 && sub.Height > 0 {
 		// PGS packets may be minutes apart. The persisted canvas avoids
 		// scanning for a subtitle packet at every seek.
 		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), fmt.Sprintf("%dx%d", sub.Width, sub.Height))
+		mappedCanvasKnown = true
+	} else if bitmap && !s.LiveInput && !s.BigProbe && core.SubtitleCodecName(sub.Codec) == "pgs" {
+		// Blu-ray PGS subtitles use a 1920x1080 canvas; supplying it avoids a
+		// 50 MB probe stall when a fast container probe had no PGS packet yet.
+		// Failed starts still retry with BigProbe.
+		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), "1920x1080")
+		mappedCanvasKnown = true
+	}
+	if !s.LiveInput && !s.BigProbe {
+		// Unmapped bitmap subtitle tracks (e.g. 10-30 PGS tracks on a 4K REMUX)
+		// often lack header dimensions and carry no packets near the start,
+		// forcing avformat_find_stream_info to scan the entire probesize.
+		for _, st := range s.Info.Streams {
+			if st.Type != "subtitle" || st.External || st.Index < 0 || !IsImageSubtitle(st.Codec) {
+				continue
+			}
+			if (v != nil && st.Index == v.Index) || (sub != nil && st.Index == sub.Index) {
+				continue
+			}
+			canvas := bitmapSubtitleFallbackCanvas(st.Codec)
+			if st.Width > 0 && st.Height > 0 {
+				canvas = fmt.Sprintf("%dx%d", st.Width, st.Height)
+			}
+			args = append(args, fmt.Sprintf("-canvas_size:%d", st.Index), canvas)
+		}
 	}
 	var liveProbeKbps int
 	if s.LiveInput && s.Info.Container == "mpegts" && v != nil && (d.VideoCopy || v.MalformedHEVC) {
@@ -585,7 +611,7 @@ func buildCodecArgs(s runSpec) []string {
 			liveProbeKbps = max(liveProbeKbps, 40_000)
 		}
 	}
-	if s.BigProbe || (bitmap && (sub.Width <= 0 || sub.Height <= 0)) {
+	if s.BigProbe || (bitmap && !mappedCanvasKnown) {
 		args = append(args, "-probesize", "50000000", "-analyzeduration", "10000000")
 	} else if s.RelayCutEncode && s.Decision.Container == ContainerFMP4 {
 		// The init already describes both mapped tracks. FPS sampling can
@@ -619,6 +645,11 @@ func buildCodecArgs(s runSpec) []string {
 		// Keep normal analysis for copies too; otherwise a successful remux
 		// can publish unknown pixel formats and broken DTS without a retry.
 		args = append(args, "-probesize", "5000000", "-analyzeduration", "2000000")
+		if !s.LiveInput && !s.BigProbe && v != nil && v.FrameRate > 0 {
+			// Container headers already declare the VOD frame rate; skip
+			// probing 20 extra video frames to estimate r_frame_rate.
+			args = append(args, "-fpsprobesize", "0")
+		}
 	}
 	if !transcodeVideo && !s.LiveInput {
 		args = append(args, "-fflags", "+genpts")
@@ -1661,6 +1692,15 @@ func androidSilenceCodecArgs(s runSpec) []string {
 
 func (s runSpec) hasStagedSubtitle(sub *core.StreamInfo) bool {
 	return s.SubtitleDir != "" && sub.ExternalURL == stagedSubtitlePath(s.SubtitleDir, sub.Index)
+}
+
+func bitmapSubtitleFallbackCanvas(codec string) string {
+	switch core.SubtitleCodecName(codec) {
+	case "vobsub":
+		return "720x480"
+	default:
+		return "1920x1080"
+	}
 }
 
 // matroskaSubtitle is the selected track Plex tvOS reads from

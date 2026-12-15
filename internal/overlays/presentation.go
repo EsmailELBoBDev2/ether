@@ -21,17 +21,22 @@ type LayerReport struct {
 	Overflow []string `json:"overflow,omitempty"`
 }
 type Presentation struct {
-	Labels           []string      `json:"labels"`
-	Layers           []LayerReport `json:"layers"`
-	EpisodeBadgesOff bool          `json:"episodeBadgesOff,omitempty"`
+	Labels           []string       `json:"labels"`
+	Layers           []LayerReport  `json:"layers"`
+	EpisodeBadgesOff bool           `json:"episodeBadgesOff,omitempty"`
+	Elements         PosterElements `json:"elements,omitempty"`
 }
 
 func (s *Service) Inspect(ctx context.Context, u *core.User, t *core.Title) (Presentation, error) {
-	cfg, err := s.Settings(ctx)
+	return s.InspectWithLang(ctx, u, t, "")
+}
+
+func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Title, lang string) (Presentation, error) {
+	cfg, err := s.resolvedSettings(ctx)
 	if err != nil {
 		return Presentation{}, err
 	}
-	return s.presentation(ctx, u, t, cfg), nil
+	return s.presentation(ctx, u, t, cfg, lang), nil
 }
 
 const maxPosterLabels = 6
@@ -40,9 +45,9 @@ func episodeBadgesOff(t *core.Title, cfg Settings) bool {
 	return t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes()
 }
 
-func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title, cfg Settings) Presentation {
+func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string) Presentation {
 	if episodeBadgesOff(t, cfg) {
-		return posterPlan(t, cfg, time.Time{}, Facts{}, nil, nil, nil)
+		return posterPlan(t, cfg, time.Time{}, Facts{}, nil, nil, nil, lang)
 	}
 	var f Facts
 	if cfg.Enabled && (cfg.Status || cfg.Quality) {
@@ -61,12 +66,13 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	if cfg.Enabled && len(sets) > 0 {
 		pluginLabels = s.pluginBadgeLabelsForTitle(ctx, t, cfg, sets)
 	}
-	return posterPlan(t, cfg, s.o.Now(), f, scores, sets, pluginLabels)
+	return posterPlan(t, cfg, s.o.Now(), f, scores, sets, pluginLabels, lang)
 }
 
-func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string) Presentation {
+func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string) Presentation {
 	out := Presentation{Labels: []string{}, Layers: []LayerReport{}, EpisodeBadgesOff: episodeBadgesOff(t, cfg)}
 	enabled := cfg.Enabled && !out.EpisodeBadgesOff
+	studio := cfg.UsesStudioCompositor()
 	add := func(key string, on bool, labels []string, ready, missing string) {
 		l := LayerReport{Key: key, State: "off", Labels: []string{}, Reason: "Layer switched off"}
 		switch {
@@ -102,23 +108,42 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		out.Layers = append(out.Layers, l)
 	}
 	var status []string
+	var studioStatus []string
 	if enabled && cfg.Status {
 		switch {
 		case f.NewSeason:
-			status = append(status, "NEW SEASON")
+			if studio {
+				status = append(status, "New Season")
+			} else {
+				status = append(status, "NEW SEASON")
+			}
+			studioStatus = append(studioStatus, "New Season")
 		case f.NewEpisode:
-			status = append(status, "NEW EPISODE")
+			if studio {
+				status = append(status, "New Episode")
+			} else {
+				status = append(status, "NEW EPISODE")
+			}
+			studioStatus = append(studioStatus, "New Episode")
 		case (t.Type == core.TypeMovie || t.Type == core.TypeShow) && !t.Released.IsZero() && !t.Released.After(now) && now.Sub(t.Released) < 30*24*time.Hour:
-			status = append(status, "NEW RELEASE")
+			if studio {
+				status = append(status, "New Release")
+			} else {
+				status = append(status, "NEW RELEASE")
+			}
+			studioStatus = append(studioStatus, "New Release")
 		}
 		// Returning Series is a broad lifecycle status, not evidence of a recent
 		// release. Never turn it into a time-sensitive badge.
 		if !f.LastChance.IsZero() && f.LastChance.After(now) {
-			status = append(status, "LEAVING ROW "+f.LastChance.Format("02 Jan"))
+			leaving := formatLeavingDate(f.LastChance, lang)
+			status = append(status, leaving)
+			studioStatus = append(studioStatus, leaving)
 		}
 	}
 	add("status", cfg.Status, status, "Recent releases, unwatched episodes or a scheduled row expiry", "No recent release or unwatched new episode")
 	var quality []string
+	var qualityTokens []string
 	if enabled && cfg.Quality {
 		var q []string
 		if f.Width > 0 || f.Height > 0 {
@@ -137,24 +162,51 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			q = append(q, "ATMOS")
 		}
 		if len(q) > 0 {
-			quality = append(quality, "PLAYED "+strings.Join(q, " · "))
+			qualityTokens = q
+			if studio {
+				quality = append(quality, strings.Join(q, " · "))
+			} else {
+				quality = append(quality, "PLAYED "+strings.Join(q, " · "))
+			}
 		}
 	}
 	add("quality", cfg.Quality, quality, "Verified from this viewer's playback within 30 days; the next release may differ", "No verified playback yet; release-name guesses are excluded")
 	var ratingLabels []string
+	var studioRatings []string
+	var numericScore float64
 	ratingsReason := "Source-labelled catalogue or cached provider scores"
 	if enabled && cfg.Ratings {
-		ratingLabels, ratingsReason = formatRatings(scores, cfg)
+		if studio {
+			ratingLabels, ratingsReason = formatStudioRatings(scores, cfg)
+			studioRatings = ratingLabels
+		} else {
+			ratingLabels, ratingsReason = formatRatings(scores, cfg)
+			studioRatings, _ = formatStudioRatings(scores, cfg)
+		}
+		if len(scores) > 0 {
+			var sum float64
+			for _, b := range scores {
+				if b.Scale > 0 {
+					sum += (b.Value / b.Scale) * 10
+				}
+			}
+			numericScore = sum / float64(len(scores))
+		}
 	}
 	add("ratings", cfg.Ratings, ratingLabels, ratingsReason, "No rated votes yet; optional rating providers can add more sources")
 	var details []string
+	var detailBase []string
 	if enabled && cfg.Details {
 		var parts []string
 		if t.Year > 0 {
-			parts = append(parts, fmt.Sprint(t.Year))
+			y := fmt.Sprint(t.Year)
+			parts = append(parts, y)
+			detailBase = append(detailBase, y)
 		}
 		if t.Runtime > 0 {
-			parts = append(parts, fmt.Sprintf("%dm", int(t.Runtime/time.Minute)))
+			rt := fmt.Sprintf("%dm", int(t.Runtime/time.Minute))
+			parts = append(parts, rt)
+			detailBase = append(detailBase, rt)
 		}
 		if t.ContentRating != "" {
 			parts = append(parts, t.ContentRating)
@@ -164,6 +216,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 	}
 	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
+	var allPluginLabels []string
 	for _, ps := range pluginSets {
 		layerKey := ps.LayerKey
 		if layerKey == "" {
@@ -184,6 +237,21 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 		missingReason := fmt.Sprintf("No %s badges pushed for this title by %s", setLabel, pluginName)
 		add(layerKey, on, pluginLabels[layerKey], readyReason, missingReason)
+		if enabled && on && len(pluginLabels[layerKey]) > 0 {
+			allPluginLabels = append(allPluginLabels, pluginLabels[layerKey]...)
+		}
+	}
+	if enabled {
+		out.Elements = PosterElements{
+			StatusLabels:  studioStatus,
+			QualityTokens: qualityTokens,
+			RatingLabels:  studioRatings,
+			DetailParts:   detailBase,
+			PluginLabels:  allPluginLabels,
+			NumericScore:  numericScore,
+			ContentRating: t.ContentRating,
+			Year:          t.Year,
+		}
 	}
 	return out
 }
@@ -209,6 +277,27 @@ func formatRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
 			label += fmt.Sprintf("/%.0f", b.Scale)
 		}
 		scores = append(scores, label)
+	}
+	return scores, "Source-labelled catalogue or cached provider scores"
+}
+
+func formatStudioRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
+	if cfg.RatingStyle == "combined" {
+		if len(selected) == 0 {
+			return nil, "Combined score from selected rating sources"
+		}
+		var sum float64
+		parts := make([]string, 0, len(selected))
+		for _, b := range selected {
+			sum += (b.Value / b.Scale) * 10
+			parts = append(parts, formatStudioRatingBadge(b, true))
+		}
+		combined := fmt.Sprintf("%.1f", sum/float64(len(selected)))
+		return []string{combined}, fmt.Sprintf("Combined %s from %s", combined, strings.Join(parts, ", "))
+	}
+	scores := make([]string, 0, len(selected))
+	for _, b := range selected {
+		scores = append(scores, formatStudioRatingBadge(b, cfg.HideDenominator))
 	}
 	return scores, "Source-labelled catalogue or cached provider scores"
 }

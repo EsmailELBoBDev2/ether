@@ -11,6 +11,11 @@ async function choose(label: string, option: string | RegExp) {
   fireEvent.click(await screen.findByRole("option", { name: option }, WAIT));
 }
 
+function selectDeck(name: string) {
+  const deck = screen.getByRole("tablist", { name: "Studio sections" });
+  fireEvent.click(within(deck).getByRole("tab", { name }));
+}
+
 const ARTWORK_TITLES = [
   {
     key: "1000000000000001",
@@ -25,7 +30,7 @@ const ARTWORK_TITLES = [
     poster: "/ether/api/image?path=/show.jpg&w=342",
   },
   {
-    key: "1000000000000003",
+    key: "2000000000000003",
     title: "Another Movie",
     type: "movie",
     poster: "/ether/api/image?path=/other.jpg&w=342",
@@ -123,25 +128,27 @@ describe("Metadata episode orders", () => {
   });
 });
 
-describe("Metadata artwork studio", () => {
+describe("Metadata poster studio", () => {
   beforeEach(() => resetRegistryCache());
 
-  it("previews a draft without saving, compares originals, discards and persists the complete design", async () => {
+  it("previews a preset without saving, compares originals, discards and persists the complete design", async () => {
     const { fake } = renderAppWith("/metadata", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
-    const style = await screen.findByRole("button", { name: "Badge finish" }, WAIT);
-    fireEvent.click(screen.getByRole("button", { name: /Spotlight/ }));
-    expect(style).toHaveTextContent("Solid");
-    expect(screen.getByRole("button", { name: "Placement" })).toHaveTextContent("Top");
+    const spotlight = await screen.findByRole("button", { name: /Spotlight Solid/ }, WAIT);
+    fireEvent.click(spotlight);
     expect(calls(fake, "PUT", "/discovery/overlays/settings")).toHaveLength(0);
     await waitFor(() => {
       const img = screen.getByRole("img", { name: "Catalogue Movie Your design" });
       const settings = JSON.parse(
         new URL(img.getAttribute("src")!, "http://localhost").searchParams.get("settings")!,
       );
-      expect(settings).toMatchObject({ style: "solid", position: "top", accent: "#a7c4b5" });
+      expect(settings).toMatchObject({ style: "solid", size: "large", ratingLayout: "pills" });
     });
+
+    selectDeck("Ratings");
+    expect(screen.getByRole("button", { name: "Badge finish" })).toHaveTextContent("Solid");
+
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
     const original = await screen.findByRole("img", {
       name: "Catalogue Movie Original",
@@ -151,8 +158,12 @@ describe("Metadata artwork studio", () => {
         new URL(original.getAttribute("src")!, "http://localhost").searchParams.get("settings")!,
       ),
     ).toMatchObject({ enabled: false });
+
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    await waitFor(() => expect(style).toHaveTextContent("Glass"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Badge finish" })).toHaveTextContent("Glass"),
+    );
+
     await choose("Badge size", "Large");
     fireEvent.click(screen.getByRole("button", { name: "Lavender" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -169,19 +180,26 @@ describe("Metadata artwork studio", () => {
     );
   });
 
-  it("places section tabs in the header bar and picks preview languages by name", async () => {
+  it("places section tabs in the header bar, renders real KPIs, and picks preview languages by name", async () => {
     renderAppWith("/metadata/artwork", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
-    const langButton = await screen.findByRole("button", { name: "Preview language" }, WAIT);
+    await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
     const controls = screen.getByRole("complementary", { name: "Metadata controls" });
     expect(within(controls).queryByRole("tablist", { name: "Metadata sections" })).toBeNull();
     const tabs = screen.getByRole("tablist", { name: "Metadata sections" });
-    expect(within(tabs).getByRole("tab", { name: "Artwork" })).toHaveAttribute(
+    expect(within(tabs).getByRole("tab", { name: "Posters" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
+    const status = screen.getByRole("region", { name: "Metadata status" });
+    expect(within(status).getByText("Poster source")).toBeInTheDocument();
+    expect(within(status).getByText("Rendered cache")).toBeInTheDocument();
+    expect(within(status).getByText("Cache hit rate")).toBeInTheDocument();
+    expect(within(status).getByText("Active style rules")).toBeInTheDocument();
 
+    selectDeck("Artwork");
+    const langButton = screen.getByRole("button", { name: "Preview language" });
     expect(langButton).toHaveTextContent("English");
     await choose("Preview language", "French");
     expect(langButton).toHaveTextContent("French");
@@ -193,8 +211,8 @@ describe("Metadata artwork studio", () => {
     });
   });
 
-  it("loads real catalogue posters, refreshes to a different title and uses real art across library and compare views", async () => {
-    const { fake } = renderAppWith("/metadata/artwork", (_method, path) =>
+  it("loads real catalogue posters, refreshes to a different title and supports Shelf, Compare and 16:9 views", async () => {
+    const { fake } = renderAppWith("/metadata/posters", (_method, path) =>
       path === "/collections/preview"
         ? {
             items: [...ARTWORK_TITLES, { key: "missing", title: "No poster", type: "movie" }],
@@ -206,7 +224,8 @@ describe("Metadata artwork studio", () => {
     const initial = await within(canvas).findByRole("img", { name: /Your design/ }, WAIT);
     const initialURL = initial.getAttribute("src")!;
     expect(initialURL).toContain("/overlays/preview/");
-    fireEvent.click(screen.getByRole("button", { name: /Spotlight/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Spotlight Solid/ }));
     fireEvent.click(screen.getByRole("button", { name: "Try another artwork" }));
     await waitFor(() =>
       expect(
@@ -216,24 +235,28 @@ describe("Metadata artwork studio", () => {
           .split("?")[0],
       ).not.toBe(initialURL.split("?")[0]),
     );
-    expect(screen.getByRole("button", { name: "Badge finish" })).toHaveTextContent("Solid");
     expect(calls(fake, "PUT", "/discovery/overlays/settings")).toHaveLength(0);
     expect(calls(fake, "POST", "/collections/preview")).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Library" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Shelf" }));
     const images = within(canvas).getAllByRole("img");
     expect(images).toHaveLength(3);
     expect(new Set(images.map((img) => img.getAttribute("src")!.split("?")[0])).size).toBe(3);
     for (const img of images) expect(img.getAttribute("src")).toContain("/overlays/preview/");
+
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
     expect(within(canvas).getAllByRole("img")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "16:9" }));
+    const landscapeImg = within(canvas).getByRole("img", { name: /16:9 landscape card/ });
     expect(
-      screen.queryByText(/fictional|sample poster|illustrative scores/i),
-    ).not.toBeInTheDocument();
+      new URL(landscapeImg.getAttribute("src")!, "http://localhost").searchParams.get("aspect"),
+    ).toBe("landscape");
   });
 
   it("shows a truthful empty state, supports reloading and disables random refresh for one title", async () => {
     let items: typeof ARTWORK_TITLES = [];
-    renderAppWith("/metadata/artwork", (_method, path) =>
+    renderAppWith("/metadata/posters", (_method, path) =>
       path === "/collections/preview" ? { items, total: items.length } : undefined,
     );
     expect(await screen.findByText("No catalogue artwork yet", {}, WAIT)).toBeInTheDocument();
@@ -248,7 +271,7 @@ describe("Metadata artwork studio", () => {
 
   it("retries a catalogue failure without losing design edits", async () => {
     let failed = true;
-    renderAppWith("/metadata/artwork", (_method, path) => {
+    renderAppWith("/metadata/posters", (_method, path) => {
       if (path === "/collections/preview")
         return failed
           ? new Response("Catalogue unavailable", { status: 503 })
@@ -257,17 +280,18 @@ describe("Metadata artwork studio", () => {
     });
     const canvas = await screen.findByRole("main", { name: "Metadata preview" }, WAIT);
     const retry = await within(canvas).findByRole("button", { name: "Try again" }, WAIT);
-    fireEvent.click(screen.getByRole("button", { name: /Spotlight/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Spotlight Solid/ }));
     failed = false;
     fireEvent.click(retry);
     expect(
       await screen.findByRole("img", { name: "Catalogue Movie Your design" }),
     ).toBeInTheDocument();
+    selectDeck("Ratings");
     expect(screen.getByRole("button", { name: "Badge finish" })).toHaveTextContent("Solid");
   });
 
   it("explains unavailable badges and keeps preset detail choices in the draft", async () => {
-    const { fake } = renderAppWith("/metadata/artwork", (_method, path, _body, query) => {
+    const { fake } = renderAppWith("/metadata/posters", (_method, path, _body, query) => {
       if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]], total: 1 };
       if (path.startsWith("/discovery/overlays/explain/")) {
         const settings = JSON.parse(query.get("settings")!);
@@ -297,22 +321,32 @@ describe("Metadata artwork studio", () => {
       }
       return undefined;
     });
-    fireEvent.click(await screen.findByRole("button", { name: /Cinema/ }, { timeout: 4000 }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Frosted Bar \+ Notch/ }, { timeout: 4000 }),
+    );
+    selectDeck("Ratings");
     expect(await screen.findByText("TMDB 8.3/10")).toBeInTheDocument();
-    expect(await screen.findByText("No verified playback yet")).toBeInTheDocument();
     expect(await screen.findByText("2024 · 120m")).toBeInTheDocument();
     expect(screen.getByLabelText("Title details")).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: /Essential/ }));
+
+    selectDeck("Badges");
+    expect(await screen.findByText("No verified playback yet")).toBeInTheDocument();
+
+    selectDeck("Presets");
+    fireEvent.click(screen.getByRole("button", { name: /Original Art Minimal/ }));
+    selectDeck("Ratings");
     expect(screen.getByLabelText("Title details")).not.toBeChecked();
     await waitFor(() => expect(screen.queryByText("2024 · 120m")).not.toBeInTheDocument());
     expect(calls(fake, "PUT", "/discovery/overlays/settings")).toHaveLength(0);
   });
 
   it("shows Rating style only when Rating badges is on and saves One combined score", async () => {
-    const { fake } = renderAppWith("/metadata/artwork", (_method, path) =>
+    const { fake } = renderAppWith("/metadata/posters", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
-    const ratingStyle = await screen.findByRole("button", { name: "Rating style" }, WAIT);
+    await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
+    selectDeck("Ratings");
+    const ratingStyle = screen.getByRole("button", { name: "Rating style" });
     expect(ratingStyle).toHaveTextContent("Each source");
     expect(await screen.findByText("TMDB 8.6/10", {}, WAIT)).toBeInTheDocument();
 
@@ -346,17 +380,17 @@ describe("Metadata artwork studio", () => {
   });
 
   it("clears the previous viewer's badge evidence when the next viewer lookup fails", async () => {
-    renderAppWith("/metadata/artwork", (_method, path, _body, query) => {
+    renderAppWith("/metadata/posters", (_method, path, _body, query) => {
       if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]], total: 1 };
       if (path.startsWith("/discovery/overlays/explain/")) {
         if (query.get("userId") === "2") return new Response("Unavailable", { status: 503 });
         return {
-          labels: ["PLAYED 4K"],
+          labels: ["4K · DV"],
           layers: [
             {
               key: "quality",
               state: "ready",
-              labels: ["PLAYED 4K"],
+              labels: ["4K · DV"],
               reason: "Owner's verified playback",
             },
           ],
@@ -364,21 +398,24 @@ describe("Metadata artwork studio", () => {
       }
       return undefined;
     });
-    expect(await screen.findByText("PLAYED 4K", {}, WAIT)).toBeInTheDocument();
+    await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
+    expect(await screen.findByText("4K · DV", {}, WAIT)).toBeInTheDocument();
+    selectDeck("Artwork");
     await choose("Preview as", "Sam Rivera");
-    expect(screen.queryByText("PLAYED 4K")).not.toBeInTheDocument();
+    expect(screen.queryByText("4K · DV")).not.toBeInTheDocument();
     await screen.findByRole("button", { name: "Retry title data" });
-    expect(screen.queryByText("PLAYED 4K")).not.toBeInTheDocument();
+    expect(screen.queryByText("4K · DV")).not.toBeInTheDocument();
   });
 
   it("keeps an unsuccessful save editable and supports retry", async () => {
     let failed = true;
-    const { fake } = renderAppWith("/metadata/artwork", (method, path) => {
+    const { fake } = renderAppWith("/metadata/posters", (method, path) => {
       if (method === "PUT" && path === "/discovery/overlays/settings" && failed)
         return new Response("Storage unavailable", { status: 500 });
       return undefined;
     });
-    await screen.findByRole("button", { name: "Placement" }, WAIT);
+    await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
+    selectDeck("Ratings");
     await choose("Placement", "Top");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await screen.findByRole("alert");
@@ -393,13 +430,15 @@ describe("Metadata artwork studio", () => {
 
   it("hides From plugins when no plugin declares poster badges and toggles disabledBadgeSets when present", async () => {
     let badgeDescriptors: unknown[] = [];
-    const { unmount } = renderAppWith("/metadata/artwork", (_method, path, _body, query) => {
+    const { unmount } = renderAppWith("/metadata/posters", (_method, path, _body, query) => {
       if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]!], total: 1 };
       if (path === "/extend/registry" && query.get("kinds") === "posterBadge") {
         return { version: 1, descriptors: badgeDescriptors };
       }
       return undefined;
     });
+    await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
+    selectDeck("Badges");
     const layers = await screen.findByRole("region", { name: "Poster layers" }, WAIT);
     expect(within(layers).queryByRole("group", { name: "From plugins" })).toBeNull();
     expect(screen.queryByText("From plugins")).not.toBeInTheDocument();
@@ -433,13 +472,15 @@ describe("Metadata artwork studio", () => {
         },
       },
     ];
-    const { fake } = renderAppWith("/metadata/artwork", (_method, path, _body, query) => {
+    const { fake } = renderAppWith("/metadata/posters", (_method, path, _body, query) => {
       if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]!], total: 1 };
       if (path === "/extend/registry" && query.get("kinds") === "posterBadge") {
         return { version: 2, descriptors: badgeDescriptors };
       }
       return undefined;
     });
+    await screen.findByRole("tablist", { name: "Studio sections" }, WAIT);
+    selectDeck("Badges");
 
     const pluginGroup = await screen.findByRole("group", { name: "From plugins" }, WAIT);
     const dubSwitch = within(pluginGroup).getByRole("switch", {
@@ -473,8 +514,8 @@ describe("Metadata artwork studio", () => {
     );
   });
 
-  it("keeps the Plex metadata switch off the Artwork page", async () => {
-    renderAppWith("/metadata/artwork", () => undefined);
+  it("keeps the Plex metadata switch off the Posters page", async () => {
+    renderAppWith("/metadata/posters", () => undefined);
     await screen.findByLabelText("Ether posters", {}, WAIT);
     expect(screen.queryByLabelText("Use Plex's metadata for Plex apps")).toBeNull();
   });

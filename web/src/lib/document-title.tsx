@@ -192,12 +192,14 @@ function resolveBuiltinSubparts(
       const label = resolveTab(
         tab,
         {
-          artwork: () => t("Artwork"),
+          posters: () => t("Posters"),
+          artwork: () => t("Posters"),
           ratings: () => t("Ratings"),
           episodes: () => t("Episode order"),
-          "manual-titles": () => t("Manual titles"),
+          titles: () => t("Titles"),
+          "manual-titles": () => t("Titles"),
         },
-        "artwork",
+        "posters",
       );
       return label ? [label] : [];
     }

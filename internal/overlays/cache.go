@@ -28,18 +28,20 @@ const cacheHeaderSize = len(cacheEnvelope) + 2*sha256.Size
 // CacheStats is a point-in-time diagnostic snapshot. Counters last for this
 // Service's lifetime; disk sizes include the checksum envelope.
 type CacheStats struct {
-	MemoryHits      uint64 `json:"memoryHits"`
-	DiskHits        uint64 `json:"diskHits"`
-	Renders         uint64 `json:"renders"`
-	Coalesced       uint64 `json:"coalesced"`
-	MemoryEvictions uint64 `json:"memoryEvictions"`
-	DiskEvictions   uint64 `json:"diskEvictions"`
-	DiskErrors      uint64 `json:"diskErrors"`
-	MemoryBytes     int64  `json:"memoryBytes"`
-	DiskBytes       int64  `json:"diskBytes"`
-	MemoryEntries   int    `json:"memoryEntries"`
-	DiskEntries     int    `json:"diskEntries"`
-	InFlight        int    `json:"inFlight"`
+	MemoryHits       uint64 `json:"memoryHits"`
+	DiskHits         uint64 `json:"diskHits"`
+	Renders          uint64 `json:"renders"`
+	Coalesced        uint64 `json:"coalesced"`
+	MemoryEvictions  uint64 `json:"memoryEvictions"`
+	DiskEvictions    uint64 `json:"diskEvictions"`
+	DiskErrors       uint64 `json:"diskErrors"`
+	MemoryBytes      int64  `json:"memoryBytes"`
+	DiskBytes        int64  `json:"diskBytes"`
+	MemoryLimitBytes int64  `json:"memoryLimitBytes"`
+	DiskLimitBytes   int64  `json:"diskLimitBytes"`
+	MemoryEntries    int    `json:"memoryEntries"`
+	DiskEntries      int    `json:"diskEntries"`
+	InFlight         int    `json:"inFlight"`
 }
 
 type diskPoster struct {
@@ -184,8 +186,19 @@ func validTemporaryName(name string) bool {
 }
 
 func (s *Service) CacheStats() CacheStats { return s.generated.stats() }
+func (s *Service) ClearCache()            { s.generated.clear() }
 func (c *posterCache) stats() CacheStats {
-	v := CacheStats{MemoryHits: c.memoryHits.Load(), DiskHits: c.diskHits.Load(), Renders: c.renders.Load(), Coalesced: c.coalesced.Load(), MemoryEvictions: c.memoryEvictions.Load(), DiskEvictions: c.diskEvictions.Load(), DiskErrors: c.diskErrors.Load()}
+	v := CacheStats{
+		MemoryHits:       c.memoryHits.Load(),
+		DiskHits:         c.diskHits.Load(),
+		Renders:          c.renders.Load(),
+		Coalesced:        c.coalesced.Load(),
+		MemoryEvictions:  c.memoryEvictions.Load(),
+		DiskEvictions:    c.diskEvictions.Load(),
+		DiskErrors:       c.diskErrors.Load(),
+		MemoryLimitBytes: max(int64(0), c.memoryLimit),
+		DiskLimitBytes:   max(int64(0), c.diskLimit),
+	}
 	c.mu.Lock()
 	v.MemoryBytes, v.MemoryEntries, v.InFlight = c.memory.Cost(), c.memory.Len(), len(c.flights)
 	c.mu.Unlock()
@@ -193,6 +206,30 @@ func (c *posterCache) stats() CacheStats {
 	v.DiskBytes, v.DiskEntries = c.diskBytes, len(c.disk)
 	c.diskMu.Unlock()
 	return v
+}
+
+func (c *posterCache) clear() {
+	c.mu.Lock()
+	c.memory = lru.New(lru.Options[string, []byte]{
+		MaxCost: c.memoryLimit,
+		Cost:    func(_ string, data []byte) int64 { return int64(len(data)) },
+		OnEvict: func(string, []byte) { c.memoryEvictions.Add(1) },
+	})
+	c.mu.Unlock()
+	if c.dir == "" {
+		return
+	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	if root, err := c.openRoot(); err == nil {
+		defer root.Close()
+		for key := range c.disk {
+			_ = root.Remove(key + ".jpg")
+		}
+	}
+	c.disk = make(map[string]*list.Element)
+	c.diskLRU.Init()
+	c.diskBytes = 0
 }
 
 // get coalesces both disk reads and rendering. A canceled caller stops waiting
@@ -407,7 +444,7 @@ func decodeCachedPoster(raw []byte, key string) ([]byte, bool) {
 		return nil, false
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	return data, err == nil && cfg.Width == 500 && cfg.Height > 0 && cfg.Height <= 1500
+	return data, err == nil && cfg.Width > 0 && cfg.Width <= 4000 && cfg.Height > 0 && cfg.Height <= 4000
 }
 
 func (c *posterCache) writeDisk(key string, data []byte) {

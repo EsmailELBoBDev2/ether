@@ -131,8 +131,10 @@ POST /api/discovery/rss/sync
 GET /api/discovery/overlays/artwork/{key}
 PUT /api/discovery/overlays/artwork/{key}
 GET /api/discovery/overlays/badge-sets
+DELETE /api/discovery/overlays/cache
 GET /api/discovery/overlays/cache
 GET /api/discovery/overlays/explain/{key}
+GET /api/discovery/overlays/presets
 GET /api/discovery/overlays/preview/{key}
 GET /api/discovery/overlays/sample
 GET /api/discovery/overlays/settings

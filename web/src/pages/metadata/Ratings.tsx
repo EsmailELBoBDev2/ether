@@ -8,6 +8,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { RefreshCw, X } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { Artwork } from "../../components/Artwork";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { NumberInput, PasswordInput } from "../../components/fields";
@@ -131,7 +132,7 @@ export function RatingSources({
   const [savedRevision, setSavedRevision] = useState(0);
   const [error, setError] = useState<unknown>(null);
 
-  // The metadata page shares its workspace with Artwork and Episode order.
+  // The metadata page shares its workspace with Posters and Episode order.
   // A bare spinner here unmounts that chrome and the tab switch flickers.
   const hold = (node: ReactNode) =>
     accountOnIntegrations ? (
@@ -365,6 +366,8 @@ export function RatingSources({
     ["Metacritic", t("Yes"), t("Yes")],
     ["Letterboxd", "—", t("Yes")],
   ];
+  const persistedRatings = controlled ? saved : doc.data;
+  const ratingsConnected = Boolean(persistedRatings?.enabled);
 
   return (
     <>
@@ -373,6 +376,14 @@ export function RatingSources({
         aside={null}
         main={
           <div className="mx-auto w-full max-w-(--breakpoint-2xl) space-y-6 p-4 sm:p-6">
+            {accountOnIntegrations && !ratingsConnected ? (
+              <p className="text-sm text-fg-muted">
+                {t("External rating providers are off.")}{" "}
+                <Link to="/services" className="font-medium text-primary hover:underline">
+                  {t("Connect OMDb or MDBList in Integrations")}
+                </Link>
+              </p>
+            ) : null}
             <SettingsSection
               title={t("Rating sources")}
               description={t(
@@ -450,9 +461,9 @@ export function RatingSources({
               />
             </SettingsSection>
             <BadgePreview
-              enabled={Boolean((controlled ? saved : doc.data)?.enabled)}
+              enabled={ratingsConnected}
               dirty={dirty}
-              sourcesKey={JSON.stringify([savedRevision, controlled ? saved : doc.data])}
+              sourcesKey={JSON.stringify([savedRevision, persistedRatings])}
             />
             <Section title={t("Available scores")}>
               {compact ? (

@@ -161,21 +161,25 @@ const PAGES = localized<PageDef[]>(() => [
     title: t("Metadata"),
     sections: [
       {
+        key: "posters",
+        title: t("Posters"),
+        keywords: searchTerms(msg("posters artwork overlays backdrop presets clearlogo ribbons")),
+      },
+      {
         key: "ratings",
         title: t("Ratings"),
         keywords: searchTerms(msg("omdb mdblist imdb rotten badges")),
-      },
-      {
-        key: "artwork",
-        title: t("Artwork"),
-        keywords: searchTerms(msg("posters overlays backdrop")),
       },
       {
         key: "episodes",
         title: t("Episode order"),
         keywords: searchTerms(msg("dvd absolute aired ordering")),
       },
-      { key: "manual-titles", title: t("Manual titles") },
+      {
+        key: "titles",
+        title: t("Titles"),
+        keywords: searchTerms(msg("manual titles edited suggestions match")),
+      },
     ],
   },
   {

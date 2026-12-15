@@ -58,7 +58,7 @@ func normalizeSettings(v Settings) Settings {
 	} else {
 		v.DisabledBadgeSets = nil
 	}
-	return v
+	return normalizeStudioSettings(v)
 }
 
 func validateSettings(v Settings) error {
@@ -96,7 +96,7 @@ func validateSettings(v Settings) error {
 			return errors.New("disabled badge set key is too long")
 		}
 	}
-	return nil
+	return validateStudioSettings(v)
 }
 
 // Each render owns its font face: opentype faces contain mutable glyph buffers.
@@ -155,7 +155,13 @@ func (s *Service) paintBadges(dst *image.RGBA, labels []string, cfg Settings) er
 	}
 	var badges []badge
 	x, row := margin, 0
-	for _, label := range labels {
+	for _, label := range labels[:min(len(labels), 6)] {
+		label = strings.Map(func(r rune) rune {
+			if r < 32 {
+				return -1
+			}
+			return r
+		}, label)
 		runes := []rune(label)
 		for len(runes) > 0 && font.MeasureString(face, string(runes)).Ceil() > maxWidth-2*padding-markerWidth {
 			runes = runes[:len(runes)-1]
@@ -265,7 +271,13 @@ func (s *Service) SampleContext(ctx context.Context, cfg Settings) ([]byte, stri
 	fixture := core.Title{Type: core.TypeShow, Year: 2025, Runtime: 48 * time.Minute, ContentRating: "TV-14"}
 	facts := Facts{NewSeason: true, Width: 3840, Height: 2160, HDR: true}
 	scores := []ratings.Badge{{Source: "imdb", Value: 8.6, Scale: 10}}
-	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, nil, nil)
+	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, nil, nil, "en-US")
+	if cfg.UsesStudioCompositor() {
+		if !plan.Elements.hasVisualContent(cfg, false) && len(plan.Labels) == 0 {
+			return s.sampleData, "image/jpeg", nil
+		}
+		return s.compositeStudioSized(ctx, s.sampleData, plan.Elements, plan.Labels, nil, cfg, 500)
+	}
 	if len(plan.Labels) == 0 {
 		return s.sampleData, "image/jpeg", nil
 	}

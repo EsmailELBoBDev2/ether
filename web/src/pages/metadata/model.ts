@@ -1,5 +1,88 @@
 import { localized, t } from "../../i18n";
 
+export type ArtworkMode = "" | "original" | "textless";
+export type LogoSize = "" | "small" | "medium" | "large";
+export type VignetteMode = "" | "none" | "dark" | "tinted";
+export type RatingLayout =
+  | ""
+  | "pills"
+  | "frosted_bar"
+  | "score_bar"
+  | "minimalist"
+  | "clean"
+  | "off";
+export type RatingPalette = "" | "tiered" | "poster" | "accent";
+export type RibbonShape = "" | "pill" | "notch" | "sash" | "off";
+export type RibbonFinish = "" | "frosted" | "filled";
+export type QualityStyle =
+  | ""
+  | "pills"
+  | "bookmark"
+  | "edge_pill"
+  | "quality_age"
+  | "icon_row"
+  | "age_only"
+  | "off";
+
+export type StyleOverride = {
+  enabled?: boolean;
+  status?: boolean;
+  quality?: boolean;
+  ratings?: boolean;
+  details?: boolean;
+  episodeBadges?: boolean;
+  landscape?: boolean;
+  ageRating?: boolean;
+  style?: Overlays["style"];
+  position?: Overlays["position"];
+  size?: Overlays["size"];
+  accent?: string;
+  ratingStyle?: Overlays["ratingStyle"];
+  artworkMode?: ArtworkMode;
+  logoSize?: LogoSize;
+  vignette?: VignetteMode;
+  ratingLayout?: RatingLayout;
+  ratingPalette?: RatingPalette;
+  ribbonShape?: RibbonShape;
+  ribbonFinish?: RibbonFinish;
+  qualityStyle?: QualityStyle;
+  hideDenominator?: boolean;
+  hideDot?: boolean;
+};
+
+export type StyleRule = {
+  id: string;
+  name?: string;
+  library?: string;
+  client?: string;
+  preset?: string;
+  override?: StyleOverride;
+};
+
+export type StudioPreset = {
+  id: string;
+  name: string;
+  description: string;
+  override: StyleOverride;
+};
+
+export type OverlayCacheStats = {
+  memoryHits: number;
+  diskHits: number;
+  renders: number;
+  coalesced: number;
+  memoryEvictions: number;
+  diskEvictions: number;
+  diskErrors: number;
+  memoryBytes: number;
+  diskBytes: number;
+  memoryLimitBytes?: number;
+  diskLimitBytes?: number;
+  memoryEntries: number;
+  diskEntries: number;
+  inFlight: number;
+};
+
 export type Overlays = {
   enabled: boolean;
   episodeBadges: boolean;
@@ -17,7 +100,19 @@ export type Overlays = {
   hideDenominator: boolean;
   hideDot: boolean;
   disabledBadgeSets: string[];
+  artworkMode: ArtworkMode;
+  logoSize: LogoSize;
+  vignette: VignetteMode;
+  ratingLayout: RatingLayout;
+  ratingPalette: RatingPalette;
+  ribbonShape: RibbonShape;
+  ribbonFinish: RibbonFinish;
+  qualityStyle: QualityStyle;
+  landscape: boolean;
+  ageRating: boolean;
+  rules: StyleRule[];
 };
+
 export const normalizeOverlays = (s: Partial<Overlays>): Overlays => ({
   enabled: false,
   status: false,
@@ -28,76 +123,310 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => ({
   localize: false,
   hideDenominator: false,
   hideDot: false,
+  landscape: false,
   ...s,
   episodeBadges: s.episodeBadges ?? true,
+  ageRating: s.ageRating ?? true,
   ratingStyle: s.ratingStyle === "combined" ? "combined" : "sources",
   style: s.style || "glass",
   position: s.position || "bottom",
   accent: s.accent || "#d4a574",
   size: s.size || "medium",
   disabledBadgeSets: Array.isArray(s.disabledBadgeSets) ? [...s.disabledBadgeSets] : [],
+  artworkMode: s.artworkMode ?? "",
+  logoSize: s.logoSize ?? "",
+  vignette: s.vignette ?? "",
+  ratingLayout: s.ratingLayout ?? "",
+  ratingPalette: s.ratingPalette ?? "",
+  ribbonShape: s.ribbonShape ?? "",
+  ribbonFinish: s.ribbonFinish ?? "",
+  qualityStyle: s.qualityStyle ?? "",
+  rules: Array.isArray(s.rules)
+    ? s.rules.map((r) => ({
+        id: r.id || "",
+        name: r.name || "",
+        library: r.library || "",
+        client: r.client || "",
+        preset: r.preset || "",
+        override: r.override ? { ...r.override } : {},
+      }))
+    : [],
 });
-export const PRESETS: {
-  key: string;
-  name: string;
-  description: string;
-  settings: Partial<Overlays>;
-}[] = localized(() => [
+
+export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
   {
-    key: "cinema",
-    name: t("Cinema"),
-    description: t("Glass · scores & details"),
-    settings: {
+    id: "frosted_notch",
+    name: t("Frosted Bar + Notch"),
+    description: t("Clearlogo · frosted bar · top notch"),
+    override: {
       enabled: true,
+      status: true,
+      quality: true,
+      ratings: true,
+      details: true,
+      hideDenominator: true,
+      artworkMode: "textless",
+      logoSize: "medium",
+      vignette: "tinted",
+      ratingStyle: "combined",
+      ratingLayout: "frosted_bar",
+      ratingPalette: "tiered",
+      ribbonShape: "notch",
+      ribbonFinish: "frosted",
+      qualityStyle: "bookmark",
+    },
+  },
+  {
+    id: "tinted_sash",
+    name: t("Tinted Mini + Sash"),
+    description: t("Tinted scrim · mini score · sash"),
+    override: {
+      enabled: true,
+      status: true,
+      quality: true,
+      ratings: true,
+      details: true,
+      hideDenominator: true,
+      artworkMode: "textless",
+      logoSize: "medium",
+      vignette: "tinted",
+      ratingStyle: "combined",
+      ratingLayout: "minimalist",
+      ratingPalette: "tiered",
+      ribbonShape: "sash",
+      ribbonFinish: "filled",
+      qualityStyle: "edge_pill",
+    },
+  },
+  {
+    id: "scorebar_notch",
+    name: t("Score Bar + Notch"),
+    description: t("Tiered score bar · top notch"),
+    override: {
+      enabled: true,
+      status: true,
+      quality: true,
+      ratings: true,
+      details: true,
+      hideDenominator: true,
+      artworkMode: "textless",
+      logoSize: "medium",
+      vignette: "dark",
+      ratingStyle: "combined",
+      ratingLayout: "score_bar",
+      ratingPalette: "tiered",
+      ribbonShape: "notch",
+      ribbonFinish: "filled",
+      qualityStyle: "quality_age",
+    },
+  },
+  {
+    id: "clean_sash",
+    name: t("Clean Text + Sash"),
+    description: t("Crisp score · frosted sash · pill"),
+    override: {
+      enabled: true,
+      status: true,
+      quality: true,
+      ratings: true,
+      details: true,
+      hideDenominator: true,
+      artworkMode: "textless",
+      logoSize: "medium",
+      vignette: "dark",
+      ratingStyle: "combined",
+      ratingLayout: "clean",
+      ratingPalette: "tiered",
+      ribbonShape: "sash",
+      ribbonFinish: "frosted",
+      qualityStyle: "edge_pill",
+    },
+  },
+  {
+    id: "original_min",
+    name: t("Original Art Minimal"),
+    description: t("Keeps original poster title intact"),
+    override: {
+      enabled: true,
+      status: true,
+      quality: true,
+      ratings: true,
+      details: false,
+      hideDenominator: true,
+      artworkMode: "original",
+      vignette: "none",
+      ratingStyle: "combined",
+      ratingLayout: "minimalist",
+      ratingPalette: "tiered",
+      ribbonShape: "notch",
+      ribbonFinish: "frosted",
+      qualityStyle: "bookmark",
+    },
+  },
+  {
+    id: "cinema_glass",
+    name: t("Cinema Glass"),
+    description: t("Translucent pills · single row"),
+    override: {
+      enabled: true,
+      status: true,
+      quality: true,
+      ratings: true,
+      details: false,
+      hideDenominator: true,
       style: "glass",
       position: "bottom",
-      accent: "#d4a574",
-      size: "medium",
-      details: true,
-      quality: true,
-      ratings: true,
-      status: false,
+      ratingStyle: "sources",
+      artworkMode: "original",
+      vignette: "dark",
+      ratingLayout: "pills",
+      ratingPalette: "accent",
+      ribbonShape: "pill",
+      ribbonFinish: "frosted",
+      qualityStyle: "edge_pill",
     },
   },
   {
-    key: "spotlight",
-    name: t("Spotlight"),
-    description: t("Accent · all available facts"),
-    settings: {
+    id: "spotlight_solid",
+    name: t("Spotlight Solid"),
+    description: t("High-contrast pills · single row"),
+    override: {
       enabled: true,
-      style: "solid",
-      position: "top",
-      accent: "#a7c4b5",
-      size: "large",
-      details: true,
-      quality: true,
-      ratings: true,
       status: true,
+      quality: true,
+      ratings: true,
+      details: false,
+      hideDenominator: true,
+      style: "solid",
+      position: "bottom",
+      size: "large",
+      ratingStyle: "sources",
+      artworkMode: "original",
+      vignette: "dark",
+      ratingLayout: "pills",
+      ratingPalette: "accent",
+      ribbonShape: "pill",
+      ribbonFinish: "filled",
+      qualityStyle: "edge_pill",
     },
   },
   {
-    key: "essential",
-    name: t("Essential"),
-    description: t("Minimal · ratings only"),
-    settings: {
+    id: "clean_posters",
+    name: t("Clean Posters"),
+    description: t("No overlays · keeps pinned art"),
+    override: {
       enabled: true,
-      style: "minimal",
-      position: "bottom",
-      accent: "#e8e4dc",
-      size: "small",
-      quality: false,
-      details: false,
-      ratings: true,
       status: false,
+      quality: false,
+      ratings: false,
+      details: false,
+      artworkMode: "original",
+      vignette: "none",
+      ratingLayout: "off",
+      ribbonShape: "off",
+      qualityStyle: "off",
     },
   },
 ]);
+
+export const CLIENT_OPTIONS = localized(() => [
+  { value: "", label: t("All clients") },
+  { value: "plex", label: "Plex" },
+  { value: "mediabrowser", label: "Jellyfin / Emby" },
+  { value: "vela", label: "Vela" },
+  { value: "silo", label: "Silo" },
+  { value: "stremio", label: "Stremio" },
+]);
+
+export function clientLabel(client: string | undefined): string {
+  if (!client) return t("All clients");
+  return CLIENT_OPTIONS.find((c) => c.value === client.toLowerCase())?.label ?? client;
+}
+
+export function applyStyleOverride(base: Overlays, ov: StyleOverride | undefined): Overlays {
+  if (!ov) return base;
+  const next: Overlays = { ...base };
+  for (const [k, v] of Object.entries(ov)) {
+    if (v !== undefined && v !== "") {
+      (next as Record<string, unknown>)[k] = v;
+    }
+  }
+  return normalizeOverlays(next);
+}
+
+export function applyPresetById(
+  base: Overlays,
+  presetId: string,
+  presets: readonly StudioPreset[] = STUDIO_PRESETS,
+): Overlays {
+  const found = presets.find((p) => p.id === presetId);
+  if (!found) return base;
+  return applyStyleOverride(base, found.override);
+}
+
+export function detectPresetId(
+  settings: Overlays,
+  presets: readonly StudioPreset[] = STUDIO_PRESETS,
+): string {
+  for (const p of presets) {
+    const matches = Object.entries(p.override).every(
+      ([k, v]) => v === undefined || settings[k as keyof Overlays] === v,
+    );
+    if (matches) return p.id;
+  }
+  return "";
+}
+
+export function resolveRuleSettings(
+  base: Overlays,
+  library: string,
+  client: string,
+  presets: readonly StudioPreset[] = STUDIO_PRESETS,
+): Overlays {
+  const lib = library.trim();
+  const cli = client.trim().toLowerCase();
+  if (!base.rules.length || (!lib && !cli)) return base;
+  let bestRank = 0;
+  let best: StyleRule | undefined;
+  for (const r of base.rules) {
+    const rLib = (r.library ?? "").trim();
+    const rCli = (r.client ?? "").trim().toLowerCase();
+    if (!rLib && !rCli) continue;
+    if (rLib && rLib.toLowerCase() !== lib.toLowerCase()) continue;
+    if (rCli && rCli !== cli) continue;
+    const rank = rLib && rCli ? 3 : rLib ? 2 : 1;
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = r;
+    }
+  }
+  if (!best) return base;
+  let resolved: Overlays = { ...base, rules: [] };
+  if (best.preset) {
+    resolved = applyPresetById(resolved, best.preset, presets);
+  }
+  return applyStyleOverride(resolved, best.override);
+}
+
+export function formatCacheBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx++;
+  }
+  return idx === 0 ? `${Math.round(value)} ${units[idx]}` : `${value.toFixed(1)} ${units[idx]}`;
+}
+
 export function previewURL(
   settings: Overlays,
   key: string,
   user?: number | null,
   lang = "en",
   nonce = 0,
+  opts?: { aspect?: "portrait" | "landscape"; library?: string; client?: string },
 ) {
   const params = new URLSearchParams({
     settings: JSON.stringify(settings),
@@ -105,6 +434,9 @@ export function previewURL(
     v: String(nonce),
   });
   if (user != null) params.set("userId", String(user));
+  if (opts?.aspect === "landscape") params.set("aspect", "landscape");
+  if (opts?.library) params.set("library", opts.library);
+  if (opts?.client) params.set("client", opts.client);
   return `/ether/api/discovery/overlays/preview/${encodeURIComponent(key)}?${params}`;
 }
 
@@ -119,14 +451,16 @@ export type ArtworkExplanation = {
     reason: string;
   }[];
 };
+
 export function explanationURL(
   settings: Overlays,
   key: string,
   user: number | null,
   lang: string,
   nonce: number,
+  opts?: { library?: string; client?: string },
 ) {
-  return previewURL(settings, key, user, lang, nonce)
+  return previewURL(settings, key, user, lang, nonce, opts)
     .replace("/ether/api", "")
     .replace("/preview/", "/explain/");
 }

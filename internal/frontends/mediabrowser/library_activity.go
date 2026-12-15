@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 func latestPlayedQuery(r *http.Request) (bool, bool, error) {
@@ -83,6 +84,9 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 	}
 	view, isView, err := activityView(r)
 	jellyfinLatest := latest && i.protocol == "jellyfin"
+	if jellyfinLatest && i.host.Experience != nil {
+		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+	}
 	if err != nil && jellyfinLatest {
 		parents := libraryParents(r)
 		if len(parents) == 1 {
@@ -203,6 +207,7 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 				return
 			}
 		}
+		perftrace.CataloguePhase(r.Context(), "latest_candidates")
 		var rows []frontend.LatestItem
 		if grouped, ok := i.host.Experience.(frontend.LibraryActivityGrouping); ok {
 			rows, err = grouped.LatestAddedGrouped(r.Context(), viewer, device(r), view, count, group)
@@ -337,6 +342,7 @@ func (i *instance) resumeUnderParent(w http.ResponseWriter, r *http.Request, vie
 	for _, title := range page.Items {
 		keys = append(keys, title.Key)
 	}
+	perftrace.CataloguePhase(r.Context(), "activity_user_data")
 	states, err := i.host.Experience.UserData(r.Context(), viewer, keys)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -380,6 +386,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	perftrace.CataloguePhase(r.Context(), "activity_page_facts")
 	r = i.withLibraryCardArtwork(r, viewer, "")
 	images, paths := i.gridListImages(r, titles), i.virtualPaths(r, viewer, keys)
 	if !latest {

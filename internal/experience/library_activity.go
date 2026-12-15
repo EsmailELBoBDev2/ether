@@ -465,7 +465,9 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 		fetch := min(max(limit*2, 50), 500)
 		var page core.Page
 		var err error
-		if useAiredEpisodes {
+		if useAiredEpisodes && s.d.LatestAiredEpisodeWindow != nil {
+			page, err = s.d.LatestAiredEpisodeWindow(ctx, offset, fetch)
+		} else if useAiredEpisodes {
 			if s.d.AiredEpisodes == nil {
 				return nil, core.ErrNotAvailable
 			}
@@ -557,7 +559,7 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 		if len(result) == limit {
 			break
 		}
-		if useAiredEpisodes {
+		if useAiredEpisodes && s.d.LatestAiredEpisodeWindow == nil {
 			if offset >= page.Total {
 				break
 			}

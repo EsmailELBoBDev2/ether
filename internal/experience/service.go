@@ -194,7 +194,8 @@ type ServiceDeps struct {
 	FavoriteEpisodes FavoriteEpisodeDeps
 	AddedTimes       func(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
 	// RecentAir is the indexed date-added window. Nil keeps the catalogue scan.
-	RecentAir func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
+	RecentAir                func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
+	LatestAiredEpisodeWindow func(context.Context, int, int) (core.Page, error)
 	// CountUnplayedAired counts aired episodes with no play. Nil keeps the episode list.
 	CountUnplayedAired func(context.Context, int64, []core.RatingKey, string) (map[core.RatingKey]int, error)
 	SimilarSource      func(context.Context, core.RatingKey, int) ([]core.Title, error)

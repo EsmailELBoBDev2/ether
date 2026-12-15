@@ -3,90 +3,98 @@ package debrid
 import (
 	"context"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
-
-type moreHeldAccountsKey struct{}
-
-func hasOtherHoldingAccount(ctx context.Context) bool {
-	moreHeld, _ := ctx.Value(moreHeldAccountsKey{}).(func() bool)
-	return moreHeld != nil && moreHeld()
-}
 
 type playAccount struct {
 	entry     *entry
 	torrentID string
 	marked    bool
 	skipReadd bool
-	moreHeld  func() bool
 }
 
-// playAccountOrder starts acquisition as soon as the highest-priority holding
-// account is known. Later account reads cannot change that choice. If its item
-// is gone, re-add still waits for the same complete holding-account decision.
+// Interactive acquisition can use an in-memory holding account or a cache
+// hint immediately. The provider still reconciles its own account when needed
+// before adding. A cold inventory on a different account cannot delay that
+// first attempt. The other accounts can check their inventory in parallel
+// and are still tried in holding and hint order if that attempt fails.
 func (s *Service) playAccountOrder(ctx context.Context, entries []*entry, rel core.Release, wait *time.Duration) iter.Seq[playAccount] {
 	return func(yield func(playAccount) bool) {
-		var first *entry
-		var held map[*entry]string
-		var ordered []*entry
-		var marked map[*entry]bool
 		started := time.Now()
+		var first *entry
+		var firstID string
+		var ordered []*entry
+		var held map[*entry]string
+		var marked map[*entry]bool
+		var inventory <-chan map[*entry]string
 		if len(entries) > 1 && rel.InfoHash != "" && core.ExplicitPlay(ctx) && !lowPriority(ctx) && !core.IsReleaseHealthCheck(ctx) {
-			lookup, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			reports := make([]chan string, len(entries))
-			for i := range reports {
-				reports[i] = make(chan string, 1)
+			held = make(map[*entry]string)
+			for _, e := range entries {
+				if e.blocked(s.now()) != nil {
+					continue
+				}
+				switch p := e.p.(type) {
+				case knownTorrentFinder:
+					held[e] = p.findKnown(rel.InfoHash)
+				case *realDebrid:
+					held[e], _ = p.list.known(p.opts.Now(), rel.InfoHash)
+				}
+				if held[e] == "" {
+					delete(held, e)
+				}
 			}
-			lookupStarted := started
+			ordered, marked = s.orderMarkedAccounts(ctx, entries, rel, held)
+			first = ordered[0]
+			firstID = held[first]
+			others := slices.DeleteFunc(slices.Clone(entries), func(e *entry) bool { return e == first })
+			lookupCtx, cancel := context.WithCancel(ctx)
+			result := make(chan map[*entry]string, 1)
+			done := make(chan struct{})
+			inventory = result
 			go func() {
 				defer close(done)
-				held = s.lookupAccountTorrents(lookup, entries, rel.InfoHash, func(i int, id string) {
-					reports[i] <- id
-				})
-				s.log.DebugContext(lookup, "debrid play account lookup", "release", rel.ID,
-					"accounts", len(entries), "holding", len(held), "lookup_ms", time.Since(lookupStarted).Milliseconds())
+				result <- s.lookupAccountTorrents(lookupCtx, others, rel.InfoHash)
 			}()
 			defer func() {
 				cancel()
 				<-done
 			}()
-			for i, report := range reports {
-				select {
-				case id := <-report:
-					if id == "" {
-						continue
-					}
-					first = entries[i]
-					*wait += time.Since(started)
-					if !yield(playAccount{entry: first, torrentID: id, moreHeld: func() bool {
-						select {
-						case <-done:
-							return len(held) > 1
-						case <-ctx.Done():
-							return true
-						}
-					}}) {
-						return
-					}
-					started = time.Now()
-				case <-ctx.Done():
-					return
-				}
-				break
+			*wait += time.Since(started)
+			if !yield(playAccount{entry: first, torrentID: firstID, marked: marked[first], skipReadd: len(held) > 1}) || ctx.Err() != nil {
+				return
 			}
-			<-done
-			ordered, marked = s.orderMarkedAccounts(ctx, entries, rel, held)
+			started = time.Now()
+		}
+		if inventory != nil {
+			select {
+			case held = <-inventory:
+				ordered, marked = s.orderMarkedAccounts(ctx, entries, rel, held)
+			case <-ctx.Done():
+				return
+			}
 		} else {
 			ordered, held, marked = s.markedFirst(ctx, entries, rel)
 		}
 		*wait += time.Since(started)
 		for _, e := range ordered {
-			if e != first && canCheckAccount(ctx, e, held) {
-				if !yield(playAccount{entry: e, torrentID: held[e], marked: marked[e], skipReadd: len(held) > 1}) {
-					return
+			id := held[e]
+			if e == first {
+				continue
+			}
+			if canCheckAccount(ctx, e, held) && !yield(playAccount{entry: e, torrentID: id, marked: marked[e], skipReadd: len(held) > 1}) {
+				return
+			}
+		}
+		// An atomic cached-only provider normally discovers duplicate items while
+		// creating. When it could not create, look for an existing item once as
+		// the final fallback, without rerunning a failed create.
+		if first != nil && firstID == "" && ctx.Err() == nil {
+			if _, ok := first.p.(knownTorrentFinder); ok {
+				if id := s.lookupAccountTorrents(ctx, []*entry{first}, rel.InfoHash)[first]; id != "" {
+					yield(playAccount{entry: first, torrentID: id, skipReadd: true})
 				}
 			}
 		}

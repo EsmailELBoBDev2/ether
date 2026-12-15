@@ -29,6 +29,7 @@
 - Background requests cancelled while waiting their turn give back their share of provider allowances, thanks to @natedoggio (#1465).
 - Cold starts overlap their slow steps: the Usenet download, the debrid cache check, server sign-in and the first reads now run side by side, so titles nobody has played start sooner.
 - Cold starts race equivalent debrid and Usenet releases side by side, read debrid account inventories while searching, overlap Usenet health checks with the opening, and Plex for Android gets a full first playlist instead of a short stub.
+- 4K titles start faster: MKV files are indexed earlier, the Usenet backup is prepared while debrid opens, and Usenet health is checked in stages instead of all before playback.
 
 ## Live TV
 

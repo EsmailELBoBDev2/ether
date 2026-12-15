@@ -937,6 +937,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			// Reuse every advertised boundary when a replacement needs
 			// encoding. After the measured prefix, start a new cadence.
 			end := min(len(s.measuredMKVCuts), seg+maxForcedKeySegments)
+			if rp.planEnd >= 0 {
+				end = min(end, rp.planEnd)
+			}
+			if s.measuredMKVFull && end < s.total {
+				rp.planEnd = end
+			}
 			origin := spec.Start
 			if len(inputTimestampArgs(spec)) != 0 {
 				origin = 0
@@ -944,7 +950,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			for k := seg + 1; k <= end; k++ {
 				spec.KeyTimes = append(spec.KeyTimes, s.segStart(k)-origin)
 			}
-			for at := s.segStart(end) + s.segDur; len(spec.KeyTimes) < maxForcedKeySegments && at < s.info.Duration; at += s.segDur {
+			for at := s.segStart(end) + s.segDur; !s.measuredMKVFull && len(spec.KeyTimes) < maxForcedKeySegments && at < s.info.Duration; at += s.segDur {
 				spec.KeyTimes = append(spec.KeyTimes, at-origin)
 			}
 		} else if spec.Decision.EncodesVideo(s.info) {

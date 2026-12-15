@@ -5,7 +5,10 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
+
+const androidAdmissionIndexWait = 1500 * time.Millisecond
 
 // snapshotForAdmission joins only the index task already owned by this
 // generation. It performs no provider or database reads and does not restart
@@ -21,7 +24,12 @@ func (m *Manager) snapshotForAdmission(ctx context.Context, s *session, caps cor
 				now := time.Now()
 				g.mu.Lock()
 				if g.admissionIndexDeadline.IsZero() {
-					g.admissionIndexDeadline = now.Add(300 * time.Millisecond)
+					wait := 300 * time.Millisecond
+					if (info.Container == "mkv" || info.Container == "matroska") && transcode.AndroidMatroskaHLS(caps) {
+						wait = androidAdmissionIndexWait
+						g.admissionIndexExtended = true
+					}
+					g.admissionIndexDeadline = now.Add(wait)
 				}
 				budget := g.admissionIndexDeadline.Sub(now)
 				g.mu.Unlock()

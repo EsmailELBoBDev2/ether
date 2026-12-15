@@ -95,7 +95,15 @@ func (e *Engine) startStagedHealth(parent context.Context, st stagedStart) bool 
 	e.mu.Unlock()
 	st.staged.MarkStarted()
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), stagedHealthTimeout)
+	deadline := time.Now().Add(stagedHealthTimeout)
+	if st.staged.RequireBeforePlayback {
+		// Preserve the foreground health budget when opening and the rest of the
+		// sample run concurrently.
+		if foreground, ok := parent.Deadline(); ok && foreground.Before(deadline) {
+			deadline = foreground
+		}
+	}
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(parent), deadline)
 	stop := context.AfterFunc(e.ctx, cancel)
 	ctx = core.WithBackgroundBudget(ctx, nil)
 	ctx, evidence := core.WithReleaseEvidence(ctx)

@@ -3,6 +3,7 @@ package playback
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -61,12 +62,13 @@ func indexableContainer(container string) bool {
 }
 
 type earlyWarm struct {
-	ref       string // logredact fingerprint of the release ID
-	hooked    time.Time
-	planAfter time.Duration
-	cancel    context.CancelFunc
-	done      chan struct{}
-	indexDone chan struct{}
+	ref         string // logredact fingerprint of the release ID
+	hooked      time.Time
+	planAfter   time.Duration
+	payloadHash [sha256.Size]byte
+	cancel      context.CancelFunc
+	done        chan struct{}
+	indexDone   chan struct{}
 
 	probeStarted atomic.Int64 // unix nanoseconds; 0 until the probe starts
 
@@ -82,8 +84,9 @@ type earlyWarm struct {
 	pointsSource core.KeyframeIndexSource
 
 	// Guarded by earlyWarms.mu.
-	verdict int
-	used    bool
+	verdict  int
+	used     bool
+	retained bool
 }
 
 // earlyWarms belongs to one initial source selection.
@@ -91,7 +94,6 @@ type earlyWarms struct {
 	m           *Manager
 	opener      core.NZBProbeOpener
 	ctx         context.Context
-	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	warmOpening bool
 
@@ -106,7 +108,8 @@ type earlyWarms struct {
 type earlyWarmsKey struct{}
 
 // withEarlyWarms installs the plan-ready hook for the health checks of one
-// selection. The returned controller's close cancels every warm-up.
+// selection. The returned controller cancels warm-ups the generation has
+// not adopted.
 func (m *Manager) withEarlyWarms(ctx context.Context, warmOpening bool) (context.Context, *earlyWarms) {
 	if m == nil || m.deps.NativeProbe == nil || core.PlanReady(ctx) != nil {
 		return ctx, nil
@@ -117,8 +120,7 @@ func (m *Manager) withEarlyWarms(ctx context.Context, warmOpening bool) (context
 	}
 	// The warm-up outlives no selection and carries none of its values: its
 	// reads are attributed to it alone and never mark the Play's source.
-	wctx, cancel := context.WithCancel(m.ctx)
-	w := &earlyWarms{m: m, opener: opener, ctx: wctx, cancel: cancel, warmOpening: warmOpening, byID: map[string]*earlyWarm{}}
+	w := &earlyWarms{m: m, opener: opener, ctx: m.ctx, warmOpening: warmOpening, byID: map[string]*earlyWarm{}}
 	ctx = context.WithValue(ctx, earlyWarmsKey{}, w)
 	return core.WithPlanReady(ctx, w.planReady), w
 }
@@ -148,12 +150,13 @@ func (w *earlyWarms) planReady(releaseID string, nzb []byte, planAfter time.Dura
 	w.m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(w.ctx, earlyWarmLimit)
 	ew := &earlyWarm{
-		ref:       logredact.Fingerprint(releaseID),
-		hooked:    time.Now(),
-		planAfter: planAfter,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		indexDone: make(chan struct{}),
+		ref:         logredact.Fingerprint(releaseID),
+		hooked:      time.Now(),
+		planAfter:   planAfter,
+		payloadHash: sha256.Sum256(nzb),
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		indexDone:   make(chan struct{}),
 	}
 	w.byID[releaseID] = ew
 	w.active++
@@ -189,6 +192,7 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	}
 	if debrid.IsPayload(nzb) {
 		defer close(ew.done)
+		defer closeIndex()
 		if err == nil && src != nil {
 			w.warmIndex(ctx, ew, src, &core.MediaInfo{Container: containerFromName(src.Name())})
 			ew.ok = len(ew.points) > 0
@@ -196,6 +200,13 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		return
 	}
 	var postWG sync.WaitGroup
+	indexStarted := err == nil && src != nil && indexableContainer(containerFromName(src.Name()))
+	if indexStarted {
+		postWG.Go(func() {
+			defer closeIndex()
+			w.warmIndex(ctx, ew, src, &core.MediaInfo{Container: containerFromName(src.Name())})
+		})
+	}
 	if err == nil && src != nil && src.Size() > 0 {
 		// Start the first media read as soon as the plan opens. The native
 		// probe and health sample continue alongside it using the same cache.
@@ -215,14 +226,14 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		"outcome", logredact.ErrorKind(err))
 	close(ew.done)
 	if ew.ok && info != nil && !info.Estimated && src != nil && src.Size() > 0 && ctx.Err() == nil {
-		postWG.Add(1)
-		go func() {
-			defer postWG.Done()
-			defer closeIndex()
-			w.warmIndex(ctx, ew, src, info)
-		}()
+		if !indexStarted {
+			postWG.Go(func() {
+				defer closeIndex()
+				w.warmIndex(ctx, ew, src, info)
+			})
+		}
 		w.prefetchOpening(ctx, ew, src, info)
-	} else {
+	} else if !indexStarted {
 		closeIndex()
 	}
 	postWG.Wait()
@@ -240,7 +251,7 @@ func (w *earlyWarms) warmIndex(ctx context.Context, ew *earlyWarm, src core.Medi
 		return
 	}
 	w.mu.Lock()
-	rejected := w.closed || ew.verdict == earlyVerdictFailed
+	rejected := (w.closed && !ew.retained) || ew.verdict == earlyVerdictFailed
 	w.mu.Unlock()
 	if rejected {
 		return
@@ -353,6 +364,10 @@ func (w *earlyWarms) indexPoints(releaseID string, size int64, name string) ([]I
 	w.mu.Lock()
 	ew := w.byID[releaseID]
 	w.mu.Unlock()
+	return ew.completedIndex(size, name)
+}
+
+func (ew *earlyWarm) completedIndex(size int64, name string) ([]IndexPoint, core.KeyframeIndexSource) {
 	if ew == nil || ew.indexDone == nil {
 		return nil, ""
 	}
@@ -367,7 +382,22 @@ func (w *earlyWarms) indexPoints(releaseID string, size int64, name string) ([]I
 	return slices.Clone(ew.points), ew.pointsSource
 }
 
-// close cancels every warm-up of the selection. It does not wait for them:
+// retainIndex transfers an in-flight warm-up to the selected generation.
+func (w *earlyWarms) retainIndex(releaseID string, payload []byte) *earlyWarm {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ew := w.byID[releaseID]
+	if ew == nil || w.closed || ew.verdict == earlyVerdictFailed || ew.payloadHash != sha256.Sum256(payload) {
+		return nil
+	}
+	ew.retained, ew.used = true, true
+	return ew
+}
+
+// close cancels the selection’s remaining warm-ups. It does not wait:
 // cancelled reads end on their own and Play must not wait on them.
 func (w *earlyWarms) close() {
 	if w == nil {
@@ -380,13 +410,19 @@ func (w *earlyWarms) close() {
 	}
 	w.closed = true
 	var unused []*earlyWarm
+	var cancel []*earlyWarm
 	for _, ew := range w.byID {
+		if !ew.retained {
+			cancel = append(cancel, ew)
+		}
 		if !ew.used && ew.verdict != earlyVerdictFailed {
 			unused = append(unused, ew)
 		}
 	}
 	w.mu.Unlock()
-	w.cancel()
+	for _, warm := range cancel {
+		warm.cancel()
+	}
 	for _, ew := range unused {
 		w.m.log.Info("early source warm discarded", "release_ref", ew.ref, "reason", "release not played",
 			"since_plan_ms", time.Since(ew.hooked).Milliseconds())

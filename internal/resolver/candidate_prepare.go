@@ -399,6 +399,14 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		}
 		v = s.grabCandidate(ctx, rel).validation
 	}
+	if v.err == nil && debrid.IsPayload(v.nzb) && core.ExplicitPlay(ctx) && ctx.Err() == nil {
+		if hook := core.PlanReady(ctx); hook != nil {
+			if verdict := hook(rel.ID, v.nzb, v.fetchDuration); verdict != nil {
+				started := time.Now()
+				defer func() { verdict(result.healthy && result.err == nil, time.Since(started)) }()
+			}
+		}
+	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
 		if exactCheck {
 			ekey := versionSourceKey(exactTitleKey, rel.ID)

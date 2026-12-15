@@ -234,6 +234,26 @@ func (p *searchPreparation) watchSources(ctx context.Context) (context.Context, 
 	}), round
 }
 
+// recordHandoff identifies sources still pending when Play advances.
+func (r *sourceRound) recordHandoff() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.handoff.IsZero() {
+		r.handoff = time.Now()
+	}
+	var pending []string
+	for _, src := range r.sources {
+		if src.status == "" {
+			pending = append(pending, logredact.Source(src.name))
+		}
+	}
+	slices.Sort(pending)
+	return pending
+}
+
 func (r *sourceRound) observe(st core.IndexerSearchStatus) {
 	now := time.Now()
 	r.mu.Lock()
@@ -250,6 +270,11 @@ func (r *sourceRound) observe(st core.IndexerSearchStatus) {
 	}
 	handoff := r.handoff
 	r.mu.Unlock()
+	if !skipped {
+		r.svc.logger().Debug("play search source answered", "source", logredact.Source(st.IndexerID),
+			"name", logredact.Source(src.name), "source_ms", st.MS, "elapsed_ms", now.Sub(r.started).Milliseconds(),
+			"status", st.Status, "results", st.Results, "after_handoff", !handoff.IsZero())
+	}
 	if r.notWaited[st.IndexerID] && !handoff.IsZero() && !skipped {
 		r.svc.logger().Info("play did not wait for a slow source",
 			"source", logredact.Source(st.IndexerID), "name", logredact.Source(src.name),

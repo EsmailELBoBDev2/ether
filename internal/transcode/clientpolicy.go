@@ -19,6 +19,11 @@ type ClientPolicy struct {
 	AlwaysEncodeVideo   bool     `json:"alwaysEncodeVideo,omitempty"`
 }
 
+// AndroidMatroskaHLS reports whether the client uses Plex segmented Matroska.
+func AndroidMatroskaHLS(c core.ClientCaps) bool {
+	return clientreg.HasQuirk(identityOf(c), "plex-android-matroska-hls")
+}
+
 func identityOf(c core.ClientCaps) clientreg.Identity {
 	id := identityWith(c.Product, c.Platform, c.Device, c.DeviceName, c.Model, c.Version)
 	id.PlatformVersion = c.PlatformVersion

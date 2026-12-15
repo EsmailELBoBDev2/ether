@@ -592,7 +592,6 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	windowStart := time.Now()
 	pair := coldPlayPeer(ctx, cands, margin) == 1
 	if pair {
-		ctx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
 		s.logger().DebugContext(ctx, "cold play source race", "lead_protocol", protocolOf(cands[0].rel), "peer_protocol", protocolOf(cands[1].rel))
 	}
 
@@ -612,6 +611,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
 			if !claimed[i] {
 				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
+			}
+			if pair && i < 2 {
+				workCtx = context.WithValue(workCtx, verifyPreparedAutoKey{}, true)
 			}
 			return s.runValidation(workCtx, cands[i], i, finalWave)
 		},

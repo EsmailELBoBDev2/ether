@@ -211,7 +211,8 @@ jobs:
           - os: macos-latest
             shard: all
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -281,6 +282,7 @@ jobs:
           echo "$staged" >> "$GITHUB_PATH"
           echo "Staged $FFMPEG_PLATFORM ffmpeg/ffprobe at $staged"
       - name: Verify ffmpeg/ffprobe resolve to the staged pins
+        id: verify-ffmpeg
         # A fresh shell, so PATH reflects GITHUB_PATH exactly as the test
         # steps will see it. Fails hard: a broken stage must never let the
         # integration tests quietly skip back to green.
@@ -306,54 +308,62 @@ jobs:
           show_version ffmpeg
           show_version ffprobe
       - name: Build (CGO_ENABLED=0 — the shipped configuration)
-        if: matrix.shard == 'rest' || matrix.shard == 'all'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
         run: go build ./...
       - name: Test yEnc portable SWAR fallback
-        if: matrix.shard == 'rest' || matrix.shard == 'all'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
           GOEXPERIMENT: ""
-        run: go test ./internal/yenc ./internal/usenet
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test ./internal/yenc ./internal/usenet
       - name: Test RapidYenc pure-Go SIMD response path
-        if: matrix.shard == 'rest' || matrix.shard == 'all'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 ./internal/usenet -run '^TestRapid'
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test -count=1 ./internal/usenet -run '^TestRapid'
       - name: Race-check RapidYenc pure-Go SIMD response path
-        if: runner.os == 'macOS' && matrix.shard == 'all'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' && matrix.shard == 'all' }}
         env:
           CGO_ENABLED: "0"
           GOEXPERIMENT: simd
-        run: go test -race -count=1 -timeout=8m ./internal/usenet ./internal/yenc ./internal/stream
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test -race -count=1 -timeout=8m ./internal/usenet ./internal/yenc ./internal/stream
       - name: Fuzz RapidYenc pure-Go SIMD response path
-        if: runner.os == 'Linux' && matrix.shard == 'rest'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'Linux' && matrix.shard == 'rest' }}
         env:
           CGO_ENABLED: "0"
           GOEXPERIMENT: simd
-        run: go test ./internal/usenet -run '^$' -fuzz '^FuzzRapidDifferential$' -fuzztime=100000x -parallel=2 -timeout=3m
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test ./internal/usenet -run '^$' -fuzz '^FuzzRapidDifferential$' -fuzztime=100000x -parallel=2 -timeout=3m
       - name: Test yEnc without AVX2
-        if: runner.os == 'Linux' && matrix.shard == 'rest'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'Linux' && matrix.shard == 'rest' }}
+        shell: bash
         env:
           CGO_ENABLED: "0"
           GODEBUG: cpu.avx2=off
         run: |
-          go test -count=1 ./internal/yenc
-          go test -count=1 ./internal/usenet -run '^TestRapid'
+          source scripts/ci/checks.sh
+          run_ci_check go test -count=1 ./internal/yenc
+          run_ci_check go test -count=1 ./internal/usenet -run '^TestRapid'
+          finish_ci_checks
       - name: Verify bundled TMDB linker symbol
-        if: matrix.shard == 'rest' || matrix.shard == 'all'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
           ETHER_TEST_BUNDLED_KEY: ether-linker-smoke
-        run: go test ./internal/tmdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=ether-linker-smoke"
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test ./internal/tmdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=ether-linker-smoke"
       - name: Vet
-        if: matrix.shard == 'rest' || matrix.shard == 'all'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
         run: go vet ./...
       - name: Vet tray with CGO (macOS systray build)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' }}
         env:
           CGO_ENABLED: "1"
         run: go vet ./cmd/ether-tray/
@@ -361,7 +371,7 @@ jobs:
         # Linux -race needs CGO, so these runs use the SWAR decoder.
         # Pure-Go SIMD race coverage runs separately on macOS above.
         # macOS uses CGO_ENABLED=0 below to exclude the tray GUI.
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
@@ -371,62 +381,63 @@ jobs:
           # packages keep checkptr; race detection is unchanged.
           GOFLAGS: -gcflags=modernc.org/...=-d=checkptr=0
         run: |
+          source scripts/ci/checks.sh
           case "$SHARD" in
             app-1)
-              go test -race -timeout 20m ./internal/app -run '^Test[A-F]'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[A-F]'
               ;;
             app-2)
-              go test -race -timeout 20m ./internal/app -run '^Test[G-O]'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[G-O]'
               ;;
             app-p)
-              go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism'
               ;;
             app-prism)
               # The P shard had already used 19m30s when the delivered SQLite
               # upgrade began. Give the Prism acceptance tests their own budget.
-              go test -race -timeout 20m ./internal/app -run '^TestPrism' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrism' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
             app-migrations)
               # The two original shards took 19m23s and timed out at 20m
               # in run 48547990097. Give the multi-version components their
               # own runners and keep the same coverage and timeout.
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
               ;;
             app-migrations-2)
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
               ;;
             app-migrations-collections)
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
               ;;
             app-migrations-personalize-viewer)
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
               ;;
             # The old app-3 shard reached the 20-minute cap. Split the S
             # tests across runners as well to leave room for slow race runs.
             app-3-qr-sh)
-              go test -race -timeout 20m ./internal/app -run '^Test([QR]|S[A-Ha-h])'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test([QR]|S[A-Ha-h])'
               ;;
             app-3-si-sz)
-              go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'
               ;;
             app-3-tz)
-              go test -race -timeout 20m ./internal/app -run '^Test[^A-S]'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[^A-S]'
               ;;
             # The non-Matroska integration shard took 19m31s in run
             # 49096053303 and hit the 20-minute cap in run 49102723825.
             # Run both groups on separate runners with the same timeout.
             transcode-matroska)
-              go test -race -timeout 20m ./internal/transcode -run '^TestIntegrationMatroska'
+              run_ci_check go test -race -timeout 20m ./internal/transcode -run '^TestIntegrationMatroska'
               ;;
             transcode-integration-a-f)
-              go test -race -timeout 20m ./internal/transcode -run '^TestIntegration[A-F]'
+              run_ci_check go test -race -timeout 20m ./internal/transcode -run '^TestIntegration[A-F]'
               ;;
             transcode-integration-g-z)
-              go test -race -timeout 20m ./internal/transcode -run '^TestIntegration' -skip '^TestIntegration([A-F]|Matroska)'
+              run_ci_check go test -race -timeout 20m ./internal/transcode -run '^TestIntegration' -skip '^TestIntegration([A-F]|Matroska)'
               ;;
             transcode-playback)
-              go test -race -timeout 20m ./internal/transcode -skip '^TestIntegration'
-              go test -race -timeout 20m ./internal/playback/... ./internal/usenet/...
+              run_ci_check go test -race -timeout 20m ./internal/transcode -skip '^TestIntegration'
+              run_ci_check go test -race -timeout 20m ./internal/playback/... ./internal/usenet/...
               ;;
             # internal/plex, internal/catalog and internal/resolver each ran
             # close to a 20-minute -race budget while sharing one runner
@@ -434,20 +445,20 @@ jobs:
             # catalog's large-catalogue tests (tens of thousands of titles)
             # get one more. The large shard includes race-instrumented fixture loading.
             plex)
-              go test -race -timeout 20m ./internal/frontends/plex/...
+              run_ci_check go test -race -timeout 20m ./internal/frontends/plex/...
               ;;
             catalog)
-              go test -race -timeout 20m ./internal/catalog -skip 'Large|^TestSearchQualityGate$'
+              run_ci_check go test -race -timeout 20m ./internal/catalog -skip 'Large|^TestSearchQualityGate$'
               ;;
             catalog-large)
-              go test -race -timeout 30m ./internal/catalog -run 'Large|^TestSearchQualityGate$'
+              run_ci_check go test -race -timeout 30m ./internal/catalog -run 'Large|^TestSearchQualityGate$'
               ;;
             protocols)
-              go test -race -timeout 20m ./internal/frontends/... ./internal/resolver/... ./internal/debrid/...
+              run_ci_check go test -race -timeout 20m ./internal/frontends/... ./internal/resolver/... ./internal/debrid/...
               ;;
             livetv)
               # Its broadcast tests run real ffmpeg; under -race the package alone takes ~17 minutes.
-              go test -race -timeout 35m ./internal/livetv/...
+              run_ci_check go test -race -timeout 35m ./internal/livetv/...
               ;;
             pluginitems-a-l|pluginitems-m-z)
               # The large SQLite fixtures can consume the package's 20-minute
@@ -457,7 +468,7 @@ jobs:
               else
                 pattern='^Test[^A-L]'
               fi
-              go test -race -timeout 20m -run "$pattern" ./internal/pluginitems
+              run_ci_check go test -race -timeout 20m -run "$pattern" ./internal/pluginitems
               ;;
             rest|rest-p|rest-n-z)
               # Run 48727540558 spent nearly 33 minutes testing these
@@ -471,28 +482,30 @@ jobs:
                 rest-n-z)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[noq-z]') ;;
               esac
               # shellcheck disable=SC2086 # one argument per package
-              go test -race -timeout 20m $pkgs
+              run_ci_check go test -race -timeout 20m $pkgs
               ;;
             *)
               echo "::error::unknown Linux shard: $SHARD" >&2
               exit 1
               ;;
           esac
+          finish_ci_checks
       - name: Test (Windows shard)
         # The race detector makes the real-media suite exceed any sane
         # package cap on Windows runners; races are covered on Linux.
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'Windows' }}
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          source scripts/ci/checks.sh
           case "$SHARD" in
             app-transcode-playback)
               # The migration failure-injection matrix has its own shard below.
-              go test -timeout 25m -skip '^TestPrismUpgradeCandidateMigrationFailures$' ./internal/app/... ./internal/transcode/... ./internal/playback/...
+              run_ci_check go test -timeout 25m -skip '^TestPrismUpgradeCandidateMigrationFailures$' ./internal/app/... ./internal/transcode/... ./internal/playback/...
               ;;
             app-migrations)
-              go test -timeout 25m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
+              run_ci_check go test -timeout 25m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
             rest*)
               # Live TV alone took 399s in run 48564166010, and the
@@ -517,20 +530,26 @@ jobs:
               esac
               # shellcheck disable=SC2016 # $ is a regex anchor
               pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback)($|/)')
-              printf '%s\n' "$pkgs" | grep -E "$pattern" | grep -vE "$exclude" | xargs -n 50 go test -timeout 25m
+              printf '%s\n' "$pkgs" | grep -E "$pattern" | grep -vE "$exclude" | xargs -n 50 bash scripts/ci/checks.sh run go test -timeout 25m
               ;;
             *)
               echo "::error::unknown Windows shard: $SHARD" >&2
               exit 1
               ;;
           esac
+          finish_ci_checks
       - name: Test (macOS, headless tray)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' }}
         env:
           CGO_ENABLED: "0"
         # Same per-package budget as the Windows shards: internal/app alone
         # runs close to go test's 10m default on hosted macOS runners.
-        run: go test -timeout 25m ./...
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test -timeout 25m ./...
+      - name: Summarize test failures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/ci/checks.sh summary
 
   cross-compile:
     name: Cross-compile Go

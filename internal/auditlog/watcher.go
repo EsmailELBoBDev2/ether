@@ -14,6 +14,7 @@ import (
 // noisy are routine events that would bury the changes the log is for.
 var noisy = []string{
 	events.EventPlaybackSessionStarted,
+	events.EventPlaybackSessionCompleted,
 	"playback.session.paused", "playback.session.resumed",
 	"playback.stream.", "playback.marker.", "playback.release.outcome",
 	"viewer.watch.progress", "viewer.watch.scrobbled", "viewer.watch.watched", "viewer.watch.unwatched",

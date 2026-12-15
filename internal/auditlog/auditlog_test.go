@@ -215,6 +215,7 @@ func TestRoutinePlaybackAndGuideAuditEntries(t *testing.T) {
 		name, eventType, payload, category string
 	}{
 		{"playback started", events.EventPlaybackSessionStarted, `{}`, ""},
+		{"playback completed", events.EventPlaybackSessionCompleted, `{}`, ""},
 		{"playback stopped", events.EventPlaybackSessionStopped, `{"stopReason":"client_stopped"}`, ""},
 		{"failed start stopped", events.EventPlaybackSessionStopped, `{"stopReason":"failed_start"}`, "playback"},
 		{"playback failure", events.EventPlaybackSessionFailed, `{}`, "playback"},

@@ -9,7 +9,7 @@ import (
 )
 
 const localAddedSchemaVersion = 24
-const localAddedMemberUpdatesVersion = 25
+const localAddedMemberUpdatesVersion = 27
 
 const localAddedColumn = `ALTER TABLE libraries_catalogue_members ADD COLUMN local_added_at BIGINT;`
 

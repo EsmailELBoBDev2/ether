@@ -165,7 +165,11 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	}
 	recovery := req
 	recovery.Caps, recovery.Intent.Options = caps, opts
-	b.noteClientStartupRetry(ctx, recovery, ps, req.Intent.ClientSessionID)
+	// A retry that converts audio and still copies the picture supplies no
+	// evidence that the video decoder failed.
+	if !opts.ForceAudioEncode || !dec.VideoCopy {
+		b.noteClientStartupRetry(ctx, recovery, ps, req.Intent.ClientSessionID)
+	}
 	if b.applyStartupRecovery(ctx, &recovery, ps, media, directFileDecision(media, opts)) ||
 		b.applyStartupRecovery(ctx, &recovery, ps, media, dec) {
 		dec, err = b.decideProfile(ps, recovery)

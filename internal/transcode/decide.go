@@ -527,7 +527,11 @@ func collectIssues(v, a, sub *core.StreamInfo, ctx issueContext, original bool) 
 			videoIssues = append(videoIssues, fmt.Sprintf("video level %d exceeds %d", v.Level, level))
 		}
 		if ctx.heightCap > 0 && v.Height > ctx.heightCap {
-			videoIssues = append(videoIssues, fmt.Sprintf("%dp exceeds %dp limit", v.Height, ctx.heightCap))
+			reason := fmt.Sprintf("%dp exceeds %dp limit", v.Height, ctx.heightCap)
+			if ctx.heightCap == caps.MaxHeight && caps.MaxHeightSource != "" {
+				reason += " (" + caps.MaxHeightSource + ")"
+			}
+			videoIssues = append(videoIssues, reason)
 		} else if h := caps.VideoMaxHeights[v.Codec]; h > 0 && v.Height > h {
 			videoIssues = append(videoIssues, fmt.Sprintf("%dp exceeds the client's %dp %s decoder", v.Height, h, v.Codec))
 		}
@@ -1244,7 +1248,10 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 
 	// A per-decoder bound limits only the output codec it names.
-	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
+	if limit := caps.VideoMaxHeights[codec]; limit > 0 && limit < minPositive(heightCap, srcH) {
+		why = append(why, fmt.Sprintf("%dp exceeds the client's %dp %s decoder", srcH, limit, codec))
+		heightCap = limit
+	}
 
 	audio := planOutputAudio(codec, true)
 	if a != nil && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps && audio.copy {

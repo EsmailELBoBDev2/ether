@@ -557,8 +557,42 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		}
 		return nil
 	}
+	if resolvedPlayerProfile(pr) == "Android" && (clientcaps.AndroidMobile(p.caps) || plexAndroidTVClient(pr)) && p.caps.MaxHeight > 1080 {
+		// The legacy named profile supplies fallback dimensions. Keep all
+		// request-local limits when extending it with the modern decoder profile.
+		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
+			return l.field == "video.width" || l.field == "video.height"
+		})
+	}
+	if resolvedPlayerProfile(pr) == "Android" && plexAndroidTVClient(pr) && p.protocol == frontend.ProtocolHLS &&
+		(p.directPlayFallback || p.opts.ForceAudioEncode) {
+		// The implicit Android HLS target describes older phones. Use the
+		// TV decoder capabilities for this retry when the app gives no HLS
+		// codec list, leaving explicit target declarations in charge.
+		video := streamingVideoTarget(pr.ProfileExtra, p.protocol)
+		audio := streamingAudioTarget(pr.ProfileExtra, p.protocol)
+		rule.output = slices.Clone(rule.output)
+		for i, target := range rule.output {
+			if !target.streamsOver(p.protocol) {
+				continue
+			}
+			if len(video) == 0 && len(p.caps.VideoCodecs) > 0 {
+				rule.output[i].video = strings.Join(p.caps.VideoCodecs, ",")
+			}
+			if len(audio) == 0 && len(p.caps.TranscodeAudioCodecs) == 0 {
+				for _, codec := range []string{"ac3", "eac3"} {
+					if p.caps.SupportsAudio(codec) {
+						rule.output[i].audio = mergeProfileList(rule.output[i].audio, codec)
+					}
+				}
+			}
+		}
+	}
 	if p.mde {
 		if p.opts.DirectPlay {
+			if p.opts.ForceAudioEncode {
+				applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, profileTarget(rule, pr, p.protocol), ps.Info, p)
+			}
 			return nil
 		}
 		target := profileTarget(rule, pr, p.protocol)
@@ -586,13 +620,6 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			}
 			return nil
 		}
-	}
-	if resolvedPlayerProfile(pr) == "Android" && clientcaps.AndroidMobile(p.caps) && p.caps.MaxHeight > 1080 {
-		// The legacy named profile supplies fallback dimensions. Keep all
-		// request-local limits when extending it with the modern decoder profile.
-		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
-			return l.field == "video.width" || l.field == "video.height"
-		})
 	}
 	rule = extendDeviceProfile(rule, pr.ProfileExtra)
 	if name := resolvedPlayerProfile(pr); (name == "Generic" || name == "Android") &&
@@ -961,6 +988,20 @@ func applyExtraTranscodeTargetLimits(extra, protocol string, target *deviceMedia
 				p.caps.MaxBitrateKbps = n
 				p.opts.MaxBitrateKbps = n
 			}
+		}
+		if height > 0 && sn != "*" && plexAndroidTVProduct(p.caps.Product) &&
+			(a["name"] == "video.height" || a["name"] == "video.width") {
+			for _, codec := range splitList(sn) {
+				if profileContains(targetVideo, codec) {
+					if p.caps.VideoMaxHeights == nil {
+						p.caps.VideoMaxHeights = map[string]int{}
+					}
+					if old := p.caps.VideoMaxHeights[codec]; old == 0 || height < old {
+						p.caps.VideoMaxHeights[codec] = height
+					}
+				}
+			}
+			continue
 		}
 		if height > 0 && (p.caps.MaxHeight == 0 || height < p.caps.MaxHeight) {
 			p.caps.MaxHeight = height

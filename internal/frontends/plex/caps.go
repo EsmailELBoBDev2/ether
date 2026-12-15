@@ -655,7 +655,19 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string, decoders []string) 
 	}
 	if android {
 		applyAndroidDecoderCeiling(c, decoders, effectiveAxisBound(wildH, wildW), codecBound)
-	} else if chosen.height > 0 && (c.MaxHeight == 0 || chosen.height < c.MaxHeight) {
+	} else if plexAndroidTVProduct(c.Product) {
+		// A TV can declare 1080p for H.264 while retaining its registry
+		// support for 4K HEVC. The codec-specific bounds are already stored
+		// in VideoMaxHeights. Only a bound on every decoder limits the TV.
+		if height := decoderCeiling(*c); wild.height > 0 && (height == 0 || wild.height < height) {
+			chosen = wild
+		} else if height > 0 {
+			chosen = heightBound{height: height, source: "Plex decoder resolution or level"}
+		} else {
+			chosen = heightBound{}
+		}
+	}
+	if !android && chosen.height > 0 && (c.MaxHeight == 0 || chosen.height < c.MaxHeight) {
 		c.MaxHeight = chosen.height
 		c.ExplicitMaxHeight = true
 		c.MaxHeightSource = chosen.source
@@ -1063,14 +1075,53 @@ func legacyAudioDecoders(capabilities string) []string {
 }
 
 func plexAndroidTVClient(pr *Request) bool {
-	if pr == nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
+	return pr != nil && plexAndroidTVProduct(pr.Product)
+}
+
+func plexAndroidTVProduct(product string) bool {
+	switch strings.ToLower(strings.TrimSpace(product)) {
 	case "plex for android (tv)", "plex for android tv":
 		return true
 	}
 	return false
+}
+
+func isDTS(codec string) bool {
+	switch normalizeCodec(codec) {
+	case "dts", "dtshd":
+		return true
+	}
+	return false
+}
+
+// A streaming target can list DTS even when the Google TV decoder or HDMI
+// sink cannot play it. Require a file-decoder declaration for these devices.
+func googleTVNeedsDTSConversion(pr *Request, caps frontend.ClientCaps, codec string) bool {
+	if !isDTS(codec) || !plexAndroidTVClient(pr) || caps.OwnerPlayback.SupportsAudio(codec) {
+		return false
+	}
+	googleTV := false
+	for _, value := range []string{pr.Device, pr.Model, pr.Platform} {
+		name := strings.ToLower(strings.TrimSpace(value))
+		if strings.Contains(name, "google tv") || name == "googletv" || name == "google-tv" ||
+			strings.HasPrefix(name, "chromecast") || strings.HasPrefix(name, "onn") ||
+			name == "kirkwood" || name == "sabrina" || name == "boreal" {
+			googleTV = true
+			break
+		}
+	}
+	if !googleTV {
+		return false
+	}
+	declared := frontend.ClientCaps{AudioCodecs: legacyAudioDecoders(pr.ClientCapabilities)}
+	for _, directive := range ParseProfileExtra(pr.ProfileExtra) {
+		a := directive.Args
+		if directive.Verb == "add-direct-play-profile" && (a["type"] == "" || a["type"] == "videoProfile") &&
+			(a["protocol"] == "" || a["protocol"] == frontend.ProtocolHTTP) {
+			declared.AudioCodecs = addUnique(declared.AudioCodecs, splitList(a["audioCodec"])...)
+		}
+	}
+	return !declared.SupportsAudio(codec)
 }
 
 // Android TV's modern Generic profile can declare passthrough in its Matroska

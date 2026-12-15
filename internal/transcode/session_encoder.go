@@ -470,7 +470,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 	if selected != nil {
 		close(selected)
 	}
-	if !prime {
+	if !prime || s.adaptiveHLS {
 		return
 	}
 	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
@@ -510,52 +510,6 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 		s.primedOpeningRendition = opening.ID
 	}
 	return true
-}
-
-// Once the floor has buffered the next few cuts, give the original opening
-// rendition one chance to warm the same part of the timeline. The normal
-// request path can reclaim the sole encoder as soon as the floor needs it.
-func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
-	if s.adaptiveOpeningWarm || s.pendingStart || s.cur == nil || s.cur.track != track ||
-		delivered < s.startupSegment || delivered > s.startupSegment+3 || delivered < s.lastReq ||
-		s.pausedAt.Load() != 0 {
-		return
-	}
-	primed := s.rungTrack(s.primedOpeningRendition)
-	if !s.adaptiveFloorOpeningLocked(primed, track, s.startupSegment) ||
-		!s.adaptiveRungAdmittedLocked(primed) || !s.rungWithinAdaptiveCapLocked(primed) {
-		return
-	}
-	start, end := delivered+1, delivered+4
-	if end > s.total {
-		return
-	}
-	for n := start; n < end; n++ {
-		if !s.done[track][n] {
-			return
-		}
-	}
-	if s.done[primed][start] && s.done[primed][start+1] {
-		return
-	}
-	seq := s.runSeq
-	go func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.closed || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
-			s.lastReq >= start || s.pausedAt.Load() != 0 {
-			return
-		}
-		s.adaptiveOpeningWarm = true
-		s.wantTrack = primed
-		if err := s.tryStartRunForLocked(start, false, "warm adaptive opening"); err == nil {
-			if s.cur != nil && s.cur.track == primed {
-				s.adaptiveOpeningWarmSeq = s.cur.seq
-			}
-		} else if s.runSeq == seq+1 && s.cur == nil {
-			s.wantTrack = track
-		}
-	}()
 }
 
 // PrimedOpeningRenditionID reports the selected rendition for the opening prime.
@@ -600,7 +554,7 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
-	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, true, nil, nil)
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, true, nil, nil, nil)
 }
 
 func (s *Session) drainFailedInputLocked() {
@@ -624,15 +578,18 @@ func (s *Session) resumeFailedInputLocked(drained <-chan struct{}) {
 
 func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
 	s.traceCause = reason
-	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, false, nil, nil)
+	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, false, nil, nil, nil)
 	if err == errStartSuperseded {
 		return nil
 	}
 	return err
 }
 
-func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery, allowToneMapLift bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool) error {
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery, allowToneMapLift bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool, warm *adjacentRungWarm) error {
 	runRequested := time.Now()
+	if warm == nil {
+		s.cancelAdjacentWarmLocked()
+	}
 	s.liveRecovering = false
 	cause := s.traceCause
 	s.traceCause = ""
@@ -672,47 +629,53 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	// Software renditions can briefly overlap while the replacement publishes.
 	// Hardware handoffs drain first, even when there is spare device capacity.
-	s.stopHandoffLocked()
-	if s.cur != nil && s.cur.proc != nil {
-		// Demand may reach this transition before watch has recorded exit.
-		select {
-		case <-s.cur.proc.Done():
-			if s.cur.proc.Err() != nil {
-				s.drainFailedInputLocked()
-			}
-		default:
-		}
-	}
 	hw := s.hardware()
-	next := s.runPlanLocked(seg).decision
-	mayUseHardware := !s.forceCPU && next.EncodesVideo(s.info) && (hw.hw.Name != AccelNone && hw.hw.Name != "")
-	overlap := !s.serialRungs && !mayUseHardware && s.cur != nil && !s.cur.hw && !s.cur.rtx &&
-		!s.cur.finished && !s.cur.stopped && s.cur.track != s.wantTrack && len(s.rungs) > 1 && !s.liveInput
-	if overlap {
-		s.handoff = s.cur
-		s.handoffAt = time.Now()
-		s.cur = nil
-		if s.handoff.paused {
-			if s.handoff.proc.Resume() == nil {
-				s.handoff.paused = false
+	if warm == nil {
+		s.stopHandoffLocked()
+		if s.cur != nil && s.cur.proc != nil {
+			// Demand may reach this transition before watch has recorded exit.
+			select {
+			case <-s.cur.proc.Done():
+				if s.cur.proc.Err() != nil {
+					s.drainFailedInputLocked()
+				}
+			default:
 			}
 		}
-	} else {
-		s.stopRunLocked()
+		next := s.runPlanLocked(seg).decision
+		mayUseHardware := !s.forceCPU && next.EncodesVideo(s.info) && (hw.hw.Name != AccelNone && hw.hw.Name != "")
+		overlap := !s.serialRungs && !mayUseHardware && s.cur != nil && !s.cur.hw && !s.cur.rtx &&
+			!s.cur.finished && !s.cur.stopped && s.cur.track != s.wantTrack && len(s.rungs) > 1 && !s.liveInput
+		if overlap {
+			s.handoff = s.cur
+			s.handoffAt = time.Now()
+			s.cur = nil
+			if s.handoff.paused {
+				if s.handoff.proc.Resume() == nil {
+					s.handoff.paused = false
+				}
+			}
+		} else {
+			s.stopRunLocked()
+		}
 	}
 	started := false
 
 	// This start replaces any throttle resume. Clear it before waiting on
 	// the old process: a collector can take the lock during that wait and
 	// would otherwise start the old lead as a second run.
-	s.resumeAt = -1
+	if warm == nil {
+		s.resumeAt = -1
+	}
 	// Reserve this transition before dropping the lock. A later seek or swap
 	// supersedes it; only the newest transition may start another encoder.
 	s.runSeq++
 	sequence := s.runSeq
-	s.pendingStart, s.pendingSegment, s.pendingTrack = true, seg, s.wantTrack
+	if warm == nil {
+		s.pendingStart, s.pendingSegment, s.pendingTrack = true, seg, s.wantTrack
+	}
 	defer func() {
-		if sequence == s.runSeq {
+		if warm == nil && sequence == s.runSeq {
 			if !started && s.cur == nil && s.handoff != nil {
 				s.cur = s.handoff
 				s.handoff = nil
@@ -805,7 +768,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.sourceLimitKbps > 0 && rp.decision.EncodesVideo(s.info) {
 		rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, s.sourceLimitKbps, s.hlsPeakWindowLocked())
 	}
-	s.seekRampSeg = -1
+	if warm == nil {
+		s.seekRampSeg = -1
+	}
 	rampClock := len(s.rungs) <= 1 && s.plan != nil && s.plan.rampSegs > 0
 	spec := runSpec{
 		ArchiveInput:         s.archiveInput,
@@ -916,11 +881,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	preferredHW := hw
 	failedRungRoutes := s.failedRungRoutes[s.wantTrack]
 	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0 || len(failedRungRoutes) != 0
-	if hardwareRecovery || !spec.Decision.EncodesVideo(s.info) {
+	if warm == nil && (hardwareRecovery || !spec.Decision.EncodesVideo(s.info)) {
 		s.releaseContinuationLocked()
 	}
 	pinned := s.encodeQualityPinnedLocked(s.wantTrack)
-	autoQuality := !pinned && s.autoEncodeQuality && s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd)
+	autoQuality := warm == nil && !pinned && s.autoEncodeQuality && s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd)
 	if !s.forceCPU && !enhancementSelected(spec.Decision) {
 		failed := maps.Clone(s.gpuFailover.failed)
 		if len(busy) > 0 || len(failedRungRoutes) > 0 {
@@ -947,13 +912,13 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		// A ladder can start with a copy and select an encode later.
 		// Apply the same reservation rules once that rendition is known.
 		managed := s.managedContinuation || !s.liveInput && (pinned || s.adaptiveHLS && autoQuality) && s.m.managesContinuation(hw, spec)
-		if managed && !hardwareRecovery && spec.Decision.EncodesVideo(s.info) {
+		if warm == nil && managed && !hardwareRecovery && spec.Decision.EncodesVideo(s.info) {
 			spec.hardwareReservation = s.continuation
 			var err error
 			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, autoQuality, pinned, prepare)
 			if err != nil {
 				if toneMapQualityLift {
-					return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
+					return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
 				}
 				if s.adaptiveHLS && !demand {
 					return err
@@ -971,8 +936,19 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
+	if warm != nil {
+		// A warm-up runs alongside the current encoder. Check the actual
+		// selected graph with the current encoder included in the load.
+		if s.cur == nil || s.cur.hw && !spec.usesHW() || graphFailure(spec) != nil {
+			return errStartSuperseded
+		}
+		if key, ok := vaapiToneKeyForState(hw, spec); ok &&
+			s.m.ladderToneSpeed(hw, spec, key, "") < ladderAdmissionSpeed {
+			return errStartSuperseded
+		}
+	}
 	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {
-		return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
+		return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
 	}
 	// Apply the guard after normal route selection so a compatible GPU can
 	// still recover the copy, including one on an alternate device. A busy
@@ -1140,7 +1116,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	preflight := spec
 	preflight.waitDecode = spec.Accel.Name == AccelVideoToolbox && spec.Decision.ToneMap
 	if err := graphFailure(preflight); err != nil {
-		if len(failedRungRoutes) > 0 {
+		if warm != nil || len(failedRungRoutes) > 0 {
 			return err // A rejected fallback graph belongs to this rung.
 		}
 		return s.reportGraphLocked(err)
@@ -1211,7 +1187,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 		}()
 	}
-	if s.adaptiveHLS && encoding {
+	if warm == nil && s.adaptiveHLS && encoding {
 		// Reserve under the same manager lock that admits other viewers.
 		// runWork takes over the charge until the process and stop fence drain.
 		if !resuming {
@@ -1266,6 +1242,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if next := s.segStart(seg + 2); next > spec.Start {
 			hintEnd = min(hintEnd, next)
 		}
+	}
+	if warm != nil {
+		s.wantTrack = warm.from
+		warm.planning = false
 	}
 	s.mu.Unlock()
 	var proc Process
@@ -1445,6 +1425,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	close(starting)
 	ownershipErr := s.startOwnershipLocked(sequence, seg)
+	if warm != nil && (s.adjacentWarm != warm || ctx.Err() != nil) {
+		ownershipErr = errStartSuperseded
+	}
 	if proc != nil {
 		s.encoder.markStarted()
 	}
@@ -1462,10 +1445,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if ownershipErr != nil {
 			return ownershipErr
 		}
-		if err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
+		if warm == nil && err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			if toneMapQualityLift {
 				s.traceCause = "tone-map quality fallback"
-				return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
+				return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
 			}
 			switch {
 			case errors.Is(err, errHardwareCoolingDown):
@@ -1499,13 +1482,24 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
-			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, allowToneMapLift, busy, capacityBusy)
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, allowToneMapLift, busy, capacityBusy, warm)
 		}
 		if err != nil {
-			s.noteEncoder(false, spec, args)
+			if warm == nil {
+				s.noteEncoder(false, spec, args)
+			}
 			return fmt.Errorf("transcode: start ffmpeg: %w", err)
 		}
 		return errors.New("transcode: runner returned no process")
+	}
+	if warm != nil {
+		r.proc = proc
+		r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
+		warm.run = r
+		s.watchers.Add(1)
+		go s.watch(r, stderr)
+		s.broadcastLocked()
+		return nil
 	}
 	if spec.Decision.MaxHeight != rp.decision.MaxHeight && autoQualityChanged(spec.Decision.Reason) {
 		if s.capacityDecisions == nil {
@@ -1659,6 +1653,7 @@ func (s *Session) chunkedLocked(d core.Decision) bool {
 // stopRunLocked detaches the current run immediately. Process reaping happens
 // outside the session lock and is included in Close's watcher barrier.
 func (s *Session) stopRunLocked() {
+	s.cancelAdjacentWarmLocked()
 	s.stopHandoffLocked()
 	s.stopCurrentRunLocked()
 }

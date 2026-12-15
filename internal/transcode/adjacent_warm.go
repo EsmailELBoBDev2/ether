@@ -1,0 +1,227 @@
+package transcode
+
+import (
+	"context"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const (
+	adjacentWarmWindow   = 7 * time.Second
+	adjacentWarmCooldown = 25 * time.Second
+	adjacentTimelineAge  = 20 * time.Second
+)
+
+type adjacentRungWarm struct {
+	from, track, segment int
+	planning             bool
+	cancel               context.CancelFunc
+	run                  *run
+	drained              <-chan struct{}
+}
+
+// ObservePlaybackPosition supplies the actual player clock. Segment GETs alone
+// can be download probes or buffer fill and cannot establish buffered lead.
+func (s *Session) ObservePlaybackPosition(position time.Duration, state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if state != "playing" && state != "buffering" {
+		s.playbackReportedAt = time.Time{}
+		s.cancelAdjacentWarmLocked()
+		return
+	}
+	now := s.m.now()
+	s.playbackReportedAt = now
+	s.playbackPosition = position
+	s.playbackBuffering = state == "buffering"
+	s.maybeWarmAdjacentLocked()
+}
+
+func (s *Session) maybeWarmAdjacentLocked() {
+	r := s.cur
+	if s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
+		s.serialRungs || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
+		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
+		r == nil || r.finished || r.stopped || r.rtx || !r.spec.Decision.EncodesVideo(s.info) ||
+		s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.inputFailed ||
+		s.pendingStart || s.starting != nil || s.reaping != nil || s.handoff != nil || s.adjacentWarm != nil ||
+		s.deliveredTrack != r.track || s.deliveredCount < 2 || s.deliveredSeg < s.lastReq-1 ||
+		s.playbackReportedAt.IsZero() {
+		return
+	}
+	now := s.m.now()
+	reportAge := now.Sub(s.playbackReportedAt)
+	if reportAge < 0 || reportAge > adjacentTimelineAge || now.Sub(s.lastAdjacentWarm) < adjacentWarmCooldown ||
+		s.m.opts.cpuLoad != nil && s.m.opts.cpuLoad() >= vaapiHighCPU {
+		return
+	}
+	position := s.playbackPosition + reportAge
+	buffering := s.playbackBuffering
+	lead := s.segStart(s.deliveredSeg+1) - position
+	up := lead >= 2*s.segDur && !buffering
+	if !up && lead > s.segDur && !buffering {
+		return
+	}
+
+	track := s.adjacentTrackLocked(r.track, up)
+	if track < 0 {
+		return
+	}
+	start := s.deliveredSeg
+	if up {
+		start++
+	}
+	if start >= s.total-1 || s.segmentPublishedLocked(track, start) && s.segmentPublishedLocked(track, start+1) {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), adjacentWarmWindow)
+	slotCtx, release, err := s.m.acquirePrioritySlot(ctx, SlotBackground, false)
+	if err != nil {
+		cancel()
+		return
+	}
+	warm := &adjacentRungWarm{from: r.track, track: track, segment: start, cancel: cancel}
+	s.adjacentWarm, s.lastAdjacentWarm = warm, now
+	go s.startAdjacentWarm(slotCtx, warm, release)
+}
+
+func (s *Session) adjacentTrackLocked(active int, up bool) int {
+	idx := active
+	if s.isDASH() {
+		idx = rungForDashTrack(active)
+	}
+	if idx < 0 || idx >= len(s.rungs) {
+		return -1
+	}
+	var candidates []core.HLSRung
+	if s.adaptiveHLS {
+		candidates, _ = s.adaptiveRungsLocked()
+	} else {
+		rungs := s.rungsLocked()
+		base := rungs[idx]
+		for i, rung := range rungs {
+			if rung.Codec == base.Codec && rung.DynamicRange == base.DynamicRange && !s.failedRungs[i] &&
+				s.adaptiveRungAdmittedLocked(i) && s.ladderSpeedAdmittedLocked(i) {
+				candidates = append(candidates, rung)
+			}
+		}
+		candidates = core.OneEncodePerResolution(candidates)
+	}
+	width, height := s.rungs[idx].width, s.rungs[idx].height
+	if idx == 0 && s.adaptiveHLS {
+		width, height = s.adaptiveBaseSizeLocked()
+	}
+	current := width * height
+	best, bestDelta := -1, 0
+	for _, candidate := range candidates {
+		next := s.rungTrack(candidate.ID)
+		if next < 0 || candidate.VideoCopy {
+			continue
+		}
+		delta := candidate.Width*candidate.Height - current
+		if !up {
+			delta = -delta
+		}
+		if delta > 0 && (best < 0 || delta < bestDelta) {
+			best, bestDelta = next, delta
+		}
+	}
+	if best >= 0 && s.isDASH() {
+		best = dashTrackForRung(best)
+	}
+	return best
+}
+
+func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm, release func()) {
+	defer release()
+	s.mu.Lock()
+	if s.adjacentWarm != warm || ctx.Err() != nil || s.closed || s.cur == nil || s.cur.track != warm.from ||
+		s.wantTrack != warm.from || s.pendingStart || s.starting != nil || s.reaping != nil || s.handoff != nil {
+		if s.adjacentWarm == warm {
+			s.cancelAdjacentWarmLocked()
+		}
+		s.mu.Unlock()
+		return
+	}
+	warm.planning = true
+	s.wantTrack = warm.track
+	err := s.startRunAttemptLocked(ctx, warm.segment, false, false, false, false, nil, nil, warm)
+	if warm.planning {
+		s.wantTrack = warm.from
+	}
+	if err != nil {
+		if s.adjacentWarm == warm {
+			s.cancelAdjacentWarmLocked()
+		}
+		if warm.drained == nil {
+			warm.drained = s.reaping
+		}
+	}
+	s.broadcastLocked()
+	s.mu.Unlock()
+
+	<-ctx.Done()
+	s.mu.Lock()
+	if s.adjacentWarm == warm {
+		s.cancelAdjacentWarmLocked()
+	}
+	drained := warm.drained
+	s.mu.Unlock()
+	if drained != nil {
+		<-drained
+	}
+}
+
+// A matching GET can wait for an overlapping launch, then take ownership of
+// its encoder and all already published output on the shared segment clock.
+func (s *Session) claimAdjacentWarmLocked(track, segment int) (pending bool) {
+	warm := s.adjacentWarm
+	if warm == nil || warm.track != track || segment < warm.segment || segment > warm.segment+2 {
+		return false
+	}
+	if warm.run == nil {
+		return true
+	}
+	if warm.run.finished || warm.run.stopped || s.pendingStart {
+		s.cancelAdjacentWarmLocked()
+		return false
+	}
+	if warm.run.paused {
+		if err := warm.run.proc.Resume(); err != nil {
+			s.cancelAdjacentWarmLocked()
+			return false
+		}
+		warm.run.paused = false
+	}
+	s.adjacentWarm = nil
+	s.stopCurrentRunLocked()
+	warm.drained = s.reaping
+	s.cur, s.wantTrack, s.resumeAt = warm.run, track, -1
+	s.deliveredCount = 0
+	s.endSeg = -1
+	warm.cancel()
+	s.broadcastLocked()
+	return false
+}
+
+func (s *Session) cancelAdjacentWarmLocked() {
+	warm := s.adjacentWarm
+	if warm == nil {
+		return
+	}
+	s.adjacentWarm = nil
+	warm.cancel()
+	if warm.run != nil {
+		active := s.cur
+		s.cur = warm.run
+		s.stopCurrentRunLocked()
+		s.cur = active
+		warm.drained = s.reaping
+	}
+	s.broadcastLocked()
+}

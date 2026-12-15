@@ -234,6 +234,15 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.endFetchLocked(t, n)
 			tracked = false
 		}
+		if !stale && r.Method == http.MethodGet && r.Context().Err() == nil && s.claimAdjacentWarmLocked(t, n) {
+			changed := s.changed
+			s.mu.Unlock()
+			select {
+			case <-changed:
+			case <-waitCtx.Done():
+			}
+			continue
+		}
 		seekSegment := n
 		if s.measuredMKV {
 			// The end of the last measured segment is the furthest safe
@@ -374,14 +383,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
 		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
-		if restart && s.pendingStart && s.runSeq == 1 && s.adaptiveFloorOpeningLocked(s.pendingTrack, t, n) {
-			// A simultaneous media GET must give the prime the same short
-			// publication window as a GET arriving after the process starts.
-			if left := time.Second - time.Since(waitStart); left > 0 {
-				dwell = time.NewTimer(left)
-				restart = false
-			}
-		}
+
 		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
 			if s.isDASH() || len(s.rungs) < 2 {
 				s.throttleLocked()
@@ -984,12 +986,6 @@ func (s *Session) replacementCoversSegmentLocked(track, n int) bool {
 	return false
 }
 
-func (s *Session) adaptiveFloorOpeningLocked(primed, requested, n int) bool {
-	return s.adaptiveHLS && n == s.startupSegment && primed >= 0 && primed < len(s.rungs) &&
-		requested >= 0 && requested < len(s.rungs) && s.rungs[primed].id == s.primedOpeningRendition &&
-		strings.HasPrefix(s.rungs[requested].id, "240p")
-}
-
 // rungDwellLocked protects the sole encoder from rendition probes. Completed
 // delivery followed by the next media GET is playback progress, in either
 // direction. Holding an upshift for eight seconds after delivering two seconds
@@ -998,12 +994,6 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	r := s.cur
 	if r == nil || r.finished || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
 		return 0
-	}
-	// Give the opening prime a bounded chance to publish its first cut
-	// before a floor request replaces it. Once published, its init and
-	// opening media stay available while the floor serves the client.
-	if s.runSeq == 1 && r.produced == 0 && s.adaptiveFloorOpeningLocked(r.track, s.wantTrack, n) {
-		return max(0, min(time.Second, s.m.opts.rungDwell)-time.Since(r.started))
 	}
 	// A client with an explicit startup lead has not committed to a rendition
 	// until that rendition's leading segments have been delivered together.
@@ -1015,7 +1005,7 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	// The eager base encoder is not yet a player choice. Honor the first
 	// requested rendition immediately, including init-first HLS startup.
 	// A restart increments runSeq, so this cannot excuse repeated probes.
-	if s.adaptiveHLS && s.runSeq == s.adaptiveOpeningWarmSeq || s.runSeq == 1 && s.deliveredCount == 0 {
+	if s.runSeq == 1 && s.deliveredCount == 0 {
 		return 0
 	}
 	if s.deliveredTrack == r.track && s.deliveredCount > 0 {
@@ -1130,6 +1120,16 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
+		if !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
+			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
+			changed := s.changed
+			s.mu.Unlock()
+			select {
+			case <-changed:
+			case <-waitCtx.Done():
+			}
+			continue
+		}
 		name := s.initFileLocked(t)
 		if version > 0 {
 			name = s.fmp4InitVersions[clockScope{t, version}]
@@ -1589,9 +1589,7 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		s.deliveredTrack, s.deliveredSeg = t, n
 		s.deliveredCount++
-		if s.adaptiveHLS {
-			s.warmAdaptiveOpeningLocked(t, n)
-		}
+		s.maybeWarmAdjacentLocked()
 	}
 	// React to delivery evidence now, even when encoding is paused ahead.
 	s.maybeGovernLocked()

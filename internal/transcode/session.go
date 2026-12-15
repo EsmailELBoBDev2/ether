@@ -57,8 +57,11 @@ type Session struct {
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
-	adaptiveOpeningWarm     bool
-	adaptiveOpeningWarmSeq  int
+	adjacentWarm            *adjacentRungWarm
+	lastAdjacentWarm        time.Time
+	playbackPosition        time.Duration
+	playbackReportedAt      time.Time
+	playbackBuffering       bool
 	failedRungRoutes        map[int]map[hardwareRoute]bool
 	failedRungs             map[int]bool
 	ladderSpeeds            map[int]float64
@@ -581,6 +584,8 @@ func (s *Session) PlaybackState(state string) {
 	now := s.m.now()
 	switch state {
 	case "paused":
+		s.cancelAdjacentWarmLocked()
+		s.playbackReportedAt = time.Time{}
 		retention := s.m.effectivePauseRetention()
 		s.pausedKeepalive.Store(now.UnixNano())
 		if s.pausedAt.CompareAndSwap(0, now.UnixNano()) {
@@ -595,6 +600,8 @@ func (s *Session) PlaybackState(state string) {
 			s.log.Info("player resumed")
 		}
 	case "stopped":
+		s.cancelAdjacentWarmLocked()
+		s.playbackReportedAt = time.Time{}
 		s.pausedAt.Store(0)
 		s.stoppedAt.Store(now.UnixNano())
 		s.resetClientPullLocked()

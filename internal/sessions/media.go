@@ -910,22 +910,14 @@ func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSessi
 	if !req.PrimeOpening || req.PrepareOnly || req.Format != frontend.StreamHLS || (!s.discAuthored && !videoEncode && s.public.Protocol != "vela") {
 		return path
 	}
-	if opening, ok := hs.(interface{ PrimeOpening() }); ok {
-		if s.public.Protocol == "vela" && adaptive {
-			if scheduled, ok := hs.(interface{ ScheduleOpeningPrime() }); ok {
-				scheduled.ScheduleOpeningPrime()
-			} else {
-				go opening.PrimeOpening()
-			}
-			if videoEncode {
-				return path + "?start=opening"
-			}
-			if primed, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok && primed.PrimedOpeningRenditionID() != "" {
-				return path + "?start=opening"
-			}
-		} else {
-			go opening.PrimeOpening()
+	if adaptive {
+		if s.public.Protocol == "vela" && videoEncode {
+			return path + "?start=opening"
 		}
+		return path
+	}
+	if opening, ok := hs.(interface{ PrimeOpening() }); ok {
+		go opening.PrimeOpening()
 	}
 	return path
 }

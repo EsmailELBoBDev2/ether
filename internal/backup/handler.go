@@ -237,6 +237,7 @@ func (s *Service) HandlerWithCheckProgress(check func(int64, int64), end func())
 		st, e := StageUpload(r.Context(), dataDir, body, password, uploadName(r))
 		switch {
 		case e == nil:
+			st.CompareEtherVersion(s.version)
 			reply(w, st, nil)
 		case errors.Is(e, ErrBadPassword):
 			fail(w, http.StatusBadRequest, "bad_password", e.Error())
@@ -269,6 +270,7 @@ func (s *Service) HandlerWithCheckProgress(check func(int64, int64), end func())
 		var elsewhere errElsewhere
 		switch {
 		case e == nil:
+			st.CompareEtherVersion(s.version)
 			reply(w, st, nil)
 		case errors.As(e, &elsewhere):
 			fail(w, http.StatusNotFound, "on_other_node", elsewhere.Error())

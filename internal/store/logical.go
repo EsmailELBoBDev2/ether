@@ -929,6 +929,11 @@ func advanceIdentities(ctx context.Context, tx *sql.Tx, selected map[string]bool
 	return nil
 }
 
+// ReadLogicalHeader reads the format and migration inventory of a logical dump.
+func ReadLogicalHeader(r io.Reader) (LogicalHeader, error) {
+	return newLogicalDecoder(r).header()
+}
+
 // ValidateLogical reads a whole dump and checks its structure and trailer
 // without touching a database. It returns the header.
 func ValidateLogical(r io.Reader) (LogicalHeader, error) {

@@ -293,6 +293,8 @@ func (rc *recovery) handler() http.Handler {
 	mux.HandleFunc("GET "+prefix+"/details", rc.details)
 	mux.HandleFunc("GET "+prefix+"/backups", rc.authed(rc.backups))
 	mux.HandleFunc("POST "+prefix+"/restore/snapshot/{name}", rc.mutating(rc.authed(rc.restoreSnapshot)))
+	mux.HandleFunc("POST "+prefix+"/restore/staged/{id}", rc.mutating(rc.authed(rc.restoreStaged)))
+	mux.HandleFunc("DELETE "+prefix+"/restore/staged/{id}", rc.mutating(rc.authed(rc.discardStaged)))
 	mux.HandleFunc("POST "+prefix+"/restore/undo", rc.mutating(rc.authed(rc.restoreUndo)))
 	mux.HandleFunc("POST "+prefix+"/restore", rc.authed(rc.restoreUpload))
 	return mux
@@ -763,7 +765,7 @@ func (rc *recovery) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		recoveryError(w, http.StatusNotFound, "not_found", "no such backup")
 		return
 	}
-	rc.restore(w, st, err)
+	rc.finishRestoreRequest(w, r, st, err)
 }
 
 func (rc *recovery) restoreUndo(w http.ResponseWriter, r *http.Request) {
@@ -808,7 +810,38 @@ func (rc *recovery) restoreUpload(w http.ResponseWriter, r *http.Request) {
 		recoveryError(w, http.StatusBadRequest, "bad_password", err.Error())
 		return
 	}
+	rc.finishRestoreRequest(w, r, st, err)
+}
+
+// finishRestoreRequest can return a checked backup for confirmation before starting it.
+func (rc *recovery) finishRestoreRequest(w http.ResponseWriter, r *http.Request, st backup.Staged, err error) {
+	if err == nil && r.URL.Query().Get("prepare") == "1" {
+		st.CompareEtherVersion(rc.front.tracker.Snapshot().Version)
+		recoveryJSON(w, http.StatusOK, st)
+		return
+	}
 	rc.restore(w, st, err)
+}
+
+func (rc *recovery) restoreStaged(w http.ResponseWriter, r *http.Request) {
+	if !rc.begin(w) {
+		return
+	}
+	defer rc.leave()
+	st, err := backup.StagedInfo(rc.dataDir, r.PathValue("id"))
+	rc.restore(w, st, err)
+}
+
+func (rc *recovery) discardStaged(w http.ResponseWriter, r *http.Request) {
+	if !rc.begin(w) {
+		return
+	}
+	defer rc.leave()
+	if err := backup.DiscardStaged(rc.dataDir, r.PathValue("id")); err != nil {
+		rc.requestError(w, err)
+		return
+	}
+	recoveryJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // restore requests the staged restore and starts the server again at once.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 type checkProgressKey struct{}
@@ -46,7 +47,10 @@ type Staged struct {
 	Kind   string `json:"kind"`
 	Source string `json:"source"`
 	// Created is when the backup was taken.
-	Created time.Time `json:"created"`
+	Created      time.Time `json:"created"`
+	EtherVersion string    `json:"etherVersion,omitempty"`
+	NewerSchema  bool      `json:"newerSchema,omitempty"`
+	NewerEther   bool      `json:"newerEther,omitempty"`
 	// Logical is set for a PostgreSQL-style dump: it is imported into
 	// this server's own database when it starts.
 	Logical      bool  `json:"logical,omitempty"`
@@ -78,7 +82,7 @@ func StageUpload(ctx context.Context, dataDir string, r io.Reader, password, sou
 	if err != nil {
 		return Staged{}, err
 	}
-	return describeStaged(dataDir, filepath.Base(dest), "upload", source)
+	return describeStaged(ctx, dataDir, filepath.Base(dest), "upload", source)
 }
 
 // StageSnapshot validates a bundle kept on this server into a staging
@@ -119,11 +123,11 @@ func stageFile(ctx context.Context, dataDir, path string) (Staged, error) {
 	if err := RestoreBundle(ctx, f, dest); err != nil {
 		return Staged{}, err
 	}
-	return describeStaged(dataDir, filepath.Base(dest), "snapshot", filepath.Base(path))
+	return describeStaged(ctx, dataDir, filepath.Base(dest), "snapshot", filepath.Base(path))
 }
 
 // describeStaged summarises a staging folder from its manifest.
-func describeStaged(dataDir, id, kind, source string) (Staged, error) {
+func describeStaged(ctx context.Context, dataDir, id, kind, source string) (Staged, error) {
 	dir := filepath.Join(dataDir, id)
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
@@ -135,14 +139,51 @@ func describeStaged(dataDir, id, kind, source string) (Staged, error) {
 	}
 	st := Staged{
 		ID: id, Kind: kind, Source: source, Created: m.Created, Logical: m.Dialect != "", Path: dir,
-		OnAirSkipped: m.OnAirSkipped, OnAirMissing: m.OnAirMissing,
+		EtherVersion: m.EtherVersion, OnAirSkipped: m.OnAirSkipped, OnAirMissing: m.OnAirMissing,
 	}
-	if fi, ok := statOK(filepath.Join(dir, dbEntry(m.Dialect))); ok {
+	dbPath := filepath.Join(dir, dbEntry(m.Dialect))
+	migrations, err := stagedMigrations(ctx, dbPath, st.Logical)
+	if err != nil {
+		_ = DiscardStaged(dataDir, id)
+		return Staged{}, err
+	}
+	known := store.KnownMigrations()
+	for component, level := range migrations {
+		if level > known[component] {
+			st.NewerSchema = true
+			break
+		}
+	}
+	if fi, ok := statOK(dbPath); ok {
 		st.Size = fi.Size()
 	}
 	// Remember where the bundle came from for the confirmation and report.
 	_ = writeJSON(filepath.Join(dir, "staged.json"), st)
 	return st, nil
+}
+
+// CompareEtherVersion marks whether the backup came from a newer release.
+func (st *Staged) CompareEtherVersion(running string) {
+	order, err := updater.CompareVersions(st.EtherVersion, running)
+	st.NewerEther = err == nil && order > 0
+}
+
+func stagedMigrations(ctx context.Context, path string, logical bool) (map[string]int, error) {
+	if logical {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		header, err := store.ReadLogicalHeader(f)
+		return header.Migrations, err
+	}
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return store.AppliedMigrations(ctx, db)
 }
 
 // StagedInfo returns the summary of a staging folder.

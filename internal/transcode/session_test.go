@@ -650,6 +650,31 @@ func TestEncoderOpenFailureSurvivesPlaybackStartFailure(t *testing.T) {
 	}
 }
 
+func TestDiskFullAtEncoderOpenDoesNotTriggerStartupRecovery(t *testing.T) {
+	const stderr = "Could not write header for output file #0: No space left on device"
+	fr := newFakeRunner()
+	fr.failStart = func([]string) (string, bool) { return stderr, true }
+	failures := make(chan error, 1)
+	m := newTestManager(t, fr, config.Transcode{}, WithInputFailureHandler(func(_, _ string, _ time.Duration, err error) {
+		failures <- err
+	}))
+	s := startSession(t, m, transcodeRequest(t, "full-output-disk"))
+	if r := get(t, s, 0); r.Code != http.StatusBadGateway {
+		t.Fatalf("disk-full response: %d %s", r.Code, r.Body.String())
+	}
+	if encoderStartupOutputError(stderr) || s.StartupOutputFailed() {
+		t.Fatal("server write failure classified as an encoder startup failure")
+	}
+	if starts := fr.startCount(); starts != 1 {
+		t.Fatalf("started %d encoders after a server write failure, want 1", starts)
+	}
+	select {
+	case err := <-failures:
+		t.Fatalf("server write failure triggered a failover: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestPlaybackStartupFailureReturnsBadGateway(t *testing.T) {
 	m := newTestManager(t, newFakeRunner(), config.Transcode{})
 	s := startSession(t, m, remuxRequest(t, "startup-failed", time.Hour))

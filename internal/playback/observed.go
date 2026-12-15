@@ -51,7 +51,14 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 	if user == nil || user.ID <= 0 {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
-	rp, err := m.resumeForTitle(ctx, user, key, known, caps, false)
+	// A list often has no resume at all for most of its cards. Only
+	// resolve the current library profile after finding a remembered release.
+	point, err := m.resumePointForTitle(ctx, user.ID, key, known, false)
+	if err != nil || point == nil {
+		return core.MediaInfo{}, core.Release{}, "", false
+	}
+	profile := m.selectProfile(caps, user, key)
+	rp, err := m.resumeForProfile(ctx, user, key, known, caps, point, profile)
 	if rp == nil && err == nil && !caps.Remote && m.deps.SelectProfile != nil {
 		// A client behind a Docker bridge or LAN subnet may send location=wan
 		// on /decision while /library/metadata carries no location query param.
@@ -61,8 +68,8 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 		if limit > 0 && (rcaps.MaxBitrateKbps == 0 || limit < rcaps.MaxBitrateKbps) {
 			rcaps.MaxBitrateKbps = limit
 		}
-		if profileKey(m.selectProfile(rcaps, user, key)) != profileKey(m.selectProfile(caps, user, key)) {
-			rp, err = m.resumeForTitle(ctx, user, key, known, rcaps, false)
+		if remote := m.selectProfile(rcaps, user, key); profileKey(remote) != profileKey(profile) {
+			rp, err = m.resumeForProfile(ctx, user, key, known, rcaps, point, remote)
 		}
 	}
 	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" {

@@ -342,8 +342,13 @@ func TestCollectionBrowseSortAddedAndScopedEpisodes(t *testing.T) {
 		{"collection episodes", `SELECT e.key` + epFrom + epWhere + ` ORDER BY e.released_ts DESC, e.key ASC LIMIT 10`, append(epFromArgs, epArgs...)},
 	} {
 		plan := explainPlanLines(t, ctx, c, tc.sql, tc.args...)
-		keyedProbe := strings.Contains(plan, "LIST SUBQUERY") &&
-			(strings.Contains(plan, "SEARCH t USING INTEGER PRIMARY KEY") || strings.Contains(plan, "key=?"))
+		membership := strings.Index(plan, "SEARCH collections_members USING")
+		parent := strings.Index(plan, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)")
+		keyedProbe := membership >= 0 && parent > membership
+		if tc.name == "collection episodes" {
+			child := strings.Index(plan, " (show_key=? AND key>? AND key<?)")
+			keyedProbe = keyedProbe && child > parent
+		}
 		if store.DialectOf(c.db) == store.Postgres {
 			keyedProbe = false
 			episodeProbe := tc.name != "collection episodes"
@@ -466,7 +471,7 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 			} else {
 				where, args, err = c.storedSeasonsWhere(q.Filter, false)
 				alias = "s"
-				query = `SELECT ` + prefixedCols(alias) + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
+				query = `SELECT ` + prefixedCols(alias) + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
 				args = append([]any{seasonKeyStart, seasonKeyEnd}, args...)
 			}
 			if err != nil {

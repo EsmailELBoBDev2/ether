@@ -1025,13 +1025,18 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 	// (SortBy=CommunityRating,SortName) or repeated
 	// (sortBy=CommunityRating&sortBy=SortName, what Jellyfin Web sends). The
 	// first key Ether can order by wins, in either spelling.
-sortKeys:
 	for _, value := range route.Query(r.URL.Query(), "SortBy") {
 		for _, part := range strings.Split(value, ",") {
-			if order, ok := kitsort.Order(strings.TrimSpace(part)); ok {
+			key := strings.TrimSpace(part)
+			order, ok := kitsort.Order(key)
+			if !ok {
+				continue
+			}
+			if q.Sort == "" {
 				q.Sort = order
-				q.SeriesTitleSort = strings.EqualFold(strings.TrimSpace(part), "SeriesSortName")
-				break sortKeys
+				q.SeriesTitleSort = strings.EqualFold(key, "SeriesSortName")
+			} else if q.SeriesTitleSort && order == frontend.SortTitle && !strings.EqualFold(key, "SeriesSortName") {
+				q.EpisodeTitleTieBreak = true
 			}
 		}
 	}

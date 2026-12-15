@@ -74,7 +74,7 @@ func TestRefreshPeersPublishesUnionWithGrace(t *testing.T) {
 	a := &App{cluster: fm, peers: &peerSet{}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	fm.nodes = []cluster.Node{
 		{ID: "self", Name: "a", Addrs: []string{"http://10.0.0.1:32400"}, LastSeen: now},
-		{ID: "n2", Name: "b", Addrs: []string{"http://10.0.0.2:32400"}, LastSeen: now.Add(-30 * time.Second)},
+		{ID: "n2", Name: "b", Addrs: []string{"http://10.0.0.2:32400"}, LastSeen: now.Add(-memberGrace / 2)},
 	}
 	if !a.refreshPeers(context.Background()) {
 		t.Fatal("first membership read should change the peer set")

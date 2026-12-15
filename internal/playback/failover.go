@@ -4599,7 +4599,10 @@ func (m *Manager) resumeForTitle(ctx context.Context, user *core.User, key core.
 	if err != nil || rp == nil {
 		return nil, err
 	}
-	prof := m.selectProfile(caps, user, key)
+	return m.resumeForProfile(ctx, user, key, known, caps, rp, m.selectProfile(caps, user, key))
+}
+
+func (m *Manager) resumeForProfile(ctx context.Context, user *core.User, key core.RatingKey, known *core.Title, caps core.ClientCaps, rp *ResumePoint, prof core.QualityProfile) (*ResumePoint, error) {
 	current := ""
 	if releasepolicy.UsesOriginalAudio(prof.ReleaseRules) {
 		if known != nil {

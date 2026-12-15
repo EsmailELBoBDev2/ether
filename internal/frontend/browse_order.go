@@ -77,6 +77,9 @@ func SortBrowseTitles(items []core.Title, q ItemQuery) {
 			cmp = compare.Compare(a.Key, b.Key)
 		case core.SortTitle:
 			cmp = strings.Compare(sortTitle(a), sortTitle(b))
+			if cmp == 0 && q.EpisodeTitleTieBreak {
+				cmp = strings.Compare(core.EffectiveSortTitle(a.Title, a.SortTitle), core.EffectiveSortTitle(b.Title, b.SortTitle))
+			}
 		case core.SortAdded:
 			ad, bd := addedTime(a), addedTime(b)
 			if ad.Before(bd) {

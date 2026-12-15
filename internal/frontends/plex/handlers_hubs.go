@@ -990,10 +990,11 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, vis))
 	}
 	add := func(hub frontend.Hub) {
-		// PM4K loads more cards as the user scrolls. Avoid painting every
-		// poster in a collection when Home only asked for the first page.
+		// Retain the full collection membership for continuation, but
+		// hydrate and paint only the cards Home can show. The Designer
+		// can still use its larger candidate window for suggestion slots.
 		window := hubCtx{}
-		if pm4kClient(pr) && hub.Key != 0 {
+		if hub.Key != 0 {
 			window.visible = candidateCount
 		}
 		pages = append(pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, window, vis))

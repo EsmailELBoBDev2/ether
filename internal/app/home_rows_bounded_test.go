@@ -151,6 +151,9 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 	measureQueries := func(label string, handler http.Handler, req *http.Request) int64 {
 		t.Helper()
 		mctx, stats := store.WithQueryStats(ctx)
+		if label == "plex hubs cold" {
+			stats.TrackAllStatements()
+		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req.WithContext(mctx))
 		if rec.Code != http.StatusOK {
@@ -158,6 +161,12 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 		}
 		if rec.Body.Len() == 0 {
 			t.Fatalf("%s: empty body", label)
+		}
+		if label == "plex hubs cold" && stats.Queries() > 260 {
+			statements := stats.Statements()
+			for _, statement := range statements[:min(len(statements), 12)] {
+				t.Logf("Plex Home SQL: %d calls, %d rows: %s", statement.Count, statement.Rows, statement.SQL)
+			}
 		}
 		return stats.Queries()
 	}

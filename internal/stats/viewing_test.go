@@ -459,7 +459,7 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 		{
 			name: "immediate successful retry recovers a failed start",
 			steps: []observation{
-				{"failed-start", "tv", "failed-start", 0, 0},
+				{"failed-start", "tv", "silent-stall", 0, 0},
 				{"retry", "tv", "playing", 10 * time.Second, 0},
 				{"retry", "tv", "success", 18 * time.Second, 8 * time.Second},
 			},
@@ -547,11 +547,13 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 					if step.kind != "progress-only" {
 						p.Experience.Pictured, p.Experience.PicturedAt = true, now
 					}
-				case "stall":
+				case "stall", "silent-stall":
 					p.Decision = core.DecisionDirectPlay
 					p.Experience.RequestedAt = now.Add(-time.Second)
 					p.Experience.Pictured, p.Experience.PicturedAt = true, now
-					p.Experience.StartFailure = stall
+					if step.kind == "stall" {
+						p.Experience.StartFailure = stall
+					}
 				case "refusal", "failed-start":
 					p.Experience.StartFailure, p.AttemptOutcome, problem = offline, failure, offline
 				}
@@ -582,6 +584,115 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 				} else if row.Error != "" || row.AttemptOutcome.State != core.AttemptSucceeded || row.AttemptOutcome.Code != "" {
 					t.Fatalf("successful row retained failure: %+v", row)
 				}
+			}
+		})
+	}
+}
+
+func TestHistoryFailedStartRetryBoundary(t *testing.T) {
+	const offline = "The local folder is offline"
+	playbackFailure := core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback", Code: "local_root_offline", Detail: offline}
+	codeOnly := playbackFailure
+	codeOnly.Detail = ""
+	for _, tc := range []struct {
+		name       string
+		failure    core.AttemptOutcome
+		retryAt    time.Duration
+		addRefusal bool
+		wantOldRow bool
+	}{
+		{"session errors form a burst and preserve the successful play's own time", playbackFailure, 30 * time.Second, false, true},
+		{"a code without text is a recorded cause", codeOnly, 30 * time.Second, false, true},
+		{"an unexplained stall can recover within the retry window", core.AttemptOutcome{}, 30 * time.Second, false, false},
+		{"an unexplained stall remains after the retry window", core.AttemptOutcome{}, 46 * time.Second, false, true},
+		{"a refusal leaves an unexplained stall's reason and end time intact", core.AttemptOutcome{}, 30 * time.Second, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			start := time.Date(2026, 12, 10, 20, 27, 50, 0, time.UTC)
+			now := start
+			svc := New(store.OpenTest(t), Options{Now: func() time.Time { return now }})
+			t.Cleanup(func() { _ = svc.Close(context.Background()) })
+			play := func(id string, begin time.Time) core.PlaySession {
+				return core.PlaySession{
+					ID: id, UserID: 7, Key: core.MovieKey(61), StartedAt: begin,
+					Client:     core.ClientCaps{ClientID: "tv", Protocol: "jellyfin"},
+					Experience: &core.PlayExperience{Requested: true, RequestedAt: begin},
+				}
+			}
+
+			first := play("first", start)
+			first.AttemptOutcome = tc.failure
+			first.Experience.Pictured = tc.failure.IsZero()
+			now = start.Add(time.Second)
+			first.Experience.PicturedAt = now
+			if err := svc.Record(ctx, &first, true, tc.failure.Detail); err != nil {
+				t.Fatal(err)
+			}
+			wantFirstEnd := now.Unix()
+			if !tc.failure.IsZero() {
+				for i := range 2 {
+					now = start.Add(time.Duration(i+1) * 10 * time.Second)
+					retry := play(fmt.Sprintf("offline-%d", i), now)
+					retry.AttemptOutcome = tc.failure
+					if err := svc.Record(ctx, &retry, true, tc.failure.Detail); err != nil {
+						t.Fatal(err)
+					}
+					wantFirstEnd = now.Unix()
+				}
+			}
+			if tc.addRefusal {
+				now = start.Add(10 * time.Second)
+				refusal := play("offline", now)
+				refusal.AttemptOutcome = playbackFailure
+				refusal.Experience.AttemptMS = new(int64)
+				svc.ObservePlayback(playback.Event{Kind: "refusal", At: now, Session: &refusal, Error: offline})
+			}
+			retryStart := start.Add(tc.retryAt)
+			retry := play("restored", retryStart)
+			now = retryStart
+			if err := svc.Record(ctx, &retry, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			now = retryStart.Add(2 * time.Second)
+			retry.Experience.Pictured, retry.Experience.PicturedAt = true, now
+			if err := svc.Record(ctx, &retry, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(8 * time.Second)
+			retry.Watched = 8 * time.Second
+			if err := svc.Record(ctx, &retry, true, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			rows, err := svc.History(ctx, start, now.Add(time.Second), 7, 10)
+			wantCount := 1
+			if tc.wantOldRow {
+				wantCount++
+			}
+			if tc.addRefusal {
+				wantCount++
+			}
+			if err != nil || len(rows) != wantCount {
+				t.Fatalf("history = %+v, err = %v, want %d rows", rows, err, wantCount)
+			}
+			got := rows[0]
+			wantID := first.ID
+			if tc.wantOldRow {
+				wantID = retry.ID
+				if got.Started != retryStart.Unix() || got.StartMS == nil || *got.StartMS != 2000 {
+					t.Fatalf("successful retry inherited startup timing: %+v", got)
+				}
+				old := rows[len(rows)-1]
+				if old.ID != first.ID || !old.FailedStart || old.Ended != wantFirstEnd || old.Error != tc.failure.Detail || old.AttemptOutcome.Code != tc.failure.Code {
+					t.Fatalf("failed start row = %+v, want original cause and end time %d", old, wantFirstEnd)
+				}
+			}
+			if got.ID != wantID || got.FailedStart || got.WatchedMS != 8000 || got.AttemptOutcome.State != core.AttemptSucceeded {
+				t.Fatalf("successful retry = %+v, want successful row %q", got, wantID)
+			}
+			if tc.addRefusal && (rows[1].ID != "refusal-offline" || !rows[1].FailedStart || rows[1].Error != offline) {
+				t.Fatalf("refusal row = %+v", rows[1])
 			}
 		})
 	}

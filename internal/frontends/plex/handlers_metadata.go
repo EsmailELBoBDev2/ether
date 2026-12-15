@@ -126,6 +126,15 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 	return keys, nil
 }
 
+// pendingDetailContainer is only used before any catalogue snapshot is
+// available. A client must retry instead of caching it as the season list.
+func pendingDetailContainer(w http.ResponseWriter) *model.MediaContainer {
+	w.Header().Set("Cache-Control", "no-store")
+	mc := libraryContainer()
+	mc.Nocache = model.Ptr(true)
+	return mc
+}
+
 // handleMetadataGUIDPath handles canonical Plex GUIDs whose slashes keep
 // them off the numeric metadata routes.
 func (s *Server) handleMetadataGUIDPath(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +307,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, frontend.ErrDetailPending) {
+				mc = pendingDetailContainer(w)
 				continue
 			}
 
@@ -1056,7 +1066,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, libraryContainer())
+		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
 	if err != nil {
@@ -1296,7 +1306,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, libraryContainer())
+		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
 	if err != nil {
@@ -1563,7 +1573,7 @@ func (s *Server) handleItemOnDeck(w http.ResponseWriter, r *http.Request) {
 			err = frontend.ErrNotFound
 		}
 		if errors.Is(err, frontend.ErrDetailPending) {
-			s.write(w, r, libraryContainer())
+			s.write(w, r, pendingDetailContainer(w))
 			return
 		}
 		if err != nil {

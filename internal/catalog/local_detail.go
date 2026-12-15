@@ -93,13 +93,22 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if !errors.Is(readErr, core.ErrNotFound) {
 		return nil, readErr
 	}
-	if key.Kind() == core.KindShow && fillErr != nil {
-		if errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
-		}
-		return nil, fillErr
+	if key.Kind() == core.KindShow && ctx.Err() == nil &&
+		(errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded)) {
+		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
 	}
 	return nil, errHydrating
+}
+
+func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	stored, err := c.loadByKey(ctx, key)
+	if err == nil {
+		return &stored.t, nil
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
+	}
+	return nil, err
 }
 
 // The discovery job owns show seasons and episodes. A completed season must
@@ -192,10 +201,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	if err == nil {
 		return core.ErrNotAvailable
 	}
-	if errors.Is(err, errHydrating) || errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrDetailPending)
-	}
-	if errors.Is(err, core.ErrNotFound) {
+	if err != errHydrating && errors.Is(err, core.ErrNotFound) {
 		return err
 	}
 	return fmt.Errorf("%w: %v", core.ErrNotAvailable, err)

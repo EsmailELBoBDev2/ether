@@ -240,13 +240,6 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 		}
 	}
 
-	// An exact show open only needs the show and its season summaries.
-	// Use the bounded page fill even when the caller permits provider waits.
-	if key.Kind() == core.KindShow && core.ColdDetail(ctx, key) {
-		defer c.reportDetailPending(ctx, key)
-		return c.localDetail(ctx, key)
-	}
-
 	if noReadWait(ctx) && (key.Kind() == core.KindShow || key.Kind() == core.KindSeason || key.Kind() == core.KindEpisode) {
 		defer c.reportDetailPending(ctx, key)
 		if core.ColdDetail(ctx, key) {
@@ -479,6 +472,12 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 	if ferr := c.hydrate(ctx, showRefreshKey(id), wait, fetch); ferr != nil {
 		if err == nil && !strict {
 			return &st.t, nil
+		}
+		if !strict && core.ColdDetail(ctx, key) && ctx.Err() == nil &&
+			(errors.Is(ferr, errHydrating) || errors.Is(ferr, context.DeadlineExceeded)) {
+			// The show can commit before its refresh finishes writing the
+			// rest of the payload. Read it with the live request context.
+			return c.showAfterColdWait(ctx, key)
 		}
 		return nil, ferr
 	}
@@ -997,8 +996,8 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 
 	switch key.Kind() {
 	case core.KindShow:
-		if !noReadWait(ctx) && !core.ColdDetail(ctx, key) {
-			if _, err := c.ensureShow(ctx, key.TMDB()); err != nil {
+		if !noReadWait(ctx) {
+			if _, err := c.ensureShow(ctx, key.TMDB()); err != nil && !errors.Is(err, core.ErrDetailPending) {
 				return nil, err
 			}
 		}
@@ -1009,7 +1008,7 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 		return out, err
 	case core.KindSeason:
 		if core.ColdDetail(ctx, key) {
-			if err := c.ensureSeasonPage(ctx, key); err != nil && !errors.Is(err, core.ErrDetailPending) {
+			if err := c.ensureSeasonPage(ctx, key); err != nil {
 				return nil, err
 			}
 		} else if !noReadWait(ctx) {
@@ -1113,13 +1112,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		return []core.Title{}, nil
 	}
 	if err := c.loadSeasons(ctx, key.TMDB(), seasons); err != nil {
-		// The complete-list allowance expired. Read the seasons that committed
-		// using the original request context and let discovery finish the rest.
-		if !complete || ctx.Err() != nil ||
-			(!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, core.ErrDetailPending)) {
-			return nil, err
-		}
-		c.loadSeasonsLater(ctx, key.TMDB(), seasons)
+		return nil, err
 	}
 	// One membership bind keeps statement count fixed even for a series
 	// with more seasons than SQLite's ordinary placeholder window.
@@ -1170,7 +1163,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		ctx, cancel = context.WithTimeout(ctx, coldDetailWait)
 		defer cancel()
 	}
-	if !complete && (noReadWait(ctx) || core.ColdDetail(ctx, core.ShowKey(showID))) {
+	if noReadWait(ctx) && !complete {
 		// One bounded, deduplicated job owns cold season discovery. A detail
 		// response must not re-read show/count metadata once per season, or
 		// wait for the writes made by those refreshes.

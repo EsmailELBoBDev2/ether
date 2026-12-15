@@ -910,23 +910,14 @@ func (r Rules) AudioFilters(channels int) []string {
 	return r.AudioFiltersForPlayback(channels, AudioProcessing{})
 }
 
-// AudioProcessing carries playback-only overrides. Nil toggles use the stored rules.
-type AudioProcessing struct {
-	Dialogue      *bool
-	Loudness      *bool
-	VolumePercent int
-	Measurement   *core.Loudness
-}
-
-// RequestsFilters reports an explicit request to process the audio.
-func (p AudioProcessing) RequestsFilters() bool {
-	return (p.Dialogue != nil && *p.Dialogue) || (p.Loudness != nil && *p.Loudness) ||
-		(p.VolumePercent > 0 && p.VolumePercent != 100)
-}
+type AudioProcessing = core.AudioProcessing
 
 // AudioFiltersForPlayback combines client controls with the owner's defaults.
 func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []string {
-	dialogue, loudness := r.DialogueBoost, r.Loudness
+	nightMode, dialogue, loudness := r.NightMode, r.DialogueBoost, r.Loudness
+	if request.NightMode != nil {
+		nightMode = *request.NightMode
+	}
 	if request.Dialogue != nil {
 		dialogue = *request.Dialogue
 	}
@@ -941,7 +932,7 @@ func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []
 		// A separate center channel is unavailable for the surround mix.
 		f = append(f, "speechnorm=l=1")
 	}
-	if r.NightMode {
+	if nightMode {
 		f = append(f, "acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2")
 	}
 	if loudness {

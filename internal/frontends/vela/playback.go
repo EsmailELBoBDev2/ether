@@ -27,7 +27,8 @@ import (
 
 type client struct {
 	Features struct {
-		AdaptiveHLS bool `json:"adaptiveHLS,omitempty"`
+		AdaptiveHLS  bool                     `json:"adaptiveHLS,omitempty"`
+		AudioShaping audioShapingCapabilities `json:"audioShaping,omitzero"`
 		// RecapPreviewMarkers: the app can label recap and preview skip
 		// ranges. Older apps showed "Skip credits" over them.
 		RecapPreviewMarkers bool `json:"recapPreviewMarkers,omitempty"`
@@ -173,6 +174,7 @@ type playbackRequest struct {
 	Client          client
 	PositionSeconds *float64
 	AllowTranscode  *bool
+	AudioShaping    audioShapingOverride `json:"audioShaping,omitzero"`
 	AudioTrackID    string
 	SubtitleTrackID json.RawMessage
 	Multiview       *multiviewPlaybackRequest `json:"multiview,omitempty"`
@@ -192,7 +194,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b playbackRequest
-	if body(r, &b) != nil || b.Client.Device.ID != requestDevice(r).ID {
+	if body(r, &b) != nil || b.Client.Device.ID != requestDevice(r).ID || !b.AudioShaping.valid() {
 		problem(w, 400, "request", "invalid_target")
 		return
 	}
@@ -358,6 +360,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				"handler_to_admission_ms", now.Sub(handlerAt).Milliseconds())
 		}
 	}
+	options.AudioProcessing = b.AudioShaping.processing(b.Client.Features.AudioShaping)
 	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)
@@ -514,6 +517,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
+	p["audioDefaults"] = i.audioDefaults(r.Context(), v)
 	logBitmapSubtitleDelivery(r.Context(), s.ID, 1, plan.Media, b.Client, path, p)
 	if audioOnly {
 		p["media"] = "audio"
@@ -2098,6 +2102,9 @@ func offeredTrack(plan object, key, id string) (int, bool) {
 // selected. It is offered on demand, as an explicit choice; nothing starts
 // until the client switches to it.
 func originalChoicePath(plan frontend.PlayPlan, audioOnly bool, c client) object {
+	if len(plan.Decision.AudioFilters) != 0 {
+		return nil
+	}
 	d := plan.OriginalOverClientCap
 	if d == nil || d.Kind != frontend.DecisionDirectPlay {
 		return nil

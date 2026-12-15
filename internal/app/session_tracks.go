@@ -80,7 +80,7 @@ func selectBrokerTracks(ctx context.Context, prefs experience.TrackPreferences, 
 			opts.SubtitleStream = info.Streams[selected.Subtitle].Index
 		}
 	}
-	filters, err := prefs.AudioFilters(ctx, viewer, info, selected)
+	filters, err := prefs.AudioFilters(ctx, viewer, info, selected, opts.AudioProcessing)
 	if err != nil {
 		if onError != nil {
 			onError(err)

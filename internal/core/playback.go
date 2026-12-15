@@ -265,6 +265,21 @@ type SubtitleExtractor interface {
 	ExtractSubtitle(ctx context.Context, inputURL string, streamIndex int, codec string, w io.Writer) error
 }
 
+// AudioProcessing carries playback-only overrides. Nil toggles use the stored rules.
+type AudioProcessing struct {
+	NightMode     *bool
+	Dialogue      *bool
+	Loudness      *bool
+	VolumePercent int
+	Measurement   *Loudness
+}
+
+// RequestsFilters reports an explicit request to process the audio.
+func (p AudioProcessing) RequestsFilters() bool {
+	return (p.NightMode != nil && *p.NightMode) || (p.Dialogue != nil && *p.Dialogue) || (p.Loudness != nil && *p.Loudness) ||
+		(p.VolumePercent > 0 && p.VolumePercent != 100)
+}
+
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
 	// QualityPinned preserves the per-play quality during encoder selection.
@@ -291,13 +306,14 @@ type DecideOptions struct {
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
 	// ServerHLS records when Ether chooses HLS instead of the allowed original delivery.
-	ServerHLS      bool     `json:",omitempty"`
-	MaxBitrateKbps int      // client-requested cap (maxVideoBitrate)
-	MaxHeight      int      // from videoResolution
-	MaxWidth       int      // explicit output width ceiling
-	AudioStream    int      // selected stream index, -1 default
-	SubtitleStream int      // -1 none
-	AudioFilters   []string // trusted owner/viewer audio processing; forces audio encoding
+	ServerHLS       bool            `json:",omitempty"`
+	MaxBitrateKbps  int             // client-requested cap (maxVideoBitrate)
+	MaxHeight       int             // from videoResolution
+	MaxWidth        int             // explicit output width ceiling
+	AudioStream     int             // selected stream index, -1 default
+	SubtitleStream  int             // -1 none
+	AudioFilters    []string        // trusted owner/viewer audio processing; forces audio encoding
+	AudioProcessing AudioProcessing `json:",omitzero"`
 	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
 	PreserveLosslessAudio bool
 	ForceAudioEncode      bool // a copied track failed the negotiated output profile

@@ -2,6 +2,7 @@ package playback
 
 import (
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -11,9 +12,18 @@ func TestPrerollFailureHandsOffToExactPlay(t *testing.T) {
 	ctx := core.WithExplicitPlay(t.Context())
 	caps := defaultCaps("preroll-client")
 	const release = "missing"
+	failures := 0
+	defer h.m.Subscribe(func(ev Event) {
+		if ev.Session != nil && ev.Session.Experience != nil && ev.Session.Experience.StartFailure != "" {
+			failures++
+		}
+	})()
 	_, initial := h.m.PrepareSurface(core.WithPrerollPreparation(ctx), owner, movieKey, caps, release, true)
 	if !core.PrerollSourceFailed(initial) {
 		t.Fatalf("pre-roll preparation should establish source failure, got %v", initial)
+	}
+	if failures != 0 {
+		t.Fatalf("pre-roll preparation published %d failed starts", failures)
 	}
 	calls := h.resolver.callCount()
 	_, err := h.m.PrepareWithin(ctx, 0, owner, movieKey, caps, release, true)
@@ -23,5 +33,34 @@ func TestPrerollFailureHandsOffToExactPlay(t *testing.T) {
 	_, _ = h.m.PrepareWithin(ctx, 0, owner, movieKey, caps, release, true)
 	if h.resolver.callCount() == calls {
 		t.Fatal("a fresh play attempt should retry")
+	}
+}
+
+func TestCinemaFeatureStartsClockAfterIntros(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute)}, []string{"A"})
+	ctx := core.WithExplicitPlay(t.Context())
+	caps := defaultCaps("cinema-client")
+	caps.Protocol = "jellyfin"
+	prepared, err := h.m.PrepareSurface(core.WithPrerollPreparation(ctx), owner, movieKey, caps, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Experience != nil && prepared.Experience.Requested {
+		t.Fatalf("preparation marked as playback: %+v", prepared.Experience)
+	}
+	h.clock.Advance(4*time.Minute + 30*time.Second)
+	requested := h.clock.Now()
+	feature, err := h.m.PrepareSurface(ctx, owner, movieKey, caps, "", false)
+	if err != nil || feature.ID != prepared.ID {
+		t.Fatalf("feature did not reuse its preparation: %v, %v", feature, err)
+	}
+	h.m.NotePlayRequest(feature.ID, requested)
+	h.m.JellyfinSessionProgress(feature.ID, 0, "playing", true)
+	h.clock.Advance(1500 * time.Millisecond)
+	h.m.lookup(feature.ID).recordMediaBytes(100_000, h.clock.Now())
+	p, ok := h.m.Session(feature.ID)
+	if !ok || p.Experience == nil || !p.Experience.Pictured || p.Experience.StartFailure != "" ||
+		p.Experience.StartTime != 1500*time.Millisecond {
+		t.Fatalf("expected 1.5s TTFF from feature request to media, got %+v", p)
 	}
 }

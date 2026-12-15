@@ -1722,7 +1722,7 @@ func (i *instance) playingPing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, started bool) {
-	v, _, err := i.viewer(r)
+	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
 		return
@@ -1740,7 +1740,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if body.PlaySessionId == "" && body.LiveStreamId != "" {
 		body.PlaySessionId = body.LiveStreamId
 	}
-	if timelineThemeItem(body) || (i.protocol == "jellyfin" && timelineExtraItem(body)) {
+	if timelineThemeItem(body) || i.timelineExtraItem(body, credential) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1901,7 +1901,7 @@ func canonicalPlaySessionID(id string) string {
 	return id
 }
 
-func timelineExtraItem(body timelineRequest) bool {
+func (i *instance) timelineExtraItem(body timelineRequest, credential string) bool {
 	// Some players keep the feature's item ID and identify the intro by its
 	// media source. Ignore either form before applying session side effects.
 	for _, value := range []string{body.ItemId, body.MediaSourceId} {
@@ -1909,7 +1909,10 @@ func timelineExtraItem(body timelineRequest) bool {
 			return true
 		}
 	}
-	return false
+	// PlaybackInfo can return an opaque source ID for an extra. A report
+	// may carry that ID alongside the feature's item and play session IDs.
+	grant, ok := i.extraGrants.lookup(body.MediaSourceId)
+	return ok && grant.credential == credential
 }
 
 func timelineThemeItem(body timelineRequest) bool {

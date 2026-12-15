@@ -1152,6 +1152,7 @@ func (m *Manager) PrepareVersionSwitch(ctx context.Context, wait time.Duration, 
 
 func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (prepared *core.PlaySession, retired core.SourceRetirement, prepareErr error) {
 	prepareStarted := time.Now()
+	preroll := core.PrerollPreparation(ctx)
 	if user == nil {
 		return nil, nil, core.ErrUnauthorized
 	}
@@ -1161,7 +1162,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			storedTitle = title
 			if title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) && !m.arrLibraryDownloaded(ctx, key) {
 				err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
-				if !deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
+				if !preroll && (!deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)) {
 					m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
 				}
 				return nil, nil, err
@@ -1182,7 +1183,6 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		// Newly indexed facts about it must not start a second flight.
 		offerID = ""
 	}
-	preroll := core.PrerollPreparation(ctx)
 	arrived, play := m.now(), !preroll && (!deferSupersession || playRequested)
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	// A new Auto start must revisit local files after a passive preparation
@@ -1342,7 +1342,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					s.mu.Unlock()
 				}
-				if recordRefusal && !core.PrerollPreparation(ctx) {
+				if recordRefusal && !preroll {
 					m.admitForegroundWarmLocked(id)
 					s.warmForeground = true
 				}
@@ -1438,10 +1438,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	// A confirmed pre-roll failure belongs to the imminent play of the same
 	// source. Let that play surface the original error, then allow a retry.
-	if f == nil && m.prerollFailures != nil && (recordRefusal || core.PrerollPreparation(ctx)) {
+	if f == nil && m.prerollFailures != nil && (recordRefusal || preroll) {
 		if failed, ok := m.prerollFailures.Get(fk); ok {
 			valid := m.now().Before(failed.until)
-			if !core.PrerollPreparation(ctx) || !valid {
+			if !preroll || !valid {
 				m.prerollFailures.Remove(fk)
 			}
 			if valid {
@@ -1450,7 +1450,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
-	warmForeground := recordRefusal && !detail && !unattended && !core.PrerollPreparation(ctx)
+	warmForeground := recordRefusal && !detail && !unattended && !preroll
 	if warmForeground {
 		m.admitForegroundWarmLocked(id)
 	}

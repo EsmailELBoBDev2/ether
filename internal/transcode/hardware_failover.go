@@ -258,7 +258,7 @@ func hardwareToneGraph(plan videoPlan) bool {
 		switch {
 		case arg == vaapiVulkanDevice:
 			return strings.Contains(plan.graph, "libplacebo=")
-		case arg == "opencl=ocl@va" || strings.Contains(arg, "device_vendor=Intel"):
+		case arg == vaapiOpenCLDevice || arg == "opencl=ocl@va" || strings.Contains(arg, "device_vendor=Intel"):
 			return strings.Contains(plan.graph, "tonemap_opencl=")
 		}
 	}

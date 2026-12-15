@@ -56,14 +56,14 @@ func TestUnindexedRestartKeepsVAAPIEncode(t *testing.T) {
 	s.Features.decode = fakeDecodeCapabilities{allow: func(core.HWAccel, *core.StreamInfo) bool { return true }}
 
 	before := buildArgs(s)
-	mustContain(t, before, "-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi", "-c:v hevc_vaapi")
+	mustContain(t, before, "-hwaccel vaapi -hwaccel_device vaapi0 -hwaccel_output_format vaapi", "-c:v hevc_vaapi")
 
 	m := &Manager{}
 	m.guardDecode(&s, "release")
 	after := buildArgs(s)
 	mustNotContain(t, after, "-hwaccel ", "-hwaccel_device ", "-hwaccel_output_format ", "-skip_frame ")
 	for _, args := range [][]string{before, after} {
-		mustContain(t, args, "-init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device vulkan=vk@va -filter_hw_device vk",
+		mustContain(t, args, "-vaapi_device /dev/dri/renderD128 -init_hw_device vulkan=vk@vaapi0 -filter_hw_device vk",
 			"-start_at_zero -copyts -noaccurate_seek -ss 104.000 -i", "libplacebo=", "-c:v hevc_vaapi")
 	}
 	mustContain(t, after, "format=p010le,hwupload=derive_device=vaapi,scale_vaapi=")

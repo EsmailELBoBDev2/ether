@@ -34,7 +34,7 @@ func bitmapPipeline(s runSpec, v *core.StreamInfo, pic picturePlan, accel string
 			input, chain, _ = vaapiToneGraph(method, vaapiDevice(s.Accel), pic.w, pic.h, s.canGPUDecode(), false, false)
 			ok = true
 		} else if s.canGPUDecode() && !s.Accel.NoGPUScale && f.hasFilter("scale_vaapi") {
-			input = []string{"-init_hw_device", "vaapi=va:" + vaapiDevice(s.Accel), "-filter_hw_device", "va", "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"}
+			input = []string{"-vaapi_device", vaapiDevice(s.Accel), "-filter_hw_device", vaapiDeviceName, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName, "-hwaccel_output_format", "vaapi"}
 			chain = []string{vaapiScale(pic.w, pic.h, "nv12")}
 			ok = true
 		}

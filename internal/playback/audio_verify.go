@@ -39,20 +39,7 @@ func candidateNeedsAudioVerification(profile core.QualityProfile, title *core.Ti
 			}
 		}
 	}
-	if specific := normalizedProfileLanguage(profile); specific != "" {
-		if !releasepolicy.DeclaresConcreteLanguage(rel.Info, specific, title) {
-			found := false
-			for _, existing := range required {
-				if existing == specific {
-					found = true
-					break
-				}
-			}
-			if !found {
-				required = append(required, specific)
-			}
-		}
-	}
+	required = releasepolicy.AppendUnverifiedProfileLanguage(required, profile, rel.Info, title)
 	return required, len(required) > 0
 }
 

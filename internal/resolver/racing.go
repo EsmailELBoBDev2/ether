@@ -402,7 +402,16 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
 	if core.PlaybackAudioSearch(ctx) != nil {
 		race = 1
-	} else if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
+	} else if race <= 0 {
+		margin := s.resolverCfg().SourceScoreMargin
+		if margin <= 0 {
+			margin = defaultSourceScoreMargin
+		}
+		if usenet, _ := s.coldPlayPair(ctx, cands, margin); usenet >= 0 {
+			return s.validateRanked(ctx, cands, tr)
+		}
+	}
+	if !core.IsSpeculative(ctx) && core.PlaybackAudioSearch(ctx) == nil && !channelAvailabilityCheck(ctx) {
 		if peer := s.readyPeer(cands); peer >= 0 {
 			return s.validateReady(ctx, cands, tr, peer)
 		}

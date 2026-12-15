@@ -11,6 +11,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+type playCacheOnlyKey struct{}
+type atomicPlayCacheKey struct{}
+
+// WithPlayCacheOnly limits the torrent side of a Play race to existing
+// items and providers that can serve cached content without a trial download.
+func WithPlayCacheOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, playCacheOnlyKey{}, true)
+}
+
+func playCacheOnly(ctx context.Context) bool {
+	return ctx.Value(playCacheOnlyKey{}) != nil
+}
+
+// ErrPlayCacheDeferred means regular acquisition may still serve this torrent.
+var ErrPlayCacheDeferred = errors.New("torrent acquisition deferred while Usenet is checking")
+
 type quickTorrentDescriptorKey struct{}
 
 const quickTorrentDescriptorBudget = 600 * time.Millisecond
@@ -80,6 +96,9 @@ func (x *Indexer) fetchTorrent(ctx context.Context, rel core.Release) ([]byte, e
 		key += "\x00keep"
 	} else if lowPriority(ctx) {
 		key += "\x00background"
+	}
+	if playCacheOnly(ctx) {
+		key += "\x00play-cache-only"
 	}
 	if core.IsReleaseHealthCheck(ctx) {
 		key += "\x00health"

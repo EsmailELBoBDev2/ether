@@ -32,6 +32,9 @@ func explicitPlayLane(ctx context.Context) bool {
 // addAllowed is mayTrialAdd at an add site, reported to the lane shadow.
 func addAllowed(ctx context.Context, site lane.Site, c lane.Class) bool {
 	allowed, live, asked := trialAdd(ctx)
+	if playCacheOnly(ctx) {
+		allowed = allowed && c == lane.CacheChecked && ctx.Value(atomicPlayCacheKey{}) != nil && ctx.Err() == nil
+	}
 	lane.Shadow(site, laneOf(ctx).WithLive(live, asked), lane.Add, c, lane.Bool(allowed))
 	return allowed
 }

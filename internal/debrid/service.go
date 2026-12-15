@@ -1657,6 +1657,8 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 			return nil, ctx.Err()
 		}
 		switch {
+		case playCacheOnly(ctx) && (errors.Is(err, errBackgroundUndecided) || errors.Is(err, ErrGone)):
+			checks.add(ErrPlayCacheDeferred)
 		case errors.Is(err, core.ErrDebridAddPaced):
 			addDeferred = true
 		case errors.Is(err, errAddNameSkipped):
@@ -2519,6 +2521,16 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			"acquire", readyDuration, "select", selectDuration, "link", linkDuration,
 			"record", recordDuration, "took", time.Since(wallStarted))
 	}()
+	if playCacheOnly(ctx) {
+		if strings.HasPrefix(e.config().Kind, "plugin:") || e.config().Kind == config.DebridDebridge {
+			return Payload{}, ErrPlayCacheDeferred
+		}
+		// TorBox enforces add_only_if_cached on the create itself. A
+		// separate cache hint cannot give that guarantee for other providers.
+		if _, ok := e.p.(*torBox); ok && !download {
+			ctx = context.WithValue(ctx, atomicPlayCacheKey{}, true)
+		}
+	}
 	if err := s.checkMediaPaused(e.config().ID, ""); err != nil {
 		return Payload{}, err
 	}
@@ -2617,6 +2629,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	if torrentID == "" && !addAllowed(ctx, lane.SiteAcquireAdd, e.laneClass()) {
 		fast, ok := e.p.(backgroundCacheOnlyProvider)
 		if !ok || !fast.supportsBackgroundCacheOnly() {
+			if playCacheOnly(ctx) {
+				return Payload{}, ErrPlayCacheDeferred
+			}
 			return Payload{}, errBackgroundUndecided
 		}
 		cached, err := e.p.CheckCached(ctx, []string{hash})

@@ -761,6 +761,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 		stored = &lib
 		if lib.IsPluginBacked() {
+			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
+				responseexpiry.ReportScope(ctx)
+			}
 			if q.IndexedOnly && q.CatalogueOnly {
 				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 			}
@@ -773,9 +776,6 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			// a plugin movie library into their filmography.
 			if wantsCataloguePerson(q.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
-			}
-			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
-				responseexpiry.ReportScope(ctx)
 			}
 			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))
 		}

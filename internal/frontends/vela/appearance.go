@@ -42,9 +42,16 @@ type appearanceEntry struct {
 	payload       []byte
 }
 
-// Only immutable presentation data is cached. Config reads are snapshots and
-// constant time; no catalogue, filesystem, provider or viewer work happens here.
 func (i *instance) appearanceDocument() *appearanceEntry {
+	ctx := i.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return i.appearanceDocumentWithContext(ctx)
+}
+
+// Cache immutable presentation data using the config and installed skin snapshots.
+func (i *instance) appearanceDocumentWithContext(ctx context.Context) *appearanceEntry {
 	skin, force, revision := "cinematic", false, uint64(0)
 	var settings map[string]any
 	if i.host.HostConfig != nil {
@@ -59,10 +66,6 @@ func (i *instance) appearanceDocument() *appearanceEntry {
 	}
 	if f, ok := settings["force"].(bool); ok {
 		force = f
-	}
-	ctx := i.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	skinsGen, packs, documents, kinds := i.skins.Snapshot(ctx)
 	if i.skins != nil && !IsBuiltinSkinID(skin) && kinds[skin] == "" {

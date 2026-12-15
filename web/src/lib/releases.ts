@@ -8,6 +8,9 @@ import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./t
 export const NOT_MEDIA_FILE_REASON = "Not a media file";
 
 export function releaseReasonLabel(reason: string): string {
+  if (reason === "air date mismatch" || reason === "rejected: air date mismatch") {
+    return t("The air date doesn’t match");
+  }
   if (reason === NOT_MEDIA_FILE_REASON) {
     return t("Not a media file");
   }

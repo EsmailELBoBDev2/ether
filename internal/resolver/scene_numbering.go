@@ -75,7 +75,7 @@ func (s *Service) explicitNumberedRequest(ctx context.Context, req core.SearchRe
 func (s *Service) searchWithNumbering(ctx context.Context, req *core.SearchRequest, fresh bool) ([]core.Release, bool, error) {
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	results, cached, err := s.searchNumbered(ctx, req, fresh)
-	if err == nil && !req.Daily && !s.dailyShows.known(*req, s.now) {
+	if err == nil {
 		// Inside the gather: the later-season queries are part of this search.
 		results = s.addSeasonSplit(ctx, *req, results)
 	}
@@ -89,8 +89,21 @@ func (s *Service) searchNumbered(ctx context.Context, req *core.SearchRequest, f
 	*req = s.explicitNumberedRequest(ctx, *req)
 	req.Daily = req.Daily || s.dailyShows.known(*req, s.now)
 	results, cached, err := s.searchCached(ctx, *req, fresh)
-	if req.Daily || err != nil || ctx.Err() != nil || req.Type != core.TypeEpisode || req.ReleaseNumberingKnown ||
-		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || s.dailyShows.known(*req, s.now) {
+	if err == nil && ctx.Err() == nil && !req.Daily && s.dailyShows.known(*req, s.now) {
+		req.Daily = true
+		// The numbered answer established the broadcast naming pattern.
+		// Run the dated search even on the first discovery of the show.
+		dateCtx := context.WithValue(ctx, searchPreparationKey{}, (*searchPreparation)(nil))
+		dateCtx = context.WithValue(dateCtx, liveSearchContextKey{}, (*liveSearch)(nil))
+		extra, extraCached, extraErr := s.searchCached(dateCtx, *req, fresh)
+		if extraErr != nil {
+			core.NoteSearchIncomplete(ctx)
+			return results, cached, nil
+		}
+		results, cached = append(results, novelReleases(results, extra)...), cached && extraCached
+	}
+	if err != nil || ctx.Err() != nil || req.Type != core.TypeEpisode || req.ReleaseNumberingKnown ||
+		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
 		return results, cached, err
 	}
 	for _, r := range results {

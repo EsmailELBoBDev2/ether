@@ -1772,6 +1772,11 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	pinned := m.ownerChoiceCovers(s, res.Release.ID)
 	if pinned {
+		if s.title != nil {
+			if _, reason := m.broadcastReleaseMatch(ctx, s.title, res.Release); reason != "" {
+				return nil, fmt.Errorf("%w: %s", core.ErrReleaseIdentity, reason)
+			}
+		}
 		ctx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)
 	}
 	if !pinned && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release)) {
@@ -1798,11 +1803,17 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	// Recheck at the shared open boundary, including failover and old
 	// cached alternates. A mismatch is request-specific, not a bad release.
-	if !pinned && (!m.releaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
-		if s.title != nil && s.title.Type == core.TypeMovie {
-			return nil, core.ErrReleaseIdentity
+	if !pinned {
+		reason := m.releaseMatchRejection(ctx, res.Release, s.title)
+		if reason == releaseparse.ReasonAirDateMismatch {
+			return nil, fmt.Errorf("%w: %s", core.ErrReleaseIdentity, reason)
 		}
-		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
+		if reason != "" || !payloadMatchesTitle(res.NZB, s.title) {
+			if s.title != nil && s.title.Type == core.TypeMovie {
+				return nil, core.ErrReleaseIdentity
+			}
+			return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
+		}
 	}
 	if sourced, ok := ctx.Value(prepareSourceReadyKey{}).(func()); ok {
 		sourced()

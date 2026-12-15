@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -510,13 +511,14 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 	}
 	req := searchRequestFor(title)
 	req.Daily = true
+	req.BroadcastEpisodes = map[string][]core.EpisodeNumber{}
 	for _, tc := range []struct {
 		name, reason string
 	}{
 		{"Friday.Night.Showcase.S28E19.2026-12-11.1080p", ""},
-		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", "season/episode mismatch"},
-		{"Friday.Night.Showcase.S28E19.2026-12-12.1080p", "season/episode mismatch"},
-		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", ""},
+		{"Friday.Night.Showcase.S28E19.2026.12.12.1080p", ""},
+		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", releaseparse.ReasonAirDateMismatch},
 		{"Friday.Night.Showcase.S28E19.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E50.1080p", ""},
 	} {
@@ -529,18 +531,77 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 	}
 }
 
-func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
+func TestBroadcastPinAndSavedChoiceRejectWrongDate(t *testing.T) {
+	airDate := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 	title := &core.Title{
-		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,
+		Key: core.EpisodeKey(42, 28, 50), Type: core.TypeEpisode, ShowTitle: "Friday Night Showcase",
+		Season: 28, Episode: 50, Released: airDate,
+	}
+	// An older pin can have parsed numbers but no saved parsed date.
+	wrong := core.Release{
+		ID: "wrong-day", Name: "Friday.Night.Showcase.S28E50.2026-05-08.1080p",
+		Protocol: core.ProtocolUsenet, Info: core.ReleaseInfo{Title: title.ShowTitle, Seasons: []int{28}, Episodes: []int{50}},
+	}
+	idx := &identityTestIndexer{}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{Now: func() time.Time { return airDate.Add(time.Hour) }})
+	if reason := s.rememberedChoiceRejectReason(wrong, searchRequestFor(title), nil); reason != releaseparse.ReasonAirDateMismatch {
+		t.Fatalf("saved choice rejection = %q", reason)
+	}
+	if _, err := s.Pin(t.Context(), title.Key, title.ShowTitle, wrong, ""); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Resolve(t.Context(), core.ResolveRequest{Title: title, Client: webCaps()})
+	var pinErr *core.PinnedReleaseError
+	if res != nil || !errors.As(err, &pinErr) || pinErr.Reason != releaseparse.ReasonAirDateMismatch || len(idx.grabs) != 0 {
+		t.Fatalf("wrong dated pin reached playback: res=%+v err=%v grabs=%v", res, err, idx.grabs)
+	}
+}
+
+type broadcastSearchIndexer struct {
+	fakeIndexer
+	queries []core.SearchRequest
+}
+
+func (i *broadcastSearchIndexer) Search(_ context.Context, req core.SearchRequest) ([]core.Release, error) {
+	i.queries = append(i.queries, req)
+	if req.Daily {
+		return []core.Release{{ID: "wanted", Name: "Friday.Night.Showcase.S28E48.2026-12-11.1080p", Protocol: core.ProtocolUsenet}}, nil
+	}
+	return []core.Release{{ID: "old", Name: "Friday.Night.Showcase.S28E50.2026-05-08.1080p", Protocol: core.ProtocolUsenet}}, nil
+}
+
+func TestNumberedSearchLearnsAndQueriesDateOnFirstDiscovery(t *testing.T) {
+	airDate := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 28, 50), Type: core.TypeEpisode, ShowTitle: "Friday Night Showcase",
+		Season: 28, Episode: 50, Released: airDate,
+	}
+	idx := &broadcastSearchIndexer{}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{Now: func() time.Time { return airDate.Add(time.Hour) }})
+	req := s.searchRequest(t.Context(), title)
+	rows, _, err := s.searchWithNumbering(t.Context(), &req, false)
+	if err != nil || len(idx.queries) != 2 || idx.queries[0].Daily || !idx.queries[1].Daily ||
+		idx.queries[1].EffectiveEpisodeOrder().Source != core.MetadataTMDB {
+		t.Fatalf("searches = %+v, err = %v", idx.queries, err)
+	}
+	if got := s.SearchEvidenceCandidate(t.Context(), title, rows); got < 0 || rows[got].ID != "wanted" {
+		t.Fatalf("availability evidence did not select the date match: index=%d rows=%+v", got, rows)
+	}
+}
+
+func TestBroadcastTargetKeepsReleaseNumberAsAlias(t *testing.T) {
+	title := &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "Normal Show", Genres: []string{"Talk"}, Season: 2, Episode: 5,
 		EpisodeAirDate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC),
 	}
 	req := searchRequestFor(title)
 	rel := withParsed(core.Release{Name: "Normal.Show.S02E06.2024.05.08.1080p", Protocol: core.ProtocolUsenet})
-	if got := rejectIdentity(rel, title, req, "en-US"); got == "" {
-		t.Fatal("a matching date overrode an explicit episode number")
+	if got := rejectIdentity(rel, title, req, "en-US"); got != "" {
+		t.Fatalf("a matching date was rejected: %s", got)
 	}
-	if target := withTarget(rel, req).Target; target != nil {
-		t.Fatalf("the conflicting number acquired a playback target: %+v", target)
+	if target := withTarget(rel, req).Target; target == nil || target.BroadcastDate != "2024-05-08" ||
+		len(target.Aliases) != 1 || target.Aliases[0] != (core.EpisodeNumber{Season: 2, Episode: 6}) {
+		t.Fatalf("target did not retain the date and release number: %+v", target)
 	}
 }
 
@@ -552,7 +613,7 @@ func TestNoteChooserKeepsStrictPinAttribution(t *testing.T) {
 	}
 }
 
-func TestDailyShowSearchLearnsFromMajorityOfSameShowReleases(t *testing.T) {
+func TestDailyShowSearchLearnsFromSameShowReleasesAcrossOrders(t *testing.T) {
 	clock := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 	now := func() time.Time { return clock }
 	req := core.SearchRequest{
@@ -561,32 +622,16 @@ func TestDailyShowSearchLearnsFromMajorityOfSameShowReleases(t *testing.T) {
 	}
 	var cache dailyShowCache
 	dateOne := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E19.2026-05-08.1080p"})
-	dateTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E17.2026-04-24.1080p"})
 	numbered := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E50.1080p"})
 	unrelated := withParsed(core.Release{Name: "Unrelated.Series.2026-12-11.1080p"})
-	lookup := func(context.Context, core.RatingKey, core.EpisodeOrder) (map[string][]core.EpisodeNumber, error) {
-		return map[string][]core.EpisodeNumber{
-			"2026-05-08": {{Season: 28, Episode: 20}},
-			"2026-04-24": {{Season: 28, Episode: 18}},
-		}, nil
-	}
-	cache.observe(context.Background(), req, []core.Release{dateOne, dateOne, numbered, unrelated}, now, lookup)
+	cache.observe(req, []core.Release{numbered, unrelated}, now)
 	if cache.known(req, now) {
-		t.Fatal("duplicate or unrelated dates established a daily naming pattern")
+		t.Fatal("an unrelated date established a daily naming pattern")
 	}
-	cache.observe(context.Background(), req, []core.Release{dateOne, dateTwo, numbered}, now, nil)
-	if cache.known(req, now) {
-		t.Fatal("dates without catalogue evidence established a daily naming pattern")
-	}
-	numberedOne := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E20.2026-05-08.1080p"})
-	numberedTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E18.2026-04-24.1080p"})
-	cache.observe(context.Background(), req, []core.Release{numberedOne, numberedTwo, dateOne}, now, lookup)
-	if cache.known(req, now) {
-		t.Fatal("dates that agree with catalogue numbering established a daily naming pattern")
-	}
-	cache.observe(context.Background(), req, []core.Release{dateOne, dateTwo, numbered}, now, lookup)
+	cache.observe(req, []core.Release{dateOne, numbered}, now)
 	next := req
 	next.Episode++
+	next.EpisodeOrder = core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
 	next.Released = next.Released.AddDate(0, 0, 7)
 	if !cache.known(next, now) {
 		t.Fatal("the next episode did not inherit the series' daily naming pattern")
@@ -644,6 +689,72 @@ func TestBareYearSeriesTitleAndPremiereYear(t *testing.T) {
 			}
 			if got := seriesYearGuessed(rel, episode, req); got != (tc.want != "") {
 				t.Fatalf("seriesYearGuessed = %v for a release with rejection %q", got, tc.want)
+			}
+		})
+	}
+}
+func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
+	title := &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,
+		EpisodeAirDate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC),
+	}
+	req := searchRequestFor(title)
+	rel := withParsed(core.Release{Name: "Normal.Show.S02E06.2024.05.08.1080p", Protocol: core.ProtocolUsenet})
+	if got := rejectIdentity(rel, title, req, "en-US"); got == "" {
+		t.Fatal("a matching date overrode an explicit episode number")
+	}
+	if target := withTarget(rel, req).Target; target != nil {
+		t.Fatalf("the conflicting number acquired a playback target: %+v", target)
+	}
+}
+
+func TestDatedScriptedReleaseKeepsItsSeason(t *testing.T) {
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 3, 1), Type: core.TypeEpisode, ShowTitle: "Normal Show",
+		Season: 3, Episode: 1, EpisodeAirDate: time.Date(2024, 10, 6, 0, 0, 0, 0, time.UTC),
+	}
+	req := searchRequestFor(title)
+	wrong := withParsed(core.Release{Name: "Normal.Show.S01E01.2024.10.06.1080p", Protocol: core.ProtocolUsenet})
+	var cache dailyShowCache
+	cache.observe(req, []core.Release{wrong}, time.Now)
+	if cache.known(req, time.Now) {
+		t.Fatal("a dated scripted release marked its show as a dated broadcast")
+	}
+	if got := rejectIdentity(wrong, title, req, "en-US"); got != "season/episode mismatch" {
+		t.Fatalf("rejection = %q, want season/episode mismatch", got)
+	}
+}
+
+func TestBroadcastIdentityUsesLocalSchedule(t *testing.T) {
+	airDate := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 1, 6), Type: core.TypeEpisode, ShowTitle: "Evening News",
+		Genres: []string{"Talk"}, Season: 1, Episode: 6, EpisodeAirDate: airDate,
+	}
+	schedule := map[string][]core.EpisodeNumber{
+		"2026-12-07": {{Season: 1, Episode: 4}},
+		"2026-12-08": {{Season: 1, Episode: 5}, {Season: 1, Episode: 6}},
+		"2026-12-09": {{Season: 1, Episode: 7}},
+	}
+	s := New(&identityTestIndexer{}, fakeHealth{}, nil, testCfg(), Options{
+		BroadcastEpisodes: func(context.Context, core.SearchRequest) map[string][]core.EpisodeNumber {
+			return schedule
+		},
+	})
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"Evening.News.2026.12.07.1080p", releaseparse.ReasonAirDateMismatch},
+		{"Evening.News.2026.12.09.1080p", releaseparse.ReasonAirDateMismatch},
+		{"Evening.News.S01E05.2026.12.08.1080p", releaseparse.ReasonAirDateMismatch},
+		{"Evening.News.S01E06.2026.12.08.1080p", ""},
+		{"Evening.News.S01E06.2026.12.09.1080p", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rel := withParsed(core.Release{Name: tc.name, Protocol: core.ProtocolUsenet})
+			req := s.withBroadcastEpisodes(t.Context(), searchRequestFor(title), []core.Release{rel})
+			if got := rejectIdentity(rel, title, req, "en-US"); got != tc.reason {
+				t.Fatalf("rejection = %q, want %q", got, tc.reason)
 			}
 		})
 	}

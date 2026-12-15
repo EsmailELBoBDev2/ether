@@ -853,13 +853,8 @@ func SeasonNumberingUnderCour(cour int, courRelative bool, reqCour int, anime bo
 // numbering aliases, or exact broadcast air date. Shared by the resolver and
 // Stremio stream name selection.
 func EpisodeMatchesRequest(info core.ReleaseInfo, req core.SearchRequest) bool {
-	if date, daily := DailyEpisodeDate(info, req); daily {
-		if !DailyEpisodeDateMatches(date, req.Released) {
-			return false
-		}
-		if req.Daily || len(info.Episodes) == 0 {
-			return true
-		}
+	if date, reason := broadcastMatch(info, req); !date.IsZero() {
+		return reason == ""
 	}
 	abs := req.AbsoluteEpisode
 	if abs <= 0 && req.Season == 1 {

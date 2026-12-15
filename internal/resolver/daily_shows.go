@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"time"
 
@@ -13,16 +12,9 @@ import (
 
 const dailyShowTTL = 30 * 24 * time.Hour
 
-type episodeNumbersByAirDate func(context.Context, core.RatingKey, core.EpisodeOrder) (map[string][]core.EpisodeNumber, error)
-
-type dailyShowKey struct {
-	show  core.RatingKey
-	order core.EpisodeOrder
-}
-
 type dailyShowCache struct {
 	mu    sync.Mutex
-	shows *lru.Cache[dailyShowKey, time.Time]
+	shows *lru.Cache[core.RatingKey, time.Time]
 }
 
 func (c *dailyShowCache) known(req core.SearchRequest, now func() time.Time) bool {
@@ -34,85 +26,64 @@ func (c *dailyShowCache) known(req core.SearchRequest, now func() time.Time) boo
 	if c.shows == nil {
 		return false
 	}
-	expires, ok := c.shows.Get(dailyShowKey{req.ArrTitleKey, req.EffectiveEpisodeOrder()})
+	expires, ok := c.shows.Get(req.ArrTitleKey)
 	return ok && now().Before(expires)
 }
 
-// EpisodeDateIdentified reports whether search results established that this
-// show's release numbering differs from its catalogue order.
+// EpisodeDateIdentified reports whether title has a date-search hint from
+// catalogue metadata or recently observed search results.
 func (s *Service) EpisodeDateIdentified(title *core.Title) bool {
-	return title != nil && s.dailyShows.known(searchRequestFor(title), s.now)
+	if title == nil {
+		return false
+	}
+	req := searchRequestFor(title)
+	return req.CanSearchByAirDate() && (req.Daily || s.dailyShows.known(req, s.now))
 }
 
-func (c *dailyShowCache) observe(ctx context.Context, req core.SearchRequest, rows []core.Release, now func() time.Time, lookup episodeNumbersByAirDate) {
-	if lookup == nil || now == nil || !req.CanSearchByAirDate() || req.ArrTitleKey == 0 || len(rows) < 2 || ctx.Err() != nil {
+func (c *dailyShowCache) observe(req core.SearchRequest, rows []core.Release, now func() time.Time) {
+	if now == nil || !req.CanSearchByAirDate() || req.ArrTitleKey == 0 {
 		return
 	}
-	// Count different dates and undated episode numbers once, even when
-	// several uploads represent the same broadcast.
-	dates := make(map[string][]core.EpisodeNumber)
-	undated := make(map[core.EpisodeNumber]bool)
 	for _, rel := range rows {
-		info := rel.Info
-		if info.FullSeason || info.Cour != 0 || len(info.AbsoluteEpisodes) != 0 ||
-			len(info.Seasons) > 1 || len(info.Episodes) > 1 || !numberingTitleMatches(rel, req) ||
+		if date, dated := releaseparse.DailyEpisodeDate(rel.Info, req); !dated ||
+			(len(rel.Info.Episodes) > 0 && (!canonicalNumberingMatch(rel, req) || releaseparse.DailyEpisodeDateMatches(date, req.Released))) ||
+			!numberingTitleMatches(rel, req) ||
 			!releaseparse.SeriesYearMatches(episodeSeriesYearFor(rel, nil, req), req.Year) {
 			continue
 		}
-		var number core.EpisodeNumber
-		if len(info.Episodes) == 1 {
-			number.Episode = info.Episodes[0]
+		c.mu.Lock()
+		if c.shows == nil {
+			c.shows = lru.New[core.RatingKey, time.Time](lru.Options[core.RatingKey, time.Time]{MaxEntries: 4096})
 		}
-		if len(info.Seasons) == 1 {
-			number.Season = info.Seasons[0]
-		}
-		if _, dated := releaseparse.DailyEpisodeDate(info, req); dated {
-			if !slices.Contains(dates[info.AirDate], number) {
-				dates[info.AirDate] = append(dates[info.AirDate], number)
-			}
-		} else if number.Episode > 0 {
-			undated[number] = true
-		}
-	}
-	if len(dates) < 2 || len(dates) <= len(undated) {
+		c.shows.Add(req.ArrTitleKey, now().Add(dailyShowTTL))
+		c.mu.Unlock()
 		return
 	}
+}
 
-	catalogue, err := lookup(ctx, req.ArrTitleKey, req.EffectiveEpisodeOrder())
-	if err != nil {
-		return
-	}
-	var disagreements, agreements int
-	for day, released := range dates {
-		expected := catalogue[day]
-		// The requested episode supplies its own date if the local layout
-		// has yet to include it.
-		number := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
-		if day == req.Released.UTC().Format(time.DateOnly) && !slices.Contains(expected, number) {
-			expected = append(slices.Clone(expected), number)
-		}
-		matched, comparable := false, false
-		for _, release := range released {
-			if release.Season > 0 && release.Episode > 0 {
-				comparable = true
-				matched = matched || slices.Contains(expected, release)
+// withBroadcastEpisodes reads schedule evidence once per ranking pass, and
+// only when the result set has a dated candidate close enough to use it.
+func (s *Service) withBroadcastEpisodes(ctx context.Context, req core.SearchRequest, rels []core.Release) core.SearchRequest {
+	if req.BroadcastEpisodes == nil && s.broadcastEpisodes != nil && req.ArrTitleKey != 0 && req.CanSearchByAirDate() {
+		for _, rel := range rels {
+			if date, dated := releaseparse.ReleaseBroadcastDate(rel, req); dated && releaseparse.DailyEpisodeDateMatches(date, req.Released) {
+				req.BroadcastEpisodes = s.broadcastEpisodes(ctx, req)
+				break
 			}
 		}
-		if matched {
-			agreements++
-		} else if comparable && len(expected) == 1 {
-			disagreements++
-		}
 	}
-	// A wrong number on a single day could be a bad release label. Days
-	// shared by multiple catalogue episodes cannot establish disagreement.
-	if disagreements < 2 || disagreements <= agreements {
-		return
+	return req
+}
+
+// BroadcastReleaseMatch rechecks a dated source at playback time against
+// current catalogue facts and the same numbering policy used by ranking.
+func (s *Service) BroadcastReleaseMatch(ctx context.Context, title *core.Title, rel core.Release) (time.Time, string) {
+	req := searchRequestFor(title)
+	if _, dated := releaseparse.ReleaseBroadcastDate(rel, req); !dated {
+		return time.Time{}, ""
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.shows == nil {
-		c.shows = lru.New[dailyShowKey, time.Time](lru.Options[dailyShowKey, time.Time]{MaxEntries: 4096})
-	}
-	c.shows.Add(dailyShowKey{req.ArrTitleKey, req.EffectiveEpisodeOrder()}, now().Add(dailyShowTTL))
+	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
+	req = s.numberedRequest(ctx, req, true)
+	req = s.withBroadcastEpisodes(ctx, req, []core.Release{rel})
+	return releaseparse.BroadcastMatch(rel, req)
 }

@@ -108,12 +108,14 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 		base.mode = "search"
 		params, _ = r.modeParams("search")
 	}
+	var broadcast []query
 	if req.Daily && req.CanSearchByAirDate() {
 		if title := sanitizeTitle(req.Title); title != "" {
-			base.q = title + " " + req.Released.UTC().Format("2006.01.02")
-			base.keywords = base.q
-			base.season, base.ep, base.broadcast = 0, 0, true
-			return []query{base}
+			dated := base
+			dated.q = title + " " + req.Released.UTC().Format("2006.01.02")
+			dated.keywords = dated.q
+			dated.season, dated.ep, dated.broadcast = 0, 0, true
+			broadcast = append(broadcast, dated)
 		}
 	}
 	epString := ""
@@ -174,7 +176,7 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 		}
 		out = combined
 	}
-	return out
+	return append(broadcast, out...)
 }
 
 // searchVars builds the variables for one query.
@@ -414,7 +416,8 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		return res
 	}
 	out := newznab.AttemptResult{}
-	run := func(queries []query, width int) {
+	seen := map[string]bool{}
+	run := func(queries []query, width, required int) {
 		for base := 0; base < len(queries) && ctx.Err() == nil; base += width {
 			batch := queries[base:min(base+width, len(queries))]
 			results := make([]newznab.AttemptResult, len(batch))
@@ -429,7 +432,6 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 				}
 				wg.Wait()
 			}
-			seen := map[string]bool{}
 			stop := false
 			for i, result := range results {
 				if result.Err != nil {
@@ -450,20 +452,24 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 					}
 				}
 			}
-			if stop || len(out.Releases) > 0 {
+			if stop || (base+len(batch) >= required && len(out.Releases) > 0) {
 				return
 			}
 		}
 	}
-	run(attempts, 1)
-	if !attempts[0].broadcast && out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {
+	required := 1
+	if attempts[0].broadcast {
+		required = 2 // date and numbered searches both contribute candidates
+	}
+	run(attempts, 1, required)
+	if out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {
 		fallbacks := r.fallbackAttempts(req, movieCats, tvCats)
 		width := 1
 		// Only a viewer waiting for results can burst the fallback queries.
 		if len(fallbacks) > 0 && r.def.RequestDelay <= 0 && burstAllowed(ctx) {
 			width = 4
 		}
-		run(fallbacks, width)
+		run(fallbacks, width, 1)
 	}
 	out.Releases = stampMissing(out.Releases)
 	return out.Finish(ctx)

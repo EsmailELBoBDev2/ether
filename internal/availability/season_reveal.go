@@ -148,15 +148,24 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		episodeKeys[i] = ep.Key
 	}
 	found := s.gateKeys(ctx, "closed=0 AND ", nil, episodeKeys)
+	detector, _ := s.d.Validator.(interface{ EpisodeDateIdentified(*core.Title) bool })
+	input := s.discoverySnapshot()
+	today := now.UTC().Truncate(24 * time.Hour)
 	releasedCount := 0
 	var unreleased []core.Title
 	for _, ep := range episodes {
 		if ep.Adult || ep.Season <= 0 || ep.Episode <= 0 {
 			continue
 		}
-		if found[ep.Key] || s.episodeReleased(ep, now, playable) {
+		released := s.episodeReleased(ep, now, playable)
+		if found[ep.Key] || released {
 			releasedCount++
-		} else {
+		}
+		// Today's air date can already have passed while the playable gate
+		// is still waiting for a release. Reuse this season's cached check.
+		waitingForBroadcast := released && !cmp.Or(ep.EpisodeAirDate, ep.Released).Before(today) &&
+			input.needsEvidence(ep) && detector != nil && detector.EpisodeDateIdentified(&ep)
+		if !found[ep.Key] && (!released || waitingForBroadcast) {
 			unreleased = append(unreleased, ep)
 		}
 	}
@@ -430,7 +439,12 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		ereq := req
 		ereq.Episode = ep.Episode
 		ereq.EpisodeTitle = ep.Title
+		ereq.EpisodeOrder = ep.EpisodeOrder
 		ereq.Released = cmp.Or(ep.EpisodeAirDate, ep.Released)
+		ereq.Anime = ep.IsAnime()
+		if detector != nil {
+			ereq.Daily = detector.EpisodeDateIdentified(&ep)
+		}
 		opCtx, op := s.startSpending(sctx, "search", "")
 		ectx, stop := context.WithTimeout(opCtx, seasonRevealTimeout)
 		found, err := s.d.Search(ectx, ereq)
@@ -484,6 +498,8 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 	if r.Name == "" && r.Info.Title == "" && len(r.Info.Seasons) == 0 && len(r.Info.Episodes) == 0 {
 		return true
 	}
+	// This is a prefilter. FeedCandidate checks the local broadcast schedule
+	// and explicit numbering before admitting a dated release.
 	if match, daily := datedEpisodeCandidate(r, ep); daily {
 		return match
 	}
@@ -505,7 +521,7 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 
 func datedEpisodeCandidate(rel core.Release, ep core.Title) (matches, daily bool) {
 	released := cmp.Or(ep.EpisodeAirDate, ep.Released)
-	date, daily := releaseparse.DailyEpisodeDate(rel.Info, core.SearchRequest{
+	date, daily := releaseparse.ReleaseBroadcastDate(rel, core.SearchRequest{
 		Type: ep.Type, Season: ep.Season, Episode: ep.Episode, Released: released, Anime: ep.IsAnime(),
 	})
 	return daily && releaseparse.DailyEpisodeDateMatches(date, released), daily

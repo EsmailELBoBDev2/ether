@@ -93,8 +93,12 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		fullInfo.Seasons = folderSeasons
 	}
 	matchesEpisode := func(info core.ReleaseInfo) bool {
-		if match, dated := releaseparse.BroadcastFileMatch(info, p.Target); dated {
-			return match && releaseparse.EpisodeMatchesAirDate(info, cmp.Or(title.EpisodeAirDate, title.Released))
+		req := broadcastSearchRequest(title)
+		if match, targeted := releaseparse.BroadcastFileMatch(info, p.Target); targeted {
+			return match && p.Target.AirDate == req.Released.UTC().Format(time.DateOnly)
+		}
+		if date, reason := releaseparse.BroadcastMatch(core.Release{Info: info}, req); !date.IsZero() {
+			return reason == ""
 		}
 		if releaseparse.AbsoluteConflict(info, absolute) {
 			return false
@@ -144,14 +148,15 @@ type identityRejectionLogs struct {
 }
 
 func (m *Manager) releaseMatchesTitle(ctx context.Context, rel core.Release, title *core.Title) bool {
+	return m.releaseMatchRejection(ctx, rel, title) == ""
+}
+
+func (m *Manager) releaseMatchRejection(ctx context.Context, rel core.Release, title *core.Title) string {
 	reason := m.releaseIdentityRejection(ctx, rel, title)
-	if reason == "" {
-		return true
-	}
-	if m.log != nil && m.identityLogs.allow(rel.Name, time.Now()) {
+	if reason != "" && m.log != nil && m.identityLogs.allow(rel.Name, time.Now()) {
 		m.log.Info("playback: release identity rejected", "reason", reason, "release", rel.Name, "season", title.Season, "episode", title.Episode)
 	}
-	return false
+	return reason
 }
 
 func (l *identityRejectionLogs) allow(release string, now time.Time) bool {
@@ -165,6 +170,23 @@ func (l *identityRejectionLogs) allow(release string, now time.Time) bool {
 	}
 	l.last.Add(release, now)
 	return true
+}
+
+func broadcastSearchRequest(title *core.Title) core.SearchRequest {
+	return core.SearchRequest{
+		Type: title.Type, Season: title.Season, Episode: title.Episode,
+		Released: cmp.Or(title.EpisodeAirDate, title.Released), Anime: title.IsAnime(),
+		Daily: releaseparse.HasBroadcastMetadata(title),
+	}
+}
+
+func (m *Manager) broadcastReleaseMatch(ctx context.Context, title *core.Title, rel core.Release) (time.Time, string) {
+	if validator, ok := m.deps.Resolver.(interface {
+		BroadcastReleaseMatch(context.Context, *core.Title, core.Release) (time.Time, string)
+	}); ok {
+		return validator.BroadcastReleaseMatch(ctx, title, rel)
+	}
+	return releaseparse.BroadcastMatch(rel, broadcastSearchRequest(title))
 }
 
 // releaseIdentityRejection applies the same identity constraints to fresh,
@@ -222,22 +244,12 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
-	airDate := cmp.Or(title.EpisodeAirDate, title.Released)
-	date, dated := releaseparse.DailyEpisodeDate(info, core.SearchRequest{
-		Type: core.TypeEpisode, Season: origSeason, Episode: origEpisode, Released: airDate, Anime: title.IsAnime(),
-	})
-	if dated && !releaseparse.DailyEpisodeDateMatches(date, airDate) {
-		return "episode_number"
+	date, reason := m.broadcastReleaseMatch(ctx, title, rel)
+	if reason != "" {
+		return reason
 	}
-	daily := dated && len(info.Episodes) == 0
-	if dated && !daily {
-		if checker, ok := m.deps.Resolver.(interface {
-			EpisodeDateIdentified(*core.Title) bool
-		}); ok {
-			daily = checker.EpisodeDateIdentified(title)
-		}
-	}
-	if rel.Target != nil && rel.Target.SeasonSplit {
+	daily := !date.IsZero()
+	if !daily && rel.Target != nil && rel.Target.SeasonSplit {
 		if info.FullSeason {
 			return "season_pack_number"
 		}

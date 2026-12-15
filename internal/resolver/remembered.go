@@ -18,12 +18,14 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	}
 	pin, pinned := s.PinFor(t.Key)
 	if pinned && !pin.Fallback && pin.Release.ID == rel.ID {
-		return true
+		_, reason := s.BroadcastReleaseMatch(ctx, t, rel)
+		return reason == ""
 	}
 	if s.rejectedFor(t.Key, rel) {
 		return false
 	}
 	req := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
+	req = s.withBroadcastEpisodes(ctx, req, []core.Release{rel})
 	if rel.Info.Title == "" {
 		rel.Info = releaseparse.Parse(rel.Name)
 	}

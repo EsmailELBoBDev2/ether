@@ -4754,6 +4754,7 @@
   "m_0bf30d2d6f2206": "从左到右",
   "m_0bf5b1b3eb151f": "请输入完整的 http:// 或 https:// 地址（路径可选），例如 https://jellyfin.example.com 或 https://example.com/jellyfin。",
   "m_0bf7c9cbdb7adb": "已请求播放",
+  "m_0bf8680a1af8d0": "播出日期不匹配",
   "m_0bf8d085b75323": "选择人物",
   "m_0bf8f1490bdd17": "目录中的电影按上映日期排序。剧集按最近一集的播出日期排序。如果没有已知的分集播出日期，则使用剧集的首播日期。",
   "m_0bfa51b93ee1b2": "步骤名称",

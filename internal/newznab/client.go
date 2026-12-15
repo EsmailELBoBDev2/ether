@@ -1204,7 +1204,7 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 		fmt.Fprintf(h, "|order:%s:%s", order.Source, order.Kind)
 	}
 	if req.Daily && req.CanSearchByAirDate() {
-		fmt.Fprintf(h, "|daily-primary:%s", req.Released.UTC().Format(time.DateOnly))
+		fmt.Fprintf(h, "|daily-and-numbered:%s", req.Released.UTC().Format(time.DateOnly))
 	}
 	if date := rescueBroadcastDate(req); !date.IsZero() {
 		fmt.Fprintf(h, "|broadcast-date:%s", date.Format(time.DateOnly))
@@ -1579,7 +1579,10 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		if !tvdbOrder && imdb != "" && caps.allowsTVParam("imdbid") {
 			attempts = append(attempts, mk("imdbid", imdb))
 		}
-		if tvdbOrder && req.Episode > 0 && !req.Released.IsZero() {
+		addTVDBDateQueries := func() {
+			if !tvdbOrder || req.Episode <= 0 || req.Released.IsZero() {
+				return
+			}
 			date := req.Released.UTC().Format("2006.01.02")
 			for _, title := range titles {
 				v := base()
@@ -1587,6 +1590,9 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 				v.Set("q", title+" "+date)
 				attempts = append(attempts, v)
 			}
+		}
+		if !req.Daily {
+			addTVDBDateQueries()
 		}
 		for _, title := range titles {
 			q := title
@@ -1603,6 +1609,9 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 			v2.Set("t", "search")
 			v2.Set("q", q)
 			attempts = append(attempts, v2)
+		}
+		if req.Daily {
+			addTVDBDateQueries()
 		}
 		// Long TMDB anime seasons often map to separate TVDB seasons in
 		// Fribb/anime-lists ("S03E01", "3rd Season - 01"); search those before
@@ -2183,6 +2192,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		return nil, nil
 	}
 	attempts := c.primarySearchAttempts(req, caps, catState.mode)
+	primaryCount := 1 + len(dailySearchAttempts(req, caps))
 	usesDefaultCat = usesDefaultCat && !animeOnly(cfg, caps)
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
 	attempts = c.uniqueSearchAttempts(attempts, id)
@@ -2208,27 +2218,46 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		}
 	}
 	var firstErr error
-	results, err := c.doSearch(searchCtx, attempts[0], id, media)
-	if err == nil && unfiltered {
-		results = filterVideoReleases(results)
+	var results []core.Release
+	seen := make(map[string]bool)
+	primaryCount = min(primaryCount, len(attempts))
+	for i, attempt := range attempts[:primaryCount] {
+		rows, err := c.doSearch(searchCtx, attempt, id, media)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if debuggate.Enabled(ctx, c.log) {
+				c.log.Debug("newznab search attempt failed", "outcome", logredact.ErrorKind(err))
+			}
+			if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || transientFailure(err) {
+				if len(results) == 0 {
+					return nil, err
+				}
+				break
+			}
+			continue
+		}
+		if unfiltered {
+			rows = filterVideoReleases(rows)
+		}
+		for _, row := range rows {
+			key := row.ID
+			if row.InfoHash != "" {
+				key = row.InfoHash
+			}
+			if i == 0 || key == "" || !seen[key] {
+				seen[key] = true
+				results = append(results, row)
+			}
+		}
 	}
-	if err != nil {
-		if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
-			return nil, err
-		}
-		firstErr = err
-		if debuggate.Enabled(ctx, c.log) {
-			c.log.Debug("newznab search attempt failed", "outcome", logredact.ErrorKind(err))
-		}
-		if transientFailure(err) {
-			// The indexer did not answer at all (timeout, outage, 5xx):
-			// the fallback queries would each wait out the same failure.
-			return nil, err
-		}
-	} else if len(results) > 0 {
+	if len(results) > 0 {
 		confirmCatMode()
-		c.cachePut(ctx, key, results)
-		return results, nil
+		if firstErr == nil {
+			c.cachePut(ctx, key, results)
+		}
+		return (AttemptResult{Releases: results, Err: firstErr}).Finish(ctx)
 	}
 	if speculative {
 		// Speculative work (warm-ups, detail discovery, watchlist, cache
@@ -2242,7 +2271,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		}
 		return nil, firstErr
 	}
-	rest := attempts[1:]
+	rest := attempts[primaryCount:]
 	canProbeCats := usesDefaultCat && !catState.verified && catState.mode == searchCatDefault &&
 		len(capsSubcategories(caps, isTVRequest(req))) > 0
 	fallbacks, _ := ctx.Value(searchFallbackKey{}).(searchFallbacks)
@@ -2547,7 +2576,15 @@ func (c *Client) primarySearchAttempts(req core.SearchRequest, caps *Caps, mode 
 			for _, query := range daily {
 				applyDefaultSearchCats(query, c.Config(), caps, true, mode)
 			}
-			return daily
+			slices.Reverse(daily)
+			numbered := c.searchAttempts(req, caps)
+			if len(numbered) > 0 {
+				// Give the two representations the first hits when the
+				// indexer has only a little budget left.
+				daily = slices.Insert(daily, 1, numbered[0])
+				numbered = numbered[1:]
+			}
+			return append(daily, numbered...)
 		}
 	}
 	return c.searchAttempts(req, caps)
@@ -2593,7 +2630,7 @@ func dailySearchAttempts(req core.SearchRequest, caps *Caps) []url.Values {
 // rescueBroadcastDate is the date used by the wire queries and their cache key.
 func rescueBroadcastDate(req core.SearchRequest) time.Time {
 	if isTVRequest(req) && req.Season > 0 && req.Episode > 0 &&
-		(req.EpisodeSource == core.MetadataTVDB || hasNonLatinRune(req.OriginalTitle) || (req.Season == 1 && req.Episode > 20)) {
+		(req.Daily || req.EpisodeSource == core.MetadataTVDB || hasNonLatinRune(req.OriginalTitle) || (req.Season == 1 && req.Episode > 20)) {
 		return req.Released.UTC()
 	}
 	return time.Time{}
@@ -2780,11 +2817,10 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				return merged, err
 			}
 		}
-		if cfg.IsBuiltin() && !packsFirst && req.CanSearchByAirDate() {
-			// The primary searched either by date or by episode number.
-			// Give the other representation a chance before broader queries.
+		if cfg.IsBuiltin() && !packsFirst && !req.Daily && req.CanSearchByAirDate() {
+			// Try the broadcast date when the initial search had no date hint.
 			fallback := req
-			fallback.Daily = !req.Daily
+			fallback.Daily = true
 			if err := run(fallback); err != nil {
 				return merged, err
 			}

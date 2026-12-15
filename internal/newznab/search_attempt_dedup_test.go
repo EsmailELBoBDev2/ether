@@ -54,12 +54,14 @@ func TestKnownDailyPrimaryUsesEachIndexersSupportedDateSearch(t *testing.T) {
 	client := New(config.Indexer{URL: "https://example.invalid/api"}, nil, Options{})
 	caps := &Caps{TVAvail: true, TVParams: []string{"tvdbid", "season", "ep"}}
 	primary := client.primarySearchAttempts(req, caps, searchCatDefault)
-	if len(primary) != 2 || primary[0].Get("season") != "2026" || primary[0].Get("ep") != "12/11" ||
-		primary[1].Get("q") != "Friday Night Showcase 2026.12.11" {
+	if len(primary) < 3 || primary[0].Get("q") != "Friday Night Showcase 2026.12.11" ||
+		primary[1].Get("season") != "28" || primary[1].Get("ep") != "50" ||
+		primary[2].Get("season") != "2026" || primary[2].Get("ep") != "12/11" {
 		t.Fatalf("date-first queries = %v", primary)
 	}
 	primary = client.primarySearchAttempts(req, &Caps{TVDisabled: true}, searchCatDefault)
-	if len(primary) != 1 || primary[0].Get("q") != "Friday Night Showcase 2026.12.11" {
+	if len(primary) < 2 || primary[0].Get("q") != "Friday Night Showcase 2026.12.11" ||
+		primary[1].Get("q") != "Friday Night Showcase S28E50" {
 		t.Fatalf("text-only date query = %v", primary)
 	}
 	for _, query := range client.rescueAttempts(req, caps, false) {

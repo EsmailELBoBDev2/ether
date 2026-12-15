@@ -166,12 +166,15 @@ func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q
 }
 
 // smallTitleWalkPage includes broad library visibility predicates that are
-// checked on each candidate, including Plex's external-server suppression.
+// checked on each candidate, including Step Aside and manual library scope.
+// This clears fields only for the eligibility check. The page retains the
+// complete predicate and the cursor scope retains the complete filter.
 func smallTitleWalkPage(q core.BrowseQuery, limit int) bool {
 	if limit > 50 || q.Desc {
 		return false
 	}
 	q.Filter.StepAsideProtocol, q.Filter.StepAsideRevision, q.Filter.StepAsideKeepKeys = "", 0, nil
 	q.Filter.ExtraRules, q.Filter.ExtraFallback = nil, ""
+	q.Filter.ManualLibraryID = 0
 	return titleWalkPage(q)
 }

@@ -32,6 +32,9 @@ SELECT ?+n,'movie',n,'Movie',printf('movie-%04d',n/5),1500000000,1,1,
 	CASE WHEN n%5=0 THEN 'R' ELSE 'PG' END,
 	CASE WHEN n%5=0 THEN ? ELSE ? END FROM seq`,
 		int64(core.MovieKey(0)), int(contentrating.LevelOf("R")), int(contentrating.LevelOf("PG")))
+	const manualLibraryID core.LibraryID = 17
+	exec(`UPDATE catalog_titles SET manual_type='movie', manual_library=CASE WHEN tmdb_id=1 THEN ? ELSE ? END
+WHERE type='movie' AND tmdb_id IN (1,2)`, manualLibraryID, manualLibraryID+1)
 	exec(`INSERT INTO media_server_hidden(protocol,key)
 SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 
@@ -44,9 +47,12 @@ SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 	owner := core.WithCatalogViewer(ctx, &core.User{ID: 1, IsOwner: true})
 	restricted := core.WithCatalogViewer(ctx, &core.User{ID: 2, MaxContentRating: "PG"})
 	q := core.BrowseQuery{
-		Filter: core.Filter{Type: core.TypeMovie, StepAsideProtocol: "plex", StepAsideRevision: 1},
-		Sort:   core.SortTitle,
-		Limit:  1,
+		Filter: core.Filter{
+			Type: core.TypeMovie, ManualLibraryID: manualLibraryID,
+			StepAsideProtocol: "plex", StepAsideRevision: 1,
+		},
+		Sort:  core.SortTitle,
+		Limit: 1,
 	}
 	type row struct {
 		key   core.RatingKey
@@ -108,6 +114,9 @@ SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 
 	q.Offset = 399
 	ownerRows, ownerArgs := reference(owner, q)
+	if len(ownerRows) < 2 || ownerRows[0].key != core.MovieKey(1) || ownerRows[1].key != core.MovieKey(3) {
+		t.Fatal("fixture must show the manual title from this library and skip the one from the other library")
+	}
 	read(owner, q, ownerRows, false, append(ownerArgs, 1, 399))
 
 	q.Filter.MaxContentRating = "PG"

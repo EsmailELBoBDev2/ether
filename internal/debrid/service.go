@@ -173,11 +173,12 @@ type knownState struct {
 
 // entry is one configured provider with its breaker and counters.
 type entry struct {
-	cfg atomic.Pointer[config.DebridProvider]
-	p   Provider
-	api *accountPacer
-	err error // construction error (missing key, unknown kind)
-	sem *limiter
+	cfg          atomic.Pointer[config.DebridProvider]
+	p            Provider
+	api          *accountPacer
+	pluginHashes *accountPacer
+	err          error // construction error (missing key, unknown kind)
+	sem          *limiter
 
 	mu              sync.Mutex
 	failures        int
@@ -197,6 +198,9 @@ type entry struct {
 
 func newEntry(cfg config.DebridProvider, slots int) *entry {
 	e := &entry{sem: newLimiter(slots)}
+	if strings.HasPrefix(cfg.Kind, "plugin:") {
+		e.pluginHashes = &accountPacer{kind: cfg.Kind}
+	}
 	e.cfg.Store(&cfg)
 	return e
 }
@@ -2631,7 +2635,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		cachedOnly = core.IsBackgroundCheck(ctx)
 		lane.Shadow(lane.SiteAcquireCachedOnly, laneOf(ctx), lane.Download, e.laneClass(), lane.Bool(!cachedOnly))
 	}
-	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
+	req := AcquireRequest{provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
 	if base.Private {
 		var perr error
@@ -2656,7 +2660,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		claimDownload = download
 	}
 	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
-	if core.KeepWork(ctx) && s.db != nil && s.clusterNode() != nil {
+	if s.db != nil && s.clusterNode() != nil {
 		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash})
 	}
 	findDuration = time.Since(findStarted)
@@ -2713,9 +2717,15 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		var acq *Acquired
 		var err error
-		if e.api != nil && !trialAdd && !isDebridge {
+		_, isTorrin := e.p.(*torrin)
+		switch {
+		case e.pluginHashes != nil:
+			acq, err = e.pluginHashes.acquireUnderHash(ctx, req, acquireProvider)
+		case e.api != nil && (isDebridge || isTorrin):
+			acq, err = e.api.acquireUnderHash(ctx, req, acquireProvider)
+		case e.api != nil && !trialAdd:
 			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, acquireProvider)
-		} else {
+		default:
 			acq, err = acquireProvider(ctx, req)
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)

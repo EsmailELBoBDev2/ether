@@ -304,7 +304,7 @@ func TestKeepRetrySlot(t *testing.T) {
 		}
 		release()
 		_, _, err = p.reserve(ctx, true)
-		if !errors.Is(err, core.ErrBudgetExhausted) || !core.SourceRetryAt(err).Equal(p.rdAdds.Admissions[0].Add(p.addSpacing)) {
+		if !errors.Is(err, core.ErrBudgetExhausted) || !core.SourceRetryAt(err).Equal(p.rdAdds.KeepAdmissions[0].Add(p.addSpacing)) {
 			t.Fatalf("missing retry slot: %v", err)
 		}
 	}

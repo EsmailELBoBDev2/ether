@@ -280,6 +280,7 @@ func dlFileByID(t *dlTorrent, id string) *dlFile {
 }
 
 func (p *debridLink) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	req.provider = p
 	return p.pace.acquireRemembered(ctx, req, p.opts.Now, p.acquire)
 }
 

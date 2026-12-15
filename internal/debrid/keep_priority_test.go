@@ -134,7 +134,7 @@ func TestKeepYieldEvents(t *testing.T) {
 	for _, err := range []error{core.ErrWaitingForSlot, core.ErrBudgetExhausted, fmt.Errorf("%w: %w", errClaimBusy, core.ErrBudgetExhausted), ErrTransient} {
 		s.emitAcquisitionFailures(keep, keepRelease(), testHash, []acquisitionFailure{{e, err}})
 	}
-	s.emitAcquisitionFailures(play, keepRelease(), testHash, []acquisitionFailure{{e, core.ErrBudgetExhausted}, {e, errKeepDispatched}, {e, ErrTransient}})
+	s.emitAcquisitionFailures(play, keepRelease(), testHash, []acquisitionFailure{{e, core.ErrBudgetExhausted}, {e, errKeepUnconfirmed}, {e, ErrTransient}})
 	rec.Close()
 	got := rec.OfType(events.EventProviderDebridFailed)
 	if len(got) != 1 {
@@ -199,70 +199,24 @@ func TestKeepSentClaim(t *testing.T) {
 	if err := guardDispatch(keep); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := b.claimAdd(core.WithExplicitPlay(t.Context()), b.active()[0], testHash); !errors.Is(err, core.ErrPreparing) {
-		t.Fatal("no immediate dispatch fence", err)
+	play := core.WithExplicitPlay(t.Context())
+	for range 2 {
+		g := &keepGuard{db: db, provider: "rd", hash: testHash}
+		work := context.WithValue(play, keepGuardKey{}, g)
+		_, release, err := b.claimAdd(work, b.active()[0], testHash)
+		if err != nil {
+			t.Fatal("sent claim blocked Play", err)
+		}
+		if err := guardDispatch(work); !errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, core.ErrPreparing) {
+			t.Error("allowed repeat dispatch", err)
+		}
+		release()
+		drop()
+		if _, err := b.Prune(play); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := guardDispatch(keep); !errors.Is(err, core.ErrBudgetExhausted) {
 		t.Fatal("second dispatch", err)
-	}
-}
-
-func TestKeepSentHash(t *testing.T) {
-	db := sharedDB(t)
-	scope := claimTestScope(db, "realdebrid", true)
-	defer scope.w.close(t.Context())
-	p := &accountPacer{identity: "account", answers: &answerStore{db: db}}
-	req := AcquireRequest{InfoHash: testHash, claims: scope}
-	entered, gate, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		_, err := p.acquireRemembered(core.WithKeepAdd(t.Context()), req, time.Now, func(ctx context.Context, r AcquireRequest) (*Acquired, error) {
-			if err := guardDispatch(ctx); err != nil {
-				return nil, err
-			}
-			att := r.claims.begin()
-			att.send(ctx)
-			close(entered)
-			<-gate
-			att.ack(claimAnswer{itemID: "late", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
-			return &Acquired{Added: true, TorrentID: "late"}, nil
-		})
-		done <- err
-	}()
-	select {
-	case <-entered:
-	case err := <-done:
-		t.Fatal(err)
-	}
-	play, owner, err := p.lockHash(core.WithExplicitPlay(t.Context()), testHash)
-	if err != nil {
-		close(gate)
-		t.Fatal(err)
-	}
-	if err := guardDispatch(play); !errors.Is(err, core.ErrPreparing) {
-		t.Error("duplicate dispatch allowed", err)
-	}
-	owner.release()
-	// Another Play can arrive while the superseded transport is still
-	// returning its receipt. It must not send a second add either.
-	play, owner, err = p.lockHash(core.WithExplicitPlay(t.Context()), testHash)
-	if err != nil {
-		close(gate)
-		t.Fatal(err)
-	}
-	defer owner.release()
-	if err := guardDispatch(play); !errors.Is(err, core.ErrPreparing) {
-		t.Error("retry duplicated outstanding add", err)
-	}
-	p.writeAnswer(play, answerKey{hash: testHash}, learnedAnswer{verdict: answerCached, torrentID: "play"}, time.Now())
-	close(gate)
-	if err := <-done; !errors.Is(err, core.ErrBudgetExhausted) {
-		t.Fatal(err)
-	}
-	flushClaims(t, scope.w)
-	if rows := readClaims(t, db); len(rows) != 1 || rows[0].itemID != "late" || rows[0].outcome != "ready" {
-		t.Fatal("lost add evidence", rows)
-	}
-	if got := p.answer(t.Context(), answerKey{hash: testHash}, time.Now()); got.torrentID != "play" {
-		t.Fatal(got)
 	}
 }

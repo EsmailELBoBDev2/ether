@@ -205,6 +205,7 @@ type File struct {
 
 // AcquireRequest asks a provider to make a torrent available.
 type AcquireRequest struct {
+	provider    Provider
 	InfoHash    string
 	Magnet      string
 	torrentData []byte
@@ -421,6 +422,7 @@ var errAPIResponseTooLarge = errors.New("debrid: provider response exceeded its 
 // apiRequest is one provider API call.
 type apiRequest struct {
 	slot             admission
+	dispatched       *bool
 	maxResponseBytes int64              // optional endpoint-specific response limit
 	classify429      func([]byte) error // optional account quota errors that share HTTP 429 with API throttling
 	retryDelay       *time.Duration
@@ -716,6 +718,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	if claimed {
 		if err := guardDispatch(ctx); err != nil {
 			return 0, nil, err
+		}
+		if r.dispatched != nil {
+			*r.dispatched = true
 		}
 		claimSend(ctx) // queues the add's claim row right before it leaves; never waits
 	}

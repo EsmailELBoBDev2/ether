@@ -681,6 +681,7 @@ func rdUnconfirmedAnswer(err error) string {
 }
 
 func (p *realDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	req.provider = p
 	return p.pace.acquireRemembered(ctx, req, p.opts.Now, p.acquire)
 }
 

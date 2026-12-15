@@ -55,7 +55,7 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 	// past claimStale, so its holder is gone.
 	cutoff := now.Add(-ttl - pruneMargin).Unix()
 	n, err := store.PruneBatched(ctx, s.db,
-		`DELETE FROM debrid_torrents WHERE (provider_id, info_hash) IN (SELECT provider_id, info_hash FROM debrid_torrents WHERE torrent_id='' AND checked_at<? AND claimed_at<? ORDER BY checked_at LIMIT ?)`,
+		`DELETE FROM debrid_torrents WHERE (provider_id, info_hash) IN (SELECT provider_id, info_hash FROM debrid_torrents WHERE torrent_id='' AND claimed_by NOT LIKE 'sent/keep/%' AND claimed_by NOT LIKE 'reconcile/%' AND checked_at<? AND claimed_at<? ORDER BY checked_at LIMIT ?)`,
 		cutoff, cutoff)
 	total += n
 	if err != nil {

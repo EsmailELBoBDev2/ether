@@ -479,7 +479,7 @@ func (s *Service) reloadKnown(ctx context.Context, providerID, hash string) {
 var errClaimBusy = errors.New("debrid: another node is still adding this torrent")
 
 // A dispatched Keep add is unresolved. Let playback try another route.
-var errKeepDispatched = fmt.Errorf("%w: %w", errClaimBusy, core.ErrPreparing)
+var errKeepUnconfirmed = fmt.Errorf("%w: %w", errClaimBusy, core.ErrSourceUnavailable)
 
 // errNotCachedElsewhere is another node's add finding the torrent uncached.
 var errNotCachedElsewhere = fmt.Errorf("torrent is not cached (checked by another node): %w", core.ErrNotCached)
@@ -488,8 +488,8 @@ var errNotCachedElsewhere = fmt.Errorf("torrent is not cached (checked by anothe
 // one of e's slots (released while waiting). It returns the
 // torrent id another node added meanwhile (use it; nothing to add), or ""
 // with release (call it when done) when this node won the claim. Without a
-// cluster it returns at once. A database error lets the add proceed
-// unclaimed: a duplicate torrent is better than no playback.
+// cluster it returns at once. If the claim cannot be read we cannot
+// rule out a dispatched add. Let playback try another candidate.
 func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, func(), error) {
 	noop := func() {}
 	node := s.clusterNode()
@@ -508,17 +508,14 @@ func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, 
 			if ctx.Err() != nil {
 				return "", noop, ctx.Err()
 			}
-			if core.KeepWork(ctx) || errors.Is(err, core.ErrPreparing) {
+			if core.KeepWork(ctx) || errors.Is(err, errKeepUnconfirmed) {
 				return "", noop, err
 			}
 			s.log.Warn("debrid: claim torrent add", "provider", displayName(e.config()), "err", err)
-			return "", noop, nil
+			return "", noop, errKeepUnconfirmed
 		case tid != "":
 			return tid, noop, nil
 		case won:
-			if g := clusterGuard(ctx); g != nil {
-				g.token = token
-			}
 			return "", func() { s.releaseClaim(e.config().ID, hash, token) }, nil
 		case recentUncached:
 			// Another node's add just found the torrent uncached.
@@ -583,32 +580,42 @@ func (s *Service) reclaimOrFind(ctx context.Context, e *entry, hash, stale strin
 	return id, release, nil
 }
 
-// tryClaim takes the add claim when nobody recorded a torrent id, no fresh
-// claim is held and the torrent was not just found uncached; otherwise it reports the recorded torrent id and
-// whether the row says the torrent was recently found uncached.
+// tryClaim preserves recorded IDs and recent negative answers. Playback
+// can replace a Keep owner without waiting for its lease to expire.
 func (s *Service) tryClaim(ctx context.Context, providerID, hash, token string) (tid string, won, recentUncached bool, err error) {
 	now := s.now()
 	// checked_at 0 on a new row: a claim is not an availability answer.
-	res, err := s.db.ExecContext(ctx, `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at, claimed_by, claimed_at)
+	// A sent claim is evidence even after its lease expires. Transfer that
+	// evidence atomically, including when the last reconciler crashed.
+	var holder string
+	err = s.db.QueryRowContext(ctx, `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at, claimed_by, claimed_at)
 VALUES (?, ?, '', 0, 0, ?, ?)
-ON CONFLICT (provider_id, info_hash) DO UPDATE SET claimed_by = excluded.claimed_by, claimed_at = excluded.claimed_at
+ON CONFLICT (provider_id, info_hash) DO UPDATE SET claimed_by = CASE
+ WHEN debrid_torrents.claimed_by LIKE 'sent/keep/%' OR debrid_torrents.claimed_by LIKE 'reconcile/%'
+ THEN 'reconcile/' || excluded.claimed_by ELSE excluded.claimed_by END, claimed_at = excluded.claimed_at
 WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR debrid_torrents.claimed_at < ?
-  OR (debrid_torrents.claimed_by LIKE 'keep/%' AND excluded.claimed_by NOT LIKE 'keep/%'))
-  AND NOT (debrid_torrents.cached = 0 AND debrid_torrents.checked_at > ?)`,
-		providerID, hash, token, now.Unix(), now.Add(-claimStale).Unix(), now.Add(-s.opts.UncachedTTL).Unix())
-	if err != nil {
-		return "", false, false, err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return "", false, false, err
-	} else if n == 1 {
+  OR debrid_torrents.claimed_by LIKE 'sent/keep/%'
+  OR ((debrid_torrents.claimed_by LIKE 'keep/%' OR debrid_torrents.claimed_by LIKE 'reconcile/keep/%') AND excluded.claimed_by NOT LIKE 'keep/%'))
+  AND NOT (debrid_torrents.cached = 0 AND debrid_torrents.checked_at > ?)
+RETURNING claimed_by`,
+		providerID, hash, token, now.Unix(), now.Add(-claimStale).Unix(), now.Add(-s.opts.UncachedTTL).Unix()).Scan(&holder)
+	if err == nil {
+		g := clusterGuard(ctx)
+		if g != nil && (holder != token || core.KeepWork(ctx)) {
+			g.token = holder
+		} else if holder != token {
+			s.releaseClaim(providerID, hash, token)
+			return "", false, false, errKeepUnconfirmed
+		}
 		return "", true, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, err
 	}
 	var cached int
 	var at int64
-	var holder string
-	err = s.db.QueryRowContext(ctx, `SELECT torrent_id, cached, checked_at, claimed_by FROM debrid_torrents WHERE provider_id = ? AND info_hash = ?`,
-		providerID, hash).Scan(&tid, &cached, &at, &holder)
+	err = s.db.QueryRowContext(ctx, `SELECT torrent_id, cached, checked_at FROM debrid_torrents WHERE provider_id = ? AND info_hash = ?`,
+		providerID, hash).Scan(&tid, &cached, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, false, nil // deleted meanwhile: claim again
 	}
@@ -616,19 +623,16 @@ WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR de
 		return "", false, false, err
 	}
 	recentUncached = cached == 0 && at > 0 && now.Sub(time.Unix(at, 0)) < s.opts.UncachedTTL && tid == ""
-	// A request already on the wire cannot be recalled. Move on
-	// immediately without sending the same mutation twice.
-	if tid == "" && !recentUncached && strings.HasPrefix(holder, "sent/keep/") && !core.KeepWork(ctx) {
-		return "", false, false, errKeepDispatched
-	}
 	return tid, false, recentUncached, nil
 }
 
 func (s *Service) releaseClaim(providerID, hash, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by = '', claimed_at = 0 WHERE provider_id = ? AND info_hash = ? AND claimed_by IN (?,?)`,
-		providerID, hash, token, "sent/"+token); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by = CASE
+ WHEN torrent_id='' AND claimed_by<>? THEN 'sent/keep/pending' ELSE '' END, claimed_at = 0
+WHERE provider_id = ? AND info_hash = ? AND claimed_by IN (?,?,?)`,
+		token, providerID, hash, token, "sent/"+token, "reconcile/"+token); err != nil {
 		s.log.Debug("debrid: release torrent add claim", "err", err)
 	}
 }
@@ -782,14 +786,38 @@ func (g *keepGuard) current(ctx context.Context) bool {
 	return g.db.QueryRowContext(ctx, `SELECT 1 FROM debrid_torrents WHERE provider_id=? AND info_hash=? AND claimed_by IN (?,?)`, g.provider, g.hash, g.token, "sent/"+g.token).Scan(&one) == nil
 }
 
+func (g *keepGuard) reconciling() bool {
+	return g != nil && strings.HasPrefix(g.token, "reconcile/")
+}
+
 func guardDispatch(ctx context.Context) error {
+	g := clusterGuard(ctx)
+	if g.reconciling() {
+		return errKeepUnconfirmed
+	}
+	if err := guardClaim(ctx, g); err != nil {
+		return err
+	}
 	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
 		if err := o.beginDispatch(); err != nil {
+			g.withdrawSend(ctx)
 			return err
 		}
 	}
-	g := clusterGuard(ctx)
-	if g == nil || g.token == "" {
+	return nil
+}
+
+// Only the original sender can retract its marker, and only for a
+// request that never left or was definitively refused.
+func (g *keepGuard) withdrawSend(ctx context.Context) {
+	if g == nil || !strings.HasPrefix(g.token, "keep/") {
+		return
+	}
+	_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=? WHERE provider_id=? AND info_hash=? AND claimed_by=?`, g.token, g.provider, g.hash, "sent/"+g.token)
+}
+
+func guardClaim(ctx context.Context, g *keepGuard) error {
+	if g == nil || !strings.HasPrefix(g.token, "keep/") {
 		return nil
 	}
 	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND torrent_id=''`, "sent/"+g.token, g.provider, g.hash, g.token)

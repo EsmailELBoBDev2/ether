@@ -27,10 +27,12 @@ type CatalogueReadGate struct {
 func NewCatalogueReadGate(db *sql.DB) *CatalogueReadGate {
 	capacity := db.Stats().MaxOpenConnections
 	return &CatalogueReadGate{
-		db:        db,
-		free:      capacity,
-		bulkShare: max(1, min(4, capacity/4)),
-		bulkLimit: capacity - capacity/2,
+		db:   db,
+		free: capacity,
+		// At 16 readers, bulk gets six under contention and can borrow
+		// four more. Leave the other six available to interactive work.
+		bulkShare: max(1, 3*capacity/8),
+		bulkLimit: max(1, 5*capacity/8),
 	}
 }
 

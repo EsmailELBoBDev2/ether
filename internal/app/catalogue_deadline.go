@@ -12,9 +12,6 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-// Leave time to encode a response if the queue stays full.
-const admissionResponseMargin = 250 * time.Millisecond
-
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
 func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkAdmission *semaphore.Weighted, sqliteReadGate *store.CatalogueReadGate) http.Handler {
@@ -23,56 +20,60 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
-	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gate := admission
+	withDeadline := func(gate *semaphore.Weighted) http.Handler {
+		run := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Keep the slot until the handler exits, even if its response timed out.
+			if gate != nil {
+				defer gate.Release(1)
+			}
+			perftrace.CataloguePhase(r.Context(), "handler")
+			next.ServeHTTP(w, r)
+		})
+		return http.TimeoutHandler(run, budget, http.StatusText(http.StatusGatewayTimeout))
+	}
+	regular := withDeadline(admission)
+	bulk := withDeadline(sqliteBulkAdmission)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !catalogueDeadlineRoute(surface, r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := r.Context()
+		handler, gate := regular, admission
 		if sqliteReadGate != nil {
-			r = r.WithContext(sqliteReadGate.Context(r.Context()))
-			if surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
-				// Bound concurrent listing handlers for their non-catalogue
-				// work. SQL checkouts share the interactive pool.
-				gate = sqliteBulkAdmission
-				r = r.WithContext(store.WithBulkCatalogueRead(r.Context()))
+			ctx = sqliteReadGate.Context(ctx)
+			if sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
+				ctx = store.WithBulkCatalogueRead(ctx)
+				handler, gate = bulk, sqliteBulkAdmission
 			}
 		}
+		if surface != "console" {
+			ctx = store.WithCatalogueRead(ctx)
+		}
 		if gate != nil {
-			perftrace.CataloguePhase(r.Context(), "admission")
-			// Let queued requests use the catalogue deadline, with time
-			// left to write a response if the queue stays full.
-			deadline, _ := r.Context().Deadline()
-			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
+			perftrace.CataloguePhase(ctx, "admission")
+			wait, cancel := context.WithTimeout(ctx, budget)
 			err := gate.Acquire(wait, 1)
 			cancel()
 			if err != nil {
-				perftrace.CataloguePhase(r.Context(), "admission_timeout")
+				perftrace.CataloguePhase(ctx, "admission_timeout")
 				http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 				return
 			}
-			// Release when the handler actually exits, including after a timeout.
-			defer gate.Release(1)
 		}
-		if surface != "console" {
-			r = r.WithContext(store.WithCatalogueRead(r.Context()))
-		}
-		perftrace.CataloguePhase(r.Context(), "handler")
-		next.ServeHTTP(w, r)
-	})
-	bounded := http.TimeoutHandler(queued, budget, http.StatusText(http.StatusGatewayTimeout))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if catalogueDeadlineRoute(surface, r) {
-			ctx, cancel := context.WithTimeout(r.Context(), budget)
-			defer cancel()
-			bounded.ServeHTTP(w, r.WithContext(ctx))
-			if outcome, ok := ctx.Value(catalogueOutcomeKey{}).(*catalogueOutcome); ok {
-				switch {
-				case errors.Is(ctx.Err(), context.DeadlineExceeded):
-					outcome.reason = "catalogue_deadline"
-				case errors.Is(ctx.Err(), context.Canceled):
-					outcome.reason = "request_canceled"
-				}
+		// Start the catalogue work budget after admission. The parent request
+		// still bounds both stages if the client cancels or sets a deadline.
+		ctx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		handler.ServeHTTP(w, r.WithContext(ctx))
+		if outcome, ok := ctx.Value(catalogueOutcomeKey{}).(*catalogueOutcome); ok {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				outcome.reason = "catalogue_deadline"
+			case errors.Is(ctx.Err(), context.Canceled):
+				outcome.reason = "request_canceled"
 			}
-			return
 		}
-		next.ServeHTTP(w, r)
 	})
 }
 

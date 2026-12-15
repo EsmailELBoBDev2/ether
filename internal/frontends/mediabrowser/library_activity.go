@@ -388,10 +388,13 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 	}
 	perftrace.CataloguePhase(r.Context(), "activity_page_facts")
 	r = i.withLibraryCardArtwork(r, viewer, "")
-	images, paths := i.gridListImages(r, titles), i.virtualPaths(r, viewer, keys)
-	if !latest {
+	perftrace.CataloguePhase(r.Context(), "activity_artwork")
+	images := i.gridListImages(r, titles)
+	if !latest && listImageKinds(r) != nil {
 		i.prefetchParentArtwork(r, titles)
 	}
+	perftrace.CataloguePhase(r.Context(), "activity_page_facts")
+	paths := i.virtualPaths(r, viewer, keys)
 	ratingFacts := i.pageRatingFacts(r, viewer, titles)
 	i.fillSeriesTitles(r, viewer, titles)
 	if latest && i.protocol == "jellyfin" {

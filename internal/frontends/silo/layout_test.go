@@ -109,6 +109,11 @@ func TestSectionLayoutBundleAndRowReads(t *testing.T) {
 	get("/api/v2/library/"+catchUpLibraryWireID+"/layout", 200, &layout)
 	get("/api/v2/library/"+catchUpLibraryWireID+"/sections/catchup/items", 200, &row)
 	get("/api/v2/catalog?library_id="+catchUpLibraryWireID, 200, nil)
+	// Catch-up cannot search or filter: it says so instead of answering the
+	// whole list as if it matched.
+	for _, filter := range []string{"q=news", "genre=drama", "year_min=2020", "name_prefix=b"} {
+		get("/api/v2/catalog?library_id="+catchUpLibraryWireID+"&"+filter, 501, nil)
+	}
 }
 
 func TestProfileSectionPositionUsesSharedPin(t *testing.T) {

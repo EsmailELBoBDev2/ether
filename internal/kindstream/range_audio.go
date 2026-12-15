@@ -9,6 +9,7 @@ import (
 
 type rangeAudioSource struct {
 	*windowedReadAhead
+	http *HTTPReaderAt
 	info *core.MediaInfo
 }
 
@@ -28,7 +29,18 @@ func startRangeAudio(ctx context.Context, hr *HTTPReaderAt, src core.PlayableSou
 
 	w := newWindowedReadAhead(hr, WindowedReadAheadMin, WindowedReadAheadMax, windowedIdleTTL, nil).(*windowedReadAhead)
 	w.prime()
-	return &rangeAudioSource{windowedReadAhead: w, info: info}
+	return &rangeAudioSource{windowedReadAhead: w, http: hr, info: info}
+}
+
+func (s *rangeAudioSource) ReadAt(p []byte, off int64) (int, error) {
+	return s.ReadAtContext(context.Background(), p, off)
+}
+
+func (s *rangeAudioSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if off >= 0 && int64(len(p)) <= int64(len(s.http.SniffBytes()))-off {
+		return s.http.ReadAtContext(ctx, p, off)
+	}
+	return s.windowedReadAhead.ReadAtContext(ctx, p, off)
 }
 
 func (s *rangeAudioSource) ReadAtConcurrentContext(ctx context.Context, p []byte, off int64) (int, error) {

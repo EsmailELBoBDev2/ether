@@ -1115,11 +1115,14 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	// seasons have aired episodes at all.
 	var showEpisodes []frontend.Title
 	if parent.Type == frontend.TypeShow {
-		showEpisodes, err = s.metadataGrandchildren(ctx, pr, k)
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			writeHTTPError(w, http.StatusServiceUnavailable)
-			return
+		fillCtx := ctx
+		cancelFill := func() {}
+		if deadline, ok := ctx.Deadline(); ok {
+			reserve := min(250*time.Millisecond, max(0, time.Until(deadline)/4))
+			fillCtx, cancelFill = context.WithDeadline(ctx, deadline.Add(-reserve))
 		}
+		showEpisodes, err = s.metadataGrandchildren(fillCtx, pr, k)
+		cancelFill()
 		if err != nil {
 			s.write(w, r, pendingDetailContainer(w))
 			return

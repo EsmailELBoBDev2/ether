@@ -255,7 +255,7 @@ func (s *Session) throttleLocked() {
 }
 
 func (s *Session) usesPublishedLead(d core.Decision) bool {
-	return s.proto == core.ProtocolHLS && !s.liveInput && !s.speculative && d.EncodesVideo(s.info)
+	return !s.liveInput && !s.speculative && d.EncodesVideo(s.info)
 }
 
 func (s *Session) startupLeadLocked(track int) int {

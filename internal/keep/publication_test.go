@@ -1,6 +1,7 @@
 package keep
 
 import (
+	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -51,7 +52,7 @@ func TestContentIdentity(t *testing.T) {
 		check(t, s.PutRoute(ctx, r))
 	}
 	merged := must(s.RekeyUsenet(ctx, pre.ID, known.ContentKey))
-	routes := must(s.Routes(ctx, known.ID))
+	routes := must(s.AllRoutes(ctx, known.ID))
 	b := must(s.Bindings(ctx, k.ID))[0]
 	if merged.ID != known.ID || merged.VaultKey != "payload" || b.HoldID != known.ID || b.Revision != 3 || len(routes) != 3 || routes[0].Origin != OriginMatched {
 		t.Fatalf("merge %+v %+v %+v", merged, b, routes)
@@ -87,10 +88,10 @@ func TestEpisodePublication(t *testing.T) {
 		t.Fatal(bs)
 	}
 	id := bs[0].HoldID
-	if must(s.Hold(ctx, id)).Name != "overwrite" || len(must(s.Routes(ctx, id))) != 3 {
+	if must(s.Hold(ctx, id)).Name != "overwrite" || len(must(s.AllRoutes(ctx, id))) != 3 {
 		t.Fatal("lost a spent add after stale publication")
 	}
-	edit := must(s.SupersedeJob(ctx, two, JobRetry))
+	edit := must(s.SupersedeJob(ctx, must(s.Job(ctx, two.ID)), JobRetry))
 	k.Profile = "HD"
 	k = must(s.Update(ctx, k))
 	if err := publish(edit, "old settings"); !errors.Is(err, ErrStale) {
@@ -111,12 +112,19 @@ func TestEpisodePublication(t *testing.T) {
 		}
 	}
 	verify(false)
-	check(t, publish(must(s.SupersedeJob(ctx, one, JobRetry)), "back"))
+	check(t, publish(must(s.SupersedeJob(ctx, must(s.Job(ctx, one.ID)), JobRetry)), "back"))
 	verify(true)
 }
 
+// Make prior evidence strictly older even when reads share a clock tick.
+func ageRoutes(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `UPDATE keep_routes SET updated_at=1`)
+	check(t, err)
+}
+
 func TestCompleteRead(t *testing.T) {
-	s, _, clock := newTestStore(t)
+	s, db, _ := newTestStore(t)
 	ctx := t.Context()
 	h := must(s.PutHold(ctx, Hold{ReleaseID: "one", Protocol: "torrent", ContentKey: "abc"}))
 	for _, id := range []string{"", "p", "x"} {
@@ -126,14 +134,13 @@ func TestCompleteRead(t *testing.T) {
 		}
 		check(t, s.PutRoute(ctx, r))
 	}
-	a := AccountRead{AccountFP: "account", ProviderID: "rd", CompleteAt: clock.t, AttemptedAt: clock.t}
+	a := must(s.StartRead(ctx, "rd", "account"))
 	check(t, s.CompleteRead(ctx, a, map[string]RouteStatus{"p": RoutePending, "x": RoutePresent}))
 	if err := s.CompleteRead(ctx, a, nil); !errors.Is(err, ErrStale) {
 		t.Fatal("replay", err)
 	}
-	a.Generation++
-	a.AttemptedAt = clock.t.Add(time.Second)
-	a.CompleteAt = clock.t.Add(time.Minute)
+	ageRoutes(t, db)
+	a = must(s.StartRead(ctx, "rd", "account"))
 	if err := s.CompleteRead(ctx, a, map[string]RouteStatus{"p": RouteGone}); err == nil {
 		t.Fatal("invalid inventory")
 	}
@@ -141,19 +148,19 @@ func TestCompleteRead(t *testing.T) {
 		t.Fatal(got)
 	}
 	check(t, s.CompleteRead(ctx, a, nil))
-	rs := must(s.Routes(ctx, h.ID))
+	rs := must(s.Routes(ctx, h.ID, map[string]string{"rd": "account"}))
 	if rs[1].Status != RoutePending || rs[2].Status != RoutePresent || rs[1].Misses != 1 || rs[1].SeenGeneration != 1 || StateOf(Input{Bound: true, Payload: true, Routes: []FileRoute{{rs[1].Status, true}}}).Kind == Ready {
 		t.Fatal(rs)
 	}
-	a.Generation++
-	a.AttemptedAt = a.CompleteAt
-	a.CompleteAt = clock.t.Add(2 * time.Minute)
+	previous := must(s.AccountRead(ctx, "rd", "account")).CompleteAt
+	ageRoutes(t, db)
+	a = must(s.StartRead(ctx, "rd", "account"))
 	check(t, s.CompleteRead(ctx, a, map[string]RouteStatus{"x": RoutePresent}))
-	rs = must(s.Routes(ctx, h.ID))
+	rs = must(s.Routes(ctx, h.ID, map[string]string{"rd": "account"}))
 	if rs[0].Misses != 0 || rs[1].Status != RouteGone || rs[1].Misses != 2 || rs[2].Misses != 0 || rs[2].SeenGeneration != 3 {
 		t.Fatal(rs)
 	}
-	if got := must(s.AccountRead(ctx, "rd", "account")); got.Generation != 3 || !got.PreviousCompleteAt.Equal(clock.t.Add(time.Minute)) || got.Items != 1 {
+	if got := must(s.AccountRead(ctx, "rd", "account")); got.Generation != 3 || !got.PreviousCompleteAt.Equal(previous) || got.Items != 1 {
 		t.Fatal(got)
 	}
 }

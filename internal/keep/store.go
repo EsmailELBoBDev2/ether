@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 var (
@@ -190,6 +191,12 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 		now = time.Now
 	}
 	return &Store{pool: db, db: db, now: now}
+}
+
+// DatabaseTime is the shared clock for lease deadlines and inventory reads.
+func (s *Store) DatabaseTime(ctx context.Context) (time.Time, error) {
+	n, err := store.ClockMillis(ctx, store.DialectOf(s.pool), s.db)
+	return fromMS(n), err
 }
 
 func ms(t time.Time) int64 {
@@ -452,8 +459,23 @@ func (s *Store) revisionCheck(ctx context.Context, res sql.Result, exists string
 	return ErrStale
 }
 
-// Routes returns a hold's routes.
-func (s *Store) Routes(ctx context.Context, holdID int64) ([]Route, error) {
+// Routes returns only the current accounts' routes for deriving title state.
+func (s *Store) Routes(ctx context.Context, holdID int64, accounts map[string]string) ([]Route, error) {
+	all, err := s.AllRoutes(ctx, holdID)
+	if err != nil {
+		return nil, err
+	}
+	current := all[:0]
+	for _, r := range all {
+		if accounts[r.ProviderID] == r.AccountFP {
+			current = append(current, r)
+		}
+	}
+	return current, nil
+}
+
+// AllRoutes includes former accounts for inventory and backup.
+func (s *Store) AllRoutes(ctx context.Context, holdID int64) ([]Route, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT hold_id,provider_id,account_fp,selection,item_id,origin,status,misses,seen_generation,seen_at,updated_at FROM keep_routes WHERE hold_id=? ORDER BY provider_id,account_fp,item_id`, holdID)
 	if err != nil {
 		return nil, err
@@ -512,7 +534,7 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 
 // WithTx uses the caller's transaction for all reads and writes. The caller
 // must roll back on error except for a spent add refused by Publish.
-func (s *Store) WithTx(tx *sql.Tx) *Store { return &Store{db: tx, now: s.now} }
+func (s *Store) WithTx(tx *sql.Tx) *Store { return &Store{pool: s.pool, db: tx, now: s.now} }
 
 func lockKeep(ctx context.Context, tx *sql.Tx, id int64) (Keep, error) {
 	return scanKeep(tx.QueryRowContext(ctx, `UPDATE keep_titles SET revision=revision WHERE id=? RETURNING `+keepColumns, id))

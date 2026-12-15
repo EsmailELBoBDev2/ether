@@ -19,7 +19,7 @@ func (c *testClock) now() time.Time { return c.t }
 func newTestStore(t *testing.T) (*Store, *sql.DB, *testClock) {
 	t.Helper()
 	db := store.OpenTest(t)
-	clock := &testClock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
+	clock := &testClock{t: time.UnixMilli(must(store.ClockMillis(t.Context(), store.DialectOf(db), db)))}
 	return NewStore(db, clock.now), db, clock
 }
 
@@ -46,7 +46,7 @@ func TestMigrationCreatesKeepTables(t *testing.T) {
 	}
 }
 
-// The schema refuses values outside its sets, on both engines.
+// The schema checks scope. The store checks extensible job fields.
 func TestSchemaChecks(t *testing.T) {
 	s, db, _ := newTestStore(t)
 	ctx := t.Context()
@@ -61,7 +61,8 @@ func TestSchemaChecks(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE keep_titles SET scope='library' WHERE id=?`, k.ID); err == nil {
 		t.Fatal("accepted unknown scope")
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE keep_jobs SET status='sleeping' WHERE id=?`, j.ID); err == nil {
+	j.Status = "sleeping"
+	if _, err := s.UpdateJob(ctx, j); err == nil {
 		t.Fatal("accepted unknown job status")
 	}
 	if _, err := s.AddJob(ctx, Job{KeepID: k.ID, Kind: "delete"}); err == nil {
@@ -215,7 +216,7 @@ func TestHoldsBindingsRoutesRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rs, err := s.Routes(ctx, h.ID)
+	rs, err := s.AllRoutes(ctx, h.ID)
 	if err != nil || len(rs) != 2 || rs[1].ProviderID != "rd" || rs[1].Status != RoutePresent || rs[1].Misses != 0 || !rs[1].SeenAt.Equal(seen) || rs[0].Origin != OriginServed {
 		t.Fatalf("routes %+v %v", rs, err)
 	}
@@ -290,7 +291,7 @@ func TestRemoveReason(t *testing.T) {
 	if _, err := s.Hold(ctx, own.ID); err != nil {
 		t.Fatalf("lost account record: %v", err)
 	}
-	if routes := must(s.Routes(ctx, own.ID)); len(routes) != 1 || routes[0].ItemID != "X" {
+	if routes := must(s.AllRoutes(ctx, own.ID)); len(routes) != 1 || routes[0].ItemID != "X" {
 		t.Fatal(routes)
 	}
 	if _, err := s.Hold(ctx, shared.ID); err != nil {

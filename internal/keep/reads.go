@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 )
 
 func sighting(status RouteStatus) bool {
@@ -29,27 +31,56 @@ func (s *Store) PutRoute(ctx context.Context, r Route) error {
 		if err != nil {
 			return err
 		}
+		now, err := s.WithTx(tx).DatabaseTime(ctx)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO keep_routes(hold_id,provider_id,account_fp,item_id,selection,origin,status,seen_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)
 ON CONFLICT(hold_id,provider_id,account_fp,item_id) DO UPDATE SET
  origin=CASE WHEN keep_routes.origin='matched' THEN keep_routes.origin ELSE excluded.origin END,
  selection=CASE WHEN excluded.selection='{}' THEN keep_routes.selection ELSE excluded.selection END,
- status=excluded.status,misses=0,seen_at=excluded.seen_at,updated_at=excluded.updated_at`, r.HoldID, r.ProviderID, r.AccountFP, r.ItemID, string(selection), r.Origin, r.Status, ms(r.SeenAt), ms(s.now()))
+ status=excluded.status,misses=0,seen_at=excluded.seen_at,updated_at=excluded.updated_at`, r.HoldID, r.ProviderID, r.AccountFP, r.ItemID, string(selection), r.Origin, r.Status, ms(r.SeenAt), ms(now))
 		return err
 	})
 }
 
-// CompleteRead applies a complete inventory once. Generation is the value
-// before the read (zero on the first read). Itemless services never miss.
-func (s *Store) CompleteRead(ctx context.Context, a AccountRead, items map[string]RouteStatus) error {
-	if a.ProviderID == "" || a.AccountFP == "" || a.AttemptedAt.IsZero() || a.CompleteAt.Before(a.AttemptedAt) {
-		return fmt.Errorf("keep: missing account or completion time")
+// ReadStart captures the generation and database time before fetching an inventory.
+type ReadStart struct {
+	provider, fp string
+	generation   int64
+	at           time.Time
+}
+
+func (s *Store) StartRead(ctx context.Context, provider, fp string) (ReadStart, error) {
+	if provider == "" || fp == "" {
+		return ReadStart{}, fmt.Errorf("keep: missing account")
 	}
-	now := ms(s.now())
+	a, err := s.AccountRead(ctx, provider, fp)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return ReadStart{}, err
+	}
+	at, err := s.DatabaseTime(ctx)
+	if err != nil {
+		return ReadStart{}, err
+	}
+	return ReadStart{provider, fp, a.Generation, at}, nil
+}
+
+// CompleteRead applies a complete inventory once. Itemless services never miss.
+func (s *Store) CompleteRead(ctx context.Context, a ReadStart, items map[string]RouteStatus) error {
+	if a.at.IsZero() {
+		return fmt.Errorf("keep: missing read start")
+	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO keep_account_reads(provider_id,account_fp,updated_at) VALUES(?,?,?) ON CONFLICT DO NOTHING`, a.ProviderID, a.AccountFP, now); err != nil {
+		completed, err := s.WithTx(tx).DatabaseTime(ctx)
+		if err != nil {
 			return err
 		}
-		if err := changed(tx.ExecContext(ctx, `UPDATE keep_account_reads SET generation=generation+1,previous_complete_at=complete_at,complete_at=?,attempted_at=?,items=?,updated_at=? WHERE provider_id=? AND account_fp=? AND generation=?`, ms(a.CompleteAt), ms(a.AttemptedAt), len(items), now, a.ProviderID, a.AccountFP, a.Generation)); err != nil {
+		now := ms(completed)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO keep_account_reads(provider_id,account_fp,updated_at) VALUES(?,?,?) ON CONFLICT DO NOTHING`, a.provider, a.fp, now); err != nil {
+			return err
+		}
+		if err := changed(tx.ExecContext(ctx, `UPDATE keep_account_reads SET generation=generation+1,previous_complete_at=complete_at,complete_at=?,attempted_at=?,items=?,updated_at=? WHERE provider_id=? AND account_fp=? AND generation=?`, now, ms(a.at), len(items), now, a.provider, a.fp, a.generation)); err != nil {
 			return err
 		}
 		for id, status := range items {
@@ -58,7 +89,7 @@ func (s *Store) CompleteRead(ctx context.Context, a AccountRead, items map[strin
 			}
 		}
 		// Work scales with tracked items even for a large account inventory.
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT item_id FROM keep_routes WHERE provider_id=? AND account_fp=? AND item_id<>'' ORDER BY item_id`, a.ProviderID, a.AccountFP)
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT item_id FROM keep_routes WHERE provider_id=? AND account_fp=? AND item_id<>'' ORDER BY item_id`, a.provider, a.fp)
 		if err != nil {
 			return err
 		}
@@ -77,12 +108,12 @@ func (s *Store) CompleteRead(ctx context.Context, a AccountRead, items map[strin
 			return err
 		}
 		for _, id := range seen {
-			if _, err := tx.ExecContext(ctx, `UPDATE keep_routes SET status=?,misses=0,seen_generation=?,seen_at=?,updated_at=? WHERE provider_id=? AND account_fp=? AND item_id=?`, items[id], a.Generation+1, ms(a.CompleteAt), now, a.ProviderID, a.AccountFP, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE keep_routes SET status=?,misses=0,seen_generation=?,seen_at=?,updated_at=? WHERE provider_id=? AND account_fp=? AND item_id=?`, items[id], a.generation+1, now, now, a.provider, a.fp, id); err != nil {
 				return err
 			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE keep_routes SET misses=misses+1,status=CASE WHEN misses>=1 THEN 'gone' ELSE status END,updated_at=?
-WHERE provider_id=? AND account_fp=? AND item_id<>'' AND updated_at<? AND seen_generation<? AND status<>'gone'`, now, a.ProviderID, a.AccountFP, ms(a.AttemptedAt), a.Generation+1)
+WHERE provider_id=? AND account_fp=? AND item_id<>'' AND updated_at<? AND seen_generation<? AND status<>'gone'`, now, a.provider, a.fp, ms(a.at), a.generation+1)
 		return err
 	})
 }

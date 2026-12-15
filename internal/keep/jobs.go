@@ -20,6 +20,9 @@ type Attempt struct {
 // MaxAdds applies to one job for one title, including after a restart.
 const MaxAdds = 5
 
+// ReasonWaitingForSlot accompanies JobWaiting on a local capacity refusal.
+const ReasonWaitingForSlot = "waiting for a free slot"
+
 func encodeAttempts(attempts []Attempt) ([]byte, error) {
 	if attempts == nil {
 		return []byte("[]"), nil
@@ -58,16 +61,20 @@ func (s *Store) AddJob(ctx context.Context, j Job) (Job, error) {
 	if j.Status == "" {
 		j.Status = JobQueued
 	}
-	if err := validateJob(j, s.now()); err != nil {
-		return Job{}, err
-	}
-	now := ms(s.now())
 	var out Job
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		k, err := lockKeep(ctx, tx, j.KeepID)
 		if err != nil {
 			return err
 		}
+		at, err := s.WithTx(tx).DatabaseTime(ctx)
+		if err != nil {
+			return err
+		}
+		if err := validateJob(j, at); err != nil {
+			return err
+		}
+		now := ms(at)
 		if j.TitleKey == 0 && k.Scope == ScopeTitle {
 			j.TitleKey = k.TitleKey
 		}
@@ -118,7 +125,10 @@ func validateJob(j Job, now time.Time) error {
 	if j.Status == JobRunning && (j.OwnerNode == "" || ms(j.LeaseUntil) <= ms(now)) {
 		return fmt.Errorf("keep: missing owner or valid lease")
 	}
-	if j.Adds < 0 || j.Adds > MaxAdds {
+	if !j.active() && j.Status != JobDone && j.Status != JobFailed && j.Status != JobCancelled {
+		return fmt.Errorf("keep: invalid job status")
+	}
+	if j.Tried < 0 || j.Adds < 0 || j.Adds > MaxAdds {
 		return fmt.Errorf("keep: invalid add count")
 	}
 	for _, a := range j.Attempts {
@@ -126,7 +136,8 @@ func validateJob(j Job, now time.Time) error {
 			return fmt.Errorf("keep: invalid attempt")
 		}
 	}
-	if !slices.Contains([]JobKind{JobAdd, JobRetry, JobPutBack}, j.Kind) || !slices.Contains(jobOutcomes, j.Outcome) || j.Reason != "" && !slices.Contains(needNames[1:], j.Reason) {
+	slotWait := j.Reason == ReasonWaitingForSlot && j.Outcome == JobWaiting
+	if !slices.Contains([]JobKind{JobAdd, JobRetry, JobPutBack}, j.Kind) || !slices.Contains(jobOutcomes, j.Outcome) || j.Reason != "" && !slotWait && !slices.Contains(needNames[1:], j.Reason) {
 		return fmt.Errorf("keep: invalid job kind, outcome or reason")
 	}
 	return nil
@@ -140,10 +151,26 @@ func (s *Store) Job(ctx context.Context, id int64) (Job, error) {
 // UpdateJob writes j's progress if j.Revision is still current and returns
 // j with its new revision; an older revision gets ErrStale.
 func (s *Store) UpdateJob(ctx context.Context, j Job) (Job, error) {
-	if err := validateJob(j, s.now()); err != nil {
+	// The revision predicate below fences this prefix check against both
+	// other workers and a spent add published after a lease change.
+	current, err := s.Job(ctx, j.ID)
+	if errors.Is(err, ErrNotFound) {
+		return Job{}, ErrStale
+	}
+	if err != nil {
 		return Job{}, err
 	}
-	now := ms(s.now())
+	if current.Revision != j.Revision || len(j.Attempts) < len(current.Attempts) || !slices.Equal(current.Attempts, j.Attempts[:len(current.Attempts)]) {
+		return Job{}, ErrStale
+	}
+	at, err := s.DatabaseTime(ctx)
+	if err != nil {
+		return Job{}, err
+	}
+	if err := validateJob(j, at); err != nil {
+		return Job{}, err
+	}
+	now := ms(at)
 	data, err := encodeAttempts(j.Attempts)
 	if err != nil {
 		return Job{}, err
@@ -154,8 +181,8 @@ func (s *Store) UpdateJob(ctx context.Context, j Job) (Job, error) {
 		j.LeaseUntil = time.Time{}
 	}
 	out, err := scanJob(s.db.QueryRowContext(ctx, `UPDATE keep_jobs SET status=?,outcome=?,reason=?,adds=?,tried=?,attempts=?,retry_at=?,owner_node=?,lease_until=?,resume_release=?,wait_until=?,waiting_since=?,revision=revision+1,updated_at=?
-WHERE id=? AND revision=? AND adds<=? AND status IN ('queued','running','waiting') AND (status<>'running' OR (owner_node=? AND lease_until>?)) RETURNING `+jobColumns,
-		j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, string(data), ms(j.RetryAt), j.OwnerNode, ms(j.LeaseUntil), j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), now, j.ID, j.Revision, j.Adds, owner, now))
+WHERE id=? AND revision=? AND adds<=? AND tried<=? AND status IN ('queued','running','waiting') AND (status<>'running' OR (owner_node=? AND lease_until>?)) RETURNING `+jobColumns,
+		j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, string(data), ms(j.RetryAt), j.OwnerNode, ms(j.LeaseUntil), j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), now, j.ID, j.Revision, j.Adds, j.Tried, owner, now))
 	if errors.Is(err, ErrNotFound) {
 		return Job{}, ErrStale
 	}
@@ -179,7 +206,11 @@ func (s *Store) Requeue(ctx context.Context, node string) (int, error) {
 	if node == "" {
 		return 0, fmt.Errorf("keep: missing node")
 	}
-	now := ms(s.now())
+	at, err := s.DatabaseTime(ctx)
+	if err != nil {
+		return 0, err
+	}
+	now := ms(at)
 	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status='queued',owner_node='',lease_until=0,revision=revision+1,updated_at=? WHERE status='running' AND (owner_node=? OR lease_until<=?)`, now, node, now)
 	if err != nil {
 		return 0, err
@@ -213,4 +244,21 @@ func (s *Store) BatchProgress(ctx context.Context, batch string) (Progress, erro
  COALESCE(SUM(CASE WHEN status IN ('done','failed','cancelled') THEN 1 ELSE 0 END),0),
  COALESCE(SUM(adds),0) FROM keep_jobs WHERE batch=?`, batch).Scan(&p.Total, &p.Finished, &p.Adds)
 	return p, err
+}
+
+// recordAdd is called with the job locked. Even a superseded worker may
+// have spent an add. Charge the original job without reviving it.
+func recordAdd(ctx context.Context, tx *sql.Tx, j Job, h Hold, at time.Time) error {
+	id := h.ReleaseID
+	if id == "" {
+		id = h.ContentKey
+	}
+	if !slices.ContainsFunc(j.Attempts, func(a Attempt) bool { return a.ReleaseID == id }) {
+		j.Tried++
+	}
+	data, err := encodeAttempts(append(j.Attempts, Attempt{ReleaseID: id, Outcome: "added"}))
+	if err != nil {
+		return err
+	}
+	return changed(tx.ExecContext(ctx, `UPDATE keep_jobs SET adds=adds+1,tried=?,attempts=?,revision=revision+1,updated_at=? WHERE id=?`, j.Tried, string(data), ms(at), j.ID))
 }

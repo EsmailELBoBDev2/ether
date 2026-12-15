@@ -134,7 +134,8 @@ ON CONFLICT(hold_id,provider_id,account_fp,item_id) DO UPDATE SET
 
 // Publish records the account evidence even if the job has lost its
 // right to bind. ErrStale after an add means only the choice was refused.
-// A caller using WithTx must commit that evidence on ErrStale.
+// Each OriginAdded call represents one dispatch. Reload the job before
+// further progress updates. WithTx callers commit that evidence on ErrStale.
 func (s *Store) Publish(ctx context.Context, j Job, h Hold, r Route, b Binding) error {
 	var refused error
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -143,15 +144,24 @@ func (s *Store) Publish(ctx context.Context, j Job, h Hold, r Route, b Binding) 
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		job, err := scanJob(tx.QueryRowContext(ctx, `UPDATE keep_jobs SET revision=revision WHERE id=? AND revision=? RETURNING `+jobColumns, j.ID, j.Revision))
+		job, err := scanJob(tx.QueryRowContext(ctx, `UPDATE keep_jobs SET revision=revision WHERE id=? AND keep_id=? RETURNING `+jobColumns, j.ID, j.KeepID))
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if err != nil || job.KeepID != k.ID || !job.active() || job.Status == JobRunning && (job.OwnerNode != j.OwnerNode || !job.LeaseUntil.After(s.now())) {
+		at, err := st.DatabaseTime(ctx)
+		if err != nil {
+			return err
+		}
+		if job.ID == 0 || job.Revision != j.Revision || job.KeepID != k.ID || !job.active() || job.Status == JobRunning && (job.OwnerNode != j.OwnerNode || !job.LeaseUntil.After(at)) {
 			refused = ErrStale
 		}
 		if refused != nil && r.Origin != OriginAdded {
 			return refused
+		}
+		if job.ID != 0 && r.Origin == OriginAdded {
+			if err := recordAdd(ctx, tx, job, h, at); err != nil {
+				return err
+			}
 		}
 		h, err = st.PutHold(ctx, h)
 		if err != nil {

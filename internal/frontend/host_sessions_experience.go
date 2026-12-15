@@ -395,14 +395,14 @@ type SectionHubRevision struct {
 // Empty means the source does not separate the two.
 type HomeRevision struct {
 	SectionMembership, SectionMembershipLoss int64
-
-	SectionViewer, SectionGatePolicy    string
-	SectionGateFallback                 uint64
-	MovieHubs, ShowHubs                 SectionHubRevision
-	ScopedSectionHubs, SectionUsesRules bool
-	Viewer                              string
-	Listing                             string
-	Policy                              int64
+	SectionCollectionHash                    string
+	SectionViewer, SectionGatePolicy         string
+	SectionGateFallback                      uint64
+	MovieHubs, ShowHubs                      SectionHubRevision
+	ScopedSectionHubs, SectionUsesRules      bool
+	Viewer                                   string
+	Listing                                  string
+	Policy                                   int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display

@@ -309,6 +309,9 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 		}
 		defer tx.Rollback()
 		key := core.CatalogueSourceStorageKey(id)
+		if err = store.LockKey(writeCtx, store.DialectOf(a.db), tx, "catalogue-members:"+key); err != nil {
+			return err
+		}
 		err = replaceCatalogueMembers(writeCtx, tx, key, unique)
 		if err != nil {
 			return err

@@ -414,7 +414,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		}
 		restricted = restricted || rev.SectionUsesRules
 		viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
-		sectionHard = fmt.Sprintf("|%q|%d|%d", rev.SectionGatePolicy, pins, rev.SectionMembershipLoss)
+		sectionHard = fmt.Sprintf("|%q|%d|%d|%q", rev.SectionGatePolicy, pins, rev.SectionMembershipLoss, rev.SectionCollectionHash)
 		soft += fmt.Sprintf("|%d", rev.SectionMembership)
 		for _, revisions := range selected {
 			sectionHard += fmt.Sprintf("|%d|%d", revisions.Visibility, revisions.Revocations)

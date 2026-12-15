@@ -66,6 +66,7 @@ func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uin
 	rev.SectionViewer, rev.SectionGatePolicy = rev.Viewer, gatePolicy
 	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = section.media[0], section.media[1], true
 	rev.SectionMembership, rev.SectionMembershipLoss = section.membership, section.loss
+	rev.SectionCollectionHash = section.collectionHash
 	return rev, err
 }
 
@@ -75,6 +76,7 @@ type sectionHubRead struct {
 	sources          []string
 	collectionID     int64
 	membership, loss int64
+	collectionHash   string
 }
 
 func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, section *sectionHubRead) (ViewerRevision, error) {
@@ -111,9 +113,9 @@ COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
 			}
 			dest = append(dest, &section.membership, &section.loss)
 		} else if section.collectionID > 0 {
-			query += ",COALESCE((SELECT changed_at FROM collections_specs WHERE id=?),0)"
+			query += ",COALESCE((SELECT build_hash || '/' || CAST(item_count AS TEXT) || '/' || CAST(changed_at AS TEXT) FROM collections_specs WHERE id=?),'')"
 			args = append(args, section.collectionID)
-			dest = append(dest, &section.loss)
+			dest = append(dest, &section.collectionHash)
 		}
 	}
 	err := db.QueryRowContext(ctx, query, args...).Scan(dest...)

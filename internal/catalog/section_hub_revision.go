@@ -35,10 +35,11 @@ func sectionHubRevisionSQL(postgres bool) string {
 	}
 	// A change to a membership predicate may remove titles. Ranking changes
 	// can use the existing response while new rows are assembled.
-	visibility := changed("type", "key", "adult", "browsable", "released_ts", "release_epoch",
+	visibility := changed("type", "key", "adult", "released_ts", "release_epoch",
 		"show_key", "season", "episode", "content_rating", "content_rating_rank", "enforcement_rating",
-		"language", "runtime_sec", "year", "collection_id", "status", "manual_type", "manual_library")
-	ranking := changed("sort_title", "title", "popularity", "rating", "vote_count", "added_at",
+		"language", "runtime_sec", "year", "collection_id", "status", "manual_type", "manual_library") +
+		" OR NEW.browsable<OLD.browsable OR (OLD.type='movie' AND OLD.browsable=0 AND (NEW.popularity<OLD.popularity OR NEW.vote_count<OLD.vote_count))"
+	ranking := changed("browsable", "sort_title", "title", "popularity", "rating", "vote_count", "added_at",
 		"show_added_ts", "last_air_ts", "child_count", "leaf_count")
 	stmt := func(where, loss string) string {
 		return "UPDATE catalog_section_hub_revision SET generation=generation+1, visibility=visibility+" + loss + " WHERE " + where + ";"

@@ -11,63 +11,76 @@ export function LibrarySourceRow({
   icon,
   title,
   description,
+  actions,
+  hint,
+  muted,
   ...control
 }: {
   icon: ReactNode;
   title: ReactNode;
-  description: string;
+  description: ReactNode;
+  actions?: ReactNode;
+  hint?: string;
+  muted?: boolean;
 } & (
   | { to: string; onClick: () => void }
   | { onClick: () => void; disabled?: boolean; current?: boolean }
 )) {
-  const titleId = useId();
   const descriptionId = useId();
   const disabled = "disabled" in control && control.disabled;
   const current = "current" in control && control.current;
+  // Stretch the primary control across the row while keeping secondary controls independent.
   const props = {
-    className: `flex w-full items-center gap-3 rounded-xl border p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
-      disabled ? "opacity-50" : "cursor-pointer hover:bg-surface-hover"
-    } ${current ? "border-primary bg-surface-hover" : "border-border"}`,
-    "aria-labelledby": titleId,
+    className: `block max-w-full break-words text-left font-medium focus-visible:outline-none after:absolute after:inset-0 after:z-10 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring/50 ${
+      disabled ? "" : "cursor-pointer"
+    }`,
     "aria-describedby": description ? descriptionId : undefined,
     onClick: control.onClick,
   };
-  const content = (
-    <>
-      <span className="grid size-5 shrink-0 place-items-center" aria-hidden>
+  const label = <span className={muted ? "opacity-50" : undefined}>{title}</span>;
+
+  return (
+    <div
+      className={`relative isolate flex w-full items-center gap-3 rounded-xl border p-4 text-left ${
+        disabled ? "" : "hover:bg-surface-hover"
+      } ${current ? "border-primary bg-surface-hover" : "border-border"} ${disabled && muted === undefined ? "opacity-50" : ""}`}
+      title={hint}
+    >
+      <span
+        className={`grid size-5 shrink-0 place-items-center ${muted ? "opacity-50" : ""}`}
+        aria-hidden
+      >
         {icon}
       </span>
-      <span className="min-w-0 flex-1">
-        <span id={titleId} className="block break-words font-medium">
-          {title}
-        </span>
+      <div className="min-w-0 flex-1">
+        {"to" in control ? (
+          <Link {...props} to={control.to}>
+            {label}
+          </Link>
+        ) : (
+          <button
+            {...props}
+            type="button"
+            disabled={disabled}
+            aria-current={current ? "true" : undefined}
+          >
+            {label}
+          </button>
+        )}
         {description ? (
           <span id={descriptionId} className="block break-words text-sm text-fg-muted">
             {description}
           </span>
         ) : null}
-      </span>
-      {current ? (
+      </div>
+      {actions ? (
+        <div className="relative z-20 shrink-0">{actions}</div>
+      ) : current ? (
         <Check size={16} className="shrink-0 text-primary" aria-hidden />
       ) : (
         <ChevronRight size={16} className="shrink-0 text-fg-muted" aria-hidden />
       )}
-    </>
-  );
-
-  return "to" in control ? (
-    <Link {...props} to={control.to}>
-      {content}
-    </Link>
-  ) : (
-    <button
-      {...props}
-      type="button"
-      disabled={disabled}
-      aria-current={current ? "true" : undefined}
-    >
-      {content}
-    </button>
+    </div>
   );
 }
 

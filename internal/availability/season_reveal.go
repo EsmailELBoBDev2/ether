@@ -148,15 +148,24 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		episodeKeys[i] = ep.Key
 	}
 	found := s.gateKeys(ctx, "closed=0 AND ", nil, episodeKeys)
+	detector, _ := s.d.Validator.(interface{ EpisodeDateIdentified(*core.Title) bool })
+	input := s.discoverySnapshot()
+	today := now.UTC().Truncate(24 * time.Hour)
 	releasedCount := 0
 	var unreleased []core.Title
 	for _, ep := range episodes {
 		if ep.Adult || ep.Season <= 0 || ep.Episode <= 0 {
 			continue
 		}
-		if found[ep.Key] || s.episodeReleased(ep, now, playable) {
+		released := s.episodeReleased(ep, now, playable)
+		if found[ep.Key] || released {
 			releasedCount++
-		} else {
+		}
+		// Today's air date can already have passed while the playable gate
+		// is still waiting for a release. Reuse this season's cached check.
+		waitingForBroadcast := released && !cmp.Or(ep.EpisodeAirDate, ep.Released).Before(today) &&
+			input.needsEvidence(ep) && detector != nil && detector.EpisodeDateIdentified(&ep)
+		if !found[ep.Key] && (!released || waitingForBroadcast) {
 			unreleased = append(unreleased, ep)
 		}
 	}
@@ -433,7 +442,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		ereq.EpisodeOrder = ep.EpisodeOrder
 		ereq.Released = cmp.Or(ep.EpisodeAirDate, ep.Released)
 		ereq.Anime = ep.IsAnime()
-		if detector, ok := s.d.Validator.(interface{ EpisodeDateIdentified(*core.Title) bool }); ok {
+		if detector != nil {
 			ereq.Daily = detector.EpisodeDateIdentified(&ep)
 		}
 		opCtx, op := s.startSpending(sctx, "search", "")

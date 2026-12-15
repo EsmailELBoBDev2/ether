@@ -3803,6 +3803,16 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		pinned := (pinID != "" && rel.ID == pinID) || (env.consolePin != nil && sameConsoleSource(rel, *env.consolePin))
+		if pinned {
+			if date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq); dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+				if trace != nil {
+					ct := pinCandidateTrace(rel)
+					ct.Rejected, ct.Reason = true, "season/episode mismatch"
+					trace.Candidates = append(trace.Candidates, ct)
+				}
+				continue
+			}
+		}
 		if pinned && inputs[ri].identityReason != core.ReasonNotMediaFile {
 			tr := -1
 			if trace != nil {

@@ -2577,7 +2577,14 @@ func (c *Client) primarySearchAttempts(req core.SearchRequest, caps *Caps, mode 
 				applyDefaultSearchCats(query, c.Config(), caps, true, mode)
 			}
 			slices.Reverse(daily)
-			return append(daily, c.searchAttempts(req, caps)...)
+			numbered := c.searchAttempts(req, caps)
+			if len(numbered) > 0 {
+				// Give the two representations the first hits when the
+				// indexer has only a little budget left.
+				daily = slices.Insert(daily, 1, numbered[0])
+				numbered = numbered[1:]
+			}
+			return append(daily, numbered...)
 		}
 	}
 	return c.searchAttempts(req, caps)

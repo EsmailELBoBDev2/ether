@@ -99,8 +99,10 @@ func (a *App) extensionHandlers() map[string]http.Handler {
 			syncQuality = a.qualitySync.Sync
 		}
 		m["releases"] = a.resolver.ConsoleHandler(resolver.ConsoleDeps{
-			Catalog:         a.catalog,
-			BlockBadRelease: a.blockBadRelease,
+			Catalog:                a.catalog,
+			BlockBadRelease:        a.blockBadRelease,
+			TitleBlockSwitchNodes:  a.titleBlockSwitchNodes,
+			WakeTitleBlockSwitches: a.notifyTitleBlockSwitches,
 			Invalidate: func(key core.RatingKey) {
 				if a.playback != nil {
 					// Every node drops its warm entries for the title.

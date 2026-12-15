@@ -538,7 +538,11 @@ func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbDat
 // OpenForProbe opens a debrid descriptor for metadata reads or forwards an NZB.
 func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte) (core.MediaSource, error) {
 	if IsPayload(data) {
-		return e.Open(ctx, releaseID, data)
+		src, err := e.Open(ctx, releaseID, data)
+		if remote, ok := src.(*httpSource); ok {
+			e.startTailPrefetch(remote.f)
+		}
+		return src, err
 	}
 	if opener, ok := e.inner.(core.NZBProbeOpener); ok {
 		return opener.OpenForProbe(ctx, releaseID, data)

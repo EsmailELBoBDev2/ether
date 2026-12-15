@@ -1833,6 +1833,13 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if sourced, ok := ctx.Value(prepareSourceReadyKey{}).(func()); ok {
 		sourced()
 	}
+	// A retained resolution can skip candidate validation entirely.
+	// Warm its index during verification/opening as soon as the payload is known.
+	if core.ExplicitPlay(ctx) && debrid.IsPayload(res.NZB) {
+		if warms := earlyWarmsFrom(ctx); warms != nil {
+			warms.planReady(res.Release.ID, res.NZB, 0)
+		}
+	}
 	_, canDeferHealth := m.deps.Resolver.(deferredPlaybackHealthChecker)
 	deferHealth := canDeferHealth && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
 		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
@@ -2747,7 +2754,7 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 	m.mu.Unlock()
 	var early *earlyWarm
 	if g.res != nil {
-		early = g.earlyIndexes.retainIndex(g.res.Release.ID)
+		early = g.earlyIndexes.retainIndex(g.res.Release.ID, g.res.NZB)
 	}
 	g.earlyIndexes = nil
 	go func() {

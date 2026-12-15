@@ -84,21 +84,34 @@ func (s *Session) promoteMatroskaPlaylistLocked(ctx context.Context) {
 		return
 	}
 	var remaining []matroskaCut
+	target := s.liveTarget.Seconds()
+	var previous time.Duration
 	for _, point := range points {
-		if point.Time >= s.info.Duration {
+		if point.Time >= s.info.Duration-s.segDur/4 {
 			break
 		}
-		if point.Time < last+s.segDur-matroskaCutTolerance {
+		if point.Time <= last+matroskaCutTolerance {
 			continue
 		}
-		if math.Round((point.Time - last).Seconds()) > s.liveTarget.Seconds() {
+		if math.Round((point.Time - last).Seconds()) > target {
+			if previous <= last || math.Round((point.Time-previous).Seconds()) > target {
+				return
+			}
+			remaining = append(remaining, matroskaCut{last, previous})
+			last = previous
+		}
+		if point.Time >= last+s.segDur-matroskaCutTolerance {
+			remaining = append(remaining, matroskaCut{last, point.Time})
+			last = point.Time
+		}
+		previous = point.Time
+	}
+	if math.Round((s.info.Duration - last).Seconds()) > target {
+		if previous <= last || math.Round((s.info.Duration-previous).Seconds()) > target {
 			return
 		}
-		remaining = append(remaining, matroskaCut{last, point.Time})
-		last = point.Time
-	}
-	if math.Round((s.info.Duration - last).Seconds()) > s.liveTarget.Seconds() {
-		return
+		remaining = append(remaining, matroskaCut{last, previous})
+		last = previous
 	}
 	remaining = append(remaining, matroskaCut{last, s.info.Duration})
 	s.measuredMKVCuts = append(prefix, remaining...)

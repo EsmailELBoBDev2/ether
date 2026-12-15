@@ -3,6 +3,7 @@ package playback
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -61,12 +62,13 @@ func indexableContainer(container string) bool {
 }
 
 type earlyWarm struct {
-	ref       string // logredact fingerprint of the release ID
-	hooked    time.Time
-	planAfter time.Duration
-	cancel    context.CancelFunc
-	done      chan struct{}
-	indexDone chan struct{}
+	ref         string // logredact fingerprint of the release ID
+	hooked      time.Time
+	planAfter   time.Duration
+	payloadHash [sha256.Size]byte
+	cancel      context.CancelFunc
+	done        chan struct{}
+	indexDone   chan struct{}
 
 	probeStarted atomic.Int64 // unix nanoseconds; 0 until the probe starts
 
@@ -106,7 +108,8 @@ type earlyWarms struct {
 type earlyWarmsKey struct{}
 
 // withEarlyWarms installs the plan-ready hook for the health checks of one
-// selection. The returned controller's close cancels every warm-up.
+// selection. The returned controller cancels warm-ups the generation has
+// not adopted.
 func (m *Manager) withEarlyWarms(ctx context.Context, warmOpening bool) (context.Context, *earlyWarms) {
 	if m == nil || m.deps.NativeProbe == nil || core.PlanReady(ctx) != nil {
 		return ctx, nil
@@ -147,12 +150,13 @@ func (w *earlyWarms) planReady(releaseID string, nzb []byte, planAfter time.Dura
 	w.m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(w.ctx, earlyWarmLimit)
 	ew := &earlyWarm{
-		ref:       logredact.Fingerprint(releaseID),
-		hooked:    time.Now(),
-		planAfter: planAfter,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		indexDone: make(chan struct{}),
+		ref:         logredact.Fingerprint(releaseID),
+		hooked:      time.Now(),
+		planAfter:   planAfter,
+		payloadHash: sha256.Sum256(nzb),
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		indexDone:   make(chan struct{}),
 	}
 	w.byID[releaseID] = ew
 	w.active++
@@ -378,21 +382,21 @@ func (ew *earlyWarm) completedIndex(size int64, name string) ([]IndexPoint, core
 }
 
 // retainIndex transfers an in-flight warm-up to the selected generation.
-func (w *earlyWarms) retainIndex(releaseID string) *earlyWarm {
+func (w *earlyWarms) retainIndex(releaseID string, payload []byte) *earlyWarm {
 	if w == nil {
 		return nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	ew := w.byID[releaseID]
-	if ew == nil || w.closed || ew.verdict == earlyVerdictFailed {
+	if ew == nil || w.closed || ew.verdict == earlyVerdictFailed || ew.payloadHash != sha256.Sum256(payload) {
 		return nil
 	}
 	ew.retained, ew.used = true, true
 	return ew
 }
 
-// close cancels every warm-up of the selection. It does not wait for them:
+// close cancels the selection’s remaining warm-ups. It does not wait:
 // cancelled reads end on their own and Play must not wait on them.
 func (w *earlyWarms) close() {
 	if w == nil {

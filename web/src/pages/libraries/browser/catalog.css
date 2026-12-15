@@ -1672,3 +1672,22 @@ button.catalog-next:hover {
   font-size: 15px;
   color: var(--color-fg);
 }
+
+.catalog-title-inspector > header h2 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.catalog-title-inspector > header > div:last-child {
+  max-width: 75%;
+  flex-shrink: 1;
+}
+
+.catalog-title-inspector > header > div:last-child > div {
+  min-width: 0;
+}
+
+.catalog-title-inspector > header button {
+  height: auto;
+  white-space: normal;
+}

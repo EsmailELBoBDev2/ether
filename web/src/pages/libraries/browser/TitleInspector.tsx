@@ -3,7 +3,7 @@ import { PanelSlots, PluginActionMenu } from "../../../viewspec/slots/Slots";
 import { Badge, Button, Popover, Spinner, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, Ellipsis, Film, Pencil, Star, Upload } from "lucide-react";
+import { ArrowUpRight, Ellipsis, Film, Pencil, Star, Tags, Upload, Users } from "lucide-react";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel } from "../../../components/feedback";
@@ -15,7 +15,7 @@ import { fixed } from "../../../lib/format";
 import { useAsync } from "../../../lib/hooks";
 import { localToday } from "../../calendar/model";
 import { AddNzbDrawer, type AddNzbTarget } from "./AddNzbDrawer";
-import { CatalogTags } from "./CatalogTags";
+import { CatalogTags, EditCatalogTags, useCatalogTags } from "./CatalogTags";
 import { loadTitleSpending, TitleSpending } from "./TitleSpending";
 import { TitleAvailability } from "./TitleAvailability";
 import { TitleEpisodeOrder } from "./TitleEpisodeOrder";
@@ -53,6 +53,7 @@ export function TitleInspector({
   onClose,
   watchlistAction,
   watchlistViewers,
+  memberAction,
   onLibraryChange,
   onMatch,
   manualSeed,
@@ -67,6 +68,7 @@ export function TitleInspector({
   onClose: () => void;
   watchlistAction?: ReactNode;
   watchlistViewers?: ReactNode;
+  memberAction?: ReactNode;
   onLibraryChange?: () => void;
   onMatch?: (key: string) => void;
   openEpisodeOrder?: boolean;
@@ -77,6 +79,9 @@ export function TitleInspector({
   const state = useAsync(() => api.title(titleKey), [titleKey]);
   const title = state.data;
   const isShow = title?.type === "show";
+  const tags = useCatalogTags(title?.key);
+  const [editingTags, setEditingTags] = useState(false);
+  const [choosingViewers, setChoosingViewers] = useState(false);
   const canPick = !!title?.tmdbId && (isShow || title.type === "movie");
   const choices = useAsync(
     (signal) => (canPick && title ? pickableLibraries(signal, title.key) : Promise.resolve([])),
@@ -149,6 +154,39 @@ export function TitleInspector({
     setTab("availability");
   };
 
+  const extraActions = (close: () => void) => (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="justify-start"
+        disabled={tags.loading || !tags.data || !!tags.error}
+        onClick={() => {
+          close();
+          setEditingTags(true);
+        }}
+      >
+        <Tags size={15} />
+        {t("Edit tags")}
+      </Button>
+      {watchlistViewers ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          onClick={() => {
+            close();
+            setChoosingViewers(true);
+          }}
+        >
+          <Users size={15} />
+          {t("Watchlist viewers")}
+        </Button>
+      ) : null}
+      {title && (isShow || isMovie) ? <WarmingControls titleKey={title.key} /> : null}
+    </>
+  );
+
   return (
     <Drawer
       open
@@ -156,17 +194,21 @@ export function TitleInspector({
       title={editing?.title ?? title?.title ?? t("Title details")}
       documentTitle={(title?.key === titleKey ? title.title : null) ?? t("Title details")}
       size="lg"
+      panelClassName="catalog-title-inspector"
       bodyClassName="overflow-y-auto p-0"
       footer={
         editing ? (
           <div ref={setEditFooter} className="w-full" />
         ) : active === "spending" ? (
           <div ref={setSpendingFooter} />
+        ) : title ? (
+          memberAction
         ) : undefined
       }
       headerActions={
         title && !editing && (isShow || isMovie) ? (
           <>
+            {watchlistAction}
             {matchingLibraries?.length || library.data?.canInclude ? (
               <Button
                 size="sm"
@@ -195,6 +237,7 @@ export function TitleInspector({
             <TitleMetadataActions
               key={title.key}
               title={title}
+              extraActions={extraActions}
               arr={arr}
               manualSeed={manualSeed}
               onEdit={() => setEditing({ key: title.key, title: title.title })}
@@ -234,50 +277,58 @@ export function TitleInspector({
               }}
             />
           </>
-        ) : title?.type === "episode" && !editing ? (
-          <Popover
-            open={episodeMenuOpen}
-            onOpenChange={setEpisodeMenuOpen}
-            align="end"
-            trigger={
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-expanded={episodeMenuOpen}
-                aria-label={t("Metadata")}
-                onClick={() => setEpisodeMenuOpen(!episodeMenuOpen)}
-              >
-                <Ellipsis size={16} />
-              </Button>
-            }
-          >
-            <div className="grid min-w-44 gap-0.5 p-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="justify-start"
-                onClick={() => {
-                  setEpisodeMenuOpen(false);
-                  setEditing({ key: title.key, title: title.title });
-                }}
-              >
-                <Pencil size={15} />
-                {t("Edit details")}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="justify-start"
-                onClick={() => {
-                  setEpisodeMenuOpen(false);
-                  setAddingNzb({ target: { key: title.key, label: title.title } });
-                }}
-              >
-                <Upload size={15} />
-                {t("Add NZB")}
-              </Button>
-            </div>
-          </Popover>
+        ) : title && !editing ? (
+          <>
+            {watchlistAction}
+            <Popover
+              open={episodeMenuOpen}
+              onOpenChange={setEpisodeMenuOpen}
+              align="end"
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={episodeMenuOpen}
+                  aria-label={t("Metadata")}
+                  onClick={() => setEpisodeMenuOpen(!episodeMenuOpen)}
+                >
+                  <Ellipsis size={16} />
+                </Button>
+              }
+            >
+              <div className="grid min-w-44 gap-0.5 p-1">
+                {title.type === "episode" ? (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="justify-start"
+                      onClick={() => {
+                        setEpisodeMenuOpen(false);
+                        setEditing({ key: title.key, title: title.title });
+                      }}
+                    >
+                      <Pencil size={15} />
+                      {t("Edit details")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="justify-start"
+                      onClick={() => {
+                        setEpisodeMenuOpen(false);
+                        setAddingNzb({ target: { key: title.key, label: title.title } });
+                      }}
+                    >
+                      <Upload size={15} />
+                      {t("Add NZB")}
+                    </Button>
+                  </>
+                ) : null}
+                {extraActions(() => setEpisodeMenuOpen(false))}
+              </div>
+            </Popover>
+          </>
         ) : null
       }
       subtabs={
@@ -291,6 +342,25 @@ export function TitleInspector({
         ) : undefined
       }
     >
+      {title && tags.data && editingTags ? (
+        <EditCatalogTags
+          titleKey={title.key}
+          tags={tags.data.tags ?? []}
+          onSaved={tags.reload}
+          onClose={() => setEditingTags(false)}
+        />
+      ) : null}
+      {choosingViewers && watchlistViewers ? (
+        <Drawer
+          open
+          size="sm"
+          title={t("Watchlist viewers")}
+          onClose={() => setChoosingViewers(false)}
+          footer={<Button onClick={() => setChoosingViewers(false)}>{t("Done")}</Button>}
+        >
+          {watchlistViewers}
+        </Drawer>
+      ) : null}
       {title && addingNzb ? (
         <AddNzbDrawer
           title={title}
@@ -421,8 +491,7 @@ export function TitleInspector({
       ) : (
         <Overview
           arr={arr}
-          watchlistAction={watchlistAction}
-          watchlistViewers={watchlistViewers}
+          tags={tags}
           title={
             artworkRevision
               ? {
@@ -567,8 +636,7 @@ function LibraryStatusSection({
 
 function Overview({
   arr,
-  watchlistAction,
-  watchlistViewers,
+  tags,
   title,
   library,
   onLibraryReload,
@@ -582,8 +650,7 @@ function Overview({
   onClose,
 }: {
   arr: ArrTitle;
-  watchlistAction?: ReactNode;
-  watchlistViewers?: ReactNode;
+  tags: ReturnType<typeof useCatalogTags>;
   title: TitleDetail;
   library: TitleLibraryStatus | null;
   onLibraryReload: () => Promise<void>;
@@ -644,13 +711,6 @@ function Overview({
         </div>
       </div>
       <div className="catalog-detail-body">
-        {watchlistAction || isShow || title.type === "movie" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {watchlistAction}
-            {isShow || title.type === "movie" ? <WarmingControls titleKey={title.key} /> : null}
-            {watchlistViewers}
-          </div>
-        ) : null}
         <LibraryStatusSection titleKey={title.key} status={library} onChanged={onLibraryReload} />
         <ArrTitleFacts arr={arr} />
         {isShow ? (
@@ -676,7 +736,7 @@ function Overview({
           <h3>{t("Overview")}</h3>
           <p>{title.summary || t("No overview is available for this title yet.")}</p>
         </section>
-        <CatalogTags titleKey={title.key} />
+        <CatalogTags state={tags} />
         <ReleaseEvidence titleKey={title.key} type={title.type} />
         <PanelSlots
           slot="title.panel"

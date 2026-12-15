@@ -1340,24 +1340,20 @@ export function CatalogBrowser({
             void browsed.reload();
             void count.reload();
           }}
-          watchlistAction={
+          watchlistAction={watchButton(selected, true)}
+          memberAction={
             libraryScope?.collectionId ? (
-              <>
-                {watchButton(selected)}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={removingMembers}
-                  onClick={() => void removeMembers([selected], () => update("title", ""))}
-                >
-                  {t("Remove from this library")}
-                </Button>
-              </>
-            ) : (
-              watchButton(selected)
-            )
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={removingMembers}
+                onClick={() => void removeMembers([selected], () => update("title", ""))}
+              >
+                {t("Remove from this library")}
+              </Button>
+            ) : undefined
           }
-          watchlistViewers={watchlistPicker()}
+          watchlistViewers={watchlistPicker(false, "drawer")}
         />
       ) : null}
     </div>

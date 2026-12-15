@@ -156,7 +156,7 @@ export function ManualTitleFields({
                   placeholder={key === "genres" ? t("Separate with commas") : undefined}
                   value={
                     key === "genres"
-                      ? genreInput?.genres === fields.genres
+                      ? genreInput && genreInput.genres === fields.genres
                         ? genreInput.text
                         : (fields.genres ?? []).join(", ")
                       : key === "season"

@@ -5622,6 +5622,7 @@
   "m_0dde045fd6e927": "Beğenilen, etkili TV drama dizisi.",
   "m_0ddea15925f578": "Önceki: #{previous}.",
   "m_0de03683c24947": "Virgülle ayrılmış tam http:// veya https:// sunucu URL'leri girin.",
+  "m_0de3a819ff17b3": "Etiketleri düzenle",
   "m_0de47c9c2db4b9": "Bu ağda kalan adlar",
   "m_0de4bfec9b4424": "Debrid bağlı, ama henüz bir torrent kaynağı ayarlanmadı. {action}",
   "m_0de637cc6a2731": "Koleksiyonlar oluşturur ve günceller",
@@ -8738,6 +8739,7 @@
   "m_156df5ad93cf47": "Kayıt kuralını düzenle",
   "m_156e27aec151a5": "Kaynak ekle",
   "m_156f27fd5c7f1a": "Evinizin dışındaki uygulamaların bu sunucuya nasıl ulaştığı.",
+  "m_156f36bd0e7922": "Etiket yok",
   "m_156ffd14ee987a": "Henüz iletişim bilgisi yok.",
   "m_1570a07ed7a20f": {
     "one": "{count} bırakıldı",

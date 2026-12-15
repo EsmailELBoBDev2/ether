@@ -5638,6 +5638,7 @@
   "m_0dde045fd6e927": "Landmark drama series.",
   "m_0ddea15925f578": "Was #{previous}.",
   "m_0de03683c24947": "Enter full http:// or https:// server URLs, separated by commas.",
+  "m_0de3a819ff17b3": "Edit tags",
   "m_0de47c9c2db4b9": "Names that stay on this network",
   "m_0de4bfec9b4424": "Debrid is connected but no torrent source is set up yet. {action}",
   "m_0de637cc6a2731": "Creates and updates collections",
@@ -8754,6 +8755,7 @@
   "m_156df5ad93cf47": "Edit recording rule",
   "m_156e27aec151a5": "Add a source",
   "m_156f27fd5c7f1a": "How apps outside your home reach this server.",
+  "m_156f36bd0e7922": "No tags",
   "m_156ffd14ee987a": "No contact info yet.",
   "m_1570a07ed7a20f": {
     "one": "{count} dropped",

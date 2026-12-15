@@ -8,7 +8,7 @@ import {
   Search,
   Upload,
 } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { t } from "../../../i18n";
@@ -31,6 +31,7 @@ export function TitleMetadataActions({
   onEdit,
   manualSeed,
   onMatch,
+  extraActions,
 }: {
   title: TitleDetail;
   arr?: ArrTitle;
@@ -40,6 +41,7 @@ export function TitleMetadataActions({
   onEpisodeOrder?: () => void;
   onAddNzb?: () => void;
   onMatch: (key: string) => void;
+  extraActions: (close: () => void) => ReactNode;
 }) {
   const [create, setCreate] = useState<ManualTitleSeed>();
   const [open, setOpen] = useState(false);
@@ -159,6 +161,7 @@ export function TitleMetadataActions({
               {t("Episode order")}
             </Button>
           ) : null}
+          {extraActions(() => setMenuOpen(false))}
         </div>
       </Popover>
       {open ? (

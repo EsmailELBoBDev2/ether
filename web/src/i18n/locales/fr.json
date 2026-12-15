@@ -5761,6 +5761,7 @@
   "m_0dde045fd6e927": "Des séries dramatiques qui ont marqué leur époque.",
   "m_0ddea15925f578": "Auparavant n° {previous}.",
   "m_0de03683c24947": "Saisissez des URL de serveur http:// ou https:// complètes, séparées par des virgules.",
+  "m_0de3a819ff17b3": "Modifier les étiquettes",
   "m_0de47c9c2db4b9": "Noms qui restent sur ce réseau",
   "m_0de4bfec9b4424": "Debrid est connecté, mais aucune source torrent n’est configurée. {action}",
   "m_0de637cc6a2731": "Crée et met à jour des collections",
@@ -8954,6 +8955,7 @@
   "m_156df5ad93cf47": "Modifier la règle d’enregistrement",
   "m_156e27aec151a5": "Ajouter une source",
   "m_156f27fd5c7f1a": "Comment les applications hors de chez vous joignent ce serveur.",
+  "m_156f36bd0e7922": "Aucune étiquette",
   "m_156ffd14ee987a": "Aucune coordonnée pour le moment.",
   "m_1570a07ed7a20f": {
     "many": "{count} d’abandonnés",

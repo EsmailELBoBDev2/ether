@@ -17,7 +17,7 @@ function WatchlistViewerPicker({
   targets: number[];
   onChange: (ids: number[]) => void;
   compact: boolean;
-  inline?: boolean;
+  inline?: boolean | "drawer";
 }) {
   const [open, setOpen] = useState(false);
   const active = viewers.filter((v) => v.accessStatus !== "inactive");
@@ -37,10 +37,20 @@ function WatchlistViewerPicker({
     </label>
   ));
   if (inline) {
+    const inDrawer = inline === "drawer";
     return (
       <div className="space-y-1.5">
-        <div className="text-xs font-medium text-fg-muted">{t("Watchlist viewers")}</div>
-        <div className="grid max-h-48 gap-1 overflow-y-auto text-sm">{checkboxes}</div>
+        {inDrawer ? null : (
+          <div className="text-xs font-medium text-fg-muted">{t("Watchlist viewers")}</div>
+        )}
+        <div
+          className={
+            inDrawer ? "grid gap-2 text-sm" : "grid max-h-48 gap-1 overflow-y-auto text-sm"
+          }
+        >
+          {checkboxes}
+        </div>
+        {inDrawer ? <p className="text-xs text-fg-muted">{hint}</p> : null}
       </div>
     );
   }
@@ -133,16 +143,17 @@ export function useCatalogWatchlist(keys: string[]) {
       setWriting(false);
     }
   };
-  const watchlistPicker = (compact = false, inline = false) => (
-    <WatchlistViewerPicker
-      viewers={viewers.data ?? []}
-      targets={targets}
-      onChange={setChosen}
-      compact={compact}
-      inline={inline}
-    />
-  );
-  const watchButton = (key: string) => (
+  const watchlistPicker = (compact = false, inline: boolean | "drawer" = false) =>
+    viewers.data?.some((viewer) => viewer.accessStatus !== "inactive") ? (
+      <WatchlistViewerPicker
+        viewers={viewers.data}
+        targets={targets}
+        onChange={setChosen}
+        compact={compact}
+        inline={inline}
+      />
+    ) : null;
+  const watchButton = (key: string, inHeader = false) => (
     <div className="catalog-watchlist-action">
       <Button
         size="sm"
@@ -152,7 +163,9 @@ export function useCatalogWatchlist(keys: string[]) {
         onClick={() => void toggleWatchlist(key)}
       >
         <Bookmark size={14} fill={allSaved(key) ? "currentColor" : "none"} />
-        {allSaved(key) ? t("Remove from Watchlist") : t("Add to Watchlist")}
+        <span className={inHeader ? "max-md:sr-only" : undefined}>
+          {allSaved(key) ? t("Remove from Watchlist") : t("Add to Watchlist")}
+        </span>
       </Button>
       {targets.length > 1 && !membership.loading && !membership.error ? (
         <span>

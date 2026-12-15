@@ -24,7 +24,7 @@ type Scope string
 
 const (
 	ScopeTitle Scope = "title" // one film or episode
-	ScopeShow  Scope = "show"  // a whole show (monitoring; not used yet)
+	ScopeShow  Scope = "show"  // a whole show
 )
 
 // AutoSlot is the version slot a Keep press keeps: the automatic version.
@@ -69,6 +69,7 @@ type BoundBy string
 
 const (
 	BoundByAdd      BoundBy = "add"      // a verified add at keep time
+	BoundByPick     BoundBy = "pick"     // an interactive choice, distinct from a strict pin
 	BoundByMatch    BoundBy = "match"    // an item already on an account
 	BoundByDelivery BoundBy = "delivery" // it played
 )
@@ -265,6 +266,11 @@ func nonNil(s []string) []string {
 // Add takes the parent lock even on conflict. A concurrent last removal
 // either waits or finishes first, in which case this inserts a new keep.
 func (s *Store) Add(ctx context.Context, k Keep, r Reason) (Keep, error) {
+	return s.add(ctx, k, r, "")
+}
+
+// A nonempty batch schedules work only when we create the title row.
+func (s *Store) add(ctx context.Context, k Keep, r Reason, batch string) (Keep, error) {
 	if k.TitleKey == 0 || !validReason(r.Reason) {
 		return Keep{}, fmt.Errorf("keep: missing title or invalid reason")
 	}
@@ -300,7 +306,18 @@ VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=e
 			return err
 		}
 		if got.Scope == ScopeTitle {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT DO NOTHING`, got.ID, got.TitleKey); err != nil {
+			res, err := tx.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT DO NOTHING`, got.ID, got.TitleKey)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n > 0 && batch != "" {
+				_, err = s.WithTx(tx).AddJob(ctx, Job{KeepID: got.ID, Kind: JobAdd, Batch: batch})
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -322,7 +339,7 @@ func (k Keep) covers(title core.RatingKey) bool {
 }
 
 func validReason(reason string) bool {
-	return reason == "owner" || reason == "list" || reason == "monitor"
+	return reason == "owner" || reason == "list" || reason == "monitor" || reason == "request"
 }
 
 // RemoveReason drops the keep with its last reason. Only its former

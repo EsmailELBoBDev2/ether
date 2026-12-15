@@ -1142,10 +1142,10 @@ describe("default rows that load slowly", () => {
 
     // Switching back to source clears both back to undefined.
     fireEvent.click(within(numbered).getByRole("radio", { name: "Like the source" }));
-    fireEvent.click(within(trailer).getByRole("radio", { name: "Follow the source" }));
+    fireEvent.click(within(trailer).getByRole("radio", { name: "Like the source" }));
     await waitFor(() => {
       expect(within(numbered).getByRole("radio", { name: "Like the source" })).toBeChecked();
-      expect(within(trailer).getByRole("radio", { name: "Follow the source" })).toBeChecked();
+      expect(within(trailer).getByRole("radio", { name: "Like the source" })).toBeChecked();
     }, WAIT);
   });
 });

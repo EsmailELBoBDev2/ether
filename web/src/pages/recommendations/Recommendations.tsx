@@ -3317,7 +3317,7 @@ function PageEditor({
                       },
                       { key: "repeat-divider", separator: true },
                       allowRepeats,
-                      skipRepeats,
+                      { ...skipRepeats, label: t("Skip repeats") },
                       ...(removableCount > 0
                         ? [
                             {

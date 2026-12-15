@@ -1452,9 +1452,13 @@ function LookSection({
       {!collectionCards && !listen && (current === "landscape" || current === "hero") ? (
         <Line
           label={t("Card artwork")}
-          hint={t(
-            "Uses existing titled artwork when available, otherwise adds the logo or title on the backdrop.",
-          )}
+          hint={
+            look.cleanBackdrop
+              ? t("Shows a plain backdrop without a name or logo.")
+              : t(
+                  "Uses existing titled artwork when available, otherwise adds the logo or title on the backdrop.",
+                )
+          }
         >
           <Segmented
             ariaLabel={t("Card artwork")}
@@ -1502,7 +1506,7 @@ function LookSection({
                 value={triState(look.trailer)}
                 onChange={(v) => patch({ trailer: fromTri(v) })}
                 options={[
-                  { value: "source", label: t("Follow the source") },
+                  { value: "source", label: t("Like the source") },
                   { value: "on", label: t("On") },
                   { value: "off", label: t("Off") },
                 ]}

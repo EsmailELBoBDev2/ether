@@ -91,7 +91,8 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 			p.cache = lru.New(lru.Options[libraryPoolKey, *libraryPool]{MaxEntries: libraryPoolEntries})
 			p.building = make(map[libraryPoolKey]chan struct{})
 		}
-		if pool, ok := p.cache.Get(key); ok && pool.revision == rev && (pool.retryAt.IsZero() || e.now().Before(pool.retryAt)) {
+		if pool, ok := p.cache.Get(key); ok && pool.revision == rev &&
+			(pool.retryAt.IsZero() || !refreshBuiltin && e.now().Before(pool.retryAt)) {
 			p.mu.Unlock()
 			return pool, true
 		}

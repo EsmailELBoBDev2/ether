@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
@@ -18,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/silo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/personalize"
+	"github.com/braedonsaunders/ether/internal/plextv"
 )
 
 func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
@@ -345,4 +347,94 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 		}
 		t.Fatal("edited collection row is missing")
 	})
+}
+
+func TestPlexFirstMovieSectionReadIncludesCommittedNewRelease(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	a := setupTestAppConfigured(t, true, Options{CatalogNow: clock, fixtureNow: clock}, func(cfg *config.Config) {
+		cfg.Availability.Monitor = false
+		cfg.Availability.Verify = false
+		cfg.Indexers = []config.Indexer{{ID: "fixture-feed", Name: "Fixture", URL: "https://fixture.invalid", Enabled: true}}
+	})
+	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := a.availability.PagingFilter(ctx, core.Filter{Type: core.TypeMovie})
+	if err != nil || gate.MovieGateCutoff == 0 || gate.GatePolicy == "" {
+		t.Fatalf("movie feed did not enable the gate: %+v, %v", gate, err)
+	}
+	skipHome := false
+	if _, err := a.personalize.SavePage(ctx, core.RowPage{
+		Key: core.LibraryPage(core.LibraryMovies, a.libraryRowsTab(ctx, core.LibraryMovies)), ListOrder: true, SkipHome: &skipHome,
+		Rows: []core.Row{{Source: core.RowSource{Kind: personalize.KindNewReleases}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(id int64) core.RatingKey {
+		t.Helper()
+		title := core.Title{
+			Key: core.MovieKey(id), Type: core.TypeMovie, Title: fmt.Sprintf("Fixture Film %d", id), Language: "en",
+			Released: now.Add(-24 * time.Hour), Rating: 8.8, VoteCount: 2000, Popularity: 250, Genres: []string{"Comedy"},
+		}
+		if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,updated_at)
+			VALUES(?,?,?,?)`, gate.GatePolicy, title.Key, now.Unix(), now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.catalog.RecordConsoleReleaseEvidence(ctx, title.Key, core.Release{ID: title.Key.String()}, "fixture-feed", gate.GatePolicy, now.Add(time.Hour).Unix(), 0, -1); err != nil {
+			t.Fatal(err)
+		}
+		a.availability.InvalidateTitleMatches()
+		return title.Key
+	}
+	for i := int64(1); i <= 4; i++ {
+		publish(i)
+	}
+	if err := a.personalize.Rebuild(ctx, viewer); err != nil {
+		t.Fatal(err)
+	}
+	newKey := publish(5)
+
+	read := func(extra string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/hubs/sections/1?count=20"+extra, nil).WithContext(ctx)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-Plex-Token", "test-owner")
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, req)
+		var body struct {
+			MediaContainer struct {
+				Hub []struct {
+					HubIdentifier string
+					Metadata      []struct{ RatingKey string }
+				}
+			}
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("section response: %d %s", w.Code, w.Body.String())
+		}
+		for _, row := range body.MediaContainer.Hub {
+			if row.HubIdentifier == "movie.newreleases" {
+				var keys []string
+				for _, item := range row.Metadata {
+					keys = append(keys, item.RatingKey)
+				}
+				return keys
+			}
+		}
+		return nil
+	}
+	first := read("")
+	truth := read("&fixtureCold=1")
+	if !slices.Contains(first, newKey.String()) || len(first) != 5 || !slices.Equal(first, truth) {
+		t.Fatalf("first section New & Noteworthy = %v, cold comparison = %v, missing or misordered committed title %s", first, truth, newKey)
+	}
 }

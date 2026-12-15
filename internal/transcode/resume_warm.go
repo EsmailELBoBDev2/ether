@@ -31,11 +31,27 @@ func (s *Session) startResumeWarm(ctx context.Context, req core.HLSRequest) {
 	req.SessionID = s.id + "-resume-" + randomHex(4)
 	req.ResumeHint = 0
 	req.WaitForEncoder = false
-	// The parent's work ticket keeps its source lease alive until the child is
-	// fully drained. A lease cannot be claimed by two encoder lifetimes.
-	req.InputLease = nil
+	// Each encoder owns and proves retirement of its own producers.
+	if req.InputLease != nil {
+		parent, ok := req.InputLease.(interface {
+			ReserveSiblingInput(context.Context) (core.EncoderInputLease, error)
+		})
+		req.InputLease = nil
+		if ok {
+			req.InputLease, err = parent.ReserveSiblingInput(ctx)
+			if err != nil {
+				life.finishWork()
+				life.seal()
+				work[0].finish()
+				return
+			}
+		}
+	}
 	hs, err := s.m.startHLS(ctx, req, life, at)
 	if err != nil {
+		if req.InputLease != nil {
+			req.InputLease.SealInput()
+		}
 		life.seal()
 		go func() { <-life.done; work[0].finish() }()
 		return

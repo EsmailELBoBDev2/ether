@@ -834,22 +834,9 @@ func (s *Session) finish(r *run) {
 	if s.closed || r.stopped {
 		return
 	}
-	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
-		r.produced == 0 && r.spec.Decision.EncodesVideo(r.spec.Info) {
-		if err == nil {
-			err = errors.New("The encoder exited without writing a video segment.")
-			r.err = err
-		}
-		if s.recoverRungOpeningLocked(r, err) {
-			return
-		}
-	}
-	if s.cur != r {
-		return
-	}
-	if err != nil {
-		s.drainFailedCopyInputLocked(r)
-		if drained := s.copyInputDrain; drained != nil {
+	if err != nil && s.cur == r && s.handoff == nil {
+		s.drainFailedInputLocked()
+		if drained := s.failedInputDrain; drained != nil {
 			// Reopen the scoped input for recovery preflights only after
 			// the failed run's reads have actually returned.
 			canceled := s.encoder.cancel
@@ -864,8 +851,21 @@ func (s *Session) finish(r *run) {
 			if s.closed || r.stopped || s.cur != r {
 				return
 			}
-			s.resumeCopyInputLocked(drained)
+			s.resumeFailedInputLocked(drained)
 		}
+	}
+	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
+		r.produced == 0 && r.spec.Decision.EncodesVideo(r.spec.Info) {
+		if err == nil {
+			err = errors.New("The encoder exited without writing a video segment.")
+			r.err = err
+		}
+		if s.recoverRungOpeningLocked(r, err) {
+			return
+		}
+	}
+	if s.cur != r {
+		return
 	}
 	if err != nil && outputWriteFailure(r.stderr.String()) {
 		s.failErr = errors.New("The server could not write the stream.")

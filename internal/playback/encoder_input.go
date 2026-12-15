@@ -101,6 +101,12 @@ func (m *Manager) ReserveEncoderInput(ctx context.Context, id string, expected c
 	return scope, nil
 }
 
+// ReserveSiblingInput gives a speculative encoder an independent reader scope
+// over the same source lifetime.
+func (s *encoderInputScope) ReserveSiblingInput(ctx context.Context) (core.EncoderInputLease, error) {
+	return s.manager.ReserveEncoderInput(ctx, s.session.id, s.source)
+}
+
 func (s *encoderInputScope) ClaimInput(callback func(error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,6 +289,9 @@ func (s *encoderInputScope) ResumeInput() {
 func (s *encoderInputScope) SealInput() {
 	s.mu.Lock()
 	s.sealed = true
+	if s.cancelReads != nil {
+		s.cancelReads()
+	}
 	s.mu.Unlock()
 	s.drain()
 }

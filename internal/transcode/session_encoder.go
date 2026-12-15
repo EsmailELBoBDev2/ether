@@ -576,23 +576,23 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, true, nil, nil)
 }
 
-func (s *Session) drainFailedCopyInputLocked(r *run) {
-	if !r.spec.Decision.VideoCopy || s.copyInputDrain != nil {
+func (s *Session) drainFailedInputLocked() {
+	if s.failedInputDrain != nil {
 		return
 	}
 	if input, ok := s.inputLease.(core.PausableEncoderInput); ok {
-		s.copyInputDrain = input.PauseInput()
+		s.failedInputDrain = input.PauseInput()
 	}
 }
 
-func (s *Session) resumeCopyInputLocked(drained <-chan struct{}) {
-	if s.copyInputDrain != drained {
+func (s *Session) resumeFailedInputLocked(drained <-chan struct{}) {
+	if s.failedInputDrain != drained {
 		return
 	}
 	if !s.pauseReleased {
 		s.inputLease.(core.PausableEncoderInput).ResumeInput()
 	}
-	s.copyInputDrain = nil
+	s.failedInputDrain = nil
 }
 
 func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
@@ -646,12 +646,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// Software renditions can briefly overlap while the replacement publishes.
 	// Hardware handoffs drain first, even when there is spare device capacity.
 	s.stopHandoffLocked()
-	if s.cur != nil && s.cur.proc != nil && s.cur.spec.Decision.VideoCopy {
+	if s.cur != nil && s.cur.proc != nil {
 		// Demand may reach this transition before watch has recorded exit.
 		select {
 		case <-s.cur.proc.Done():
 			if s.cur.proc.Err() != nil {
-				s.drainFailedCopyInputLocked(s.cur)
+				s.drainFailedInputLocked()
 			}
 		default:
 		}
@@ -694,13 +694,13 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.broadcastLocked()
 		}
 	}()
-	for s.reaping != nil || s.starting != nil || s.copyInputDrain != nil {
+	for s.reaping != nil || s.starting != nil || s.failedInputDrain != nil {
 		barrier := s.reaping
 		if s.starting != nil {
 			barrier = s.starting
 		}
 		if barrier == nil {
-			barrier = s.copyInputDrain
+			barrier = s.failedInputDrain
 		}
 		var canceled <-chan struct{}
 		if s.encoder != nil {
@@ -725,7 +725,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if s.starting == barrier {
 			s.starting = nil
 		}
-		s.resumeCopyInputLocked(barrier)
+		s.resumeFailedInputLocked(barrier)
 	}
 	// Only a restart at the very start that just published nothing is
 	// moved past it. An earlier start (a seek back, another rung) has

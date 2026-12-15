@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -209,6 +210,7 @@ func (s *Store) Jobs(ctx context.Context, keepID int64) ([]Job, error) {
 
 const dueJobsSQL = `SELECT ` + jobColumns + ` FROM keep_jobs
 WHERE status IN ('queued','waiting') AND retry_at<=? AND (status='queued' OR wait_until<=?)
+ AND id>? AND id<=?
 ORDER BY id LIMIT ?`
 
 // DueJobs returns runnable jobs oldest first, using the same database
@@ -221,7 +223,43 @@ func (s *Store) DueJobs(ctx context.Context, limit int) ([]Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.jobs(ctx, dueJobsSQL, ms(now), ms(now), limit)
+	return s.jobs(ctx, dueJobsSQL, ms(now), ms(now), 0, int64(math.MaxInt64), limit)
+}
+
+// WalkDueJobs fixes the deadline and upper ID for a finite pass. Advancing
+// the cursor even on a failed claim prevents older jobs from monopolizing
+// the first page. Each page closes its rows before visit runs.
+func (s *Store) WalkDueJobs(ctx context.Context, pageSize int, visit func(Job) error) error {
+	if pageSize <= 0 {
+		return nil
+	}
+	now, err := s.DatabaseTime(ctx)
+	if err != nil {
+		return err
+	}
+	var after, last int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM keep_jobs`).Scan(&last); err != nil {
+		return err
+	}
+	for after < last {
+		jobs, err := s.jobs(ctx, dueJobsSQL, ms(now), ms(now), after, last, pageSize)
+		if err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := visit(j); err != nil {
+				return err
+			}
+			after = j.ID
+		}
+		if len(jobs) < pageSize {
+			break
+		}
+	}
+	return nil
 }
 
 // Requeue recovers this node after restart and any expired foreign leases.

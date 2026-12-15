@@ -24,11 +24,16 @@ type Step interface {
 type Runner struct {
 	Store   *keep.Store
 	Cluster cluster.Cluster
-	// NewPass allows all jobs in a due page to share one inventory.
+	// NewPass creates a step with shared inventory and search results.
+	// Long passes refresh it independently of SQL page boundaries.
 	NewPass func() Step
 }
 
-const pollEvery = 5 * time.Second
+const (
+	pollEvery = 5 * time.Second
+	// Refresh before starting a job once a download recheck interval has elapsed.
+	readLifetime = 5 * time.Minute
+)
 
 func (r Runner) Run(ctx context.Context) {
 	r.Cluster.RunAsLeader(ctx, "keep", func(ctx context.Context) {
@@ -52,7 +57,7 @@ func (r Runner) Run(ctx context.Context) {
 				}
 			}
 			if started {
-				report(ctx, w.pass(ctx, r.NewPass))
+				report(ctx, w.pass(ctx, time.Now, r.NewPass))
 			}
 			select {
 			case <-ctx.Done():
@@ -75,34 +80,33 @@ type worker struct {
 	epoch int64
 }
 
-func (w worker) pass(ctx context.Context, newPass func() Step) error {
+func (w worker) pass(ctx context.Context, now func() time.Time, newPass func() Step) error {
 	if _, err := w.store.RequeueExpired(ctx); err != nil {
 		return err
 	}
-	jobs, err := w.store.DueJobs(ctx, 64)
-	if err != nil || len(jobs) == 0 {
-		return err
-	}
-	step := newPass()
-	for _, j := range jobs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	var step Step
+	var refresh time.Time
+	return w.store.WalkDueJobs(ctx, 64, func(j keep.Job) error {
 		leased, err := w.advance(ctx, j, claim, Result{})
 		if err != nil {
 			report(ctx, err)
-			continue
+			return nil
 		}
 		if leased.Status != keep.JobRunning {
-			continue
+			return nil
+		}
+		// This monotonic clock measures local cache age only. All job and
+		// lease deadlines use database time.
+		if at := now(); step == nil || !at.Before(refresh) {
+			step = newPass()
+			refresh = at.Add(readLifetime)
 		}
 		poll, heartbeat := time.NewTicker(pollEvery), time.NewTicker(renewEvery)
-		err = w.run(ctx, leased, step, poll.C, heartbeat.C)
-		poll.Stop()
-		heartbeat.Stop()
-		report(ctx, err)
-	}
-	return nil
+		defer poll.Stop()
+		defer heartbeat.Stop()
+		report(ctx, w.run(ctx, leased, step, poll.C, heartbeat.C))
+		return ctx.Err()
+	})
 }
 
 func (w worker) advance(ctx context.Context, j keep.Job, a action, r Result) (keep.Job, error) {
@@ -130,12 +134,14 @@ func (w worker) run(ctx context.Context, j keep.Job, step Step, poll, heartbeat 
 	input.Attempts = slices.Clone(j.Attempts)
 	go func() { done <- step.Run(child, input) }()
 	var err error
+	var stalePoll bool
 	for err == nil {
 		select {
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-poll:
 			err = w.store.CheckLease(ctx, j)
+			stalePoll = errors.Is(err, keep.ErrStale)
 		case <-heartbeat:
 			j, err = w.advance(ctx, j, renew, Result{})
 			if err == nil && j.Status != keep.JobRunning {
@@ -151,5 +157,12 @@ func (w worker) run(ctx context.Context, j keep.Job, step Step, poll, heartbeat 
 	}
 	stop()
 	<-done
+	if stalePoll && ctx.Err() == nil {
+		// Only a changed setting or binding can still have our live lease.
+		// Advance fences deletion, supersession, expiry and a new leader.
+		if _, closeErr := w.advance(ctx, j, cancel, Result{}); closeErr != nil && !errors.Is(closeErr, keep.ErrStale) {
+			return closeErr
+		}
+	}
 	return err
 }

@@ -160,7 +160,7 @@ func TestLeaderRestart(t *testing.T) {
 }
 
 func TestCancelStep(t *testing.T) {
-	for _, action := range []string{"unkeep", "supersede", "settings"} {
+	for _, action := range []string{"unkeep", "supersede", "settings", "binding"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := t.Context()
 			s := keep.NewStore(store.OpenTest(t), nil)
@@ -194,6 +194,8 @@ func TestCancelStep(t *testing.T) {
 				must(s.RemoveReason(ctx, j.KeepID, reason))
 			case "supersede":
 				must(s.SupersedeJob(ctx, renewed, keep.JobRetry))
+			case "binding":
+				check(t, s.Unbind(ctx, must(s.Bindings(ctx, j.KeepID))[0]))
 			case "settings":
 				must(s.Update(ctx, must(s.Get(ctx, j.KeepID))))
 			}
@@ -205,6 +207,12 @@ func TestCancelStep(t *testing.T) {
 			}
 			if !errors.Is(err, keep.ErrStale) {
 				t.Fatal(err)
+			}
+			if action != "unkeep" {
+				got := must(s.Job(ctx, j.ID))
+				if got.Status != keep.JobCancelled || got.OwnerNode != "" || !got.LeaseUntil.IsZero() {
+					t.Fatalf("%s left %s lease on %q", action, got.Status, got.OwnerNode)
+				}
 			}
 		})
 	}
@@ -252,7 +260,7 @@ func TestParkAndResume(t *testing.T) {
 	const pick = `{"v":1,"source":"index","release":"wanted"}`
 	for _, v := range []Verdict{Picked, AccountUnreadable, AwaitingAdd, Matched} {
 		must(db.ExecContext(ctx, `UPDATE keep_jobs SET wait_until=0`))
-		check(t, w.pass(ctx, func() Step {
+		check(t, w.pass(ctx, time.Now, func() Step {
 			return stepFunc(func(_ context.Context, in keep.Job) Result {
 				choice := "substitute"
 				if v == Picked {
@@ -326,5 +334,79 @@ func TestRecoverySweep(t *testing.T) {
 				must(s.RemoveReason(ctx, j.KeepID, reason))
 			}
 		}
+	}
+}
+
+func backlog(t *testing.T, s *keep.Store, n int) keep.Job {
+	ctx := t.Context()
+	k := must(s.Add(ctx, keep.Keep{TitleKey: core.ShowKey(1), Scope: keep.ScopeShow}, reason))
+	for i := 1; i <= n; i++ {
+		must(s.AddJob(ctx, keep.Job{KeepID: k.ID, TitleKey: core.EpisodeKey(1, 1, i), Kind: keep.JobAdd, Status: keep.JobParked, Outcome: keep.JobDownloading}))
+	}
+	return seed(t, s)
+}
+
+func TestPassRechecksCannotStarveWish(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	s := keep.NewStore(db, nil)
+	w := worker{store: s, node: "a"}
+	wish := backlog(t, s, 128)
+	seen := map[int64]int{}
+	var later keep.Job
+	step := stepFunc(func(ctx context.Context, j keep.Job) Result {
+		seen[j.ID]++
+		if j.ID == wish.ID {
+			return Result{Verdict: Matched}
+		}
+		// Simulate previous downloads becoming due again during the pass.
+		if len(seen)%64 == 0 {
+			must(db.ExecContext(ctx, `UPDATE keep_jobs SET wait_until=0 WHERE status='waiting'`))
+		}
+		if later.ID == 0 {
+			k := must(s.Add(ctx, keep.Keep{TitleKey: core.MovieKey(2)}, reason))
+			later = must(s.AddJob(ctx, keep.Job{KeepID: k.ID, Kind: keep.JobAdd}))
+		}
+		return Result{Verdict: Downloading}
+	})
+	check(t, w.pass(ctx, time.Now, func() Step { return step }))
+	if seen[wish.ID] != 1 || len(seen) != 129 || seen[later.ID] != 0 {
+		t.Fatalf("visited %d jobs, wish %d times, later arrival %d", len(seen), seen[wish.ID], seen[later.ID])
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Fatalf("job %d revisited", id)
+		}
+	}
+}
+
+func TestPassSharesAcrossPages(t *testing.T) {
+	ctx := t.Context()
+	s := keep.NewStore(store.OpenTest(t), nil)
+	w := worker{store: s, node: "a"}
+	wish := backlog(t, s, 65)
+	now := time.Unix(1000, 0)
+	var reused, refreshed bool
+	visited := 0
+	check(t, w.pass(ctx, func() time.Time { return now }, func() Step {
+		var loaded bool
+		return stepFunc(func(_ context.Context, j keep.Job) Result {
+			visited++
+			switch visited {
+			case 64:
+				now = now.Add(5*time.Minute - time.Nanosecond)
+			case 65:
+				reused = loaded
+				now = now.Add(time.Nanosecond)
+			}
+			if j.ID == wish.ID {
+				refreshed = !loaded
+			}
+			loaded = true
+			return Result{Verdict: Matched}
+		})
+	}))
+	if !reused || !refreshed {
+		t.Fatalf("shared across pages %v, refreshed at five minutes %v", reused, refreshed)
 	}
 }

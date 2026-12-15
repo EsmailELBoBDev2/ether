@@ -1391,7 +1391,12 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		p.trace.Err = langErr.Error()
 		return nil, fmt.Errorf("%q: %w", t.Title, langErr)
 	}
-	auto, _ := s.slotAutoWithSource(autoReq, cands, titleVC, showVC)
+	openAlternative := shown.ID == "" && p.req.PreferredOnly && p.slot.Kind == "alternative"
+	autoCandidates := cands
+	if openAlternative {
+		autoCandidates = s.autoVersionCandidates(autoReq.Client, p.profile, cands)
+	}
+	auto, _ := s.slotAutoWithSource(autoReq, autoCandidates, titleVC, showVC)
 	picks := s.slotPicks(p.plan, pool, auto, *p.req, titleVC, false)
 	var slotPick core.Release
 	if p.selected >= 0 && p.selected < len(picks) {
@@ -1399,11 +1404,14 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if shown.ID != "" {
 			slotPick = shown
 			picks[p.selected] = shown
+		} else if openAlternative && sameReleaseFile(slotPick, auto) {
+			slotPick = core.Release{}
+			picks[p.selected] = slotPick
 		}
 	}
 	// A named tier can be fulfilled by a matching release that the menu
 	// reserved for Auto. An ordinal still needs its own ranked pick.
-	allowFulfill := slotPick.ID != "" || p.slot.Kind == "language" || p.slot.Kind == "stream" ||
+	allowFulfill := openAlternative || slotPick.ID != "" || p.slot.Kind == "language" || p.slot.Kind == "stream" ||
 		(p.req.PreferredOnly && p.slot.Kind == "tier" && p.slot.Ordinal == 0)
 	matcher := s.newSlotMatcher(p.slot, p.selected, picks, auto, titleOriginalLanguage(t))
 	if shown.ID != "" {
@@ -1437,10 +1445,18 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	if shown.ID != "" || p.req.PreferredOnly {
 		// A viewer's pick stays in the chosen tier, even when the menu
 		// showed a configured slot before discovery found its first copy.
-		matcher.sameHeight = func(candidate) bool { return false }
-		matcher.stepDown = matcher.sameHeight
+		if !openAlternative {
+			matcher.sameHeight = func(candidate) bool { return false }
+		}
+		matcher.stepDown = func(candidate) bool { return false }
 	}
 	slotPrimary, sameHeight, stepDown := partitionSlotCandidates(matcher, p.selected, picks, pool)
+	if openAlternative {
+		slotPrimary = slices.DeleteFunc(append(slotPrimary, sameHeight...), func(c candidate) bool {
+			return sameReleaseFile(c.rel, auto)
+		})
+		sameHeight = nil
+	}
 	hadLanguageMatch := len(slotPrimary) > 0
 
 	if p.req.PreferVideoCodec != "" {
@@ -1667,8 +1683,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			p.trace.Err = core.ErrVersionLanguageMissing.Error()
 			return nil, core.ErrVersionLanguageMissing
 		}
-		p.trace.Err = "picked version unavailable"
-		return nil, core.ErrNotAvailable
+		err := fmt.Errorf("picked version unavailable: %w", core.ErrNotAvailable)
+		p.trace.Err = err.Error()
+		return nil, err
 	}
 
 	// If this tier still has unchecked candidates beyond the per-pass health

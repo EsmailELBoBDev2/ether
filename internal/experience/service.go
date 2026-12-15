@@ -802,6 +802,17 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return page, err
 		}
 	}
+	// A plugin person (core.PluginPersonID) is credited only on plugin
+	// items; no catalogue title carries the id. Answer empty instead of
+	// expanding every series to test each episode's cast, which ran a
+	// root Episode (or untyped) PersonIds query into the catalogue deadline.
+	// Plugin-backed libraries, collections included, returned above.
+	if wantsPluginPerson(q.Filter) {
+		if q.StartAt != 0 || q.AdjacentTo != 0 {
+			return core.Page{}, core.ErrNotFound
+		}
+		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+	}
 	// The viewer may have a plugin that serves this kind, but the
 	// catalogue libraries cannot match a plugin-only IncludeItemTypes.
 	if len(q.Types) == 0 && len(q.UnservedTypes) > 0 &&
@@ -4453,6 +4464,24 @@ func wantsCataloguePerson(f core.Filter) bool {
 			}
 		}
 		if !plugin {
+			return true
+		}
+	}
+	return false
+}
+
+// wantsPluginPerson reports a filter that asks only for a plugin person's
+// works: Filter.Person or a required credit naming only plugin people.
+func wantsPluginPerson(f core.Filter) bool {
+	// Browse ignores Filter.Person when credits are present.
+	if len(f.Credits) == 0 && f.Person != 0 && core.IsPluginPersonID(f.Person) {
+		return true
+	}
+	for _, c := range f.Credits {
+		if c.Exclude || len(c.People) == 0 || len(c.Names) > 0 {
+			continue
+		}
+		if !slices.ContainsFunc(c.People, func(id int64) bool { return !core.IsPluginPersonID(id) }) {
 			return true
 		}
 	}

@@ -368,31 +368,38 @@ type Catalog struct {
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
 	writeGen         atomic.Uint64
+	evidenceGen      atomic.Uint64
 	plannerStatsWake chan struct{}
 	plannerStatsRows atomic.Uint64
 	// frozenMinute drops the wall-clock minute from cache keys
 	// (FreezeCacheMinute).
-	frozenMinute atomic.Bool
-	cacheMu      sync.RWMutex
-	titleCache   map[core.RatingKey]cachedStoredTitle
-	titleSeq     uint64 // monotonic insertion counter under cacheMu
+	frozenMinute   atomic.Bool
+	cacheMu        sync.RWMutex
+	browseEvidence *lru.Cache[string, *browseEvidenceScope]
+	titleCache     map[core.RatingKey]cachedStoredTitle
+	titleSeq       uint64 // monotonic insertion counter under cacheMu
 	// exportCache holds the latest export pages' titles for the viewer
 	// that read them (queryListRows), so the page's image signer, which
 	// reads the same titles right after, does not read them again; and the
 	// rows an image grant read (ArtworkRows), for the image reads after it.
-	exportCache    map[exportCacheKey]cachedStoredTitle
-	countCache     map[string]cachedCount
-	countReads     flight.Group[browseCountRead, int]
-	bulkCountReads flight.Group[browseCountRead, int]
-	facetReads     flight.Group[browseCountRead, []core.FacetValue]
-	browseCache    *lru.Cache[string, cachedBrowse]
-	airedCache     *lru.Cache[airedCacheKey, airedShowSnapshot]
-	browseShuffles map[string]browseShuffle
-	episodeWalks   *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
-	titlePageWalks *lru.Cache[titlePageScope, []titlePageCursor] // guarded by cacheMu
-	grandCache     map[core.RatingKey]cachedBrowse
-	facetCache     map[string]cachedFacet
-	statsCache     cachedStats
+	exportCache      map[exportCacheKey]cachedStoredTitle
+	countCache       map[string]cachedCount
+	countReads       flight.Group[browseCountRead, int]
+	bulkCountReads   flight.Group[browseCountRead, int]
+	facetReads       flight.Group[browseCountRead, []core.FacetValue]
+	browseCache      *lru.Cache[string, cachedBrowse]
+	titleUnionCounts *lru.Cache[titleUnionCountKey, int]
+	titleUnionReads  flight.Group[titleUnionCountKey, int]
+	titleUnionRanks  *lru.Cache[titleUnionWindowKey, []titleUnionRow]
+	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
+	browseBoundary   browseBoundaryMemo
+	airedCache       *lru.Cache[airedCacheKey, airedShowSnapshot]
+	browseShuffles   map[string]browseShuffle
+	episodeWalks     *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
+	titlePageWalks   *lru.Cache[titlePageScope, []titlePageCursor] // guarded by cacheMu
+	grandCache       map[core.RatingKey]cachedBrowse
+	facetCache       map[string]cachedFacet
+	statsCache       cachedStats
 
 	personMu       sync.Mutex
 	personHydrated map[int64]time.Time
@@ -809,6 +816,14 @@ func (c *Catalog) tmdb() TMDB {
 
 // WriteGeneration changes when a catalogue write drops the read caches.
 func (c *Catalog) WriteGeneration() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.ContentGeneration() + c.evidenceGen.Load()
+}
+
+// ContentGeneration tracks catalogue writes independently of release checks.
+func (c *Catalog) ContentGeneration() uint64 {
 	if c == nil {
 		return 0
 	}

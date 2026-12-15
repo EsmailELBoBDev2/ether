@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -24,11 +25,14 @@ const browseCacheMaxBody = 1 << 20
 const cachedDetailWarmLimit = 5 * time.Second
 
 type cachedBody struct {
-	code  int
-	ctype string
-	body  []byte
-	at    time.Time
-	until time.Time
+	code               int
+	ctype              string
+	body               []byte
+	at                 time.Time
+	until              time.Time
+	checks             responseexpiry.Checks
+	availability       uint64
+	availabilityScoped bool
 
 	// warm is the play warm-up the handler started for this page; a cached
 	// copy starts it again (zero Item when the handler did not).
@@ -44,7 +48,6 @@ type detailWarm struct {
 	release string
 }
 
-type releaseBoundaryKey struct{}
 type changingVersionMenuKey struct{}
 
 // An indexer search can change the version menu without changing any of the
@@ -88,14 +91,18 @@ func newBrowseCache() *browseCache {
 // wrap serves cacheable browse pages from memory. warm, when set, restarts
 // the play warm-up the handler began for a cached detail page: apps such as
 // Jellyfin Web fetch that page again right before Play.
-func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshness, warm func(*http.Request, detailWarm)) http.Handler {
+func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*http.Request, detailWarm)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !cacheableBrowse(r) || fresh == nil {
+		if !cacheableBrowse(r) || host.PageFreshness == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		key := browseCacheKey(fresh(), r)
-		if body, ok := c.get(key); ok {
+		fresh := host.PageFreshness()
+		availability := fresh.Availability
+		fresh.Availability = 0
+		key := browseCacheKey(fresh, r)
+		if body, ok := c.get(key, host.BrowseClock()); ok &&
+			(body.availability == availability || body.availabilityScoped) && body.checks.Valid(r.Context()) {
 			if body.warm.item != 0 && warm != nil {
 				warm(r, body.warm)
 			}
@@ -108,24 +115,33 @@ func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshnes
 		cap := &bodyCapture{ResponseWriter: w}
 		// A stored hash is joined inside the handler. Hashing that has not
 		// finished stays on the background worker; the cache must not wait for it.
-		var until time.Time
 		var warmed detailWarm
 		var changingVersionMenu bool
-		ctx := context.WithValue(frontend.WithoutSynchronousArtworkMetadata(r.Context()), releaseBoundaryKey{}, &until)
+		ctx, expiry := host.TrackScopedBrowseExpiry(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+		if strings.HasSuffix(r.URL.Path, "/Items") {
+			expiry.TrackAvailability()
+		}
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
 		ctx = context.WithValue(ctx, changingVersionMenuKey{}, &changingVersionMenu)
 		next.ServeHTTP(cap, r.WithContext(ctx))
-		if !changingVersionMenu && cap.code == http.StatusOK && cap.buf.Len() > 0 && cap.buf.Len() <= browseCacheMaxBody {
-			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, warm: warmed})
+		if changingVersionMenu || cap.code != http.StatusOK || cap.buf.Len() == 0 || cap.buf.Len() > browseCacheMaxBody {
+			return
+		}
+		until, err := expiry.Resolve(ctx)
+		checks := expiry.Checks()
+		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) && checks.Valid(ctx) &&
+			host.PageFreshness().Availability == availability {
+			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, checks: checks, warm: warmed,
+				availability: availability, availabilityScoped: expiry.TracksAvailability() && expiry.AvailabilityScoped()})
 		}
 	})
 }
 
-func (c *browseCache) get(key string) (cachedBody, bool) {
+func (c *browseCache) get(key string, now time.Time) (cachedBody, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	body, ok := c.m[key]
-	if ok && !body.until.IsZero() && !time.Now().Before(body.until) {
+	if ok && !responseexpiry.Valid(body.until, now) {
 		delete(c.m, key)
 		return cachedBody{}, false
 	}

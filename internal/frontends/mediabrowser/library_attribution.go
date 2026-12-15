@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libattr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
+
+type titlePageLibrariesKey struct{}
 
 // A movie or show names, as ParentId, the library that lists it for the
 // viewer (#788): two libraries of one type over one source, split by rules,
@@ -72,29 +75,34 @@ func (i *instance) titleLibraries(r *http.Request, viewer *frontend.Viewer) (lib
 	return res, true
 }
 
-// primeTitleLibraries resolves a page's libraries in one pass (one
-// membership read per candidate library), so each row's attachTitleLibrary
-// reads the request memo.
-func (i *instance) primeTitleLibraries(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) {
+// primeTitleLibraries resolves a page's libraries in one pass and carries
+// the result through rendering, including titles without a library match.
+func (i *instance) primeTitleLibraries(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) *http.Request {
 	if !slices.ContainsFunc(titles, hasCatalogueLibraryParent) {
-		return
+		return r
 	}
+	var resolved map[frontend.RatingKey]frontend.LibraryID
 	if res, ok := i.titleLibraries(r, viewer); ok {
-		res.Resolve(r.Context(), titles)
+		resolved = res.Resolve(r.Context(), titles)
 	}
+	return r.WithContext(context.WithValue(r.Context(), titlePageLibrariesKey{}, resolved))
 }
 
 // attachTitleLibrary sets a movie's or show's ParentId to the library that
 // lists it. A title no candidate lists keeps what the item already carries.
 func (i *instance) attachTitleLibrary(r *http.Request, viewer *frontend.Viewer, item map[string]any, title frontend.Title) {
-	if item == nil || !hasCatalogueLibraryParent(title) {
+	if r == nil || item == nil || !hasCatalogueLibraryParent(title) {
 		return
 	}
-	res, ok := i.titleLibraries(r, viewer)
-	if !ok {
-		return
+	resolved, primed := r.Context().Value(titlePageLibrariesKey{}).(map[frontend.RatingKey]frontend.LibraryID)
+	if !primed {
+		res, ok := i.titleLibraries(r, viewer)
+		if !ok {
+			return
+		}
+		resolved = res.Resolve(r.Context(), []frontend.Title{title})
 	}
-	lib, ok := res.Resolve(r.Context(), []frontend.Title{title})[title.Key]
+	lib, ok := resolved[title.Key]
 	if !ok {
 		return
 	}

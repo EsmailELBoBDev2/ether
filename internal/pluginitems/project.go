@@ -1068,9 +1068,14 @@ func extractGenresAndFacets(item core.KindItem, decl plugins.MediaKindMeta) []st
 		out = append(out, s)
 	}
 
-	for _, v := range extractStringsFromFields(item.Fields, "genre", "genres", "tags", "tag") {
+	for _, v := range extractStringsFromFields(item.Fields, projectedGenreFields(decl)...) {
 		add(v)
 	}
+	return out
+}
+
+func projectedGenreFields(decl plugins.MediaKindMeta) []string {
+	keys := []string{"genre", "genres", "tags", "tag"}
 
 	// When the kind declares an explicit genre/tag field, keep Title.Genres
 	// focused on those rather than mixing in people (artists/authors) or
@@ -1085,7 +1090,7 @@ func extractGenresAndFacets(item core.KindItem, decl plugins.MediaKindMeta) []st
 		}
 	}
 	if hasDeclaredGenre {
-		return out
+		return keys
 	}
 
 	facetKeys := append([]string(nil), decl.Browse.Facets...)
@@ -1099,11 +1104,9 @@ func extractGenresAndFacets(item core.KindItem, decl plugins.MediaKindMeta) []st
 		case "studio", "studios", "publisher", "publishers", "network", "artist", "artists", "album_artist", "album_artists", "author", "authors", "performer", "performers":
 			continue
 		}
-		for _, v := range extractStringsFromFields(item.Fields, key) {
-			add(v)
-		}
+		keys = append(keys, key)
 	}
-	return out
+	return keys
 }
 
 func extractStringsFromFields(fields map[string]json.RawMessage, keys ...string) []string {

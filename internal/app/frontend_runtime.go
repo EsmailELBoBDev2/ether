@@ -424,7 +424,13 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 		pageFreshness := func() frontend.PageFreshness {
 			f := a.browseFreshness()
-			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.availability != nil {
+			if id == "jellyfin" || id == "emby" || id == "plex" || id == "vela" {
+				f.Catalog = a.catalog.ContentGeneration()
+				if a.availability != nil {
+					f.Availability = a.availability.PublishedVisibilityGeneration()
+				}
+			}
+			if (id == "xtream" || id == "webdav") && a.availability != nil {
 				f.Availability = a.availability.VisibilityGeneration()
 			}
 			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.episodeorder != nil {
@@ -476,6 +482,13 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			return revision, judged || a.safety.Restricted(u)
 		}, LineupBoundary: func(ctx context.Context, now time.Time) (time.Time, error) {
 			return a.catalog.NextLineupBoundary(ctx, now, a.cfg.Read().Availability)
+		}, BrowseBoundary: func(ctx context.Context, now time.Time) (time.Time, error) {
+			hasPluginItems := a.pluginsRT != nil && a.pluginsRT.pluginitems != nil
+			var revision uint64
+			if hasPluginItems {
+				revision = a.pluginsRT.pluginitems.Generation()
+			}
+			return a.catalog.NextBrowseBoundary(ctx, now, a.cfg.Read().Availability, hasPluginItems, revision)
 		}, ObserveLineupBuild: func(ctx context.Context, build func(context.Context) error) error {
 			return a.perf.observeLineupBuild(ctx, build)
 		}, PageFreshness: pageFreshness, CollectionRevision: func(ctx context.Context) (string, error) {
@@ -988,6 +1001,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 	}
 	if a.catalog != nil {
 		f.Catalog = a.catalog.WriteGeneration()
+		f.PlaybackPins = a.catalog.PlaybackPinGeneration()
 	}
 	if a.cfg != nil {
 		f.Config = a.cfg.Generation()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -184,6 +185,7 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 		Person:                  f.Person,
 		Credits:                 f.Credits,
 		Studio:                  f.Studio,
+		StudioNames:             f.StudioNames,
 		StudioFilters:           f.StudioFilters,
 	}
 	for _, k := range f.ExcludeKeys {
@@ -581,7 +583,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		return 0, err
 	}
 	uncacheable := filterHasViewerState(show) || hasCollectionMembers(show)
-	ckey := "stored-episodes:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show)
+	ckey := "stored-episodes:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
 	var labelEpoch int64
 	if !uncacheable && c.hasLiveCollectionLabels(show) {
 		epoch, err := viewerpolicy.Read(ctx, c.metadataReader(ctx))
@@ -594,6 +596,13 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	}
 	restricted := show.ChildVisibility != nil || show.MaxContentRating != "" || show.MinContentRating != "" ||
 		len(show.ContentRatings)+len(show.ExcludeContentRatings) > 0 || labelEpoch != 0
+	if directBrowseEvidence(show) || otherBrowseEvidence(show) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return 0, err
+		}
+		ckey += evidence
+	}
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
@@ -716,7 +725,14 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	offset := max(q.Offset, 0)
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	uncacheable := c.storedBrowseUncacheable(q.Filter) || len(q.SortTerms) != 0
-	ckey := "ep:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter)
+	ckey := "ep:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return core.Page{}, err
+		}
+		ckey += evidence
+	}
 	published := core.PublishedAvailability(ctx)
 	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|published:%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, published)
 	if q.ListDisplayFacts {
@@ -1203,7 +1219,14 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 	}
 	scoped := storedShowScoped(show)
 	uncacheable := show.Group != nil || c.storedBrowseUncacheable(show)
-	ckey := "stored-seasons:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show)
+	ckey := "stored-seasons:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(show) || otherBrowseEvidence(show) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return 0, err
+		}
+		ckey += evidence
+	}
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
@@ -1295,7 +1318,14 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	offset := max(q.Offset, 0)
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	cacheable := q.Filter.Group == nil && !c.storedBrowseUncacheable(q.Filter) && len(q.SortTerms) == 0
-	ckey := "sn:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter)
+	ckey := "sn:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
+	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
+		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
+		if err != nil {
+			return core.Page{}, err
+		}
+		ckey += evidence
+	}
 	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal)
 	cursorPrefix := fmt.Sprintf("cursor:%s|%s|%v|%v|", ckey, q.Sort, q.Desc, q.SecondarySorts)
 

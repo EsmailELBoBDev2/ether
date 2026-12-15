@@ -465,7 +465,7 @@ func TestJellyfinBrowseFiltersReachTheLibrary(t *testing.T) {
 	}}
 	inst := mountJellyfin(t, exp)
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/Items?Recursive=true&MinCommunityRating=7.5&OfficialRatings=PG-13,DE-16&Studios=A24&MinRuntimeTicks=600000000&SortBy=PremiereDate&SortOrder=Descending", nil)
+	r := httptest.NewRequest(http.MethodGet, "/Items?Recursive=true&MinCommunityRating=7.5&OfficialRatings=PG-13%7CDE-16&Studios=A24&MinRuntimeTicks=600000000&SortBy=PremiereDate&SortOrder=Descending", nil)
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
 	if w.Code != 200 || got.Filter.MinRating != 7.5 || len(got.Filter.ContentRatings) != 2 || got.Filter.ContentRatings[0] != "PG-13" || got.Filter.ContentRatings[1] != "de/16" || got.Filter.Studio != "A24" || got.Filter.MinRuntime != 60*time.Second || got.Sort != core.SortReleased || !got.Desc {
@@ -1049,6 +1049,39 @@ func TestJellyfinShowParentIsTheVisibleLibrary(t *testing.T) {
 	item = nil
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &item) != nil || item["ParentId"] != movies {
 		t.Fatal(w.Code, item["ParentId"])
+	}
+}
+
+func TestJellyfinMoviePageReadsLibraryViewsOnce(t *testing.T) {
+	parent, err := ids.GUID(ids.View, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{1, 500} {
+		titles := make([]frontend.Title, size)
+		for n := range titles {
+			titles[n] = frontend.Title{Key: core.MovieKey(int64(n + 1)), Type: core.TypeMovie, Title: "Film"}
+		}
+		reads := 0
+		exp := frontendtest.Experience{
+			ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+				reads++
+				return []frontend.View{{ID: "1", Name: "Movies", Type: core.TypeMovie}}, nil
+			},
+		}
+		i := &instance{protocol: "jellyfin", host: frontend.Host{Experience: exp}}
+		r := httptest.NewRequest(http.MethodGet, "/Items?ParentId="+parent, nil)
+		r = i.primeTitleLibraries(r, &frontend.Viewer{ID: 1}, titles)
+		for _, title := range titles {
+			item := map[string]any{}
+			i.attachTitleLibrary(r, &frontend.Viewer{ID: 1}, item, title)
+			if item["ParentId"] != parent {
+				t.Fatalf("title %d: ParentId = %v, want %s", title.Key, item["ParentId"], parent)
+			}
+		}
+		if reads != 1 {
+			t.Fatalf("%d titles triggered %d library view reads, want 1", size, reads)
+		}
 	}
 }
 

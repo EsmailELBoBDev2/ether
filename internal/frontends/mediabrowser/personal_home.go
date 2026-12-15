@@ -1613,7 +1613,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	}
 	i.prefetchParentArtwork(r, allTitles)
 	ratingFacts := i.pageRatingFacts(r, v, allTitles)
-	i.primeTitleLibraries(r, v, allTitles)
+	r = i.primeTitleLibraries(r, v, allTitles)
 	unrankedImages := i.gridImagesFor(r, unranked)
 	r = i.withLibraryCardArtwork(r, v, viewID)
 	categories := make([]any, 0, len(selected))

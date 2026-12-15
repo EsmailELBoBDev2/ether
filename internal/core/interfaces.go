@@ -266,8 +266,10 @@ type Filter struct {
 	Person             int64          `json:"person,omitempty"` // cast or crew TMDB id
 	Credits            []CreditFilter `json:"credits,omitempty"`
 	Studio             string         `json:"studio,omitempty"`
-	StudioFilters      []StringFilter `json:"studioFilters,omitempty"`
-	FirstCharacter     string         `json:"firstCharacter,omitempty"`
+	// StudioNames matches any of the explicit studio names from the Items API.
+	StudioNames    []string       `json:"studioNames,omitempty"`
+	StudioFilters  []StringFilter `json:"studioFilters,omitempty"`
+	FirstCharacter string         `json:"firstCharacter,omitempty"`
 	// NameStartsWith, NameStartsWithOrGreater and NameLessThan are
 	// Jellyfin and Emby's alphabet jump: bounds on the sort title in the
 	// same order as FirstCharacter's buckets (catalog sort_name.go).
@@ -303,6 +305,9 @@ func BrowseSeekable(q BrowseQuery) bool {
 }
 
 type BrowseQuery struct {
+	// DirectTitleUnion retries a root page without a cached rank or count.
+	DirectTitleUnion bool
+
 	// CursorPage selects the console keyset path. AfterKey is also the exclusive
 	// keyset cursor for SortKey exports, and for a single-type page with one
 	// scalar sort (title, popularity, rating, year, released, duration, or

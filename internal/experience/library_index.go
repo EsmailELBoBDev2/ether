@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
 const maxIndexedExclusions = 2000
@@ -102,6 +103,9 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	}
 	if !s.indexedPageHolds(ctx, v, page.Items, q, ex.AvailabilityInSQL) {
 		return core.Page{}, false, nil
+	}
+	if ex.AvailabilityInSQL && (filter.Type == core.TypeMovie || filter.Type == core.TypeShow) && !core.TallyOnlyFacetReads(ctx) {
+		responseexpiry.ReportAvailabilityScope(ctx)
 	}
 	return page, true, nil
 }

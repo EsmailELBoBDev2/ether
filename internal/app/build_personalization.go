@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/favorites"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/llm"
 	"github.com/braedonsaunders/ether/internal/mdblist"
@@ -230,16 +231,23 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			if a.availability == nil {
 				return ts
 			}
-			return a.availability.FilterDiscovery(ctx, ts)
+			return a.availability.FilterDiscoveryAtRevision(ctx, ts, frontend.SectionHubScopeFrom(ctx).GateRevision)
 		},
 		CatalogRulesRevision: a.catalog.ViewerRulesRevision,
 		// A custom library's Recommended rows are scoped to that library's
 		// membership — the same filter its All browse runs (#549).
 		LibraryMembers:    a.libraryRecommendationMembers,
 		LibraryGeneration: a.libraries.Generation,
-		LibrarySections:   catalogueLibrarySections,
-		LibraryRowsTab:    a.libraryRowsTab,
-		PageLibraries:     a.pageLibraries,
+		LibraryCandidateGeneration: func() (uint64, uint64) {
+			var availability uint64
+			if a.availability != nil {
+				availability = a.availability.PublishedVisibilityGeneration()
+			}
+			return a.catalog.ContentGeneration(), availability
+		},
+		LibrarySections: catalogueLibrarySections,
+		LibraryRowsTab:  a.libraryRowsTab,
+		PageLibraries:   a.pageLibraries,
 		BrowsePageLibrary: func(ctx context.Context, id core.LibraryID, q core.BrowseQuery) (core.Page, error) {
 			lib, err := a.libraries.Get(ctx, id)
 			if err != nil {
@@ -249,6 +257,12 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				return core.Page{}, nil
 			}
 			q.Filter = libraryScopeFilter(lib, q.Filter)
+			if a.availability != nil {
+				q.Filter, err = a.availability.PagingFilter(ctx, q.Filter)
+				if err != nil {
+					return core.Page{}, err
+				}
+			}
 			return a.catalog.Browse(ctx, q)
 		},
 		Surfaces:        a.recommendationSurfaces,

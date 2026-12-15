@@ -40,6 +40,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/contentcoding"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/snapshotfile"
 )
 
@@ -84,6 +85,8 @@ type State struct {
 	Catalog uint64
 	Judged  bool
 	At      time.Time
+	// BrowseAt is the clock used by readers for scheduled availability.
+	BrowseAt time.Time
 }
 
 // Request is one list request.
@@ -136,6 +139,17 @@ type Entry struct {
 	usage    int64
 	lastUsed time.Time
 	renewed  map[string]time.Time
+	until    time.Time
+}
+
+// LimitExpiry bounds both the completed listing and new followers of
+// its in-flight build.
+func (e *Entry) LimitExpiry(until time.Time) {
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	if !until.IsZero() && (e.until.IsZero() || until.Before(e.until)) {
+		e.until = until
+	}
 }
 
 // use remembers whether a slot's last speculative build was fetched, so a
@@ -235,7 +249,12 @@ func servable(e *Entry, now State) bool {
 // followable reports whether a request made under now may take e's bytes:
 // e reads the same policy and every catalogue write the request must see.
 func followable(e *Entry, now State) bool {
-	return e.state.Stamp == now.Stamp && (e.state.Catalog == now.Catalog || !e.state.Judged && !now.Judged)
+	at := now.BrowseAt
+	if at.IsZero() {
+		at = now.At
+	}
+	return responseexpiry.Valid(e.until, at) && e.state.Stamp == now.Stamp &&
+		(e.state.Catalog == now.Catalog || !e.state.Judged && !now.Judged)
 }
 
 // Serve answers req from a listing, or by following its build. It reports

@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -151,9 +152,9 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 	if r != nil {
 		ctx, language = r.Context(), r.Header.Get("Accept-Language")
 	}
-	now := time.Now()
+	now := i.host.BrowseClock()
 	summary, future := i.host.ReleaseSummary(ctx, t, now, language)
-	if until, ok := ctx.Value(releaseBoundaryKey{}).(*time.Time); ok && summary != t.Summary {
+	if summary != t.Summary {
 		boundary := future
 		if boundary.IsZero() {
 			boundary = now.Add(time.Minute)
@@ -161,9 +162,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 				boundary = t.HomeReleased
 			}
 		}
-		if until.IsZero() || boundary.Before(*until) {
-			*until = boundary
-		}
+		responseexpiry.Note(ctx, boundary)
 	}
 	kind := mbItemType(t)
 	m := map[string]any{"Id": ids.RatingKeyGUID(t.Key), "Name": t.Title, "Type": kind, "LocationType": "FileSystem", "IsFolder": mbIsFolder(t), "Overview": summary, "ProductionYear": t.Year, "RunTimeTicks": t.Runtime.Nanoseconds() / 100, "UserData": i.userDataDTO(ids.RatingKeyGUID(t.Key), state)}
@@ -614,7 +613,7 @@ func (i *instance) browseRoutes() error {
 			}
 			i.fillSeriesTitles(r, v, page)
 			i.prefetchParentArtwork(r, page)
-			i.primeTitleLibraries(r, v, page)
+			r = i.primeTitleLibraries(r, v, page)
 			for index, title := range page {
 				item := i.itemDTO(r, title, state[title.Key])
 				if p := paths[title.Key]; p != "" {
@@ -1035,12 +1034,8 @@ sortKeys:
 		}
 	}
 
-	if values := route.Query(r.URL.Query(), "Genres"); len(values) == 1 && values[0] != "" {
-		q.Filter.Genres = splitCSV(values[0])
-	}
-	for _, value := range route.Query(r.URL.Query(), "Tags") {
-		q.Filter.Tags = append(q.Filter.Tags, splitCSV(value)...)
-	}
+	q.Filter.Genres = itemTextList(route.Query(r.URL.Query(), "Genres"))
+	q.Filter.Tags = itemTextList(route.Query(r.URL.Query(), "Tags"))
 	queryYears(&q, route.Query(r.URL.Query(), "Years"))
 	for name, op := range map[string]string{"MinPremiereDate": ">=", "MaxPremiereDate": "<="} {
 		if values := route.Query(r.URL.Query(), name); len(values) == 1 {
@@ -1054,17 +1049,10 @@ sortKeys:
 			q.Filter.MinRating = n
 		}
 	}
-	if values := route.Query(r.URL.Query(), "OfficialRatings"); len(values) == 1 && values[0] != "" {
-		for _, v := range splitCSV(values[0]) {
-			q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(v))
-		}
+	for _, rating := range itemTextList(route.Query(r.URL.Query(), "OfficialRatings")) {
+		q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(rating))
 	}
-	if values := route.Query(r.URL.Query(), "Studios"); len(values) == 1 {
-		names := splitCSV(values[0])
-		if len(names) == 1 {
-			q.Filter.Studio = names[0]
-		}
-	}
+	setItemStudios(&q.Filter, itemTextList(route.Query(r.URL.Query(), "Studios")))
 	// The alphabet jump: NameStartsWith=B for a letter, NameLessThan=A
 	// for "#", NameStartsWithOrGreater=B to start the list there.
 	for name, bound := range map[string]*string{"NameStartsWith": &q.Filter.NameStartsWith, "NameStartsWithOrGreater": &q.Filter.NameStartsWithOrGreater, "NameLessThan": &q.Filter.NameLessThan} {
@@ -1238,7 +1226,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	if i.protocol == "jellyfin" {
 		i.prefetchSeriesFacts(r, v, titles)
 	}
-	i.primeTitleLibraries(r, v, titles)
+	r = i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
 	// The default batch signs the page and parents together. Keep parent
 	// grants separate for filtered or ranked pages.
@@ -1639,6 +1627,20 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			q.Offset = min(queryNonnegativeInt(r, "StartIndex", 0), maxInt-maxPageSize)
 		}
 	}
+	if unscopedLibraryRequest(r) && q.Recursive && q.StartAt == 0 && q.AdjacentTo == 0 &&
+		len(q.Types) > 0 && len(q.UnservedTypes) == 0 &&
+		!slices.ContainsFunc(q.Types, func(typ frontend.MediaType) bool {
+			return typ != frontend.TypeMovie && typ != frontend.TypeShow
+		}) {
+		// The root title union pages by the actual ordinal in SQL.
+		// The cursor-walk clamp would repeat the same deep page.
+		if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
+			if start, parseErr := strconv.Atoi(values[0]); parseErr == nil && start >= 0 {
+				const maxInt = int(^uint(0) >> 1)
+				q.Offset = min(start, maxInt-maxPageSize)
+			}
+		}
+	}
 	// The experience layer reserves zero for internal unbounded reads.
 	// A count request needs only the total from a bounded first page.
 	countOnly := q.Limit == 0
@@ -1653,6 +1655,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// (MusicAlbum, AudioBook, Book…): list that library, not the server.
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), viewID, q)
 	} else if unscopedLibraryRequest(r) {
+		q.CountOnly = countOnly
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
 	} else if id, e := ids.ParseGUID(ids.View, parent[0]); e == nil {
 		// SortBy=Random: a bounded random window of the library, shuffled so
@@ -1870,7 +1873,7 @@ func (i *instance) ancestors(w http.ResponseWriter, r *http.Request) {
 	items := make([]any, 0, len(titles))
 	paths := i.virtualPaths(r, v, keys)
 	ratingFacts := i.pageRatingFacts(r, v, titles)
-	i.primeTitleLibraries(r, v, titles)
+	r = i.primeTitleLibraries(r, v, titles)
 	for _, t := range titles {
 		item := i.itemDTO(r, t, state[t.Key])
 		if p := paths[t.Key]; p != "" {

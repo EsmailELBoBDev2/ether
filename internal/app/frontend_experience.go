@@ -198,7 +198,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if a.availability == nil {
 			return ts
 		}
-		return a.availability.FilterDiscovery(ctx, ts)
+		return a.availability.FilterDiscoveryAtRevision(ctx, ts, frontend.SectionHubScopeFrom(ctx).GateRevision)
 	}
 	if stepAside != nil {
 		filter = stepAside.WrapAvailable(filter)
@@ -391,7 +391,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			out = append(out, frontend.NotInterestedEntry{Key: entry.Key, AddedAt: entry.AddedAt})
 		}
 		return out, nil
-	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
+	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, BrowseTitleUnion: a.browseTitleUnion, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
 		if a.availability == nil {
 			return time.Time{}
 		}
@@ -825,22 +825,57 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.db != nil {
 		db := a.db
 		deps.HomeRevision = func(ctx context.Context, u *core.User) (frontend.HomeRevision, error) {
-			viewerRevision, err := experience.ReadViewerRevision(ctx, db, u.ID, a.state.PendingWatchRevision(u.ID))
+			pending := a.state.PendingWatchRevision(u.ID)
+			var revision frontend.HomeRevision
+			var err error
+			if scope := frontend.SectionHubScopeFrom(ctx); protocol == "plex" && scope.Library > 0 {
+				var policy string
+				var fallback uint64
+				if a.availability != nil {
+					policy = a.availability.SectionHubGatePolicy()
+					// Seed observations and legacy matchers can change visibility
+					// without writing a published gate row.
+					fallback = a.availability.SectionHubGateFallback()
+				}
+				var sources []string
+				var collectionID int64
+				usesRules := false
+				if a.libraries != nil {
+					lib, libErr := a.libraries.Get(ctx, scope.Library)
+					if libErr != nil && !errors.Is(libErr, core.ErrNotFound) {
+						return frontend.HomeRevision{}, libErr
+					}
+					usesRules = len(lib.Rules) > 0 || lib.RulesBroken || lib.VisibilityDefault == "hide"
+					switch lib.Source {
+					case core.LibraryLocalFolders:
+						sources = []string{core.LocalCatalogueSource(lib.ID)}
+					case core.LibraryCollection:
+						collectionID = lib.CollectionID
+					default:
+						for _, source := range lib.Sources {
+							sources = append(sources, core.CatalogueSourceStorageKey(source))
+						}
+					}
+				}
+				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy, sources, collectionID)
+				revision.SectionGateFallback, revision.SectionUsesRules = fallback, usesRules
+			} else {
+				var viewerRevision experience.ViewerRevision
+				viewerRevision, err = experience.ReadViewerRevision(ctx, db, u.ID, pending)
+				revision = viewerRevision.Home()
+			}
 			if err != nil {
 				return frontend.HomeRevision{}, err
 			}
-			revision := viewerRevision.Home()
 			if protocol == "plex" || protocol == "vela" {
 				now := time.Now()
 				if clock := a.fixtureClock(); clock != nil {
 					now = clock()
 				}
 				revision.Viewer += "." + a.personalize.PageListingRevision(u.ID, now)
-				if protocol == "vela" {
-					rows := a.velaHomeRowsRevision(ctx, u)
-					revision.Viewer += "." + rows
-					revision.Listing += "." + rows
-				}
+				rows := a.homeRowsRevision(ctx, u, protocol)
+				revision.Viewer += "." + rows
+				revision.Listing += "." + rows
 			}
 			return revision, err
 		}
@@ -891,10 +926,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.personalize.LayoutVersion()
 	}, recommendationGen: a.recommendationRevision, now: a.fixtureClock(), rowConfigGen: a.cfg.Generation, liveHomeRevision: func(ctx context.Context, viewer *core.User) string {
-		if a.livetv == nil || !a.cfg.Read().LiveTV.AppsOffered() {
-			return ""
+		rev := a.availabilityHomeRowsRevision(ctx, viewer)
+		if a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
+			rev += "." + a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, string(protocol)), viewer)
 		}
-		return a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, string(protocol)), viewer)
+		return rev
 	}, rowGen: func() uint64 {
 		if stepAside == nil {
 			return 0
@@ -2102,4 +2138,13 @@ func (v stepAsideVibe) CancelDescribeSearch(user *core.User, query string) {
 // awaitingDigitalRelease uses recorded availability, without starting a search.
 func (a *App) awaitingDigitalRelease(ctx context.Context, title core.Title) bool {
 	return a.availability.AwaitingDigitalRelease(ctx, title)
+}
+
+// Pending SQLite watch writes are overlaid in Go. Do not cache a title union
+// based solely on the committed listing revision while such writes are queued.
+func (a *App) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filters []core.Filter, ranks ...core.TitleBrowseRank) (core.Page, error) {
+	if a.state != nil && a.state.HasPendingWatch(core.CatalogViewerID(ctx)) {
+		return a.catalog.BrowseTitleUnion(ctx, q, filters, ranks...)
+	}
+	return a.catalog.BrowseCachedTitleUnion(ctx, q, filters, ranks...)
 }

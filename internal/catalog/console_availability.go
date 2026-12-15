@@ -112,7 +112,7 @@ func (c *Catalog) RecordConsoleReleaseEvidence(ctx context.Context, key core.Rat
 			return err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			c.writeGen.Add(1)
+			c.evidenceGen.Add(1)
 		}
 		return nil
 	}
@@ -142,24 +142,40 @@ func (c *Catalog) RecordConsoleReleaseEvidence(ctx context.Context, key core.Rat
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	c.writeGen.Add(1)
+	c.evidenceGen.Add(1)
 	return nil
 }
 
 func (c *Catalog) InvalidateConsoleReleaseEvidence(ctx context.Context, id string) {
-	_, _ = c.db.ExecContext(ctx, `DELETE FROM catalog_release_audio_langs WHERE release_id=?`, id)
-	_, _ = c.db.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE release_id=?`, id)
-	c.writeGen.Add(1)
+	tx, finish, err := store.BeginJoinedTx(ctx, c.db)
+	if err != nil {
+		return
+	}
+	defer finish()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_release_audio_langs WHERE release_id=?`, id); err != nil {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE release_id=?`, id); err != nil {
+		return
+	}
+	if tx.Commit() == nil {
+		c.evidenceGen.Add(1)
+	}
 }
 
 func (c *Catalog) consoleAvailabilityConditions(f core.Filter) ([]string, []any) {
-	if f.Playable == "" && f.DebridCached == "" && len(f.Qualities) == 0 && len(f.EvidenceResolutions) == 0 && len(f.EvidenceHDR) == 0 && len(f.EvidenceAudioLanguages) == 0 {
+	if !directBrowseEvidence(f) {
+		return nil, nil
+	}
+	return consoleAvailabilityConditionsAt(f, c.evidencePolicy(), c.now().Unix())
+}
+
+func consoleAvailabilityConditionsAt(f core.Filter, policy string, now int64) ([]string, []any) {
+	if !directBrowseEvidence(f) {
 		return nil, nil
 	}
 	var conds []string
 	var args []any
-	now := c.now().Unix()
-	policy := c.evidencePolicy()
 	if f.Playable == "no" || f.DebridCached == "no" {
 		return []string{"1=0"}, nil
 	}
@@ -265,12 +281,7 @@ func (c *Catalog) consoleAvailabilityConditions(f core.Filter) ([]string, []any)
 // monitor cycle. It never scans the title library or blocks a browse request.
 func (c *Catalog) PruneConsoleReleaseEvidence(ctx context.Context, now int64) error {
 	_, _ = c.db.ExecContext(ctx, `DELETE FROM catalog_release_audio_langs WHERE (rating_key,release_id,source_id,lang) IN (SELECT rating_key,release_id,source_id,lang FROM catalog_release_audio_langs WHERE verified_until<=? ORDER BY verified_until,rating_key,release_id,source_id,lang LIMIT 500)`, now)
-	result, err := c.db.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE (rating_key,release_id,source_id) IN (SELECT rating_key,release_id,source_id FROM catalog_release_evidence WHERE verified_until<=? AND cache_until<=? ORDER BY verified_until,rating_key,release_id,source_id LIMIT 500)`, now, now)
-	if err == nil {
-		if n, _ := result.RowsAffected(); n > 0 {
-			c.writeGen.Add(1)
-		}
-	}
+	_, err := c.db.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE (rating_key,release_id,source_id) IN (SELECT rating_key,release_id,source_id FROM catalog_release_evidence WHERE verified_until<=? AND cache_until<=? ORDER BY verified_until,rating_key,release_id,source_id LIMIT 500)`, now, now)
 	return err
 }
 
@@ -280,8 +291,5 @@ func (c *Catalog) Prune(ctx context.Context) (int64, error) {
 	now := c.now().Unix()
 	_, _ = store.PruneBatched(ctx, c.db, `DELETE FROM catalog_release_audio_langs WHERE (rating_key,release_id,source_id,lang) IN (SELECT rating_key,release_id,source_id,lang FROM catalog_release_audio_langs WHERE verified_until<=? ORDER BY verified_until,rating_key,release_id,source_id,lang LIMIT ?)`, now)
 	n, err := store.PruneBatched(ctx, c.db, `DELETE FROM catalog_release_evidence WHERE (rating_key,release_id,source_id) IN (SELECT rating_key,release_id,source_id FROM catalog_release_evidence WHERE verified_until<=? AND cache_until<=? ORDER BY verified_until,rating_key,release_id,source_id LIMIT ?)`, now, now)
-	if n > 0 {
-		c.writeGen.Add(1)
-	}
 	return n, err
 }

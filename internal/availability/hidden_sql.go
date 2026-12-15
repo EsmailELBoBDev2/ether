@@ -194,9 +194,7 @@ func (s *Service) publishHiddenMeasured(ctx context.Context, kind, policy string
 		return HiddenPublish{}, err
 	}
 	stats := HiddenPublish{Added: len(added), Removed: len(removed), Seq: newSeq, Hold: time.Since(started)}
-	if c, ok := s.d.Catalog.(interface{ ConsoleGateChanged() }); ok {
-		c.ConsoleGateChanged()
-	}
+	s.gateChanged()
 	return stats, nil
 }
 

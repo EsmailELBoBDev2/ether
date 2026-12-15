@@ -649,6 +649,7 @@ type Host struct {
 	// catalogue changes can alter the policy's admission decisions.
 	LineupPolicy       func(viewerID int64) (revision int64, judged bool)
 	LineupBoundary     func(context.Context, time.Time) (time.Time, error)
+	BrowseBoundary     func(context.Context, time.Time) (time.Time, error)
 	ObserveLineupBuild func(context.Context, func(context.Context) error) error
 	PageFreshness      func() PageFreshness
 	// CollectionRevision changes independently of the catalogue generation.
@@ -694,7 +695,7 @@ type PersonalHomeStore interface {
 // the cached body.
 type PageFreshness struct {
 	Catalog, Config, Layout, Watch, Favorite, Hidden, Listed, Images, Grants, Accounts, Safety, Libraries, KindSync, Screens uint64
-	Availability, EpisodeOrder                                                                                               uint64
+	Availability, EpisodeOrder, PlaybackPins                                                                                 uint64
 }
 
 // VirtualPathGeneration selects the inputs shared by both virtual path indexes.

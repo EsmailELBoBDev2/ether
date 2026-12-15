@@ -2133,7 +2133,7 @@ func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *fronten
 	if revision == "" {
 		revision = c.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	}
-	return s.shelfSnapshotRevision(ctx, pr, h, hubCtx{}, revision, func() ([]frontend.Title, []model.Metadata, error) {
+	return s.shelfSnapshotRevision(ctx, pr, h, hubCtx{}, revision, func(ctx context.Context) ([]frontend.Title, []model.Metadata, error) {
 		var members []frontend.Title
 		if mediaType != "" {
 			// Filter a projection of the canonical cut, never a fresh source read.

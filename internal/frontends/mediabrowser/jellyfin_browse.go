@@ -72,6 +72,21 @@ func splitCSV(value string) []string {
 	return out
 }
 
+// itemTextList follows Jellyfin's pipe-delimited Items text parameters.
+// Repeated query keys are individual values.
+func itemTextList(values []string) []string {
+	if len(values) == 1 {
+		values = strings.Split(values[0], "|")
+	}
+	var out []string
+	for _, value := range values {
+		if v := strings.TrimSpace(value); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // firstListValue returns the first non-empty entry of a query list that may
 // be comma-joined, repeated, or both.
 func firstListValue(values []string) string {

@@ -102,9 +102,10 @@ type ServiceDeps struct {
 	Grandchildren       func(context.Context, *core.User, core.RatingKey) ([]core.Title, error)
 	// SeasonEpisodes pages one catalogue season. ok is false when this viewer
 	// uses a custom episode group and the caller must use Grandchildren.
-	SeasonEpisodes func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
-	Browse         func(context.Context, core.BrowseQuery) (core.Page, error)
-	HasBrowsable   func(context.Context, core.Filter) (bool, error)
+	SeasonEpisodes   func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
+	Browse           func(context.Context, core.BrowseQuery) (core.Page, error)
+	BrowseTitleUnion func(context.Context, core.BrowseQuery, []core.Filter, ...core.TitleBrowseRank) (core.Page, error)
+	HasBrowsable     func(context.Context, core.Filter) (bool, error)
 	// PageExclusions are viewer-specific SQL exclusions for an indexed library
 	// page: hidden titles, blocked genres, blocked keywords, the policy
 	// content-rating cap, and parsed plex.tv share filters. Nil keeps the
@@ -692,6 +693,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			q.Desc = true
 		}
 		if q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0 {
+			if page, handled, err := s.rootTitlePage(ctx, v, q); handled || err != nil {
+				return page, err
+			}
 			return s.rootWindow(ctx, v, device, q)
 		}
 		all := make([]core.Title, 0)
@@ -726,6 +730,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				all = append(all, page.Items...)
 			}
 		}
+		all = uniqueBrowseTitles(all)
 		if err = s.sortTitles(ctx, all, q); err != nil {
 			return core.Page{}, err
 		}
@@ -768,6 +773,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			// a plugin movie library into their filmography.
 			if wantsCataloguePerson(q.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+			}
+			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes {
+				return s.pluginLibraryItems(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, q))
 			}
 			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))
 		}
@@ -1198,7 +1206,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 }
 
 func plainItemFilter(f core.Filter) bool {
-	return f.Group == nil && !f.KnownAddedDate && f.IncludeKeys == nil && len(f.ExcludeKeys) == 0 && f.Type == "" && len(f.Genres) == 0 && f.YearFrom == 0 && f.YearTo == 0 && len(f.Years) == 0 && len(f.ExcludeYears) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MaxRuntime == 0 && f.MinRuntime == 0 && len(f.Languages) == 0 && len(f.Countries) == 0 && len(f.ContentRatings) == 0 && f.MaxContentRating == "" && f.Collection == 0 && f.Person == 0 && f.Studio == "" && f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" && f.Query == ""
+	return f.Group == nil && !f.KnownAddedDate && f.IncludeKeys == nil && len(f.ExcludeKeys) == 0 && f.Type == "" && len(f.Genres) == 0 && f.YearFrom == 0 && f.YearTo == 0 && len(f.Years) == 0 && len(f.ExcludeYears) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MaxRuntime == 0 && f.MinRuntime == 0 && len(f.Languages) == 0 && len(f.Countries) == 0 && len(f.ContentRatings) == 0 && f.MaxContentRating == "" && f.Collection == 0 && f.Person == 0 && f.Studio == "" && len(f.StudioNames) == 0 && f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" && f.Query == ""
 }
 
 // filterHasLibraryScope reports whether f carries a library, tab, preview,
@@ -2399,7 +2407,11 @@ const maxRootWindow = 4000
 // own requested prefix up to maxRootWindow, from its indexed page. Merging
 // those prefixes gives the first maxRootWindow results in the requested order.
 func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Device, q frontend.ItemQuery) (core.Page, error) {
-	if q.IndexedOnly && q.Offset >= maxRootWindow {
+	// Some plugins and custom policies do not have a shared SQL predicate.
+	// For the same Movie/Series request shape, count unique keys in batches
+	// and retain just the requested prefix for sorting.
+	scanUnique := s.d.BrowseTitleUnion != nil && recursiveRootTitleQuery(q)
+	if !scanUnique && q.IndexedOnly && q.Offset >= maxRootWindow {
 		return core.Page{}, core.ErrNotAvailable
 	}
 	inner := q
@@ -2408,7 +2420,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	if byTime {
 		inner.After = 0
 	}
-	if indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
+	if scanUnique || (indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil) {
 		_, inner.Limit = paging.Bounds(int(^uint(0)>>1), q.Offset, q.Limit)
 	} else {
 		_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
@@ -2453,6 +2465,38 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 		}
 		return page, nil
 	}
+	var seen map[core.RatingKey]bool
+	if scanUnique {
+		seen = make(map[core.RatingKey]bool)
+	}
+	collect := func(view string, typ core.MediaType, query frontend.ItemQuery, plugin bool) error {
+		if !scanUnique {
+			page, err := read(view, query)
+			if err == nil {
+				add(view, page, typ)
+			}
+			return err
+		}
+		addBatch := func(items []core.Title) error {
+			var err error
+			all, err = s.extendRootTitleWindow(ctx, q, all, items, seen, inner.Limit)
+			return err
+		}
+		if plugin {
+			lib, _, err := s.browseLibraryScope(ctx, v, view)
+			if err != nil {
+				return err
+			}
+			return s.scanRootPluginTitlePages(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, query), addBatch)
+		}
+		// These catalogue requests name only library roots. Disable
+		// recursion so the policy fallback keeps just its requested batch.
+		query.Recursive = false
+		return scanRootTitlePages(query, func(probe frontend.ItemQuery) (core.Page, error) {
+			return s.LibraryItems(ctx, v, device, view, probe)
+		}, addBatch)
+	}
+
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
 		if err != nil {
@@ -2477,11 +2521,9 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 					continue
 				}
 			}
-			page, err := read(view.ID, libQuery)
-			if err != nil {
+			if err := collect(view.ID, view.Type, libQuery, view.KindKey != ""); err != nil {
 				return core.Page{}, err
 			}
-			add(view.ID, page, view.Type)
 		}
 	} else {
 		for _, lib := range s.libraries() {
@@ -2505,22 +2547,19 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 				}
 			}
 			source := strconv.Itoa(lib.ID)
-			page, err := read(source, libQuery)
-			if err != nil {
+			if err := collect(source, lib.Type, libQuery, false); err != nil {
 				return core.Page{}, err
 			}
-			add(source, page, lib.Type)
 		}
+	}
+	if scanUnique {
+		start, end := paging.Bounds(len(all), q.Offset, q.Limit)
+		return core.Page{Items: all[start:end], Total: len(seen), TotalExact: true}, nil
 	}
 	if byTime {
 		all = mergeBrowseTimePrefixes(prefixes, q, inner.Limit)
-	} else if q.IndexedOnly {
-		keys := make(map[core.RatingKey]bool, len(all))
-		all = slices.DeleteFunc(all, func(title core.Title) bool {
-			seen := keys[title.Key]
-			keys[title.Key] = true
-			return seen
-		})
+	} else {
+		all = uniqueBrowseTitles(all)
 	}
 	if !byTime {
 		if err := s.sortTitles(ctx, all, q); err != nil {
@@ -2529,6 +2568,15 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	start, end := paging.Bounds(min(len(all), inner.Limit), q.Offset, q.Limit)
 	return core.Page{Items: all[start:end], Total: total, TotalExact: q.IndexedOnly && exact}, nil
+}
+
+func uniqueBrowseTitles(items []core.Title) []core.Title {
+	seen := make(map[core.RatingKey]bool, len(items))
+	return slices.DeleteFunc(items, func(title core.Title) bool {
+		duplicate := seen[title.Key]
+		seen[title.Key] = true
+		return duplicate
+	})
 }
 
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
@@ -2878,7 +2926,7 @@ func (s *Service) searchCandidates(ctx context.Context, v *core.User, q frontend
 	if len(q.Filter.Countries) > 0 || len(q.Filter.ExcludeCountries) > 0 {
 		facts |= core.FactCountries
 	}
-	if q.Filter.Studio != "" || len(q.Filter.StudioFilters) > 0 {
+	if q.Filter.Studio != "" || len(q.Filter.StudioNames) > 0 || len(q.Filter.StudioFilters) > 0 {
 		facts |= core.FactStudios
 	}
 	return &core.SearchCandidates{Facts: facts, Detail: detail}
@@ -4128,7 +4176,7 @@ func matchesFilter(t core.Title, f core.Filter) bool {
 	if f.Studio != "" && len(f.StudioFilters) == 0 && !intersects(t.Studios, []string{f.Studio}) {
 		return false
 	}
-	if !studioFiltersMatch(t.Studios, f.StudioFilters) {
+	if !intersects(t.Studios, f.StudioNames) || !studioFiltersMatch(t.Studios, f.StudioFilters) {
 		return false
 	}
 	if f.Query != "" && !titleContainsQuery(t, f.Query) {

@@ -806,3 +806,8 @@ func (s *Service) Restricted(u *core.User) bool {
 func (s *Service) DiscoveryAllowed(u *core.User, t *core.Title) bool {
 	return s.Allowed(u, t) && (s.catalogBrowseAllowed == nil || s.catalogBrowseAllowed(u, t))
 }
+
+// LabelSources reports which shared-label stores direct title policy checks.
+func (s *Service) LabelSources() (ownerTags, ownerCollections bool) {
+	return s.ownerTags != nil, s.ownerCollectionLabels
+}

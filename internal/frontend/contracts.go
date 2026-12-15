@@ -576,9 +576,11 @@ type ItemQuery struct {
 	// secondary sorts. The experience chooses it for supported filters.
 	PersonalRankSort bool
 	Offset, Limit    int
-	Sort             core.SortOrder
-	Desc             bool
-	Types            []core.MediaType
+	// CountOnly asks a root catalogue reader to skip ranking and hydration.
+	CountOnly bool
+	Sort      core.SortOrder
+	Desc      bool
+	Types     []core.MediaType
 	// MediaBrowserTypes restricts video item types to plugin levels that declare video.
 	MediaBrowserTypes bool
 	// UnservedTypes names the client's requested item kinds (Jellyfin/Emby
@@ -608,9 +610,11 @@ type ItemQuery struct {
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
 	CollectionKey       core.RatingKey
 	Filter              core.Filter
-	Watched             *bool
-	Resumable           bool
-	Favorite            *bool
+	// PluginTitleFilter applies MediaBrowser title fields independently of plugin facet declarations.
+	PluginTitleFilter *core.Filter
+	Watched           *bool
+	Resumable         bool
+	Favorite          *bool
 	// ProviderIDs holds external provider identifiers to match (OR semantics:
 	// an item matches if it carries any listed provider id). When
 	// FilterByProviderIDs is true, only matching items are returned; an empty

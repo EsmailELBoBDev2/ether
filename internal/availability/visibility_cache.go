@@ -20,6 +20,12 @@ type visibilityEntry struct {
 // browse/rows/search query availability_gate directly in SQL. Opening a gate
 // clears this memo immediately.
 func (s *Service) FilterDiscovery(ctx context.Context, items []core.Title) []core.Title {
+	return s.FilterDiscoveryAtRevision(ctx, items, "")
+}
+
+// FilterDiscoveryAtRevision partitions the short-lived memo by a committed
+// gate revision when the caller has one, including writes by another node.
+func (s *Service) FilterDiscoveryAtRevision(ctx context.Context, items []core.Title, revision string) []core.Title {
 	if len(items) == 0 {
 		return items
 	}
@@ -33,7 +39,7 @@ func (s *Service) FilterDiscovery(ctx context.Context, items []core.Title) []cor
 	snap := s.snapshotFor(ctx)
 	for _, t := range items {
 		if snap.needsEvidence(t) {
-			return s.filterDiscoverySnapshot(ctx, items, snap)
+			return s.filterDiscoverySnapshotAtRevision(ctx, items, snap, revision)
 		}
 	}
 	out := make([]core.Title, len(items))
@@ -42,11 +48,15 @@ func (s *Service) FilterDiscovery(ctx context.Context, items []core.Title) []cor
 }
 
 func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Title, input discoverySnapshot) []core.Title {
+	return s.filterDiscoverySnapshotAtRevision(ctx, items, input, "")
+}
+
+func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
 	now := input.now
 	keys := make(map[core.RatingKey]string)
 	allowed := map[core.RatingKey]bool{}
 	var pending []core.Title
-	policy := fmt.Sprintf("%s:%s:%+v:%t:%t", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), input.tvFeed)
+	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), input.tvFeed, gateRevision)
 	s.visibilityMu.Lock()
 	revision := s.visibilityRevision
 	for _, t := range items {
@@ -100,7 +110,42 @@ func (s *Service) clearVisibility() {
 }
 
 // InvalidateTitleMatches drops remembered visibility after bindings move.
-func (s *Service) InvalidateTitleMatches() { s.clearVisibility() }
+func (s *Service) InvalidateTitleMatches() { s.gateChanged() }
+
+// PublishedVisibilityGeneration tracks changes to the gate consumed by indexed
+// client pages. Legacy databases still use the observation-based matcher.
+func (s *Service) PublishedVisibilityGeneration() uint64 {
+	if !s.hasGateTable {
+		return s.VisibilityGeneration()
+	}
+	s.visibilityMu.Lock()
+	pending := false
+	for _, seed := range s.gateSeeds {
+		if !seed.complete {
+			pending = true
+			break
+		}
+	}
+	s.visibilityMu.Unlock()
+	// During seeding, indexed reads can still use provisional observations.
+	if pending {
+		policy := s.currentGatePolicy()
+		s.visibilityMu.Lock()
+		defer s.visibilityMu.Unlock()
+		if seed, ok := s.gateSeeds[policy]; ok && !seed.complete {
+			return s.visibilityRevision<<1 | 1
+		}
+	}
+	return s.gateRev.Load() << 1
+}
+
+// SectionHubGateFallback tracks visibility changes outside the published gate.
+func (s *Service) SectionHubGateFallback() uint64 {
+	if gen := s.PublishedVisibilityGeneration(); !s.hasGateTable || gen&1 != 0 {
+		return gen
+	}
+	return 0
+}
 
 // FilterDiscoveryCurrent bypasses node-local visibility and resolver memos for
 // one bounded policy preflight batch. It performs no provider lookup.

@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
@@ -23,6 +24,19 @@ import (
 func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) {
 	if !core.SearchLocalOnly(ctx) {
 		c.kickMovieYears(items)
+	}
+}
+
+func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
+	if !f.LocalOnly && f.Person > 0 {
+		c.ensurePersonCredits(ctx, f.Person)
+	}
+	for _, cf := range f.Credits {
+		for _, p := range cf.People {
+			if !f.LocalOnly && p > 0 {
+				c.ensurePersonCredits(ctx, p)
+			}
+		}
 	}
 }
 
@@ -90,16 +104,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			}
 		}
 	}
-	if !q.Filter.LocalOnly && q.Filter.Person > 0 {
-		c.ensurePersonCredits(ctx, q.Filter.Person)
-	}
-	for _, cf := range q.Filter.Credits {
-		for _, p := range cf.People {
-			if !q.Filter.LocalOnly && p > 0 {
-				c.ensurePersonCredits(ctx, p)
-			}
-		}
-	}
+	c.ensureBrowseCredits(ctx, q.Filter)
 	if q.Filter.LocalOnly && q.CursorPage {
 		return c.consoleCursorPage(ctx, q)
 	}
@@ -118,7 +123,13 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
-	ckey := c.browseCountKey(q.Filter)
+	cfg, nowTS := c.config(), c.now().Unix()
+	c.trackBrowseGate(ctx, q.Filter, nowTS)
+	evidenceKey, err := c.browseEvidenceRevision(ctx, q.Filter, nowTS)
+	if err != nil {
+		return core.Page{}, err
+	}
+	ckey := c.browseAvailabilityPolicyKey(q.Filter) + "|" + browseFilterKey(c.policyKeyFilter(q.Filter)) + responseexpiry.Partition(ctx) + evidenceKey
 	if labelEpoch != 0 {
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}
@@ -187,7 +198,6 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{Items: []core.Title{}, Total: offset}, nil
 		}
 	}
-	cfg, nowTS := c.config(), c.now().Unix()
 	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false)
 	if err != nil {
 		return core.Page{}, err
@@ -879,9 +889,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		conds = append(conds, match)
 		args = append(args, topicArgs...)
 	}
-	for _, tag := range f.Tags {
-		conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag=?)")
-		args = append(args, strings.ToLower(strings.TrimSpace(tag)))
+	if len(f.Tags) > 0 {
+		conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag IN ("+placeholders(len(f.Tags))+"))")
+		for _, tag := range f.Tags {
+			args = append(args, strings.ToLower(strings.TrimSpace(tag)))
+		}
 	}
 	tagConds, tagArgs := safetyTagConds(f, "t.key", "t.show_key")
 	conds = append(conds, tagConds...)
@@ -1489,6 +1501,14 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	}
 	if f.Studio != "" && len(f.StudioFilters) == 0 {
 		byStudio(`SELECT ?`, []any{f.Studio})
+	}
+	if len(f.StudioNames) > 0 {
+		names := make([]string, len(f.StudioNames))
+		for i, name := range f.StudioNames {
+			names[i] = strings.ToLower(strings.TrimSpace(name))
+		}
+		match, bind := store.FoldShadowInSQL(d, "n.studio", "n.studio_fold", names)
+		byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+match, bind)
 	}
 	for _, sf := range f.StudioFilters {
 		val := strings.ToLower(sf.Value)

@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -36,6 +38,8 @@ CREATE INDEX plex_shelf_generations_expiry ON plex_shelf_generations(expires_at)
 
 type shelfCut struct {
 	at         time.Time
+	until      time.Time
+	checks     responseexpiry.Checks
 	generation string
 	revision   string
 }
@@ -91,9 +95,9 @@ func (s *Server) shelfScopeHash(pr *Request, rev frontend.HomeRevision) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func (s *Server) shelfSnapshot(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, build func() ([]frontend.Title, []model.Metadata)) ([]frontend.Title, string) {
-	titles, generation, _ := s.shelfSnapshotResult(ctx, pr, h, hc, func() ([]frontend.Title, []model.Metadata, error) {
-		titles, metadata := build()
+func (s *Server) shelfSnapshot(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, build func(context.Context) ([]frontend.Title, []model.Metadata)) ([]frontend.Title, string) {
+	titles, generation, _ := s.shelfSnapshotResult(ctx, pr, h, hc, func(ctx context.Context) ([]frontend.Title, []model.Metadata, error) {
+		titles, metadata := build(ctx)
 		return titles, metadata, nil
 	})
 	return titles, generation
@@ -101,13 +105,13 @@ func (s *Server) shelfSnapshot(ctx context.Context, pr *Request, h frontend.Hub,
 
 // shelfSnapshotResult never publishes an incomplete generation after a source
 // read fails. Existing hub builders have already handled their source errors.
-func (s *Server) shelfSnapshotResult(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, build func() ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
+func (s *Server) shelfSnapshotResult(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, build func(context.Context) ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
 	return s.shelfSnapshotRevision(ctx, pr, h, hc, "", build)
 }
 
 // A source revision pins collection membership independently of screen-cache
 // timers. The deterministic address also recovers the cut after restart/eviction.
-func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, revision string, build func() ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
+func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, revision string, build func(context.Context) ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
 	scope, viewerRevision, ok := s.shelfScope(ctx, pr)
 	if !ok {
 		// Without the authorization revision a retained row cannot be served.
@@ -123,16 +127,30 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 			}
 		}
 	}
-	s.shelfMu.Lock()
-	now := s.now()
-	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) {
-		if gen, ok := s.shelfGenerations[cut.generation]; ok {
-			s.shelfMu.Unlock()
-			return gen.items, cut.generation, nil
+	if revision == "" && hc.section != 0 {
+		// A section rebuild must cut rows under the same committed revision
+		// as the wire response, including gate changes from another node.
+		rev, _, err := s.homeRevision(ctx, pr.User)
+		if err != nil {
+			return nil, "", err
+		}
+		if rev.ScopedSectionHubs {
+			hard, soft := s.homeStamps(ctx, pr, rev, sectionHomePrefix+strconv.Itoa(hc.section))
+			viewerRevision += fmt.Sprintf("|%s|%d|%s", hard.authorization, hard.recommendations, soft)
+		} else if fresh := s.getHost().PageFreshness; fresh != nil {
+			f := fresh()
+			viewerRevision += fmt.Sprintf("|%d|%d", f.Catalog, f.Availability)
 		}
 	}
-	s.shelfMu.Unlock()
-	titles, items, err := build()
+	now := s.now()
+	if gen, cut, ok := s.liveShelfCut(ctx, identity, viewerRevision, now); ok {
+		responseexpiry.Note(ctx, cut.until)
+		responseexpiry.From(ctx).Depend(cut.checks)
+		return gen.items, cut.generation, nil
+	}
+	buildCtx, expiry, merge := responseexpiry.Fork(ctx)
+	titles, items, err := build(buildCtx)
+	merge()
 	if err != nil {
 		return nil, "", err
 	}
@@ -168,9 +186,11 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		return nil, "", err
 	}
 	// Concurrent screen builds must publish the same winning generation.
-	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) {
+	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) &&
+		len(cut.checks) == 0 && responseexpiry.Valid(cut.until, s.now()) {
 		if gen, ok := s.shelfGenerations[cut.generation]; ok {
 			s.shelfMu.Unlock()
+			responseexpiry.Note(ctx, cut.until)
 			return gen.items, cut.generation, nil
 		}
 	}
@@ -185,7 +205,7 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		s.shelfGenerations[generation] = shelfGeneration{scope: scope, path: shelfPath(hubItemsKey(h, hc)), keys: keys, expires: now.Add(shelfRetention).Unix(), items: unique, bytes: len(footprint), serial: s.shelfSerial}
 		s.shelfBytes += len(footprint)
 	}
-	s.shelfCuts[identity] = shelfCut{now, generation, viewerRevision}
+	s.shelfCuts[identity] = shelfCut{at: now, until: expiry.Until(), checks: expiry.Checks(), generation: generation, revision: viewerRevision}
 	// The memory cache is an acceleration only; shared keys survive its eviction.
 	for (s.shelfBytes > shelfMaxBytes || len(s.shelfGenerations) > 512) && len(s.shelfGenerations) > 1 {
 		oldest := generation
@@ -214,6 +234,16 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	}
 
 	return g.items, generation, nil
+}
+
+func (s *Server) liveShelfCut(ctx context.Context, identity, revision string, now time.Time) (shelfGeneration, shelfCut, bool) {
+	s.shelfMu.Lock()
+	cut, ok := s.shelfCuts[identity]
+	gen, exists := s.shelfGenerations[cut.generation]
+	s.shelfMu.Unlock()
+	return gen, cut, ok && exists && cut.revision == revision &&
+		now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) &&
+		responseexpiry.Valid(cut.until, now) && cut.checks.Valid(ctx)
 }
 
 func (s *Server) shelfURL(raw, generation string) string {

@@ -380,6 +380,10 @@ func ViewerRestricted(policy AccessPolicy, u *core.User) bool {
 	return true
 }
 
+type SectionHubRevision struct {
+	Generation, Visibility, Admissions, Revocations int64
+}
+
 // HomeRevision stamps a viewer's cached Home. Viewer changes the Home must
 // show on the very next request: the latest watch-state write (Continue
 // Watching, watched badges, ratings), playlists, watchlist, favorites and
@@ -390,9 +394,15 @@ func ViewerRestricted(policy AccessPolicy, u *core.User) bool {
 // Listings with different Viewers mean only resume positions changed.
 // Empty means the source does not separate the two.
 type HomeRevision struct {
-	Viewer  string
-	Listing string
-	Policy  int64
+	SectionMembership, SectionMembershipLoss int64
+	SectionCollectionHash                    string
+	SectionViewer, SectionGatePolicy         string
+	SectionGateFallback                      uint64
+	MovieHubs, ShowHubs                      SectionHubRevision
+	ScopedSectionHubs, SectionUsesRules      bool
+	Viewer                                   string
+	Listing                                  string
+	Policy                                   int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display

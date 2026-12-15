@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -53,20 +54,71 @@ type ViewerMembershipRevision struct {
 }
 
 func ReadViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (ViewerRevision, error) {
+	return readViewerRevision(ctx, db, id, pending, nil)
+}
+
+// ReadPlexHomeRevision folds the two catalogue counters into the existing
+// viewer read, so a warm section response still needs one database query.
+func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, gatePolicy string, sources []string, collectionID int64) (HomeRevision, error) {
+	section := sectionHubRead{gatePolicy: gatePolicy, sources: sources, collectionID: collectionID}
+	viewer, err := readViewerRevision(ctx, db, id, pending, &section)
+	rev := viewer.Home()
+	rev.SectionViewer, rev.SectionGatePolicy = rev.Viewer, gatePolicy
+	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = section.media[0], section.media[1], true
+	rev.SectionMembership, rev.SectionMembershipLoss = section.membership, section.loss
+	rev.SectionCollectionHash = section.collectionHash
+	return rev, err
+}
+
+type sectionHubRead struct {
+	media            [2]frontend.SectionHubRevision
+	gatePolicy       string
+	sources          []string
+	collectionID     int64
+	membership, loss int64
+	collectionHash   string
+}
+
+func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, section *sectionHubRead) (ViewerRevision, error) {
 	rev := ViewerRevision{Watch: WatchRevision{Pending: pending}}
 	m := &rev.Membership
 	m.PendingWatch = pending
-	err := db.QueryRowContext(ctx, `SELECT
-`+watchRevisionSQL+`,
+	query := `SELECT
+` + watchRevisionSQL + `,
 COALESCE((SELECT membership FROM state_watch_listing WHERE user_id=?),0),
 COALESCE((SELECT generation FROM state_continue_hidden_revision WHERE user_id=?),0),
 COALESCE((SELECT generation FROM state_playlists_revision WHERE user_id=?),0),
-`+watchlistRevisionSQL+`,
+` + watchlistRevisionSQL + `,
 COALESCE((SELECT updated_at FROM favorites_mirror WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0),
-COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`, id, id, id, id, id, id, id, id).
-		Scan(&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy)
+COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
+	dest := []any{&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy}
+	args := []any{id, id, id, id, id, id, id, id}
+	if section != nil {
+		for i, media := range []string{"movie", "show"} {
+			query += ",(SELECT generation FROM catalog_section_hub_revision WHERE media='" + media + "'),(SELECT visibility FROM catalog_section_hub_revision WHERE media='" + media + "')"
+			query += ",COALESCE((SELECT SUM(generation) FROM availability_section_hub_revision WHERE media='" + media + "' AND policy IN ('',?)),0),COALESCE((SELECT SUM(visibility) FROM availability_section_hub_revision WHERE media='" + media + "' AND policy IN ('',?)),0)"
+			args = append(args, section.gatePolicy, section.gatePolicy)
+			dest = append(dest, &section.media[i].Generation, &section.media[i].Visibility, &section.media[i].Admissions, &section.media[i].Revocations)
+		}
+		if len(section.sources) > 0 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(section.sources)), ",")
+			query += ",COALESCE((SELECT SUM(generation) FROM section_hub_membership WHERE source IN (" + marks + ")),0)"
+			query += ",COALESCE((SELECT SUM(visibility) FROM section_hub_membership WHERE source IN (" + marks + ")),0)"
+			for range 2 {
+				for _, source := range section.sources {
+					args = append(args, source)
+				}
+			}
+			dest = append(dest, &section.membership, &section.loss)
+		} else if section.collectionID > 0 {
+			query += ",COALESCE((SELECT build_hash || '/' || CAST(item_count AS TEXT) || '/' || CAST(changed_at AS TEXT) FROM collections_specs WHERE id=?),'')"
+			args = append(args, section.collectionID)
+			dest = append(dest, &section.collectionHash)
+		}
+	}
+	err := db.QueryRowContext(ctx, query, args...).Scan(dest...)
 	return rev, err
 }
 

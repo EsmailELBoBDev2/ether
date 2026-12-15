@@ -75,6 +75,20 @@ func (f *idleBootstrapExperience) ResolveRowViews(ctx context.Context, reqs []fr
 
 type idleBootstrapImages struct{ frontend.ImageGrants }
 
+func TestBootstrapWireEntryExpiresAtBrowseBoundary(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	release := now.Add(10 * time.Second)
+	i := &instance{host: frontend.Host{Now: func() time.Time { return now }}}
+	entry := &bootstrapEntry{expires: time.Now().Add(time.Minute), until: release}
+	if !i.bootstrapEntryLive(entry) {
+		t.Fatal("bootstrap expired before the release")
+	}
+	now = release
+	if i.bootstrapEntryLive(entry) {
+		t.Fatal("bootstrap remained cacheable at the release")
+	}
+}
+
 func (idleBootstrapImages) SignPage(_ context.Context, q frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error) {
 	var out []frontend.ImageBatchItem
 	for _, title := range q.Titles {

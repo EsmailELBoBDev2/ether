@@ -38,7 +38,7 @@ func TestLibraryCandidatePoolSharedAndRevisionBound(t *testing.T) {
 	read := func(viewer int64, wantPages int64) *libraryPool {
 		t.Helper()
 		ctx := core.WithCatalogViewer(t.Context(), &core.User{ID: viewer, MaxContentRating: "PG"})
-		pool, scoped := h.e.scopedLibraryPool(ctx, id, core.TypeMovie)
+		pool, scoped := h.e.scopedLibraryPool(ctx, id, core.TypeMovie, false)
 		if !scoped || pool == nil || len(pool.recent) != 1 || pages.Load() != wantPages {
 			t.Fatalf("viewer %d: scoped=%v pages=%d, want %d", viewer, scoped, pages.Load(), wantPages)
 		}

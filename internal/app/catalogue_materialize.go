@@ -349,6 +349,9 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 		}
 		defer tx.Rollback()
 		key := core.CatalogueSourceStorageKey(id)
+		if err = store.LockKey(writeCtx, store.DialectOf(a.db), tx, "catalogue-members:"+key); err != nil {
+			return err
+		}
 		err = replaceCatalogueMembers(writeCtx, tx, key, unique)
 		if err != nil {
 			return err
@@ -576,11 +579,35 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 }
 
 func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, id string, titles []core.Title) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members WHERE source_id=?`, id); err != nil {
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM libraries_catalogue_members WHERE source_id=?`, id)
+	if err != nil {
+		return err
+	}
+	stored := make(map[core.RatingKey]bool)
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return err
+		}
+		stored[key] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
 		return err
 	}
 	for _, title := range titles {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES(?,?) ON CONFLICT DO NOTHING`, id, int64(title.Key)); err != nil {
+		if stored[title.Key] {
+			delete(stored, title.Key)
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES(?,?) ON CONFLICT DO NOTHING`, id, title.Key); err != nil {
+			return err
+		}
+	}
+	for key := range stored {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members WHERE source_id=? AND key=?`, id, key); err != nil {
 			return err
 		}
 	}

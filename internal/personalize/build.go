@@ -652,6 +652,7 @@ func (e *Engine) refreshActive(ctx context.Context) {
 // buildModel gathers a viewer's evidence, builds the taste model and runs
 // every generator.
 func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (*userModel, error) {
+	librarySource := e.libraryCandidateSource()
 	ctx = core.WithCatalogViewer(ctx, &user)
 	start := e.now()
 	var ruleRevision int64
@@ -688,7 +689,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 		}
 		rows = append(rows, e.runGenerator(g, b)...)
 	}
-	m := &userModel{catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
+	m := &userModel{librarySource: librarySource, catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
 		degraded: b.sourceFailed, crowd: b.crowd().features(), buzz: b.buzz().scores()}
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
+	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -411,4 +418,129 @@ func TestAvailabilityCatalogFirstCharacterMatchesBrowse(t *testing.T) {
 			cum += b.Count
 		}
 	})
+}
+
+func TestMovieFeedGateRefreshesMediaBrowserRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		adapter frontend.Frontend
+	}{
+		{"Jellyfin", mediabrowser.Jellyfin{MachineID: "feed-gate-test"}},
+		{"Emby", mediabrowser.Emby{MachineID: "feed-gate-test"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+			clock := func() time.Time { return now }
+			cfg := config.Defaults(t.TempDir())
+			cfg.Usenet.Providers = []config.UsenetProvider{{Host: "fixture", Enabled: true}}
+			c, err := catalog.New(db, nil, cfg.Catalog, nil, catalog.WithNow(clock))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.Close)
+			r := resolver.New(nil, nil, db, cfg, resolver.Options{})
+			t.Cleanup(func() { _ = r.Close() })
+			service, err := availability.New(availability.Deps{
+				DB: db, Config: func() config.Config { return cfg }, Now: clock,
+				Feeds: premiereNoNetwork{t: t}, Catalog: c, Validator: r,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(service.Close)
+			const evidencePolicy = "fixture-evidence"
+			c.SetConsoleAvailabilityPolicy(func() string { return evidencePolicy })
+			filter, err := service.PagingFilter(ctx, core.Filter{Type: core.TypeMovie})
+			if err != nil || filter.MovieGateCutoff == 0 || filter.GatePolicy == "" {
+				t.Fatalf("fixture movie feed did not enable the gate: %+v, %v", filter, err)
+			}
+			movies := []core.Title{
+				{Key: core.MovieKey(1001), Type: core.TypeMovie, Title: "Known Film", Released: now.Add(-time.Hour)},
+				{Key: core.MovieKey(1002), Type: core.TypeMovie, Title: "New Film", Released: now.Add(-time.Hour)},
+			}
+			for _, title := range movies {
+				if err := c.UpsertTitle(ctx, title, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var published uint64
+			publish := func(key core.RatingKey, closed int) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,updated_at,closed)
+					VALUES(?,?,?,?,?) ON CONFLICT(policy,rating_key) DO UPDATE SET closed=excluded.closed`,
+					filter.GatePolicy, key, now.Unix(), now.Unix(), closed); err != nil {
+					t.Fatal(err)
+				}
+				c.ConsoleGateChanged()
+				published++
+			}
+			publish(movies[0].Key, 0)
+			reads := 0
+			host := frontend.Host{
+				Now: clock,
+				PageFreshness: func() frontend.PageFreshness {
+					return frontend.PageFreshness{Catalog: c.ContentGeneration(), Availability: published}
+				},
+				Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+					return &frontend.Viewer{ID: 1, IsOwner: true}, nil
+				}},
+				Experience: frontendtest.Experience{
+					LibraryItemsFunc: func(ctx context.Context, viewer *frontend.Viewer, _ frontend.Device, view string, q frontend.ItemQuery) (core.Page, error) {
+						reads++
+						if view != "" {
+							t.Fatalf("root request used scoped view %q", view)
+						}
+						f, err := service.PagingFilter(ctx, core.Filter{Type: core.TypeMovie})
+						if err != nil {
+							return core.Page{}, err
+						}
+						responseexpiry.ReportAvailabilityScope(ctx)
+						ctx = core.WithCatalogViewer(ctx, viewer)
+						return c.BrowseCachedTitleUnion(ctx, core.BrowseQuery{Sort: core.SortTitle, Limit: q.Limit}, []core.Filter{f})
+					},
+				},
+			}
+			inst, err := tc.adapter.Mount(ctx, host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close(context.Background()) })
+			check := func(wantReads int, want ...string) {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodGet, "/Items?Recursive=true&IncludeItemTypes=Movie&Limit=10", nil).WithContext(ctx)
+				req.Header.Set("X-Emby-Token", "fixture")
+				w := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(w, req)
+				var body struct {
+					Items            []struct{ Name string }
+					TotalRecordCount int
+				}
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+					t.Fatalf("root response: %d %s", w.Code, w.Body.String())
+				}
+				var names []string
+				for _, item := range body.Items {
+					names = append(names, item.Name)
+				}
+				if reads != wantReads || body.TotalRecordCount != len(want) || !slices.Equal(names, want) {
+					t.Fatalf("root reads=%d titles=%v total=%d, want reads=%d titles=%v", reads, names, body.TotalRecordCount, wantReads, want)
+				}
+			}
+			check(1, "Known Film")
+			for range 4 {
+				now = now.Add(time.Minute)
+				if err := c.RecordConsoleReleaseEvidence(ctx, movies[0].Key, core.Release{ID: "known"}, "f", evidencePolicy, now.Add(time.Hour).Unix(), 0, -1); err != nil {
+					t.Fatal(err)
+				}
+				check(1, "Known Film")
+			}
+			publish(movies[1].Key, 0)
+			check(2, "Known Film", "New Film")
+			publish(movies[1].Key, 1)
+			check(3, "Known Film")
+		})
+	}
 }

@@ -63,6 +63,9 @@ func gateNowTS(f core.Filter, fallback int64) int64 {
 // gateEvidenceSQL uses the indexed published gate, or provisional verified
 // evidence until the seed's completion marker commits. key is catalogue SQL.
 func gateEvidenceSQL(key string, f core.Filter) (string, []any) {
+	if f.GatePolicy == withoutGateEvidence {
+		return "1=0", nil
+	}
 	published := store.AvailabilityGateVisibleSQL(key)
 	args := []any{f.GatePolicy}
 	if f.GateSeedCutoff == 0 {

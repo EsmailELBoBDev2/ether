@@ -649,21 +649,22 @@ func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRec
 			tallyDelta[it.Level]++
 		}
 		it.Key = core.PluginKey(seq)
+		displayLevel, ratingKind, browseIndex, browseDisc := titleRankProjection(*it)
 
 		if isPG {
 			args := []any{string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index, trackOrderKey(*it, p.parentRef),
 				it.Title, it.SortTitle, it.Summary, it.Year, it.Released, it.Rating, p.ratingLevel, p.playableInt, it.ChildCount, it.LeafCount,
-				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording}
+				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording, displayLevel, ratingKind, browseIndex, browseDisc}
 			args = append(args, postgresSearchDocumentArgs(it.Title, v.SearchFields, v.SearchPeople)...)
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_items(
 	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, track_order,
 	title, sort_title, summary, year, released, rating, rating_level, playable, child_count, leaf_count,
-	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, search_tsv
+	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, browse_display_level, browse_rating_kind, browse_item_index, browse_disc, search_tsv
 ) VALUES(
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?,
+	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?,
 	`+postgresSearchDocument+`
 ) ON CONFLICT(item_ref) DO UPDATE SET
 	parent_ref   = excluded.parent_ref,
@@ -689,6 +690,10 @@ INSERT INTO plugin_items(
 	missed_walks = 0,
 	pinned       = CASE WHEN plugin_items.pinned <> 0 OR excluded.pinned <> 0 THEN 1 ELSE 0 END,
 	content_hash = excluded.content_hash,
+	browse_display_level = excluded.browse_display_level,
+	browse_rating_kind = excluded.browse_rating_kind,
+	browse_item_index = excluded.browse_item_index,
+	browse_disc = excluded.browse_disc,
 	recording    = excluded.recording,
 	search_tsv   = excluded.search_tsv`, args...); err != nil {
 				return 0, fmt.Errorf("pluginitems: kind item %q: %w", it.ID, err)
@@ -698,11 +703,11 @@ INSERT INTO plugin_items(
 INSERT INTO plugin_items(
 	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, track_order,
 	title, sort_title, summary, year, released, rating, rating_level, playable, child_count, leaf_count,
-	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording
+	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, browse_display_level, browse_rating_kind, browse_item_index, browse_disc
 ) VALUES(
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?
+	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?
 ) ON CONFLICT(item_ref) DO UPDATE SET
 	parent_ref   = excluded.parent_ref,
 	level        = excluded.level,
@@ -727,10 +732,14 @@ INSERT INTO plugin_items(
 	missed_walks = 0,
 	pinned       = CASE WHEN plugin_items.pinned <> 0 OR excluded.pinned <> 0 THEN 1 ELSE 0 END,
 	content_hash = excluded.content_hash,
+	browse_display_level = excluded.browse_display_level,
+	browse_rating_kind = excluded.browse_rating_kind,
+	browse_item_index = excluded.browse_item_index,
+	browse_disc = excluded.browse_disc,
 	recording    = excluded.recording`,
 				string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index, trackOrderKey(*it, p.parentRef),
 				it.Title, it.SortTitle, it.Summary, it.Year, it.Released, it.Rating, p.ratingLevel, p.playableInt, it.ChildCount, it.LeafCount,
-				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording,
+				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording, displayLevel, ratingKind, browseIndex, browseDisc,
 			); err != nil {
 				return 0, fmt.Errorf("pluginitems: kind item %q: %w", it.ID, err)
 			}

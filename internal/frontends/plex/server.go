@@ -621,6 +621,9 @@ func (s *Server) bindHost(h frontend.Host) {
 	if h.PageFreshness != nil {
 		curHost.PageFreshness = h.PageFreshness
 	}
+	if h.BrowseBoundary != nil {
+		curHost.BrowseBoundary = h.BrowseBoundary
+	}
 	if h.TrackPreferences != nil {
 		curHost.TrackPreferences = h.TrackPreferences
 		curSvc.trackPrefs = h.TrackPreferences

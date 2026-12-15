@@ -1,0 +1,235 @@
+package pluginitems
+
+import (
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/contentrating"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+type TitleRankPolicy struct {
+	Viewer     libraryfilter.PluginTitlePolicy
+	Decl       plugins.MediaKindMeta
+	LevelTypes map[core.MediaType][]string
+}
+
+func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration string) (string, []any) {
+	viewer := p.Viewer
+	extraGenres := extraTitleGenreFields(p.Decl)
+	genreList := "SELECT g.genre AS value FROM plugin_title_genres g WHERE g.item_ref=i.item_ref"
+	if len(extraGenres) > 0 {
+		genreList += " UNION ALL " + projectedTextValues(d, extraGenres)
+	}
+	fields := libraryfilter.PluginTitleProjection{
+		Key: key,
+		Numbers: map[string]string{
+			"year": "i.year", "rating": "i.rating", "contentRating": "i.browse_display_level",
+			"popularity": "COALESCE(" + popularity + ",0)", "runtime": "COALESCE(" + duration + ",0)",
+		},
+		Lists: map[string]string{
+			"genre":  genreList,
+			"studio": projectedTextValues(d, []string{"studio", "studios", "channel", "publisher", "author"}),
+		},
+	}
+	fields.Numbers["year"] = projectedTitleYear(d)
+	var common, groups []string
+	var args []any
+	if viewer.RatingCap != "" {
+		common = append(common, "i.rating_level>0 AND i.rating_level<=?")
+		args = append(args, int(contentrating.EnforceLevelOf(viewer.RatingCap)))
+	}
+	if len(viewer.HiddenKeys) > 0 {
+		keys, _ := json.Marshal(viewer.HiddenKeys)
+		excluded := "SELECT value FROM json_each(?)"
+		if d == store.Postgres {
+			excluded = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+		}
+		common = append(common, key+" NOT IN ("+excluded+")")
+		args = append(args, string(keys))
+	}
+	if len(viewer.BlockedGenres) > 0 {
+		match, bind := titleGenrePredicate(d, extraGenres, viewer.BlockedGenres)
+		common = append(common, "NOT ("+match+")")
+		args = append(args, bind...)
+	}
+	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode} {
+		levels := p.LevelTypes[typ]
+		if len(levels) == 0 {
+			continue
+		}
+		share := viewer.Movie
+		if typ != core.TypeMovie {
+			share = viewer.Show
+		}
+		var group []string
+		if !slices.Contains(levels, "") {
+			group = append(group, "i.level IN ("+store.Placeholders(len(levels))+")")
+			for _, level := range levels {
+				args = append(args, level)
+			}
+		}
+		rules, bind := viewer.Rules.ProjectedPluginShownSQL(typ, fields, d)
+		if rules != "1=1" && viewer.AllowOwnerIncludes {
+			rules = "(" + rules + " OR EXISTS (SELECT 1 FROM catalog_owner_includes oi WHERE oi.key=" + key + "))"
+		}
+		group = append(group, rules)
+		args = append(args, bind...)
+		if viewer.DigitalOnly && typ == core.TypeMovie {
+			release := "(i.released>0 AND i.released<?)"
+			args = append(args, viewer.ReleaseCutoff)
+			if viewer.AllowUpcoming {
+				release = "(" + release + " OR i.released>?)"
+				args = append(args, viewer.Now)
+			}
+			group = append(group, release)
+		}
+		restrictions, bind := pluginSharePredicates(d, viewer, share, key)
+		group = append(group, restrictions...)
+		args = append(args, bind...)
+		groups = append(groups, "("+strings.Join(group, " AND ")+")")
+	}
+	if len(groups) == 0 {
+		return "0=1", nil
+	}
+	common = append(common, "("+strings.Join(groups, " OR ")+")")
+	return strings.Join(common, " AND "), args
+}
+
+func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePolicy, f core.Filter, key string) ([]string, []any) {
+	var conds []string
+	var args []any
+	if f.MaxContentRating != "" {
+		conds = append(conds, "i.rating_level>0 AND i.rating_level<=?")
+		args = append(args, int(contentrating.EnforceLevelOf(f.MaxContentRating)))
+	}
+	if f.MinContentRating != "" {
+		minimum := contentrating.EnforceLevelOf(f.MinContentRating)
+		if minimum == contentrating.Unrated {
+			conds = append(conds, "0=1")
+		} else {
+			conds = append(conds, "i.rating_level>=?")
+			args = append(args, int(minimum))
+		}
+	}
+	for _, part := range []struct {
+		values []string
+		deny   bool
+	}{
+		{f.ContentRatings, false}, {f.ExcludeContentRatings, true},
+	} {
+		if len(part.values) == 0 {
+			continue
+		}
+		match, bind := pluginRatingMatches(d, part.values)
+		if part.deny {
+			match = "NOT (" + match + ")"
+		}
+		conds = append(conds, match)
+		args = append(args, bind...)
+	}
+	// A plugin projection has no TMDB collection name. Plex labels can
+	// still resolve through owner tags and shared owner collections.
+	if viewer.UseOwnerTags {
+		ownerKey := ""
+		if viewer.UseOwnerCollectionLabels {
+			ownerKey = key
+		}
+		for _, part := range []struct {
+			values []string
+			deny   bool
+		}{
+			{f.IncludeCollectionNames, false}, {f.ExcludeCollectionNames, true},
+		} {
+			if len(part.values) == 0 {
+				continue
+			}
+			match, bind := sharefilter.CollectionLabelPredicateSQL(d, "''", ownerKey, part.values, part.deny, key)
+			conds = append(conds, match)
+			args = append(args, bind...)
+		}
+		for _, part := range []struct {
+			values []string
+			deny   bool
+		}{
+			{f.RequireViewerTags, false}, {f.ExcludeTags, true},
+		} {
+			if len(part.values) == 0 {
+				continue
+			}
+			match, bind := sharefilter.OwnerTagMatchSQL([]string{key}, part.values)
+			if part.deny {
+				match = "NOT " + match
+			}
+			conds = append(conds, match)
+			args = append(args, bind...)
+		}
+	} else if len(f.RequireViewerTags)+len(f.ExcludeTags) > 0 {
+		conds = append(conds, "0=1")
+	}
+	return conds, args
+}
+
+func pluginRatingMatches(d store.Dialect, values []string) (string, []any) {
+	var parts []string
+	var args []any
+	display := "COALESCE(NULLIF(trim(" + projectedTextField(d, "contentRating") + "),''),NULLIF(trim(" + projectedTextField(d, "certification") + "),''),NULLIF(trim(" + projectedTextField(d, "mpaa") + "),''),'')"
+	for _, v := range foldProjectionValues(values) {
+		if v == "none" || v == "nr" {
+			parts = append(parts, "(i.rating_level=0 AND i.browse_rating_kind=0)")
+			continue
+		}
+		exact, bind := store.FoldInSQL(d, display, []string{v})
+		args = append(args, bind...)
+		if level := contentrating.EnforceLevelOf(v); level != contentrating.Unrated && contentrating.Parse(v).Country == "US" {
+			exact = "(" + exact + " OR (i.browse_rating_kind<>1 AND i.rating_level=?"
+			args = append(args, int(level))
+			if v == "tv-ma" {
+				exact += " OR i.browse_rating_kind<>1 AND i.rating_level=?"
+				args = append(args, int(contentrating.Adult))
+			}
+			exact += "))"
+		}
+		parts = append(parts, "("+exact+")")
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
+func foldProjectionValues(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = strings.ToLower(strings.TrimSpace(v))
+	}
+	return out
+}
+
+func projectedTextField(d store.Dialect, field string) string {
+	if d == store.Postgres {
+		key := sqlString(field)
+		return "CASE WHEN jsonb_typeof(i.fields::jsonb -> " + key + ")='string' THEN i.fields::jsonb ->> " + key + " END"
+	}
+	path := sqlString("$." + strconv.Quote(field))
+	return "CASE WHEN json_type(i.fields," + path + ")='text' THEN json_extract(i.fields," + path + ") END"
+}
+
+func sqlString(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+
+func projectedTextValues(d store.Dialect, fields []string) string {
+	names := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if !slices.Contains(names, sqlString(field)) {
+			names = append(names, sqlString(field))
+		}
+	}
+	keys := strings.Join(names, ",")
+	if d == store.Postgres {
+		return "SELECT trim(v#>>'{}') AS value FROM jsonb_each(i.fields::jsonb) f CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(f.value) WHEN 'array' THEN f.value WHEN 'string' THEN jsonb_build_array(f.value) ELSE '[]'::jsonb END) vals(v) WHERE f.key IN (" + keys + ") AND jsonb_typeof(v)='string' AND trim(v#>>'{}')<>''"
+	}
+	return "SELECT trim(v.value) AS value FROM json_each(i.fields) f CROSS JOIN json_each(CASE f.type WHEN 'array' THEN f.value WHEN 'text' THEN json_array(f.value) ELSE '[]' END) v WHERE f.key IN (" + keys + ") AND v.type='text' AND trim(v.value)<>''"
+}

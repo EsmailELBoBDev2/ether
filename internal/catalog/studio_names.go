@@ -102,6 +102,10 @@ func (c *Catalog) studioNamesLike(like, value string) (string, []any) {
 // or more than one (which the tally cannot express). It mirrors browseWhere's
 // studio block so the tally membership equals the listing's predicate.
 func (c *Catalog) positiveStudioNames(f core.Filter) (string, []any, bool) {
+	if len(f.StudioNames) > 0 {
+		// Titles can belong to more than one requested studio.
+		return "", nil, false
+	}
 	if len(f.StudioFilters) == 0 {
 		if f.Studio == "" {
 			return "", nil, false

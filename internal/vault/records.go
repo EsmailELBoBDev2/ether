@@ -399,6 +399,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		}
 		return nil
 	})
+	if e == nil {
+		v.invalidateFTSProbeCache()
+	}
 	if e == nil && checkedCap != nil {
 		checkedCap.checked.Store(true)
 	}

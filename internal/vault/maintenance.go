@@ -206,6 +206,7 @@ func (v *library) Compact(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	v.invalidateFTSProbeCache()
 	base := filepath.Join(v.Dir, "packs")
 	paths, e := filepath.Glob(filepath.Join(base, "*", "*.pack"))
 	if e != nil {

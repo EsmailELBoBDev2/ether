@@ -39,6 +39,9 @@ type library struct {
 	cache       []cached
 	holdsMu     sync.Mutex
 	holds       map[string]int
+	ftsProbeMu  sync.Mutex
+	ftsProbe    map[string]ftsProbeEntry
+	ftsGen      atomic.Uint64
 }
 
 func (v *library) publishEvent(eventType string, payload any, opts ...events.EnvelopeOption) {

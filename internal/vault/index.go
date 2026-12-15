@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -224,62 +224,151 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-// hasTrigramRun reports whether s contains at least one contiguous run of 3 or
-// more runes free of SQL LIKE wildcards ('%' and '_').
-func hasTrigramRun(s string) bool {
-	run := 0
-	for _, r := range s {
-		if r == '%' || r == '_' {
-			run = 0
-			continue
-		}
-		run++
-		if run >= 3 {
-			return true
-		}
-	}
-	return false
+const (
+	sqliteFTSProbeLimit = 2000
+	sqliteFTSProbeTTL   = 15 * time.Second
+	sqliteFTSCacheMax   = 256
+)
+
+type ftsProbeEntry struct {
+	selective bool
+	gen       uint64
+	at        time.Time
 }
 
-// nameSearchClause builds the FROM table expression and WHERE predicate(s) for
-// a case-insensitive substring filter q over vault_releases.name_sort.
+type searchPlan struct {
+	fromSQL    string
+	whereParts []string
+	args       []any
+	useFTS     bool
+}
+
+func (v *library) invalidateFTSProbeCache() {
+	v.ftsGen.Add(1)
+}
+
+// longestLiteralRun returns the longest contiguous substring of s free of SQL
+// LIKE wildcards ('%' and '_') along with its rune count.
+func longestLiteralRun(s string) (string, int) {
+	var best string
+	bestRunes := 0
+	start := 0
+	runes := 0
+	for i, r := range s {
+		if r == '%' || r == '_' {
+			if runes > bestRunes {
+				best = s[start:i]
+				bestRunes = runes
+			}
+			start = i + 1
+			runes = 0
+			continue
+		}
+		runes++
+	}
+	if runes > bestRunes {
+		best = s[start:]
+		bestRunes = runes
+	}
+	return best, bestRunes
+}
+
+// sqliteFTSSelective probes vault_releases_fts with a bounded LIMIT to decide
+// whether driving from the FTS5 trigram index is selective (< sqliteFTSProbeLimit
+// matches) or whether a plain sort-index walk with LIKE filtering is faster.
+// Decisions are cached per probe term across paginated requests and invalidated
+// on local vault writes (plus a short TTL for shared-DB updates).
+func (v *library) sqliteFTSSelective(ctx context.Context, probeTerm string) (bool, error) {
+	gen := v.ftsGen.Load()
+	now := time.Now()
+	v.ftsProbeMu.Lock()
+	if ent, ok := v.ftsProbe[probeTerm]; ok && ent.gen == gen && now.Sub(ent.at) < sqliteFTSProbeTTL {
+		v.ftsProbeMu.Unlock()
+		return ent.selective, nil
+	}
+	v.ftsProbeMu.Unlock()
+
+	var count int
+	err := v.DB.QueryRowContext(
+		ctx,
+		`SELECT count(*) FROM (SELECT 1 FROM vault_releases_fts WHERE name_sort LIKE ? LIMIT `+strconv.Itoa(sqliteFTSProbeLimit)+`)`,
+		"%"+probeTerm+"%",
+	).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	selective := count < sqliteFTSProbeLimit
+
+	if v.ftsGen.Load() == gen {
+		v.ftsProbeMu.Lock()
+		if v.ftsGen.Load() == gen {
+			if v.ftsProbe == nil || len(v.ftsProbe) >= sqliteFTSCacheMax {
+				v.ftsProbe = make(map[string]ftsProbeEntry, 16)
+			}
+			v.ftsProbe[probeTerm] = ftsProbeEntry{
+				selective: selective,
+				gen:       gen,
+				at:        time.Now(),
+			}
+		}
+		v.ftsProbeMu.Unlock()
+	}
+	return selective, nil
+}
+
+// resolveSearchPlan builds the FROM table expression and WHERE predicate(s) for
+// an accent- and case-insensitive substring filter q over vault_releases.name_sort.
 //
-// On SQLite, any q with a 3+ rune non-wildcard run drives from the FTS5 trigram
-// virtual table (vault_releases_fts) via CROSS JOIN so rare queries stay
-// O(matches) rather than scanning the whole vault; shorter queries fall back to
-// an exact LIKE over name_sort.
+// On SQLite, a query whose longest wildcard-free literal run is 3+ runes probes
+// vault_releases_fts with a bounded LIMIT. Selective terms (< sqliteFTSProbeLimit
+// matches) drive from FTS5 via CROSS JOIN so rare searches stay O(matches);
+// common or short terms fall back to plain name_sort LIKE over vault_releases so
+// sort-index walks return a page without scanning a large FTS posting list.
 //
 // On PostgreSQL, plain LIKE (whose default escape character is '\') binds
-// directly to the partial pg_trgm GIN index vault_list_name_trgm for 3+ char
-// queries when pg_trgm is installed, and falls back transparently to exact
-// name_sort LIKE for shorter queries or servers without pg_trgm.
-func (v *library) nameSearchClause(q string) (fromSQL string, whereParts []string, args []any, useFTS bool) {
+// directly to the partial pg_trgm GIN index vault_list_name_trgm for selective
+// 3+ char queries when pg_trgm is installed, and falls back transparently to
+// sort-index walks for common terms, shorter queries, or servers without pg_trgm.
+func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, error) {
 	if q == "" {
-		return "vault_releases", nil, nil, false
+		return searchPlan{fromSQL: "vault_releases"}, nil
 	}
 	folded := foldNameSort(q)
 	if store.DialectOf(v.DB) == store.SQLite {
-		if !strings.ContainsAny(folded, `%_`) && utf8.RuneCountInString(folded) >= 3 {
-			return "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
-				[]string{"f.name_sort LIKE ?"},
-				[]any{"%" + folded + "%"},
-				true
+		probeTerm, probeRunes := longestLiteralRun(folded)
+		if probeRunes >= 3 {
+			selective, err := v.sqliteFTSSelective(ctx, probeTerm)
+			if err != nil {
+				return searchPlan{}, err
+			}
+			if selective {
+				if !strings.ContainsAny(folded, `%_`) {
+					return searchPlan{
+						fromSQL:    "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
+						whereParts: []string{"f.name_sort LIKE ?"},
+						args:       []any{"%" + folded + "%"},
+						useFTS:     true,
+					}, nil
+				}
+				return searchPlan{
+					fromSQL:    "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
+					whereParts: []string{"f.name_sort LIKE ?", `vault_releases.name_sort LIKE ? ESCAPE '\'`},
+					args:       []any{"%" + probeTerm + "%", "%" + escapeLike(folded) + "%"},
+					useFTS:     true,
+				}, nil
+			}
 		}
-		if hasTrigramRun(folded) {
-			return "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
-				[]string{"f.name_sort LIKE ?", `vault_releases.name_sort LIKE ? ESCAPE '\'`},
-				[]any{"%" + folded + "%", "%" + escapeLike(folded) + "%"},
-				true
-		}
-		return "vault_releases",
-			[]string{`name_sort LIKE ? ESCAPE '\'`},
-			[]any{"%" + escapeLike(folded) + "%"},
-			false
+		return searchPlan{
+			fromSQL:    "vault_releases",
+			whereParts: []string{`name_sort LIKE ? ESCAPE '\'`},
+			args:       []any{"%" + escapeLike(folded) + "%"},
+		}, nil
 	}
-	return "vault_releases",
-		[]string{"name_sort LIKE ?"},
-		[]any{"%" + escapeLike(folded) + "%"},
-		false
+	return searchPlan{
+		fromSQL:    "vault_releases",
+		whereParts: []string{"name_sort LIKE ?"},
+		args:       []any{"%" + escapeLike(folded) + "%"},
+	}, nil
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
@@ -413,10 +502,13 @@ func (v *library) Search(ctx context.Context, r core.SearchRequest) ([]Entry, er
 	return v.entries(ctx, q+" ORDER BY last_used DESC,key", a...)
 }
 
-func (v *library) buildListQuery(q string, k Kind, h *Health, limit int, cursor string) (string, []any) {
-	fromSQL, qWhere, qArgs, _ := v.nameSearchClause(q)
-	where := append([]string{"dead=0", "key>?"}, qWhere...)
-	a := append([]any{cursor}, qArgs...)
+func (v *library) buildListQuery(ctx context.Context, q string, k Kind, h *Health, limit int, cursor string) (string, []any, error) {
+	plan, err := v.resolveSearchPlan(ctx, q)
+	if err != nil {
+		return "", nil, err
+	}
+	where := append([]string{"dead=0", "key>?"}, plan.whereParts...)
+	a := append([]any{cursor}, plan.args...)
 	if k != "" {
 		where = append(where, "kind=?")
 		a = append(a, k)
@@ -428,13 +520,16 @@ func (v *library) buildListQuery(q string, k Kind, h *Health, limit int, cursor 
 	if limit <= 0 {
 		limit = 100
 	}
-	query := "SELECT " + columns + " FROM " + fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key LIMIT ?"
+	query := "SELECT " + columns + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key LIMIT ?"
 	a = append(a, limit)
-	return query, a
+	return query, a, nil
 }
 
 func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit int, cursor string) ([]Entry, error) {
-	query, args := v.buildListQuery(q, k, h, limit, cursor)
+	query, args, err := v.buildListQuery(ctx, q, k, h, limit, cursor)
+	if err != nil {
+		return nil, err
+	}
 	return v.queryEntries(ctx, query, args...)
 }
 
@@ -509,7 +604,7 @@ func parseListPageParams(q ListQuery) (ListSort, *listCursor, int, error) {
 	return sortBy, cur, limit, nil
 }
 
-func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int, error) {
+func (v *library) buildListPageQuery(ctx context.Context, q ListQuery) (string, []any, ListSort, int, error) {
 	sortBy, cur, limit, err := parseListPageParams(q)
 	if err != nil {
 		return "", nil, "", 0, err
@@ -518,13 +613,16 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 	if q.Desc {
 		dirSQL, cmpOp = "DESC", "<"
 	}
-	fromSQL, qWhere, qArgs, useFTS := v.nameSearchClause(q.Q)
+	plan, err := v.resolveSearchPlan(ctx, q.Q)
+	if err != nil {
+		return "", nil, "", 0, err
+	}
 	nameSortCol := "name_sort"
-	if useFTS {
+	if plan.useFTS {
 		nameSortCol = "vault_releases.name_sort"
 	}
-	where := append([]string{"dead=0"}, qWhere...)
-	args := append([]any(nil), qArgs...)
+	where := append([]string{"dead=0"}, plan.whereParts...)
+	args := append([]any(nil), plan.args...)
 	if q.Kind != "" {
 		where = append(where, "kind=?")
 		args = append(args, q.Kind)
@@ -580,7 +678,7 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 			args = append(args, cur.Str, cur.Key)
 		}
 	}
-	query := "SELECT " + selectCols + " FROM " + fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
+	query := "SELECT " + selectCols + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
 	args = append(args, limit+1)
 	return query, args, sortBy, limit, nil
 }
@@ -637,20 +735,19 @@ func (v *library) distinctSources(ctx context.Context) ([]string, error) {
 	}
 }
 
-func (v *library) buildSourceBucketQuery(src string, afterKey Key, q ListQuery, limit int) (string, []any) {
+func (v *library) buildSourceBucketQueryWithPlan(plan searchPlan, src string, afterKey Key, q ListQuery, limit int) (string, []any) {
 	dirSQL, cmpOp := "ASC", ">"
 	if q.Desc {
 		dirSQL, cmpOp = "DESC", "<"
 	}
-	fromSQL, qWhere, qArgs, _ := v.nameSearchClause(q.Q)
 	where := []string{"dead=0", "source=?"}
 	args := []any{src}
 	if afterKey != "" {
 		where = append(where, "key"+cmpOp+"?")
 		args = append(args, afterKey)
 	}
-	where = append(where, qWhere...)
-	args = append(args, qArgs...)
+	where = append(where, plan.whereParts...)
+	args = append(args, plan.args...)
 	if q.Kind != "" {
 		where = append(where, "kind=?")
 		args = append(args, q.Kind)
@@ -659,12 +756,101 @@ func (v *library) buildSourceBucketQuery(src string, afterKey Key, q ListQuery, 
 		where = append(where, "health=?")
 		args = append(args, *q.Health)
 	}
-	query := "SELECT " + columns + " FROM " + fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key " + dirSQL + " LIMIT ?"
+	query := "SELECT " + columns + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key " + dirSQL + " LIMIT ?"
 	args = append(args, limit)
 	return query, args
 }
 
+func (v *library) buildSourceBucketQuery(ctx context.Context, src string, afterKey Key, q ListQuery, limit int) (string, []any, error) {
+	plan, err := v.resolveSearchPlan(ctx, q.Q)
+	if err != nil {
+		return "", nil, err
+	}
+	query, args := v.buildSourceBucketQueryWithPlan(plan, src, afterKey, q, limit)
+	return query, args, nil
+}
+
+func (v *library) buildSourceFTSSearchQuery(plan searchPlan, q ListQuery) (string, []any) {
+	where := append([]string{"dead=0"}, plan.whereParts...)
+	args := append([]any(nil), plan.args...)
+	if q.Kind != "" {
+		where = append(where, "kind=?")
+		args = append(args, q.Kind)
+	}
+	if q.Health != nil {
+		where = append(where, "health=?")
+		args = append(args, *q.Health)
+	}
+	query := "SELECT " + columns + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ")
+	return query, args
+}
+
+// listPageBySourceFTS computes the selective SQLite FTS5 match set once per
+// request (< sqliteFTSProbeLimit rows) and orders/paginates by (sourceSortKey, key)
+// in memory, avoiding repeated per-source FTS scans.
+func (v *library) listPageBySourceFTS(ctx context.Context, plan searchPlan, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
+	query, args := v.buildSourceFTSSearchQuery(plan, q)
+	rows, err := v.queryEntries(ctx, query, args...)
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	type sourcedEntry struct {
+		entry Entry
+		label string
+	}
+	items := make([]sourcedEntry, 0, len(rows))
+	for _, e := range rows {
+		label := sourceSortKey(e.Source, q.SourceNames)
+		if cur != nil {
+			cmp := strings.Compare(label, cur.Str)
+			if cmp == 0 {
+				cmp = strings.Compare(string(e.Key), string(cur.Key))
+			}
+			if (!q.Desc && cmp <= 0) || (q.Desc && cmp >= 0) {
+				continue
+			}
+		}
+		items = append(items, sourcedEntry{entry: e, label: label})
+	}
+	slices.SortFunc(items, func(a, b sourcedEntry) int {
+		cmp := strings.Compare(a.label, b.label)
+		if cmp == 0 {
+			cmp = strings.Compare(string(a.entry.Key), string(b.entry.Key))
+		}
+		if q.Desc {
+			return -cmp
+		}
+		return cmp
+	})
+	var next string
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[limit-1]
+		next, err = encodeListCursor(listCursor{
+			Sort: SortSource,
+			Desc: q.Desc,
+			Key:  last.entry.Key,
+			Str:  last.label,
+		})
+		if err != nil {
+			return ListPageResult{}, err
+		}
+	}
+	out := make([]Entry, len(items))
+	for i, item := range items {
+		out[i] = item.entry
+	}
+	return ListPageResult{Entries: out, NextCursor: next}, nil
+}
+
 func (v *library) listPageBySource(ctx context.Context, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
+	plan, err := v.resolveSearchPlan(ctx, q.Q)
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	if plan.useFTS {
+		return v.listPageBySourceFTS(ctx, plan, q, cur, limit)
+	}
 	rawSources, err := v.distinctSources(ctx)
 	if err != nil {
 		return ListPageResult{}, err
@@ -694,14 +880,14 @@ func (v *library) listPageBySource(ctx context.Context, q ListQuery, cur *listCu
 		}
 		var batch []Entry
 		if len(bucket.sources) == 1 {
-			query, args := v.buildSourceBucketQuery(bucket.sources[0], afterKey, q, rem)
+			query, args := v.buildSourceBucketQueryWithPlan(plan, bucket.sources[0], afterKey, q, rem)
 			batch, err = v.queryEntries(ctx, query, args...)
 			if err != nil {
 				return ListPageResult{}, err
 			}
 		} else {
 			for _, src := range bucket.sources {
-				query, args := v.buildSourceBucketQuery(src, afterKey, q, rem)
+				query, args := v.buildSourceBucketQueryWithPlan(plan, src, afterKey, q, rem)
 				rows, err := v.queryEntries(ctx, query, args...)
 				if err != nil {
 					return ListPageResult{}, err
@@ -749,7 +935,7 @@ func (v *library) ListPage(ctx context.Context, q ListQuery) (ListPageResult, er
 	if sortBy == SortSource {
 		return v.listPageBySource(ctx, q, cur, limit)
 	}
-	query, args, sortBy, limit, err := v.buildListPageQuery(q)
+	query, args, sortBy, limit, err := v.buildListPageQuery(ctx, q)
 	if err != nil {
 		return ListPageResult{}, err
 	}
@@ -998,6 +1184,7 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 	if err := v.update(ctx, k, "dead=1"); err != nil {
 		return err
 	}
+	v.invalidateFTSProbeCache()
 	_, _ = v.DB.ExecContext(ctx, `DELETE FROM vault_tracks WHERE key=?`, k)
 	return nil
 }

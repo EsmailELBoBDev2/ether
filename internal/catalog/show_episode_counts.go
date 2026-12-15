@@ -68,7 +68,7 @@ END;`
 // restriction admits), less those not yet aired. ok is false when the filter
 // also constrains the episodes otherwise; the caller counts those directly.
 func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter) (int, bool, error) {
-	if ownedLibrarySource(f) || f.EpisodeShowKey != 0 {
+	if f.IndexedSeasons != nil || ownedLibrarySource(f) || f.EpisodeShowKey != 0 {
 		return 0, false, nil
 	}
 	show, childExclude := splitStoredFilter(f, core.KindEpisode)

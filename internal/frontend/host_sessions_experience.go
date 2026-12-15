@@ -239,6 +239,21 @@ func (v Visibility) IndexedSeasonPolicy(ctx context.Context) (hideSpecials, exce
 	return false, false
 }
 
+// IndexedSeasonFilter returns the policy for stored child pages. Fallback
+// means visibility must be evaluated on projected children before paging.
+func (v Visibility) IndexedSeasonFilter(ctx context.Context) (*core.IndexedSeasonFilter, bool, error) {
+	if policy, ok := v.Policy.(interface {
+		IndexedSeasonFilter(context.Context) (*core.IndexedSeasonFilter, bool, error)
+	}); ok {
+		return policy.IndexedSeasonFilter(ctx)
+	}
+	hide, fallback := v.IndexedSeasonPolicy(ctx)
+	if hide && !fallback {
+		return &core.IndexedSeasonFilter{}, false, nil
+	}
+	return nil, fallback, nil
+}
+
 // Listed applies presentation rules to a batch independently of availability
 // and playback. The same policy is used on native Plex and shared surfaces.
 func (v Visibility) Listed(ctx context.Context, titles []core.Title) []core.Title {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Season rules (core.RuleMediaSeason groups) judge a show's seasons, not
@@ -187,4 +188,65 @@ func SeasonRuleSpecs(rules []core.LibraryExclusion) []core.LibraryExclusion {
 		}
 	}
 	return out
+}
+
+// SeasonDecisionSQL compiles the same first-match decision as SeasonDecision.
+// number and title are SQL expressions for the season number and folded title.
+// The caller supplies numeric decisions so it can combine several libraries.
+func (f *Filter) SeasonDecisionSQL(d store.Dialect, number, title, hidden, shown, fallback string) (string, []any) {
+	if !f.HasSeasonRules() {
+		return fallback, nil
+	}
+	var sql strings.Builder
+	var args []any
+	sql.WriteString("CASE")
+	for _, rule := range f.seasonRules {
+		predicates := make([]string, 0, len(rule.conds))
+		for _, cond := range rule.conds {
+			column := number
+			if cond.field == core.RuleFieldSeasonTitle {
+				column = title
+			}
+			predicate, values := cond.sql(d, column)
+			predicates = append(predicates, predicate)
+			args = append(args, values...)
+		}
+		join := " AND "
+		if rule.match == "any" {
+			join = " OR "
+		}
+		decision := shown
+		if rule.action == "hide" {
+			decision = hidden
+		}
+		sql.WriteString(" WHEN " + strings.Join(predicates, join) + " THEN " + decision)
+	}
+	sql.WriteString(" ELSE " + fallback + " END")
+	return sql.String(), args
+}
+
+func (c seasonCondition) sql(d store.Dialect, column string) (string, []any) {
+	args := make([]any, 0, len(c.nums)+len(c.texts))
+	for _, n := range c.nums {
+		args = append(args, n)
+	}
+	for _, text := range c.texts {
+		args = append(args, text)
+	}
+	switch c.op {
+	case "is":
+		return column + "=?", args
+	case "isNot":
+		return column + "<>?", args
+	case "gte":
+		return column + ">=?", args
+	case "lte":
+		return column + "<=?", args
+	case "contains":
+		return store.Contains(d, column, "?"), args
+	case "notIn":
+		return column + " NOT IN (" + store.Placeholders(len(args)) + ")", args
+	default: // in
+		return column + " IN (" + store.Placeholders(len(args)) + ")", args
+	}
 }

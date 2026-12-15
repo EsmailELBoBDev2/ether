@@ -131,24 +131,38 @@ type LibraryPersonCredit struct {
 	Key      RatingKey
 }
 
+// IndexedSeasonFilter carries the library policy used to count and page
+// stored seasons and episodes. A nil Membership denotes TV Shows.
+type IndexedSeasonFilter struct {
+	ShowSpecials bool
+	Libraries    []IndexedSeasonLibrary
+}
+
+type IndexedSeasonLibrary struct {
+	Membership   *Filter
+	Rules        []LibraryExclusion
+	ShowSpecials *bool // explicit choice in a custom library
+}
+
 // Filter narrows a browse or a smart collection. Zero values mean "any".
 type Filter struct {
 	// PlayableResolutions matches known versions in the requested nominal tiers.
 	PlayableResolutions        []int `json:"-"`
 	ExcludePlayableResolutions []int `json:"-"`
 	// Topic matches a bounded local keyword/overview candidate set.
-	Topic               string       `json:"topic,omitempty"`
-	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path
-	CatalogCandidates   bool         `json:"-"`
-	ManualLibraryID     LibraryID    `json:"-"`
-	LibraryScopeID      LibraryID    `json:"-"` // requested library for console continuations
-	LocalFileAdded      bool         `json:"-"` // order local roots by the first file added to the library
-	EpisodeShowKey      RatingKey    `json:"-"` // Indexed episode listing scoped to a series
-	EpisodeSeasonKey    RatingKey    `json:"-"` // Canonical season within EpisodeShowKey
-	HideSpecialsInIndex bool         `json:"-"` // uniform season policy for indexed child pages
-	CatalogViewerID     int64        `json:"-"`
-	CatalogRuleRevision int64        `json:"-"`
-	Group               *FilterGroup `json:"group,omitempty"`
+	Topic               string               `json:"topic,omitempty"`
+	LocalOnly           bool                 `json:"-"` // console filtering never hydrates remote credits on the request path
+	CatalogCandidates   bool                 `json:"-"`
+	ManualLibraryID     LibraryID            `json:"-"`
+	LibraryScopeID      LibraryID            `json:"-"` // requested library for console continuations
+	LocalFileAdded      bool                 `json:"-"` // order local roots by the first file added to the library
+	EpisodeShowKey      RatingKey            `json:"-"` // Indexed episode listing scoped to a series
+	EpisodeSeasonKey    RatingKey            `json:"-"` // Canonical season within EpisodeShowKey
+	IndexedSeasons      *IndexedSeasonFilter `json:"-"`
+	HideSpecialsInIndex bool                 `json:"-"` // uniform season policy for indexed child pages
+	CatalogViewerID     int64                `json:"-"`
+	CatalogRuleRevision int64                `json:"-"`
+	Group               *FilterGroup         `json:"group,omitempty"`
 	// DigitalDiscovery applies the availability service's digital-date gate
 	// before counting and paging a discovery result.
 	DigitalDiscovery      bool `json:"-"`

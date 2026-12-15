@@ -83,13 +83,17 @@ func TestShowSpecialsAfterLibraryUpgrade(t *testing.T) {
 	t.Setenv("ETHER_SHOW_SPECIALS", "")
 	ctx := context.Background()
 	old := store.WithMigrationCeiling(ctx, map[string]int{"libraries": 17})
-	db, err := store.OpenPath(old, ":memory:")
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	if err := store.Migrate(old, db); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO libraries(id, key, name, source, media_type, created_at, updated_at)
-VALUES (2, 'shows', 'TV Shows', 'catalog', 'show', 1, 1)`); err != nil {
+VALUES (2, 'shows', 'TV Shows', 'catalogue', 'show', 1, 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {

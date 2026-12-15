@@ -97,7 +97,8 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	}
 	var items []core.Title
 	total, exact := 0, true
-	hideSpecials, seasonExceptions := s.d.Visibility.IndexedSeasonPolicy(ctx)
+	var seasonFilter *core.IndexedSeasonFilter
+	var seasonFallback, seasonLoaded bool
 	seen := map[core.MediaType]bool{}
 	for _, typ := range types {
 		if keyRanges && len(q.Types) != 0 && !containsMediaType(q.Types, typ) {
@@ -115,10 +116,15 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		filter := q.Filter
 		filter.Type = typ
 		if typ == core.TypeEpisode || typ == core.TypeSeason {
-			filter.HideSpecialsInIndex = hideSpecials
-			// Season exceptions are evaluated on the returned window. The
-			// SQL total is an upper bound for these library-wide listings.
-			exact = exact && !seasonExceptions
+			if !seasonLoaded {
+				var err error
+				seasonFilter, seasonFallback, err = s.d.Visibility.IndexedSeasonFilter(ctx)
+				if err != nil {
+					return core.Page{}, true, err
+				}
+				seasonLoaded = true
+			}
+			filter.IndexedSeasons = seasonFilter
 		}
 		if typ == core.TypeEpisode && episodeListing {
 			hidden, err := s.d.StoredEpisodes.HiddenSpecials(ctx, v)
@@ -170,9 +176,38 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		if q.Sort.IsLastViewed() {
 			bq.Sort, bq.SortLastViewed, bq.SortViewerID = core.SortTitle, true, v.ID
 		}
+		check := q
+		check.Types = []core.MediaType{typ}
+		// The request filter may carry the library's own type stamp
+		// (libraryBrowseFilter); the child type travels in Types, and a
+		// show-stamped filter would fail every episode's match check.
+		check.Filter.Type = ""
+		if episodeListing {
+			check.Watched, check.Resumable = nil, false // SQL already applied these predicates.
+		}
+		if (typ == core.TypeEpisode || typ == core.TypeSeason) && seasonFallback {
+			if keyRanges && remainingLimit == 0 {
+				bq.Limit = 0
+			}
+			page, err := s.projectedSeasonPage(ctx, v, bq, check, ex.AvailabilityInSQL, library.Virtual)
+			if err != nil {
+				return core.Page{}, true, err
+			}
+			items = append(items, page.Items...)
+			total += page.Total
+			exact = exact && page.TotalExact
+			if keyRanges {
+				remainingOffset = max(0, remainingOffset-page.Total)
+				remainingLimit -= len(page.Items)
+			}
+			continue
+		}
 		page, err := s.d.Browse(ctx, bq)
 		if err != nil {
 			return core.Page{}, true, err
+		}
+		if filter.IndexedSeasons != nil && !q.NoTotal {
+			page.TotalExact = true
 		}
 		// The catalogue caps one read at 500 root titles or 1,000 children.
 		// Larger merge windows need more pages of just this type.
@@ -202,17 +237,12 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			continue
 		}
 		kept := page.Items
-		check := q
-		check.Types = []core.MediaType{typ}
-		// The request filter may carry the library's own type stamp
-		// (libraryBrowseFilter); the child type travels in Types, and a
-		// show-stamped filter would fail every episode's match check.
-		check.Filter.Type = ""
-		if episodeListing {
-			check.Watched, check.Resumable = nil, false // SQL already applied these predicates.
-		}
 		if typ == core.TypeEpisode || typ == core.TypeSeason {
-			kept, err = s.visibleEpisodes(ctx, v, page.Items, check, ex.AvailabilityInSQL, library.Virtual)
+			if filter.IndexedSeasons != nil {
+				kept, err = s.visibleEpisodeRows(ctx, v, page.Items, check, ex.AvailabilityInSQL, library.Virtual)
+			} else {
+				kept, err = s.visibleEpisodes(ctx, v, page.Items, check, ex.AvailabilityInSQL, library.Virtual)
+			}
 			if err != nil {
 				return core.Page{}, true, err
 			}
@@ -240,6 +270,39 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		offset = 0
 	}
 	return core.Page{Items: paging.Slice(items, offset, q.Limit), Total: total, TotalExact: exact}, true, nil
+}
+
+// projectedSeasonPage is used when the stored columns cannot express the
+// visible coordinates or title comparisons. Offset counts only admitted rows.
+// Keep one SQL batch and the requested window in memory while counting.
+func (s *Service) projectedSeasonPage(ctx context.Context, v *core.User, request core.BrowseQuery, check frontend.ItemQuery, availabilityInSQL, virtual bool) (core.Page, error) {
+	query := request
+	query.Offset, query.Limit, query.NoTotal = 0, storedEpisodeBatch, true
+	var result core.Page
+	for {
+		batch, err := s.d.Browse(ctx, query)
+		if err != nil {
+			return core.Page{}, err
+		}
+		kept, err := s.visibleEpisodes(ctx, v, batch.Items, check, availabilityInSQL, virtual)
+		if err != nil {
+			return core.Page{}, err
+		}
+		for _, child := range kept {
+			if result.Total >= request.Offset && len(result.Items) < request.Limit {
+				result.Items = append(result.Items, child)
+			}
+			result.Total++
+		}
+		if len(batch.Items) < query.Limit {
+			result.TotalExact = true
+			return result, nil
+		}
+		if request.NoTotal && len(result.Items) == request.Limit {
+			return result, nil
+		}
+		query.Offset += len(batch.Items)
+	}
 }
 
 func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, parent *core.Title, q frontend.ItemQuery) (core.Page, bool, error) {

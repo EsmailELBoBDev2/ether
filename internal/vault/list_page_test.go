@@ -137,7 +137,7 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 		}
 	}
 
-	// SortName asc uses UTF-8 byte order on folded names (C / BINARY) identically on SQLite and Postgres.
+	// SortName asc uses UTF-8 byte order on folded name_sort (C / BINARY) identically on SQLite and Postgres.
 	gotNameAsc := collectPages(ListQuery{Sort: SortName, Desc: false, Limit: 2})
 	wantNameOrder := []Key{kAlpha, kBeta, kUpload, kImport, kLegacy, kBlank, kGolf, kEclair}
 	for i, want := range wantNameOrder {
@@ -241,10 +241,8 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 		"Ωμέγα.Backfill.2019",
 	}
 	baseTS := int64(1_700_000_000)
-	backfillKeys := make([]Key, len(backfillNames))
 	for i, name := range backfillNames {
 		k := Key(fmt.Sprintf("%064x", i+1))
-		backfillKeys[i] = k
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO vault_releases(key,kind,name,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info)
 			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -254,7 +252,7 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 		}
 	}
 
-	// Apply migration 9 (SQLite batched Go backfill; Postgres zero-UPDATE expression index).
+	// Apply migration 9 (batched backfill on both SQLite and Postgres).
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatalf("migrate to v9: %v", err)
 	}
@@ -291,41 +289,57 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 		}
 	}
 
-	// Verify dialect-specific storage invariants:
-	// - SQLite backfilled name_sort equals foldNameSort(name) for every row.
-	// - Postgres did not rewrite pre-existing rows (name_sort remains '') while
-	//   ether_search_lower(name) matches foldNameSort(name) on every row.
-	if store.DialectOf(db) == store.Postgres {
-		for i, k := range backfillKeys {
-			var stored, expr string
-			if err := db.QueryRowContext(ctx, `SELECT name_sort, ether_search_lower(name) FROM vault_releases WHERE key=?`, k).Scan(&stored, &expr); err != nil {
-				t.Fatal(err)
-			}
-			if stored != "" {
-				t.Fatalf("postgres pre-v9 row %q had name_sort=%q, expected '' (no startup rewrite)", backfillNames[i], stored)
-			}
-			if want := foldNameSort(backfillNames[i]); expr != want {
-				t.Fatalf("postgres ether_search_lower(%q) = %q, want %q", backfillNames[i], expr, want)
-			}
-		}
-	} else {
-		rows, err := db.QueryContext(ctx, `SELECT name, name_sort FROM vault_releases WHERE dead=0`)
+	// Stored name_sort must equal foldNameSort(name) for EVERY backfilled and live row on both DBs.
+	assertAllNameSort := func(q interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	}, label string) {
+		t.Helper()
+		rows, err := q.QueryContext(ctx, `SELECT name, name_sort FROM vault_releases WHERE dead=0`)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", label, err)
 		}
 		defer rows.Close()
+		var n int
 		for rows.Next() {
 			var name, nameSort string
 			if err := rows.Scan(&name, &nameSort); err != nil {
 				t.Fatal(err)
 			}
 			if want := foldNameSort(name); nameSort != want {
-				t.Fatalf("sqlite name_sort(%q) = %q, want %q", name, nameSort, want)
+				t.Fatalf("%s: name_sort(%q) = %q, want %q", label, name, nameSort, want)
 			}
+			n++
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
+		if n != len(backfillNames)+len(liveNames) {
+			t.Fatalf("%s: checked %d rows, want %d", label, n, len(backfillNames)+len(liveNames))
+		}
+	}
+	assertAllNameSort(db, "post-migrate")
+
+	// Also exercise multi-batch termination (partial final batch and exact multiple) in a rolled-back tx.
+	for _, batchSize := range []int{5, 4} {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=''`); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if store.DialectOf(db) == store.Postgres {
+			err = backfillVaultNameSortPostgres(ctx, tx, batchSize)
+		} else {
+			err = backfillVaultNameSortSQLite(ctx, tx, batchSize)
+		}
+		if err != nil {
+			tx.Rollback()
+			t.Fatalf("batched backfill(batchSize=%d): %v", batchSize, err)
+		}
+		assertAllNameSort(tx, fmt.Sprintf("batchSize=%d", batchSize))
+		tx.Rollback()
 	}
 
 	// Lowercase Unicode search must match BOTH backfilled and newly written rows.
@@ -512,6 +526,9 @@ func assertListPlan(t *testing.T, isPG bool, label, plan, wantIndex string, requ
 				t.Fatalf("%s used Postgres Sort node:\n%s", label, plan)
 			}
 		}
+		if strings.Contains(plan, "ether_search_lower") {
+			t.Fatalf("%s evaluated ether_search_lower per row instead of stored name_sort:\n%s", label, plan)
+		}
 		if !strings.Contains(plan, wantIndex) {
 			t.Fatalf("%s did not use index %s:\n%s", label, wantIndex, plan)
 		}
@@ -583,48 +600,56 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 		{SortHealth, "vault_list_health"},
 	}
 
+	searchQueries := []string{"", "éclair"}
+
 	for _, tc := range indexedSorts {
-		for _, desc := range []bool{true, false} {
-			for _, withCursor := range []bool{false, true} {
-				cur := ""
-				if withCursor {
-					cur = sampleCursor(tc.sort, desc)
+		for _, searchQ := range searchQueries {
+			for _, desc := range []bool{true, false} {
+				for _, withCursor := range []bool{false, true} {
+					cur := ""
+					if withCursor {
+						cur = sampleCursor(tc.sort, desc)
+					}
+					query, args, _, _, err := lib.buildListPageQuery(ListQuery{
+						Q:      searchQ,
+						Sort:   tc.sort,
+						Desc:   desc,
+						Limit:  50,
+						Cursor: cur,
+					})
+					if err != nil {
+						t.Fatalf("buildListPageQuery(%s, q=%q, desc=%v, cursor=%v): %v", tc.sort, searchQ, desc, withCursor, err)
+					}
+					plan := explainListPlan(t, ctx, db, query, args...)
+					label := fmt.Sprintf("sort=%s q=%q desc=%v cursor=%v", tc.sort, searchQ, desc, withCursor)
+					assertListPlan(t, isPG, label, plan, tc.index, withCursor)
 				}
-				query, args, _, _, err := lib.buildListPageQuery(ListQuery{
-					Sort:   tc.sort,
-					Desc:   desc,
-					Limit:  50,
-					Cursor: cur,
-				})
-				if err != nil {
-					t.Fatalf("buildListPageQuery(%s, desc=%v, cursor=%v): %v", tc.sort, desc, withCursor, err)
-				}
-				plan := explainListPlan(t, ctx, db, query, args...)
-				label := fmt.Sprintf("sort=%s desc=%v cursor=%v", tc.sort, desc, withCursor)
-				assertListPlan(t, isPG, label, plan, tc.index, withCursor)
 			}
 		}
 	}
 
-	// SortSource: loose index skip-scan for distinct sources + per-source bucket walk.
+	// SortSource: loose index skip-scan for distinct sources + per-source bucket walk (with and without q).
 	firstPlan := explainListPlan(t, ctx, db, distinctSourceFirstSQL)
 	assertListPlan(t, isPG, "SortSource distinctSources first", firstPlan, "vault_list_source", false)
 	nextPlan := explainListPlan(t, ctx, db, distinctSourceNextSQL, "idx-a")
 	assertListPlan(t, isPG, "SortSource distinctSources next", nextPlan, "vault_list_source", true)
-	for _, desc := range []bool{false, true} {
-		for _, afterKey := range []Key{"", "deadbeef00000000000000000000000000000000"} {
-			query, args := lib.buildSourceBucketQuery("idx-a", afterKey, ListQuery{
-				Sort:  SortSource,
-				Desc:  desc,
-				Limit: 50,
-			}, 51)
-			plan := explainListPlan(t, ctx, db, query, args...)
-			label := fmt.Sprintf("sort=source desc=%v afterKey=%v", desc, afterKey != "")
-			assertListPlan(t, isPG, label, plan, "vault_list_source", true)
+	for _, searchQ := range searchQueries {
+		for _, desc := range []bool{false, true} {
+			for _, afterKey := range []Key{"", "deadbeef00000000000000000000000000000000"} {
+				query, args := lib.buildSourceBucketQuery("idx-a", afterKey, ListQuery{
+					Q:     searchQ,
+					Sort:  SortSource,
+					Desc:  desc,
+					Limit: 50,
+				}, 51)
+				plan := explainListPlan(t, ctx, db, query, args...)
+				label := fmt.Sprintf("sort=source q=%q desc=%v afterKey=%v", searchQ, desc, afterKey != "")
+				assertListPlan(t, isPG, label, plan, "vault_list_source", true)
+			}
 		}
 	}
 
-	// Filtered lastUsed sorts (kind, health, kind+health) must use composite indexes without temp sort.
+	// Filtered lastUsed sorts (kind, health, kind+health, with and without q) must use composite indexes without temp sort.
 	okHealth := HealthOK
 	filteredCases := []struct {
 		name   string
@@ -637,26 +662,29 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 		{"kind+health+lastUsed", KindUsenet, &okHealth, "vault_list_kind_health_last_used"},
 	}
 	for _, fc := range filteredCases {
-		for _, desc := range []bool{true, false} {
-			for _, withCursor := range []bool{false, true} {
-				cur := ""
-				if withCursor {
-					cur = sampleCursor(SortLastUsed, desc)
+		for _, searchQ := range searchQueries {
+			for _, desc := range []bool{true, false} {
+				for _, withCursor := range []bool{false, true} {
+					cur := ""
+					if withCursor {
+						cur = sampleCursor(SortLastUsed, desc)
+					}
+					query, args, _, _, err := lib.buildListPageQuery(ListQuery{
+						Q:      searchQ,
+						Kind:   fc.kind,
+						Health: fc.health,
+						Sort:   SortLastUsed,
+						Desc:   desc,
+						Limit:  50,
+						Cursor: cur,
+					})
+					if err != nil {
+						t.Fatalf("buildListPageQuery(%s, q=%q, desc=%v, cursor=%v): %v", fc.name, searchQ, desc, withCursor, err)
+					}
+					plan := explainListPlan(t, ctx, db, query, args...)
+					label := fmt.Sprintf("%s q=%q desc=%v cursor=%v", fc.name, searchQ, desc, withCursor)
+					assertListPlan(t, isPG, label, plan, fc.index, true)
 				}
-				query, args, _, _, err := lib.buildListPageQuery(ListQuery{
-					Kind:   fc.kind,
-					Health: fc.health,
-					Sort:   SortLastUsed,
-					Desc:   desc,
-					Limit:  50,
-					Cursor: cur,
-				})
-				if err != nil {
-					t.Fatalf("buildListPageQuery(%s, desc=%v, cursor=%v): %v", fc.name, desc, withCursor, err)
-				}
-				plan := explainListPlan(t, ctx, db, query, args...)
-				label := fmt.Sprintf("%s desc=%v cursor=%v", fc.name, desc, withCursor)
-				assertListPlan(t, isPG, label, plan, fc.index, true)
 			}
 		}
 	}

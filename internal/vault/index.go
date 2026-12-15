@@ -29,30 +29,85 @@ var vaultListCommonIndexes = []string{
 	`CREATE INDEX vault_list_kind_health_last_used ON vault_releases(kind, health, last_used DESC, key DESC) WHERE dead=0`,
 }
 
-func vaultListPostgresDDL() string {
-	var b strings.Builder
-	// ADD COLUMN ... DEFAULT '' is instant (metadata-only) on PostgreSQL 11+.
-	// Indexing ether_search_lower(name) directly avoids a full-table UPDATE
-	// rewrite at startup while matching Go strings.ToLower on every row.
-	b.WriteString("ALTER TABLE vault_releases ADD COLUMN name_sort TEXT NOT NULL DEFAULT '';\n")
-	for _, ddl := range vaultListCommonIndexes {
-		b.WriteString(ddl)
-		b.WriteString(";\n")
+// backfillVaultNameSortPostgres populates stored name_sort in key-ranged batches
+// using ether_search_lower (which matches Go strings.ToLower on every Unicode
+// rune) instead of one full-table UPDATE rewrite.
+func backfillVaultNameSortPostgres(ctx context.Context, tx *sql.Tx, batchSize int) error {
+	var lastKey string
+	first := true
+	for {
+		var count int
+		var batchEnd sql.NullString
+		var err error
+		if first {
+			err = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*), MAX(key) FROM (SELECT key FROM vault_releases ORDER BY key LIMIT ?) b`,
+				batchSize,
+			).Scan(&count, &batchEnd)
+		} else {
+			err = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*), MAX(key) FROM (SELECT key FROM vault_releases WHERE key>? ORDER BY key LIMIT ?) b`,
+				lastKey, batchSize,
+			).Scan(&count, &batchEnd)
+		}
+		if err != nil {
+			return err
+		}
+		if count == 0 || !batchEnd.Valid {
+			break
+		}
+		if first {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE vault_releases SET name_sort = ether_search_lower(name) WHERE key<=? AND name<>'' AND name_sort=''`,
+				batchEnd.String,
+			)
+		} else {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE vault_releases SET name_sort = ether_search_lower(name) WHERE key>? AND key<=? AND name<>'' AND name_sort=''`,
+				lastKey, batchEnd.String,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		first = false
+		lastKey = batchEnd.String
+		if count < batchSize {
+			break
+		}
 	}
-	b.WriteString("CREATE INDEX vault_list_name ON vault_releases((ether_search_lower(name)) COLLATE \"C\", key) WHERE dead=0;\n")
-	return b.String()
+	return nil
 }
 
-func migrateVaultListSQLite(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE vault_releases ADD COLUMN name_sort TEXT NOT NULL DEFAULT ''`); err != nil {
+func migrateVaultListPostgres(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE vault_releases ADD COLUMN name_sort TEXT COLLATE "C" NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	if err := backfillVaultNameSortPostgres(ctx, tx, 5000); err != nil {
+		return err
+	}
+	for _, ddl := range vaultListCommonIndexes {
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX vault_list_name ON vault_releases(name_sort COLLATE "C", key) WHERE dead=0`); err != nil {
+		return err
+	}
+	// Populate planner statistics for the newly backfilled name_sort column
+	// immediately so LIKE and sort plans do not fall back to unanalyzed defaults.
+	if _, err := tx.ExecContext(ctx, `ANALYZE vault_releases`); err != nil {
+		return err
+	}
+	return nil
+}
+
+func backfillVaultNameSortSQLite(ctx context.Context, tx *sql.Tx, batchSize int) error {
 	// Pure 7-bit ASCII rows fold identically in SQLite C lower() and Go strings.ToLower.
 	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = lower(name) WHERE name NOT GLOB '`+store.SQLiteNonASCIIGlob+`'`); err != nil {
 		return err
 	}
 	// Fold non-ASCII rows in Go batches using the exact same helper as the write path.
-	const batchSize = 1000
 	type item struct {
 		key  string
 		name string
@@ -109,6 +164,16 @@ func migrateVaultListSQLite(ctx context.Context, tx *sql.Tx) error {
 		if len(batch) < batchSize {
 			break
 		}
+	}
+	return nil
+}
+
+func migrateVaultListSQLite(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE vault_releases ADD COLUMN name_sort TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := backfillVaultNameSortSQLite(ctx, tx, 1000); err != nil {
+		return err
 	}
 	for _, ddl := range vaultListCommonIndexes {
 		if _, err := tx.ExecContext(ctx, ddl); err != nil {
@@ -170,25 +235,11 @@ CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
 	store.Register("vault", 9, `SELECT 1;`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
-	store.RegisterDialect("vault", 9, store.Postgres, vaultListPostgresDDL())
+	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
 }
 
 func foldNameSort(name string) string {
 	return strings.ToLower(name)
-}
-
-func (v *library) nameFoldExpr() string {
-	if store.DialectOf(v.DB) == store.Postgres {
-		return "ether_search_lower(name)"
-	}
-	return "name_sort"
-}
-
-func (v *library) nameSortExpr() string {
-	if store.DialectOf(v.DB) == store.Postgres {
-		return `ether_search_lower(name) COLLATE "C"`
-	}
-	return "name_sort"
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
@@ -325,7 +376,7 @@ func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit i
 	where := "key>?"
 	a := []any{cursor}
 	if q != "" {
-		where += " AND " + v.nameFoldExpr() + " LIKE ?"
+		where += " AND name_sort LIKE ?"
 		a = append(a, "%"+foldNameSort(q)+"%")
 	}
 	if k != "" {
@@ -425,7 +476,7 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 	where := []string{"dead=0"}
 	var args []any
 	if q.Q != "" {
-		where = append(where, v.nameFoldExpr()+" LIKE ?")
+		where = append(where, "name_sort LIKE ?")
 		args = append(args, "%"+foldNameSort(q.Q)+"%")
 	}
 	if q.Kind != "" {
@@ -476,10 +527,10 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 			args = append(args, cur.Str, cur.Key)
 		}
 	case SortName:
-		selectCols = columns + "," + v.nameFoldExpr()
-		orderExpr = v.nameSortExpr()
+		selectCols = columns + ",name_sort"
+		orderExpr = "name_sort"
 		if cur != nil {
-			where = append(where, "("+orderExpr+", key) "+cmpOp+" (?, ?)")
+			where = append(where, "(name_sort, key) "+cmpOp+" (?, ?)")
 			args = append(args, cur.Str, cur.Key)
 		}
 	}
@@ -552,7 +603,7 @@ func (v *library) buildSourceBucketQuery(src string, afterKey Key, q ListQuery, 
 		args = append(args, afterKey)
 	}
 	if q.Q != "" {
-		where = append(where, v.nameFoldExpr()+" LIKE ?")
+		where = append(where, "name_sort LIKE ?")
 		args = append(args, "%"+foldNameSort(q.Q)+"%")
 	}
 	if q.Kind != "" {

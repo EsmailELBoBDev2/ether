@@ -1094,10 +1094,11 @@ func isDTS(codec string) bool {
 	return false
 }
 
-// A streaming target can list DTS even when the Google TV decoder or HDMI
-// sink cannot play it. Require a file-decoder declaration for these devices.
-func googleTVNeedsDTSConversion(pr *Request, caps frontend.ClientCaps, codec string) bool {
-	if !isDTS(codec) || !plexAndroidTVClient(pr) || caps.OwnerPlayback.SupportsAudio(codec) {
+// Streaming targets describe conversion output. Use file profiles and decoder
+// declarations to check the selected soundtrack before offering the original.
+func googleTVNeedsAudioConversion(pr *Request, caps frontend.ClientCaps, info frontend.MediaInfo, audio *frontend.StreamInfo) bool {
+	video := info.Video()
+	if video == nil || audio == nil || !plexAndroidTVClient(pr) || caps.OwnerPlayback.SupportsAudio(audio.Codec) {
 		return false
 	}
 	googleTV := false
@@ -1113,15 +1114,40 @@ func googleTVNeedsDTSConversion(pr *Request, caps frontend.ClientCaps, codec str
 	if !googleTV {
 		return false
 	}
+	if len(caps.AudioCodecs) > 0 && !caps.SupportsAudio(audio.Codec) {
+		return true
+	}
 	declared := frontend.ClientCaps{AudioCodecs: legacyAudioDecoders(pr.ClientCapabilities)}
 	for _, directive := range ParseProfileExtra(pr.ProfileExtra) {
 		a := directive.Args
-		if directive.Verb == "add-direct-play-profile" && (a["type"] == "" || a["type"] == "videoProfile") &&
-			(a["protocol"] == "" || a["protocol"] == frontend.ProtocolHTTP) {
-			declared.AudioCodecs = addUnique(declared.AudioCodecs, splitList(a["audioCodec"])...)
+		if directive.Verb != "add-direct-play-profile" || (a["type"] != "" && a["type"] != "videoProfile") ||
+			(a["protocol"] != "" && a["protocol"] != frontend.ProtocolHTTP) {
+			continue
 		}
+		// Keep DTS passthrough when any file profile advertises it, as
+		// before. Other declarations apply to this file's container/video.
+		containers := frontend.ClientCaps{Containers: splitList(a["container"])}
+		videoCodecs := frontend.ClientCaps{VideoCodecs: splitList(a["videoCodec"])}
+		if !isDTS(audio.Codec) &&
+			(a["container"] != "" && !profileContains(a["container"], "*") && !containers.SupportsContainer(info.Container) ||
+				a["videoCodec"] != "" && !profileContains(a["videoCodec"], "*") && !videoCodecs.SupportsVideo(video.Codec)) {
+			continue
+		}
+		declared.AudioCodecs = addUnique(declared.AudioCodecs, splitList(a["audioCodec"])...)
 	}
-	return !declared.SupportsAudio(codec)
+	if declared.SupportsAudio(audio.Codec) {
+		return false
+	}
+	if isDTS(audio.Codec) {
+		return true
+	}
+	if slices.Contains(declared.AudioCodecs, "*") {
+		return false
+	}
+	// The old Android TV defaults advertise FLAC without a channel
+	// distinction. The cold Google TV path can omit the file profile,
+	// so 7.1 needs affirmative support before offering the file.
+	return len(declared.AudioCodecs) > 0 || normalizeCodec(audio.Codec) == "flac" && audio.Channels >= 8
 }
 
 // Android TV's modern Generic profile can declare passthrough in its Matroska

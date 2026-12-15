@@ -291,11 +291,11 @@ func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 	if err != nil {
 		return nil, err
 	}
-	cleanup := func() bool { return req.cleanupAdded(ctx, added, job.ID, p.Remove) }
+	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, job.ID, p.Remove) }
 	if !job.ready() {
 		err := job.stateError()
 		if pendingTorrent(err) != "" {
-			if req.CachedOnly && cleanup() {
+			if req.CachedOnly && cleanup(reasonUncachedTrial) {
 				return nil, core.ErrNotCached
 			}
 			p.list.remember(req.InfoHash, job.ID)
@@ -317,7 +317,7 @@ func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 	}
 	chosen, err := req.Choose(files)
 	if err != nil {
-		cleanup()
+		cleanup(reasonFailedTrial)
 		return nil, err
 	}
 	dl, err := p.streamLink(job, chosen.ID, chosen.Size)

@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/nodewire"
@@ -407,6 +408,7 @@ func (a *App) runSpecialist(ctx context.Context) error {
 		return err
 	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
+	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.runNodeControl(ctx) })
 	if a.fetcher != nil {
 		background.start(func() { a.runBudgets(ctx) })

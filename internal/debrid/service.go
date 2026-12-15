@@ -84,6 +84,9 @@ type Options struct {
 	OnChange func()
 	// Events receives non-blocking provider.* domain events when set.
 	Events *events.Bus
+	// InstallID names this installation on the add claims it writes
+	// (LoadInstallID); "" writes claims that name none.
+	InstallID string
 }
 
 // Service holds the configured debrid providers and applies priority,
@@ -112,6 +115,10 @@ type Service struct {
 	// hintsReadHook, when set by a test, runs once the hint ask's account
 	// reads are done.
 	hintsReadHook func()
+	// claims writes the add claims (claims.go); nil without a database.
+	claims *claimWriter
+	// claimsStart is when this run started, for the stale-row sweep.
+	claimsStart time.Time
 
 	cdnEdges knownCDNEdges
 
@@ -369,6 +376,9 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
 	}}
 	s.direct.guard = opts.DirectGuard
+	s.claims = newClaimWriter(opts.DB, opts.Logger)
+	s.claimsStart = opts.Now()
+	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
 	return s
@@ -2601,6 +2611,15 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		torrentID = req.TorrentID
 	}
+	// The claim record of this acquisition's adds (claims.go): it records
+	// only, and never delays or refuses an add.
+	// A private release is a download only when its prepared request is
+	// not cached-only (it carries its trackers).
+	claimDownload := download && !req.CachedOnly
+	if !base.Private {
+		claimDownload = download
+	}
+	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
 	// The owner's Real-Debrid name list stops only the add request itself
@@ -2648,6 +2667,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			acq, err = e.p.Acquire(ctx, req)
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
+		req.claims.settle(acq, err)
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
@@ -2671,6 +2691,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""
 		req.privateChecked = false
+		req.claims.setSite("readd")
 		id, release, cerr := s.reclaimOrFind(ctx, e, hash, torrentID, err)
 		if cerr == nil {
 			defer release()
@@ -3053,13 +3074,18 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID string, remove bool, mayRemove func(context.Context, string) bool) {
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
+		removed, veto := false, ""
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		if mayRemove == nil || mayRemove(rctx, torrentID) {
 			if err := e.p.Remove(rctx, torrentID); err == nil {
+				removed = true
 				s.forgetTorrent(rctx, e.config().ID, hash)
 			}
+		} else {
+			veto = vetoInUse
 		}
 		cancel()
+		s.claimRemoval(e, torrentID, reasonBlockedLink, veto, removed)
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

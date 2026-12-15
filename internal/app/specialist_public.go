@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/clusterplayback"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/plextv"
 )
@@ -34,6 +35,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	defer background.Wait()
 	defer cancel()
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
+	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.runNodeControl(ctx) })
 	background.start(func() { a.refreshHomeNetworks(ctx) })
 	if a.certs != nil {

@@ -200,7 +200,7 @@ export function TitleInspector({
   const pluginActions =
     title && !editing ? (
       <PluginActionMenu
-        key={title.key}
+        key={`plugin-actions/${title.key}`}
         slot="actionMenu.title"
         recordId={title.key}
         onRefresh={() => void state.reload()}

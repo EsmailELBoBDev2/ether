@@ -350,14 +350,13 @@ describe("startup page", () => {
     fireEvent.click(
       (await screen.findAllByRole("button", { name: /Restore the backup from/ }))[0]!,
     );
-    const confirm = await screen.findByRole("dialog", { name: "Restore this backup?" });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Restore and start" }));
     expect(await screen.findByText("40%", {}, LONG)).toBeInTheDocument();
     expect(screen.getByRole("progressbar", { name: "Checking the backup" })).toHaveAttribute(
       "aria-valuenow",
       "40",
     );
     expect(screen.getByText("Checking the backup", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Restore this backup?" })).toBeNull();
   });
 
   it("shows one plain alert with reason and next step when a startup restore fails", async () => {
@@ -384,9 +383,8 @@ describe("startup page", () => {
     fireEvent.click(
       (await screen.findAllByRole("button", { name: /Restore the backup from/ }))[0]!,
     );
-    const confirm = await screen.findByRole("dialog", { name: "Restore this backup?" });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Restore and start" }));
     expect(await screen.findByText("The restore couldn't finish")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Restore this backup?" })).toBeNull();
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByText("The backup file is damaged or incomplete.")).toBeInTheDocument();
     expect(
@@ -429,10 +427,12 @@ describe("startup page", () => {
       within(backups).getAllByRole("button", { name: /Restore the backup from/ })[0]!,
     );
     const confirm = await screen.findByRole("dialog", { name: "Restore this backup?" });
+    expect(calls(fake, "POST", "/startup/recovery/restore/staged/")).toHaveLength(0);
     fireEvent.click(within(confirm).getByRole("button", { name: "Restore and start" }));
-    await waitFor(() =>
-      expect(calls(fake, "POST", "/startup/recovery/restore/snapshot/").length).toBe(1),
-    );
+    await waitFor(() => {
+      expect(calls(fake, "POST", "/startup/recovery/restore/snapshot/")).toHaveLength(1);
+      expect(calls(fake, "POST", "/startup/recovery/restore/staged/")).toHaveLength(1);
+    });
     // Restored and started: the console takes over.
     expect(await screen.findByRole("link", { name: "Ether home" }, LONG)).toBeInTheDocument();
   }, 25_000);

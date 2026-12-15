@@ -583,7 +583,6 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		opts.MaxWidth, opts.MaxHeight = caps.TighterVideoSize(width, presetWidth), caps.TighterVideoSize(height, presetHeight)
 		opts.AllowStreamSizeLimit = true
 		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
-		opts.QualityPinned = true
 		// Request a segmented delivery path. DirectStream here permits video
 		// copy inside HLS, independently of the response's direct-stream flag.
 		opts.DirectPlay, opts.DirectStream, opts.Protocol = false, true, "hls"
@@ -998,18 +997,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						}
 						slot := subSlot{dtoIndex: n, stream: stream, hlsReqIdx: -1, vttReqIdx: -1,
 							delivery: frontend.ResolveSubtitleDelivery(stream, subCaps, target)}
-						switch slot.delivery {
-						case frontend.SubtitleRendition:
+						// Infuse can select a carried text track in the master.
+						// If the rendition is unavailable, use its declared method.
+						infuseRendition := infuseCapped && format == frontend.StreamHLS && !stream.External && frontend.IsTextSubtitle(stream.Codec) &&
+							(slot.delivery == frontend.SubtitleExternal || slot.delivery == frontend.SubtitleEmbedded)
+						if slot.delivery == frontend.SubtitleRendition || infuseRendition {
 							slot.hlsReqIdx = len(reqs)
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "hls"})
-							fallthrough // a rendition may be unavailable for this client
-						case frontend.SubtitleExternal:
-							if infuseCapped && format == frontend.StreamHLS && !stream.External && slot.hlsReqIdx < 0 {
-								// Use the track already advertised in the master when
-								// available. Keep the file fallback for missing renditions.
-								slot.hlsReqIdx = len(reqs)
-								reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "hls"})
-							}
+						}
+						if slot.delivery == frontend.SubtitleRendition || slot.delivery == frontend.SubtitleExternal {
 							slot.vttReqIdx = len(reqs)
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "vtt"})
 						}

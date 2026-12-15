@@ -802,7 +802,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.Item != 0 {
 		if req.Intent.DeclaredCaps {
 			b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, req.Caps)
-		} else if !req.Intent.Estimate && startupRecoverySurface(req.Protocol) && req.Caps.Version != "" {
+		} else if !req.Intent.Estimate && !req.Caps.StaticRead && startupRecoverySurface(req.Protocol) && req.Caps.Version != "" {
 			b.refreshStartupClientVersion(ctx, v.ID, req.Protocol, req.Device.ID, req.Caps.Version)
 		}
 	}

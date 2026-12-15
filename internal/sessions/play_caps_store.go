@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -95,18 +96,22 @@ func startupCapsIdentity(c core.ClientCaps) string {
 	if c.DeviceMaxHeightCaptured {
 		height = c.DeviceMaxHeight
 	}
-	data, _ := json.Marshal(struct {
-		Product, Version, PlatformVersion                                       string
-		Height                                                                  int
-		Video, Audio, Containers, Subtitles, HLS, OutputVideo, OutputAudio, HDR []string
-		DVProfiles                                                              []int
-		HDR10, DolbyVision, ExplicitNoHDR                                       bool
-		Levels                                                                  map[string]int
-		Profiles                                                                *core.ClientCapabilityProfiles
-	}{
-		c.Product, c.Version, c.PlatformVersion, height,
-		c.VideoCodecs, c.AudioCodecs, c.Containers, c.SubtitleCodecs, c.HLSContainers, c.TranscodeVideoCodecs, c.TranscodeAudioCodecs, c.HDRFormats,
-		c.DVProfiles, c.HDR10, c.DolbyVision, c.ExplicitNoHDR, c.VideoLevels, c.Profiles,
+	bitrate := c.MaxBitrateKbps
+	if c.ExplicitMaxBitrate || c.DefaultRemoteBitrate || frontend.InfuseJellyfin(c.Product) {
+		bitrate = 0
+	}
+	data, _ := json.Marshal(core.ClientCaps{
+		Product: c.Product, Version: c.Version, Platform: c.Platform, PlatformVersion: c.PlatformVersion,
+		MaxHeight: height, MaxBitrateKbps: bitrate,
+		VideoCodecs: c.VideoCodecs, AudioCodecs: c.AudioCodecs, SubtitleCodecs: c.SubtitleCodecs,
+		Containers: c.Containers, HLSContainers: c.HLSContainers,
+		TranscodeVideoCodecs: c.TranscodeVideoCodecs, TranscodeAudioCodecs: c.TranscodeAudioCodecs,
+		TranscodeAACMaxChannels: c.TranscodeAACMaxChannels, AudioLimits: c.AudioLimits,
+		VideoProfiles: c.VideoProfiles, VideoLevels: c.VideoLevels, Profiles: c.Profiles,
+		HDR10: c.HDR10, ExplicitNoHDR: c.ExplicitNoHDR, HDRFormats: c.HDRFormats,
+		DolbyVision: c.DolbyVision, DolbyVisionBaseOnly: c.DolbyVisionBaseOnly,
+		DVProfiles: c.DVProfiles, DVProfilesExplicit: c.DVProfilesExplicit, DVProfileVariants: c.DVProfileVariants,
+		OriginalPlayback: c.OriginalPlayback,
 	})
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])

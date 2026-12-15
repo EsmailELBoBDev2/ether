@@ -124,6 +124,7 @@ func (b *Broker) refreshStartupClientVersion(ctx context.Context, viewer int64, 
 // it changed or its stored time is older than playCapsRewrite.
 func (b *Broker) storePlayCaps(ctx context.Context, viewer int64, protocol frontend.Protocol, device string, caps core.ClientCaps) {
 	caps = copyRequest(frontend.PlanRequest{Caps: caps}).Caps
+	identity := startupCapsIdentity(caps)
 	now := b.deps.Now()
 	key := deviceKey{viewer: viewer, protocol: protocol, device: device}
 	b.mu.Lock()
@@ -142,11 +143,11 @@ func (b *Broker) storePlayCaps(ctx context.Context, viewer int64, protocol front
 		delete(b.playCapsByDevice, oldest)
 	}
 	stored := prev.stored
-	write := !had || stored.IsZero() || now.Sub(stored) >= playCapsRewrite || !reflect.DeepEqual(prev.caps, caps)
+	write := !had || stored.IsZero() || now.Sub(stored) >= playCapsRewrite ||
+		prev.failureIdentity != identity || !reflect.DeepEqual(prev.caps, caps)
 	if write {
 		stored = now
 	}
-	identity := startupCapsIdentity(caps)
 	if prev.failureIdentity != identity {
 		prev.failedVideo = nil
 		prev.changed = now

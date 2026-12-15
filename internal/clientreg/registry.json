@@ -339,6 +339,14 @@
       "certification": "builtin"
     },
     {
+      "protocol": "vela",
+      "name": "Vela",
+      "identity": {"product": "Vela", "platform": "desktop"},
+      "devices": ["Browser"],
+      "directPlay": "reported",
+      "certification": "builtin"
+    },
+    {
       "protocol": "webdav",
       "name": "Kodi",
       "devices": ["Kodi", "Home theater PC", "Android TV"],

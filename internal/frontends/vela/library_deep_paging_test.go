@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 // A sorted listing is served by offset, and a cursor past offset 10,000 is
@@ -45,7 +46,7 @@ func checkVelaDeepPaging(t *testing.T, sort string, seekable bool) {
 			for n := range items {
 				items[n] = frontend.Title{Key: core.MovieKey(int64(q.Offset + n + 1)), Title: "Movie"}
 			}
-			return frontend.Page{Items: items, Total: 20_000, TotalExact: true}, nil
+			return frontend.Page{Items: items, Total: 20_000, TotalExact: !seekable}, nil
 		},
 	}
 	seal, err := encryption(make([]byte, 32))
@@ -106,11 +107,18 @@ func checkVelaDeepPaging(t *testing.T, sort string, seekable bool) {
 			if status != 200 || len(page["items"].([]any)) != 10 {
 				t.Fatal(offset, status, page)
 			}
+			for n, raw := range page["items"].([]any) {
+				want := ids.RatingKeyGUID(core.MovieKey(offset + int64(n) + 1))
+				if got := raw.(map[string]any)["id"]; got != want {
+					t.Fatalf("at offset %d, item %d = %v, want %s", offset, n, got, want)
+				}
+			}
 		}
 		boundaryGone = true
 		next := page["nextCursor"].(string)
-		if status, _ = request(list + "&cursor=" + url.QueryEscape(next)); status != 409 {
-			t.Fatalf("missing boundary: status = %d, want 409", status)
+		status, failure := request(list + "&cursor=" + url.QueryEscape(next))
+		if status != 409 || failure["error"].(map[string]any)["code"] != "cursor_expired" {
+			t.Fatalf("missing boundary: got %d %v, want 409 cursor_expired", status, failure)
 		}
 		return
 	}

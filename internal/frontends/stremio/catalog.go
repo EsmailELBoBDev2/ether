@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
@@ -366,86 +365,17 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 	if purpose == frontend.RowRecommendation {
 		req.Purpose = ""
 	}
-	previousSize := make(map[string]int)
-	for {
-		rows, err := frontend.ReadRowSnapshot(r.Context(), i.host.Experience, req)
-		if err != nil {
-			return nil, nil, err
-		}
-		collector := paging.NewDistinctPage[string, catalogCard](q.Offset, q.Limit)
-		var impressions []frontend.NeutralImpression
-		expand := false
-		rank := 0
-		for _, row := range rows {
-			if !catalogRow(purpose, row) {
-				continue
+	return frontend.ReadDistinctHomeRowPage(r.Context(), i.host.Experience, req, collectionMediaType(typ), q, maxCatalogCandidates,
+		func(row frontend.Row) bool { return catalogRow(purpose, row) },
+		func(titles []frontend.Title, preview bool) ([]catalogCard, error) {
+			cards, err := i.catalogCards(r, viewer, titles)
+			for j := range cards {
+				cards[j].preview = preview
 			}
-			items := row.Items[:min(len(row.Items), req.Limit)]
-			size := len(items)
-			if len(row.Entries) > 0 {
-				size = min(len(row.Entries), req.Limit)
-				items = nil
-				for _, entry := range row.Entries[:size] {
-					if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {
-						items = append(items, *entry.Title)
-					}
-				}
-			}
-			impression := frontend.NeutralImpression{RowID: row.ID, Kind: row.Kind,
-				Title: row.Title, Purpose: row.Purpose, Rank: rank, Situation: row.Situation}
-			rank++
-			for start := 0; start < len(items) && !collector.Full(); start += catalogWindow {
-				window := items[start:min(start+catalogWindow, len(items))]
-				if typ == "series" {
-					window, err = frontend.ProjectEpisodeShows(r.Context(), i.host.Experience, viewer, device, window)
-					if err != nil {
-						return nil, nil, err
-					}
-				}
-				var matching []frontend.Title
-				for _, title := range window {
-					if title.Type == collectionMediaType(typ) {
-						matching = append(matching, title)
-					}
-				}
-				cards, err := i.catalogCards(r, viewer, matching)
-				if err != nil {
-					return nil, nil, err
-				}
-				for _, card := range cards {
-					card.preview = row.PreviewOnFocus
-					if collector.Add(card.id, card) {
-						impression.Items = append(impression.Items, card.title.Key)
-					}
-					if collector.Full() {
-						break
-					}
-				}
-			}
-			if len(impression.Items) != 0 {
-				impressions = append(impressions, impression)
-			}
-			if collector.Full() {
-				break
-			}
-			// A full prefix may have more even if the producer omitted More.
-			// Some rows have a producer-side cap and cannot grow when asked.
-			rowKey := row.Key
-			if rowKey == "" {
-				rowKey = row.ID
-			}
-			if previous, tried := previousSize[rowKey]; req.Limit < maxCatalogCandidates &&
-				(row.More || size == req.Limit) && (!tried || size > previous) {
-				previousSize[rowKey] = size
-				expand = true
-				break
-			}
-		}
-		if !expand {
-			return collector.Items, impressions, nil
-		}
-		req.Limit = min(req.Limit*2, maxCatalogCandidates)
-	}
+			return cards, err
+		},
+		func(card catalogCard) (string, frontend.RatingKey) { return card.id, card.title.Key },
+	)
 }
 
 // catalogRow reports whether a Home row feeds the catalogue for purpose.

@@ -750,6 +750,7 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 	body := s.renderPlaylistLocked(t)
 	s.notePlaylistLocked(t, body)
 	if r.Method == http.MethodGet {
+		s.noteAdvertisedSegmentsLocked(t, body)
 		s.noteStartupManifestLocked("hls", started, len(body))
 	}
 	s.mu.Unlock()

@@ -318,13 +318,14 @@ type sessionDelivery struct {
 	// of the request that last moved the encoder. A request that arrived
 	// before that move is one the player abandoned by seeking: it must not
 	// drag the encoder back to its old position.
-	reqSeq   uint64
-	movedBy  uint64
-	initFile string
-	changed  chan struct{}
-	playlist []byte
-	listed   []int      // unknown duration: per-track listed prefix; never shrinks
-	dash     *dashState // DASH sessions only
+	reqSeq         uint64
+	movedBy        uint64
+	initFile       string
+	changed        chan struct{}
+	playlist       []byte
+	advertisedEnds []int      // per-track end of the VOD segment numbers sent to clients
+	listed         []int      // unknown duration: per-track listed prefix; never shrinks
+	dash           *dashState // DASH sessions only
 	// fmp4VideoTrack is the video track id and media timescale from the
 	// published init segment, so an empty in-GOP alias fragment carries a
 	// well-formed traf/tfdt (emptyFMP4) and advances the player's clock.

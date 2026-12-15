@@ -76,6 +76,7 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		body = bytes.Replace(body, []byte("#EXT-X-MEDIA-SEQUENCE:"), []byte("#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:"), 1)
 	}
 	if r.Method == http.MethodGet {
+		s.noteAdvertisedSegmentsLocked(0, body)
 		s.noteStartupManifestLocked("hls", started, len(body))
 	}
 	s.mu.Unlock()
@@ -86,6 +87,16 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 	}
 	_, _ = w.Write(body)
 	return nil
+}
+
+func (s *Session) noteAdvertisedSegmentsLocked(track int, body []byte) {
+	if s.liveInput && !s.measuredArchive {
+		return // a sliding live playlist does not start at segment zero
+	}
+	for len(s.advertisedEnds) <= track {
+		s.advertisedEnds = append(s.advertisedEnds, 0)
+	}
+	s.advertisedEnds[track] = max(s.advertisedEnds[track], bytes.Count(body, []byte("#EXTINF:")))
 }
 
 func (s *Session) span() time.Duration {

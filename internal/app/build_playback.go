@@ -331,6 +331,9 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			var recoverErr error
 			if a.frontends != nil && a.frontends.broker != nil && a.frontends.broker.HasBinding(id) {
 				broker := a.frontends.broker
+				if a.playback != nil {
+					a.playback.NoteEncoderInputFailure(broker.PlayIDFor(id), input, failure)
+				}
 				if errors.Is(failure, transcode.ErrStartupOutput) {
 					broker.NoteEncoderStartupFailure(rctx, id, input)
 				}

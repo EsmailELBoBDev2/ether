@@ -2916,8 +2916,24 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 	if g == nil || m.urlFor(g) != inputURL {
 		return nil // another reader already recovered this input
 	}
-	_, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true})
+	_, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true})
 	return err
+}
+
+// NoteEncoderInputFailure records the cause against the play that owned this
+// input, before recovery can retire it or change the selected release.
+func (m *Manager) NoteEncoderInputFailure(sessionID, inputURL string, failure error) {
+	s := m.lookup(sessionID)
+	if s == nil || failure == nil {
+		return
+	}
+	if g := s.current(); g == nil || m.urlFor(g) != inputURL {
+		return
+	}
+	m.recordTimeline(s, TimelineEvent{
+		Kind: "error", Level: "warn", Failing: true,
+		Message: "Playback interrupted", Detail: OwnerError(failure),
+	})
 }
 
 // failoverOpts controls candidate selection and recovery behavior. Permanent

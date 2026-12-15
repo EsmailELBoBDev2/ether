@@ -4,7 +4,7 @@ import { ConfigSection } from "../../components/ConfigSection";
 import { SettingsRow } from "../../components/SettingsRow";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
-import { api } from "../../lib/api";
+import { api, type MaintenanceTask } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { formatDateTime } from "../../lib/format";
 import { MAINTENANCE_WINDOW } from "./schema";
@@ -28,6 +28,23 @@ export function MaintenanceSchedule() {
 export function DatabaseMaintenanceTask() {
   const status = useAsync(api.maintenanceStatus, []);
   return <MaintenanceTasks status={status} databaseOnly />;
+}
+
+function taskFailure(task: MaintenanceTask) {
+  const provider = task.failureProvider;
+  if (!provider) return task.failure;
+  switch (task.failureCode) {
+    case "key_rejected":
+      return t("{provider} rejected the key. Check the key in Ratings settings.", { provider });
+    case "daily_limit":
+      return t("Daily limit for {provider} reached; continues tomorrow", { provider });
+    case "slow_down":
+      return t("{provider} asked us to slow down. We'll try again later.", { provider });
+    case "unavailable":
+      return t("Couldn't get ratings from {provider}. We'll try again later.", { provider });
+    default:
+      return task.failure;
+  }
 }
 
 function MaintenanceTasks({
@@ -98,7 +115,7 @@ function MaintenanceTasks({
                     ? t("Next run: {time}", { time: formatDateTime(task.nextRun) })
                     : t("Schedule off")}
               </span>
-              {task.failure ? <span className="block text-danger">{task.failure}</span> : null}
+              {task.failure ? <span className="block text-danger">{taskFailure(task)}</span> : null}
             </>
           }
           control={

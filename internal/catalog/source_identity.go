@@ -292,7 +292,7 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 	}
 	key, err := sourceIdentity(ctx, c.db, kind, ref.Source, ref.ID)
 	if err == nil {
-		key, err = c.canonicalSourceKey(ctx, key)
+		key, err = c.ResolveTitleAlias(ctx, key)
 		if err != nil {
 			return 0, err
 		}
@@ -399,9 +399,9 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 	return key, tx.Commit()
 }
 
-// canonicalSourceKey resolves published aliases while retaining the old key
+// ResolveTitleAlias resolves published aliases while retaining the old key
 // in the durable allocation namespace.
-func (c *Catalog) canonicalSourceKey(ctx context.Context, key core.RatingKey) (core.RatingKey, error) {
+func (c *Catalog) ResolveTitleAlias(ctx context.Context, key core.RatingKey) (core.RatingKey, error) {
 	if !key.Allocated() {
 		return key, nil
 	}

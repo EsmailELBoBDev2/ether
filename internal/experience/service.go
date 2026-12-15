@@ -44,6 +44,7 @@ type LibraryPageExclusions struct {
 
 // ServiceDeps contains trusted host dependencies, never provided by a frontend.
 type ServiceDeps struct {
+	ResolveTitleAlias   func(context.Context, core.RatingKey) (core.RatingKey, error)
 	CollectionLayout    CollectionLayoutDesigner
 	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
 	WatchOrderAvailable func(context.Context, core.RatingKey) (bool, bool)
@@ -1302,6 +1303,13 @@ func pluginPlayRead(piv PluginItemView) (canPlay *bool, canRead *bool) {
 	return canPlay, canRead
 }
 
+func (s *Service) resolveTitleAlias(ctx context.Context, key core.RatingKey) (core.RatingKey, error) {
+	if s.d.ResolveTitleAlias == nil {
+		return key, nil
+	}
+	return s.d.ResolveTitleAlias(ctx, key)
+}
+
 // StoredItem reads a title already in the catalogue. Resume, Next Up, and
 // other lists use it so one stale show cannot refresh from a provider.
 func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
@@ -1310,6 +1318,11 @@ func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (fro
 	if err != nil {
 		return frontend.ItemDetail{}, err
 	}
+	key, err := s.resolveTitleAlias(ctx, req.Key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
 		return s.localPersonalStoredDetail(ctx, v, req.Key)
 	}
@@ -1369,6 +1382,14 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	if err != nil {
 		return frontend.ItemDetail{}, err
 	}
+	key, err := s.resolveTitleAlias(ctx, req.Key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	if key != req.Key && core.ColdDetail(ctx, req.Key) {
+		ctx = core.WithColdDetail(ctx, key)
+	}
+	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
 		return s.localPersonalDetail(ctx, v, req.Key)
 	}
@@ -3227,16 +3248,20 @@ func (s *Service) fillWatchlist(ctx context.Context, v *core.User, keys []core.R
 
 var _ frontend.Experience = (*Service)(nil)
 
-func (s *Service) mutate(ctx context.Context, viewer *core.User, key core.RatingKey, fn func(*core.User) error) error {
+func (s *Service) mutate(ctx context.Context, viewer *core.User, key core.RatingKey, fn func(*core.User, core.RatingKey) error) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return err
+	}
+	key, err = s.resolveTitleAlias(ctx, key)
 	if err != nil {
 		return err
 	}
 	if _, err = s.playable(ctx, v, key); err != nil {
 		return err
 	}
-	return fn(v)
+	return fn(v, key)
 }
 func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKey, played bool) error {
 	origin := state.Origin{Surface: s.d.Protocol}
@@ -3245,6 +3270,10 @@ func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKe
 	}
 	ctx = state.WithOrigin(ctx, origin)
 	viewer, err := s.viewer(ctx, v)
+	if err != nil {
+		return err
+	}
+	k, err = s.resolveTitleAlias(ctx, k)
 	if err != nil {
 		return err
 	}
@@ -3400,7 +3429,7 @@ func (s *Service) SetOfflineProgress(ctx context.Context, viewer *core.Viewer, k
 	if !ok {
 		return core.ErrNotAvailable
 	}
-	return s.mutate(ctx, viewer, key, func(u *core.User) error {
+	return s.mutate(ctx, viewer, key, func(u *core.User, key core.RatingKey) error {
 		_, err := writer.ApplyOfflineProgress(ctx, u.ID, key, sample)
 		return err
 	})
@@ -3429,7 +3458,7 @@ func (s *Service) SetReadingProgress(ctx context.Context, v *core.Viewer, k core
 	return rs.SetReadingProgress(ctx, u.ID, k, progress)
 }
 func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.SetNotInterestedSource == nil {
 			return core.ErrNotAvailable
 		}
@@ -3437,7 +3466,7 @@ func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.R
 	})
 }
 func (s *Service) SetFavorite(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.Favorites == nil {
 			return core.ErrNotAvailable
 		}
@@ -3446,7 +3475,7 @@ func (s *Service) SetFavorite(ctx context.Context, v *core.Viewer, k core.Rating
 	})
 }
 func (s *Service) SetWatchlist(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.SetWatchlistSource == nil {
 			return core.ErrNotAvailable
 		}
@@ -3455,11 +3484,11 @@ func (s *Service) SetWatchlist(ctx context.Context, v *core.Viewer, k core.Ratin
 }
 func (s *Service) SetRating(ctx context.Context, v *core.Viewer, k core.RatingKey, rating float64) error {
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, v, k, func(u *core.User) error { return s.d.State.Rate(ctx, u.ID, k, rating) })
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error { return s.d.State.Rate(ctx, u.ID, k, rating) })
 }
 func (s *Service) RemoveFromContinue(ctx context.Context, v *core.Viewer, k core.RatingKey) error {
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, v, k, func(u *core.User) error {
+	return s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
 		if s.d.RemoveContinue != nil {
 			return s.d.RemoveContinue(ctx, u, k)
 		}
@@ -4358,7 +4387,7 @@ func releasedMatches(t core.Title, filters []core.DateFilter) bool {
 func (s *Service) SetLikes(ctx context.Context, viewer *core.Viewer, key core.RatingKey, likes *bool) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, viewer, key, func(v *core.User) error {
+	return s.mutate(ctx, viewer, key, func(v *core.User, key core.RatingKey) error {
 		state, ok := s.d.State.(core.LikesState)
 		if !ok {
 			return errors.New("experience: atomic likes unavailable")

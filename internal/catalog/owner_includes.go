@@ -409,7 +409,7 @@ func (c *Catalog) IncludeTitle(ctx context.Context, key core.RatingKey) (Browsab
 	if key.Kind() != core.KindMovie && key.Kind() != core.KindShow {
 		return BrowsabilityStatus{}, core.ErrNotFound
 	}
-	key, err := c.canonicalSourceKey(ctx, key)
+	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return BrowsabilityStatus{}, err
 	}

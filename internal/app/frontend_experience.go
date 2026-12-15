@@ -376,7 +376,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if err != nil {
 		return nil, err
 	}
-	deps := experience.ServiceDeps{BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) }, LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
+	deps := experience.ServiceDeps{ResolveTitleAlias: a.catalog.ResolveTitleAlias, BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) }, LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
 		if protocol == designerProtocol {
 			return mt, string(mt), !p.AdapterOnly
 		}
@@ -1542,6 +1542,12 @@ func (s *surfaceExperience) Item(ctx context.Context, req frontend.ItemRequest) 
 	detail, err := s.Service.Item(ctx, req)
 	if err != nil {
 		return detail, err
+	}
+	if req.Key.Allocated() && detail.Title.Key != 0 && detail.Title.Key != req.Key {
+		if core.ColdDetail(ctx, req.Key) {
+			ctx = core.WithColdDetail(ctx, detail.Title.Key)
+		}
+		req.Key = detail.Title.Key
 	}
 	if s.Service != nil && (s.Service.IsLocalPersonalKey(req.Key) || s.Service.IsLocalPersonalKey(detail.Title.Key)) {
 		if s.artwork == nil || req.Viewer == nil {

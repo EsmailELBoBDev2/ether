@@ -12,7 +12,7 @@ import (
 
 // CachedTitle returns a mirrored title without contacting TMDB.
 func (c *Catalog) CachedTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	key, err := c.canonicalSourceKey(ctx, key)
+	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return nil, err
 	}

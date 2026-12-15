@@ -1,11 +1,4 @@
-import {
-  DomainPage,
-  PageTabBar,
-  Section,
-  pageGutters,
-  SettingsViewBar,
-  SettingsViewProvider,
-} from "../../components/layout";
+import { DomainPage, PageTabBar, Section, pageGutters } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { SaveBarHost } from "../../components/SaveBar";
 import { ConfigSection } from "../../components/ConfigSection";
@@ -425,14 +418,6 @@ function copyToken(text: string) {
  * start; on a cluster node, the nodes, their health and the join tokens.
  */
 export function ClusterOverview() {
-  return (
-    <SettingsViewProvider>
-      <ClusterOverviewBody />
-    </SettingsViewProvider>
-  );
-}
-
-function ClusterOverviewBody() {
   const status = useAsync((signal) => api.clusterStatus(signal), []);
   const clustered = isClustered(status.data);
   const [params, setParams] = useSearchParams();
@@ -592,21 +577,18 @@ function ClusterOverviewBody() {
         </div>
       }
       tabs={
-        <>
-          <PageTabBar
-            overflow
-            ariaLabel={t("Cluster")}
-            active={tab}
-            onSelect={(key) => setTab(key as typeof tab)}
-            tabs={[
-              { key: "overview", label: t("Overview") },
-              { key: "nodes", label: t("Nodes") },
-              { key: "recovery", label: t("Recovery history") },
-              { key: "tokens", label: t("Join tokens") },
-            ]}
-          />
-          <SettingsViewBar inline />
-        </>
+        <PageTabBar
+          overflow
+          ariaLabel={t("Cluster")}
+          active={tab}
+          onSelect={(key) => setTab(key as typeof tab)}
+          tabs={[
+            { key: "overview", label: t("Overview") },
+            { key: "nodes", label: t("Nodes") },
+            { key: "recovery", label: t("Recovery history") },
+            { key: "tokens", label: t("Join tokens") },
+          ]}
+        />
       }
     >
       <div

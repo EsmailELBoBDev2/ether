@@ -32,14 +32,7 @@ import { SettingsRow } from "../../components/SettingsRow";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { ErrorPanel } from "../../components/feedback";
 import { Field, NumberInput, SecretInput } from "../../components/fields";
-import {
-  PageTabBar,
-  SettingsViewBar,
-  SettingsViewProvider,
-  SubtabNav,
-  pageGutters,
-  useRouteTab,
-} from "../../components/layout";
+import { PageTabBar, SubtabNav, pageGutters, useRouteTab } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
@@ -289,16 +282,7 @@ function ArtworkClearMenu({
   );
 }
 
-/** Cache page: the provider lets Preloading rows report to the essentials bar. */
 export default function Cache() {
-  return (
-    <SettingsViewProvider>
-      <CachePage />
-    </SettingsViewProvider>
-  );
-}
-
-function CachePage() {
   const { boot, health } = useApp();
   const persistent = boot.capabilities?.["cache.persistent"] !== false;
   const policyEditable =
@@ -691,7 +675,6 @@ function CachePage() {
       }
     >
       <div className="workspace-scroll-pane @container flex flex-1 flex-col lg:min-h-0">
-        <SettingsViewBar />
         <main
           aria-label={
             tab === "overview"

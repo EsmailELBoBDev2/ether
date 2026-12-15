@@ -28,7 +28,6 @@ import { api, errorMessage, isAbort } from "../../lib/api";
 import { textOf, useRegistry, type ExtendText } from "../../lib/extend";
 import { humanizeKey, isPlainObject } from "../../lib/format";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
-import { InsideMoreOptionsContext } from "../../lib/settings-view";
 import { REDACTED } from "../../lib/types";
 import { LANGUAGE_TAGS } from "../libraries/browser/CatalogPickers";
 
@@ -1599,11 +1598,7 @@ function MoreFields({
       >
         {t("More options")}
       </button>
-      {open ? (
-        <InsideMoreOptionsContext.Provider value={true}>
-          {children}
-        </InsideMoreOptionsContext.Provider>
-      ) : null}
+      {open ? children : null}
     </div>
   );
 }
@@ -1659,24 +1654,22 @@ export function CollapsibleGroup({
         />
       </button>
       {open ? (
-        <InsideMoreOptionsContext.Provider value={true}>
-          <div className="divide-y divide-border border-t border-border">
-            {group.fields.map((f) => (
-              <SchemaField
-                key={f.key}
-                def={f}
-                formValues={value}
-                value={value[f.key]}
-                path={`${prefix}.${f.key}`}
-                error={errorForPath(errors, `${prefix}.${f.key}`)}
-                errors={errors}
-                loadOptions={loadOptions}
-                searchOptions={searchOptions}
-                onChange={(v) => onChange({ ...value, [f.key]: v })}
-              />
-            ))}
-          </div>
-        </InsideMoreOptionsContext.Provider>
+        <div className="divide-y divide-border border-t border-border">
+          {group.fields.map((f) => (
+            <SchemaField
+              key={f.key}
+              def={f}
+              formValues={value}
+              value={value[f.key]}
+              path={`${prefix}.${f.key}`}
+              error={errorForPath(errors, `${prefix}.${f.key}`)}
+              errors={errors}
+              loadOptions={loadOptions}
+              searchOptions={searchOptions}
+              onChange={(v) => onChange({ ...value, [f.key]: v })}
+            />
+          ))}
+        </div>
       ) : null}
     </section>
   );

@@ -1,6 +1,6 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { PageTabBar, SettingsViewBar, SettingsViewProvider } from "../../components/layout";
+import { PageTabBar } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { localized, t } from "../../i18n";
 import "./metadata.css";
@@ -21,15 +21,7 @@ export function resolveMetadataTab(raw: string | undefined): MetadataTabKey {
   return "posters";
 }
 
-export function MetadataWorkspace(props: ComponentProps<typeof MetadataWorkspaceBody>) {
-  return (
-    <SettingsViewProvider>
-      <MetadataWorkspaceBody {...props} />
-    </SettingsViewProvider>
-  );
-}
-
-function MetadataWorkspaceBody({
+export function MetadataWorkspace({
   aside,
   main,
   actions,
@@ -57,7 +49,6 @@ function MetadataWorkspaceBody({
             onSelect={(next) => navigate(`/metadata/${next}`)}
             tabs={sections}
           />
-          <SettingsViewBar inline />
         </>
       }
       asideLabel={t("Metadata controls")}

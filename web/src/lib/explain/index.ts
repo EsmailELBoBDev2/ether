@@ -21,7 +21,7 @@ export interface Explain {
    */
   what?: string;
   /**
-   * How much of a page shows by default. Absent: "more" when `settingsIndex()`
+   * Classification for command search and field placement. Absent: "more" when `settingsIndex()`
    * lists the key behind a "More options" disclosure, else "essential"
    * (see `tierOf` in `setting-tiers.ts`).
    */

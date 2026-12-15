@@ -39,7 +39,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		f = c.viewerPaging(ctx, f)
 		if cache {
-			filterKeys = append(filterKeys, c.browseCountKey(f))
+			filterKeys = append(filterKeys, c.titleUnionFilterKey(f, now.Unix()))
 		}
 		where, values, err := c.browseWhereTier(f, false, browseAllTiers, cfg, now.Unix())
 		if err != nil {
@@ -59,6 +59,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		plan := newTitleUnionPlan(catalogueRank, pluginRanks)
 		if cache {
 			if stamp, ok := c.titleUnionRevision(ctx, plan); ok {
+				plan.clock = c.titleUnionClock(filters, cfg, now, q.Sort)
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}
 		}

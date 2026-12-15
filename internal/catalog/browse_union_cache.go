@@ -18,7 +18,6 @@ const titleUnionWindowSize = 4096
 
 type titleUnionStamp struct {
 	catalogue uint64
-	minute    int64
 	viewer    int64
 	durable   string
 }
@@ -26,6 +25,7 @@ type titleUnionStamp struct {
 type titleUnionCountKey struct {
 	stamp titleUnionStamp
 	scope string
+	gate  int64
 }
 
 type titleUnionWindowKey struct {
@@ -35,10 +35,11 @@ type titleUnionWindowKey struct {
 	viewed bool
 	user   int64
 	start  int
+	gate   int64
 }
 
 func (c *Catalog) titleUnionRevision(ctx context.Context, plan titleUnionPlan) (titleUnionStamp, bool) {
-	stamp := titleUnionStamp{catalogue: c.writeGen.Load(), minute: c.minuteBucket(), viewer: core.CatalogViewerID(ctx)}
+	stamp := titleUnionStamp{catalogue: c.writeGen.Load(), viewer: core.CatalogViewerID(ctx)}
 	values := []string{
 		"generation",
 		"COALESCE((SELECT committed FROM state_watch_listing WHERE user_id=?),0)",
@@ -97,12 +98,17 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 		return c.readTitleUnionPage(ctx, q, plan)
 	}
 	countKey := titleUnionCountKey{stamp: stamp, scope: scope}
+	if gate, err := c.titleUnionBoundary(ctx, countKey, plan.clock.at, plan.clock.membership, plan.sources); err != nil {
+		return core.Page{}, err
+	} else {
+		countKey.gate = gate
+	}
 	c.cacheMu.Lock()
 	if c.titleUnionCounts == nil {
 		c.titleUnionCounts = lru.New(lru.Options[titleUnionCountKey, int]{MaxEntries: 512})
 		c.titleUnionRanks = lru.New(lru.Options[titleUnionWindowKey, []titleUnionRow]{
 			MaxEntries: 128, MaxCost: 16 << 20,
-			Cost: func(_ titleUnionWindowKey, rows []titleUnionRow) int64 { return 256 + int64(cap(rows))*16 },
+			Cost: func(_ titleUnionWindowKey, rows []titleUnionRow) int64 { return 256 + int64(cap(rows))*96 },
 		})
 	}
 	total, counted := c.titleUnionCounts.Get(countKey)
@@ -124,10 +130,25 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 	start := q.Offset / titleUnionWindowSize * titleUnionWindowSize
 	take := min(q.Limit, total-q.Offset)
 	windowKey := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, viewed: q.SortLastViewed, user: q.SortViewerID, start: start}
+	if len(plan.clock.order.parts) != 0 {
+		gate, err := c.titleUnionBoundary(ctx, titleUnionCountKey{stamp: stamp, scope: scope + ":added"}, plan.clock.at, plan.clock.order, nil)
+		if err != nil {
+			return core.Page{}, err
+		}
+		windowKey.gate = gate
+	}
 	pageKey := fmt.Sprintf("title-union:%+v:%d:%d", windowKey, q.Offset, q.Limit)
 	c.cacheMu.Lock()
 	entry, pageHit := c.browseCache.Get(pageKey)
 	window, windowHit := c.titleUnionRanks.Get(windowKey)
+	var after *titleUnionRow
+	if start > 0 && !windowHit && titleUnionCanSeek(q.Sort) {
+		prev := windowKey
+		prev.start -= titleUnionWindowSize
+		if rows, ok := c.titleUnionRanks.Get(prev); ok && len(rows) >= titleUnionWindowSize {
+			after = &rows[titleUnionWindowSize-1]
+		}
+	}
 	c.cacheMu.Unlock()
 	if pageHit {
 		if entry.page.Total == total && len(entry.page.Items) == take {
@@ -140,7 +161,7 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 		query := q
 		query.Offset, query.Limit = start, min(total-start, max(titleUnionWindowSize, end))
 		var err error
-		window, err = c.rankTitleUnion(ctx, plan, query, total)
+		window, err = c.rankTitleUnion(ctx, plan, query, total, after)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -178,6 +199,10 @@ func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, c
 	if current, ok := c.titleUnionRevision(ctx, plan); !ok || current != countKey.stamp {
 		return
 	}
+	now := c.now().Unix()
+	if (countKey.gate != 0 && now >= countKey.gate) || (windowKey != nil && windowKey.gate != 0 && now >= windowKey.gate) {
+		return
+	}
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 	c.titleUnionCounts.Add(countKey, total)
@@ -187,7 +212,7 @@ func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, c
 		}
 	}
 	if pageKey != "" {
-		c.browseCache.Add(pageKey, cachedBrowse{page: cloneTitleUnionPage(page), gen: countKey.stamp.catalogue, minute: countKey.stamp.minute})
+		c.browseCache.Add(pageKey, cachedBrowse{page: cloneTitleUnionPage(page), gen: countKey.stamp.catalogue})
 	}
 }
 

@@ -4,29 +4,46 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type titleUnionPlan struct {
-	sources     []core.TitleBrowseRank
+	sources     []titleUnionSource
 	hasPlugins  bool
-	overlap     bool
 	collections []int64
+	clock       titleUnionClock
+}
+
+type titleUnionSource struct {
+	core.TitleBrowseRank
+	partsOnly bool
 }
 
 func newTitleUnionPlan(catalogue core.TitleBrowseRank, plugins []core.TitleBrowseRank) titleUnionPlan {
-	p := titleUnionPlan{sources: make([]core.TitleBrowseRank, 0, len(plugins)+1), hasPlugins: len(plugins) > 0}
+	p := titleUnionPlan{sources: make([]titleUnionSource, 0, len(plugins)+1), hasPlugins: len(plugins) > 0}
 	if catalogue.SQL != "" {
-		p.sources = append(p.sources, catalogue)
+		p.sources = append(p.sources, titleUnionSource{TitleBrowseRank: catalogue})
 	}
-	p.sources = append(p.sources, plugins...)
-	owners := make(map[core.LibraryID]bool, len(plugins))
+	plugins = append([]core.TitleBrowseRank(nil), plugins...)
+	sort.SliceStable(plugins, func(i, j int) bool {
+		return plugins[i].CollectionID == 0 && plugins[j].CollectionID != 0
+	})
+	whole := make(map[core.LibraryID]map[string]bool)
 	collections := make(map[int64]bool)
 	for _, rank := range plugins {
-		p.overlap = p.overlap || owners[rank.PluginLibrary]
-		owners[rank.PluginLibrary] = true
+		source := titleUnionSource{TitleBrowseRank: rank}
+		if rank.CollectionID == 0 && rank.WholeItemScope != "" {
+			if whole[rank.PluginLibrary] == nil {
+				whole[rank.PluginLibrary] = make(map[string]bool)
+			}
+			whole[rank.PluginLibrary][rank.WholeItemScope] = true
+		} else if rank.PartsSQL != "" && whole[rank.PluginLibrary][rank.WholeItemScope] {
+			source.partsOnly = true
+		}
+		p.sources = append(p.sources, source)
 		if rank.CollectionID != 0 && !collections[rank.CollectionID] {
 			collections[rank.CollectionID] = true
 			p.collections = append(p.collections, rank.CollectionID)
@@ -35,33 +52,88 @@ func newTitleUnionPlan(catalogue core.TitleBrowseRank, plugins []core.TitleBrows
 	return p
 }
 
+// overlapExclusions assigns each admitted key to one source. Every probe
+// uses the source's sequence or collection key index. Picked parts can
+// have different display names in different collections. Keep the smallest
+// sort value, as in the previous grouped union, with source order as a tie.
+func (p titleUnionPlan) overlapExclusions(index int, q *core.BrowseQuery) (string, []any) {
+	source := p.sources[index]
+	var exclusions []string
+	var args []any
+	for i, other := range p.sources {
+		if i == index || source.PluginLibrary == 0 || source.PluginLibrary != other.PluginLibrary ||
+			(source.partsOnly && other.CollectionID == 0) || (other.partsOnly && source.CollectionID == 0) {
+			continue
+		}
+		if q != nil && (q.Sort == core.SortTitle || q.Sort == core.SortIndex || q.SortLastViewed) &&
+			source.CollectionID > 0 && other.CollectionID > 0 && other.LookupRankSQL != "" {
+			column := "sort_value"
+			if q.SortLastViewed {
+				column = "sort_title"
+			}
+			left, right := "other."+column, "candidate."+column
+			better := left + "<" + right + " OR (" + right + " IS NULL AND " + left + " IS NOT NULL)"
+			if i < index {
+				better += " OR " + left + " IS NOT DISTINCT FROM " + right
+			}
+			exclusions = append(exclusions, "NOT EXISTS (SELECT 1 FROM ("+other.LookupRankSQL+") other WHERE "+better+" LIMIT 1 OFFSET 0)")
+			args = append(args, other.Args...)
+		} else if i < index {
+			lookup := other.LookupSQL
+			if lookup == "" {
+				lookup = "SELECT 1 FROM (" + other.MembershipSQL + ") other WHERE other.rating_key=candidate.rating_key"
+			}
+			exclusions = append(exclusions, "NOT EXISTS ("+lookup+")")
+			args = append(args, other.MembershipArgs...)
+		}
+	}
+	return strings.Join(exclusions, " AND "), args
+}
+
 func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int, error) {
 	parts := make([]string, 0, len(plan.sources))
 	var args []any
-	for _, rank := range plan.sources {
-		if rank.MembershipSQL == "" {
-			parts = append(parts, rank.SQL)
-			args = append(args, rank.Args...)
-		} else {
-			parts = append(parts, rank.MembershipSQL)
-			args = append(args, rank.MembershipArgs...)
+	for i, rank := range plan.sources {
+		exclude, binds := plan.overlapExclusions(i, nil)
+		if !rank.partsOnly && exclude == "" && rank.CountSQL != "" {
+			parts = append(parts, "("+rank.CountSQL+")")
+			values := rank.CountArgs
+			if values == nil {
+				values = rank.MembershipArgs
+			}
+			args = append(args, values...)
+			continue
 		}
+		sql, values := rank.MembershipSQL, rank.MembershipArgs
+		if rank.partsOnly {
+			sql = rank.PartsCountSQL
+		} else if sql == "" {
+			sql, values = rank.SQL, rank.Args
+		}
+		count := "SELECT COUNT(*) FROM (" + sql + ") candidate"
+		if exclude != "" {
+			count += " WHERE " + exclude
+		}
+		parts = append(parts, "("+count+")")
+		args = append(args, values...)
+		args = append(args, binds...)
 	}
-	count := "COUNT(*)"
-	if plan.overlap {
-		count = "COUNT(DISTINCT rating_key)"
+	if len(parts) == 0 {
+		return 0, nil
 	}
 	var total int
-	err := c.db.QueryRowContext(ctx, "SELECT "+count+" FROM ("+strings.Join(parts, " UNION ALL ")+") counted", args...).Scan(&total)
+	err := c.db.QueryRowContext(ctx, "SELECT "+strings.Join(parts, " + "), args...).Scan(&total)
 	return total, err
 }
 
 type titleUnionRow struct {
 	key    core.RatingKey
 	viewed int64
+	value  any
+	title  string
 }
 
-func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q core.BrowseQuery, total int) ([]titleUnionRow, error) {
+func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q core.BrowseQuery, total int, after *titleUnionRow) ([]titleUnionRow, error) {
 	direction, ties := " ASC", ", rating_key ASC"
 	if q.Desc && q.Sort != core.SortEpisodeSequence {
 		direction = " DESC"
@@ -76,42 +148,105 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 	}
 	order := " ORDER BY sort_value" + direction + " NULLS LAST" + ties
 	prefix := q.Offset + min(q.Limit, total-q.Offset)
+	offset := q.Offset
+	var seeks []titleUnionSeek
+	if after != nil {
+		prefix, offset = q.Limit, 0
+		seeks = titleUnionAfter(q, *after)
+	} else {
+		seeks = []titleUnionSeek{{}}
+	}
 	parts := make([]string, 0, len(plan.sources))
 	var args []any
-	for _, rank := range plan.sources {
-		args = append(args, rank.Args...)
-		if !q.DirectTitleUnion && !plan.overlap && len(plan.sources) > 1 {
-			// Disjoint sources can stop once their prefix is long enough
-			// to supply the requested global page.
-			parts = append(parts, "SELECT * FROM ("+rank.SQL+order+" LIMIT ?) source_page")
-			args = append(args, prefix)
-		} else {
-			parts = append(parts, rank.SQL)
+	for i, rank := range plan.sources {
+		candidate := rank.SQL
+		if rank.partsOnly {
+			candidate = rank.PartsSQL
+		}
+		exclude, binds := plan.overlapExclusions(i, &q)
+		if exclude != "" {
+			candidate = "SELECT * FROM (" + candidate + ") candidate WHERE " + exclude
+		}
+		for _, seek := range seeks {
+			source := candidate
+			args = append(args, rank.Args...)
+			args = append(args, binds...)
+			if seek.where != "" {
+				source = "SELECT * FROM (" + source + ") seek_source WHERE " + seek.where
+				args = append(args, seek.args...)
+			}
+			if len(plan.sources) > 1 || len(seeks) > 1 {
+				// The per-source indexes bound the inputs to the final merge.
+				source = "SELECT * FROM (" + source + order + " LIMIT ?) source_page"
+				args = append(args, prefix)
+			}
+			parts = append(parts, source)
 		}
 	}
 	ranks := strings.Join(parts, " UNION ALL ")
 	from := " FROM (" + ranks + ") ranked"
-	if plan.overlap {
-		// A plugin title and its collection entries share the same key.
-		from = " FROM (SELECT rating_key, MIN(sort_value) AS sort_value, MIN(sort_title) AS sort_title FROM (" +
-			ranks + ") candidates GROUP BY rating_key) ranked"
-	}
-	rows, err := c.db.QueryContext(ctx, "SELECT rating_key, "+viewed+from+order+
-		" LIMIT ? OFFSET ?", append(args, q.Limit, q.Offset)...)
+	rows, err := c.db.QueryContext(ctx, "SELECT rating_key, "+viewed+", sort_value, sort_title"+from+order+
+		" LIMIT ? OFFSET ?", append(args, q.Limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]titleUnionRow, 0, min(q.Limit, total-q.Offset))
 	for rows.Next() {
-		var key core.RatingKey
+		var row titleUnionRow
 		var lastViewed sql.NullInt64
-		if err := rows.Scan(&key, &lastViewed); err != nil {
+		if err := rows.Scan(&row.key, &lastViewed, &row.value, &row.title); err != nil {
 			return nil, err
 		}
-		out = append(out, titleUnionRow{key: key, viewed: lastViewed.Int64})
+		row.viewed = lastViewed.Int64
+		if value, ok := row.value.([]byte); ok {
+			row.value = string(value)
+		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+type titleUnionSeek struct {
+	where string
+	args  []any
+}
+
+func titleUnionCanSeek(sort core.SortOrder) bool {
+	switch sort {
+	case core.SortTitle, core.SortAdded, core.SortKey, core.SortIndex, core.SortLastViewed, core.SortPlayed:
+		return true
+	}
+	return false
+}
+
+func titleUnionAfter(q core.BrowseQuery, after titleUnionRow) []titleUnionSeek {
+	tie := "rating_key>?"
+	if q.Sort == core.SortReleased && !q.Desc {
+		tie = "rating_key<?"
+	}
+	args := []any{after.key}
+	if q.SortLastViewed {
+		tie = "(sort_title>? OR (sort_title=? AND " + tie + "))"
+		args = append([]any{after.title, after.title}, args...)
+	}
+	if after.value == nil {
+		return []titleUnionSeek{{"sort_value IS NULL AND " + tie, args}}
+	}
+	direction := ">"
+	if q.Desc && q.Sort != core.SortEpisodeSequence {
+		direction = "<"
+	}
+	seek := []titleUnionSeek{{
+		"sort_value" + direction + "=? AND (sort_value<>? OR " + tie + ")",
+		append([]any{after.value, after.value}, args...),
+	}}
+	// Nulls sort last in both directions. Read them as their own index
+	// range so the preceding non-null cursor can seek directly.
+	if q.Sort != core.SortTitle && q.Sort != core.SortKey && q.Sort != core.SortIndex {
+		seek = append(seek, titleUnionSeek{where: "sort_value IS NULL"})
+	}
+	return seek
 }
 
 func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan) (core.Page, error) {
@@ -123,7 +258,7 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 		if q.Limit <= 0 || q.Offset >= total {
 			return core.Page{Items: []core.Title{}, Total: total, TotalExact: true}, nil
 		}
-		rows, err := c.rankTitleUnion(ctx, plan, q, total)
+		rows, err := c.rankTitleUnion(ctx, plan, q, total, nil)
 		if err != nil {
 			return core.Page{}, err
 		}

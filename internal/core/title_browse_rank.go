@@ -7,11 +7,26 @@ type TitleBrowseRank struct {
 	SQL  string
 	Args []any
 	// Membership omits all sort expressions, so counts can share a cache
-	// across sorts. CacheArgs normalizes clock bounds for minute-keyed reads.
+	// across sorts. CacheArgs expresses moving clock bounds as offsets.
 	MembershipSQL  string
 	MembershipArgs []any
 	CacheArgs      []any
-	CollectionID   int64
+	// LookupSQL is the same scope, restricted by its indexed key. The
+	// outer query supplies candidate.rating_key.
+	LookupSQL     string
+	LookupRankSQL string
+	// WholeItemScope identifies equal source predicates on whole items.
+	// A collection with a matching source scope only contributes parts.
+	WholeItemScope string
+	PartsSQL       string
+	PartsCountSQL  string
+	CountSQL       string
+	CountArgs      []any
+	// BoundarySQL returns the next Unix second that can change the scope
+	// without a write (or NULL when no scheduled transition remains).
+	BoundarySQL  string
+	BoundaryArgs []any
+	CollectionID int64
 	// PluginLibrary is the library that owns the keys, including keys
 	// surfaced in a collection. Distinct owners have disjoint keys.
 	PluginLibrary LibraryID

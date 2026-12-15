@@ -381,6 +381,7 @@ type Catalog struct {
 	browseCache      *lru.Cache[string, cachedBrowse]
 	titleUnionCounts *lru.Cache[titleUnionCountKey, int]
 	titleUnionRanks  *lru.Cache[titleUnionWindowKey, []titleUnionRow]
+	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
 	airedCache       *lru.Cache[airedCacheKey, airedShowSnapshot]
 	browseShuffles   map[string]browseShuffle
 	episodeWalks     *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu

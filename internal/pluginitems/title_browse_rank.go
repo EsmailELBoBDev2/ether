@@ -2,10 +2,14 @@ package pluginitems
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -30,6 +34,7 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		predicate, values := collectionPredicate(q.CollectionID, q.LibraryID)
 		where, args = predicate+" AND "+plan.baseWhere, append(values, plan.baseArgs...)
 		sortTitle = "r.sort_title"
+		key = "r.rating_key"
 	}
 	if resumable {
 		where += " AND EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=" + key + " AND w.view_offset_ns>0)"
@@ -45,29 +50,94 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		parentKey = "CASE WHEN r.part_key>0 THEN " + pluginRatingKeySQL("i.seq") + " ELSE " + parentKey + " END"
 		index = "CASE WHEN r.part_key>0 THEN r.idx ELSE " + index + " END"
 	}
+	baseWhere := plan.baseWhere
+	tallyScope := baseWhere == "i.library_id = ?" ||
+		baseWhere == "i.library_id = ? AND i.level = ?" ||
+		(len(q.Levels) > 0 && baseWhere == "i.library_id = ? AND i.level IN ("+store.Placeholders(len(q.Levels))+")")
+	tallyScope = tallyScope && !resumable && (where == baseWhere || q.CollectionID > 0)
 	cacheArgs := append([]any(nil), args...)
+	var boundarySQL string
+	var boundaryArgs []any
 	for _, policy := range policies {
 		predicate, bind := policy.predicate(store.DialectOf(s.db), key, popularity, duration)
 		if predicate == "0=1" {
 			return core.TitleBrowseRank{}, nil
 		}
+		if policy.Viewer.DigitalOnly && len(policy.LevelTypes[core.TypeMovie]) > 0 {
+			static := policy
+			static.Viewer.DigitalOnly = false
+			staticSQL, staticArgs := static.predicate(store.DialectOf(s.db), key, popularity, duration)
+			boundaryWhere := where + " AND (" + staticSQL + ")"
+			boundaryBind := append(append([]any(nil), args...), staticArgs...)
+			boundarySQL, boundaryArgs = pluginReleaseBoundary(from, boundaryWhere, boundaryBind, policy, boundarySQL, boundaryArgs)
+		}
 		where += " AND (" + predicate + ")"
 		args = append(append([]any(nil), args...), bind...)
 		if policy.Viewer.DigitalOnly {
-			policy.Viewer.Now = policy.Viewer.Now / 60 * 60
-			policy.Viewer.ReleaseCutoff = policy.Viewer.ReleaseCutoff / 60 * 60
+			policy.Viewer.ReleaseCutoff -= policy.Viewer.Now
+			policy.Viewer.Now = 0
 			_, bind = policy.predicate(store.DialectOf(s.db), key, popularity, duration)
 		}
+		passive := policy
+		passive.Viewer = libraryfilter.PluginTitlePolicy{}
+		levelFilter, _ := passive.predicate(store.DialectOf(s.db), key, popularity, duration)
+		tallyScope = tallyScope && predicate == levelFilter
 		cacheArgs = append(cacheArgs, bind...)
 	}
 	membershipArgs := args
 	membershipSQL := "SELECT " + key + " AS rating_key FROM " + from + " WHERE " + where
+	lookup := fmt.Sprintf("i.seq=candidate.rating_key-%d", core.PluginKeyOffset)
+	if q.CollectionID > 0 {
+		lookup = "r.rating_key=candidate.rating_key"
+	}
+	rank := core.TitleBrowseRank{
+		MembershipSQL: membershipSQL, MembershipArgs: membershipArgs, CacheArgs: cacheArgs,
+		LookupSQL:     "SELECT 1 FROM " + from + " WHERE " + where + " AND " + lookup + " LIMIT 1 OFFSET 0",
+		PluginLibrary: q.LibraryID, CollectionID: q.CollectionID,
+		BoundarySQL: boundarySQL, BoundaryArgs: boundaryArgs,
+	}
+	// Scope equality is only used for whole items. Their projected key and
+	// source facts are identical in every pick of that item.
+	if q.TitleFilter == nil {
+		scopeWhere, scopeArgs := where, cacheArgs
+		if q.CollectionID > 0 {
+			predicate, _ := collectionPredicate(q.CollectionID, q.LibraryID)
+			scopeWhere, scopeArgs = strings.TrimPrefix(where, predicate+" AND "), cacheArgs[2:]
+			scopeWhere = strings.NewReplacer(memberKeySQL(true), pluginRatingKeySQL("i.seq"), "r.rating_key", pluginRatingKeySQL("i.seq"), "r.rating_level", "i.rating_level").Replace(scopeWhere)
+		}
+		encoded, err := json.Marshal(scopeArgs)
+		if err == nil {
+			rank.WholeItemScope = scopeWhere + "\n" + string(encoded)
+		}
+	}
+	if tallyScope {
+		tallyTable := "plugin_item_tally"
+		tallyWhere := where
+		if q.CollectionID > 0 {
+			tallyTable = "plugin_collection_tallies"
+			tallyWhere = strings.Replace(tallyWhere, " AND r.live=1", "", 1)
+		}
+		tallyWhere = strings.NewReplacer("r.", "tally.", "i.", "tally.").Replace(tallyWhere)
+		count := "SELECT SUM(n) FROM " + tallyTable + " tally WHERE " + tallyWhere
+		if q.CollectionID > 0 {
+			count = "SELECT COALESCE(SUM(total),0) FROM " + tallyTable + " tally WHERE " + tallyWhere
+			rank.CountSQL = count
+		} else {
+			// Raw imports may predate the tally. Fall back to the exact
+			// scope when no matching tally is available.
+			rank.CountSQL = "SELECT COALESCE((" + count + "), (SELECT COUNT(*) FROM (" + membershipSQL + ") untallied))"
+			rank.CountArgs = append(append([]any(nil), membershipArgs...), membershipArgs...)
+		}
+	}
 	value := key
 	switch sort {
 	case core.SortTitle:
 		value = sortTitle
 	case core.SortAdded:
 		value = "NULLIF(i.added_at,0)"
+		if q.CollectionID > 0 {
+			value = "NULLIF(r.added_at,0)"
+		}
 	case core.SortReleased:
 		value = core.ReleaseDateSQL("i.released")
 	case core.SortYear:
@@ -86,12 +156,39 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		value = "(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=? AND w.rating_key=" + key + " AND w.last_viewed_at>0)"
 		args = append([]any{plan.viewerID}, args...)
 	}
-	return core.TitleBrowseRank{
-		SQL:           "SELECT " + key + " AS rating_key, " + value + " AS sort_value, " + sortTitle + " AS sort_title FROM " + from + " WHERE " + where,
-		Args:          args,
-		MembershipSQL: membershipSQL, MembershipArgs: membershipArgs, CacheArgs: cacheArgs,
-		PluginLibrary: q.LibraryID, CollectionID: q.CollectionID,
-	}, nil
+	selectRank := "SELECT " + key + " AS rating_key, " + value + " AS sort_value, " + sortTitle + " AS sort_title FROM "
+	rank.Args = args
+	rank.SQL = selectRank + titleRankIndexSource(isPG, q.CollectionID > 0, sort, desc, from) + " WHERE " + where
+	rank.LookupRankSQL = selectRank + from + " WHERE " + where + " AND " + lookup
+	if q.CollectionID > 0 {
+		rank.PartsSQL = selectRank + from + " WHERE " + where + " AND r.part_key>0"
+		rank.PartsCountSQL = membershipSQL + " AND r.part_key>0"
+	}
+	return rank, nil
+}
+
+func pluginReleaseBoundary(from, where string, bind []any, policy TitleRankPolicy, query string, args []any) (string, []any) {
+	v := policy.Viewer
+	levels := policy.LevelTypes[core.TypeMovie]
+	scope := " FROM " + from + " WHERE " + where + " AND i.released>0"
+	if !slices.Contains(levels, "") {
+		scope += " AND i.level IN (" + store.Placeholders(len(levels)) + ")"
+		for _, level := range levels {
+			bind = append(bind, level)
+		}
+	}
+	parts := []string{"SELECT MIN(i.released)+? AS boundary" + scope + " AND i.released>=?"}
+	bound := append([]any{v.Now - v.ReleaseCutoff + 1}, bind...)
+	bound = append(bound, v.ReleaseCutoff)
+	if v.AllowUpcoming {
+		parts = append(parts, "SELECT MIN(i.released) AS boundary"+scope+" AND i.released>?")
+		bound = append(append(bound, bind...), v.Now)
+	}
+	if query != "" {
+		parts = append(parts, "SELECT ("+query+") AS boundary")
+		bound = append(bound, args...)
+	}
+	return "SELECT MIN(boundary) FROM (" + strings.Join(parts, " UNION ALL ") + ") transitions", bound
 }
 
 // positiveRankField mirrors the first positive projected popularity or

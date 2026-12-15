@@ -67,9 +67,6 @@ type HLSRequest struct {
 	PMSDASH bool
 	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
-	// AllowStreamSizeLimit lets a MediaBrowser playlist request tighten this
-	// plan's video geometry over the authenticated media delivery path.
-	AllowStreamSizeLimit bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
 	DASHOriginalQuality bool
 
@@ -272,6 +269,9 @@ type SubtitleExtractor interface {
 type DecideOptions struct {
 	// QualityPinned carries a viewer choice independently of device and policy limits.
 	QualityPinned bool `json:",omitempty"`
+	// AllowStreamSizeLimit lets a MediaBrowser playlist request tighten this
+	// plan's video geometry over the authenticated media delivery path.
+	AllowStreamSizeLimit bool `json:",omitempty"`
 	// ScreenMaxHeight limits the output of an already necessary video encode.
 	ScreenMaxHeight int
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct

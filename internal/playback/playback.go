@@ -428,6 +428,7 @@ type flightKey struct {
 	unattended        bool
 	noVideoTranscode  bool
 	clientCopyOnly    bool
+	fullKindProbe     bool
 	copyMaxHeight     int
 	copyMaxKbps       int
 }
@@ -2007,6 +2008,11 @@ func (m *Manager) matchVersionSwitchSource(candidate *session, g *generation, id
 	active := m.lookup(id)
 	if active == nil || candidate.ident.userID != active.ident.userID || candidate.ident.clientID != active.ident.clientID ||
 		candidate.ident.surface != active.ident.surface || candidate.ident.key != active.ident.key {
+		return nil
+	}
+	if currentGen := active.current(); currentGen != nil && currentGen.pluginAudioHeader {
+		// A version switch may request conversion on the same file. Keep
+		// the newly prepared generation and its request-specific probe.
 		return nil
 	}
 	current := active.snapshot(m.now())

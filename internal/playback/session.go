@@ -67,6 +67,7 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
+	pluginAudioHeader    bool // prepared from verified audio headers for original-file delivery
 	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 

@@ -2032,6 +2032,19 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 	}
+	fullKindProbe, _ := ctx.Value(fullKindProbeKey{}).(bool)
+	if info == nil && !fullKindProbe && s.isKind() && s.caps.Protocol == "vela" &&
+		s.offlineOriginal == nil && !s.caps.Download && !knownDisc {
+		if audio, ok := src.(interface{ VerifiedPluginAudio() *core.MediaInfo }); ok {
+			if candidate := audio.VerifiedPluginAudio(); candidate != nil && candidate.Size == src.Size() {
+				candidate.PreferredAudioLanguage = s.profileAudioLanguage
+				if directPluginAudio(ctx, *candidate, res) {
+					info, prober = candidate, "plugin-audio-header"
+					g.pluginAudioHeader = true
+				}
+			}
+		}
+	}
 	if info == nil {
 		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}
@@ -2277,7 +2290,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	} else {
 		mi.KeyframesSource = ""
 	}
-	needIndex := len(points) == 0 && !mi.Estimated && mi.Duration > 0
+	needIndex := !g.pluginAudioHeader && len(points) == 0 && !mi.Estimated && mi.Duration > 0
 	// A historical open observation is never fresh authorization. Validation
 	// belongs to source opening/probing, outside manager/session locks; a path
 	// replacement or unsupported identity leaves all source facts unknown.

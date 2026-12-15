@@ -1602,6 +1602,17 @@ out-of-range index, a digest, size, or duration mismatch), the fallback
 that played is not saved as the item's resolution, so the next play
 resolves again.
 
+A resolve source can include optional `mediaFacts` for an audio file. Use
+`container` and `codec` for the format names (for example `flac` for both),
+`bitrateKbps` for the whole-file average in kilobits per second, `sampleRate`
+in Hz, `bitDepth` in bits, and `channels` for the channel count. Supply the
+file's exact `size` and its `durationSec` alongside these fields. For native
+FLAC range sources, `mime: "audio/flac"` also identifies the container and
+codec. Ether can use the checked FLAC header to start original-file playback
+in Vela. Unsupported formats, incomplete headers, conversion, and optional
+audio facts that disagree with the header use normal probing. The usual
+exact-size, digest, and opt-in duration rejection rules still apply.
+
 To verify a file's running time on open (for example when picking one
 file out of a multi-file pack by name where a trailer or bonus clip
 could share tokens with the episode), set both `durationSec` and
@@ -5340,6 +5351,34 @@ type HTTPBasicAuth struct {
 }
 ``````
 
+## Source: internal/core/kinditem.go#PlayableAudioFacts.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `container` | `string` | may be omitted (see validation for conditions) |  |
+| `codec` | `string` | may be omitted (see validation for conditions) |  |
+| `bitrateKbps` | `int` | may be omitted (see validation for conditions) | Average bitrate for the whole file, in kilobits per second. |
+| `sampleRate` | `int` | may be omitted (see validation for conditions) | Samples per second (Hz). |
+| `bitDepth` | `int` | may be omitted (see validation for conditions) |  |
+| `channels` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/core/kinditem.go#PlayableAudioFacts
+
+``````
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+``````
+
 ## Source: internal/core/kinditem.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -5355,6 +5394,7 @@ type HTTPBasicAuth struct {
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count: kindstream applies a tolerance band instead of failing on exact byte inequality, while exact sizes (false/omitted) remain strict. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
+| `mediaFacts` | `*PlayableAudioFacts` | may be omitted (see validation for conditions) |  |
 | `durationToleranceSec` | `float64` | may be omitted (see validation for conditions) | DurationToleranceSec opts into open-time container duration verification: when both DurationSec and DurationToleranceSec are positive, Ether reads the container duration (reusing the durable release_probes cache when available) and refuses the source as wrong content (core.ErrWrongContent / kindstream.ErrPluginAnswer) when the observed duration differs from DurationSec by more than DurationToleranceSec seconds, so the next candidate is tried. Omitted or zero leaves DurationSec as estimated metadata only. |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `headers` | `map[string]string` | may be omitted (see validation for conditions) |  |
@@ -5400,8 +5440,9 @@ type PlayableSource struct {
 	// Usenet release_files estimate) rather than an exact byte count:
 	// kindstream applies a tolerance band instead of failing on exact byte
 	// inequality, while exact sizes (false/omitted) remain strict.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification:
 	// when both DurationSec and DurationToleranceSec are positive, Ether reads
 	// the container duration (reusing the durable release_probes cache when
@@ -46785,6 +46826,19 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
           "minimum": 0,
           "description": "Expected running time in seconds. Estimated metadata only unless durationToleranceSec is also positive."
         },
+        "mediaFacts": {
+          "type": "object",
+          "description": "Optional audio facts checked against the opened file before use for direct play.",
+          "additionalProperties": false,
+          "properties": {
+            "container": { "type": "string" },
+            "codec": { "type": "string" },
+            "bitrateKbps": { "type": "integer", "minimum": 0, "description": "Average bitrate for the whole file, in kilobits per second." },
+            "sampleRate": { "type": "integer", "minimum": 0, "description": "Samples per second (Hz)." },
+            "bitDepth": { "type": "integer", "minimum": 0 },
+            "channels": { "type": "integer", "minimum": 0 }
+          }
+        },
         "durationToleranceSec": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -65338,6 +65392,34 @@ type HTTPBasicAuth struct {
 }
 ``````
 
+## Source: sdk/go/kinds.go#PlayableAudioFacts.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `container` | `string` | may be omitted (see validation for conditions) |  |
+| `codec` | `string` | may be omitted (see validation for conditions) |  |
+| `bitrateKbps` | `int` | may be omitted (see validation for conditions) | Average bitrate for the whole file, in kilobits per second. |
+| `sampleRate` | `int` | may be omitted (see validation for conditions) | Samples per second (Hz). |
+| `bitDepth` | `int` | may be omitted (see validation for conditions) |  |
+| `channels` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#PlayableAudioFacts
+
+``````
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -65353,6 +65435,7 @@ type HTTPBasicAuth struct {
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
+| `mediaFacts` | `*PlayableAudioFacts` | may be omitted (see validation for conditions) |  |
 | `durationToleranceSec` | `float64` | may be omitted (see validation for conditions) | DurationToleranceSec opts into open-time container duration verification when DurationSec > 0: Ether reads the container duration (reusing the durable release_probes cache) and refuses the source as wrong content when the observed duration differs from DurationSec by more than this tolerance, trying the next candidate and flagging the plugin answer. |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `headers` | `map[string]string` | may be omitted (see validation for conditions) |  |
@@ -65396,8 +65479,9 @@ type PlayableSource struct {
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a
 	// Usenet release_files estimate) rather than an exact byte count.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification
 	// when DurationSec > 0: Ether reads the container duration (reusing the
 	// durable release_probes cache) and refuses the source as wrong content
@@ -81411,6 +81495,17 @@ class HTTPBasicAuth(TypedDict):
     passwordSecret: str
 
 
+class PlayableAudioFacts(TypedDict, total=False):
+    """Optional audio facts Ether checks against the file before direct play."""
+
+    container: str
+    codec: str
+    bitrateKbps: int
+    sampleRate: int
+    bitDepth: int
+    channels: int
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -81431,6 +81526,7 @@ class PlayableSource(TypedDict, total=False):
     size: int
     sizeApproximate: bool
     durationSec: float
+    mediaFacts: PlayableAudioFacts
     durationToleranceSec: float
     url: str
     headers: Dict[str, str]
@@ -89487,6 +89583,18 @@ export interface HTTPBasicAuth {
   passwordSecret: string;
 }
 
+/** Optional audio facts Ether checks against the opened file before using them for direct play. */
+export interface PlayableAudioFacts {
+  container?: string;
+  codec?: string;
+  /** Average bitrate for the whole file, in kilobits per second. */
+  bitrateKbps?: number;
+  /** Samples per second (Hz). */
+  sampleRate?: number;
+  bitDepth?: number;
+  channels?: number;
+}
+
 export interface PlayableSource {
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
@@ -89508,6 +89616,7 @@ export interface PlayableSource {
   /** True when size is an approximate hint (e.g. from Usenet release_files) rather than an exact byte count. */
   sizeApproximate?: boolean;
   durationSec?: number;
+  mediaFacts?: PlayableAudioFacts;
   /**
    * Opts into open-time container duration verification when `durationSec > 0`:
    * Ether reads the container duration (reusing the durable `release_probes`

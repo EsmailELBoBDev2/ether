@@ -1563,6 +1563,18 @@ export interface HTTPBasicAuth {
   passwordSecret: string;
 }
 
+/** Optional audio facts Ether checks against the opened file before using them for direct play. */
+export interface PlayableAudioFacts {
+  container?: string;
+  codec?: string;
+  /** Average bitrate for the whole file, in kilobits per second. */
+  bitrateKbps?: number;
+  /** Samples per second (Hz). */
+  sampleRate?: number;
+  bitDepth?: number;
+  channels?: number;
+}
+
 export interface PlayableSource {
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
@@ -1584,6 +1596,7 @@ export interface PlayableSource {
   /** True when size is an approximate hint (e.g. from Usenet release_files) rather than an exact byte count. */
   sizeApproximate?: boolean;
   durationSec?: number;
+  mediaFacts?: PlayableAudioFacts;
   /**
    * Opts into open-time container duration verification when `durationSec > 0`:
    * Ether reads the container duration (reusing the durable `release_probes`

@@ -216,10 +216,6 @@ func (b *Broker) startupVideoFailuresForVersion(ctx context.Context, key deviceK
 		}
 	}
 	if version != "" && entry.caps.Version != version {
-		// A client can upgrade without sending a full profile on this request.
-		// Preserve the last declaration for warm-up and invalidate its failures.
-		entry.caps.Version = version
-		b.storePlayCaps(ctx, key.viewer, key.protocol, key.device, entry.caps)
 		return nil
 	}
 	now := b.deps.Now()
@@ -302,6 +298,9 @@ func (b *Broker) updateStartupVideoFailures(ctx context.Context, s *brokerSessio
 			entry.failedVideo = make(map[string]startupVideoFailure)
 		}
 		if update(entry.failedVideo) {
+			if entry.at.IsZero() {
+				entry.at = b.deps.Now()
+			}
 			b.playCapsByDevice[key] = entry
 		}
 		return

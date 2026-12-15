@@ -95,3 +95,55 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 		t.Fatalf("retry after serving a direct file recorded a failure without server evidence: %v", got)
 	}
 }
+
+func TestStartupFailureLifetimeAndDeclaration(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		name := "memory"
+		if persistent {
+			name = "database"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now()
+			deps := BrokerDeps{Now: func() time.Time { return now }}
+			if persistent {
+				deps.DB = store.OpenTest(t)
+			}
+			b := &Broker{deps: deps}
+			item := core.MovieKey(7)
+			key := deviceKey{viewer: 7, protocol: "jellyfin", device: "device"}
+			viewer := &core.Viewer{ID: key.viewer}
+			device := core.Device{ID: key.device}
+			caps := core.ClientCaps{Version: "8.5.12", VideoCodecs: []string{"h264", "hevc"}}
+			binding := &brokerSession{public: frontend.Session{Protocol: key.protocol, ViewerID: key.viewer, Device: device}, caps: caps}
+			b.storePlayCaps(ctx, key.viewer, key.protocol, key.device, caps)
+			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
+			ps := &core.PlaySession{Info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}}}}
+			req := frontend.PlanRequest{Viewer: viewer, Protocol: key.protocol, Device: device, Item: item, Caps: caps}
+			req.Intent.Options.QualityPinned = true
+			if b.applyStartupRecovery(ctx, &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}) {
+				t.Fatal("remembered failure overrode explicit playback quality")
+			}
+			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); got[startupAVCEncode] != 1080 {
+				t.Fatalf("missing current failure: %v", got)
+			}
+			now = now.Add(24*time.Hour + time.Second)
+			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); len(got) != 0 {
+				t.Fatalf("expired failure survived: %v", got)
+			}
+			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
+			b.refreshStartupClientVersion(ctx, key.viewer, key.protocol, key.device, "8.5.13")
+			if got := b.startupVideoFailuresForVersion(ctx, key, "", "8.5.13"); len(got) != 0 {
+				t.Fatalf("updated app inherited a failure: %v", got)
+			}
+			caps.Version = "8.5.13"
+			binding.caps = caps
+			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
+			caps.VideoCodecs = []string{"h264"}
+			b.storePlayCaps(ctx, key.viewer, key.protocol, key.device, caps)
+			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); len(got) != 0 {
+				t.Fatalf("changed decoder declaration inherited a failure: %v", got)
+			}
+		})
+	}
+}

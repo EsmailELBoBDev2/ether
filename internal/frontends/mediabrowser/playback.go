@@ -34,6 +34,7 @@ type playbackRequest struct {
 	MaxWidth            int                `json:"MaxWidth"`
 	MaxHeight           int                `json:"MaxHeight"`
 	ExplicitMaxBitrate  bool               `json:"-"`
+	RequestedMaxBitrate int                `json:"-"`
 	IsPlayback          *bool              `json:"IsPlayback"`
 	AutoOpenLiveStream  *bool              `json:"AutoOpenLiveStream"`
 	EnableDirectPlay    *bool              `json:"EnableDirectPlay"`
@@ -141,6 +142,7 @@ func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 	// device maximum. The lower of the two is the limit, as with the query.
 	if limit := int64(raw.MaxStreamingBitrate); limit > 0 && limit <= 1<<31-1 {
 		p.ExplicitMaxBitrate = true
+		p.RequestedMaxBitrate = int(limit)
 		if p.DeviceProfile.MaxStreamingBitrate == 0 || int(limit) < p.DeviceProfile.MaxStreamingBitrate {
 			p.DeviceProfile.MaxStreamingBitrate = int(limit)
 		}
@@ -397,21 +399,29 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		if n > 0 {
 			body.ExplicitMaxBitrate = true
+			body.RequestedMaxBitrate = n
 			if body.DeviceProfile.MaxStreamingBitrate == 0 || n < body.DeviceProfile.MaxStreamingBitrate {
 				body.DeviceProfile.MaxStreamingBitrate = n
 			}
 		}
 	}
 	width, height := caps.VideoSizeLimits(r.URL.Query())
-	width = caps.TighterVideoSize(caps.TighterVideoSize(width, body.MaxWidth), body.DeviceProfile.MaxWidth)
-	height = caps.TighterVideoSize(caps.TighterVideoSize(height, body.MaxHeight), body.DeviceProfile.MaxHeight)
+	width = caps.TighterVideoSize(width, body.MaxWidth)
+	height = caps.TighterVideoSize(height, body.MaxHeight)
 	infusePlayback := !catchUp && infuseVideoClient(i.protocol, dev.Client) &&
 		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	if infusePlayback && body.RequestedMaxBitrate > 0 {
+		// An explicit per-play value names the pick, including Original,
+		// even when the profile still contains the previous preset bitrate.
+		body.DeviceProfile.MaxStreamingBitrate = body.RequestedMaxBitrate
+	}
 	infuseQuality := infusePlayback && body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
 	var presetWidth, presetHeight int
 	if infuseQuality && width == 0 && height == 0 {
 		presetWidth, presetHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
 	}
+	width = caps.TighterVideoSize(width, body.DeviceProfile.MaxWidth)
+	height = caps.TighterVideoSize(height, body.DeviceProfile.MaxHeight)
 	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{
 		Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version},
 		Profile: body.DeviceProfile, UserAgent: r.UserAgent(), RequestedMaxWidth: width, RequestedMaxHeight: height,
@@ -565,13 +575,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	opts.QualityPinned = body.ExplicitMaxBitrate ||
-		(infusePlayback && body.DeviceProfile.MaxStreamingBitrate >= infuseOriginalBitrate)
+	opts.QualityPinned = body.ExplicitMaxBitrate || (infusePlayback && channel == "" && !mbDeclaredNonVideo(playbackItem))
 	if channel == "" && !mbDeclaredNonVideo(playbackItem) {
 		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
 	}
 	if infuseCapped {
-		opts.MaxWidth, opts.MaxHeight = max(width, presetWidth), max(height, presetHeight)
+		opts.MaxWidth, opts.MaxHeight = caps.TighterVideoSize(width, presetWidth), caps.TighterVideoSize(height, presetHeight)
 		opts.AllowStreamSizeLimit = true
 		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
 		opts.QualityPinned = true

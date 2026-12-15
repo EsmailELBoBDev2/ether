@@ -109,6 +109,17 @@ func (b *Broker) rememberPlayCaps(ctx context.Context, viewer *core.Viewer, prot
 	b.storePlayCaps(ctx, viewer.ID, protocol, device.ID, caps)
 }
 
+// A new app version can arrive on a play without a fresh profile declaration.
+func (b *Broker) refreshStartupClientVersion(ctx context.Context, viewer int64, protocol frontend.Protocol, device, version string) {
+	if device == "" || len(device) > 1024 {
+		return
+	}
+	if caps, ok := b.rememberedPlayCaps(ctx, viewer, protocol, device); ok && caps.Version != version {
+		caps.Version = version
+		b.storePlayCaps(ctx, viewer, protocol, device, caps)
+	}
+}
+
 // storePlayCaps remembers a declaration and writes it to the database when
 // it changed or its stored time is older than playCapsRewrite.
 func (b *Broker) storePlayCaps(ctx context.Context, viewer int64, protocol frontend.Protocol, device string, caps core.ClientCaps) {

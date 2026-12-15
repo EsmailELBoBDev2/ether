@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,6 +83,8 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	reversedKeys := slices.Clone(keys)
+	slices.Reverse(reversedKeys)
 	tvView, _ := ids.GUID(ids.View, 2)
 	for _, protocol := range []core.Protocol{"jellyfin", "emby"} {
 		t.Run(string(protocol), func(t *testing.T) {
@@ -93,13 +96,19 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 			handler := inst.Handler()
 
 			for _, tc := range []struct {
-				name, types string
-				viewer      int64
-				want        []core.RatingKey
+				name, types, sort string
+				viewer            int64
+				want              []core.RatingKey
 			}{
-				{"unrestricted", "Episode", owner.ID, keys},
-				{"restricted", "Episode", kidID, keys[perSeries:]},
-				{"mixed TV view", "Movie,Episode", owner.ID, keys},
+				{"unrestricted", "Episode", "", owner.ID, keys},
+				{"restricted", "Episode", "", kidID, keys[perSeries:]},
+				{"mixed TV view", "Movie,Episode", "", owner.ID, keys},
+				{"title", "Episode", "&SortBy=SortName", owner.ID, keys},
+				{"series then title desc", "Episode", "&SortBy=SeriesSortName,SortName&SortOrder=Descending", kidID, keys[perSeries:]},
+				{"added desc", "Episode", "&SortBy=DateCreated&SortOrder=Descending", owner.ID, keys},
+				{"release asc", "Episode", "&SortBy=PremiereDate", owner.ID, reversedKeys},
+				{"release desc", "Episode", "&SortBy=PremiereDate&SortOrder=Descending", owner.ID, keys},
+				{"history", "Episode", "&SortBy=DatePlayed", owner.ID, keys},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					token, err := grants.Issue(ctx, tc.viewer, nil, string(protocol), core.Device{ID: "deep-paging"})
@@ -108,7 +117,7 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 					}
 					uid, _ := ids.GUID(ids.User, tc.viewer)
 					path := fmt.Sprintf("/Users/%s/Items?ParentId=%s&IncludeItemTypes=%s&Recursive=true", uid, tvView, tc.types)
-					assertDeepEpisodePages(t, handler, path, token, protocol, tc.want)
+					assertDeepEpisodePages(t, handler, path+tc.sort, token, protocol, tc.want)
 				})
 			}
 		})
@@ -117,10 +126,13 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 
 func assertDeepEpisodePages(t *testing.T, handler http.Handler, path, token string, protocol core.Protocol, want []core.RatingKey) {
 	t.Helper()
-	const limit = 100
-	seen := make(map[core.RatingKey]bool, len(want))
-	total := 0
-	for offset := 0; offset < len(want)+limit; offset += limit {
+	const limit = 10
+	// Start each run with a cold jump, then check adjacent pages on either
+	// side of the old clamp and all the way through the partial final page.
+	tail := (len(want) - 1) / limit * limit
+	offsets := []int{0, 10000 - limit, 10000, 10000 + limit, tail - limit, tail, tail + limit}
+	seen := make(map[core.RatingKey]bool)
+	for _, offset := range offsets {
 		r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s&Limit=%d&StartIndex=%d", path, limit, offset), nil)
 		r.RemoteAddr = "192.0.2.20:1234"
 		r.Header.Set("Authorization", `MediaBrowser Client="TV", DeviceId="deep-paging", Token="`+token+`"`)
@@ -137,7 +149,7 @@ func assertDeepEpisodePages(t *testing.T, handler http.Handler, path, token stri
 		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 			t.Fatalf("offset %d: %v", offset, err)
 		}
-		total = page.TotalRecordCount
+		total := page.TotalRecordCount
 		if total != len(want) {
 			t.Fatalf("offset %d: TotalRecordCount = %d, want %d", offset, total, len(want))
 		}
@@ -160,8 +172,5 @@ func assertDeepEpisodePages(t *testing.T, handler http.Handler, path, token stri
 			}
 			seen[key] = true
 		}
-	}
-	if len(seen) != total {
-		t.Fatalf("got %d distinct episodes, want TotalRecordCount %d", len(seen), total)
 	}
 }

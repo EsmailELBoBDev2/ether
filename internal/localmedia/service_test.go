@@ -193,6 +193,9 @@ func TestLocalReleasesAndOfflineFallback(t *testing.T) {
 	}
 	// The SearchRequest adapter agrees.
 	sr := svc.ReleasesForSearch(ctx, core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 603}, Title: "The Matrix", Year: 1999})
+	if err := svc.CheckPlaybackRelease(ctx, r); err != nil {
+		t.Fatalf("online release eligibility = %v", err)
+	}
 	if len(sr) != 1 || sr[0].Info.Title != "The Matrix" {
 		t.Fatalf("search releases = %v", sr)
 	}
@@ -204,6 +207,17 @@ func TestLocalReleasesAndOfflineFallback(t *testing.T) {
 	rels, _ = svc.LocalReleases(ctx, id, -1, 0)
 	if len(rels) != 0 || svc.HasLocalFile(ctx, id, -1, 0) {
 		t.Fatalf("offline root still offers files: %v", rels)
+	}
+	if err := svc.CheckPlaybackRelease(ctx, r); !errors.Is(err, core.ErrLocalRootOffline) {
+		t.Fatalf("cached release eligibility after root went offline = %v", err)
+	}
+	search := core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 603}}
+	if !svc.HasOfflineFileForSearch(ctx, search) {
+		t.Fatal("matched offline file unavailable as a failure reason")
+	}
+	restricted := core.WithCatalogViewer(ctx, &core.User{ID: 2, AllowedLibraries: []core.LibraryID{1}})
+	if svc.HasOfflineFileForSearch(restricted, search) {
+		t.Fatal("offline reason exposed a file outside the viewer's libraries")
 	}
 }
 

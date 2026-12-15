@@ -125,6 +125,9 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 	fallback := func() (core.MediaSource, error) {
 		observationData = res.NZB
 		src, err := backend.Open(ctx, res.Release.ID, res.NZB)
+		if errors.Is(err, localmedia.ErrRootOffline) {
+			return src, core.ErrLocalRootOffline
+		}
 		if err != nil {
 			return src, err
 		}

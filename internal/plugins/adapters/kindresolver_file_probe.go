@@ -55,8 +55,11 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 }
 
 func (r *KindResolver) probeKindFileVersion(ctx context.Context, pluginID string, item core.KindItem, src core.PlayableSource, path string) *core.MediaInfo {
-	ctx, cancel := context.WithTimeout(ctx, detailFileBudget)
-	defer cancel()
+	if core.LocalResponse(ctx) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, detailFileBudget)
+		defer cancel()
+	}
 	f, err := (&StreamSources{mgr: r.mgr}).openGrantedLocalFile(ctx, pluginID, path)
 	if err != nil {
 		return nil
@@ -154,12 +157,20 @@ func (r *KindResolver) StoredFileMedia(ctx context.Context, viewer *core.Viewer,
 		}
 	}
 	candidates, _, _ := r.items.GetPartCandidatesForMetadata(ctx, item.Ref, part)
+	var only *core.PlayableSource
 	for _, src := range candidates {
-		if src.ExpiresAt == 0 || r.now().Unix() < src.ExpiresAt {
-			if info := r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, src); info != nil {
-				return info
-			}
+		if src.ExpiresAt > 0 && r.now().Unix() >= src.ExpiresAt {
+			continue
 		}
+		// Without a saved winner, an item-level estimate can safely describe
+		// only an unambiguous source. Version rows verify each file separately.
+		if only != nil {
+			return nil
+		}
+		only = &src
+	}
+	if only != nil {
+		return r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, *only)
 	}
 	return nil
 }

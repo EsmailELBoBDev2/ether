@@ -3555,7 +3555,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
     key: "weekend",
     name: "Weekend movies",
     source: "catalogue",
-    sources: ["stremio:cinemeta:popular", "stremio:cinemeta:classics"],
+    sources: [
+      "stremio:cinemeta:popular",
+      "stremio:cinemeta:classics",
+      'list:movie:{"kind":"mdblist","url":"https://mdblist.com/lists/demo/weekend-movies"}',
+    ],
     rules: [],
     sort: 4,
     hidden: true,
@@ -3567,7 +3571,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     key: "weekend-collection",
     name: "Weekend collection",
     source: "collection",
-    sources: ["tmdb-movies"],
+    sources: ["collection:31"],
     collectionId: 31,
     mediaType: "movie",
     sort: 5,
@@ -4800,6 +4804,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     hydrateLib(lib);
     if (!seg[2]) {
       if (method === "PATCH") {
+        const previousSources = (lib.sources as string[] | undefined) ?? [];
         if (b.presentApps && typeof b.presentApps === "object") {
           const resolved = mockResolvePresentations(lib);
           const { adapters, ...patch } = b.presentApps as Record<string, boolean | undefined> & {
@@ -4853,6 +4858,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
           Object.assign(lib, b);
         }
         if (b.cardShape === "") delete lib.cardShape;
+        if (lib.source === "collection" && typeof b.collectionId === "number") {
+          lib.sources = [`collection:${b.collectionId}`];
+        } else if (Array.isArray(b.sources)) {
+          // Folder declarations come from the root routes.
+          lib.sources = [
+            ...b.sources.filter((id: string) => !id.startsWith("folder:")),
+            ...previousSources.filter((id) => id.startsWith("folder:")),
+          ];
+        }
+        delete lib.folderPaths;
         if (Array.isArray(b.folderPaths)) {
           for (const path of b.folderPaths)
             localFolders.handle("POST", ["local-folders", "roots"], url, {

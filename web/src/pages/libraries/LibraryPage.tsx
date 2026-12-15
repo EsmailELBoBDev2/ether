@@ -23,6 +23,7 @@ import { CatalogToolbarTooltip } from "./browser/CatalogToolbarTooltip";
 import { collectionSpecFromBrowse, hasActiveBrowseFilter } from "./browser/collectionFromBrowse";
 import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
+import { canEditLibrarySources, LibrarySourcesTab } from "./LibrarySourcesTab";
 import { LibrarySettings } from "./LibrarySettings";
 import { LibraryTabsSection } from "./LibraryTabsSection";
 import { LocalHomeVideosTab } from "./LocalFoldersLibrary";
@@ -167,7 +168,7 @@ function LibraryRulesTab({
   );
 }
 
-/** One library: Browse · Home videos (when folder sources) · Rules · Tabs · Settings. */
+/** One library: Browse · Home videos (when folder sources) · Sources · Rules · Tabs · Settings. */
 export function LibraryPage() {
   return (
     <SettingsViewProvider>
@@ -228,16 +229,19 @@ function LibraryPageBody() {
   );
   const viewingFolderStatus = localLibraryId !== undefined && rawTab === "settings";
   useInterval(localRoots.reloadIfIdle, viewingFolderStatus ? 1500 : null);
+  const hasSourcesTab = !!lib && canEditLibrarySources(lib);
   const activeTabLabel =
     rawTab === "home-videos" && !homeVideos && hasFolderSources
       ? t("Home videos")
-      : rawTab === "rules"
-        ? t("Rules")
-        : rawTab === "tabs" && !lib?.presentations.adapterOnly
-          ? t("Tabs")
-          : rawTab === "settings"
-            ? t("Settings")
-            : null;
+      : rawTab === "sources" && hasSourcesTab
+        ? t("Sources")
+        : rawTab === "rules"
+          ? t("Rules")
+          : rawTab === "tabs" && !lib?.presentations.adapterOnly
+            ? t("Tabs")
+            : rawTab === "settings"
+              ? t("Settings")
+              : null;
   usePageTitle(lib ? [t("Libraries"), lib.name, activeTabLabel] : null);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const pluginRunning = Boolean(lib?.source === "plugin" && lib.sync?.running);
@@ -313,6 +317,7 @@ function LibraryPageBody() {
   const tabs = [
     { key: "browse", label: t("Browse") },
     ...(!homeVideos && hasFolderSources ? [{ key: "home-videos", label: t("Home videos") }] : []),
+    ...(hasSourcesTab ? [{ key: "sources", label: t("Sources") }] : []),
     { key: "rules", label: t("Rules") },
     ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
     { key: "settings", label: t("Settings") },
@@ -471,6 +476,16 @@ function LibraryPageBody() {
                   }}
                 />
               )
+            ) : tab === "sources" ? (
+              <LibrarySourcesTab
+                key={lib.id}
+                library={lib}
+                onSaved={async (saved) => {
+                  if (saved) library.setData(saved);
+                  await Promise.all([library.reload(), localRoots.reload()]);
+                  void refreshDashboard();
+                }}
+              />
             ) : tab === "rules" ? (
               <LibraryRulesTab
                 library={lib}

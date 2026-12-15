@@ -1,13 +1,13 @@
 import { isRuleComplete, isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import { sourceName, sourceLabel } from "./CatalogueSources";
 import { Button, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, Layers, ListFilter, LibraryBig } from "lucide-react";
+import { ArrowLeft, ListFilter, LibraryBig } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Segmented } from "../../components/fields";
-import { getLocale, t, tn } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import {
@@ -29,7 +29,7 @@ import {
 import { localFoldersApi, type LocalPreviewCounts } from "./localFoldersApi";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
-import { LibrarySourceRow } from "./LibrarySourceRow";
+import { LibraryCollectionSourceRow } from "./LibraryCollectionSourceRow";
 import { LibrarySourceChoices } from "./LibrarySourceChoices";
 
 function inferFolderMediaType(
@@ -717,11 +717,9 @@ export function CollectionLibraryEditor({
             <span>{t("Collection")}</span>
             <div className="flex flex-col gap-1">
               {collections.map((c) => (
-                <LibrarySourceRow
+                <LibraryCollectionSourceRow
                   key={c.id}
-                  icon={<Layers size={18} />}
-                  title={c.name}
-                  description={tn(c.itemCount, "{count} title", "{count} titles")}
+                  collection={c}
                   current={c.id === collectionId}
                   onClick={() => chooseCollection(c)}
                 />

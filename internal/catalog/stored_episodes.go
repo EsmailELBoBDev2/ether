@@ -720,7 +720,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			})
 		}
 	}
-	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Sort == core.SortKey
+	// Legacy episode IndexNumber falls back to stored key order.
+	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	scope := core.BrowseScope(ctx)
 	scopedWalk := scope != "" && keyOrder && !uncacheable

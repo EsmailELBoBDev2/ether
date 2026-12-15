@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -15,6 +16,8 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 		return nil
 	}
 	switch q.Sort {
+	case core.SortEpisodeSequence:
+		return []core.SortSpec{{}, {}}
 	case core.SortTitle, core.SortAdded, core.SortReleased, core.SortUpdated, core.SortRating, core.SortDuration, core.SortPopularity:
 		return []core.SortSpec{{Sort: q.Sort, Desc: q.Desc}}
 	}
@@ -23,12 +26,20 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 
 func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs []core.SortSpec, after core.RatingKey, limit int) ([]core.Title, error) {
 	column := browseSortColumn("e", core.TypeEpisode, specs[0].Sort)
+	columns := []string{column}
+	if q.Sort == core.SortEpisodeSequence {
+		columns = []string{"e.season", "e.episode"}
+	}
 	where, args, err := c.storedEpisodesProbeWhere(q.Filter)
 	if err != nil {
 		return nil, err
 	}
-	var value any
-	err = c.db.QueryRowContext(ctx, "SELECT "+column+" FROM catalog_titles e WHERE e.key=? AND "+where, append([]any{after}, args...)...).Scan(&value)
+	values := make([]any, len(columns))
+	dest := make([]any, len(values))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	err = c.db.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ", ")+" FROM catalog_titles e WHERE e.key=? AND "+where, append([]any{after}, args...)...).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrSeekUnavailable
 	}
@@ -42,7 +53,11 @@ func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs
 	}
 	index := "catalog_episode_seek_" + strings.TrimPrefix(column, "e.") + suffix
 	keyDir := " ASC"
+	order := column + direction
 	switch q.Sort {
+	case core.SortEpisodeSequence:
+		index = "catalog_episode_seek_sequence"
+		order = "e.season ASC, e.episode ASC"
 	case core.SortTitle, core.SortAdded:
 		index = "" // Reuse the existing title and date indexes.
 	case core.SortReleased:
@@ -54,18 +69,18 @@ func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs
 
 	var ranges []consoleSeekRange
 	if q.Sort == core.SortReleased {
-		for _, span := range releaseRanges([]string{column}, specs, []any{value}, "e.key", after) {
+		for _, span := range releaseRanges(columns, specs, values, "e.key", after) {
 			ranges = append(ranges, span.consoleSeekRange)
 		}
 	} else {
-		spans := browseSeekRanges([]string{column}, specs, []any{value}, "e.key", false, after)
-		ranges = []consoleSeekRange{spans[1], spans[0]}
+		ranges = browseSeekRanges(columns, specs, values, "e.key", false, after)
+		slices.Reverse(ranges)
 	}
 	hint := c.indexedBy(index)
 	if index == "" {
 		hint = c.episodeOrderIndex(q)
 	}
-	return c.readEpisodeSeekRanges(ctx, "catalog_titles e"+hint, where, args, column+direction+", e.key"+keyDir, ranges, limit, false)
+	return c.readEpisodeSeekRanges(ctx, "catalog_titles e"+hint, where, args, order+", e.key"+keyDir, ranges, limit, false)
 }
 
 // Read each disjoint range in index order and hydrate only the returned page.
@@ -138,6 +153,7 @@ func (c *Catalog) readEpisodeSeekRanges(ctx context.Context, from, where string,
 
 func init() {
 	store.Register("catalog_episode_seek", 1, `
+CREATE INDEX catalog_episode_seek_sequence ON catalog_titles(season, episode, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_popularity_asc ON catalog_titles(popularity, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_popularity_desc ON catalog_titles(popularity DESC, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_rating_asc ON catalog_titles(rating, key) WHERE type='episode' AND adult=0;

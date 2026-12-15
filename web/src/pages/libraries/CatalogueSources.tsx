@@ -37,7 +37,7 @@ export function SourceIcon({ source, size = 18 }: { source: CatalogueSource; siz
           ? ListVideo
           : source.group === "plugin"
             ? Plug
-            : source.mediaTypes[0] === "show"
+            : source.group === "iptv" || source.mediaTypes[0] === "show"
               ? Tv
               : Film;
   return (
@@ -91,6 +91,7 @@ export function sourceLabel(source: CatalogueSource) {
   return source.group === "builtin" ||
     source.group === "folder" ||
     source.group === "arr" ||
+    source.group === "iptv" ||
     source.selectable ||
     !source.owner
     ? name
@@ -185,4 +186,63 @@ export function tvdbSourceError(message?: string) {
   if (message === "Enter a TheTVDB API key.") return t("Enter a TheTVDB API key.");
   if (message === "TheTVDB rejected the API key.") return t("TheTVDB rejected the API key.");
   return t("Could not load TheTVDB.");
+}
+
+export function iptvSourceCounts(
+  source: Pick<CatalogueSource, "itemCount" | "listed" | "unmatched" | "kindCounts">,
+  mediaType?: string,
+): { matched: number; unmatched: number; listed: number } | null {
+  if (source.kindCounts) {
+    if (mediaType && source.kindCounts[mediaType]) {
+      return source.kindCounts[mediaType];
+    }
+    const entries = Object.values(source.kindCounts);
+    if (entries.length > 0) {
+      return entries.reduce(
+        (acc, entry) => ({
+          matched: acc.matched + entry.matched,
+          unmatched: acc.unmatched + entry.unmatched,
+          listed: acc.listed + entry.listed,
+        }),
+        { matched: 0, unmatched: 0, listed: 0 },
+      );
+    }
+  }
+  if (source.itemCount !== undefined || source.listed || source.unmatched) {
+    return {
+      matched: source.itemCount ?? 0,
+      unmatched: source.unmatched ?? 0,
+      listed: source.listed ?? 0,
+    };
+  }
+  return null;
+}
+
+export function iptvStatusLabel(
+  source: Pick<CatalogueSource, "itemCount" | "listed" | "unmatched" | "kindCounts">,
+  mediaType?: string,
+): string {
+  const counts = iptvSourceCounts(source, mediaType);
+  if (!counts) return t("Waiting to index");
+  const matched = tn(counts.matched, "{count} title", "{count} titles");
+  if (counts.unmatched > 0) {
+    const unmatched = tn(counts.unmatched, "{count} unmatched title", "{count} unmatched titles");
+    return `${matched} · ${unmatched}`;
+  }
+  return matched;
+}
+
+export function iptvSourceError(message?: string): string {
+  switch (message) {
+    case "This IPTV provider no longer exists":
+      return t("This IPTV provider no longer exists");
+    case "This IPTV provider is turned off":
+      return t("This IPTV provider is turned off");
+    case "Turn on Use for movies & shows for this IPTV provider":
+      return t("Turn on Use for movies & shows for this IPTV provider");
+    case "Provider unavailable; retry scheduled":
+      return t("Provider unavailable; retry scheduled");
+    default:
+      return message ?? "";
+  }
 }

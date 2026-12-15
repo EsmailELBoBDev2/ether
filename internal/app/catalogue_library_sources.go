@@ -63,7 +63,7 @@ func libraryCatalogueSources(libs []core.Library, picker bool) []catalogueSource
 }
 
 func scheduledCatalogueSource(id string) bool {
-	return core.IsArrCatalogueSource(id) || strings.HasPrefix(id, core.ListCatalogueSourcePrefix)
+	return core.IsArrCatalogueSource(id) || core.IsIPTVCatalogueSource(id) || strings.HasPrefix(id, core.ListCatalogueSourcePrefix)
 }
 
 // Mark the source due. Membership stays readable while the scheduler works.
@@ -142,6 +142,11 @@ func (a *App) refreshDueCatalogueSources(ctx context.Context) {
 	}
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		consider(core.ArrCatalogueSourcePrefix+row.ID, row.Mode != "full" && row.ArrPath == "")
+	}
+	if vodSources, err := a.iptvVODSources(ctx, false); err == nil {
+		for _, src := range vodSources {
+			consider(core.IPTVCatalogueSource(src.ID), false)
+		}
 	}
 	for _, lib := range libs {
 		for _, id := range lib.Sources {

@@ -1,5 +1,5 @@
 import { Button, Checkbox, Popover, SettingsSection, toast } from "@braedonsaunders/appkit-ui";
-import { Ellipsis, ExternalLink, Folder, RefreshCw, Trash2 } from "lucide-react";
+import { Ellipsis, ExternalLink, Folder, RefreshCw, Trash2, Tv } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
@@ -10,6 +10,7 @@ import type { Source } from "../../lib/contract";
 import { formatNumber } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
+import { useStreamEvent } from "../../lib/stream";
 import { MenuItem } from "../plugins/MenuItem";
 import { librariesApi, type CatalogueSource, type Library } from "./api";
 import {
@@ -17,6 +18,8 @@ import {
   SourceIcon,
   catalogueCapNote,
   catalogueCountLabel,
+  iptvSourceError,
+  iptvStatusLabel,
   sourceLabel,
   sourceName,
   sourceOwner,
@@ -70,6 +73,9 @@ export function TitlesComeFrom({
     (signal) => librariesApi.catalogueSources(signal, { librarySources: pluginCatalogue }),
     [JSON.stringify(sources), pluginCatalogue],
   );
+  useStreamEvent("livetv.changed", () => {
+    void registry.reload();
+  });
   const [browsing, setBrowsing] = useState(false);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [pending, setPending] = useState<string[]>([]);
@@ -96,10 +102,11 @@ export function TitlesComeFrom({
   );
   const listPending = attached.some((source) => source.parameters && source.health === "unknown");
   useInterval(() => void registry.reload(), arrRunning || listPending ? 3000 : arr ? 15000 : null);
-  const sync = async () => {
+  const sync = async (sourceId?: string) => {
     setSyncing(true);
     try {
-      await librariesApi.sync(library.id);
+      if (sourceId) await librariesApi.syncCatalogueSource(sourceId);
+      else await librariesApi.sync(library.id);
       await registry.reload();
       toast.success(t("Sync started in the background."));
     } catch (e) {
@@ -172,23 +179,29 @@ export function TitlesComeFrom({
             .map((id) => {
               const source = attached.find((item) => item.id === id);
               const isArr = source?.group === "arr";
+              const isIPTV = source?.group === "iptv";
               const running = source?.health === "loading";
               const status =
                 source &&
                 (isArr
                   ? arrStatus(source)
-                  : [
-                      running ? t("Syncing…") : null,
-                      source.itemCount !== undefined || source.listed
-                        ? catalogueCountLabel(source)
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || sourceOwner(source));
+                  : isIPTV
+                    ? iptvStatusLabel(source, library.mediaType)
+                    : [
+                        running ? t("Syncing…") : null,
+                        source.itemCount !== undefined || source.listed
+                          ? catalogueCountLabel(source)
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || sourceOwner(source));
               const cap = source && catalogueCapNote(source);
               const pluginHref = source?.pluginId
                 ? `/plugins/installed?plugin=${encodeURIComponent(source.pluginId)}&tab=setup`
                 : undefined;
+              const iptvHref = source?.integrationId
+                ? `/sources/iptv?source=${encodeURIComponent(source.integrationId)}`
+                : "/sources/iptv";
               const manageHref =
                 isArr && source.integrationId
                   ? `/services/overview?arr=${encodeURIComponent(source.integrationId)}`
@@ -203,6 +216,7 @@ export function TitlesComeFrom({
                 pluginHref && source
                   ? t("Manage {app}", { app: source.owner })
                   : t("Manage in Integrations");
+              const canRemoveIPTV = canHaveFolders && ids.length + folders.length > 1;
               return (
                 <li key={id} className="flex items-center justify-between gap-3 px-5 py-3">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -219,9 +233,11 @@ export function TitlesComeFrom({
                         <p className="text-sm text-danger">
                           {id === "tvdb"
                             ? tvdbSourceError(source.lastError)
-                            : isArr
-                              ? `${t("Sync failed")} — ${source.lastError === "Could not save changes" ? t("Could not save changes") : source.lastError}`
-                              : source.lastError}
+                            : isIPTV
+                              ? iptvSourceError(source.lastError)
+                              : isArr
+                                ? `${t("Sync failed")} — ${source.lastError === "Could not save changes" ? t("Could not save changes") : source.lastError}`
+                                : source.lastError}
                         </p>
                       ) : source ? (
                         <p
@@ -253,25 +269,61 @@ export function TitlesComeFrom({
                     }
                   >
                     <div role="menu" aria-label={rowLabel}>
-                      {isArr || source?.parameters ? (
-                        <MenuItem
-                          icon={<RefreshCw size={14} />}
-                          label={syncing || running ? t("Syncing…") : t("Sync now")}
-                          disabled={syncing || running}
-                          onClick={() => {
-                            setMenuKey(null);
-                            void sync();
-                          }}
-                        />
-                      ) : null}
-                      <MenuItem
-                        icon={<ExternalLink size={14} />}
-                        label={manageLabel}
-                        onClick={() => {
-                          setMenuKey(null);
-                          navigate(manageHref);
-                        }}
-                      />
+                      {isIPTV ? (
+                        <>
+                          <MenuItem
+                            icon={<RefreshCw size={14} />}
+                            label={syncing || running ? t("Syncing…") : t("Sync now")}
+                            disabled={syncing || running || !source.enabled}
+                            onClick={() => {
+                              setMenuKey(null);
+                              void sync(id);
+                            }}
+                          />
+                          <MenuItem
+                            icon={<Tv size={14} />}
+                            label={t("Manage in IPTV")}
+                            onClick={() => {
+                              setMenuKey(null);
+                              navigate(iptvHref);
+                            }}
+                          />
+                          {canHaveFolders ? (
+                            <MenuItem
+                              icon={<Trash2 size={14} />}
+                              label={t("Remove")}
+                              danger
+                              disabled={!canRemoveIPTV}
+                              onClick={() => {
+                                setMenuKey(null);
+                                onChange(ids.filter((value) => value !== id));
+                              }}
+                            />
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          {isArr || source?.parameters ? (
+                            <MenuItem
+                              icon={<RefreshCw size={14} />}
+                              label={syncing || running ? t("Syncing…") : t("Sync now")}
+                              disabled={syncing || running}
+                              onClick={() => {
+                                setMenuKey(null);
+                                void sync();
+                              }}
+                            />
+                          ) : null}
+                          <MenuItem
+                            icon={<ExternalLink size={14} />}
+                            label={manageLabel}
+                            onClick={() => {
+                              setMenuKey(null);
+                              navigate(manageHref);
+                            }}
+                          />
+                        </>
+                      )}
                     </div>
                   </Popover>
                 </li>
@@ -427,8 +479,10 @@ export function TitlesComeFrom({
                       source.lastError
                         ? source.id === "tvdb"
                           ? tvdbSourceError(source.lastError)
-                          : source.lastError
-                        : pickerDescription(source)
+                          : source.group === "iptv"
+                            ? iptvSourceError(source.lastError)
+                            : source.lastError
+                        : pickerDescription(source, library.mediaType)
                     }
                     disabled={fixed(source.id)}
                     current={draft.includes(source.id)}

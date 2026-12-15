@@ -26,6 +26,21 @@ const ArrCatalogueSourcePrefix = "arr:"
 
 func IsArrCatalogueSource(id string) bool { return strings.HasPrefix(id, ArrCatalogueSourcePrefix) }
 
+// IPTVCatalogueSourcePrefix identifies catalogue membership from an Xtream
+// IPTV provider with VOD enabled ("iptv:<provider id>").
+const IPTVCatalogueSourcePrefix = "iptv:"
+
+func IPTVCatalogueSource(providerID string) string { return IPTVCatalogueSourcePrefix + providerID }
+
+func IsIPTVCatalogueSource(id string) bool {
+	return strings.HasPrefix(id, IPTVCatalogueSourcePrefix)
+}
+
+func IPTVCatalogueProviderID(id string) (string, bool) {
+	providerID, ok := strings.CutPrefix(id, IPTVCatalogueSourcePrefix)
+	return providerID, ok && providerID != ""
+}
+
 // LocalCatalogueSourcePrefix identifies catalogue membership from native
 // local files, one source per Local folders library: "local:<library id>".
 // internal/localmedia maintains these rows in libraries_catalogue_members,

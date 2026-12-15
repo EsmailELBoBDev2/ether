@@ -313,13 +313,19 @@ export interface ContentIntegration {
   locks?: Record<string, string>;
 }
 
+export interface CatalogueKindCounts {
+  matched: number;
+  unmatched: number;
+  listed: number;
+}
+
 export interface CatalogueSource {
   logo?: string;
   lastError?: string;
   id: string;
   name: string;
   owner: string;
-  group: "builtin" | "plugin" | "stremio" | "arr" | "list" | "collection" | "folder";
+  group: "builtin" | "plugin" | "stremio" | "arr" | "iptv" | "list" | "collection" | "folder";
   descriptor?: SourceDescriptor;
   parameters?: Source;
   integrationId?: string;
@@ -331,6 +337,10 @@ export interface CatalogueSource {
   listed?: number;
   /** Most items one sync reads (the plugin's "Titles per list"). */
   limit?: number;
+  /** Entries from this source that could not be matched to a TMDB title. */
+  unmatched?: number;
+  /** Per-media-type matched, unmatched, and total entry counts (e.g. IPTV VOD). */
+  kindCounts?: Record<string, CatalogueKindCounts>;
   pluginId?: string;
   kindKey?: string;
   kindLabel?: string;

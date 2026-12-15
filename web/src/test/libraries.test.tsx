@@ -874,4 +874,49 @@ describe("Libraries workspace", () => {
       await screen.findAllByText("AniDB · Aired order, from the Anime Shows library"),
     ).not.toHaveLength(0);
   });
+
+  it("offers an Xtream VOD IPTV provider in New library and shows inline matched/unmatched counts in Sources", async () => {
+    const { fake } = renderApp("/libraries");
+    fireEvent.click(await screen.findByRole("button", { name: "New library" }, { timeout: 15000 }));
+    const iptvRow = await screen.findByRole("button", { name: "Demo Xtream panel" });
+    fireEvent.click(iptvRow);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: /Everything from this source/ }));
+    const types = await screen.findByRole("radiogroup", { name: "What goes in it" });
+    expect(within(types).getByRole("radio", { name: "Movies" })).toBeInTheDocument();
+    expect(within(types).getByRole("radio", { name: "TV shows" })).toBeInTheDocument();
+    const nameInput = screen.getByRole("textbox", { name: "Library name" }) as HTMLInputElement;
+    expect(nameInput.value).toBe("Demo Xtream panel");
+    fireEvent.change(nameInput, { target: { value: "IPTV Movies" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create library" }));
+    await settleUi(() => {
+      const post = calls(fake, "POST", "/libraries").at(-1);
+      expect(post?.body).toMatchObject({
+        name: "IPTV Movies",
+        mediaType: "movie",
+        sources: ["iptv:demo-xtream"],
+      });
+    });
+    expect(
+      await screen.findByRole("heading", { name: "IPTV Movies", level: 1 }, { timeout: 15000 }),
+    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    const sourcesList = await screen.findByRole(
+      "list",
+      { name: "Library sources" },
+      { timeout: 15000 },
+    );
+    expect(within(sourcesList).getByText("Demo Xtream panel")).toBeInTheDocument();
+    expect(
+      within(sourcesList).getByText(/102,383 titles · 48 unmatched titles/),
+    ).toBeInTheDocument();
+    fireEvent.click(within(sourcesList).getByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Manage in IPTV" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sync now" }));
+    await settleUi(() => {
+      expect(
+        calls(fake, "POST", "/libraries/catalogue-sources/iptv%3Ademo-xtream/sync"),
+      ).toHaveLength(1);
+    });
+  });
 });

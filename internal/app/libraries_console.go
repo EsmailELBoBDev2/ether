@@ -881,6 +881,9 @@ func (c *librariesConsole) handler() http.Handler {
 			}
 			lib, _ = c.app.libraries.Get(r.Context(), lib.ID)
 		}
+		if slices.ContainsFunc(lib.Sources, core.IsIPTVCatalogueSource) {
+			c.app.syncIPTVCatalogueSourcesNow(r.Context(), lib.Sources)
+		}
 		if slices.ContainsFunc(lib.Sources, scheduledCatalogueSource) {
 			c.app.wakeCatalogueSync()
 		}
@@ -990,6 +993,9 @@ func (c *librariesConsole) handler() http.Handler {
 			c.app.kickLocalRoots(ctx, rootIDs)
 			if c.app.catalog != nil {
 				c.app.catalog.CatalogueSourcesChanged()
+			}
+			if slices.ContainsFunc(*body.Sources, core.IsIPTVCatalogueSource) {
+				c.app.syncIPTVCatalogueSourcesNow(ctx, *body.Sources)
 			}
 			if slices.ContainsFunc(*body.Sources, scheduledCatalogueSource) {
 				c.app.wakeCatalogueSync()
@@ -1934,10 +1940,21 @@ func (c *librariesConsole) handleSync(w http.ResponseWriter, r *http.Request) {
 			c.app.requestArrSync(w, r, lib.Sources[0])
 			return
 		}
+		if len(lib.Sources) == 1 && core.IsIPTVCatalogueSource(lib.Sources[0]) {
+			c.app.requestIPTVSync(w, r, lib.Sources[0])
+			return
+		}
 		if len(lib.Sources) > 0 && c.app.catalog != nil {
 			var immediate []string
 			for _, id := range lib.Sources {
 				if core.IsFolderSource(id) {
+					continue
+				}
+				if core.IsIPTVCatalogueSource(id) {
+					if err := c.app.triggerIPTVSync(r.Context(), id); err != nil {
+						libError(w, 502, err.Error())
+						return
+					}
 					continue
 				}
 				if scheduledCatalogueSource(id) {

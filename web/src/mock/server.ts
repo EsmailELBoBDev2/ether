@@ -4153,7 +4153,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return err(404, "not_found", "Connection not found");
     }
-    if (seg[1] === "catalogue-sources" && seg[3] === "sync" && seg[2]?.startsWith("arr:"))
+    if (
+      seg[1] === "catalogue-sources" &&
+      seg[3] === "sync" &&
+      (decodeURIComponent(seg[2] ?? "").startsWith("arr:") ||
+        decodeURIComponent(seg[2] ?? "").startsWith("iptv:"))
+    )
       return json({ running: true }, 202);
     if (seg[1] === "catalogue-sources")
       return json({
@@ -4204,6 +4209,49 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 libraries: [],
               };
             }),
+          ...liveTV.vodSources(url.searchParams.get("includeDisabled") === "true").map((src) => {
+            const moviesListed = src.vodStatus?.movies ?? 0;
+            const showsListed = src.vodStatus?.series ?? 0;
+            const moviesUnmatched =
+              moviesListed > 0 ? Math.min(48, Math.max(1, Math.round(moviesListed * 0.0005))) : 0;
+            const showsUnmatched =
+              showsListed > 0 ? Math.min(19, Math.max(1, Math.round(showsListed * 0.001))) : 0;
+            const moviesMatched = Math.max(0, moviesListed - moviesUnmatched);
+            const showsMatched = Math.max(0, showsListed - showsUnmatched);
+            const totalMatched = moviesMatched + showsMatched;
+            const totalUnmatched = moviesUnmatched + showsUnmatched;
+            const totalListed = moviesListed + showsListed;
+            const synced = Boolean(src.vodStatus?.updated || totalListed > 0);
+            const id = `iptv:${src.id}`;
+            return {
+              id,
+              integrationId: src.id,
+              enabled: src.enabled,
+              name: src.name,
+              owner: "IPTV",
+              group: "iptv",
+              pluginId: undefined,
+              mediaTypes: ["movie", "show"],
+              health: src.vodStatus?.error ? "error" : synced ? "ok" : "unknown",
+              lastError: src.vodStatus?.error || undefined,
+              itemCount: synced ? totalMatched : undefined,
+              listed: totalListed || undefined,
+              unmatched: totalUnmatched || undefined,
+              kindCounts: synced
+                ? {
+                    movie: {
+                      matched: moviesMatched,
+                      unmatched: moviesUnmatched,
+                      listed: moviesListed,
+                    },
+                    show: { matched: showsMatched, unmatched: showsUnmatched, listed: showsListed },
+                  }
+                : undefined,
+              libraries: mockLibs
+                .filter((lib) => ((lib.sources as string[] | undefined) ?? []).includes(id))
+                .map((lib) => ({ id: lib.id, name: lib.name })),
+            };
+          }),
           {
             id: "tmdb-movies",
             name: "TMDB Movies",
@@ -4656,7 +4704,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       );
     }
     if (seg[2] === "sync") {
-      if ((lib.sources as string[] | undefined)?.some((id) => id.startsWith("arr:")))
+      if (
+        (lib.sources as string[] | undefined)?.some(
+          (id) => id.startsWith("arr:") || id.startsWith("iptv:"),
+        )
+      )
         return json({ running: true }, 202);
       return json({ upserted: 1, deleted: 0, skipped: 0 });
     }

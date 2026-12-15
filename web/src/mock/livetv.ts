@@ -1521,5 +1521,20 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
     return null;
   }
   const handleDVR = createDVRMock(empty, channels, schedule);
-  return { handle, handleDVR };
+  const vodSources = (includeDisabled = false) =>
+    sources
+      .filter((item) => {
+        const auth = item.auth as { type?: string } | undefined;
+        return (
+          auth?.type === "xtream" && Boolean(item.useVOD) && (includeDisabled || !item.disabled)
+        );
+      })
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        enabled: !item.disabled && Boolean(item.useVOD),
+        vodStatus: item.vodStatus as
+          { movies?: number; series?: number; updated?: number; error?: string } | undefined,
+      }));
+  return { handle, handleDVR, vodSources };
 }

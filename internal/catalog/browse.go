@@ -934,9 +934,14 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 			conds = append(conds, c.orPlaybackPin("t", clause))
 		}
 	}
+	iptvOnly := len(f.CatalogueSources) > 0 && !slices.ContainsFunc(f.CatalogueSources, func(source string) bool {
+		return !core.IsIPTVCatalogueSource(source)
+	})
+	var iptvMatches []string
+	var iptvMatchArgs []any
 	if !owned && !membershipOnly {
-		// Owned files stay visible through an attached source even when the
-		// streamed catalogue would omit that title under its availability gates.
+		// Owned files and indexed IPTV VOD stay visible through an attached source
+		// even when the streamed catalogue would omit that title under availability gates.
 		var matches []string
 		var matchArgs []any
 		for _, source := range f.CatalogueSources {
@@ -958,6 +963,16 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 					matches = append(matches, "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)")
 				}
 				matchArgs = append(matchArgs, source)
+			case core.IsIPTVCatalogueSource(source):
+				memberClause := "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.key)"
+				if child {
+					memberClause = "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.show_key)"
+				}
+				key := core.CatalogueSourceStorageKey(source)
+				matches = append(matches, memberClause)
+				matchArgs = append(matchArgs, key)
+				iptvMatches = append(iptvMatches, memberClause)
+				iptvMatchArgs = append(iptvMatchArgs, key)
 			}
 		}
 		if len(matches) > 0 {
@@ -1026,18 +1041,22 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	}
 	// Rule browsing gates like everything else: its totals must match the
 	// titles queryTitles hands back, which never include ungated movies.
-	if !owned && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
+	if !owned && !iptvOnly && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
 		gateSQL := homeReleaseSQL("t")
 		if cfg.ShowUpcomingMovies {
 			gateSQL = "(t.type='movie' AND t.release_known=1 AND t.released_ts>? OR (" + gateSQL + "))"
 			args = append(args, nowTS)
 		}
+		if len(iptvMatches) > 0 {
+			gateSQL = "(" + strings.Join(iptvMatches, " OR ") + " OR (" + gateSQL + "))"
+			args = append(args, iptvMatchArgs...)
+		}
 		conds = append(conds, c.orPlaybackPin("t", gateSQL))
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
-	if !owned && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
+	if !owned && !iptvOnly && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
 		// FilterDiscovery admits digital-mode movies only when a passed
-		// home date is known. Local and explicitly upcoming movies bypass
+		// home date is known. Local, IPTV VOD, and explicitly upcoming movies bypass
 		// that evidence window, as they do in the availability service.
 		digital := "1=0"
 		if f.DigitalDateEvidence {
@@ -1045,6 +1064,9 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		}
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"
+		}
+		if len(iptvMatches) > 0 {
+			digital += " OR " + strings.Join(iptvMatches, " OR ")
 		}
 		conds = append(conds, c.orPlaybackPin("t", "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))"))
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, nowTS, flagInt(c.config().ShowUpcomingMovies))
@@ -1054,6 +1076,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		for _, key := range f.AvailabilityKeepKeys {
 			args = append(args, key)
 		}
+		args = append(args, iptvMatchArgs...)
 	}
 	if f.ManualLibraryID != 0 && !hasRestrictedCatalogueSources(f.CatalogueSources) {
 		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")

@@ -97,6 +97,9 @@ export function NewLibraryDrawer({
   useStreamEvent("plugins.changed", () => {
     void registry.reload();
   });
+  useStreamEvent("livetv.changed", () => {
+    void registry.reload();
+  });
   const folderBrowser = useFolderSourceBrowser({
     active: browsing,
     onClose: () => setBrowsing(false),
@@ -194,7 +197,9 @@ export function NewLibraryDrawer({
         listSources={choices}
         kinds={kinds}
         allTitles={step === "all"}
-        initialName={selected?.group === "arr" ? sourceName(selected) : undefined}
+        initialName={
+          selected?.group === "arr" || selected?.group === "iptv" ? sourceName(selected) : undefined
+        }
         mediaType={defaultMediaType}
         onBack={() => setStep("narrow")}
         onClose={onClose}
@@ -378,6 +383,7 @@ export function NewLibraryDrawer({
             { label: t("Included with Ether"), groups: ["builtin", "collection"] },
             { label: t("Lists and discovery"), groups: ["list"] },
             { label: t("Integrations"), groups: ["arr"] },
+            { label: t("IPTV"), groups: ["iptv"] },
             { label: t("Plugins"), groups: ["plugin", "stremio"] },
           ].map(({ label, groups }) => {
             if (!registry.data) return null;

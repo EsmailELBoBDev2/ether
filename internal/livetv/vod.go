@@ -1035,6 +1035,92 @@ func (s *Service) recordVODFailure(ctx context.Context, id string, attemptedSour
 	failures = min(failures+1, 8)
 	_, err = tx.ExecContext(ctx, `INSERT INTO xtream_vod_refresh(provider,next,failures,error) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET next=excluded.next,failures=excluded.failures,error=excluded.error`, id, s.o.Now().Add(time.Minute*time.Duration(1<<failures)).Unix(), failures, "Provider unavailable; retry scheduled")
 	if err == nil {
-		_ = tx.Commit()
+		if tx.Commit() == nil && s.o.VODChanged != nil {
+			s.o.VODChanged()
+		}
 	}
+}
+
+// VODSourceSummary describes an Xtream IPTV provider's VOD state for library
+// source registration.
+type VODSourceSummary struct {
+	ID       string
+	Name     string
+	Enabled  bool
+	VOD      bool
+	Disabled bool
+	Updated  int64
+	Error    string
+}
+
+func (s *Service) readVODRefreshState(ctx context.Context, id string) (int64, string) {
+	var updated int64
+	var lastErr string
+	_ = s.o.DB.QueryRowContext(ctx, `SELECT refreshed, error FROM xtream_vod_refresh WHERE provider=?`, id).Scan(&updated, &lastErr)
+	return updated, lastErr
+}
+
+// VODSources returns Xtream IPTV sources configured with "Use for movies & shows".
+// Disabled providers are included only when includeDisabled is true.
+func (s *Service) VODSources(ctx context.Context, includeDisabled bool) ([]VODSourceSummary, error) {
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_sources ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VODSourceSummary
+	for rows.Next() {
+		var b []byte
+		if err = rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		v, _, err := s.decodeSource(b)
+		if err != nil {
+			continue
+		}
+		if v.Auth == nil || v.Auth.Type != "xtream" || !v.VOD {
+			continue
+		}
+		if v.Disabled && !includeDisabled {
+			continue
+		}
+		updated, lastErr := s.readVODRefreshState(ctx, v.ID)
+		out = append(out, VODSourceSummary{
+			ID:       v.ID,
+			Name:     v.Name,
+			Enabled:  !v.Disabled && v.VOD,
+			VOD:      v.VOD,
+			Disabled: v.Disabled,
+			Updated:  updated,
+			Error:    lastErr,
+		})
+	}
+	return out, rows.Err()
+}
+
+// VODSource returns one Xtream IPTV source by ID, or found=false if missing or
+// not an Xtream connection.
+func (s *Service) VODSource(ctx context.Context, id string) (VODSourceSummary, bool, error) {
+	var b []byte
+	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_sources WHERE id=?`, id).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return VODSourceSummary{}, false, nil
+	}
+	if err != nil {
+		return VODSourceSummary{}, false, err
+	}
+	v, _, err := s.decodeSource(b)
+	if err != nil || v.Auth == nil || v.Auth.Type != "xtream" {
+		return VODSourceSummary{}, false, nil
+	}
+	updated, lastErr := s.readVODRefreshState(ctx, v.ID)
+	return VODSourceSummary{
+		ID:       v.ID,
+		Name:     v.Name,
+		Enabled:  !v.Disabled && v.VOD,
+		VOD:      v.VOD,
+		Disabled: v.Disabled,
+		Updated:  updated,
+		Error:    lastErr,
+	}, true, nil
 }

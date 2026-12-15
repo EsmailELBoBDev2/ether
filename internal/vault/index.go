@@ -276,10 +276,23 @@ func restoreVaultSearchGen(ctx context.Context, tx *sql.Tx) (func(context.Contex
 // background on existing PostgreSQL databases upgraded to migration 10, so
 // large vaults never block startup waiting on a synchronous GIN build.
 func RunPostgresSearchIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) {
+	runPostgresSearchIndexes(ctx, db, log, func(ctx context.Context, _ int, _ error) bool {
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		}
+	})
+}
+
+func runPostgresSearchIndexes(ctx context.Context, db *sql.DB, log *slog.Logger, onRetry func(ctx context.Context, attempt int, err error) bool) {
 	if db == nil || store.DialectOf(db) != store.Postgres {
 		return
 	}
-	for ctx.Err() == nil {
+	for attempt := 1; ctx.Err() == nil; attempt++ {
 		ready, err := ensurePostgresSearchIndexes(ctx, db)
 		if ready {
 			return
@@ -287,12 +300,8 @@ func RunPostgresSearchIndexes(ctx context.Context, db *sql.DB, log *slog.Logger)
 		if err != nil && ctx.Err() == nil && log != nil {
 			log.Warn("vault: trigram search index", "err", err)
 		}
-		timer := time.NewTimer(30 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if onRetry == nil || !onRetry(ctx, attempt, err) {
 			return
-		case <-timer.C:
 		}
 	}
 }

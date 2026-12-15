@@ -1341,13 +1341,37 @@ func TestListPageSearchTrigramPlans(t *testing.T) {
 		if err != nil || valid {
 			t.Fatalf("after drop, PostgresIndexValid = (%v, %v), want (false, nil)", valid, err)
 		}
-		ready, err := ensurePostgresSearchIndexes(ctx, db)
-		if err != nil || !ready {
-			t.Fatalf("ensurePostgresSearchIndexes = (%v, %v), want (true, nil)", ready, err)
+		// Drive the real retry loop: TryPostgresIndexBuild uses a 500ms lock_timeout
+		// and DB-wide advisory lock, so parallel PG test suites in the same database
+		// can legitimately defer individual attempts with (false, nil).
+		const maxBuildAttempts = 120
+		var buildErr error
+		retries := 0
+		runPostgresSearchIndexes(ctx, db, nil, func(ctx context.Context, attempt int, err error) bool {
+			retries = attempt
+			if err != nil {
+				buildErr = err
+				return false
+			}
+			if attempt >= maxBuildAttempts {
+				return false
+			}
+			timer := time.NewTimer(50 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				buildErr = ctx.Err()
+				return false
+			case <-timer.C:
+				return true
+			}
+		})
+		if buildErr != nil {
+			t.Fatalf("runPostgresSearchIndexes failed after %d attempt(s): %v", retries, buildErr)
 		}
 		valid, err = store.PostgresIndexValid(ctx, db, vaultNameTrgmIndex)
 		if err != nil || !valid {
-			t.Fatalf("after concurrent build, PostgresIndexValid = (%v, %v), want (true, nil)", valid, err)
+			t.Fatalf("after concurrent build (%d retry attempt(s)), PostgresIndexValid = (%v, %v), want (true, nil)", retries, valid, err)
 		}
 	}
 }

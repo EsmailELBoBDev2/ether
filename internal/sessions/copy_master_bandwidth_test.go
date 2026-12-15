@@ -125,13 +125,14 @@ func TestVelaHDRMasterSDRFallbackFollowsClientCapabilities(t *testing.T) {
 	info.Video().DolbyVisionCompatibilityID = 6
 	pb.sessions["play-1"].Info = info
 	opening := core.HLSRung{
-		ID: "720p2400k-hevc-hdr10", Bandwidth: 3080000, AverageBandwidth: 2560000,
+		ID: "720p2400k-hevc-hdr10", Bandwidth: 3072000, AverageBandwidth: 2560000,
 		Width: 1280, Height: 720, FrameRate: 24000.0 / 1001,
 		DynamicRange: "hdr10", Codec: "hevc", Codecs: "hvc1.2.4.L93.90,mp4a.40.2",
 	}
+	pq[0].Codec = "hevc"
 	hs.adaptive = []core.HLSRung{pq[0], opening}
 	got = master(true, caps, "?start=opening", hs)
-	openingLine := "#EXT-X-STREAM-INF:BANDWIDTH=3080000,AVERAGE-BANDWIDTH=2560000,RESOLUTION=1280x720,CODECS=\"hvc1.2.4.L93.90,mp4a.40.2\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\n720p2400k-hevc-hdr10/index.m3u8\n"
+	openingLine := "#EXT-X-STREAM-INF:BANDWIDTH=3072000,AVERAGE-BANDWIDTH=2560000,RESOLUTION=1280x720,CODECS=\"hvc1.2.4.L93.90,mp4a.40.2\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\n720p2400k-hevc-hdr10/index.m3u8\n"
 	if !strings.HasPrefix(got, "#EXTM3U\n"+openingLine) || !strings.HasSuffix(got, sdrLine) ||
 		strings.Contains(got, "dvh1") || strings.Contains(got, "SUPPLEMENTAL-CODECS") {
 		t.Fatalf("profile 7 HDR10 opening master = %q", got)

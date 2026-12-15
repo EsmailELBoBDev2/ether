@@ -895,7 +895,7 @@ func buildCodecArgs(s runSpec) []string {
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {
 				args = appendVideoBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
 			}
-			if profile7HDR10Encode(s.Info, d) {
+			if s.Features.bsfs["dovi_rpu"] && profile7HDR10Encode(s.Info, d) {
 				// Strip coded Dolby Vision side data as well as any RPU NALs
 				// before the MP4 muxer writes the HDR10 sample description.
 				args = appendVideoBSF(args, "dovi_rpu=strip=1")

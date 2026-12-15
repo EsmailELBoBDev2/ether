@@ -597,8 +597,8 @@ func adaptiveHEVCLevel(r rung, fps float64) int {
 	return 0
 }
 
-// Cache the declaration when authoring the rung. Init segments remain
-// diagnostic evidence and cannot rewrite an already published master.
+// Cache the declaration when authoring the rung. A profile 7 HDR10 encode
+// can refine its declaration from the first init it publishes.
 func setAdaptiveRungCodecs(info core.MediaInfo, r *rung, v *core.StreamInfo, encoder string) {
 	if r.decision.VideoCopy {
 		if v.CodecString != "" && !r.decision.StripDolbyVision && !r.decision.ConvertDolbyVision {

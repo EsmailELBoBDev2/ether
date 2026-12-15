@@ -80,6 +80,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 			t.Run(fmt.Sprintf("local=%t%s", local, suffix), func(t *testing.T) {
 				db := store.OpenTest(t)
 				explicitLeaves := suffix == "/grandchildren" || suffix == "/allLeaves"
+				seasonList := suffix == "/children"
 				seasonCount := 30
 				if explicitLeaves {
 					seasonCount = 2
@@ -90,7 +91,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 				released := false
-				if explicitLeaves {
+				if explicitLeaves || seasonList {
 					close(p.release)
 					released = true
 				}
@@ -160,6 +161,11 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				}
 				path := "/library/metadata/" + show.Key.String() + suffix
 				_ = call(path)
+				if seasonList {
+					// The mirrored counts should require no more provider calls.
+					_ = call(path)
+					return
+				}
 				if !local || explicitLeaves {
 					return
 				}

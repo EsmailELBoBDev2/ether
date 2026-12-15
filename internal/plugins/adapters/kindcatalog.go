@@ -1037,7 +1037,9 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		Cursor:           cursor,
 		Limit:            limit,
 	}
-	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = experience.PluginProjectedPredicate(ctx, lib.ID)
+	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
+	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args
+	bq.ProjectedReleaseOldest, bq.ProjectedReleaseUpcoming = rule.Oldest, rule.Upcoming
 	if bq.ProjectedVisibility == "1=1" {
 		bq.ProjectedVisibility = ""
 	}

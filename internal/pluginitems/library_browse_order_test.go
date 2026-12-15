@@ -126,6 +126,41 @@ VALUES ('pk:test:clip:a', 1, 'test', 'clip', 91, 'a', 'clip', 'A', 'a', 100, 0, 
 			t.Fatalf("release boundaries = %d, %d, %v, want %d, %d", home, cinema, err, tc.home, tc.cinema)
 		}
 	}
+	countKey := func(oldest, upcoming time.Time, want int) string {
+		t.Helper()
+		readCtx, done, err := s.beginCatalogueRead(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		q := BrowseQuery{
+			LibraryID: 91, Level: "clip", Sort: "added:desc", Limit: 25, OrderedLibrary: true,
+			ProjectedReleaseOldest: oldest, ProjectedReleaseUpcoming: upcoming,
+		}
+		col, kind, desc, defaultDesc := parseBrowseSort(q)
+		plan, err := s.buildBrowsePlan(readCtx, q, "", q.Level, col, kind, desc, defaultDesc, q.Limit, browseTallyInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		query, args := plan.countSQLAndArgs(store.DialectOf(db) == store.Postgres)
+		var count int
+		err = s.catalogueReader(readCtx).QueryRowContext(readCtx, query, args...).Scan(&count)
+		if err != nil || count != want {
+			t.Fatalf("count = %d, %v, want %d", count, err, want)
+		}
+		return browseCountCacheKey("browse", query, args)
+	}
+	before := countKey(time.Unix(99, 0), time.Unix(201, 0), 1)
+	if key := countKey(time.Unix(100, 0), time.Unix(299, 0), 1); key != before {
+		t.Fatal("count cache key changed between the same stored boundaries")
+	}
+	afterHome := countKey(time.Unix(100, 1), time.Unix(299, 0), 2)
+	if afterHome == before {
+		t.Fatal("count cache key did not change at the cinema-age boundary")
+	}
+	if key := countKey(time.Unix(100, 1), time.Unix(300, 0), 1); key == afterHome {
+		t.Fatal("count cache key did not change at the upcoming boundary")
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)

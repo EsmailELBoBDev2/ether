@@ -15,25 +15,31 @@ import (
 
 type pluginProjectedPredicateKey struct{}
 
-type projectedPredicate struct {
+// ProjectedPluginPredicate is a host-compiled condition for a plugin library.
+type ProjectedPluginPredicate struct {
+	Where            string
+	Args             []any
+	Oldest, Upcoming time.Time
+}
+
+type projectedPredicateScope struct {
 	library core.LibraryID
-	where   string
-	args    []any
+	rule    ProjectedPluginPredicate
 }
 
 // PluginProjectedPredicate returns the host-compiled viewer predicate for a
 // scoped browse. Protocol requests cannot supply SQL.
-func PluginProjectedPredicate(ctx context.Context, library core.LibraryID) (string, []any) {
-	p, _ := ctx.Value(pluginProjectedPredicateKey{}).(projectedPredicate)
+func PluginProjectedPredicate(ctx context.Context, library core.LibraryID) ProjectedPluginPredicate {
+	p, _ := ctx.Value(pluginProjectedPredicateKey{}).(projectedPredicateScope)
 	if p.library != library {
-		return "", nil
+		return ProjectedPluginPredicate{}
 	}
-	return p.where, p.args
+	return p.rule
 }
 
 func (s *Service) pluginProjectedBrowseContext(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) context.Context {
 	source, ok := s.d.PluginLibraries.(interface {
-		ProjectedBrowsePredicate(context.Context, core.Library, frontend.ItemQuery, *libraryfilter.Filter, time.Time, time.Time) (string, []any, bool)
+		ProjectedBrowsePredicate(context.Context, core.Library, frontend.ItemQuery, *libraryfilter.Filter, time.Time, time.Time) (ProjectedPluginPredicate, bool)
 	})
 	if !ok || !IndexedPluginLibraryBrowse(lib, q) || s.d.FlatPluginBrowseRules == nil || s.d.PageExclusions == nil {
 		return ctx
@@ -42,11 +48,11 @@ func (s *Service) pluginProjectedBrowseContext(ctx context.Context, v *core.User
 	if !ok {
 		return ctx
 	}
-	where, args, ok := source.ProjectedBrowsePredicate(ctx, lib, q, policy, oldest, upcoming)
+	rule, ok := source.ProjectedBrowsePredicate(ctx, lib, q, policy, oldest, upcoming)
 	if !ok {
 		return ctx
 	}
-	return context.WithValue(ctx, pluginProjectedPredicateKey{}, projectedPredicate{lib.ID, where, args})
+	return context.WithValue(ctx, pluginProjectedPredicateKey{}, projectedPredicateScope{lib.ID, rule})
 }
 
 type skipProjectedCountKey struct{}

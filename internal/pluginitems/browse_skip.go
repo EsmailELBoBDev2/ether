@@ -61,7 +61,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 			return "", 0, false, nil
 		}
 	}
-	if q.OrderedLibrary && store.DialectOf(s.db) == store.Postgres {
+	if !q.ProjectedReleaseOldest.IsZero() || (q.OrderedLibrary && store.DialectOf(s.db) == store.Postgres) {
 		var done func()
 		ctx, done, err = s.beginCatalogueRead(ctx)
 		if err != nil {

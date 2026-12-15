@@ -144,18 +144,29 @@ func (s *Service) preferLibraryOrder(ctx context.Context, plan browseQueryPlan) 
 
 // ProjectedBrowseVisibility compiles the viewer rule against the same row
 // that supplies the page order and exact total.
-func (s *Service) ProjectedBrowseVisibility(policy *libraryfilter.Filter, typ core.MediaType, genreKeys []string, oldest, upcoming time.Time) (string, []any, bool) {
-	where, args, ok := policy.ProjectedPluginShown(typ, genreKeys, store.DialectOf(s.db))
-	if !ok || typ != core.TypeMovie || oldest.IsZero() {
-		return where, args, ok
+func (s *Service) ProjectedBrowseVisibility(policy *libraryfilter.Filter, typ core.MediaType, genreKeys []string) (string, []any, bool) {
+	return policy.ProjectedPluginShown(typ, genreKeys, store.DialectOf(s.db))
+}
+
+// Resolve the thresholds in the browse read snapshot. A later catalogue
+// write could insert a date within the gap, so these bounds must not cross
+// snapshot boundaries.
+func (s *Service) projectedReleasePredicate(ctx context.Context, q BrowseQuery) (string, []any, error) {
+	home, cinema, err := s.PluginBrowseReleaseBoundary(ctx, q.LibraryID, q.ProjectedReleaseOldest, q.ProjectedReleaseUpcoming)
+	if err != nil {
+		return "", nil, err
 	}
-	released := "(i.released>0 AND i.released<?"
-	args = append(args, pluginHomeReleaseCutoff(oldest))
-	if !upcoming.IsZero() {
-		released += " OR i.released>?"
-		args = append(args, upcoming.Unix())
+	where := "i.released>0"
+	var args []any
+	if home > 0 {
+		where += " AND i.released<?"
+		args = append(args, home)
 	}
-	return "(" + where + ") AND " + released + ")", args, true
+	if cinema > 0 {
+		where += " OR i.released>=?"
+		args = append(args, cinema)
+	}
+	return where, args, nil
 }
 
 type pluginReleaseBoundary struct {
@@ -196,7 +207,11 @@ func (s *Service) PluginBrowseReleaseBoundary(ctx context.Context, library core.
 			WHERE library_id=? AND released>0 AND released>? ORDER BY released LIMIT 1),0)`
 		args = append(args, int64(library), current.cinemaFrom)
 	}
-	if err := s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&current.home, &current.cinema); err != nil {
+	// A caller outside a read transaction may see a write between the
+	// cache lookup and this statement. Store under the revision read with
+	// the dates, so an older snapshot cannot pick up the newer bounds.
+	query += ", (SELECT revision FROM plugin_catalogue_revision WHERE id=1)"
+	if err := s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&current.home, &current.cinema, &current.revision); err != nil {
 		return 0, 0, err
 	}
 	s.countCacheMu.Lock()

@@ -1390,7 +1390,7 @@ func (s *Service) pluginBrowseQuery(ctx context.Context, v *core.User, lib core.
 	}
 	// Catalogue rules judge only movie and show titles; a query that reads
 	// other levels (music albums, tracks) is not held back by them.
-	if where, _ := PluginProjectedPredicate(ctx, lib.ID); where == "" {
+	if PluginProjectedPredicate(ctx, lib.ID).Where == "" {
 		if s.d.ViewerRules != nil {
 			if _, judged := s.d.ViewerRules(v); judged && s.pluginCatalogRulesApply(ctx, lib, q) {
 				return q, false
@@ -1585,8 +1585,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			viewerID = v.ID
 		}
 		scope := fmt.Sprintf("lib:%d:u:%d", lib.ID, viewerID)
-		if where, args := PluginProjectedPredicate(ctx, lib.ID); where != "" {
-			scope += fmt.Sprintf(":%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%v", where, args))))
+		if rule := PluginProjectedPredicate(ctx, lib.ID); rule.Where != "" {
+			scope += fmt.Sprintf(":%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%v:%d:%d",
+				rule.Where, rule.Args, rule.Oldest.Add(time.Second-time.Nanosecond).Unix(), rule.Upcoming.Unix()))))
 		}
 		return s.readCommittedPluginPage(ctx, scope, &lib, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 			cursor := ""

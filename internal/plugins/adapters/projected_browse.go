@@ -5,15 +5,16 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 )
 
-func (c *KindCatalog) ProjectedBrowsePredicate(ctx context.Context, lib core.Library, q frontend.ItemQuery, policy *libraryfilter.Filter, oldest, upcoming time.Time) (string, []any, bool) {
+func (c *KindCatalog) ProjectedBrowsePredicate(ctx context.Context, lib core.Library, _ frontend.ItemQuery, policy *libraryfilter.Filter, oldest, upcoming time.Time) (experience.ProjectedPluginPredicate, bool) {
 	rec, err := c.kindForLibrary(ctx, lib)
 	if err != nil || len(rec.Decl.Levels) != 1 {
-		return "", nil, false
+		return experience.ProjectedPluginPredicate{}, false
 	}
 	typ := pluginitems.Project(core.KindItem{Level: rec.Decl.Levels[0].Key}, rec.Decl, lib.Present).Type
 	keys := []string{}
@@ -21,15 +22,24 @@ func (c *KindCatalog) ProjectedBrowsePredicate(ctx context.Context, lib core.Lib
 		switch f.Key {
 		case "genre", "genres", "tags", "tag":
 			if !f.Indexed || (f.Type != "string" && f.Type != "strings" && f.Type != "enum") {
-				return c.items.ProjectedBrowseVisibility(policy, typ, nil, oldest, upcoming)
+				keys = nil
+				break
 			}
 			keys = append(keys, f.Key)
+		}
+		if keys == nil {
+			break
 		}
 	}
 	if len(keys) == 0 && len(rec.Decl.Browse.Facets) > 0 {
 		keys = nil // The projector may use additional facets as genres.
 	}
-	return c.items.ProjectedBrowseVisibility(policy, typ, keys, oldest, upcoming)
+	where, args, ok := c.items.ProjectedBrowseVisibility(policy, typ, keys)
+	rule := experience.ProjectedPluginPredicate{Where: where, Args: args}
+	if typ == core.TypeMovie {
+		rule.Oldest, rule.Upcoming = oldest, upcoming
+	}
+	return rule, ok
 }
 
 // PluginLibraryReleaseBoundary also scopes plugin-backed collections to the

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -28,26 +29,28 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal              bool
-	OrderedLibrary          bool
-	ProjectedVisibility     string
-	ProjectedVisibilityArgs []any
-	Policy                  *libraryfilter.Filter
-	TabPolicy               *libraryfilter.Filter
-	ViewerID                int64
-	Hidden                  bool
-	LibraryID               core.LibraryID
-	CollectionID            int64
-	MemberRefs              []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
-	ScopePolicy             *libraryfilter.Filter
-	ParentRef               core.ItemRef
-	Level                   string
-	Levels                  []string
-	AnyLevel                bool
-	PersonID                int64
-	Sort                    string              // title (default), added, released, year, rating, index, lastViewed
-	Desc                    bool                // false = default direction for Sort; true = reverse
-	Facets                  map[string][]string // field key -> values, any of (OR within key, AND across keys)
+	CheapTotal               bool
+	OrderedLibrary           bool
+	ProjectedVisibility      string
+	ProjectedVisibilityArgs  []any
+	ProjectedReleaseOldest   time.Time
+	ProjectedReleaseUpcoming time.Time
+	Policy                   *libraryfilter.Filter
+	TabPolicy                *libraryfilter.Filter
+	ViewerID                 int64
+	Hidden                   bool
+	LibraryID                core.LibraryID
+	CollectionID             int64
+	MemberRefs               []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
+	ScopePolicy              *libraryfilter.Filter
+	ParentRef                core.ItemRef
+	Level                    string
+	Levels                   []string
+	AnyLevel                 bool
+	PersonID                 int64
+	Sort                     string              // title (default), added, released, year, rating, index, lastViewed
+	Desc                     bool                // false = default direction for Sort; true = reverse
+	Facets                   map[string][]string // field key -> values, any of (OR within key, AND across keys)
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (a single {field, values} list or {any: [...]} across
@@ -668,6 +671,14 @@ func (s *Service) buildBrowsePlan(
 		bw.WriteString(" AND (" + q.ProjectedVisibility + ")")
 		baseArgs = append(baseArgs, q.ProjectedVisibilityArgs...)
 	}
+	if !q.ProjectedReleaseOldest.IsZero() {
+		where, args, err := s.projectedReleasePredicate(ctx, q)
+		if err != nil {
+			return browseQueryPlan{}, err
+		}
+		bw.WriteString(" AND (" + where + ")")
+		baseArgs = append(baseArgs, args...)
+	}
 	if q.ReleaseFrom != nil {
 		bw.WriteString(` AND i.released > 0 AND i.released >= ?`)
 		baseArgs = append(baseArgs, *q.ReleaseFrom)
@@ -736,7 +747,7 @@ func (s *Service) buildBrowsePlan(
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
 		matchSort:        matchSort,
 		keyIndex:         keyIndex,
-		projectedCount:   q.ProjectedVisibility != "" && (!driveFromFields || q.seek),
+		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
 		driver:           driver,
 		collectionDriver: collectionDriver,
 		baseWhere:        bw.String(),
@@ -1316,7 +1327,7 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 	if hasActiveExcludeQuery(q.ExcludeQuery) {
 		return browseTallyInfo{}, nil
 	}
-	noExtraFilters := q.ProjectedVisibility == "" && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
+	noExtraFilters := q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero() && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
 	if parentRef != "" {
 		if !noExtraFilters || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) {
 			return browseTallyInfo{}, nil
@@ -1636,7 +1647,11 @@ func (s *Service) resolveBrowseTotal(
 			return 0, false, err
 		}
 		gen = rev.data
-		minute = s.countMinuteBucket()
+		// The stored release bounds already partition digital counts. Keep
+		// the legacy minute key for additional policies that can depend on time.
+		if q.ProjectedReleaseOldest.IsZero() || !q.Policy.Passive() || !q.TabPolicy.Passive() || !q.ScopePolicy.Passive() {
+			minute = s.countMinuteBucket()
+		}
 		ckey = browseCountCacheKey("browse", countSQL, countArgs)
 		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
 			return cached, true, nil

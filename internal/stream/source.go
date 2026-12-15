@@ -41,6 +41,7 @@ type cursor struct {
 	requestBegin   int64 // foreground start; next includes bytes still being read
 	next           int64 // offset after the last byte read
 	window         int64 // current read-ahead window
+	windowCap      int64 // budget for the latest demand read
 	frontier       int64 // read-ahead scheduled up to here
 	used           time.Time
 	verifying      bool // one archive-layout verification per cursor
@@ -392,11 +393,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	if ahead && n > 0 {
 		s.noteDelivered(cur, off, int64(n))
 		s.clearBackoffBlocked(off, int64(n))
-		if s.playRate.Load() > 0 {
-			// The first foreground read teaches perFetchBps; widen the cursor
-			// window and schedule additional adaptive concurrency immediately.
-			s.growPlayingWindow(off, int64(n))
-		}
+		s.growDeliveryWindow(cur, int64(len(want)))
 	}
 	if n < len(p) {
 		return n, io.EOF
@@ -504,12 +501,20 @@ func speculate(ctx context.Context, e *Engine, rel *release, p *plan, pcs []piec
 	return func() { cancel(); wg.Wait() }
 }
 
-// Keep enough decoded bytes ahead to cover ordinary article retries. The
-// hot buffer and configured read-ahead limit still cap the window in bytes.
-const nearPlaybackSeconds = 5
-
-func (s *source) playbackWindow(rate, partSize int64, slots int) int64 {
-	return max(min(rate, s.e.opts.ReadAheadMax/nearPlaybackSeconds)*nearPlaybackSeconds, 2*int64(slots)*partSize)
+// Size the near window for three waves of articles or four seconds of
+// measured delivery, with the existing five-second playback target as a
+// floor when a bitrate is available.
+func (s *source) deliveryWindow(partSize, cap int64, slots int) int64 {
+	articles := 3 * int64(slots)
+	articleBytes := cap
+	if partSize <= cap/articles {
+		articleBytes = partSize * articles
+	}
+	// Per-fetch delivery includes pool wait, so this estimates usable
+	// throughput at the current speculative concurrency.
+	measured := int64(min(float64(cap), 4*s.meter.perFetchBps()*float64(slots)))
+	playback := 5 * min(s.playRate.Load(), cap/5)
+	return max(articleBytes, measured, playback)
 }
 
 func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
@@ -579,7 +584,7 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 			initial = max(initial, 32<<20)
 		}
 		if rate > 0 {
-			initial = max(initial, s.playbackWindow(rate, partSize, targetLimit))
+			initial = max(initial, s.deliveryWindow(partSize, windowCap, targetLimit))
 		} else if off == 0 && s.plan.size >= tailProbeMinSize {
 			// Fill every read-ahead worker twice over on the opening read of a
 			// large media file even before playback bitrate is reported, capped
@@ -609,9 +614,7 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 			c.window = min(windowCap, c.window+2*(end-c.next))
 			c.consumed += end - c.next
 			if rate > 0 || c.consumed >= playMinConsumed {
-				// A playing reader's window must hold every fetch the
-				// adaptive concurrency allows, twice over.
-				c.window = max(c.window, min(windowCap, s.playbackWindow(rate, partSize, targetLimit)))
+				c.window = max(c.window, s.deliveryWindow(partSize, windowCap, targetLimit))
 			}
 		}
 		c.next = max(c.next, end)
@@ -621,6 +624,7 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 	}
 	c.requestBegin = off
 	c.window = min(c.window, windowCap)
+	c.windowCap = windowCap
 	c.used = now
 	c.blocked = false // a new demand read permits retrying a failed layout check
 	c.backoffBlocked = false
@@ -692,25 +696,20 @@ func (s *source) clearBackoffBlocked(off, n int64) {
 	}
 }
 
-// growPlayingWindow expands an active cursor's window once completed fetches
-// raise raLimit, so adaptive read-ahead fans out without waiting for the next
-// foreground ReadAt.
-func (s *source) growPlayingWindow(off, n int64) {
+// growDeliveryWindow uses the latest delivery sample to refill the cursor
+// immediately after a foreground read, including reads without a bitrate.
+func (s *source) growDeliveryWindow(c *cursor, n int64) {
+	if c == nil {
+		return
+	}
 	partSize, windowCap := s.windowBudget(n)
-	wantWindow := min(windowCap, s.playbackWindow(s.playRate.Load(), partSize, s.raQueueLimit()))
-	end := off + n
+	wantWindow := s.deliveryWindow(partSize, windowCap, s.raQueueLimit())
 	grew := false
 	s.mu.Lock()
-	if !s.closed {
-		for _, cur := range s.cursors {
-			if cur.requestBegin == off || (end >= cur.next-backSlack && end <= cur.next+cur.window) {
-				if wantWindow > cur.window {
-					cur.window = wantWindow
-					grew = true
-				}
-				break
-			}
-		}
+	wantWindow = min(wantWindow, c.windowCap)
+	if !s.closed && slices.Contains(s.cursors, c) && wantWindow > c.window {
+		c.window = wantWindow
+		grew = true
 	}
 	s.mu.Unlock()
 	if grew {
@@ -736,12 +735,12 @@ func (s *source) growAllPlayingWindows() {
 		return
 	}
 	partSize, windowCap := s.windowBudget(0)
-	wantWindow := min(windowCap, s.playbackWindow(rate, partSize, s.raQueueLimit()))
+	wantWindow := s.deliveryWindow(partSize, windowCap, s.raQueueLimit())
 	grew := false
 	s.mu.Lock()
 	if !s.closed {
 		for _, cur := range s.cursors {
-			if wantWindow > cur.window {
+			if wantWindow := min(wantWindow, cur.windowCap); wantWindow > cur.window {
 				cur.window = wantWindow
 				grew = true
 			}

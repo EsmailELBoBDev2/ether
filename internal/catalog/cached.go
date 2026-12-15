@@ -756,6 +756,15 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 	return out, nil
 }
 
+// ResolveStoredShowParents reads the parent facts of stored browse rows.
+// Local library membership may admit parents outside the mirrored release gate.
+func (c *Catalog) ResolveStoredShowParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if scope, ok := core.LibraryVisibilityScope(ctx); ok && localLibrarySource(scope) != "" {
+		return c.LocalLibraryTitles(ctx, core.Filter{Type: core.TypeShow, CatalogueSources: scope.CatalogueSources}, keys)
+	}
+	return c.CachedGetMany(ctx, keys)
+}
+
 // CachedSeasons returns listable mirrored seasons for multiple shows in one
 // batched read (season rows + aired counts), without hydrating credits,
 // keywords or air-added timestamps. Callers that only inspect season number,

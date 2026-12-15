@@ -33,7 +33,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// Share labels read live owner tags and collection membership. Their
 	// durable policy epoch lets the small-page path reuse counts and offsets
 	// across requests, including edits that bypass the catalogue write stamp.
-	if !c.hasLiveCollectionLabels(q.Filter) || q.PlaylistSource != nil || q.AfterKey != 0 ||
+	if q.Filter.Type == core.TypeEpisode || !c.hasLiveCollectionLabels(q.Filter) || q.PlaylistSource != nil || q.AfterKey != 0 ||
 		filterHasViewerState(q.Filter) || !smallTitleWalkPage(useIndexedSort(q), q.Limit) ||
 		c.indexedBy(titleBrowseIndex) == "" {
 		return c.browse(ctx, q, 0)

@@ -509,11 +509,13 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 		EpisodeAirDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
 	}
 	req := searchRequestFor(title)
+	req.Daily = true
 	for _, tc := range []struct {
 		name, reason string
 	}{
 		{"Friday.Night.Showcase.S28E19.2026-12-11.1080p", ""},
-		{"Friday.Night.Showcase.S28E19.2026-12-12.1080p", ""},
+		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E19.2026-12-12.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E19.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E50.1080p", ""},
@@ -524,27 +526,6 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 				t.Fatalf("rejectIdentity = %q, want %q", got, tc.reason)
 			}
 		})
-	}
-}
-
-func TestEpisodeBroadcastDateConflict(t *testing.T) {
-	title := &core.Title{
-		Type: core.TypeEpisode, ShowKey: core.ShowKey(42), ShowTitle: "Daily Showcase",
-		Season: 28, Episode: 50, EpisodeAirDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
-	}
-	svc := &Service{otherEpisodeAirsOn: func(_ context.Context, show core.RatingKey, _ core.EpisodeOrder, season, episode int, date time.Time) (bool, error) {
-		return show == title.ShowKey && season == 28 && episode == 50 && date.Format(time.DateOnly) == "2026-12-12", nil
-	}}
-	for _, tc := range []struct {
-		date string
-		want bool
-	}{
-		{"2026-12-10", false}, {"2026-12-11", false}, {"2026-12-12", true},
-	} {
-		rel := withParsed(core.Release{Name: "Daily.Showcase.S28E19." + tc.date + ".1080p"})
-		if got := svc.EpisodeBroadcastDateConflict(context.Background(), title, rel.Info); got != tc.want {
-			t.Errorf("date %s: conflict = %t, want %t", tc.date, got, tc.want)
-		}
 	}
 }
 

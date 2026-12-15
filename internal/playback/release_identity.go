@@ -94,7 +94,7 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 	}
 	matchesEpisode := func(info core.ReleaseInfo) bool {
 		if match, dated := releaseparse.BroadcastFileMatch(info, p.Target); dated {
-			return match
+			return match && releaseparse.EpisodeMatchesAirDate(info, cmp.Or(title.EpisodeAirDate, title.Released))
 		}
 		if releaseparse.AbsoluteConflict(info, absolute) {
 			return false
@@ -223,20 +223,21 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 		info = releaseparse.Parse(rel.Name)
 	}
 	airDate := cmp.Or(title.EpisodeAirDate, title.Released)
-	date, daily := releaseparse.DailyEpisodeDate(info, core.SearchRequest{
+	date, dated := releaseparse.DailyEpisodeDate(info, core.SearchRequest{
 		Type: core.TypeEpisode, Season: origSeason, Episode: origEpisode, Released: airDate, Anime: title.IsAnime(),
 	})
-	if daily {
-		if !releaseparse.DailyEpisodeDateMatches(date, airDate) {
-			return "episode_number"
-		}
+	if dated && !releaseparse.DailyEpisodeDateMatches(date, airDate) {
+		return "episode_number"
+	}
+	daily := dated && len(info.Episodes) == 0
+	if dated && !daily {
 		if checker, ok := m.deps.Resolver.(interface {
-			EpisodeBroadcastDateConflict(context.Context, *core.Title, core.ReleaseInfo) bool
-		}); ok && checker.EpisodeBroadcastDateConflict(ctx, title, info) {
-			return "episode_number"
+			EpisodeDateIdentified(*core.Title) bool
+		}); ok {
+			daily = checker.EpisodeDateIdentified(title)
 		}
 	}
-	if !daily && rel.Target != nil && rel.Target.SeasonSplit {
+	if rel.Target != nil && rel.Target.SeasonSplit {
 		if info.FullSeason {
 			return "season_pack_number"
 		}
@@ -269,7 +270,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 			}
 		} else {
 			matched := releaseparse.EpisodeMatchesReleaseNumbering(info, season, episode, absolute, rel.Target != nil && rel.Target.Anime)
-			if !matched && !releaseparse.AbsoluteConflict(info, absolute) && rel.Target != nil && rel.Target.CanonicalSeason == origSeason && rel.Target.CanonicalEpisode == origEpisode {
+			if !matched && !releaseparse.AbsoluteConflict(info, absolute) && rel.Target != nil && rel.Target.BroadcastDate == "" && rel.Target.CanonicalSeason == origSeason && rel.Target.CanonicalEpisode == origEpisode {
 				for _, alias := range rel.Target.Aliases {
 					if releaseparse.EpisodeMatches(info, alias.Season, alias.Episode) {
 						matched = true

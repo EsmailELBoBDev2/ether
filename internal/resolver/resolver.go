@@ -3694,9 +3694,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			in.identityReason = ReasonNotAVideoFile
 		} else {
 			in.identityReason = identity.reject(rel, t, candReq)
-			if in.identityReason == "" && s.EpisodeBroadcastDateConflict(ctx, t, rel.Info) {
-				in.identityReason = "season/episode mismatch"
-			}
 			in.identityEv = identity.evidenceAfterCheck(rel, t, candReq, in.identityReason)
 			if in.identityReason == "" {
 				in.metadata = s.checkReleaseIdentity(rel, t, candReq, env.animeIDOnly != nil, anime)
@@ -4701,10 +4698,11 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 	}
 	if isEpisode {
-		date, daily := releaseparse.DailyEpisodeDate(rel.Info, sreq)
-		if daily && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+		date, dated := releaseparse.DailyEpisodeDate(rel.Info, sreq)
+		if dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
 			return "season/episode mismatch"
 		}
+		daily := dated && (sreq.Daily || len(rel.Info.Episodes) == 0)
 		releaseYear := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
 		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) &&
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
@@ -5118,7 +5116,8 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	}
 	aliases := core.EpisodeAliases(sreq)
 	var broadcastDate string
-	if date, daily := releaseparse.DailyEpisodeDate(rel.Info, sreq); daily && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+	if date, dated := releaseparse.DailyEpisodeDate(rel.Info, sreq); dated &&
+		(sreq.Daily || len(rel.Info.Episodes) == 0) && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
 		broadcastDate = rel.Info.AirDate
 		if len(rel.Info.Seasons) == 1 && len(rel.Info.Episodes) == 1 {
 			number := core.EpisodeNumber{Season: rel.Info.Seasons[0], Episode: rel.Info.Episodes[0]}

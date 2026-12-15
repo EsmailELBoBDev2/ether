@@ -213,7 +213,8 @@ func agentFor(t frontend.MediaType) (agent, scanner string) {
 }
 
 func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
-	u := FromContext(r.Context()).User
+	pr := FromContext(r.Context())
+	u := pr.User
 	now := s.now().Unix()
 	includePrefs := r.URL.Query().Get("includePreferences") == "1"
 	userSecs := s.viewerSections(r)
@@ -258,28 +259,33 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	features := []model.Feature{
+		{Key: "/library/sections", Type: "content", Directory: dirs},
+		{Key: "/hubs/search", Type: "search"},
+		{Key: "/library/matches", Type: "match"},
+		{Key: "/library/metadata", Type: "metadata"},
+		{Key: "/:/rate", Type: "rate"},
+		{Key: "/photo/:/transcode", Type: "imagetranscoder"},
+		{Key: "/hubs/promoted", Type: "promoted"},
+	}
+	if s.homeContinueEnabled(r.Context(), pr) {
+		features = append(features, model.Feature{Key: "/hubs/continueWatching", Type: "continuewatching"})
+	}
+	features = append(features,
+		model.Feature{Key: "/actions", Type: "actions", Action: []model.Action{{ID: "removeFromContinueWatching", Key: "/actions/removeFromContinueWatching"}}},
+		model.Feature{Flavor: "universal", Key: "/playlists", Type: "playlist"},
+		model.Feature{Flavor: "universal", Key: "/playQueues", Type: "playqueue"},
+		model.Feature{Key: "/library/collections", Type: "collection"},
+		model.Feature{ScrobbleKey: "/:/scrobble", UnscrobbleKey: "/:/unscrobble", Key: "/:/timeline", Type: "timeline"},
+		model.Feature{Type: "queryParser"},
+		model.Feature{Key: "/library/search", Type: "universalsearch"},
+	)
 	provider := model.MediaProvider{
 		Identifier: model.LibraryIdentifier,
 		Title:      "Library",
 		Types:      providerTypes(userSecs),
 		Protocols:  "stream,download",
-		Feature: []model.Feature{
-			{Key: "/library/sections", Type: "content", Directory: dirs},
-			{Key: "/hubs/search", Type: "search"},
-			{Key: "/library/matches", Type: "match"},
-			{Key: "/library/metadata", Type: "metadata"},
-			{Key: "/:/rate", Type: "rate"},
-			{Key: "/photo/:/transcode", Type: "imagetranscoder"},
-			{Key: "/hubs/promoted", Type: "promoted"},
-			{Key: "/hubs/continueWatching", Type: "continuewatching"},
-			{Key: "/actions", Type: "actions", Action: []model.Action{{ID: "removeFromContinueWatching", Key: "/actions/removeFromContinueWatching"}}},
-			{Flavor: "universal", Key: "/playlists", Type: "playlist"},
-			{Flavor: "universal", Key: "/playQueues", Type: "playqueue"},
-			{Key: "/library/collections", Type: "collection"},
-			{ScrobbleKey: "/:/scrobble", UnscrobbleKey: "/:/unscrobble", Key: "/:/timeline", Type: "timeline"},
-			{Type: "queryParser"},
-			{Key: "/library/search", Type: "universalsearch"},
-		},
+		Feature:    features,
 	}
 	if s.downloadsAllowed(u) {
 		provider.Feature = append(provider.Feature, downloadSubscribeFeature)

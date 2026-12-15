@@ -2327,6 +2327,13 @@ func (s *Server) sectionOnDeck(w http.ResponseWriter, r *http.Request, sec Secti
 func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	if r.URL.Path == "/hubs/home/onDeck" && !s.homeContinueEnabled(ctx, pr) {
+		mc := libraryContainer()
+		mc.Mixed = model.Ptr(true)
+		mc.SetPage(pr.Start, 0)
+		s.write(w, r, mc)
+		return
+	}
 	pendingVisible := false
 	if pr.Start == 0 && pr.User != nil {
 		if pending, ok := s.state().(frontend.PendingWatchState); ok {

@@ -50,6 +50,8 @@ func (s *Server) serveMusicCover(w http.ResponseWriter, r *http.Request, title *
 	var parents []frontend.RatingKey
 	if track, ok := title.MusicTrack(); ok {
 		parents = []frontend.RatingKey{track.Album.Key, track.Artist.Key}
+	} else if s.plexTypeFor(ctx, title) == plexBaseTrack {
+		parents = []frontend.RatingKey{title.ParentKey, title.ShowKey}
 	} else if s.plexTypeFor(ctx, title) == plexBaseAlbum {
 		// A track without its own cover can point directly at the album URL.
 		// Retain the artist fallback when the request starts there.
@@ -104,12 +106,17 @@ func (s *Server) tryMusicCover(r *http.Request, title *frontend.Title, element s
 	// size is missing or broken. Hosts without an Artwork service keep their
 	// guarded fetcher for the item's own projected external URL.
 	path := pluginTitleElementPath(title, element)
+	kind := frontend.ImagePoster
+	if path == "" && title.BackdropPath != "" {
+		path = title.BackdropPath
+		kind = frontend.ImageBackdrop
+	}
 	switch {
 	case ctx.Err() != nil || path == "":
 		return false
 	case strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://"):
 		if art != nil {
-			return write(art.Read(ctx, req, frontend.Image{Kind: frontend.ImagePoster, Path: path}, frontend.ArtworkTransform{Width: width}))
+			return write(art.Read(ctx, req, frontend.Image{Kind: kind, Path: path}, frontend.ArtworkTransform{Width: width}))
 		}
 		return s.channelLogos != nil && write(s.channelLogos.GetUntrustedURL(ctx, path))
 	default:

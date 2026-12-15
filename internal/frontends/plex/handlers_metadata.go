@@ -1042,57 +1042,13 @@ func (s *Server) seasonNextEpisode(ctx context.Context, pr *Request, eps []front
 	return s.exp().SeasonNextEpisode(eps, s.stateFor(ctx, pr, eps), now, s.sameDayUnavailableFunc(ctx, pr, eps))
 }
 
-// canUseSeasonSummaryCounts reports whether the rendered catalogue counts
-// already answer this season listing. Ongoing shows and alternate layouts
-// need the episodes themselves to determine what the viewer can list.
-func (s *Server) canUseSeasonSummaryCounts(ctx context.Context, pr *Request, show *frontend.Title, seasons []frontend.Title) bool {
-	if show.Status != "Ended" || show.Key.Allocated() || !viewerEpisodeOrder(show) ||
-		show.LastAirDate.After(s.now()) || show.LeafCount <= 0 ||
-		s.viewerRestricted(pr.User) || pr.User.MaxContentRating != "" {
-		return false
-	}
-	regular, leaves := 0, 0
-	for i := range seasons {
-		season := &seasons[i]
-		if season.Type != frontend.TypeSeason || season.Key.Allocated() || titleShow(season) != show.Key ||
-			virtualPlexSeason(season) || !viewerEpisodeOrder(season) || season.ChildCount <= 0 ||
-			(season.LeafCount != 0 && season.LeafCount != season.ChildCount) {
-			return false
-		}
-		if season.Season > 0 {
-			regular++
-			leaves += season.ChildCount
-		}
-	}
-	if regular != show.ChildCount || leaves != show.LeafCount {
-		return false
-	}
-	if order := s.episodeOrder(); order != nil {
-		grouped, err := order.Grouped(ctx, pr.User, []frontend.RatingKey{show.Key})
-		if err != nil || grouped[show.Key] {
-			return false
-		}
-	}
-	state := s.state()
-	if pending, ok := state.(frontend.PendingWatchKeys); ok && slices.ContainsFunc(pending.PendingKeys(pr.User.ID), func(key frontend.RatingKey) bool {
-		return key.Kind() == frontend.KindEpisode && key.Parent().Parent() == show.Key
-	}) {
-		return false
-	}
-	reader, ok := state.(watchedEpisodesOfReader)
-	if !ok {
-		return false
-	}
-	watched, err := reader.WatchedEpisodesOf(ctx, pr.User.ID, []int64{show.Key.TMDB()})
-	return err == nil && len(watched) == 0
-}
-
 func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if id := chi.URLParam(r, "key"); frontend.IsCatchUpID(id) {
 		s.catchUpBrowse(w, r, id, false)
 		return
 	}
-	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
+	requestCtx := r.Context()
+	r = r.WithContext(s.exp().NoProviderWait(requestCtx))
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	startDetailPageWait(pr)
@@ -1112,6 +1068,11 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	case frontend.KindPlaylist:
 		s.handlePlaylistItems(w, r)
 		return
+	}
+	if k.Kind() == frontend.KindShow && !s.isExpKindKey(k) {
+		// An explicit season list needs the episode mirror to render its
+		// counts. Use the request budget instead of the browse policy.
+		ctx = requestCtx
 	}
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(ctx, k), k)
 	parent, err := s.metadataTitle(ctx, pr, k)
@@ -1149,6 +1110,21 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writeKindChildren(w, r, pr, parent, kids)
 		return
 	}
+	// Fill the episode mirror before reading the season rows. A provider's
+	// summary may disagree with its episode payload, including on which
+	// seasons have aired episodes at all.
+	var showEpisodes []frontend.Title
+	if parent.Type == frontend.TypeShow {
+		// Leave time in the metadata deadline to read and render the
+		// resulting season list after the last mirror write.
+		fillCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		showEpisodes, err = s.metadataGrandchildren(fillCtx, pr, k)
+		cancel()
+		if err != nil {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
+	}
 	kids, err := s.metadataChildren(ctx, pr, k)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)
@@ -1181,7 +1157,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		mc.ViewGroup = "season"
 		mc.ViewMode = 65593
 		if r.URL.Query().Get("excludeAllLeaves") != "1" {
-			allLeaves = &model.Directory{LeafCount: model.Ptr(parent.LeafCount), Thumb: s.thumbURL(parent), ViewedLeafCount: model.Ptr(0),
+			allLeaves = &model.Directory{Thumb: s.thumbURL(parent),
 				Key: "/library/metadata/" + parent.Key.String() + "/allLeaves", Title: "All episodes"}
 		}
 	case frontend.TypeSeason:
@@ -1224,10 +1200,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("unwatched") != "1" {
 			kids = nil
 		} else {
-			eps, _ := s.episodesOfShow(ctx, pr, nil, k)
-			states := s.stateFor(ctx, pr, eps)
+			states := s.stateFor(ctx, pr, showEpisodes)
 			hasUnplayed := map[int]bool{}
-			for _, ep := range eps {
+			for _, ep := range showEpisodes {
 				if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
 					hasUnplayed[ep.Season] = true
 				}
@@ -1301,25 +1276,25 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if parent.Type == frontend.TypeShow {
-		if !s.canUseSeasonSummaryCounts(ctx, pr, parent, kids) {
-			s.applyLeafCounts(ctx, pr, mc.Metadata, page, nil)
+		counts := s.showSeasonLeafCounts(ctx, pr, k, showEpisodes)
+		bySeason := make(map[string]seasonLeafCount, len(kids))
+		leaves := 0
+		for _, season := range kids {
+			count := counts[season.Season]
+			bySeason[season.Key.String()] = count
+			leaves += count.aired
+		}
+		viewed := 0
+		for i := range mc.Metadata {
+			item := &mc.Metadata[i]
+			count := bySeason[item.RatingKey]
+			item.LeafCount = model.Ptr(count.aired)
+			item.ViewedLeafCount = model.Ptr(count.played)
+			viewed += count.played
 		}
 		if allLeaves != nil {
-			viewed, leaves := 0, 0
-			for _, m := range mc.Metadata {
-				if m.ViewedLeafCount != nil {
-					viewed += *m.ViewedLeafCount
-				}
-				if m.LeafCount != nil {
-					leaves += *m.LeafCount
-				}
-			}
+			allLeaves.LeafCount = model.Ptr(leaves)
 			allLeaves.ViewedLeafCount = model.Ptr(viewed)
-			if lo == 0 && hi == len(kids) {
-				// Every season is on this page: total the same per-season
-				// counts the viewed total comes from.
-				allLeaves.LeafCount = model.Ptr(leaves)
-			}
 			mc.Directory = []model.Directory{*allLeaves}
 		}
 	}

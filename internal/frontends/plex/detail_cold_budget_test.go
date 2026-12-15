@@ -27,6 +27,7 @@ type coldDetailProvider struct {
 	mu          sync.Mutex
 	seasons     map[int]int
 	seasonCount int
+	staleCounts bool
 }
 
 func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVDetails, error) {
@@ -36,7 +37,11 @@ func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVD
 	p.shows.Add(1)
 	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Cold Show", FirstAirDate: "2000-01-01"}, NumberOfSeasons: p.seasonCount, NumberOfEpisodes: p.seasonCount * 40, Status: "Ended"}
 	for n := 1; n <= p.seasonCount; n++ {
-		d.Seasons = append(d.Seasons, tmdb.SeasonSummary{SeasonNumber: n, Name: fmt.Sprint("Season ", n), AirDate: "2000-01-01", EpisodeCount: 40})
+		count := 40
+		if p.staleCounts && n <= 2 {
+			count += 3 - 2*n
+		}
+		d.Seasons = append(d.Seasons, tmdb.SeasonSummary{SeasonNumber: n, Name: fmt.Sprint("Season ", n), AirDate: "2000-01-01", EpisodeCount: count})
 	}
 	return d, nil
 }
@@ -55,7 +60,16 @@ func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int)
 	p.mu.Unlock()
 	d := &tmdb.SeasonDetails{SeasonNumber: n, Name: fmt.Sprint("Season ", n), AirDate: "2000-01-01"}
 	for e := 1; e <= 40; e++ {
-		d.Episodes = append(d.Episodes, tmdb.Episode{SeasonNumber: n, EpisodeNumber: e, Name: fmt.Sprint("Episode ", e), AirDate: "2000-01-01", ShowID: id})
+		date := "2000-01-01"
+		if p.staleCounts && n == 1 {
+			switch e {
+			case 39:
+				date = ""
+			case 40:
+				date = "2120-01-01"
+			}
+		}
+		d.Episodes = append(d.Episodes, tmdb.Episode{SeasonNumber: n, EpisodeNumber: e, Name: fmt.Sprint("Episode ", e), AirDate: date, ShowID: id})
 	}
 	return d, nil
 }
@@ -70,7 +84,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				if explicitLeaves {
 					seasonCount = 2
 				}
-				p := &coldDetailProvider{release: make(chan struct{}), seasons: map[int]int{}, seasonCount: seasonCount}
+				p := &coldDetailProvider{release: make(chan struct{}), seasons: map[int]int{}, seasonCount: seasonCount, staleCounts: seasonList}
 				c, err := catalog.New(db, p, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
 				if err != nil {
 					t.Fatal(err)
@@ -111,7 +125,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					if w.Code != 200 {
 						t.Fatalf("%s: status=%d %s", route, w.Code, w.Body)
 					}
-					if !local && suffix == "/children" {
+					if seasonList {
 						var result struct{ MediaContainer pageContainer }
 						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 							t.Fatal(err)
@@ -120,14 +134,18 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 							t.Fatalf("season list has %d seasons, want %d", got, seasonCount)
 						}
 						for _, season := range result.MediaContainer.Metadata {
-							wantLeaves(t, season.RatingKey, season, 40, 0)
+							want := 40
+							if season.RatingKey == core.SeasonKey(7331, 1).String() {
+								want = 38
+							}
+							wantLeaves(t, season.RatingKey, season, want, 0)
 						}
 						if len(result.MediaContainer.Directory) != 1 {
 							t.Fatalf("expected an All episodes entry, got %+v", result.MediaContainer.Directory)
 						}
-						wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40, 0)
-						if got := p.foreground.Load(); got != 1 {
-							t.Fatalf("season list made %d foreground provider calls, want only show details", got)
+						wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40-2, 0)
+						if got := p.foreground.Load(); got != 1+int64(seasonCount) {
+							t.Fatalf("season list made %d foreground calls, want show details and %d season fills", got, seasonCount)
 						}
 					}
 					if explicitLeaves {

@@ -55,7 +55,7 @@ import { CacheArtwork, useArtworkStorage } from "./CacheArtwork";
 import { CacheLibrary } from "./CacheLibrary";
 import { CacheExplorer } from "./CacheExplorer";
 import { CacheOverview } from "./CacheOverview";
-import { WarmingPolicy } from "./WarmingControls";
+import { saveWarmingPin, WarmingPolicy } from "./WarmingControls";
 import { CACHE_PRESETS, CachePresetCards, cachePresetKey } from "./presets";
 import { selectionReason, shelfStateLabel } from "./reasons";
 
@@ -343,10 +343,11 @@ function CachePage() {
     },
     Math.min(5000 * 2 ** pollFailures, 60_000),
   );
-  const { draft, setDraft, dirty, reset } = useDraft<Policy>(config.data?.cache);
+  const { draft, setDraft, dirty, reset, rebase } = useDraft<Policy>(config.data?.cache);
   useUnsavedGuard(dirty);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState<unknown>(null);
+  const [pinningKey, setPinningKey] = useState<string | null>(null);
   const [libraryImportOpen, setLibraryImportOpen] = useState(false);
   useEffect(() => {
     if (tab !== "library") setLibraryImportOpen(false);
@@ -389,9 +390,28 @@ function CachePage() {
     setDraft((d) => (d ? { ...d, ...v } : d));
   };
 
+  async function pinTitle(titleKey: string) {
+    const current = config.data;
+    if (!current || saving || pinningKey !== null) return;
+    const key = Number(titleKey);
+    const withPin = (policy: Policy): Policy => ({
+      ...policy,
+      keepWarmTitles: [...new Set([...(policy.keepWarmTitles ?? []), key])],
+    });
+    setPinningKey(titleKey);
+    try {
+      await saveWarmingPin(key, true);
+      const cache = withPin(current.cache);
+      config.setData({ ...current, cache });
+      rebase(cache, withPin);
+    } finally {
+      setPinningKey(null);
+    }
+  }
+
   async function save() {
     const saved = config.data?.cache;
-    if (!draft || !saved) return;
+    if (!draft || !saved || saving || pinningKey !== null) return;
     setSaving(true);
     setError(null);
     try {
@@ -1085,7 +1105,9 @@ function CachePage() {
                   <WarmingPolicy
                     keys={draft.keepWarmTitles ?? []}
                     speculative={draft.speculativeWarming !== "off"}
-                    disabled={!enabled || saving}
+                    disabled={!enabled || saving || pinningKey !== null}
+                    pinningKey={pinningKey}
+                    onPin={pinTitle}
                     onRemove={(key) =>
                       patch({
                         keepWarmTitles: (draft.keepWarmTitles ?? []).filter((k) => k !== key),
@@ -1564,6 +1586,7 @@ function CachePage() {
       <SaveBar
         dirty={dirty && editor === null}
         saving={saving}
+        disabled={pinningKey !== null}
         error={editor === null && !cacheConflict ? error : null}
         onSave={save}
         onDiscard={() => {
@@ -1622,7 +1645,10 @@ function CachePage() {
               >
                 {t("Discard changes")}
               </Button>
-              <Button onClick={() => void save()} disabled={!dirty || saving}>
+              <Button
+                onClick={() => void save()}
+                disabled={!dirty || saving || pinningKey !== null}
+              >
                 {saving ? t("Saving…") : t("Save policy")}
               </Button>
             </div>

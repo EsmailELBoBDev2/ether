@@ -1,5 +1,5 @@
 import { explainEntry } from "./explain";
-import { settingsIndex, type SettingHit } from "./settings-index";
+import { settingsIndex } from "./settings-index";
 
 export type Tier = "essential" | "more" | "expert";
 
@@ -22,10 +22,9 @@ function behindDisclosure(key: string, scope?: string): boolean {
 }
 
 /**
- * How much of a page a setting belongs to. In order: the explain entry's own
+ * How command search classifies a setting. In order: the explain entry's own
  * `tier`; "more" when the index lists the key behind a "More options"
- * disclosure; else "essential". An unknown key is always essential, so
- * nothing disappears by accident.
+ * disclosure; else "essential". An unknown key is always essential.
  */
 export function tierOf(key: string | undefined, scope?: string): Tier {
   if (!key) return "essential";

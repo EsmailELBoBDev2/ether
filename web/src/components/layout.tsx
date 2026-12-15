@@ -1,7 +1,7 @@
 import { SubtabNav as AppKitSubtabNav, cn } from "@braedonsaunders/appkit-ui";
 import { useRef, type ReactNode, type ComponentProps, type RefObject } from "react";
 import { OverflowTabs } from "./OverflowTabs";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { t } from "../i18n";
 import { useFallbackDocumentTitle } from "../lib/document-title";
 import { useMediaQuery } from "../lib/hooks";

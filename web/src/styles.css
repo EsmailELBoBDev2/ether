@@ -851,16 +851,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   content: none;
 }
 
-/* A settings card whose rows are all held back by their tier would show an
- * empty title. Its body (`divide-y`) then holds only `data-setting-hidden`
- * markers, so hide the card. Any other child (a row, a banner, a "More
- * options" disclosure) keeps it. */
-section:has(> .divide-y > [data-setting-hidden]):not(
-    :has(> .divide-y > :not([data-setting-hidden]))
-  ) {
-  display: none;
-}
-
 /* A ⌘K jump points at one setting row for a moment. */
 .setting-focus {
   border-radius: 0.5rem;

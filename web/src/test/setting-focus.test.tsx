@@ -1,11 +1,37 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { loadLocale, t } from "../i18n";
 import { settingHref } from "../components/SettingFocus";
 import { tierOf } from "../lib/setting-tiers";
 import { mergeIndexRows, settingsIndex, type SettingHit } from "../lib/settings-index";
 import { renderApp } from "./harness";
 
 const WAIT = { timeout: 5000 };
+
+afterEach(async () => {
+  await loadLocale("en");
+});
+
+describe("⌘K setting jump", () => {
+  it("opens and highlights a setting by key after the language changes", async () => {
+    const href = settingHref("/services/tmdb", "minPopularity", "browsable");
+    expect(href).toContain("#setting=");
+    await loadLocale("fr");
+    renderApp(href);
+    const field = await screen.findByLabelText(t("Minimum popularity"), {}, WAIT);
+    await waitFor(() => expect(document.querySelector(".setting-focus")).not.toBeNull(), WAIT);
+    expect(document.querySelector(".setting-focus")).toContainElement(field);
+  });
+
+  it("highlights a visible setting without opening anything", async () => {
+    renderApp(settingHref("/releases/searching", "start-before-the-health-check-finishes"));
+    await waitFor(() => expect(document.querySelector(".setting-focus")).not.toBeNull(), WAIT);
+    expect(document.querySelector(".setting-focus")).toHaveTextContent(
+      "Start before the health check finishes",
+    );
+    expect(screen.queryByText("Concurrent checks")).toBeNull();
+  });
+});
 
 describe("setting visibility and deep links", () => {
   it("resolves a tier from the entry, then the disclosure, else essential", () => {

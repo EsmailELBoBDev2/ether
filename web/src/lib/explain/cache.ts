@@ -1,11 +1,7 @@
 import { t } from "../../i18n";
 import type { Explain } from "./index";
 
-/**
- * Cache pages. Stage A1 proof data: seven Cache > Preloading rows carry a tier
- * so the essentials view has something to hide. Stage B completes this file
- * (label and summary only here; `what` and the rest come in stage F).
- */
+/** Explanations for Cache settings. */
 export const entries: Record<string, Explain> = {
   "warm-detail-pages": {
     get label() {

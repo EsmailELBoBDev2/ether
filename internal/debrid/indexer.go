@@ -303,8 +303,31 @@ func (x *Indexer) warmAccountLists(ctx context.Context, req core.SearchRequest) 
 	if !shadowed(ctx, lane.SiteListWarm, lane.ListWarm, lane.CacheChecked, warm) {
 		return
 	}
-	for _, e := range x.svc.active() {
-		if finder, ok := e.p.(backgroundTorrentFinder); ok && e.blocked(x.svc.now()) == nil {
+	entries := x.svc.active()
+	play := explicitPlay(ctx) && core.IndexerPurpose(ctx) == core.IndexerPurposePlayback
+	foreground := 0
+	for _, e := range entries {
+		now := x.svc.now()
+		if e.blocked(now) != nil {
+			continue
+		}
+		if play && foreground < 2 {
+			switch p := e.p.(type) {
+			case *realDebrid:
+				// The normal Find joins this account's recent page. Only
+				// Find knows the hash and whether a full scan is needed.
+				p.warmRecentForPlay(ctx, e)
+				foreground++
+				continue
+			case *torBox:
+				if len(entries) > 1 {
+					p.list.warmForPlay(ctx, e, p.opts.Now(), p.loadList)
+					foreground++
+					continue
+				}
+			}
+		}
+		if finder, ok := e.p.(backgroundTorrentFinder); ok {
 			finder.findBackground(ctx, "")
 		}
 	}

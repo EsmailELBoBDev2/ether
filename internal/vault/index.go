@@ -1741,7 +1741,8 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 }
 func (v *library) Stats(ctx context.Context) (Stats, error) {
 	s := Stats{CapBytes: v.capBytes()}
-	e := v.DB.QueryRowContext(ctx, `SELECT count(CASE WHEN dead=0 THEN 1 END),COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),COALESCE(sum(avoided),0),COALESCE(sum(searches_avoided),0),count(DISTINCT CASE WHEN dead=0 THEN `+libraryTitleKey+` END) FROM vault_releases`).Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided, &s.Titles)
+	e := v.DB.QueryRowContext(ctx, `SELECT releases,bytes,grabs,searches,titles FROM vault_library_stats WHERE id=1`).
+		Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided, &s.Titles)
 	return s, e
 }
 

@@ -14,10 +14,14 @@ import (
 type playTrialsKey struct{}
 
 type PlayTrials struct {
-	mu     sync.Mutex
-	adds   []*playTrial
-	writes map[string]map[string]func(context.Context)
-	closed bool
+	playback bool
+	mu       sync.Mutex
+	adds     []*playTrial
+	writes   map[string]map[string]func(context.Context)
+	closed   bool
+	closing  bool
+	active   int
+	idle     chan struct{}
 }
 
 // Preserve the internal tracker name used by acquisition code.
@@ -29,6 +33,15 @@ type playTrial struct {
 	entry            *entry
 	p                Payload
 	reused, removing bool // guarded by svc.playTrialsMu
+}
+
+func NewPlaybackTrials() *PlayTrials {
+	return &PlayTrials{playback: true}
+}
+
+func forPlaybackTrial(ctx context.Context) bool {
+	t, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
+	return t != nil && t.playback
 }
 
 // TrackPlayTrials records account items created during preparation of one
@@ -47,11 +60,35 @@ func (t *PlayTrials) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, playTrialsKey{}, t)
 }
 
+func beginPlayTrialAcquire(ctx context.Context) (func(), bool) {
+	t, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
+	if t == nil {
+		return func() {}, true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closing {
+		return nil, false
+	}
+	if t.active == 0 {
+		t.idle = make(chan struct{})
+	}
+	t.active++
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.active--
+		if t.active == 0 {
+			close(t.idle)
+		}
+	}, true
+}
+
 // StagePlayVault holds descriptor writes until Play knows which candidate won.
 // The same hash may have both a file listing and a resolver choice to persist.
 func StagePlayVault(ctx context.Context, hash, kind string, write func(context.Context)) bool {
 	t, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
-	if t == nil || hash == "" {
+	if t == nil || hash == "" || (core.KeepWork(ctx) && !core.ExplicitPlay(ctx)) {
 		return false
 	}
 	hash = strings.ToLower(hash)
@@ -71,6 +108,13 @@ func StagePlayVault(ctx context.Context, hash, kind string, write func(context.C
 }
 
 func (t *PlayTrials) Finish(keep []byte, source core.MediaSource, protected func(Payload) bool) {
+	t.mu.Lock()
+	t.closing = true
+	idle := t.idle
+	t.mu.Unlock()
+	if idle != nil {
+		<-idle
+	}
 	t.settle(keep, source, protected, true)
 }
 
@@ -112,7 +156,7 @@ func (t *PlayTrials) Reject(oldData, nextData []byte, source core.MediaSource, p
 }
 
 func writeTrialVault(ctx context.Context, jobs map[string]func(context.Context)) {
-	for _, kind := range []string{"choice", "files", "health"} {
+	for _, kind := range []string{"choice", "files", "title", "health"} {
 		if write := jobs[kind]; write != nil {
 			write(ctx)
 		}

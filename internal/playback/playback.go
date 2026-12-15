@@ -1825,7 +1825,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	s.sources = sources
 	if kind == nil && !id.staticRead && !caps.Download && !core.PrerollPreparation(ctx) {
-		s.trials = new(debrid.PlayTrials)
+		s.trials = debrid.NewPlaybackTrials()
 		s.trialProtection = m.protectPlayTrial(s)
 	}
 	defer func() {

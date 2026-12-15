@@ -28,12 +28,12 @@ func (m *Manager) recordDeliveredRelease(s *session, g *generation) {
 
 func (m *Manager) recordVaultPlaybackHealth(g *generation, err error) {
 	if observer, ok := m.deps.Resolver.(interface {
-		RecordVaultPlaybackHealth(context.Context, core.Release, []byte, error)
+		RecordVaultPlaybackHealth(context.Context, *core.Title, core.Release, []byte, error)
 	}); ok && g.res != nil {
 		ctx := m.ctx
 		if g.sess.trials != nil {
 			ctx = g.sess.trials.Context(ctx)
 		}
-		observer.RecordVaultPlaybackHealth(ctx, g.res.Release, g.res.NZB, err)
+		observer.RecordVaultPlaybackHealth(ctx, g.sess.title, g.res.Release, g.res.NZB, err)
 	}
 }

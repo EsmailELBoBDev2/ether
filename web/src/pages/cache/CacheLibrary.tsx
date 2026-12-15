@@ -53,6 +53,7 @@ function defaultSortDir(key: SortKey): SortDir {
 }
 
 function health(value: string) {
+  if (value === "failed") return t("Failed");
   if (value === "incomplete") return t("Incomplete");
   return value === "ok" ? t("Healthy") : value === "dead" ? t("Unavailable") : t("Unknown");
 }
@@ -264,7 +265,10 @@ export function CacheLibrary({
   ];
   const healthOptions = [
     { value: "", label: t("Any health") },
-    ...["ok", "unknown", "dead", "incomplete"].map((value) => ({ value, label: health(value) })),
+    ...["ok", "unknown", "dead", "incomplete", "failed"].map((value) => ({
+      value,
+      label: health(value),
+    })),
   ];
   const activeFilterCount = (kind ? 1 : 0) + (status ? 1 : 0);
   const hasCustomControls = activeFilterCount > 0 || sort.key !== "lastUsed" || sort.dir !== "desc";

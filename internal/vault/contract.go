@@ -63,6 +63,7 @@ const (
 	HealthOK
 	HealthDead
 	HealthIncomplete
+	HealthFailed
 )
 
 // Extent is a contiguous byte range of one posted file (index into

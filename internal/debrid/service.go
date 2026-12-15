@@ -2511,6 +2511,11 @@ var errBackgroundUndecided = fmt.Errorf("%w: %w", ErrUnsupported, core.ErrForegr
 // a direct link. Unless download is set, a torrent that is not ready is
 // removed again (RemoveUncached): only QueueDownload leaves one downloading.
 func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose func([]File) (File, error), download, skipReadd bool) (Payload, error) {
+	endTrial, allowed := beginPlayTrialAcquire(ctx)
+	if !allowed {
+		return Payload{}, core.ErrNotAvailable
+	}
+	defer endTrial()
 	wallStarted := time.Now()
 	var queueDuration, findDuration, claimDuration, readyDuration, selectDuration, linkDuration, recordDuration time.Duration
 	defer func() {
@@ -2837,7 +2842,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !acq.maybeHeld && !download && !yieldsToPlay(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && !download && (!core.KeepWork(ctx) || core.ExplicitPlay(ctx)) &&
+		(!yieldsToPlay(ctx) || forPlaybackTrial(ctx)) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}

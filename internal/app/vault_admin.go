@@ -20,7 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/vault/importer"
 )
 
-var vaultHealthNames = []string{"unknown", "ok", "dead", "incomplete"}
+var vaultHealthNames = []string{"unknown", "ok", "dead", "incomplete", "failed"}
 
 func vaultJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")

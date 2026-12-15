@@ -12,13 +12,13 @@ import (
 )
 
 // RecordVaultPlaybackHealth stores observations already made by playback.
-func (s *Service) RecordVaultPlaybackHealth(ctx context.Context, rel core.Release, data []byte, err error) {
+func (s *Service) RecordVaultPlaybackHealth(ctx context.Context, title *core.Title, rel core.Release, data []byte, err error) {
 	health := vault.HealthOK
 	switch {
 	case errors.Is(err, core.ErrArticleMissing), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		health = vault.HealthIncomplete
 	case err != nil:
-		health = vault.HealthDead
+		health = vault.HealthFailed
 	}
 	if s.vault == nil {
 		return
@@ -28,6 +28,14 @@ func (s *Service) RecordVaultPlaybackHealth(ctx context.Context, rel core.Releas
 	}
 	write := func(ctx context.Context) error { return s.writeVaultHealth(ctx, rel, health) }
 	debrid.StagePlayVault(ctx, rel.InfoHash, "health", func(ctx context.Context) { _ = write(ctx) })
+	if health == vault.HealthOK {
+		bind := func(ctx context.Context) { _ = s.recordLibraryTitle(ctx, title, rel, nil) }
+		if !debrid.StagePlayVault(ctx, rel.InfoHash, "title", bind) {
+			s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) error {
+				return s.recordLibraryTitle(ctx, title, rel, nil)
+			}})
+		}
+	}
 	s.queueBookkeeping(bookkeepingJob{write: write})
 }
 

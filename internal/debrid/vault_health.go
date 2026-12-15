@@ -39,7 +39,7 @@ func (s *Service) recordVaultCheck(ctx context.Context, p Payload, ok bool, err 
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		health = vault.HealthIncomplete
 	case errors.Is(err, core.ErrReleaseRejected), errors.Is(err, ErrBlockedFile):
-		health = vault.HealthDead
+		health = vault.HealthFailed
 	default:
 		return
 	}

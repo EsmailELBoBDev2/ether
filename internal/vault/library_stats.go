@@ -1,0 +1,92 @@
+package vault
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// Maintain the console totals on index mutations so polling the overview
+// reads one row. The membership counts handle dead rows and title rebindings.
+func init() {
+	schema := `
+CREATE TABLE vault_library_counts(title_key TEXT PRIMARY KEY, releases BIGINT NOT NULL);
+CREATE TABLE vault_library_stats (
+ id INTEGER PRIMARY KEY, titles BIGINT NOT NULL, releases BIGINT NOT NULL,
+ bytes BIGINT NOT NULL, grabs BIGINT NOT NULL, searches BIGINT NOT NULL
+);
+`
+	rebuild := `
+INSERT INTO vault_library_counts SELECT ` + libraryTitleKey + `, count(*)
+ FROM vault_releases WHERE dead=0 GROUP BY 1;
+INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_counts),
+ count(CASE WHEN dead=0 THEN 1 END), COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),
+ COALESCE(sum(avoided),0), COALESCE(sum(searches_avoided),0) FROM vault_releases;
+`
+	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "old.")
+	newKey := strings.ReplaceAll(titleKeyExpression, "@", "new.")
+	remove := `
+ UPDATE vault_library_counts SET releases=releases-1 WHERE old.dead=0 AND title_key=` + oldKey + `;
+ UPDATE vault_library_stats SET
+ titles=titles-CASE WHEN old.dead=0 AND EXISTS (
+  SELECT 1 FROM vault_library_counts WHERE title_key=` + oldKey + ` AND releases=0
+ ) THEN 1 ELSE 0 END,
+ releases=releases-CASE WHEN old.dead=0 THEN 1 ELSE 0 END,
+ bytes=bytes-CASE WHEN old.dead=0 THEN old.len ELSE 0 END,
+ grabs=grabs-old.avoided, searches=searches-old.searches_avoided WHERE id=1;
+ DELETE FROM vault_library_counts WHERE title_key=` + oldKey + ` AND releases=0;
+`
+	add := `
+ INSERT INTO vault_library_counts(title_key,releases) SELECT ` + newKey + `, 1 WHERE new.dead=0
+ ON CONFLICT(title_key) DO UPDATE SET releases=vault_library_counts.releases+1;
+ UPDATE vault_library_stats SET
+ titles=titles+CASE WHEN new.dead=0 AND EXISTS (
+  SELECT 1 FROM vault_library_counts WHERE title_key=` + newKey + ` AND releases=1
+ ) THEN 1 ELSE 0 END,
+ releases=releases+CASE WHEN new.dead=0 THEN 1 ELSE 0 END,
+ bytes=bytes+CASE WHEN new.dead=0 THEN new.len ELSE 0 END,
+ grabs=grabs+new.avoided, searches=searches+new.searches_avoided WHERE id=1;
+`
+	unchanged := `old.dead=new.dead AND old.len=new.len AND old.avoided=new.avoided
+ AND old.searches_avoided=new.searches_avoided AND ` + oldKey + `=` + newKey
+
+	store.Register("vault", 12, schema+rebuild+`
+CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
+BEGIN`+add+`END;
+CREATE TRIGGER vault_library_stats_delete AFTER DELETE ON vault_releases
+BEGIN`+remove+`END;
+CREATE TRIGGER vault_library_stats_update AFTER UPDATE ON vault_releases
+WHEN NOT (`+unchanged+`) BEGIN`+remove+add+`END;
+`)
+	store.RegisterDialect("vault", 12, store.Postgres, schema+rebuild+`
+CREATE FUNCTION vault_update_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF `+unchanged+` THEN RETURN NULL; END IF;
+ END IF;
+ -- Serialize the counter updates before taking individual membership locks.
+ PERFORM id FROM vault_library_stats WHERE id=1 FOR UPDATE;
+ IF TG_OP<>'INSERT' THEN `+remove+` END IF;
+ IF TG_OP<>'DELETE' THEN `+add+` END IF;
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON vault_releases
+ FOR EACH ROW EXECUTE FUNCTION vault_update_library_stats();
+`)
+	store.RegisterLocalTable("vault_library_counts")
+	store.RegisterLocalTable("vault_library_stats")
+	store.RegisterRestore("vault_library_stats", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", rebuild} {
+				if _, err := tx.ExecContext(ctx, query); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, nil
+	}, "vault_library_counts", "vault_library_stats")
+
+}

@@ -286,6 +286,10 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
 		}
+		defaultDetail := pr.versionItemKey == t.Key && v.Auto
+		if defaultDetail {
+			variant.Info = catalogueDetailEstimate(t, variant.Info, variant.Release.Info)
+		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file)
 		s.fillVersionBitrate(ctx, t, variant, &m)
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
@@ -311,7 +315,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, info, partSelection)
 			sel = languageVersionSelection(sel, info, v.ID)
-			m.Part[0].Stream = s.issuedStreams(t.Key, ik, m.ID, info, sel, pr.User, pr)
+			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, defaultDetail)
 			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
 		}
 		// The admitted version stays selected while its probe is pending,

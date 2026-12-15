@@ -1166,6 +1166,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	if htmlTV {
 		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info)
 	}
+	if singleDetail {
+		info = catalogueDetailEstimate(t, info, frontend.ReleaseInfo{})
+	}
 	m := buildFileMedia(t, info, stamp, file)
 	if !withStreams && !sessionMedia && info.Estimated {
 		var claim *frontend.Release
@@ -1209,7 +1212,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		stored := s.selections.get(userID, int64(t.Key))
 		info, stored = subtitleInfoForPart(info, stored, m.Part[0].ID)
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
-		m.Part[0].Stream = s.issuedStreams(t.Key, ik, m.ID, info, sel, pr.User, pr)
+		m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, singleDetail)
 		if !sessionMedia {
 			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
 		}
@@ -1488,13 +1491,48 @@ func (s *Server) issuedStreamsWithSources(key frontend.RatingKey, ik playIdentit
 	return s.issuedStreamsWithSourcesMode(key, ik, mediaID, info, sel, u, estimatedAudioHide, requests...)
 }
 
+// Fill the default catalogue detail with a playable item shape even when
+// the release name contained no track facts at all.
+func catalogueDetailEstimate(t *frontend.Title, info frontend.MediaInfo, claim frontend.ReleaseInfo) frontend.MediaInfo {
+	if !info.Estimated || (t.Key.Kind() != frontend.KindMovie && t.Key.Kind() != frontend.KindEpisode) {
+		return info
+	}
+	var nextIndex int
+	hasAudio := false
+	for _, st := range info.Streams {
+		nextIndex = max(nextIndex, st.Index+1)
+		hasAudio = hasAudio || st.Type == "audio"
+	}
+	if info.Video() == nil {
+		info.Streams = append(slices.Clone(info.Streams), frontend.StreamInfo{
+			Index: nextIndex, Type: "video", Height: claim.Height, Codec: claim.VideoCodec, Default: true,
+		})
+		nextIndex++
+	} else if !hasAudio {
+		info.Streams = slices.Clone(info.Streams)
+	}
+	if !hasAudio {
+		info.Streams = append(info.Streams, frontend.StreamInfo{Index: nextIndex, Type: "audio", Default: true})
+	}
+	return info
+}
+
+func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64, info frontend.MediaInfo, sel selection, pr *Request, defaultDetail bool) []model.Stream {
+	mode := estimatedAudioHide
+	if defaultDetail && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindEpisode) {
+		mode = estimatedAudioAnonymous
+	}
+	out, _ := s.issuedStreamsWithSourcesMode(t.Key, ik, id, info, sel, pr.User, mode, pr)
+	return out
+}
+
 func (s *Server) issuedStreamsWithSourcesMode(key frontend.RatingKey, ik playIdentityKey, mediaID int64, info frontend.MediaInfo, sel selection, u *frontend.User, mode estimatedAudioMode, requests ...*Request) ([]model.Stream, []int) {
 	out, src := s.renderStreamsWithMode(key, mediaID, info, sel, u, mode)
 	if ik.valid() && ik.key == key && s.playIDs != nil {
 		s.playIDs.issueStreams(ik, mediaID, out, src, info, s.now())
 	}
 	if len(requests) > 0 && requests[0] != nil {
-		projectStreamTitles(out, src, info, requests[0])
+		projectStreamTitles(out, src, info, requests[0], mode == estimatedAudioAnonymous && frontend.HideEstimatedAudioTracks(info))
 	}
 	return out, src
 }

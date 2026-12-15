@@ -240,6 +240,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		} else if htmlTV {
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
 		}
+		defaultDetail := streams && !batchDetail && pr.versionItemKey == t.Key && v.Auto
+		if defaultDetail {
+			v.Info = catalogueDetailEstimate(t, v.Info, v.Release.Info)
+		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
 			v.Label = quality.MoreVersionsLabel(pr.RowLocale)
@@ -298,7 +302,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				slotSelection = languageVersionSelection(slotSelection, facts, selector)
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
-			m.Part[0].Stream = s.issuedStreams(t.Key, streamIK, m.ID, facts, sel, pr.User, pr)
+			m.Part[0].Stream = s.metadataStreams(t, streamIK, m.ID, facts, sel, pr, defaultDetail)
 			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
 		}
 		if id == selected {

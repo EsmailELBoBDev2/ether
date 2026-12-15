@@ -334,6 +334,7 @@ type Catalog struct {
 	holds        writeHolds   // background batch sizes by measured hold (write_hold.go)
 	ftsFold      bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
 	personFold   bool         // and new credits into person names (fts_fold.go)
+	xtreamBatch  bool         // PostgreSQL supports allocating IDs at the end of a title chunk
 	progress     SyncProgress
 	progressMu   sync.RWMutex
 
@@ -707,6 +708,9 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	c.loadTitleIndexState(ctx)
 	c.ftsFold = ftsFoldAvailable(ctx, db)
 	c.personFold = personFoldAvailable(ctx, db)
+	if store.DialectOf(db) == store.Postgres {
+		_ = db.QueryRowContext(ctx, `SELECT to_regprocedure('catalog_allocate_xtream_items(bigint[])') IS NOT NULL`).Scan(&c.xtreamBatch)
+	}
 	if store.DialectOf(db) == store.Postgres {
 		ready := true
 		for _, index := range postgresSearchIndexes {

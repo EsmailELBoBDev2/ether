@@ -7,13 +7,16 @@ import {
   SettingsViewProvider,
 } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
-import { SaveBar, SaveBarHost } from "../../components/SaveBar";
+import { SaveBarHost } from "../../components/SaveBar";
 import { ConfigSection } from "../../components/ConfigSection";
-import { CLUSTER_WEIGHT } from "./schema";
-import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
+import { CLUSTER_DATABASE_UPDATES, CLUSTER_UPDATES } from "./schema";
 import { HealthPanel } from "../Home";
 import type { HealthItem } from "../../lib/health";
 import { copyText } from "../../components/CopyButton";
+import { ActionMenu } from "../../components/ActionMenu";
+import { Kpi, KpiRow } from "../../components/Kpi";
+import { LevelBadge } from "../../components/status";
+import { ToolbarPicker, type ToolbarOption } from "../../components/ToolbarPicker";
 import {
   Alert,
   AlertDescription,
@@ -30,8 +33,18 @@ import {
   Switch,
   Textarea,
   toast,
+  type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
-import { Copy, KeyRound, Plus } from "lucide-react";
+import {
+  Activity,
+  ArrowUpCircle,
+  Copy,
+  HeartPulse,
+  KeyRound,
+  Plus,
+  Search,
+  Server,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
@@ -48,8 +61,10 @@ import { fixed, formatDateTime, parseTime, relativeTime } from "../../lib/format
 import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import type {
   ClusterConsole,
-  ClusterNode,
   ClusterControl,
+  ClusterControlRequest,
+  ClusterDiagnostics,
+  ClusterNode,
   ClusterSettings,
   ClusterStatus,
   CreatedJoinToken,
@@ -66,6 +81,12 @@ export const CLUSTER_POLL_MS = 10_000;
 const HEARTBEAT_STALE_MS = 20_000;
 /** Clock differences beyond this confuse liveness and token expiry. */
 const SKEW_WARN_NS = 2e9;
+
+type NodeRolePreset = "full" | "transcode" | "delivery" | "source" | "server";
+type RoleFilter = "all" | NodeRolePreset;
+type StatusFilter = "all" | "online" | "draining" | "offline";
+
+const FULL_SERVER_ROLES = ["server", "source", "transcode", "delivery", "background"];
 
 function isClustered(s: ClusterStatus | null | undefined): boolean {
   return s?.mode === "postgres";
@@ -98,6 +119,81 @@ export function isFullServerNode(n: ClusterNode): boolean {
   return !roles?.length || (roles.includes("server") && roles.includes("transcode"));
 }
 
+function nodeRoleKey(roles?: string[] | null): NodeRolePreset {
+  if (!roles?.length) return "full";
+  if (roles.includes("server") && roles.includes("transcode")) return "full";
+  if (roles.length === 1) {
+    const only = roles[0];
+    if (
+      only === "transcode" ||
+      only === "delivery" ||
+      only === "source" ||
+      only === "server"
+    ) {
+      return only;
+    }
+  }
+  if (roles.includes("server")) return "server";
+  if (roles.includes("transcode")) return "transcode";
+  if (roles.includes("delivery")) return "delivery";
+  if (roles.includes("source")) return "source";
+  return "full";
+}
+
+function rolePresetToApiRoles(preset: NodeRolePreset): string[] {
+  if (preset === "full") return [...FULL_SERVER_ROLES];
+  return [preset];
+}
+
+function rolePresetLabel(preset: NodeRolePreset): string {
+  switch (preset) {
+    case "full":
+      return t("Full server");
+    case "transcode":
+      return t("Transcode only");
+    case "delivery":
+      return t("Delivery only");
+    case "source":
+      return t("Source only");
+    case "server":
+      return t("Server only");
+  }
+}
+
+function nodeRoleLabel(n: ClusterNode): string {
+  const roles = n.caps?.roles;
+  if (!roles?.length || isFullServerNode(n)) return t("Full server");
+  if (roles.length === 1) return rolePresetLabel(nodeRoleKey(roles));
+  return nodeRoles(n).join(" · ");
+}
+
+function hasSourceRole(n: ClusterNode): boolean {
+  const roles = n.caps?.roles;
+  return !roles?.length || roles.includes("source") || roles.includes("server");
+}
+
+function upgradeLease(u: ClusterStatus["upgrade"]) {
+  const nodeId = u?.lease?.nodeId ?? u?.leaseHolder;
+  if (!nodeId) return null;
+  return {
+    nodeId,
+    nodeName: u?.lease?.nodeName ?? u?.leaseHolderName,
+    version: u?.lease?.version ?? u?.leaseVersion,
+    expiresAt: u?.lease?.expiresAt ?? u?.leaseExpiresAt,
+  };
+}
+
+function isNodeBehind(status: ClusterStatus, node: ClusterNode): boolean {
+  if (status.upgrade?.behindNodes?.includes(node.id)) return true;
+  const latest = status.upgrade?.latestVersion;
+  return Boolean(latest && node.version && node.version !== latest);
+}
+
+function formatVersionLabel(version?: string): string {
+  if (!version) return t("Unknown");
+  return version.startsWith("v") ? version : `v${version}`;
+}
+
 function remoteAssignmentsForNode(
   console: ClusterConsole | null | undefined,
   nodeId: string,
@@ -126,6 +222,85 @@ export function transcodeLabel(n: ClusterNode): string {
   if (n.caps.videoTranscoding === "off") return t("Off");
   const hw = n.caps.hwAccel;
   return hw && hw !== "none" ? hw : t("Software");
+}
+
+function prettyEncoder(enc?: string): string {
+  if (!enc || enc === "none") return "";
+  switch (enc.toLowerCase()) {
+    case "nvenc":
+      return "NVENC";
+    case "videotoolbox":
+      return "VideoToolbox";
+    case "vaapi":
+      return "VAAPI";
+    case "qsv":
+      return "Quick Sync";
+    case "amf":
+      return "AMF";
+    default:
+      return enc;
+  }
+}
+
+function formatGpuPrimary(n: ClusterNode): string {
+  if (n.caps?.roles?.length && !n.caps.roles.includes("transcode")) return t("—");
+  if (!n.caps?.transcode) return t("Unavailable");
+  if (n.caps.videoTranscoding === "off") return t("Off");
+  const devices = n.caps.hardwareDevices;
+  if (devices?.length) {
+    const dev = devices.find((d) => d.available !== false) ?? devices[0]!;
+    const enc = prettyEncoder(dev.encoder ?? (dev.device ? dev.name : n.caps.hwAccel));
+    const model = dev.device || (dev.encoder ? dev.name : "");
+    if (enc && model && model.toLowerCase() !== enc.toLowerCase()) return `${enc} · ${model}`;
+    if (model) return model;
+    if (enc) return enc;
+  }
+  const hw = n.caps.hwAccel;
+  if (hw && hw !== "none") return prettyEncoder(hw);
+  return t("Software");
+}
+
+function formatCompactMemory(usedBytes?: number, totalBytes?: number): string | null {
+  if (
+    usedBytes === undefined ||
+    totalBytes === undefined ||
+    !Number.isFinite(usedBytes) ||
+    !Number.isFinite(totalBytes) ||
+    totalBytes <= 0
+  ) {
+    return null;
+  }
+  const gib = 1024 ** 3;
+  const usedGiB = usedBytes / gib;
+  const totalGiB = totalBytes / gib;
+  const usedStr = fixed(usedGiB, usedGiB >= 10 ? 0 : 1);
+  const totalStr = fixed(totalGiB, totalGiB >= 10 ? 0 : 1);
+  return `${usedStr}/${totalStr} GB`;
+}
+
+function formatCpuMem(d?: ClusterDiagnostics | null): string | null {
+  if (!d) return null;
+  const parts: string[] = [];
+  if (d.cpuPercent !== undefined && Number.isFinite(d.cpuPercent)) {
+    parts.push(t("{percent}% CPU", { percent: Math.round(d.cpuPercent) }));
+  }
+  const mem = formatCompactMemory(d.memoryUsedBytes, d.memoryTotalBytes);
+  if (mem) parts.push(mem);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function compactRelativeTime(s: unknown, now = Date.now()): string {
+  const d = s instanceof Date ? s : parseTime(s);
+  if (!d) return "—";
+  const secs = Math.max(0, Math.round((now - d.getTime()) / 1000));
+  if (secs < 5) return t("Just now");
+  if (secs < 60) return t("{count}s ago", { count: secs });
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return t("{count}m ago", { count: mins });
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return t("{count}h ago", { count: hours });
+  const days = Math.round(hours / 24);
+  return t("{count}d ago", { count: days });
 }
 
 /** Role metadata describes configured work, independently of detected hardware. */
@@ -169,59 +344,6 @@ export function nodeRuntime(s: ClusterStatus, n: ClusterNode) {
 export function runtimeFresh(at: string, now = Date.now()): boolean {
   const sampled = parseTime(at)?.getTime();
   return sampled !== undefined && sampled <= now && now - sampled <= 2 * CLUSTER_POLL_MS;
-}
-
-function RuntimeObservation({
-  status,
-  node,
-  cached,
-}: {
-  status: ClusterStatus;
-  node: ClusterNode;
-  cached: boolean;
-}) {
-  const [, tick] = useState(0);
-  useInterval(() => tick((n) => n + 1), 1_000);
-  const now = Date.now();
-  const observed = node.caps?.diagnostics;
-  const runtime =
-    nodeRuntime(status, node) ??
-    (observed ? { ...observed, runtimeSampledAt: observed.sampledAt } : undefined);
-  const fresh = !!runtime && !cached && runtimeFresh(runtime.runtimeSampledAt, now);
-  const value = (v: boolean | undefined) =>
-    !fresh || typeof v !== "boolean" ? t("Unknown") : v ? t("Yes") : t("No");
-  const sampled = runtime && parseTime(runtime.runtimeSampledAt);
-  return (
-    <div className="space-y-2">
-      <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 whitespace-normal text-xs">
-        <div>
-          <dt className="text-fg-muted">{t("Serving existing work")}</dt>
-          <dd>{value(runtime?.readyExisting)}</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">{t("Accepting new work")}</dt>
-          <dd>{value(runtime?.acceptingNew)}</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">{t("Draining")}</dt>
-          <dd>{value(runtime?.draining)}</dd>
-        </div>
-        <div>
-          <dt className="text-fg-muted">{t("Runtime observed at")}</dt>
-          <dd>
-            {sampled ? (
-              <time dateTime={runtime!.runtimeSampledAt} title={formatDateTime(sampled)}>
-                {relativeTime(sampled, new Date(now))}
-              </time>
-            ) : (
-              t("Unknown")
-            )}
-          </dd>
-        </div>
-      </dl>
-      {runtime && !fresh ? <Badge variant="warning">{t("Stale status")}</Badge> : null}
-    </div>
-  );
 }
 
 function translateClusterWarning(w: string): string {
@@ -315,15 +437,17 @@ function ClusterOverviewBody() {
     : "overview";
   const setTab = (next: string) =>
     setParams((previous) => {
-      const params = new URLSearchParams(previous);
-      params.set("tab", next);
-      params.delete("node");
-      params.delete("area");
-      return params;
+      const nextParams = new URLSearchParams(previous);
+      nextParams.set("tab", next);
+      nextParams.delete("node");
+      nextParams.delete("area");
+      return nextParams;
     });
   const [, tick] = useState(0);
   useInterval(() => tick((n) => n + 1), 1000);
   const [addingNode, setAddingNode] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [rollingBusy, setRollingBusy] = useState(false);
   const setup = useAsync((signal) => api.clusterSetupStatus(signal), []);
   const reloadStatus = status.reload;
   const reloadSetup = setup.reload;
@@ -376,9 +500,97 @@ function ClusterOverviewBody() {
     );
 
   const cached = !!status.error || !!s.error;
+  const liveNodes = (s.nodes ?? []).filter((n) => n.live && !!n.incarnation);
+  const canStartRollingUpdate =
+    !cached &&
+    !s.deploymentManaged &&
+    s.selfUpdateSupported !== false &&
+    liveNodes.length > 0 &&
+    !rollingBusy;
+
+  const startRollingUpdate = async () => {
+    const behind = liveNodes.filter((n) => isNodeBehind(s, n));
+    const targets = behind.length > 0 ? behind : liveNodes;
+    const ok = await confirmDialog({
+      title: t("Start rolling update?"),
+      message: t(
+        "Each online node will check for updates and restart one at a time while keeping active streams playing.",
+      ),
+      confirmLabel: t("Start rolling update"),
+    });
+    if (!ok) return;
+    setRollingBusy(true);
+    let triggered = 0;
+    try {
+      for (const node of targets) {
+        if (!node.incarnation) continue;
+        try {
+          const ctrl = await api.clusterControl(node.id, node.incarnation);
+          const supported = ctrl.capabilities.some(
+            (cap) => cap.key === "triggerUpdate" && cap.scope === "node" && cap.supported,
+          );
+          if (!supported) continue;
+          await api.updateClusterControl(node.id, {
+            requestId: uuid(),
+            boot: node.incarnation,
+            expectedVersion: ctrl.requestedVersion,
+            patch: { triggerUpdate: true },
+          });
+          triggered++;
+        } catch {
+          /* continue to remaining nodes */
+        }
+      }
+      if (triggered > 0) {
+        toast.success(
+          tn(
+            triggered,
+            "Update check started on {count} node",
+            "Update check started on {count} nodes",
+          ),
+        );
+        void status.reload();
+      } else {
+        toast.error(t("No nodes can start an update right now"));
+      }
+    } finally {
+      setRollingBusy(false);
+    }
+  };
+
+  const headerMenuItems: ContextMenuEntry[] = [
+    {
+      key: "rolling-settings",
+      label: t("Rolling update settings"),
+      onSelect: () => setUpdatesOpen(true),
+    },
+    ...(s.deploymentManaged || s.selfUpdateSupported === false
+      ? []
+      : [
+          {
+            key: "start-rolling-update",
+            label: t("Start rolling update"),
+            disabled: !canStartRollingUpdate,
+            onSelect: () => void startRollingUpdate(),
+          },
+        ]),
+  ];
+
   return (
     <Workspace
       title={t("Cluster")}
+      actions={
+        <div className="flex items-center gap-2">
+          <Button size="sm" onClick={() => setAddingNode(true)}>
+            <Plus size={14} /> {t("Add node")}
+          </Button>
+          <ActionMenu
+            variant="outline"
+            label={t("Cluster actions")}
+            items={headerMenuItems}
+          />
+        </div>
+      }
       tabs={
         <>
           <PageTabBar
@@ -409,20 +621,12 @@ function ClusterOverviewBody() {
         ) : (
           <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
             {tab === "nodes" ? (
-              <>
-                <Nodes
-                  status={s}
-                  cached={cached}
-                  console={clusterConsole.data}
-                  onChanged={() => void status.reload()}
-                  onAdd={() => setAddingNode(true)}
-                />
-                <ConfigSection
-                  configKey="updates"
-                  schemaId="clusterUpdates"
-                  label={t("Cluster updates")}
-                />
-              </>
+              <Nodes
+                status={s}
+                cached={cached}
+                console={clusterConsole.data}
+                onChanged={() => void status.reload()}
+              />
             ) : (
               <JoinTokens settings={settings} />
             )}
@@ -434,8 +638,38 @@ function ClusterOverviewBody() {
             onCreated={() => void settings.reload()}
           />
         ) : null}
+        {updatesOpen ? <RollingUpdatesDrawer onClose={() => setUpdatesOpen(false)} /> : null}
       </div>
     </Workspace>
+  );
+}
+
+function RollingUpdatesDrawer({ onClose }: { onClose: () => void }) {
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      title={t("Rolling update settings")}
+      footer={<div ref={setFooter} className="w-full" />}
+    >
+      <SaveBarHost drawerFooter={{ target: footer, onClose }}>
+        <div className="space-y-6">
+          <ConfigSection
+            configKey="updates"
+            endpoint="updates"
+            groups={CLUSTER_UPDATES}
+            label={t("Rolling updates")}
+          />
+          <ConfigSection
+            configKey="database"
+            endpoint="database"
+            groups={CLUSTER_DATABASE_UPDATES}
+            label={t("Database migrations")}
+          />
+        </div>
+      </SaveBarHost>
+    </Drawer>
   );
 }
 
@@ -546,11 +780,41 @@ function FleetOverview({
   cached: boolean;
   console?: ClusterConsole | null;
 }) {
-  const [panel, setPanel] = useState("nodes");
   const nodes = sortNodes(s.nodes ?? []);
   const fresh = !cached && runtimeFresh(s.health?.lastHeartbeat ?? "");
   const preview = import.meta.env.MODE === "mock" ? s.mockConsole : undefined;
   const healthOf = (n: ClusterNode) => clusterNodeHealth(s, n, cached, preview?.health);
+  const lease = upgradeLease(s.upgrade);
+  const leaseNode = lease ? nodes.find((n) => n.id === lease.nodeId) : undefined;
+  const leaseHolderLabel = lease
+    ? lease.nodeName || (leaseNode ? nodeName(leaseNode) : nodeNameById(s, lease.nodeId))
+    : "";
+
+  const liveNodes = nodes.filter((n) => !cached && nodeStatusFresh(n));
+  const offlineCount = Math.max(0, nodes.length - liveNodes.length);
+  const leaderNode = !cached
+    ? nodes.find((n) => n.id === s.leader || n.leader)
+    : undefined;
+
+  const totalStreams = liveNodes.reduce(
+    (sum, n) => sum + (Number.isFinite(n.load) ? n.load : 0),
+    0,
+  );
+  const totalTranscodes = liveNodes.reduce((sum, n) => {
+    const d = n.caps?.diagnostics;
+    return sum + (d && runtimeFresh(d.sampledAt) && d.transcodes ? d.transcodes : 0);
+  }, 0);
+  const totalRemote = liveNodes.reduce(
+    (sum, n) => sum + remoteTranscodeCount(n, cached, console),
+    0,
+  );
+
+  const latestVersion = s.upgrade?.latestVersion || s.self?.version || "";
+  const behindLiveNodes = liveNodes.filter((n) => isNodeBehind(s, n));
+  const behindNodes = nodes.filter((n) => isNodeBehind(s, n));
+  const skewed = Boolean(s.upgrade?.skewed || behindNodes.length > 0);
+  const firstBehindNode = behindLiveNodes[0] ?? behindNodes[0];
+
   const items: HealthItem[] = [
     {
       id: "database",
@@ -575,200 +839,169 @@ function FleetOverview({
       details: [],
       href: "/cluster",
     },
+    ...(lease
+      ? [
+          {
+            id: "remote" as const,
+            key: "upgrade-lease",
+            label: t("Rolling update"),
+            level: "warn" as const,
+            summary: lease.version
+              ? t("Updating {node} to {version}", {
+                  node: leaseHolderLabel,
+                  version: formatVersionLabel(lease.version),
+                })
+              : t("Updating {node}", { node: leaseHolderLabel }),
+            details: [],
+            href: leaseNode ? nodeHref(leaseNode, "status") : "/cluster?tab=nodes",
+          },
+        ]
+      : []),
+    ...(s.upgrade?.schemaAhead
+      ? [
+          {
+            id: "database" as const,
+            key: "schema-ahead",
+            label: t("Database migrations"),
+            level: "warn" as const,
+            summary: t("Database schema is newer than this node. Update this node to match."),
+            details: [],
+            href: s.self ? nodeHref(s.self, "status") : "/cluster?tab=nodes",
+          },
+        ]
+      : []),
+    ...behindLiveNodes.map(
+      (n): HealthItem => ({
+        id: "remote",
+        key: `behind:${n.id}`,
+        label: nodeName(n),
+        level: "warn",
+        summary: latestVersion
+          ? t("Running {version} (latest {latest})", {
+              version: formatVersionLabel(n.version),
+              latest: formatVersionLabel(latestVersion),
+            })
+          : t("Behind latest cluster release"),
+        details: [],
+        href: nodeHref(n, "status"),
+      }),
+    ),
     ...nodes.map((n) => nodeHealthItem(n, cached, healthOf(n))),
-    ...clusterWarnings(s).map((summary, i): HealthItem => ({
-      id: "storage",
-      key: `warning:${i}`,
-      label: t("Needs attention"),
-      level: "warn",
-      summary,
-      details: [],
-      href: "/cluster",
-    })),
+    ...clusterWarnings(s).map(
+      (summary, i): HealthItem => ({
+        id: "storage",
+        key: `warning:${i}`,
+        label: t("Needs attention"),
+        level: "warn",
+        summary,
+        details: [],
+        href: "/cluster",
+      }),
+    ),
   ];
+
+  const attentionCount = items.filter((i) => i.level === "error" || i.level === "warn").length;
+  const hasError = items.some((i) => i.level === "error");
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="lg:hidden">
-        <Segmented
-          size="sm"
-          ariaLabel={t("Overview")}
-          value={panel}
-          onChange={setPanel}
-          options={[
-            { value: "nodes", label: t("Nodes") },
-            { value: "health", label: t("Health") },
-            { value: "activity", label: t("Recent activity") },
-          ]}
-        />
-      </div>
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <div className={`${panel === "nodes" ? "flex" : "hidden"} min-h-0 flex-col gap-4 lg:flex`}>
-          <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-xl border border-border bg-surface p-3 text-sm">
-            <div>
-              <span className="text-fg-muted">{t("Leader")}</span>
-              <strong className="ml-2">
-                {!cached
-                  ? nodes.find((n) => n.id === s.leader)?.name || t("Unknown")
-                  : t("Unknown")}
-              </strong>
-            </div>
-            <div>
-              {t("Nodes")} <strong>{nodes.length}</strong>
-            </div>
-            {preview ? <Badge variant="warning">{t("Mock preview")}</Badge> : null}
-            <div>
-              {t("Health")}: {t("Healthy")}{" "}
-              <strong>{nodes.filter((n) => healthOf(n) === "ok").length}</strong> · {t("Failing")}{" "}
-              <strong>{nodes.filter((n) => healthOf(n) === "error").length}</strong> ·{" "}
-              {t("Needs attention")}{" "}
-              <strong>{nodes.filter((n) => healthOf(n) === "warn").length}</strong> · {t("Unknown")}{" "}
-              <strong>{nodes.filter((n) => healthOf(n) === "unknown").length}</strong>
-            </div>
-            <div>
-              {t("Heartbeat")}: {t("Online")}{" "}
-              <strong>{nodes.filter((n) => !cached && nodeStatusFresh(n)).length}</strong> ·{" "}
-              {t("Unknown")}{" "}
-              <strong>{nodes.filter((n) => cached || !nodeStatusFresh(n)).length}</strong>
-            </div>
-          </div>
-          <DashboardPanel
-            title={t("Nodes")}
-            className="min-h-0 flex-1"
-            bodyClassName="overflow-auto p-3"
-          >
-            <div className="mb-3 flex flex-wrap gap-2">
-              {[...new Set(nodes.flatMap(nodeRoles))].map((role) => (
-                <Badge key={role} variant="outline">
-                  {role} · {nodes.filter((n) => nodeRoles(n).includes(role)).length}
-                </Badge>
-              ))}
-            </div>
-            <div className="space-y-2">
-              {nodes.length === 0 ? (
-                <EmptyState
-                  title={t("No nodes reported")}
-                  description={t("The database couldn't be read. Nodes appear here once it can.")}
-                />
+    <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
+      <KpiRow>
+        <Kpi
+          label={t("Nodes")}
+          value={`${liveNodes.length} / ${nodes.length}`}
+          tone={offlineCount > 0 ? "warning" : "primary"}
+          icon={<Server size={18} />}
+          detail={
+            <span className="flex flex-wrap items-center gap-x-1.5">
+              {leaderNode ? (
+                <span>
+                  {t("Leader")}:{" "}
+                  <Link
+                    to={nodeHref(leaderNode, "status")}
+                    className="font-medium text-fg underline-offset-2 hover:underline"
+                  >
+                    {nodeName(leaderNode)}
+                  </Link>
+                </span>
+              ) : (
+                <span>{t("No leader elected")}</span>
+              )}
+              {offlineCount > 0 ? (
+                <span>· {tn(offlineCount, "{count} offline", "{count} offline")}</span>
               ) : null}
-              {nodes.map((n) => (
-                <article key={n.id} className="rounded-lg border border-border px-3 py-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <strong className="break-words text-sm">{nodeName(n)}</strong>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {n.caps?.acceptRemoteTranscodes && n.caps.hardwareEncoderWorking ? (
-                        <Badge variant="outline">{t("Accepting transcodes")}</Badge>
-                      ) : null}
-                      <Badge variant={n.draining ? "warning" : "outline"}>
-                        {nodeRoles(n).join(" · ")}
-                      </Badge>
-                    </div>
-                  </div>
-                  <div className="mt-2">
-                    <NodePlainStatus status={s} node={n} cached={cached} />
-                  </div>
-                  {(() => {
-                    const freshDiag =
-                      !cached &&
-                      !!n.caps?.diagnostics &&
-                      runtimeFresh(n.caps.diagnostics.sampledAt);
-                    const remoteCount = remoteTranscodeCount(n, cached, console);
-                    const hasTranscodes =
-                      freshDiag &&
-                      n.caps.diagnostics!.transcodes !== undefined &&
-                      n.caps.diagnostics!.transcodeCapacity !== undefined;
-                    const hasSources =
-                      freshDiag &&
-                      n.caps.diagnostics!.sourceConnections !== undefined &&
-                      n.caps.diagnostics!.sourceConnectionCapacity !== undefined;
-                    if (!hasTranscodes && !hasSources && remoteCount === 0) return null;
-                    return (
-                      <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-fg-muted">
-                        {hasTranscodes ? (
-                          <span>
-                            {t("Transcode slots")}: {n.caps.diagnostics!.transcodes} /{" "}
-                            {n.caps.diagnostics!.transcodeCapacity}
-                            {remoteCount > 0
-                              ? ` · ${t("{count} remote", { count: remoteCount })}`
-                              : ""}
-                          </span>
-                        ) : remoteCount > 0 ? (
-                          <span>{t("{count} remote", { count: remoteCount })}</span>
-                        ) : null}
-                        {hasSources ? (
-                          <span>
-                            {t("Source connections")} · {t("Usenet")}:{" "}
-                            {n.caps.diagnostics!.sourceConnections} /{" "}
-                            {n.caps.diagnostics!.sourceConnectionCapacity}
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })()}
-                  {preview ? (
-                    <dl className="mt-2 grid grid-cols-4 gap-2 text-[11px] sm:text-xs">
-                      {[
-                        [t("Streams"), !cached && nodeStatusFresh(n) ? n.load : t("Unknown")],
-                        [
-                          t("Transcoding"),
-                          n.live && preview
-                            ? (preview.metrics[n.id]?.transcodes ?? t("Unknown"))
-                            : t("Unknown"),
-                        ],
-                        [
-                          t("Capacity"),
-                          n.live && preview
-                            ? (preview.metrics[n.id]?.capacity ?? t("Unknown"))
-                            : t("Unknown"),
-                        ],
-                        [
-                          t("Load"),
-                          n.live && preview ? `${preview.metrics[n.id]?.load}%` : t("Unknown"),
-                        ],
-                      ].map(([label, value]) => (
-                        <div key={label}>
-                          <dt className="text-fg-muted">{label}</dt>
-                          <dd className="font-medium tabular-nums">{value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : null}
-                </article>
-              ))}
-            </div>
-          </DashboardPanel>
-        </div>
-        <div
-          className={`${panel !== "nodes" ? "grid" : "hidden"} min-h-0 gap-3 lg:grid lg:grid-rows-[minmax(0,1fr)_minmax(0,0.65fr)]`}
-        >
-          <div
-            className={`${panel === "health" ? "block" : "hidden"} min-h-0 overflow-auto lg:block [&_.text-fg-subtle]:text-fg-muted`}
-          >
-            <HealthPanel loading={false} items={items} />
-          </div>
-          <DashboardPanel
-            title={t("Recent activity")}
-            className={`${panel === "activity" ? "flex" : "hidden"} min-h-0 lg:flex`}
-            bodyClassName="overflow-auto p-3"
-          >
-            {preview ? (
-              <ul className="space-y-3 text-xs">
-                {preview.events.map((e, i) => (
-                  <li key={i}>
-                    <strong>{e.node}</strong> ·{" "}
-                    {e.kind === "join"
-                      ? t("Join cluster")
-                      : e.kind === "drain"
-                        ? t("Draining")
-                        : t("Failover")}
-                    <span className="block text-fg-muted">{relativeTime(e.at)}</span>
-                  </li>
-                ))}
-              </ul>
+            </span>
+          }
+        />
+        <Kpi
+          label={t("Active streams")}
+          value={!cached ? totalStreams.toLocaleString() : t("Unknown")}
+          tone="info"
+          icon={<Activity size={18} />}
+          detail={
+            totalTranscodes > 0 && totalRemote > 0
+              ? t("{transcodes} transcoding · {remote} remote", {
+                  transcodes: totalTranscodes,
+                  remote: totalRemote,
+                })
+              : totalTranscodes > 0
+                ? tn(totalTranscodes, "{count} transcoding", "{count} transcoding")
+                : totalStreams > 0
+                  ? t("Direct play")
+                  : t("No active streams")
+          }
+        />
+        <Kpi
+          label={t("Release")}
+          value={latestVersion ? formatVersionLabel(latestVersion) : t("Unknown")}
+          tone={skewed || s.upgrade?.schemaAhead ? "warning" : "success"}
+          icon={<ArrowUpCircle size={18} />}
+          detail={
+            lease ? (
+              <span>
+                {t("Updating")}:{" "}
+                <Link
+                  to={leaseNode ? nodeHref(leaseNode, "status") : "/cluster?tab=nodes"}
+                  className="font-medium text-fg underline-offset-2 hover:underline"
+                >
+                  {leaseHolderLabel}
+                </Link>
+              </span>
+            ) : behindNodes.length > 0 && firstBehindNode ? (
+              <Link
+                to={nodeHref(firstBehindNode, "status")}
+                className="font-medium text-fg underline-offset-2 hover:underline"
+              >
+                {tn(behindNodes.length, "{count} node behind", "{count} nodes behind")}
+              </Link>
+            ) : s.upgrade?.schemaAhead ? (
+              t("Schema ahead")
+            ) : skewed ? (
+              t("Mixed versions")
             ) : (
-              <p className="text-sm text-fg-muted">{t("Not reported")}</p>
-            )}
-          </DashboardPanel>
-        </div>
+              t("All up to date")
+            )
+          }
+        />
+        <Kpi
+          label={t("Cluster health")}
+          value={
+            attentionCount === 0
+              ? t("Healthy")
+              : tn(attentionCount, "{count} needs attention", "{count} need attention")
+          }
+          tone={hasError ? "danger" : attentionCount > 0 ? "warning" : "success"}
+          icon={<HeartPulse size={18} />}
+          detail={
+            cached
+              ? t("Database unreachable")
+              : s.health?.busConnected === false
+                ? t("Event bus disconnected")
+                : t("PostgreSQL · Event bus active")
+          }
+        />
+      </KpiRow>
+      <div className="[&_.text-fg-subtle]:text-fg-muted">
+        <HealthPanel loading={false} items={items} />
       </div>
     </div>
   );
@@ -906,21 +1139,52 @@ export function managerURL(n: ClusterNode): string | null {
   return null;
 }
 
+function NodeStatusBadge({
+  status,
+  node,
+  cached,
+}: {
+  status: ClusterStatus;
+  node: ClusterNode;
+  cached: boolean;
+}) {
+  const lease = upgradeLease(status.upgrade);
+  if (cached) return <LevelBadge level="unknown" label={t("Stale status")} />;
+  if (!node.live || !nodeStatusFresh(node)) return <LevelBadge level="off" label={t("Offline")} />;
+  if (lease?.nodeId === node.id) return <LevelBadge level="warn" label={t("Updating")} />;
+  const d = node.caps?.diagnostics;
+  const self = nodeRuntime(status, node);
+  const ready =
+    d && runtimeFresh(d.sampledAt)
+      ? d
+      : self && runtimeFresh(self.runtimeSampledAt)
+        ? self
+        : undefined;
+  if (node.draining || ready?.draining) return <LevelBadge level="warn" label={t("Draining")} />;
+  const level = clusterNodeHealth(status, node, cached);
+  if (level === "error") return <LevelBadge level="error" label={t("Problem")} />;
+  if (level === "warn") return <LevelBadge level="warn" label={t("Needs attention")} />;
+  return <LevelBadge level="ok" label={t("Online")} />;
+}
+
 function Nodes({
   status,
   console,
   onChanged,
-  onAdd,
   cached,
 }: {
   status: ClusterStatus;
   cached: boolean;
   console?: ClusterConsole | null;
   onChanged: () => void;
-  onAdd: () => void;
 }) {
   const [params, setParams] = useSearchParams();
+  const [query, setQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const now = Date.now();
   const nodes = sortNodes(status.nodes ?? []);
+
   // A Health panel link (?node=…&area=…) opens that node's drawer at the problem.
   const linked = nodes.find((n) => n.id === params.get("node")) ?? null;
   const area = NODE_AREAS.find((a) => a === params.get("area"));
@@ -935,48 +1199,131 @@ function Nodes({
       setParams(next, { replace: true });
     }
   };
-  const nodeHref = (node: ClusterNode) => {
+  const nodeLink = (node: ClusterNode) => {
     const next = new URLSearchParams(params);
     next.set("tab", "nodes");
     next.set("node", node.id);
     next.delete("area");
     return `?${next}`;
   };
+
+  const roleOptions: ToolbarOption<RoleFilter>[] = [
+    { value: "all", label: t("All roles") },
+    { value: "full", label: t("Full server") },
+    { value: "transcode", label: t("Transcode only") },
+    { value: "delivery", label: t("Delivery only") },
+    { value: "source", label: t("Source only") },
+    { value: "server", label: t("Server only") },
+  ];
+
+  const statusOptions: ToolbarOption<StatusFilter>[] = [
+    { value: "all", label: t("All states") },
+    { value: "online", label: t("Online") },
+    { value: "draining", label: t("Draining") },
+    { value: "offline", label: t("Offline") },
+  ];
+
+  const needle = query.trim().toLowerCase();
+  const filtered = nodes.filter((n) => {
+    if (roleFilter !== "all" && nodeRoleKey(n.caps?.roles) !== roleFilter) return false;
+    const live = !cached && nodeStatusFresh(n, now);
+    const draining = Boolean(n.draining || n.caps?.diagnostics?.draining);
+    if (statusFilter === "offline" && live) return false;
+    if (statusFilter === "draining" && (!live || !draining)) return false;
+    if (statusFilter === "online" && (!live || draining)) return false;
+    if (!needle) return true;
+    const haystack = [
+      nodeName(n),
+      n.version,
+      n.caps?.egressIp,
+      nodeRoleLabel(n),
+      formatGpuPrimary(n),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
+
+  const filtersActive = Boolean(needle || roleFilter !== "all" || statusFilter !== "all");
+
   return (
     <section aria-label={t("Nodes")} className="min-w-0 space-y-4">
-      <div className="flex items-center justify-end gap-2">
-        <Button size="sm" onClick={onAdd}>
-          <Plus size={14} /> {t("Add node")}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setManage(status.self)}>
-          {t("Manage this node")}
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[200px] max-w-xs flex-1">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+            aria-hidden
+          />
+          <Input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("Filter nodes…")}
+            aria-label={t("Filter nodes")}
+            className="h-8 pl-8 text-sm"
+          />
+        </div>
+        <ToolbarPicker
+          ariaLabel={t("Role")}
+          value={roleFilter}
+          onChange={setRoleFilter}
+          options={roleOptions}
+        />
+        <ToolbarPicker
+          ariaLabel={t("Status")}
+          value={statusFilter}
+          onChange={setStatusFilter}
+          options={statusOptions}
+        />
       </div>
-      <div className="min-w-0 [&_td]:[overflow-wrap:anywhere] max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
+
+      <div className="min-w-0 max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
         <PagedTable<ClusterNode>
-          rows={nodes}
+          rows={filtered}
           onRowClick={setManage}
           rowKey={(n) => n.id}
           pageSize={25}
-          searchable={nodes.length > 8}
+          searchable={false}
           labels={pagedTableLabels()}
           empty={
-            <EmptyState
-              title={t("No nodes reported")}
-              description={t("The database couldn't be read. Nodes appear here once it can.")}
-            />
+            filtersActive ? (
+              <EmptyState
+                title={t("No matching nodes")}
+                description={t("Try a different search or filter.")}
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setQuery("");
+                      setRoleFilter("all");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    {t("Clear filters")}
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                title={t("No nodes reported")}
+                description={t("The database couldn't be read. Nodes appear here once it can.")}
+              />
+            )
           }
           columns={[
             {
               key: "name",
               header: t("Node"),
-              search: (n) => `${nodeName(n)} ${n.version}`,
               cell: (n) => (
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
                     <Link
-                      to={nodeHref(n)}
-                      className="min-w-0 break-words font-medium text-fg hover:underline"
+                      to={nodeLink(n)}
+                      className="max-w-[180px] truncate font-medium text-fg hover:underline"
+                      title={nodeName(n)}
                       onClick={(event) => {
                         event.stopPropagation();
                         setPicked(null);
@@ -989,57 +1336,120 @@ function Nodes({
                       <Badge variant="outline">{t("This node")}</Badge>
                     ) : null}
                   </div>
-                  <div className="mt-1 flex flex-wrap gap-1" aria-label={t("Configured roles")}>
-                    {nodeRoles(n).map((role, i) => (
-                      <Badge key={i} variant="outline">
-                        {role}
-                      </Badge>
-                    ))}
-                  </div>
-                  <span className="block text-xs text-fg-muted">
-                    {n.version
-                      ? t("Version {version}", { version: n.version })
-                      : t("Version unknown")}
-                  </span>
+                  {n.caps?.egressIp ? (
+                    <span
+                      className="block whitespace-nowrap font-mono text-xs text-fg-muted"
+                      title={t(
+                        "The public address this computer uses for indexers, debrid and Usenet.",
+                      )}
+                    >
+                      {n.caps.egressIp}
+                    </span>
+                  ) : null}
+                </div>
+              ),
+            },
+            {
+              key: "role",
+              header: t("Role"),
+              cell: (n) => (
+                <div className="min-w-0">
+                  <span className="block whitespace-nowrap text-sm">{nodeRoleLabel(n)}</span>
+                  {n.caps?.acceptRemoteTranscodes && n.caps.hardwareEncoderWorking ? (
+                    <Badge variant="outline" className="mt-1 whitespace-nowrap">
+                      {t("Accepting transcodes")}
+                    </Badge>
+                  ) : null}
                 </div>
               ),
             },
             {
               key: "status",
               header: t("Status"),
-              cell: (n) => <NodePlainStatus status={status} node={n} cached={cached} />,
-            },
-            {
-              key: "load",
-              header: t("Streams"),
-              align: "right",
               cell: (n) => (
-                <span
-                  className="tabular-nums"
-                  aria-label={t("{node} streams", { node: nodeName(n) })}
-                >
-                  <span className="block text-xs text-fg-muted sm:hidden">{t("Streams")}</span>
-                  {!cached && nodeStatusFresh(n) && Number.isFinite(n.load) ? n.load : t("Unknown")}
+                <span className="whitespace-nowrap">
+                  <NodeStatusBadge status={status} node={n} cached={cached} />
                 </span>
               ),
             },
             {
-              key: "transcode",
-              header: t("Transcoding"),
+              key: "version",
+              header: t("Version"),
               cell: (n) => {
-                const remoteCount = remoteTranscodeCount(n, cached, console);
+                const behind = isNodeBehind(status, n);
                 return (
-                  <div className="text-fg-muted">
-                    <span className="block text-xs sm:hidden">{t("Transcoding")}</span>
-                    <span>{transcodeLabel(n)}</span>
-                    {n.caps?.acceptRemoteTranscodes && n.caps.hardwareEncoderWorking ? (
-                      <div className="mt-1">
-                        <Badge variant="outline">{t("Accepting transcodes")}</Badge>
-                      </div>
+                  <div className="whitespace-nowrap tabular-nums">
+                    <span className={cn("block text-sm", behind && "font-medium text-warning")}>
+                      {n.version ? formatVersionLabel(n.version) : t("Unknown")}
+                    </span>
+                    {behind ? (
+                      <span className="block text-xs text-warning">{t("Behind")}</span>
                     ) : null}
-                    {remoteCount > 0 ? (
-                      <span className="block text-xs">
-                        {t("{count} remote", { count: remoteCount })}
+                  </div>
+                );
+              },
+            },
+            {
+              key: "load",
+              header: t("Load"),
+              cell: (n) => {
+                const live = !cached && nodeStatusFresh(n, now);
+                const d = n.caps?.diagnostics;
+                const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
+                const cpuMem = diagFresh ? formatCpuMem(d) : null;
+                return (
+                  <div className="whitespace-nowrap tabular-nums">
+                    <span
+                      className="block text-sm"
+                      aria-label={t("{node} streams", { node: nodeName(n) })}
+                    >
+                      {live && Number.isFinite(n.load)
+                        ? tn(n.load, "{count} stream", "{count} streams")
+                        : "—"}
+                    </span>
+                    {cpuMem ? (
+                      <span className="block text-xs text-fg-muted">{cpuMem}</span>
+                    ) : null}
+                  </div>
+                );
+              },
+            },
+            {
+              key: "gpu",
+              header: t("GPU"),
+              cell: (n) => {
+                const gpuPrimary = formatGpuPrimary(n);
+                const live = !cached && nodeStatusFresh(n, now);
+                const d = n.caps?.diagnostics;
+                const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
+                const remoteCount = remoteTranscodeCount(n, cached, console);
+                const hasSlots =
+                  diagFresh &&
+                  d?.transcodes !== undefined &&
+                  d.transcodeCapacity !== undefined;
+                const slotText = hasSlots
+                  ? t("{used}/{total} slots", {
+                      used: d!.transcodes!,
+                      total: d!.transcodeCapacity!,
+                    })
+                  : null;
+                const subline = [
+                  slotText,
+                  remoteCount > 0 ? t("{count} remote", { count: remoteCount }) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <div className="min-w-0">
+                    <span
+                      className="block max-w-[200px] truncate whitespace-nowrap text-sm"
+                      title={gpuPrimary}
+                    >
+                      {gpuPrimary}
+                    </span>
+                    {subline ? (
+                      <span className="block whitespace-nowrap text-xs text-fg-muted tabular-nums">
+                        {subline}
                       </span>
                     ) : null}
                   </div>
@@ -1052,27 +1462,24 @@ function Nodes({
               align: "right",
               cell: (n) => (
                 <span
-                  className="tabular-nums"
+                  className="whitespace-nowrap tabular-nums"
                   aria-label={t("{node} weight", { node: nodeName(n) })}
                 >
-                  <span className="block text-xs text-fg-muted sm:hidden">{t("Weight")}</span>
-                  {n.caps?.weight || 1}
+                  {hasSourceRole(n) ? n.caps?.weight || 1 : "—"}
                 </span>
               ),
             },
             {
-              key: "ip",
-              header: t("Source address"),
+              key: "lastSeen",
+              header: t("Last seen"),
+              align: "right",
               cell: (n) => (
-                <code
-                  className="text-xs text-fg-muted"
-                  title={t(
-                    "The public address this computer uses for indexers, debrid and Usenet.",
-                  )}
+                <span
+                  className="whitespace-nowrap text-xs text-fg-muted tabular-nums"
+                  title={formatDateTime(n.lastSeen)}
                 >
-                  <span className="block text-xs sm:hidden">{t("Source address")}</span>
-                  {n.caps?.egressIp || "—"}
-                </code>
+                  {compactRelativeTime(n.lastSeen, now)}
+                </span>
               ),
             },
           ]}
@@ -1093,123 +1500,6 @@ function Nodes({
   );
 }
 
-function NodeDrawer({
-  status,
-  node,
-  cached,
-  console,
-  area,
-  onClose,
-  onChanged,
-}: {
-  status: ClusterStatus;
-  node: ClusterNode;
-  cached: boolean;
-  console?: ClusterConsole | null;
-  area?: NodeArea;
-  onClose: () => void;
-  onChanged: () => void;
-}) {
-  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
-  const remoteEncodes = remoteAssignmentsForNode(console, node.id);
-  const scrolled = useRef<string | null>(null);
-  useEffect(() => {
-    if (!area) return;
-    const target = `${node.id}:${area}`;
-    if (scrolled.current === target) return;
-    scrolled.current = target;
-    // Wait a frame so the drawer's body is laid out before scrolling.
-    const frame = requestAnimationFrame(() =>
-      document
-        .getElementById(`cluster-node-${area}`)
-        ?.scrollIntoView({ block: "start", behavior: "smooth" }),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [node.id, area]);
-  return (
-    <Drawer
-      open
-      onClose={onClose}
-      title={t("Manage")}
-      description={nodeName(node)}
-      footer={<div ref={setFooter} className="w-full" />}
-    >
-      <SaveBarHost drawerFooter={{ target: footer, onClose }}>
-        <div className="space-y-5">
-          <div id="cluster-node-status" className="scroll-mt-4 space-y-3">
-            <div className="flex flex-wrap items-start gap-2">
-              <NodePlainStatus status={status} node={node} cached={cached} />
-              {node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking ? (
-                <Badge variant="outline">{t("Accepting transcodes")}</Badge>
-              ) : null}
-            </div>
-            <NodeCapacity node={node} cached={cached} console={console} />
-          </div>
-          {remoteEncodes.length > 0 ? (
-            <SettingsSection title={t("Transcodes for other nodes")}>
-              <ul className="divide-y divide-border">
-                {remoteEncodes.map((a) => {
-                  const source = nodeNameById(status, a.sourceNodeId);
-                  const subtitle = [a.playback?.viewer, t("From {node}", { node: source })]
-                    .filter(Boolean)
-                    .join(" · ");
-                  const codec = [a.playback?.video, a.encoder].filter(Boolean).join(" · ");
-                  return (
-                    <li
-                      key={`${a.sessionId}-${a.generation}`}
-                      className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-fg">
-                          {a.playback?.title || a.sessionId}
-                        </p>
-                        <p className="text-xs text-fg-muted">{subtitle}</p>
-                      </div>
-                      {codec ? (
-                        <Badge variant="outline" className="shrink-0">
-                          {codec}
-                        </Badge>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </SettingsSection>
-          ) : null}
-          <div id="cluster-node-roles" className="scroll-mt-4">
-            <SettingsSection title={t("Configured roles")}>
-              <SettingsRow title={nodeRoles(node).join(", ")} />
-            </SettingsSection>
-          </div>
-          <p className="text-xs text-fg-muted">
-            {t("Last seen {when}", { when: formatDateTime(node.lastSeen) })}
-          </p>
-          <RuntimeObservation status={status} node={node} cached={cached} />
-          <div id="cluster-node-settings" className="scroll-mt-4">
-            <NodeControls
-              node={node}
-              local={status.self?.id === node.id}
-              cached={cached}
-              onChanged={onChanged}
-            />
-          </div>
-          <RolePlan status={status} node={node} />
-          {managerURL(node) ? (
-            <a
-              className="text-sm underline"
-              href={managerURL(node)!}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t("Open manager")}
-            </a>
-          ) : null}
-        </div>
-      </SaveBarHost>
-    </Drawer>
-  );
-}
-
 export function controlFresh(
   control: ClusterControl | null | undefined,
   node: ClusterNode,
@@ -1227,31 +1517,101 @@ export function controlFresh(
   );
 }
 
-function NodeControls({
+function updateStateLabel(state?: string): string | null {
+  switch (state) {
+    case "waiting":
+    case "pending":
+      return t("Update waiting");
+    case "downloading":
+    case "applying":
+    case "draining":
+    case "updating":
+      return t("Updating");
+    case "failed":
+      return t("Update failed");
+    default:
+      return null;
+  }
+}
+
+function roleBlockReason(reason: string): string {
+  switch (reason) {
+    case "deployment_managed":
+      return t("Managed by deployment file");
+    case "env_locked":
+      return t("Set by environment");
+    case "last_serving_node":
+      return t("Another serving node must be online before changing this node's role.");
+    case "ffmpeg_missing":
+      return t("Transcoding requires FFmpeg on this node.");
+    case "loopback_bind_requires_internal_address":
+      return t("This node listens on loopback only. Set an internal address before changing roles.");
+    case "private_port_unreachable":
+      return t("Other nodes can't reach this node's private cluster port.");
+    case "not_live":
+      return t("Node must be online to change its role.");
+    default:
+      return t("Role changes aren't available on this node right now.");
+  }
+}
+
+function NodeDrawer({
+  status,
   node,
-  local,
   cached,
+  console,
+  area,
+  onClose,
   onChanged,
 }: {
+  status: ClusterStatus;
   node: ClusterNode;
-  local: boolean;
   cached: boolean;
+  console?: ClusterConsole | null;
+  area?: NodeArea;
+  onClose: () => void;
   onChanged: () => void;
 }) {
   const control = useAsync(
     (signal) =>
       node.incarnation
-        ? api.clusterControl(node.id, node.incarnation, signal)
+        ? api.clusterControl(node.id, node.incarnation, signal).catch(() => null)
         : Promise.resolve(null),
     [node.id, node.incarnation],
   );
-  const [weight, setWeight] = useState<number | null>(null);
+  const [draftRole, setDraftRole] = useState<NodeRolePreset | null>(null);
+  const [draftWeight, setDraftWeight] = useState<number | null>(null);
+  const [draftName, setDraftName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState<ClusterControl | null>(null);
   const [, tick] = useState(0);
   useInterval(() => tick((n) => n + 1), 1000);
   useInterval(() => void control.reload(), 3000);
+
+  // Reset local draft when switching to another node.
+  useEffect(() => {
+    setDraftRole(null);
+    setDraftWeight(null);
+    setDraftName(null);
+    setSubmitted(null);
+    setError("");
+  }, [node.id, node.incarnation]);
+
+  const scrolled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!area) return;
+    const target = `${node.id}:${area}`;
+    if (scrolled.current === target) return;
+    scrolled.current = target;
+    const frame = requestAnimationFrame(() =>
+      document
+        .getElementById(`cluster-node-${area}`)
+        ?.scrollIntoView({ block: "start", behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [node.id, area]);
+
   const c =
     submitted &&
     (!control.data ||
@@ -1260,32 +1620,87 @@ function NodeControls({
         control.data.requestId !== submitted.requestId))
       ? submitted
       : control.data;
-  const currentWeight = c?.observed.weight ?? node.caps.weight ?? 1;
-  const draftWeight = weight ?? currentWeight;
-  const fresh = !cached && !control.error && controlFresh(c, node);
+
+  const now = Date.now();
+  const fresh = !cached && !control.error && controlFresh(c, node, now);
   const pending =
     c?.state === "pending" ||
     (!!c && c.requestedVersion > c.appliedVersion && c.state !== "failed");
-  const isFullServer = isFullServerNode(node);
-  const workingHW = c?.observed.hardwareEncoderWorking ?? node.caps.hardwareEncoderWorking ?? false;
-  const acceptingRemote =
-    c?.observed.acceptRemoteTranscodes ?? node.caps.acceptRemoteTranscodes ?? false;
-  const acceptCap = c?.capabilities.find((x) => x.key === "acceptRemoteTranscodes");
-  const envLocked = acceptCap?.reason === "env_locked";
-  const loopbackBlocked = acceptCap?.reason === "loopback_bind_requires_internal_address";
-  const portUnreachable = acceptCap?.reason === "private_port_unreachable";
-  const showAcceptSwitch = isFullServer && (workingHW || acceptingRemote);
+
+  const currentRole = nodeRoleKey(c?.observed.roles ?? node.caps?.roles);
+  const effectiveRole = draftRole ?? currentRole;
+  const currentWeight = c?.observed.weight ?? node.caps.weight ?? 1;
+  const effectiveWeight = draftWeight ?? currentWeight;
+  const currentName = c?.observed.name ?? node.name ?? "";
+  const effectiveName = draftName ?? currentName;
+  const isDraining = c?.observed.draining ?? Boolean(node.draining);
+
+  const preflight = useAsync(
+    (signal) =>
+      !status.deploymentManaged && node.incarnation && node.live
+        ? api
+            .clusterRolePreflight(node.id, node.incarnation, signal, effectiveRole)
+            .catch(() => null)
+        : Promise.resolve(null),
+    [status.deploymentManaged, node.id, node.incarnation, node.live, effectiveRole],
+  );
+
+  const roleChanged = draftRole !== null && draftRole !== currentRole;
+  const weightChanged = draftWeight !== null && draftWeight !== currentWeight;
+  const nameChanged = draftName !== null && draftName.trim() !== currentName;
+  const dirty = roleChanged || weightChanged || nameChanged;
+
+  const capOf = (key: string) => c?.capabilities.find((x) => x.key === key);
   const can = (key: string) =>
     fresh &&
     !busy &&
     !pending &&
     c?.capabilities.some((x) => x.key === key && x.scope === "node" && x.supported);
-  const save = async (patch: {
-    weight?: number;
-    draining?: boolean;
-    acceptRemoteTranscodes?: boolean;
-  }) => {
-    if (!c || !controlFresh(c, node) || pending) return;
+
+  const drainCap = capOf("draining");
+  const rolesCap = capOf("roles");
+  const nameCap = capOf("name");
+  const acceptCap = capOf("acceptRemoteTranscodes");
+
+  const isFullServer = isFullServerNode(node);
+  const workingHW = c?.observed.hardwareEncoderWorking ?? node.caps.hardwareEncoderWorking ?? false;
+  const acceptingRemote =
+    c?.observed.acceptRemoteTranscodes ?? node.caps.acceptRemoteTranscodes ?? false;
+  const acceptEnvLocked = acceptCap?.reason === "env_locked";
+  const loopbackBlocked = acceptCap?.reason === "loopback_bind_requires_internal_address";
+  const portUnreachable = acceptCap?.reason === "private_port_unreachable";
+  const showAcceptSwitch = isFullServer && (workingHW || acceptingRemote);
+
+  const nameEnvLocked = nameCap?.reason === "env_locked";
+  const roleEnvLocked = rolesCap?.reason === "env_locked";
+  const preflightBlocked =
+    roleChanged && preflight.data != null && !preflight.data.eligible;
+  const roleBlockedReason = roleEnvLocked
+    ? t("Set by environment")
+    : preflightBlocked && preflight.data?.reasons[0]
+      ? roleBlockReason(preflight.data.reasons[0])
+      : rolesCap && !rolesCap.supported && rolesCap.reason && rolesCap.reason !== "auto_cluster_role"
+        ? roleBlockReason(rolesCap.reason)
+        : null;
+
+  const weightValid =
+    !weightChanged ||
+    (Number.isInteger(effectiveWeight) && effectiveWeight >= 1 && effectiveWeight <= 100);
+  const nameValid = !nameChanged || effectiveName.trim().length > 0;
+  const roleValid = !roleChanged || (can("roles") && !preflightBlocked);
+  const canSave =
+    dirty &&
+    fresh &&
+    !busy &&
+    !pending &&
+    weightValid &&
+    nameValid &&
+    roleValid &&
+    (!weightChanged || can("weight")) &&
+    (!nameChanged || can("name"));
+
+  const sendControlPatch = async (patch: ClusterControlRequest["patch"]) => {
+    if (!c || !controlFresh(c, node) || pending) return false;
     setBusy(true);
     setError("");
     try {
@@ -1296,294 +1711,478 @@ function NodeControls({
         patch,
       });
       setSubmitted(result);
-      if (patch.weight !== undefined) setWeight(null);
       void control.reload();
       onChanged();
+      return true;
+    } catch (e) {
+      setError(errorMessage(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveDraft = async () => {
+    const patch: ClusterControlRequest["patch"] = {};
+    if (weightChanged) patch.weight = effectiveWeight;
+    if (nameChanged) patch.name = effectiveName.trim();
+    if (roleChanged) patch.roles = rolePresetToApiRoles(effectiveRole);
+    const ok = await sendControlPatch(patch);
+    if (ok) {
+      setDraftRole(null);
+      setDraftWeight(null);
+      setDraftName(null);
+      toast.success(roleChanged ? t("Role update requested") : t("Node settings saved"));
+    }
+  };
+
+  const discardDraft = () => {
+    setDraftRole(null);
+    setDraftWeight(null);
+    setDraftName(null);
+    setError("");
+  };
+
+  const runStepDown = async () => {
+    const ok = await confirmDialog({
+      title: t("Transfer leadership?"),
+      message: t(
+        "Another online node will take over cluster coordination. Active streams keep playing.",
+      ),
+      confirmLabel: t("Transfer leadership"),
+    });
+    if (!ok) return;
+    const sent = await sendControlPatch({ stepDown: true });
+    if (sent) toast.success(t("Leadership transfer requested"));
+  };
+
+  const runTriggerUpdate = async () => {
+    const sent = await sendControlPatch({ triggerUpdate: true });
+    if (sent) toast.success(t("Update check requested"));
+  };
+
+  const runRemoveOfflineNode = async () => {
+    const ok = await confirmDialog({
+      title: t("Remove offline node?"),
+      message: t(
+        "Remove {node} from the cluster list? If it comes back online later, it will rejoin automatically.",
+        { node: nodeName(node) },
+      ),
+      confirmLabel: t("Remove node"),
+      tone: "danger",
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.removeClusterNode(node.id);
+      toast.success(t("Node removed"));
+      onChanged();
+      onClose();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
-  return (
-    <SettingsSection title={t("Settings")}>
-      <div className="space-y-4 p-4">
-        {!c ? (
-          <p className="text-sm text-fg-muted">
-            {t("Remote controls are not available from this server.")}
-          </p>
-        ) : !fresh || pending || c.state === "failed" ? (
-          <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
-            {!fresh ? t("Stale status") : pending ? t("Pending") : t("Failed")}
-          </Badge>
-        ) : null}
-        {error ? <ErrorPanel error={error} /> : null}
-        {c?.errorCode ? (
-          <p className="text-sm text-danger">
-            {t("Failed")} · <code>{c.errorCode}</code>
-          </p>
-        ) : null}
-        {local ? (
-          <ConfigSection
-            configKey="server"
-            endpoint="server"
-            groups={CLUSTER_WEIGHT}
-            label={t("Node weight")}
-            onSaved={onChanged}
-          />
-        ) : (
-          <>
-            <Field label={t("Node weight")} htmlFor="cluster-weight">
-              <Input
-                id="cluster-weight"
-                type="number"
-                min={1}
-                max={100}
-                value={Number.isNaN(draftWeight) ? "" : draftWeight}
-                disabled={!can("weight")}
-                onChange={(e) => setWeight(e.target.valueAsNumber)}
-              />
-            </Field>
-            <p className="text-xs text-fg-muted">
-              {t("Share of provider connections, relative to other nodes.")}
-            </p>
-            <SaveBar
-              dirty={weight !== null && draftWeight !== currentWeight}
-              saving={busy}
-              disabled={
-                !can("weight") ||
-                !Number.isInteger(draftWeight) ||
-                draftWeight < 1 ||
-                draftWeight > 100
-              }
-              onSave={() => save({ weight: draftWeight })}
-              onDiscard={() => {
-                setWeight(null);
-                setError("");
-              }}
-            />
-          </>
-        )}
-        <SettingsRow
-          title={t("New streams")}
 
-          control={
-            <Badge variant="outline">
-              {fresh ? (c?.observed.draining ? t("Paused") : t("Not reported")) : t("Unknown")}
-            </Badge>
-          }
-        />
-        <Button
-          variant="outline"
-          disabled={!can("draining")}
-          onClick={() => void save({ draining: !c?.observed.draining })}
-        >
-          {c?.observed.draining ? t("Resume new streams") : t("Pause new streams")}
-        </Button>
-        <div className="divide-y divide-border">
-          {[
-            ["maxStreams", t("Streams")],
-            ["defaultStreamLimit", t("Per viewer")],
-            ["videoTranscoding", t("Video transcoding")],
-            ["maxTranscodes", t("Transcoding")],
-            ["hwAccel", t("Hardware acceleration")],
-          ].map(([key, label]) => {
-            const cap = c?.capabilities.find((x) => x.key === key);
-            const shared = cap?.scope === "fleet";
-            return (
-              <div key={key} className="py-2 text-sm">
-                <div className="flex justify-between gap-2">
-                  <span>{label}</span>
-                  <Badge variant="outline">
-                    {shared ? t("Shared settings") : t("Unavailable")}
-                  </Badge>
-                </div>
-                {cap?.reason !== "fleet_setting" || !shared ? (
-                  <p className="mt-1 break-words text-xs text-fg-muted">
-                    {cap?.reason === "restart_required"
-                      ? t("Restart required")
-                      : cap?.reason === "fleet_setting"
-                        ? t("Shared settings")
-                        : t("Remote controls are not available from this server.")}
-                  </p>
+  const externalConsole = managerURL(node);
+  const canRemoveOffline = !node.live && node.id !== status.self?.id;
+  const menuItems: ContextMenuEntry[] = [];
+  if (node.leader && can("stepDown")) {
+    menuItems.push({
+      key: "step-down",
+      label: t("Transfer leadership"),
+      onSelect: () => void runStepDown(),
+    });
+  }
+  if (can("triggerUpdate")) {
+    menuItems.push({
+      key: "trigger-update",
+      label: isNodeBehind(status, node) ? t("Update this node") : t("Check for update"),
+      onSelect: () => void runTriggerUpdate(),
+    });
+  }
+  if (externalConsole) {
+    menuItems.push({
+      key: "open-console",
+      label: t("Open node console"),
+      onSelect: () => window.open(externalConsole, "_blank", "noopener,noreferrer"),
+    });
+  }
+  if (canRemoveOffline) {
+    if (menuItems.length > 0) menuItems.push({ key: "sep-remove", separator: true });
+    menuItems.push({
+      key: "remove-offline",
+      label: t("Remove offline node"),
+      danger: true,
+      disabled: busy,
+      onSelect: () => void runRemoveOfflineNode(),
+    });
+  }
+
+  const remoteEncodes = remoteAssignmentsForNode(console, node.id);
+  const d = node.caps?.diagnostics;
+  const live = !cached && nodeStatusFresh(node, now);
+  const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
+  const selfRt = nodeRuntime(status, node);
+  const rt = diagFresh
+    ? d
+    : selfRt && !cached && runtimeFresh(selfRt.runtimeSampledAt, now)
+      ? selfRt
+      : undefined;
+  const remoteCount = remoteTranscodeCount(node, cached, console);
+  const cpuMem = diagFresh ? formatCpuMem(d) : null;
+  const behind = isNodeBehind(status, node);
+  const updateState = c?.observed.updateState;
+  const seen = parseTime(node.lastSeen);
+  const subtitle = [
+    node.version ? formatVersionLabel(node.version) : null,
+    node.leader ? t("Leader") : null,
+    node.id === status.self?.id ? t("This node") : null,
+    seen ? t("Last seen {when}", { when: compactRelativeTime(node.lastSeen, now) }) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const drainDescription =
+    drainCap?.reason === "rolling_update_active" ||
+    drainCap?.reason === "controlled_by_other_operation"
+      ? t("Controlled by active update")
+      : drainCap?.reason === "last_serving_node"
+        ? t("Another serving node must be online")
+        : !node.live
+          ? t("Node is offline.")
+          : t("Maintenance mode. Keeps current viewers playing and hands off leadership.");
+
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      documentTitle={nodeName(node)}
+      title={
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate">{nodeName(node)}</span>
+          <NodeStatusBadge status={status} node={node} cached={cached} />
+        </span>
+      }
+      description={subtitle}
+      headerActions={
+        menuItems.length > 0 ? (
+          <ActionMenu label={t("Node actions")} items={menuItems} />
+        ) : undefined
+      }
+      footer={
+        dirty ? (
+          <div className="flex w-full flex-col gap-2">
+            {roleChanged ? (
+              <p className="text-xs text-fg-muted">
+                {t("Saving will pause new streams and restart this node.")}
+              </p>
+            ) : null}
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="outline" disabled={busy} onClick={discardDraft}>
+                {t("Cancel")}
+              </Button>
+              <Button disabled={!canSave} onClick={() => void saveDraft()}>
+                {busy
+                  ? t("Saving…")
+                  : roleChanged
+                    ? t("Save & restart")
+                    : t("Save changes")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex w-full justify-end">
+            <Button variant="outline" onClick={onClose}>
+              {t("Done")}
+            </Button>
+          </div>
+        )
+      }
+    >
+      <div className="space-y-6">
+        <div id="cluster-node-status" className="scroll-mt-4 space-y-3">
+          {pending || c?.state === "failed" || (c && !fresh && node.live) || (node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking) ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {c && (!fresh || pending || c.state === "failed") && node.live ? (
+                <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
+                  {!fresh ? t("Stale status") : pending ? t("Pending") : t("Failed")}
+                </Badge>
+              ) : null}
+              {node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking ? (
+                <Badge variant="outline">{t("Accepting transcodes")}</Badge>
+              ) : null}
+            </div>
+          ) : null}
+          {error ? <ErrorPanel error={error} /> : null}
+          {c?.errorCode ? (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>
+                {t("Last change failed ({code}).", { code: c.errorCode })}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 text-sm">
+            <div>
+              <dt className="text-xs text-fg-muted">{t("Active streams")}</dt>
+              <dd className="mt-0.5 tabular-nums">
+                {live && Number.isFinite(node.load) ? node.load.toLocaleString() : "—"}
+                {remoteCount > 0 ? (
+                  <span className="ml-1.5 text-xs text-fg-muted">
+                    · {t("{count} remote", { count: remoteCount })}
+                  </span>
                 ) : null}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-fg-muted">{t("CPU & memory")}</dt>
+              <dd className="mt-0.5 tabular-nums">{cpuMem ?? "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-fg-muted">{t("GPU")}</dt>
+              <dd className="mt-0.5">
+                <span className="block">{formatGpuPrimary(node)}</span>
+                {(() => {
+                  const slotText =
+                    diagFresh &&
+                    d?.transcodes !== undefined &&
+                    d.transcodeCapacity !== undefined
+                      ? t("{used}/{total} slots", {
+                          used: d.transcodes,
+                          total: d.transcodeCapacity,
+                        })
+                      : null;
+                  const canTranscode =
+                    (!node.caps?.roles?.length || node.caps.roles.includes("transcode")) &&
+                    node.caps?.transcode &&
+                    node.caps.videoTranscoding !== "off";
+                  const hwHealth = !canTranscode
+                    ? null
+                    : workingHW
+                      ? t("Encoder ready")
+                      : node.caps?.hwAccel && node.caps.hwAccel !== "none"
+                        ? t("Encoder offline")
+                        : null;
+                  const meta = [slotText, hwHealth].filter(Boolean).join(" · ");
+                  return meta ? (
+                    <span className="block text-xs text-fg-muted tabular-nums">{meta}</span>
+                  ) : null;
+                })()}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-fg-muted">{t("Version")}</dt>
+              <dd className="mt-0.5 tabular-nums">
+                <span className={cn(behind && "font-medium text-warning")}>
+                  {node.version ? formatVersionLabel(node.version) : t("Unknown")}
+                </span>
+                {behind ? (
+                  <span className="ml-1.5 text-xs text-warning">{t("Behind")}</span>
+                ) : null}
+                {status.upgrade?.schemaAhead ? (
+                  <span className="block text-xs text-warning">{t("Schema ahead")}</span>
+                ) : null}
+                {updateStateLabel(updateState) ? (
+                  <span className="block text-xs text-fg-muted">
+                    {updateStateLabel(updateState)}
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            {d?.clock ? (
+              <div>
+                <dt className="text-xs text-fg-muted">{t("Clock skew")}</dt>
+                <dd className="mt-0.5 tabular-nums">
+                  {diagFresh && runtimeFresh(d.clock.sampledAt, now)
+                    ? t("{value} ms", { value: Math.round(d.clock.clockSkewNs / 1e6) })
+                    : t("Stale status")}
+                </dd>
               </div>
-            );
-          })}
-          {showAcceptSwitch ? (
+            ) : null}
+            {node.caps?.egressIp ? (
+              <div>
+                <dt className="text-xs text-fg-muted">{t("Outbound IP")}</dt>
+                <dd className="mt-0.5 font-mono text-xs">{node.caps.egressIp}</dd>
+              </div>
+            ) : null}
+            {d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined ? (
+              <div>
+                <dt className="text-xs text-fg-muted">{t("Source connections")}</dt>
+                <dd className="mt-0.5 tabular-nums">
+                  {diagFresh
+                    ? `${d.sourceConnections.toLocaleString()} / ${d.sourceConnectionCapacity.toLocaleString()}`
+                    : t("Stale status")}
+                </dd>
+              </div>
+            ) : null}
+            {rt ? (
+              <div>
+                <dt className="text-xs text-fg-muted">{t("Accepting new work")}</dt>
+                <dd className="mt-0.5">{rt.acceptingNew ? t("Yes") : t("No")}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </div>
+
+        <div id="cluster-node-roles" className="scroll-mt-4">
+          <SettingsSection title={t("Role")}>
+            {c?.observed.roleRestartPending ? (
+              <div className="px-4 pt-3">
+                <Badge variant="warning">{t("Restart required")}</Badge>
+              </div>
+            ) : null}
+            {status.deploymentManaged ? (
+              <SettingsRow
+                title={t("Configured role")}
+                description={t("Managed by deployment file")}
+                control={<Badge variant="outline">{nodeRoleLabel(node)}</Badge>}
+              />
+            ) : (
+              <div className="space-y-2 px-4 py-3">
+                <Field
+                  label={t("Node role")}
+                  htmlFor="cluster-node-role"
+                  hint={roleBlockedReason ?? undefined}
+                >
+                  <Select
+                    id="cluster-node-role"
+                    sheetTitle={t("Node role")}
+                    aria-label={t("Node role")}
+                    value={effectiveRole}
+                    disabled={
+                      !node.live ||
+                      busy ||
+                      pending ||
+                      roleEnvLocked ||
+                      (rolesCap != null && !rolesCap.supported)
+                    }
+                    onChange={(e) => setDraftRole(e.target.value as NodeRolePreset)}
+                  >
+                    <option value="full">{t("Full server")}</option>
+                    <option value="transcode">{t("Transcode only")}</option>
+                    <option value="delivery">{t("Delivery only")}</option>
+                    <option value="source">{t("Source only")}</option>
+                    <option value="server">{t("Server only")}</option>
+                  </Select>
+                </Field>
+              </div>
+            )}
+          </SettingsSection>
+        </div>
+
+        <div id="cluster-node-settings" className="scroll-mt-4">
+          <SettingsSection title={t("Controls")}>
             <SettingsRow
-              title={t("Accept transcodes from other nodes")}
-              description={
-                envLocked
-                  ? t("Set by environment")
-                  : loopbackBlocked
-                    ? t("This node listens on loopback only. Set an internal address to accept transcodes from other nodes.")
-                    : portUnreachable
-                      ? t("Other nodes can't reach this node's transcode port")
-                      : !workingHW
-                        ? t("Hardware encoder unavailable")
-                        : t("Let other nodes send video conversions here when this node has room.")
-              }
+              title={t("Pause new streams")}
+              description={drainDescription}
               control={
                 <Switch
-                  aria-label={t("Accept transcodes from other nodes")}
-                  checked={acceptingRemote}
-                  disabled={!can("acceptRemoteTranscodes") || envLocked}
-                  onChange={(e) => void save({ acceptRemoteTranscodes: e.currentTarget.checked })}
+                  aria-label={t("Pause new streams")}
+                  checked={isDraining}
+                  disabled={!can("draining")}
+                  onChange={(e) => void sendControlPatch({ draining: e.currentTarget.checked })}
                 />
               }
             />
-          ) : null}
-        </div>
-      </div>
-    </SettingsSection>
-  );
-}
-
-function RolePlan({ status, node }: { status: ClusterStatus; node: ClusterNode }) {
-  const preflight = useAsync(
-    (signal) =>
-      node.incarnation
-        ? api.clusterRolePreflight(node.id, node.incarnation, signal).catch(() => null)
-        : Promise.resolve(null),
-    [node.id, node.incarnation],
-  );
-  const evidence =
-    preflight.data?.nodeId === node.id &&
-    preflight.data.boot === node.incarnation &&
-    runtimeFresh(preflight.data.observedAt)
-      ? preflight.data
-      : null;
-  const mock = import.meta.env.MODE === "mock" && !!status.mockConsole;
-  const [role, setRole] = useState("transcode");
-  const [phase, setPhase] = useState(
-    status.mockConsole?.transition.node === node.id && mock ? "drain" : "",
-  );
-  const [impact, setImpact] = useState(false);
-  const snippet = `pools:\n  ${role}:\n    replicas: 1\n    bootstrap: false`;
-  return (
-    <SettingsSection title={t("Role")}>
-      <div className="space-y-3 p-4">
-        <p className="text-sm text-fg-muted">
-          {t("Role changes require deployment controls and verified safety checks.")}
-        </p>
-        {evidence ? (
-          <details className="text-sm">
-            <summary className="cursor-pointer">{t("Details")}</summary>
-            <dl className="my-2 grid grid-cols-2 gap-2">
-              <dt>{t("Streams")}</dt>
-              <dd>{t("Unknown")}</dd>
-              <dt>{t("Restart required")}</dt>
-              <dd>{t("Unavailable")}</dd>
-            </dl>
-            <ul className="space-y-1 text-xs text-fg-muted">
-              {evidence.reasons.map((reason) => (
-                <li key={reason}>
-                  <code>{reason}</code>
-                </li>
-              ))}
-            </ul>
-          </details>
-        ) : null}
-        <Field label={t("Role")}>
-          <Select
-            sheetTitle={t("Role")}
-            aria-label={t("Role")}
-            disabled={!!phase}
-            value={role}
-            onChange={(e) => setRole(e.target.value)}
-          >
-            <option value="full">{t("Full server")}</option>
-            <option value="server">{t("Server")}</option>
-            <option value="source">{t("Source")}</option>
-            <option value="transcode">{t("Transcoding")}</option>
-            <option value="delivery">{t("Delivery")}</option>
-          </Select>
-        </Field>
-        <Button variant="outline" onClick={() => setImpact(!impact)}>
-          {t("Review impact")}
-        </Button>
-        {impact ? (
-          <div className="space-y-3 rounded-lg border border-border p-3">
-            <p className="text-sm">
-              {t(
-                "Pool-wide Helm values example. Adjust replica counts for the whole deployment; this does not change one node.",
-              )}
-            </p>
-            <pre className="overflow-auto rounded bg-bg-subtle p-3 text-xs">{snippet}</pre>
-            <Button size="sm" variant="outline" onClick={() => void copyText(snippet)}>
-              <Copy size={14} />
-              {t("Copy")}
-            </Button>
-            <p className="text-sm text-fg-muted">
-              {t(
-                "Pausing keeps current streams playing, hands scheduled work to another node and removes this node from published connections. It resumes automatically after a server restart.",
-              )}
-            </p>
-            <p className="text-sm">
-              {t("Live role changes are unavailable. No Kubernetes changes are made here.")}
-            </p>
-            {mock ? (
-              <Button
-                disabled={!!phase || node.leader || !nodeStatusFresh(node)}
-                onClick={async () => {
-                  if (
-                    await confirmDialog({
-                      title: t("Review impact"),
-                      message: t(
-                        "Mock only: drain {node}, restart it, then verify its new role ({role}). No live changes are made.",
-                        {
-                          node: nodeName(node),
-                          role: nodeRoles({
-                            ...node,
-                            caps: { ...node.caps, roles: role === "full" ? [] : [role] },
-                          }).join(", "),
-                        },
-                      ),
-                      confirmLabel: t("Mock preview"),
-                      tone: "danger",
-                    })
-                  )
-                    setPhase("drain");
-                }}
+            {showAcceptSwitch ? (
+              <SettingsRow
+                title={t("Accept transcodes from other nodes")}
+                description={
+                  acceptEnvLocked
+                    ? t("Set by environment")
+                    : loopbackBlocked
+                      ? t(
+                          "This node listens on loopback only. Set an internal address to accept transcodes from other nodes.",
+                        )
+                      : portUnreachable
+                        ? t("Other nodes can't reach this node's transcode port")
+                        : !workingHW
+                          ? t("Hardware encoder unavailable")
+                          : t(
+                              "Let other nodes send video conversions here when this node has room.",
+                            )
+                }
+                control={
+                  <Switch
+                    aria-label={t("Accept transcodes from other nodes")}
+                    checked={acceptingRemote}
+                    disabled={!can("acceptRemoteTranscodes") || acceptEnvLocked}
+                    onChange={(e) =>
+                      void sendControlPatch({
+                        acceptRemoteTranscodes: e.currentTarget.checked,
+                      })
+                    }
+                  />
+                }
+              />
+            ) : null}
+            <div className="space-y-4 px-4 py-3">
+              <Field
+                label={t("Share weight")}
+                htmlFor="cluster-weight"
+                hint={t("Share of provider connections, relative to other nodes.")}
               >
-                {t("Mock preview")}
-              </Button>
-            ) : (
-              <Button disabled>{t("Unavailable")}</Button>
-            )}
-          </div>
-        ) : null}
-        {mock && phase ? (
-          <div className="space-y-2 rounded-lg border border-border p-3">
-            <Badge variant="warning">{t("Mock preview")}</Badge>
-            <ol className="flex flex-wrap gap-3 text-sm">
-              <li className={phase === "drain" ? "font-bold" : "text-fg-muted"}>
-                1. {t("Draining")}
-              </li>
-              <li className={phase === "restart" ? "font-bold" : "text-fg-muted"}>
-                2. {t("Restarting…")}
-              </li>
-              <li className={phase === "role" ? "font-bold" : "text-fg-muted"}>
-                3. {t("Role")}:{" "}
-                {nodeRoles({
-                  ...node,
-                  caps: { ...node.caps, roles: role === "full" ? [] : [role] },
-                }).join(", ")}
-              </li>
-            </ol>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={phase === "role"}
-              onClick={() => setPhase(phase === "drain" ? "restart" : "role")}
-            >
-              {t("Next")}
-            </Button>
-          </div>
+                <Input
+                  id="cluster-weight"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={Number.isNaN(effectiveWeight) ? "" : effectiveWeight}
+                  disabled={!can("weight")}
+                  onChange={(e) => setDraftWeight(e.target.valueAsNumber)}
+                />
+              </Field>
+              <Field
+                label={t("Display name")}
+                htmlFor="cluster-node-name"
+                hint={nameEnvLocked ? t("Set by environment") : undefined}
+              >
+                <Input
+                  id="cluster-node-name"
+                  value={effectiveName}
+                  disabled={!can("name") || nameEnvLocked}
+                  onChange={(e) => setDraftName(e.target.value)}
+                />
+              </Field>
+            </div>
+          </SettingsSection>
+        </div>
+
+        {remoteEncodes.length > 0 ? (
+          <SettingsSection title={t("Transcodes for other nodes")}>
+            <ul className="divide-y divide-border">
+              {remoteEncodes.map((a) => {
+                const source = nodeNameById(status, a.sourceNodeId);
+                const sub = [a.playback?.viewer, t("From {node}", { node: source })]
+                  .filter(Boolean)
+                  .join(" · ");
+                const codec = [a.playback?.video, a.encoder].filter(Boolean).join(" · ");
+                return (
+                  <li
+                    key={`${a.sessionId}-${a.generation}`}
+                    className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-fg">
+                        {a.playback?.title || a.sessionId}
+                      </p>
+                      <p className="text-xs text-fg-muted">{sub}</p>
+                    </div>
+                    {codec ? (
+                      <Badge variant="outline" className="shrink-0">
+                        {codec}
+                      </Badge>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </SettingsSection>
         ) : null}
       </div>
-    </SettingsSection>
+    </Drawer>
   );
 }
 
@@ -1767,7 +2366,6 @@ function JoinTokenDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
       open
       onClose={onClose}
       title={t("Create join token")}
-
       size="lg"
       footer={
         created ? (
@@ -1870,138 +2468,4 @@ function readinessReason(reason: string): string {
     default:
       return t("Runtime unavailable");
   }
-}
-function NodeCapacity({
-  node,
-  cached,
-  console,
-}: {
-  node: ClusterNode;
-  cached: boolean;
-  console?: ClusterConsole | null;
-}) {
-  const d = node.caps?.diagnostics;
-  const fresh = !cached && nodeStatusFresh(node) && !!d && runtimeFresh(d.sampledAt);
-  const remoteCount = remoteTranscodeCount(node, cached, console);
-  const value = (n: number | undefined) =>
-    fresh && n !== undefined ? n.toLocaleString() : t("Unknown");
-  const rows: [string, string][] = [];
-  if (!node.caps?.roles?.length || node.caps.roles.includes("transcode"))
-    rows.push([t("Transcoding"), transcodeLabel(node)]);
-  if (d?.clock)
-    rows.push([
-      t("Clock skew"),
-      fresh && runtimeFresh(d.clock.sampledAt)
-        ? t("{value} ms", { value: Math.round(d.clock.clockSkewNs / 1e6) })
-        : t("Stale status"),
-    ]);
-  if (d?.transcodes !== undefined && d.transcodeCapacity !== undefined)
-    rows.push([
-      t("Transcode slots"),
-      remoteCount > 0
-        ? `${value(d.transcodes)} / ${value(d.transcodeCapacity)} · ${t("{count} remote", { count: remoteCount })}`
-        : `${value(d.transcodes)} / ${value(d.transcodeCapacity)}`,
-    ]);
-  if (d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined)
-    rows.push([
-      `${t("Source connections")} · ${t("Usenet")}`,
-      `${value(d.sourceConnections)} / ${value(d.sourceConnectionCapacity)}`,
-    ]);
-  if (d?.deliveryBytesPerSecond !== undefined)
-    rows.push([
-      t("Delivery bandwidth"),
-      fresh ? t("{value} B/s", { value: value(d.deliveryBytesPerSecond) }) : t("Stale status"),
-    ]);
-  if (d?.codecs?.length) rows.push([t("Codecs"), fresh ? d.codecs.join(", ") : t("Stale status")]);
-  if (d) {
-    rows.push([
-      t("Readiness"),
-      !fresh
-        ? t("Stale status")
-        : d.readinessReason
-          ? readinessReason(d.readinessReason)
-          : d.readyExisting
-            ? t("Ready")
-            : t("Runtime unavailable"),
-    ]);
-    rows.push([t("Telemetry"), fresh ? relativeTime(d.sampledAt) : t("Stale status")]);
-  }
-  return (
-    <dl className="mt-2 grid gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
-      {rows.map(([label, v]) => (
-        <div key={label}>
-          <dt className="text-fg-muted">{label}</dt>
-          <dd>{v}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-function NodePlainStatus({
-  status,
-  node,
-  cached,
-}: {
-  status: ClusterStatus;
-  node: ClusterNode;
-  cached: boolean;
-}) {
-  const d = node.caps?.diagnostics;
-  const self = nodeRuntime(status, node);
-  const ready =
-    d && runtimeFresh(d.sampledAt)
-      ? d
-      : self && runtimeFresh(self.runtimeSampledAt)
-        ? self
-        : undefined;
-  if (cached) return <Badge variant="outline">{t("Stale status")}</Badge>;
-  if (!node.live || !nodeStatusFresh(node))
-    return <Badge variant="secondary">{t("Offline")}</Badge>;
-  if (node.draining && !ready)
-    return (
-      <div className="space-y-1">
-        <Badge variant="warning">{t("Not taking new streams")}</Badge>
-        <p className="text-xs text-fg-muted">{t("Draining")}</p>
-      </div>
-    );
-  if (!ready)
-    return (
-      <div className="space-y-1">
-        <Badge variant="outline">{t("Not reported")}</Badge>
-        <p className="max-w-56 text-xs text-fg-muted">{t("Playback readiness is not reported.")}</p>
-      </div>
-    );
-  const reason = d?.readinessReason;
-  const healthy =
-    ready.readyExisting && ready.acceptingNew && !ready.draining && !node.draining && !reason;
-  const clock = d?.clock;
-  const detail =
-    ready.draining || node.draining
-      ? t("Draining")
-      : reason === "clock_skew" && clock && runtimeFresh(clock.sampledAt)
-        ? t("Clock out of sync by {value} s", {
-            value: fixed(Math.abs(clock.clockSkewNs) / 1e9, 1),
-          })
-        : reason === "age_at_or_above_maximum" || reason === "not_live"
-          ? t("Database unreachable")
-          : reason &&
-              [
-                "invalid_roles",
-                "cluster_mismatch",
-                "boot_mismatch",
-                "mounted_identity_changed",
-              ].includes(reason)
-            ? t("Node identity or roles need attention")
-            : reason === "credential_rotation_failed"
-              ? t("Credentials need attention")
-              : t("Waiting for playback services");
-  return (
-    <div className="space-y-1">
-      <Badge variant={healthy ? "success" : "warning"}>
-        {healthy ? t("Healthy") : t("Not taking new streams")}
-      </Badge>
-      {!healthy && <p className="max-w-56 text-xs text-fg-muted">{detail}</p>}
-    </div>
-  );
 }

@@ -80,6 +80,7 @@ type ReadRows struct {
 	*sql.Rows
 	conn *sql.Conn
 	gate *CatalogueReadGate
+	bulk bool
 }
 
 func (r *ReadRows) Close() error {
@@ -89,7 +90,7 @@ func (r *ReadRows) Close() error {
 		r.conn = nil
 	}
 	if r.gate != nil {
-		r.gate.release()
+		r.gate.release(r.bulk)
 		r.gate = nil
 	}
 	return err
@@ -118,7 +119,8 @@ func QueryRead(ctx context.Context, db Querier, query string, args ...any) (*Rea
 		}
 		return &ReadRows{Rows: rows}, nil
 	}
-	conn, err := scheduledReadConn(ctx, pool, gate)
+	bulk := gate != nil && BulkCatalogueRead(ctx)
+	conn, err := scheduledReadConn(ctx, pool, gate, bulk)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +128,11 @@ func QueryRead(ctx context.Context, db Querier, query string, args ...any) (*Rea
 	if err != nil {
 		_ = conn.Close()
 		if gate != nil {
-			gate.release()
+			gate.release(bulk)
 		}
 		return nil, err
 	}
-	return &ReadRows{Rows: rows, conn: conn, gate: gate}, nil
+	return &ReadRows{Rows: rows, conn: conn, gate: gate, bulk: bulk}, nil
 }
 
 // ScanRead measures checkout for a single-row query, like QueryRead does for rows.
@@ -140,29 +142,30 @@ func ScanRead(ctx context.Context, db Querier, query string, args []any, dest ..
 	if !pooled || gate == nil && recorderFrom(ctx) == nil {
 		return db.QueryRowContext(ctx, query, args...).Scan(dest...)
 	}
-	conn, err := scheduledReadConn(ctx, pool, gate)
+	bulk := gate != nil && BulkCatalogueRead(ctx)
+	conn, err := scheduledReadConn(ctx, pool, gate, bulk)
 	if err != nil {
 		return err
 	}
 	if gate != nil {
-		defer gate.release()
+		defer gate.release(bulk)
 	}
 	defer conn.Close()
 	return conn.QueryRowContext(ctx, query, args...).Scan(dest...)
 }
 
-func scheduledReadConn(ctx context.Context, db *sql.DB, gate *CatalogueReadGate) (*sql.Conn, error) {
+func scheduledReadConn(ctx context.Context, db *sql.DB, gate *CatalogueReadGate, bulk bool) (*sql.Conn, error) {
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()
 	}
 	if gate != nil {
-		if err := gate.acquire(ctx); err != nil {
+		if err := gate.acquire(ctx, bulk); err != nil {
 			return nil, err
 		}
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil && gate != nil {
-		gate.release()
+		gate.release(bulk)
 	}
 	return conn, err
 }

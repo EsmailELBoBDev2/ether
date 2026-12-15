@@ -10,19 +10,28 @@ import (
 type catalogueReadGateKey struct{}
 type bulkCatalogueReadKey struct{}
 
-// CatalogueReadGate orders checkouts on one SQLite catalogue pool. Bulk
-// statements can use every idle reader, but a released slot goes to an
-// interactive waiter first.
+// CatalogueReadGate orders checkouts on one SQLite catalogue pool. Waiting
+// bulk statements get a guaranteed share of released slots. Interactive
+// statements have priority above that share and keep capacity bulk cannot use.
 type CatalogueReadGate struct {
 	db          *sql.DB
 	mu          sync.Mutex
 	free        int
+	bulkInUse   int
+	bulkShare   int
+	bulkLimit   int
 	interactive list.List
 	bulk        list.List
 }
 
 func NewCatalogueReadGate(db *sql.DB) *CatalogueReadGate {
-	return &CatalogueReadGate{db: db, free: db.Stats().MaxOpenConnections}
+	capacity := db.Stats().MaxOpenConnections
+	return &CatalogueReadGate{
+		db:        db,
+		free:      capacity,
+		bulkShare: max(1, min(4, capacity/4)),
+		bulkLimit: capacity - capacity/2,
+	}
 }
 
 func (g *CatalogueReadGate) Context(ctx context.Context) context.Context {
@@ -46,18 +55,18 @@ func catalogueReadGate(ctx context.Context, db *sql.DB) *CatalogueReadGate {
 	return nil
 }
 
-func (g *CatalogueReadGate) acquire(ctx context.Context) error {
+func (g *CatalogueReadGate) acquire(ctx context.Context, bulk bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	g.mu.Lock()
-	if g.free > 0 {
-		g.free--
+	if g.free > 0 && (!bulk || g.bulkInUse < g.bulkLimit) {
+		g.takeLocked(bulk)
 		g.mu.Unlock()
 		return nil
 	}
 	queue := &g.interactive
-	if BulkCatalogueRead(ctx) {
+	if bulk {
 		queue = &g.bulk
 	}
 	ready := make(chan struct{})
@@ -73,7 +82,7 @@ func (g *CatalogueReadGate) acquire(ctx context.Context) error {
 		select {
 		case <-ready:
 			// Release handed us the slot concurrently with cancellation.
-			g.releaseLocked()
+			g.releaseLocked(bulk)
 		default:
 			queue.Remove(waiter)
 		}
@@ -81,18 +90,34 @@ func (g *CatalogueReadGate) acquire(ctx context.Context) error {
 	}
 }
 
-func (g *CatalogueReadGate) release() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.releaseLocked()
+func (g *CatalogueReadGate) takeLocked(bulk bool) {
+	g.free--
+	if bulk {
+		g.bulkInUse++
+	}
 }
 
-func (g *CatalogueReadGate) releaseLocked() {
-	for _, queue := range []*list.List{&g.interactive, &g.bulk} {
-		if waiter := queue.Front(); waiter != nil {
-			close(queue.Remove(waiter).(chan struct{}))
-			return
-		}
-	}
+func (g *CatalogueReadGate) release(bulk bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.releaseLocked(bulk)
+}
+
+func (g *CatalogueReadGate) releaseLocked(bulk bool) {
 	g.free++
+	if bulk {
+		g.bulkInUse--
+	}
+	// Refill the bulk share first. Above it, offer each slot to interactive
+	// readers before letting bulk borrow it up to the limit.
+	queue := &g.interactive
+	serveBulk := g.bulk.Len() > 0 && g.bulkInUse < g.bulkLimit &&
+		(g.bulkInUse < g.bulkShare || queue.Len() == 0)
+	if serveBulk {
+		queue = &g.bulk
+	}
+	if waiter := queue.Front(); waiter != nil {
+		g.takeLocked(serveBulk)
+		close(queue.Remove(waiter).(chan struct{}))
+	}
 }

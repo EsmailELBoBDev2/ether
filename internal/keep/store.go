@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -57,6 +55,8 @@ type Hold struct {
 	ReleaseID  string
 	Protocol   string
 	ContentKey string
+	Size       int64
+	Selections []Selection
 	VaultKey   string
 	Name       string
 	CreatedAt  time.Time
@@ -75,17 +75,18 @@ const (
 // Binding is a keep's current hold for one title: the kept title, or an
 // episode of a kept show.
 type Binding struct {
-	KeepID       int64
-	TitleKey     core.RatingKey
-	HoldID       int64 // zero while unbound
-	KeepRevision int64
-	Revision     int64
-	RecentLosses []time.Time
-	PutBacks     int
-	FilePath     string
-	FileSize     int64
-	BoundBy      BoundBy
-	BoundAt      time.Time
+	KeepID          int64
+	TitleKey        core.RatingKey
+	HoldID          int64 // zero while unbound
+	KeepRevision    int64
+	Revision        int64
+	HistoryRevision int64
+	RecentLosses    []time.Time
+	PutBacks        int
+	FilePath        string
+	FileSize        int64
+	BoundBy         BoundBy
+	BoundAt         time.Time
 }
 
 // Origin is how a route came to hold a release.
@@ -101,6 +102,8 @@ const (
 type Route struct {
 	HoldID         int64
 	ProviderID     string
+	AccountFP      string
+	Selection      Selection
 	ItemID         string
 	Origin         Origin
 	Status         RouteStatus
@@ -113,6 +116,7 @@ type Route struct {
 // AccountRead is the last complete reads of one account's list.
 type AccountRead struct {
 	ProviderID         string
+	AccountFP          string
 	Generation         int64
 	CompleteAt         time.Time
 	PreviousCompleteAt time.Time
@@ -154,8 +158,12 @@ type Job struct {
 	Status          JobStatus
 	Outcome         JobOutcome
 	Reason          string
-	Adds            int // adds sent, against the per-press cap
+	Adds            int // adds sent, against the per-job cap
 	Tried           int // releases tried
+	Attempts        []Attempt
+	RetryAt         time.Time
+	OwnerNode       string
+	LeaseUntil      time.Time
 	ResumeRelease   string
 	WaitUntil       time.Time
 	WaitingSince    time.Time
@@ -267,28 +275,18 @@ func (s *Store) Add(ctx context.Context, k Keep, r Reason) (Keep, error) {
 	var out Keep
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		got, err := scanKeep(tx.QueryRowContext(ctx, `INSERT INTO keep_titles(title_key,scope,slot,profile,monitor,target_providers,revision,created_at,updated_at)
-VALUES(?,?,?,?,?,?,0,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=excluded.slot RETURNING `+keepColumns,
+VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=excluded.slot RETURNING `+keepColumns,
 			int64(k.TitleKey), k.Scope, k.Slot, k.Profile, monitor, targets, now, now))
 		if err != nil {
 			return err
 		}
-		if got.Revision == 0 && got.Scope == ScopeTitle {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key,revision) VALUES(?,?,0)`, got.ID, got.TitleKey); err != nil {
+		if got.Scope == ScopeTitle {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT DO NOTHING`, got.ID, got.TitleKey); err != nil {
 				return err
 			}
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO keep_reasons(keep_id,reason,source,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, got.ID, r.Reason, r.Source, now)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
 		out = got
-		if n > 0 {
-			out, err = scanKeep(tx.QueryRowContext(ctx, `UPDATE keep_titles SET revision=revision+1,updated_at=? WHERE id=? RETURNING `+keepColumns, now, got.ID))
-		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO keep_reasons(keep_id,reason,source,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, got.ID, r.Reason, r.Source, now)
 		return err
 	})
 	return out, err
@@ -296,7 +294,10 @@ VALUES(?,?,?,?,?,?,0,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=e
 
 func (k Keep) covers(title core.RatingKey) bool {
 	if k.Scope == ScopeShow {
-		return title.Kind() == core.KindEpisode
+		// Allocated keys do not encode ancestry. The caller must verify
+		// those relationships against the catalogue.
+		return k.TitleKey.Kind() == core.KindShow && title.Kind() == core.KindEpisode &&
+			(title.Allocated() || k.TitleKey.Allocated() || title.TMDB() == k.TitleKey.TMDB())
 	}
 	return title != 0 && title == k.TitleKey
 }
@@ -328,8 +329,7 @@ func (s *Store) RemoveReason(ctx context.Context, id int64, r Reason) (bool, err
 			return err
 		}
 		if left > 0 {
-			_, err = tx.ExecContext(ctx, `UPDATE keep_titles SET revision=revision+1,updated_at=? WHERE id=?`, ms(s.now()), id)
-			return err
+			return nil
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT hold_id FROM keep_bindings WHERE keep_id=? AND hold_id IS NOT NULL ORDER BY hold_id`, id)
 		if err != nil {
@@ -356,7 +356,7 @@ func (s *Store) RemoveReason(ctx context.Context, id int64, r Reason) (bool, err
 			return err
 		}
 		for _, h := range ids {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM keep_holds WHERE id=? AND NOT EXISTS(SELECT 1 FROM keep_bindings WHERE hold_id=?)`, h, h); err != nil {
+			if err := removeUnused(ctx, tx, h); err != nil {
 				return err
 			}
 		}
@@ -454,7 +454,7 @@ func (s *Store) revisionCheck(ctx context.Context, res sql.Result, exists string
 
 // Routes returns a hold's routes.
 func (s *Store) Routes(ctx context.Context, holdID int64) ([]Route, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hold_id,provider_id,item_id,origin,status,misses,seen_generation,seen_at,updated_at FROM keep_routes WHERE hold_id=? ORDER BY provider_id,item_id`, holdID)
+	rows, err := s.db.QueryContext(ctx, `SELECT hold_id,provider_id,account_fp,selection,item_id,origin,status,misses,seen_generation,seen_at,updated_at FROM keep_routes WHERE hold_id=? ORDER BY provider_id,account_fp,item_id`, holdID)
 	if err != nil {
 		return nil, err
 	}
@@ -473,151 +473,26 @@ func (s *Store) Routes(ctx context.Context, holdID int64) ([]Route, error) {
 func scanRoute(row interface{ Scan(...any) error }) (Route, error) {
 	var r Route
 	var seen, updated int64
-	err := row.Scan(&r.HoldID, &r.ProviderID, &r.ItemID, &r.Origin, &r.Status, &r.Misses, &r.SeenGeneration, &seen, &updated)
+	var selection string
+	err := row.Scan(&r.HoldID, &r.ProviderID, &r.AccountFP, &selection, &r.ItemID, &r.Origin, &r.Status, &r.Misses, &r.SeenGeneration, &seen, &updated)
+	if err == nil {
+		err = json.Unmarshal([]byte(selection), &r.Selection)
+	}
 	r.SeenAt, r.UpdatedAt = fromMS(seen), fromMS(updated)
 	return r, err
 }
 
 // AccountRead returns an account's read bookkeeping.
-func (s *Store) AccountRead(ctx context.Context, provider string) (AccountRead, error) {
+func (s *Store) AccountRead(ctx context.Context, provider, fp string) (AccountRead, error) {
 	var a AccountRead
 	var complete, previous, attempted, updated int64
-	err := s.db.QueryRowContext(ctx, `SELECT provider_id,generation,complete_at,previous_complete_at,attempted_at,items,updated_at FROM keep_account_reads WHERE provider_id=?`, provider).
-		Scan(&a.ProviderID, &a.Generation, &complete, &previous, &attempted, &a.Items, &updated)
+	err := s.db.QueryRowContext(ctx, `SELECT provider_id,account_fp,generation,complete_at,previous_complete_at,attempted_at,items,updated_at FROM keep_account_reads WHERE provider_id=? AND account_fp=?`, provider, fp).
+		Scan(&a.ProviderID, &a.AccountFP, &a.Generation, &complete, &previous, &attempted, &a.Items, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccountRead{}, ErrNotFound
 	}
 	a.CompleteAt, a.PreviousCompleteAt, a.AttemptedAt, a.UpdatedAt = fromMS(complete), fromMS(previous), fromMS(attempted), fromMS(updated)
 	return a, err
-}
-
-const jobColumns = `id,keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,resume_release,wait_until,waiting_since,revision,created_at,updated_at`
-
-func scanJob(row interface{ Scan(...any) error }) (Job, error) {
-	var j Job
-	var until, since, created, updated int64
-	err := row.Scan(&j.ID, &j.KeepID, &j.TitleKey, &j.KeepRevision, &j.BindingRevision, &j.Batch, &j.Kind, &j.Status, &j.Outcome, &j.Reason, &j.Adds, &j.Tried, &j.ResumeRelease, &until, &since, &j.Revision, &created, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Job{}, ErrNotFound
-	}
-	j.WaitUntil, j.WaitingSince, j.CreatedAt, j.UpdatedAt = fromMS(until), fromMS(since), fromMS(created), fromMS(updated)
-	return j, err
-}
-
-// AddJob queues j and returns it with its id and first revision.
-func (s *Store) AddJob(ctx context.Context, j Job) (Job, error) {
-	if j.Status == "" {
-		j.Status = JobQueued
-	}
-	if err := validateJob(j); err != nil {
-		return Job{}, err
-	}
-	now := ms(s.now())
-	var out Job
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		k, err := lockKeep(ctx, tx, j.KeepID)
-		if err != nil {
-			return err
-		}
-		if j.TitleKey == 0 && k.Scope == ScopeTitle {
-			j.TitleKey = k.TitleKey
-		}
-		if !k.covers(j.TitleKey) {
-			return fmt.Errorf("keep: invalid job title")
-		}
-		var revision int64
-		err = tx.QueryRowContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT(keep_id,title_key) DO UPDATE SET title_key=excluded.title_key RETURNING revision`, j.KeepID, j.TitleKey).Scan(&revision)
-		if err != nil {
-			return err
-		}
-		out, err = scanJob(tx.QueryRowContext(ctx, `INSERT INTO keep_jobs(keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,resume_release,wait_until,waiting_since,revision,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?) RETURNING `+jobColumns,
-			j.KeepID, j.TitleKey, k.Revision, revision, j.Batch, j.Kind, j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), now, now))
-		return err
-	})
-	return out, err
-}
-
-func validateJob(j Job) error {
-	if !slices.Contains([]JobKind{JobAdd, JobRetry, JobPutBack}, j.Kind) || !slices.Contains(jobOutcomes, j.Outcome) || j.Reason != "" && !slices.Contains(needNames[1:], j.Reason) {
-		return fmt.Errorf("keep: invalid job kind, outcome or reason")
-	}
-	return nil
-}
-
-// Job returns job id.
-func (s *Store) Job(ctx context.Context, id int64) (Job, error) {
-	return scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE id=?`, id))
-}
-
-// UpdateJob writes j's progress if j.Revision is still current and returns
-// j with its new revision; an older revision gets ErrStale.
-func (s *Store) UpdateJob(ctx context.Context, j Job) (Job, error) {
-	if err := validateJob(j); err != nil {
-		return Job{}, err
-	}
-	now := s.now()
-	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status=?,outcome=?,reason=?,adds=?,tried=?,resume_release=?,wait_until=?,waiting_since=?,revision=revision+1,updated_at=?
-WHERE id=? AND revision=?`, string(j.Status), string(j.Outcome), j.Reason, j.Adds, j.Tried, j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), ms(now), j.ID, j.Revision)
-	if err != nil {
-		return Job{}, err
-	}
-	if err := s.revisionCheck(ctx, res, `SELECT 1 FROM keep_jobs WHERE id=?`, j.ID); err != nil {
-		return Job{}, err
-	}
-	j.Revision++
-	j.UpdatedAt = fromMS(ms(now))
-	return j, nil
-}
-
-// Jobs returns a keep's jobs, oldest first.
-func (s *Store) Jobs(ctx context.Context, keepID int64) ([]Job, error) {
-	return s.jobs(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE keep_id=? ORDER BY id`, keepID)
-}
-
-// DueJobs returns up to limit jobs ready to run at now: queued ones, and
-// waiting ones whose wait is over (a running job left by a restart is
-// queued again first, by Requeue), oldest first.
-func (s *Store) DueJobs(ctx context.Context, now time.Time, limit int) ([]Job, error) {
-	return s.jobs(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE status='queued' OR (status='waiting' AND wait_until<=?) ORDER BY id LIMIT ?`, ms(now), limit)
-}
-
-// Requeue puts jobs a stopped process left running back in the queue, and
-// reports how many.
-func (s *Store) Requeue(ctx context.Context) (int, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status='queued',revision=revision+1,updated_at=? WHERE status='running'`, ms(s.now()))
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	return int(n), err
-}
-
-func (s *Store) jobs(ctx context.Context, query string, args ...any) ([]Job, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Job
-	for rows.Next() {
-		j, err := scanJob(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, j)
-	}
-	return out, rows.Err()
-}
-
-// BatchProgress is a batch's counts: jobs, jobs finished (done, failed or
-// cancelled) and adds sent.
-func (s *Store) BatchProgress(ctx context.Context, batch string) (Progress, error) {
-	var p Progress
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),
- COALESCE(SUM(CASE WHEN status IN ('done','failed','cancelled') THEN 1 ELSE 0 END),0),
- COALESCE(SUM(adds),0) FROM keep_jobs WHERE batch=?`, batch).Scan(&p.Total, &p.Finished, &p.Adds)
-	return p, err
 }
 
 func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
@@ -636,7 +511,7 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 }
 
 // WithTx uses the caller's transaction for all reads and writes. The caller
-// must roll back on any error, including ErrStale.
+// must roll back on error except for a spent add refused by Publish.
 func (s *Store) WithTx(tx *sql.Tx) *Store { return &Store{db: tx, now: s.now} }
 
 func lockKeep(ctx context.Context, tx *sql.Tx, id int64) (Keep, error) {

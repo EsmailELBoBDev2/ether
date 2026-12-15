@@ -40,20 +40,20 @@ func TestContentIdentity(t *testing.T) {
 	key := core.PreFetchContentIDFor(1<<30, "poster", clock.t)
 	pre := must(s.PutHold(ctx, Hold{ContentKey: key, ReleaseID: "one"}))
 	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
-	check(t, s.Bind(ctx, Binding{KeepID: k.ID, KeepRevision: k.Revision, TitleKey: k.TitleKey, HoldID: pre.ID, BoundBy: BoundByMatch}))
+	check(t, s.Bind(ctx, Binding{Revision: 1, KeepID: k.ID, KeepRevision: k.Revision, TitleKey: k.TitleKey, HoldID: pre.ID, BoundBy: BoundByMatch}))
 	known := must(s.PutHold(ctx, Hold{ReleaseID: "known", ContentKey: "nzb:abc", VaultKey: "payload"}))
 	for _, r := range []Route{
-		{HoldID: pre.ID, ProviderID: "a", Origin: OriginMatched, Status: RoutePresent, ItemID: "one"},
-		{HoldID: known.ID, ProviderID: "a", Origin: OriginAdded, Status: RoutePresent, ItemID: "one"},
-		{HoldID: pre.ID, ProviderID: "b", Origin: OriginServed, Status: RouteCached},
-		{HoldID: known.ID, ProviderID: "c", Origin: OriginServed, Status: RouteCached},
+		{HoldID: pre.ID, AccountFP: "account", ProviderID: "a", Origin: OriginMatched, Status: RoutePresent, ItemID: "one"},
+		{HoldID: known.ID, AccountFP: "account", ProviderID: "a", Origin: OriginAdded, Status: RoutePresent, ItemID: "one"},
+		{HoldID: pre.ID, AccountFP: "account", ProviderID: "b", Origin: OriginServed, Status: RouteCached},
+		{HoldID: known.ID, AccountFP: "account", ProviderID: "c", Origin: OriginServed, Status: RouteCached},
 	} {
 		check(t, s.PutRoute(ctx, r))
 	}
 	merged := must(s.RekeyUsenet(ctx, pre.ID, known.ContentKey))
 	routes := must(s.Routes(ctx, known.ID))
 	b := must(s.Bindings(ctx, k.ID))[0]
-	if merged.ID != known.ID || merged.VaultKey != "payload" || b.HoldID != known.ID || b.Revision != 2 || len(routes) != 3 || routes[0].Origin != OriginMatched {
+	if merged.ID != known.ID || merged.VaultKey != "payload" || b.HoldID != known.ID || b.Revision != 3 || len(routes) != 3 || routes[0].Origin != OriginMatched {
 		t.Fatalf("merge %+v %+v %+v", merged, b, routes)
 	}
 	if _, err := s.Hold(ctx, pre.ID); !errors.Is(err, ErrNotFound) {
@@ -75,7 +75,7 @@ func TestEpisodePublication(t *testing.T) {
 	one, two, stale := queue(1), queue(2), queue(1)
 	s = NewStore(db, clock.now)
 	publish := func(j Job, name string) error {
-		return s.Publish(ctx, must(s.Job(ctx, j.ID)), Hold{ReleaseID: name, Name: name, Protocol: "torrent", ContentKey: "abc"}, Route{ProviderID: "rd", ItemID: name, Origin: OriginAdded, Status: RoutePresent}, Binding{BoundBy: BoundByAdd, FilePath: name})
+		return s.Publish(ctx, must(s.Job(ctx, j.ID)), Hold{ReleaseID: name, Name: name, Protocol: "torrent", ContentKey: "abc"}, Route{AccountFP: "account", ProviderID: "rd", ItemID: name, Origin: OriginAdded, Status: RoutePresent}, Binding{BoundBy: BoundByAdd, FilePath: name})
 	}
 	check(t, publish(one, "first"))
 	check(t, publish(two, "second"))
@@ -87,10 +87,10 @@ func TestEpisodePublication(t *testing.T) {
 		t.Fatal(bs)
 	}
 	id := bs[0].HoldID
-	if must(s.Hold(ctx, id)).Name != "second" || len(must(s.Routes(ctx, id))) != 2 {
-		t.Fatal("failed publication leaked changes")
+	if must(s.Hold(ctx, id)).Name != "overwrite" || len(must(s.Routes(ctx, id))) != 3 {
+		t.Fatal("lost a spent add after stale publication")
 	}
-	edit := queue(2)
+	edit := must(s.SupersedeJob(ctx, two, JobRetry))
 	k.Profile = "HD"
 	k = must(s.Update(ctx, k))
 	if err := publish(edit, "old settings"); !errors.Is(err, ErrStale) {
@@ -100,8 +100,8 @@ func TestEpisodePublication(t *testing.T) {
 	b.RecentLosses = []time.Time{clock.t}
 	b.PutBacks = 1
 	check(t, s.UpdateHistory(ctx, b))
-	if err := s.Unbind(ctx, b); !errors.Is(err, ErrStale) {
-		t.Fatal("stale unbind", err)
+	if err := s.UpdateHistory(ctx, b); !errors.Is(err, ErrStale) {
+		t.Fatal("stale history", err)
 	}
 	check(t, s.Unbind(ctx, must(s.Bindings(ctx, k.ID))[0]))
 	verify := func(bound bool) {
@@ -111,7 +111,7 @@ func TestEpisodePublication(t *testing.T) {
 		}
 	}
 	verify(false)
-	check(t, publish(queue(1), "back"))
+	check(t, publish(must(s.SupersedeJob(ctx, one, JobRetry)), "back"))
 	verify(true)
 }
 
@@ -120,38 +120,40 @@ func TestCompleteRead(t *testing.T) {
 	ctx := t.Context()
 	h := must(s.PutHold(ctx, Hold{ReleaseID: "one", Protocol: "torrent", ContentKey: "abc"}))
 	for _, id := range []string{"", "p", "x"} {
-		r := Route{HoldID: h.ID, ProviderID: "rd", ItemID: id, Origin: OriginAdded, Status: RoutePending}
+		r := Route{HoldID: h.ID, AccountFP: "account", ProviderID: "rd", ItemID: id, Origin: OriginAdded, Status: RoutePending}
 		if id == "" {
 			r.Origin, r.Status = OriginServed, RouteCached
 		}
 		check(t, s.PutRoute(ctx, r))
 	}
-	a := AccountRead{ProviderID: "rd", CompleteAt: clock.t, AttemptedAt: clock.t}
+	a := AccountRead{AccountFP: "account", ProviderID: "rd", CompleteAt: clock.t, AttemptedAt: clock.t}
 	check(t, s.CompleteRead(ctx, a, map[string]RouteStatus{"p": RoutePending, "x": RoutePresent}))
 	if err := s.CompleteRead(ctx, a, nil); !errors.Is(err, ErrStale) {
 		t.Fatal("replay", err)
 	}
 	a.Generation++
+	a.AttemptedAt = clock.t.Add(time.Second)
 	a.CompleteAt = clock.t.Add(time.Minute)
 	if err := s.CompleteRead(ctx, a, map[string]RouteStatus{"p": RouteGone}); err == nil {
 		t.Fatal("invalid inventory")
 	}
-	if got := must(s.AccountRead(ctx, "rd")); got.Generation != 1 || got.Items != 2 {
+	if got := must(s.AccountRead(ctx, "rd", "account")); got.Generation != 1 || got.Items != 2 {
 		t.Fatal(got)
 	}
 	check(t, s.CompleteRead(ctx, a, nil))
 	rs := must(s.Routes(ctx, h.ID))
-	if rs[1].Status != RoutePending || rs[2].Status != RoutePresent || rs[1].Misses != 1 || rs[1].SeenGeneration != 1 || StateOf(Input{Bound: true, Payload: true, Routes: []RouteStatus{rs[1].Status}}).Kind == Ready {
+	if rs[1].Status != RoutePending || rs[2].Status != RoutePresent || rs[1].Misses != 1 || rs[1].SeenGeneration != 1 || StateOf(Input{Bound: true, Payload: true, Routes: []FileRoute{{rs[1].Status, true}}}).Kind == Ready {
 		t.Fatal(rs)
 	}
 	a.Generation++
+	a.AttemptedAt = a.CompleteAt
 	a.CompleteAt = clock.t.Add(2 * time.Minute)
 	check(t, s.CompleteRead(ctx, a, map[string]RouteStatus{"x": RoutePresent}))
 	rs = must(s.Routes(ctx, h.ID))
 	if rs[0].Misses != 0 || rs[1].Status != RouteGone || rs[1].Misses != 2 || rs[2].Misses != 0 || rs[2].SeenGeneration != 3 {
 		t.Fatal(rs)
 	}
-	if got := must(s.AccountRead(ctx, "rd")); got.Generation != 3 || !got.PreviousCompleteAt.Equal(clock.t.Add(time.Minute)) || got.Items != 1 {
+	if got := must(s.AccountRead(ctx, "rd", "account")); got.Generation != 3 || !got.PreviousCompleteAt.Equal(clock.t.Add(time.Minute)) || got.Items != 1 {
 		t.Fatal(got)
 	}
 }
@@ -173,7 +175,7 @@ func TestStoreEnums(t *testing.T) {
 		t.Error("unknown job reason")
 	}
 	h := must(s.PutHold(ctx, Hold{ReleaseID: "one", Protocol: "torrent", ContentKey: "abc"}))
-	if err := s.PutRoute(ctx, Route{HoldID: h.ID, ProviderID: "rd", Origin: "unknown", Status: RoutePresent}); err == nil {
+	if err := s.PutRoute(ctx, Route{HoldID: h.ID, AccountFP: "account", ProviderID: "rd", Origin: "unknown", Status: RoutePresent}); err == nil {
 		t.Error("unknown origin")
 	}
 }

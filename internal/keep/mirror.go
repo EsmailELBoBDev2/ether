@@ -2,6 +2,8 @@ package keep
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -32,6 +34,8 @@ type Held struct {
 // HeldRoute is one account holding a bound release.
 type HeldRoute struct {
 	ProviderID string
+	AccountFP  string
+	Covers     bool
 	ItemID     string
 	Origin     Origin
 	Status     RouteStatus
@@ -51,13 +55,17 @@ type Mirror struct {
 }
 
 // Lookup returns the bound hold for a title (a kept film or episode, or an
-// episode of a kept show) in a slot. It never touches the database.
-func (m *Mirror) Lookup(title core.RatingKey, slot string) (Held, bool) {
+// episode of a kept show) in a slot. Only routes for the supplied provider
+// fingerprints are returned. It never touches the database.
+func (m *Mirror) Lookup(title core.RatingKey, slot string, accounts map[string]string) (Held, bool) {
 	snap := m.snapshot.Load()
 	if snap == nil {
 		return Held{}, false
 	}
 	h, ok := (*snap)[heldKey{title, slot}]
+	h.Routes = slices.DeleteFunc(slices.Clone(h.Routes), func(r HeldRoute) bool {
+		return accounts[r.ProviderID] != r.AccountFP
+	})
 	return h, ok
 }
 
@@ -70,18 +78,17 @@ func (m *Mirror) Len() int {
 }
 
 // Rebuild reads every bound hold from s and replaces the mirror at once.
-// It runs at start and after a write changes a binding or a route. On an
-// error the previous snapshot stays.
+// A failed startup or recovery read leaves the previous snapshot intact.
 func (m *Mirror) Rebuild(ctx context.Context, s *Store) error {
 	m.rebuild.Lock()
 	defer m.rebuild.Unlock()
 	rows, err := s.db.QueryContext(ctx, `SELECT k.id,k.revision,b.revision,b.title_key,k.scope,k.slot,k.profile,h.id,h.release_id,h.protocol,h.content_key,h.vault_key,
- b.file_path,b.file_size,b.bound_by,COALESCE(r.provider_id,''),COALESCE(r.item_id,''),COALESCE(r.origin,''),COALESCE(r.status,'')
+ b.file_path,b.file_size,b.bound_by,COALESCE(r.provider_id,''),COALESCE(r.account_fp,''),COALESCE(r.selection,'{}'),COALESCE(r.item_id,''),COALESCE(r.origin,''),COALESCE(r.status,'')
 FROM keep_bindings b
 JOIN keep_titles k ON k.id=b.keep_id
 JOIN keep_holds h ON h.id=b.hold_id
 LEFT JOIN keep_routes r ON r.hold_id=h.id
-ORDER BY b.title_key,k.slot,k.id,r.provider_id,r.item_id`)
+ORDER BY b.title_key,k.slot,k.id,r.provider_id,r.account_fp,r.item_id`)
 	if err != nil {
 		return err
 	}
@@ -90,8 +97,9 @@ ORDER BY b.title_key,k.slot,k.id,r.provider_id,r.item_id`)
 	for rows.Next() {
 		var h Held
 		var route HeldRoute
+		var encoded string
 		if err := rows.Scan(&h.KeepID, &h.Revision, &h.BindingRevision, &h.TitleKey, &h.Scope, &h.Slot, &h.Profile, &h.HoldID, &h.ReleaseID, &h.Protocol, &h.ContentKey, &h.VaultKey,
-			&h.FilePath, &h.FileSize, &h.BoundBy, &route.ProviderID, &route.ItemID, &route.Origin, &route.Status); err != nil {
+			&h.FilePath, &h.FileSize, &h.BoundBy, &route.ProviderID, &route.AccountFP, &encoded, &route.ItemID, &route.Origin, &route.Status); err != nil {
 			return err
 		}
 		key := heldKey{h.TitleKey, h.Slot}
@@ -107,6 +115,11 @@ ORDER BY b.title_key,k.slot,k.id,r.provider_id,r.item_id`)
 			}
 		}
 		if route.ProviderID != "" {
+			var selection Selection
+			if err := json.Unmarshal([]byte(encoded), &selection); err != nil {
+				return err
+			}
+			route.Covers = selection.Covers(h.FilePath)
 			h.Routes = append(h.Routes, route)
 		}
 		next[key] = h

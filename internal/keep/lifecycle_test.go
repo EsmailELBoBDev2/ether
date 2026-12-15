@@ -1,0 +1,233 @@
+package keep
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+func TestAccountHistory(t *testing.T) {
+	s, _, clock := newTestStore(t)
+	ctx := t.Context()
+	h := must(s.PutHold(ctx, Hold{Protocol: "torrent", ContentKey: "pack"}))
+	r := Route{HoldID: h.ID, ProviderID: "p", AccountFP: "a", ItemID: "1", Status: RoutePresent, Origin: OriginMatched}
+	check(t, s.PutRoute(ctx, r))
+	read := func(fp string, gen int64, items map[string]RouteStatus) {
+		clock.t = clock.t.Add(time.Minute)
+		check(t, s.CompleteRead(ctx, AccountRead{ProviderID: "p", AccountFP: fp, Generation: gen, AttemptedAt: clock.t, CompleteAt: clock.t}, items))
+	}
+	read("a", 0, map[string]RouteStatus{"1": RoutePresent})
+	r.AccountFP = "b"
+	check(t, s.PutRoute(ctx, r))
+	read("b", 0, nil)
+	read("b", 1, nil)
+	rs := must(s.Routes(ctx, h.ID))
+	if len(rs) != 2 || rs[0].AccountFP != "a" || rs[0].Misses != 0 || rs[0].Status != RoutePresent || rs[1].Status != RouteGone {
+		t.Fatal(rs)
+	}
+	if must(s.AccountRead(ctx, "p", "a")).Generation != 1 || must(s.AccountRead(ctx, "p", "b")).Generation != 2 {
+		t.Fatal("account histories crossed")
+	}
+}
+
+func TestConcurrentSighting(t *testing.T) {
+	s, _, clock := newTestStore(t)
+	ctx := t.Context()
+	h := must(s.PutHold(ctx, Hold{Protocol: "torrent", ContentKey: "abc"}))
+	start := clock.t
+	clock.t = clock.t.Add(time.Minute)
+	check(t, s.PutRoute(ctx, Route{HoldID: h.ID, ProviderID: "p", AccountFP: "a", ItemID: "1", Origin: OriginAdded, Status: RoutePending}))
+	clock.t = clock.t.Add(time.Minute)
+	check(t, s.CompleteRead(ctx, AccountRead{ProviderID: "p", AccountFP: "a", AttemptedAt: start, CompleteAt: clock.t}, nil))
+	if got := must(s.Routes(ctx, h.ID))[0]; got.Misses != 0 || got.Status != RoutePending {
+		t.Fatal(got)
+	}
+}
+
+func TestRestoreSelections(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	ctx := t.Context()
+	pre := must(s.PutHold(ctx, Hold{ContentKey: "pre:x", Size: 100, Name: "pack"}))
+	known := must(s.PutHold(ctx, Hold{ContentKey: "nzb:x"}))
+	r := Route{ProviderID: "p", AccountFP: "a", HoldID: pre.ID, ItemID: "1", Origin: OriginMatched, Status: RoutePresent, Selection: Selection{Paths: []string{"2", "1", "2"}}}
+	check(t, s.PutRoute(ctx, r))
+	r.HoldID, r.AccountFP, r.Selection = known.ID, "b", Selection{Paths: []string{"2"}}
+	check(t, s.PutRoute(ctx, r))
+	merged := must(s.RekeyUsenet(ctx, pre.ID, known.ContentKey))
+	if len(merged.Selections) != 2 {
+		t.Fatal("lost selection during merge", merged)
+	}
+	must(s.PutHold(ctx, Hold{ContentKey: known.ContentKey, Selections: []Selection{{Paths: []string{"1", "2"}}}}))
+	h := must(s.Hold(ctx, known.ID))
+	if h.Size != 100 || h.Name != "pack" || h.ReleaseID != "" || len(h.Selections) != 2 || !slices.Equal(h.Selections[0].Paths, []string{"2"}) || !slices.Equal(h.Selections[1].Paths, []string{"1", "2"}) {
+		t.Fatal(h)
+	}
+	routes := must(s.Routes(ctx, h.ID))
+	if len(routes) != 2 || !routes[0].Selection.Covers("1") || routes[1].Selection.Covers("1") {
+		t.Fatal(routes)
+	}
+}
+
+func TestMirrorAccountSelection(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	r := Route{ProviderID: "p", AccountFP: "a", ItemID: "1", Origin: OriginAdded, Status: RoutePresent, Selection: Selection{All: true}}
+	check(t, s.Publish(ctx, j, Hold{Protocol: "torrent", ContentKey: "abc"}, r, Binding{FilePath: "video", BoundBy: BoundByAdd}))
+	r.HoldID = must(s.Bindings(ctx, k.ID))[0].HoldID
+	r.AccountFP, r.Selection = "b", Selection{Paths: []string{"other"}}
+	check(t, s.PutRoute(ctx, r))
+	var m Mirror
+	check(t, m.Rebuild(ctx, s))
+	lookup := func(fp string) HeldRoute {
+		t.Helper()
+		h, ok := m.Lookup(k.TitleKey, AutoSlot, map[string]string{"p": fp})
+		if !ok || len(h.Routes) != 1 || h.Routes[0].AccountFP != fp {
+			t.Fatal(h)
+		}
+		route := h.Routes[0]
+		h.Routes[0].Status = RouteGone
+		return route
+	}
+	if !lookup("a").Covers || lookup("b").Covers || lookup("a").Status != RoutePresent {
+		t.Fatal("incorrect snapshot")
+	}
+}
+
+func TestChoiceLifetime(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	list := Reason{Reason: "list"}
+	must(s.Add(ctx, k, list))
+	must(s.RemoveReason(ctx, k.ID, list))
+	b := must(s.Bindings(ctx, k.ID))[0]
+	b.PutBacks = 2
+	check(t, s.UpdateHistory(ctx, b))
+	check(t, s.Publish(ctx, j, Hold{Protocol: "torrent", ContentKey: "pack"}, Route{ProviderID: "p", AccountFP: "a", Origin: OriginAdded, Status: RoutePending, Selection: Selection{All: true}}, Binding{BoundBy: BoundByAdd, FilePath: "1"}))
+	b = must(s.Bindings(ctx, k.ID))[0]
+	old := b.HoldID
+	if b.PutBacks != 2 {
+		t.Fatal(b)
+	}
+	b.HoldID = must(s.PutHold(ctx, Hold{Protocol: "torrent", ContentKey: "other"})).ID
+	check(t, s.Bind(ctx, b))
+	check(t, s.Unbind(ctx, must(s.Bindings(ctx, k.ID))[0]))
+	if _, err := s.Hold(ctx, b.HoldID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("orphan", err)
+	}
+	if h := must(s.Hold(ctx, old)); len(h.Selections) != 1 || !h.Selections[0].All {
+		t.Fatal(h)
+	}
+}
+
+func TestLateAddAfterUnkeep(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	must(s.RemoveReason(ctx, k.ID, owner))
+	h := Hold{Protocol: "torrent", ContentKey: "late", Size: 42}
+	if err := s.Publish(ctx, j, h, Route{ProviderID: "p", AccountFP: "a", Origin: OriginAdded, Status: RoutePresent}, Binding{BoundBy: BoundByAdd}); !errors.Is(err, ErrStale) {
+		t.Fatal(err)
+	}
+	got := must(s.PutHold(ctx, Hold{Protocol: h.Protocol, ContentKey: h.ContentKey}))
+	if got.Size != 42 || len(must(s.Routes(ctx, got.ID))) != 1 || len(must(s.Bindings(ctx, k.ID))) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestActiveJob(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.ShowKey(9), Scope: ScopeShow}, owner))
+	request := Job{KeepID: k.ID, Kind: JobAdd, TitleKey: core.EpisodeKey(10, 1, 1)}
+	if _, err := s.AddJob(ctx, request); err == nil {
+		t.Fatal("episode from a different show")
+	}
+	request.TitleKey = core.EpisodeKey(9, 1, 1)
+	if (Keep{Scope: ScopeShow, TitleKey: core.MovieKey(9)}).covers(request.TitleKey) {
+		t.Fatal("a movie cannot supply episode ancestry")
+	}
+	j := must(s.AddJob(ctx, request))
+	if j.BindingRevision != 1 {
+		t.Fatal(j)
+	}
+	for _, status := range []JobStatus{JobQueued, JobRunning, JobParked} {
+		j.Status = status
+		if status == JobRunning {
+			j.OwnerNode = "a"
+			j.LeaseUntil = clock.t.Add(time.Minute)
+		}
+		j = must(s.UpdateJob(ctx, j))
+		if got := must(s.AddJob(ctx, request)); got.ID != j.ID || got.Status != status {
+			t.Fatal(got)
+		}
+		_, err := db.ExecContext(ctx, `INSERT INTO keep_jobs(keep_id,title_key,keep_revision,binding_revision,kind,status,created_at,updated_at)
+SELECT keep_id,title_key,keep_revision,binding_revision,kind,'queued',created_at,updated_at FROM keep_jobs WHERE id=?`, j.ID)
+		if err == nil {
+			t.Fatal("second active job", status)
+		}
+	}
+	if _, err := s.SupersedeJob(ctx, j, "invalid"); err == nil || must(s.Job(ctx, j.ID)).Status != JobParked {
+		t.Fatal("failed replacement cancelled work", err)
+	}
+	next := must(s.SupersedeJob(ctx, j, JobRetry))
+	if next.ID == j.ID || next.Kind != JobRetry || must(s.Job(ctx, j.ID)).Status != JobCancelled {
+		t.Fatal(next)
+	}
+	if _, err := s.UpdateJob(ctx, j); !errors.Is(err, ErrStale) {
+		t.Fatal(err)
+	}
+}
+
+func TestLeaseRecovery(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.ShowKey(9), Scope: ScopeShow}, owner))
+	run := func(n int, node string, lease time.Duration) Job {
+		return must(s.AddJob(ctx, Job{KeepID: k.ID, TitleKey: core.EpisodeKey(9, 1, n), Kind: JobAdd, Status: JobRunning, OwnerNode: node, LeaseUntil: clock.t.Add(lease)}))
+	}
+	a, b, c := run(1, "a", time.Hour), run(2, "b", time.Hour), run(3, "b", time.Minute)
+	clock.t = clock.t.Add(time.Minute)
+	s = NewStore(db, clock.now)
+	foreign := b
+	foreign.OwnerNode = "a"
+	if _, err := s.UpdateJob(ctx, foreign); !errors.Is(err, ErrStale) {
+		t.Fatal("lease stolen", err)
+	}
+	c.LeaseUntil = clock.t.Add(time.Hour)
+	if _, err := s.UpdateJob(ctx, c); !errors.Is(err, ErrStale) {
+		t.Fatal("expired lease renewed", err)
+	}
+	if must(s.Requeue(ctx, "a")) != 2 || must(s.Job(ctx, a.ID)).Status != JobQueued || must(s.Job(ctx, c.ID)).Status != JobQueued || must(s.Job(ctx, b.ID)).Status != JobRunning {
+		t.Fatal(must(s.Jobs(ctx, k.ID)))
+	}
+}
+
+func TestRestartAtWait(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	ctx := t.Context()
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	j.Status, j.Adds, j.ResumeRelease, j.RetryAt = JobParked, 1, "next", clock.t.Add(time.Minute)
+	j.Attempts = []Attempt{{"first", "failed"}, {"next", "waiting"}}
+	must(s.UpdateJob(ctx, j))
+	s = NewStore(db, clock.now)
+	if len(must(s.DueJobs(ctx, clock.t, 1))) != 0 {
+		t.Fatal("early retry")
+	}
+	got := must(s.DueJobs(ctx, j.RetryAt, 1))[0]
+	if !got.RetryAt.Equal(j.RetryAt) || got.ResumeRelease != "next" || got.Adds != 1 || !slices.Equal(got.Attempts, j.Attempts) {
+		t.Fatal(got)
+	}
+	got.Adds = 6
+	if _, err := s.UpdateJob(ctx, got); err == nil {
+		t.Fatal("sixth add")
+	}
+}

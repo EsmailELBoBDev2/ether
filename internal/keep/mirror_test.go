@@ -52,36 +52,37 @@ func TestMirrorRebuildAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: film.ID, KeepRevision: film.Revision, TitleKey: film.TitleKey, HoldID: h.ID, FilePath: "/f.mkv", FileSize: 7, BoundBy: BoundByAdd}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: film.ID, KeepRevision: film.Revision, TitleKey: film.TitleKey, HoldID: h.ID, FilePath: "/f.mkv", FileSize: 7, BoundBy: BoundByAdd}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: show.ID, KeepRevision: show.Revision, TitleKey: core.EpisodeKey(9, 1, 1), HoldID: pack.ID, FilePath: "/e1.mkv", BoundBy: BoundByMatch}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: show.ID, KeepRevision: show.Revision, TitleKey: core.EpisodeKey(9, 1, 1), HoldID: pack.ID, FilePath: "/e1.mkv", BoundBy: BoundByMatch}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: show.ID, KeepRevision: show.Revision, TitleKey: ep, HoldID: pack.ID, FilePath: "/e2.mkv", BoundBy: BoundByMatch}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: show.ID, KeepRevision: show.Revision, TitleKey: ep, HoldID: pack.ID, FilePath: "/e2.mkv", BoundBy: BoundByMatch}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: epKeep.ID, KeepRevision: epKeep.Revision, TitleKey: ep, HoldID: single.ID, BoundBy: BoundByAdd}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: epKeep.ID, KeepRevision: epKeep.Revision, TitleKey: ep, HoldID: single.ID, BoundBy: BoundByAdd}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: show.ID, KeepRevision: show.Revision, TitleKey: early, HoldID: pack.ID, FilePath: "/e3.mkv", BoundBy: BoundByMatch}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: show.ID, KeepRevision: show.Revision, TitleKey: early, HoldID: pack.ID, FilePath: "/e3.mkv", BoundBy: BoundByMatch}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: earlyKeep.ID, KeepRevision: earlyKeep.Revision, TitleKey: early, HoldID: single.ID, BoundBy: BoundByAdd}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: earlyKeep.ID, KeepRevision: earlyKeep.Revision, TitleKey: early, HoldID: single.ID, BoundBy: BoundByAdd}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutRoute(ctx, Route{HoldID: h.ID, ProviderID: "rd", ItemID: "T1", Origin: OriginAdded, Status: RoutePresent}); err != nil {
+	if err := s.PutRoute(ctx, Route{HoldID: h.ID, AccountFP: "account", ProviderID: "rd", ItemID: "T1", Origin: OriginAdded, Status: RoutePresent}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutRoute(ctx, Route{HoldID: h.ID, ProviderID: "tb", ItemID: "9", Origin: OriginMatched, Status: RoutePending}); err != nil {
+	if err := s.PutRoute(ctx, Route{HoldID: h.ID, AccountFP: "account", ProviderID: "tb", ItemID: "9", Origin: OriginMatched, Status: RoutePending}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutRoute(ctx, Route{HoldID: pack.ID, ProviderID: "ad", ItemID: "P", Origin: OriginMatched, Status: RoutePresent}); err != nil {
+	if err := s.PutRoute(ctx, Route{HoldID: pack.ID, AccountFP: "account", ProviderID: "ad", ItemID: "P", Origin: OriginMatched, Status: RoutePresent}); err != nil {
 		t.Fatal(err)
 	}
 
+	accounts := map[string]string{"rd": "account", "tb": "account", "ad": "account"}
 	var before Mirror
-	if _, ok := before.Lookup(film.TitleKey, AutoSlot); ok || before.Len() != 0 {
+	if _, ok := before.Lookup(film.TitleKey, AutoSlot, accounts); ok || before.Len() != 0 {
 		t.Fatal("an unbuilt mirror answered")
 	}
 	// "Restart": a fresh store and mirror over the same rows.
@@ -92,27 +93,27 @@ func TestMirrorRebuildAfterRestart(t *testing.T) {
 	if m.Len() != 4 {
 		t.Fatalf("mirror holds %d titles, want 4", m.Len())
 	}
-	got, ok := m.Lookup(film.TitleKey, AutoSlot)
+	got, ok := m.Lookup(film.TitleKey, AutoSlot, accounts)
 	if !ok || got.KeepID != film.ID || got.HoldID != h.ID || got.ReleaseID != "film" || got.VaultKey != "v1" || got.FilePath != "/f.mkv" ||
 		got.FileSize != 7 || got.Profile != "4K" || got.Revision != film.Revision || len(got.Routes) != 2 ||
-		got.Routes[0] != (HeldRoute{ProviderID: "rd", ItemID: "T1", Origin: OriginAdded, Status: RoutePresent}) || got.Routes[1].Status != RoutePending {
+		got.Routes[0] != (HeldRoute{AccountFP: "account", ProviderID: "rd", ItemID: "T1", Origin: OriginAdded, Status: RoutePresent}) || got.Routes[1].Status != RoutePending {
 		t.Fatalf("film %+v %v", got, ok)
 	}
-	if e1, ok := m.Lookup(core.EpisodeKey(9, 1, 1), AutoSlot); !ok || e1.KeepID != show.ID || e1.FilePath != "/e1.mkv" || len(e1.Routes) != 1 {
+	if e1, ok := m.Lookup(core.EpisodeKey(9, 1, 1), AutoSlot, accounts); !ok || e1.KeepID != show.ID || e1.FilePath != "/e1.mkv" || len(e1.Routes) != 1 {
 		t.Fatalf("episode of a kept show %+v %v", e1, ok)
 	}
 	// An episode kept on its own wins over the kept show's binding,
 	// whichever keep is older.
-	if e2, ok := m.Lookup(ep, AutoSlot); !ok || e2.KeepID != epKeep.ID || e2.ReleaseID != "single" || len(e2.Routes) != 0 {
+	if e2, ok := m.Lookup(ep, AutoSlot, accounts); !ok || e2.KeepID != epKeep.ID || e2.ReleaseID != "single" || len(e2.Routes) != 0 {
 		t.Fatalf("episode kept after its show %+v %v", e2, ok)
 	}
-	if e3, ok := m.Lookup(early, AutoSlot); !ok || e3.KeepID != earlyKeep.ID || e3.ReleaseID != "single" {
+	if e3, ok := m.Lookup(early, AutoSlot, accounts); !ok || e3.KeepID != earlyKeep.ID || e3.ReleaseID != "single" {
 		t.Fatalf("episode kept before its show %+v %v", e3, ok)
 	}
-	if _, ok := m.Lookup(unbound.TitleKey, AutoSlot); ok {
+	if _, ok := m.Lookup(unbound.TitleKey, AutoSlot, accounts); ok {
 		t.Fatal("an unbound keep is in the mirror")
 	}
-	if _, ok := m.Lookup(film.TitleKey, "hdr"); ok {
+	if _, ok := m.Lookup(film.TitleKey, "hdr", accounts); ok {
 		t.Fatal("another slot answered")
 	}
 
@@ -123,7 +124,7 @@ func TestMirrorRebuildAfterRestart(t *testing.T) {
 	if err := m.Rebuild(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.Lookup(film.TitleKey, AutoSlot); ok || m.Len() != 3 {
+	if _, ok := m.Lookup(film.TitleKey, AutoSlot, accounts); ok || m.Len() != 3 {
 		t.Fatalf("unkept film still in the mirror (len %d)", m.Len())
 	}
 }
@@ -141,7 +142,7 @@ func TestMirrorLookupNeedsNoDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: k.ID, KeepRevision: k.Revision, TitleKey: k.TitleKey, HoldID: h.ID, BoundBy: BoundByAdd}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: k.ID, KeepRevision: k.Revision, TitleKey: k.TitleKey, HoldID: h.ID, BoundBy: BoundByAdd}); err != nil {
 		t.Fatal(err)
 	}
 	var m Mirror
@@ -151,14 +152,14 @@ func TestMirrorLookupNeedsNoDatabase(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := m.Lookup(k.TitleKey, AutoSlot); !ok || got.HoldID != h.ID {
+	if got, ok := m.Lookup(k.TitleKey, AutoSlot, nil); !ok || got.HoldID != h.ID {
 		t.Fatalf("lookup with the database closed %+v %v", got, ok)
 	}
 	// A failed rebuild keeps the last snapshot.
 	if err := m.Rebuild(ctx, s); err == nil {
 		t.Fatal("rebuild on a closed database succeeded")
 	}
-	if _, ok := m.Lookup(k.TitleKey, AutoSlot); !ok {
+	if _, ok := m.Lookup(k.TitleKey, AutoSlot, nil); !ok {
 		t.Fatal("a failed rebuild dropped the mirror")
 	}
 }

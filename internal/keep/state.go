@@ -1,9 +1,6 @@
 package keep
 
-import (
-	"slices"
-	"time"
-)
+import "time"
 
 // Kind is the state a kept title shows: Ready, Not held yet, or Needs you.
 type Kind uint8
@@ -114,11 +111,18 @@ const (
 	LossWindow     = 30 * 24 * time.Hour
 )
 
+// FileRoute describes a single route for the bound file. A selection
+// from another route cannot supply coverage for this one.
+type FileRoute struct {
+	Status RouteStatus
+	Covers bool
+}
+
 // Input is everything State reads. Routes are the bound hold's routes
 // (empty when nothing is bound); Losses is LossesWithin's count.
 type Input struct {
 	Bound   bool
-	Routes  []RouteStatus
+	Routes  []FileRoute
 	Job     JobOutcome
 	Pin     Pin
 	Payload bool // the release's payload (torrent descriptor or NZB) is stored
@@ -129,30 +133,42 @@ type Input struct {
 type held uint8
 
 const (
-	heldNone    held = iota // no route recorded
-	heldPresent             // some route present or cached
-	heldPending             // only downloading
-	heldGone                // every route lost
+	heldNone      held = iota // no route recorded
+	heldPresent               // some route present or cached
+	heldPending               // only downloading
+	heldGone                  // every route lost
+	heldUncovered             // no known selection includes this file
 )
 
-var heldNames = [...]string{"none", "present", "pending", "gone"}
+var heldNames = [...]string{"none", "present", "pending", "gone", "uncovered"}
 
 func (h held) String() string { return heldNames[h] }
 
 // routesHeld takes the routes together. A single miss preserves the
 // previous status, including a pending download.
-func routesHeld(routes []RouteStatus) held {
-	switch {
-	case len(routes) == 0:
+func routesHeld(routes []FileRoute) held {
+	if len(routes) == 0 {
 		return heldNone
-	case slices.ContainsFunc(routes, func(r RouteStatus) bool {
-		return r == RoutePresent || r == RouteCached
-	}):
-		return heldPresent
-	case slices.Contains(routes, RoutePending):
-		return heldPending
 	}
-	return heldGone
+	result := heldGone
+	for _, r := range routes {
+		if r.Status == RouteGone {
+			continue
+		}
+		if result == heldGone {
+			result = heldUncovered
+		}
+		if !r.Covers {
+			continue
+		}
+		switch r.Status {
+		case RoutePresent, RouteCached:
+			return heldPresent
+		case RoutePending:
+			result = heldPending
+		}
+	}
+	return result
 }
 
 // view is Input with the routes taken together: the whole of what the

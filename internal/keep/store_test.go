@@ -148,6 +148,7 @@ func TestStaleRevisionRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	running := j
+	running.OwnerNode, running.LeaseUntil = "local", s.now().Add(time.Hour)
 	running.Status, running.Outcome, running.Adds, running.Tried = JobRunning, JobLooking, 1, 2
 	if running, err = s.UpdateJob(ctx, running); err != nil || running.Revision != 2 {
 		t.Fatalf("job update %+v %v", running, err)
@@ -185,7 +186,7 @@ func TestHoldsBindingsRoutesRoundTrip(t *testing.T) {
 	}
 	// One release fills two versions.
 	for _, k := range []Keep{film, hdr} {
-		if err := s.Bind(ctx, Binding{KeepID: k.ID, KeepRevision: k.Revision, TitleKey: k.TitleKey, HoldID: h.ID, FilePath: "/Film.mkv", FileSize: 9, BoundBy: BoundByAdd}); err != nil {
+		if err := s.Bind(ctx, Binding{Revision: 1, KeepID: k.ID, KeepRevision: k.Revision, TitleKey: k.TitleKey, HoldID: h.ID, FilePath: "/Film.mkv", FileSize: 9, BoundBy: BoundByAdd}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -207,8 +208,8 @@ func TestHoldsBindingsRoutesRoundTrip(t *testing.T) {
 
 	seen := clock.t.Add(-time.Minute)
 	for _, r := range []Route{
-		{HoldID: h.ID, ProviderID: "rd", ItemID: "T1", Origin: OriginAdded, Status: RoutePresent, SeenAt: seen},
-		{HoldID: h.ID, ProviderID: "pm", Origin: OriginServed, Status: RouteCached},
+		{HoldID: h.ID, AccountFP: "account", ProviderID: "rd", ItemID: "T1", Origin: OriginAdded, Status: RoutePresent, SeenAt: seen},
+		{HoldID: h.ID, AccountFP: "account", ProviderID: "pm", Origin: OriginServed, Status: RouteCached},
 	} {
 		if err := s.PutRoute(ctx, r); err != nil {
 			t.Fatal(err)
@@ -219,13 +220,13 @@ func TestHoldsBindingsRoutesRoundTrip(t *testing.T) {
 		t.Fatalf("routes %+v %v", rs, err)
 	}
 
-	if _, err := s.AccountRead(ctx, "ad"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.AccountRead(ctx, "ad", "account"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown account read: %v", err)
 	}
 }
 
 // Unkeep removes rows only: the last reason takes the keep, its bindings
-// and jobs, and any hold no other keep binds; a shared hold stays.
+// and jobs. Holds with routes or other bindings survive.
 func TestRemoveReason(t *testing.T) {
 	s, db, _ := newTestStore(t)
 	ctx := t.Context()
@@ -248,16 +249,16 @@ func TestRemoveReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: a.ID, KeepRevision: a.Revision, TitleKey: core.EpisodeKey(1, 1, 1), HoldID: own.ID, BoundBy: BoundByAdd}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: a.ID, KeepRevision: a.Revision, TitleKey: core.EpisodeKey(1, 1, 1), HoldID: own.ID, BoundBy: BoundByAdd}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: a.ID, KeepRevision: a.Revision, TitleKey: core.EpisodeKey(1, 1, 2), HoldID: shared.ID, BoundBy: BoundByAdd}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: a.ID, KeepRevision: a.Revision, TitleKey: core.EpisodeKey(1, 1, 2), HoldID: shared.ID, BoundBy: BoundByAdd}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(ctx, Binding{KeepID: b.ID, KeepRevision: b.Revision, TitleKey: b.TitleKey, HoldID: shared.ID, BoundBy: BoundByMatch}); err != nil {
+	if err := s.Bind(ctx, Binding{Revision: 1, KeepID: b.ID, KeepRevision: b.Revision, TitleKey: b.TitleKey, HoldID: shared.ID, BoundBy: BoundByMatch}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutRoute(ctx, Route{HoldID: own.ID, ProviderID: "rd", ItemID: "X", Origin: OriginAdded, Status: RoutePresent}); err != nil {
+	if err := s.PutRoute(ctx, Route{HoldID: own.ID, AccountFP: "account", ProviderID: "rd", ItemID: "X", Origin: OriginAdded, Status: RoutePresent}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AddJob(ctx, Job{TitleKey: core.EpisodeKey(1, 1, 1), KeepID: a.ID, Kind: JobAdd, Batch: "b1"}); err != nil {
@@ -286,11 +287,11 @@ func TestRemoveReason(t *testing.T) {
 	if n := count(`SELECT COUNT(*) FROM keep_bindings WHERE keep_id=?`, a.ID); n != 0 {
 		t.Fatalf("%d bindings left", n)
 	}
-	if _, err := s.Hold(ctx, own.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("unshared hold left: %v", err)
+	if _, err := s.Hold(ctx, own.ID); err != nil {
+		t.Fatalf("lost account record: %v", err)
 	}
-	if n := count(`SELECT COUNT(*) FROM keep_routes`); n != 0 {
-		t.Fatalf("%d routes of the unshared hold left", n)
+	if routes := must(s.Routes(ctx, own.ID)); len(routes) != 1 || routes[0].ItemID != "X" {
+		t.Fatal(routes)
 	}
 	if _, err := s.Hold(ctx, shared.ID); err != nil {
 		t.Fatalf("shared hold removed: %v", err)
@@ -314,6 +315,9 @@ func TestJobsQueueAndProgress(t *testing.T) {
 	}
 	set := func(j Job, status JobStatus, adds int, until time.Time) Job {
 		j.Status, j.Adds, j.WaitUntil = status, adds, until
+		if status == JobRunning {
+			j.OwnerNode, j.LeaseUntil = "local", clock.t.Add(time.Hour)
+		}
 		j, err := s.UpdateJob(ctx, j)
 		if err != nil {
 			t.Fatal(err)
@@ -333,7 +337,7 @@ func TestJobsQueueAndProgress(t *testing.T) {
 		t.Fatalf("due before the wait ends %+v %v", due, err)
 	}
 	// A restart: the running job is queued again; the wait ends.
-	if n, err := s.Requeue(ctx); err != nil || n != 1 {
+	if n, err := s.Requeue(ctx, "local"); err != nil || n != 1 {
 		t.Fatalf("requeue %d %v", n, err)
 	}
 	due, err = s.DueJobs(ctx, clock.t.Add(time.Minute), 10)

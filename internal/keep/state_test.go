@@ -59,7 +59,7 @@ var pinNames = [...]string{"none", "held", "unavailable"}
 func views() []view {
 	var out []view
 	for _, bound := range []bool{false, true} {
-		for h := heldNone; h <= heldGone; h++ {
+		for h := heldNone; h <= heldUncovered; h++ {
 			for _, job := range jobOutcomes {
 				for pin := PinNone; pin <= PinUnavailable; pin++ {
 					for _, payload := range []bool{false, true} {
@@ -99,6 +99,9 @@ func TestStateSweepInvariants(t *testing.T) {
 	for _, v := range views() {
 		s := decide(v)
 		usable := v.pin != PinUnavailable
+		if s.Need == NeedRemovedRepeatedly && (v.job != JobNone || v.bound && v.held != heldGone) {
+			t.Errorf("repeated loss while active or held: %+v", v)
+		}
 		switch s.Kind {
 		case Ready:
 			if !v.bound || v.held != heldPresent || !v.payload || !usable || s.Detail != NoDetail || s.Need != NoNeed {
@@ -138,16 +141,38 @@ func TestStateSweepInvariants(t *testing.T) {
 	}
 }
 
+func fileRoutes() []FileRoute {
+	var routes []FileRoute
+	for _, status := range routeStatuses {
+		for _, covers := range []bool{false, true} {
+			routes = append(routes, FileRoute{status, covers})
+		}
+	}
+	return routes
+}
+
+func TestReadyRequiresSameRouteCoverage(t *testing.T) {
+	for _, a := range fileRoutes() {
+		for _, b := range fileRoutes() {
+			in := Input{Bound: true, Payload: true, Routes: []FileRoute{a, b}}
+			ready := func(r FileRoute) bool { return r.Covers && (r.Status == RoutePresent || r.Status == RouteCached) }
+			if got := StateOf(in); (got.Kind == Ready) != (ready(a) || ready(b)) {
+				t.Errorf("%+v gave %s", in, got)
+			}
+		}
+	}
+}
+
 // TestRoutesHeldSweepMatchesGolden takes every list of up to three route
 // statuses together and compares with testdata/routes.golden.
 func TestRoutesHeldSweepMatchesGolden(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("# routes -> held\n")
-	var walk func(prefix []RouteStatus)
-	walk = func(prefix []RouteStatus) {
+	var walk func(prefix []FileRoute)
+	walk = func(prefix []FileRoute) {
 		names := make([]string, len(prefix))
 		for i, r := range prefix {
-			names[i] = string(r)
+			names[i] = fmt.Sprintf("%s/%s", r.Status, yn(r.Covers))
 		}
 		list := strings.Join(names, ",")
 		if list == "" {
@@ -157,8 +182,8 @@ func TestRoutesHeldSweepMatchesGolden(t *testing.T) {
 		if len(prefix) == 3 {
 			return
 		}
-		for _, r := range routeStatuses {
-			walk(append(append([]RouteStatus(nil), prefix...), r))
+		for _, r := range fileRoutes() {
+			walk(append(append([]FileRoute(nil), prefix...), r))
 		}
 	}
 	walk(nil)
@@ -168,11 +193,11 @@ func TestRoutesHeldSweepMatchesGolden(t *testing.T) {
 // TestStateOfReadsRoutesTogether: StateOf is decide over the routes taken
 // together, for every generated route list.
 func TestStateOfReadsRoutesTogether(t *testing.T) {
-	lists := [][]RouteStatus{nil}
-	for _, a := range routeStatuses {
-		lists = append(lists, []RouteStatus{a})
-		for _, b := range routeStatuses {
-			lists = append(lists, []RouteStatus{a, b})
+	lists := [][]FileRoute{nil}
+	for _, a := range fileRoutes() {
+		lists = append(lists, []FileRoute{a})
+		for _, b := range fileRoutes() {
+			lists = append(lists, []FileRoute{a, b})
 		}
 	}
 	for _, routes := range lists {
@@ -203,7 +228,7 @@ func TestLossesWithin(t *testing.T) {
 }
 
 func TestGoneFromAccount(t *testing.T) {
-	in := Input{Bound: true, Routes: []RouteStatus{RouteGone}, Payload: true}
+	in := Input{Bound: true, Routes: []FileRoute{{Status: RouteGone}}, Payload: true}
 	if s := StateOf(in); s.Need != NeedGoneFromAccount {
 		t.Fatal(s)
 	}
@@ -233,7 +258,7 @@ func TestActiveJobOrder(t *testing.T) {
 		{RouteGone, JobWaiting, Waiting},
 		{RouteGone, JobLooking, LookingAnother},
 	} {
-		if s := StateOf(Input{Bound: true, Routes: []RouteStatus{tc.route}, Job: tc.job, Losses: RepeatedLosses}); s.Detail != tc.want {
+		if s := StateOf(Input{Bound: true, Routes: []FileRoute{{Status: tc.route, Covers: true}}, Job: tc.job, Losses: RepeatedLosses}); s.Detail != tc.want {
 			t.Errorf("%+v: %s", tc, s)
 		}
 	}

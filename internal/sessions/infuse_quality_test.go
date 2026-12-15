@@ -74,10 +74,14 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 			{name: "1080p preset with bitrate only", query: "?MaxStreamingBitrate=6000000", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
 			{name: "body height", body: `"MaxStreamingBitrate":"8000000","MaxHeight":"1080",`, width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
 			{name: "query width", query: "?MaxStreamingBitrate=8000000&maxWidth=1920", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
-			{name: "playlist dimensions", query: "?MaxStreamingBitrate=8000000", playlistQuery: "&MaxWidth=1920&MaxHeight=1080", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
+			{name: "playlist dimensions", query: "?MaxStreamingBitrate=7000000", playlistQuery: "&MaxWidth=1920&MaxHeight=1080", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
 			{name: "original", width: 1920, height: 1080, bitrate: 2600, direct: true},
 			{name: "720p preset with bitrate only", query: "?MaxStreamingBitrate=4000000", width: 1920, height: 1080, bitrate: 2600, maxHeight: 720, surround: true},
 			{name: "720p preset with profile bitrate only", profile: `"MaxStreamingBitrate":4000000,`, width: 1920, height: 1080, bitrate: 2600, maxHeight: 720},
+			{name: "3 Mbps 720p pick scales a low-bitrate 1080p release", profile: `"MaxStreamingBitrate":3000000,`, width: 1920, height: 1072, bitrate: 2200, maxHeight: 720},
+			{name: "480p preset", body: `"MaxStreamingBitrate":"1500000",`, width: 1920, height: 1080, bitrate: 2600, maxHeight: 480},
+			{name: "360p preset", query: "?MaxStreamingBitrate=400000", width: 1920, height: 1080, bitrate: 2600, maxHeight: 360},
+			{name: "Original overrides a previous profile preset", query: "?MaxStreamingBitrate=200000000", profile: `"MaxStreamingBitrate":3000000,`, width: 1920, height: 1080, bitrate: 6000, direct: true},
 			{name: "720p preset fits", query: "?MaxStreamingBitrate=4000000", width: 1280, height: 720, bitrate: 2600, copyVideo: true},
 			{name: "explicit width supersedes preset", query: "?MaxStreamingBitrate=4000000&MaxWidth=1920", width: 1920, height: 1080, bitrate: 2600, copyVideo: true},
 			{name: "display hint with a bitrate that fits", product: "Neutral Player", query: "?MaxStreamingBitrate=4000000&MaxHeight=1080", width: 3840, height: 2160, bitrate: 2600, direct: true},
@@ -205,6 +209,12 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 				if tc.direct {
 					if !source.SupportsDirectPlay || source.TranscodingURL != "" || len(encoder.starts) != 0 {
 						t.Fatalf("expected original playback, got %+v and %v", source, encoder.starts)
+					}
+					if tc.name == "Original overrides a previous profile preset" {
+						w = do(http.MethodGet, "/Videos/"+item+"/stream.mp4?Static=true&PlaySessionId="+result.PlaySessionID, "")
+						if w.Code != http.StatusOK || len(encoder.starts) != 0 {
+							t.Fatalf("Original stream alias: status %d, encoders %v", w.Code, encoder.starts)
+						}
 					}
 					return
 				}

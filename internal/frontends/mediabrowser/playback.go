@@ -34,6 +34,7 @@ type playbackRequest struct {
 	MaxWidth            int                `json:"MaxWidth"`
 	MaxHeight           int                `json:"MaxHeight"`
 	ExplicitMaxBitrate  bool               `json:"-"`
+	RequestedMaxBitrate int                `json:"-"`
 	IsPlayback          *bool              `json:"IsPlayback"`
 	AutoOpenLiveStream  *bool              `json:"AutoOpenLiveStream"`
 	EnableDirectPlay    *bool              `json:"EnableDirectPlay"`
@@ -141,6 +142,7 @@ func (p *playbackRequest) UnmarshalJSON(data []byte) error {
 	// device maximum. The lower of the two is the limit, as with the query.
 	if limit := int64(raw.MaxStreamingBitrate); limit > 0 && limit <= 1<<31-1 {
 		p.ExplicitMaxBitrate = true
+		p.RequestedMaxBitrate = int(limit)
 		if p.DeviceProfile.MaxStreamingBitrate == 0 || int(limit) < p.DeviceProfile.MaxStreamingBitrate {
 			p.DeviceProfile.MaxStreamingBitrate = int(limit)
 		}
@@ -397,21 +399,29 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		if n > 0 {
 			body.ExplicitMaxBitrate = true
+			body.RequestedMaxBitrate = n
 			if body.DeviceProfile.MaxStreamingBitrate == 0 || n < body.DeviceProfile.MaxStreamingBitrate {
 				body.DeviceProfile.MaxStreamingBitrate = n
 			}
 		}
 	}
 	width, height := caps.VideoSizeLimits(r.URL.Query())
-	width = caps.TighterVideoSize(caps.TighterVideoSize(width, body.MaxWidth), body.DeviceProfile.MaxWidth)
-	height = caps.TighterVideoSize(caps.TighterVideoSize(height, body.MaxHeight), body.DeviceProfile.MaxHeight)
-	infuseQuality := !catchUp && infuseVideoClient(i.protocol, dev.Client) &&
-		body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate &&
+	width = caps.TighterVideoSize(width, body.MaxWidth)
+	height = caps.TighterVideoSize(height, body.MaxHeight)
+	infusePlayback := !catchUp && infuseVideoClient(i.protocol, dev.Client) &&
 		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	if infusePlayback && body.RequestedMaxBitrate > 0 {
+		// An explicit per-play value names the pick, including Original,
+		// even when the profile still contains the previous preset bitrate.
+		body.DeviceProfile.MaxStreamingBitrate = body.RequestedMaxBitrate
+	}
+	infuseQuality := infusePlayback && body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
 	var presetWidth, presetHeight int
 	if infuseQuality && width == 0 && height == 0 {
 		presetWidth, presetHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
 	}
+	width = caps.TighterVideoSize(width, body.DeviceProfile.MaxWidth)
+	height = caps.TighterVideoSize(height, body.DeviceProfile.MaxHeight)
 	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{
 		Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version},
 		Profile: body.DeviceProfile, UserAgent: r.UserAgent(), RequestedMaxWidth: width, RequestedMaxHeight: height,
@@ -565,15 +575,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	opts.QualityPinned = body.ExplicitMaxBitrate
+	opts.UserSelectedQuality = infusePlayback && channel == "" && !mbDeclaredNonVideo(playbackItem)
+	opts.QualityPinned = body.ExplicitMaxBitrate || opts.UserSelectedQuality
 	if channel == "" && !mbDeclaredNonVideo(playbackItem) {
 		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
 	}
 	if infuseCapped {
-		opts.MaxWidth, opts.MaxHeight = max(width, presetWidth), max(height, presetHeight)
+		opts.MaxWidth, opts.MaxHeight = caps.TighterVideoSize(width, presetWidth), caps.TighterVideoSize(height, presetHeight)
 		opts.AllowStreamSizeLimit = true
 		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
-		opts.QualityPinned = true
 		// Request a segmented delivery path. DirectStream here permits video
 		// copy inside HLS, independently of the response's direct-stream flag.
 		opts.DirectPlay, opts.DirectStream, opts.Protocol = false, true, "hls"
@@ -700,6 +710,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	autoSwitchedRelease := ""
 	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate || infuseCapped
+	if infuseCapped {
+		capability.Client.PreferredSourceHeight = opts.MaxHeight
+	}
 	planBase := frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Item: key, Channel: channel, Version: version, ResolvedRelease: resolvedRelease, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: intent}
 	planCtx := r.Context()
 	if playback && channel == "" {
@@ -985,12 +998,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						}
 						slot := subSlot{dtoIndex: n, stream: stream, hlsReqIdx: -1, vttReqIdx: -1,
 							delivery: frontend.ResolveSubtitleDelivery(stream, subCaps, target)}
-						switch slot.delivery {
-						case frontend.SubtitleRendition:
+						// Infuse can select a carried text track in the master.
+						// If the rendition is unavailable, use its declared method.
+						infuseRendition := infuseCapped && format == frontend.StreamHLS && !stream.External && frontend.IsTextSubtitle(stream.Codec) &&
+							(slot.delivery == frontend.SubtitleExternal || slot.delivery == frontend.SubtitleEmbedded)
+						if slot.delivery == frontend.SubtitleRendition || infuseRendition {
 							slot.hlsReqIdx = len(reqs)
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "hls"})
-							fallthrough // a rendition may be unavailable for this client
-						case frontend.SubtitleExternal:
+						}
+						if slot.delivery == frontend.SubtitleRendition || slot.delivery == frontend.SubtitleExternal {
 							slot.vttReqIdx = len(reqs)
 							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "vtt"})
 						}
@@ -1020,7 +1036,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 							dto["DeliveryMethod"] = "Hls"
 							delete(dto, "DeliveryUrl")
 							dto["IsTextSubtitleStream"] = true
-							dto["SupportsExternalStream"] = true
+							dto["SupportsExternalStream"] = !infuseCapped
 							continue
 						}
 						if slot.delivery == frontend.SubtitleEmbedded {
@@ -2281,7 +2297,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		capability.Client.Screen = playbackScreen(r, dev.Client, dev.Platform, "", "")
-		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
+		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, UserSelectedQuality: infuseVideoClient(i.protocol, dev.Client)}}}
 		lazy.ServeAuthenticated(w, r, credential, request)
 		return
 	}

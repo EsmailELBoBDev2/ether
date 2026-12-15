@@ -304,7 +304,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	recovering := false
 	if !req.PrepareOnly && (req.StartupRetry || req.ReencodeVideo || (s.format != "" && req.Format != s.format)) {
 		if req.StartupRetry {
-			b.noteStartupVideoFailure(ctx, s, true)
+			if s.public.Protocol == "vela" {
+				b.notePlayerStartupVideoFailure(ctx, s, true)
+			}
+			b.noteStartupVideoFailure(ctx, s)
 		}
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			d := s.decision

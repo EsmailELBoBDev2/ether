@@ -267,8 +267,10 @@ type SubtitleExtractor interface {
 
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
-	// QualityPinned carries a viewer choice independently of device and policy limits.
+	// QualityPinned preserves the per-play quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
+	// UserSelectedQuality marks a client request known to come from its quality menu.
+	UserSelectedQuality bool `json:",omitempty"`
 	// AllowStreamSizeLimit carries the quality intent of an Infuse preset
 	// to later playlist requests that supply explicit dimensions.
 	AllowStreamSizeLimit bool `json:",omitempty"`

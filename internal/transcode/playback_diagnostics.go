@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -8,6 +9,14 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+// StartupOutputFailed reports a classified encoder or muxer startup failure.
+// The classification survives the terminal playback failure signal.
+func (s *Session) StartupOutputFailed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return errors.Is(s.failErr, ErrStartupOutput)
+}
 
 func (s *Session) preparationLocked(stage string, track int) {
 	if !s.diagnosticsEnabled {

@@ -227,7 +227,8 @@ func WithSegmentPadLimit(d time.Duration) Option { return func(o *options) { o.s
 func WithStallTimeout(d time.Duration) Option { return func(o *options) { o.stallTimeout = d } }
 
 // WithInputFailureHandler includes the failed input generation, so delayed
-// encoder exits cannot fail over a healthy replacement that is already playing.
+// encoder exits cannot fail over a healthy replacement. ErrStartupOutput
+// identifies encoder or muxer failures before the first output.
 func WithInputFailureHandler(f func(sessionID, inputURL string, at time.Duration, err error)) Option {
 	return func(o *options) { o.onInputFailure = f }
 }

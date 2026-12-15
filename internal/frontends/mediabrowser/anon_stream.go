@@ -556,9 +556,8 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	requestedSize := streamWidth > 0 || streamHeight > 0
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
 	jellyfinStatic := i.protocol == "jellyfin" && queryBool(r, "Static", false)
-	// PlaybackInfo already started this stream. Reuse its direct file or HLS
-	// master instead of calling StartStream again at position 0 (which would
-	// tear down and restart a resumed HLS stream from the beginning).
+	// Infuse's HLS offer uses a scoped master URL. Its Static file alias
+	// requests the original, even when PlaySessionId names an HLS session.
 	if format == frontend.StreamDirect && !requestedSize {
 		for _, session := range sessions {
 			if session.ID != sessionID {
@@ -570,7 +569,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 				return
 			}
-			progressiveVideo := jellyfinStatic &&
+			progressiveVideo := jellyfinStatic && !infuseVideoClient(i.protocol, session.Device.Client) &&
 				strings.HasPrefix(session.MediaPath, "/sessions/media/") && strings.HasSuffix(session.MediaPath, "/stream.mp4") &&
 				!strings.ContainsAny(session.MediaPath, "\r\n?#")
 			if !directFilePath(session.MediaPath) && !progressiveVideo {

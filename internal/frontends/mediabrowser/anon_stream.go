@@ -555,27 +555,23 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	}
 	requestedSize := streamWidth > 0 || streamHeight > 0
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
-	static := queryBool(r, "Static", false)
-	jellyfinStatic := i.protocol == "jellyfin" && static
-	// PlaybackInfo already started this stream. Reuse its direct file or HLS
-	// master instead of calling StartStream again at position 0 (which would
-	// tear down and restart a resumed HLS stream from the beginning).
+	jellyfinStatic := i.protocol == "jellyfin" && queryBool(r, "Static", false)
+	// Infuse's HLS offer uses a scoped master URL. Its Static file alias
+	// requests the original, even when PlaySessionId names an HLS session.
 	if format == frontend.StreamDirect && !requestedSize {
 		for _, session := range sessions {
 			if session.ID != sessionID {
 				continue
 			}
-			infuseStatic := static && infuseVideoClient(i.protocol, session.Device.Client)
-			if (infuseStatic || jellyfinStatic && strings.EqualFold(session.Device.Client, "Findroid")) && strings.HasPrefix(session.MediaPath, "/sessions/media/") &&
+			if jellyfinStatic && strings.EqualFold(session.Device.Client, "Findroid") && strings.HasPrefix(session.MediaPath, "/sessions/media/") &&
 				strings.HasSuffix(session.MediaPath, "/master.m3u8") && !strings.ContainsAny(session.MediaPath, "\r\n?#") {
 				url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", videoHLSURL(videoHLSItem(session.Item, session.Channel), session.MediaPath))
 				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 				return
 			}
-			mediaPath := session.MediaPath
-			progressiveVideo := strings.HasPrefix(mediaPath, "/sessions/media/") && !strings.ContainsAny(mediaPath, "\r\n?#") &&
-				(jellyfinStatic && strings.HasSuffix(mediaPath, "/stream.mp4") ||
-					infuseStatic && (strings.HasSuffix(mediaPath, "/stream.mp4") || strings.HasSuffix(mediaPath, "/stream.mkv") || strings.HasSuffix(mediaPath, "/stream.ts")))
+			progressiveVideo := jellyfinStatic && !infuseVideoClient(i.protocol, session.Device.Client) &&
+				strings.HasPrefix(session.MediaPath, "/sessions/media/") && strings.HasSuffix(session.MediaPath, "/stream.mp4") &&
+				!strings.ContainsAny(session.MediaPath, "\r\n?#")
 			if !directFilePath(session.MediaPath) && !progressiveVideo {
 				continue
 			}

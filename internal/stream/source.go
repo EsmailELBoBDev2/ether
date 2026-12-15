@@ -42,7 +42,8 @@ type cursor struct {
 	next           int64 // offset after the last byte read
 	window         int64 // current read-ahead window
 	windowCap      int64 // budget for the latest demand read
-	frontier       int64 // read-ahead scheduled up to here
+	frontier       int64 // scheduler frontier, including its current claim
+	scheduled      int64 // confirmed frontier after the scheduler returns
 	used           time.Time
 	verifying      bool // one archive-layout verification per cursor
 	blocked        bool // failed verification waits for a new foreground read
@@ -362,6 +363,9 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	fo.prefixFailure = failure
 	fo.afterJump = afterJump
 	fo.views = views
+	if cur != nil && !afterJump && prio == core.PriorityLive {
+		fo.windowHead = func() bool { return ctx.Err() == nil && s.readAheadFull(cur, off) }
+	}
 	n, err := s.read(ctx, want, off, prio, fo)
 	if err != nil {
 		if errors.Is(err, context.Canceled) && s.ctx.Err() != nil {
@@ -439,6 +443,7 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 	}
 	v := verifier{e: e, prio: prio, fo: fo}
 	v.fo.views = nil // volume checks read headers into their own buffers
+	v.fo.windowHead = nil
 	for attempt := 0; ; attempt++ {
 		lay := p.layout()
 		pcs := lay.pieces(off, int64(len(buf)))
@@ -491,6 +496,7 @@ func speculate(ctx context.Context, e *Engine, rel *release, p *plan, pcs []piec
 	ctx, cancel := context.WithCancel(ctx)
 	fo.noRepair = true
 	fo.views = nil
+	fo.windowHead = nil
 	var wg sync.WaitGroup
 	for _, pc := range pcs {
 		pf := p.vols[pc.vol]
@@ -813,9 +819,21 @@ func (s *source) pumpReadAhead() {
 			if c.frontier == to && scheduled < to {
 				c.frontier = scheduled
 			}
+			c.scheduled = min(c.frontier, scheduled)
 			s.mu.Unlock()
 		}
 	}
+}
+
+// readAheadFull checks that the current read has scheduled its whole near
+// window. The pump's provisional frontier does not count.
+func (s *source) readAheadFull(c *cursor, off int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	end := min(c.next+c.window, s.plan.size)
+	return !s.closed && c.requestBegin == off && end > c.next &&
+		!c.blocked && !c.backoffBlocked && !c.verifying &&
+		min(c.frontier, c.scheduled) >= end && slices.Contains(s.cursors, c)
 }
 
 // cursorWindow rejects work from evicted seek cursors and rechecks a window

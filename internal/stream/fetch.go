@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -74,6 +75,7 @@ type flight struct {
 	// flight in pendingFrom. Guarded by Engine.mu.
 	winner, pendingFrom *flight
 	pending             *segData
+	windowHead          func() bool // live assembly is waiting behind a full near window
 	prefix              *articlePrefix
 	retryPut            sync.Once
 	retryPutErr         error
@@ -110,6 +112,7 @@ type fetchOpts struct {
 	prefix         *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
 	progress       *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
 	prefixFailure  *prefixFailure        // the provisional read already tried the first slot
+	windowHead     func() bool           // eligible window, narrowed to the blocking slot in readFile
 	views          *viewSink             // readFile lends segment bytes here instead of copying (ReadViewsAtContext)
 
 	// Keep the flags together so fetch options retain their ordinary size.
@@ -275,6 +278,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			allowance:  fo.allowance,
 			noHot:      fo.noHot,
 			prefix:     fo.prefix,
+			windowHead: fo.windowHead,
 			waiters:    1,
 			cancel:     cancel,
 			liveCtx:    liveCtx,
@@ -492,9 +496,9 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 // settlePeersLocked publishes seg, a live or read-ahead flight's validated
 // article, to the other of those two lanes if it is in progress for the same
 // slot and cache namespace, fills the hot buffer, and one of the two is
-// raised. It cancels and removes the other flight and reports settlement.
-// Without a raised flight, and for disk
-// prefetch, the lanes stay independent. e.mu must be held.
+// raised or the reader is waiting at the head of a full near window. It
+// cancels and removes the other flight and reports settlement. Disk
+// prefetch stays independent. e.mu must be held.
 func (e *Engine) settlePeersLocked(fl *flight, key flightKey, seg *segData) bool {
 	if fl.noHot || key.priority > core.PriorityReadahead {
 		return false
@@ -506,7 +510,12 @@ func (e *Engine) settlePeersLocked(fl *flight, key flightKey, seg *segData) bool
 		if peer == nil || peer == fl || peer.noHot || peer.decodedClosed || peer.cacheID != fl.cacheID {
 			continue
 		}
-		if !(fl.raised || peer.raised) {
+		live := fl
+		if p == core.PriorityLive {
+			live = peer
+		}
+		windowHead := live.windowHead != nil && live.windowHead()
+		if !(fl.raised || peer.raised || windowHead) {
 			// A read-ahead flight still waiting for a slot may yet be
 			// granted one past the share; it then takes this article.
 			if p == core.PriorityReadahead {
@@ -519,7 +528,12 @@ func (e *Engine) settlePeersLocked(fl *flight, key flightKey, seg *segData) bool
 		}
 		peer.winner = fl
 		// Set the cause before waking any waiter that can detach.
-		peer.cancel(core.ErrArticleSuperseded)
+		if windowHead {
+			// Interrupt the stalled transfer and free its slot promptly.
+			peer.cancel(context.Canceled)
+		} else {
+			peer.cancel(core.ErrArticleSuperseded)
+		}
 		e.publishLocked(peer, seg, nil)
 		e.closeFlightLocked(peer, pkey)
 		settled = true
@@ -916,6 +930,9 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 	ctx = core.WithArticlePartValidator(ctx, func(data []byte, part core.ArticlePart) error {
 		return pf.validateArticleIdentity(i, data, part)
 	})
+	if prio == core.PriorityLive && fo.windowHead != nil && fo.allowance == nil {
+		ctx = core.WithUsenetWindowHead(ctx, fo.windowHead)
+	}
 	if fo.progress != nil {
 		data, part, err = e.fetcher.(core.ProgressiveArticleFetcher).BodyPartProgress(ctx, id, pf.groups, prio, fo.progress)
 	} else if burst, ok := e.fetcher.(core.BurstArticleFetcher); ok && time.Now().Before(fo.burstUntil) {
@@ -1272,6 +1289,18 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 		err error
 	}
 	results := make(map[int]chan res, len(slots))
+	windowFull := fo.windowHead
+	fo.windowHead = nil
+	// Workers can fetch later articles in parallel. Only the slot assembly
+	// is waiting on can qualify for the full-window hedge.
+	var head atomic.Int64
+	fetch := func(i int) (*segData, error) {
+		opts := fo
+		if prio == core.PriorityLive && windowFull != nil {
+			opts.windowHead = func() bool { return head.Load() == int64(i)+1 && windowFull() }
+		}
+		return e.segment(ctx, rel, pf, i, prio, opts)
+	}
 	if f := fo.prefixFailure; f != nil && f.pf == pf {
 		if index := slices.Index(slots, f.slot); index >= 0 && f.used.CompareAndSwap(false, true) {
 			// Resolve the early fetch's error through ordinary repair once.
@@ -1320,13 +1349,15 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 			go func() {
 				defer workers.Done()
 				for i := range jobs {
-					seg, err := e.segment(ctx, rel, pf, i, prio, fo)
+					seg, err := fetch(i)
 					channels[i] <- res{seg, err}
 				}
 			}()
 		}
 	}
 	get := func(i int) (*segData, error) {
+		head.Store(int64(i) + 1)
+		defer head.Store(0)
 		if ch, ok := results[i]; ok {
 			delete(results, i)
 			select {
@@ -1336,7 +1367,7 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 				return nil, ctx.Err()
 			}
 		}
-		return e.segment(ctx, rel, pf, i, prio, fo)
+		return fetch(i)
 	}
 
 	n := 0

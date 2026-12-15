@@ -407,6 +407,9 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 	if err := a.personalize.Rebuild(ctx, viewer); err != nil {
 		t.Fatal(err)
 	}
+	if !a.quiesce(ctx, 5*time.Second) {
+		t.Fatal("initial background work did not finish")
+	}
 	read := func(extra string) ([]string, int64) {
 		t.Helper()
 		requestCtx, stats := store.WithQueryStats(ctx)

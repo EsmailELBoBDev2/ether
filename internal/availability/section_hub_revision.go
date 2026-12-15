@@ -29,7 +29,7 @@ func sectionGateRevisionSQL(postgres bool) string {
 		{"UPDATE", "OLD", "OLD.closed=0 AND (NEW.closed<>0 OR OLD.policy<>NEW.policy OR OLD.rating_key<>NEW.rating_key)", 1},
 	} {
 		name := "availability_section_hub_" + strings.ToLower(event.action+"_"+event.row)
-		movieMin, movieMax := core.MovieKey(0)+1, core.ShowKey(0)+1
+		movieMin, movieMax := core.MovieKey(0), core.ShowKey(0)
 		body := fmt.Sprintf(`INSERT INTO availability_section_hub_revision(policy,media,generation,visibility)
 			VALUES (%[1]s.policy,CASE WHEN %[1]s.rating_key>=%[2]d AND %[1]s.rating_key<%[3]d THEN 'movie' ELSE 'show' END,1,%[4]d)
 			ON CONFLICT(policy,media) DO UPDATE SET generation=availability_section_hub_revision.generation+1,

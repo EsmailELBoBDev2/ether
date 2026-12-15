@@ -30,6 +30,9 @@ const (
 	SortEpisodeSequence SortOrder = "episode_sequence" // presented season, episode and key
 	SortAdded           SortOrder = "added"            // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere
 	SortUpdated         SortOrder = "updated"          // actual catalogue metadata update time
+	// SortContentRating orders by the stored content-rating rank (youngest
+	// audience first ascending): Jellyfin/Emby "OfficialRating".
+	SortContentRating SortOrder = "contentRating"
 	// SortPlayed orders a viewer's played titles by when they last played
 	// them (Jellyfin/Emby "DatePlayed"). It is served from the viewer's watch
 	// rows, never the catalogue's sort columns.
@@ -266,10 +269,9 @@ type Filter struct {
 	Person             int64          `json:"person,omitempty"` // cast or crew TMDB id
 	Credits            []CreditFilter `json:"credits,omitempty"`
 	Studio             string         `json:"studio,omitempty"`
-	// StudioNames matches any of the explicit studio names from the Items API.
-	StudioNames    []string       `json:"studioNames,omitempty"`
-	StudioFilters  []StringFilter `json:"studioFilters,omitempty"`
-	FirstCharacter string         `json:"firstCharacter,omitempty"`
+	Studios            []string       `json:"studios,omitempty"` // Match any of these studio names.
+	StudioFilters      []StringFilter `json:"studioFilters,omitempty"`
+	FirstCharacter     string         `json:"firstCharacter,omitempty"`
 	// NameStartsWith, NameStartsWithOrGreater and NameLessThan are
 	// Jellyfin and Emby's alphabet jump: bounds on the sort title in the
 	// same order as FirstCharacter's buckets (catalog sort_name.go).

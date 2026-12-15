@@ -1010,6 +1010,7 @@ sortKeys:
 		for _, part := range strings.Split(value, ",") {
 			if order, ok := kitsort.Order(strings.TrimSpace(part)); ok {
 				q.Sort = order
+				q.SeriesTitleSort = strings.EqualFold(strings.TrimSpace(part), "SeriesSortName")
 				break sortKeys
 			}
 		}
@@ -1052,7 +1053,7 @@ sortKeys:
 	for _, rating := range itemTextList(route.Query(r.URL.Query(), "OfficialRatings")) {
 		q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(rating))
 	}
-	setItemStudios(&q.Filter, itemTextList(route.Query(r.URL.Query(), "Studios")))
+	addStudios(&q.Filter, itemTextList(route.Query(r.URL.Query(), "Studios")))
 	// The alphabet jump: NameStartsWith=B for a letter, NameLessThan=A
 	// for "#", NameStartsWithOrGreater=B to start the list there.
 	for name, bound := range map[string]*string{"NameStartsWith": &q.Filter.NameStartsWith, "NameStartsWithOrGreater": &q.Filter.NameStartsWithOrGreater, "NameLessThan": &q.Filter.NameLessThan} {

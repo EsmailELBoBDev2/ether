@@ -27,7 +27,7 @@ func TestItemQueryListDelimiters(t *testing.T) {
 			want: frontend.Filter{
 				Genres:         []string{"Drama", "Horror"},
 				Tags:           []string{"Family, friends", "Festival"},
-				StudioNames:    []string{"Studio, Inc.", "Another Studio"},
+				Studios:        []string{"Studio, Inc.", "Another Studio"},
 				ContentRatings: []string{"PG", "PG-13"},
 			},
 		},
@@ -42,7 +42,7 @@ func TestItemQueryListDelimiters(t *testing.T) {
 			want: frontend.Filter{
 				Genres:         []string{"Drama, historical", "Horror"},
 				Tags:           []string{"A, B", "C"},
-				StudioNames:    []string{"Studio, Inc.", "Another Studio"},
+				Studios:        []string{"Studio, Inc.", "Another Studio"},
 				ContentRatings: []string{"PG", "PG-13"},
 			},
 		},
@@ -87,8 +87,8 @@ func TestItemFacetFilterListDelimiters(t *testing.T) {
 		query url.Values
 		want  frontend.Filter
 	}{
-		{"comma-separated StudioIds", url.Values{"StudioIds": {"studio-a,studio-b"}}, frontend.Filter{StudioNames: []string{"studio-a", "studio-b"}}},
-		{"repeated StudioIds", url.Values{"StudioIds": {"studio-a", "studio-b"}}, frontend.Filter{StudioNames: []string{"studio-a", "studio-b"}}},
+		{"comma-separated StudioIds", url.Values{"StudioIds": {"studio-a,studio-b"}}, frontend.Filter{Studios: []string{"studio-a", "studio-b"}}},
+		{"repeated StudioIds", url.Values{"StudioIds": {"studio-a", "studio-b"}}, frontend.Filter{Studios: []string{"studio-a", "studio-b"}}},
 		{"comma-separated GenreIds", url.Values{"GenreIds": {"drama,horror"}}, frontend.Filter{Genres: []string{"drama", "horror"}}},
 		{"comma-separated PersonIds", url.Values{"PersonIds": {"123,123"}}, frontend.Filter{Person: 123}},
 		{"repeated PersonIds", url.Values{"PersonIds": {"123", "123"}}, frontend.Filter{Person: 123}},

@@ -185,7 +185,7 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 		Person:                  f.Person,
 		Credits:                 f.Credits,
 		Studio:                  f.Studio,
-		StudioNames:             f.StudioNames,
+		Studios:                 f.Studios,
 		StudioFilters:           f.StudioFilters,
 	}
 	for _, k := range f.ExcludeKeys {
@@ -946,7 +946,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		release := q
 		release.Filter.Type = core.TypeEpisode
 		items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
-	case !smallScoped && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortAdded || (q.Desc && q.Sort == core.SortUpdated)):
+	case !smallScoped && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortAdded || q.Sort == core.SortContentRating || (q.Desc && q.Sort == core.SortUpdated)):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -1037,6 +1037,8 @@ func (c *Catalog) episodeOrderIndex(q core.BrowseQuery) string {
 		suffix = "_desc"
 	}
 	switch q.Sort {
+	case core.SortContentRating:
+		return c.indexedBy(ratingOrderIndex("catalog_titles_rating_order", q.Desc))
 	case core.SortTitle:
 		return c.indexedBy("catalog_titles_episode_name" + suffix)
 	case core.SortAdded:
@@ -1071,6 +1073,8 @@ func episodeResumeViewer(g *core.FilterGroup) (int64, bool) {
 func storedChildOrder(alias string, q core.BrowseQuery) string {
 	col := alias + ".key"
 	switch q.Sort {
+	case core.SortContentRating:
+		return contentRatingOrder(alias, q.Desc) + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts)
 	case core.SortEpisodeSequence:
 		return alias + ".season ASC, " + alias + ".episode ASC"
 	case core.SortTitle:
@@ -1440,6 +1444,15 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		}
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
+	case q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil && !storedShowScoped(q.Filter):
+		where, args, werr := c.storedSeasonsWhere(q.Filter, true)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		index := c.indexedBy(ratingOrderIndex("catalog_titles_rating_order", q.Desc))
+		order := storedChildOrder("s", q) + browseKeyOrder("s", q)
+		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + index + " WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...)
 	default:
 		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
 		if werr != nil {

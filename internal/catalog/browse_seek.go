@@ -25,7 +25,7 @@ func seekColumn(q core.BrowseQuery) string {
 // sort order, without visiting the rows before it: the rest of AfterKey's
 // tie (same sort value, larger key) and then the rows past its value, each
 // an index range of the sort column.
-func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
+func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int, rareStudiosResolved bool) ([]core.Title, error) {
 	col := seekColumn(q)
 	var value any
 	err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT `+col+` FROM catalog_titles t WHERE t.key=? AND `+where, append([]any{int64(q.AfterKey)}, args...), &value)
@@ -42,7 +42,9 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	order := col + " " + dir + ", t.key ASC"
 	if q.Sort == core.SortTitle {
 		where = c.genreProbe(where, q.Filter)
-		where = c.studioProbe(ctx, where, q.Filter)
+		if !rareStudiosResolved {
+			where = c.studioProbe(ctx, where, q.Filter)
+		}
 	}
 	want := offset + limit
 	ranges := []seekRange{

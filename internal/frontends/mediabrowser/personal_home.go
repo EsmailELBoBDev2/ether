@@ -903,7 +903,7 @@ func personalShelfKeys(shelf personalShelf) []frontend.RatingKey {
 func (i *instance) personalTitlePage(r *http.Request, v *frontend.Viewer, shelf personalShelf, q frontend.ItemQuery) ([]frontend.Title, int, error) {
 	titles := append([]frontend.Title(nil), shelf.titles...)
 	f := q.Filter
-	if f.Person != 0 || len(f.Genres) > 0 || f.Studio != "" || len(f.Tags) > 0 || f.YearFrom != 0 || f.YearTo != 0 || len(f.Years) > 0 || len(f.ContentRatings) > 0 {
+	if f.Person != 0 || len(f.Credits) > 0 || len(f.Genres) > 0 || f.Studio != "" || len(f.Studios) > 0 || len(f.Tags) > 0 || f.YearFrom != 0 || f.YearTo != 0 || len(f.Years) > 0 || len(f.ContentRatings) > 0 {
 		reader, ok := i.host.Experience.(frontend.TitleSetFilterReader)
 		if !ok {
 			return nil, 0, nil

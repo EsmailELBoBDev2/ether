@@ -47,6 +47,9 @@ func studioExistsSQL(names string) string {
 // (studioProbeMinTitles). The count and seek keep the IN-list form, which
 // drives from the studio index. genres are handled the same way (genreProbe).
 func (c *Catalog) studioProbe(ctx context.Context, where string, f core.Filter) string {
+	if len(f.Studios) > 0 && len(f.StudioFilters) > 0 {
+		return where
+	}
 	names, _, ok := c.positiveStudioNames(f)
 	if !ok {
 		return where

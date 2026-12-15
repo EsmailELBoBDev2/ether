@@ -198,7 +198,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{Items: []core.Title{}, Total: offset}, nil
 		}
 	}
-	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false)
+	resolvedStudios, err := c.resolveRareStudios(ctx, q.Filter.Studios)
+	if err != nil {
+		return core.Page{}, err
+	}
+	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false, resolvedStudios)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -251,11 +255,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if len(q.SortTerms) != 0 {
 		var items []core.Title
 		if source := localAddedSortSource(q); source != "" {
-			pageWhere, pageArgs, whereErr := c.browseWhereTierWithMembership(q.Filter, false, browseAllTiers, cfg, nowTS, true)
+			pageConds, pageArgs, whereErr := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, resolvedStudios)
 			if whereErr != nil {
 				return core.Page{}, whereErr
 			}
-			items, err = c.browseLocalAddedPage(ctx, source, q.SortTerms[0].Desc, pageWhere, pageArgs, offset, limit)
+			items, err = c.browseLocalAddedPage(ctx, source, q.SortTerms[0].Desc, strings.Join(pageConds, " AND "), pageArgs, offset, limit)
 		} else {
 			items, err = c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
 		}
@@ -275,7 +279,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	if q.AfterKey > 0 && seekableBrowse(q) {
-		items, err := c.seekPage(ctx, q, where, args, offset, limit)
+		items, err := c.seekPage(ctx, q, where, args, offset, limit, resolvedStudios != nil)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -304,10 +308,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		from, scoped, fromArgs := c.collectionBrowseScope(q.Filter)
 		if len(fromArgs) != 0 {
-			where, args, err = c.browseWhereTier(scoped, false, browseAllTiers, cfg, nowTS)
+			conditions, args, err = c.browseConditions(scoped, false, browseAllTiers, cfg, nowTS, false, resolvedStudios)
 			if err != nil {
 				return core.Page{}, err
 			}
+			where = strings.Join(conditions, " AND ")
 		}
 		pageArgs := append(append(fromArgs, args...), limit, offset)
 		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM `+from+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, pageArgs...)
@@ -332,8 +337,19 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// A title-sorted page probes a positive studio filter per row instead of
 	// enumerating every matching title; the total (above) keeps the
 	// studio-index-driven IN-list form.
-	pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
+	if resolvedStudios == nil {
+		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
+	}
 	keysetHint := c.browseIndexHint(q.Filter)
+	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
+		index := "catalog_titles_rating_order"
+		if q.Filter.Type == "" {
+			index = "catalog_root_rating_order"
+		} else if slices.Contains(conditions, browsableTitlePredicate) {
+			index = "catalog_browse_rating_order"
+		}
+		keysetHint = c.indexedBy(ratingOrderIndex(index, q.Desc))
+	}
 	ratingKeyOrder := q.Sort == core.SortKey && len(q.SecondarySorts) == 0
 	if q.Sort == core.SortKey && q.AfterKey > 0 {
 		op := ">"
@@ -448,7 +464,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if items, err = c.titlesInKeyOrder(ctx, keys); err != nil {
 			return core.Page{}, err
 		}
-	case q.Filter.LocalOnly && q.NoTotal && q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && !ratingKeyOrder && offset+limit <= mergedPageMax:
+	case q.Filter.LocalOnly && q.NoTotal && q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && !ratingKeyOrder && q.Sort != core.SortContentRating && offset+limit <= mergedPageMax:
 		keys, err := c.consoleMergedKeys(ctx, pageWhere, pageArgs, q, offset, limit)
 		if err != nil {
 			return core.Page{}, err
@@ -457,7 +473,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if err != nil {
 			return core.Page{}, err
 		}
-	case q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && len(q.SecondarySorts) == 0 && q.Sort != core.SortTitle && !ratingKeyOrder && offset+limit <= mergedPageMax:
+	case q.Filter.Type == "" && !q.SortLastViewed && !computedAdded && len(q.SecondarySorts) == 0 && q.Sort != core.SortTitle && q.Sort != core.SortContentRating && !ratingKeyOrder && offset+limit <= mergedPageMax:
 		// Movies and series together: no index orders both types, so the
 		// sorted query reads every browsable title. Each type's page comes
 		// from its own index and the two merge.
@@ -546,6 +562,8 @@ func sortColumn(alias string, so core.SortOrder) string {
 		return alias + ".runtime_sec"
 	case core.SortUpdated:
 		return alias + ".fetched_at"
+	case core.SortContentRating:
+		return alias + ".content_rating_rank"
 	default:
 		return alias + ".popularity"
 	}
@@ -576,6 +594,10 @@ func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpe
 			dir = "DESC"
 		}
 		b.WriteString(", ")
+		if s.Sort == core.SortContentRating {
+			b.WriteString(contentRatingOrder(alias, s.Desc))
+			continue
+		}
 		b.WriteString(browseSortColumn(alias, typ, s.Sort))
 		b.WriteString(" ")
 		b.WriteString(dir)
@@ -584,6 +606,9 @@ func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpe
 }
 
 func browseOrder(q core.BrowseQuery) string {
+	if q.Sort == core.SortContentRating {
+		return contentRatingOrder("t", q.Desc) + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
+	}
 	col := browseSortColumn("t", q.Filter.Type, q.Sort)
 	if q.Sort == core.SortReleased {
 		return core.ReleaseDateOrderSQL(col, q.Desc) + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
@@ -868,15 +893,11 @@ const (
 )
 
 func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64) (string, []any, error) {
-	return c.browseWhereTierWithMembership(f, membershipOnly, tier, cfg, nowTS, false)
-}
-
-func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
-	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership)
+	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, false, nil)
 	return strings.Join(conditions, " AND "), args, err
 }
 
-func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) ([]string, []any, error) {
+func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool, resolvedStudios []any) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -1499,16 +1520,16 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		conds = append(conds, studioINListSQL(names))
 		args = append(args, nameArgs...)
 	}
-	if f.Studio != "" && len(f.StudioFilters) == 0 {
+	switch {
+	case resolvedStudios != nil && len(resolvedStudios) == 0:
+		conds = append(conds, "1=0")
+	case len(resolvedStudios) > 0:
+		byStudio(placeholders(len(resolvedStudios)), resolvedStudios)
+	case len(f.Studios) > 0:
+		names, nameArgs, _ := c.positiveStudioNames(f)
+		byStudio(names, nameArgs)
+	case f.Studio != "" && len(f.StudioFilters) == 0:
 		byStudio(`SELECT ?`, []any{f.Studio})
-	}
-	if len(f.StudioNames) > 0 {
-		names := make([]string, len(f.StudioNames))
-		for i, name := range f.StudioNames {
-			names[i] = strings.ToLower(strings.TrimSpace(name))
-		}
-		match, bind := store.FoldShadowInSQL(d, "n.studio", "n.studio_fold", names)
-		byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+match, bind)
 	}
 	for _, sf := range f.StudioFilters {
 		val := strings.ToLower(sf.Value)

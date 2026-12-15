@@ -374,7 +374,11 @@ func (c *Catalog) tallyShape(f core.Filter) (tallyShape, bool) {
 	case len(f.Countries) == 1:
 		s.country = f.Countries[0]
 	}
-	if f.Studio != "" || len(f.StudioNames) > 0 || len(f.StudioFilters) > 0 {
+	// Studio tally rows overlap when a title has more than one selected studio.
+	if len(f.Studios) > 0 {
+		return s, false
+	}
+	if f.Studio != "" || len(f.StudioFilters) > 0 {
 		// A dense studio filter is the one filter whose direct count walks
 		// the whole matching set; its total comes from the studio tally rows
 		// instead. Only as the filter's sole dimension, mirroring country.

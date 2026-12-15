@@ -45,8 +45,8 @@ func pluginTitleRequestPredicate(d store.Dialect, q BrowseQuery, decl plugins.Me
 		match, bind := titleGenrePredicate(d, extraTitleGenreFields(decl), f.Genres)
 		add(match, bind...)
 	}
-	if f.Studio != "" || len(f.StudioNames) > 0 {
-		names := f.StudioNames
+	if f.Studio != "" || len(f.Studios) > 0 {
+		names := f.Studios
 		if f.Studio != "" {
 			names = []string{f.Studio}
 		}

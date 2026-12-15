@@ -24,6 +24,8 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 	switch q.Sort {
 	case "", core.SortKey, core.SortEpisodeSequence, core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		return true
+	case core.SortContentRating:
+		return true
 	}
 	return false
 }
@@ -162,6 +164,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		if q.Sort.IsLastViewed() {
 			bq.Sort, bq.SortLastViewed, bq.SortViewerID = core.SortTitle, true, v.ID
+		}
+		if q.SeriesTitleSort && q.Sort == core.SortTitle && typ == core.TypeEpisode {
+			bq.SortTerms = []core.BrowseSortTerm{{Sort: core.SortTitle, Scope: core.TypeShow, Desc: q.Desc}}
 		}
 		page, err := s.d.Browse(ctx, bq)
 		if err != nil {

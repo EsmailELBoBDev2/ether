@@ -3758,7 +3758,7 @@ func mapExcludeGenresToFacets(decl plugins.MediaKindMeta, genres []string) map[s
 }
 
 func mapFilterToFacets(decl plugins.MediaKindMeta, f core.Filter) map[string][]string {
-	if len(f.Genres) == 0 && f.Studio == "" && len(f.StudioNames) == 0 && len(f.Facets) == 0 {
+	if len(f.Genres) == 0 && f.Studio == "" && len(f.Studios) == 0 && len(f.Facets) == 0 {
 		return nil
 	}
 	declared := make(map[string]bool, len(decl.Fields))
@@ -3787,10 +3787,10 @@ func mapFilterToFacets(decl plugins.MediaKindMeta, f core.Filter) map[string][]s
 			out[fields[0]] = append(out[fields[0]], f.Genres...)
 		}
 	}
-	if f.Studio != "" || len(f.StudioNames) > 0 {
+	if f.Studio != "" || len(f.Studios) > 0 {
 		for _, cand := range []string{"studio", "studios", "publisher", "author", "channel"} {
 			if declared[cand] {
-				out[cand] = append(out[cand], f.StudioNames...)
+				out[cand] = append(out[cand], f.Studios...)
 				if f.Studio != "" {
 					out[cand] = append(out[cand], f.Studio)
 				}

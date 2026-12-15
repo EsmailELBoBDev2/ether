@@ -170,6 +170,83 @@ func TestStudioPagePicksItsStrategyBySize(t *testing.T) {
 	}
 }
 
+func TestPostgresRareStudiosBrowsePlan(t *testing.T) {
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.Postgres {
+		t.Skip("PostgreSQL query plan")
+	}
+	ctx := t.Context()
+	c, err := New(db, nil, config.Catalog{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := int64(core.MovieKey(1))
+	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable,content_rating_rank)
+		SELECT CAST(? AS BIGINT)+n,'movie','Movie',lpad(CAST(n AS TEXT),5,'0'),1500000000,1,n%5+1
+		FROM generate_series(0,19999) AS n`, first)
+	exec(`INSERT INTO catalog_studios(key,studio)
+		SELECT key,'Common Studio' FROM catalog_titles
+		UNION ALL SELECT CAST(? AS BIGINT),'Rare'
+		UNION ALL SELECT CAST(? AS BIGINT),'RARE'
+		UNION ALL SELECT CAST(? AS BIGINT),'Rare2'`, first+19998, first+19999, first+19999)
+	exec("ANALYZE catalog_titles")
+	exec("ANALYZE catalog_studios")
+	exec("ANALYZE catalog_studio_names")
+
+	f := core.Filter{Type: core.TypeMovie, Studios: []string{"rare", "RARE2", "Missing", "Rare"}}
+	names, err := c.resolveRareStudios(ctx, f.Studios)
+	if err != nil || len(names) != 3 {
+		t.Fatalf("resolved studios = %v, err = %v", names, err)
+	}
+	conds, args, err := c.browseConditions(f, false, browseAllTiers, c.config(), c.now().Unix(), false, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sort := range []core.SortOrder{core.SortTitle, core.SortContentRating} {
+		q := core.BrowseQuery{Filter: f, Sort: sort, Limit: 20}
+		page, err := c.Browse(ctx, q)
+		if err != nil || len(page.Items) != 2 || page.Total != 2 || !page.TotalExact {
+			t.Fatalf("%v: got %d items, total %d (exact %t), err = %v", sort, len(page.Items), page.Total, page.TotalExact, err)
+		}
+		keys := []int64{int64(page.Items[0].Key), int64(page.Items[1].Key)}
+		slices.Sort(keys)
+		if !slices.Equal(keys, []int64{first + 19998, first + 19999}) {
+			t.Fatalf("%v: unexpected studio matches %v", sort, keys)
+		}
+
+		query := `EXPLAIN (COSTS OFF) SELECT ` + prefixedCols("t") + ` FROM catalog_titles t WHERE ` +
+			strings.Join(conds, " AND ") + ` ORDER BY ` + browseOrder(q) + browseKeyOrder("t", q) + ` LIMIT ? OFFSET ?`
+		rows, err := db.QueryContext(ctx, query, append(slices.Clone(args), q.Limit, 0)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan strings.Builder
+		for rows.Next() {
+			var step string
+			if err := rows.Scan(&step); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			plan.WriteString(step + "\n")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		if got := plan.String(); !strings.Contains(got, "catalog_studios_studio") ||
+			!strings.Contains(got, "catalog_titles_pkey") ||
+			strings.Contains(got, "catalog_studio_names") {
+			t.Fatalf("%v: expected studio index followed by title key lookups:\n%s", sort, got)
+		}
+	}
+}
+
 func TestStudioNamesLikeRestoresTrigramForASCIIAndUsesUnicodeLowerForNonASCII(t *testing.T) {
 	db := store.OpenTest(t)
 	if store.DialectOf(db) != store.SQLite {

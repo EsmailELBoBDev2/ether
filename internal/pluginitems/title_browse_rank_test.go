@@ -363,7 +363,7 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 		{"name lower bound", core.Filter{NameStartsWithOrGreater: "Movie"}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
 		{"one year", core.Filter{YearFrom: 1995, YearTo: 1995}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"year list", core.Filter{Years: []int{1998, 2004}}, []core.RatingKey{found[refs[2]].Item.Key, found[refs[1]].Item.Key}},
-		{"studios", core.Filter{StudioNames: []string{"Studio, Inc.", "Second Studio"}}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
+		{"studios", core.Filter{Studios: []string{"Studio, Inc.", "Second Studio"}}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},
 		{"rating", core.Filter{ContentRatings: []string{"R"}}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"genre without an indexed facet", core.Filter{Genres: []string{"Horror"}}, []core.RatingKey{found[refs[0]].Item.Key}},
 		{"any requested genre", core.Filter{Genres: []string{"Horror", "Comedy"}}, []core.RatingKey{found[refs[1]].Item.Key, found[refs[0]].Item.Key}},

@@ -622,7 +622,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		c.Transcode = true
 	}
 	if c.Kind == "virtual" && p == nil {
-		return SessionInfo{}, core.ErrNotAvailable
+		return SessionInfo{}, &TuneError{Code: "no_current_programme", Stage: "schedule", cause: core.ErrNotAvailable}
 	}
 	copyFirst := s.copyFirstAtTune(ctx, c)
 	useBroadcast := !caps.LiveRecoveryEncode && !copyFirst && s.useBroadcast(c)

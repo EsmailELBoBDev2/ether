@@ -387,6 +387,9 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 	defer p.mu.Unlock()
 	a := p.attempt
 	p.attempt = nil
+	if errors.Is(err, context.Canceled) {
+		return now
+	}
 	if a == nil {
 		// open failed before any decoder started; it already chose the retry.
 		if p.retryAt.IsZero() {
@@ -700,6 +703,9 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 }
 
 func (p *providerBroadcastPlanner) syncFailure(src StreamSource, err error, now time.Time) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	p.mu.Lock()
 	if !p.firstAired {
 		p.noteStartupFailure(src.ID, err)

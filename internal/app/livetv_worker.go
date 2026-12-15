@@ -31,22 +31,23 @@ const liveTVErrorHeader = "Ether-Live-TV-Error"
 // The serving node authenticates the client before making this call. The
 // worker reloads the viewer by ID and applies the current household policy.
 type liveTVWorkRequest struct {
-	ViewerID  int64
-	Delegated bool
-	Surface   string
-	ID        string
-	Session   string
-	Caps      core.ClientCaps
-	PIN       core.LivePIN
-	PINDevice string
-	Handover  bool
-	Local     bool
-	CatchUp   frontend.CatchUpRequest
-	Access    frontend.SessionAccess
-	Offset    time.Duration
-	Recording frontend.LiveRecordingOptions
-	Series    bool
-	Direct    *frontend.DirectLiveTarget
+	ViewerID      int64
+	Delegated     bool
+	Surface       string
+	ID            string
+	Session       string
+	Caps          core.ClientCaps
+	PIN           core.LivePIN
+	PINDevice     string
+	Handover      bool
+	DeferPlaylist bool
+	Local         bool
+	CatchUp       frontend.CatchUpRequest
+	Access        frontend.SessionAccess
+	Offset        time.Duration
+	Recording     frontend.LiveRecordingOptions
+	Series        bool
+	Direct        *frontend.DirectLiveTarget
 }
 
 func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
@@ -112,18 +113,21 @@ func (a *App) liveTVTransport(ctx context.Context, existing bool) (*url.URL, *ou
 }
 
 var liveTVWorkErrors = map[string]error{
-	"unavailable":    core.ErrNotAvailable,
-	"forbidden":      core.ErrUnauthorized,
-	"missing":        core.ErrNotFound,
-	"pin-setup":      core.ErrLivePINSetup,
-	"pin-required":   core.ErrLivePINRequired,
-	"pin-incorrect":  core.ErrLivePINIncorrect,
-	"catch-up-range": frontend.ErrInvalidCatchUpRange,
-	"dvr-off":        frontend.ErrLiveRecordingOff,
-	"dvr-denied":     frontend.ErrLiveRecordingNotAllowed,
-	"dvr-busy":       frontend.ErrLiveRecordingBusy,
-	"dvr-elsewhere":  frontend.ErrLiveRecordingElsewhere,
-	"dvr-invalid":    frontend.ErrLiveRecordingInvalid,
+	"unavailable":           core.ErrNotAvailable,
+	"forbidden":             core.ErrUnauthorized,
+	"missing":               core.ErrNotFound,
+	"cancelled":             context.Canceled,
+	"stream_limit":          core.ErrStreamLimit,
+	"video_transcoding_off": core.ErrVideoTranscodingDisabled,
+	"pin-setup":             core.ErrLivePINSetup,
+	"pin-required":          core.ErrLivePINRequired,
+	"pin-incorrect":         core.ErrLivePINIncorrect,
+	"catch-up-range":        frontend.ErrInvalidCatchUpRange,
+	"dvr-off":               frontend.ErrLiveRecordingOff,
+	"dvr-denied":            frontend.ErrLiveRecordingNotAllowed,
+	"dvr-busy":              frontend.ErrLiveRecordingBusy,
+	"dvr-elsewhere":         frontend.ErrLiveRecordingElsewhere,
+	"dvr-invalid":           frontend.ErrLiveRecordingInvalid,
 }
 
 type liveTVWorkFailure struct {
@@ -151,6 +155,9 @@ func liveTVFailure(err error) *liveTVWorkFailure {
 			return &liveTVWorkFailure{Code: code}
 		}
 	}
+	if code, _, message := frontend.PlaybackSourceProblem(err); code == frontend.PlaybackCapacityCode && message != "" {
+		return &liveTVWorkFailure{Code: code, Retry: 5 * time.Second}
+	}
 	var archive *frontend.CatchUpError
 	if errors.As(err, &archive) {
 		return &liveTVWorkFailure{Archive: archive}
@@ -171,6 +178,8 @@ func (f *liveTVWorkFailure) err() error {
 		return &livetv.VirtualDASHError{Err: core.ErrNotAvailable, Message: f.Message}
 	case "preparing":
 		return &core.PreparingError{Err: core.ErrNotAvailable, RetryAfter: f.Retry}
+	case frontend.PlaybackCapacityCode:
+		return &frontend.TranscodeCapacityError{RetryAfter: f.Retry}
 	}
 	if err := liveTVWorkErrors[f.Code]; err != nil {
 		return err
@@ -179,10 +188,19 @@ func (f *liveTVWorkFailure) err() error {
 }
 
 func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input liveTVWorkRequest) (out T, err error) {
-	existing := method != "tune" && method != "tune-direct" && method != "catch-up"
+	existing := method != "tune" && method != "tune-direct" && method != "catch-up" && method != "allowed-channel"
+	unavailable := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if method == "tune" || method == "allowed-channel" {
+			return &livetv.TuneError{Code: "live_tv_worker_unavailable", Stage: "placement"}
+		}
+		return core.ErrNotAvailable
+	}
 	endpoint, tr, err := a.liveTVTransport(ctx, existing)
 	if err != nil {
-		return out, err
+		return out, unavailable()
 	}
 	defer tr.CloseIdleConnections()
 	timeout := 5 * time.Second
@@ -194,27 +212,27 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	defer cancel()
 	body, err := json.Marshal(input)
 	if err != nil {
-		return out, core.ErrNotAvailable
+		return out, unavailable()
 	}
 	endpoint.Path = liveTVWorkerPath + "control/" + method
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
-		return out, core.ErrNotAvailable
+		return out, unavailable()
 	}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return out, core.ErrNotAvailable
+		return out, unavailable()
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return out, core.ErrNotAvailable
+		return out, unavailable()
 	}
 	var result struct {
 		Value T
 		Error *liveTVWorkFailure
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return out, core.ErrNotAvailable
+		return out, unavailable()
 	}
 	return result.Value, result.Error.err()
 }
@@ -339,9 +357,12 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		return nil, err
 	}
 	switch method {
+	case "allowed-channel":
+		return nil, l.Allowed(ctx, u, in.ID)
 	case "allowed-session":
 		return nil, l.AllowedSession(ctx, u, in.ID, in.Session)
 	case "tune":
+		in.Caps.DeferLivePlaylist = in.DeferPlaylist
 		return h.TuneWithSession(ctx, u, in.ID, in.Caps, in.Session)
 	case "tune-direct":
 		id, info, err := l.TuneDirect(ctx, u, in.Direct, in.Caps, in.Session)

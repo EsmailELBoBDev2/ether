@@ -367,10 +367,19 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if b.ChannelID != "" && frontend.DiagnoseLiveTV("tune", e).Code == "live_tv_worker_unavailable" {
+			i.liveTuneProblem(w, r, e)
+			return
+		}
 		i.failFor(w, v, e, r)
 		return
 	}
 	i.finishPlayback(w, r, v, scope, item, b, declared.Client, plan, options, subtitleSet, pos, mvTarget)
+}
+
+func (i *instance) liveTuneProblem(w http.ResponseWriter, r *http.Request, err error) {
+	detail := frontend.DiagnoseLiveTV("tune", err, requestDevice(r).Language, r.Header.Get("Accept-Language"))
+	problemMessage(w, http.StatusServiceUnavailable, "source", detail.Code, detail.Message)
 }
 
 func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, scope string, item frontend.RatingKey, b playbackRequest, clientCaps frontend.ClientCaps, plan frontend.PlayPlan, options frontend.DecideOptions, subtitleSet bool, pos time.Duration, mvTarget *frontend.MultiviewTarget) {
@@ -401,8 +410,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 				i.failFor(w, v, e, r)
 				return
 			}
-			detail := frontend.DiagnoseLiveTV("tune", e, r.Header.Get("Accept-Language"))
-			send(w, 503, object{"error": object{"class": "source", "code": detail.Code, "message": detail.Message, "retry": object{"allowed": false}}})
+			if _, _, seconds := frontend.PlaybackPending(e, requestDevice(r).Language); seconds > 0 {
+				i.failFor(w, v, e, r)
+				return
+			}
+			i.liveTuneProblem(w, r, e)
 		} else {
 			i.failFor(w, v, e, r)
 		}

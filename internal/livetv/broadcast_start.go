@@ -570,6 +570,12 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	deferOpening := c.Kind == "virtual" && initialTune && caps.DeferLivePlaylist && !core.LiveHandover(ctx) && !lease.joined && !browserRelayStartup(caps)
 	if !deferOpening {
 		if err := s.awaitBroadcastStart(startCtx, ss, lease, c, caps); err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, ctx.Err()
+			}
+			if c.Kind == "virtual" && errors.Is(err, core.ErrNotAvailable) {
+				err = &TuneError{Code: "programme_could_not_start", Stage: "broadcast_start", cause: err}
+			}
 			if lease.joined && !errors.Is(err, context.Canceled) {
 				return lease.broadcast, err
 			}
@@ -599,7 +605,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 
 func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *broadcastLease, c Channel, caps core.ClientCaps) (resultErr error) {
 	defer func() {
-		if resultErr == nil || errors.Is(resultErr, context.Canceled) {
+		if resultErr == nil || errors.Is(ctx.Err(), context.Canceled) || errors.Is(resultErr, context.Canceled) {
 			return
 		}
 		lease.mu.Lock()

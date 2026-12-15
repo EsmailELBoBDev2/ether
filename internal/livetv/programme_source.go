@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -185,7 +186,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			active--
 			if r.err != nil {
 				last = r.err
-				if r.releaseID != "" && ctx.Err() == nil {
+				if r.releaseID != "" && ctx.Err() == nil && !errors.Is(r.err, context.Canceled) {
 					p.sourceMu.Lock()
 					state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
 					p.sourceMu.Unlock()

@@ -130,7 +130,10 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 	window, windowHit := c.titleUnionRanks.Get(windowKey)
 	c.cacheMu.Unlock()
 	if pageHit {
-		return cloneTitleUnionPage(entry.page), nil
+		if entry.page.Total == total && len(entry.page.Items) == take {
+			return cloneTitleUnionPage(entry.page), nil
+		}
+		return c.recoverTitleUnionPage(ctx, q, plan, windowKey, pageKey)
 	}
 	end := q.Offset - start + take
 	if !windowHit || len(window) < end {
@@ -142,13 +145,31 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 			return core.Page{}, err
 		}
 	}
-	rows := window[min(q.Offset-start, len(window)):min(end, len(window))]
+	if len(window) < end {
+		return c.recoverTitleUnionPage(ctx, q, plan, windowKey, pageKey)
+	}
+	rows := window[q.Offset-start : end]
 	page, err := c.hydrateTitleUnionPage(ctx, q, total, rows)
 	if err != nil {
 		return core.Page{}, err
 	}
+	if page.Total != total || len(page.Items) != take {
+		return c.recoverTitleUnionPage(ctx, q, plan, windowKey, pageKey)
+	}
 	c.rememberTitleUnion(ctx, plan, countKey, total, &windowKey, window, pageKey, page)
 	return page, nil
+}
+
+// Recover from an incomplete window without treating its length as an end
+// marker. The retry reads the exact offset from the entire ranked union.
+func (c *Catalog) recoverTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan, key titleUnionWindowKey, pageKey string) (core.Page, error) {
+	c.cacheMu.Lock()
+	c.titleUnionCounts.Remove(key.count)
+	c.titleUnionRanks.Remove(key)
+	c.browseCache.Remove(pageKey)
+	c.cacheMu.Unlock()
+	q.DirectTitleUnion = true
+	return c.readTitleUnionPage(ctx, q, plan)
 }
 
 func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, countKey titleUnionCountKey, total int, windowKey *titleUnionWindowKey, window []titleUnionRow, pageKey string, page core.Page) {

@@ -150,12 +150,12 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		}
 		var total int
 		countSQL := "SELECT COUNT(*) FROM plugin_items i WHERE " + pageWhere
-		if q.CollectionID > 0 && col != "rating_key" {
+		if q.CollectionID > 0 && col != "rating_key" && q.TitleFilter == nil {
 			// A policy-filtered EOF has no cheap count. The collection
 			// caller treats the returned position as an unknown total.
 			return "", 0, true, nil
 		}
-		if col == "rating_key" {
+		if q.CollectionID > 0 {
 			where, scopeArgs := collectionPredicate(q.CollectionID, q.LibraryID)
 			countSQL = "SELECT COUNT(*) FROM " + collectionIndexSource(store.DialectOf(s.db) == store.Postgres, "") + " WHERE " + where + " AND " + pageWhere
 			pageArgs = append(scopeArgs, pageArgs...)

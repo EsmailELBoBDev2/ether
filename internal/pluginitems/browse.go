@@ -29,6 +29,7 @@ type BrowseQuery struct {
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
 	CheapTotal   bool
+	TitleFilter  *core.Filter
 	Policy       *libraryfilter.Filter
 	TabPolicy    *libraryfilter.Filter
 	ViewerID     int64
@@ -654,6 +655,17 @@ func (s *Service) buildBrowsePlan(
 		bw.WriteString(filterWhere.String())
 		baseArgs = append(baseArgs, filterArgs...)
 	}
+	if q.TitleFilter != nil {
+		rec, err := s.GetKindByLibrary(ctx, q.LibraryID)
+		if err != nil {
+			return browseQueryPlan{}, err
+		}
+		predicate, args := pluginTitleRequestPredicate(store.DialectOf(s.db), q, rec.Decl)
+		if predicate != "" {
+			bw.WriteString(" AND (" + predicate + ")")
+			baseArgs = append(baseArgs, args...)
+		}
+	}
 	if q.ReleaseFrom != nil {
 		bw.WriteString(` AND i.released > 0 AND i.released >= ?`)
 		baseArgs = append(baseArgs, *q.ReleaseFrom)
@@ -777,7 +789,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 			return BrowsePage{}, errInvalidPageCursor
 		}
 	}
-	hasFacets := hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil
+	hasFacets := q.TitleFilter != nil || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil
 
 	// Probe O(1) item/field tallies before building the page query so single
 	// tallied facets answer totals without COUNT(*), empty buckets return
@@ -1283,6 +1295,9 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 }
 
 func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
+	if q.TitleFilter != nil {
+		return browseTallyInfo{}, nil
+	}
 	if q.CollectionID > 0 {
 		return s.collectionBrowseTally(ctx, q, parentRef, level)
 	}
@@ -1590,7 +1605,7 @@ func (s *Service) resolveBrowseTotal(
 	if tally.totalExact {
 		return tally.total, true, nil
 	}
-	if q.CollectionID > 0 {
+	if q.CollectionID > 0 && q.TitleFilter == nil {
 		col, _, _, _ := parseBrowseSort(q)
 		if col != "rating_key" {
 			return itemCount, false, nil

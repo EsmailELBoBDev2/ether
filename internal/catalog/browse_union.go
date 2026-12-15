@@ -19,7 +19,7 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 // BrowseCachedTitleUnion shares compact rank windows across adjacent pages
 // and uses the same count for every sort of the same admitted title set.
 func (c *Catalog) BrowseCachedTitleUnion(ctx context.Context, q core.BrowseQuery, filters []core.Filter, pluginRanks ...core.TitleBrowseRank) (core.Page, error) {
-	return c.browseTitleUnion(ctx, q, filters, pluginRanks, true)
+	return c.browseTitleUnion(ctx, q, filters, pluginRanks, !q.DirectTitleUnion)
 }
 
 func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filters []core.Filter, pluginRanks []core.TitleBrowseRank, cache bool) (core.Page, error) {
@@ -51,7 +51,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 
 	const from = " FROM catalog_titles t"
 	where := " WHERE (" + strings.Join(predicates, " OR ") + ")"
-	if cache || len(pluginRanks) > 0 {
+	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
 			catalogueRank = c.catalogueTitleRank(q, from+where, args)
@@ -62,7 +62,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}
 		}
-		if len(pluginRanks) > 0 {
+		if q.DirectTitleUnion || len(pluginRanks) > 0 {
 			return c.readTitleUnionPage(ctx, q, plan)
 		}
 	}

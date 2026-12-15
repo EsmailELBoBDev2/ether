@@ -32,3 +32,28 @@ func TitleIndexOrderSQL(postgres bool, parentTitle, parentKey, disc, index, titl
 	}
 	return "(" + parentTitle + " || " + separator + " || " + fixed(parentKey) + " || " + fixed(disc) + " || " + fixed(index) + " || " + title + ")"
 }
+
+// SplitPluginTitleFilter separates MediaBrowser's title predicates from
+// kind-specific facets and selectors. Both plugin libraries and picked
+// collection entries apply these to the same projected title fields.
+func SplitPluginTitleFilter(f Filter) (*Filter, Filter) {
+	projection := &Filter{
+		Genres: f.Genres, Studio: f.Studio, Tags: f.Tags,
+		FirstCharacter: f.FirstCharacter, NameStartsWith: f.NameStartsWith,
+		NameStartsWithOrGreater: f.NameStartsWithOrGreater, NameLessThan: f.NameLessThan,
+		YearFrom: f.YearFrom, YearTo: f.YearTo, Years: f.Years,
+		ContentRatings: f.ContentRatings, ReleasedFilters: f.ReleasedFilters,
+		MinRating: f.MinRating, MinRuntime: f.MinRuntime, MaxRuntime: f.MaxRuntime,
+	}
+	_, _, nameBound, _ := SortNameBounds(*projection)
+	if !nameBound && len(f.Genres)+len(f.Tags)+len(f.Years)+len(f.ContentRatings)+len(f.ReleasedFilters) == 0 &&
+		f.Studio == "" && f.YearFrom == 0 && f.YearTo == 0 && f.MinRating == 0 && f.MinRuntime == 0 && f.MaxRuntime == 0 {
+		return nil, f
+	}
+	f.Genres, f.Studio, f.Tags = nil, "", nil
+	f.FirstCharacter, f.NameStartsWith, f.NameStartsWithOrGreater, f.NameLessThan = "", "", "", ""
+	f.YearFrom, f.YearTo, f.Years = 0, 0, nil
+	f.ContentRatings, f.ReleasedFilters = nil, nil
+	f.MinRating, f.MinRuntime, f.MaxRuntime = 0, 0, 0
+	return projection, f
+}

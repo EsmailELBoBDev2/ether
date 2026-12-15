@@ -34,11 +34,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 			"studio": projectedTextValues(d, []string{"studio", "studios", "channel", "publisher", "author"}),
 		},
 	}
-	if d == store.Postgres {
-		fields.Numbers["year"] = "COALESCE(NULLIF(i.year,0),CASE WHEN i.released>0 THEN CAST(EXTRACT(YEAR FROM to_timestamp(i.released) AT TIME ZONE 'UTC') AS BIGINT) END,0)"
-	} else {
-		fields.Numbers["year"] = "COALESCE(NULLIF(i.year,0),CASE WHEN i.released>0 THEN CAST(strftime('%Y',i.released,'unixepoch') AS BIGINT) END,0)"
-	}
+	fields.Numbers["year"] = projectedTitleYear(d)
 	var common, groups []string
 	var args []any
 	if viewer.RatingCap != "" {

@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -79,7 +80,7 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 	var args []any
 	for _, rank := range plan.sources {
 		args = append(args, rank.Args...)
-		if !plan.overlap && len(plan.sources) > 1 {
+		if !q.DirectTitleUnion && !plan.overlap && len(plan.sources) > 1 {
 			// Disjoint sources can stop once their prefix is long enough
 			// to supply the requested global page.
 			parts = append(parts, "SELECT * FROM ("+rank.SQL+order+" LIMIT ?) source_page")
@@ -114,18 +115,27 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 }
 
 func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan) (core.Page, error) {
-	total, err := c.countTitleUnion(ctx, plan)
-	if err != nil {
-		return core.Page{}, err
+	for range 2 {
+		total, err := c.countTitleUnion(ctx, plan)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if q.Limit <= 0 || q.Offset >= total {
+			return core.Page{Items: []core.Title{}, Total: total, TotalExact: true}, nil
+		}
+		rows, err := c.rankTitleUnion(ctx, plan, q, total)
+		if err != nil {
+			return core.Page{}, err
+		}
+		page, err := c.hydrateTitleUnionPage(ctx, q, total, rows)
+		if err != nil || len(page.Items) == min(q.Limit, total-q.Offset) {
+			return page, err
+		}
+		// A concurrent change or an incomplete source prefix can invalidate
+		// the earlier count. Recount and rank the requested offset directly.
+		q.DirectTitleUnion = true
 	}
-	if q.Limit <= 0 || q.Offset >= total {
-		return core.Page{Items: []core.Title{}, Total: total, TotalExact: true}, nil
-	}
-	rows, err := c.rankTitleUnion(ctx, plan, q, total)
-	if err != nil {
-		return core.Page{}, err
-	}
-	return c.hydrateTitleUnionPage(ctx, q, total, rows)
+	return core.Page{}, fmt.Errorf("catalog: incomplete title union page at offset %d", q.Offset)
 }
 
 func (c *Catalog) hydrateTitleUnionPage(ctx context.Context, q core.BrowseQuery, total int, rows []titleUnionRow) (core.Page, error) {

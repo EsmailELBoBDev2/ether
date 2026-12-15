@@ -772,6 +772,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if wantsCataloguePerson(q.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 			}
+			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes && len(q.Types) != 0 &&
+				!slices.ContainsFunc(q.Types, func(typ core.MediaType) bool { return typ != core.TypeMovie && typ != core.TypeShow }) {
+				return s.pluginLibraryItems(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, q))
+			}
 			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))
 		}
 		if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
@@ -2435,7 +2439,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			if err != nil {
 				return err
 			}
-			return s.scanRootPluginTitlePages(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, query), addBatch)
+			return s.scanRootPluginTitlePages(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, query), addBatch)
 		}
 		// These catalogue requests name only library roots. Disable
 		// recursion so the policy fallback keeps just its requested batch.

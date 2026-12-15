@@ -13,6 +13,9 @@ import (
 // RootTitleBrowseRank shares the plugin browse policy and type-to-level
 // mapping. Its rows carry only the key and values needed by the union sort.
 func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library, q frontend.ItemQuery, policy libraryfilter.PluginTitlePolicy) (core.TitleBrowseRank, error) {
+	if q.PluginTitleFilter == nil {
+		q.PluginTitleFilter, q.Filter = core.SplitPluginTitleFilter(q.Filter)
+	}
 	rec, bq, matched, err := c.browseQuery(ctx, lib, q, "", q.Limit)
 	if err != nil || !matched {
 		return core.TitleBrowseRank{}, err

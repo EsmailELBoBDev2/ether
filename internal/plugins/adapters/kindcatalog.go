@@ -1019,6 +1019,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	bq = pluginitems.BrowseQuery{
 		NoTotal:      q.NoTotal,
 		CheapTotal:   q.CheapTotal,
+		TitleFilter:  q.PluginTitleFilter,
 		Policy:       policy,
 		LibraryID:    rec.LibraryID,
 		CollectionID: lib.CollectionID, ScopePolicy: scopePolicy,

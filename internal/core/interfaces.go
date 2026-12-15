@@ -303,6 +303,9 @@ func BrowseSeekable(q BrowseQuery) bool {
 }
 
 type BrowseQuery struct {
+	// DirectTitleUnion retries a root page without a cached rank or count.
+	DirectTitleUnion bool
+
 	// CursorPage selects the console keyset path. AfterKey is also the exclusive
 	// keyset cursor for SortKey exports, and for a single-type page with one
 	// scalar sort (title, popularity, rating, year, released, duration, or

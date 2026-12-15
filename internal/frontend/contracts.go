@@ -602,9 +602,11 @@ type ItemQuery struct {
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
 	CollectionKey       core.RatingKey
 	Filter              core.Filter
-	Watched             *bool
-	Resumable           bool
-	Favorite            *bool
+	// PluginTitleFilter applies MediaBrowser title fields independently of plugin facet declarations.
+	PluginTitleFilter *core.Filter
+	Watched           *bool
+	Resumable         bool
+	Favorite          *bool
 	// ProviderIDs holds external provider identifiers to match (OR semantics:
 	// an item matches if it carries any listed provider id). When
 	// FilterByProviderIDs is true, only matching items are returned; an empty

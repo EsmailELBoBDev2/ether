@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 
@@ -111,7 +112,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	basePolicy, complete := s.rootPluginTitlePolicy(ctx, v, q, exclusions)
 	var fallbackPlugins, rankedPlugins []core.Library
 	for _, lib := range plugins {
-		scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
+		scoped := s.rootPluginLibraryQuery(ctx, lib, q)
 		if !canRankPlugins {
 			fallbackPlugins = append(fallbackPlugins, lib)
 			continue
@@ -172,7 +173,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		// kind. Use one cursor walk for each plugin scope in that request.
 		pluginRanks = nil
 		for _, lib := range append(rankedPlugins, fallbackPlugins...) {
-			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
+			scoped := s.rootPluginLibraryQuery(ctx, lib, q)
 			err := s.scanRootPluginTitlePages(ctx, v, lib, scoped, func(items []core.Title) error {
 				var err error
 				pluginWindow, err = s.extendRootTitleWindow(ctx, q, pluginWindow, items, pluginKeys, window)
@@ -193,42 +194,9 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	if q.CountOnly {
 		bq.Offset, bq.Limit = 0, 0
 	}
-	page, err := s.d.BrowseTitleUnion(ctx, bq, filters, pluginRanks...)
+	page, nativeItems, err := s.loadRootTitlePage(ctx, bq, filters, pluginRanks)
 	if err != nil {
 		return core.Page{}, true, err
-	}
-	nativeItems := page.Items
-	if len(pluginRanks) > 0 {
-		nativeItems = nil
-		var keys []core.RatingKey
-		for _, item := range page.Items {
-			if item.Key.IsPluginKey() {
-				keys = append(keys, item.Key)
-			} else {
-				nativeItems = append(nativeItems, item)
-			}
-		}
-		if len(keys) > 0 {
-			views, err := s.d.PluginLibraries.ItemsMany(core.WithNoContainerExpand(ctx), keys)
-			if err != nil {
-				return core.Page{}, true, err
-			}
-			items := page.Items[:0]
-			for _, item := range page.Items {
-				if item.Key.IsPluginKey() {
-					view, ok := views[item.Key]
-					if !ok {
-						// The plugin item may have disappeared after the rank read.
-						page.Total--
-						continue
-					}
-					view.Title.LastViewedSortAt = item.LastViewedSortAt
-					item = view.Title
-				}
-				items = append(items, item)
-			}
-			page.Items = items
-		}
 	}
 	if !s.indexedPageHolds(ctx, v, nativeItems, q, availableInSQL) {
 		ok, err := s.rootTitlePageHolds(ctx, v, q, nativeItems, filters, exclusions)
@@ -246,6 +214,58 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		page.Total += len(pluginKeys)
 	}
 	return page, true, nil
+}
+
+func (s *Service) rootPluginLibraryQuery(ctx context.Context, lib core.Library, q frontend.ItemQuery) frontend.ItemQuery {
+	q.PluginTitleFilter, q.Filter = core.SplitPluginTitleFilter(q.Filter)
+	return s.sanitizePluginLibraryQuery(ctx, lib, q)
+}
+
+func (s *Service) loadRootTitlePage(ctx context.Context, q core.BrowseQuery, filters []core.Filter, ranks []core.TitleBrowseRank) (core.Page, []core.Title, error) {
+	for range 2 {
+		page, err := s.d.BrowseTitleUnion(ctx, q, filters, ranks...)
+		if err != nil {
+			return core.Page{}, nil, err
+		}
+		if q.Limit <= 0 || q.Offset >= page.Total {
+			return page, page.Items, nil
+		}
+		native := page.Items
+		if len(ranks) > 0 {
+			native = nil
+			var keys []core.RatingKey
+			for _, item := range page.Items {
+				if item.Key.IsPluginKey() {
+					keys = append(keys, item.Key)
+				} else {
+					native = append(native, item)
+				}
+			}
+			if len(keys) > 0 {
+				views, err := s.d.PluginLibraries.ItemsMany(core.WithNoContainerExpand(ctx), keys)
+				if err != nil {
+					return core.Page{}, nil, err
+				}
+				if len(views) != len(keys) {
+					// A ranked key may have disappeared or changed policy.
+					// Re-read the ordinal before responding with a hole.
+					q.DirectTitleUnion = true
+					continue
+				}
+				for i, item := range page.Items {
+					if view, ok := views[item.Key]; ok {
+						view.Title.LastViewedSortAt = item.LastViewedSortAt
+						page.Items[i] = view.Title
+					}
+				}
+			}
+		}
+		if len(page.Items) == min(q.Limit, page.Total-q.Offset) {
+			return page, native, nil
+		}
+		q.DirectTitleUnion = true
+	}
+	return core.Page{}, nil, fmt.Errorf("experience: incomplete root title page at offset %d", q.Offset)
 }
 
 func (s *Service) rootPluginTitlePolicy(ctx context.Context, v *core.User, q frontend.ItemQuery, exclusions map[core.MediaType]LibraryPageExclusions) (libraryfilter.PluginTitlePolicy, bool) {

@@ -1407,6 +1407,9 @@ func pluginCursorPrefix(scope string, q frontend.ItemQuery) string {
 		}
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%v|%v|%v|%v|%v|%t|%t|%s|%+v", scope, q.Level, q.Role, q.Sort, q.Desc, q.Recursive, q.Types, q.UnservedTypes, q.ExcludedTypes, q.MediaBrowserTypes, q.RegularEpisodesOnly, watched, q.Filter)))
+	if q.PluginTitleFilter != nil {
+		return hex.EncodeToString(sum[:16]) + "|" + core.BrowseFilterKey(*q.PluginTitleFilter) + "|"
+	}
 	return hex.EncodeToString(sum[:16]) + "|"
 }
 

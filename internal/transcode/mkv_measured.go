@@ -13,6 +13,7 @@ const (
 	androidMatroskaIndexWait       = 1500 * time.Millisecond
 	androidMeasuredOpeningWait     = 500 * time.Millisecond
 	androidMeasuredOpeningSegments = 3
+	androidMeasuredOpeningCut      = 2 * time.Second
 )
 
 type matroskaCut struct {
@@ -163,6 +164,11 @@ func (s *Session) addMeasuredMatroska(r *run, chunk fmp4Chunk, final bool) (bool
 	n := r.next()
 	start := s.segStart(n)
 	segDur := s.segDur
+	// Group fewer opening GOPs for Android. The collector still measures
+	// each cut at the next real keyframe and keeps the normal steady cadence.
+	if s.androidMatroskaHLS && s.measuredMKVStartAt == 0 && n < androidMeasuredOpeningSegments {
+		segDur = min(segDur, androidMeasuredOpeningCut)
+	}
 	if n == 0 && s.measuredMKVOpening > 0 {
 		segDur = s.measuredMKVOpening
 	}

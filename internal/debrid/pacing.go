@@ -16,9 +16,12 @@ import (
 )
 
 const (
-	maxAccountPause     = maxBackoff
-	blockedHashTTL      = 7 * 24 * time.Hour
-	defaultRDAddSpacing = 20 * time.Second
+	maxAccountPause       = maxBackoff
+	blockedHashTTL        = 7 * 24 * time.Hour
+	defaultRDAddSpacing   = 20 * time.Second
+	rdCachedAddSpacing    = 2500 * time.Millisecond
+	rdAddsPerMinute       = 12
+	rdHintedAddsPerMinute = 24
 	// rdAddDeclineRecentWindow ends a Real-Debrid add wait ladder that saw
 	// no refusal for this long: the next refusal starts again at the first
 	// wait.
@@ -79,7 +82,8 @@ type accountPacer struct {
 	until, lastLimited                              time.Time
 	rdAdds                                          rdAddState
 	rdAdmissionMu                                   sync.Mutex
-	rdPendingAdmissions                             []time.Time
+	rdPendingAdmissions                             []rdPendingAdd
+	hintedAddSpacing                                time.Duration
 	addSpacing                                      time.Duration
 	addHoldSteps                                    []time.Duration
 	strikes                                         int
@@ -298,8 +302,13 @@ func reserveMinuteWindow(times *[]time.Time, now time.Time, limit int, backgroun
 // configureRDAdds applies the Real-Debrid add-only policy to this account.
 // Tests may supply short hold steps; production uses the fixed escalation.
 func (p *accountPacer) configureRDAdds(spacing time.Duration, holdSteps []time.Duration) {
+	p.configureRDAddPace(spacing, 0, holdSteps)
+}
+
+func (p *accountPacer) configureRDAddPace(spacing, hinted time.Duration, holdSteps []time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.hintedAddSpacing = hinted
 	p.addSpacing = max(time.Duration(0), spacing)
 	if holdSteps != nil {
 		p.addHoldSteps = append([]time.Duration(nil), holdSteps...)

@@ -35,12 +35,13 @@ CREATE INDEX debrid_rd_add_pacing_expiry ON debrid_rd_add_pacing(expires_at);`)
 // Older rows have no AllowPlay flag, so their holds still apply to all.
 // Rung and LastRefusal track only foreground refusals.
 type rdAddState struct {
-	Admissions  []time.Time
-	Until       time.Time
-	AllowPlay   bool        `json:",omitempty"`
-	Rung        int         `json:",omitempty"`
-	LastRefusal time.Time   `json:",omitzero"`
-	Marks       []rdAddMark `json:",omitempty"`
+	Admissions       []time.Time
+	HintedAdmissions []time.Time `json:",omitempty"`
+	Until            time.Time
+	AllowPlay        bool        `json:",omitempty"`
+	Rung             int         `json:",omitempty"`
+	LastRefusal      time.Time   `json:",omitzero"`
+	Marks            []rdAddMark `json:",omitempty"`
 }
 
 // At records the refusal that set Level. Keep the first refused retry
@@ -100,6 +101,65 @@ func (p *accountPacer) checkRDWait(ctx context.Context, state *rdAddState, slot 
 	return nil
 }
 
+type cachedHintKey struct{}
+
+// Inspections may inherit a viewer's context while checking other releases.
+type rdInspectionKey struct{}
+
+func hintedAdd(ctx context.Context, hinted bool) context.Context {
+	if !hinted {
+		return ctx
+	}
+	return context.WithValue(ctx, cachedHintKey{}, true)
+}
+
+type rdAddWindow uint8
+
+const (
+	rdSharedWindow rdAddWindow = iota // beta accounting, including all adds
+	rdPlayWindow
+	rdHintedWindow
+)
+
+type rdPendingAdd struct {
+	at     time.Time
+	window rdAddWindow
+}
+
+type rdPace struct {
+	spacing    time.Duration
+	limit      int
+	background bool
+	window     rdAddWindow
+}
+
+func (p *accountPacer) rdAddPace(ctx context.Context, background bool) rdPace {
+	pace := rdPace{spacing: p.addSpacing, limit: rdAddsPerMinute, background: background}
+	explicit := !background && explicitPlayLane(ctx)
+	if explicit {
+		pace.spacing = 0
+	}
+	if background || p.hintedAddSpacing <= 0 || p.hintedAddSpacing >= p.addSpacing {
+		return pace
+	}
+	if explicit {
+		pace.window = rdPlayWindow
+		return pace
+	}
+
+	r := laneOf(ctx)
+	inspection, _ := ctx.Value(rdInspectionKey{}).(bool)
+	// A bare warm-up tag can be a version precheck, even in the Play lane.
+	inspection = inspection || r.Purpose == lane.PurposeWarmup && !r.Marked
+	hinted, _ := ctx.Value(cachedHintKey{}).(bool)
+	if hinted && !inspection && (r.Lane == lane.Play || r.Lane == lane.Ask) {
+		pace.window = rdHintedWindow
+		pace.spacing = p.hintedAddSpacing
+		pace.limit = rdHintedAddsPerMinute
+	}
+	return pace
+}
+
 func (p *accountPacer) pacesRDAdds() bool {
 	return p.kind == "realdebrid" || p.addSpacing > 0
 }
@@ -109,12 +169,8 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 		return p.window(now, add, background), nil
 	}
 
+	pace := p.rdAddPace(ctx, background)
 	spacing := p.addSpacing
-	if !background && explicitPlayLane(ctx) {
-		// Try the next copy within this Play's open budget. Still record
-		// the add for the shared minute budget and for background spacing.
-		spacing = 0
-	}
 	var next time.Time
 	// The caller holds mu for admission bookkeeping. Only the in-memory
 	// fallback needs it while reserving an add; the DB transaction serializes
@@ -139,7 +195,7 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 			}
 			// Sleeping until an already known slot is available takes no write
 			// lock. Admission still rechecks the state under the actual lock.
-			if next := state.reserve(now, spacing, background); !next.IsZero() {
+			if next := state.reserveWithin(now, pace); !next.IsZero() {
 				return next, nil
 			}
 		}
@@ -158,20 +214,20 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 		now := time.Now()
 		corrected := state.boundWait(p.rdClock())
 		if corrected {
-			state.Admissions = trimFutureAdmissions(state.Admissions, now, spacing)
+			state.trimFuture(now, spacing)
 		}
 		waitErr = p.checkRDWait(ctx, state, slot)
 		if waitErr != nil {
 			return corrected, nil
 		}
-		next = state.reserve(now, spacing, background)
+		next = state.reserveWithin(now, pace)
 		return corrected || next.IsZero(), nil
 	})
 	if err == nil && waitErr != nil {
 		return time.Time{}, waitErr
 	}
 	if sqlitePlayback && ctx.Err() == nil && store.IsDatabaseWriteContention(err) {
-		return p.reservePendingAdd(ctx, spacing, slot)
+		return p.reservePendingAdd(ctx, pace, slot)
 	}
 	if ctx.Err() == nil && store.IsWriteContention(err) {
 		err = fmt.Errorf("%w: %w", core.ErrPreparing, err)
@@ -192,7 +248,7 @@ func (p *accountPacer) readAddAdmission(ctx context.Context) (rdAddState, error)
 	return state, err
 }
 
-func (p *accountPacer) reservePendingAdd(ctx context.Context, spacing time.Duration, slot *admission) (time.Time, error) {
+func (p *accountPacer) reservePendingAdd(ctx context.Context, pace rdPace, slot *admission) (time.Time, error) {
 	conn, err := p.answers.db.Conn(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -210,13 +266,13 @@ func (p *accountPacer) reservePendingAdd(ctx context.Context, spacing time.Durat
 		return time.Time{}, err
 	}
 	p.mergePendingAdmissions(&state)
-	if next := state.reserve(now, spacing, false); !next.IsZero() {
+	if next := state.reserveWithin(now, pace); !next.IsZero() {
 		return next, nil
 	}
-	p.rdPendingAdmissions = slices.DeleteFunc(p.rdPendingAdmissions, func(at time.Time) bool {
-		return !now.Before(at.Add(max(time.Minute, spacing)))
+	p.rdPendingAdmissions = slices.DeleteFunc(p.rdPendingAdmissions, func(add rdPendingAdd) bool {
+		return !now.Before(add.at.Add(max(time.Minute, pace.spacing)))
 	})
-	p.rdPendingAdmissions = append(p.rdPendingAdmissions, now)
+	p.rdPendingAdmissions = append(p.rdPendingAdmissions, rdPendingAdd{at: now, window: pace.window})
 	p.answers.queuePace(p)
 	return time.Time{}, nil
 }
@@ -224,9 +280,15 @@ func (p *accountPacer) reservePendingAdd(ctx context.Context, spacing time.Durat
 // The caller holds rdAdmissionMu. Keep admission checks consistent until
 // the SQLite transaction commits these local timestamps.
 func (p *accountPacer) mergePendingAdmissions(state *rdAddState) {
-	if len(p.rdPendingAdmissions) != 0 {
-		state.Admissions = append(state.Admissions, p.rdPendingAdmissions...)
-		slices.SortFunc(state.Admissions, time.Time.Compare)
+	if len(p.rdPendingAdmissions) == 0 {
+		return
+	}
+	for _, add := range p.rdPendingAdmissions {
+		times := state.window(add.window)
+		*times = append(*times, add.at)
+	}
+	for _, times := range state.windows() {
+		slices.SortFunc(*times, time.Time.Compare)
 	}
 }
 
@@ -240,14 +302,53 @@ func (p *accountPacer) flushPendingAdds(ctx context.Context) error {
 }
 
 func (s *rdAddState) reserve(now time.Time, spacing time.Duration, background bool) time.Time {
-	// Ignore timestamps that could strand this node beyond the longest wait.
-	s.Admissions = trimFutureAdmissions(s.Admissions, now, spacing)
-	if n := len(s.Admissions); n != 0 {
-		if next := s.Admissions[n-1].Add(spacing); now.Before(next) {
+	return s.reserveWithin(now, rdPace{spacing: spacing, limit: rdAddsPerMinute, background: background})
+}
+
+func (s *rdAddState) windows() [2]*[]time.Time {
+	return [2]*[]time.Time{&s.Admissions, &s.HintedAdmissions}
+}
+
+func (s *rdAddState) window(kind rdAddWindow) *[]time.Time {
+	if kind == rdHintedWindow {
+		return &s.HintedAdmissions
+	}
+	return &s.Admissions
+}
+
+func (s *rdAddState) trimFuture(now time.Time, spacing time.Duration) {
+	for _, times := range s.windows() {
+		*times = trimFutureAdmissions(*times, now, spacing)
+	}
+}
+
+func (s *rdAddState) reserveWithin(now time.Time, pace rdPace) time.Time {
+	// Ordinary callers see every add, as on beta. Only explicit Play
+	// ignores fast hints. Keep the two histories separate after admission.
+	if pace.window == rdSharedWindow && len(s.HintedAdmissions) > 0 {
+		s.trimFuture(now, pace.spacing)
+		all := slices.Concat(s.Admissions, s.HintedAdmissions)
+		slices.SortFunc(all, time.Time.Compare)
+		if next := reserveRDWindow(&all, now, pace); !next.IsZero() {
+			return next
+		}
+		expired := func(at time.Time) bool { return !now.Before(at.Add(time.Minute)) }
+		s.HintedAdmissions = slices.DeleteFunc(s.HintedAdmissions, expired)
+		s.Admissions = append(slices.DeleteFunc(s.Admissions, expired), now)
+		return time.Time{}
+	}
+	times := s.window(pace.window)
+	*times = trimFutureAdmissions(*times, now, pace.spacing)
+	return reserveRDWindow(times, now, pace)
+}
+
+func reserveRDWindow(times *[]time.Time, now time.Time, pace rdPace) time.Time {
+	if n := len(*times); n > 0 {
+		if next := (*times)[n-1].Add(pace.spacing); now.Before(next) {
 			return next
 		}
 	}
-	return reserveMinuteWindow(&s.Admissions, now, 12, background)
+	return reserveMinuteWindow(times, now, pace.limit, pace.background)
 }
 
 func trimFutureAdmissions(times []time.Time, now time.Time, spacing time.Duration) []time.Time {
@@ -317,9 +418,11 @@ func (p *accountPacer) updateRDAdds(ctx context.Context, spacing time.Duration, 
 		return err
 	}
 	expiry := state.Until
-	if n := len(state.Admissions); n != 0 {
-		if next := state.Admissions[n-1].Add(max(time.Minute, spacing)); next.After(expiry) {
-			expiry = next
+	for _, times := range state.windows() {
+		if n := len(*times); n > 0 {
+			if next := (*times)[n-1].Add(max(time.Minute, spacing)); next.After(expiry) {
+				expiry = next
+			}
 		}
 	}
 	if !state.LastRefusal.IsZero() {

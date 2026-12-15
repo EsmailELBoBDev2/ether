@@ -271,7 +271,7 @@ func (s *Service) SampleContext(ctx context.Context, cfg Settings) ([]byte, stri
 	fixture := core.Title{Type: core.TypeShow, Year: 2025, Runtime: 48 * time.Minute, ContentRating: "TV-14"}
 	facts := Facts{NewSeason: true, Width: 3840, Height: 2160, HDR: true}
 	scores := []ratings.Badge{{Source: "imdb", Value: 8.6, Scale: 10}}
-	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, nil, nil)
+	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, nil, nil, "en-US")
 	if cfg.UsesStudioCompositor() {
 		if !plan.Elements.hasVisualContent(cfg, false) && len(plan.Labels) == 0 {
 			return s.sampleData, "image/jpeg", nil

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/ratings"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -72,6 +73,9 @@ func TestStudioPresetsCatalogAndEndpoint(t *testing.T) {
 		applied, ok := ApplyPreset(Settings{}, p.ID)
 		if !ok {
 			t.Fatalf("ApplyPreset(%q) returned false", p.ID)
+		}
+		if !applied.UsesStudioCompositor() {
+			t.Fatalf("preset %q must route through studio compositor", p.ID)
 		}
 		if err := validateSettings(applied); err != nil {
 			t.Fatalf("preset %q invalid: %v", p.ID, err)
@@ -198,7 +202,7 @@ func TestStudioRenderModesAndClearlogoComposite(t *testing.T) {
 	}
 
 	rendered := make(map[string][]byte)
-	for _, id := range []string{"frosted_notch", "tinted_sash", "scorebar_notch", "clean_sash", "original_min"} {
+	for _, id := range []string{"frosted_notch", "tinted_sash", "scorebar_notch", "clean_sash", "original_min", "cinema_glass", "spotlight_solid"} {
 		cfg, ok := ApplyPreset(Settings{}, id)
 		if !ok {
 			t.Fatalf("missing preset %s", id)
@@ -225,6 +229,9 @@ func TestStudioRenderModesAndClearlogoComposite(t *testing.T) {
 	if bytes.Equal(rendered["frosted_notch"], rendered["scorebar_notch"]) {
 		t.Fatal("frosted_notch and scorebar_notch rendered identical pixels")
 	}
+	if bytes.Equal(rendered["cinema_glass"], rendered["spotlight_solid"]) {
+		t.Fatal("cinema_glass and spotlight_solid rendered identical pixels")
+	}
 
 	// Landscape 16:9 rendering path must also succeed cleanly.
 	widePoster := makeTestPosterJPEG(t, 960, 540, color.RGBA{30, 50, 75, 255})
@@ -241,6 +248,201 @@ func TestStudioRenderModesAndClearlogoComposite(t *testing.T) {
 	wideImg, err := jpeg.Decode(bytes.NewReader(wideOut))
 	if err != nil || wideImg.Bounds().Dx() != 960 || wideImg.Bounds().Dy() != 540 {
 		t.Fatalf("landscape dimensions mismatch: %v", err)
+	}
+}
+
+func TestStudioTopZoneNeverOverlapsAcrossAllPresets(t *testing.T) {
+	s := New(nil, Options{})
+	elements := PosterElements{
+		StatusLabels:  []string{"Leaving Dec 16"},
+		QualityTokens: []string{"4K", "DV", "ATMOS"},
+		RatingLabels:  []string{"8.6"},
+		DetailParts:   []string{"2024", "48m"},
+		NumericScore:  8.6,
+		ContentRating: "PG-13",
+		Year:          2024,
+	}
+	for _, w := range []int{342, 500} {
+		h := w * 3 / 2
+		scale := float64(w) / 500.0
+		for _, p := range Presets() {
+			cfg, _ := ApplyPreset(Settings{}, p.ID)
+			plan, err := s.planTopZone(w, h, elements, cfg, scale)
+			if err != nil {
+				t.Fatalf("planTopZone(%s, %d): %v", p.ID, w, err)
+			}
+			if !plan.ribbonRect.Empty() && !plan.qualityRect.Empty() {
+				if plan.ribbonRect.Overlaps(plan.qualityRect) {
+					t.Fatalf("preset %s at %dpx overlaps: ribbon=%v quality=%v", p.ID, w, plan.ribbonRect, plan.qualityRect)
+				}
+			}
+			if p.ID != "clean_posters" {
+				if len(plan.qualityTokens) == 0 || plan.qualityTokens[0] != "4K" {
+					t.Fatalf("preset %s at %dpx missing resolution in quality mark: %+v", p.ID, w, plan.qualityTokens)
+				}
+			}
+		}
+	}
+}
+
+func TestStudioContentRatingShownAtMostOnceAndCleanSashShowsQuality(t *testing.T) {
+	s := New(nil, Options{})
+	cases := []struct {
+		name     string
+		elements PosterElements
+	}{
+		{
+			name: "4K DV Atmos PG-13",
+			elements: PosterElements{
+				StatusLabels:  []string{"Leaving Dec 16"},
+				QualityTokens: []string{"4K", "DV", "ATMOS"},
+				RatingLabels:  []string{"8.6"},
+				DetailParts:   []string{"2024", "48m"},
+				NumericScore:  8.6,
+				ContentRating: "PG-13",
+				Year:          2024,
+			},
+		},
+		{
+			name: "SD TV-14",
+			elements: PosterElements{
+				StatusLabels:  []string{"New Season"},
+				QualityTokens: []string{"SD"},
+				RatingLabels:  []string{"7.8"},
+				DetailParts:   []string{"2025", "48m"},
+				NumericScore:  7.8,
+				ContentRating: "TV-14",
+				Year:          2025,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, p := range Presets() {
+			cfg, _ := ApplyPreset(Settings{}, p.ID)
+			plan, err := s.planTopZone(500, 750, tc.elements, cfg, 1.0)
+			if err != nil {
+				t.Fatalf("%s / %s: %v", tc.name, p.ID, err)
+			}
+			bottom := bottomDetailParts(tc.elements, cfg, plan.showsAge)
+			bottomHasAge := false
+			for _, part := range bottom {
+				if part == tc.elements.ContentRating {
+					bottomHasAge = true
+				}
+			}
+			if plan.showsAge && bottomHasAge {
+				t.Fatalf("%s / %s duplicated content rating %q in both top corner and bottom bar", tc.name, p.ID, tc.elements.ContentRating)
+			}
+			if p.ID == "clean_sash" && len(plan.qualityTokens) == 0 {
+				t.Fatalf("%s / clean_sash failed to show verified quality", tc.name)
+			}
+		}
+	}
+}
+
+func TestStudioCinemaAndSpotlightSingleCompactRowAndCleanLabels(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	title := &core.Title{
+		Key:           core.MovieKey(55),
+		Type:          core.TypeMovie,
+		Year:          2024,
+		Runtime:       48 * time.Minute,
+		ContentRating: "PG-13",
+	}
+	facts := Facts{
+		LastChance:  time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC),
+		Width:       3840,
+		Height:      2160,
+		DolbyVision: true,
+		Atmos:       true,
+	}
+	scores := []ratings.Badge{
+		{Source: "tomatoes", Value: 94.0, Scale: 100},
+		{Source: "imdb", Value: 7.2, Scale: 10},
+		{Source: "metacritic", Value: 88.0, Scale: 100},
+	}
+
+	s := New(nil, Options{})
+	for _, id := range []string{"cinema_glass", "spotlight_solid"} {
+		cfg, _ := ApplyPreset(Settings{}, id)
+		plan := posterPlan(title, cfg, now, facts, scores, nil, nil, "en-US")
+		joined := strings.Join(plan.Labels, " | ")
+		if strings.Contains(joined, "PLAYED") || strings.Contains(joined, "ROW") || strings.Contains(joined, "/100") {
+			t.Fatalf("%s emitted raw internal labels: %q", id, joined)
+		}
+		if !strings.Contains(joined, "RT 94%") || !strings.Contains(joined, "IMDb 7.2") || !strings.Contains(joined, "Leaving Dec 16") {
+			t.Fatalf("%s missing expected studio-formatted labels: %q", id, joined)
+		}
+
+		items, _, _, _, err := s.planStudioPillRow(500, 750, plan.Elements, cfg, false, 1.0)
+		if err != nil {
+			t.Fatalf("%s pill row error: %v", id, err)
+		}
+		if len(items) < 3 {
+			t.Fatalf("%s expected all 3 rating sources on one row, got %d (%+v)", id, len(items), items)
+		}
+		rowY := items[0].rect.Min.Y
+		for _, it := range items {
+			if it.rect.Min.Y != rowY {
+				t.Fatalf("%s wrapped pills onto multiple rows: %+v", id, items)
+			}
+			if it.rect.Max.X > 500-12 {
+				t.Fatalf("%s pill overflowed poster width: %+v", id, it.rect)
+			}
+		}
+	}
+}
+
+func TestStudioLocaleLeavingDateAndQualityDropOrder(t *testing.T) {
+	when := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	if got := formatLeavingDate(when, "en-US"); got != "Leaving Dec 16" {
+		t.Fatalf("en-US leaving date = %q, want %q", got, "Leaving Dec 16")
+	}
+	if got := formatLeavingDate(when, "en-GB"); got != "Leaving 16 Dec" {
+		t.Fatalf("en-GB leaving date = %q, want %q", got, "Leaving 16 Dec")
+	}
+	if got := formatLeavingDate(when, "ja-JP"); got != "Leaving 12/16" {
+		t.Fatalf("ja-JP leaving date = %q, want %q", got, "Leaving 12/16")
+	}
+
+	cands := qualityDropCandidates([]string{"4K", "DV", "ATMOS"}, "PG-13")
+	if len(cands) < 3 {
+		t.Fatalf("expected >= 3 drop candidates, got %+v", cands)
+	}
+	if strings.Join(cands[0].tokens, ",") != "4K,DV,ATMOS" {
+		t.Fatalf("cand[0] = %v, want [4K DV ATMOS]", cands[0].tokens)
+	}
+	if strings.Join(cands[1].tokens, ",") != "4K,DV" {
+		t.Fatalf("cand[1] must drop Atmos first, got %v", cands[1].tokens)
+	}
+	if strings.Join(cands[2].tokens, ",") != "4K" {
+		t.Fatalf("cand[2] must drop HDR second and keep resolution, got %v", cands[2].tokens)
+	}
+
+	// All 7 overlay presets must include all 3 quality tokens at 500px when space permits.
+	s := New(nil, Options{})
+	elements := PosterElements{
+		StatusLabels:  []string{"New Season"},
+		QualityTokens: []string{"4K", "DV", "ATMOS"},
+		RatingLabels:  []string{"8.6"},
+		DetailParts:   []string{"2025", "48m"},
+		NumericScore:  8.6,
+		ContentRating: "PG-13",
+		Year:          2025,
+	}
+	for _, p := range Presets() {
+		if p.ID == "clean_posters" {
+			continue
+		}
+		cfg, _ := ApplyPreset(Settings{}, p.ID)
+		plan, err := s.planTopZone(500, 750, elements, cfg, 1.0)
+		if err != nil {
+			t.Fatalf("%s: %v", p.ID, err)
+		}
+		if strings.Join(plan.qualityTokens, ",") != "4K,DV,ATMOS" {
+			t.Fatalf("preset %s showed inconsistent quality tokens %v, want [4K DV ATMOS]", p.ID, plan.qualityTokens)
+		}
 	}
 }
 

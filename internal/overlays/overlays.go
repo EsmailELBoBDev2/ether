@@ -510,12 +510,12 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
 	}
-	plan := s.presentation(ctx, u, t, cfg)
+	plan := s.presentation(ctx, u, t, cfg, lang)
 	labels := plan.Labels
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v5"}
 	if cfg.UsesStudioCompositor() {
-		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v1")
+		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v2")
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
@@ -569,7 +569,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if err != nil {
 		return nil, "", err
 	}
-	plan := s.presentation(ctx, u, t, cfg)
+	plan := s.presentation(ctx, u, t, cfg, lang)
 	if cfg.UsesStudioCompositor() {
 		var logoBytes []byte
 		if cfg.ArtworkMode == ArtworkModeTextless && t.LogoPath != "" && t.Type != core.TypeEpisode {
@@ -633,7 +633,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	_ = json.NewEncoder(hash).Encode([]any{elements, labels, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v1", width})
+	_ = json.NewEncoder(hash).Encode([]any{elements, labels, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v2", width})
 	key := hex.EncodeToString(hash.Sum(nil))
 	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
@@ -650,8 +650,8 @@ func pixelStyle(v Settings, hasLabels bool) [5]string {
 	return [5]string{v.Style, v.Position, v.Accent, v.Size, fmt.Sprint(v.HideDot)}
 }
 
-func studioPixelStyle(v Settings) [11]string {
-	return [11]string{
+func studioPixelStyle(v Settings) [13]string {
+	return [13]string{
 		v.ArtworkMode,
 		v.LogoSize,
 		v.Vignette,
@@ -660,6 +660,8 @@ func studioPixelStyle(v Settings) [11]string {
 		v.RibbonShape,
 		v.RibbonFinish,
 		v.QualityStyle,
+		v.Style,
+		v.Size,
 		v.Accent,
 		fmt.Sprint(v.HideDot, v.HideDenominator, v.ShowAgeRating()),
 		fmt.Sprint(v.Landscape),

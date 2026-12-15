@@ -174,8 +174,9 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			}
 			ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 		}
+		lang := r.URL.Query().Get("lang")
 		if strings.HasPrefix(r.URL.Path, "/explain/") || strings.Contains(r.URL.Path, "/overlays/explain/") {
-			report, err := s.Inspect(ctx, u, t)
+			report, err := s.InspectWithLang(ctx, u, t, lang)
 			if err != nil {
 				http.Error(w, "Preview data unavailable", 500)
 				return
@@ -184,7 +185,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			reply(w, report)
 			return
 		}
-		data, ct, e := s.Poster(ctx, u, t, r.URL.Query().Get("lang"))
+		data, ct, e := s.Poster(ctx, u, t, lang)
 		if e != nil {
 			http.Error(w, "Preview unavailable", 502)
 			return

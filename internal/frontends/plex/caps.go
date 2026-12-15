@@ -655,7 +655,19 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string, decoders []string) 
 	}
 	if android {
 		applyAndroidDecoderCeiling(c, decoders, effectiveAxisBound(wildH, wildW), codecBound)
-	} else if chosen.height > 0 && (c.MaxHeight == 0 || chosen.height < c.MaxHeight) {
+	} else if plexAndroidTVProduct(c.Product) {
+		// A TV can declare 1080p for H.264 while retaining its registry
+		// support for 4K HEVC. The codec-specific bounds are already stored
+		// in VideoMaxHeights. Only a bound on every decoder limits the TV.
+		if height := decoderCeiling(*c); wild.height > 0 && (height == 0 || wild.height < height) {
+			chosen = wild
+		} else if height > 0 {
+			chosen = heightBound{height: height, source: "video decoder limits"}
+		} else {
+			chosen = heightBound{}
+		}
+	}
+	if !android && chosen.height > 0 && (c.MaxHeight == 0 || chosen.height < c.MaxHeight) {
 		c.MaxHeight = chosen.height
 		c.ExplicitMaxHeight = true
 		c.MaxHeightSource = chosen.source
@@ -1063,10 +1075,11 @@ func legacyAudioDecoders(capabilities string) []string {
 }
 
 func plexAndroidTVClient(pr *Request) bool {
-	if pr == nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
+	return pr != nil && plexAndroidTVProduct(pr.Product)
+}
+
+func plexAndroidTVProduct(product string) bool {
+	switch strings.ToLower(strings.TrimSpace(product)) {
 	case "plex for android (tv)", "plex for android tv":
 		return true
 	}

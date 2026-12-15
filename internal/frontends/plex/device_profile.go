@@ -557,6 +557,13 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		}
 		return nil
 	}
+	if resolvedPlayerProfile(pr) == "Android" && (clientcaps.AndroidMobile(p.caps) || plexAndroidTVClient(pr)) && p.caps.MaxHeight > 1080 {
+		// The legacy named profile supplies fallback dimensions. Keep all
+		// request-local limits when extending it with the modern decoder profile.
+		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
+			return l.field == "video.width" || l.field == "video.height"
+		})
+	}
 	if p.mde {
 		if p.opts.DirectPlay {
 			return nil
@@ -586,13 +593,6 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			}
 			return nil
 		}
-	}
-	if resolvedPlayerProfile(pr) == "Android" && clientcaps.AndroidMobile(p.caps) && p.caps.MaxHeight > 1080 {
-		// The legacy named profile supplies fallback dimensions. Keep all
-		// request-local limits when extending it with the modern decoder profile.
-		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
-			return l.field == "video.width" || l.field == "video.height"
-		})
 	}
 	rule = extendDeviceProfile(rule, pr.ProfileExtra)
 	if name := resolvedPlayerProfile(pr); (name == "Generic" || name == "Android") &&
@@ -961,6 +961,20 @@ func applyExtraTranscodeTargetLimits(extra, protocol string, target *deviceMedia
 				p.caps.MaxBitrateKbps = n
 				p.opts.MaxBitrateKbps = n
 			}
+		}
+		if height > 0 && sn != "*" && plexAndroidTVProduct(p.caps.Product) &&
+			(a["name"] == "video.height" || a["name"] == "video.width") {
+			for _, codec := range splitList(sn) {
+				if profileContains(targetVideo, codec) {
+					if p.caps.VideoMaxHeights == nil {
+						p.caps.VideoMaxHeights = map[string]int{}
+					}
+					if old := p.caps.VideoMaxHeights[codec]; old == 0 || height < old {
+						p.caps.VideoMaxHeights[codec] = height
+					}
+				}
+			}
+			continue
 		}
 		if height > 0 && (p.caps.MaxHeight == 0 || height < p.caps.MaxHeight) {
 			p.caps.MaxHeight = height

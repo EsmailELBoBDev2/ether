@@ -724,20 +724,22 @@ export function TraceDetail({
       ) : null}
       {!played && !trace.pluginKind ? (
         <div className="text-sm text-fg-muted">
-          <p>
-            {t("Discovery:")}{" "}
-            {trace.discovery?.length
-              ? trace.discovery
-                  .map((d) => {
-                    const releases = tn(d.count, "{count} release", "{count} releases");
-                    const label = discoveryLabel(d.path);
-                    return d.rescue
-                      ? t("Rescue: {source} ({releases})", { source: label, releases })
-                      : t("{source} ({releases})", { source: label, releases });
-                  })
-                  .join(" · ")
-              : t("unknown")}
-          </p>
+          {!trace.scheduledChannel ? (
+            <p>
+              {t("Discovery:")}{" "}
+              {trace.discovery?.length
+                ? trace.discovery
+                    .map((d) => {
+                      const releases = tn(d.count, "{count} release", "{count} releases");
+                      const label = discoveryLabel(d.path);
+                      return d.rescue
+                        ? t("Rescue: {source} ({releases})", { source: label, releases })
+                        : t("{source} ({releases})", { source: label, releases });
+                    })
+                    .join(" · ")
+                : t("unknown")}
+            </p>
+          ) : null}
           <p>
             {trace.scheduledChannel
               ? t("Live TV playback limits:")
@@ -767,7 +769,7 @@ export function TraceDetail({
           {t("Owner pin: {status}", { status: releaseReasonLabel(trace.pinStatus) })}
         </p>
       ) : null}
-      {titleKey && !trace.pluginKind ? (
+      {titleKey && !trace.pluginKind && !trace.scheduledChannel ? (
         <p className="text-sm">
           <Link className="text-primary underline" to={releaseTitleHref(titleKey)}>
             {t("Search releases for this title")}

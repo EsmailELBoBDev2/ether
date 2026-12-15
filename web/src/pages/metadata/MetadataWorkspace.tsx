@@ -35,12 +35,14 @@ function MetadataWorkspaceBody({
   actions,
   fitPreview = false,
   fullWidth = false,
+  list = false,
 }: {
   aside: ReactNode;
   main: ReactNode;
   actions?: ReactNode;
   fitPreview?: boolean;
   fullWidth?: boolean;
+  list?: boolean;
 }) {
   const { tab } = useParams();
   const active = resolveMetadataTab(tab);
@@ -66,8 +68,11 @@ function MetadataWorkspaceBody({
       mainClassName={`metadata-canvas ${fitPreview ? "metadata-canvas-fit" : ""}`}
       aside={<div className="metadata-controls">{aside}</div>}
       main={main}
+      contentClassName={list ? "space-y-4" : undefined}
       children={
-        fullWidth ? (
+        list ? (
+          main
+        ) : fullWidth ? (
           <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
             {main}
           </div>

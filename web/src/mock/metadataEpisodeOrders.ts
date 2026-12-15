@@ -36,7 +36,7 @@ export function createMetadataEpisodeOrders() {
       /^\/metadata\/shows\/([^/]+)\/(groups|release-numbering|users\/(\d+)(\/preview)?)$/.exec(
         path,
       );
-    if (!route) return;
+    if (!route?.[1]) return;
     const [, show, action, viewer, preview] = route;
     if (method === "GET" && action === "groups") return Response.json(mockEpisodeGroups);
     if (action === "release-numbering") {
@@ -44,6 +44,7 @@ export function createMetadataEpisodeOrders() {
       return Response.json(releasePreferences.get(show) ?? { mode: "automatic", groupId: "" });
     }
 
+    if (!viewer) return;
     const key = `${show}/${viewer}`;
     if (method === "PUT") preferences.set(key, body as Preference);
     if (method === "DELETE") preferences.delete(key);

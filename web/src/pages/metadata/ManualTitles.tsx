@@ -137,10 +137,10 @@ export function ManualTitles() {
   return (
     <>
       <MetadataWorkspace
-        fullWidth
+        list
         aside={null}
         main={
-          <div className="space-y-4 p-4 sm:p-6">
+          <>
             <div className="flex flex-wrap items-center gap-2">
               <form
                 role="search"
@@ -305,7 +305,7 @@ export function ManualTitles() {
                             disabled={busy}
                             onClick={() => setResetting(title)}
                           >
-                            {t("Reset to source")}
+                            {t("Remove edits")}
                           </Button>
                         ) : null}
                         <Button
@@ -343,14 +343,14 @@ export function ManualTitles() {
                 </Button>
               </div>
             ) : null}
-          </div>
+          </>
         }
       />
 
       {resetting ? (
         <Drawer
           open
-          title={t("Reset to source")}
+          title={t("Remove edits")}
           onClose={() => {
             if (!busy) setResetting(null);
           }}
@@ -365,7 +365,7 @@ export function ManualTitles() {
                 disabled={busy}
                 onClick={() => void reset([resetting.key])}
               >
-                {t("Reset to source")}
+                {t("Remove edits")}
               </Button>
             </div>
           }

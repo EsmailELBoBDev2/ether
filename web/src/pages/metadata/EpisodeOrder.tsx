@@ -14,6 +14,7 @@ import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { PagedTable } from "../../components/PagedTable";
+import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { localized, t, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { api, apiFetch, errorMessage } from "../../lib/api";
@@ -51,6 +52,12 @@ const KIND: Record<number, string> = localized(() => ({
   6: t("Production"),
   7: t("TV"),
 }));
+type OrderFilter = "all" | "default" | "custom";
+const orderFilters = localized(() => [
+  { value: "all" as const, label: t("All") },
+  { value: "default" as const, label: t("Uses default") },
+  { value: "custom" as const, label: t("Custom") },
+]);
 const viewerLabel = (u: EtherUser) => u.title || u.username;
 
 /** Find a show, then edit its episode order (a record) in a drawer. */
@@ -59,6 +66,7 @@ export function EpisodeOrders() {
   const tmdbAvailable = sources.data?.some((source) => source.id === "tmdb" && source.configured);
   const [params, setParams] = useSearchParams();
   const titleKey = params.get("title");
+  const [filter, setFilter] = useState<OrderFilter>("all");
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [show, setShow] = useState<TitleCard | null>(null);
@@ -76,8 +84,15 @@ export function EpisodeOrders() {
       );
       return response.items ?? [];
     },
-    [submitted],
+    [],
+    submitted,
   );
+
+  const rows = (results.data ?? []).filter((item) => {
+    if (filter === "all") return true;
+    if (!item.episodeOrder) return false;
+    return Boolean(item.episodeOrder.override) === (filter === "custom");
+  });
 
   const showPath = (key: string | null) => {
     const next = new URLSearchParams(params);
@@ -89,41 +104,49 @@ export function EpisodeOrders() {
   return (
     <>
       <MetadataWorkspace
-        fullWidth
+        list
         aside={null}
         main={
-          <div className="space-y-4 p-4 sm:p-6">
-            <form
-              role="search"
-              className="flex flex-wrap items-center gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                setSubmitted(query.trim());
-              }}
-            >
-              <Input
-                type="search"
-                className="w-full sm:w-80"
-                aria-label={t("Find a show")}
-                value={query}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setQuery(value);
-                  if (!value.trim()) setSubmitted("");
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <form
+                role="search"
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  setSubmitted(query.trim());
                 }}
-                placeholder={t("Find a show")}
+              >
+                <Input
+                  type="search"
+                  className="w-full sm:w-80"
+                  aria-label={t("Find a show")}
+                  value={query}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setQuery(value);
+                    if (!value.trim()) setSubmitted("");
+                  }}
+                  placeholder={t("Find a show")}
+                />
+                <Button type="submit" variant="outline">
+                  <Search size={14} aria-hidden /> {t("Search")}
+                </Button>
+              </form>
+              <ToolbarPicker<OrderFilter>
+                ariaLabel={t("Filter")}
+                value={filter}
+                options={orderFilters}
+                onChange={setFilter}
               />
-              <Button type="submit" variant="outline">
-                <Search size={14} aria-hidden /> {t("Search")}
-              </Button>
-            </form>
+            </div>
             {results.error ? (
               <ErrorPanel error={results.error} onRetry={() => void results.reload()} />
             ) : results.loading ? (
               <Spinner label={t("Loading…")} />
             ) : (
               <PagedTable<ShowOrderCard>
-                rows={results.data ?? []}
+                rows={rows}
                 rowKey={(item) => item.key}
                 pageSize={15}
                 labels={pagedTableLabels()}
@@ -131,9 +154,11 @@ export function EpisodeOrders() {
                   <EmptyState
                     icon={<Tv />}
                     title={
-                      submitted
-                        ? t("No shows match “{query}”.", { query: submitted })
-                        : t("No results")
+                      filter !== "all"
+                        ? t("Nothing matches")
+                        : submitted
+                          ? t("No shows match “{query}”.", { query: submitted })
+                          : t("No results")
                     }
                   />
                 }
@@ -207,7 +232,7 @@ export function EpisodeOrders() {
                 ]}
               />
             )}
-          </div>
+          </>
         }
       />
       {show && tmdbAvailable ? (

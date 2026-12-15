@@ -128,7 +128,7 @@ export function TitleInspector({
   );
   const spendingPage = spending.data?.entries?.length ? spending.data : undefined;
   const [editFooter, setEditFooter] = useState<HTMLDivElement | null>(null);
-  const [editing, setEditing] = useState<{ key: string; title: string }>(() =>
+  const [editing, setEditing] = useState<{ key: string; title: string } | undefined>(() =>
     initialEditTitle === undefined ? undefined : { key: titleKey, title: initialEditTitle },
   );
   const [addingNzb, setAddingNzb] = useState<{ target?: AddNzbTarget } | null>(null);

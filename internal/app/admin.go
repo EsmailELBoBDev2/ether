@@ -746,6 +746,12 @@ func (a *App) readyCheck(context.Context) (bool, string) {
 	if a.dbAvail != nil && a.dbAvail.Down() {
 		return false, "database_unavailable"
 	}
+	if p := a.deployment; p != nil && !p.settings.Roles.FullServer() && !p.ready.Load() {
+		if loss := p.readinessLoss.Load(); loss != nil && loss.reason != "" {
+			return false, string(loss.reason)
+		}
+		return false, "not_ready"
+	}
 	return true, ""
 }
 

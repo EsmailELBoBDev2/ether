@@ -124,7 +124,12 @@ func (a *App) runPublicRole(ctx context.Context) error {
 
 func (a *App) publicRoleHandler() http.Handler {
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleDelivery) {
-		return a.handler
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if a.serveSpecialistProbe(w, r) {
+				return
+			}
+			a.handler.ServeHTTP(w, r)
+		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if clusterplayback.IsPublicRepresentation(r, deliveryPolicy()) {

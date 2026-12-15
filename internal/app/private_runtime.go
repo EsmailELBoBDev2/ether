@@ -1126,6 +1126,16 @@ func (a *App) runSpecialist(ctx context.Context) error {
 		return err
 	}
 	defer stop()
+	if front := a.opts.front; front != nil && front.bound() {
+		a.front.Store(front)
+		h := a.specialistProbeHandler()
+		front.open(h, h)
+		defer func() {
+			shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			front.closeGates(shutdown)
+		}()
+	}
 	if a.cache != nil {
 		background.start(func() { a.cache.RunAccounting(ctx) })
 	}

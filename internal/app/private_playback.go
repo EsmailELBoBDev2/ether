@@ -252,9 +252,7 @@ func (a *App) privateEligible(ctx context.Context, id nodewire.Identity, role co
 // Scope survives boots, so unresolved old encoders continue consuming capacity.
 func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privateReadinessSnapshot) error {
 	p := a.deployment
-	pb := p.getPlayback()
-	pl := p.getPlacement()
-	if p == nil || pb == nil || pl == nil {
+	if p == nil {
 		return errors.New("private playback inactive")
 	}
 	self := a.cluster.Self()
@@ -268,6 +266,11 @@ func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privat
 	// not depend on repeating that write (or on the quota refresh deadline).
 	if len(p.settings.Roles) == 1 && p.settings.Roles[0] == config.RoleDelivery && p.started.Load() {
 		return nil
+	}
+	pb := p.getPlayback()
+	pl := p.getPlacement()
+	if pb == nil || pl == nil {
+		return errors.New("private playback inactive")
 	}
 	var roles config.NodeRoles
 	scopes := map[config.NodeRole][]string{}

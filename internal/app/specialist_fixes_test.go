@@ -10,11 +10,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -187,4 +189,94 @@ func TestSpecialistRolesWireConfigNotifier(t *testing.T) {
 			t.Fatalf("delivery role did not subscribe to %q", config.SharedTopic)
 		}
 	})
+}
+
+func TestSpecialistProbeHandlerAndFrontDoorOpen(t *testing.T) {
+	avail := store.NewAvailability(nil)
+	a := &App{
+		opts:    Options{Version: "v0.4.2-spec"},
+		dbAvail: avail,
+		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		deployment: &deploymentRuntime{
+			autoManaged: true,
+			settings: clusterconfig.Deployment{
+				Roles: config.NodeRoles{config.RoleTranscode},
+			},
+		},
+	}
+	tracker := startup.NewTracker("v0.4.2-spec", time.Now)
+	front := newFrontDoor(tracker, a.log)
+	tracker.Begin()
+
+	// Before opening the front door gate, /ether/api/health reports 503 starting.
+	rec := httptest.NewRecorder()
+	front.gate.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ether/api/health", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("closed gate /ether/api/health = %d %s, want 503", rec.Code, rec.Body)
+	}
+
+	h := a.specialistProbeHandler()
+	front.open(h, h)
+
+	type probeBody struct {
+		OK      bool   `json:"ok"`
+		Reason  string `json:"reason"`
+		Version string `json:"version"`
+	}
+	call := func(path string) (int, string, probeBody) {
+		t.Helper()
+		r := httptest.NewRecorder()
+		front.gate.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
+		var b probeBody
+		_ = json.Unmarshal(r.Body.Bytes(), &b)
+		return r.Code, r.Header().Get("Cache-Control"), b
+	}
+
+	// Liveness is 200 OK once the specialist front door opens.
+	code, cc, body := call("/ether/api/health")
+	if code != http.StatusOK || cc != "no-store" || !body.OK || body.Version != "v0.4.2-spec" {
+		t.Fatalf("specialist /ether/api/health = %d cc=%q body=%+v", code, cc, body)
+	}
+	// Readiness is 503 until the specialist private runtime reports ready.
+	code, cc, body = call("/ether/api/ready")
+	if code != http.StatusServiceUnavailable || cc != "no-store" || body.OK || body.Reason != "not_ready" {
+		t.Fatalf("unready specialist /ether/api/ready = %d cc=%q body=%+v", code, cc, body)
+	}
+	// Unrelated console/API routes stay 404 on private-only specialists.
+	r404 := httptest.NewRecorder()
+	front.gate.ServeHTTP(r404, httptest.NewRequest(http.MethodGet, "/ether/api/bootstrap", nil))
+	if r404.Code != http.StatusNotFound {
+		t.Fatalf("specialist /ether/api/bootstrap = %d, want 404", r404.Code)
+	}
+
+	// Once deployment.ready is true, /ether/api/ready flips to 200 OK.
+	a.deployment.ready.Store(true)
+	code, cc, body = call("/ether/api/ready")
+	if code != http.StatusOK || cc != "no-store" || !body.OK || body.Reason != "" || body.Version != "v0.4.2-spec" {
+		t.Fatalf("ready specialist /ether/api/ready = %d cc=%q body=%+v", code, cc, body)
+	}
+
+	// Draining flips /ether/api/ready to 503 draining while /health stays 200.
+	a.draining.Store(true)
+	code, _, body = call("/ether/api/ready")
+	if code != http.StatusServiceUnavailable || body.OK || body.Reason != "draining" {
+		t.Fatalf("draining specialist /ether/api/ready = %d body=%+v", code, body)
+	}
+	code, _, body = call("/ether/api/health")
+	if code != http.StatusOK || !body.OK {
+		t.Fatalf("draining specialist /ether/api/health = %d body=%+v", code, body)
+	}
+	a.draining.Store(false)
+
+	// DB unavailable flips /ether/api/ready to 503 database_unavailable.
+	avail.Fail(errors.New("db down"))
+	code, _, body = call("/ether/api/ready")
+	if code != http.StatusServiceUnavailable || body.OK || body.Reason != "database_unavailable" {
+		t.Fatalf("db-down specialist /ether/api/ready = %d body=%+v", code, body)
+	}
+	avail.OK()
+
+	shutdown, done := context.WithTimeout(context.Background(), time.Second)
+	defer done()
+	front.closeGates(shutdown)
 }

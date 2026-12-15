@@ -950,8 +950,21 @@ func TestDatabaseDeferMigrationsEditableAndEnvLocked(t *testing.T) {
 	r2 := req(http.MethodPut, "/ether/api/config/database", `{"deferMigrations":false}`)
 	r2.Header.Set("X-Plex-Token", ownerToken)
 	rec2 := serve(hLocked, r2)
-	if rec2.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("locked PUT /api/config/database = %d %s, want 422", rec2.Code, rec2.Body)
+	var lockErr struct {
+		Error struct {
+			Code   string             `json:"code"`
+			Fields []admin.FieldError `json:"fields"`
+		} `json:"error"`
+	}
+	decode(t, rec2, &lockErr)
+	fields := lockErr.Error.Fields
+	if rec2.Code != http.StatusBadRequest || lockErr.Error.Code != "validation" || len(fields) != 1 ||
+		fields[0].Field != "database.deferMigrations" ||
+		fields[0].Message != "set by environment ("+config.DatabaseDeferMigrationsEnv+")" {
+		t.Fatalf("locked PUT /api/config/database = %d %s, want 400 env lock validation", rec2.Code, rec2.Body)
+	}
+	if !lockedStore.Get().Database.DeferMigrations {
+		t.Fatal("env-locked deferMigrations changed despite environment lock")
 	}
 }
 

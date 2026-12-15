@@ -722,6 +722,7 @@ export function nodeHealthItem(
   cached: boolean,
   level: ReturnType<typeof clusterNodeHealth>,
   now = Date.now(),
+  status?: ClusterStatus,
 ): HealthItem {
   const base = { id: "remote" as const, key: `node:${n.id}`, label: nodeName(n), details: [] };
   if (cached) return { ...base, level: "unknown", summary: t("Stale status"), href: nodeHref(n) };
@@ -738,6 +739,10 @@ export function nodeHealthItem(
     };
   }
   const reason = n.caps?.diagnostics?.readinessReason;
+  const selfRt = status ? nodeRuntime(status, n) : undefined;
+  const selfFresh = !cached && !!selfRt && runtimeFresh(selfRt.runtimeSampledAt, now);
+  const diagFresh =
+    !cached && !!n.caps?.diagnostics && runtimeFresh(n.caps.diagnostics.sampledAt, now);
   if (level === "error")
     return {
       ...base,
@@ -745,7 +750,7 @@ export function nodeHealthItem(
       summary: reason ? readinessReason(reason) : t("Runtime unavailable"),
       href: nodeHref(n, reason && IDENTITY_REASONS.includes(reason) ? "roles" : "status"),
     };
-  if (n.draining)
+  if (n.draining || (selfFresh && selfRt.draining) || (diagFresh && n.caps?.diagnostics?.draining))
     return {
       ...base,
       level: "warn",
@@ -878,7 +883,7 @@ function FleetOverview({
       details: [],
       href: nodeHref(n, "status"),
     })),
-    ...nodes.map((n) => nodeHealthItem(n, cached, healthOf(n))),
+    ...nodes.map((n) => nodeHealthItem(n, cached, healthOf(n), Date.now(), s)),
     ...clusterWarnings(s).map((summary, i): HealthItem => ({
       id: "storage",
       key: `warning:${i}`,
@@ -1147,14 +1152,12 @@ function NodeStatusBadge({
   if (!node.live || !nodeStatusFresh(node)) return <LevelBadge level="off" label={t("Offline")} />;
   if (lease?.nodeId === node.id) return <LevelBadge level="warn" label={t("Updating")} />;
   const d = node.caps?.diagnostics;
+  const dFresh = !!d && runtimeFresh(d.sampledAt);
   const self = nodeRuntime(status, node);
-  const ready =
-    d && runtimeFresh(d.sampledAt)
-      ? d
-      : self && runtimeFresh(self.runtimeSampledAt)
-        ? self
-        : undefined;
-  if (node.draining || ready?.draining) return <LevelBadge level="warn" label={t("Draining")} />;
+  const selfFresh = !!self && runtimeFresh(self.runtimeSampledAt);
+  if (node.draining || (selfFresh && self.draining) || (dFresh && d.draining)) {
+    return <LevelBadge level="warn" label={t("Draining")} />;
+  }
   const level = clusterNodeHealth(status, node, cached);
   if (level === "error") return <LevelBadge level="error" label={t("Problem")} />;
   if (level === "warn") return <LevelBadge level="warn" label={t("Needs attention")} />;
@@ -1221,7 +1224,13 @@ function Nodes({
   const filtered = nodes.filter((n) => {
     if (roleFilter !== "all" && nodeRoleKey(n.caps?.roles) !== roleFilter) return false;
     const live = !cached && nodeStatusFresh(n, now);
-    const draining = Boolean(n.draining || n.caps?.diagnostics?.draining);
+    const selfRt = nodeRuntime(status, n);
+    const selfFresh = !cached && !!selfRt && runtimeFresh(selfRt.runtimeSampledAt, now);
+    const diagFresh =
+      live && !!n.caps?.diagnostics && runtimeFresh(n.caps.diagnostics.sampledAt, now);
+    const draining = Boolean(
+      n.draining || (selfFresh && selfRt.draining) || (diagFresh && n.caps?.diagnostics?.draining),
+    );
     if (statusFilter === "offline" && live) return false;
     if (statusFilter === "draining" && (!live || !draining)) return false;
     if (statusFilter === "online" && (!live || draining)) return false;
@@ -1627,7 +1636,10 @@ function NodeDrawer({
   const effectiveWeight = draftWeight ?? currentWeight;
   const currentName = c?.observed.name ?? node.name ?? "";
   const effectiveName = draftName ?? currentName;
-  const isDraining = c?.observed.draining ?? Boolean(node.draining);
+  const selfRt = nodeRuntime(status, node);
+  const selfFresh = !cached && !!selfRt && runtimeFresh(selfRt.runtimeSampledAt, now);
+  const isDraining =
+    c?.observed.draining ?? Boolean(node.draining || (selfFresh && selfRt.draining));
 
   const preflight = useAsync(
     (signal) =>
@@ -1821,12 +1833,7 @@ function NodeDrawer({
   const d = node.caps?.diagnostics;
   const live = !cached && nodeStatusFresh(node, now);
   const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
-  const selfRt = nodeRuntime(status, node);
-  const rt = diagFresh
-    ? d
-    : selfRt && !cached && runtimeFresh(selfRt.runtimeSampledAt, now)
-      ? selfRt
-      : undefined;
+  const rt = selfFresh ? selfRt : diagFresh ? d : undefined;
   const remoteCount = remoteTranscodeCount(node, cached, console);
   const cpuMem = diagFresh ? formatCpuMem(d) : null;
   const behind = isNodeBehind(status, node);

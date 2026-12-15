@@ -1584,6 +1584,16 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 		return err
 	}
 	defer stop()
+	if front := a.opts.front; front != nil && front.bound() {
+		a.front.Store(front)
+		h := a.specialistProbeHandler()
+		front.open(h, h)
+		defer func() {
+			shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			front.closeGates(shutdown)
+		}()
+	}
 	if a.cache != nil {
 		background.start(func() { a.cache.RunAccounting(ctx) })
 	}
@@ -1599,4 +1609,54 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 	case err := <-a.specialistPrivateErrors():
 		return err
 	}
+}
+
+// serveSpecialistProbe handles liveness (/ether/api/health) and readiness
+// (/ether/api/ready) probes for specialist nodes that do not mount the full
+// admin handler on their public front door.
+func (a *App) serveSpecialistProbe(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	switch r.URL.Path {
+	case "/ether/api/health":
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": a.opts.Version})
+		}
+		return true
+	case "/ether/api/ready":
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		ready, reason := a.readyCheck(r.Context())
+		if !ready {
+			body := map[string]any{"ok": false, "version": a.opts.Version}
+			if reason != "" {
+				body["reason"] = reason
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if r.Method != http.MethodHead {
+				_ = json.NewEncoder(w).Encode(body)
+			}
+			return true
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": a.opts.Version})
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) specialistProbeHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.serveSpecialistProbe(w, r) {
+			return
+		}
+		http.NotFound(w, r)
+	})
 }

@@ -185,6 +185,7 @@ const (
 	SortIndex              = core.SortIndex
 	SortRandom             = core.SortRandom
 	SortUpdated            = core.SortUpdated
+	SortContentRating      = core.SortContentRating
 	SortYear               = core.SortYear
 )
 

@@ -536,6 +536,8 @@ func sortColumn(alias string, so core.SortOrder) string {
 		return alias + ".runtime_sec"
 	case core.SortUpdated:
 		return alias + ".fetched_at"
+	case core.SortContentRating:
+		return alias + ".content_rating_rank"
 	default:
 		return alias + ".popularity"
 	}

@@ -178,6 +178,11 @@ func (i *instance) resolveBrowseFilters(r *http.Request, v *frontend.Viewer, q *
 }
 
 func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, artistIDs bool, resolve func(string, string) (frontend.FacetValue, error)) error {
+	var studios []string
+	var people []int64
+	if q.Filter.Person != 0 {
+		people = append(people, q.Filter.Person)
+	}
 	for _, field := range []struct {
 		name, kind string
 	}{
@@ -214,21 +219,37 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 				case "genre":
 					q.Filter.Genres = append(q.Filter.Genres, facet.Key)
 				case "studio":
-					if q.Filter.Studio != "" && q.Filter.Studio != facet.Key {
-						return strconv.ErrSyntax
+					if !slices.Contains(studios, facet.Key) {
+						studios = append(studios, facet.Key)
 					}
-					q.Filter.Studio = facet.Key
 				case "person":
 					n, e := strconv.ParseInt(facet.Key, 10, 64)
-					if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
+					if e != nil || n <= 0 {
 						return strconv.ErrSyntax
 					}
-					q.Filter.Person = n
+					if !slices.Contains(people, n) {
+						people = append(people, n)
+					}
 				}
 			}
 		}
 	}
-	if q.Filter.Person == 0 {
+	addStudios(&q.Filter, studios)
+	switch {
+	case len(people) == 1:
+		q.Filter.Person = people[0]
+	case len(people) > 1:
+		// Jellyfin ORs PersonIds. Plugin libraries filter by one person
+		// only, so a choice that names a plugin person stays refused.
+		for _, n := range people {
+			if frontend.IsPluginPersonID(n) {
+				return strconv.ErrSyntax
+			}
+		}
+		q.Filter.Person = 0
+		q.Filter.Credits = append(q.Filter.Credits, frontend.CreditFilter{People: people})
+	}
+	if q.Filter.Person == 0 && len(people) < 2 {
 		for _, value := range route.Query(r.URL.Query(), "Artists") {
 			for _, name := range strings.Split(value, ",") {
 				name = strings.TrimSpace(name)
@@ -386,4 +407,28 @@ func favoriteFilter(r *http.Request) *bool {
 func favoritesRequested(r *http.Request) bool {
 	filter := favoriteFilter(r)
 	return filter != nil && *filter
+}
+
+// addStudios narrows f to titles from any of studios (Jellyfin ORs
+// StudioIds and Studios). One studio keeps the indexed single-studio path.
+func addStudios(f *frontend.Filter, studios []string) {
+	if f.Studio != "" && !slices.Contains(studios, f.Studio) {
+		studios = append([]string{f.Studio}, studios...)
+	}
+	switch len(studios) {
+	case 0:
+		return
+	case 1:
+		f.Studio = studios[0]
+		return
+	}
+	f.Studio = ""
+	anyOf := frontend.FilterGroup{Operator: "or"}
+	for _, name := range studios {
+		anyOf.Children = append(anyOf.Children, frontend.FilterGroup{Filter: &frontend.Filter{StudioFilters: []frontend.StringFilter{{Op: "==", Value: name}}}})
+	}
+	if f.Group != nil {
+		anyOf = frontend.FilterGroup{Operator: "and", Children: []frontend.FilterGroup{*f.Group, anyOf}}
+	}
+	f.Group = &anyOf
 }

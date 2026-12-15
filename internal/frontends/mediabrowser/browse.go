@@ -1056,12 +1056,16 @@ sortKeys:
 			q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(v))
 		}
 	}
-	if values := route.Query(r.URL.Query(), "Studios"); len(values) == 1 {
-		names := splitCSV(values[0])
-		if len(names) == 1 {
-			q.Filter.Studio = names[0]
+	var studios []string
+	for _, value := range route.Query(r.URL.Query(), "Studios") {
+		// Comma-joined from most apps; the API documents pipe-delimited.
+		for _, name := range strings.FieldsFunc(value, func(c rune) bool { return c == ',' || c == '|' }) {
+			if name = strings.TrimSpace(name); name != "" && !slices.Contains(studios, name) {
+				studios = append(studios, name)
+			}
 		}
 	}
+	addStudios(&q.Filter, studios)
 	// The alphabet jump: NameStartsWith=B for a letter, NameLessThan=A
 	// for "#", NameStartsWithOrGreater=B to start the list there.
 	for name, bound := range map[string]*string{"NameStartsWith": &q.Filter.NameStartsWith, "NameStartsWithOrGreater": &q.Filter.NameStartsWithOrGreater, "NameLessThan": &q.Filter.NameLessThan} {

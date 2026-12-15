@@ -51,9 +51,9 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 	for _, sn := range snaps {
 		present[sn.Name] = sn
 	}
-	q, args := `SELECT node_id, name, size FROM backup_files WHERE node_id=? AND shared=0`, []any{node.ID}
+	q, args := `SELECT node_id, name, size, ether_version FROM backup_files WHERE node_id=? AND shared=0`, []any{node.ID}
 	if shared {
-		q, args = `SELECT node_id, name, size FROM backup_files WHERE shared=1 AND dir=?`, []any{dir}
+		q, args = `SELECT node_id, name, size, ether_version FROM backup_files WHERE shared=1 AND dir=?`, []any{dir}
 	}
 	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -61,23 +61,24 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 	}
 	type key struct{ node, name string }
 	var stale []key
-	type sizeUpdate struct {
+	type fileUpdate struct {
 		key
-		size int64
+		snapshot Snapshot
 	}
-	var sizes []sizeUpdate
+	var updates []fileUpdate
 	known := map[string]bool{}
 	for rows.Next() {
 		var k key
 		var size int64
-		if err := rows.Scan(&k.node, &k.name, &size); err != nil {
+		var version string
+		if err := rows.Scan(&k.node, &k.name, &size, &version); err != nil {
 			rows.Close()
 			return err
 		}
 		if sn, ok := present[k.name]; ok {
 			known[k.name] = true
-			if size != sn.Size {
-				sizes = append(sizes, sizeUpdate{key: k, size: sn.Size})
+			if size != sn.Size || version != sn.EtherVersion {
+				updates = append(updates, fileUpdate{key: k, snapshot: sn})
 			}
 		} else {
 			stale = append(stale, k)
@@ -92,8 +93,8 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 			return err
 		}
 	}
-	for _, update := range sizes {
-		if _, err := tx.ExecContext(ctx, `UPDATE backup_files SET size=? WHERE node_id=? AND name=?`, update.size, update.node, update.name); err != nil {
+	for _, update := range updates {
+		if _, err := tx.ExecContext(ctx, `UPDATE backup_files SET size=?, ether_version=? WHERE node_id=? AND name=?`, update.snapshot.Size, update.snapshot.EtherVersion, update.node, update.name); err != nil {
 			return err
 		}
 	}
@@ -105,9 +106,9 @@ func (s *Service) record(ctx context.Context, node Node, dir string, shared bool
 		if known[name] {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO backup_files(node_id,name,node_name,dir,shared,size,created) VALUES(?,?,?,?,?,?,?)
-ON CONFLICT(node_id,name) DO UPDATE SET node_name=excluded.node_name, dir=excluded.dir, shared=excluded.shared, size=excluded.size, created=excluded.created`,
-			node.ID, name, node.Name, dir, flag, sn.Size, sn.Created.UnixMilli()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO backup_files(node_id,name,node_name,dir,shared,size,created,ether_version) VALUES(?,?,?,?,?,?,?,?)
+ON CONFLICT(node_id,name) DO UPDATE SET node_name=excluded.node_name, dir=excluded.dir, shared=excluded.shared, size=excluded.size, created=excluded.created, ether_version=excluded.ether_version`,
+			node.ID, name, node.Name, dir, flag, sn.Size, sn.Created.UnixMilli(), sn.EtherVersion); err != nil {
 			return err
 		}
 	}
@@ -133,7 +134,7 @@ func (s *Service) Snapshots(ctx context.Context) ([]Snapshot, error) {
 			}
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT node_id,name,node_name,dir,shared,size,created FROM backup_files ORDER BY created DESC, name DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT node_id,name,node_name,dir,shared,size,created,ether_version FROM backup_files ORDER BY created DESC, name DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +147,7 @@ func (s *Service) Snapshots(ctx context.Context) ([]Snapshot, error) {
 			isShared int
 			created  int64
 		)
-		if err := rows.Scan(&sn.NodeID, &sn.Name, &sn.Node, &dir, &isShared, &sn.Size, &created); err != nil {
+		if err := rows.Scan(&sn.NodeID, &sn.Name, &sn.Node, &dir, &isShared, &sn.Size, &created, &sn.EtherVersion); err != nil {
 			return nil, err
 		}
 		sn.Created = time.UnixMilli(created).UTC()

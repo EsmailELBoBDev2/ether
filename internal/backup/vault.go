@@ -66,6 +66,20 @@ func copyPack(src io.Reader, dst string, size int64, space *stageSpace) (string,
 	return hex.EncodeToString(h.Sum(nil)), ce
 }
 
+func archiveManifest(path string) (Manifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer gz.Close()
+	return readManifest(tar.NewReader(gz))
+}
+
 func readManifest(tr *tar.Reader) (Manifest, error) {
 	var m Manifest
 	h, err := tr.Next()

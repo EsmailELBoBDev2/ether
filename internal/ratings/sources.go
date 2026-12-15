@@ -51,3 +51,15 @@ func CataloguePosterSource() string {
 	}
 	return ""
 }
+
+// suppliesPosterRating reports whether the backup can fill an explicit
+// poster choice. It keeps title refreshes from making a call for unrelated
+// sources such as a plugin score.
+func suppliesPosterRating(provider, id string) bool {
+	for _, src := range posterSources {
+		if src.ID == id {
+			return (src.omdb && provider == "omdb") || (src.mdblist && provider == "mdblist")
+		}
+	}
+	return false
+}

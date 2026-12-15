@@ -57,6 +57,8 @@ type Options struct {
 	// a provider reports with a fresh fetch, so the catalogue can rate
 	// titles TMDB leaves unrated. Nil ignores it.
 	Certification func(ctx context.Context, key core.RatingKey, label, provider string) error
+	// PosterSources is consulted only during a provider refresh.
+	PosterSources func(context.Context) []string
 	// Unrated lists catalogue titles without a rating, by key after the
 	// given one; Run looks a few of them up each cycle (Backfill). Nil
 	// disables the backfill.

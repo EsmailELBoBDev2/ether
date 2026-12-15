@@ -177,7 +177,8 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 	}
 
 	var backupErr *ProviderError
-	backupEligible := eligible(t, cfg.BackupProvider) && needsBackup(cfg, entry.Badges)
+	backupEligible := eligible(t, cfg.BackupProvider) &&
+		(needsBackup(cfg, entry.Badges) || s.needsPosterBackup(ctx, cfg.BackupProvider, entry.Badges))
 	if backupEligible {
 		extra, label, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey)
 		if err != nil {
@@ -229,6 +230,18 @@ func hasBadge(badges []Badge, source string) bool {
 func needsBackup(cfg Settings, badges []Badge) bool {
 	for _, source := range []string{cfg.Critic, cfg.Audience} {
 		if source != "" && source != "none" && !hasBadge(badges, source) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) needsPosterBackup(ctx context.Context, provider string, badges []Badge) bool {
+	if s.o.PosterSources == nil {
+		return false
+	}
+	for _, id := range s.o.PosterSources(ctx) {
+		if suppliesPosterRating(provider, id) && !hasBadge(badges, id) {
 			return true
 		}
 	}

@@ -113,3 +113,12 @@ func (a *App) generatedPosterFallback(ctx context.Context, t *core.Title, width 
 	}
 	return nil, "", core.ErrNotFound
 }
+
+func (a *App) explicitPosterRatings(ctx context.Context) []string {
+	if a.overlays != nil {
+		if settings, err := a.overlays.Settings(ctx); err == nil && settings.Enabled && settings.Ratings {
+			return settings.RatingSources
+		}
+	}
+	return nil
+}

@@ -188,7 +188,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 	}
 	cfg, nowTS := c.config(), c.now().Unix()
-	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false)
+	resolvedStudios, err := c.resolveRareStudios(ctx, q.Filter.Studios)
+	if err != nil {
+		return core.Page{}, err
+	}
+	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false, resolvedStudios)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -241,11 +245,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if len(q.SortTerms) != 0 {
 		var items []core.Title
 		if source := localAddedSortSource(q); source != "" {
-			pageWhere, pageArgs, whereErr := c.browseWhereTierWithMembership(q.Filter, false, browseAllTiers, cfg, nowTS, true)
+			pageConds, pageArgs, whereErr := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, resolvedStudios)
 			if whereErr != nil {
 				return core.Page{}, whereErr
 			}
-			items, err = c.browseLocalAddedPage(ctx, source, q.SortTerms[0].Desc, pageWhere, pageArgs, offset, limit)
+			items, err = c.browseLocalAddedPage(ctx, source, q.SortTerms[0].Desc, strings.Join(pageConds, " AND "), pageArgs, offset, limit)
 		} else {
 			items, err = c.browseSortTermPage(ctx, q, "t", "catalog_titles t"+c.browseIndexHint(q.Filter), where, args, offset, limit)
 		}
@@ -265,7 +269,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	if q.AfterKey > 0 && seekableBrowse(q) {
-		items, err := c.seekPage(ctx, q, where, args, offset, limit)
+		items, err := c.seekPage(ctx, q, where, args, offset, limit, resolvedStudios != nil)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -294,10 +298,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		from, scoped, fromArgs := c.collectionBrowseScope(q.Filter)
 		if len(fromArgs) != 0 {
-			where, args, err = c.browseWhereTier(scoped, false, browseAllTiers, cfg, nowTS)
+			conditions, args, err = c.browseConditions(scoped, false, browseAllTiers, cfg, nowTS, false, resolvedStudios)
 			if err != nil {
 				return core.Page{}, err
 			}
+			where = strings.Join(conditions, " AND ")
 		}
 		pageArgs := append(append(fromArgs, args...), limit, offset)
 		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM `+from+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, pageArgs...)
@@ -322,7 +327,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// A title-sorted page probes a positive studio filter per row instead of
 	// enumerating every matching title; the total (above) keeps the
 	// studio-index-driven IN-list form.
-	pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
+	if resolvedStudios == nil {
+		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
+	}
 	keysetHint := c.browseIndexHint(q.Filter)
 	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
 		index := "catalog_titles_rating_order"
@@ -876,15 +883,11 @@ const (
 )
 
 func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64) (string, []any, error) {
-	return c.browseWhereTierWithMembership(f, membershipOnly, tier, cfg, nowTS, false)
-}
-
-func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
-	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership)
+	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, false, nil)
 	return strings.Join(conditions, " AND "), args, err
 }
 
-func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) ([]string, []any, error) {
+func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool, resolvedStudios []any) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -1442,10 +1445,15 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		conds = append(conds, studioINListSQL(names))
 		args = append(args, nameArgs...)
 	}
-	if len(f.Studios) > 0 {
+	switch {
+	case resolvedStudios != nil && len(resolvedStudios) == 0:
+		conds = append(conds, "1=0")
+	case len(resolvedStudios) > 0:
+		byStudio(placeholders(len(resolvedStudios)), resolvedStudios)
+	case len(f.Studios) > 0:
 		names, nameArgs, _ := c.positiveStudioNames(f)
 		byStudio(names, nameArgs)
-	} else if f.Studio != "" && len(f.StudioFilters) == 0 {
+	case f.Studio != "" && len(f.StudioFilters) == 0:
 		byStudio(`SELECT ?`, []any{f.Studio})
 	}
 	for _, sf := range f.StudioFilters {

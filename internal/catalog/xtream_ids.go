@@ -49,6 +49,26 @@ END $$;
 CREATE TRIGGER xtream_catalog_item_id AFTER INSERT ON catalog_titles
  FOR EACH ROW WHEN (NEW.type IN ('movie','show','season','episode')) EXECUTE FUNCTION xtream_catalog_item_id();
 `)
+	store.Register("xtream_catalog_ids", 2, "SELECT 1;")
+	store.RegisterDialect("xtream_catalog_ids", 2, store.Postgres, `
+CREATE OR REPLACE FUNCTION xtream_catalog_item_id() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE allocated BIGINT;
+BEGIN
+ IF EXISTS (SELECT 1 FROM frontend_compact_ids WHERE surface='xtream' AND kind='item' AND ref=CAST(NEW.key AS TEXT)) THEN
+   RETURN NULL;
+ END IF;
+ -- Serialize allocations without writing an extra version of the counter.
+ PERFORM 1 FROM frontend_compact_id_counters
+ WHERE surface='xtream' AND kind='item' FOR NO KEY UPDATE;
+ IF NOT EXISTS (SELECT 1 FROM frontend_compact_ids WHERE surface='xtream' AND kind='item' AND ref=CAST(NEW.key AS TEXT)) THEN
+   UPDATE frontend_compact_id_counters SET last_id=last_id+1
+   WHERE surface='xtream' AND kind='item' AND last_id<2147483647 RETURNING last_id INTO allocated;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Xtream item identity namespace exhausted'; END IF;
+   INSERT INTO frontend_compact_ids(surface,kind,ref,id) VALUES('xtream','item',CAST(NEW.key AS TEXT),allocated);
+ END IF;
+ RETURN NULL;
+END $$;
+`)
 }
 
 // SeedXtreamIDs restores protocol identities after a bulk fixture load that

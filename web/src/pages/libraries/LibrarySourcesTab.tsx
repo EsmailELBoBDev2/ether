@@ -115,7 +115,10 @@ export function LibrarySourcesTab({
       <MutationError error={error} />
       {load.loading && !load.data ? <LoadingRows rows={2} /> : null}
       {load.error ? <ErrorPanel error={load.error} onRetry={() => void load.reload()} /> : null}
-      {load.data ? (
+      {load.data && !fromCollection && ids.length === 0 ? (
+        <p className="text-sm text-fg-muted">{t("No sources yet")}</p>
+      ) : null}
+      {load.data && (fromCollection || ids.length > 0) ? (
         <ul aria-label={t("Sources")} className="space-y-2">
           {fromCollection ? (
             <li>

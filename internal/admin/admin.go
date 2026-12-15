@@ -458,7 +458,7 @@ type Handler struct {
 	log            *slog.Logger
 	logs           *LogBuffer
 	mux            *route.Mux
-	openAPI        []byte
+	openAPI        map[string][]byte
 	version        string
 	ui             fs.FS
 	scriptCSP      string
@@ -744,7 +744,7 @@ func (h *Handler) routes() *route.Mux {
 
 	api("GET /api/config", h.handleGetConfig)
 	api("GET /api/config/defaults", h.handleGetConfigDefaults)
-	api("GET /api/openapi.json", h.handleOpenAPI)
+	api("GET "+ownerAPISpecPath, h.handleOpenAPI)
 	api("PUT /api/config", h.handlePutConfig)
 	api("GET /api/config/{section}", h.handleGetSection)
 	api("PUT /api/config/{section}", h.handlePutSection)
@@ -907,7 +907,10 @@ func (h *Handler) routes() *route.Mux {
 		writeError(w, http.StatusNotFound, "not_found", "no such API endpoint")
 	}))
 	mux.HandleFunc("/", h.handleSPA)
-	h.openAPI = buildOpenAPI(h.version, ownerRoutes)
+	h.openAPI = map[string][]byte{}
+	for _, scope := range []string{"", identity.ScopeRead, identity.ScopeFull} {
+		h.openAPI[scope] = buildOpenAPI(h.version, ownerRoutes, scope)
+	}
 	return mux
 }
 

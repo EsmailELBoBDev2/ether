@@ -11,7 +11,8 @@ Send the current owner credential in `X-Ether-Admin-Token`,
 `Authorization: Bearer`, or `X-Plex-Token`. To change settings, also send
 `X-Ether-Request: 1` and use `Content-Type: application/json` for JSON bodies.
 The document records route identities and includes method-less mounts under
-`x-ether-route-mounts` where operations cannot yet be enumerated. The access levels below list the operations available to scoped API tokens.
+`x-ether-route-mounts` where operations cannot yet be enumerated. With an owner API token, the document lists only operations and restricted path
+parameter values available to its scope. Both token scopes can download it.
 
 See [Settings API parity](settings-api-parity.md) for read/write paths,
 environment precedence and settings that belong to the deployment.

@@ -158,6 +158,7 @@ func (a *App) applySourceConfig(c config.Config) {
 	// search order, so fan-out and ranking ties follow the same priorities.
 	sources := a.withAddonIndexers(c)
 	a.indexers.ApplyConfig(sources)
+	a.syncVaultSourceNames(context.Background(), c.Indexers)
 	a.engine.UpdateRepair(c.Usenet.Repair)
 	a.engine.UpdateParallelism(c.Usenet.StreamParallelism())
 	a.engine.UpdateArticlePrefix(c.Usenet.ServeArticlePrefix)

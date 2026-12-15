@@ -107,6 +107,9 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 	if sortBy == SortLastUsed && strings.TrimSpace(q.Q) == "" && q.Kind == "" && q.Health == nil {
 		return v.listRecentLibraryTitles(ctx, cur, q.Desc, limit)
 	}
+	if sortBy == SortSource && strings.TrimSpace(q.Q) == "" {
+		return v.listLibraryBySource(ctx, q, cur, limit)
+	}
 	order, orderArgs := libraryOrder(sortBy, q.SourceNames)
 	where, filterArgs := libraryFilters(q)
 	dir, cmp := "ASC", ">"
@@ -133,6 +136,10 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 		where + " AND key=(SELECT key FROM vault_releases WHERE " + where + " AND " + libraryTitleKey +
 		"=" + strings.ReplaceAll(titleKeyExpression, "@", "outer_release.") + " ORDER BY " + order + " " + dir + ", key " + dir + " LIMIT 1)) grouped" +
 		cursor + " ORDER BY sort_value " + dir + ", title_group " + dir + " LIMIT ?"
+	return v.queryLibraryTitles(ctx, q, sortBy, limit, query, args...)
+}
+
+func (v *library) queryLibraryTitles(ctx context.Context, q ListQuery, sortBy ListSort, limit int, query string, args ...any) (ListPageResult, error) {
 	rows, err := v.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return ListPageResult{}, err

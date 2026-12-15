@@ -142,6 +142,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		},
 	})
 	a.indexers.ApplyConfig(a.withAddonIndexers(cfg))
+	a.syncVaultSourceNames(ctx, cfg.Indexers)
 	a.closers = append(a.closers, a.indexers.Close)
 	a.indexers.Subscribe(func(ev newznab.Event) {
 		if !ev.Success || ev.BudgetExhausted || (a.streamRT != nil && a.streamRT.Subscribers() > 0) {

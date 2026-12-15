@@ -10,6 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const (
+	titleBrowseIndex        = "catalog_titles_type_browse_sort"
+	browsableTitlePredicate = "t.browsable=1"
+)
+
 func init() {
 	// A genre's title-sorted page walks catalog_titles_type_browse_sort in
 	// title order and keeps the rows of the genre. The release gate every
@@ -120,7 +125,7 @@ func walkableFilter(f core.Filter) bool {
 func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q core.BrowseQuery, offset, limit int, cfg config.Catalog, nowTS int64) ([]core.RatingKey, error) {
 	// Keep the page ordered by the covering index even when planner statistics
 	// prefer enumerating and sorting the genre's entire library.
-	titleIndex := c.indexedBy("catalog_titles_type_browse_sort")
+	titleIndex := c.indexedBy(titleBrowseIndex)
 	order := browseOrder(q) + ", t.key ASC"
 	query := `SELECT t.key FROM catalog_titles t` + titleIndex + ` WHERE ` + c.genreProbe(where, q.Filter) + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any{}, args...), limit, offset)
@@ -158,4 +163,18 @@ func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q
 		keys = append(keys, core.RatingKey(key))
 	}
 	return keys, rows.Err()
+}
+
+// smallTitleWalkPage includes broad library visibility predicates that are
+// checked on each candidate, including Step Aside and manual library scope.
+// This clears fields only for the eligibility check. The page retains the
+// complete predicate and the cursor scope retains the complete filter.
+func smallTitleWalkPage(q core.BrowseQuery, limit int) bool {
+	if limit > 50 || q.Desc {
+		return false
+	}
+	q.Filter.StepAsideProtocol, q.Filter.StepAsideRevision, q.Filter.StepAsideKeepKeys = "", 0, nil
+	q.Filter.ExtraRules, q.Filter.ExtraFallback = nil, ""
+	q.Filter.ManualLibraryID = 0
+	return titleWalkPage(q)
 }

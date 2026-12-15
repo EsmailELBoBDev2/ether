@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
@@ -169,6 +170,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	}
 
 	if len(fallbackPlugins) > 0 {
+		responseexpiry.RequireFallback(ctx)
 		// A fallback scope may overlap an indexed collection of the same
 		// kind. Use one cursor walk for each plugin scope in that request.
 		pluginRanks = nil
@@ -201,6 +203,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	if !s.indexedPageHolds(ctx, v, nativeItems, q, availableInSQL) {
 		ok, err := s.rootTitlePageHolds(ctx, v, q, nativeItems, filters, exclusions)
 		if err != nil || !ok {
+			responseexpiry.RequireFallback(ctx)
 			return core.Page{}, ok, err
 		}
 	}

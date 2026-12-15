@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/lru"
 )
 
@@ -73,7 +75,7 @@ func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
 // Track the next stored date that could change membership or ordering.
 // Evidence publications, policy edits and library writes use the ordinary
 // revision stamp. A scope with no pending dates has no clock expiration.
-func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) titleUnionClock {
+func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) (titleUnionClock, error) {
 	ts := now.Unix()
 	clock := titleUnionClock{at: ts}
 	var hasMovies, hasShows bool
@@ -100,17 +102,8 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 				clock.membership.availability((*provider)(), movie, show, ts)
 			}
 		}
-		policy := c.evidencePolicy()
-		if f.Playable != "" || len(f.Qualities)+len(f.EvidenceResolutions)+len(f.EvidenceHDR) != 0 {
-			clock.membership.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND verified_until>?", policy, ts)
-		}
-		if f.DebridCached != "" {
-			for _, cached := range []int{0, 1} {
-				clock.membership.add("SELECT MIN(cache_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND cached=? AND cache_until>?", policy, cached, ts)
-			}
-		}
-		if len(f.EvidenceAudioLanguages) != 0 {
-			clock.membership.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_audio_langs WHERE policy=? AND verified_until>?", policy, ts)
+		if err := c.addBrowseEvidenceBoundaries(&clock.membership, c.viewerPaging(ctx, f), cfg, ts); err != nil {
+			return titleUnionClock{}, err
 		}
 	}
 	if hasMovies {
@@ -141,7 +134,77 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 				"AND EXISTS (SELECT 1 FROM ("+native.MembershipSQL+") visible WHERE visible.rating_key="+source.key+" LIMIT 1 OFFSET 0)", bind...)
 		}
 	}
-	return clock
+	return clock, nil
+}
+
+func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Filter, cfg config.Catalog, now int64) error {
+	if f.Playable == "no" || f.DebridCached == "no" {
+		return nil
+	}
+	quality := len(f.Qualities)+len(f.EvidenceResolutions)+len(f.EvidenceHDR) != 0
+	verified := f.Playable == "unknown" || quality || (f.Playable == "yes" && len(f.EvidenceAudioLanguages) == 0)
+	cached := f.DebridCached != ""
+	audio := len(f.EvidenceAudioLanguages) != 0
+	if !verified && !cached && !audio {
+		return nil
+	}
+	// Keep library membership, viewer restrictions and metadata filters.
+	// Only remove the time-dependent evidence selectors: a title hidden
+	// by Playable=unknown today can become eligible when evidence expires.
+	scope := f
+	scope.Playable, scope.DebridCached = "", ""
+	scope.Qualities, scope.EvidenceResolutions, scope.EvidenceHDR, scope.EvidenceAudioLanguages = nil, nil, nil, nil
+	where, args, err := c.browseWhereTier(scope, false, browseAllTiers, cfg, now)
+	if err != nil {
+		return err
+	}
+	match := " AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=ev.rating_key AND (" + where + ") LIMIT 1 OFFSET 0)"
+	policy := c.evidencePolicy()
+	if verified {
+		b.add("SELECT MIN(ev.verified_until) AS boundary FROM catalog_release_evidence ev WHERE ev.policy=? AND ev.verified_until>?"+match,
+			append([]any{policy, now}, args...)...)
+	}
+	if cached {
+		status := "ev.cached=1"
+		if f.DebridCached == "unknown" {
+			status = "ev.cached>=0"
+		}
+		b.add("SELECT MIN(ev.cache_until) AS boundary FROM catalog_release_evidence ev WHERE ev.policy=? AND "+status+" AND ev.cache_until>?"+match,
+			append([]any{policy, now}, args...)...)
+	}
+	if audio {
+		langs := make([]any, 0, len(f.EvidenceAudioLanguages))
+		for _, raw := range f.EvidenceAudioLanguages {
+			if lang := normalizeEvidenceAudioLanguage(raw); lang != "" {
+				langs = append(langs, lang)
+			}
+		}
+		if len(langs) > 0 {
+			bind := append(append([]any{policy, now}, langs...), args...)
+			b.add("SELECT MIN(ev.verified_until) AS boundary FROM catalog_release_audio_langs ev WHERE ev.policy=? AND ev.verified_until>? AND ev.lang IN ("+
+				placeholders(len(langs))+")"+match, bind...)
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) browseEvidenceExpiry(ctx context.Context, f core.Filter, cfg config.Catalog, now int64) (string, error) {
+	if responseexpiry.From(ctx) == nil {
+		return "", nil
+	}
+	var b titleUnionBoundaries
+	if err := c.addBrowseEvidenceBoundaries(&b, f, cfg, now); err != nil {
+		return "", err
+	}
+	if len(b.parts) == 0 {
+		return "", nil
+	}
+	until, err := c.readBrowseBoundaries(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	noteTitleUnionExpiry(ctx, until)
+	return "|evidence-until:" + strconv.FormatInt(until, 10), nil
 }
 
 func (b *titleUnionBoundaries) releases(typ string, now, lag int64) {
@@ -198,14 +261,20 @@ func (c *Catalog) titleUnionBoundary(ctx context.Context, key titleUnionCountKey
 	if len(b.parts) == 0 {
 		return 0, nil
 	}
-	var next sql.NullInt64
 	// Each probe uses its own query snapshot time. Keep a boundary that
 	// passed during request setup so this request cannot publish past it.
-	if err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args...).Scan(&next); err != nil {
+	next, err := c.readBrowseBoundaries(ctx, b)
+	if err != nil {
 		return 0, err
 	}
 	c.cacheMu.Lock()
-	c.titleUnionGates.Add(key, titleUnionGate{from: at, until: next.Int64})
+	c.titleUnionGates.Add(key, titleUnionGate{from: at, until: next})
 	c.cacheMu.Unlock()
-	return next.Int64, nil
+	return next, nil
+}
+
+func (c *Catalog) readBrowseBoundaries(ctx context.Context, b titleUnionBoundaries) (int64, error) {
+	var next sql.NullInt64
+	err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args...).Scan(&next)
+	return next.Int64, err
 }

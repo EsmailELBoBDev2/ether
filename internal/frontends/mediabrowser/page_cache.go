@@ -110,13 +110,15 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		// finished stays on the background worker; the cache must not wait for it.
 		var warmed detailWarm
 		var changingVersionMenu bool
-		ctx, expiry, cacheable := host.TrackBrowseExpiry(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+		ctx, expiry := host.TrackScopedBrowseExpiry(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
 		ctx = context.WithValue(ctx, changingVersionMenuKey{}, &changingVersionMenu)
 		next.ServeHTTP(cap, r.WithContext(ctx))
-		until := expiry.Until()
-		if cacheable && responseexpiry.Valid(until, host.BrowseClock()) && !changingVersionMenu &&
-			cap.code == http.StatusOK && cap.buf.Len() > 0 && cap.buf.Len() <= browseCacheMaxBody {
+		if changingVersionMenu || cap.code != http.StatusOK || cap.buf.Len() == 0 || cap.buf.Len() > browseCacheMaxBody {
+			return
+		}
+		until, err := expiry.Resolve(ctx)
+		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) {
 			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, warm: warmed})
 		}
 	})

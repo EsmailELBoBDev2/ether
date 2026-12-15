@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -95,6 +96,58 @@ func TestTitleUnionRetriesIncompleteThirdWindow(t *testing.T) {
 	c.cacheMu.Unlock()
 	q.Offset = 8700
 	check(q, 8600, 0)
+}
+
+func TestTitleUnionEvidenceExpiryUsesItsScope(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	c, err := New(db, nil, config.Catalog{}, nil, WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	for _, ddl := range []string{
+		"CREATE TABLE IF NOT EXISTS state_watch_listing(user_id BIGINT PRIMARY KEY, committed BIGINT NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS watchlist_items_revision(user_id BIGINT PRIMARY KEY, generation BIGINT NOT NULL)",
+	} {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, lag := range []time.Duration{time.Second, time.Minute} {
+		key := core.MovieKey(int64(id + 1))
+		if err := c.UpsertTitle(ctx, core.Title{Key: key, Type: core.TypeMovie, Title: "Film", Released: now.Add(-time.Hour)}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_release_evidence(rating_key,release_id,source_id,policy,verified_until)
+			VALUES(?,'release','source','',?)`, key, now.Add(lag).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(playable string, total int, want time.Time) {
+		t.Helper()
+		request, expiry := responseexpiry.Track(ctx, func(context.Context) (time.Time, error) {
+			t.Error("scoped title union used global expiry")
+			return time.Time{}, nil
+		})
+		f := core.Filter{Type: core.TypeMovie, IncludeKeys: []core.RatingKey{core.MovieKey(2)}, Playable: playable}
+		page, err := c.BrowseCachedTitleUnion(request, core.BrowseQuery{Sort: core.SortTitle, Limit: 10}, []core.Filter{f})
+		if err != nil || page.Total != total {
+			t.Fatalf("Playable=%q: total %d, want %d, err %v", playable, page.Total, total, err)
+		}
+		until, err := expiry.Resolve(request)
+		if err != nil || !until.Equal(want) {
+			t.Fatalf("Playable=%q: expiry %s, want %s, err %v", playable, until, want, err)
+		}
+	}
+	release := now.Add(time.Minute)
+	check("", 1, time.Time{})
+	check("yes", 1, release)
+	check("unknown", 0, release)
+	now = release
+	check("yes", 0, time.Time{})
+	check("unknown", 1, time.Time{})
 }
 
 func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {

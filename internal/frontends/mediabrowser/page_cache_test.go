@@ -59,6 +59,7 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 					}
 				}
 				reads := 0
+				fallbackReads := 0
 				host := frontend.Host{
 					Now:           func() time.Time { return now },
 					PageFreshness: func() frontend.PageFreshness { return frontend.PageFreshness{Catalog: c.WriteGeneration()} },
@@ -80,6 +81,14 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 						},
 					},
 				}
+				unrelated := now.Add(time.Second)
+				host.BrowseBoundary = func(ctx context.Context, now time.Time) (time.Time, error) {
+					fallbackReads++
+					if scoped {
+						return c.NextBrowseBoundary(ctx, now, config.Availability{}, false)
+					}
+					return unrelated, nil
+				}
 				path := "/Items?Recursive=true&IncludeItemTypes=Movie&Limit=10"
 				if scoped {
 					parent, err := ids.GUID(ids.View, 1)
@@ -87,11 +96,6 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 						t.Fatal(err)
 					}
 					path += "&ParentId=" + parent
-					// Exercise the conservative fallback for readers outside
-					// the title union. Root requests use the reader's deadline.
-					host.BrowseBoundary = func(ctx context.Context, now time.Time) (time.Time, error) {
-						return c.NextBrowseBoundary(ctx, now, config.Availability{}, false)
-					}
 				}
 				inst, err := protocol.mount(ctx, host)
 				if err != nil {
@@ -120,6 +124,13 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 				now = release
 				check(2, 2)
 				check(2, 2)
+				wantFallbackReads := 0
+				if scoped {
+					wantFallbackReads = 2
+				}
+				if fallbackReads != wantFallbackReads {
+					t.Fatalf("fallback probes = %d, want %d", fallbackReads, wantFallbackReads)
+				}
 			})
 		}
 	}

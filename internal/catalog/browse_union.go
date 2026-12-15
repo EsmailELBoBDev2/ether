@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -27,6 +28,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if len(filters) > 0 {
 		c.ensureBrowseCredits(ctx, filters[0]) // Credits are common to every library filter.
 	} else if len(pluginRanks) == 0 {
+		responseexpiry.ReportScope(ctx)
 		return page, nil
 	}
 	cfg, now := c.config(), c.now()
@@ -58,7 +60,11 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		plan := newTitleUnionPlan(catalogueRank, pluginRanks)
 		if cache {
-			plan.clock = c.titleUnionClock(filters, cfg, now, q.Sort, catalogueRank)
+			clock, err := c.titleUnionClock(ctx, filters, cfg, now, q.Sort, catalogueRank)
+			if err != nil {
+				return core.Page{}, err
+			}
+			plan.clock = clock
 			if stamp, ok := c.titleUnionRevision(ctx, plan); ok {
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}

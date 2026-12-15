@@ -69,12 +69,6 @@ func (c *Catalog) NextBrowseBoundary(ctx context.Context, now time.Time, availab
 	if provider := c.consoleGateFilter.Load(); provider != nil {
 		b.availability((*provider)(), true, true, ts)
 	}
-	policy := c.evidencePolicy()
-	b.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND verified_until>?", policy, ts)
-	b.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_audio_langs WHERE policy=? AND verified_until>?", policy, ts)
-	for _, cached := range []int{0, 1} {
-		b.add("SELECT MIN(cache_until) AS boundary FROM catalog_release_evidence WHERE policy=? AND cached=? AND cache_until>?", policy, cached, ts)
-	}
 	if pluginItems {
 		// The release index starts with library_id. Each installed kind
 		// supplies the equality prefix, including collection-only views.

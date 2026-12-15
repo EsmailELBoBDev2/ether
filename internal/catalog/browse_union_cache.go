@@ -142,6 +142,7 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 		countKey.gate = gate
 		noteTitleUnionExpiry(ctx, gate)
 	}
+	responseexpiry.ReportScope(ctx)
 	c.cacheMu.Lock()
 	if c.titleUnionCounts == nil {
 		c.titleUnionCounts = lru.New(lru.Options[titleUnionCountKey, int]{MaxEntries: 512})

@@ -123,7 +123,12 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
-	ckey := c.browseCountKey(q.Filter) + responseexpiry.Partition(ctx)
+	cfg, nowTS := c.config(), c.now().Unix()
+	evidenceKey, err := c.browseEvidenceExpiry(ctx, q.Filter, cfg, nowTS)
+	if err != nil {
+		return core.Page{}, err
+	}
+	ckey := c.browseCountKey(q.Filter) + responseexpiry.Partition(ctx) + evidenceKey
 	if labelEpoch != 0 {
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}
@@ -192,7 +197,6 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{Items: []core.Title{}, Total: offset}, nil
 		}
 	}
-	cfg, nowTS := c.config(), c.now().Unix()
 	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false)
 	if err != nil {
 		return core.Page{}, err

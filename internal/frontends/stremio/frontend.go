@@ -2,6 +2,7 @@
 package stremio
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -206,6 +207,7 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 	}
 	catalogs := []any{}
 	genres := map[string][]string{}
+	genreCtx, cancelGenres := context.WithTimeout(frontend.WithIndexedFacetReads(r.Context()), 250*time.Millisecond)
 	for _, catalog := range catalogDescriptors(views) {
 		extras := make([]any, 0, len(catalog.extras))
 		for _, name := range catalog.extras {
@@ -215,7 +217,7 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 				// its options; without them Discover offers no genre filter.
 				options, ok := genres[catalog.typ]
 				if !ok {
-					options = i.genreOptions(r, viewer, deviceFor(credential), views, catalog.typ)
+					options = i.genreOptions(genreCtx, viewer, deviceFor(credential), views, catalog.typ)
 					genres[catalog.typ] = options
 				}
 				if len(options) > 0 {
@@ -226,6 +228,7 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 		}
 		catalogs = append(catalogs, map[string]any{"type": catalog.typ, "id": catalog.id, "name": catalog.name, "extra": extras})
 	}
+	cancelGenres()
 	collections, err := i.collectionCatalogs(r, viewer, deviceFor(credential))
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -246,25 +249,42 @@ const maxGenreOptions = 100
 // genreOptions lists the genres of the catalogue libraries of one Stremio
 // type, as the values the catalog's genre extra filters by. A library whose
 // genres cannot be read is left out; no genres leaves the extra as it was.
-func (i *instance) genreOptions(r *http.Request, viewer *frontend.Viewer, device frontend.Device, views []frontend.View, typ string) []string {
-	var out []string
+func (i *instance) genreOptions(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, views []frontend.View, typ string) []string {
+	read := i.host.Experience.Facets
+	if reader, ok := i.host.Experience.(frontend.FilterFacetReader); ok {
+		read = reader.FilterFacets
+	}
+	counts := make(map[string]int)
 	for _, view := range views {
+		if ctx.Err() != nil {
+			break
+		}
 		if view.PluginID != "" || stremioLibraryType(view) != typ {
 			continue
 		}
-		facets, err := i.host.Experience.Facets(r.Context(), viewer, device, view.ID, "genre")
-		if err != nil {
+		facets, err := read(ctx, viewer, device, view.ID, "genre")
+		if err != nil || ctx.Err() != nil {
 			continue
 		}
 		for _, facet := range facets {
-			if facet.Key != "" && !slices.Contains(out, facet.Key) {
-				out = append(out, facet.Key)
+			if facet.Key != "" {
+				counts[facet.Key] += facet.Count
 			}
 		}
 	}
-	slices.Sort(out)
+	out := make([]string, 0, len(counts))
+	for key := range counts {
+		out = append(out, key)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		if order := cmp.Compare(counts[b], counts[a]); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
 	if len(out) > maxGenreOptions {
 		out = out[:maxGenreOptions]
 	}
+	slices.Sort(out)
 	return out
 }

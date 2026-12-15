@@ -22,7 +22,7 @@ func adapterTicketCaps(adapter, client, deviceName string) core.ClientCaps {
 	}
 }
 
-func (a *App) trackRawAdapterTicket(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string, media *frontend.KindMedia) *frontendadapter.RawTicketDelivery {
+func (a *App) trackRawAdapterTicket(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string, media *frontend.KindMedia) func() *frontendadapter.RawTicketDelivery {
 	if a.playback == nil {
 		return nil
 	}
@@ -41,13 +41,21 @@ func (a *App) trackRawAdapterTicket(ctx context.Context, viewer *core.Viewer, gr
 	prefix := frontendadapter.TicketPlaybackClientPrefix(token)
 	scope := fmt.Sprintf("%d/%s", part, strings.Join(accept, ","))
 	client := fmt.Sprintf("%sraw/%x", prefix, sha256.Sum256([]byte(scope)))
-	write, done := a.playback.TrackRawAdapterDelivery(viewer, &core.Title{Key: item.Key, Title: item.Title}, adapterTicketCaps(grant.Adapter, client, grant.DeviceName), media.Duration)
-	if write == nil {
-		return nil
+	duration := media.Duration
+	if duration <= 0 && media.StoredMedia != nil && !media.StoredMedia.Estimated {
+		duration = media.StoredMedia.Duration
 	}
-	return &frontendadapter.RawTicketDelivery{
-		Bytes: write, Close: done,
-		Live: func() bool { return a.playback.HasLiveSessionWithClientPrefix(prefix) },
+	title := &core.Title{Key: item.Key, Title: item.Title}
+	caps := adapterTicketCaps(grant.Adapter, client, grant.DeviceName)
+	return func() *frontendadapter.RawTicketDelivery {
+		write, done := a.playback.TrackRawAdapterDelivery(viewer, title, caps, duration)
+		if write == nil {
+			return nil
+		}
+		return &frontendadapter.RawTicketDelivery{
+			Bytes: write, Close: done,
+			Live: func() bool { return a.playback.HasLiveSessionWithClientPrefix(prefix) },
+		}
 	}
 }
 

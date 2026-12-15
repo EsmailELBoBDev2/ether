@@ -1196,13 +1196,13 @@ part:
 - **Per-part, per-source, and absolute stream URLs** let frontend adapters and
   multi-file or native clients fetch a specific file, pin a resolver
   `PlayableSource.id`, or embed an absolute URL (`<origin>/<mount>/.ether-media/{ticket}`):
-  - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait? }).url`
+  - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait?, deviceName? }).url`
     (hosted JS; the positional `ether.frontend.streamURL(itemRef, partIndex).url` form still works),
-    `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait? })` (TypeScript SDK; positional `partIndex` also works),
-    `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait})` /
+    `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait?, deviceName? })` (TypeScript SDK; positional `partIndex` also works),
+    `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait, DeviceName})` /
     `ctx.StreamPartURL(itemRef, partIndex)` (Go SDK), or
-    `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=...)` (Python SDK) — backed by
-    `POST /ether/plugin-host/frontend/stream-url` with `{"viewerId", "itemRef", "partIndex"?, "source"?, "fallback"?, "absolute"?, "wait": {"maxSeconds": 1200}?}`
+    `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=..., device_name=...)` (Python SDK) — backed by
+    `POST /ether/plugin-host/frontend/stream-url` with `{"viewerId", "itemRef", "partIndex"?, "source"?, "fallback"?, "absolute"?, "wait": {"maxSeconds": 1200}?, "deviceName"?}`
     (forwarding `X-Ether-Viewer-Token` from remote adapters so Ether can resolve the active request origin and adapter key).
   - Set `wait: {maxSeconds: 1200}` on tickets minted by download routes whose
     clients need one response. Ether accepts positive whole seconds and caps
@@ -1242,6 +1242,46 @@ part:
     `404 item_not_found`, and a `?part=N` that disagrees with a part-scoped
     ticket answers `404 ticket_invalid`. `source` is bound strictly in the
     ticket grant and cannot be supplied or overridden by query parameters.
+
+### Report adapter playback
+
+Pass `deviceName` to `frontend.streamURL` to label the play in History. Ether
+counts the bytes it sends on the ticket, including strict-source streams and
+tickets with a preparation wait. Viewing time is available once the adapter
+reports the client's playback.
+
+From the adapter route that receives a client timeline, send the original
+ticket URL and item reference from the play:
+
+```js
+ether.frontend.reportPlayback({
+  streamUrl: playUrl,
+  itemRef,
+  state: "playing",
+  positionMs: 12500,
+  deviceName: "Living room TV"
+});
+```
+
+Use `playing`, `paused`, or `stopped` with a non-negative position in whole
+milliseconds. Report when playback starts, periodically while playing, and
+on pause and stop. History measures watch time from successive reports, and
+Ether uses the same reports for resume and completion. You can send a
+positive `durationMs` if the client knows the duration and Ether could not
+determine it. A supplied `deviceName` updates the label on the play.
+
+The call requires `frontend_adapter` and a viewer-authenticated request on
+the adapter that issued the ticket. Ether checks that the viewer and item
+match the ticket and that the viewer still has access to the item. The
+ticket must be live and have a playback session. A raw ticket gets a session
+when it first sends bytes, so a report arriving earlier can be retried
+after delivery starts.
+
+Use `reportPlayback(ctx, report)` in TypeScript,
+`ctx.ReportPlayback(etherplugin.FrontendPlaybackReport{...})` in Go, or
+`ctx.report_playback(report)` in Python. Remote callbacks send the same JSON
+to `POST /ether/plugin-host/frontend/report-playback` with the
+request-scoped `X-Ether-Viewer-Token`. A successful callback returns `{}`.
 
 Watch state and progress are keyed per playable leaf. For paged
 media, store progress against the leaf the viewer is on (its index

@@ -24,7 +24,7 @@ func (m *Manager) TrackRawAdapterDelivery(viewer *core.Viewer, title *core.Title
 		s = newSession(randomID(16), id, viewer, caps, title, "", now)
 		s.decision = core.DecisionDirectPlay
 		s.decisionAudioCopy = true
-		s.openedAt = now
+		s.rawTicket = true
 		s.rawTicketDuration = duration
 		s.registered = true
 		m.sessions[s.id], m.byIdent[id] = s, s

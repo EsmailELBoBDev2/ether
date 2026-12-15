@@ -253,6 +253,7 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	rawTicket            bool // accounting for a raw ticket response that owns its own reader
 	adapterReported      bool
 	adapterDeviceName    string
 	adapterDuration      time.Duration

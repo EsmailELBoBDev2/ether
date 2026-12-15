@@ -949,12 +949,12 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 		errText                                 string
 		attemptMS                               sql.NullInt64
 		measured, played, pictured, startFailed int
-		foundRow                                bool
+		foundRow, deliveredAdapter              bool
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT started,ended,error,measured,played,pictured,start_failed,attempt_ms FROM stats_plays WHERE id=?`,
+		`SELECT started,ended,error,measured,played,pictured,start_failed,attempt_ms,`+adapterDelivery+` FROM stats_plays WHERE id=?`,
 		rowID,
-	).Scan(&startedSec, &endedSec, &errText, &measured, &played, &pictured, &startFailed, &attemptMS)
+	).Scan(&startedSec, &endedSec, &errText, &measured, &played, &pictured, &startFailed, &attemptMS, &deliveredAdapter)
 	switch {
 	case err == nil:
 		foundRow = true
@@ -969,6 +969,7 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 	if hasPending {
 		p := pending.historyPlay()
 		startedSec, endedSec = p.Started, p.Ended
+		deliveredAdapter = p.Bytes > 0 && strings.HasPrefix(string(pending.p.Client.Protocol), "plugin:")
 		errText = cmp.Or(p.Error, errText)
 		measured, played, pictured, startFailed = store.BoolInt(!pending.measure.unmeasured), pending.measure.played, pending.measure.pictured, pending.measure.startFailed
 		if p := pending.p.Experience; p != nil && p.AttemptMS != nil {
@@ -984,7 +985,7 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 	if foundRow {
 		out.StartedMS = startedSec * 1000
 		out.Error = clampTimelineText(errText)
-		measuredFailed := measured == 1 && played == 1 && endedSec > 0 && (pictured == 0 || startFailed != 0)
+		measuredFailed := !deliveredAdapter && measured == 1 && played == 1 && endedSec > 0 && (pictured == 0 || startFailed != 0)
 		out.Failed = !isLive && (out.Error != "" || measuredFailed)
 	} else if isLive && live != nil {
 		start := live.StartedAt

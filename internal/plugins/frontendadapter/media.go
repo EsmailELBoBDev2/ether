@@ -50,7 +50,7 @@ type MediaDeps struct {
 	// A nil handler and nil error leave the ticket on the raw byte path.
 	PrepareTicket func(ctx context.Context, viewer *core.Viewer, grant StreamGrant, token string, accept []string) (*PreparedTicket, error)
 	// TrackRawTicket starts accounting once a raw GET delivers its first bytes.
-	TrackRawTicket func(context.Context, *core.Viewer, StreamGrant, string, []string, *frontend.KindMedia) *RawTicketDelivery
+	TrackRawTicket func(context.Context, *core.Viewer, StreamGrant, string, []string, *frontend.KindMedia) func() *RawTicketDelivery
 	// TrackWait adds an active preparation wait to plugin diagnostics.
 	TrackWait func(pluginID string, budget time.Duration, cancel context.CancelFunc) func()
 	// ReportOpenFailure records terminal raw playback failures outside shared sessions.
@@ -220,15 +220,17 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 	defer media.Closer.Close()
 	if token != "" && r.Method == http.MethodGet && h.deps.TrackRawTicket != nil {
 		grant.PartIndex = partIdx
-		response := &rawTicketResponse{ResponseWriter: w, start: func() *RawTicketDelivery {
-			delivery := h.deps.TrackRawTicket(r.Context(), viewer, grant, token, accept, media)
-			if delivery != nil {
-				h.deps.Tickets.renew(token, delivery.Live)
-			}
-			return delivery
-		}}
-		defer response.close()
-		w = response
+		if track := h.deps.TrackRawTicket(r.Context(), viewer, grant, token, accept, media); track != nil {
+			response := &rawTicketResponse{ResponseWriter: w, start: func() *RawTicketDelivery {
+				delivery := track()
+				if delivery != nil {
+					h.deps.Tickets.renew(token, delivery.Live)
+				}
+				return delivery
+			}}
+			defer response.close()
+			w = response
+		}
 	}
 	h.serve(w, r, media, grant.ItemID)
 }

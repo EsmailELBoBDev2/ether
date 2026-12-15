@@ -102,9 +102,8 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 			}
 			s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", newPos, state)
 		}
-		watchedBefore := s.viewing.watched
 		s.observeViewing(now, newPos, state, s == watching)
-		if adapter != nil && s.viewing.watched > watchedBefore {
+		if adapter != nil && !s.exp.pictureAt.IsZero() {
 			s.viewing.reached = max(s.viewing.reached, newPos)
 		}
 		m.confirmRedirect(s, newPos, state, now)

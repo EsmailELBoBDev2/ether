@@ -96,12 +96,17 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if plan.empty {
 		return "", 0, true, nil
 	}
+	restore := func() error { return nil }
 	if q.OrderedLibrary {
-		restore, err := s.preferLibraryOrder(ctx, plan)
+		restore, err = s.preferLibraryOrder(ctx, plan)
 		if err != nil {
 			return "", 0, false, err
 		}
-		defer restore()
+		defer func() {
+			if restoreErr := restore(); err == nil && restoreErr != nil {
+				err = restoreErr
+			}
+		}()
 	}
 	if col == "released" {
 		return s.skipReleased(ctx, plan, parsed, desc, n)
@@ -156,6 +161,10 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
+			return "", 0, false, err
+		}
+		rows.Close()
+		if err := restore(); err != nil {
 			return "", 0, false, err
 		}
 		// The offset was past the end. The caller needs the exact number

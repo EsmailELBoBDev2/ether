@@ -392,11 +392,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return out, nil
 	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FlatPluginBrowseRules: a.catalog.FlatPluginBrowseRules, PluginBrowsePolicyEpoch: func(ctx context.Context, u *core.User) (string, error) {
-		if !a.catalog.CachePluginBrowseTotal(u) {
-			return "", nil
-		}
-		gen, err := viewerpolicy.Read(ctx, a.db)
-		return fmt.Sprintf("%d:%d", gen, a.cfg.Generation()), err
+		rev, err := experience.ReadViewerRevision(ctx, a.db, u.ID, a.state.PendingWatchRevision(u.ID))
+		return fmt.Sprintf("%+v:%d:%d", rev, a.cfg.Generation(), a.catalog.PluginBrowseReleaseEpoch()), err
 	}, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
 		if a.availability == nil {
 			return time.Time{}

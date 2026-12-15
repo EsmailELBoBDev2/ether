@@ -52,8 +52,7 @@ type skipProjectedCountKey struct{}
 
 func (s *Service) projectedCountKey(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) string {
 	if v == nil || !IndexedPluginLibraryBrowse(lib, q) || q.NoTotal || q.PluginScanLimit > 0 ||
-		q.Watched != nil || q.Resumable || q.Favorite != nil ||
-		len(q.Filter.TabRules) > 0 || ctx.Value(skipProjectedCountKey{}) != nil ||
+		ctx.Value(skipProjectedCountKey{}) != nil ||
 		s.d.PluginBrowsePolicyEpoch == nil {
 		return ""
 	}
@@ -90,24 +89,47 @@ func (s *Service) projectedCountKey(ctx context.Context, v *core.User, lib core.
 	return fmt.Sprintf("%d:%d:%d:%d:%s:%s:%v:%s", lib.ID, v.ID, data, rules, policy, v.MaxContentRating, hidden, shape)
 }
 
-func (s *Service) projectedCount(key string) (int, bool) {
+// projectedCount shares a cold count between concurrent requests for the
+// same visibility and catalogue snapshot identity.
+func (s *Service) projectedCount(ctx context.Context, key string) (int, bool, func(int, bool), error) {
 	if key == "" {
-		return 0, false
+		return 0, false, nil, nil
 	}
-	s.pluginCountMu.Lock()
-	defer s.pluginCountMu.Unlock()
-	total, ok := s.pluginCounts[key]
-	return total, ok
-}
-
-func (s *Service) rememberProjectedCount(key string, count int) {
-	s.pluginCountMu.Lock()
-	defer s.pluginCountMu.Unlock()
-	if len(s.pluginCounts) >= 1024 {
-		clear(s.pluginCounts)
+	for {
+		s.pluginCountMu.Lock()
+		if total, ok := s.pluginCounts[key]; ok {
+			s.pluginCountMu.Unlock()
+			return total, true, nil, nil
+		}
+		if pending := s.pluginCounting[key]; pending != nil {
+			s.pluginCountMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return 0, false, nil, ctx.Err()
+			}
+		}
+		pending := make(chan struct{})
+		if s.pluginCounting == nil {
+			s.pluginCounting = make(map[string]chan struct{})
+		}
+		s.pluginCounting[key] = pending
+		s.pluginCountMu.Unlock()
+		return 0, false, func(total int, exact bool) {
+			s.pluginCountMu.Lock()
+			defer s.pluginCountMu.Unlock()
+			if exact {
+				if len(s.pluginCounts) >= 1024 {
+					clear(s.pluginCounts)
+				}
+				if s.pluginCounts == nil {
+					s.pluginCounts = make(map[string]int)
+				}
+				s.pluginCounts[key] = total
+			}
+			delete(s.pluginCounting, key)
+			close(pending)
+		}, nil
 	}
-	if s.pluginCounts == nil {
-		s.pluginCounts = make(map[string]int)
-	}
-	s.pluginCounts[key] = count
 }

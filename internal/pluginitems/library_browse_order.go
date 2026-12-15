@@ -51,24 +51,28 @@ func libraryBrowseRanges(plan browseQueryPlan, col, kind string, cursor browseCu
 }
 
 func (s *Service) browseRanges(ctx context.Context, plan browseQueryPlan, spans []browseRange, order string, limit int) ([]core.KindItem, error) {
-	restore, err := s.preferLibraryOrder(ctx, plan)
-	if err != nil {
-		return nil, err
-	}
 	isPG := store.DialectOf(s.db) == store.Postgres
 	var items []core.KindItem
 	for _, span := range spans {
 		query, args := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), span.where, span.args, order, limit-len(items))
-		page, err := s.queryItems(ctx, query, args, false)
+		restore, err := s.preferLibraryOrder(ctx, plan)
 		if err != nil {
 			return nil, err
+		}
+		page, err := s.queryItems(ctx, query, args, false)
+		restoreErr := restore()
+		if err != nil {
+			return nil, err
+		}
+		if restoreErr != nil {
+			return nil, restoreErr
 		}
 		items = append(items, page...)
 		if len(items) == limit {
 			break
 		}
 	}
-	return items, restore()
+	return items, nil
 }
 
 func libraryBrowseIndex(col string, desc, singleLevel bool) string {
@@ -128,7 +132,12 @@ func (s *Service) preferLibraryOrder(ctx context.Context, plan browseQueryPlan) 
 	if err != nil {
 		return nil, err
 	}
+	restored := false
 	return func() error {
+		if restored {
+			return nil
+		}
+		restored = true
 		_, err := tx.ExecContext(ctx, `SELECT set_config('enable_sort',?,true), set_config('enable_incremental_sort',?,true)`, sortSetting, incrementalSetting)
 		return err
 	}, nil

@@ -1645,11 +1645,18 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	// before adding items to the page or its count.
 	indexed := IndexedPluginLibraryBrowse(lib, q)
 	countKey := s.projectedCountKey(ctx, v, lib, q)
-	cachedTotal, countCached := s.projectedCount(countKey)
+	cachedTotal, countCached, finishCount, err := s.projectedCount(ctx, countKey)
+	if err != nil {
+		return core.Page{}, err
+	}
+	var saveTotal bool
+	var totalMatched int
+	if finishCount != nil {
+		defer func() { finishCount(totalMatched, saveTotal) }()
+	}
 	var permitted []core.Title
 	cursor := ""
 	needAll := q.AdjacentTo != 0 || q.StartAt != 0 || q.Limit <= 0
-	totalMatched := 0
 	exhausted := false
 	scanTruncated := false
 	scanQ := q
@@ -1718,7 +1725,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		if countCached && !exhausted && s.projectedCountKey(ctx, v, lib, q) == countKey {
 			totalMatched, exhausted = cachedTotal, true
 		} else if exhausted && countKey != "" && s.projectedCountKey(ctx, v, lib, q) == countKey {
-			s.rememberProjectedCount(countKey, totalMatched)
+			saveTotal = true
 		} else if countCached && !exhausted && !scanTruncated {
 			// Admission changed across the page. Finish against the new epoch.
 			return s.readPluginLibraryIndexedItems(context.WithValue(ctx, skipProjectedCountKey{}, true), v, lib, q, shelfScanContext)

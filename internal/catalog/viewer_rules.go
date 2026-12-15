@@ -561,8 +561,16 @@ func (c *Catalog) FlatPluginBrowseRules(u *core.User) (*libraryfilter.Filter, ti
 	return policy, now.Add(-homeReleaseAge), upcoming, true
 }
 
-// CachePluginBrowseTotal reports whether the rules can change admission
-// between policy epochs, for example at a digital release or after playback.
-func (c *Catalog) CachePluginBrowseTotal(u *core.User) bool {
-	return c.config().ReleaseMode != config.ModeDigital && !c.viewerFilter(u.ID, true).HasViewerState()
+// PluginBrowseReleaseEpoch changes at the same second boundaries as the
+// flat plugin release predicates.
+func (c *Catalog) PluginBrowseReleaseEpoch() int64 {
+	if c.config().ReleaseMode != config.ModeDigital {
+		return 0
+	}
+	now := c.now()
+	epoch := now.Unix() * 2
+	if now.Nanosecond() != 0 {
+		epoch++
+	}
+	return epoch
 }

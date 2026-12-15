@@ -1,6 +1,7 @@
 package libraryfilter
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -50,14 +51,45 @@ func (f *Filter) ProjectedPluginShown(typ core.MediaType, genreKeys []string, d 
 
 func projectedPluginCondition(c condition, genreKeys []string, d store.Dialect) (string, []any, bool) {
 	switch c.field {
+	case "group":
+		var terms []string
+		var args []any
+		for _, child := range c.children {
+			where, bind, ok := projectedPluginCondition(child, genreKeys, d)
+			if !ok {
+				return "", nil, false
+			}
+			terms = append(terms, "("+where+")")
+			args = append(args, bind...)
+		}
+		if len(terms) == 0 {
+			if c.op == "isNot" {
+				return "0=1", nil, true
+			}
+			return "1=1", nil, true
+		}
+		join := " AND "
+		if c.op == "in" {
+			join = " OR "
+		}
+		where := "(" + strings.Join(terms, join) + ")"
+		if c.op == "isNot" {
+			where = "NOT " + where
+		}
+		return where, args, true
 	case "country", "keyword", "language", "votes":
 		// The flat title projector supplies none of these facts.
 		if c.matches(&core.Title{}) {
 			return "1=1", nil, true
 		}
 		return "0=1", nil, true
+	case "title":
+		query, args := c.sql(d)
+		key := fmt.Sprintf("(%d+i.seq)", core.PluginKeyOffset)
+		return strings.ReplaceAll(query, "t.key", key), args, true
 	case "rating":
 		query, args := c.sql(d)
+		query = strings.ReplaceAll(query, "t.rating>0", "t.rating<>0")
 		return strings.ReplaceAll(query, "t.rating", "i.rating"), args, true
 	case "genre":
 		// A declared but unindexed genre fact or a fallback genre projection

@@ -298,13 +298,14 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	d             ServiceDeps
-	cursors       *episodeCursors
-	pluginCursors *pluginCursorCache
-	pluginCountMu sync.Mutex
-	pluginCounts  map[string]int
-	searchGate    *descriptiveGate
-	imports       *importJobs
+	d              ServiceDeps
+	cursors        *episodeCursors
+	pluginCursors  *pluginCursorCache
+	pluginCountMu  sync.Mutex
+	pluginCounts   map[string]int
+	pluginCounting map[string]chan struct{}
+	searchGate     *descriptiveGate
+	imports        *importJobs
 }
 
 func (s *Service) ensureSearchGate() *descriptiveGate {

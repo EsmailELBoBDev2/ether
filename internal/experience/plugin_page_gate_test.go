@@ -259,13 +259,24 @@ func TestPluginPageGateRestrictedViewerWithoutViewerRules(t *testing.T) {
 	}
 }
 
+type revisionWalkFake struct {
+	walkOnlyFake
+	revision uint64
+}
+
+func (f *revisionWalkFake) CatalogRevision(context.Context) (uint64, bool) {
+	return f.revision, true
+}
+
 func TestMediaBrowserPluginPageKeepsExactProjectedCount(t *testing.T) {
 	lib := core.Library{ID: 7, Source: core.LibraryPlugin}
 	viewer := &core.User{ID: 5}
 	for _, sort := range []core.SortOrder{core.SortAdded, core.SortReleased, core.SortTitle, ""} {
 		f := newLevelFake()
 		s := newGateService(t, f)
-		s.d.PluginLibraries = &walkOnlyFake{inner: f}
+		libraries := &revisionWalkFake{walkOnlyFake: walkOnlyFake{inner: f}, revision: 1}
+		s.d.PluginLibraries = libraries
+		s.d.PluginBrowsePolicyEpoch = func(context.Context, *core.User) (string, error) { return "policy", nil }
 		q := frontend.ItemQuery{MediaBrowserTypes: true, Level: "album", Sort: sort, Offset: 10, Limit: 25}
 		page, err := s.readPluginLibraryItems(context.Background(), viewer, lib, q, nil)
 		if err != nil {
@@ -277,6 +288,18 @@ func TestMediaBrowserPluginPageKeepsExactProjectedCount(t *testing.T) {
 		want := f.levels["album"][q.Offset : q.Offset+q.Limit]
 		if !gateEqualKeys(gateKeysOf(page.Items), gateKeysOf(want)) {
 			t.Fatalf("sort %q: page differs from the ordered source", sort)
+		}
+		calls := f.calls
+		q.Offset += q.Limit
+		next, err := s.readPluginLibraryItems(context.Background(), viewer, lib, q, nil)
+		if err != nil || next.Total != page.Total || !next.TotalExact || f.calls != calls+1 {
+			t.Fatalf("sort %q: cached total=%d exact=%v calls=%d error=%v", sort, next.Total, next.TotalExact, f.calls-calls, err)
+		}
+		libraries.revision++
+		f.levels["album"] = f.levels["album"][:900]
+		updated, err := s.readPluginLibraryItems(context.Background(), viewer, lib, q, nil)
+		if err != nil || updated.Total != 900 || !updated.TotalExact {
+			t.Fatalf("sort %q: refreshed total=%d exact=%v error=%v", sort, updated.Total, updated.TotalExact, err)
 		}
 	}
 }

@@ -50,18 +50,6 @@ func (a *App) localEncodingCount() int {
 	return a.transcoder.LocalEncodingCount()
 }
 
-func (a *App) localRemoteEncodingCount() int {
-	if a.transcoder != nil {
-		return a.transcoder.RemoteEncodingCount()
-	}
-	if a.deployment != nil {
-		if sh := a.deployment.getSharedEncoder(); sh != nil {
-			return sh.EncodingCount()
-		}
-	}
-	return 0
-}
-
 func (a *App) localAcceptingRemoteTranscodes() bool {
 	if a.cfg == nil {
 		return false

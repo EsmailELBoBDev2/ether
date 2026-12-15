@@ -1,0 +1,186 @@
+package vault
+
+import (
+	"context"
+	"database/sql"
+	"maps"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// The source label of a title is the first matching release in the selected
+// direction. Store both representatives and all kind/health filter variants
+// so a page can seek directly into title rows, including filtered pages.
+const librarySourceTable = "vault_library_source_titles"
+const librarySourceSort = `COALESCE(
+ (SELECT sort_key FROM vault_library_source_names n WHERE n.source=vault_releases.source),
+ CASE WHEN source='' THEN '' WHEN source='owner:upload' THEN 'uploaded'
+ WHEN source='` + LegacyAliasIndexer + `' THEN 'legacy cache'
+ WHEN source LIKE 'import:%' THEN 'imported' ELSE 'removed indexer' END)`
+
+func librarySourceRebuild(where string) string {
+	return `INSERT INTO vault_library_source_titles
+ (descending,kind_filter,health_filter,title_group,source_sort_key,release_key)
+ SELECT * FROM (WITH members AS (
+ SELECT key,kind,health,` + libraryTitleKey + ` AS title_group,` + librarySourceSort + ` AS source_sort_key
+ FROM vault_releases WHERE dead=0` + where + `
+), filtered AS (
+ SELECT key,title_group,source_sort_key,
+  CASE WHEN k.on_filter=1 THEN kind ELSE '' END AS kind_filter,
+  CASE WHEN h.on_filter=1 THEN health ELSE -1 END AS health_filter
+ FROM members CROSS JOIN (SELECT 0 AS on_filter UNION ALL SELECT 1) k
+ CROSS JOIN (SELECT 0 AS on_filter UNION ALL SELECT 1) h
+), ranked AS (
+ SELECT *,row_number() OVER (
+  PARTITION BY title_group,kind_filter,health_filter ORDER BY source_sort_key,key
+ ) AS first_source,row_number() OVER (
+  PARTITION BY title_group,kind_filter,health_filter ORDER BY source_sort_key DESC,key DESC
+ ) AS last_source FROM filtered
+)
+ SELECT 0,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE first_source=1
+ UNION ALL
+ SELECT 1,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE last_source=1)`
+}
+
+func init() {
+	schema := `
+CREATE TABLE vault_library_source_names(source TEXT PRIMARY KEY,sort_key TEXT NOT NULL);
+CREATE TABLE vault_library_source_titles (
+ descending INTEGER NOT NULL,kind_filter TEXT NOT NULL,health_filter INTEGER NOT NULL,
+ title_group TEXT NOT NULL,source_sort_key TEXT NOT NULL,release_key TEXT NOT NULL,
+ PRIMARY KEY (title_group,descending,kind_filter,health_filter)
+);
+CREATE INDEX vault_library_source_seek ON vault_library_source_titles
+ (descending,kind_filter,health_filter,source_sort_key,title_group);
+`
+	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "old.")
+	newKey := strings.ReplaceAll(titleKeyExpression, "@", "new.")
+	oldGroup := "title_group=" + oldKey
+	newGroup := "title_group=" + newKey
+	remove := "DELETE FROM " + librarySourceTable + " WHERE " + oldGroup + ";"
+	refresh := "DELETE FROM " + librarySourceTable + " WHERE " + newGroup + ";" +
+		librarySourceRebuild(" AND "+libraryTitleKey+"="+newKey) + ";"
+	rebuildOld := librarySourceRebuild(" AND "+libraryTitleKey+"="+oldKey) + ";"
+	rebuildPrevious := librarySourceRebuild(" AND "+libraryTitleKey+"="+oldKey+" AND "+oldKey+"<>"+newKey) + ";"
+	changed := `old.dead<>new.dead OR old.kind<>new.kind OR old.health<>new.health
+ OR old.source<>new.source OR ` + oldKey + "<>" + newKey
+	store.Register("vault", 13, schema+librarySourceRebuild("")+`;
+CREATE TRIGGER vault_library_source_insert AFTER INSERT ON vault_releases WHEN new.dead=0
+BEGIN `+refresh+` END;
+CREATE TRIGGER vault_library_source_delete AFTER DELETE ON vault_releases WHEN old.dead=0
+BEGIN `+remove+rebuildOld+` END;
+CREATE TRIGGER vault_library_source_update AFTER UPDATE ON vault_releases WHEN `+changed+`
+BEGIN `+remove+rebuildPrevious+refresh+` END;
+`)
+	store.RegisterDialect("vault", 13, store.Postgres, schema+librarySourceRebuild("")+`;
+CREATE FUNCTION vault_refresh_library_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF NOT (`+changed+`) THEN RETURN NULL; END IF;
+ END IF;
+ PERFORM id FROM vault_library_stats WHERE id=1 FOR UPDATE;
+ IF TG_OP='DELETE' THEN `+remove+rebuildOld+` ELSE
+  IF TG_OP='UPDATE' THEN `+remove+rebuildPrevious+` END IF;
+  `+refresh+`
+ END IF;
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER vault_library_source_change AFTER INSERT OR UPDATE OR DELETE ON vault_releases
+ FOR EACH ROW EXECUTE FUNCTION vault_refresh_library_source();
+`)
+	store.RegisterLocalTable(librarySourceTable)
+	store.RegisterRestore("vault_library_source", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+librarySourceTable); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, librarySourceRebuild(""))
+			return err
+		}, nil
+	}, librarySourceTable)
+}
+
+// SetLibrarySourceNames runs on source configuration writes. Renames only
+// rebuild titles that have releases from the changed sources.
+func (v *library) SetLibrarySourceNames(ctx context.Context, names map[string]string) error {
+	names = maps.Clone(names)
+	return v.write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT source,sort_key FROM vault_library_source_names")
+		if err != nil {
+			return err
+		}
+		changed := make(map[string]string)
+		for rows.Next() {
+			var id, previous string
+			if err := rows.Scan(&id, &previous); err != nil {
+				rows.Close()
+				return err
+			}
+			if next := strings.ToLower(strings.TrimSpace(names[id])); next != previous {
+				changed[id] = next
+			}
+			delete(names, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for id, name := range names {
+			if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+				changed[id] = key
+			}
+		}
+		if len(changed) == 0 {
+			return nil
+		}
+		if store.DialectOf(v.DB) == store.Postgres {
+			if _, err := tx.ExecContext(ctx, "SELECT id FROM vault_library_stats WHERE id=1 FOR UPDATE"); err != nil {
+				return err
+			}
+		}
+		for id, key := range changed {
+			if key == "" {
+				_, err = tx.ExecContext(ctx, "DELETE FROM vault_library_source_names WHERE source=?", id)
+			} else {
+				_, err = tx.ExecContext(ctx, `INSERT INTO vault_library_source_names(source,sort_key) VALUES(?,?)
+ ON CONFLICT(source) DO UPDATE SET sort_key=excluded.sort_key`, id, key)
+			}
+			if err != nil {
+				return err
+			}
+			groups := "(SELECT " + libraryTitleKey + " FROM vault_releases WHERE source=? AND dead=0)"
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+librarySourceTable+" WHERE title_group IN "+groups, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, librarySourceRebuild(" AND "+libraryTitleKey+" IN "+groups), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (v *library) listLibraryBySource(ctx context.Context, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {
+	dir, cmp := "ASC", ">"
+	if q.Desc {
+		dir, cmp = "DESC", "<"
+	}
+	health := -1
+	if q.Health != nil {
+		health = int(*q.Health)
+	}
+	where := "descending=? AND kind_filter=? AND health_filter=?"
+	args := []any{flag(q.Desc), q.Kind, health}
+	if cur != nil {
+		where += " AND (source_sort_key,title_group) " + cmp + " (?,?)"
+		args = append(args, cur.Str, cur.Key)
+	}
+	order := "source_sort_key " + dir + ",title_group " + dir
+	cols := "r." + strings.ReplaceAll(columns, ",", ",r.")
+	query := "SELECT " + cols + ",s.title_group,s.source_sort_key,r.library_name FROM (SELECT title_group,source_sort_key,release_key FROM " +
+		librarySourceTable + " WHERE " + where + " ORDER BY " + order + " LIMIT ?) s " +
+		"JOIN vault_releases r ON r.key=s.release_key ORDER BY " + order
+	return v.queryLibraryTitles(ctx, q, SortSource, limit, query, append(args, limit+1)...)
+}

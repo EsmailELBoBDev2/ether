@@ -40,7 +40,7 @@ type Release = {
 };
 type SortKey = "name" | "kind" | "size" | "added" | "lastUsed" | "uses" | "health" | "source";
 type SortDir = "asc" | "desc";
-type Page = { rows: Release[]; nextCursor?: string };
+type Page = { rows: Release[]; nextCursor?: string; searchTruncated?: boolean };
 type Progress = {
   id: string;
   state: "running" | "done" | "failed";
@@ -549,6 +549,11 @@ export function CacheLibrary({
             )}
           </TableBody>
         </Table>
+      )}
+      {list.data?.searchTruncated && (
+        <p className="border-t border-border px-4 py-3 text-sm text-fg-muted">
+          {t("Refine your search")}
+        </p>
       )}
       {(pages.length > 1 || list.data?.nextCursor) && (
         <div className="flex justify-end gap-2 border-t border-border p-3">

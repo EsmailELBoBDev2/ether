@@ -43,42 +43,56 @@ func vaultError(w http.ResponseWriter, err error) {
 	http.Error(w, "Library unavailable", 503)
 }
 
-func (a *App) vaultSourceNames(r *http.Request) map[string]string {
+func (a *App) vaultSourceNames(ctx context.Context, configured []config.Indexer) (map[string]string, error) {
 	names := make(map[string]string)
-	if a.cfg != nil {
-		for _, ix := range a.cfg.Read().Indexers {
-			if name := strings.TrimSpace(ix.Name); ix.ID != "" && name != "" {
-				names[ix.ID] = name
-			}
+	for _, ix := range configured {
+		if name := strings.TrimSpace(ix.Name); ix.ID != "" && name != "" {
+			names[ix.ID] = name
 		}
 	}
 	if a.indexers != nil {
 		for _, client := range a.indexers.Clients() {
 			ix := client.Config()
-			if name := strings.TrimSpace(ix.Name); ix.ID != "" && name != "" {
-				if _, exists := names[ix.ID]; !exists {
-					names[ix.ID] = name
-				}
+			if name := strings.TrimSpace(ix.Name); ix.ID != "" && name != "" && names[ix.ID] == "" {
+				names[ix.ID] = name
 			}
 		}
 	}
-	if recs, err := a.pluginRecords(r); err == nil {
+	if mgr := a.pluginManager(); mgr != nil {
+		recs, err := mgr.List(ctx)
+		if err != nil {
+			return names, err
+		}
 		for _, rec := range recs {
 			name := strings.TrimSpace(rec.Name)
 			if name == "" || rec.ID == "" {
 				continue
 			}
-			if _, exists := names[rec.ID]; !exists {
+			if names[rec.ID] == "" {
 				names[rec.ID] = name
 			}
-			if pid := config.PluginIndexerID(rec.ID); pid != "" {
-				if _, exists := names[pid]; !exists {
-					names[pid] = name
-				}
+			if pid := config.PluginIndexerID(rec.ID); pid != "" && names[pid] == "" {
+				names[pid] = name
 			}
 		}
 	}
-	return names
+	return names, nil
+}
+
+func (a *App) syncVaultSourceNames(ctx context.Context, configured []config.Indexer) {
+	library, ok := a.vault.(interface {
+		SetLibrarySourceNames(context.Context, map[string]string) error
+	})
+	if !ok {
+		return
+	}
+	names, err := a.vaultSourceNames(ctx, configured)
+	if err == nil {
+		err = library.SetLibrarySourceNames(ctx, names)
+	}
+	if err != nil && a.log != nil {
+		a.log.Warn("update release library source names", "err", err)
+	}
 }
 
 type vaultProgress struct {
@@ -155,18 +169,20 @@ func (a *App) registerVaultAdmin(mux interface {
 			http.Error(w, "Invalid dir", 400)
 			return
 		}
-		names := a.vaultSourceNames(r)
+		var configured []config.Indexer
+		if a.cfg != nil {
+			configured = a.cfg.Read().Indexers
+		}
+		names, _ := a.vaultSourceNames(r.Context(), configured)
 		var entries []vault.Entry
 		var next string
+		var truncated bool
 		listQuery := vault.ListQuery{
 			Q: q.Get("q"), Kind: kind, Health: health, Sort: sortBy, Desc: desc,
 			Limit: limit, Cursor: q.Get("cursor"), SourceNames: names,
 		}
 		if q.Get("group") == "title" || q.Get("title") != "" {
-			library, ok := a.vault.(interface {
-				ListLibraryTitles(context.Context, vault.ListQuery) (vault.ListPageResult, error)
-				ListLibraryReleases(context.Context, string, string, int) (vault.ListPageResult, error)
-			})
+			library, ok := a.vault.(vault.LibraryTitleLister)
 			if !ok {
 				http.Error(w, "Library unavailable", 503)
 				return
@@ -182,7 +198,7 @@ func (a *App) registerVaultAdmin(mux interface {
 				vaultError(w, err)
 				return
 			}
-			entries, next = res.Entries, res.NextCursor
+			entries, next, truncated = res.Entries, res.NextCursor, res.SearchTruncated
 		} else if pl, ok := a.vault.(vault.PageLister); ok {
 			res, err := pl.ListPage(r.Context(), listQuery)
 			if err != nil {
@@ -236,7 +252,7 @@ func (a *App) registerVaultAdmin(mux interface {
 				"sourceKind": sourceKind,
 			})
 		}
-		vaultJSON(w, 200, map[string]any{"rows": rows, "nextCursor": next})
+		vaultJSON(w, 200, map[string]any{"rows": rows, "nextCursor": next, "searchTruncated": truncated})
 	})
 	route("DELETE /vault/{key}", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.vault.Purge(r.Context(), vault.Key(r.PathValue("key"))); err != nil {

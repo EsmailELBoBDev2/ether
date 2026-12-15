@@ -196,6 +196,38 @@ func (s *clusteredStore) List(ctx context.Context, q string, kind Kind, health *
 	return nil, ErrNotImplemented
 }
 
+func (s *clusteredStore) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageResult, error) {
+	if lister, ok := s.ReplicaStore.(LibraryTitleLister); ok {
+		return lister.ListLibraryTitles(ctx, q)
+	}
+	return ListPageResult{}, ErrNotImplemented
+}
+
+func (s *clusteredStore) ListLibraryReleases(ctx context.Context, title, cursor string, limit int) (ListPageResult, error) {
+	if lister, ok := s.ReplicaStore.(LibraryTitleLister); ok {
+		return lister.ListLibraryReleases(ctx, title, cursor, limit)
+	}
+	return ListPageResult{}, ErrNotImplemented
+}
+
+func (s *clusteredStore) SetLibrarySourceNames(ctx context.Context, names map[string]string) error {
+	if writer, ok := s.ReplicaStore.(interface {
+		SetLibrarySourceNames(context.Context, map[string]string) error
+	}); ok {
+		return writer.SetLibrarySourceNames(ctx, names)
+	}
+	return ErrNotImplemented
+}
+
+func (s *clusteredStore) SetLibraryTitle(ctx context.Context, key Key, title core.RatingKey, name string) error {
+	if writer, ok := s.ReplicaStore.(interface {
+		SetLibraryTitle(context.Context, Key, core.RatingKey, string) error
+	}); ok {
+		return writer.SetLibraryTitle(ctx, key, title, name)
+	}
+	return ErrNotImplemented
+}
+
 func (s *clusteredStore) ListPage(ctx context.Context, q ListQuery) (ListPageResult, error) {
 	if l, ok := s.ReplicaStore.(PageLister); ok {
 		return l.ListPage(ctx, q)

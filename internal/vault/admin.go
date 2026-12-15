@@ -63,8 +63,9 @@ type ListQuery struct {
 
 // ListPageResult is one page of release index rows and an opaque next cursor.
 type ListPageResult struct {
-	Entries    []Entry
-	NextCursor string
+	Entries         []Entry
+	NextCursor      string
+	SearchTruncated bool
 }
 
 // Lister pages the release index in ascending key order, after cursor.
@@ -75,6 +76,12 @@ type Lister interface {
 // PageLister pages the release index with server-side sorting and keyset cursors.
 type PageLister interface {
 	ListPage(ctx context.Context, q ListQuery) (ListPageResult, error)
+}
+
+// LibraryTitleLister serves grouped title pages and their release drawers.
+type LibraryTitleLister interface {
+	ListLibraryTitles(context.Context, ListQuery) (ListPageResult, error)
+	ListLibraryReleases(context.Context, string, string, int) (ListPageResult, error)
 }
 
 // ResolveSource turns a stored vault source identifier into a kind tag and

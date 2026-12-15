@@ -85,6 +85,7 @@ func (a *App) reapplyAddonIndexers() {
 	}
 	c := a.withAddonIndexers(admin.RuntimeSourceConfig(a.cfg.Read()))
 	a.indexers.ApplyConfig(c)
+	a.syncVaultSourceNames(context.Background(), c.Indexers)
 	if a.resolver != nil {
 		a.resolver.UpdateConfig(c)
 	}

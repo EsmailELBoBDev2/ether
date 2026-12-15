@@ -47,6 +47,7 @@ const (
 	idleFileTTL         = 15 * time.Minute
 	pinnedHeadBytes     = 4 << 20
 	pinnedTailBytes     = 32 << 20         // includes large Android MKV Cues windows (#326)
+	sideReadTailBytes   = 4 << 20          // EOF container-index window for non-DirectPlay side-reads
 	tailPrefetchBytes   = 2 << 20          // container index (MKV Cues / MP4 moov) at the end
 	tailPrefetchTimeout = 10 * time.Second // bounds one background tail prefetch
 	maxRangeAttempts    = 4
@@ -1479,6 +1480,28 @@ func (f *remoteFile) cacheBlock(idx int64) []byte {
 func (f *remoteFile) pinnedBlock(idx int64) bool {
 	start := idx * f.e.block
 	return start < pinnedHeadBytes || start >= max(pinnedHeadBytes, f.size-pinnedTailBytes)
+}
+
+// sideReadTarget reports whether a disjoint bounded read without an explicit
+// DirectSeekRead length targets the container head or EOF index window from a
+// playhead outside that window. Keeping the tail window tighter than
+// pinnedTailBytes ensures late-file seeks on smaller files still cancel the
+// old epoch normally.
+func (f *remoteFile) sideReadTarget(first, lastBlock, playhead int64) bool {
+	if f.size <= pinnedHeadBytes+sideReadTailBytes {
+		return false
+	}
+	firstOff := first * f.e.block
+	lastOff := lastBlock * f.e.block
+	playheadOff := playhead * f.e.block
+	tailStart := f.size - sideReadTailBytes
+	if lastOff < pinnedHeadBytes {
+		return playheadOff >= pinnedHeadBytes
+	}
+	if firstOff >= tailStart {
+		return playheadOff < tailStart
+	}
+	return false
 }
 
 func (f *remoteFile) memPutLocked(idx int64, data []byte) {
@@ -3780,6 +3803,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	var liveRun, meterEpoch context.Context
 	var firstFlight *blockFlight
 	var refillAfterFirst bool
+	var sideRead bool
 	if mode == fetchMetadata {
 		liveRun = ctx
 	}
@@ -3822,10 +3846,17 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			f.bmu.Unlock()
 		}
 		// A disjoint head/tail probe can arrive between the player's seek
-		// ranges. Keep its producer independent of the playhead epoch.
-		sideRead := retain && direct.Span != nil && direct.Length <= 2<<20 &&
-			s.last >= 0 && f.pinnedBlock(first) &&
-			(first < s.last-2 || first > s.last+2)
+		// ranges or during loopback container inspection. Keep its producer
+		// independent of the playhead epoch so sequential read-ahead survives
+		// and the playhead position is not clobbered.
+		if s.last >= 0 && (first < s.last-2 || first > s.last+2) {
+			if direct.Span != nil {
+				sideRead = direct.Length > 0 && direct.Length <= 2<<20 &&
+					f.pinnedBlock(first) && f.pinnedBlock(lastBlock)
+			} else {
+				sideRead = end-off <= 2<<20 && f.sideReadTarget(first, lastBlock, s.last)
+			}
+		}
 		backward := s.last >= 0 && first < s.last
 		// The first live read also needs the handover from preparation.
 		seek := !sideRead && (s.last < 0 || !sequential)
@@ -3846,6 +3877,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		}
 		if sequential {
 			runLen = min(maxRun, 4)
+		}
+		if sideRead {
+			runLen = min(maxRun, max(1, lastBlock-first+1))
 		}
 		if !sideRead {
 			s.last = lastBlock
@@ -3944,7 +3978,11 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 				delete(parallel.flights, idx)
 			}
 		}
-		data, err := f.block(ctx, idx, mode, min(maxRun, max(runLen, lastBlock-idx+1)), liveRun, initial)
+		blockRun := min(maxRun, max(runLen, lastBlock-idx+1))
+		if sideRead {
+			blockRun = min(maxRun, lastBlock-idx+1)
+		}
+		data, err := f.block(ctx, idx, mode, blockRun, liveRun, initial)
 		if err != nil {
 			return n, err
 		}
@@ -3970,7 +4008,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	// Cached deliveries must keep a degraded route exploring too: a fully
 	// buffered reader may otherwise never complete another network fetch.
 	if n > 0 && live && !core.IsSpeculative(ctx) && !isAnalysisRead(ctx) {
-		if parallel != nil && foreground && lastBlock+1 == parallel.end {
+		if parallel != nil && foreground && !sideRead && lastBlock+1 == parallel.end {
 			s.readAhead(ctx, meterEpoch, lastBlock)
 		}
 		f.kickDiscovery()

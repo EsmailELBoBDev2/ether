@@ -18,7 +18,9 @@ function safeWebUrl(raw: unknown): string {
   if (typeof raw !== "string") return "";
   try {
     const url = new URL(raw);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : "";
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password)
+      return "";
+    return url.toString();
   } catch {
     return "";
   }
@@ -62,7 +64,7 @@ function stateLabel(state: string): string {
  * whose SyncPlay rooms Silo Watch Party shares. Hidden when Jellyfin is off.
  */
 export function WatchTogether({ token }: { token: string }) {
-  const { data: info, error } = useAsync((signal) => load(token, signal), [token]);
+  const { data: info, error } = useAsync((signal) => load(token, signal), [], token);
   if (error || !info) return null;
   return (
     <SettingsSection title={t("Watch together")}>

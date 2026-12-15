@@ -42,10 +42,24 @@ describe("Watch together on /ether/me", () => {
     expect(await screen.findByText("No rooms are open right now.")).toBeInTheDocument();
   });
 
+  it("clears the room list when the signed-in viewer changes", async () => {
+    const first = stub({
+      available: true,
+      webUrl: "https://ether.example/jellyfin/web/",
+      rooms: [{ name: "Movie night", state: "playing", members: 3 }],
+    });
+    const { rerender } = render(<WatchTogether token="first-viewer" />);
+    expect(await screen.findByText("Movie night")).toBeInTheDocument();
+    first.mockImplementation(() => new Promise<Response>(() => {}));
+    rerender(<WatchTogether token="second-viewer" />);
+    expect(screen.queryByText("Movie night")).not.toBeInTheDocument();
+  });
+
   it("stays hidden without Jellyfin, with an unsafe link, or on an error", async () => {
     for (const [body, status] of [
       [{ available: false, rooms: [] }, 200],
       [{ available: true, webUrl: "javascript:alert(1)", rooms: [] }, 200],
+      [{ available: true, webUrl: "https://viewer:secret@ether.example/web/", rooms: [] }, 200],
       [{ error: { code: "unauthorized" } }, 401],
     ] as const) {
       const fetchMock = stub(body, status);

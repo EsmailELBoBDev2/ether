@@ -42,7 +42,7 @@ func (s *Server) transformPhotoWith(r *http.Request, data []byte, contentType, f
 	poster, _ := r.Context().Value(posterPhotoKey{}).(posterPhotoMode)
 	pr := FromContext(r.Context())
 	normalize := r.Context().Value(musicCoverPhotoKey{}) == true &&
-		(r.URL.Path == "/photo/:/transcode" || plexAndroidClient(pr) || plexIOSClient(pr))
+		(r.URL.Path == "/photo/:/transcode" || !plexWebClient(pr))
 	if widthLedPosterPhoto(r, q, poster, contentType, width) {
 		// A catalogue poster with no explicit fit mode uses the historical
 		// width-led resize. Keep nearby CDN widths to avoid re-encoding.

@@ -138,6 +138,31 @@ func TestWideRowPreservesPortraitOnWebBundleClients(t *testing.T) {
 			wantWide: false,
 		},
 		{
+			name:     "Plex for Android (TV)",
+			headers:  []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android"},
+			wantWide: false,
+		},
+		{
+			name:     "Plex for Amazon FireTV",
+			headers:  []string{"X-Plex-Product", "Plex for Amazon FireTV", "X-Plex-Platform", "Android"},
+			wantWide: false,
+		},
+		{
+			name:     "Plex for Android (Mobile)",
+			headers:  []string{"X-Plex-Product", "Plex for Android (Mobile)", "X-Plex-Platform", "Android"},
+			wantWide: false,
+		},
+		{
+			name:     "Plex for iOS",
+			headers:  []string{"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS"},
+			wantWide: false,
+		},
+		{
+			name:     "Plex for Roku",
+			headers:  []string{"X-Plex-Product", "Plex for Roku", "X-Plex-Platform", "Roku"},
+			wantWide: false,
+		},
+		{
 			name:     "Plex for Apple TV",
 			headers:  []string{"X-Plex-Product", "Plex for Apple TV", "X-Plex-Platform", "tvOS"},
 			wantWide: true,
@@ -208,6 +233,16 @@ func TestWideCollectionRowPreservesPortraitOnWebClients(t *testing.T) {
 	web := stableHomeHubs(&Request{Product: "Plex Web", Platform: "Chrome"}, []model.Hub{base})
 	if len(web) != 1 || len(web[0].Directory) != 1 || web[0].Directory[0].Thumb != "/collection/poster" {
 		t.Fatalf("Plex Web wide collection thumb = %+v, want portrait /collection/poster", web)
+	}
+
+	for _, client := range []*Request{
+		{Product: "Plex for Android (TV)", Platform: "Android"},
+		{Product: "Plex for iOS", Platform: "iOS"},
+	} {
+		got := stableHomeHubs(client, []model.Hub{base})
+		if len(got) != 1 || len(got[0].Directory) != 1 || got[0].Directory[0].Thumb != "/collection/poster" {
+			t.Fatalf("%s wide collection thumb = %+v, want portrait /collection/poster", client.Product, got)
+		}
 	}
 
 	atv := stableHomeHubs(&Request{Product: "Plex for Apple TV", Platform: "tvOS"}, []model.Hub{base})

@@ -100,6 +100,8 @@ type Service struct {
 	scopeMembers        func(context.Context, core.LibraryID, []core.RatingKey) (map[core.RatingKey]bool, error)
 	pluginMemberAccess  func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	librarySections     func(context.Context) map[int]core.MediaType
+	homeNetworkNames    func() []string
+	homeNetworkFilters  func(context.Context, *core.User) ([]core.Filter, error)
 	cardFilter          func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error)
 	kinds               *KindRegistry
 	rowPlugins          func(context.Context) (map[string]EtherRowPlugin, error)
@@ -1298,6 +1300,13 @@ func (s *Service) listCollection(ctx context.Context, user *core.User, t core.Me
 
 // Get returns one collection by key.
 func (s *Service) Get(ctx context.Context, user *core.User, key core.RatingKey) (*core.Collection, error) {
+	if key.IsHomeNetwork() {
+		cards, err := s.CollectionCardHeaders(ctx, user, []core.RatingKey{key})
+		if card := cards[key]; card != nil || err != nil {
+			return card, err
+		}
+		return nil, core.ErrNotFound
+	}
 	base, section := s.collectionSection(ctx, key)
 	if key.IsEphemeral() {
 		return s.getEphemeral(ctx, user, key)
@@ -1331,6 +1340,19 @@ func (s *Service) Items(ctx context.Context, user *core.User, key core.RatingKey
 	}
 	if offset < 0 {
 		offset = 0
+	}
+	if key.IsHomeNetwork() {
+		_, window, err := s.networkWindow(ctx, user, key)
+		if err != nil {
+			return core.Page{}, err
+		}
+		start := min(offset, len(window))
+		keys := make([]core.RatingKey, 0, min(limit, len(window)-start))
+		for _, t := range window[start:pageEnd(start, limit, len(window))] {
+			keys = append(keys, t.Key)
+		}
+		items, err := s.memberTitles(ctx, keys, false)
+		return core.Page{Items: items, Total: len(window)}, err
 	}
 	if key.IsEphemeral() {
 		return s.ephemeralItems(ctx, user, key, offset, limit)

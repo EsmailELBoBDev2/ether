@@ -1234,6 +1234,12 @@ export const HOME_BROWSING: FieldGroup[] = localized(() => [
     title: t("Home"),
     fields: [
       {
+        key: "homeNetworkCollections",
+        label: t("Networks"),
+        kind: "list",
+        help: t("Enter network names in the order they should appear."),
+      },
+      {
         key: "sessionIntent",
         label: t("Adapt Home to tonight's browsing"),
         kind: "bool",

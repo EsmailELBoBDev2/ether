@@ -69,6 +69,20 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 		return out, nil
 	}
 	ctx = core.WithCatalogViewer(ctx, user)
+	if slices.ContainsFunc(keys, core.RatingKey.IsHomeNetwork) {
+		for _, n := range s.homeNetworks() {
+			if !slices.Contains(keys, n.card.Key) {
+				continue
+			}
+			card, err := s.networkCard(ctx, user, n)
+			if err != nil {
+				return nil, err
+			}
+			if card != nil {
+				out[card.Key] = card
+			}
+		}
+	}
 	ids := make([]int64, 0, len(keys))
 	for _, key := range keys {
 		base, section := s.collectionSection(ctx, key)
@@ -76,6 +90,9 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 			ids = append(ids, base.TMDB())
 			byBase[base] = append(byBase[base], key)
 		}
+	}
+	if len(ids) == 0 {
+		return out, nil
 	}
 	rows, err := s.rowsByIDs(ctx, ids)
 	if err != nil {
@@ -242,6 +259,9 @@ func (s *Service) CollectionReadPage(ctx context.Context, user *core.User, key c
 }
 
 func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key core.RatingKey, after int64, offset, limit int, extended bool, layout *core.Collection) ([]core.CollectionCardMember, string, error) {
+	if key.IsHomeNetwork() {
+		return s.networkCardPage(ctx, user, key, after, offset, limit, layout)
+	}
 	source, ok := s.cat.(cardMemberSource)
 	base, section := s.collectionSection(ctx, key)
 	if !ok || s.cardFilter == nil || user == nil || base.Kind() != core.KindSmart || (!extended && section != "") || key.IsEphemeral() {

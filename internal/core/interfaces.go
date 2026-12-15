@@ -514,6 +514,7 @@ type Collection struct {
 	PosterPath     string    `json:"posterPath,omitempty"`
 	BackdropPath   string    `json:"backdropPath,omitempty"`
 	ChildCount     int       `json:"childCount"`
+	LogoPath       string    `json:"logoPath,omitempty"`
 	Upcoming       bool      `json:"upcoming,omitempty"` // admits scoped future placeholders
 	// UpdatedAt changes when the collection's members or artwork change, so
 	// Plex clients refetch artwork (additive).

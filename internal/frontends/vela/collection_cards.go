@@ -6,6 +6,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func (i *instance) openCollectionCard(w http.ResponseWriter, r *http.Request) {
@@ -121,12 +122,25 @@ func (i *instance) openCollectionLayout(w http.ResponseWriter, r *http.Request) 
 			title := wire[index[t.Key]]
 			items = append(items, object{"id": title["id"], "kind": "title", "title": title, "receiptToken": ""})
 		}
+		if row.Hub.TitleMessage != nil {
+			row.Title = row.Hub.TitleMessage.Render(rowtext.Locale(requestDevice(r).Language), row.Title)
+		}
 		rows = append(rows, layoutRowWire(row, items))
 	}
 	id := ids.RatingKeyGUID(k)
+	collection := object{"id": id, "kind": "collection", "name": page.Collection.Title, "summary": page.Collection.Summary}
+	if k.IsHomeNetwork() {
+		ctx := frontend.WithCollectionCardArtwork(r.Context())
+		cols, err := i.collectionsWire(r.WithContext(ctx), viewer, token, []frontend.Collection{page.Collection})
+		if err != nil {
+			fail(w, err, r)
+			return
+		}
+		collection["artwork"] = cols[0]["artwork"]
+	}
 	varyLanguage(w)
 	cache(w, r, object{
-		"collection": object{"id": id, "kind": "collection", "name": page.Collection.Title, "summary": page.Collection.Summary},
+		"collection": collection,
 		"rows":       rows,
 		"seeAll":     object{"href": "/vela/v0/collections/" + url.PathEscape(id)},
 	})

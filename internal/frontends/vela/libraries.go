@@ -1207,6 +1207,9 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 	art := map[frontend.RatingKey][]object{}
 	if len(cols) > 0 && i.host.ImageGrants != nil {
 		kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop}
+		if slices.ContainsFunc(cols, func(c frontend.Collection) bool { return c.Key.IsHomeNetwork() }) {
+			kinds = append(kinds, frontend.ImageLogo)
+		}
 		if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
 			titles := make([]frontend.Title, 0, len(cols))
 			seen := make(map[frontend.RatingKey]bool, len(cols))
@@ -1253,7 +1256,7 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 					continue
 				}
 				for _, im := range imgs {
-					if (im.Kind != frontend.ImagePoster && im.Kind != frontend.ImageBackdrop) || im.Path == "" {
+					if !slices.Contains(kinds, im.Kind) || im.Path == "" {
 						continue
 					}
 					secret, err := i.host.ImageGrants.Issue(r.Context(), frontend.ImageGrantRequest{
@@ -1288,9 +1291,11 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 			"id":          colID,
 			"name":        col.Title,
 			"summary":     col.Summary,
-			"itemCount":   col.ChildCount,
 			"defaultSort": "server",
 			"artwork":     images,
+		}
+		if !col.Key.IsHomeNetwork() {
+			entry["itemCount"] = col.ChildCount
 		}
 		if col.SortTitle != "" {
 			entry["sortTitle"] = col.SortTitle

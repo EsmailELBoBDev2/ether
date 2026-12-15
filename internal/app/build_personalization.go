@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/favorites"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/llm"
 	"github.com/braedonsaunders/ether/internal/mdblist"
@@ -268,7 +269,29 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				}
 				return experience.CollectionCardFilter(u, exclusions(ctx, u, typ), typ)
 			})
-			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
+			networks := collections.WithHomeNetworkCollections(func() []string {
+				return a.cfg.Read().Personalize.EffectiveHomeNetworkCollections()
+			}, func(ctx context.Context, u *core.User) ([]core.Filter, error) {
+				base, fits, err := experience.CollectionCardFilter(u, exclusions(ctx, u, core.TypeShow), core.TypeShow)
+				if err != nil || !fits {
+					return nil, err
+				}
+				libraries, err := a.libraries.List(ctx)
+				if err != nil {
+					return nil, err
+				}
+				var filters []core.Filter
+				for _, lib := range libraries {
+					if lib.Hidden || lib.IsPluginBacked() || !frontend.SectionAllowed(u, int(lib.ID)) ||
+						lib.MediaType != "" && lib.MediaType != core.TypeShow ||
+						lib.Source == core.LibraryCollection && lib.CollectionID == 0 {
+						continue
+					}
+					filters = append(filters, libraryScopeFilter(lib, base))
+				}
+				return filters, nil
+			})
+			opts := append(a.collectionOptions(cfg), cardFilter, networks, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error
 			a.collections, err = collections.New(a.db, a.catalog, log.With("component", "collections"), opts...)
 			if err != nil {

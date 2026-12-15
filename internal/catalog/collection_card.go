@@ -144,3 +144,36 @@ func (c *Catalog) CollectionCardCount(ctx context.Context, f core.Filter, id int
 	err = c.db.QueryRowContext(ctx, query+") visible_members", args...).Scan(&count)
 	return count, err
 }
+
+// HomeNetworkFacet takes a bounded window straight from the studio index.
+// The first lookup only needs existence. Opening the network ranks the same
+// window by the catalogue's popularity and release signals.
+func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name string, limit int) ([]core.Title, error) {
+	const candidates = 2048
+	from, where, _, args, err := c.collectionCardQuery(ctx, filter, 0, "studio", strings.ToLower(name), nil, "", 0, candidates)
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT DISTINCT t.key,t.popularity,t.released_ts FROM " + from + " WHERE " + where
+	if limit > 1 {
+		query += " ORDER BY t.popularity DESC,t.released_ts DESC,t.key"
+	}
+	rows, err := c.db.QueryContext(ctx, query+" LIMIT ?", append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []core.Title
+	for rows.Next() {
+		var title core.Title
+		var released int64
+		if err := rows.Scan(&title.Key, &title.Popularity, &released); err != nil {
+			return nil, err
+		}
+		if released != 0 {
+			title.Released = time.Unix(released, 0)
+		}
+		out = append(out, title)
+	}
+	return out, rows.Err()
+}

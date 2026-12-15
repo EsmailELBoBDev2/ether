@@ -20,7 +20,7 @@ var (
 	trendingWeek = templateRow{kind: KindTrending, params: map[string]string{"window": "week"}, name: "Trending This Week"}
 
 	homeTemplate = []templateRow{
-		{kind: KindContinue}, {kind: KindUpNext}, {kind: KindTop10Today}, {kind: KindNewReleases}, trendingWeek,
+		{kind: KindContinue}, {kind: KindUpNext}, {kind: KindTop10Today}, {kind: KindNewReleases}, trendingWeek, {kind: SourceNetworks},
 		{kind: KindTop10}, {kind: KindBecause}, {kind: KindNewThisWeek},
 		{kind: KindNewSeasons}, {kind: KindWatchlist}, {kind: KindPopular}, {kind: KindPopularServer}, {kind: KindRecentlyAdded},
 		{kind: KindCrowd}, {kind: KindShowcase}, {kind: KindComfort}, {kind: KindShortOnTime}, {kind: KindLive},

@@ -24,6 +24,7 @@
 - Hardware tone-map calibration survives restarts, upgrades and container rebuilds, so HDR cold starts stay fast, and seeking keeps the calibrated picture size, thanks to @natedoggio for the report (#1538).
 - A version picked from the alternatives stays playable at the same resolution, and History records which version was picked.
 - A refused cache fill no longer blocks refreshing the stream link, so Play can still retry, thanks to @natedoggio (#1466).
+- A dead CDN link recovers to a fresh link or the same file at another provider; one refused link no longer pauses the whole debrid provider first.
 - An uploaded NZB found to be missing articles stays marked dead; a slower, earlier check can no longer mark it healthy again.
 - Background requests cancelled while waiting their turn give back their share of provider allowances, thanks to @natedoggio (#1465).
 - Cold starts overlap their slow steps: the Usenet download, the debrid cache check, server sign-in and the first reads now run side by side, so titles nobody has played start sooner.
@@ -56,6 +57,7 @@
 - Plex no longer shows every section when a membership lookup fails, and counts a collection once when there are two movie sections, thanks to @kesurof for the reports (#1543, #1546).
 - Plex mobile search shows a film once, while every Live TV airing of it stays listed.
 - Plex title details show estimated streams again before a title has been probed.
+- Show pages that have never been opened open faster in Plex: the header no longer waits for every season to load.
 - Home Screens: Continue Watching can be moved on every Plex app, Wide rows keep clean portrait posters on apps that ignore wide art, music covers are normalised for Fire TV, Apple TV, Roku and Plexamp, the row title editor has a {library} hint with an Insert button, and Split is in the row's ⋯ menu (thanks stormdean on Discord).
 
 ## Jellyfin and Emby

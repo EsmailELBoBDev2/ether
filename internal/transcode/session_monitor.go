@@ -770,6 +770,9 @@ func (s *Session) finish(r *run) {
 	if s.closed || r.stopped || s.cur != r {
 		return
 	}
+	if err != nil {
+		s.drainFailedCopyInputLocked(r)
+	}
 	if err != nil && outputWriteFailure(r.stderr.String()) {
 		s.failErr = errors.New("The server could not write the stream.")
 		s.inputFailed = true

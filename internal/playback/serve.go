@@ -764,7 +764,8 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}
 	var retired func()
 	tracker := core.ReadRetirementFrom(ctx)
-	input, _ := ctx.Value(encoderInputKey{}).(*encoderInputScope)
+	inputRequest, _ := ctx.Value(encoderInputKey{}).(encoderInputRequestScope)
+	input := inputRequest.scope
 	if tracker != nil || input != nil {
 		if err := ctx.Err(); err != nil {
 			return 0, err, nil
@@ -787,6 +788,12 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		if input != nil {
 			var ok bool
 			inputCtx, inputDone, ok = input.begin(g)
+			if ok && inputCtx != inputRequest.reads {
+				// A request admitted before a pause may reach the reader
+				// after resume. It must not join the replacement run.
+				inputDone()
+				ok = false
+			}
 			if !ok {
 				<-readProducers
 				if requestDone != nil {

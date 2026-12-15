@@ -266,6 +266,7 @@ type sessionEncoding struct {
 	pendingSegment int
 	pendingTrack   int
 	reaping        <-chan struct{} // previous encoder exit barrier; waited without mu
+	copyInputDrain <-chan struct{} // failed copy's scoped readers; waited before the next run
 	resumeAt       int             // segment to restart at after a throttle stop; -1 none
 	handoff        *run            // previous rendition, retained only until replacement publishes
 	handoffAt      time.Time

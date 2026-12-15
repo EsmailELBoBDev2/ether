@@ -20,6 +20,11 @@ var encoderInputSlots = make(chan struct{}, maxEncoderInputs)
 
 type encoderInputKey struct{}
 
+type encoderInputRequestScope struct {
+	scope *encoderInputScope
+	reads context.Context
+}
+
 type encoderInputScope struct {
 	lastWrite                atomic.Int64
 	pendingWrites            atomic.Int32
@@ -320,15 +325,17 @@ func (m *Manager) encoderInputRequest(r *http.Request, g *generation) (*http.Req
 	scope := m.encoderInputs[values[0]]
 	valid := scope != nil && !m.closed && m.tokens[g.sess.id+"/"+g.token] == g && scope.matches(g) && scope.sourceActive()
 	m.mu.Unlock()
-	if valid {
-		scope.mu.Lock()
-		valid = scope.claimed && !scope.sealed
-		scope.mu.Unlock()
-	}
 	if !valid {
 		return nil, errors.New("playback: unverified encoder input")
 	}
-	return r.WithContext(context.WithValue(r.Context(), encoderInputKey{}, scope)), nil
+	scope.mu.Lock()
+	valid = scope.claimed && !scope.sealed && scope.pauseDone == nil
+	reads := scope.readCtx
+	scope.mu.Unlock()
+	if !valid {
+		return nil, errors.New("playback: unverified encoder input")
+	}
+	return r.WithContext(context.WithValue(r.Context(), encoderInputKey{}, encoderInputRequestScope{scope, reads})), nil
 }
 
 var _ core.PlaybackEncoderInputs = (*Manager)(nil)

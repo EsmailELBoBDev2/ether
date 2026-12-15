@@ -115,7 +115,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -124,13 +125,22 @@ jobs:
           node-version: 24
       - name: TypeScript SDK
         working-directory: sdk/typescript
-        run: node --test src/sdk.test.ts src/settings-host.test.ts
+        shell: bash
+        run: bash ../../scripts/ci/checks.sh run node --test src/sdk.test.ts src/settings-host.test.ts
       - name: Python SDK
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         working-directory: sdk/python
-        run: python3 -m unittest discover -p 'test*.py' -v
+        shell: bash
+        run: bash ../../scripts/ci/checks.sh run python3 -m unittest discover -p 'test*.py' -v
       - name: Scorecard helpers
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         working-directory: cmd/scorecard
-        run: python3 -m unittest discover -p '*_test.py' -v
+        shell: bash
+        run: bash ../../scripts/ci/checks.sh run python3 -m unittest discover -p '*_test.py' -v
+      - name: Summarize test failures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/ci/checks.sh summary
 
   go:
     name: Go (${{ matrix.os }} / ${{ matrix.shard }})
@@ -311,7 +321,8 @@ jobs:
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
-        run: go build ./...
+        shell: bash
+        run: bash scripts/ci/checks.sh run go build ./...
       - name: Test yEnc portable SWAR fallback
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
@@ -361,12 +372,14 @@ jobs:
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:
           CGO_ENABLED: "0"
-        run: go vet ./...
+        shell: bash
+        run: bash scripts/ci/checks.sh run go vet ./...
       - name: Vet tray with CGO (macOS systray build)
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' }}
         env:
           CGO_ENABLED: "1"
-        run: go vet ./cmd/ether-tray/
+        shell: bash
+        run: bash scripts/ci/checks.sh run go vet ./cmd/ether-tray/
       - name: Test (Linux race shard)
         # Linux -race needs CGO, so these runs use the SWAR decoder.
         # Pure-Go SIMD race coverage runs separately on macOS above.
@@ -663,7 +676,8 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -690,7 +704,12 @@ jobs:
           ETHER_TEST_POSTGRES: postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable
           PACKAGE: ${{ matrix.package }}
           RUN: ${{ matrix.run }}
-        run: go test -count=1 -timeout 20m ${RUN:+-run "$RUN"} "./internal/$PACKAGE/..."
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test -count=1 -timeout 20m ${RUN:+-run "$RUN"} "./internal/$PACKAGE/..."
+      - name: Summarize test failures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/ci/checks.sh summary
 
   vulnerabilities:
     name: Go vulnerabilities
@@ -715,7 +734,8 @@ jobs:
     timeout-minutes: 75
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -731,7 +751,8 @@ jobs:
           ETHER_PERF_GATE: "1"
           ETHER_PERF_GATE_REPORT: ${{ runner.temp }}/perf-gate.md
           ETHER_PERF_GATE_KEEP: ${{ runner.temp }}/perf-gate-private
-        run: go test ./internal/app -run '^TestPerformanceGate$' -count=1 -timeout 60m -v
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test ./internal/app -run '^TestPerformanceGate$' -count=1 -timeout 60m -v
       - name: Publish the gate report
         if: always()
         shell: bash
@@ -750,6 +771,10 @@ jobs:
           path: ${{ runner.temp }}/perf-gate-artifacts/
           retention-days: 14
           if-no-files-found: error
+      - name: Summarize test failures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/ci/checks.sh summary
 
   web:
     name: Web UI
@@ -757,8 +782,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
+    outputs:
+      bundle-uploaded: ${{ steps.bundle.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -772,24 +800,38 @@ jobs:
             web/pnpm-lock.yaml
             web/pnpm-workspace.yaml
       - name: Install
+        id: install
         working-directory: web
         run: pnpm install --frozen-lockfile
       - name: Audit web and development dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: web
-        run: pnpm audit --audit-level=moderate
+        shell: bash
+        run: bash ../scripts/ci/checks.sh run pnpm audit --audit-level=moderate
       - name: Formatting
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: web
-        run: pnpm format:check
+        shell: bash
+        run: bash ../scripts/ci/checks.sh run pnpm format:check
       - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: web
-        run: pnpm typecheck
+        shell: bash
+        run: bash ../scripts/ci/checks.sh run pnpm typecheck
       - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: web
-        run: pnpm test
+        shell: bash
+        run: bash ../scripts/ci/checks.sh run pnpm test
       - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: build
         working-directory: web
-        run: pnpm build
+        shell: bash
+        run: bash ../scripts/ci/checks.sh run pnpm build
       - name: Verify build output and clean git status
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: verify-build
         run: |
           test -f internal/admin/dist/index.html || {
             echo "::error::pnpm build did not produce internal/admin/dist/index.html"; exit 1; }
@@ -797,48 +839,66 @@ jobs:
           test -z "$(git status --porcelain internal/admin/dist)" || {
             echo "::error::internal/admin/dist must remain gitignored (only .gitkeep is tracked)"; exit 1; }
       - name: Upload built console bundle
+        if: ${{ !cancelled() && steps.verify-build.outcome == 'success' }}
+        id: bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist
           path: internal/admin/dist/
           retention-days: 1
           if-no-files-found: error
+      - name: Summarize test failures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/ci/checks.sh summary
 
   packaging:
     name: Packaging checks
     needs: [changes, web]
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - id: setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           # This job runs a release tool; never restore a shared cache into it.
           cache: false
+      # Only the embed check needs the bundle from the web job.
       - name: Download built console bundle
+        if: needs.web.outputs.bundle-uploaded == 'true'
+        id: download-bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
           path: internal/admin/dist
       - name: Verify Go embeds built console assets and CSP hashes
+        if: steps.download-bundle.outcome == 'success'
         env:
           CGO_ENABLED: "0"
           ETHER_REQUIRE_BUILT_UI: "1"
+        shell: bash
         run: |
-          go test -count=1 ./internal/admin -run '^(TestOwnerUIAndEmbeddedAssetsRemainAvailable|TestConsoleScriptPolicyMatchesServedIndex|TestSPAFallbackAndAssets|TestDashboardFramePolicy)$'
-          go build -trimpath -o "$RUNNER_TEMP/ether-ui-check" ./cmd/ether
+          source scripts/ci/checks.sh
+          run_ci_check go test -count=1 ./internal/admin -run '^(TestOwnerUIAndEmbeddedAssetsRemainAvailable|TestConsoleScriptPolicyMatchesServedIndex|TestSPAFallbackAndAssets|TestDashboardFramePolicy)$'
+          run_ci_check go build -trimpath -o "$RUNNER_TEMP/ether-ui-check" ./cmd/ether
+          finish_ci_checks
       - name: Goreleaser config check
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"
           args: check
       - name: Validate ffmpeg lock JSON
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 -m json.tool packaging/ffmpeg.lock.json > /dev/null
       - name: Validate plists
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           python3 - <<'PY'
           import plistlib
@@ -847,12 +907,18 @@ jobs:
               print("ok", p)
           PY
       - name: Docker runtime stack guard
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: packaging/docker/check-runtime-stack.sh
       - name: Docker image builds (host ffmpeg staged)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           scripts/fetch-ffmpeg.sh linux-amd64
           docker build -t ether:ci .
           packaging/docker/check-runtime-stack.sh --image ether:ci
+      - name: Summarize test failures
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/ci/checks.sh summary
 
   # The one check to require in branch protection. Matrix job names change
   # whenever a shard is added; this name does not. Skipped jobs (a

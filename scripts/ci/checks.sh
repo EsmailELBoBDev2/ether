@@ -39,7 +39,7 @@ run_ci_check() {
                 /^FAIL[[:blank:]]/ || /^panic:/ ||
                 /^[[:blank:]]+(Test|Fuzz|Example)[^[:space:]]* \([0-9]/ ||
                 /^(FAIL|ERROR): / || /^not ok [0-9]+ - / ||
-                /^[[:blank:]]*FAIL [^[:blank:]]/) {
+                /^[[:blank:]]*(FAIL|✖) +[^[:blank:]]/) {
                 print "  " $0
             }
         }' "$output"

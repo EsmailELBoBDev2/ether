@@ -101,9 +101,10 @@ type ServiceDeps struct {
 	Grandchildren       func(context.Context, *core.User, core.RatingKey) ([]core.Title, error)
 	// SeasonEpisodes pages one catalogue season. ok is false when this viewer
 	// uses a custom episode group and the caller must use Grandchildren.
-	SeasonEpisodes func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
-	Browse         func(context.Context, core.BrowseQuery) (core.Page, error)
-	HasBrowsable   func(context.Context, core.Filter) (bool, error)
+	SeasonEpisodes   func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
+	Browse           func(context.Context, core.BrowseQuery) (core.Page, error)
+	BrowseTitleUnion func(context.Context, core.BrowseQuery, []core.Filter) (core.Page, error)
+	HasBrowsable     func(context.Context, core.Filter) (bool, error)
 	// PageExclusions are viewer-specific SQL exclusions for an indexed library
 	// page: hidden titles, blocked genres, blocked keywords, the policy
 	// content-rating cap, and parsed plex.tv share filters. Nil keeps the
@@ -690,6 +691,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			q.Desc = true
 		}
 		if q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0 {
+			if page, handled, err := s.rootTitlePage(ctx, v, q); handled || err != nil {
+				return page, err
+			}
 			return s.rootWindow(ctx, v, device, q)
 		}
 		all := make([]core.Title, 0)
@@ -724,6 +728,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				all = append(all, page.Items...)
 			}
 		}
+		all = uniqueBrowseTitles(all)
 		if err = s.sortTitles(ctx, all, q); err != nil {
 			return core.Page{}, err
 		}
@@ -2465,13 +2470,8 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	if byTime {
 		all = mergeBrowseTimePrefixes(prefixes, q, inner.Limit)
-	} else if q.IndexedOnly {
-		keys := make(map[core.RatingKey]bool, len(all))
-		all = slices.DeleteFunc(all, func(title core.Title) bool {
-			seen := keys[title.Key]
-			keys[title.Key] = true
-			return seen
-		})
+	} else {
+		all = uniqueBrowseTitles(all)
 	}
 	if !byTime {
 		if err := s.sortTitles(ctx, all, q); err != nil {
@@ -2480,6 +2480,15 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	}
 	start, end := paging.Bounds(min(len(all), inner.Limit), q.Offset, q.Limit)
 	return core.Page{Items: all[start:end], Total: total, TotalExact: q.IndexedOnly && exact}, nil
+}
+
+func uniqueBrowseTitles(items []core.Title) []core.Title {
+	seen := make(map[core.RatingKey]bool, len(items))
+	return slices.DeleteFunc(items, func(title core.Title) bool {
+		duplicate := seen[title.Key]
+		seen[title.Key] = true
+		return duplicate
+	})
 }
 
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {

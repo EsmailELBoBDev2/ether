@@ -1,7 +1,7 @@
 import { isRuleComplete, isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import { sourceName, sourceLabel } from "./CatalogueSources";
 import { Button, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, Folder, Layers, Link2, ListFilter, LibraryBig, Film, Tv } from "lucide-react";
+import { ArrowLeft, Layers, ListFilter, LibraryBig } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
@@ -19,11 +19,9 @@ import {
   type LibraryKind,
 } from "./api";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
-import { SourceIcon } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
 import {
-  BreakablePath,
   FolderSourceBrowserBody,
   FolderSourceBrowserFooter,
   useFolderSourceBrowser,
@@ -31,13 +29,8 @@ import {
 import { localFoldersApi, type LocalPreviewCounts } from "./localFoldersApi";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
-import { LibrarySourcePicker, LibrarySourceRow, pickerDescription } from "./LibrarySourceRow";
-
-const LEGACY_LOCAL_FOLDER_PLUGINS = new Set([
-  "community.local.folders",
-  "tv.ether.examples.local-folders",
-  "community.studio.localfiles",
-]);
+import { LibrarySourceRow } from "./LibrarySourceRow";
+import { LibrarySourceChoices } from "./LibrarySourceChoices";
 
 function inferFolderMediaType(
   folderPaths: string[],
@@ -115,10 +108,6 @@ export function NewLibraryDrawer({
       }
     },
   });
-  const query = search.trim().toLocaleLowerCase();
-  const sources = (registry.data?.sources ?? []).filter(
-    (s) => !(s.pluginId && LEGACY_LOCAL_FOLDER_PLUGINS.has(s.pluginId)),
-  );
   const registeredKinds = registry.data?.kinds;
   if (pluginChoice) {
     const save = async () => {
@@ -288,12 +277,6 @@ export function NewLibraryDrawer({
   };
   const card =
     "flex w-full items-center gap-3 rounded-xl border border-border p-4 text-left hover:bg-surface-hover";
-  const localFoldersTitle = t("Folder on this server");
-  const localFoldersDesc = "";
-  const showLocalFolders = `${localFoldersTitle} ${localFoldersDesc}`
-    .toLocaleLowerCase()
-    .includes(query);
-
   return (
     <Drawer
       open
@@ -370,148 +353,45 @@ export function NewLibraryDrawer({
           ))}
         </div>
       ) : (
-        <LibrarySourcePicker
+        <LibrarySourceChoices
           heading={t("Where do titles come from?")}
           search={search}
           onSearch={setSearch}
-        >
-          {registry.loading && !registry.data ? <LoadingRows rows={2} /> : null}
-          {registry.error ? (
-            <ErrorPanel error={registry.error} onRetry={() => void registry.reload()} />
-          ) : null}
-          {[
-            { label: t("Included with Ether"), groups: ["builtin", "collection"] },
-            { label: t("Lists and discovery"), groups: ["list"] },
-            { label: t("Integrations"), groups: ["arr"] },
-            { label: t("IPTV"), groups: ["iptv"] },
-            { label: t("Plugins"), groups: ["plugin", "stremio"] },
-          ].map(({ label, groups }) => {
-            if (!registry.data) return null;
-            const rows = sources.filter(
-              (source) =>
-                groups.includes(source.group) &&
-                !source.parameters &&
-                `${sourceName(source)} ${source.owner} ${pickerDescription(source)}`
-                  .toLocaleLowerCase()
-                  .includes(query),
-            );
-            const includeLocalRow = groups.includes("builtin") && showLocalFolders;
-            const includeAnime =
-              groups.includes("builtin") &&
-              sources.some((source) => source.id === "tmdb-tv" && source.enabled !== false) &&
-              t("Anime").toLocaleLowerCase().includes(query);
-            const connectHint = t("Connect in Integrations");
-            const missing = groups.includes("arr")
-              ? [
-                  { title: "Radarr", mediaType: "movie", icon: <Film size={18} /> },
-                  { title: "Sonarr", mediaType: "show", icon: <Tv size={18} /> },
-                ].filter(
-                  ({ title, mediaType }) =>
-                    `${title} ${connectHint}`.toLocaleLowerCase().includes(query) &&
-                    !sources.some(
-                      (source) => source.group === "arr" && source.mediaTypes.includes(mediaType),
-                    ),
-                )
-              : [];
-            if (!rows.length && !missing.length && !includeLocalRow && !includeAnime) return null;
-            return (
-              <section key={label} aria-label={label} className="space-y-2">
-                <h3 className="text-sm font-medium text-fg-muted">{label}</h3>
-                {includeAnime ? (
-                  <LibrarySourceRow
-                    icon={<Tv size={18} />}
-                    title={t("Anime")}
-                    description={t("Start with rules for anime movies or TV shows")}
-                    disabled={busy}
-                    onClick={() => setStep("anime")}
-                  />
-                ) : null}
-                {includeLocalRow ? (
-                  <LibrarySourceRow
-                    icon={<Folder size={18} />}
-                    title={localFoldersTitle}
-                    description={localFoldersDesc}
-                    disabled={busy}
-                    onClick={() => setBrowsing(true)}
-                  />
-                ) : null}
-                {groups.includes("builtin")
-                  ? folderPaths.map((path) => (
-                      <LibrarySourceRow
-                        key={path}
-                        icon={<Folder size={18} />}
-                        title={<BreakablePath path={path} />}
-                        description=""
-                        current
-                        onClick={() =>
-                          setFolderPaths((current) => current.filter((item) => item !== path))
-                        }
-                      />
-                    ))
-                  : null}
-                {rows.map((source) => {
-                  const row = {
-                    icon: <SourceIcon source={source} />,
-                    title: sourceName(source),
-                    description: pickerDescription(source),
-                  };
-                  return source.group === "builtin" && source.enabled === false ? (
-                    <LibrarySourceRow
-                      key={source.id}
-                      {...row}
-                      to={source.id === "tvdb" ? "/services/overview" : "/services/tmdb"}
-                      onClick={onClose}
-                    />
-                  ) : (
-                    <LibrarySourceRow
-                      key={source.id}
-                      {...row}
-                      disabled={
-                        busy ||
-                        (source.group !== "collection" &&
-                          (source.group !== "plugin" || !!source.descriptor) &&
-                          !picked.some((item) => item.id === source.id) &&
-                          !source.mediaTypes.some((kind) =>
-                            picked.every((item) => item.mediaTypes.includes(kind)),
-                          ) &&
-                          !(
-                            source.group !== "arr" &&
-                            !source.descriptor &&
-                            source.mediaTypes.some((kind) => kind === "movie" || kind === "show") &&
-                            picked.every(
-                              (item) =>
-                                item.group !== "arr" &&
-                                !item.descriptor &&
-                                item.mediaTypes.some((kind) => kind === "movie" || kind === "show"),
-                            )
-                          ))
-                      }
-                      current={picked.some((item) => item.id === source.id)}
-                      onClick={() => void pick(source)}
-                    />
-                  );
-                })}
-                {missing.map(({ title, icon }) => (
-                  <LibrarySourceRow
-                    key={title}
-                    icon={icon}
-                    title={title}
-                    description={connectHint}
-                    to="/services/overview"
-                    onClick={onClose}
-                  />
-                ))}
-              </section>
-            );
-          })}
-          <LibrarySourceRow
-            icon={<Link2 size={18} />}
-            title={t("Stremio add-on")}
-            description={t("Connect in Integrations")}
-            to="/services/overview"
-            onClick={onClose}
-          />
-        </LibrarySourcePicker>
+          sources={registry.data?.sources}
+          loading={registry.loading}
+          error={registry.error}
+          onRetry={() => void registry.reload()}
+          onClose={onClose}
+          onPick={(source) => void pick(source)}
+          picked={picked}
+          busy={busy}
+          isDisabled={(source) =>
+            source.group !== "collection" &&
+            (source.group !== "plugin" || !!source.descriptor) &&
+            !picked.some((item) => item.id === source.id) &&
+            !source.mediaTypes.some((kind) =>
+              picked.every((item) => item.mediaTypes.includes(kind)),
+            ) &&
+            !(
+              source.group !== "arr" &&
+              !source.descriptor &&
+              source.mediaTypes.some((kind) => kind === "movie" || kind === "show") &&
+              picked.every(
+                (item) =>
+                  item.group !== "arr" &&
+                  !item.descriptor &&
+                  item.mediaTypes.some((kind) => kind === "movie" || kind === "show"),
+              )
+            )
+          }
+          folderPaths={folderPaths}
+          onFolders={() => setBrowsing(true)}
+          onRemoveFolder={(path) =>
+            setFolderPaths((current) => current.filter((item) => item !== path))
+          }
+          onAnime={() => setStep("anime")}
+          showIntegrations
+        />
       )}
     </Drawer>
   );

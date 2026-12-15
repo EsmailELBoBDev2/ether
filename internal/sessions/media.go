@@ -128,7 +128,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		b.stampViewerTranscoding(viewer, &s.caps)
 	}
 	if s.restored {
-		if req.AudioStream != nil || req.SubtitleStream != nil {
+		if req.AudioStream != nil || req.SubtitleStream != nil || req.StreamMaxWidth > 0 || req.StreamMaxHeight > 0 {
 			return "", core.ErrNotAvailable
 		}
 		if req.Format != s.format || req.Position != s.streamPosition || req.SegmentDuration != s.segmentDuration {
@@ -273,7 +273,13 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		req.AdaptiveMaxBitrate = s.adaptiveMaxBitrate
 	}
 	qualityChanged := req.MaxHeight != nil && *req.MaxHeight >= 0 && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamDASH)
-	tracksChanged := req.AudioStream != nil || req.SubtitleStream != nil || qualityChanged
+	streamWidth, streamHeight := s.opts.MaxWidth, s.opts.MaxHeight
+	if s.opts.AllowStreamSizeLimit && req.Format == frontend.StreamHLS && !qualityChanged {
+		streamWidth = caps.TighterVideoSize(streamWidth, req.StreamMaxWidth)
+		streamHeight = caps.TighterVideoSize(streamHeight, req.StreamMaxHeight)
+	}
+	sizeChanged := streamWidth != s.opts.MaxWidth || streamHeight != s.opts.MaxHeight
+	tracksChanged := req.AudioStream != nil || req.SubtitleStream != nil || qualityChanged || sizeChanged
 	reencode := req.ReencodeVideo && (s.opts.DirectStream || s.decision.VideoCopy)
 	recovering := false
 	if !req.PrepareOnly && (req.StartupRetry || req.ReencodeVideo || (s.format != "" && req.Format != s.format)) {
@@ -356,6 +362,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	dec := s.decision
 	if tracksChanged || reencode || explicitAdaptiveCap || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
 		options := s.opts
+		if sizeChanged {
+			options.MaxWidth = caps.TighterVideoSize(options.MaxWidth, streamWidth)
+			options.MaxHeight = caps.TighterVideoSize(options.MaxHeight, streamHeight)
+		}
 		if reencode {
 			// No copy: the client refused the copied video. Later restarts
 			// (seeks) keep encoding.
@@ -1470,6 +1480,30 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		w.Header().Set("X-Ether-Playback-Error", "version_unavailable")
 		w.WriteHeader(http.StatusConflict)
 		return
+	}
+	// An opted-in client can add a tighter cap to its first playlist read.
+	// Replan only after the existing grant and playback policy checks.
+	if r.Method == http.MethodGet && s.opts.AllowStreamSizeLimit && s.format == frontend.StreamHLS &&
+		(len(tail) == 1 && tail[0] == "master.m3u8" || len(tail) == 2 && tail[0] == "base" && tail[1] == "index.m3u8") {
+		width, height := caps.VideoSizeLimits(r.URL.Query())
+		if caps.TighterVideoSize(s.opts.MaxWidth, width) != s.opts.MaxWidth ||
+			caps.TighterVideoSize(s.opts.MaxHeight, height) != s.opts.MaxHeight {
+			a := frontend.SessionAccess{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol}
+			_, err := b.StartStream(r.Context(), a, s.public.ID, frontend.StreamRequest{
+				Format: frontend.StreamHLS, Position: s.streamPosition, SegmentDuration: s.segmentDuration,
+				FullTimeline: true, AdaptiveHLS: s.adaptiveHLS, AdaptiveMaxBitrate: s.adaptiveMaxBitrate,
+				StreamMaxWidth: width, StreamMaxHeight: height,
+			})
+			if err != nil {
+				http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			b.mu.Lock()
+			if updated := b.sessions[s.public.ID]; updated != nil {
+				*s = *updated
+			}
+			b.mu.Unlock()
+		}
 	}
 	if r.Method == http.MethodGet && len(tail) == 1 {
 		switch tail[0] {

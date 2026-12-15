@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/transcode"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // Staged health (config.Usenet.StagedHealth, off by default): a pre-play
@@ -40,13 +42,23 @@ func (s *Service) stagedHealthOn() bool {
 	return s.stagedHealth
 }
 
-// stagedHealthFor reports whether a pre-play check of rel may be staged:
-// the owner turned it on, the release is Usenet and not pinned, and the
-// check is for a Play whose session can replace the release
-// (core.AllowStagedHealth).
+type androidOpeningHealthKey struct{}
+
+func withAndroidOpeningHealth(ctx context.Context, req core.ResolveRequest) context.Context {
+	if core.StagedHealthAllowed(ctx) && core.ExplicitPlay(ctx) && !req.PreferredOnly &&
+		core.IsAutoVersionSelector(req.Prefer) && transcode.AndroidMatroskaHLS(req.Client) {
+		return context.WithValue(ctx, androidOpeningHealthKey{}, true)
+	}
+	return ctx
+}
+
+// An Android Auto Play can open the file after the initial sample and keep
+// checking the same NZB during opening and playback. The playback gate still
+// waits for the full verdict when the actual delivery cannot swap sources.
 func (s *Service) stagedHealthFor(ctx context.Context, rel core.Release, pinned bool) bool {
 	return !pinned && !core.IsBackgroundCheck(ctx) && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) &&
-		core.StagedHealthAllowed(ctx) && s.stagedHealthOn()
+		core.StagedHealthAllowed(ctx) && (s.stagedHealthOn() ||
+		ctx.Value(androidOpeningHealthKey{}) != nil && vault.KeyOf(rel) == "" && !rel.OpensOnDemand())
 }
 
 // quickRecheckWindowFor is how long after a passed check a re-check of rel

@@ -437,8 +437,24 @@ func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, cands []candid
 
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
 	var backups candidateChecks
-	defer backups.close()
 	s.prepareUsenetBehindTorrent(ctx, cands, &backups)
+	defer func() {
+		backups.close()
+		if len(backups.all) == 0 {
+			return
+		}
+		own := backups.all[0]
+		for i := range cands {
+			if cands[i].prepared == own {
+				cands[i].prepared = nil
+			}
+			for j := range cands[i].fallbacks {
+				if cands[i].fallbacks[j].prepared == own {
+					cands[i].fallbacks[j].prepared = nil
+				}
+			}
+		}
+	}()
 	margin := s.resolverCfg().SourceScoreMargin
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin

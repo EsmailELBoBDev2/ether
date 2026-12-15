@@ -1,13 +1,22 @@
 package plex
 
-import "github.com/braedonsaunders/ether/internal/frontends/plex/model"
+import (
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+)
 
 func uniqueHubSearchMovies(hubs []model.Hub) {
-	seen := make(map[string]bool)
+	seen := make(map[string]*model.Metadata)
 	filter := func(hub *model.Hub) {
 		before := len(hub.Metadata)
 		hub.Metadata = uniqueSearchMovies(hub.Metadata, seen, func(row *model.Metadata) *model.Metadata { return row })
-		hub.Size -= before - len(hub.Metadata)
+		removed := before - len(hub.Metadata)
+		hub.Size -= removed
+		if removed > 0 && hub.TotalSize != nil {
+			hub.TotalSize = model.Ptr(*hub.TotalSize - removed)
+		}
 	}
 	// Keep a library movie in the Movies hub regardless of display order.
 	for i := range hubs {
@@ -25,34 +34,45 @@ func uniqueHubSearchMovies(hubs []model.Hub) {
 // Plex clients group server-picker entries by the GUID on the wire. Search
 // can rank different rating keys for the same movie, so compare identities
 // after rendering has applied the cached Plex GUIDs.
-func uniqueSearchMovies[T any](rows []T, seen map[string]bool, metadata func(*T) *model.Metadata) []T {
+func uniqueSearchMovies[T any](rows []T, seen map[string]*model.Metadata, metadata func(*T) *model.Metadata) []T {
 	n := 0
-	positions := make(map[string]int)
 	for i := range rows {
 		md := metadata(&rows[i])
-		if md != nil && md.Type == "movie" && md.GUID != "" {
-			if pos, exists := positions[md.GUID]; exists {
-				first := metadata(&rows[pos])
-				if len(first.Media) == 0 && len(md.Media) > 0 {
-					// Keep the original match position and score while using
-					// the complete metadata and key of the copy with media.
+		libraryMovie := md != nil && md.Type == "movie" && md.GUID != "" && strings.HasPrefix(md.Key, "/library/metadata/")
+		if libraryMovie {
+			if first := seen[md.GUID]; first != nil {
+				if preferSearchMovie(md, first) {
+					// Keep the original match position and score while
+					// using the preferred copy's metadata and key.
 					score := first.Score
 					*first = *md
 					first.Score = score
 				}
 				continue
 			}
-			if seen[md.GUID] {
-				continue
-			}
-			seen[md.GUID] = true
-			positions[md.GUID] = n
 		}
 		if n != i {
 			rows[n] = rows[i]
+		}
+		if libraryMovie {
+			seen[md.GUID] = metadata(&rows[n])
 		}
 		n++
 	}
 	clear(rows[n:])
 	return rows[:n]
+}
+
+func preferSearchMovie(candidate, current *model.Metadata) bool {
+	candidatePacked := isPackedSearchMovie(candidate.RatingKey)
+	currentPacked := isPackedSearchMovie(current.RatingKey)
+	if candidatePacked != currentPacked {
+		return candidatePacked
+	}
+	return len(current.Media) == 0 && len(candidate.Media) > 0
+}
+
+func isPackedSearchMovie(ratingKey string) bool {
+	key, err := core.ParseRatingKey(ratingKey)
+	return err == nil && key.Kind() == core.KindMovie && key.TMDB() > 0
 }

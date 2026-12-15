@@ -113,25 +113,30 @@ func TestPlexMobileSearchReturnsOneMoviePerGUID(t *testing.T) {
 	}
 }
 
-func TestHubSearchKeepsMovieWithMediaAndDirectoryRows(t *testing.T) {
+func TestHubSearchKeepsCanonicalMovieWithMediaAndDirectoryRows(t *testing.T) {
 	const guid = "plex://movie/fixture-ultron"
+	alias, _ := core.AllocatedKey(core.KindMovie, 1)
+	canonical := core.MovieKey(99861).String()
+	other := core.MovieKey(100).String()
 	hubs := []model.Hub{
-		{HubIdentifier: "collection", Size: 2, Directory: []model.Directory{{Title: "Avengers Collection"}},
-			Metadata: []model.Metadata{{Type: "movie", GUID: guid, RatingKey: "3"}}},
+		{HubIdentifier: "collection", Size: 2, TotalSize: model.Ptr(2), Directory: []model.Directory{{Title: "Avengers Collection"}},
+			Metadata: []model.Metadata{
+				{Type: "movie", GUID: guid, RatingKey: canonical, Key: "/library/metadata/" + canonical, Media: []model.Media{{ID: 2}}},
+			}},
 		{HubIdentifier: "actor", Size: 1, Directory: []model.Directory{{Title: "Actor match"}}},
 		{HubIdentifier: "movie", Size: 3, Metadata: []model.Metadata{
-			{Type: "movie", GUID: guid, RatingKey: "1", Score: "1.00000"},
-			{Type: "movie", GUID: "plex://movie/another", RatingKey: "4", Score: "0.80000"},
-			{Type: "movie", GUID: guid, RatingKey: "2", Score: "0.60000", Media: []model.Media{{}}},
+			{Type: "movie", GUID: guid, RatingKey: alias.String(), Key: "/library/metadata/" + alias.String(), Score: "1.00000", Media: []model.Media{{ID: 1}}},
+			{Type: "movie", GUID: "plex://movie/another", RatingKey: other, Key: "/library/metadata/" + other, Score: "0.80000"},
+			{Type: "movie", GUID: guid, RatingKey: canonical, Key: "/library/metadata/" + canonical, Score: "0.60000"},
 		}},
 	}
 	uniqueHubSearchMovies(hubs)
-	if hubs[0].Size != 1 || len(hubs[0].Metadata) != 0 || len(hubs[0].Directory) != 1 || hubs[1].Size != 1 || len(hubs[1].Directory) != 1 {
+	if hubs[0].Size != 1 || *hubs[0].TotalSize != 1 || len(hubs[0].Metadata) != 0 || len(hubs[0].Directory) != 1 || hubs[1].Size != 1 || len(hubs[1].Directory) != 1 {
 		t.Fatalf("collection or actor directory changed: %+v", hubs[:2])
 	}
 	movies := hubs[2].Metadata
-	if hubs[2].Size != 2 || len(movies) != 2 || movies[0].RatingKey != "2" || len(movies[0].Media) != 1 || movies[1].RatingKey != "4" {
-		t.Fatalf("wanted the copy with media at the original position, got %+v", movies)
+	if hubs[2].Size != 2 || len(movies) != 2 || movies[0].Key != "/library/metadata/"+canonical || len(movies[0].Media) != 1 || movies[0].Media[0].ID != 2 || movies[1].RatingKey != other {
+		t.Fatalf("wanted the canonical copy with media at the original position, got %+v", movies)
 	}
 	if movies[0].Score != "1.00000" {
 		t.Fatalf("original rank score changed: %s", movies[0].Score)

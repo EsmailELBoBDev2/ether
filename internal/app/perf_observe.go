@@ -240,6 +240,8 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		reason := outcome.reason
 		if status == http.StatusServiceUnavailable && reason == "" {
 			switch {
+			case phase == "admission_timeout":
+				reason = "catalogue_busy"
 			case recorder.Header().Get("X-Ether-Media-Error") == "version_preparing":
 				reason = "version_preparing"
 			case errors.Is(ctx.Err(), context.Canceled):

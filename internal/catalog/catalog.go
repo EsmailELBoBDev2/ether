@@ -377,6 +377,7 @@ type Catalog struct {
 	exportCache    map[exportCacheKey]cachedStoredTitle
 	countCache     map[string]cachedCount
 	countReads     flight.Group[browseCountRead, int]
+	bulkCountReads flight.Group[browseCountRead, int]
 	facetReads     flight.Group[browseCountRead, []core.FacetValue]
 	browseCache    *lru.Cache[string, cachedBrowse]
 	airedCache     *lru.Cache[airedCacheKey, airedShowSnapshot]
@@ -522,13 +523,22 @@ func WithCatalogueReader(db *sql.DB) Option {
 }
 
 func (c *Catalog) metadataReader(ctx context.Context) *sql.DB {
-	if c.catalogueReadDB != nil && store.CatalogueRead(ctx) {
-		return c.catalogueReadDB
+	if reader := c.sqliteCatalogueReader(ctx); reader != c.db {
+		return reader
 	}
 	if _, bounded := ctx.Deadline(); c.metadataReadDB != nil && bounded && noReadWait(ctx) {
 		return c.metadataReadDB
 	}
 	return store.CatalogueReader(ctx, c.db)
+}
+
+// sqliteCatalogueReader keeps reads that normally use the primary pool in
+// the same SQLite pool as title hydration during interactive requests.
+func (c *Catalog) sqliteCatalogueReader(ctx context.Context) *sql.DB {
+	if c.catalogueReadDB != nil && store.CatalogueRead(ctx) {
+		return c.catalogueReadDB
+	}
+	return c.db
 }
 
 // LibraryPolicies holds the canonical Movies (id=1) and TV Shows (id=2)

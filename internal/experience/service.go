@@ -194,7 +194,8 @@ type ServiceDeps struct {
 	FavoriteEpisodes FavoriteEpisodeDeps
 	AddedTimes       func(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
 	// RecentAir is the indexed date-added window. Nil keeps the catalogue scan.
-	RecentAir func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
+	RecentAir                func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
+	LatestAiredEpisodeWindow func(context.Context, int, int) (core.Page, error)
 	// CountUnplayedAired counts aired episodes with no play. Nil keeps the episode list.
 	CountUnplayedAired func(context.Context, int64, []core.RatingKey, string) (map[core.RatingKey]int, error)
 	SimilarSource      func(context.Context, core.RatingKey, int) ([]core.Title, error)
@@ -866,13 +867,25 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				return e
 			}
 		}
+		var resumed map[core.RatingKey]core.WatchStatus
+		if q.Resumable {
+			var e error
+			resumed, e = s.browseWatchStates(ctx, v, chunk)
+			if e != nil {
+				return e
+			}
+		}
 		// Compact the owned batch in place. Writes only target earlier slots,
 		// and no title pointers escape the batch.
 		eligible := chunk[:0]
 		for _, title := range chunk {
-			if q.Watched == nil || watched[title.Key] == *q.Watched {
-				eligible = append(eligible, title)
+			if q.Watched != nil && watched[title.Key] != *q.Watched {
+				continue
 			}
+			if q.Resumable && resumed[title.Key].ViewOffset <= 0 {
+				continue
+			}
+			eligible = append(eligible, title)
 		}
 		var favorites map[core.RatingKey]bool
 		if q.Favorite != nil && s.d.IsFavoriteMany != nil && len(eligible) > 0 {
@@ -982,18 +995,16 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, err
 		}
 		var candidatesPage []core.Title
-		pageSectionAllowed := s.sectionOrFilterAllowedBatch(ctx, v, page.Items, s.d.Visibility.SectionFor)
-		accept := func(title core.Title, vis Visibility, sectionAllowed map[core.RatingKey]bool) error {
-			if !sectionAllowed[title.Key] || !withoutSectionCheck(vis).Visible(ctx, v, &title) {
-				return nil
-			}
+		vis := withoutSectionCheck(s.d.Visibility)
+		visibleParents := s.visibleBrowseTitles(ctx, v, vis, page.Items)
+		accept := func(title core.Title) error {
 			if !expand {
 				candidatesPage = append(candidatesPage, title)
 				return nil
 			}
 			staticQuery := q
 			staticQuery.Filter.Type = ""
-			staticQuery.Watched, staticQuery.Favorite = nil, nil
+			staticQuery.Watched, staticQuery.Favorite, staticQuery.Resumable = nil, nil, false
 			ok, e := s.matchesUserQuery(ctx, v, title, staticQuery)
 			if e != nil {
 				return e
@@ -1006,11 +1017,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			}
 			return nil
 		}
-		for i := range page.Items {
-			parent := &page.Items[i]
-			if !s.visible(ctx, v, parent) {
-				continue
-			}
+		for _, parent := range visibleParents {
 			var children []core.Title
 			if expand && parent.Type == core.TypeShow && wantShowEpisodes {
 				var e error
@@ -1028,12 +1035,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			}
 			// Copy only accepted values into the bounded batch; do not duplicate
 			// or retain the catalogue's full per-show children slice.
-			if e := accept(*parent, s.d.Visibility, pageSectionAllowed); e != nil {
+			if e := accept(parent); e != nil {
 				return core.Page{}, e
 			}
 			for start := 0; start < len(children); start += 400 {
 				chunk := children[start:min(start+400, len(children))]
-				vis := s.d.Visibility
+				childVis := vis
 				if s.d.ParentTitles != nil {
 					keys := make([]core.RatingKey, 0, len(chunk))
 					seen := make(map[core.RatingKey]bool)
@@ -1047,7 +1054,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 					if e != nil {
 						return core.Page{}, e
 					}
-					vis.GetTitle = func(_ context.Context, key core.RatingKey) (*core.Title, error) {
+					childVis.GetTitle = func(_ context.Context, key core.RatingKey) (*core.Title, error) {
 						title, ok := parents[key]
 						if !ok || title.Key != key {
 							return nil, core.ErrNotFound
@@ -1055,9 +1062,8 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 						return &title, nil
 					}
 				}
-				chunkSectionAllowed := s.sectionOrFilterAllowedBatch(ctx, v, chunk, vis.SectionFor)
-				for j := range chunk {
-					if e := accept(chunk[j], vis, chunkSectionAllowed); e != nil {
+				for _, title := range s.visibleBrowseTitles(ctx, v, childVis, chunk) {
+					if e := accept(title); e != nil {
 						return core.Page{}, e
 					}
 				}
@@ -1073,7 +1079,14 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				}
 			}
 			query := q
-			query.Watched = nil
+			query.Watched, query.Resumable = nil, false
+			var resumed map[core.RatingKey]core.WatchStatus
+			if q.Resumable {
+				resumed, err = s.browseWatchStates(ctx, v, chunk)
+				if err != nil {
+					return core.Page{}, err
+				}
+			}
 			var favorites map[core.RatingKey]bool
 			if q.Favorite != nil && s.d.IsFavoriteMany != nil {
 				keys := make([]core.RatingKey, len(chunk))
@@ -1088,6 +1101,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			}
 			for _, title := range chunk {
 				if q.Watched != nil && watched[title.Key] != *q.Watched {
+					continue
+				}
+				if q.Resumable && resumed[title.Key].ViewOffset <= 0 {
 					continue
 				}
 				if q.Favorite != nil && s.d.IsFavoriteMany != nil && favorites[title.Key] != *q.Favorite {

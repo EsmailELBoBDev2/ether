@@ -1182,6 +1182,9 @@ func (i *instance) pageWithVersion(w http.ResponseWriter, r *http.Request, v *fr
 }
 
 func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool) {
+	if !beginItemPage(w, r) {
+		return
+	}
 	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, nil)
 	total := max(page.Total+len(items)-len(page.Items), len(items))
 	if count != nil && !*count {
@@ -1216,12 +1219,12 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	items := make([]any, 0, len(titles))
 	r = i.withLibraryCardArtwork(r, v, "")
-	perftrace.CataloguePhase(r.Context(), "parent_artwork")
-	i.prefetchParentArtwork(r, titles)
 	perftrace.CataloguePhase(r.Context(), "page_facts")
 	ratingFacts := i.pageRatingFacts(r, v, titles)
 	paths := i.virtualPaths(r, v, keys)
 	r = i.pageEditions(r, v, keys)
+	r = i.withListedVersionPage(r, titles)
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), titles, time.Now()))
 	r = i.noteLocalUnplayedCounts(r, v, titles)
 	i.fillSeriesTitles(r, v, titles)
 	if i.protocol == "jellyfin" {
@@ -1229,6 +1232,12 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
+	// The default batch signs the page and parents together. Keep parent
+	// grants separate for filtered or ranked pages.
+	if listImageKinds(r) != nil || len(rankedRowRanks(r)) > 0 {
+		perftrace.CataloguePhase(r.Context(), "parent_artwork")
+		i.prefetchParentArtwork(r, titles)
+	}
 	var rankedEditions map[frontend.RatingKey][]jellyfinEdition
 	if len(rankedRowRanks(r)) > 0 {
 		rankedEditions = make(map[frontend.RatingKey][]jellyfinEdition, len(titles))
@@ -1325,6 +1334,11 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	if i.protocol == "jellyfin" {
+		// Keep provider and availability work off the season read and its
+		// decoration. The experience still schedules cold detail refresh.
+		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+	}
 	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -1339,6 +1353,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 			q.Level = detail.Title.PrimaryChildLevel
 		}
 	}
+	perftrace.CataloguePhase(r.Context(), "season_children")
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), key), v, device(r), key, q)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
@@ -1427,6 +1442,7 @@ func (i *instance) titleSearchHints(r *http.Request, titles []frontend.Title) []
 }
 
 func (i *instance) items(w http.ResponseWriter, r *http.Request) {
+	r = withBrowseMemo(r)
 	if terms := route.Query(r.URL.Query(), "searchTerm"); len(terms) == 1 && strings.TrimSpace(terms[0]) != "" {
 		// Send available image metadata without waiting for background hashing.
 		r = r.WithContext(frontend.WithoutSynchronousArtworkMetadata(r.Context()))

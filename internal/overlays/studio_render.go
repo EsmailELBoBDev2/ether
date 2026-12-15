@@ -30,24 +30,37 @@ type PosterElements struct {
 }
 
 func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
-	if hasLogo && cfg.ArtworkMode == ArtworkModeTextless {
+	visible := func(id string) bool {
+		return cfg.Canvas == nil || !cfg.Canvas.isHidden(id)
+	}
+	if hasLogo && visible("logo") && cfg.ArtworkMode == ArtworkModeTextless {
 		return true
 	}
-	if cfg.Vignette == VignetteDark || cfg.Vignette == VignetteTinted {
+	if visible("vignette") && (cfg.Vignette == VignetteDark || cfg.Vignette == VignetteTinted) {
 		return true
 	}
-	if cfg.Status && cfg.RibbonShape != RibbonShapeOff && (len(e.StatusLabels) > 0 || len(e.PluginLabels) > 0) {
-		return true
-	}
-	if cfg.Quality && cfg.QualityStyle != QualityStyleOff {
-		if len(e.QualityTokens) > 0 || (cfg.ShowAgeRating() && (cfg.QualityStyle == QualityStyleAgeOnly || cfg.QualityStyle == QualityStyleQualityAge) && e.ContentRating != "") {
+	if visible("ribbon") && cfg.Status && cfg.RibbonShape != RibbonShapeOff {
+		if len(e.StatusLabels) > 0 ||
+			((cfg.RibbonTrigger == "" || cfg.RibbonTrigger == RibbonTriggerAutomatic) && len(e.PluginLabels) > 0) ||
+			(cfg.RibbonTrigger == RibbonTriggerCustom && sanitizeLabel(cfg.RibbonText) != "") {
 			return true
 		}
 	}
-	if cfg.Ratings && cfg.RatingLayout != RatingLayoutOff && (len(e.RatingLabels) > 0 || e.NumericScore > 0) {
+	if visible("marks") && cfg.Quality && cfg.QualityStyle != QualityStyleOff {
+		if len(e.QualityTokens) > 0 || (cfg.ShowAgeRating() && (cfg.QualityStyle == QualityStyleAgeOnly || cfg.QualityStyle == QualityStyleQualityAge) && strings.TrimSpace(e.ContentRating) != "") {
+			return true
+		}
+	}
+	if cfg.ShowAgeRating() && cfg.Canvas != nil && cfg.Canvas.hasVisibleAgeObject() && strings.TrimSpace(e.ContentRating) != "" {
 		return true
 	}
-	if cfg.Details && cfg.RatingLayout != RatingLayoutOff && (len(e.DetailParts) > 0 || e.ContentRating != "") {
+	if visible("ratings") && cfg.Ratings && cfg.RatingLayout != RatingLayoutOff && (len(e.RatingLabels) > 0 || e.NumericScore > 0) {
+		return true
+	}
+	if visible("ratings") && cfg.Details && cfg.RatingLayout != RatingLayoutOff && (len(e.DetailParts) > 0 || strings.TrimSpace(e.ContentRating) != "") {
+		return true
+	}
+	if cfg.Canvas != nil && cfg.Canvas.hasVisibleCustomElements() {
 		return true
 	}
 	return false
@@ -178,6 +191,7 @@ type topZonePlan struct {
 	ribbonShape    string
 	ribbonRect     image.Rectangle
 	ribbonFontSize float64
+	ribbonSample   bool
 
 	qualityStyle  string
 	qualityTokens []string
@@ -187,10 +201,34 @@ type topZonePlan struct {
 	qualityText   string
 	qualityChips  []string
 	qualityPadX   int
+	qualitySplitX int
+	qualitySample bool
 	showsAge      bool
 }
 
+func sampleRibbonText(cfg Settings) string {
+	if custom := sanitizeLabel(cfg.RibbonText); custom != "" {
+		return custom
+	}
+	switch cfg.RibbonTrigger {
+	case RibbonTriggerLeaving:
+		return "LEAVING SOON"
+	case RibbonTriggerTopRated:
+		return "TOP RATED"
+	case RibbonTriggerQuality:
+		return "4K UHD"
+	case RibbonTriggerCollection, RibbonTriggerCustom:
+		return "FEATURED"
+	default:
+		return "NEW RELEASE"
+	}
+}
+
 func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, scale float64) (topZonePlan, error) {
+	return s.planTopZoneWithPreview(w, h, elements, cfg, scale, false, false)
+}
+
+func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg Settings, scale float64, isPreview, standaloneAgeActive bool) (topZonePlan, error) {
 	var plan topZonePlan
 	sc := func(v float64) int { return max(1, int(math.Round(v*scale))) }
 	margin := max(10, sc(18))
@@ -205,13 +243,29 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 		ribbonText := ""
 		if len(elements.StatusLabels) > 0 {
 			ribbonText = sanitizeLabel(elements.StatusLabels[0])
-		} else if len(elements.PluginLabels) > 0 {
+		} else if cfg.RibbonTrigger == RibbonTriggerCustom && sanitizeLabel(cfg.RibbonText) != "" {
+			ribbonText = sanitizeLabel(cfg.RibbonText)
+		} else if (cfg.RibbonTrigger == "" || cfg.RibbonTrigger == RibbonTriggerAutomatic) && len(elements.PluginLabels) > 0 {
 			ribbonText = sanitizeLabel(elements.PluginLabels[0])
+		}
+		if ribbonText == "" && isPreview {
+			ribbonText = sampleRibbonText(cfg)
+			plan.ribbonSample = true
 		}
 		if ribbonText != "" {
 			plan.ribbonText = ribbonText
 			plan.ribbonShape = ribbonShape
 			switch ribbonShape {
+			case RibbonShapeTop:
+				fs := math.Max(10.5, 13*scale)
+				sh := max(24, sc(34))
+				plan.ribbonFontSize = fs
+				plan.ribbonRect = image.Rect(0, 0, w, sh)
+			case RibbonShapeBottom:
+				fs := math.Max(10.5, 13*scale)
+				sh := max(24, sc(34))
+				plan.ribbonFontSize = fs
+				plan.ribbonRect = image.Rect(0, h-sh, w, h)
 			case RibbonShapeNotch:
 				fs := math.Max(10.5, 13.5*scale)
 				face, err := s.renderFace(fs)
@@ -220,17 +274,31 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 				}
 				tw := font.MeasureString(face, ribbonText).Ceil()
 				face.Close()
-				padX := max(12, sc(20))
+				padX := max(14, sc(22))
 				nh := max(24, sc(34))
 				nw := min(w-2*margin, tw+2*padX)
 				x0 := (w - nw) / 2
 				plan.ribbonFontSize = fs
 				plan.ribbonRect = image.Rect(x0, 0, x0+nw, nh)
+			case RibbonShapeBanner:
+				fs := math.Max(10.5, 13*scale)
+				face, err := s.renderFace(fs)
+				if err != nil {
+					return plan, err
+				}
+				tw := font.MeasureString(face, ribbonText).Ceil()
+				face.Close()
+				padX := max(18, sc(28))
+				bh := max(25, sc(34))
+				bw := min(w-2*margin, tw+2*padX)
+				x0 := (w - bw) / 2
+				plan.ribbonFontSize = fs
+				plan.ribbonRect = image.Rect(x0, margin, x0+bw, margin+bh)
 			case RibbonShapeSash:
 				fs := math.Max(10, 12*scale)
 				plan.ribbonFontSize = fs
 				// Diagonal top-left sash occupies the upper-left corner; across the
-				// top badge band its outer edge clears ~126*scale horizontally.
+				// top badge band its outer edge clears ~136*scale horizontally.
 				sashClear := min(w/2, max(96, sc(136)))
 				plan.ribbonRect = image.Rect(0, 0, sashClear, sashClear)
 			default:
@@ -241,7 +309,7 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 				}
 				tw := font.MeasureString(face, ribbonText).Ceil()
 				face.Close()
-				padX := max(10, sc(14))
+				padX := max(12, sc(16))
 				ph := max(24, sc(32))
 				pw := min(w-2*margin, tw+2*padX)
 				plan.ribbonFontSize = fs
@@ -260,20 +328,36 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 	}
 	tokens := canonicalQualityTokens(elements.QualityTokens)
 	age := ""
-	if cfg.ShowAgeRating() && (qStyle == QualityStyleQualityAge || qStyle == QualityStyleAgeOnly) {
+	if cfg.ShowAgeRating() && !standaloneAgeActive && (qStyle == QualityStyleQualityAge || qStyle == QualityStyleAgeOnly) {
 		age = strings.TrimSpace(elements.ContentRating)
 	}
 	if qStyle == QualityStyleAgeOnly {
 		tokens = nil
 	}
+	if isPreview {
+		if qStyle != QualityStyleAgeOnly && len(tokens) == 0 {
+			tokens = []string{"4K", "DV", "ATMOS"}
+			plan.qualitySample = true
+		}
+		if cfg.ShowAgeRating() && !standaloneAgeActive && (qStyle == QualityStyleAgeOnly || qStyle == QualityStyleQualityAge) && age == "" {
+			age = "PG-13"
+			plan.qualitySample = true
+		}
+	}
 	if len(tokens) == 0 && age == "" {
 		return plan, nil
 	}
 
+	// Bottom strips do not occupy the top edge, so top-right marks have full width.
+	topRibbonRect := plan.ribbonRect
+	if plan.ribbonShape == RibbonShapeBottom {
+		topRibbonRect = image.Rectangle{}
+	}
+
 	availFullW := w - 2*margin
 	availBesideW := availFullW
-	if !plan.ribbonRect.Empty() {
-		availBesideW = (w - margin) - (plan.ribbonRect.Max.X + gutter)
+	if !topRibbonRect.Empty() {
+		availBesideW = (w - margin) - (topRibbonRect.Max.X + gutter)
 	}
 
 	// Bookmark hangs flush from y=0 at top-right; check clearance beside ribbon
@@ -302,7 +386,7 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 			}
 			bh := bookmarkHeight(len(cand.tokens), scale)
 			bmRect := image.Rect(w-margin-bw, 0, w-margin, bh)
-			if plan.ribbonRect.Empty() || !bmRect.Overlaps(plan.ribbonRect.Inset(-gutter)) {
+			if topRibbonRect.Empty() || !bmRect.Overlaps(topRibbonRect.Inset(-gutter)) {
 				plan.qualityStyle = QualityStyleBookmark
 				plan.qualityTokens = cand.tokens
 				plan.qualityRect = bmRect
@@ -311,34 +395,34 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 			break
 		}
 		if len(cands) > 0 {
-			// If a very wide centered notch touches the top-right bookmark, fall
-			// through to a clean right-aligned pill placed below the notch so all
-			// quality facts remain visible with zero overlap.
+			// If a full-width top strip or wide centered notch touches the top-right
+			// bookmark, fall through to a clean right-aligned pill placed below the
+			// ribbon so all quality facts remain visible with zero overlap.
 			qStyle = QualityStyleEdgePill
 		}
 	}
 
-	// Pill / icon-row placement solver:
+	// Pill / icon-row / split-pill / shield placement solver:
 	// Pass A: try full facts beside the ribbon at y=margin (1.0x then 0.88x).
-	// Pass B: for a centered top notch, move cleanly below the notch BEFORE
-	//         dropping any quality fact (full width available, zero overlap!).
+	// Pass B: for a centered notch, banner, or top strip, move cleanly below the
+	//         ribbon band BEFORE dropping any quality fact (full width available!).
 	// Pass C: drop optional tokens in fixed order (Atmos -> HDR -> age, NEVER
-	//         resolution) until it fits cleanly without overlapping ribbonRect.
-	tryMeasure := func(style string, cand qualityCandidate, fontScale float64, maxW int) (width, height, padX int, fs float64, text string, chips []string, ok bool, err error) {
+	//         resolution) until it fits cleanly without overlapping topRibbonRect.
+	tryMeasure := func(style string, cand qualityCandidate, fontScale float64, maxW int) (width, height, padX, splitX int, fs float64, text string, chips []string, ok bool, err error) {
 		switch style {
 		case QualityStyleIconRow:
 			if len(cand.tokens) == 0 {
-				return 0, 0, 0, 0, "", nil, false, nil
+				return 0, 0, 0, 0, 0, "", nil, false, nil
 			}
-			fs = math.Max(9.5, 12*scale*fontScale)
+			fs = math.Max(9.5, 11.5*scale*fontScale)
 			face, ferr := s.renderFace(fs)
 			if ferr != nil {
-				return 0, 0, 0, 0, "", nil, false, ferr
+				return 0, 0, 0, 0, 0, "", nil, false, ferr
 			}
 			defer face.Close()
 			gap := max(4, sc(6*fontScale))
 			padX = max(7, sc(10*fontScale))
-			height = max(21, sc(28*fontScale))
+			height = max(22, sc(28*fontScale))
 			totalW := 0
 			for i, tok := range cand.tokens {
 				cw := font.MeasureString(face, tok).Ceil() + 2*padX
@@ -347,29 +431,73 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 				}
 				totalW += cw
 			}
-			if totalW <= maxW {
-				return totalW, height, padX, fs, "", cand.tokens, true, nil
+			return totalW, height, padX, 0, fs, "", cand.tokens, totalW <= maxW, nil
+		case QualityStyleAgeOnly:
+			ageLabel := strings.ToUpper(strings.TrimSpace(cand.age))
+			if ageLabel == "" {
+				return 0, 0, 0, 0, 0, "", nil, false, nil
 			}
-			return totalW, height, padX, fs, "", cand.tokens, false, nil
+			fs = math.Max(10.5, 13.5*scale*fontScale)
+			face, ferr := s.renderFace(fs)
+			if ferr != nil {
+				return 0, 0, 0, 0, 0, "", nil, false, ferr
+			}
+			defer face.Close()
+			padX = max(10, sc(14*fontScale))
+			height = max(25, sc(33*fontScale))
+			width = max(height, font.MeasureString(face, ageLabel).Ceil()+2*padX)
+			return width, height, padX, 0, fs, ageLabel, nil, width <= maxW, nil
+		case QualityStyleQualityAge:
+			if len(cand.tokens) > 0 && cand.age != "" {
+				fs = math.Max(9.5, 12*scale*fontScale)
+				face, ferr := s.renderFace(fs)
+				if ferr != nil {
+					return 0, 0, 0, 0, 0, "", nil, false, ferr
+				}
+				defer face.Close()
+				leftText := strings.Join(cand.tokens, " · ")
+				ageLabel := strings.ToUpper(strings.TrimSpace(cand.age))
+				padX = max(9, sc(12*fontScale))
+				innerGap := max(7, sc(10*fontScale))
+				height = max(23, sc(31*fontScale))
+				leftW := padX + font.MeasureString(face, leftText).Ceil() + innerGap
+				rightW := innerGap + font.MeasureString(face, ageLabel).Ceil() + padX
+				width = leftW + 1 + rightW
+				return width, height, padX, leftW, fs, leftText, nil, width <= maxW, nil
+			}
+			if cand.age != "" {
+				ageLabel := strings.ToUpper(strings.TrimSpace(cand.age))
+				fs = math.Max(10, 13*scale*fontScale)
+				face, ferr := s.renderFace(fs)
+				if ferr != nil {
+					return 0, 0, 0, 0, 0, "", nil, false, ferr
+				}
+				defer face.Close()
+				padX = max(10, sc(13*fontScale))
+				height = max(24, sc(31*fontScale))
+				width = max(height, font.MeasureString(face, ageLabel).Ceil()+2*padX)
+				return width, height, padX, 0, fs, ageLabel, nil, width <= maxW, nil
+			}
+			fallthrough
 		default:
 			parts := append([]string{}, cand.tokens...)
 			if cand.age != "" {
 				parts = append(parts, cand.age)
 			}
 			if len(parts) == 0 {
-				return 0, 0, 0, 0, "", nil, false, nil
+				return 0, 0, 0, 0, 0, "", nil, false, nil
 			}
 			text = strings.Join(parts, " · ")
-			fs = math.Max(9.5, 12.5*scale*fontScale)
+			fs = math.Max(9.5, 12.2*scale*fontScale)
 			face, ferr := s.renderFace(fs)
 			if ferr != nil {
-				return 0, 0, 0, 0, "", nil, false, ferr
+				return 0, 0, 0, 0, 0, "", nil, false, ferr
 			}
 			defer face.Close()
-			padX = max(8, sc(12*fontScale))
-			height = max(22, sc(30*fontScale))
+			padX = max(10, sc(14*fontScale))
+			height = max(23, sc(30*fontScale))
 			width = font.MeasureString(face, text).Ceil() + 2*padX
-			return width, height, padX, fs, text, nil, width <= maxW, nil
+			return width, height, padX, 0, fs, text, nil, width <= maxW, nil
 		}
 	}
 
@@ -378,51 +506,48 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 		return plan, nil
 	}
 
+	commit := func(cand qualityCandidate, qRect image.Rectangle, fs float64, text string, chips []string, padX, splitX int) {
+		plan.qualityStyle = qStyle
+		plan.qualityTokens = cand.tokens
+		plan.qualityAge = cand.age
+		plan.qualityRect = qRect
+		plan.qualityFont = fs
+		plan.qualityText = text
+		plan.qualityChips = chips
+		plan.qualityPadX = padX
+		plan.qualitySplitX = splitX
+		plan.showsAge = cand.age != ""
+	}
+
 	// Pass A: Full facts beside ribbon at top y=margin.
 	if availBesideW > 0 {
 		for _, fScale := range []float64{1.0, 0.88} {
-			pw, ph, padX, fs, text, chips, fits, err := tryMeasure(qStyle, cands[0], fScale, availBesideW)
+			pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cands[0], fScale, availBesideW)
 			if err != nil {
 				return plan, err
 			}
 			if fits {
 				qRect := image.Rect(w-margin-pw, margin, w-margin, margin+ph)
-				if plan.ribbonRect.Empty() || !qRect.Overlaps(plan.ribbonRect) {
-					plan.qualityStyle = qStyle
-					plan.qualityTokens = cands[0].tokens
-					plan.qualityAge = cands[0].age
-					plan.qualityRect = qRect
-					plan.qualityFont = fs
-					plan.qualityText = text
-					plan.qualityChips = chips
-					plan.qualityPadX = padX
-					plan.showsAge = cands[0].age != ""
+				if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
+					commit(cands[0], qRect, fs, text, chips, padX, splitX)
 					return plan, nil
 				}
 			}
 		}
 	}
 
-	// Pass B: If top ribbon is a centered notch, move the quality mark cleanly
-	// below the notch band so full facts stay intact with zero overlap.
-	if plan.ribbonShape == RibbonShapeNotch && !plan.ribbonRect.Empty() {
-		yBelow := plan.ribbonRect.Max.Y + gutter
+	// Pass B: If top ribbon is a centered notch, banner, or top strip, move the
+	// quality mark cleanly below the ribbon band so full facts stay intact with zero overlap.
+	if !topRibbonRect.Empty() && (plan.ribbonShape == RibbonShapeNotch || plan.ribbonShape == RibbonShapeBanner || plan.ribbonShape == RibbonShapeTop) {
+		yBelow := topRibbonRect.Max.Y + gutter
 		for _, cand := range cands {
 			for _, fScale := range []float64{1.0, 0.88} {
-				pw, ph, padX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, fScale, availFullW)
+				pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, fScale, availFullW)
 				if err != nil {
 					return plan, err
 				}
 				if fits {
-					plan.qualityStyle = qStyle
-					plan.qualityTokens = cand.tokens
-					plan.qualityAge = cand.age
-					plan.qualityRect = image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph)
-					plan.qualityFont = fs
-					plan.qualityText = text
-					plan.qualityChips = chips
-					plan.qualityPadX = padX
-					plan.showsAge = cand.age != ""
+					commit(cand, image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph), fs, text, chips, padX, splitX)
 					return plan, nil
 				}
 			}
@@ -434,22 +559,14 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 	for _, cand := range cands {
 		if availBesideW > 0 {
 			for _, fScale := range []float64{1.0, 0.88} {
-				pw, ph, padX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, fScale, availBesideW)
+				pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, fScale, availBesideW)
 				if err != nil {
 					return plan, err
 				}
 				if fits {
 					qRect := image.Rect(w-margin-pw, margin, w-margin, margin+ph)
-					if plan.ribbonRect.Empty() || !qRect.Overlaps(plan.ribbonRect) {
-						plan.qualityStyle = qStyle
-						plan.qualityTokens = cand.tokens
-						plan.qualityAge = cand.age
-						plan.qualityRect = qRect
-						plan.qualityFont = fs
-						plan.qualityText = text
-						plan.qualityChips = chips
-						plan.qualityPadX = padX
-						plan.showsAge = cand.age != ""
+					if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
+						commit(cand, qRect, fs, text, chips, padX, splitX)
 						return plan, nil
 					}
 				}
@@ -459,25 +576,17 @@ func (s *Service) planTopZone(w, h int, elements PosterElements, cfg Settings, s
 
 	// Final guaranteed non-overlapping fallback below the ribbon band.
 	yBelow := margin
-	if !plan.ribbonRect.Empty() {
-		yBelow = plan.ribbonRect.Max.Y + gutter
+	if !topRibbonRect.Empty() {
+		yBelow = topRibbonRect.Max.Y + gutter
 	}
 	for _, cand := range cands {
-		pw, ph, padX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, 0.85, availFullW)
+		pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, 0.85, availFullW)
 		if err != nil {
 			return plan, err
 		}
 		if fits || cand.age == "" {
 			pw = min(pw, availFullW)
-			plan.qualityStyle = qStyle
-			plan.qualityTokens = cand.tokens
-			plan.qualityAge = cand.age
-			plan.qualityRect = image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph)
-			plan.qualityFont = fs
-			plan.qualityText = text
-			plan.qualityChips = chips
-			plan.qualityPadX = padX
-			plan.showsAge = cand.age != ""
+			commit(cand, image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph), fs, text, chips, padX, splitX)
 			return plan, nil
 		}
 	}
@@ -595,9 +704,62 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 	sc := func(v float64) int { return max(1, int(math.Round(v*scale))) }
 
+	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
+	isPreview := preview != nil
+
 	tint, posterAccent := samplePosterColor(dst)
+	if preview != nil {
+		preview.Tint = formatHexColor(tint)
+		preview.PosterAccent = formatHexColor(posterAccent)
+	}
 	customAccent := parseHexAccent(cfg.Accent)
 	scoreColor := scoreTierColor(elements.NumericScore, cfg.RatingPalette, posterAccent, customAccent)
+
+	// Standalone age certification layer (when configured in Canvas.Objects["age"]).
+	hasAgeObj := cfg.Canvas != nil && cfg.Canvas.hasAgeObject()
+	ageObjVisible := cfg.Canvas != nil && cfg.Canvas.hasVisibleAgeObject()
+	standaloneAgeText := strings.TrimSpace(elements.ContentRating)
+	standaloneAgeSample := false
+	if isPreview && cfg.ShowAgeRating() && hasAgeObj && standaloneAgeText == "" {
+		standaloneAgeText = "PG-13"
+		standaloneAgeSample = true
+	}
+	standaloneAgeActive := cfg.ShowAgeRating() && hasAgeObj && standaloneAgeText != ""
+
+	// Plan collision-free top zone (ribbon + quality/age) BEFORE painting.
+	topPlan, err := s.planTopZoneWithPreview(w, h, elements, cfg, scale, isPreview, standaloneAgeActive && ageObjVisible)
+	if err != nil {
+		return err
+	}
+	ribbonVisible := cfg.Canvas == nil || !cfg.Canvas.isHidden("ribbon")
+	bottomStrip := ribbonVisible && topPlan.ribbonShape == RibbonShapeBottom && !topPlan.ribbonRect.Empty()
+	showsAge := topPlan.showsAge || (standaloneAgeActive && ageObjVisible)
+
+	bottomReserve := sc(28)
+	if bottomStrip {
+		bottomReserve += topPlan.ribbonRect.Dy()
+	}
+	if (cfg.Ratings || cfg.Details) && cfg.RatingLayout != RatingLayoutOff && (len(elements.RatingLabels) > 0 || elements.NumericScore > 0 || len(elements.DetailParts) > 0 || elements.ContentRating != "") {
+		switch cfg.RatingLayout {
+		case RatingLayoutFrostedBar, RatingLayoutScoreBar:
+			bottomReserve += sc(58)
+		case RatingLayoutMinimalist, RatingLayoutClean:
+			bottomReserve += sc(34)
+		default:
+			bottomReserve += sc(42)
+		}
+	}
+
+	var layers []studioLayer
+	addBuiltin := func(id, kind string, sample bool, fn func(*image.RGBA) error) {
+		layers = append(layers, studioLayer{
+			id:        id,
+			kind:      kind,
+			sample:    sample,
+			placement: cfg.Canvas.objectPlacement(id),
+			paint:     fn,
+		})
+	}
 
 	// 1. Vignette scrim (artwork-tinted or dark cinema scrim)
 	if cfg.Vignette == VignetteTinted || cfg.Vignette == VignetteDark {
@@ -605,71 +767,93 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		if cfg.Vignette == VignetteTinted {
 			base = tint
 		}
-		paintStudioVignette(dst, base)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// 2. Plan collision-free top zone (ribbon + quality/age) BEFORE painting.
-	topPlan, err := s.planTopZone(w, h, elements, cfg, scale)
-	if err != nil {
-		return err
-	}
-
-	// 3. Clearlogo overlay (when textless mode is enabled and logo bytes exist)
-	bottomReserve := sc(28)
-	if (cfg.Ratings || cfg.Details) && cfg.RatingLayout != RatingLayoutOff && (len(elements.RatingLabels) > 0 || elements.NumericScore > 0 || len(elements.DetailParts) > 0 || elements.ContentRating != "") {
-		switch cfg.RatingLayout {
-		case RatingLayoutFrostedBar, RatingLayoutScoreBar:
-			bottomReserve = sc(86)
-		case RatingLayoutMinimalist, RatingLayoutClean:
-			bottomReserve = sc(62)
-		default:
-			bottomReserve = sc(70)
-		}
-	}
-	if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
-		paintClearlogo(dst, logoBytes, cfg.LogoSize, bottomReserve, scale)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// 4. Paint ribbon and quality mark from the unified collision-free plan.
-	if topPlan.ribbonText != "" {
-		if err := s.paintPlannedRibbon(dst, topPlan, cfg, tint, posterAccent, customAccent, scale); err != nil {
-			return err
-		}
-	}
-	if !topPlan.qualityRect.Empty() {
-		if err := s.paintPlannedQuality(dst, topPlan, cfg, tint, scoreColor, posterAccent, customAccent, scale); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// 5. Bottom ratings & details zone (content rating omitted if already in top corner).
-	if cfg.Ratings || cfg.Details {
-		switch cfg.RatingLayout {
-		case RatingLayoutFrostedBar:
-			return s.paintFrostedBar(dst, elements, cfg, tint, scoreColor, topPlan.showsAge, scale)
-		case RatingLayoutScoreBar:
-			return s.paintScoreBar(dst, elements, cfg, tint, scoreColor, topPlan.showsAge, scale)
-		case RatingLayoutMinimalist:
-			return s.paintMinimalistRating(dst, elements, cfg, scoreColor, topPlan.showsAge, scale)
-		case RatingLayoutClean:
-			return s.paintCleanRating(dst, elements, cfg, scoreColor, topPlan.showsAge, scale)
-		case RatingLayoutOff:
+		addBuiltin("vignette", "vignette", false, func(target *image.RGBA) error {
+			paintStudioVignette(target, base)
 			return nil
-		default:
-			// Single compact row of studio-formatted pills (cinema_glass / spotlight_solid).
-			return s.paintStudioPills(dst, elements, cfg, tint, scoreColor, customAccent, topPlan.showsAge, scale)
+		})
+	}
+
+	// 2. Clearlogo overlay (when textless mode is enabled and logo bytes exist)
+	if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
+		addBuiltin("logo", "logo", false, func(target *image.RGBA) error {
+			paintClearlogo(target, logoBytes, cfg.LogoSize, bottomReserve, scale)
+			return nil
+		})
+	}
+
+	// 3. Ribbon layer (from unified collision-free plan)
+	if topPlan.ribbonText != "" {
+		addBuiltin("ribbon", "ribbon", topPlan.ribbonSample, func(target *image.RGBA) error {
+			return s.paintPlannedRibbon(target, topPlan, cfg, tint, posterAccent, customAccent, scale)
+		})
+	}
+
+	// 4. Quality & age marks layer
+	if !topPlan.qualityRect.Empty() {
+		addBuiltin("marks", "marks", topPlan.qualitySample, func(target *image.RGBA) error {
+			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, posterAccent, customAccent, scale)
+		})
+	}
+
+	// 5. Standalone age certification layer
+	if standaloneAgeActive {
+		addBuiltin("age", "age", standaloneAgeSample, func(target *image.RGBA) error {
+			return s.paintStandaloneAge(target, standaloneAgeText, topPlan, bottomReserve, cfg, tint, customAccent, scale)
+		})
+	}
+
+	// 6. Bottom ratings & details zone (content rating omitted if already shown in top/standalone age)
+	if (cfg.Ratings || cfg.Details) && cfg.RatingLayout != RatingLayoutOff {
+		addBuiltin("ratings", "ratings", false, func(target *image.RGBA) error {
+			if bottomStrip {
+				target = target.SubImage(image.Rect(0, 0, w, topPlan.ribbonRect.Min.Y)).(*image.RGBA)
+			}
+			switch cfg.RatingLayout {
+			case RatingLayoutFrostedBar:
+				return s.paintFrostedBar(target, elements, cfg, tint, scoreColor, showsAge, scale)
+			case RatingLayoutScoreBar:
+				return s.paintScoreBar(target, elements, cfg, tint, scoreColor, showsAge, scale)
+			case RatingLayoutMinimalist:
+				return s.paintMinimalistRating(target, elements, cfg, scoreColor, showsAge, scale)
+			case RatingLayoutClean:
+				return s.paintCleanRating(target, elements, cfg, scoreColor, showsAge, scale)
+			default:
+				// Single compact row of studio-formatted pills (cinema_glass / spotlight_solid).
+				return s.paintStudioPills(target, elements, cfg, tint, scoreColor, customAccent, showsAge, scale)
+			}
+		})
+	}
+
+	// 7. Legacy shorthand shape/text and custom Canvas.Elements
+	if cfg.Canvas != nil {
+		if cfg.Canvas.Shape != "" {
+			shapeKind := cfg.Canvas.Shape
+			addBuiltin("shape", "shape", false, func(target *image.RGBA) error {
+				paintPosterShape(target, shapeKind, customAccent, scale)
+				return nil
+			})
+		}
+		if sanitizeLabel(cfg.Canvas.Text) != "" {
+			textVal := cfg.Canvas.Text
+			addBuiltin("text", "text", false, func(target *image.RGBA) error {
+				return s.paintPosterText(target, textVal, customAccent, scale)
+			})
+		}
+		for _, el := range cfg.Canvas.Elements {
+			elCopy := el
+			layers = append(layers, studioLayer{
+				id:        elCopy.ID,
+				kind:      elCopy.Kind,
+				name:      elCopy.Name,
+				placement: elCopy.placement(),
+				paint: func(target *image.RGBA) error {
+					return s.paintCanvasElement(target, elCopy, tint, customAccent, scale)
+				},
+			})
 		}
 	}
-	return nil
+
+	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
 }
 
 func paintStudioVignette(dst *image.RGBA, base color.NRGBA) {
@@ -744,15 +928,29 @@ func paintClearlogo(dst *image.RGBA, logoBytes []byte, sizeMode string, bottomRe
 }
 
 func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, posterAccent, customAccent color.NRGBA, scale float64) error {
-	fill := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 205}
+	fill := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 212}
 	ink := color.NRGBA{R: 248, G: 249, B: 251, A: 255}
+	border := color.NRGBA{R: 255, G: 255, B: 255, A: 78}
+
 	if cfg.RibbonFinish == RibbonFinishFilled {
 		fill = posterAccent
-		if cfg.RatingPalette == RatingPaletteAccent || cfg.Style == "solid" {
+		if cfg.RibbonColor != "artwork" && (cfg.RatingPalette == RatingPaletteAccent || cfg.Style == "solid") {
 			fill = customAccent
 		}
 		fill.A = 242
 		ink = readableInk(fill)
+		border = color.NRGBA{R: 255, G: 255, B: 255, A: 95}
+	}
+
+	if validHexColor(cfg.RibbonColor) {
+		fill = parseHexAccent(cfg.RibbonColor)
+		if cfg.RibbonFinish == RibbonFinishFilled {
+			fill.A = 244
+		} else {
+			fill.A = 212
+		}
+		ink = readableInk(fill)
+		border = color.NRGBA{R: 255, G: 255, B: 255, A: 90}
 	}
 
 	face, err := s.renderFace(plan.ribbonFontSize)
@@ -762,19 +960,61 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 	defer face.Close()
 
 	switch plan.ribbonShape {
+	case RibbonShapeTop:
+		r := plan.ribbonRect
+		// Subtle drop shadow directly below the top edge strip.
+		shadowH := max(2, int(math.Round(3*scale)))
+		for dy := 0; dy < shadowH; dy++ {
+			a := uint8(90 * (shadowH - dy) / shadowH)
+			draw.Draw(dst, image.Rect(r.Min.X, r.Max.Y+dy, r.Max.X, r.Max.Y+dy+1), image.NewUniform(color.NRGBA{A: a}), image.Point{}, draw.Over)
+		}
+		draw.Draw(dst, r, image.NewUniform(fill), image.Point{}, draw.Over)
+		draw.Draw(dst, image.Rect(r.Min.X, r.Max.Y-1, r.Max.X, r.Max.Y), image.NewUniform(border), image.Point{}, draw.Over)
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-16), r, ink)
+	case RibbonShapeBottom:
+		r := plan.ribbonRect
+		shadowH := max(2, int(math.Round(3*scale)))
+		for dy := 1; dy <= shadowH; dy++ {
+			a := uint8(85 * (shadowH - dy + 1) / shadowH)
+			draw.Draw(dst, image.Rect(r.Min.X, r.Min.Y-dy, r.Max.X, r.Min.Y-dy+1), image.NewUniform(color.NRGBA{A: a}), image.Point{}, draw.Over)
+		}
+		draw.Draw(dst, r, image.NewUniform(fill), image.Point{}, draw.Over)
+		draw.Draw(dst, image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y+1), image.NewUniform(border), image.Point{}, draw.Over)
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-16), r, ink)
 	case RibbonShapeNotch:
-		drawTopNotch(dst, plan.ribbonRect, max(8, int(math.Round(10*scale))), fill, color.NRGBA{R: 255, G: 255, B: 255, A: 65})
-		drawCenteredText(dst, face, plan.ribbonText, plan.ribbonRect, ink)
+		drawTopNotch(dst, plan.ribbonRect, max(8, int(math.Round(10*scale))), fill, border)
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, plan.ribbonRect.Dx()-18), plan.ribbonRect, ink)
+	case RibbonShapeBanner:
+		r := plan.ribbonRect
+		radius := max(8, min(r.Dy()/2, int(math.Round(10*scale))))
+		drawSoftDropShadow(dst, r, radius, max(2, int(math.Round(2*scale))), 125)
+		rounded(dst, r, radius, border)
+		rounded(dst, r.Inset(1), max(1, radius-1), fill)
+		// Subtle cinema side accent ticks inside the floating banner.
+		tickW := max(2, int(math.Round(3*scale)))
+		tickH := max(8, r.Dy()/2)
+		tickY := r.Min.Y + (r.Dy()-tickH)/2
+		tickInset := max(7, int(math.Round(9*scale)))
+		tickColor := ink
+		tickColor.A = 115
+		if r.Dx() > tickInset*2+40 {
+			rounded(dst, image.Rect(r.Min.X+tickInset, tickY, r.Min.X+tickInset+tickW, tickY+tickH), tickW/2, tickColor)
+			rounded(dst, image.Rect(r.Max.X-tickInset-tickW, tickY, r.Max.X-tickInset, tickY+tickH), tickW/2, tickColor)
+		}
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-2*tickInset-12), r, ink)
 	case RibbonShapeSash:
 		paintDiagonalSash(dst, face, plan.ribbonText, fill, ink, scale)
 	default:
-		border := color.NRGBA{R: 255, G: 255, B: 255, A: 68}
+		r := plan.ribbonRect
+		radius := r.Dy() / 2
+		drawSoftDropShadow(dst, r, radius, max(2, int(math.Round(2*scale))), 115)
+		pillBorder := border
 		if cfg.RibbonFinish == RibbonFinishFilled {
-			border = fill
+			pillBorder = color.NRGBA{R: 255, G: 255, B: 255, A: 85}
 		}
-		rounded(dst, plan.ribbonRect, max(7, int(math.Round(9*scale))), border)
-		rounded(dst, plan.ribbonRect.Inset(1), max(6, int(math.Round(8*scale))), fill)
-		drawCenteredText(dst, face, plan.ribbonText, plan.ribbonRect, ink)
+		rounded(dst, r, radius, pillBorder)
+		rounded(dst, r.Inset(1), max(1, radius-1), fill)
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-16), r, ink)
 	}
 	return nil
 }
@@ -801,6 +1041,26 @@ func drawTopNotch(dst *image.RGBA, rect image.Rectangle, radius int, fill, borde
 			mask.SetAlpha(x, y, color.Alpha{A: uint8(255 * cov)})
 		}
 	}
+	// Soft shadow beneath notch (only outside the notch body).
+	shadowRect := rect.Add(image.Pt(0, 2))
+	shadowMask := image.NewAlpha(shadowRect)
+	for y := shadowRect.Min.Y; y < shadowRect.Max.Y; y++ {
+		for x := shadowRect.Min.X; x < shadowRect.Max.X; x++ {
+			sa := mask.AlphaAt(x, y-2).A
+			if sa == 0 {
+				continue
+			}
+			fg := uint8(0)
+			if image.Pt(x, y).In(rect) {
+				fg = mask.AlphaAt(x, y).A
+			}
+			outA := float64(sa) * (105.0 / 255.0) * (1.0 - float64(fg)/255.0)
+			if outA > 0.5 {
+				shadowMask.SetAlpha(x, y, color.Alpha{A: uint8(min(255, int(math.Round(outA))))})
+			}
+		}
+	}
+	draw.DrawMask(dst, shadowRect, image.NewUniform(color.NRGBA{A: 255}), image.Point{}, shadowMask, shadowRect.Min, draw.Over)
 	draw.DrawMask(dst, rect, image.NewUniform(border), image.Point{}, mask, rect.Min, draw.Over)
 	inner := image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X-1, rect.Max.Y-1)
 	if inner.Dx() > 2 && inner.Dy() > 2 {
@@ -830,30 +1090,41 @@ func drawTopNotch(dst *image.RGBA, rect image.Rectangle, radius int, fill, borde
 }
 
 // paintDiagonalSash renders a crisp 45-degree corner ribbon in pure Go by
-// drawing the horizontal strip first and bilinear-rotating onto top-left dst.
+// drawing the horizontal strip (plus soft shadow band) and bilinear-rotating onto top-left dst.
 func paintDiagonalSash(dst *image.RGBA, face font.Face, label string, fill, ink color.NRGBA, scale float64) {
-	stripW := max(150, int(math.Round(240*scale)))
-	stripH := max(24, int(math.Round(34*scale)))
+	stripW := max(160, int(math.Round(240*scale)))
+	bandH := max(24, int(math.Round(34*scale)))
+	shadowPad := max(3, int(math.Round(4*scale)))
+	stripH := bandH + shadowPad
 	strip := image.NewRGBA(image.Rect(0, 0, stripW, stripH))
-	draw.Draw(strip, strip.Bounds(), image.NewUniform(fill), image.Point{}, draw.Src)
-	border := color.NRGBA{R: 255, G: 255, B: 255, A: 72}
+
+	// Soft drop shadow along the lower edge of the diagonal ribbon.
+	for sy := 0; sy < shadowPad; sy++ {
+		a := uint8(115 * (shadowPad - sy) / shadowPad)
+		draw.Draw(strip, image.Rect(0, bandH+sy, stripW, bandH+sy+1), image.NewUniform(color.NRGBA{A: a}), image.Point{}, draw.Src)
+	}
+	bandRect := image.Rect(0, 0, stripW, bandH)
+	draw.Draw(strip, bandRect, image.NewUniform(fill), image.Point{}, draw.Src)
+	border := color.NRGBA{R: 255, G: 255, B: 255, A: 88}
 	draw.Draw(strip, image.Rect(0, 0, stripW, 1), image.NewUniform(border), image.Point{}, draw.Over)
-	draw.Draw(strip, image.Rect(0, stripH-1, stripW, stripH), image.NewUniform(border), image.Point{}, draw.Over)
-	drawCenteredText(strip, face, label, strip.Bounds(), ink)
+	draw.Draw(strip, image.Rect(0, bandH-1, stripW, bandH), image.NewUniform(border), image.Point{}, draw.Over)
 
 	cx := float64(max(44, int(math.Round(60*scale))))
 	cy := cx
+	maxTextW := max(48, int(cx*1.414*1.55))
+	drawCenteredText(strip, face, fitStudioLabel(face, label, maxTextW), bandRect, ink)
+
 	const invSqrt2 = 0.7071067811865476
 	halfW := float64(stripW) / 2.0
-	halfH := float64(stripH) / 2.0
-	limit := min(dst.Bounds().Dx(), min(dst.Bounds().Dy(), max(120, int(math.Round(195*scale)))))
+	halfBandH := float64(bandH) / 2.0
+	limit := min(dst.Bounds().Dx(), min(dst.Bounds().Dy(), max(124, int(math.Round(200*scale)))))
 
 	for dy := 0; dy < limit; dy++ {
 		for dx := 0; dx < limit; dx++ {
 			rx := float64(dx) - cx
 			ry := float64(dy) - cy
 			sx := (rx-ry)*invSqrt2 + halfW
-			sy := (rx+ry)*invSqrt2 + halfH
+			sy := (rx+ry)*invSqrt2 + halfBandH
 			if sx < 0 || sx >= float64(stripW-1) || sy < 0 || sy >= float64(stripH-1) {
 				continue
 			}
@@ -864,6 +1135,24 @@ func paintDiagonalSash(dst *image.RGBA, face font.Face, label string, fill, ink 
 			blendOver(dst, dx, dy, srcColor)
 		}
 	}
+}
+
+func fitStudioLabel(face font.Face, label string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if font.MeasureString(face, label).Ceil() <= maxWidth {
+		return label
+	}
+	chars := []rune(label)
+	for len(chars) > 0 {
+		chars = chars[:len(chars)-1]
+		candidate := string(chars) + "…"
+		if font.MeasureString(face, candidate).Ceil() <= maxWidth {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func sampleBilinear(src *image.RGBA, x, y float64) color.NRGBA {
@@ -893,6 +1182,8 @@ func sampleBilinear(src *image.RGBA, x, y float64) color.NRGBA {
 	}
 }
 
+// blendOver composites straight-alpha src over premultiplied-alpha dst,
+// preserving exact premultiplied alpha on transparent canvas scratch buffers.
 func blendOver(dst *image.RGBA, x, y int, src color.NRGBA) {
 	if src.A == 0 {
 		return
@@ -905,21 +1196,46 @@ func blendOver(dst *image.RGBA, x, y int, src color.NRGBA) {
 	sa := float64(src.A) / 255.0
 	inv := 1.0 - sa
 	dst.SetRGBA(x, y, color.RGBA{
-		R: uint8(math.Round(float64(src.R)*sa + float64(bg.R)*inv)),
-		G: uint8(math.Round(float64(src.G)*sa + float64(bg.G)*inv)),
-		B: uint8(math.Round(float64(src.B)*sa + float64(bg.B)*inv)),
-		A: 255,
+		R: uint8(min(255, int(math.Round(float64(src.R)*sa+float64(bg.R)*inv)))),
+		G: uint8(min(255, int(math.Round(float64(src.G)*sa+float64(bg.G)*inv)))),
+		B: uint8(min(255, int(math.Round(float64(src.B)*sa+float64(bg.B)*inv)))),
+		A: uint8(min(255, int(math.Round(float64(src.A)+float64(bg.A)*inv)))),
 	})
 }
 
+func qualityChipColors(tok string, tint color.NRGBA) (fill, border, ink color.NRGBA) {
+	switch strings.ToUpper(strings.TrimSpace(tok)) {
+	case "4K":
+		return color.NRGBA{R: 16, G: 20, B: 28, A: 234},
+			color.NRGBA{R: 234, G: 197, B: 112, A: 225},
+			color.NRGBA{R: 255, G: 252, B: 242, A: 255}
+	case "DV":
+		return color.NRGBA{R: 48, G: 26, B: 108, A: 238},
+			color.NRGBA{R: 176, G: 148, B: 255, A: 230},
+			color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	case "HDR", "HDR10", "HDR10+":
+		return color.NRGBA{R: 46, G: 28, B: 12, A: 238},
+			color.NRGBA{R: 245, G: 176, B: 65, A: 230},
+			color.NRGBA{R: 254, G: 243, B: 199, A: 255}
+	case "ATMOS", "DTS:X":
+		return color.NRGBA{R: 14, G: 36, B: 60, A: 238},
+			color.NRGBA{R: 96, G: 178, B: 248, A: 230},
+			color.NRGBA{R: 224, G: 242, B: 254, A: 255}
+	default:
+		return color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 226},
+			color.NRGBA{R: 226, G: 232, B: 240, A: 145},
+			color.NRGBA{R: 248, G: 250, B: 252, A: 255}
+	}
+}
+
 func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, posterAccent, customAccent color.NRGBA, scale float64) error {
-	bg := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 215}
-	border := color.NRGBA{R: 255, G: 255, B: 255, A: 68}
-	ink := color.NRGBA{R: 248, G: 249, B: 251, A: 255}
+	bg := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 220}
+	border := color.NRGBA{R: 255, G: 255, B: 255, A: 92}
+	ink := color.NRGBA{R: 250, G: 251, B: 253, A: 255}
 	if cfg.Style == "solid" && cfg.RatingLayout == RatingLayoutPills {
 		bg = customAccent
 		bg.A = 242
-		border = bg
+		border = color.NRGBA{R: 255, G: 255, B: 255, A: 90}
 		ink = readableInk(bg)
 	}
 
@@ -928,8 +1244,14 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 		rect := plan.qualityRect
 		notchDepth := max(8, int(math.Round(12*scale)))
 		drawBookmark(dst, rect, notchDepth, bg, border)
-		usableH := rect.Dy() - notchDepth - max(4, int(math.Round(6*scale)))
-		topY := rect.Min.Y + max(4, int(math.Round(5*scale)))
+		// Crisp top accent rule inside the bookmark.
+		ruleH := max(2, int(math.Round(2.5*scale)))
+		ruleColor := scoreColor
+		ruleColor.A = 235
+		draw.Draw(dst, image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X-1, rect.Min.Y+ruleH), image.NewUniform(ruleColor), image.Point{}, draw.Over)
+
+		usableH := rect.Dy() - notchDepth - ruleH - max(4, int(math.Round(6*scale)))
+		topY := rect.Min.Y + ruleH + max(3, int(math.Round(4*scale)))
 		lines := plan.qualityTokens
 		if len(lines) == 0 {
 			return nil
@@ -944,7 +1266,7 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 			case 1:
 				c = scoreColor
 			default:
-				c = color.NRGBA{R: 226, G: 232, B: 240, A: 240}
+				c = color.NRGBA{R: 226, G: 232, B: 240, A: 245}
 			}
 			face, err := s.renderFace(fs)
 			if err != nil {
@@ -961,29 +1283,183 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 		}
 		defer face.Close()
 		gap := max(4, int(math.Round(6*scale)))
+		radius := max(5, int(math.Round(7*scale)))
 		rightX := plan.qualityRect.Max.X
 		for i := len(plan.qualityChips) - 1; i >= 0; i-- {
 			tok := plan.qualityChips[i]
 			cw := font.MeasureString(face, tok).Ceil() + 2*plan.qualityPadX
 			r := image.Rect(rightX-cw, plan.qualityRect.Min.Y, rightX, plan.qualityRect.Max.Y)
-			rounded(dst, r, max(5, int(math.Round(7*scale))), border)
-			rounded(dst, r.Inset(1), max(4, int(math.Round(6*scale))), bg)
-			drawCenteredText(dst, face, tok, r, ink)
+			chipFill, chipBorder, chipInk := qualityChipColors(tok, tint)
+			drawSoftDropShadow(dst, r, radius, max(2, int(math.Round(2*scale))), 120)
+			rounded(dst, r, radius, chipBorder)
+			rounded(dst, r.Inset(1), max(1, radius-1), chipFill)
+			drawCenteredText(dst, face, tok, r, chipInk)
 			rightX -= cw + gap
 		}
-	default:
-		if plan.qualityStyle == QualityStyleQualityAge && !(cfg.Style == "solid" && cfg.RatingLayout == RatingLayoutPills) {
-			border = posterAccent
-			border.A = 200
+	case QualityStyleAgeOnly:
+		return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityText, plan.qualityFont, cfg.AgeStyle, tint, scale)
+	case QualityStyleQualityAge:
+		if plan.qualitySplitX > 0 && plan.qualityAge != "" {
+			return s.paintQualityAgeSplitPill(dst, plan, bg, border, ink, posterAccent, scale)
 		}
+		if len(plan.qualityTokens) == 0 && plan.qualityAge != "" {
+			return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityAge, plan.qualityFont, cfg.AgeStyle, tint, scale)
+		}
+		fallthrough
+	default:
+		// Edge pill (sleek frosted capsule pill with specular border & drop shadow).
 		face, err := s.renderFace(plan.qualityFont)
 		if err != nil {
 			return err
 		}
 		defer face.Close()
-		rounded(dst, plan.qualityRect, max(6, int(math.Round(8*scale))), border)
-		rounded(dst, plan.qualityRect.Inset(1), max(5, int(math.Round(7*scale))), bg)
-		drawCenteredText(dst, face, plan.qualityText, plan.qualityRect, ink)
+		r := plan.qualityRect
+		radius := r.Dy() / 2
+		drawSoftDropShadow(dst, r, radius, max(2, int(math.Round(2*scale))), 120)
+		rounded(dst, r, radius, border)
+		rounded(dst, r.Inset(1), max(1, radius-1), bg)
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.qualityText, r.Dx()-12), r, ink)
+	}
+	return nil
+}
+
+func (s *Service) paintQualityAgeSplitPill(dst *image.RGBA, plan topZonePlan, bg, border, ink, _ color.NRGBA, scale float64) error {
+	face, err := s.renderFace(plan.qualityFont)
+	if err != nil {
+		return err
+	}
+	defer face.Close()
+
+	r := plan.qualityRect
+	radius := max(7, int(math.Round(9*scale)))
+	drawSoftDropShadow(dst, r, radius, max(2, int(math.Round(2*scale))), 125)
+	outerBorder := border
+	outerBorder.A = 120
+	rounded(dst, r, radius, outerBorder)
+	inner := r.Inset(1)
+	innerRadius := max(1, radius-1)
+	rounded(dst, inner, innerRadius, bg)
+
+	divX := r.Min.X + plan.qualitySplitX
+	if divX > inner.Min.X+4 && divX < inner.Max.X-4 {
+		// Subtle elevated contrast compartment on the right (flat left edge, rounded right corners).
+		rightZone := image.Rect(divX+1, inner.Min.Y, inner.Max.X, inner.Max.Y)
+		compMask := image.NewAlpha(rightZone)
+		for y := rightZone.Min.Y; y < rightZone.Max.Y; y++ {
+			for x := rightZone.Min.X; x < rightZone.Max.X; x++ {
+				cov := roundedRectCoverage(inner, innerRadius, x, y)
+				if cov > 0 {
+					compMask.SetAlpha(x, y, color.Alpha{A: uint8(math.Round(255 * cov))})
+				}
+			}
+		}
+		draw.DrawMask(dst, rightZone, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 30}), image.Point{}, compMask, rightZone.Min, draw.Over)
+		// Crisp vertical divider line.
+		divColor := color.NRGBA{R: 255, G: 255, B: 255, A: 125}
+		draw.Draw(dst, image.Rect(divX, inner.Min.Y+3, divX+1, inner.Max.Y-3), image.NewUniform(divColor), image.Point{}, draw.Over)
+
+		leftRect := image.Rect(r.Min.X, r.Min.Y, divX, r.Max.Y)
+		rightRect := image.Rect(divX+1, r.Min.Y, r.Max.X, r.Max.Y)
+		drawCenteredText(dst, face, fitStudioLabel(face, plan.qualityText, leftRect.Dx()-8), leftRect, ink)
+		drawCenteredText(dst, face, fitStudioLabel(face, strings.ToUpper(strings.TrimSpace(plan.qualityAge)), rightRect.Dx()-6), rightRect, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		return nil
+	}
+	combined := plan.qualityText + " · " + strings.ToUpper(strings.TrimSpace(plan.qualityAge))
+	drawCenteredText(dst, face, fitStudioLabel(face, combined, r.Dx()-12), r, ink)
+	return nil
+}
+
+func (s *Service) paintStandaloneAge(dst *image.RGBA, ageText string, topPlan topZonePlan, bottomReserve int, cfg Settings, tint, _ color.NRGBA, scale float64) error {
+	label := strings.ToUpper(strings.TrimSpace(ageText))
+	if label == "" {
+		return nil
+	}
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	sc := func(v float64) int { return max(1, int(math.Round(v*scale))) }
+	margin := max(10, sc(18))
+	gutter := max(8, sc(10))
+
+	fs := math.Max(10.5, 13.5*scale)
+	face, err := s.renderFace(fs)
+	if err != nil {
+		return err
+	}
+	tw := font.MeasureString(face, label).Ceil()
+	face.Close()
+
+	padX := max(10, sc(14))
+	bh := max(25, sc(33))
+	bw := max(bh, tw+2*padX)
+
+	// Place naturally at top-left when clear; otherwise drop cleanly below a top
+	// ribbon or anchor at bottom-right above ratings when a diagonal sash occupies top-left.
+	x := margin
+	y := margin
+	candidate := image.Rect(x, y, x+bw, y+bh)
+	if !topPlan.ribbonRect.Empty() && topPlan.ribbonShape != RibbonShapeBottom && candidate.Overlaps(topPlan.ribbonRect.Inset(-gutter)) {
+		if topPlan.ribbonShape == RibbonShapeSash {
+			x = w - margin - bw
+			y = max(margin, h-bottomReserve-bh-gutter)
+		} else {
+			y = topPlan.ribbonRect.Max.Y + gutter
+		}
+		candidate = image.Rect(x, y, x+bw, y+bh)
+	}
+	if !topPlan.qualityRect.Empty() && candidate.Overlaps(topPlan.qualityRect.Inset(-gutter)) {
+		x = margin
+		y = max(margin, h-bottomReserve-bh-gutter)
+		candidate = image.Rect(x, y, x+bw, y+bh)
+	}
+	return s.paintAgeBadgeAt(dst, candidate, label, fs, cfg.AgeStyle, tint, scale)
+}
+
+func (s *Service) paintAgeBadgeAt(dst *image.RGBA, rect image.Rectangle, label string, fontSize float64, style string, tint color.NRGBA, scale float64) error {
+	upper := strings.ToUpper(strings.TrimSpace(label))
+	if upper == "" || rect.Empty() {
+		return nil
+	}
+	face, err := s.renderFace(fontSize)
+	if err != nil {
+		return err
+	}
+	defer face.Close()
+
+	fitted := fitStudioLabel(face, upper, max(12, rect.Dx()-10))
+	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+
+	switch style {
+	case AgeStylePill:
+		radius := rect.Dy() / 2
+		drawSoftDropShadow(dst, rect, radius, max(2, int(math.Round(2*scale))), 120)
+		rounded(dst, rect, radius, color.NRGBA{R: 255, G: 255, B: 255, A: 115})
+		rounded(dst, rect.Inset(1), max(1, radius-1), color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 222})
+		drawCenteredText(dst, face, fitted, rect, white)
+	case AgeStyleMinimal:
+		// Crisp typographic stamp with subtle left accent rule and drop shadow.
+		ruleW := max(2, int(math.Round(3*scale)))
+		ruleH := max(12, rect.Dy()*3/5)
+		ruleY := rect.Min.Y + (rect.Dy()-ruleH)/2
+		tw := font.MeasureString(face, fitted).Ceil()
+		contentW := ruleW + max(5, int(math.Round(7*scale))) + tw
+		startX := rect.Min.X + max(0, (rect.Dx()-contentW)/2)
+		rounded(dst, image.Rect(startX, ruleY+1, startX+ruleW, ruleY+ruleH+1), ruleW/2, color.NRGBA{A: 170})
+		rounded(dst, image.Rect(startX, ruleY, startX+ruleW, ruleY+ruleH), ruleW/2, color.NRGBA{R: 255, G: 255, B: 255, A: 225})
+		drawLeftTextWithShadow(dst, face, fitted, startX+ruleW+max(5, int(math.Round(7*scale))), rect, white)
+	default:
+		// Cinema certification shield: thick bright outer frame, rich dark plate, inner hairline.
+		radius := max(5, int(math.Round(7*scale)))
+		borderW := max(2, int(math.Round(2*scale)))
+		drawSoftDropShadow(dst, rect, radius, max(2, int(math.Round(2*scale))), 145)
+		rounded(dst, rect, radius, color.NRGBA{R: 255, G: 255, B: 255, A: 238})
+		plate := rect.Inset(borderW)
+		if !plate.Empty() {
+			rounded(dst, plate, max(1, radius-borderW), color.NRGBA{R: 10, G: 14, B: 22, A: 234})
+		}
+		hairline := plate.Inset(max(2, int(math.Round(2*scale))))
+		if hairline.Dx() > 6 && hairline.Dy() > 6 {
+			drawRoundedFrame(dst, hairline, max(1, radius-borderW-2), 1, color.NRGBA{R: 255, G: 255, B: 255, A: 72})
+		}
+		drawCenteredText(dst, face, fitted, rect, white)
 	}
 	return nil
 }
@@ -991,6 +1467,8 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 func drawBookmark(dst *image.RGBA, rect image.Rectangle, notchDepth int, fill, border color.NRGBA) {
 	midX := (rect.Min.X + rect.Max.X) / 2
 	halfW := math.Max(1, float64(rect.Dx())/2.0)
+	// Subtle drop shadow directly below the notched bottom edge (never under the translucent body).
+	shadow := color.NRGBA{R: 0, G: 0, B: 0, A: 95}
 	for y := rect.Min.Y; y < rect.Max.Y; y++ {
 		for x := rect.Min.X; x < rect.Max.X; x++ {
 			distFromCenter := math.Abs(float64(x - midX))
@@ -1003,6 +1481,12 @@ func drawBookmark(dst *image.RGBA, rect image.Rectangle, notchDepth int, fill, b
 				blendOver(dst, x, y, border)
 			} else {
 				blendOver(dst, x, y, fill)
+			}
+			for dy := 1; dy <= 2; dy++ {
+				sy := y + dy
+				if float64(sy) > cutoffY && sy < dst.Bounds().Max.Y {
+					blendOver(dst, x, sy, shadow)
+				}
 			}
 		}
 	}
@@ -1103,13 +1587,13 @@ func (s *Service) paintScoreBar(dst *image.RGBA, elements PosterElements, cfg Se
 
 func (s *Service) paintMinimalistRating(dst *image.RGBA, elements PosterElements, cfg Settings, scoreColor color.NRGBA, ageAlreadyShown bool, scale float64) error {
 	var parts []string
-	if elements.Year > 0 {
+	if cfg.Details && elements.Year > 0 {
 		parts = append(parts, fmt.Sprint(elements.Year))
 	}
 	if rt := primaryRatingText(elements, cfg); rt != "" {
 		parts = append(parts, rt)
 	}
-	if !ageAlreadyShown && cfg.ShowAgeRating() && strings.TrimSpace(elements.ContentRating) != "" {
+	if cfg.Details && !ageAlreadyShown && cfg.ShowAgeRating() && strings.TrimSpace(elements.ContentRating) != "" {
 		parts = append(parts, strings.TrimSpace(elements.ContentRating))
 	}
 	if len(parts) == 0 {
@@ -1212,6 +1696,9 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 			markerW = max(9, sc(12*fScale))
 		}
 		y := h - margin - pillH
+		if cfg.Position == "top" {
+			y = margin
+		}
 		x := margin
 		var items []studioPillItem
 		allFit := true
@@ -1240,6 +1727,9 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		fs := math.Max(10, 11*scale)
 		pillH := max(24, sc(30))
 		y := h - margin - pillH
+		if cfg.Position == "top" {
+			y = margin
+		}
 		bestItems = []studioPillItem{{text: labels[0], rect: image.Rect(margin, y, margin+maxRowW, y+pillH)}}
 		bestFS, bestPadX, bestMarker = fs, max(8, sc(10)), 0
 	}

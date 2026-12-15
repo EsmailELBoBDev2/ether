@@ -732,9 +732,7 @@ export function nodeHealthItem(
       ...base,
       level: "error",
       statusLabel: t("Offline"),
-      summary: seen
-        ? `${t("Offline")} · ${t("Last seen {when}", { when: relativeTime(seen, new Date(now)) })}`
-        : t("Offline"),
+      summary: seen ? t("Last seen {when}", { when: relativeTime(seen, new Date(now)) }) : "",
       href: nodeHref(n, "status"),
     };
   }

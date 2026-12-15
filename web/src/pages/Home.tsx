@@ -528,11 +528,11 @@ const LEVEL_TONE: Record<HealthItem["level"], string> = {
  * why. The whole row leads to the page that manages it.
  */
 function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
-  const explain = fix || (h.level !== "ok" && h.level !== "off");
+  const statusText = h.statusLabel ?? LEVEL_TEXT[h.level];
+  const summary = h.summary && h.summary !== statusText ? h.summary : "";
+  const explain = (fix || (h.level !== "ok" && h.level !== "off")) && Boolean(summary);
   const showDetails = h.id === "artwork";
-  const more = showDetails
-    ? ""
-    : [explain ? "" : h.summary, ...h.details].filter(Boolean).join("\n");
+  const more = showDetails ? "" : [explain ? "" : summary, ...h.details].filter(Boolean).join("\n");
   return (
     <li className="relative rounded-md px-2 py-1 hover:bg-surface-hover" title={more || undefined}>
       <span className="flex items-center gap-2.5">
@@ -552,12 +552,12 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
           ) : null}
         </span>
         <span className={cn("shrink-0 text-xs font-medium", LEVEL_TONE[h.level])}>
-          {h.statusLabel ?? LEVEL_TEXT[h.level]}
+          {statusText}
         </span>
       </span>
       {explain ? (
         <span className="block text-pretty pl-5 text-xs text-fg-muted [overflow-wrap:anywhere]">
-          {h.summary}
+          {summary}
         </span>
       ) : null}
       {showDetails &&

@@ -1073,6 +1073,44 @@ func plexAndroidTVClient(pr *Request) bool {
 	return false
 }
 
+func isDTS(codec string) bool {
+	switch normalizeCodec(codec) {
+	case "dts", "dtshd":
+		return true
+	}
+	return false
+}
+
+// A streaming target can list DTS even when the Google TV decoder or HDMI
+// sink cannot play it. Require a file-decoder declaration for these devices.
+func googleTVNeedsDTSConversion(pr *Request, caps frontend.ClientCaps, codec string) bool {
+	if !isDTS(codec) || !plexAndroidTVClient(pr) || caps.OwnerPlayback.SupportsAudio(codec) {
+		return false
+	}
+	googleTV := false
+	for _, value := range []string{pr.Device, pr.Model, pr.Platform} {
+		name := strings.ToLower(strings.TrimSpace(value))
+		if strings.Contains(name, "google tv") || name == "googletv" || name == "google-tv" ||
+			strings.HasPrefix(name, "chromecast") || strings.HasPrefix(name, "onn") ||
+			name == "kirkwood" || name == "sabrina" || name == "boreal" {
+			googleTV = true
+			break
+		}
+	}
+	if !googleTV {
+		return false
+	}
+	declared := frontend.ClientCaps{AudioCodecs: legacyAudioDecoders(pr.ClientCapabilities)}
+	for _, directive := range ParseProfileExtra(pr.ProfileExtra) {
+		a := directive.Args
+		if directive.Verb == "add-direct-play-profile" && (a["type"] == "" || a["type"] == "videoProfile") &&
+			(a["protocol"] == "" || a["protocol"] == frontend.ProtocolHTTP) {
+			declared.AudioCodecs = addUnique(declared.AudioCodecs, splitList(a["audioCodec"])...)
+		}
+	}
+	return !declared.SupportsAudio(codec)
+}
+
 // Android TV's modern Generic profile can declare passthrough in its Matroska
 // streaming target. The app can also declare TrueHD in its file decoders.
 func androidTVDeclaresTrueHD(pr *Request) bool {

@@ -1582,8 +1582,14 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 				p.caps.TranscodeAudioCodecs = kept
 			}
 		}
+		directPlayRequested := p.opts.DirectPlay
 		if err := s.applyDeviceProfile(pr, t, ps, p); err != nil {
 			return frontend.PlanAdmission{}, err
+		}
+		if audio := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream}); ps.Info.Video() != nil &&
+			audio != nil && googleTVNeedsDTSConversion(pr, p.caps, audio.Codec) {
+			p.opts.ForceAudioEncode = true
+			p.opts.DirectStream = p.opts.DirectStream || directPlayRequested
 		}
 		if p.protocol == frontend.ProtocolDASH && ps.Info.Video() != nil {
 			applyDASHAACChannelLimit(pr, &p.caps)
@@ -2078,7 +2084,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		audio := selectedAudioStream(ps.Info, dec)
 		trueHDConversion = audio != nil && audio.Codec == "truehd"
 	}
-	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.ConvertDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !ownerConverts &&
+	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.ConvertDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !p.opts.ForceAudioEncode && !ownerConverts &&
 		!trueHDConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
 	shown := dec
 	if mdeDirect {

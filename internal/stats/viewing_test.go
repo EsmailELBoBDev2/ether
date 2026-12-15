@@ -460,7 +460,8 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 			name: "immediate successful retry recovers a failed start",
 			steps: []observation{
 				{"failed-start", "tv", "failed-start", 0, 0},
-				{"retry", "tv", "success", 10 * time.Second, 8 * time.Second},
+				{"retry", "tv", "playing", 10 * time.Second, 0},
+				{"retry", "tv", "success", 18 * time.Second, 8 * time.Second},
 			},
 			want: map[string]historyRow{"failed-start": {"tv", 8000, false, false}},
 		},
@@ -480,7 +481,7 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 		{
 			name: "picture then stall retains its reason beside a refusal burst",
 			steps: []observation{
-				{"picture", "tv", "stall", 0, 0},
+				{"picture", "tv", "stall", time.Second, 0},
 				{"offline", "tv", "refusal", 10 * time.Second, 0},
 				{"offline-retry", "tv", "refusal", 20 * time.Second, 0},
 				{"restored", "tv", "success", 30 * time.Second, 8 * time.Second},
@@ -548,6 +549,7 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 					}
 				case "stall":
 					p.Decision = core.DecisionDirectPlay
+					p.Experience.RequestedAt = now.Add(-time.Second)
 					p.Experience.Pictured, p.Experience.PicturedAt = true, now
 					p.Experience.StartFailure = stall
 				case "refusal", "failed-start":
@@ -570,7 +572,7 @@ func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
 					t.Fatalf("unexpected row %+v, want %+v", row, want)
 				}
 				if want.stall {
-					if row.Error != stall || row.AttemptOutcome.State != core.AttemptFailed {
+					if row.Error != stall || row.AttemptOutcome.State != core.AttemptFailed || row.StartMS == nil || *row.StartMS != 1000 {
 						t.Fatalf("stalled row = %+v, want failed with reason %q", row, stall)
 					}
 				} else if want.failed {

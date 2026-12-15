@@ -533,7 +533,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	advanced := r.watchedMS > 0 || r.completed
 	if r.measure.pictured == 1 {
 		r.problem = problem
-		if r.ended && r.measure.played != 0 && !isLive && row.Origin != "Catch-up" && !adapterDelivered && !advanced {
+		if r.measure.played != 0 && !isLive && row.Origin != "Catch-up" && !adapterDelivered && !advanced {
 			// The first picture did not turn into playback. Keep the
 			// original stall cause, including a cause from an earlier open.
 			r.problem = cmp.Or(r.problem, v.start.failure)

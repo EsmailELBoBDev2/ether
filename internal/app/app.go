@@ -190,6 +190,7 @@ type App struct {
 	catalogueAdmission  *semaphore.Weighted
 	sqliteReadGate      *store.CatalogueReadGate
 	sqliteBulkAdmission *semaphore.Weighted
+	sqliteBulkRender    *semaphore.Weighted
 
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator

@@ -631,6 +631,9 @@ func (i *instance) writePersonalPlaylists(w http.ResponseWriter, r *http.Request
 	if q.Limit > 0 {
 		end = start + min(q.Limit, total-start)
 	}
+	if !beginItemPage(w, r) {
+		return
+	}
 	titles := make([]frontend.Title, 0, end-start)
 	for _, playlist := range playlists[start:end] {
 		titles = append(titles, frontend.Title{Key: playlist.Key})
@@ -1120,6 +1123,9 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 	page, total, err := i.personalTitlePage(r, v, shelf, q)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !beginItemPage(w, r) {
 		return
 	}
 	i.notePersonalDelivery(r, v, shelf, page)

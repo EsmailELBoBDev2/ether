@@ -85,6 +85,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		a.closers = append(a.closers, func() { _ = browseReader.Close() })
 		a.sqliteReadGate = store.NewCatalogueReadGate(browseReader)
 		a.sqliteBulkAdmission = semaphore.NewWeighted(int64(sqliteBrowseCapacity))
+		a.sqliteBulkRender = semaphore.NewWeighted(int64(max(1, sqliteBrowseCapacity/2)))
 		opts = append(opts, catalog.WithMetadataReader(reader), catalog.WithCatalogueReader(browseReader))
 		if a.perf != nil {
 			a.perf.catalogueReadDB = browseReader

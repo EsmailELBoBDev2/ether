@@ -506,6 +506,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control.listeners.perf = a.perf
 	r.control.listeners.catalogueAdmission = a.catalogueAdmission
 	r.control.listeners.sqliteBulkAdmission = a.sqliteBulkAdmission
+	r.control.listeners.sqliteBulkRender = a.sqliteBulkRender
 	r.control.listeners.sqliteReadGate = a.sqliteReadGate
 	r.control.listeners.trustedProxies = a.trustedProxyPrefixes
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)

@@ -575,6 +575,9 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if !beginItemPage(w, r) {
+		return
+	}
 	if countOnly {
 		jsonReply(w, i.queryResult([]any{}, page.Total, q.Offset))
 		return

@@ -36,6 +36,7 @@ type frontendListeners struct {
 	catalogueAdmission  *semaphore.Weighted
 	sqliteReadGate      *store.CatalogueReadGate
 	sqliteBulkAdmission *semaphore.Weighted
+	sqliteBulkRender    *semaphore.Weighted
 	failures401         map[frontend.Protocol]*faillog.Tracker
 	observed            *observedAddresses
 	trustedProxies      func() []netip.Prefix
@@ -528,7 +529,7 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 		return nil
 	}
 	next = m.observeTraffic(id, mountPrefix, next)
-	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteReadGate))
+	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))

@@ -63,9 +63,17 @@ func dynamicItemKey(key string) bool {
 	}
 }
 
+func beginItemPage(w http.ResponseWriter, r *http.Request) bool {
+	if r != nil && frontend.BeginCataloguePageAssembly(r.Context()) != nil {
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
 func (i *instance) replyItems(w http.ResponseWriter, r *http.Request, v any) {
-	if r != nil {
-		frontend.FinishCatalogueListing(r.Context())
+	if !beginItemPage(w, r) {
+		return
 	}
 	var gen itemJSONGen
 	if i.host.PageFreshness != nil {

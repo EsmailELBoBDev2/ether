@@ -1182,6 +1182,9 @@ func (i *instance) pageWithVersion(w http.ResponseWriter, r *http.Request, v *fr
 }
 
 func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool) {
+	if !beginItemPage(w, r) {
+		return
+	}
 	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, nil)
 	total := max(page.Total+len(items)-len(page.Items), len(items))
 	if count != nil && !*count {
@@ -1195,11 +1198,6 @@ func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *fron
 }
 
 func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles []frontend.Title, anchor frontend.RatingKey, version string, insertAt int, insert []any) []any {
-	// The listing is complete. Decoration still uses ordinary catalogue
-	// checkout limits, without holding the listing permit.
-	if r != nil {
-		frontend.FinishCatalogueListing(r.Context())
-	}
 	if len(titles) == 0 {
 		return append([]any{}, insert...)
 	}

@@ -2,16 +2,18 @@ package frontend
 
 import "context"
 
-type catalogueListingReleaseKey struct{}
+type cataloguePageAssemblyKey struct{}
 
-// WithCatalogueListingRelease attaches the idempotent release for a listing permit.
-func WithCatalogueListingRelease(ctx context.Context, release func()) context.Context {
-	return context.WithValue(ctx, catalogueListingReleaseKey{}, release)
+// WithCataloguePageAssembly sets the transition from listing to page
+// assembly. begin may be called more than once on the same request.
+func WithCataloguePageAssembly(ctx context.Context, begin func() error) context.Context {
+	return context.WithValue(ctx, cataloguePageAssemblyKey{}, begin)
 }
 
-// FinishCatalogueListing releases the listing permit before decorating or encoding the page.
-func FinishCatalogueListing(ctx context.Context) {
-	if release, ok := ctx.Value(catalogueListingReleaseKey{}).(func()); ok {
-		release()
+// BeginCataloguePageAssembly finishes listing before decorating or encoding.
+func BeginCataloguePageAssembly(ctx context.Context) error {
+	if begin, ok := ctx.Value(cataloguePageAssemblyKey{}).(func() error); ok {
+		return begin()
 	}
+	return nil
 }

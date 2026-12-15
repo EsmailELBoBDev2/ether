@@ -146,34 +146,30 @@ func (q *MetadataQueue) Preload(ctx context.Context, items []artworkMetadataLook
 		key string
 		req frontend.ArtworkRequest
 	}
-	// Hash and deduplicate page descriptors before taking the shared cache
-	// mutex. Large listings otherwise block small shelves at this step.
-	keys := make([]missEntry, 0, len(items))
+	var staleCached []staleEntry
+	var misses []missEntry
 	seen := make(map[string]bool, len(items))
+
+	q.mu.Lock()
 	for _, item := range items {
 		if item.request.Viewer == nil {
 			continue
 		}
 		key := artworkMetadataKey(item.request, item.image)
-		if !seen[key] {
-			seen[key] = true
-			keys = append(keys, missEntry{key: key, req: item.request})
+		if seen[key] {
+			continue
 		}
-	}
-
-	var staleCached []staleEntry
-	misses := keys[:0]
-	q.mu.Lock()
-	for _, item := range keys {
-		if cached, ok := q.cache[item.key]; ok && cached.complete() {
+		seen[key] = true
+		if cached, ok := q.cache[key]; ok && cached.complete() {
 			if now-cached.usedAt >= touchWindow {
-				staleCached = append(staleCached, staleEntry{key: item.key, req: item.req, md: cached})
+				staleCached = append(staleCached, staleEntry{key: key, req: item.request, md: cached})
 			}
 			continue
 		}
-		if _, ok := q.memory.Get(item.key); !ok {
-			misses = append(misses, item)
+		if _, ok := q.memory.Get(key); ok {
+			continue
 		}
+		misses = append(misses, missEntry{key: key, req: item.request})
 	}
 	q.mu.Unlock()
 

@@ -1360,8 +1360,9 @@ func (r *Registrar) publishNow(ctx context.Context, waitConnectivity bool) error
 	r.mu.Unlock()
 	r.log.Info("published connections", "count", len(uris))
 
+	remoteAccess := cfg.Plex.EffectiveRemoteAccess()
 	mapping := "unknown"
-	if cfg.Plex.EffectiveRemoteAccess() {
+	if remoteAccess {
 		if m := r.o.Mapper.Status(); m.Active || cfg.Plex.PublicPort > 0 {
 			mapping = "mapped"
 		}
@@ -1386,21 +1387,23 @@ func (r *Registrar) publishNow(ctx context.Context, waitConnectivity bool) error
 	if len(localAddrs) > 0 {
 		reg.PrivateAddress = localAddrs[0]
 	}
-	// servers.xml always carries a port, and with no address plex.tv pairs
-	// it with the request's source IP. Falling back to the listener port
-	// while remote access is off registered 32400 whatever plex.publicPort
-	// said, so an Ether sharing its public IP with a real PMS on the same
-	// account claimed that server's public address and port. wanPort is
-	// plex.publicPort (else the listener port) when remote access is off.
-	reg.Port = r.wanPort(cfg)
-	if cfg.Plex.EffectiveRemoteAccess() {
+	// Without an address, plex.tv pairs the registration port with the
+	// request's source IP. Omit it for LAN-only installs. Keep the configured
+	// public port for servers that share a public IP with a real PMS (#993).
+	if remoteAccess || cfg.Plex.PublicPort > 0 || envPublic || len(cfg.Plex.CustomURLs) > 0 {
+		reg.Port = r.wanPort(cfg)
+		if reg.Port == 0 {
+			reg.Port = reg.PrivatePort
+		}
+	}
+	if remoteAccess {
 		if ip := net.ParseIP(wan); ip != nil && !remote.IsCGNAT(ip) {
 			reg.Address = wan
 		}
 	}
 	regErr := r.client.RegisterServer(ctx, cfg.Plex.Token, reg)
 	var connectivity chan struct{}
-	if regErr == nil && cfg.Plex.EffectiveRemoteAccess() {
+	if regErr == nil && remoteAccess {
 		connectivity = make(chan struct{})
 		_, regErr = r.client.reportConnectivity(ctx, cfg.Plex.Token, func(id string) {
 			r.mu.Lock()

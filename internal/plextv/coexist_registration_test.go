@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"net"
+	"strconv"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func TestRegistrarRegistersPublicPortWithoutRemoteAccess(t *testing.T) {
 		want       int
 	}{
 		{name: "configured public port", publicPort: 32450, want: 32450},
-		{name: "listener port without one", publicPort: 0, want: 32400},
+		{name: "no configured public port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakePlexTV(t, testMachineID)
@@ -45,14 +46,18 @@ func TestRegistrarRegistersPublicPortWithoutRemoteAccess(t *testing.T) {
 			var body struct {
 				Server struct {
 					Address string `xml:"address,attr"`
-					Port    int    `xml:"port,attr"`
+					Port    string `xml:"port,attr"`
 				} `xml:"Server"`
 			}
 			if err := xml.Unmarshal([]byte(f.registered[0]), &body); err != nil {
 				t.Fatal(err)
 			}
-			if body.Server.Port != tc.want || body.Server.Address != "" {
-				t.Fatalf("registered address=%q port=%d, want no address and port %d", body.Server.Address, body.Server.Port, tc.want)
+			wantPort := ""
+			if tc.want != 0 {
+				wantPort = strconv.Itoa(tc.want)
+			}
+			if body.Server.Port != wantPort || body.Server.Address != "" {
+				t.Fatalf("registered address=%q port=%q, want no address and port %q", body.Server.Address, body.Server.Port, wantPort)
 			}
 			if n := f.count("PUT /api/servers/"); n != 0 {
 				t.Fatalf("connectivity check requested %d times with remote access off", n)

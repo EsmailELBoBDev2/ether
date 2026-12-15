@@ -192,12 +192,6 @@ func registrationXML(machineID string, reg ServerRegistration) ([]byte, error) {
 	if address == "0.0.0.0" {
 		address = ""
 	}
-	// PMS always registers a port (the mapped public one; its listener port
-	// when there is no mapping). plex.tv answers 422 for a body without one.
-	port := reg.Port
-	if port == 0 {
-		port = reg.PrivatePort
-	}
 	type serverElement struct {
 		XMLName           xml.Name `xml:"Server"`
 		Name              string   `xml:"name,attr,omitempty"`
@@ -216,7 +210,7 @@ func registrationXML(machineID string, reg ServerRegistration) ([]byte, error) {
 		Libraries []LibrarySection `xml:"Directory"`
 	}
 	body, err := xml.Marshal(container{Size: 1 + len(reg.Libraries), Libraries: reg.Libraries, Server: serverElement{
-		Name: reg.Name, Address: address, LocalAddresses: strings.Join(locals, ","), Port: port,
+		Name: reg.Name, Address: address, LocalAddresses: strings.Join(locals, ","), Port: reg.Port,
 		MachineIdentifier: machineID, Version: reg.Version, Date: registrationDate(now), Relay: "0",
 	}})
 	if err != nil {
@@ -243,12 +237,14 @@ func registrationDate(t time.Time) int64 {
 // registrationXML. PMS sends its X-Plex-* identity headers but no
 // X-Plex-Token header and no other query parameters. Failures remain
 // non-fatal because clients discover connections through resources.
+// A 422 is expected for an unpublished port, as when PMS turns off Remote Access.
+// The rejected body does not refresh plex.tv's library list or localAddresses.
 func (c *Client) RegisterServer(ctx context.Context, serverToken string, reg ServerRegistration) error {
 	body, err := registrationXML(c.id.ClientIdentifier, reg)
 	if err != nil {
 		return fmt.Errorf("plextv: encode server registration: %w", err)
 	}
-	_, err = c.do(ctx, request{
+	req := request{
 		method:         http.MethodPost,
 		host:           c.serversHost(),
 		path:           "/servers.xml",
@@ -258,7 +254,11 @@ func (c *Client) RegisterServer(ctx context.Context, serverToken string, reg Ser
 		body:           body,
 		contentType:    "application/xml",
 		accept:         "application/xml",
-	})
+	}
+	if reg.Port == 0 {
+		req.okStatus = []int{http.StatusUnprocessableEntity}
+	}
+	_, err = c.do(ctx, req)
 	return err
 }
 

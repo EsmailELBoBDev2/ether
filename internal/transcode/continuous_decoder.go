@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -33,6 +34,7 @@ type continuousDecoder struct {
 	releaseLookahead func()
 	videoPool        *rawVideoPool
 	videoRoute       core.HWAccel
+	liveSpeedKey     liveDecodeSpeedKey
 	hardwareFault    chan struct{}
 	faultOnce        sync.Once
 	faultReason      string // published by closing hardwareFault
@@ -178,12 +180,12 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 			d.errorLines.Add(1)
 		}
 		if strings.Contains(line, "Parsed_ashowinfo") {
-			if at, ok := liveFramePTS(line); ok && at >= 0 {
+			if at, ok := liveFramePTS(line, 1, 48000); ok && at >= 0 {
 				d.audioStart.CompareAndSwap(-1, int64(at))
 			}
 			return
 		}
-		stamp, ok := liveFramePTS(line)
+		stamp, ok := liveFramePTS(line, f.FPSDen, f.FPSNum)
 		if !ok {
 			return
 		}
@@ -387,8 +389,9 @@ func (m *Manager) continuousDecoderArgsFor(st *hardwareState, r DecoderRequest, 
 		args = append(args, "-loglevel", "info")
 		videoFilter += "showinfo=checksum=0,"
 		// Audio keeps its source clock (no first_pts) so the assembler can lock
-		// it to the pictures; ashowinfo reports where it starts.
-		audioFilter = liveAudioJumps(liveForwardJump(r, u)) + "ashowinfo," + "aresample=48000:async=1"
+		// it to the pictures. Report the first resampled PCM block in
+		// a known time base, matching the samples sent to the assembler.
+		audioFilter = liveAudioJumps(liveForwardJump(r, u)) + "aresample=48000:async=1,asettb=1/48000,ashowinfo"
 	}
 	videoFilter += fmt.Sprintf("setpts=N*%d/(%d*TB)", f.FPSDen, f.FPSNum)
 	videoOut := []string{"-c:v", "rawvideo", "-threads:v", "1"}
@@ -590,11 +593,11 @@ func (d *continuousDecoder) Diagnostics() string {
 		d.fillSkipped.Load(), time.Duration(d.lastPTS.Load()), d.processExited(), d.stderr.String())
 }
 
-func liveFramePTS(line string) (time.Duration, bool) {
+func liveFramePTS(line string, num, den int) (time.Duration, bool) {
 	if !strings.Contains(line, "showinfo") || !strings.Contains(line, " n:") {
 		return 0, false
 	}
-	_, tail, ok := strings.Cut(line, " pts_time:")
+	_, tail, ok := strings.Cut(line, " pts:")
 	if !ok {
 		return 0, false
 	}
@@ -602,11 +605,17 @@ func liveFramePTS(line string) (time.Duration, bool) {
 	if len(fields) == 0 {
 		return 0, false
 	}
-	value, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || value < 0 || value > 1e12 {
+	ticks, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil || ticks < 0 {
 		return -1, true
 	}
-	return time.Duration(value * float64(time.Second)), true
+	// FFmpeg prints pts_time with limited significant digits, which can
+	// round away whole ticks on channels with a long-running source clock.
+	ns := float64(ticks) * float64(time.Second) * float64(num) / float64(den)
+	if ns >= float64(math.MaxInt64) {
+		return -1, true
+	}
+	return time.Duration(math.Round(ns)), true
 }
 
 // liveFill skips media a live input never had. When both streams lose the
@@ -714,7 +723,7 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 		return true, nil
 	}
 	const bytesPerSample = 4 // s16le stereo
-	samples := int(offset.Seconds()*48000) * bytesPerSample
+	samples := int(math.Round(offset.Seconds()*48000)) * bytesPerSample
 	if samples > 0 {
 		// Sound starts within this picture: lead with that much silence.
 		*pcm = append(make([]byte, samples), *pcm...)

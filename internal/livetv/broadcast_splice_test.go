@@ -28,7 +28,7 @@ func (d *rateLiveDecoder) Next(ctx context.Context) (transcode.RawFrame, error) 
 	case <-timer.C:
 	}
 	frame, err := d.broadcastFakeDecoder.Next(ctx)
-	frame.SourcePTS = d.start.Sub(d.ptsOrigin) + tick
+	frame.SourcePTS = d.start.Sub(d.ptsOrigin).Round(d.format.FrameTime(1)) + tick
 	frame.SourcePTSValid = true
 	return frame, err
 }
@@ -83,11 +83,18 @@ func TestSteadyBroadcastKeepsCadenceThroughOneSlowHardwareSwap(t *testing.T) {
 				return UpstreamHealth{Kind: "ts", LiveSocket: true, ReserveDepth: time.Second, PaceAhead: 2 * time.Second}
 			},
 			reopen: func() (transcode.Decoder, error) {
+				return nil, errors.New("slow video recovery reopened at the live edge")
+			},
+			reopenSlow: func(at time.Duration) (transcode.Decoder, error) {
 				opens.Add(1)
 				if !requested.Load() {
 					return nil, errors.New("decoder reopened without a CPU request")
 				}
-				return makeDecoder(time.Now().Add(200*time.Millisecond), 125, 100), nil
+				// Start with a future source tick even though no replacement
+				// output has aired yet. Hardware must play up to the join.
+				cpu := makeDecoder(time.Now().Add(200*time.Millisecond), 125, 100)
+				cpu.ptsOrigin = cpu.start.Add(-at - 5*format.FrameTime(1))
+				return cpu, nil
 			},
 		}
 		input := newBroadcastInput(b.ctx, plan, decoder, nil, format)
@@ -100,6 +107,7 @@ func TestSteadyBroadcastKeepsCadenceThroughOneSlowHardwareSwap(t *testing.T) {
 		watch, stop := context.WithTimeout(t.Context(), 21*time.Second)
 		defer stop()
 		sawRepeat, sawCPU := false, false
+		var lastPTS time.Duration
 		for tick := int64(0); format.FrameTime(tick) < 20*time.Second; tick++ {
 			frame, ok := queue.pop(watch)
 			want := origin.Add(format.FrameTime(tick))
@@ -107,7 +115,7 @@ func TestSteadyBroadcastKeepsCadenceThroughOneSlowHardwareSwap(t *testing.T) {
 				frame.ReleaseVideo()
 				t.Fatalf("tick %d was due at %v, received at %v with output time %v", tick, want, time.Now(), frame.OutputTime)
 			}
-			picture, hasPTS := frame.Video[0], frame.SourcePTSValid
+			picture, hasPTS, pts := frame.Video[0], frame.SourcePTSValid, frame.SourcePTS
 			hasPCM := len(frame.PCM) == tickSamples(format, tick)*format.Channels*2 && frame.PCM[len(frame.PCM)-1] != 0
 			frame.ReleaseVideo()
 			if !hasPCM || (picture != 80 && picture != 100) {
@@ -115,6 +123,12 @@ func TestSteadyBroadcastKeepsCadenceThroughOneSlowHardwareSwap(t *testing.T) {
 			}
 			if sawCPU && (picture != 100 || !hasPTS) {
 				t.Fatalf("tick %d lost the fast CPU decoder", tick)
+			}
+			if picture == 100 && !sawCPU && pts-lastPTS != format.FrameTime(1) {
+				t.Fatalf("CPU splice skipped sound: previous source PTS %v, incoming %v", lastPTS, pts)
+			}
+			if hasPTS {
+				lastPTS = pts
 			}
 			sawRepeat = sawRepeat || !hasPTS
 			sawCPU = sawCPU || picture == 100

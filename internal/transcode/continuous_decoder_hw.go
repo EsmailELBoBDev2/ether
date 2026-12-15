@@ -74,19 +74,27 @@ func livePad(name string, f RawFormat) string {
 	return fmt.Sprintf("%s=%d:%d:(ow-iw)/2:(oh-ih)/2", name, f.Width, f.Height)
 }
 
+// Use the same scan facts for the hardware graph and the speed cache.
+func liveScan(v *core.StreamInfo) string {
+	if v == nil {
+		return ""
+	}
+	switch v.FieldOrder {
+	case "tt", "bb", "tb", "bt":
+		return "interlaced"
+	}
+	if v.ProbedInterlaced != nil && *v.ProbedInterlaced {
+		return "interlaced"
+	}
+	if v.FieldOrder == "progressive" || v.ProbedInterlaced != nil {
+		return "progressive"
+	}
+	return ""
+}
+
 func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route string) liveDecodeGraph {
 	f, v := r.Format, r.InputVideo
-	// Use the existing probe's scan facts. Field-rate deinterlacing can
-	// make ingest fall behind on progressive feeds with no field order.
-	interlaced := false
-	if v != nil {
-		switch v.FieldOrder {
-		case "tt", "bb", "tb", "bt":
-			interlaced = true
-		default:
-			interlaced = v.ProbedInterlaced != nil && *v.ProbedInterlaced
-		}
-	}
+	interlaced := liveScan(v) == "interlaced"
 	w, h := liveFit(f)
 	var graph liveDecodeGraph
 	var scaler, deinterlacer, pad string
@@ -246,12 +254,18 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 				reason = unsupported
 				continue
 			}
+			key := liveSpeedKey(candidate, r, route)
+			if m.liveDecodeSpeeds.wasSlow(key) {
+				m.liveDecodeFallback(r, slowLiveDecodeReason)
+				break
+			}
 			graph := liveHardwareGraph(candidate.hw, candidate.feat, r, route)
 			if len(graph.input) == 0 {
 				continue
 			}
 			dec, err := m.startRawDecoderFor(candidate, ctx, r, u, graph)
 			if err == nil {
+				dec.liveSpeedKey = key
 				state.failover.emit(m, r.SessionID, st.hw, candidate.hw, "")
 				return dec, candidate.hw, nil
 			}
@@ -392,8 +406,13 @@ func (d *liveHardwareDecoder) RetrySlowLiveVideo() bool {
 	state := d.request.LiveDecode
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if d.current.Load().hardwareFault == nil {
+	dec := d.current.Load()
+	if dec.hardwareFault == nil {
 		return false
 	}
-	return d.manager.liveDecodeFallback(d.request, "Live video decoding could not keep up")
+	if !d.manager.liveDecodeFallback(d.request, slowLiveDecodeReason) {
+		return false
+	}
+	d.manager.liveDecodeSpeeds.remember(dec.liveSpeedKey)
+	return true
 }

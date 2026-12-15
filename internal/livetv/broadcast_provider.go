@@ -642,7 +642,7 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 		if positioned && link.handoffPosition.valid {
 			liveEdge = false
 		}
-		decoder, err := p.startDecoder(ctx, link, liveEdge)
+		decoder, err := p.startDecoder(ctx, link, liveEdge, nil)
 		if err != nil {
 			last = err
 			var releasePlanner bool
@@ -743,7 +743,7 @@ func (p *providerBroadcastPlanner) firstFrameDeadlineLocked(id string, backup bo
 	return steadyFirstFrameBackup
 }
 
-func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *steadyLink, liveEdge bool) (transcode.Decoder, error) {
+func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *steadyLink, liveEdge bool, spliceAt *time.Duration) (transcode.Decoder, error) {
 	if link.primedDecoder != nil {
 		d := link.primedDecoder
 		link.primedDecoder = nil
@@ -753,6 +753,9 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	if liveEdge {
 		input, err = p.s.relayInputLive(link.ss)
 	}
+	if spliceAt != nil && err == nil {
+		input += "?" + relayJoinQuery + "=decoder-splice&pts_ns=" + strconv.FormatInt(int64(*spliceAt), 10)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -760,7 +763,7 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
 	reserve := p.s.stabilityReserve(p.channel) > 0 || link.handoffPosition.valid
-	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve, ReserveStart: reserve && !liveEdge, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
+	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: (reserve && !liveEdge) || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
 }
 
 func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
@@ -775,10 +778,14 @@ func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, l
 	c := p.channel
 	life, cancel := context.WithCancel(ctx)
 	var reopen func() (transcode.Decoder, error)
+	var reopenSlow func(time.Duration) (transcode.Decoder, error)
 	var inputHealth func() UpstreamHealth
 	var provider servingProvider
 	if link != nil {
-		reopen = func() (transcode.Decoder, error) { return p.startDecoder(life, link, true) }
+		reopen = func() (transcode.Decoder, error) { return p.startDecoder(life, link, true, nil) }
+		reopenSlow = func(at time.Duration) (transcode.Decoder, error) {
+			return p.startDecoder(life, link, false, &at)
+		}
 		inputHealth = func() UpstreamHealth {
 			h, _ := p.s.inputHealth(link.ss)
 			return h
@@ -787,7 +794,7 @@ func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, l
 			provider = g.provider
 		}
 	}
-	return &providerBroadcastDecoder{reopen: reopen, inputHealth: inputHealth, life: life, cancel: cancel, decoder: d, planner: p, provider: provider, sourceID: src.ID, firstFrame: firstFrame, started: time.Now(), frame: time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum), ready: func() {}, healthy: func() {
+	return &providerBroadcastDecoder{reopen: reopen, reopenSlow: reopenSlow, inputHealth: inputHealth, life: life, cancel: cancel, decoder: d, planner: p, provider: provider, sourceID: src.ID, firstFrame: firstFrame, started: time.Now(), frame: time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum), ready: func() {}, healthy: func() {
 		p.s.recordSourceHealth(c.ID, src, nil, true)
 		p.mu.Lock()
 		p.ladder.delivered(src.ID)
@@ -973,15 +980,19 @@ type providerBroadcastDecoder struct {
 	healthOnce sync.Once
 	// Stream-change splicing (broadcast_splice.go): reopen starts a decoder
 	// on the same input at its live edge; life bounds the frame pumps.
-	reopen        func() (transcode.Decoder, error)
-	life          context.Context
-	cancel        context.CancelFunc
-	cur, cand     *decoderPump
-	nextMu        sync.Mutex // protects splice state during Next and Close
-	lastCandidate time.Time
-	changeAired   int64 // aired ticks at the previous distinct change
-	slowVideo     atomic.Bool
-	decodedPairs  atomic.Int64
+	reopen         func() (transcode.Decoder, error)
+	reopenSlow     func(time.Duration) (transcode.Decoder, error)
+	life           context.Context
+	cancel         context.CancelFunc
+	cur, cand      *decoderPump
+	nextMu         sync.Mutex // protects splice state during Next and Close
+	lastCandidate  time.Time
+	changeAired    int64 // aired ticks at the previous distinct change
+	slowVideo      atomic.Bool
+	slowPending    bool
+	slowAttempts   int
+	lastDecodedPTS time.Duration
+	decodedPairs   atomic.Int64
 	// Only the output clock samples decoding throughput.
 	inputHealth        func() UpstreamHealth
 	decodeSampleAt     time.Time
@@ -1048,6 +1059,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			}
 			d.planner.logger().Debug("live input first picture", "input", d.sourceID, "waited", time.Since(d.started), "skippedAired", d.skipped, "pts", frame.SourcePTS, "floor", floor, "decoder", details)
 		}
+		d.lastDecodedPTS = frame.SourcePTS
 		d.once.Do(d.ready)
 		d.decodedPairs.Add(1)
 		return frame, nil

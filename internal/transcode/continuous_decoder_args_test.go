@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -23,6 +24,47 @@ func TestLiveSlowHardwareDecoderLatchesCPUForItsGrant(t *testing.T) {
 	}
 	if d.RetrySlowLiveVideo() {
 		t.Fatal("the same grant requested a second CPU replacement")
+	}
+}
+
+func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
+	manager := &Manager{}
+	hw := &hardwareState{hw: core.HWAccel{Name: AccelQSV, Device: "gpu0"}}
+	video := core.StreamInfo{Codec: "mpeg2video", Width: 1920, Height: 1080, FieldOrder: "tt"}
+	request := DecoderRequest{InputVideo: &video, LiveDecode: &LiveDecodeState{}}
+	d := &liveHardwareDecoder{manager: manager, request: request}
+	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request, AccelQSV)})
+	if !d.RetrySlowLiveVideo() {
+		t.Fatal("expected a slow hardware report")
+	}
+	retune := request
+	retune.LiveDecode = &LiveDecodeState{}
+	if !manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, retune, AccelQSV)) {
+		t.Fatal("a new grant lost the previous hardware speed decision")
+	}
+	for _, other := range []core.StreamInfo{
+		{Codec: "h264", Width: 1920, Height: 1080, FieldOrder: "tt"},
+		{Codec: "mpeg2video", Width: 1280, Height: 720, FieldOrder: "tt"},
+		{Codec: "mpeg2video", Width: 1920, Height: 1080, FieldOrder: "progressive"},
+		{Codec: "mpeg2video", Width: 1920, Height: 1080, FieldOrder: "unknown"},
+	} {
+		retune.InputVideo = &other
+		if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, retune, AccelQSV)) {
+			t.Fatalf("a different source format inherited the fallback: %+v", other)
+		}
+	}
+	retune.InputVideo = &video
+	otherGPU := &hardwareState{hw: core.HWAccel{Name: AccelQSV, Device: "gpu1"}}
+	if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(otherGPU, retune, AccelQSV)) {
+		t.Fatal("another GPU inherited the fallback")
+	}
+}
+
+func TestLiveFramePTSUsesExactTicks(t *testing.T) {
+	const log = "[Parsed_showinfo_4 @ 0x1] n:  10 pts: 2500001 pts_time:100000"
+	got, ok := liveFramePTS(log, 1, 25)
+	if want := 100000*time.Second + 40*time.Millisecond; !ok || got != want {
+		t.Fatalf("source timestamp = %v (%v), want %v", got, ok, want)
 	}
 }
 
@@ -114,7 +156,7 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 					if tc.route == "cuda" && strings.Contains(vf, ":passthrough=0") {
 						t.Errorf("CUDA scaler must allow matching frames to pass through: %s", vf)
 					}
-					for _, arg := range []string{"-hwaccel " + tc.route + " -hwaccel_output_format " + tc.surface, "-pix_fmt yuv420p -c:v rawvideo -threads:v 1 -fps_mode passthrough", "ashowinfo,aresample=48000:async=1"} {
+					for _, arg := range []string{"-hwaccel " + tc.route + " -hwaccel_output_format " + tc.surface, "-pix_fmt yuv420p -c:v rawvideo -threads:v 1 -fps_mode passthrough", "aresample=48000:async=1,asettb=1/48000,ashowinfo"} {
 						if !strings.Contains(joined, arg) {
 							t.Errorf("expected %q in %s", arg, joined)
 						}

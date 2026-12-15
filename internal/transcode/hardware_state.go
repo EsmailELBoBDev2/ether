@@ -520,6 +520,9 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		hw:      hw,
 		feat:    feat,
 	}
+	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
+		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)
+	}
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
 		st.feat.vaapiMeasured = hw.Name == AccelVAAPI
 		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)

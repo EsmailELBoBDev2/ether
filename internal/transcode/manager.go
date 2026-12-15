@@ -329,6 +329,9 @@ type Manager struct {
 	continuousWG    sync.WaitGroup
 	slateMu         sync.Mutex
 	subtitles       subtitleCache
+
+	liveDecodeSpeeds liveDecodeSpeeds
+
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh    chan struct{}
 	pgsIndexes         pgsIndexCache

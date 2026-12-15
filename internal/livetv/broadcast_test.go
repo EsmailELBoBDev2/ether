@@ -656,9 +656,9 @@ func TestSteadySlowVideoRequiresSustainedDecodeDeficit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := UpstreamHealth{Kind: "ts", LiveSocket: true, ReserveDepth: tc.reserve, PaceAhead: 2 * time.Second}
 			d := &providerBroadcastDecoder{frame: time.Second / 100, inputHealth: func() UpstreamHealth { return h }}
-			for elapsed := time.Duration(0); elapsed <= slowDecodeWindow; elapsed += time.Second {
-				d.decodedPairs.Store(int64(elapsed/time.Second) * int64(tc.decode))
-				h.EdgePTS = int64(elapsed/time.Second) * int64(tc.upstream) * tsClockHz / 100
+			for elapsed := time.Duration(0); elapsed <= slowDecodeWindow; elapsed += 500 * time.Millisecond {
+				d.decodedPairs.Store(int64(elapsed) * int64(tc.decode) / int64(time.Second))
+				h.EdgePTS = int64(elapsed) * int64(tc.upstream) * tsClockHz / (100 * int64(time.Second))
 				var decodedAhead time.Duration
 				if tc.refill && elapsed == slowDecodeWindow/2 {
 					decodedAhead = 250 * time.Millisecond

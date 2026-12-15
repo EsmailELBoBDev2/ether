@@ -1452,7 +1452,7 @@ func (b *broadcast) step(now time.Time) bool {
 				source.refillInput()
 			}
 		}
-		if liveProgramme && !b.bursting && !introActive && !b.current.lastFrameAt.IsZero() {
+		if liveProgramme && !introActive && !b.current.lastFrameAt.IsZero() {
 			if decoder, ok := b.current.decoder.(*providerBroadcastDecoder); ok {
 				decoder.observeDecodeRate(time.Now(), b.format.FrameTime(int64(len(b.current.frames))))
 			}
@@ -1837,10 +1837,10 @@ func (b *broadcast) step(now time.Time) bool {
 	// malformed decoder chunk shift every subsequent audio timestamp.
 	pcm := make([]byte, samples*b.format.Channels*2)
 	copied := copy(pcm, frame.PCM)
-	if concealLive {
-		// At fractional frame rates the previous tick can be one sample
-		// shorter. Extend its last stereo sample to fill the output tick.
-		width := b.format.Channels * 2
+	width := b.format.Channels * 2
+	if concealLive || (liveProgramme && fresh && len(pcm)-copied == width) {
+		// At fractional rates decoder and output ticks can differ by one
+		// sample, especially after a splice restarts the decoder's phase.
 		for at := copied; copied >= width && at < len(pcm); at += width {
 			copy(pcm[at:], pcm[copied-width:copied])
 		}

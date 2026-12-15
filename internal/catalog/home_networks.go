@@ -19,52 +19,36 @@ import (
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
-// HomeNetworkPresence reads the whole rail in one statement. In the common
-// case it visits only populated studio/library/rating buckets and does one
-// ordered key lookup per bucket. Complex rules are checked against the
-// matching facet's scoped member index and stop at their first visible title.
+// HomeNetworkPresence batches each probe round across the unresolved aliases.
+// The normal count-backed read completes in one round.
 func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter, names []string, memo core.HomeNetworkMemo) (map[string]core.RatingKey, error) {
 	if len(filters) == 0 || len(names) == 0 {
 		return nil, nil
 	}
-	var aliases, probes []string
-	var args []any
-	for _, name := range names {
-		aliases = append(aliases, "(CAST(? AS TEXT))")
-		args = append(args, name)
-	}
 	now := c.now().Unix()
+	plans := make([]networkReadPlan, 0, len(filters))
 	gateRevisions := make([]uint64, 0, len(filters))
 	for _, filter := range filters {
 		p, err := c.networkPlan(ctx, filter, now)
 		if err != nil {
 			return nil, err
 		}
-		query, params := p.presence("a.alias")
-		probes = append(probes, "("+query+")")
-		args = append(args, params...)
+		plans = append(plans, p)
 		gateRevisions = append(gateRevisions, filter.GateRev)
 	}
-	query := "WITH aliases(alias) AS (VALUES " + strings.Join(aliases, ",") +
-		") SELECT a.alias,COALESCE(" + strings.Join(probes, ",") + ",0) FROM aliases a"
+	query, args := networkPresenceQuery(plans, names, networkProbeBatch)
 	read := func() (map[string]core.RatingKey, error) {
-		rows, err := c.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
 		found := make(map[string]core.RatingKey, len(names))
-		for rows.Next() {
-			var name string
-			var key core.RatingKey
-			if err := rows.Scan(&name, &key); err != nil {
+		for budget := networkProbeBatch; ; budget *= 2 {
+			pending, err := c.networkPresenceRound(ctx, query, args, found)
+			if err != nil {
 				return nil, err
 			}
-			if key != 0 {
-				found[name] = key
+			if len(pending) == 0 {
+				return found, nil
 			}
+			query, args = networkPresenceQuery(plans, pending, budget*2)
 		}
-		return found, rows.Err()
 	}
 	if memo == nil {
 		return read()
@@ -77,6 +61,50 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 	}
 	key := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%v:%q:%#v", c.WriteGeneration(), epoch, gateRevisions, query, args))
 	return memo(string(key[:]), read)
+}
+
+func networkPresenceQuery(plans []networkReadPlan, names []string, budget int) (string, []any) {
+	var aliases, probes []string
+	var args []any
+	for _, name := range names {
+		aliases = append(aliases, "(CAST(? AS TEXT))")
+		args = append(args, name)
+	}
+	for _, p := range plans {
+		query, params := p.presence("a.alias", budget)
+		if query != "" {
+			probes = append(probes, "SELECT ("+query+") AS hit")
+			args = append(args, params...)
+		}
+	}
+	if len(probes) == 0 {
+		probes = append(probes, "SELECT NULL AS hit")
+	}
+	query := "WITH aliases(alias) AS (VALUES " + strings.Join(aliases, ",") +
+		") SELECT a.alias,COALESCE((SELECT MAX(hit) FROM (" + strings.Join(probes, " UNION ALL ") + ") probes),0) FROM aliases a"
+	return query, args
+}
+
+func (c *Catalog) networkPresenceRound(ctx context.Context, query string, args []any, found map[string]core.RatingKey) ([]string, error) {
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pending []string
+	for rows.Next() {
+		var name string
+		var key core.RatingKey
+		if err := rows.Scan(&name, &key); err != nil {
+			return nil, err
+		}
+		if key == -1 {
+			pending = append(pending, name)
+		} else if key != 0 {
+			found[name] = key
+		}
+	}
+	return pending, rows.Err()
 }
 
 type networkReadPlan struct {
@@ -152,6 +180,7 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 		pinned = len(pins.shows)+len(pins.keys) > 0
 	}
 	arr := arrLibrarySource(f)
+	p.browsable = !p.owned && !pinned
 	if filterUnset(rest) && passive && (p.owned || (gate == "" && !pinned)) && arr == "" &&
 		!(f.CollectionMembers != 0 && (hasRestrictedCatalogueSources(f.CatalogueSources) || f.ManualLibraryID != 0)) {
 		return p, nil
@@ -162,7 +191,6 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 		return p, err
 	}
 	p.dialect = store.DialectOf(c.db)
-	p.browsable = !p.owned && !pinned
 	p.scoreIndex = c.indexedBy("catalog_titles_type_browse_rating_adult")
 	p.seeks, err = c.networkSeeks(f, p.dialect)
 	return p, err
@@ -185,7 +213,7 @@ const networkBucketMatch = "m.scope=b.scope AND m.studio=b.studio AND m.eligible
 
 // policyMembers intersects the network and its safe indexed rule selectors
 // first. The calling query still evaluates the full SQL visibility predicate.
-func (p networkReadPlan) policyMembers(alias, name string) (string, string, []any) {
+func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []bool) (string, string, []any) {
 	if p.seeks == nil {
 		dims, args := p.dims("m", alias, name)
 		return "network_index_members m", dims, args
@@ -195,7 +223,13 @@ func (p networkReadPlan) policyMembers(alias, name string) (string, string, []an
 	}
 	var queries []string
 	var args []any
-	for _, seek := range p.seeks {
+	for i, seek := range p.seeks {
+		if i < len(preferNetwork) && preferNetwork[i] {
+			query, params := p.scopedCandidates(alias, name, seek)
+			queries = append(queries, query)
+			args = append(args, params...)
+			continue
+		}
 		dims, params := p.dims("f", alias, name)
 		from := "network_index_members f"
 		if seek.Genre || seek.Year || (len(seek.Keywords) == 0 && seek.Score == "") {
@@ -382,16 +416,11 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 	return seeks, nil
 }
 
-func (p networkReadPlan) presence(alias string) (string, []any) {
-	if p.where != "" {
-		from, dims, args := p.policyMembers(alias, "")
-		return "SELECT m.key FROM " + from + " CROSS JOIN catalog_titles t WHERE " +
-			dims + " AND t.key=m.key AND (" + p.where + ") LIMIT 1", append(args, p.params...)
-	}
+func (p networkReadPlan) bucketWitness(alias, name string) (string, []any) {
 	dims, args := p.dims("b", alias, "")
 	dims += " AND b.titles>0"
 	witness := "(SELECT m.key FROM network_index_members m WHERE " + networkBucketMatch
-	if !p.owned {
+	if p.browsable {
 		witness += " AND m.released_ts<=?"
 		dims += " AND b.eligible=1"
 		args = append(append([]any{p.now}, args...), p.now)
@@ -409,7 +438,11 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 	name = strings.ToLower(name)
 	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
 	if p.where != "" {
-		from, dims, args := p.policyMembers("?", name)
+		preferNetwork, empty, err := c.networkPageDirections(ctx, p, name)
+		if err != nil || empty {
+			return nil, err
+		}
+		from, dims, args := p.policyMembers("?", name, preferNetwork)
 		return c.networkTitles(ctx, "SELECT DISTINCT t.key,t.popularity,t.released_ts FROM "+from+" CROSS JOIN catalog_titles t WHERE "+
 			dims+" AND t.key=m.key AND ("+p.where+") ORDER BY t.popularity DESC,t.released_ts DESC,t.key LIMIT ?", append(append(args, p.params...), limit))
 	}

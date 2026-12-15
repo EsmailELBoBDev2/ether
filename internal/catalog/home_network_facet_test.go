@@ -243,3 +243,67 @@ func TestHomeNetworkKeywordAndScoreSeekOnlyAcceptVisibleNetworkMembers(t *testin
 		t.Fatalf("memberships=%d, want one catalogue partition, err=%v", memberships, err)
 	}
 }
+
+func TestHomeNetworkDenseRulesProbeTheSmallerVisibleSet(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type fixture struct {
+		first, count int
+		network      string
+		rank, score  int
+		keyword      bool
+	}
+	for _, f := range []fixture{
+		{1, networkProbeBatch * 3, "Mature Harbor", 4, 9, true},
+		{200, networkProbeBatch + 1, "Family Harbor", 1, 5, false},
+		{400, 1, "Small Harbor", 1, 5, false},
+		{500, networkProbeBatch * 3, "Other Channel", 1, 9, true},
+	} {
+		for i := f.first; i < f.first+f.count; i++ {
+			key := core.ShowKey(int64(i))
+			if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,content_rating_rank,rating) VALUES(?,'show','Fixture','Fixture',1,1,100,?,?)", key, f.rank, f.score); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, "INSERT INTO catalog_studios(key,studio) VALUES(?,?)", key, f.network); err != nil {
+				t.Fatal(err)
+			}
+			if f.keyword {
+				if _, err := db.ExecContext(ctx, "INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", key); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	names := []string{"mature harbor", "family harbor", "small harbor", "other channel"}
+	for _, rule := range []core.CollectionRule{
+		{Field: "rating", Op: "gte", Value: []byte("6")},
+		{Field: "keyword", Op: "is", Value: []byte(`"underwater"`)},
+	} {
+		filter := core.Filter{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y", ExtraFallback: "hide",
+			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all", Rules: []core.CollectionRule{rule}}}}
+		p, err := c.networkPlan(ctx, filter, c.now().Unix())
+		if err != nil {
+			t.Fatal(err)
+		}
+		query, args := networkPresenceQuery([]networkReadPlan{p}, names, networkProbeBatch)
+		found := map[string]core.RatingKey{}
+		pending, err := c.networkPresenceRound(ctx, query, args, found)
+		if err != nil || !slices.Equal(pending, []string{"family harbor"}) || found["other channel"] == 0 || len(found) != 1 {
+			t.Fatalf("%s round found=%v pending=%v err=%v", rule.Field, found, pending, err)
+		}
+		all, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, names, nil)
+		if err != nil || len(all) != 1 || all["other channel"] == 0 {
+			t.Fatalf("%s proof=%v err=%v", rule.Field, all, err)
+		}
+		for _, name := range names[:3] {
+			titles, err := c.HomeNetworkFacet(ctx, filter, name, 10)
+			if err != nil || len(titles) != 0 {
+				t.Fatalf("%s page for %s returned %v err=%v", rule.Field, name, titles, err)
+			}
+		}
+	}
+}

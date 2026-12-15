@@ -723,6 +723,51 @@ func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.Audi
 	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)
 }
 
+// handoffPlayableSlate lets foreground validation start when discovery
+// already has two distinct, primary-tier choices or a verified choice.
+// Pending indexers still finish into the normal search cache.
+func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Release {
+	if !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
+		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || channelAvailabilityCheck(ctx) {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disabled || p.refreshingProfile || p.offerReady != nil || p.preferredID != "" ||
+		!core.IsAutoVersionSelector(p.req.Prefer) || p.first.IsZero() || time.Since(p.first) < discoveryWindow {
+		return nil
+	}
+	screenHeight := screenCeiling(p.req)
+	audio := core.PlaybackAudioSearch(ctx)
+	var first string
+	for _, c := range p.ranked {
+		if c.rel.OpensOnDemand() || c.keys.addonOrder != 0 ||
+			(screenHeight > 0 && !fitsScreen(c, screenHeight)) ||
+			!p.foregroundLeadReady(c, audio) || p.svc.isBadRelease(c.rel) || p.svc.recentlyFailedRelease(c.rel) {
+			continue
+		}
+		id := discoveryIdentity(c.rel)
+		check := p.byID[c.rel.ID]
+		if check == nil {
+			check = p.byIdentity[id]
+		}
+		if check != nil {
+			select {
+			case <-check.done:
+				if check.result.err != nil || !check.result.healthy {
+					continue
+				}
+			default:
+			}
+		}
+		if c.verified || first != "" && first != id {
+			return append([]core.Release(nil), p.all...)
+		}
+		first = id
+	}
+	return nil
+}
+
 func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, bool, error) {
 	// Offer discovery applies its own eligibility check as rows arrive.
 	// A normal playable release must not cut off an alternate query for a disc.
@@ -860,6 +905,10 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				}
 			}
 			if len(ready) == 0 {
+				ready = p.handoffPlayableSlate(ctx)
+				why = "source discovery handed off a playable slate"
+			}
+			if len(ready) == 0 {
 				ready = p.overdueResults(ctx)
 				why = "source discovery stopped waiting on slow indexers"
 			}
@@ -874,7 +923,8 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 					return nil, false, ctx.Err()
 				}
 				ls.markKeepRunning()
-				p.svc.logger().Info(why, "candidates", len(ready), "elapsed", time.Since(p.first))
+				p.svc.logger().Info(why, "candidates", len(ready), "elapsed", time.Since(p.firstArrival()),
+					"pending_sources", round.recordHandoff())
 				publishMu.Lock()
 				if !finished && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
 					batch, _, _, _ := ls.snapshot()
@@ -992,6 +1042,9 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		}
 		seen = rev
 		if ready := p.readyResults(); len(ready) > 0 {
+			return p.followPlaySearch(ls, ready), nil
+		}
+		if ready := p.handoffPlayableSlate(ctx); len(ready) > 0 {
 			return p.followPlaySearch(ls, ready), nil
 		}
 		if overdue && (len(results) > 0 || !p.search.AnimeEpisode() || p.search.AnimeNames() == nil) {

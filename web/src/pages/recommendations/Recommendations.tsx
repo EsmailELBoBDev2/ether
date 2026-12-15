@@ -426,15 +426,16 @@ function PageRowView({
         if (pageRow) onEdit();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 focus:ring-2 focus:ring-primary sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 sm:px-4",
+        !selecting && "focus:ring-2 focus:ring-primary",
         compact ? "py-0.5" : "py-3",
         selecting && onToggleSelect && "cursor-pointer select-none",
-        selected && "ring-2 ring-primary",
+        !selecting && selected && "ring-2 ring-primary",
         checked && "border-primary/50 bg-primary-subtle/30",
-        fresh && "border-dashed border-primary/70",
-        handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
+        !selecting && fresh && "border-dashed border-primary/70",
+        !selecting && handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
         unavailable && "bg-surface/40 opacity-70",
-        slot && "border-primary/60",
+        !selecting && slot && "border-primary/60",
       )}
     >
       <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
@@ -2192,46 +2193,56 @@ function PageEditor({
     setQuery({ editing: null, as: null, row: null, add: null });
   }
 
+  const changeCount = tn(changes, "{count} change", "{count} changes");
   const actions = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 sm:flex sm:flex-wrap sm:gap-2">
       {dirty ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={changeDetails}
-            onClick={() => setChangeDetails(!changeDetails)}
-          >
-            {tn(changes, "{count} change", "{count} changes")}
-          </Button>
-        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="max-sm:h-auto max-sm:min-h-8 max-sm:justify-start max-sm:whitespace-normal max-sm:px-1.5 max-sm:text-start max-sm:text-xs"
+          aria-expanded={changeDetails}
+          onClick={() => setChangeDetails(!changeDetails)}
+        >
+          <span>
+            {changeCount}
+            {affected.length > 0 ? (
+              <span className="sm:hidden">
+                {" · "}
+                {tn(affected.length, "{count} viewer", "{count} viewers")}
+              </span>
+            ) : null}
+          </span>
+        </Button>
       ) : null}
       {dirty && affected.length > 0 ? (
-        <span className="text-xs text-fg-muted">
+        <span className="hidden text-xs text-fg-muted sm:inline">
           {affected.length === 1
             ? t("Affects 1 viewer")
             : t("Affects {viewers} viewers", { viewers: affected.length })}
         </span>
       ) : null}
       {dirty && incompleteAudience ? (
-        <span className="text-xs text-fg-muted">
+        <span className="col-span-full order-last text-xs text-fg-muted sm:order-none">
           {t("Choose at least one viewer for this row.")}
         </span>
       ) : null}
       <Button
         variant="outline"
         size="sm"
+        className="max-sm:px-1.5 max-sm:text-xs"
         onClick={() => void discard()}
         disabled={!dirty || saving}
       >
-        <Undo2 size={14} /> {t("Discard")}
+        <Undo2 size={14} className="hidden sm:block" /> {t("Discard")}
       </Button>
       <Button
         size="sm"
+        className="max-sm:px-1.5 max-sm:text-xs"
         onClick={() => void save()}
         disabled={!dirty || saving || Boolean(incompleteAudience)}
       >
-        <Save size={14} /> {saving ? t("Saving…") : t("Save")}
+        <Save size={14} className="hidden sm:block" /> {saving ? t("Saving…") : t("Save")}
       </Button>
     </div>
   );
@@ -2498,7 +2509,8 @@ function PageEditor({
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
-          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs"
+          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold max-sm:h-auto max-sm:min-h-8 sm:max-w-xs"
+          chevronClassName="hidden sm:block"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {pageKey === PAGE_HOME ? (
@@ -2506,7 +2518,9 @@ function PageEditor({
               ) : (
                 <Library size={13} className="hidden shrink-0 text-primary sm:block" />
               )}
-              <span className="truncate">{dirty ? `${pageName} •` : pageName}</span>
+              <span className="min-w-0 max-sm:break-words sm:truncate">
+                {dirty ? `${pageName} •` : pageName}
+              </span>
             </span>
           }
           options={[
@@ -2517,12 +2531,17 @@ function PageEditor({
         />
         <ToolbarPicker
           ariaLabel={t("Whose screen")}
-          className="max-w-64 px-1.5"
+          className="max-w-64 px-1.5 max-sm:h-auto max-sm:min-h-8"
+          chevronClassName="hidden sm:block"
           value={shown}
           searchPlaceholder={t("Search viewers by name")}
           searchable
           onChange={chooseScreen}
-          trigger={<span className="truncate">{shownName ?? t("Everyone")}</span>}
+          trigger={
+            <span className="min-w-0 max-sm:break-words sm:truncate">
+              {shownName ?? t("Everyone")}
+            </span>
+          }
           options={[
             {
               value: "everyone",
@@ -2690,11 +2709,14 @@ function PageEditor({
           </Button>
           <Button
             size="sm"
-            className="h-8 gap-1.5 px-1.5"
+            className="h-8 gap-1.5 px-1.5 max-sm:w-8"
+            aria-label={t("Add a row")}
+            title={t("Add a row")}
             disabled={!draft}
             onClick={openRecommendedAdd}
           >
-            <Plus size={15} /> {t("Add a row")}
+            <Plus size={15} aria-hidden />
+            <span className="hidden sm:inline">{t("Add a row")}</span>
           </Button>
           <ActionMenu
             variant="outline"

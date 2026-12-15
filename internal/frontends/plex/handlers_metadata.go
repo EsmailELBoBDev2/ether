@@ -1919,10 +1919,12 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	if source := s.collections(); source != nil {
 		pager, hasPager := source.(frontend.CollectionPager)
+		seenTypes := make(map[frontend.MediaType]bool)
 		for _, sec := range s.userSections(pr.User) {
-			if sec.PluginID != "" {
+			if sec.PluginID != "" || seenTypes[sec.Type] {
 				continue
 			}
+			seenTypes[sec.Type] = true
 			if !hasPager {
 				cs, err := source.List(ctx, pr.User, sec.Type)
 				if err != nil {
@@ -1933,14 +1935,14 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for offset := 0; ; {
-				cs, sectionTotal, err := pager.ListPage(ctx, pr.User, sec.Type, offset, defaultUnpagedLimit)
+				cs, typeTotal, err := pager.ListPage(ctx, pr.User, sec.Type, offset, defaultUnpagedLimit)
 				if err != nil {
 					s.writeErr(w, r, err)
 					return
 				}
 				appendVisible(cs)
 				offset += len(cs)
-				if len(cs) == 0 || offset >= sectionTotal {
+				if len(cs) == 0 || offset >= typeTotal {
 					break
 				}
 			}

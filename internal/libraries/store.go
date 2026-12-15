@@ -32,6 +32,7 @@ func (s *Service) scanLibrary(sc scanner) (core.Library, error) {
 	lib.Source = core.LibrarySource(source)
 	lib.MediaType = core.MediaType(core.NormalizeRuleMediaType(mediaType))
 	lib.VisibilityDefault = visDefault
+	lib.ShowSpecialsSet = lib.SupportsSeasonRules() && showSpecials.Valid
 	lib.ShowSpecials = lib.SupportsSeasonRules() && ((!showSpecials.Valid && s.showSpecialsDefault) || showSpecials.Int64 != 0)
 	lib.Sort = int(sort)
 	lib.Hidden = hidden != 0

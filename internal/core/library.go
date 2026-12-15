@@ -534,6 +534,7 @@ type Library struct {
 	Rules             []LibraryExclusion `json:"rules,omitempty"`
 	VisibilityDefault string             `json:"visibilityDefault,omitempty"`
 	ShowSpecials      bool               `json:"showSpecials"`
+	ShowSpecialsSet   bool               `json:"-"`
 	// Owner-defined Vela tabs. Empty when TabsCustomized is false, in which
 	// case effective tabs come from the plugin declaration or DefaultCatalogueTabs.
 	Tabs           []LibraryTab `json:"tabs,omitempty"`

@@ -48,13 +48,13 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 	if err != nil {
 		return nil
 	}
-	sets := []seasonRuleSet{{lib: core.Library{ID: core.LibraryShows}}}
+	sets := []seasonRuleSet{{lib: core.Library{ID: core.LibraryShows, ShowSpecials: a.libraries.ShowSpecialsDefault()}}}
 	for _, lib := range libs {
 		if !lib.SupportsSeasonRules() {
 			continue
 		}
 		specs := libraryfilter.SeasonRuleSpecs(lib.Rules)
-		if lib.ID != core.LibraryShows && !lib.ShowSpecials && len(specs) == 0 {
+		if lib.ID != core.LibraryShows && !lib.ShowSpecialsSet && len(specs) == 0 {
 			continue
 		}
 		f, _ := libraryfilter.CompilePolicy(specs, "show")
@@ -71,7 +71,8 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 
 // seasonHider evaluates explicit rules first. A matching Hide in any member
 // library applies everywhere. An explicit Show overrides the specials default.
-// For unscoped lists, specials are shown when any member library enables them.
+// Explicit settings in member libraries replace the built-in fallback. If
+// several member libraries set the switch, any enabled switch shows specials.
 func (a *App) seasonHider(ctx context.Context, sets []seasonRuleSet, show core.RatingKey) func(int, string, bool) bool {
 	var showTitle *core.Title
 	var loadedShow bool
@@ -79,7 +80,7 @@ func (a *App) seasonHider(ctx context.Context, sets []seasonRuleSet, show core.R
 	return func(number int, name string, canonicalSpecial bool) bool {
 		name = defaultSeasonName(number, name)
 		special := isSpecialSeason(number, name, canonicalSpecial)
-		showSpecials := false
+		showByRule, customDefault, customShow := false, false, false
 		for _, set := range sets {
 			if !special && !set.filter.HasSeasonRules() {
 				continue
@@ -109,9 +110,17 @@ func (a *App) seasonHider(ctx context.Context, sets []seasonRuleSet, show core.R
 			if hidden {
 				return true
 			}
-			showSpecials = showSpecials || matched || lib.ShowSpecials
+			showByRule = showByRule || matched
+			if lib.ID != core.LibraryShows && lib.ShowSpecialsSet {
+				customDefault = true
+				customShow = customShow || lib.ShowSpecials
+			}
 		}
-		return special && !showSpecials
+		showSpecials := sets[0].lib.ShowSpecials
+		if customDefault {
+			showSpecials = customShow
+		}
+		return special && !showByRule && !showSpecials
 	}
 }
 

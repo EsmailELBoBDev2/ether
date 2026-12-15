@@ -54,7 +54,7 @@ function LibraryRulesTab({
   const stored = useMemo<RulesDraft>(
     () => ({
       rules: library.rules ?? [],
-      showSpecials: library.showSpecials ?? false,
+      showSpecials: library.showSpecials ?? true,
       visibilityDefault: library.visibilityDefault === "hide" ? "hide" : "show",
     }),
     [library.rules, library.visibilityDefault, library.showSpecials],

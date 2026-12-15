@@ -16,7 +16,7 @@ func TestRecoveredOriginalFencesOldByteCoordinates(t *testing.T) {
 	old := mkv("A", 100_000, time.Minute)
 	best := mkv("C", 190_000, time.Minute)
 	h := newHarness(t, []*fakeRelease{old, mkv("B", 130_000, time.Minute), best}, []string{"A", "B", "C"})
-	engine := &ownedTestEngine{Engine: h.engine, hookRelease: "A"}
+	engine := &ownedTestEngine{Engine: h.engine, hookRelease: "A", closeEntered: make(chan struct{})}
 	h.m.deps.Engine = engine
 	for j := range h.resolver.candidates {
 		h.resolver.candidates[j].Protocol = core.ProtocolTorrent
@@ -50,15 +50,18 @@ func TestRecoveredOriginalFencesOldByteCoordinates(t *testing.T) {
 	}
 	session := h.m.lookup(ps.ID)
 	previous := session.current()
-	if !previous.acquire() || !previous.acquire() {
-		t.Fatal("old generation did not accept overlapping readers")
-	}
-	readers := 2
+	readers := 0
 	defer func() {
 		for range readers {
 			previous.release()
 		}
 	}()
+	for range 2 {
+		if !previous.acquire() {
+			t.Fatal("old generation did not accept overlapping readers")
+		}
+		readers++
+	}
 	next, at, err := h.m.ReplaceLostOriginal(t.Context(), ps.ID, before, 23*time.Second, false, func(candidate *core.PlaySession) float64 {
 		if candidate.Resolution.Release.ID == "C" {
 			return 1
@@ -90,7 +93,7 @@ func TestRecoveredOriginalFencesOldByteCoordinates(t *testing.T) {
 	}
 	previous.release()
 	readers--
-	waitFor(t, func() bool { return engine.closes.Load() == 1 })
+	waitRetirementTest(t, engine.closeEntered, "old source close")
 	if w := serve(newRevision, nil); w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), expected("C", offset, 16)) {
 		t.Fatalf("new revision response = %d %q", w.Code, w.Body.Bytes())
 	}

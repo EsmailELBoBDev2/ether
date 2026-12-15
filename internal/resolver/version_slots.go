@@ -821,14 +821,16 @@ func slotLabel(v versionSlot) string {
 }
 
 type autoSelectionKey struct {
-	title   core.RatingKey
-	viewer  int64
-	client  string
-	product string
-	surface core.Protocol
-	profile string
-	pin     string
-	choice  string
+	title    core.RatingKey
+	viewer   int64
+	client   string
+	product  string
+	surface  core.Protocol
+	profile  string
+	pin      string
+	choice   string
+	played   string
+	selector string
 }
 
 type recentAutoSelection struct {
@@ -845,6 +847,7 @@ func (s *Service) slotAutoSelectionKey(req core.ResolveRequest, profile core.Qua
 		title: req.Title.Key, client: req.Client.ClientID, product: req.Client.Product,
 		surface: req.Client.Protocol, profile: profile.SelectionIdentity(),
 		pin: s.pinFlightKey(req), choice: s.viewerChoiceFlightKey(req),
+		played: req.PlayedRelease, selector: req.PlayedSelector,
 	}
 	if req.User != nil {
 		key.viewer = req.User.ID

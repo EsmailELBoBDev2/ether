@@ -1856,6 +1856,11 @@ func containsInt(xs []int, x int) bool {
 // title's own credits and collection, and are not the viewer's to see when
 // the title is hidden. Non-title keys are left to their own handlers.
 func (s *Server) relatedSourceVisible(ctx context.Context, pr *Request, k frontend.RatingKey) bool {
+	if k.IsPluginItemKey() {
+		ctx = frontend.WithNoContainerExpand(ctx)
+		title, err := s.kindItem(ctx, pr, k)
+		return err == nil && title != nil && s.plexMetaRatingAllowed(ctx, pr.User, title)
+	}
 	return s.detailRelated(ctx, pr).SourceVisible(ctx, pr.User, k)
 }
 
@@ -1949,6 +1954,9 @@ func (s *Server) upNextHub(ctx context.Context, pr *Request, k frontend.RatingKe
 		return hubSpec{Hub: frontend.Hub{ID: "tv.upnext", Title: upNextTitle(pr.Language), Type: next.Type,
 			Context: "hub.tv.upnext", Items: []frontend.Title{*next}}, state: s.stateFor(ctx, pr, []frontend.Title{*next})}, true
 	}
+	if k.IsPluginItemKey() {
+		return s.pluginEpisodeUpNext(ctx, pr, k)
+	}
 	if k.Kind() != frontend.KindEpisode {
 		return hubSpec{}, false
 	}
@@ -1969,6 +1977,26 @@ func (s *Server) upNextHub(ctx context.Context, pr *Request, k frontend.RatingKe
 	}
 	return hubSpec{Hub: frontend.Hub{ID: "tv.upnext", Title: upNextTitle(pr.Language), Type: frontend.TypeEpisode,
 		Context: "hub.tv.upnext", Items: []frontend.Title{*ep}}, state: state}, true
+}
+
+func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key frontend.RatingKey) (hubSpec, bool) {
+	ctx = frontend.WithNoContainerExpand(ctx)
+	title, err := s.kindItem(ctx, pr, key)
+	if err != nil || !frontend.IsTVEpisode(title) || !title.ShowKey.IsPluginItemKey() {
+		return hubSpec{}, false
+	}
+	progress := s.stateFor(ctx, pr, []frontend.Title{*title})[key]
+	if progress.ViewCount == 0 && progress.ViewOffset == 0 {
+		return hubSpec{}, false
+	}
+	next, err := frontend.LoadSeriesNextUp(frontend.WithExportTitlesOnly(ctx), s.exp(), pr.User, plexDevice(pr), title.ShowKey, true)
+	if err != nil || !frontend.IsTVEpisode(next) || next.Key == key ||
+		!s.canSeePluginTitle(ctx, pr.User, next) {
+		return hubSpec{}, false
+	}
+	items := []frontend.Title{*next}
+	return hubSpec{Hub: frontend.Hub{ID: "tv.upnext", Title: upNextTitle(pr.Language), Type: frontend.TypeEpisode,
+		Context: "hub.tv.upnext", Items: items}, state: s.stateFor(ctx, pr, items)}, true
 }
 
 // handlePostplay is /hubs/metadata/{key}/postplay. An episode with a

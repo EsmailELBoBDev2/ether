@@ -3911,6 +3911,16 @@ WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
 // resolve). Two sources are the same when their non-empty ids match or when
 // same (optional, supplied by the caller for release-id matching) says so.
 func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool) error {
+	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false)
+}
+
+// SeedPartCandidates records a full detail answer only if playback has not
+// stored a resolution for the item. A concurrent playback answer takes priority.
+func (s *Service) SeedPartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource) error {
+	return s.savePartCandidates(ctx, ref, partIdx, sources, nil, true)
+}
+
+func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, seed bool) error {
 	if len(sources) == 0 {
 		return nil
 	}
@@ -3926,6 +3936,13 @@ func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, part
 		return err
 	}
 	key := resolutionStorageKey(ref, partIdx)
+	if seed {
+		_, err := s.db.ExecContext(ctx, `
+INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
+VALUES(?, '', '{}', ?, 0, ?)
+ON CONFLICT(item_ref) DO NOTHING`, key, string(raw), exp)
+		return err
+	}
 	dropSrc := "" // saved source JSON to clear; cleared only if the row still holds it
 	var savedPattern, savedJSON string
 	var savedNeg int

@@ -935,6 +935,13 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 			}
 		}
 	}
+	if t.Key.IsPluginKey() && pr.User != nil {
+		if stored, ok := s.svc().variants.(frontend.StoredKindMedia); ok {
+			if info := stored.StoredKindMedia(ctx, pr.User, t.Key); info != nil {
+				return *info, nil, resumedVersionResult{}, true
+			}
+		}
+	}
 	info, ps := frontend.Estimate(ctx, s.playback(), pr.User, pr.ClientID, t, func() frontend.ClientCaps {
 		return s.clientCapsForKey(pr, t.Key)
 	})

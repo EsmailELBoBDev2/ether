@@ -927,6 +927,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		}
 	}
 	var sources []core.PlayableSource
+	localDetail := allowResolve && core.ColdDetail(ctx, key) && !speculative && !core.IsBackgroundCheck(ctx)
 	if allowResolve && !core.LocalResponse(ctx) {
 		if speculative {
 			if cached, hit, cerr := r.cachedCandidatesFor(ctx, item, partIdx); hit || cerr != nil {
@@ -946,7 +947,10 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		var hit bool
 		sources, hit, err = r.cachedCandidatesFor(ctx, item, partIdx)
 		if !hit && err == nil {
-			return nil, nil
+			if !localDetail {
+				return nil, nil
+			}
+			sources = r.resolveDetailFiles(ctx, rec, lib, item, partIdx, accept)
 		}
 	}
 	if err != nil {
@@ -979,7 +983,8 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 			continue
 		}
 		var localPath string
-		if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternFile) {
+		var localStat os.FileInfo
+		if inferSourcePattern(src) == kindstream.PatternFile {
 			local := &StreamSources{mgr: r.mgr}
 			resolved, fi, err := local.validateLocalFile(ctx, rec.PluginID, src.Path)
 			if errors.Is(err, plugins.ErrPermissionDenied) {
@@ -990,6 +995,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 				return nil, err
 			}
 			localPath = resolved
+			localStat = fi
 			src.Size = fi.Size()
 		}
 		rel := playableSourceRelease(src, item.Title)
@@ -998,7 +1004,14 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		}
 		seen[rel.ID] = true
 		variant := r.kindVariantFor(src, rel, itemDur)
-		if info, ok := r.cachedSourceProbe(rec.PluginID, src, "", src.Size); ok {
+		var info core.MediaInfo
+		var probed bool
+		if localStat != nil && r.probeCache != nil {
+			info, probed = r.probeCache.CachedProbeByKeys([]string{fileProbeKey(item.Ref, localPath, localStat)})
+		} else if localStat == nil {
+			info, probed = r.cachedSourceProbe(rec.PluginID, src, "", src.Size)
+		}
+		if probed {
 			variant.Info = info
 			variant.Release.Info.Stereo3D = releaseparse.StereoLayout(rel, "", info)
 			if video := info.Video(); video != nil && video.Stereo3D != "" {
@@ -1040,16 +1053,10 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	if autoIdx >= 0 {
 		pick := &entries[autoIdx]
 		if pick.localPath != "" && pick.variant.Info.Estimated && allowResolve &&
-			!core.LocalResponse(ctx) && !speculative && !core.IsBackgroundCheck(ctx) {
-			local := &StreamSources{mgr: r.mgr}
-			if f, err := local.openGrantedLocalFile(ctx, rec.PluginID, pick.localPath); err == nil {
-				bs := &kindLocalFile{File: f, size: pick.source.Size, mime: pick.source.MIME}
-				info, err := r.probeOpenByteSource(ctx, rec.PluginID, pick.source, "", bs)
-				_ = bs.Close()
-				if err == nil && info != nil {
-					pick.variant.Info = *info
-					labelLocalKindVariant(&pick.variant)
-				}
+			(!core.LocalResponse(ctx) || localDetail) && !speculative && !core.IsBackgroundCheck(ctx) {
+			if info := r.probeKindFileVersion(ctx, rec.PluginID, item, pick.source, pick.localPath); info != nil {
+				pick.variant.Info = *info
+				labelLocalKindVariant(&pick.variant)
 			}
 		}
 		if !isStereo(*pick) {

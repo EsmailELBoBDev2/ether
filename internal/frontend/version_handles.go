@@ -114,6 +114,12 @@ type VersionSlots interface {
 	VersionSlots(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
 }
 
+// StoredKindMedia supplies verified facts for an already-known local source.
+// This lookup must never resolve the item or start a probe.
+type StoredKindMedia interface {
+	StoredKindMedia(context.Context, *Viewer, RatingKey) *MediaInfo
+}
+
 // VersionSourceHealth exposes already-recorded source failures without probing.
 type VersionSourceHealth interface {
 	VersionSourceUnavailable(core.RatingKey, core.Release) bool

@@ -116,7 +116,7 @@ func (a *App) pluginKindVersions(ctx context.Context, viewer *core.Viewer, key c
 // kindAccept lists the retrieval patterns the transcode bridge can turn into
 // bytes. "direct" is excluded: a redirect cannot be probed or encoded, so a
 // kind source must be a real stream.
-var kindAccept = []string{"range", "download", "container", "release"}
+var kindAccept = []string{"range", "download", "container", "release", "file"}
 
 // kindSourceFunc is the broker's KindSource dep: it authorizes and projects a
 // plugin kind item or personal local-file item and hands back an opener for its

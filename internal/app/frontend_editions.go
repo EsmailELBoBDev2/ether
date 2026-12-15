@@ -207,6 +207,13 @@ func (s surfaceEditions) EstimateReleaseMedia(t *core.Title, rel core.Release, w
 	return s.app.resolver.EstimateReleaseMedia(t, rel, wanted)
 }
 
+func (s surfaceEditions) StoredKindMedia(ctx context.Context, viewer *core.Viewer, key core.RatingKey) *core.MediaInfo {
+	if s.app == nil || s.app.pluginsRT == nil || s.app.pluginsRT.kindResolver == nil || viewer == nil || !key.IsPluginKey() {
+		return nil
+	}
+	return s.app.pluginsRT.kindResolver.StoredFileMedia(core.WithLiveApp(ctx, s.surface), viewer, key)
+}
+
 func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveRequest, max int, labels bool) ([]core.ReleaseVariant, error) {
 	if s.app == nil {
 		return nil, nil

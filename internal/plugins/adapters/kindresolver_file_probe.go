@@ -5,11 +5,77 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/kindstream"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 )
+
+const detailFileBudget = 750 * time.Millisecond
+
+// Resolve a cold detail source only for a hosted folder plugin. Use a
+// bounded read separate from playback, so a miss or partial answer cannot
+// replace the playback candidate list.
+func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, part *int, accept []string) []core.PlayableSource {
+	if r.mgr == nil {
+		return nil
+	}
+	fk := flightKeyForItem(item.Ref, part)
+	if r.detailMissActive(fk) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, detailFileBudget)
+	defer cancel()
+	plugin, err := r.mgr.Get(ctx, rec.PluginID)
+	if err != nil || !plugin.Enabled || plugin.Manifest.Ether == nil || plugin.Manifest.RuntimeKind() != "hosted" {
+		return nil
+	}
+	permissions := plugin.Manifest.Ether.Permissions
+	if permissions.Folders != "read" || permissions.Sources == "search" || permissions.Sources == "acquire" {
+		return nil
+	}
+	grants, err := r.mgr.GrantsOf(ctx, rec.PluginID)
+	if err != nil || len(grants.Folders) == 0 || slices.Contains(grants.Revoked, "folders") {
+		return nil
+	}
+	ctx = context.WithValue(ctx, kindPriorityProbeKey{}, true)
+	ctx = context.WithValue(ctx, resolveCallCapKey{}, detailFileBudget)
+	result, err := r.resolveSourcesFlight(ctx, rec, lib, item, part, "", accept, nil)
+	if err != nil || result.pendingFallback != nil || len(result.parts) != 0 || len(result.sources) == 0 ||
+		slices.ContainsFunc(result.sources, func(src core.PlayableSource) bool {
+			return inferSourcePattern(src) != kindstream.PatternFile
+		}) {
+		r.noteDetailMiss(fk)
+		return nil
+	}
+	_ = r.items.SeedPartCandidates(ctx, item.Ref, part, result.sources)
+	return result.sources
+}
+
+func (r *KindResolver) probeKindFileVersion(ctx context.Context, pluginID string, item core.KindItem, src core.PlayableSource, path string) *core.MediaInfo {
+	if core.LocalResponse(ctx) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, detailFileBudget)
+		defer cancel()
+	}
+	f, err := (&StreamSources{mgr: r.mgr}).openGrantedLocalFile(ctx, pluginID, path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() {
+		return nil
+	}
+	bs := &kindLocalFile{File: f, size: stat.Size(), mime: src.MIME, resolvedPath: path}
+	if r.probeCache == nil {
+		info, _ := kindstream.ProbeByteSource(ctx, bs, r.probeStream)
+		return info
+	}
+	return r.openedFileProbe(ctx, item, bs)
+}
 
 func fileProbeKey(ref core.ItemRef, path string, stat os.FileInfo) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %d %d", ref, path, stat.Size(), stat.ModTime().UnixNano()))
@@ -91,12 +157,20 @@ func (r *KindResolver) StoredFileMedia(ctx context.Context, viewer *core.Viewer,
 		}
 	}
 	candidates, _, _ := r.items.GetPartCandidatesForMetadata(ctx, item.Ref, part)
+	var only *core.PlayableSource
 	for _, src := range candidates {
-		if src.ExpiresAt == 0 || r.now().Unix() < src.ExpiresAt {
-			if info := r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, src); info != nil {
-				return info
-			}
+		if src.ExpiresAt > 0 && r.now().Unix() >= src.ExpiresAt {
+			continue
 		}
+		// Without a saved winner, an item-level estimate can safely describe
+		// only an unambiguous source. Version rows verify each file separately.
+		if only != nil {
+			return nil
+		}
+		only = &src
+	}
+	if only != nil {
+		return r.cachedItemFileProbe(ctx, item.Ref, rec.PluginID, rec.KindKey, *only)
 	}
 	return nil
 }

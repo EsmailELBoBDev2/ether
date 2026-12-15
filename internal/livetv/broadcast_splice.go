@@ -128,7 +128,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 		// Match the incoming PCM to its last queued tick, not the aired one.
 		if d.cand != nil && d.cand.forSlowVideo && d.cand.held != nil && !failed {
 			delta := d.cand.held.frame.SourcePTS - (d.lastDecodedPTS + d.frame)
-			tolerance := min(d.frame/4, 2*time.Millisecond)
+			const tolerance = time.Second / 48000 // one sample of timestamp rounding
 			switch {
 			case delta < -tolerance:
 				d.cand.held.frame.ReleaseVideo()

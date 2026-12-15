@@ -12,6 +12,8 @@ func applyReleaseNumbering(req core.SearchRequest, numbering core.ReleaseNumberi
 	candidate := req
 	candidate.AltSeason, candidate.AltEpisode = 0, 0
 	candidate.ReleaseAliases = numbering.Aliases
+	candidate.EpisodeCrosswalk = numbering.Crosswalk
+	req.EpisodeCrosswalk = numbering.Crosswalk
 	aliases := core.EpisodeAliases(candidate)
 	if len(aliases) > 0 || numbering.PackTargetsKnown {
 		req.ReleaseAliases = aliases
@@ -29,7 +31,21 @@ func numberedShow(req core.SearchRequest) bool {
 	return req.IDs.TMDB > 0 || (req.EpisodeSource == core.MetadataTVDB && req.ArrTitleKey.Kind() == core.KindShow)
 }
 
+func (s *Service) crosswalkRequest(ctx context.Context, req core.SearchRequest, cachedOnly bool) core.SearchRequest {
+	if s.episodeCrosswalk == nil || req.Type != core.TypeEpisode || req.EpisodeCrosswalk != nil {
+		return req
+	}
+	if numbering, err := s.episodeCrosswalk(ctx, req, cachedOnly); err == nil && numbering.Crosswalk != nil {
+		return applyReleaseNumbering(req, numbering)
+	}
+	return req
+}
+
 func (s *Service) numberedRequest(ctx context.Context, req core.SearchRequest, cachedOnly bool) core.SearchRequest {
+	req = s.crosswalkRequest(ctx, req, cachedOnly)
+	if req.EpisodeCrosswalk != nil {
+		return req
+	}
 	if s.episodeNumbering == nil || req.Type != core.TypeEpisode || !numberedShow(req) {
 		return req
 	}
@@ -46,6 +62,9 @@ func (s *Service) numberedRequest(ctx context.Context, req core.SearchRequest, c
 // Automatic XEM discovery remains lazy unless canonical season-numbered
 // discovery fails to settle the episode.
 func (s *Service) explicitNumberedRequest(ctx context.Context, req core.SearchRequest) core.SearchRequest {
+	cacheOnly := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.CachedIndexerSearch(ctx)
+	req = s.crosswalkRequest(ctx, req, cacheOnly)
+
 	if s.episodeNumbering == nil || req.Type != core.TypeEpisode || !numberedShow(req) || req.ReleaseNumberingKnown ||
 		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
 		return req
@@ -182,4 +201,25 @@ func aliasNumberingMatch(rel core.Release, req core.SearchRequest) bool {
 		}
 	}
 	return false
+}
+
+func crosswalkEpisodeMatches(rel core.Release, req core.SearchRequest) bool {
+	rules := req.EpisodeCrosswalk
+	info := rel.Info
+	if info.AirDate == "" {
+		info.AirDate = releaseparse.Parse(rel.Name).AirDate
+	}
+	if info.AirDate != "" || len(info.Seasons) == 1 && len(info.Episodes) == 1 &&
+		rules.Title != "" && !releaseparse.EpisodeTitleMatches(rel.Name, rules.Title) {
+		return releaseparse.CrosswalkEpisodeEvidence(info, rel.Name, rules)
+	}
+	return releaseparse.EpisodeMatchesRequest(info, req) ||
+		releaseparse.CrosswalkEpisodeEvidence(info, rel.Name, rules)
+}
+
+func exactRequestedEpisode(rel core.Release, req core.SearchRequest) bool {
+	if req.EpisodeCrosswalk != nil {
+		return crosswalkEpisodeMatches(rel, req)
+	}
+	return releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, req.Season, req.Episode)
 }

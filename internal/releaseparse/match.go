@@ -853,6 +853,13 @@ func SeasonNumberingUnderCour(cour int, courRelative bool, reqCour int, anime bo
 // numbering aliases, or exact broadcast air date. Shared by the resolver and
 // Stremio stream name selection.
 func EpisodeMatchesRequest(info core.ReleaseInfo, req core.SearchRequest) bool {
+	if rules := req.EpisodeCrosswalk; rules != nil {
+		if info.AirDate != "" {
+			return CrosswalkEpisodeEvidence(info, "", rules)
+		}
+		_, ok := CrosswalkEpisodeNumber(info, rules.Safe)
+		return ok
+	}
 	if date, reason := broadcastMatch(info, req); !date.IsZero() {
 		return reason == ""
 	}

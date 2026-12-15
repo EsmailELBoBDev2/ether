@@ -1,0 +1,35 @@
+package releaseparse
+
+import "github.com/braedonsaunders/ether/internal/core"
+
+// CrosswalkEpisodeNumber selects a single explicit coordinate. Seasonless
+// names can reuse episode numbers in any season.
+func CrosswalkEpisodeNumber(info core.ReleaseInfo, numbers []core.EpisodeNumber) (core.EpisodeNumber, bool) {
+	var chosen core.EpisodeNumber
+	if len(info.Seasons) != 1 || info.Cour != 0 {
+		return chosen, false
+	}
+	for _, n := range numbers {
+		if EpisodeMatches(info, n.Season, n.Episode) {
+			if chosen.Episode > 0 && chosen != n {
+				return core.EpisodeNumber{}, false
+			}
+			chosen = n
+		}
+	}
+	return chosen, chosen.Episode > 0
+}
+
+// CrosswalkEpisodeEvidence admits a single episode whose name supplies the
+// unique catalogue subtitle or exact air date. A conflicting date takes
+// precedence over a subtitle or a bare number.
+func CrosswalkEpisodeEvidence(info core.ReleaseInfo, name string, rules *core.EpisodeCrosswalkMatch) bool {
+	if info.FullSeason || info.Cour != 0 || len(info.Seasons) > 1 || len(info.Episodes) > 1 || len(info.AbsoluteEpisodes) > 1 {
+		return false
+	}
+	if info.AirDate != "" {
+		return EpisodeMatchesAirDateString(info, rules.AirDate) &&
+			(rules.Title == "" || name == "" || EpisodeTitleMatches(name, rules.Title))
+	}
+	return rules.Title != "" && EpisodeTitleEvidence(name, rules.Title)
+}

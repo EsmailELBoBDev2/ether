@@ -1132,6 +1132,9 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 func cacheKey(c *Client, req core.SearchRequest) string {
 	h := sha1.New()
 	fmt.Fprintf(h, "aliases:%v|only:%t|", core.EpisodeAliases(req), req.ReleaseAliasesOnly)
+	if req.EpisodeCrosswalk != nil {
+		fmt.Fprintf(h, "crosswalk:%+v|", req.EpisodeCrosswalk)
+	}
 	if req.AltEpisode > 0 {
 		fmt.Fprintf(h, "alt:%d:%d|", req.AltSeason, req.AltEpisode)
 	}
@@ -1441,13 +1444,12 @@ func (c *Client) searchAttemptsSplit(req core.SearchRequest, caps *Caps) (primar
 		return c.numberedSearchAttemptsSplit(req, caps)
 	}
 	var epLists, packLists [][]url.Values
-	if !req.ReleaseAliasesOnly {
-		ep, pk := c.numberedSearchAttemptsSplit(req, caps)
-		epLists = append(epLists, ep)
-		packLists = append(packLists, pk)
-	}
-	for _, n := range core.EpisodeAliases(req) {
-		ep, pk := c.numberedSearchAttemptsSplit(core.AliasSearchRequest(req, n), caps)
+	for _, n := range core.EpisodeSearchNumbers(req) {
+		numbered := req
+		if n.Season != req.Season || n.Episode != req.Episode {
+			numbered = core.AliasSearchRequest(req, n)
+		}
+		ep, pk := c.numberedSearchAttemptsSplit(numbered, caps)
 		epLists = append(epLists, ep)
 		packLists = append(packLists, pk)
 	}
@@ -2197,6 +2199,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	}
 	attempts := c.primarySearchAttempts(req, caps, catState.mode)
 	primaryCount := 1 + len(dailySearchAttempts(req, caps))
+	if req.EpisodeCrosswalk != nil && req.Category == "" {
+		primaryCount += len(core.EpisodeAliases(req))
+	}
 	usesDefaultCat = usesDefaultCat && !animeOnly(cfg, caps)
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
 	attempts = c.uniqueSearchAttempts(attempts, id)
@@ -2853,10 +2858,19 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 					return merged, err
 				}
 			}
-			packReq := req
-			packReq.Episode = 0
-			if err := run(packReq); err != nil {
-				return merged, err
+			numbers := []core.EpisodeNumber{{Season: req.Season, Episode: req.Episode}}
+			if cfg.IsBuiltin() && req.EpisodeCrosswalk != nil {
+				numbers = core.EpisodeSearchNumbers(req)
+			}
+			for _, n := range numbers {
+				packReq := core.AliasSearchRequest(req, n)
+				if n.Season == req.Season && n.Episode == req.Episode {
+					packReq = req
+				}
+				packReq.Episode = 0
+				if err := run(packReq); err != nil {
+					return merged, err
+				}
 			}
 		}
 		if len(merged) == 0 && firstErr != nil {

@@ -155,11 +155,12 @@ func (r *Runner) attempts(req core.SearchRequest, movieCats, tvCats []int) []que
 	}
 	if req.Category == "" && req.Type == core.TypeEpisode {
 		var lists [][]query
-		if !req.ReleaseAliasesOnly {
-			lists = append(lists, out)
-		}
-		for _, n := range core.EpisodeAliases(req) {
-			lists = append(lists, r.attempts(core.AliasSearchRequest(req, n), movieCats, tvCats))
+		for _, n := range core.EpisodeSearchNumbers(req) {
+			if n.Season == req.Season && n.Episode == req.Episode {
+				lists = append(lists, out)
+			} else {
+				lists = append(lists, r.attempts(core.AliasSearchRequest(req, n), movieCats, tvCats))
+			}
 		}
 		var combined []query
 		for i := 0; ; i++ {
@@ -460,6 +461,9 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 	required := 1
 	if attempts[0].broadcast {
 		required = 2 // date and numbered searches both contribute candidates
+	}
+	if req.EpisodeCrosswalk != nil && req.Category == "" && req.ManualQuery == "" {
+		required += len(core.EpisodeAliases(req))
 	}
 	run(attempts, 1, required)
 	if out.Err == nil && len(out.Releases) == 0 && ctx.Err() == nil {

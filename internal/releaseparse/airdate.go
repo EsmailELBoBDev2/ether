@@ -236,6 +236,15 @@ func BroadcastMatch(rel core.Release, req core.SearchRequest) (time.Time, string
 }
 
 func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, string) {
+	if rules := req.EpisodeCrosswalk; rules != nil {
+		if date, ok := SingleBroadcastDate(info); ok {
+			if !CrosswalkEpisodeEvidence(info, "", rules) {
+				return date, ReasonAirDateMismatch
+			}
+			return date, ""
+		}
+		return time.Time{}, ""
+	}
 	date, dated := DailyEpisodeDate(info, req)
 	if !dated {
 		return time.Time{}, ""

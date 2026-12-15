@@ -51,12 +51,17 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 
 	const seriesCount, seasonCount, episodeCount = 465, 4, 6
 	const perSeries = seasonCount * episodeCount
+	const titleSplit = 417 * perSeries // The page at 10000 crosses this boundary.
 	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	titles := make([]core.Title, 0, seriesCount*(1+seasonCount+perSeries))
 	keys := make([]core.RatingKey, 0, seriesCount*perSeries)
 	for series := int64(1); series <= seriesCount; series++ {
 		show := core.ShowKey(series)
 		rating := "TV-G"
+		name := "Fixture episode A"
+		if series > titleSplit/perSeries {
+			name = "Fixture episode B"
+		}
 		if series == 1 {
 			rating = "TV-MA"
 		}
@@ -73,7 +78,7 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 				key := core.EpisodeKey(series, season, episode)
 				keys = append(keys, key)
 				titles = append(titles, core.Title{
-					Key: key, Type: core.TypeEpisode, ShowKey: show, Title: "Fixture episode",
+					Key: key, Type: core.TypeEpisode, ShowKey: show, Title: name,
 					Season: season, Episode: episode, Released: released, ContentRating: rating,
 				})
 			}
@@ -85,6 +90,7 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 
 	reversedKeys := slices.Clone(keys)
 	slices.Reverse(reversedKeys)
+	descTitleKeys := append(slices.Clone(keys[titleSplit:]), keys[perSeries:titleSplit]...)
 	tvView, _ := ids.GUID(ids.View, 2)
 	for _, protocol := range []core.Protocol{"jellyfin", "emby"} {
 		t.Run(string(protocol), func(t *testing.T) {
@@ -104,7 +110,7 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 				{"restricted", "Episode", "", kidID, keys[perSeries:]},
 				{"mixed TV view", "Movie,Episode", "", owner.ID, keys},
 				{"title", "Episode", "&SortBy=SortName", owner.ID, keys},
-				{"series then title desc", "Episode", "&SortBy=SeriesSortName,SortName&SortOrder=Descending", kidID, keys[perSeries:]},
+				{"series then title desc", "Episode", "&SortBy=SeriesSortName,SortName&SortOrder=Descending", kidID, descTitleKeys},
 				{"added desc", "Episode", "&SortBy=DateCreated&SortOrder=Descending", owner.ID, keys},
 				{"release asc", "Episode", "&SortBy=PremiereDate", owner.ID, reversedKeys},
 				{"release desc", "Episode", "&SortBy=PremiereDate&SortOrder=Descending", owner.ID, keys},

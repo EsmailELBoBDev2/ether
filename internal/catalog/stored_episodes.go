@@ -821,7 +821,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
 	var items []core.Title
-	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable && !smallScoped {
+	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable {
 		items, err = c.seekEpisodePage(ctx, q, seekSpecs, afterKey, limit)
 		if err != nil && !errors.Is(err, core.ErrSeekUnavailable) {
 			return core.Page{}, err

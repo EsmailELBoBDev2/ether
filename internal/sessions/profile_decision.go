@@ -1266,6 +1266,20 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 		b.forceStartupAVC(&req)
 		return b.decideStartupAVC(ps, req)
 	}
+	if ps != nil && ps.RequiresRemux {
+		if ps.RestartAudioStream != nil {
+			req.Intent.Options.AudioStream = *ps.RestartAudioStream
+		}
+		if ps.RestartBitrateKbps > 0 && !req.Caps.NoVideoTranscode && !req.Intent.Options.DisableVideoTranscode &&
+			(req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) {
+			limited := req
+			limited.Intent.Options.DirectStream = false
+			limited.Intent.Options.MaxBitrateKbps = stricterLimit(limited.Intent.Options.MaxBitrateKbps, ps.RestartBitrateKbps)
+			if d, err := b.decideProfileOutput(ps, limited); err == nil && d.Kind == core.DecisionTranscode && d.EncodesVideo(ps.Info) {
+				return d, nil
+			}
+		}
+	}
 	return b.decideProfileOutput(ps, req)
 }
 

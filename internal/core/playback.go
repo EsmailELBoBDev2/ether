@@ -353,6 +353,11 @@ type PlaySession struct {
 	// restart when the player does not supply its own position.
 	DirectRestartAt time.Duration `json:"-"`
 
+	// RestartBitrateKbps bounds a new delivery decision after a direct-play stall.
+	RestartBitrateKbps int `json:"-"`
+	// RestartAudioStream identifies the matching track in a replacement file.
+	RestartAudioStream *int `json:"-"`
+
 	Encoder *EncoderStatus `json:"encoder,omitempty"`
 	// TranscodeNodeID identifies the cluster node performing transcoding for
 	// this play (empty for direct play or standalone servers).

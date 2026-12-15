@@ -31,6 +31,9 @@ func (m *Manager) replaceGeneration(ctx context.Context, s *session, old, next *
 		s.originalRevision = originalRevision
 		s.requiresRemux = false
 		s.directRestartAt = 0
+		s.directRestartBitrate = 0
+		s.directRestartReason = ""
+		s.directBitrateRestart.Store(false)
 	}
 	updateLocked()
 	s.cur = next

@@ -128,7 +128,7 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	}
 
 	s.mu.Lock()
-	if s.closed || s.cur != g || s.cur != s.virtualGen || s.originalRevision != "" || s.requiresRemux || s.redirect.relay ||
+	if s.closed || s.cur != g || s.cur != s.virtualGen || s.originalRevision != "" || s.requiresRemux || s.directBitrateRestart.Load() || s.redirect.relay ||
 		(s.decision != "" && s.decision != core.DecisionDirectPlay) {
 		s.mu.Unlock()
 		return core.DirectSourceLink{}, false
@@ -569,6 +569,6 @@ func decodeBase64Any(s string) (string, bool) {
 func (s *session) directDeliveryGeneration() (*generation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cur, !s.closed && s.cur != nil && !s.requiresRemux && s.cur == s.virtualGen && s.originalRevision == "" &&
+	return s.cur, !s.closed && s.cur != nil && !s.requiresRemux && !s.directBitrateRestart.Load() && s.cur == s.virtualGen && s.originalRevision == "" &&
 		(s.decision == "" || s.decision == core.DecisionDirectPlay)
 }

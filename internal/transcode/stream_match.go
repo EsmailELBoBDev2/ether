@@ -3,6 +3,7 @@ package transcode
 import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
 )
 
@@ -48,6 +49,9 @@ func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ stri
 		if typ == "subtitle" {
 			return nil
 		}
+		if pos := releasepolicy.AudioPositionForLanguage(info, info.PreferredAudioLanguage); pos >= 0 {
+			return &info.Streams[pos]
+		}
 		if defMain != nil {
 			return defMain
 		}
@@ -72,6 +76,10 @@ func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ stri
 	// release, fail closed rather than silently losing the selected role.
 	if trackmatch.AudioRole(*prev) != langtag.RoleMain {
 		return nil
+	}
+	if pos := releasepolicy.AudioPositionForLanguage(info, info.PreferredAudioLanguage); pos >= 0 &&
+		trackmatch.AudioRole(info.Streams[pos]) == langtag.RoleMain {
+		return &info.Streams[pos]
 	}
 	// For main dialogue, fall back only to a main-dialogue default/first track,
 	// never to commentary or audio description.

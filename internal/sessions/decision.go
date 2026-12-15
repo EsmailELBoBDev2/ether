@@ -52,8 +52,19 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 	if requiresRemux {
 		r.Options.DirectPlay = false
 	}
+	if requiresRemux && ps.RestartAudioStream != nil {
+		r.Options.AudioStream = *ps.RestartAudioStream
+	}
 	var dec core.Decision
 	if transcoder != nil {
+		if requiresRemux && ps.RestartBitrateKbps > 0 && !r.Caps.NoVideoTranscode && !r.Options.DisableVideoTranscode {
+			limited := r.Options
+			limited.DirectStream = false
+			limited.MaxBitrateKbps = stricterLimit(limited.MaxBitrateKbps, ps.RestartBitrateKbps)
+			if d := transcoder.Decide(ps.Info, r.Caps, limited); d.Kind == core.DecisionTranscode && d.EncodesVideo(ps.Info) {
+				return d, nil
+			}
+		}
 		dec = transcoder.Decide(ps.Info, r.Caps, r.Options)
 	} else {
 		dec = transcode.Decide(ps.Info, r.Caps, r.Options, transcode.Policy{RemoteMaxBitrateKbps: r.RemoteMaxBitrateKbps})

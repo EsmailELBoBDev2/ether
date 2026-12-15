@@ -37,6 +37,7 @@ type identity struct {
 // generation is one opened source of a session. A failover creates a new
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
+	restartAudioStream   *int // selected on an unpublished down-failover generation
 	usenetUsed           atomic.Bool
 	usenetReadUntil      atomic.Int64
 	usenetAdmission      sync.Mutex
@@ -396,23 +397,26 @@ type session struct {
 	// glitch escalates as before. A per-outage reset would need sustained
 	// healthy progress plus a cumulative starvation cap (issue #169), not
 	// merely a new request. Guarded by mu; see takeStallContinue.
-	stallContinues   int
-	requiresRemux    bool
-	directRestartAt  time.Duration
-	prefer           string             // release ID the viewer picked (PrepareVariant); read-only after creation
-	exact            bool               // exact selection must never switch releases
-	binding          core.SourceBinding // why an exact session holds its release: which failures may still replace it
-	lastActive       time.Time
-	lastRead         time.Time
-	lastMediaAt      time.Time // last client-facing media bytes / segment / direct redirect served (zero until media delivered)
-	directFillUntil  time.Time // active initial/post-seek buffer-fill window for direct-play upload-budget metering
-	openedAt         time.Time // last Prepare/MarkSurfaceOpened time for StartupGrace
-	pausedAt         time.Time // set when viewerState enters "paused"
-	stopAt           time.Time // set by a "stopped" timeline; expiry after a grace
-	decision         core.DecisionKind
-	decisionReason   string
-	deliveryDecision *core.Decision
-	transcodeNodeID  string
+	stallContinues       int
+	requiresRemux        bool
+	directRestartAt      time.Duration
+	directRestartBitrate int
+	directRestartReason  string
+	directBitrateRestart atomic.Bool
+	prefer               string             // release ID the viewer picked (PrepareVariant); read-only after creation
+	exact                bool               // exact selection must never switch releases
+	binding              core.SourceBinding // why an exact session holds its release: which failures may still replace it
+	lastActive           time.Time
+	lastRead             time.Time
+	lastMediaAt          time.Time // last client-facing media bytes / segment / direct redirect served (zero until media delivered)
+	directFillUntil      time.Time // active initial/post-seek buffer-fill window for direct-play upload-budget metering
+	openedAt             time.Time // last Prepare/MarkSurfaceOpened time for StartupGrace
+	pausedAt             time.Time // set when viewerState enters "paused"
+	stopAt               time.Time // set by a "stopped" timeline; expiry after a grace
+	decision             core.DecisionKind
+	decisionReason       string
+	deliveryDecision     *core.Decision
+	transcodeNodeID      string
 
 	// Encoded responses are metered at the client-facing writer.
 	encodedOutput bool
@@ -442,6 +446,7 @@ type session struct {
 	lastSlowRead      time.Time
 	slowBlockedSince  time.Time
 	speed             speedTracker
+	clientWrites      speedTracker
 	delivery          deliveryTracker
 	genSince          time.Time     // when the current generation started serving
 	graceUntil        time.Time     // slow-source checks are ignored before this
@@ -719,6 +724,10 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DownFailovers:     s.downFailovers,
 		RequiresRemux:     s.requiresRemux,
 		DirectRestartAt:   s.directRestartAt,
+	}
+	ps.RestartBitrateKbps = s.directRestartBitrate
+	if s.requiresRemux && s.cur != nil {
+		ps.RestartAudioStream = s.cur.restartAudioStream
 	}
 	if !s.viewerAt.IsZero() {
 		offset := s.viewerPosition.Milliseconds()

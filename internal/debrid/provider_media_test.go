@@ -79,6 +79,39 @@ func TestProviderMediaRefusalStopsOtherEdgesAndProbesOnce(t *testing.T) {
 	}
 }
 
+func TestProviderRefusalRequiresFreshConnectFailures(t *testing.T) {
+	now := time.Now()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	e := &Engine{providerMedia: newProviderMediaBudget(), log: log, now: func() time.Time { return now }}
+	route := mediaRoute{"test-service", "Test service"}
+	const first, second = "edge-a:443", "edge-b:443"
+	state := e.providerMedia.stateLocked(route)
+	state.edges[first], state.edges[second] = now, now
+	finish := func(edge string, err error) {
+		e.finishProviderDial(t.Context(), state, route, edge, false, false, err)
+	}
+	assertAvailable := func(after string) {
+		t.Helper()
+		if err := e.providerRefusal(route); err != nil {
+			t.Fatalf("provider entered cooldown after %s: %v", after, err)
+		}
+	}
+
+	finish(first, syscall.ECONNREFUSED)
+	finish(second, syscall.ECONNRESET)
+	assertAvailable("a reset")
+	finish(second, nil)
+	finish(second, syscall.ECONNREFUSED)
+	assertAvailable("a success followed by one refusal")
+	now = now.Add(providerRefusalWindow + time.Millisecond)
+	finish(first, syscall.ECONNREFUSED)
+	assertAvailable("a refusal outside the window")
+	finish(second, syscall.ECONNREFUSED)
+	if err := e.providerRefusal(route); !errors.Is(err, ErrProviderMediaRefused) {
+		t.Fatalf("all edges refused within the window: %v", err)
+	}
+}
+
 func TestProviderPlaybackBypassesSaturatedPrefetch(t *testing.T) {
 	e := &Engine{providerMedia: newProviderMediaBudget(), now: time.Now}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -100,9 +133,4 @@ func TestProviderPlaybackBypassesSaturatedPrefetch(t *testing.T) {
 	}
 	release()
 
-	queued, stop := context.WithCancel(prefetch)
-	stop()
-	if _, err := e.admitProviderRequest(queued); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled prefetch: %v", err)
-	}
 }

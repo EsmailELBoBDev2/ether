@@ -253,3 +253,37 @@ func TestPublicStatusOmitsInternals(t *testing.T) {
 		t.Fatalf("tracked detail = %q", d)
 	}
 }
+
+func TestTrackerBackupCheckAndRestoreFailed(t *testing.T) {
+	g, _ := newGate(t)
+	tr := g.Tracker
+
+	tr.CheckBackup(2048, 4096)
+	s := status(t, g)
+	if s.BackupCheck == nil || s.BackupCheck.Completed != 2048 || s.BackupCheck.Total != 4096 {
+		t.Fatalf("backup check = %+v", s.BackupCheck)
+	}
+	tr.CheckBackup(0, 0)
+	s = status(t, g)
+	if s.BackupCheck == nil || s.BackupCheck.Completed != 0 || s.BackupCheck.Total != 0 {
+		t.Fatalf("indeterminate backup check = %+v", s.BackupCheck)
+	}
+	tr.EndBackupCheck()
+	if s := status(t, g); s.BackupCheck != nil {
+		t.Fatalf("backup check not cleared: %+v", s.BackupCheck)
+	}
+
+	tr.Set(PhaseRebuilding)
+	if s := status(t, g); s.Phase != PhaseRebuilding || s.Message == "" {
+		t.Fatalf("rebuilding = %+v", s)
+	}
+
+	tr.RestoreFailed(true)
+	if s := status(t, g); !s.RestoreFailed {
+		t.Fatalf("restoreFailed = %v, want true", s.RestoreFailed)
+	}
+	tr.RestoreFailed(false)
+	if s := status(t, g); s.RestoreFailed {
+		t.Fatalf("restoreFailed = %v, want false", s.RestoreFailed)
+	}
+}

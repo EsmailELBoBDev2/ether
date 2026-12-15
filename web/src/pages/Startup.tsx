@@ -1,6 +1,7 @@
 import {
   Alert,
   AlertDescription,
+  AlertTitle,
   Button,
   Card,
   Input,
@@ -13,10 +14,16 @@ import {
 import { Archive, FileUp, LifeBuoy, LogIn, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { EtherMark } from "../components/brand";
+import { Disclosure } from "../components/Disclosure";
 import { MutationError } from "../components/feedback";
 import { PasswordInput } from "../components/fields";
 import { DatabaseMoveProgress } from "../components/DatabaseMoveProgress";
-import { ServerProgress, StartFailure, useServerReconnect } from "../components/ServerProgress";
+import {
+  RestoreProgress,
+  ServerProgress,
+  StartFailure,
+  useServerReconnect,
+} from "../components/ServerProgress";
 import { t, tx } from "../i18n";
 import { LanguagePicker } from "../i18n/react";
 import { ApiError } from "../lib/api";
@@ -24,14 +31,20 @@ import { usePageTitle } from "../lib/document-title";
 import { formatBytes, formatDateTime, relativeTime } from "../lib/format";
 import {
   isEncryptedBackup,
+  isPasswordError,
   recoveryApi,
+  restoreErrorMessage,
   type LocalBackup,
   type RecoveryAccess,
   type RecoveryBackups,
+  type StartupStatus,
 } from "../lib/ops";
-import { phaseText } from "../lib/startup-text";
+import { phaseText, restoreRestartFailureReason } from "../lib/startup-text";
 
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
+
+type RestoreFailure =
+  { kind: "restart"; status: StartupStatus } | { kind: "request"; error: unknown };
 
 /**
  * The page a browser sees while Ether starts: waiting for its database,
@@ -42,12 +55,17 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 export default function Startup({ onReady }: { onReady: () => void }) {
   const state = useServerReconnect({ baseline: null });
   const status = state.status;
+  const [restoring, setRestoring] = useState(false);
+  const [restoreFailure, setRestoreFailure] = useState<RestoreFailure | null>(null);
   useEffect(() => {
-    if (state.step !== "done") return;
+    if (state.step === "done") setRestoreFailure(null);
+  }, [state.step]);
+  useEffect(() => {
+    if (state.step !== "done" || (restoring && status?.restoreFailed)) return;
     // A beat on "ready" so the hand-over reads as a transition, not a flash.
     const id = window.setTimeout(onReady, 600);
     return () => window.clearTimeout(id);
-  }, [state.step, onReady]);
+  }, [state.step, onReady, restoring, status?.restoreFailed]);
 
   const failed = state.step === "failed";
   const recoverable = failed && Boolean(status?.failure?.recoverable);
@@ -89,6 +107,20 @@ export default function Startup({ onReady }: { onReady: () => void }) {
       : failed
         ? t("Ether couldn't start")
         : phaseText(status).title;
+
+  const failureReason =
+    restoreFailure?.kind === "restart"
+      ? restoreRestartFailureReason(restoreFailure.status)
+      : restoreFailure?.kind === "request"
+        ? restoreErrorMessage(restoreFailure.error)
+        : undefined;
+  const failureNextStep =
+    restoreFailure?.kind === "request" && isPasswordError(restoreFailure.error)
+      ? t("Check the backup password and try again, or choose another backup below.")
+      : restoreFailure
+        ? t("Choose another backup below or upload a downloaded backup.")
+        : undefined;
+
   return (
     <main className="relative min-h-screen bg-bg-subtle">
       <div className="absolute right-4 top-4 flex items-center gap-1">
@@ -119,7 +151,15 @@ export default function Startup({ onReady }: { onReady: () => void }) {
               : t("The console opens by itself as soon as Ether is ready.")}
           </p>
         </div>
-        {failed && status ? (
+        {restoring ? null : failed && status && restoreFailure ? (
+          <StartFailure
+            status={status}
+            detail={restoreFailure.kind === "restart" && recoverable ? detail : undefined}
+            title={t("The restore couldn't finish")}
+            body={failureReason}
+            nextStep={failureNextStep}
+          />
+        ) : failed && status ? (
           <StartFailure status={status} detail={recoverable ? detail : undefined} />
         ) : (
           <Card className="reveal p-5 shadow-lg sm:p-6">
@@ -137,7 +177,19 @@ export default function Startup({ onReady }: { onReady: () => void }) {
             )}
           </Card>
         )}
-        {recoverable ? <Recovery token={token} onToken={setToken} onGranted={setGranted} /> : null}
+        {restoring || recoverable ? (
+          <Recovery
+            token={token}
+            onToken={setToken}
+            onGranted={setGranted}
+            status={status}
+            restoring={restoring}
+            setRestoring={setRestoring}
+            restoreError={restoreFailure?.kind === "request" ? restoreFailure.error : null}
+            onRestoreFailure={setRestoreFailure}
+            onReady={onReady}
+          />
+        ) : null}
         {status?.version ? (
           <p className="mt-6 text-center text-xs text-fg-subtle">
             {t("Ether {version}", { version: status.version })}
@@ -161,8 +213,20 @@ function Recovery({
   token,
   onToken: setToken,
   onGranted,
+  status,
+  restoring,
+  setRestoring,
+  restoreError,
+  onRestoreFailure,
+  onReady,
 }: {
   token: string;
+  status: StartupStatus | null;
+  restoring: boolean;
+  setRestoring: (active: boolean) => void;
+  restoreError: unknown;
+  onRestoreFailure: (failure: RestoreFailure | null) => void;
+  onReady: () => void;
   onToken: (token: string) => void;
   onGranted: (granted: boolean) => void;
 }) {
@@ -173,10 +237,25 @@ function Recovery({
     undo: RecoveryBackups["undo"];
   } | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<string | null>(null);
+  const [upload, setUpload] = useState<number | null>(null);
+  const busy = action !== null;
   const [file, setFile] = useState<File | null>(null);
   const [password, setPassword] = useState("");
+  const [baseline, setBaseline] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
+  const restartFailed =
+    started &&
+    status?.started !== baseline &&
+    (status?.phase === "failed" || (status?.ready && status.restoreFailed));
+
+  useEffect(() => {
+    if (!restartFailed || status?.phase !== "failed") return;
+    onRestoreFailure({ kind: "restart", status });
+    setAction(null);
+    setStarted(false);
+    setRestoring(false);
+  }, [restartFailed, status, setRestoring, onRestoreFailure]);
 
   useEffect(() => {
     recoveryApi.access().then((a) => {
@@ -191,18 +270,34 @@ function Recovery({
     recoveryApi.backups(token).then(setData, setError);
   }, [allowed, token]);
 
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
+  const run = async (choice: string, fn: () => Promise<unknown>) => {
+    if (busy) return;
+    setAction(choice);
+    setRestoring(true);
+    setBaseline(status?.started ?? null);
+    onRestoreFailure(null);
     try {
       await fn();
       setStarted(true);
     } catch (e) {
-      setError(e);
+      onRestoreFailure({ kind: "request", error: e });
+      setAction(null);
+      setRestoring(false);
     } finally {
-      setBusy(false);
+      setUpload(null);
     }
   };
+
+  const progress = (choice: string) =>
+    action === choice && restoring && !restartFailed ? (
+      <div className="w-full">
+        <RestoreProgress
+          status={status}
+          upload={upload}
+          starting={started || status?.phase !== "failed"}
+        />
+      </div>
+    ) : null;
 
   const restoreSnapshot = async (b: LocalBackup) => {
     const ok = await confirmDialog({
@@ -213,7 +308,7 @@ function Recovery({
       ),
       confirmLabel: t("Restore and start"),
     });
-    if (ok) await run(() => recoveryApi.restoreSnapshot(b.name, token));
+    if (ok) await run(b.name, () => recoveryApi.restoreSnapshot(b.name, token));
   };
 
   const undo = async () => {
@@ -224,26 +319,17 @@ function Recovery({
       ),
       confirmLabel: t("Undo and start"),
     });
-    if (ok) await run(() => recoveryApi.undo(token));
+    if (ok) await run("undo", () => recoveryApi.undo(token));
   };
 
   const restoreUpload = () =>
-    run(async () => {
+    run("upload", async () => {
       if (!file) return;
       if (!(await isEncryptedBackup(file)))
         throw new Error(t("Choose a backup downloaded from Ether (an .etherbackup file)."));
-      await recoveryApi.restoreUpload(file, password, token);
-      setPassword("");
+      setUpload(0);
+      await recoveryApi.restoreUpload(file, password, token, setUpload);
     });
-
-  if (started)
-    return (
-      <Alert variant="info" role="status" className="mt-4">
-        <AlertDescription>
-          {t("Restoring your backup. Ether starts again by itself; this page follows along.")}
-        </AlertDescription>
-      </Alert>
-    );
 
   const methods: { value: Method; label: string }[] = access
     ? [
@@ -277,6 +363,21 @@ function Recovery({
         </div>
       </div>
       <div className="space-y-4 px-5 py-4">
+        {restartFailed && status?.ready ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>{t("The restore couldn't finish")}</AlertTitle>
+            <AlertDescription>
+              <span className="block">
+                {t(
+                  "The restored backup couldn't start, so Ether put your previous data back. Choose another backup below, upload a downloaded backup, or return to Ether.",
+                )}
+              </span>
+              <Button className="mt-3" size="sm" onClick={onReady}>
+                {t("Back to Ether")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <MutationError error={error} />
         {!access ? (
           <div className="flex items-center gap-2 text-sm text-fg-muted" role="status">
@@ -313,7 +414,7 @@ function Recovery({
             ) : (
               <>
                 {data.undo ? (
-                  <div className="flex items-center gap-3 rounded-lg border border-primary/30 bg-primary-subtle px-3 py-2.5">
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-primary-subtle px-3 py-2.5">
                     <RotateCcw size={16} className="shrink-0 text-primary" aria-hidden />
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-fg">{t("Undo the last restore")}</p>
@@ -324,9 +425,16 @@ function Recovery({
                         })}
                       </p>
                     </div>
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void undo()}>
-                      {t("Undo restore")}
-                    </Button>
+                    {progress("undo") ?? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void undo()}
+                      >
+                        {t("Undo restore")}
+                      </Button>
+                    )}
                   </div>
                 ) : null}
                 {data.snapshots.length ? (
@@ -335,7 +443,7 @@ function Recovery({
                     className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border"
                   >
                     {data.snapshots.slice(0, 6).map((b, i) => (
-                      <li key={b.name} className="flex items-center gap-3 px-3 py-2.5">
+                      <li key={b.name} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                         <Archive size={16} className="shrink-0 text-fg-subtle" aria-hidden />
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium text-fg">{formatDateTime(b.created)}</p>
@@ -346,17 +454,19 @@ function Recovery({
                             {relativeTime(b.created)} · {formatBytes(b.size)}
                           </p>
                         </div>
-                        <Button
-                          size="sm"
-                          variant={i === 0 && !data.undo ? "default" : "outline"}
-                          disabled={busy}
-                          aria-label={t("Restore the backup from {date}", {
-                            date: formatDateTime(b.created),
-                          })}
-                          onClick={() => void restoreSnapshot(b)}
-                        >
-                          <RotateCcw size={14} /> {t("Restore")}
-                        </Button>
+                        {progress(b.name) ?? (
+                          <Button
+                            size="sm"
+                            variant={i === 0 && !data.undo ? "default" : "outline"}
+                            disabled={busy}
+                            aria-label={t("Restore the backup from {date}", {
+                              date: formatDateTime(b.created),
+                            })}
+                            onClick={() => void restoreSnapshot(b)}
+                          >
+                            <RotateCcw size={14} /> {t("Restore")}
+                          </Button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -367,12 +477,9 @@ function Recovery({
                 )}
               </>
             )}
-            <details className="group rounded-lg border border-border px-3 py-2.5">
-              <summary className="cursor-pointer select-none text-sm font-medium text-fg">
-                {t("Upload a downloaded backup")}
-              </summary>
+            <Disclosure label={t("Upload a downloaded backup")} flush>
               <form
-                className="mt-3 space-y-3"
+                className="space-y-3"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void restoreUpload();
@@ -384,6 +491,7 @@ function Recovery({
                   <input
                     type="file"
                     accept=".etherbackup"
+                    disabled={busy}
                     className="sr-only"
                     aria-label={t("Choose backup file")}
                     onChange={(e) => setFile(e.currentTarget.files?.[0] ?? null)}
@@ -396,15 +504,19 @@ function Recovery({
                   <PasswordInput
                     id="recovery-password"
                     autoComplete="off"
+                    disabled={busy}
+                    aria-invalid={isPasswordError(restoreError) ? true : undefined}
                     value={password}
                     onChange={(e) => setPassword(e.currentTarget.value)}
                   />
                 </div>
-                <Button type="submit" disabled={busy || !file || !password}>
-                  {busy ? t("Checking the backup…") : t("Restore and start")}
-                </Button>
+                {progress("upload") ?? (
+                  <Button type="submit" disabled={busy || !file || !password}>
+                    {t("Restore and start")}
+                  </Button>
+                )}
               </form>
-            </details>
+            </Disclosure>
           </>
         )}
       </div>

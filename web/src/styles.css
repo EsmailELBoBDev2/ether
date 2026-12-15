@@ -749,3 +749,25 @@ section:has(> .divide-y > [data-setting-hidden]):not(
 .page-tabs [role="tab"] > [aria-hidden="true"] {
   display: none;
 }
+
+/* Keep indeterminate progress bars visible across the entire animation cycle
+ * (including 0%/100% and reduced motion) so uncounted phases like database
+ * integrity checks never look stuck at an empty 0% track. */
+@keyframes appkit-indeterminate {
+  0%,
+  100% {
+    transform: translateX(75%);
+  }
+  25% {
+    transform: translateX(150%);
+  }
+  75% {
+    transform: translateX(0%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [role="progressbar"]:not([aria-valuenow]) > div {
+    transform: translateX(75%);
+  }
+}

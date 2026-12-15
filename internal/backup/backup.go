@@ -918,7 +918,15 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 		return e
 	}
 	defer os.RemoveAll(stage)
-	gz, e := gzip.NewReader(r)
+	input := r
+	report, _ := ctx.Value(checkProgressKey{}).(func(int64, int64))
+	if f, ok := r.(*os.File); ok && report != nil {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			report(0, info.Size())
+			input = &progressReader{Reader: r, total: info.Size(), report: report}
+		}
+	}
+	gz, e := gzip.NewReader(input)
 	if e != nil {
 		return e
 	}
@@ -1005,6 +1013,9 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 	}
 	if len(tail) > 1<<20 || strings.Trim(string(tail), "\x00") != "" {
 		return errors.New("unexpected trailing bundle content")
+	}
+	if report != nil {
+		report(0, 0)
 	}
 	if len(seen) != 3 && len(seen) != 4 {
 		return errors.New("incomplete backup bundle")
@@ -1285,7 +1296,14 @@ func ImportPending(ctx context.Context, db *sql.DB, dataDir string) (bool, error
 		_, e = f.Seek(0, io.SeekStart)
 	}
 	if e == nil {
-		e = store.ImportLogicalOnce(store.WithBackupRestore(ctx), db, f, digest)
+		var input io.Reader = f
+		if info, err := f.Stat(); err == nil && info.Size() > 0 && int64(int(info.Size())) == info.Size() {
+			store.WorkProgress(ctx, "restore_read", 0, int(info.Size()))
+			input = &progressReader{Reader: f, total: info.Size(), report: func(done, total int64) {
+				store.WorkProgress(ctx, "restore_read", int(done), int(total))
+			}}
+		}
+		e = store.ImportLogicalOnce(store.WithBackupRestore(ctx), db, input, digest)
 	}
 	f.Close()
 	if e != nil {

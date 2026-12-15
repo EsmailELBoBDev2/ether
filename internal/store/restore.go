@@ -97,7 +97,7 @@ func RegisterRestore(component string, hook RestoreHook, maintains ...string) {
 }
 
 // beginRestoreHooks runs every hook's first half and returns the second.
-func beginRestoreHooks(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (func(context.Context, *sql.Tx) error, error) {
 	regMu.Lock()
 	names := make([]string, 0, len(restoreHooks))
 	for name := range restoreHooks {
@@ -118,11 +118,17 @@ func beginRestoreHooks(ctx context.Context, tx *sql.Tx) (func(context.Context, *
 		afters[i] = after
 	}
 	return func(ctx context.Context, tx *sql.Tx) error {
+		if reportProgress {
+			WorkProgress(ctx, "restore_components", 0, len(afters))
+		}
 		for i, after := range afters {
 			if after != nil {
 				if err := after(ctx, tx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
 				}
+			}
+			if reportProgress {
+				WorkProgress(ctx, "restore_components", i+1, len(afters))
 			}
 		}
 		return nil

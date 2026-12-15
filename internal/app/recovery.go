@@ -754,7 +754,11 @@ func (rc *recovery) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.leave()
-	st, err := backup.StageLocal(r.Context(), rc.dataDir, r.PathValue("name"))
+	tracker := rc.front.tracker
+	tracker.CheckBackup(0, 0)
+	defer tracker.EndBackupCheck()
+	ctx := backup.WithCheckProgress(r.Context(), tracker.CheckBackup)
+	st, err := backup.StageLocal(ctx, rc.dataDir, r.PathValue("name"))
 	if errors.Is(err, os.ErrNotExist) {
 		recoveryError(w, http.StatusNotFound, "not_found", "no such backup")
 		return

@@ -104,6 +104,8 @@ export function phaseText(s: StartupStatus, now = Date.now()): { title: string; 
             ? t("Applying update {step} of {steps}…", { step: s.step, steps: s.steps })
             : t("Applying updates…"),
       };
+    case "rebuilding":
+      return { title: t("Rebuilding indexes"), detail: t("Rebuilding indexes") };
     case "importing":
       return {
         title: t("Importing your data"),
@@ -193,8 +195,37 @@ export function failureText(s: StartupStatus): { title: string; body: string } {
   }
 }
 
+/** Specific reason a restored backup failed to start on the startup page. */
+export function restoreRestartFailureReason(s: StartupStatus): string {
+  const code: StartupFailureCode = s.failure?.code ?? "unknown";
+  switch (code) {
+    case "database_corrupt":
+      return t("The restored backup's database is damaged and can't be read.");
+    case "migration_failed":
+      return t("This version of Ether couldn't update the restored backup's database.");
+    case "credential_key":
+      return t("The settings key in this backup doesn't match its database.");
+    case "config":
+      return t("The settings file in this backup is damaged or invalid.");
+    case "restore_failed":
+      return t(
+        "Ether couldn't finish restoring or put your original files back automatically. Your original files are safe in the rollbacks folder in Ether's data folder.",
+      );
+    case "database_unreachable":
+      return t("Ether couldn't reach the database server while starting the restored backup.");
+    case "database_rejected":
+      return t("The database server refused the connection while starting the restored backup.");
+    default:
+      return t("The restored backup couldn't start.");
+  }
+}
+
 export function workTitle(task: string): string {
   switch (task) {
+    case "restore_read":
+      return t("Restoring the database");
+    case "restore_components":
+      return t("Finishing the database");
     case "cluster_prepare":
       return t("Preparing the PostgreSQL database…");
     case "cluster_copy":

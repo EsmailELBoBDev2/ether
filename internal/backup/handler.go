@@ -47,6 +47,11 @@ import (
 // keeping the replaced ones for undo. A cluster node only stages: its
 // shared database is restored through a guided procedure.
 func (s *Service) Handler() http.Handler {
+	return s.HandlerWithCheckProgress(nil, nil)
+}
+
+// HandlerWithCheckProgress exposes snapshot verification work to the startup tracker.
+func (s *Service) HandlerWithCheckProgress(check func(int64, int64), end func()) http.Handler {
 	m := &route.Mux{}
 	fail := func(w http.ResponseWriter, status int, code, msg string) {
 		w.Header().Set("Content-Type", "application/json")
@@ -60,6 +65,11 @@ func (s *Service) Handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v)
+	}
+	isCorrupt := func(e error) bool {
+		return errors.Is(e, ErrDamaged) ||
+			errors.Is(e, errMissingVaultPack) ||
+			strings.Contains(strings.ToLower(e.Error()), "checksum mismatch")
 	}
 	// ownerReady admits only the signed-in owner of a set-up server:
 	// tokenless setup access must not take the server's secrets away.
@@ -225,11 +235,18 @@ func (s *Service) Handler() http.Handler {
 		}
 
 		st, e := StageUpload(r.Context(), dataDir, body, password, uploadName(r))
-		if errors.Is(e, ErrBadPassword) {
+		switch {
+		case e == nil:
+			reply(w, st, nil)
+		case errors.Is(e, ErrBadPassword):
 			fail(w, http.StatusBadRequest, "bad_password", e.Error())
-			return
+		case errors.Is(e, ErrNotEncrypted):
+			fail(w, http.StatusBadRequest, "encrypted_required", e.Error())
+		case isCorrupt(e):
+			fail(w, http.StatusBadRequest, "corrupt", e.Error())
+		default:
+			reply(w, st, e)
 		}
-		reply(w, st, e)
 	})
 	m.HandleFunc("POST /restore/snapshot/{name}", func(w http.ResponseWriter, r *http.Request) {
 		if !ownerReady(w, r) {
@@ -240,13 +257,25 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		defer s.restoring.Unlock()
-		st, e := s.StageSnapshot(r.Context(), r.PathValue("name"))
+		ctx := r.Context()
+		if check != nil {
+			check(0, 0)
+			if end != nil {
+				defer end()
+			}
+			ctx = WithCheckProgress(ctx, check)
+		}
+		st, e := s.StageSnapshot(ctx, r.PathValue("name"))
 		var elsewhere errElsewhere
 		switch {
+		case e == nil:
+			reply(w, st, nil)
 		case errors.As(e, &elsewhere):
 			fail(w, http.StatusNotFound, "on_other_node", elsewhere.Error())
 		case errors.Is(e, os.ErrNotExist):
 			fail(w, http.StatusNotFound, "not_found", "no such backup")
+		case isCorrupt(e):
+			fail(w, http.StatusBadRequest, "corrupt", e.Error())
 		default:
 			reply(w, st, e)
 		}
@@ -282,6 +311,10 @@ func (s *Service) Handler() http.Handler {
 		if e := request(q.WhenIdle); e != nil {
 			if errors.Is(e, ErrRestoreInProgress) {
 				fail(w, http.StatusConflict, "restore_in_progress", e.Error())
+				return
+			}
+			if errors.Is(e, ErrNoStaged) || errors.Is(e, errNotStaged) {
+				fail(w, http.StatusBadRequest, "staged_expired", e.Error())
 				return
 			}
 			fail(w, http.StatusBadRequest, "invalid_request", e.Error())

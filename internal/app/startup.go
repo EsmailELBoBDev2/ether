@@ -147,6 +147,8 @@ func (a *App) applyPendingRestore() error {
 	dir := a.opts.DataDir
 	p, err := backup.ReadPending(dir)
 	if err == nil && p == nil {
+		rep, _ := backup.ReadReport(dir)
+		a.tracker.RestoreFailed(rep != nil && rep.Status == "failed")
 		backup.CleanStaged(dir, 24*time.Hour)
 		return nil
 	}
@@ -160,6 +162,7 @@ func (a *App) applyPendingRestore() error {
 		a.log.Info("restoring a backup", "source", p.Source, "kind", p.Kind)
 	}
 	rep, err := backup.ApplyPending(dir, time.Now)
+	a.tracker.RestoreFailed(err != nil || (rep != nil && rep.Status == "failed"))
 	if err != nil {
 		return startFail(startup.FailRestore, err)
 	}
@@ -227,6 +230,7 @@ func (a *App) rollbackUnconfirmed(cause error) bool {
 		return false
 	}
 	a.restored = rep
+	a.tracker.RestoreFailed(true)
 	a.log.Error("the restored backup could not start; the original data was put back", "err", reason)
 	return true
 }
@@ -270,7 +274,16 @@ func (a *App) importRestoredDump(ctx context.Context) error {
 		return nil
 	}
 	a.tracker.Set(startup.PhaseImporting)
+	ctx = store.WithWorkProgress(ctx, func(name string, done, total int) {
+		switch name {
+		case "restore_indexes":
+			a.tracker.Set(startup.PhaseRebuilding)
+		case "restore_read", "restore_components":
+			a.tracker.Work(name, done, total)
+		}
+	})
 	imported, err := backup.ImportPending(ctx, a.db, a.opts.DataDir)
+	a.tracker.Work("", 0, 0)
 	if err != nil {
 		return startFail(startup.FailRestore, fmt.Errorf("database: %w", err))
 	}

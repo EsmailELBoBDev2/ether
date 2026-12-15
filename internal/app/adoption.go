@@ -46,7 +46,7 @@ func (g *backgroundGroup) start(fn func()) { g.Add(1); go func() { defer g.Done(
 
 func adoptionHandlers(a *App, m map[string]http.Handler) {
 	m["adoption/migration"] = a.migration.Handler()
-	m["adoption/backups"] = a.backups.Handler()
+	m["adoption/backups"] = a.backups.HandlerWithCheckProgress(a.tracker.CheckBackup, a.tracker.EndBackupCheck)
 }
 
 type mediaServerCatalog struct{ *catalog.Catalog }

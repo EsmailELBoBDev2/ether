@@ -661,10 +661,15 @@ describe("Cluster details elsewhere", () => {
     expect(await within(snaps).findByText("den (this node)", {}, WAIT)).toBeInTheDocument();
     expect(within(snaps).getByText("attic")).toBeInTheDocument();
     const remote = fake.state.backups.find((b) => b.remote)!;
-    expect(within(snaps).getByRole("button", { name: `Download ${remote.name}` })).toBeDisabled();
+    fireEvent.click(within(snaps).getByText("attic"));
+    const drawer = await screen.findByRole("dialog", { name: "Snapshot" });
+    expect(within(drawer).getByText(remote.name)).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "Download" })).toBeDisabled();
+    expect(within(drawer).getByRole("button", { name: "Restore" })).toBeDisabled();
     expect(
-      within(snaps).getByText("Stored on attic: download it from that node's admin page"),
+      within(drawer).getByText("Stored on attic: download it from that node's admin page"),
     ).toBeVisible();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     const dir = await screen.findByLabelText("Shared backup folder", {}, WAIT);
     fireEvent.change(dir, { target: { value: "/mnt/backups/ether" } });
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
@@ -680,7 +685,7 @@ describe("Cluster details elsewhere", () => {
   it("has no shared folder or location column on a standalone server", async () => {
     renderApp("/maintenance/backups");
     const snaps = await screen.findByRole("region", { name: "Snapshots" }, WAIT);
-    await within(snaps).findByRole("button", { name: /^Download/ }, WAIT);
+    await within(snaps).findByRole("table", {}, WAIT);
     expect(within(snaps).queryByText("Location")).toBeNull();
     expect(screen.queryByLabelText("Shared backup folder")).toBeNull();
   });

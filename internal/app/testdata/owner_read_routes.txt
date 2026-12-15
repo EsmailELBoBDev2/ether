@@ -308,8 +308,8 @@ availability/presentation.go Handler GET / | read
 availability/presentation.go Handler GET /summary | read
 availability/presentation.go Handler GET /title/{key} | read
 availability/presentation.go Handler GET /titles | read
-backup/handler.go Handler GET /restore | read
-backup/handler.go Handler GET /{$} | read
+backup/handler.go HandlerWithCheckProgress GET /restore | read
+backup/handler.go HandlerWithCheckProgress GET /{$} | read
 calendar/http.go Handler GET /{$} | read
 cardigann/handler.go Handler GET /catalog | derived
 cardigann/handler.go Handler GET /definitions | read

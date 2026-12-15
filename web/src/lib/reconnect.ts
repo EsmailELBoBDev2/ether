@@ -72,13 +72,18 @@ export function reconnect(state: ReconnectState, event: ReconnectEvent): Reconne
         // The old server still runs: waiting for viewers, or about to stop.
         return { ...state, step: state.step === "waiting" ? "waiting" : "stopping" };
       }
-      const sawRestore = state.sawRestore || s.phase === "restoring";
+      const restoring =
+        s.phase === "restoring" ||
+        s.phase === "importing" ||
+        s.phase === "rebuilding" ||
+        s.phase === "checking_integrity";
+      const sawRestore = state.sawRestore || restoring;
       const step: ReconnectStep =
         s.phase === "ready"
           ? "done"
           : s.phase === "failed"
             ? "failed"
-            : s.phase === "restoring"
+            : restoring
               ? "restoring"
               : s.phase === "stopping"
                 ? "stopping"

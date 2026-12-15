@@ -15,6 +15,30 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+type checkProgressKey struct{}
+
+// WithCheckProgress observes reading a saved backup and its subsequent checks.
+func WithCheckProgress(ctx context.Context, report func(done, total int64)) context.Context {
+	return context.WithValue(ctx, checkProgressKey{}, report)
+}
+
+type progressReader struct {
+	io.Reader
+	done, total int64
+	reported    int64
+	report      func(int64, int64)
+}
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.done += int64(n)
+	if n > 0 && (r.done-r.reported >= 1<<20 || r.done >= r.total) {
+		r.reported = r.done
+		r.report(min(r.done, r.total), r.total)
+	}
+	return n, err
+}
+
 // Staged is a validated bundle waiting in a staging folder.
 type Staged struct {
 	// ID is the staging folder's name in the data directory.

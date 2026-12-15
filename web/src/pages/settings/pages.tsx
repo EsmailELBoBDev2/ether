@@ -266,6 +266,7 @@ export function MaintenancePage() {
       base="/maintenance"
       tabs={tabs}
       active={tab}
+      settingsView="menu"
     >
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
       {tab === "backups" ? <Backups /> : null}

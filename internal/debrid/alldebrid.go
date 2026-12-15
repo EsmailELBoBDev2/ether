@@ -436,6 +436,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 		}
 		att := req.claims.begin()
 		data, err := p.do(att.bind(ctx), add)
+		keepAddResult(ctx, "", err)
 		if errors.Is(err, errDuplicateTorrent) {
 			id, ready, _, err = p.findHeld(ctx, req.InfoHash)
 			if err == nil && id == "" {
@@ -461,6 +462,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 			added = !slices.Contains(failed, id)
 			att.ack(adClaimAnswer(id, added, baselineAt, failed))
 		}
+		keepAddResult(ctx, id, nil)
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	for polls := 0; !ready && polls < p.opts.ReadyPolls; polls++ {

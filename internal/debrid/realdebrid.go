@@ -761,9 +761,11 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 						evidence: map[string]string{"answer": answer}})
 				}
 			default:
+				keepAddResult(ctx, "", err)
 				att.fail(err)
 				return nil, err
 			}
+			keepAddResult(ctx, id, nil)
 		}
 	}
 	defer func() {
@@ -777,7 +779,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		return removed
 	}
 	defer func() {
-		if err != nil && added && !removed && pendingTorrent(err) == "" && !errors.Is(err, ErrBlockedHash) {
+		if err != nil && added && !removed && !core.KeepWork(ctx) && pendingTorrent(err) == "" && !errors.Is(err, ErrBlockedHash) {
 			p.pace.writeAnswer(ctx, key, learnedAnswer{verdict: answerPending, torrentID: id}, p.opts.Now())
 		}
 	}()

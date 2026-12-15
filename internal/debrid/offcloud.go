@@ -316,6 +316,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		att := req.claims.begin()
 		data, err := p.do(att.bind(ctx), apiRequest{method: http.MethodPost, path: "/cloud"}, map[string]string{"url": req.Magnet})
 		if err != nil {
+			keepAddResult(ctx, "", err)
 			att.fail(err)
 			return nil, err
 		}
@@ -330,6 +331,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		// Whether an add of a held hash answers with the existing request
 		// is not known here, so the answer proves nothing about who made it.
 		att.ack(claimAnswer{itemID: id, itemKind: itemTorrent})
+		keepAddResult(ctx, id, nil)
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	for polls := 0; state != "downloaded" && polls < p.opts.ReadyPolls; polls++ {

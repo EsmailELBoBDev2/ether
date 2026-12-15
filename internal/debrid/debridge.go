@@ -316,6 +316,7 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 	ctx, cancel := context.WithTimeout(ctx, debridgeStreamTimeout)
 	defer cancel()
 	if err := p.do(ctx, p.streamClient, http.MethodPost, "/v1/streams", body, &reply); err != nil {
+		keepAddResult(ctx, "", err)
 		return nil, time.Time{}, time.Time{}, false, err
 	}
 	if reply.Transient {

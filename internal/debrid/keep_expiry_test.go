@@ -62,18 +62,27 @@ func TestKeepDefinitiveAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := newTorBox(testKey, fastOpts("http://127.0.0.1:1"))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/torrents/createtorrent" {
+					t.Error("unexpected request", r.URL.Path)
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"success":false,"error":%q}`, code)
+			}))
+			defer srv.Close()
+			p := newTorBox(testKey, fastOpts(srv.URL))
 			_, err = p.api.acquireUnderHash(keep, acquireReq(true), func(ctx context.Context, r AcquireRequest) (*Acquired, error) {
+				if code != "cleanup" {
+					return p.Acquire(ctx, r)
+				}
 				if err := guardDispatch(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if code == "cleanup" {
-					if !r.cleanupAdded(ctx, reasonFailedTrial, true, "id", func(context.Context, string) error { return nil }) {
-						t.Fatal("cleanup failed")
-					}
-					return nil, core.ErrNotCached
+				keepAddResult(ctx, "id", nil)
+				if !r.cleanupAdded(ctx, reasonFailedTrial, true, "id", func(context.Context, string) error { return nil }) {
+					t.Fatal("cleanup failed")
 				}
-				return nil, p.classify(400, tbEnvelope{Error: code})
+				return nil, core.ErrNotCached
 			})
 			drop()
 			if err == nil {

@@ -599,6 +599,7 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			}
 		} else {
 			if err != nil {
+				keepAddResult(ctx, "", err)
 				att.fail(err)
 				return nil, err
 			}
@@ -639,6 +640,7 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 				return nil, errors.New("torbox: createtorrent returned no torrent id")
 			}
 		}
+		keepAddResult(ctx, id, nil)
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, created, id, p.Remove) }
 	var t *tbTorrent

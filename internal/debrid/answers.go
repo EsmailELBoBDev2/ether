@@ -339,7 +339,8 @@ type hashOwner struct {
 	cancelKeep context.CancelFunc
 	parallel   int
 	sent       bool
-	cleanup    *bool
+	addID      string
+	noItem     bool
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -527,29 +528,40 @@ func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest,
 			return nil, core.ErrBudgetExhausted
 		}
 	}
-	// A cache-only retry cannot settle an earlier unlistable transfer.
-	if (owner.sent || req.TorrentID != "") && (err == nil || pendingTorrent(err) != "") {
+	switch {
+	case owner.noItem:
 		owner.confirmed()
-	} else if owner.sent && owner.notAdded(err) {
+		clusterGuard(ctx).resolveSend(ctx, "")
+	case owner.addID != "" && err != nil && !errors.Is(err, errRDHashChanged):
+		// A later read or file selection failed. Preserve the item without
+		// turning the acquisition error into an availability verdict.
+		if !errors.Is(err, ErrBlockedHash) {
+			p.writeAnswer(ctx, answerKey{hash: owner.hash}, learnedAnswer{verdict: answerPending, torrentID: owner.addID}, p.clock())
+		}
+		clusterGuard(ctx).resolveSend(ctx, owner.addID)
 		owner.confirmed()
-		clusterGuard(ctx).withdrawSend(ctx)
+	case (owner.sent || req.TorrentID != "") && (err == nil || pendingTorrent(err) != ""):
+		owner.confirmed()
 	}
 	return got, err
 }
 
-// Some providers also use NotCached for a retained transfer or queue
-// entry. Only a successful cleanup or a rejection settles the send.
-func (o *hashOwner) notAdded(err error) bool {
-	if o.cleanup != nil {
-		return *o.cleanup
+// keepAddResult records only the provisioning response. An error from a
+// subsequent status, selection or file request cannot reject the add.
+func keepAddResult(ctx context.Context, id string, err error) {
+	o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
+	if o == nil || !o.sent {
+		return
 	}
-	var transfer *untrackedPending
-	if _, queued := pendingQueue(err); queued || errors.As(err, &transfer) ||
-		errors.Is(err, ErrTransport) || errors.Is(err, errSelectionMismatch) || errors.Is(err, errProviderZipped) {
-		return false
+	if err == nil {
+		o.addID = id
+		return
 	}
-	return errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
-		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, ErrBlockedHash) ||
+	if errors.Is(err, ErrTransport) || errors.Is(err, errDuplicateTorrent) {
+		return
+	}
+	o.noItem = errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
+		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, ErrBlocked) ||
 		errors.Is(err, ErrAuth) || errors.Is(err, ErrRateLimited) || errors.Is(err, errRDAddPaused)
 }
 
@@ -580,6 +592,11 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 	}
 	req.selectedFiles = func(raw []File) { files = answerFiles(raw) }
 	got, err := acquire(ctx, req)
+	// The hash owner retains an acknowledged item on failure. Do not
+	// cache a later readiness error as a cold answer for this hash.
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.addID != "" && err != nil && !errors.Is(err, ErrBlocked) {
+		return got, err
+	}
 	var untracked *untrackedPending
 	_, queued := pendingQueue(err)
 	switch {

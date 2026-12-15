@@ -2569,6 +2569,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			return Payload{}, core.ErrNotCached
 		}
 	}
+	if torrentID == "" && e.pluginHashes != nil {
+		torrentID = e.pluginHashes.answer(ctx, answerKey{hash: hash}, e.pluginHashes.clock()).torrentID
+	}
 	if torrentID == "" && !remembered.needsReconciliation() {
 		if fast, ok := e.p.(knownTorrentFinder); ok {
 			// Atomic cached-only providers need no account listing before

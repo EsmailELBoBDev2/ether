@@ -179,6 +179,7 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 			}
 			att := req.claims.begin()
 			if err := p.do(att.bind(ctx), add, &out); err != nil {
+				keepAddResult(ctx, "", err)
 				att.fail(err)
 				return nil, fmt.Errorf("premiumize: create transfer: %w", err)
 			}

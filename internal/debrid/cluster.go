@@ -805,20 +805,20 @@ func guardDispatch(ctx context.Context) error {
 	}
 	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
 		if err := o.beginDispatch(); err != nil {
-			g.withdrawSend(ctx)
+			g.resolveSend(ctx, "")
 			return err
 		}
 	}
 	return nil
 }
 
-// Only the original sender can retract its marker, and only for a
-// request that never left or was definitively refused.
-func (g *keepGuard) withdrawSend(ctx context.Context) {
+// Only the original sender can replace its marker with an acknowledged
+// item or retract it after a definite refusal or successful cleanup.
+func (g *keepGuard) resolveSend(ctx context.Context, id string) {
 	if g == nil || !strings.HasPrefix(g.token, "keep/") {
 		return
 	}
-	_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=? WHERE provider_id=? AND info_hash=? AND claimed_by=?`, g.token, g.provider, g.hash, "sent/"+g.token)
+	_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=?, torrent_id=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND torrent_id=''`, g.token, id, g.provider, g.hash, "sent/"+g.token)
 }
 
 func guardClaim(ctx context.Context, g *keepGuard) error {

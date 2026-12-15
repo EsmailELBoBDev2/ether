@@ -562,10 +562,10 @@ func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reas
 	default:
 		removed = remove(ctx, id) == nil
 	}
-	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.cancelKeep != nil {
-		o.cleanup = &removed
-	}
 	if removed {
+		if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
+			o.noItem, o.addID = true, ""
+		}
 		att.removed(reason)
 	}
 	if r.claims != nil {
@@ -711,6 +711,11 @@ func (c *AddClaim) Answered(itemID string, added bool, err error) {
 // item, so none was opened) an answer that says it added is recorded after
 // the fact, or counted as untracked when the request has no claims at all.
 func (r AcquireRequest) ClaimAnswered(ctx context.Context, c *AddClaim, itemID string, added bool, err error) *AddClaim {
+	if err == nil && !added && itemID == "" {
+		keepAddResult(ctx, "", core.ErrNotCached)
+	} else {
+		keepAddResult(ctx, itemID, err)
+	}
 	if c != nil {
 		c.Answered(itemID, added, err)
 		return c

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -112,9 +113,13 @@ func TestPersonNamesFoldMatchesTrigger(t *testing.T) {
 			Released: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), Cast: cast}
 	}
 	p := func(id int64, name, role string) core.Person { return core.Person{TMDB: id, Name: name, Role: role} }
+	withdrawn := title(4, p(2, "Bo", "d"), p(3, "Before Cy", "e"), p(4, "", "f"))
+	show := core.ShowKey(8004)
+	withdrawn.Key, withdrawn.Type, withdrawn.ShowKey = core.EpisodeKey(8004, 1, 1), core.TypeEpisode, show
+	withdrawn.Season, withdrawn.Episode = 1, 1
 	batch := []core.Title{
 		title(1, p(1, "Ann New", "a"), p(2, "", "b"), p(3, "Cy", "c")),
-		title(4, p(2, "Bo", "d"), p(3, "Before Cy", "e"), p(4, "", "f")),
+		withdrawn,
 		title(3, p(1, "", "g"), p(5, "Di", "h")),
 		title(2, p(3, "Cy", "i")),
 	}
@@ -163,11 +168,17 @@ func TestPersonNamesFoldMatchesTrigger(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT name,credits FROM catalog_person_names WHERE person_tmdb=1`).Scan(&name, &counted); err != nil || name != "Ann Renamed" || counted != 2 {
 		t.Fatalf("person 1 after rename and removal: %q, %d, %v", name, counted, err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM catalog_credits WHERE person_tmdb=4`); err != nil {
+	season := 1
+	if err := c.upsertItems(ctx, nil, func(ctx context.Context, tx *sql.Tx) error {
+		return c.removeMissingChildren(ctx, tx, show, &season, nil)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_person_names WHERE person_tmdb=4`).Scan(&counted); err != nil || counted != 0 {
 		t.Fatalf("person 4 after final credit removed: %d %v", counted, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT name,credits FROM catalog_person_names WHERE person_tmdb=3`).Scan(&name, &counted); err != nil || name != "Cy" || counted != 2 {
+		t.Fatalf("person 3 after episode removal: %q, %d, %v", name, counted, err)
 	}
 	if postgres {
 		return

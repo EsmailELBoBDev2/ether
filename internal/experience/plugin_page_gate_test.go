@@ -258,3 +258,25 @@ func TestPluginPageGateRestrictedViewerWithoutViewerRules(t *testing.T) {
 		t.Fatal("artist query for a restricted viewer must keep the walk")
 	}
 }
+
+func TestMediaBrowserPluginPageCapsProjectedCount(t *testing.T) {
+	lib := core.Library{ID: 7, Source: core.LibraryPlugin}
+	viewer := &core.User{ID: 5}
+	for _, sort := range []core.SortOrder{core.SortAdded, core.SortReleased, core.SortTitle, ""} {
+		f := newLevelFake()
+		s := newGateService(t, f)
+		s.d.PluginLibraries = &walkOnlyFake{inner: f}
+		q := frontend.ItemQuery{MediaBrowserTypes: true, Level: "album", Sort: sort, Offset: 10, Limit: 25}
+		page, err := s.readPluginLibraryItems(context.Background(), viewer, lib, q, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != 500 || page.TotalExact || f.calls > 3 {
+			t.Fatalf("sort %q: count=%d exact=%v calls=%d", sort, page.Total, page.TotalExact, f.calls)
+		}
+		want := f.levels["album"][q.Offset : q.Offset+q.Limit]
+		if !gateEqualKeys(gateKeysOf(page.Items), gateKeysOf(want)) {
+			t.Fatalf("sort %q: page differs from the ordered source", sort)
+		}
+	}
+}

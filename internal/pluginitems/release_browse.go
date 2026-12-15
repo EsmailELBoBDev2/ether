@@ -8,14 +8,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-type releaseBrowseRange struct {
+type browseRange struct {
 	where string
 	args  []any
 }
 
 // The existing cursor carries the signed release timestamp. Zero identifies
 // the final segment, so the wire encoding needs no new field.
-func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) []releaseBrowseRange {
+func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) []browseRange {
 	alias := "i"
 	if plan.collectionID > 0 {
 		alias = "r"
@@ -28,7 +28,7 @@ func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) [
 		current = "=0"
 	}
 	started := cursor.ItemRef == ""
-	var ranges []releaseBrowseRange
+	var ranges []browseRange
 	for _, segment := range segments {
 		boundary := !started && segment == current
 		if !started && !boundary {
@@ -51,12 +51,12 @@ func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) [
 				// statement can seek directly to its start in the index.
 				tie := where + " AND " + column + "=? AND " + alias + ".item_ref>?"
 				tieArgs := append(append([]any(nil), args...), cursor.IntVal, cursor.ItemRef)
-				ranges = append(ranges, releaseBrowseRange{tie, tieArgs})
+				ranges = append(ranges, browseRange{tie, tieArgs})
 				where += " AND " + column + op + "?"
 				args = append(append([]any(nil), args...), cursor.IntVal)
 			}
 		}
-		ranges = append(ranges, releaseBrowseRange{where, args})
+		ranges = append(ranges, browseRange{where, args})
 	}
 	return ranges
 }

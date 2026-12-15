@@ -721,7 +721,8 @@ func (s *Service) buildBrowsePlan(
 			keyIndex = "plugin_items_level_seq"
 		}
 	}
-	if q.BoundedTotal > 0 && parentRef == "" && q.CollectionID == 0 && driver == nil && matchSort == "" && keyIndex == "" {
+	if q.BoundedTotal > 0 && parentRef == "" && q.CollectionID == 0 && driver == nil &&
+		matchSort == "" && keyIndex == "" && (!driveFromFields || q.seek) {
 		keyIndex = libraryBrowseIndex(col, desc, !omitSingleLevel && len(q.Levels) == 0 && level != "")
 	}
 	return browseQueryPlan{

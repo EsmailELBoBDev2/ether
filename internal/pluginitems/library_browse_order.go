@@ -23,10 +23,10 @@ CREATE INDEX plugin_items_level_title_desc ON plugin_items(library_id, level, so
 // The protocol order keeps refs ascending in both directions. For descending
 // sorts use two index ranges so even a tie spanning the library can seek
 // directly to its next ref.
-func libraryBrowseRanges(plan browseQueryPlan, col, kind string, cursor browseCursor, desc bool) []releaseBrowseRange {
+func libraryBrowseRanges(plan browseQueryPlan, col, kind string, cursor browseCursor, desc bool) []browseRange {
 	where, args := plan.baseWhere, plan.baseArgs
 	if cursor.ItemRef == "" {
-		return []releaseBrowseRange{{where, args}}
+		return []browseRange{{where, args}}
 	}
 	var value any = cursor.IntVal
 	if kind == "str" {
@@ -34,18 +34,18 @@ func libraryBrowseRanges(plan browseQueryPlan, col, kind string, cursor browseCu
 	}
 	column := "i." + col
 	if !desc {
-		return []releaseBrowseRange{{
+		return []browseRange{{
 			where + " AND (" + column + ", i.item_ref) > (?, ?)",
 			append(append([]any(nil), args...), value, cursor.ItemRef),
 		}}
 	}
-	return []releaseBrowseRange{
+	return []browseRange{
 		{where + " AND " + column + " = ? AND i.item_ref > ?", append(append([]any(nil), args...), value, cursor.ItemRef)},
 		{where + " AND " + column + " < ?", append(append([]any(nil), args...), value)},
 	}
 }
 
-func (s *Service) browseRanges(ctx context.Context, plan browseQueryPlan, spans []releaseBrowseRange, order string, limit int) ([]core.KindItem, error) {
+func (s *Service) browseRanges(ctx context.Context, plan browseQueryPlan, spans []browseRange, order string, limit int) ([]core.KindItem, error) {
 	isPG := store.DialectOf(s.db) == store.Postgres
 	var items []core.KindItem
 	for _, span := range spans {

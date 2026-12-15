@@ -1649,6 +1649,11 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	scanQ := q
 	scanQ.NoTotal = true
 	scanQ.CheapTotal = false
+	if totalCap > 0 && v != nil {
+		// The viewer's rating ceiling has an indexed representation even
+		// when another rule still needs the projected title.
+		scanQ.Filter.MaxContentRating = tightenRating(scanQ.Filter.MaxContentRating, v.MaxContentRating)
+	}
 	scanCtx := ctx
 	if shelfScanContext != nil {
 		scanCtx = shelfScanContext()

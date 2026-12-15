@@ -134,7 +134,7 @@ func TestKeepYieldEvents(t *testing.T) {
 	for _, err := range []error{core.ErrWaitingForSlot, core.ErrBudgetExhausted, fmt.Errorf("%w: %w", errClaimBusy, core.ErrBudgetExhausted), ErrTransient} {
 		s.emitAcquisitionFailures(keep, keepRelease(), testHash, []acquisitionFailure{{e, err}})
 	}
-	s.emitAcquisitionFailures(play, keepRelease(), testHash, []acquisitionFailure{{e, core.ErrBudgetExhausted}, {e, ErrTransient}})
+	s.emitAcquisitionFailures(play, keepRelease(), testHash, []acquisitionFailure{{e, core.ErrBudgetExhausted}, {e, errKeepDispatched}, {e, ErrTransient}})
 	rec.Close()
 	got := rec.OfType(events.EventProviderDebridFailed)
 	if len(got) != 1 {
@@ -238,9 +238,20 @@ func TestKeepSentHash(t *testing.T) {
 		close(gate)
 		t.Fatal(err)
 	}
-	defer owner.release()
 	if err := guardDispatch(play); !errors.Is(err, core.ErrPreparing) {
 		t.Error("duplicate dispatch allowed", err)
+	}
+	owner.release()
+	// Another Play can arrive while the superseded transport is still
+	// returning its receipt. It must not send a second add either.
+	play, owner, err = p.lockHash(core.WithExplicitPlay(t.Context()), testHash)
+	if err != nil {
+		close(gate)
+		t.Fatal(err)
+	}
+	defer owner.release()
+	if err := guardDispatch(play); !errors.Is(err, core.ErrPreparing) {
+		t.Error("retry duplicated outstanding add", err)
 	}
 	p.writeAnswer(play, answerKey{hash: testHash}, learnedAnswer{verdict: answerCached, torrentID: "play"}, time.Now())
 	close(gate)

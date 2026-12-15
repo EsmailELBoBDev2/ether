@@ -478,6 +478,9 @@ func (s *Service) reloadKnown(ctx context.Context, providerID, hash string) {
 // claimWait (a transient failure: the release is tried again later).
 var errClaimBusy = errors.New("debrid: another node is still adding this torrent")
 
+// A dispatched Keep add is unresolved. Let playback try another route.
+var errKeepDispatched = fmt.Errorf("%w: %w", errClaimBusy, core.ErrPreparing)
+
 // errNotCachedElsewhere is another node's add finding the torrent uncached.
 var errNotCachedElsewhere = fmt.Errorf("torrent is not cached (checked by another node): %w", core.ErrNotCached)
 
@@ -616,7 +619,7 @@ WHERE debrid_torrents.torrent_id = '' AND (debrid_torrents.claimed_by = '' OR de
 	// A request already on the wire cannot be recalled. Move on
 	// immediately without sending the same mutation twice.
 	if tid == "" && !recentUncached && strings.HasPrefix(holder, "sent/keep/") && !core.KeepWork(ctx) {
-		return "", false, false, core.ErrPreparing
+		return "", false, false, errKeepDispatched
 	}
 	return tid, false, recentUncached, nil
 }

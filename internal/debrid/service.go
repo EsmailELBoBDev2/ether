@@ -2698,17 +2698,25 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 				return nil, err
 			}
 		}
-		if req.TorrentID == "" && strings.HasPrefix(e.config().Kind, "plugin:") {
-			if err := guardDispatch(ctx); err != nil {
-				return nil, err
+		acquireProvider := e.p.Acquire
+		if strings.HasPrefix(e.config().Kind, "plugin:") {
+			// Plugins dispatch outside call. Check ownership inside the
+			// hash lock, after adopting any existing account item.
+			acquireProvider = func(ctx context.Context, r AcquireRequest) (*Acquired, error) {
+				if r.TorrentID == "" {
+					if err := guardDispatch(ctx); err != nil {
+						return nil, err
+					}
+				}
+				return e.p.Acquire(ctx, r)
 			}
 		}
 		var acq *Acquired
 		var err error
 		if e.api != nil && !trialAdd && !isDebridge {
-			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, e.p.Acquire)
+			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, acquireProvider)
 		} else {
-			acq, err = e.p.Acquire(ctx, req)
+			acq, err = acquireProvider(ctx, req)
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
 		req.claims.settle(acq, err)

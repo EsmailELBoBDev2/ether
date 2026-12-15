@@ -316,8 +316,6 @@ type hashOwner struct {
 	hash       string
 	done       chan struct{}
 	cancelKeep context.CancelFunc
-	sent       bool
-	priorSend  bool
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -326,10 +324,17 @@ func (o *hashOwner) beginDispatch() error {
 	if o.p.acquiring[o.hash] != o {
 		return core.ErrBudgetExhausted
 	}
-	if o.priorSend {
-		return core.ErrPreparing
+	// The outstanding send belongs to the original call. Several Plays
+	// may come and go before its transport returns.
+	if o.p.keepSends[o.hash] != nil {
+		return errKeepDispatched
 	}
-	o.sent = true
+	if o.cancelKeep != nil {
+		if o.p.keepSends == nil {
+			o.p.keepSends = make(map[string]*hashOwner)
+		}
+		o.p.keepSends[o.hash] = o
+	}
 	return nil
 }
 
@@ -337,6 +342,9 @@ func (o *hashOwner) release() {
 	o.p.mu.Lock()
 	if o.p.acquiring[o.hash] == o {
 		delete(o.p.acquiring, o.hash)
+	}
+	if o.p.keepSends[o.hash] == o {
+		delete(o.p.keepSends, o.hash)
 	}
 	close(o.done)
 	o.p.mu.Unlock()
@@ -355,9 +363,6 @@ func (p *accountPacer) lockHash(ctx context.Context, hash string) (context.Conte
 				p.acquiring = make(map[string]*hashOwner)
 			}
 			o := &hashOwner{p: p, hash: hash, done: make(chan struct{})}
-			if old != nil {
-				o.priorSend = old.sent
-			}
 			if core.KeepWork(ctx) {
 				ctx, o.cancelKeep = context.WithCancel(ctx)
 			}

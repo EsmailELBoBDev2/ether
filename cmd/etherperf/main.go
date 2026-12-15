@@ -106,7 +106,11 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	pgURL := f.String("pg", "", "run the copy on this empty PostgreSQL database (copied in as `ether cluster init` does); implies -background=false")
 	bodies := f.Bool("bodies", false, "save the last warm response of each viewer, client and step under OUT/bodies")
 	keepProviders := f.Bool("keep-providers", false, "keep the copy's Usenet, debrid and indexer settings (outbound stays blocked), so availability work runs as in production")
+	readyTimeout := f.Duration("ready-timeout", defaultReadyTimeout, "maximum time to wait for Ether to be ready")
 	_ = f.Parse(args)
+	if *readyTimeout <= 0 {
+		return 2, fmt.Errorf("-ready-timeout must be positive")
+	}
 	if *source == "" {
 		return 2, fmt.Errorf("-source is required")
 	}
@@ -202,7 +206,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	// The measured build migrates its own copy: this tool's migrations may
 	// be newer than a baseline build's, and must not reach its schema.
 	log("migrating the copy with the measured build")
-	migrated, err := migrateCopy(ctx, server, data, *port, dir)
+	migrated, err := migrateCopy(ctx, server, data, *port, dir, *readyTimeout)
 	if err != nil {
 		return 2, fmt.Errorf("migrate: %w", err)
 	}
@@ -223,7 +227,7 @@ func runReal(ctx context.Context, args []string) (int, error) {
 	}
 	trace := filepath.Join(dir, "trace.jsonl")
 	log("starting server on 127.0.0.1:%d (outbound network blocked)", *port)
-	srv, err := startServer(ctx, server, data, *port, trace, filepath.Join(dir, "server.log"))
+	srv, err := startServer(ctx, server, data, *port, trace, filepath.Join(dir, "server.log"), *readyTimeout)
 	if err != nil {
 		return 2, err
 	}

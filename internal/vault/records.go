@@ -381,6 +381,13 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
+		if p.PluginNZBID != "" && r.Kind == KindUsenet {
+			_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key)
+				VALUES(?,?,?) ON CONFLICT(indexer_id,release_id) DO NOTHING`, PluginNZBAliasIndexer, p.PluginNZBID, k)
+			if e != nil {
+				return e
+			}
+		}
 		if p.Source == ArrPendingSource {
 			if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET last_used=?
  WHERE key=? AND source='import:arr-pending'`, v.Now().Unix(), k); err != nil {
@@ -395,7 +402,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			checkedCap = cap
 		}
 		if (write || checkedCap != nil) && v.Events != nil && cap != nil {
-			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(r.len),0), count(*) FROM vault_releases r WHERE r.dead=0 AND `+outsidePluginNZBQuota).Scan(&quotaUsed, &quotaCount)
 		}
 		return nil
 	})
@@ -446,12 +453,16 @@ func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
 	return v.evictAtCap(ctx, tx, v.capBytes(), keep...)
 }
 
+const outsidePluginNZBQuota = `NOT EXISTS (
+	SELECT 1 FROM vault_aliases a WHERE a.key=r.key AND a.indexer_id='` + PluginNZBAliasIndexer + `'
+)`
+
 func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep ...Key) error {
 	if limit <= 0 {
 		return nil
 	}
 	var total int64
-	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=0`).Scan(&total); e != nil {
+	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(r.len),0) FROM vault_releases r WHERE r.dead=0 AND `+outsidePluginNZBQuota).Scan(&total); e != nil {
 		return e
 	}
 	if total <= limit {
@@ -474,6 +485,7 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 			) - r.len AS prior
 			FROM vault_releases r
 			WHERE r.dead=0 AND r.owner_match=0 AND r.source<>'import:arr'
+			  AND `+outsidePluginNZBQuota+`
 			  AND NOT EXISTS (SELECT 1 FROM vault_aliases a WHERE a.key=r.key AND a.indexer_id='import:arr')
 			  AND NOT EXISTS (SELECT 1 FROM protected p WHERE p.key=r.key)
 			  AND NOT EXISTS (SELECT 1 FROM pin_ids p

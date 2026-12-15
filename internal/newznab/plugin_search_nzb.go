@@ -21,6 +21,13 @@ func isPluginSearchNZB(r core.Release) bool {
 	return strings.HasPrefix(r.GUID, PluginSearchNZBRoutePrefix) || strings.HasPrefix(r.GUID, pluginSearchNZBStoredPrefix)
 }
 
+func pluginSearchNZBIdentity(r core.Release) string {
+	if isPluginSearchNZB(r) {
+		return r.GUID
+	}
+	return ""
+}
+
 // RegisterPluginSearchNZB seals the route ID and password before a search
 // result can enter a cache, a ticket or another plugin's search results.
 func (m *Manager) RegisterPluginSearchNZB(ctx context.Context, plugin, id, password string) (string, error) {
@@ -80,7 +87,7 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 	if rel.ExecutablePayload {
 		return rel, nil // preserve the rejected search row without storing a payload
 	}
-	_, err = m.opts.Vault.Put(ctx, vault.PutRequest{Release: rel, Private: true, NZB: body})
+	_, err = m.opts.Vault.Put(ctx, vault.PutRequest{Release: rel, Private: true, NZB: body, PluginNZBID: rel.GUID})
 	return rel, err
 }
 

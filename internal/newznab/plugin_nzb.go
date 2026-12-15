@@ -296,7 +296,7 @@ func (m *Manager) PluginReleaseIndexer(ctx context.Context, rel core.Release) (i
 			return "", ""
 		}
 		id = stored.IndexerID
-		if stored.Key != "" && m.opts.Vault != nil {
+		if id == "" && stored.Key != "" && m.opts.Vault != nil {
 			entry, err := m.opts.Vault.Entry(ctx, stored.Key)
 			if err == nil {
 				id = entry.Source
@@ -459,7 +459,11 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	}
 	storeRef := ref
 	if !storedAlready {
-		storeRef = m.savePluginRef(ctx, pluginNZBSeal, pluginNZBReference{Key: key})
+		descriptor := pluginNZBReference{Key: key}
+		if isPluginSearchNZB(hint) {
+			descriptor.IndexerID = hint.IndexerID
+		}
+		storeRef = m.savePluginRef(ctx, pluginNZBSeal, descriptor)
 	}
 	if storeRef == "" {
 		return nil, "", errPluginNZB

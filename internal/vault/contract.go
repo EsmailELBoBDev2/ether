@@ -169,10 +169,12 @@ type Entry struct {
 type PutRequest struct {
 	Release core.Release // the resolved release (indexer id, guid, name, title ids)
 	NZB     []byte       // Usenet
-	Aliases []string     // additional identities scoped to Release.IndexerID
-	Torrent *Torrent     // torrent (debrid)
-	Source  string
-	Private bool
+	// PluginNZBID identifies a plugin-supplied document retained outside the quota.
+	PluginNZBID string
+	Aliases     []string // additional identities scoped to Release.IndexerID
+	Torrent     *Torrent // torrent (debrid)
+	Source      string
+	Private     bool
 	// ProfileFP fingerprints the quality profile plus the viewer's audio
 	// and language rules at choice time (library-first rule).
 	ProfileFP string
@@ -304,6 +306,9 @@ type Migrator interface {
 
 // LegacyAliasIndexer is the alias namespace of migrated pre-vault NZBs.
 const LegacyAliasIndexer = "legacy:nzb"
+
+// PluginNZBAliasIndexer holds permanent plugin document identities.
+const PluginNZBAliasIndexer = "plugin:nzb"
 
 // ReplicaStore is what the cluster layer needs from a node-local vault.
 type ReplicaStore interface {

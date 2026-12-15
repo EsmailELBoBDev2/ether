@@ -2966,6 +2966,9 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 }
 
 func nzbFlightKey(r core.Release) string {
+	if strings.HasPrefix(r.GUID, PluginSearchNZBRoutePrefix) {
+		return r.GUID
+	}
 	if r.Target != nil && r.Target.PackID != "" {
 		return r.Target.PackID
 	}
@@ -3101,14 +3104,16 @@ func (c *Client) leaveNZB(id string, f *nzbFlight) {
 // cancellation. Plugin grabs can finish after the last caller leaves.
 // Every fetch is bounded by nzbFlightTimeout.
 func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (*nzbFlight, bool) {
-	// The same key scopes the cross-node grab lock.
-	if keepFlight(ctx) {
+	// Plugin documents use one flight across lanes and finish storing even
+	// when their last caller leaves.
+	pluginDocument := strings.HasPrefix(r.GUID, PluginSearchNZBRoutePrefix)
+	if keepFlight(ctx) && !pluginDocument {
 		id = "keep\x00" + id
 	}
 	c.nzbFlightMu.Lock()
 	defer c.nzbFlightMu.Unlock()
 	if f, ok := c.nzbFlights[id]; ok {
-		if !f.background || backgroundFlight(ctx) || f.sent.Load() {
+		if pluginDocument || !f.background || backgroundFlight(ctx) || f.sent.Load() {
 			f.keep = f.keep || isPluginNZB(ctx)
 			f.waiters++
 			f.readers++
@@ -3128,7 +3133,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		c.nzbFlights = map[string]*nzbFlight{}
 	}
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
-	f := &nzbFlight{key: id, done: make(chan struct{}), background: backgroundFlight(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
+	f := &nzbFlight{key: id, done: make(chan struct{}), background: backgroundFlight(ctx), keep: pluginDocument || isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
 	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
 	go func() {
@@ -3833,7 +3838,28 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 		return body, err
 	}
+	pluginIdentity := pluginSearchNZBIdentity(r)
+	if body, err := lookup(vault.PluginNZBAliasIndexer, pluginIdentity); body != nil || err != nil {
+		return body, err
+	}
 	baseIDs := nzbReleaseIDs(r)
+	if pluginIdentity != "" {
+		// v0.4.1 recorded only the indexer's aliases. Promote those bytes
+		// without another grab when an existing release is used.
+		for _, id := range c.nzbIdentities(r) {
+			body, err := lookup(c.indexerID(), id)
+			if err != nil {
+				return nil, err
+			}
+			if body != nil {
+				if err := c.keepNZB(ctx, r, body); err != nil {
+					return nil, err
+				}
+				return body, nil
+			}
+		}
+		return nil, nil
+	}
 	ids := baseIDs
 	if isPluginNZB(ctx) {
 		ids = c.nzbIdentities(r)
@@ -3936,7 +3962,7 @@ func (c *Client) persistPlaybackNZB(ctx context.Context, r core.Release, body []
 func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliases []string) error {
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
-	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases})
+	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: pluginSearchNZBIdentity(r)})
 	return err
 }
 

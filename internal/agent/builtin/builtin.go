@@ -27,33 +27,34 @@ import (
 // services to these interfaces; tests use fakes. Plugins and Approvals may
 // be nil until WS7 and WS4 land.
 type Deps struct {
-	BlockBadRelease       func(context.Context, resolver.BlockRequest, string) (resolver.BlockEntry, error)
-	Problems              *problems.Service
-	SetViewerTags         func(context.Context, int64, safety.ViewerTags) (safety.Policy, error)
-	OnAir                 OnAirService
-	Status                StatusService
-	Playback              PlaybackService
-	Resolver              ResolverService
-	Logs                  LogService
-	Catalog               CatalogService
-	Collections           CollectionService
-	LiveTV                LiveTVService // optional when disabled by operator policy
-	Sources               SourceService
-	Plugins               PluginService // optional (WS7)
-	Approvals             ApprovalReader
-	Profiles              ProfileService
-	QualityRules          QualityRulesService // optional
-	Frontends             FrontendService
-	UsenetStagedHealth    func() (enabled bool, lockedBy string)
-	SetUsenetStagedHealth func(bool) error
-	CheckPlexRemote       func(context.Context) (map[string]any, error)
-	Server                ServerService
-	Flows                 FlowsService  // optional
-	Viewers               ViewerService // optional
-	Pages                 PageService   // optional
-	OwnerUser             func(ctx context.Context) (*core.User, error)
-	Routes                func() []RouteInfo
-	Now                   func() time.Time
+	BlockBadRelease        func(context.Context, resolver.BlockRequest, string) (resolver.BlockEntry, error)
+	Problems               *problems.Service
+	SetViewerTags          func(context.Context, int64, safety.ViewerTags) (safety.Policy, error)
+	OnAir                  OnAirService
+	Status                 StatusService
+	Playback               PlaybackService
+	Resolver               ResolverService
+	Logs                   LogService
+	Catalog                CatalogService
+	Collections            CollectionService
+	DescribePageCollection func(ctx context.Context, query, mediaType string) (*core.CollectionSpec, error)
+	LiveTV                 LiveTVService // optional when disabled by operator policy
+	Sources                SourceService
+	Plugins                PluginService // optional (WS7)
+	Approvals              ApprovalReader
+	Profiles               ProfileService
+	QualityRules           QualityRulesService // optional
+	Frontends              FrontendService
+	UsenetStagedHealth     func() (enabled bool, lockedBy string)
+	SetUsenetStagedHealth  func(bool) error
+	CheckPlexRemote        func(context.Context) (map[string]any, error)
+	Server                 ServerService
+	Flows                  FlowsService  // optional
+	Viewers                ViewerService // optional
+	Pages                  PageService   // optional
+	OwnerUser              func(ctx context.Context) (*core.User, error)
+	Routes                 func() []RouteInfo
+	Now                    func() time.Time
 }
 
 func (d Deps) now() time.Time {

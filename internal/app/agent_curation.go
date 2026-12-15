@@ -73,6 +73,14 @@ func pageCurationPath(key core.PageKey) string {
 	return "/api/pages/" + url.PathEscape(admin.PageKeyPath(key))
 }
 
+// Only owner curation tools call the model for a Home screen draft.
+func (a *App) describePageCollection(ctx context.Context, query, mediaType string) (*core.CollectionSpec, error) {
+	if a.agentRT == nil || a.agentRT.svc == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return a.agentRT.svc.DescribeCollectionForMedia(ctx, query, mediaType)
+}
+
 func (ps *appPageService) SavePage(ctx context.Context, p core.RowPage) (core.RowPage, error) {
 	return ps.save(ctx, pageCurationPath(p.Key), p)
 }

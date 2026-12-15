@@ -466,8 +466,9 @@ func pagePreviewTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, mapPageErr(err)
 			}
-			rowsOut := make([]map[string]any, 0, len(preview.Rows))
-			for _, r := range curationSlice(preview.Rows, offset, limit) {
+			previewRows := curationSlice(preview.Rows, offset, limit)
+			rowsOut := make([]map[string]any, 0, len(previewRows))
+			for _, r := range previewRows {
 				titles := make([]any, 0, min(itemLimit, len(r.Items)))
 				for _, t := range r.Items[:min(itemLimit, len(r.Items))] {
 					titles = append(titles, titleSummary(t))
@@ -1500,6 +1501,9 @@ func prepareNewCollections(ctx context.Context, d Deps, raw any) ([]preparedColl
 	if len(arr) > 10 {
 		return nil, nil, tools.Userf("at most 10 newCollections per request")
 	}
+	if len(arr) != 0 && d.Collections == nil {
+		return nil, nil, core.ErrNotAvailable
+	}
 	out := make([]preparedCollection, 0, len(arr))
 	replay := make([]map[string]any, 0, len(arr))
 	seen := map[string]bool{}
@@ -1523,7 +1527,11 @@ func prepareNewCollections(ctx context.Context, d Deps, raw any) ([]preparedColl
 
 		var spec *core.CollectionSpec
 		var notes []string
-		if storedSpec, has := m["spec"]; has && storedSpec != nil {
+		if tools.IsApprovalReplay(ctx) {
+			storedSpec := m["spec"]
+			if storedSpec == nil {
+				return nil, nil, tools.Userf("The change could not be rebuilt. Ask again to create a fresh proposal.")
+			}
 			b, err := json.Marshal(storedSpec)
 			if err != nil {
 				return nil, nil, err
@@ -1543,13 +1551,12 @@ func prepareNewCollections(ctx context.Context, d Deps, raw any) ([]preparedColl
 					return nil, nil, tools.Userf("newCollections[%d]: %v", i, err)
 				}
 			} else {
-				var note string
-				spec, note, err = d.Collections.Generate(ctx, draftText, mediaType)
+				if d.DescribePageCollection == nil {
+					return nil, nil, core.ErrNotAvailable
+				}
+				spec, err = d.DescribePageCollection(ctx, draftText, mediaType)
 				if err != nil {
 					return nil, nil, err
-				}
-				if note != "" {
-					notes = append(notes, note)
 				}
 			}
 			if spec == nil {

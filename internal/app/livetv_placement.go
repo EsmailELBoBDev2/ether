@@ -212,9 +212,15 @@ func (a *App) setClusterLiveTVPlacement(w http.ResponseWriter, r *http.Request) 
 	if id := *in.NodeID; id != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		nodes, err := a.cluster.Nodes(ctx)
+		nodes, err := a.cluster.AllNodes(ctx)
 		if err != nil {
 			http.Error(w, "Could not check the cluster", http.StatusServiceUnavailable)
+			return
+		}
+		if slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+			return n.ServerEligible() && !n.Caps.LiveTVPlacement
+		}) {
+			http.Error(w, "Update the other servers before placing Live TV", http.StatusConflict)
 			return
 		}
 		if !slices.ContainsFunc(nodes, func(n cluster.Node) bool {

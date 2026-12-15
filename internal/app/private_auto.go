@@ -1198,6 +1198,10 @@ func (a *App) startAutoSpecialistPrivate(ctx context.Context) (func(), error) {
 			http.Error(w, "denied", 403)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, liveTVWorkerPath) {
+			a.receiveLiveTVWorker(w, r, peer)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/vela/v0/download/pd-") {
 			a.receiveVelaDownload(w, r, peer)
 			return
@@ -1598,7 +1602,7 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 	if a.cache != nil {
 		background.start(func() { a.cache.RunAccounting(ctx) })
 	}
-	if a.mediaFiles != nil {
+	if a.mediaFiles != nil && !a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
 		background.start(func() { a.importLegacyMediaFiles(ctx) })
 	}
 

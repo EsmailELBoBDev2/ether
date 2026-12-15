@@ -1126,7 +1126,9 @@ func (a *App) runSpecialist(ctx context.Context) error {
 	}
 	defer a.startLiveTVPlacement(ctx)()
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
-	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
+	if !a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
+		background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
+	}
 	background.start(func() { a.runNodeControl(ctx) })
 	if a.fetcher != nil {
 		background.start(func() { a.runBudgets(ctx) })
@@ -1150,7 +1152,7 @@ func (a *App) runSpecialist(ctx context.Context) error {
 	if a.cache != nil {
 		background.start(func() { a.cache.RunAccounting(ctx) })
 	}
-	if a.mediaFiles != nil {
+	if a.mediaFiles != nil && !a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
 		background.start(func() { a.importLegacyMediaFiles(ctx) })
 	}
 

@@ -184,6 +184,7 @@ func (a *App) nodeAddrs(ctx context.Context) []string {
 func (a *App) nodeCaps() cluster.Caps {
 	cfg := a.cfg.Get()
 	caps := cluster.Caps{
+		LiveTVPlacement:        true,
 		Weight:                 cfg.Server.ClusterWeight,
 		EgressIP:               a.egress.get(),
 		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg),

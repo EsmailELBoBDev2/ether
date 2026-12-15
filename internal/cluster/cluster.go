@@ -59,6 +59,7 @@ var (
 
 // Caps are a node's capabilities.
 type Caps struct {
+	LiveTVPlacement  bool         `json:"liveTVPlacement,omitempty"`
 	LiveTVRecordings int          `json:"liveTVRecordings,omitempty"`
 	LiveTVWorker     bool         `json:"liveTVWorker,omitempty"`
 	LiveTVSessions   int          `json:"liveTVSessions,omitempty"`

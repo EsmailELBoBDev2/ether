@@ -187,7 +187,7 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	defer tr.CloseIdleConnections()
 	timeout := 5 * time.Second
 	switch method {
-	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide":
+	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune":
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -220,8 +220,10 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 }
 
 func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer nodewire.Identity) {
+	path := strings.TrimPrefix(r.URL.Path, liveTVWorkerPath)
 	member, err := a.privateMember(r.Context(), peer)
-	if err != nil || !member.ServerEligible() {
+	sourceRead := member.Caps.Roles.Has(config.RoleSource) && strings.HasPrefix(path, "vod/")
+	if err != nil || (!member.ServerEligible() && !sourceRead) {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
@@ -242,7 +244,6 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 	}
 	defer done()
 	r = r.WithContext(ctx)
-	path := strings.TrimPrefix(r.URL.Path, liveTVWorkerPath)
 	switch {
 	case strings.HasPrefix(path, "control/") && r.Method == http.MethodPost:
 		var input liveTVWorkRequest
@@ -304,6 +305,8 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		ctx = frontend.WithLocalPlayback(ctx)
 	}
 	switch method {
+	case "prune":
+		return a.livetv.Prune(ctx)
 	case "guide":
 		return a.livetv.PlacedGuide(ctx, in.ID)
 	case "viewing":

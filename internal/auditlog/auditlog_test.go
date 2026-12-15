@@ -182,6 +182,33 @@ func TestEventEntryRedactsAndSkipsNoise(t *testing.T) {
 	}
 }
 
+func TestCollectionRebuildAuditEntry(t *testing.T) {
+	registry := events.NewBuiltinRegistry()
+	for _, tc := range []struct {
+		name    string
+		payload string
+		label   string
+	}{
+		{"unchanged", `{"unchanged":true,"added":0,"removed":0}`, ""},
+		{"older publisher", `{"added":0,"removed":0}`, ""},
+		{"membership changed", `{"collectionName":"Movies / TV","added":4,"removed":2}`, "Movies / TV rebuilt: 4 added, 2 removed"},
+		{"removals only", `{"collectionName":"Movies / TV","added":0,"removed":2}`, "Movies / TV rebuilt: 0 added, 2 removed"},
+		{"error with no changes", `{"collectionName":"Movies / TV","added":0,"removed":0,"error":"private error"}`, "Movies / TV rebuild failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry, ok := EventEntry(events.Envelope{
+				Type: events.EventLibraryCollectionRebuilt, Payload: json.RawMessage(tc.payload),
+			}, registry)
+			if ok != (tc.label != "") || entry.Label != tc.label {
+				t.Fatalf("entry = %+v, kept = %v, want label %q", entry, ok, tc.label)
+			}
+			if ok && (entry.Target != "Movies / TV" || strings.Contains(string(entry.Details), "private error")) {
+				t.Fatalf("unexpected target or details: %+v", entry)
+			}
+		})
+	}
+}
+
 func TestWatchStoresBusEvents(t *testing.T) {
 	ctx := context.Background()
 	s := NewStore(store.OpenTest(t))

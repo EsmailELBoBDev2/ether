@@ -1,10 +1,13 @@
 package experience
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"sort"
@@ -3693,6 +3696,13 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 	switch q.Sort {
 	case core.SortKey, core.SortTitle, core.SortAdded, core.SortYear, core.SortRating, core.SortPopularity, core.SortDuration, core.SortIndex, core.SortEpisodeSequence, core.SortReleased, core.SortContentRating:
 		frontend.SortBrowseTitles(items, q)
+	case core.SortRandom:
+		// Fallback listings already collect their candidates in memory.
+		// Canonicalize them before shuffling so adjacent pages agree.
+		slices.SortFunc(items, func(a, b core.Title) int { return cmp.Compare(a.Key, b.Key) })
+		seed := sha256.Sum256([]byte(core.BrowseScope(ctx)))
+		rng := rand.New(rand.NewChaCha8(seed))
+		rng.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
 	case core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		// Indexed readers order these listings.
 	default:

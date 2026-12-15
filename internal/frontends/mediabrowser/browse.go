@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -968,6 +970,23 @@ func (i *instance) viewForRequestedTypes(r *http.Request, viewer *frontend.Viewe
 	return match, match != ""
 }
 
+// randomBrowseScope names one app's Random listing of a library, so its
+// pages share a shuffle seed: the device, the library and every query
+// parameter except paging.
+func randomBrowseScope(r *http.Request, parent string) string {
+	values := url.Values{}
+	query := r.URL.Query()
+	for _, k := range slices.Sorted(maps.Keys(query)) {
+		switch strings.ToLower(k) {
+		case "startindex", "limit", "api_key", "apikey", "x-emby-token", "enabletotalrecordcount":
+			continue
+		}
+		key := strings.ToLower(k)
+		values[key] = append(values[key], query[k]...)
+	}
+	return "mediabrowser-random:" + device(r).ID + ":" + parent + "?" + values.Encode()
+}
+
 // sortByRandom reports whether the app asked for Jellyfin's Random order as
 // its first sort key.
 func sortByRandom(r *http.Request) bool {
@@ -1664,16 +1683,24 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		q.CountOnly = countOnly
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
 	} else if id, e := ids.ParseGUID(ids.View, parent[0]); e == nil {
-		// SortBy=Random: a bounded random window of the library, shuffled so
-		// the request stays O(1) independent of library size. The reply still
-		// reports the offset the app asked for.
 		pq := q
 		if q.Filter.Query != "" && !countOnly {
 			pq.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
 			r = withBrowseMemo(r.WithContext(i.host.Experience.NoProviderWait(r.Context())))
 		}
-		random := sortByRandom(r) && q.Limit > 0 && q.Offset == 0
+		random := !countOnly && sortByRandom(r) && q.Limit > 0
+		if random && !i.pluginView(r, v, parent[0]) {
+			// Catalogue libraries shuffle the whole library in SQL. The
+			// scope keeps one seed while the app pages through it; a new
+			// first page draws a new one.
+			pq.Sort = frontend.SortRandom
+			r = r.WithContext(frontend.WithBrowseScope(r.Context(), randomBrowseScope(r, parent[0])))
+			random = false
+		}
+		random = random && q.Offset == 0
 		if random {
+			// Plugin libraries use a bounded random window. The reply
+			// still reports the offset the app requested.
 			probe := q
 			probe.Sort, probe.Desc, probe.Limit = "", false, 1
 			if first, e := i.host.Experience.LibraryItems(r.Context(), v, device(r), ids.Decimal(id), probe); e == nil {

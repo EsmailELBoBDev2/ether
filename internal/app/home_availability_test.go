@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
@@ -349,13 +350,15 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 	})
 }
 
-func TestPlexFirstMovieSectionReadIncludesCommittedNewRelease(t *testing.T) {
+func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	clock := func() time.Time { return now }
 	a := setupTestAppConfigured(t, true, Options{CatalogNow: clock, fixtureNow: clock}, func(cfg *config.Config) {
 		cfg.Availability.Monitor = false
 		cfg.Availability.Verify = false
+		cfg.Availability.NewlyAvailable = false
+		cfg.Availability.PreferVerified = false
 		cfg.Indexers = []config.Indexer{{ID: "fixture-feed", Name: "Fixture", URL: "https://fixture.invalid", Enabled: true}}
 	})
 	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
@@ -376,12 +379,15 @@ func TestPlexFirstMovieSectionReadIncludesCommittedNewRelease(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	publish := func(id int64) core.RatingKey {
-		t.Helper()
-		title := core.Title{
+	movie := func(id int64) core.Title {
+		return core.Title{
 			Key: core.MovieKey(id), Type: core.TypeMovie, Title: fmt.Sprintf("Fixture Film %d", id), Language: "en",
 			Released: now.Add(-24 * time.Hour), Rating: 8.8, VoteCount: 2000, Popularity: 250, Genres: []string{"Comedy"},
 		}
+	}
+	publish := func(id int64) core.RatingKey {
+		t.Helper()
+		title := movie(id)
 		if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
 			t.Fatal(err)
 		}
@@ -401,11 +407,10 @@ func TestPlexFirstMovieSectionReadIncludesCommittedNewRelease(t *testing.T) {
 	if err := a.personalize.Rebuild(ctx, viewer); err != nil {
 		t.Fatal(err)
 	}
-	newKey := publish(5)
-
-	read := func(extra string) []string {
+	read := func(extra string) ([]string, int64) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/hubs/sections/1?count=20"+extra, nil).WithContext(ctx)
+		requestCtx, stats := store.WithQueryStats(ctx)
+		req := httptest.NewRequest(http.MethodGet, "/hubs/sections/1?count=20"+extra, nil).WithContext(requestCtx)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("X-Plex-Token", "test-owner")
 		w := httptest.NewRecorder()
@@ -427,14 +432,47 @@ func TestPlexFirstMovieSectionReadIncludesCommittedNewRelease(t *testing.T) {
 				for _, item := range row.Metadata {
 					keys = append(keys, item.RatingKey)
 				}
-				return keys
+				return keys, stats.Queries()
 			}
 		}
-		return nil
+		return nil, stats.Queries()
 	}
-	first := read("")
-	truth := read("&fixtureCold=1")
-	if !slices.Contains(first, newKey.String()) || len(first) != 5 || !slices.Equal(first, truth) {
-		t.Fatalf("first section New & Noteworthy = %v, cold comparison = %v, missing or misordered committed title %s", first, truth, newKey)
+	initial, _ := read("")
+	if len(initial) != 4 {
+		t.Fatalf("initial section New & Noteworthy = %v", initial)
+	}
+	warm, warmQueries := read("")
+	if !slices.Equal(initial, warm) || warmQueries > 2 {
+		t.Fatalf("warm section = %v, queries = %d", warm, warmQueries)
+	}
+	metadata := movie(1)
+	metadata.Summary, metadata.PosterPath = "A refreshed overview", "/refreshed.jpg"
+	if err := a.catalog.UpsertTitle(ctx, metadata, true); err != nil {
+		t.Fatal(err)
+	}
+	unchanged, queries := read("")
+	if !slices.Equal(warm, unchanged) || queries != warmQueries || a.frontends.backgroundBusy() != 0 {
+		t.Fatalf("metadata refresh changed warm result: %v, queries = %d (warm %d)", unchanged, queries, warmQueries)
+	}
+
+	newKey := publish(5)
+	admitted, _ := read("")
+	if !slices.Contains(admitted, newKey.String()) {
+		if !a.quiesce(ctx, 5*time.Second) {
+			t.Fatal("section refresh did not finish")
+		}
+		admitted, _ = read("")
+	}
+	truth, _ := read("&fixtureCold=1")
+	if !slices.Contains(admitted, newKey.String()) || len(admitted) != 5 || !slices.Equal(admitted, truth) {
+		t.Fatalf("refreshed section = %v, cold section = %v, expected title %s", admitted, truth, newKey)
+	}
+	if _, err := a.db.ExecContext(ctx, "UPDATE availability_gate SET closed=1 WHERE policy=? AND rating_key=?", gate.GatePolicy, newKey); err != nil {
+		t.Fatal(err)
+	}
+	a.availability.InvalidateTitleMatches()
+	revoked, _ := read("")
+	if slices.Contains(revoked, newKey.String()) || len(revoked) != 4 {
+		t.Fatalf("first section response after revocation = %v, revoked title %s", revoked, newKey)
 	}
 }

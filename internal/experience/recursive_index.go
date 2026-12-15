@@ -97,6 +97,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	}
 	var items []core.Title
 	total, exact := 0, true
+	hideSpecials, seasonExceptions := s.d.Visibility.IndexedSeasonPolicy(ctx)
 	seen := map[core.MediaType]bool{}
 	for _, typ := range types {
 		if keyRanges && len(q.Types) != 0 && !containsMediaType(q.Types, typ) {
@@ -114,7 +115,10 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		filter := q.Filter
 		filter.Type = typ
 		if typ == core.TypeEpisode || typ == core.TypeSeason {
-			filter.HideSpecialsInIndex, _ = s.d.Visibility.IndexedSeasonPolicy(ctx)
+			filter.HideSpecialsInIndex = hideSpecials
+			// Season exceptions are evaluated on the returned window. The
+			// SQL total is an upper bound for these library-wide listings.
+			exact = exact && !seasonExceptions
 		}
 		if typ == core.TypeEpisode && episodeListing {
 			hidden, err := s.d.StoredEpisodes.HiddenSpecials(ctx, v)

@@ -74,36 +74,42 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 // For unscoped lists, specials are shown when any member library enables them.
 func (a *App) seasonHider(ctx context.Context, sets []seasonRuleSet, show core.RatingKey) func(int, string, bool) bool {
 	var showTitle *core.Title
-	var applies []seasonRuleSet
-	var loaded bool
+	var loadedShow bool
+	var members map[core.LibraryID]bool
 	return func(number int, name string, canonicalSpecial bool) bool {
 		name = defaultSeasonName(number, name)
 		special := isSpecialSeason(number, name, canonicalSpecial)
-		if !loaded {
-			loaded = true
-			for _, set := range sets {
-				lib := set.lib
-				if lib.ID != core.LibraryShows {
-					if showTitle == nil && a.catalog != nil {
-						showTitle, _ = a.catalog.CachedGet(ctx, show)
-						if showTitle == nil {
-							break
-						}
-					}
-					if !a.libProfiles.InLibrary(ctx, showTitle, lib.ID) {
-						continue
-					}
-				}
-				applies = append(applies, set)
-			}
-		}
 		showSpecials := false
-		for _, set := range applies {
+		for _, set := range sets {
+			if !special && !set.filter.HasSeasonRules() {
+				continue
+			}
+			lib := set.lib
+			if lib.ID != core.LibraryShows {
+				if !loadedShow {
+					loadedShow = true
+					if a.catalog != nil {
+						showTitle, _ = a.catalog.CachedGet(ctx, show)
+					}
+					members = make(map[core.LibraryID]bool)
+				}
+				if showTitle == nil {
+					continue
+				}
+				in, known := members[lib.ID]
+				if !known {
+					in = a.libProfiles.InLibrary(ctx, showTitle, lib.ID)
+					members[lib.ID] = in
+				}
+				if !in {
+					continue
+				}
+			}
 			hidden, matched := set.filter.SeasonDecision(number, name)
 			if hidden {
 				return true
 			}
-			showSpecials = showSpecials || matched || set.lib.ShowSpecials
+			showSpecials = showSpecials || matched || lib.ShowSpecials
 		}
 		return special && !showSpecials
 	}

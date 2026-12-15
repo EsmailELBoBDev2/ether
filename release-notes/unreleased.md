@@ -17,6 +17,7 @@
 - Copied Dolby audio stays in sync after a Windows Quick Sync restart with Fast Start on (#1485).
 - Pausing an HLS stream no longer keeps reading far ahead, while resuming still has what it needs, thanks to @needforseed1 (#1532).
 - Daily and nightly shows are matched by broadcast date, so the right night plays and dated episodes are found on their own; scripted shows keep their season and episode numbers.
+- Shows that use TMDB or another non-scene episode order are searched with TVDB's aired numbers first, and release season and episode numbers are translated before matching, including season packs; when the numbers are ambiguous, the episode title or air date must agree (thanks m0lez on Discord).
 - When delivery slows, Ether measures the real connection and moves to a lower-bitrate source that fits, lowers the quality, or stays on the same source, keeping the chosen audio language.
 - A debrid provider counts as down only when all of its servers refuse connections; brief resets no longer count, and healthy debrid playback keeps its normal pace.
 - Switching sources and recovering a lost original file happen in one handoff, and every playback path makes the same bitrate and audio-language decisions, thanks to @natedoggio (#1406).

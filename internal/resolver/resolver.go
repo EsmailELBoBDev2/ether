@@ -98,6 +98,7 @@ type Options struct {
 	Verifier         vault.Verifier
 	// EpisodeNumbering reads independent release numbering. cachedOnly forbids upstream work.
 	EpisodeNumbering func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
+	EpisodeCrosswalk func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	// SeasonSplits loads split metadata in the background when a search needs
 	// it. A nil loader disables split discovery.
 	SeasonSplits func(context.Context, int64) ([]core.SeasonSplit, error)
@@ -377,6 +378,7 @@ type Service struct {
 	releaseTitleIDs           func(context.Context, core.MediaType, string) (core.IDs, error)
 	titleIDs                  titleIDVerifications
 	verifyTitleIDs            func(context.Context, core.MediaType, core.IDs, core.IDs) (TitleIDVerdict, error)
+	episodeCrosswalk          func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	episodeNumbering          func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	seasonSplits              func(context.Context, int64) ([]core.SeasonSplit, error)
 	localSeasonSplit          func(context.Context, core.SearchRequest) (core.SeasonSplit, error)
@@ -548,7 +550,7 @@ var _ core.Resolver = (*Service)(nil)
 // (typically *newznab.Manager); health may be nil (health checks are
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
-	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
+	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
 		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening,
 		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
@@ -2928,7 +2930,7 @@ func numberingEnrichment(req core.SearchRequest) string {
 	if len(aliases) == 0 && len(req.ReleasePackTargets) == 0 && !req.ReleaseNumberingKnown {
 		return ""
 	}
-	return fmt.Sprintf("aliases:%v|packs:%v|known:%t", aliases, req.ReleasePackTargets, req.ReleaseNumberingKnown)
+	return fmt.Sprintf("aliases:%v|packs:%v|known:%t|crosswalk:%+v", aliases, req.ReleasePackTargets, req.ReleaseNumberingKnown, req.EpisodeCrosswalk)
 }
 
 func courEnrichment(req core.SearchRequest) string {
@@ -2941,6 +2943,8 @@ func courEnrichment(req core.SearchRequest) string {
 // withSearchEnrichment copies from's enrichment onto req.
 func withSearchEnrichment(req, from core.SearchRequest) core.SearchRequest {
 	req.AltSeason, req.AltEpisode = from.AltSeason, from.AltEpisode
+	req.EpisodeCrosswalk = from.EpisodeCrosswalk
+	req.DisableSeasonSplits = req.DisableSeasonSplits || from.DisableSeasonSplits
 	req.ReleaseAliases, req.ReleasePackTargets, req.ReleaseNumberingKnown = from.ReleaseAliases, from.ReleasePackTargets, from.ReleaseNumberingKnown
 	req.Cour, req.CourEpisode, req.CourTVDBSeason, req.CourTVDBEpisode = from.Cour, from.CourEpisode, from.CourTVDBSeason, from.CourTVDBEpisode
 	if req.ShowEpisodeCount == 0 && from.ShowEpisodeCount > 0 {
@@ -4724,7 +4728,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		return ""
 	}
 	isEpisode := sreq.Type == core.TypeEpisode
-	if isEpisode && sreq.Season == 0 && !releaseparse.SpecialMatches(rel.Name, sreq.EpisodeTitle, sreq.SpecialTitles, specialShowTitles(sreq)) {
+	if isEpisode && sreq.Season == 0 && sreq.EpisodeCrosswalk == nil && !releaseparse.SpecialMatches(rel.Name, sreq.EpisodeTitle, sreq.SpecialTitles, specialShowTitles(sreq)) {
 		return "special identity mismatch"
 	}
 	idMatch, idConflict := releaseparse.CompareTitleIDs(rel.ReportedTitleIDs(), sreq.IDs)
@@ -4855,9 +4859,12 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
 			return "series year mismatch"
 		}
+		if sreq.EpisodeCrosswalk != nil && !rel.Info.FullSeason && !crosswalkEpisodeMatches(rel, sreq) {
+			return "season/episode mismatch"
+		}
 		httpLookupMatch, httpLookupConflict := releaseparse.CompareTitleIDs(rel.StremioHTTPEpisodeLookup, sreq.IDs)
 		httpEpisode := rel.Protocol == core.ProtocolHTTP && httpLookupMatch && !httpLookupConflict && episodeMatchesRequest(rel.Info, sreq)
-		if sreq.Season != 0 && releaseYear == 0 && !dated && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
+		if sreq.Season != 0 && releaseYear == 0 && !dated && !entryMatch && !exactRequestedEpisode(rel, sreq) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
 			return "episode title mismatch"
 		}
 		if rel.Info.FullSeason {
@@ -4867,10 +4874,10 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if rel.Protocol != core.ProtocolTorrent && rel.Protocol != core.ProtocolUsenet {
 				return "season pack (skipped in v1)"
 			}
-			if (anime == nil || anime.fileEpisode == 0) && !packCoversSeasonCour(rel.Info, sreq) {
+			if (sreq.EpisodeCrosswalk != nil || anime == nil || anime.fileEpisode == 0) && !packCoversSeasonCour(rel.Info, sreq) {
 				return "season/episode mismatch"
 			}
-		} else if dated {
+		} else if dated || sreq.EpisodeCrosswalk != nil {
 			return ""
 		} else if miniseriesPart > 0 {
 			if miniseriesPart != sreq.Episode {
@@ -5181,10 +5188,20 @@ func effectiveMinSizeMBPerMin(profileMin float64, info core.ReleaseInfo) float64
 
 // releaseNumbers keeps canonical single-episode numbers when they fit. Packs
 // covering the chosen order use that order, including complete-series packs.
-func releaseNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int) {
+func releaseNumbers(rel core.Release, req core.SearchRequest) (int, int) {
+	info := rel.Info
 	if info.FullSeason {
 		season, episode, _ := packNumbers(info, req)
 		return season, episode
+	}
+	if req.EpisodeCrosswalk != nil {
+		if n, ok := releaseparse.CrosswalkEpisodeNumber(info, req.EpisodeCrosswalk.Safe); ok {
+			return n.Season, n.Episode
+		}
+		if crosswalkEpisodeMatches(rel, req) && len(info.Seasons) == 1 && len(info.Episodes) == 1 {
+			return info.Seasons[0], info.Episodes[0]
+		}
+		return req.Season, req.Episode
 	}
 	if !releaseparse.EpisodeMatchesReleaseNumbering(info, req.Season, req.Episode, absoluteEpisode(req), req.Anime) && info.Cour == 0 {
 		if courTVDBEpisodeMatch(info, req) {
@@ -5201,6 +5218,13 @@ func releaseNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int) {
 
 // packNumbers selects a file only when one coordinate fits the pack.
 func packNumbers(info core.ReleaseInfo, req core.SearchRequest) (int, int, bool) {
+	if req.EpisodeCrosswalk != nil {
+		numbers, _ := crosswalkPackNumbers(info, req)
+		if len(numbers) > 0 {
+			return numbers[0].Season, numbers[0].Episode, true
+		}
+		return 0, 0, false
+	}
 	mappedCour := info.Cour > 0 && info.Cour == req.Cour && req.CourEpisode > 0
 	seasonCounted := releaseparse.SeasonNumberingUnderCour(info.Cour, info.CourRelative, req.Cour, req.Anime)
 	if info.Cour == 1 && req.Cour > 1 || !mappedCour && !seasonCounted {
@@ -5262,11 +5286,16 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if sreq.Type != core.TypeEpisode || sreq.Episode <= 0 || (!dateMatch && seasonSplitTarget(rel, sreq)) {
 		return rel
 	}
-	targetSeason, targetEpisode := releaseNumbers(rel.Info, sreq)
+	targetSeason, targetEpisode := releaseNumbers(rel, sreq)
 	if rel.Info.FullSeason && targetEpisode <= 0 {
 		return rel
 	}
 	aliases := core.EpisodeAliases(sreq)
+	if sreq.EpisodeCrosswalk != nil {
+		// File selection uses the coordinate established by this particular
+		// release. A different alias could name another file in a pack.
+		aliases = nil
+	}
 	var broadcastDate string
 	if dateMatch {
 		broadcastDate = date.Format(time.DateOnly)
@@ -5278,8 +5307,18 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		}
 	}
 	hasAliases := len(aliases) > 0
+	var crosswalkPack *core.EpisodeCrosswalkMatch
 	if rel.Info.FullSeason {
 		aliases = nil
+		if sreq.EpisodeCrosswalk != nil {
+			numbers, needsEvidence := crosswalkPackNumbers(rel.Info, sreq)
+			if needsEvidence {
+				rules := *sreq.EpisodeCrosswalk
+				rules.Possible = numbers
+				crosswalkPack = &rules
+				aliases = numbers[1:]
+			}
+		}
 	}
 	alternate := targetSeason != sreq.Season || targetEpisode != sreq.Episode
 	keepCour := !alternate || (rel.Info.FullSeason && rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour &&
@@ -5297,10 +5336,14 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 			target.CanonicalSeason, target.CanonicalEpisode = 0, 0
 		}
 		target.Aliases, target.SeasonSplit, target.EpisodeOrder = aliases, false, core.EpisodeOrder{}
-		if alternate || hasAliases {
+		target.CrosswalkPack = crosswalkPack
+		if sreq.EpisodeCrosswalk != nil {
+			target.EpisodeOrder = sreq.EffectiveEpisodeOrder()
+		}
+		if alternate || hasAliases || sreq.EpisodeCrosswalk != nil {
 			target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 		}
-		if alternate {
+		if alternate || sreq.EpisodeCrosswalk != nil {
 			target.Season, target.Episode = targetSeason, targetEpisode
 			if target.PackID != "" {
 				rel.ID = core.TargetReleaseID(target.PackID, target)
@@ -5327,12 +5370,15 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if !sreq.Released.IsZero() {
 		airDate = sreq.Released.UTC().Format("2006-01-02")
 	}
-	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
-	if alternate || hasAliases {
+	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, CrosswalkPack: crosswalkPack, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
+	if alternate || hasAliases || sreq.EpisodeCrosswalk != nil {
 		target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 	}
 	if !keepCour {
 		target.Cour, target.CourEpisode = 0, 0
+	}
+	if sreq.EpisodeCrosswalk != nil {
+		target.EpisodeOrder = sreq.EffectiveEpisodeOrder()
 	}
 	if sreq.Season == 0 {
 		target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
@@ -5356,7 +5402,7 @@ func withSeasonShowTitle(rel core.Release, sreq core.SearchRequest, seasonTitle 
 		return rel
 	}
 	if rel.Target == nil {
-		targetSeason, targetEpisode := releaseNumbers(rel.Info, sreq)
+		targetSeason, targetEpisode := releaseNumbers(rel, sreq)
 		var airDate string
 		if !sreq.Released.IsZero() {
 			airDate = sreq.Released.UTC().Format("2006-01-02")

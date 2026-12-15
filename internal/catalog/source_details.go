@@ -209,5 +209,6 @@ func (c *Catalog) refreshSourceTree(ctx context.Context, t *core.Title, source c
 	if err := c.storeOrderTree(ctx, fresh, order.Order, rows, episodes); err != nil {
 		return nil, err
 	}
+	c.cacheReleaseCrosswalk(ctx, fresh, order.Order)
 	return fresh, nil
 }

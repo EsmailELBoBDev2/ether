@@ -829,6 +829,7 @@ type SearchRequest struct {
 	AltEpisode            int
 	ReleaseAliases        []EpisodeNumber
 	ReleasePackTargets    []EpisodeNumber
+	EpisodeCrosswalk      *EpisodeCrosswalkMatch `json:"-"`
 	ReleaseNumberingKnown bool
 	DisableSeasonSplits   bool     `json:"-"` // the owner selected release numbering
 	ReleaseAliasesOnly    bool     // canonical discovery already ran; query additional forms only

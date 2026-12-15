@@ -645,7 +645,11 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		if err != nil {
 			return err
 		}
-		return c.storeSeasonDetails(ctx, show, details, false)
+		if err := c.storeSeasonDetails(ctx, show, details, false); err != nil {
+			return err
+		}
+		c.cacheReleaseCrosswalk(ctx, show, tmdbAired)
+		return nil
 	})
 }
 

@@ -324,6 +324,9 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		if p.matchSort != "" {
 			return p.matchFirstPageSQL("WITH ", cols, pageWhere, orderBy), args
 		}
+		if isPG && p.keyIndex == libraryTitleAscendingIndex {
+			pageWhere += " AND " + libraryTitleAscendingPredicate
+		}
 		query := `SELECT ` + cols + `
 FROM ` + p.itemOrderSource(isPG) + `
 WHERE ` + pageWhere + `
@@ -741,7 +744,11 @@ func (s *Service) buildBrowsePlan(
 	}
 	if q.OrderedLibrary && parentRef == "" && q.CollectionID == 0 && driver == nil &&
 		matchSort == "" && keyIndex == "" && (!driveFromFields || q.seek) {
-		keyIndex = libraryBrowseIndex(col, desc, !omitSingleLevel && len(q.Levels) == 0 && level != "")
+		singleLevel := !omitSingleLevel && len(q.Levels) == 0 && level != ""
+		if isPG && col == "sort_title" && !desc && len(q.Levels) == 1 {
+			singleLevel = true
+		}
+		keyIndex = libraryBrowseIndex(col, desc, singleLevel)
 	}
 	return browseQueryPlan{
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),

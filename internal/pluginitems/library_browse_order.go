@@ -9,6 +9,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const (
+	libraryTitleAscendingIndex = "plugin_items_title_ascending"
+	// Every level is non-null, so this includes all rows. PostgreSQL cannot
+	// infer the expression from a plain level equality. Only the ordered
+	// library path opts in, leaving level-filtered scans on the level index.
+	libraryTitleAscendingPredicate = "length(level) >= 0"
+)
+
 func init() {
 	store.RegisterAfter("plugin_library_browse_order", "pluginitems")
 	store.Register("plugin_library_browse_order", 1, `
@@ -21,6 +29,12 @@ CREATE INDEX IF NOT EXISTS plugin_items_level_released_asc ON plugin_items(libra
 CREATE INDEX IF NOT EXISTS plugin_items_level_released_desc ON plugin_items(library_id, level, released DESC, item_ref);
 CREATE INDEX IF NOT EXISTS plugin_items_level_title_desc ON plugin_items(library_id, level, sort_title DESC, item_ref);
 CREATE INDEX IF NOT EXISTS plugin_items_projected_count ON plugin_items(library_id, level, rating_level, released, item_ref);
+`)
+	store.Register("plugin_library_browse_order", 2, `SELECT 1;`)
+	store.RegisterDialect("plugin_library_browse_order", 2, store.Postgres, `
+DROP INDEX IF EXISTS `+libraryTitleAscendingIndex+`;
+CREATE INDEX `+libraryTitleAscendingIndex+` ON plugin_items(library_id, sort_title, item_ref)
+WHERE `+libraryTitleAscendingPredicate+`;
 `)
 }
 
@@ -109,7 +123,7 @@ func libraryBrowseIndex(col string, desc, singleLevel bool) string {
 		if desc {
 			return "plugin_items_title_descending"
 		}
-		return "plugin_items_title_ascending"
+		return libraryTitleAscendingIndex
 	}
 	return ""
 }

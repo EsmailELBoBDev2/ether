@@ -29,8 +29,13 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 		return err
 	}
 	defer tx.Rollback()
-	ctx, cancel := context.WithTimeout(ctx, detailWriteBudget)
-	defer cancel()
+	// Keep the short detail budget for show metadata. A season page must
+	// publish all its episodes atomically, within the shared fill deadline.
+	if warmSnapshots {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, detailWriteBudget)
+		defer cancel()
+	}
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	keys := make([]core.RatingKey, len(items))

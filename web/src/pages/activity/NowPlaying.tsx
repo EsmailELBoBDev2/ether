@@ -37,7 +37,7 @@ import type { AsyncState } from "../../lib/hooks";
 import { qualityFallback, viewerConnectionFallback } from "../../lib/quality-fallback";
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
-import { decisionReasonLabel, networkReasonLabel } from "./types";
+import { audioEffectsLabel, decisionReasonLabel, networkReasonLabel } from "./types";
 import { LiveProvider } from "./LiveProvider";
 import { activityMediaSubtitle } from "./experience-format";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
@@ -121,6 +121,7 @@ function StreamCard({
   const networkLocation = s.remote ? t("Away") : t("Home");
   const networkReason = networkReasonLabel(s.networkReason);
   const connection = viewerConnectionFallback(s.qualityFallback);
+  const audioEffects = audioEffectsLabel(s.audioEffects);
   const decisionReason =
     connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
@@ -170,6 +171,9 @@ function StreamCard({
                 <Badge variant="warning">
                   {tn(s.failovers, "{count} failover", "{count} failovers")}
                 </Badge>
+              ) : null}
+              {audioEffects ? (
+                <span className="w-full text-xs text-on-scrim/85">{audioEffects}</span>
               ) : null}
               {decisionReason ? (
                 <span className="min-w-0 flex-1 basis-40 break-words text-xs text-on-scrim/85">
@@ -314,6 +318,7 @@ function StreamRow({
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
   const connection = viewerConnectionFallback(s.qualityFallback);
+  const audioEffects = audioEffectsLabel(s.audioEffects);
   const decisionReason =
     connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
@@ -390,6 +395,7 @@ function StreamRow({
           {s.qualityFallback && !connection ? (
             <p className="truncate text-xs text-fg-muted">{qualityFallback(s.qualityFallback)}</p>
           ) : null}
+          {audioEffects ? <p className="text-xs text-fg-muted">{audioEffects}</p> : null}
           {decisionReason ? <p className="text-xs text-fg-muted">{decisionReason}</p> : null}
           {s.release ? (
             <p className="truncate font-mono text-[11px] text-fg-subtle" title={s.release}>

@@ -53,6 +53,7 @@ export type AttemptOutcome = {
 };
 
 export type Play = {
+  audioEffects?: number;
   attemptOutcome?: AttemptOutcome;
   screen?: ScreenSize;
   id: string;
@@ -298,4 +299,13 @@ export function decisionReasonLabel(reason: string): string {
         t("tone-map speed at higher quality has not been confirmed yet"),
       );
   }
+}
+
+// These flags mirror core.AudioEffects in playback and history responses.
+export function audioEffectsLabel(effects = 0): string {
+  const labels: string[] = [];
+  if (effects & 1) labels.push(t("Dialogue boost"));
+  if (effects & 2) labels.push(t("Loudness levelling"));
+  if (effects & 4) labels.push(t("Night mode"));
+  return labels.join(" · ");
 }

@@ -1205,6 +1205,7 @@ export interface NowPlaying {
   /** Whether the current decision copies each stream; a remux with audioCopy false is transcoding only the audio. */
   videoCopy: boolean;
   audioCopy: boolean;
+  audioEffects?: number;
   remote: boolean;
   bytesServed: number;
   size: number;
@@ -1377,6 +1378,7 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       qualityFallback: str(pick(s, "qualityFallback", "QualityFallback")),
       videoCopy: pick(s, "decisionVideoCopy", "DecisionVideoCopy") === true,
       audioCopy: pick(s, "decisionAudioCopy", "DecisionAudioCopy") === true,
+      audioEffects: num(s.audioEffects),
       remote: pick(client, "remote", "Remote") === true,
       bytesServed: num(pick(s, "BytesServed", "bytesServed")),
       size,

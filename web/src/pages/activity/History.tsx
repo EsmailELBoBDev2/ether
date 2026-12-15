@@ -36,7 +36,13 @@ import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { ActivityTable } from "./ActivityTable";
 import { ToneValue } from "./ExperienceDrawer";
-import { viewerLabel, type HistoryTotals, type Play, type ViewingFilter } from "./types";
+import {
+  audioEffectsLabel,
+  viewerLabel,
+  type HistoryTotals,
+  type Play,
+  type ViewingFilter,
+} from "./types";
 
 /** Period, viewer and year-in-review filters shared by viewing reports. */
 function ViewingFilterFields({
@@ -573,6 +579,11 @@ export function PlayHistory({
                 <>
                   {p.device || p.platform || t("Unknown")}
                   <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
+                  {p.audioEffects ? (
+                    <span className="block text-xs text-fg-muted">
+                      {audioEffectsLabel(p.audioEffects)}
+                    </span>
+                  ) : null}
                   {p.deliveryKind !== "direct-play" &&
                   (p.transcodeNodeName || p.transcodeNodeId) ? (
                     <p className="text-xs text-fg-muted">

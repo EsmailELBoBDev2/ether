@@ -392,10 +392,11 @@ type PlaySession struct {
 	// DecisionVideoCopy and DecisionAudioCopy say whether the current
 	// decision copies each stream (additive): a remux with
 	// DecisionAudioCopy false is transcoding only the audio.
-	DecisionVideoCopy bool  `json:"decisionVideoCopy,omitempty"`
-	DecisionAudioCopy bool  `json:"decisionAudioCopy,omitempty"`
-	BytesServed       int64 // media bytes written to client responses
-	SpeedBps          int64 // recent delivery rate, bytes per second
+	DecisionVideoCopy bool         `json:"decisionVideoCopy,omitempty"`
+	DecisionAudioCopy bool         `json:"decisionAudioCopy,omitempty"`
+	AudioEffects      AudioEffects `json:"audioEffects,omitempty"`
+	BytesServed       int64        // media bytes written to client responses
+	SpeedBps          int64        // recent delivery rate, bytes per second
 	// BufferedBytes is contiguous media downloaded ahead of the reader; zero
 	// when the source cannot report it. BufferedUntil is the absolute media
 	// time that read-ahead reaches, zero when unknown.

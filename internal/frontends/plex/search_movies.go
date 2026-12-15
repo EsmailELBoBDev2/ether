@@ -3,7 +3,7 @@ package plex
 import (
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -73,6 +73,6 @@ func preferSearchMovie(candidate, current *model.Metadata) bool {
 }
 
 func isPackedSearchMovie(ratingKey string) bool {
-	key, err := core.ParseRatingKey(ratingKey)
-	return err == nil && key.Kind() == core.KindMovie && key.TMDB() > 0
+	key, err := frontend.ParseRatingKey(ratingKey)
+	return err == nil && key.Kind() == frontend.KindMovie && key.TMDB() > 0
 }

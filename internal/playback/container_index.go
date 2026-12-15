@@ -32,6 +32,7 @@ type indexReader struct {
 	src  io.ReaderAt
 	size int64
 	left int
+	head []byte
 }
 
 func (r *indexReader) read(off int64, n int) ([]byte, error) {
@@ -40,6 +41,9 @@ func (r *indexReader) read(off int64, n int) ([]byte, error) {
 	}
 	if off < 0 || n < 0 || off > r.size-int64(n) {
 		return nil, errIndex
+	}
+	if off+int64(n) <= int64(len(r.head)) {
+		return r.head[off : off+int64(n)], nil
 	}
 	if n > r.left {
 		return nil, fmt.Errorf("%w: budget exhausted (need %d, left %d)", errIndex, n, r.left)
@@ -82,6 +86,9 @@ func containerIndexWithSourceErr(ctx context.Context, src io.ReaderAt, size int6
 	var pts []IndexPoint
 	var source core.KeyframeIndexSource
 	if binary.BigEndian.Uint32(b) == 0x1a45dfa3 {
+		if head, err := r.read(0, int(min(size, 16<<10))); err == nil {
+			r.head = head
+		}
 		pts, err = r.matroska()
 		if len(pts) > 0 {
 			source = core.KeyframeIndexMKVCues

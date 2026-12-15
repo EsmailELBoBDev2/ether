@@ -616,6 +616,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 			defer func() { verdict(ok && resultErr == nil, time.Since(start)) }()
 		}
 	}
+	e.startTailPrefetch(f)
 	// With the head already cached, a 1-byte range request still proves the
 	// link serves this file (Content-Range carries its size), so a check
 	// never passes on cached bytes alone.
@@ -632,7 +633,6 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 		// TCP+TLS connection in its idle pool for the immediately following Open.
 		_, _ = io.Copy(io.Discard, io.LimitReader(body, 2))
 		body.Close()
-		e.startTailPrefetch(f)
 		return true, nil
 	}
 	// The check waits for block 0 only, but its one request covers the
@@ -643,7 +643,6 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	if _, err := f.block(ctx, 0, fetchDurable, max(1, pinnedHeadBytes/f.e.block), nil, nil); err != nil {
 		return false, err
 	}
-	e.startTailPrefetch(f)
 	return true, nil
 }
 

@@ -860,7 +860,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	sourceKbps, sourceVideo := sourceRates(info, v)
 	sub := pickSubtitle(info, opts.SubtitleStream)
 
-	d := core.Decision{AudioStream: -1, SubtitleStream: -1, AndroidMatroskaHLS: clientreg.HasQuirk(identityOf(caps), "plex-android-matroska-hls")}
+	d := core.Decision{AudioStream: -1, SubtitleStream: -1, AndroidMatroskaHLS: AndroidMatroskaHLS(caps)}
 	if a != nil {
 		d.AudioStream = a.Index
 	}

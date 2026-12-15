@@ -84,6 +84,7 @@ type earlyWarm struct {
 	// Guarded by earlyWarms.mu.
 	verdict int
 	used    bool
+ retained bool
 }
 
 // earlyWarms belongs to one initial source selection.
@@ -91,7 +92,6 @@ type earlyWarms struct {
 	m           *Manager
 	opener      core.NZBProbeOpener
 	ctx         context.Context
-	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	warmOpening bool
 
@@ -117,8 +117,7 @@ func (m *Manager) withEarlyWarms(ctx context.Context, warmOpening bool) (context
 	}
 	// The warm-up outlives no selection and carries none of its values: its
 	// reads are attributed to it alone and never mark the Play's source.
-	wctx, cancel := context.WithCancel(m.ctx)
-	w := &earlyWarms{m: m, opener: opener, ctx: wctx, cancel: cancel, warmOpening: warmOpening, byID: map[string]*earlyWarm{}}
+	w := &earlyWarms{m: m, opener: opener, ctx: m.ctx, warmOpening: warmOpening, byID: map[string]*earlyWarm{}}
 	ctx = context.WithValue(ctx, earlyWarmsKey{}, w)
 	return core.WithPlanReady(ctx, w.planReady), w
 }
@@ -172,7 +171,9 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		w.active--
 		w.mu.Unlock()
 	}()
-	defer ew.cancel()
+	defer efor _, ew := range cancel {
+ ew.cancel()
+ }
 	var indexOnce sync.Once
 	closeIndex := func() { indexOnce.Do(func() { close(ew.indexDone) }) }
 	defer closeIndex()
@@ -196,6 +197,13 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		return
 	}
 	var postWG sync.WaitGroup
+	indexStarted := err == nil && src != nil && indexableContainer(containerFromName(src.Name()))
+	if indexStarted {
+		postWG.Go(func() {
+			defer closeIndex()
+			w.warmIndex(ctx, ew, src, &core.MediaInfo{Container: containerFromName(src.Name())})
+		})
+	}
 	if err == nil && src != nil && src.Size() > 0 {
 		// Start the first media read as soon as the plan opens. The native
 		// probe and health sample continue alongside it using the same cache.
@@ -215,14 +223,14 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		"outcome", logredact.ErrorKind(err))
 	close(ew.done)
 	if ew.ok && info != nil && !info.Estimated && src != nil && src.Size() > 0 && ctx.Err() == nil {
-		postWG.Add(1)
-		go func() {
-			defer postWG.Done()
-			defer closeIndex()
-			w.warmIndex(ctx, ew, src, info)
-		}()
+		if !indexStarted {
+			postWG.Go(func() {
+				defer closeIndex()
+				w.warmIndex(ctx, ew, src, info)
+			})
+		}
 		w.prefetchOpening(ctx, ew, src, info)
-	} else {
+	} else if !indexStarted {
 		closeIndex()
 	}
 	postWG.Wait()
@@ -240,7 +248,7 @@ func (w *earlyWarms) warmIndex(ctx context.Context, ew *earlyWarm, src core.Medi
 		return
 	}
 	w.mu.Lock()
-	rejected := w.closed || ew.verdict == earlyVerdictFailed
+	rejected := (w.closed && !ew.retained) || ew.verdict == earlyVerdictFailed
 	w.mu.Unlock()
 	if rejected {
 		return
@@ -353,7 +361,11 @@ func (w *earlyWarms) indexPoints(releaseID string, size int64, name string) ([]I
 	w.mu.Lock()
 	ew := w.byID[releaseID]
 	w.mu.Unlock()
-	if ew == nil || ew.indexDone == nil {
+	return ew.completedIndex(size, name)
+}
+
+func (ew *earlyWarm) completedIndex(size int64, name string) ([]IndexPoint, core.KeyframeIndexSource) {
+ if ew == nil || ew.indexDone == nil {
 		return nil, ""
 	}
 	select {
@@ -365,6 +377,21 @@ func (w *earlyWarms) indexPoints(releaseID string, size int64, name string) ([]I
 		return nil, ""
 	}
 	return slices.Clone(ew.points), ew.pointsSource
+}
+
+// retainIndex transfers an in-flight warm-up to the selected generation.
+func (w *earlyWarms) retainIndex(releaseID string) *earlyWarm {
+ if w == nil {
+  return nil
+ }
+ w.mu.Lock()
+ defer w.mu.Unlock()
+ ew := w.byID[releaseID]
+ if ew == nil || w.closed || ew.verdict == earlyVerdictFailed {
+  return nil
+ }
+ ew.retained, ew.used = true, true
+ return ew
 }
 
 // close cancels every warm-up of the selection. It does not wait for them:
@@ -380,8 +407,12 @@ func (w *earlyWarms) close() {
 	}
 	w.closed = true
 	var unused []*earlyWarm
+ var cancel []*earlyWarm
 	for _, ew := range w.byID {
-		if !ew.used && ew.verdict != earlyVerdictFailed {
+		if !ew.retained {
+ cancel = append(cancel, ew)
+ }
+ if !ew.used && ew.verdict != earlyVerdictFailed {
 			unused = append(unused, ew)
 		}
 	}

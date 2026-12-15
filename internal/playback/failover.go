@@ -2377,6 +2377,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	setPlaybackRate(src, mi, points)
 	g.mu.Lock()
 	g.needIndex = needIndex
+	if fileRetry == 0 && needIndex {
+		g.earlyIndexes = earlyWarmsFrom(ctx)
+	}
 	g.needTrackProbe = s.caps.Protocol == "plex" && mi.StreamListIncomplete && s.offlineOriginal == nil
 	g.needTrailer = prober == "native" || (facts != nil && facts.needsAugment)
 	g.needOpeningWarm = shouldWarmOpening(ctx, s.caps)
@@ -2742,7 +2745,15 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 	g.fills.Add(1)
 	m.wg.Add(1)
 	m.mu.Unlock()
+	var early *earlyWarm
+	if g.res != nil {
+		early = g.earlyIndexes.retainIndex(g.res.Release.ID)
+	}
+	g.earlyIndexes = nil
 	go func() {
+		if early != nil {
+			defer early.cancel()
+		}
 		// Release can block in a backend Close. Leave the manager wait group
 		// first so shutdown is not pinned behind that Close.
 		defer g.release()
@@ -2755,7 +2766,20 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 			return
 		}
 		started := time.Now()
-		points, source, err := containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), warmFillSource(ctx, g), g.src.Size())
+		var points []IndexPoint
+		var source core.KeyframeIndexSource
+		var err error
+		if early != nil {
+			select {
+			case <-early.indexDone:
+				points, source = early.completedIndex(g.src.Size(), g.src.Name())
+			case <-ctx.Done():
+				return
+			}
+		}
+		if len(points) == 0 {
+			points, source, err = containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), warmFillSource(ctx, g), g.src.Size())
+		}
 		indexTime := time.Since(started)
 		if ctx.Err() != nil {
 			return

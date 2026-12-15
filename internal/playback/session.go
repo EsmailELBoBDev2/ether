@@ -97,6 +97,7 @@ type generation struct {
 
 	mu              sync.Mutex
 	needIndex       bool
+	earlyIndexes    *earlyWarms
 	needTrailer     bool
 	needTrackProbe  bool
 	needOpeningWarm bool

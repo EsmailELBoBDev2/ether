@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stremio"
@@ -22,7 +23,7 @@ import (
 const tvdbCatalogueLimit = 100
 
 func materializedCatalogueSource(id string) bool {
-	return id == "tvdb" || core.IsArrCatalogueSource(id) || strings.HasPrefix(id, "stremio:") || strings.HasPrefix(id, core.ListCatalogueSourcePrefix)
+	return id == "tvdb" || core.IsArrCatalogueSource(id) || core.IsIPTVCatalogueSource(id) || strings.HasPrefix(id, "stremio:") || strings.HasPrefix(id, core.ListCatalogueSourcePrefix)
 }
 
 type forceCatalogueSyncKey struct{}
@@ -45,14 +46,28 @@ func (a *App) catalogueSourceType(ctx context.Context, id string) (string, error
 // type and, for a plugin list, the list-source kind it syncs through and
 // the name the owner knows it by.
 type catalogueSourceRef struct {
-	arr        config.ArrIntegration
-	parameters *core.CollectionSource
-	typ        string
-	kind       string
-	label      string
+	arr          config.ArrIntegration
+	iptvProvider string
+	parameters   *core.CollectionSource
+	typ          string
+	kind         string
+	label        string
 	// limit is how many titles one sync reads: the list's grant in the
 	// plugin's limits.
 	limit int
+}
+
+func (r catalogueSourceRef) supportsMediaType(mt core.MediaType) bool {
+	if strings.HasPrefix(r.typ, "plugin:") {
+		return false
+	}
+	if mt == "" {
+		return true
+	}
+	if r.iptvProvider != "" {
+		return mt == core.TypeMovie || mt == core.TypeShow
+	}
+	return r.typ == string(mt)
 }
 
 // resolveCatalogueSource resolves a catalogue source id. A plugin list
@@ -82,6 +97,22 @@ func (a *App) resolveCatalogueSource(ctx context.Context, id string) (catalogueS
 			return catalogueSourceRef{typ: connection.MediaType(), arr: connection}, nil
 		}
 		return catalogueSourceRef{}, errors.New("This connection no longer exists")
+	}
+	if providerID, ok := core.IPTVCatalogueProviderID(id); ok {
+		src, found, err := a.iptvVODSource(ctx, providerID)
+		if err != nil {
+			return catalogueSourceRef{}, fmt.Errorf("could not check IPTV provider: %w", err)
+		}
+		if !found {
+			return catalogueSourceRef{}, errors.New("This IPTV provider no longer exists")
+		}
+		if src.Disabled {
+			return catalogueSourceRef{}, errors.New("This IPTV provider is turned off")
+		}
+		if !src.VOD {
+			return catalogueSourceRef{}, errors.New("Turn on Use for movies & shows for this IPTV provider")
+		}
+		return catalogueSourceRef{iptvProvider: providerID, label: src.Name}, nil
 	}
 	parts := strings.SplitN(id, ":", 3)
 	if len(parts) != 3 || (parts[0] != "plugin" && parts[0] != "stremio") {
@@ -145,14 +176,20 @@ func (a *App) resolveCatalogueSource(ctx context.Context, id string) (catalogueS
 	return ref, nil
 }
 func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, ids []string) error {
-	if len(ids) == 0 || len(ids) > 32 {
+	if (len(ids) == 0 && lib.Source != core.LibraryCatalog) || len(ids) > 32 {
 		return fmt.Errorf("choose between one and 32 catalogue sources")
 	}
 	if lib.Source == core.LibraryCollection {
 		return fmt.Errorf("change the collection source from library settings")
 	}
 	if lib.Source == core.LibraryBuiltin {
-		return fmt.Errorf("built-in catalogue sources cannot be changed")
+		fixed := libraries.TMDBMoviesSource
+		if lib.ID == core.LibraryShows {
+			fixed = libraries.TMDBShowsSource
+		}
+		if !slices.Contains(ids, fixed) {
+			return fmt.Errorf("keep the built-in catalogue source")
+		}
 	}
 	typ := lib.MediaType
 	seen := map[string]bool{}
@@ -161,10 +198,13 @@ func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, id
 			return fmt.Errorf("duplicate catalogue source")
 		}
 		seen[id] = true
-		if core.IsArrCatalogueSource(id) && (len(ids) != 1 || lib.Source != core.LibraryCatalog) {
-			return errors.New("Choose one Radarr or Sonarr source for this library")
+		if core.IsFolderSource(id) {
+			if lib.IsPluginBacked() || !slices.Contains(lib.Sources, id) {
+				return fmt.Errorf("choose a folder in this library")
+			}
+			continue
 		}
-		sourceType, err := a.catalogueSourceType(ctx, id)
+		ref, err := a.resolveCatalogueSource(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -173,7 +213,7 @@ func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, id
 			if !named && (len(ids) != 1 || id != "plugin:"+lib.PluginID+":"+lib.KindKey) {
 				return fmt.Errorf("choose catalogue sources from this library's content kind")
 			}
-		} else if sourceType != string(typ) {
+		} else if !ref.supportsMediaType(typ) {
 			return fmt.Errorf("choose sources with the same media type")
 		}
 	}
@@ -352,6 +392,8 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 				mu.Unlock()
 				a.wakeCatalogueSync()
 			}
+		} else if core.IsIPTVCatalogueSource(id) {
+			err = a.syncIPTVCatalogue(ctx, id, ref.iptvProvider)
 		} else {
 			itemCtx, cancel := context.WithTimeout(ctx, catalogueSyncTimeout(ref.limit))
 			defer cancel()

@@ -9,6 +9,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -51,6 +52,11 @@ export interface CatalogueResultsProps {
   renderAction?: (key: string) => ReactNode;
   onVisibleKeys?: (keys: string[]) => void;
   toolbarTarget?: HTMLElement | null;
+  hideIdleSelect?: boolean;
+  selectionControlRef?: MutableRefObject<{
+    selectLoaded: () => void;
+    enterSelectionMode: () => void;
+  } | null>;
   onBulkWatchlist?: (keys: string[]) => Promise<void>;
   renderSelectionAction?: (
     selected: CatalogueCard[],
@@ -75,6 +81,8 @@ export function CatalogueResults({
   renderAction,
   onVisibleKeys,
   toolbarTarget,
+  hideIdleSelect = false,
+  selectionControlRef,
   onBulkWatchlist,
   renderSelectionAction,
 }: CatalogueResultsProps) {
@@ -255,6 +263,16 @@ export function CatalogueResults({
   const selecting = hasSelection || (list && selectionMode);
   const showCheckboxes = selectable && (!list || selecting);
   const selectLoaded = () => setSelected(new Set(titles.map((title) => title.key)));
+  useLayoutEffect(() => {
+    if (!selectionControlRef) return;
+    selectionControlRef.current = {
+      selectLoaded,
+      enterSelectionMode: () => setSelectionMode(true),
+    };
+    return () => {
+      selectionControlRef.current = null;
+    };
+  });
   const selectedTitles = useMemo(() => {
     if (!selected.size) return [];
     const byKey = new Map(titles.map((title) => [title.key, title]));
@@ -423,7 +441,9 @@ export function CatalogueResults({
         <>
           {list ? (
             menu ? (
-              selectionMenu
+              !hideIdleSelect || selecting ? (
+                selectionMenu
+              ) : null
             ) : (
               <Button
                 size="sm"
@@ -434,7 +454,7 @@ export function CatalogueResults({
                 {t("Select")}
               </Button>
             )
-          ) : (
+          ) : !(toolbarTarget && hideIdleSelect) ? (
             <Button
               size="sm"
               variant={toolbarTarget ? "outline" : "ghost"}
@@ -444,7 +464,7 @@ export function CatalogueResults({
             >
               {toolbarTarget ? t("Select") : t("Select loaded titles")}
             </Button>
-          )}
+          ) : null}
           {selecting &&
             (menu ? (
               !list && selectionMenu

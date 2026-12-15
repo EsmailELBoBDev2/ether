@@ -586,6 +586,10 @@ const needsLookFile = `(match_state='needs_look' OR
 
 // NeedsLook returns the queue, newest first, capped by limit (owner API).
 func (s *Service) NeedsLook(ctx context.Context, libraryID core.LibraryID, limit int) ([]NeedsLookItem, error) {
+	return s.needsLook(ctx, libraryID, 0, limit)
+}
+
+func (s *Service) needsLook(ctx context.Context, libraryID core.LibraryID, rootID int64, limit int) ([]NeedsLookItem, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -596,6 +600,10 @@ func (s *Service) NeedsLook(ctx context.Context, libraryID core.LibraryID, limit
 	if libraryID != 0 {
 		q += ` AND r.library_id=?`
 		args = append(args, int64(libraryID))
+	}
+	if rootID > 0 {
+		q += ` AND f.root_id=?`
+		args = append(args, rootID)
 	}
 	q += ` ORDER BY f.updated_at DESC, f.id LIMIT ?`
 	args = append(args, limit)

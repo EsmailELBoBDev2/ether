@@ -3,6 +3,7 @@ package localmedia
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -225,7 +226,7 @@ func nextSeq(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
 	return next - 1, nil
 }
 
-const rootCols = `r.id, r.library_id, r.path,
+const rootCols = `r.id, r.library_id, r.path, r.link_mount,
 	r.device_id, COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
 	COALESCE(nr.offline_reason, r.offline_reason), COALESCE(nr.dir_times_unreliable, r.dir_times_unreliable),
 	COALESCE(nr.last_scan_started, r.last_scan_started), COALESCE(nr.last_scan_finished, r.last_scan_finished),
@@ -236,7 +237,7 @@ func scanRoot(row interface{ Scan(...any) error }) (Root, error) {
 	var network, online, dirUnrel int
 	var started, finished, created, updated int64
 	var libID int64
-	err := row.Scan(&r.ID, &libID, &r.Path, &r.DeviceID, &network, &online, &r.OfflineReason,
+	err := row.Scan(&r.ID, &libID, &r.Path, &r.LinkMount, &r.DeviceID, &network, &online, &r.OfflineReason,
 		&dirUnrel, &started, &finished, &r.FileCount, &r.NeedsLookCount, &r.UnreadableCount, &created, &updated, &r.generation)
 	if err != nil {
 		return Root{}, err
@@ -275,9 +276,18 @@ func timeNano(t time.Time) int64 {
 
 // --- Roots ---
 
-// CreateRoot adds a folder to a Local folders library. The path is stored
+// CreateRoot adds a folder source to a library. The path is stored
 // as entered.
 func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, rootPath string) (Root, error) {
+	return s.createRoot(ctx, libraryID, rootPath, nil)
+}
+
+func (s *Service) createRoot(ctx context.Context, libraryID core.LibraryID, rootPath string, validateLibrary func(context.Context, core.LibraryID) error) (Root, error) {
+	if validateLibrary != nil {
+		if err := validateLibrary(ctx, libraryID); err != nil {
+			return Root{}, err
+		}
+	}
 	if libraryID <= 0 {
 		return Root{}, fmt.Errorf("%w: a root needs a library and a folder", ErrInvalid)
 	}
@@ -285,24 +295,90 @@ func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, root
 	if err != nil {
 		return Root{}, err
 	}
-	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Root{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	id, err := nextSeq(ctx, tx, 1)
+	ids, _, err := s.AddFolderSources(ctx, tx, libraryID, []string{clean})
 	if err != nil {
-		return Root{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO local_roots(id, library_id, path, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?)`, id, int64(libraryID), clean, now, now); err != nil {
 		return Root{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Root{}, err
 	}
-	return s.GetRoot(ctx, id)
+	s.notifyMembershipChanged(libraryID)
+	return s.GetRoot(ctx, ids[0])
+}
+
+// AddFolderSources is also used by library creation, inside its transaction.
+func (s *Service) AddFolderSources(ctx context.Context, tx *sql.Tx, libraryID core.LibraryID, paths []string) ([]int64, []string, error) {
+	sources, err := lockLibrarySources(ctx, tx, libraryID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]int64, 0, len(paths))
+	if len(sources)+len(paths) > 32 {
+		return nil, nil, ErrInvalid
+	}
+	for _, folder := range paths {
+		clean, err := validateFolderPath(folder)
+		if err != nil {
+			return nil, nil, err
+		}
+		var existing int64
+		err = tx.QueryRowContext(ctx, "SELECT id FROM local_roots WHERE library_id=? AND path=?", libraryID, clean).Scan(&existing)
+		if err == nil {
+			ids = append(ids, existing)
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, err
+		}
+		id, err := nextSeq(ctx, tx, 1)
+		if err != nil {
+			return nil, nil, err
+		}
+		now := s.now().Unix()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_roots(id, library_id, path, created_at, updated_at)
+  VALUES(?, ?, ?, ?, ?)`, id, libraryID, clean, now, now); err != nil {
+			return nil, nil, err
+		}
+		ids = append(ids, id)
+		sources = append(sources, core.FolderSource(id))
+	}
+	return ids, sources, writeLibrarySources(ctx, tx, libraryID, sources)
+}
+
+func lockLibrarySources(ctx context.Context, tx *sql.Tx, id core.LibraryID) ([]string, error) {
+	if _, err := tx.ExecContext(ctx, "UPDATE libraries SET sources=sources WHERE id=?", id); err != nil {
+		return nil, err
+	}
+	var raw string
+	err := tx.QueryRowContext(ctx, "SELECT sources FROM libraries WHERE id=?", id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sources []string
+	if err := json.Unmarshal([]byte(raw), &sources); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sources, core.IsLocalCatalogueSource), nil
+}
+
+func writeLibrarySources(ctx context.Context, tx *sql.Tx, id core.LibraryID, sources []string) error {
+	if sources == nil {
+		sources = []string{}
+	}
+	data, err := json.Marshal(sources)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE libraries SET sources=? WHERE id=?", string(data), id)
+	return err
 }
 
 // PlaybackDevice reads the current root binding through the file and root primary keys.
@@ -394,6 +470,33 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	return nil
 }
 
+// SetLinkMount updates one source's link permission and invalidates its scan fingerprints.
+func (s *Service) SetLinkMount(ctx context.Context, id int64, path string) error {
+	if path != "" {
+		var err error
+		path, err = validateFolderPath(path)
+		if err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET link_mount=?, updated_at=? WHERE id=?`, path, s.now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE local_dirs SET mtime=0 WHERE root_id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // prepareRootBinding runs only as part of a scan. It makes old rows and
 // fingerprints ineligible before the scanner can bring the new folder online.
 func (s *Service) prepareRootBinding(ctx context.Context, root Root) error {
@@ -441,6 +544,14 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	sources, err := lockLibrarySources(ctx, tx, root.LibraryID)
+	if err != nil {
+		return err
+	}
+	sources = slices.DeleteFunc(sources, func(source string) bool { return source == core.FolderSource(id) })
+	if err := writeLibrarySources(ctx, tx, root.LibraryID, sources); err != nil {
+		return err
+	}
 	stmts := []string{
 		`DELETE FROM local_candidates WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
 		`DELETE FROM local_sidecars WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,

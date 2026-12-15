@@ -412,7 +412,7 @@ func (a *App) librarySessionTitle(ctx context.Context, v *core.Viewer, key core.
 			continue
 		}
 		membershipKey := libraryProfileKey(title)
-		if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+		if lib.ArrBacked() || lib.FolderOnly() {
 			membershipKey = title.Key
 		}
 		ok, err := a.catalog.TitleInFilter(core.WithCatalogViewer(ctx, v), libraryTitleAccessFilter(lib, membershipKey), membershipKey)

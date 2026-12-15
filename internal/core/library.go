@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,21 @@ const ArrCatalogueSourcePrefix = "arr:"
 
 func IsArrCatalogueSource(id string) bool { return strings.HasPrefix(id, ArrCatalogueSourcePrefix) }
 
+// IPTVCatalogueSourcePrefix identifies catalogue membership from an Xtream
+// IPTV provider with VOD enabled ("iptv:<provider id>").
+const IPTVCatalogueSourcePrefix = "iptv:"
+
+func IPTVCatalogueSource(providerID string) string { return IPTVCatalogueSourcePrefix + providerID }
+
+func IsIPTVCatalogueSource(id string) bool {
+	return strings.HasPrefix(id, IPTVCatalogueSourcePrefix)
+}
+
+func IPTVCatalogueProviderID(id string) (string, bool) {
+	providerID, ok := strings.CutPrefix(id, IPTVCatalogueSourcePrefix)
+	return providerID, ok && providerID != ""
+}
+
 // LocalCatalogueSourcePrefix identifies catalogue membership from native
 // local files, one source per Local folders library: "local:<library id>".
 // internal/localmedia maintains these rows in libraries_catalogue_members,
@@ -39,6 +55,43 @@ func IsLocalCatalogueSource(id string) bool {
 // Local folders library.
 func LocalCatalogueSource(id LibraryID) string {
 	return LocalCatalogueSourcePrefix + strconv.FormatInt(int64(id), 10)
+}
+
+const FolderSourcePrefix = "folder:"
+const TypeHomeVideo MediaType = "home-video"
+
+func FolderSource(id int64) string { return FolderSourcePrefix + strconv.FormatInt(id, 10) }
+
+func IsFolderSource(id string) bool { return strings.HasPrefix(id, FolderSourcePrefix) }
+
+func (l Library) HasFolderSources() bool {
+	return slices.ContainsFunc(l.Sources, IsFolderSource)
+}
+
+// FolderOnly enables the dedicated indexed catalogue read for owned titles.
+func (l Library) FolderOnly() bool {
+	return (l.HasFolderSources() || l.Source == LibraryCatalog && (l.MediaType == "" || l.MediaType == TypeHomeVideo)) && !slices.ContainsFunc(l.Sources, func(id string) bool {
+		return !IsFolderSource(id) && !IsLocalCatalogueSource(id)
+	})
+}
+
+// BrowseSources maps folder declarations to the existing indexed membership
+// union, maintained transactionally by the scanner for each library.
+func (l Library) BrowseSources() []string {
+	if !l.HasFolderSources() {
+		// An explicitly empty declaration still scopes reads to this library.
+		if l.Source == LibraryCatalog && l.Sources != nil && len(l.Sources) == 0 {
+			return []string{LocalCatalogueSource(l.ID)}
+		}
+		return l.Sources
+	}
+	sources := make([]string, 0, len(l.Sources)+1)
+	for _, id := range l.Sources {
+		if !IsFolderSource(id) && !IsLocalCatalogueSource(id) {
+			sources = append(sources, id)
+		}
+	}
+	return append(sources, LocalCatalogueSource(l.ID))
 }
 
 // ArrBacked reports whether the library takes its membership from a named
@@ -69,10 +122,7 @@ const (
 	LibraryPlugin     LibrarySource = "plugin"     // items owned by one plugin MediaKind instance
 	LibraryCatalog    LibrarySource = "catalogue"  // owner-selected catalogue sources
 	LibraryCollection LibrarySource = "collection" // exactly the titles of one owner collection
-	// LibraryLocalFolders is a native local-files library (0.4): its items
-	// are the catalogue titles matched from the owner's folders (roots in
-	// internal/localmedia), plus personal items. MediaType is empty: a
-	// local library mixes movies, shows and personal video.
+	// LibraryLocalFolders is the pre-folder-sources value retired by the migration.
 	LibraryLocalFolders LibrarySource = "local-folders"
 )
 

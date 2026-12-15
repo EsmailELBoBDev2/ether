@@ -134,11 +134,11 @@ func (a *App) withArrLibraryScope(ctx context.Context, viewer *core.User, viewID
 		return ctx
 	}
 	lib, err := a.libraries.Get(ctx, core.LibraryID(id))
-	if err != nil || lib.Hidden || (!lib.ArrBacked() && lib.Source != core.LibraryLocalFolders) {
+	if err != nil || lib.Hidden || (!lib.ArrBacked() && !lib.FolderOnly()) {
 		return ctx
 	}
 	sources := lib.Sources
-	if lib.Source == core.LibraryLocalFolders {
+	if lib.FolderOnly() {
 		sources = []string{core.LocalCatalogueSource(lib.ID)}
 	}
 	return core.WithLibraryVisibilityScope(ctx, core.Filter{Type: lib.MediaType, CatalogueSources: sources})

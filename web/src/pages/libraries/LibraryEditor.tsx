@@ -1,19 +1,8 @@
 import { isRuleComplete, isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import { sourceName, sourceLabel } from "./CatalogueSources";
-import { Button, Input, toast } from "@braedonsaunders/appkit-ui";
-import {
-  ArrowLeft,
-  Check,
-  ChevronRight,
-  Folder,
-  Layers,
-  Link2,
-  ListFilter,
-  LibraryBig,
-  Film,
-  Tv,
-} from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { Button, toast } from "@braedonsaunders/appkit-ui";
+import { ArrowLeft, Folder, Layers, Link2, ListFilter, LibraryBig, Film, Tv } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -30,14 +19,19 @@ import {
   type LibraryKind,
 } from "./api";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
-import { SourceIcon, sourceOwner } from "./CatalogueSources";
+import { SourceIcon } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
-import { LocalFoldersDrawer } from "./LocalFoldersDrawer";
+import {
+  BreakablePath,
+  FolderSourceBrowserBody,
+  FolderSourceBrowserFooter,
+  useFolderSourceBrowser,
+} from "./FolderSourceBrowser";
+import { localFoldersApi, type LocalPreviewCounts } from "./localFoldersApi";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
-import type { Source } from "../../lib/contract";
-import { textOf } from "../../lib/extend";
+import { LibrarySourcePicker, LibrarySourceRow, pickerDescription } from "./LibrarySourceRow";
 
 const LEGACY_LOCAL_FOLDER_PLUGINS = new Set([
   "community.local.folders",
@@ -45,88 +39,27 @@ const LEGACY_LOCAL_FOLDER_PLUGINS = new Set([
   "community.studio.localfiles",
 ]);
 
-function LibrarySourceRow({
-  icon,
-  title,
-  description,
-  singleLine,
-  ...control
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  singleLine?: boolean;
-} & (
-  | { to: string; onClick: () => void }
-  | { onClick: () => void; disabled?: boolean; current?: boolean }
-)) {
-  const titleId = useId();
-  const descriptionId = useId();
-  const disabled = "disabled" in control && control.disabled;
-  const current = "current" in control && control.current;
-  const props = {
-    className: `flex w-full items-center gap-3 rounded-xl border p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
-      disabled ? "opacity-50" : "cursor-pointer hover:bg-surface-hover"
-    } ${current ? "border-primary bg-surface-hover" : "border-border"}`,
-    "aria-labelledby": titleId,
-    "aria-describedby": descriptionId,
-    onClick: control.onClick,
-  };
-  const content = (
-    <>
-      <span className="grid size-5 shrink-0 place-items-center" aria-hidden>
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span id={titleId} className={`block font-medium ${singleLine ? "truncate" : ""}`}>
-          {title}
-        </span>
-        <span
-          id={descriptionId}
-          className={`block text-sm text-fg-muted ${singleLine ? "truncate" : ""}`}
-        >
-          {description}
-        </span>
-      </span>
-      {current ? (
-        <Check size={16} className="shrink-0 text-primary" aria-hidden />
-      ) : (
-        <ChevronRight size={16} className="shrink-0 text-fg-muted" aria-hidden />
-      )}
-    </>
-  );
-
-  return "to" in control ? (
-    <Link {...props} to={control.to}>
-      {content}
-    </Link>
-  ) : (
-    <button
-      {...props}
-      type="button"
-      disabled={disabled}
-      aria-current={current ? "true" : undefined}
-    >
-      {content}
-    </button>
-  );
-}
-
-function pickerDescription(source: CatalogueSource) {
-  switch (source.id) {
-    case "tmdb-movies":
-      return t("Every movie on TMDB");
-    case "tmdb-tv":
-      return t("Every show on TMDB");
-    case "manual":
-      return t("Titles you add yourself");
-    case "stevenlu":
-      return t("A public list of movies people are talking about");
+function inferFolderMediaType(
+  folderPaths: string[],
+  previews: Record<string, LocalPreviewCounts>,
+): string {
+  let movies = 0;
+  let shows = 0;
+  let personal = 0;
+  let hasAny = false;
+  for (const path of folderPaths) {
+    const counts = previews[path];
+    if (!counts) continue;
+    hasAny = true;
+    movies += counts.movies;
+    shows += counts.shows;
+    personal += counts.personal;
   }
-  if (source.group === "builtin" && source.enabled === false) return t("Manage in Integrations");
-  if (source.group === "collection") return t("Choose a collection");
-  if (source.group === "arr") return source.mediaTypes[0] === "show" ? t("TV shows") : t("Movies");
-  return textOf(source.descriptor?.hint) || sourceOwner(source);
+  if (!hasAny) return "";
+  if (movies === 0 && shows === 0 && personal > 0) return "home-video";
+  if (movies > 0 && shows === 0 && personal === 0) return "movie";
+  if (shows > 0 && movies === 0 && personal === 0) return "show";
+  return "";
 }
 
 /**
@@ -143,13 +76,16 @@ export function NewLibraryDrawer({
   onCreated: (lib: Library) => void;
   onPluginOpened: (libId?: number) => void;
 }) {
-  const [step, setStep] = useState<
-    "source" | "narrow" | "tmdb" | "all" | "collection" | "local-folders" | "anime"
-  >("source");
+  const [step, setStep] = useState<"source" | "narrow" | "tmdb" | "all" | "collection" | "anime">(
+    "source",
+  );
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
-  const [listSource, setListSource] = useState<CatalogueSource | null>(null);
-  const [selected, setSelected] = useState<CatalogueSource | null>(null);
+  const [picked, setPicked] = useState<CatalogueSource[]>([]);
+  const [folderPaths, setFolderPaths] = useState<string[]>([]);
+  const [folderPreviews, setFolderPreviews] = useState<Record<string, LocalPreviewCounts>>({});
+  const [browsing, setBrowsing] = useState(false);
+  const selected = picked[0];
   const [pluginChoice, setPluginChoice] = useState<{ library: Library; sources: string[] } | null>(
     null,
   );
@@ -160,6 +96,24 @@ export function NewLibraryDrawer({
   );
   useStreamEvent("plugins.changed", () => {
     void registry.reload();
+  });
+  useStreamEvent("livetv.changed", () => {
+    void registry.reload();
+  });
+  const folderBrowser = useFolderSourceBrowser({
+    active: browsing,
+    onClose: () => setBrowsing(false),
+    onSave: async (path, preview) => {
+      setFolderPaths((current) => (current.includes(path) ? current : [...current, path]));
+      if (preview) {
+        setFolderPreviews((current) => ({ ...current, [path]: preview }));
+      } else {
+        void localFoldersApi
+          .preview(path)
+          .then((counts) => setFolderPreviews((current) => ({ ...current, [path]: counts })))
+          .catch(() => {});
+      }
+    },
   });
   const query = search.trim().toLocaleLowerCase();
   const sources = (registry.data?.sources ?? []).filter(
@@ -202,40 +156,57 @@ export function NewLibraryDrawer({
       </Drawer>
     );
   }
-  if (step === "local-folders")
-    return (
-      <LocalFoldersDrawer
-        onBack={() => setStep("source")}
-        onClose={onClose}
-        onCreated={onCreated}
-      />
+  if (step === "tmdb" || step === "all") {
+    const choices = picked.filter((source) => source.descriptor);
+    const baseKinds = registeredKinds ?? [
+      { key: "movie", label: "Movies" },
+      { key: "show", label: "TV shows" },
+    ];
+    const kinds = baseKinds.filter((kind) =>
+      picked.every((source) => source.mediaTypes.includes(kind.key)),
     );
-  if (listSource)
+    const canMix =
+      !choices.length &&
+      picked.every(
+        (source) =>
+          source.group !== "arr" &&
+          source.mediaTypes.some((kind) => kind === "movie" || kind === "show"),
+      );
+    if (!picked.length) {
+      if (kinds.every((kind) => kind.key !== "")) {
+        kinds.unshift({ key: "", label: "Movies & TV shows" });
+      }
+      if (kinds.every((kind) => kind.key !== "home-video")) {
+        kinds.push({ key: "home-video", label: "Home videos" });
+      }
+    } else if (canMix) {
+      const hasMovie = picked.some((source) => source.mediaTypes.includes("movie"));
+      const hasShow = picked.some((source) => source.mediaTypes.includes("show"));
+      if (hasMovie && hasShow && kinds.every((kind) => kind.key !== "")) {
+        kinds.push({ key: "", label: "Movies & TV shows" });
+      }
+    }
+    const defaultMediaType = !picked.length
+      ? inferFolderMediaType(folderPaths, folderPreviews)
+      : kinds[0]?.key;
     return (
       <LibraryEditor
-        listSource={listSource}
-        kinds={registeredKinds}
-        allTitles
-        mediaType={listSource.mediaTypes[0] ?? registeredKinds?.[0]?.key}
-        onBack={() => setListSource(null)}
-        onClose={onClose}
-        onCreated={onCreated}
-      />
-    );
-  if (selected && (step === "tmdb" || step === "all"))
-    return (
-      <LibraryEditor
-        sources={[selected.id]}
-        sourceNames={[sourceLabel(selected)]}
-        kinds={registeredKinds}
+        sources={picked.filter((source) => !source.descriptor).map((source) => source.id)}
+        sourceNames={[...picked.map(sourceLabel), ...folderPaths]}
+        folderPaths={folderPaths}
+        listSources={choices}
+        kinds={kinds}
         allTitles={step === "all"}
-        initialName={selected.group === "arr" ? sourceName(selected) : undefined}
-        mediaType={selected.mediaTypes[0] ?? registeredKinds?.[0]?.key}
-        onBack={() => setStep(selected.group === "arr" ? "source" : "narrow")}
+        initialName={
+          selected?.group === "arr" || selected?.group === "iptv" ? sourceName(selected) : undefined
+        }
+        mediaType={defaultMediaType}
+        onBack={() => setStep("narrow")}
         onClose={onClose}
         onCreated={onCreated}
       />
     );
+  }
   if (step === "anime")
     return (
       <LibraryEditor
@@ -286,13 +257,12 @@ export function NewLibraryDrawer({
       setStep("collection");
       return;
     }
-    if (source.descriptor) {
-      setListSource(source);
-      return;
-    }
-    if (source.group !== "plugin" || !source.pluginId) {
-      setSelected(source);
-      setStep(source.group === "arr" ? "all" : "narrow");
+    if (source.group !== "plugin" || !source.pluginId || source.descriptor) {
+      setPicked((current) =>
+        current.some((item) => item.id === source.id)
+          ? current.filter((item) => item.id !== source.id)
+          : [...current, source],
+      );
       return;
     }
     setBusy(true);
@@ -318,8 +288,8 @@ export function NewLibraryDrawer({
   };
   const card =
     "flex w-full items-center gap-3 rounded-xl border border-border p-4 text-left hover:bg-surface-hover";
-  const localFoldersTitle = t("Local folders");
-  const localFoldersDesc = t("Movies, TV shows, and home videos from folders on your drives");
+  const localFoldersTitle = t("Folder on this server");
+  const localFoldersDesc = "";
   const showLocalFolders = `${localFoldersTitle} ${localFoldersDesc}`
     .toLocaleLowerCase()
     .includes(query);
@@ -331,27 +301,46 @@ export function NewLibraryDrawer({
       title={t("New library")}
       size="lg"
       footer={
-        <div className="flex items-center justify-between gap-3">
-          {step === "narrow" ? (
-            <Button variant="ghost" onClick={() => setStep("source")}>
-              <ArrowLeft size={14} />
-              {t("Back")}
-            </Button>
-          ) : (
-            <span />
-          )}
-          <div className="flex gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              {t("Cancel")}
-            </Button>
+        browsing ? (
+          <FolderSourceBrowserFooter
+            browser={folderBrowser}
+            submitLabel={t("Add folder")}
+            onBack={() => setBrowsing(false)}
+            onCancel={onClose}
+          />
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            {step === "narrow" ? (
+              <Button variant="ghost" onClick={() => setStep("source")}>
+                <ArrowLeft size={14} />
+                {t("Back")}
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <Button variant="ghost" onClick={onClose}>
+                {t("Cancel")}
+              </Button>
+              {step === "source" ? (
+                <Button
+                  disabled={picked.length + folderPaths.length === 0}
+                  onClick={() => setStep("narrow")}
+                >
+                  {t("Continue")}
+                </Button>
+              ) : null}
+            </div>
           </div>
-        </div>
+        )
       }
     >
-      {step === "narrow" && selected ? (
+      {browsing ? (
+        <FolderSourceBrowserBody browser={folderBrowser} />
+      ) : step === "narrow" ? (
         <div className="space-y-3">
           <p className="font-medium">{t("What goes in it")}</p>
-          <p className="text-sm text-fg-muted">{sourceLabel(selected)}</p>
+
           {[
             {
               key: "all" as const,
@@ -381,14 +370,11 @@ export function NewLibraryDrawer({
           ))}
         </div>
       ) : (
-        <div className="space-y-4">
-          <p className="font-medium">{t("Where do titles come from?")}</p>
-          <Input
-            aria-label={t("Search sources")}
-            placeholder={t("Search sources")}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+        <LibrarySourcePicker
+          heading={t("Where do titles come from?")}
+          search={search}
+          onSearch={setSearch}
+        >
           {registry.loading && !registry.data ? <LoadingRows rows={2} /> : null}
           {registry.error ? (
             <ErrorPanel error={registry.error} onRetry={() => void registry.reload()} />
@@ -397,6 +383,7 @@ export function NewLibraryDrawer({
             { label: t("Included with Ether"), groups: ["builtin", "collection"] },
             { label: t("Lists and discovery"), groups: ["list"] },
             { label: t("Integrations"), groups: ["arr"] },
+            { label: t("IPTV"), groups: ["iptv"] },
             { label: t("Plugins"), groups: ["plugin", "stremio"] },
           ].map(({ label, groups }) => {
             if (!registry.data) return null;
@@ -435,7 +422,6 @@ export function NewLibraryDrawer({
                     icon={<Tv size={18} />}
                     title={t("Anime")}
                     description={t("Start with rules for anime movies or TV shows")}
-                    singleLine
                     disabled={busy}
                     onClick={() => setStep("anime")}
                   />
@@ -445,17 +431,29 @@ export function NewLibraryDrawer({
                     icon={<Folder size={18} />}
                     title={localFoldersTitle}
                     description={localFoldersDesc}
-                    singleLine
                     disabled={busy}
-                    onClick={() => setStep("local-folders")}
+                    onClick={() => setBrowsing(true)}
                   />
                 ) : null}
+                {groups.includes("builtin")
+                  ? folderPaths.map((path) => (
+                      <LibrarySourceRow
+                        key={path}
+                        icon={<Folder size={18} />}
+                        title={<BreakablePath path={path} />}
+                        description=""
+                        current
+                        onClick={() =>
+                          setFolderPaths((current) => current.filter((item) => item !== path))
+                        }
+                      />
+                    ))
+                  : null}
                 {rows.map((source) => {
                   const row = {
                     icon: <SourceIcon source={source} />,
                     title: sourceName(source),
                     description: pickerDescription(source),
-                    singleLine: true,
                   };
                   return source.group === "builtin" && source.enabled === false ? (
                     <LibrarySourceRow
@@ -468,7 +466,27 @@ export function NewLibraryDrawer({
                     <LibrarySourceRow
                       key={source.id}
                       {...row}
-                      disabled={busy}
+                      disabled={
+                        busy ||
+                        (source.group !== "collection" &&
+                          (source.group !== "plugin" || !!source.descriptor) &&
+                          !picked.some((item) => item.id === source.id) &&
+                          !source.mediaTypes.some((kind) =>
+                            picked.every((item) => item.mediaTypes.includes(kind)),
+                          ) &&
+                          !(
+                            source.group !== "arr" &&
+                            !source.descriptor &&
+                            source.mediaTypes.some((kind) => kind === "movie" || kind === "show") &&
+                            picked.every(
+                              (item) =>
+                                item.group !== "arr" &&
+                                !item.descriptor &&
+                                item.mediaTypes.some((kind) => kind === "movie" || kind === "show"),
+                            )
+                          ))
+                      }
+                      current={picked.some((item) => item.id === source.id)}
                       onClick={() => void pick(source)}
                     />
                   );
@@ -479,7 +497,6 @@ export function NewLibraryDrawer({
                     icon={icon}
                     title={title}
                     description={connectHint}
-                    singleLine
                     to="/services/overview"
                     onClick={onClose}
                   />
@@ -491,11 +508,10 @@ export function NewLibraryDrawer({
             icon={<Link2 size={18} />}
             title={t("Stremio add-on")}
             description={t("Connect in Integrations")}
-            singleLine
             to="/services/overview"
             onClick={onClose}
           />
-        </div>
+        </LibrarySourcePicker>
       )}
     </Drawer>
   );
@@ -504,7 +520,8 @@ export function NewLibraryDrawer({
 /** Create a source library with the same visible rules editor used on its Rules tab. */
 export function LibraryEditor({
   allTitles,
-  listSource,
+  listSources = [],
+  folderPaths,
   kinds,
   initialName,
   initialRules,
@@ -521,7 +538,8 @@ export function LibraryEditor({
   initialName?: string;
   initialRules?: VisibilityRule[];
   initialFallback?: string;
-  listSource?: CatalogueSource;
+  listSources?: CatalogueSource[];
+  folderPaths?: string[];
   kinds?: LibraryKind[];
   sources?: string[];
   mediaType?: string;
@@ -537,16 +555,29 @@ export function LibraryEditor({
     [],
   );
   const availableKinds = kinds ?? loadedKinds.data ?? [];
-  const initialType = mediaType || availableKinds[0]?.key || "movie";
+  const initialType = mediaType ?? availableKinds[0]?.key ?? "movie";
   const [rules, setRules] = useState<VisibilityRule[]>(initialRules ?? []);
   const [fallback, setFallback] = useState(initialFallback ?? "show");
   const [name, setName] = useState(initialName ?? "");
   const [type, setType] = useState<string>(initialType);
-  const [list, setList] = useState<Source | null>(() =>
-    listSource?.descriptor
-      ? newSourceFromDescriptor(listSource.descriptor, type === "show" ? "show" : "movie")
-      : null,
-  );
+  const [typeTouched, setTypeTouched] = useState(false);
+  useEffect(() => {
+    if (!typeTouched && mediaType !== undefined && mediaType !== type) {
+      setType(mediaType);
+    }
+  }, [mediaType, type, typeTouched]);
+  const makeLists = (kind: string) =>
+    listSources.map((choice) =>
+      newSourceFromDescriptor(choice.descriptor!, kind === "show" ? "show" : "movie"),
+    );
+  const [lists, setLists] = useState(() => makeLists(type));
+  const updateType = (next: string) => {
+    setTypeTouched(true);
+    setType(next);
+    setMetadataSource("");
+    setLists(makeLists(next));
+    setRules(rules.map((rule) => ({ ...rule, mediaType: next || "mixed" })));
+  };
   const kindOptions = availableKinds.map((kind) => ({
     value: kind.key,
     label: libraryKindLabel(kind),
@@ -559,11 +590,14 @@ export function LibraryEditor({
       const lib = await librariesApi.create(
         name.trim(),
         type,
-        rules,
-        fallback,
+        type === "home-video" ? [] : rules,
+        type === "home-video" ? "show" : fallback,
         undefined,
-        list ? [libraryListSourceID(type, list)] : sources,
-        metadataSource || undefined,
+        lists.length
+          ? [...(sources ?? []), ...lists.map((list) => libraryListSourceID(type, list))]
+          : sources,
+        type === "home-video" ? undefined : metadataSource || undefined,
+        folderPaths,
       );
       toast.success(t("Library created"));
       onCreated(lib);
@@ -597,7 +631,7 @@ export function LibraryEditor({
               disabled={
                 saving ||
                 !name.trim() ||
-                (list != null && !isSourceComplete(list)) ||
+                lists.some((list) => !isSourceComplete(list)) ||
                 !rules.every((r) => r.rules.every(isRuleComplete))
               }
               onClick={() => void save()}
@@ -609,19 +643,23 @@ export function LibraryEditor({
       }
     >
       <div className="flex flex-col gap-4">
-        {listSource && list ? (
-          <LibraryListSourceFields
-            choice={listSource}
-            kinds={availableKinds}
-            source={list}
-            onChange={setList}
-            type={type}
-            onType={(next) => {
-              setType(next);
-              setMetadataSource("");
-            }}
+        {kindOptions.length > 1 ? (
+          <Segmented
+            ariaLabel={t("What goes in it")}
+            value={type}
+            onChange={updateType}
+            options={kindOptions}
           />
         ) : null}
+        {listSources.map((choice, index) => (
+          <LibraryListSourceFields
+            key={choice.id}
+            choice={choice}
+            source={lists[index]!}
+            onChange={(next) => setLists(lists.map((item, i) => (i === index ? next : item)))}
+            type={type}
+          />
+        ))}
         <label className="library-field">
           <span>{t("Library name")}</span>
           <input
@@ -631,50 +669,31 @@ export function LibraryEditor({
             aria-label={t("Library name")}
           />
         </label>
-        <label className="library-field">
-          <span>{t("Details from")}</span>
-          <LibraryMetadataSource
-            mediaType={type}
-            value={metadataSource}
-            onChange={setMetadataSource}
-            disabled={saving}
-          />
-        </label>
+        {type !== "home-video" ? (
+          <label className="library-field">
+            <span>{t("Details from")}</span>
+            <LibraryMetadataSource
+              mediaType={type}
+              value={metadataSource}
+              onChange={setMetadataSource}
+              disabled={saving}
+            />
+          </label>
+        ) : null}
         {allTitles && sourceNames?.length ? (
           <p className="text-sm text-fg-muted">
             {t("Titles from: {sources}", { sources: sourceNames.join(", ") })}
           </p>
         ) : null}
-        {!allTitles ? (
+        {!allTitles && type !== "home-video" ? (
           <>
-            {sourceNames?.length ? (
-              <p className="text-sm text-fg-muted">
-                {t("Titles from: {sources}", { sources: sourceNames.join(", ") })}
-              </p>
-            ) : (
-              <>
-                {" "}
-                <div className="library-field">
-                  <span>{t("What goes in it")}</span>
-                  <Segmented
-                    ariaLabel={t("What goes in it")}
-                    value={type}
-                    onChange={
-                      sources?.length
-                        ? () => {}
-                        : (next) => {
-                            setType(next);
-                            setMetadataSource("");
-                            setRules(rules.map((rule) => ({ ...rule, mediaType: next })));
-                          }
-                    }
-                    options={kindOptions}
-                  />
-                </div>
-              </>
-            )}
             <RulesPanel
-              sources={sources ?? [type === "show" ? "tmdb-tv" : "tmdb-movies"]}
+              sources={
+                sources ??
+                (type === ""
+                  ? ["tmdb-movies", "tmdb-tv"]
+                  : [type === "show" ? "tmdb-tv" : "tmdb-movies"])
+              }
               rules={rules}
               fallback={fallback}
               onRules={(next, nextFallback) => {
@@ -683,7 +702,7 @@ export function LibraryEditor({
               }}
               onFallback={setFallback}
               region=""
-              mediaType={type as "movie" | "show"}
+              mediaType={type === "movie" || type === "show" ? type : undefined}
             />
           </>
         ) : null}
@@ -757,7 +776,7 @@ export function CollectionLibraryEditor({
         effectiveType,
         undefined,
         sourceIds,
-        metadataSource || undefined,
+        effectiveType === "home-video" ? undefined : metadataSource || undefined,
       );
       toast.success(t("Library created"));
       onCreated(lib);
@@ -839,7 +858,7 @@ export function CollectionLibraryEditor({
             aria-label={t("Library name")}
           />
         </label>
-        {effectiveType && !effectiveType.startsWith("plugin:") ? (
+        {effectiveType && effectiveType !== "home-video" && !effectiveType.startsWith("plugin:") ? (
           <label className="library-field">
             <span>{t("Details from")}</span>
             <LibraryMetadataSource

@@ -147,10 +147,10 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 				}
 			}
 			for _, sec := range secs {
-				if !movieOK && sec.Type == frontend.TypeMovie {
+				if !movieOK && (sec.Type == frontend.TypeMovie || sec.Mixed) {
 					movie, movieOK = sec, true
 				}
-				if !showOK && sec.Type == frontend.TypeShow {
+				if !showOK && (sec.Type == frontend.TypeShow || sec.Mixed) {
 					show, showOK = sec, true
 				}
 			}

@@ -233,14 +233,17 @@ describe("Libraries workspace", () => {
       });
     });
 
-    const selectLoaded = await screen.findByRole(
-      "button",
-      { name: "Select loaded titles" },
+    const checkboxes = await screen.findAllByRole(
+      "checkbox",
+      { name: /^Select / },
       { timeout: 15000 },
     );
-    await settleUi(() => expect(selectLoaded).not.toBeDisabled());
-    const checkboxes = screen.getAllByRole("checkbox", { name: /^Select / });
     expect(checkboxes.length).toBeGreaterThan(1);
+    const moreOptions = screen.getByRole("button", { name: "More options" });
+    fireEvent.click(moreOptions);
+    expect(screen.getByLabelText("Secondary sort")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Select loaded titles" })).toBeInTheDocument();
+    fireEvent.click(moreOptions);
     fireEvent.click(checkboxes[0]!);
     fireEvent.click(checkboxes[1]!);
 
@@ -302,6 +305,7 @@ describe("Libraries workspace", () => {
     ).toBeInTheDocument();
     expect(within(screen.getByRole("dialog")).queryByRole("checkbox")).not.toBeInTheDocument();
     fireEvent.click(movies);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.click(screen.getByRole("button", { name: /Add rules/ }));
     fireEvent.change(await screen.findByLabelText("Library name"), {
       target: { value: "Weekend films" },
@@ -373,6 +377,8 @@ describe("Libraries workspace", () => {
       within(drawer).getByRole("button", { name: "Radarr — Home server" }),
     ).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("button", { name: "Trakt list" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: /Everything from this source/ }));
     const url = "https://trakt.tv/users/demo/lists/weekend";
     fireEvent.change(await screen.findByRole("textbox", { name: "Trakt list URL" }), {
       target: { value: url },
@@ -867,5 +873,50 @@ describe("Libraries workspace", () => {
     expect(
       await screen.findAllByText("AniDB · Aired order, from the Anime Shows library"),
     ).not.toHaveLength(0);
+  });
+
+  it("offers an Xtream VOD IPTV provider in New library and shows inline matched/unmatched counts in Sources", async () => {
+    const { fake } = renderApp("/libraries");
+    fireEvent.click(await screen.findByRole("button", { name: "New library" }, { timeout: 15000 }));
+    const iptvRow = await screen.findByRole("button", { name: "Demo Xtream panel" });
+    fireEvent.click(iptvRow);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: /Everything from this source/ }));
+    const types = await screen.findByRole("radiogroup", { name: "What goes in it" });
+    expect(within(types).getByRole("radio", { name: "Movies" })).toBeInTheDocument();
+    expect(within(types).getByRole("radio", { name: "TV shows" })).toBeInTheDocument();
+    const nameInput = screen.getByRole("textbox", { name: "Library name" }) as HTMLInputElement;
+    expect(nameInput.value).toBe("Demo Xtream panel");
+    fireEvent.change(nameInput, { target: { value: "IPTV Movies" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create library" }));
+    await settleUi(() => {
+      const post = calls(fake, "POST", "/libraries").at(-1);
+      expect(post?.body).toMatchObject({
+        name: "IPTV Movies",
+        mediaType: "movie",
+        sources: ["iptv:demo-xtream"],
+      });
+    });
+    expect(
+      await screen.findByRole("heading", { name: "IPTV Movies", level: 1 }, { timeout: 15000 }),
+    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    const sourcesList = await screen.findByRole(
+      "list",
+      { name: "Library sources" },
+      { timeout: 15000 },
+    );
+    expect(within(sourcesList).getByText("Demo Xtream panel")).toBeInTheDocument();
+    expect(
+      within(sourcesList).getByText(/102,383 titles · 48 unmatched entries/),
+    ).toBeInTheDocument();
+    fireEvent.click(within(sourcesList).getByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Manage in IPTV" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sync now" }));
+    await settleUi(() => {
+      expect(
+        calls(fake, "POST", "/libraries/catalogue-sources/iptv%3Ademo-xtream/sync"),
+      ).toHaveLength(1);
+    });
   });
 });

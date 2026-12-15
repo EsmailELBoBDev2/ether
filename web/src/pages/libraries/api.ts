@@ -313,13 +313,20 @@ export interface ContentIntegration {
   locks?: Record<string, string>;
 }
 
+export interface CatalogueKindCounts {
+  titles?: number;
+  matched: number;
+  unmatched: number;
+  listed: number;
+}
+
 export interface CatalogueSource {
   logo?: string;
   lastError?: string;
   id: string;
   name: string;
   owner: string;
-  group: "builtin" | "plugin" | "stremio" | "arr" | "list" | "collection";
+  group: "builtin" | "plugin" | "stremio" | "arr" | "iptv" | "list" | "collection" | "folder";
   descriptor?: SourceDescriptor;
   parameters?: Source;
   integrationId?: string;
@@ -331,6 +338,10 @@ export interface CatalogueSource {
   listed?: number;
   /** Most items one sync reads (the plugin's "Titles per list"). */
   limit?: number;
+  /** Entries from this source that could not be matched to a TMDB title. */
+  unmatched?: number;
+  /** Per-media-type matched, unmatched, and total entry counts (e.g. IPTV VOD). */
+  kindCounts?: Record<string, CatalogueKindCounts>;
   pluginId?: string;
   kindKey?: string;
   kindLabel?: string;
@@ -514,10 +525,14 @@ export interface LibraryKind {
 
 export function libraryKindLabel(kind: LibraryKind): string {
   switch (kind.label) {
+    case "Movies & TV shows":
+      return t("Movies & TV shows");
     case "Movies":
       return t("Movies");
     case "TV shows":
       return t("TV shows");
+    case "Home videos":
+      return t("Home videos");
     default:
       return kind.label;
   }
@@ -608,6 +623,7 @@ export const librariesApi = {
     present?: Presentations,
     sources?: string[],
     metadataSource?: string,
+    folderPaths?: string[],
   ) =>
     apiFetch<Library>("/libraries", {
       method: "POST",
@@ -618,6 +634,7 @@ export const librariesApi = {
         visibilityDefault,
         sources,
         metadataSource,
+        folderPaths,
         ...(present ? { present } : {}),
       }),
     }),

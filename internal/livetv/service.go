@@ -2884,6 +2884,9 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		s.forgetSourceAuth(current.ID)
 		s.wakeSourceRefresh()
 		s.notifySourcesChanged()
+		if err == nil && current.Auth != nil && current.Auth.Type == "xtream" && s.o.VODSourceChanged != nil {
+			s.o.VODSourceChanged(current.ID, !current.Disabled && current.VOD)
+		}
 		// The source's channels leave or rejoin every lineup and guide.
 		s.bumpLineup()
 		current.Playlist, current.Guide = "", ""
@@ -2982,7 +2985,8 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	if err := s.writeLoginStreams(ctx, tx, src); err != nil {
 		return src, err
 	}
-	if err := s.invalidateVODConnection(ctx, tx, src); err != nil {
+	vodTurnedOn, vodStateChanged, err := s.invalidateVODConnection(ctx, tx, src)
+	if err != nil {
 		return src, err
 	}
 	// lockSourceEdits above makes a concurrent save of the same source on
@@ -3240,6 +3244,9 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		// VODChanged itself, only when the catalogue really changed.
 		_, _ = s.o.DB.ExecContext(ctx, `UPDATE xtream_vod_refresh SET next=0 WHERE provider=?`, src.ID)
 		s.wakeVODLoop()
+	}
+	if err == nil && vodStateChanged && s.o.VODSourceChanged != nil {
+		s.o.VODSourceChanged(src.ID, vodTurnedOn)
 	}
 	src = storedSource(src)
 	src.HasPlaylist = src.Playlist != "" || src.PlaylistURL != ""
@@ -3559,6 +3566,9 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 		s.wakeVODLoop()
 		if s.o.VODChanged != nil {
 			s.o.VODChanged()
+		}
+		if s.o.VODSourceChanged != nil {
+			s.o.VODSourceChanged(id, false)
 		}
 		if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
 			return err

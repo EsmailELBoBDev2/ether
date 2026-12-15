@@ -558,7 +558,7 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 			}
 			var readErr error
 			for _, lib := range libs {
-				if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+				if lib.ArrBacked() || lib.FolderOnly() {
 					member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key)
 					if err != nil && !errors.Is(err, core.ErrNotFound) {
 						readErr = err
@@ -624,7 +624,7 @@ func (s *Service) LibraryCount(ctx context.Context, viewer *core.Viewer, viewID 
 		switch lib.Source {
 		case core.LibraryPlugin:
 			return s.d.PluginLibraries.Count(ctx, lib)
-		case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection, core.LibraryLocalFolders:
+		case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection:
 			page, err := s.LibraryItems(ctx, v, core.Device{}, viewID, frontend.ItemQuery{Limit: 1})
 			if err != nil {
 				return 0, err
@@ -778,7 +778,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, core.ErrNotFound
 		}
 		q.Filter = s.libraryBrowseFilter(ctx, v, lib, q.Filter)
-		if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+		if lib.ArrBacked() || lib.FolderOnly() {
 			ctx = core.WithLibraryVisibilityScope(ctx, q.Filter)
 		}
 		library = &Library{ID: int(lib.ID), Name: lib.Name, Type: mt, Virtual: true}
@@ -1031,19 +1031,40 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 		for _, parent := range visibleParents {
 			var children []core.Title
-			if expand && parent.Type == core.TypeShow && wantShowEpisodes {
-				var e error
-				children, e = s.d.Grandchildren(ctx, v, parent.Key)
-				if e != nil {
-					return core.Page{}, e
+			if expand && parent.Type == core.TypeShow && (wantShowEpisodes || wantShowChildren) {
+				arrSources := s.arrChildSources(ctx, v, parent, q.Filter.CatalogueSources)
+				if wantShowEpisodes {
+					var eps []core.Title
+					var e error
+					if len(arrSources) > 0 {
+						eps, e = s.d.ArrChildren(ctx, *parent, true, arrSources)
+						if e == nil && s.d.StepAside != nil && len(eps) > 0 {
+							eps = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), eps)
+						}
+					} else {
+						eps, e = s.d.Grandchildren(ctx, v, parent.Key)
+					}
+					if e != nil {
+						return core.Page{}, e
+					}
+					children = append(children, eps...)
 				}
-			}
-			if expand && parent.Type == core.TypeShow && wantShowChildren {
-				seasons, e := s.d.Children(ctx, v, parent.Key)
-				if e != nil {
-					return core.Page{}, e
+				if wantShowChildren {
+					var seasons []core.Title
+					var e error
+					if len(arrSources) > 0 {
+						seasons, e = s.d.ArrChildren(ctx, *parent, false, arrSources)
+						if e == nil && s.d.StepAside != nil && len(seasons) > 0 {
+							seasons = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), seasons)
+						}
+					} else {
+						seasons, e = s.d.Children(ctx, v, parent.Key)
+					}
+					if e != nil {
+						return core.Page{}, e
+					}
+					children = append(children, seasons...)
 				}
-				children = append(children, seasons...)
 			}
 			// Copy only accepted values into the bounded batch; do not duplicate
 			// or retain the catalogue's full per-show children slice.
@@ -1233,7 +1254,7 @@ func (s *Service) withArrLibraryScope(ctx context.Context, viewer *core.User, vi
 		return ctx
 	}
 	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id))
-	if err != nil || lib.Hidden || (!lib.ArrBacked() && lib.Source != core.LibraryLocalFolders) {
+	if err != nil || lib.Hidden || (!lib.ArrBacked() && !lib.FolderOnly()) {
 		return ctx
 	}
 	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, core.Filter{}))
@@ -3744,7 +3765,7 @@ func (s *Service) FacetsAtLevel(ctx context.Context, viewer *core.Viewer, device
 		switch lib.Source {
 		case core.LibraryPlugin:
 			return s.pluginLibraryFacetsAtLevel(ctx, viewer, lib, level, name)
-		case core.LibraryCatalog, core.LibraryCollection, core.LibraryLocalFolders:
+		case core.LibraryCatalog, core.LibraryCollection:
 			if out, ok, err := s.filterLibraryFacets(ctx, viewer, lib, name); err != nil || ok {
 				return out, err
 			}

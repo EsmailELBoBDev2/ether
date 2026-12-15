@@ -74,7 +74,7 @@ func (a *App) buildLiveTV() error {
 		if a.resolver != nil {
 			a.resolver.VODCatalogChanged(context.Background())
 		}
-	}, BreakInput: a.channelBreakInput, BreakAnalyzer: &markers.BreakAnalyzer{DB: a.db, FFmpeg: ffmpeg, OnEvidence: a.opts.BreakEvidenceObserver, Hardware: func() core.HWAccel {
+	}, VODSourceChanged: a.onIPTVVODSourceChanged, BreakInput: a.channelBreakInput, BreakAnalyzer: &markers.BreakAnalyzer{DB: a.db, FFmpeg: ffmpeg, OnEvidence: a.opts.BreakEvidenceObserver, Hardware: func() core.HWAccel {
 		if a.transcoder == nil {
 			return core.HWAccel{}
 		}

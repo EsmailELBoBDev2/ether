@@ -19,6 +19,7 @@ type EpisodeBatch struct {
 	EpisodeOrder interface {
 		Grouped(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	}
+	OwnedActive func(context.Context, *core.User) bool
 }
 
 // Load uses lightweight records only when the caller's policy authorizes them.
@@ -26,6 +27,9 @@ type EpisodeBatch struct {
 func (b EpisodeBatch) Load(ctx context.Context, viewer *core.User, ts []core.Title, selectionOnly bool) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus) {
 	store, ok := b.Catalog.(storedEpisodeBatchReader)
 	if !ok || b.State == nil || viewer == nil {
+		return nil, nil
+	}
+	if b.OwnedActive != nil && b.OwnedActive(ctx, viewer) {
 		return nil, nil
 	}
 	withSeasons := map[core.RatingKey]bool{}

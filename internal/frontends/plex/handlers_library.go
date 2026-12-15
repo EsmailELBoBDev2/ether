@@ -1913,6 +1913,18 @@ func localLibraryScope(ctx context.Context) (frontend.Filter, bool) {
 	return scope, ok && len(scope.CatalogueSources) == 1 && frontend.IsLocalCatalogueSource(scope.CatalogueSources[0])
 }
 
+func ownedLibrarySource(ctx context.Context) (string, bool) {
+	scope, ok := frontend.LibraryVisibilityScope(ctx)
+	if !ok || len(scope.CatalogueSources) != 1 {
+		return "", false
+	}
+	src := scope.CatalogueSources[0]
+	if frontend.IsLocalCatalogueSource(src) || frontend.IsArrCatalogueSource(src) {
+		return src, true
+	}
+	return "", false
+}
+
 func (s *Server) filterSectionMembers(ctx context.Context, sec Section, items []frontend.Title) []frontend.Title {
 	if scoped, ok := s.scopedSectionMembers(ctx, sec, items); ok {
 		return scoped

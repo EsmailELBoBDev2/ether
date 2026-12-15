@@ -37,8 +37,8 @@ func (*Service) NewRecent(o frontend.RecentOptions) frontend.Recent {
 func (*Service) NewDetailRelated(o frontend.DetailRelatedOptions) frontend.DetailRelated {
 	return DetailRelated{Source: o.Source, Visibility: o.Visibility, Get: o.Get}
 }
-func (*Service) NewEpisodeBatch(o frontend.EpisodeBatchOptions) frontend.EpisodeBatch {
-	b := EpisodeBatch{Catalog: o.Catalog, State: o.State}
+func (s *Service) NewEpisodeBatch(o frontend.EpisodeBatchOptions) frontend.EpisodeBatch {
+	b := EpisodeBatch{Catalog: o.Catalog, State: o.State, OwnedActive: s.ownedChildrenMayScope}
 	if o.EpisodeOrder != nil {
 		b.EpisodeOrder = o.EpisodeOrder
 	}

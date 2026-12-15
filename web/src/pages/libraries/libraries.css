@@ -245,8 +245,8 @@
 }
 
 .library-catalog .catalog-query-unified .catalog-unified-search {
-  flex-basis: 12rem;
-  min-width: min(12rem, 100%);
+  flex-basis: 10rem;
+  min-width: min(10rem, 100%);
 }
 
 .library-catalog.is-list-view {

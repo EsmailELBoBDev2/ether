@@ -2,6 +2,7 @@ package localmedia
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,8 +187,27 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
 		Gate: opts.Gate, SettleAge: opts.SettleAge, Clock: opts.Clock,
+		RegisteredPaths: func(ctx context.Context) []string {
+			roots, err := svc.ListRoots(ctx, 0)
+			if err != nil {
+				return nil
+			}
+			paths := make([]string, 0, len(roots))
+			for _, root := range roots {
+				paths = append(paths, root.Path)
+			}
+			return paths
+		},
 		LinkPaths: func(ctx context.Context, root scan.Root) scan.LinkPaths {
-			return svc.mountLinkPaths(ctx, root.Path)
+			id, err := parseRootID(root.ID)
+			if err != nil {
+				return scan.LinkPaths{}
+			}
+			stored, err := svc.GetRoot(ctx, id)
+			if err != nil || stored.Path != root.Path {
+				return scan.LinkPaths{}
+			}
+			return svc.mountLinkPaths(ctx, stored)
 		},
 	}
 	return r
@@ -962,9 +982,29 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			f.state == StateUnmatched || f.state == StateNeedsLook || f.missingCoords ||
 			(f.source == "nfo" && f.key == 0 && f.state == StateMatched)
 	}
-	props, err := identify.Identify(ctx, entries, opts)
-	if err != nil {
+	var mediaType string
+	if err := r.svc.db.QueryRowContext(ctx, "SELECT media_type FROM libraries WHERE id=?", root.LibraryID).Scan(&mediaType); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	var props []identify.Proposal
+	if mediaType == string(core.TypeHomeVideo) {
+		for _, entry := range entries {
+			if entry.Kind == identify.KindVideo || entry.Kind == identify.KindDisc || entry.Kind == identify.KindStrm {
+				dir := path.Dir(entry.RelPath)
+				var chain []string
+				if dir != "." {
+					chain = strings.Split(dir, "/")
+				}
+				props = append(props, identify.Proposal{RelPath: entry.RelPath, Kind: identify.KindPersonal,
+					Title: strings.TrimSuffix(path.Base(entry.RelPath), path.Ext(entry.RelPath)), PersonalPath: chain})
+			}
+		}
+	} else {
+		var err error
+		props, err = identify.Identify(ctx, entries, opts)
+		if err != nil {
+			return err
+		}
 	}
 	if matchError != nil {
 		r.log.WarnContext(ctx, "local folders title lookup will retry", "root", root.ID, "err", matchError)

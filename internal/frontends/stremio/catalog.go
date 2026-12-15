@@ -99,7 +99,7 @@ func stremioMetaID(title frontend.Title, ref frontend.ItemRef) string {
 	if ref != "" {
 		return string(ref)
 	}
-	if title.Key.Valid() && (title.Key.Kind() == frontend.KindMovie || title.Key.Kind() == frontend.KindShow) {
+	if title.Key.Valid() && (title.Key.Kind() == frontend.KindMovie || title.Key.Kind() == frontend.KindShow || title.Key.IsLocalFileKey()) {
 		return catalogKeyPrefix + title.Key.String()
 	}
 	return ""

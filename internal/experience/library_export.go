@@ -35,6 +35,9 @@ func (s *Service) ExportLibraryPage(ctx context.Context, viewer *core.Viewer, de
 		ctx = core.WithLibraryVisibilityScope(ctx, filter)
 	}
 	limit = min(max(limit, 1), 250)
+	if after.IsLocalFileKey() {
+		return s.exportPersonalVideos(ctx, scope, after, limit)
+	}
 	// An export row shows list facts (genres, directors, three cast) and
 	// carries what this viewer's policy reads; a title availability judges
 	// on its facts comes back in full. Detail stays with one-title reads.
@@ -61,7 +64,42 @@ func (s *Service) ExportLibraryPage(ctx context.Context, viewer *core.Viewer, de
 			result.Items = append(result.Items, t)
 		}
 	}
+	if result.Done && scope.stored.HasFolderSources() && len(page.Items) < limit {
+		personal, err := s.exportPersonalVideos(ctx, scope, 0, limit-len(page.Items))
+		if err != nil {
+			return frontend.LibraryExportPage{}, err
+		}
+		if len(personal.Items) > 0 {
+			result.Items = append(result.Items, personal.Items...)
+			result.Next = personal.Next
+			result.Done = personal.Done
+		}
+	}
 	return result, nil
+}
+
+func (s *Service) exportPersonalVideos(ctx context.Context, scope exportScope, after core.RatingKey, limit int) (frontend.LibraryExportPage, error) {
+	page := frontend.LibraryExportPage{Done: true, Next: after, Items: []core.Title{}}
+	exporter, ok := s.d.LocalPersonal.(interface {
+		ExportVideos(context.Context, *core.User, core.Library, core.RatingKey, int) ([]core.Title, error)
+	})
+	if !ok || !scope.stored.HasFolderSources() || s.d.Protocol != "xtream" ||
+		!s.localPersonalLibraryAllowed(ctx, scope.viewer, scope.stored.ID) {
+		return page, nil
+	}
+	items, err := exporter.ExportVideos(ctx, scope.viewer, scope.stored, after, limit)
+	if err != nil {
+		return page, err
+	}
+	page.Done = len(items) < limit
+	if len(items) > 0 {
+		page.Next = items[len(items)-1].Key
+	}
+	for index := range items {
+		items[index].Type = scope.library.Type
+	}
+	page.Items = items
+	return page, nil
 }
 
 // exportScope is what an export of viewID reads besides the library: the
@@ -69,6 +107,7 @@ func (s *Service) ExportLibraryPage(ctx context.Context, viewer *core.Viewer, de
 type exportScope struct {
 	viewer  *core.User
 	library Library
+	stored  core.Library
 	ex      LibraryPageExclusions
 	filter  core.Filter
 	none    bool
@@ -99,7 +138,7 @@ func (s *Service) exportScope(ctx context.Context, viewer *core.Viewer, viewID s
 		lib := Library{ID: int(stored.ID), Name: stored.Name, Type: mt, Virtual: !core.IsBuiltinLibrary(stored.ID)}
 		f := s.libraryBrowseFilter(ctx, v, stored, core.Filter{Type: mt, MaxContentRating: v.MaxContentRating})
 		f.Type = mt
-		out = exportScope{viewer: v, library: lib, filter: f}
+		out = exportScope{viewer: v, library: lib, stored: stored, filter: f}
 	} else {
 		if !SectionAllowed(v, id) {
 			return exportScope{}, core.ErrNotFound

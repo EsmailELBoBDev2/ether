@@ -218,6 +218,7 @@ type Root struct {
 	ID                 int64          `json:"id"`
 	LibraryID          core.LibraryID `json:"libraryId"`
 	Path               string         `json:"path"` // as entered by the owner
+	LinkMount          string         `json:"linkMount,omitempty"`
 	DeviceID           string         `json:"deviceId,omitempty"`
 	Network            bool           `json:"network,omitempty"`
 	Online             bool           `json:"online"`

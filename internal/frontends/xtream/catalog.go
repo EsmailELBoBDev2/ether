@@ -220,8 +220,6 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request, l login, acti
 // array, and reports how many rows it wrote. Nothing reaches w before the
 // first row; a failure after it leaves the array unterminated.
 func (i *instance) writeList(r *http.Request, l login, kind string, w io.Writer) (int, error) {
-	// A whole library is one response: write it in large chunks, not two
-	// writes per row through the response writer's wrappers.
 	out := bufio.NewWriterSize(w, 64<<10)
 	n := 0
 	err := i.walk(r, l, kind, true, func(r *http.Request, l login, t frontend.Title, cat string) error {
@@ -257,14 +255,13 @@ func (i *instance) info(w http.ResponseWriter, r *http.Request, l login, kind st
 	if kind == "show" {
 		param = "series_id"
 	}
-	id, err := i.resolveItem(r, r.URL.Query().Get(param))
-	if err != nil || id <= 0 {
+	key, err := i.resolveItem(r, r.URL.Query().Get(param))
+	if err != nil || key <= 0 {
 		http.NotFound(w, r)
 		return
 	}
-	key := frontend.RatingKey(id)
 	detail, err := i.host.Experience.Item(frontend.WithColdDetail(r.Context(), key), frontend.ItemRequest{Viewer: l.viewer, Device: l.device, Key: key})
-	if err != nil || string(detail.Title.Type) != kind {
+	if err != nil || (string(detail.Title.Type) != kind && !(kind == "show" && key.IsLocalFileKey())) {
 		http.NotFound(w, r)
 		return
 	}
@@ -273,14 +270,21 @@ func (i *instance) info(w http.ResponseWriter, r *http.Request, l login, kind st
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	row := i.row(r, l, t, "", 1)
 	info := map[string]any{"name": t.Title, "plot": t.Summary, "description": t.Summary, "movie_image": i.titleImage(r, l, t), "cover": i.titleImage(r, l, t), "rating": t.Rating, "year": t.Year, "duration_secs": int64(t.Runtime / time.Second), "duration": fmt.Sprintf("%02d:%02d:%02d", int(t.Runtime.Hours()), int(t.Runtime.Minutes())%60, int(t.Runtime.Seconds())%60)}
 	info["tmdb_id"], info["cover_big"], info["genre"] = t.IDs.TMDB, i.titleImage(r, l, t), strings.Join(t.Genres, ", ")
 	info["release_date"], info["releaseDate"] = dateString(t.Released), dateString(t.Released)
 	info["cast"], info["director"], info["backdrop_path"] = personNames(t.Cast), personNames(t.Directors), []string{}
 	info["last_modified"], info["youtube_trailer"], info["episode_run_time"] = unixString(t.UpdatedAt), xtreamYouTubeTrailer(detail.Extras), int(t.Runtime/time.Minute)
 	if kind == "movie" {
-		jsonResponse(w, map[string]any{"info": info, "movie_data": row})
+		jsonResponse(w, map[string]any{"info": info, "movie_data": i.row(r, l, t, "", 1)})
+		return
+	}
+	if key.IsLocalFileKey() {
+		jsonResponse(w, map[string]any{
+			"info":     info,
+			"seasons":  []map[string]any{{"id": l.ids[key], "name": t.Title, "season_number": 1, "episode_count": 1}},
+			"episodes": map[string][]map[string]any{"1": {{"id": strconv.FormatInt(int64(l.ids[key]), 10), "episode_num": 1, "title": t.Title, "container_extension": "mkv", "season": 1, "direct_source": "", "info": info}}},
+		})
 		return
 	}
 	// A single series is bounded; large responses are refused before allocation grows.

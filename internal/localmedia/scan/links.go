@@ -64,9 +64,6 @@ func (r LinkResolver) Resolve(name string) (string, error) {
 				err = ErrLinkOutside
 			}
 		}
-		if r.translate == nil && filepath.Separator != '\\' {
-			return "", err
-		}
 		mapped, ok := r.translatePath(name)
 		if !ok {
 			return "", err
@@ -146,6 +143,9 @@ func (r LinkResolver) translatePath(name string) (string, bool) {
 		// Follow an intermediate link when it leads into an approved
 		// folder. This also handles native Windows directory junctions.
 		if _, _, ok := r.locate(target, false); ok {
+			return filepath.Join(target, tail), true
+		}
+		if _, _, ok := r.locate(target, true); ok {
 			return filepath.Join(target, tail), true
 		}
 	}

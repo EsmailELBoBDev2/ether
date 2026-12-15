@@ -541,6 +541,22 @@ monitoring actions beside the season heading or in an expanded episode.
 Switching back to **Read only** removes the live update notification and
 turns off these actions. These actions require the Ether owner.
 
+### IPTV movies and shows
+
+Open **Sources › IPTV**, add or edit an **Xtream Codes login**, and turn on
+**Use for movies & shows**. Ether indexes that provider's VOD movies and shows
+and matches them to catalogue titles by TMDB ID so they can play anywhere those
+titles appear.
+
+To browse a provider's films or shows in their own library, open **Libraries ›
+New library** (or **Titles come from › Change** in an existing library) and
+choose the IPTV provider under **IPTV**, then pick **Movies** or **TV shows**.
+The library lists every VOD entry matched to a TMDB title for that library kind
+and works across every app you turn on for the library. Entries without a
+matching TMDB title are left out of the library and counted inline beside the
+source's status, where you can also sync again or jump to the provider in
+**Sources › IPTV**.
+
 ## Console settings supplied by your host
 
 If a setting says it is set by the environment, Ether shows the active

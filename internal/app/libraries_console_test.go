@@ -54,7 +54,7 @@ func TestLibrariesConsoleCRUDAndFilterBrowse(t *testing.T) {
 		t.Fatalf("list %d %s", w.Code, w.Body)
 	}
 
-	// Create a console-only filter library (spec §15.3).
+	// New filter libraries are published to fitting apps by default when present is omitted.
 	w = call("POST", "/", `{"name":"Dramas","mediaType":"movie","rules":[{"action":"show","mediaType":"movie","match":"all","rules":[{"field":"genre","op":"in","value":["Drama"]}]}],"visibilityDefault":"hide"}`)
 	if w.Code != 201 {
 		t.Fatalf("create %d %s", w.Code, w.Body)
@@ -63,8 +63,9 @@ func TestLibrariesConsoleCRUDAndFilterBrowse(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &lib); err != nil {
 		t.Fatal(err)
 	}
-	if lib.Source != core.LibraryCatalog || lib.Present.Vela != nil || lib.Present.Plex != nil || lib.Present.MediaBrowser != nil {
-		t.Fatalf("new filter library must be console-only: %+v", lib.Present)
+	if lib.Source != core.LibraryCatalog || lib.Present.Vela == nil || lib.Present.Plex == nil || lib.Present.MediaBrowser == nil ||
+		lib.Present.Stremio == nil || lib.Present.Xtream == nil || lib.Present.Silo == nil {
+		t.Fatalf("new filter library must default to all fitting apps: %+v", lib.Present)
 	}
 	id := strconv.FormatInt(int64(lib.ID), 10)
 
@@ -160,8 +161,9 @@ func TestLibrariesConsoleCollectionSource(t *testing.T) {
 	if lib.Source != core.LibraryCollection || lib.CollectionID != 31 || lib.MediaType != core.TypeMovie {
 		t.Fatalf("created library = %+v", lib)
 	}
-	if lib.Present.Vela != nil || lib.Present.Plex != nil || lib.Present.MediaBrowser != nil {
-		t.Fatalf("new collection library must be console-only: %+v", lib.Present)
+	if lib.Present.Vela == nil || lib.Present.Plex == nil || lib.Present.MediaBrowser == nil ||
+		lib.Present.Stremio == nil || lib.Present.Xtream == nil || lib.Present.Silo == nil {
+		t.Fatalf("new collection library must default to all fitting apps: %+v", lib.Present)
 	}
 	id := strconv.FormatInt(int64(lib.ID), 10)
 	w = call("POST", "/"+id+"/items", "")
@@ -1029,4 +1031,90 @@ func withoutDVRViews(views []frontend.View) []frontend.View {
 		}
 	}
 	return out
+}
+
+func TestLibrariesConsoleDefaultsMixedAndArrGuard(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := context.Background()
+	c := &librariesConsole{app: a}
+	h := c.handler()
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Folder library with omitted present defaults to Vela, Plex, and Jellyfin/Emby.
+	folderDir := t.TempDir()
+	w := call("POST", "/", fmt.Sprintf(`{"name":"Media Disk","mediaType":"","folderPaths":[%q]}`, folderDir))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create folder library = %d %s", w.Code, w.Body)
+	}
+	var folderDTO libraryDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &folderDTO); err != nil {
+		t.Fatal(err)
+	}
+	if folderDTO.MediaType != "" {
+		t.Fatalf("folder library mediaType = %q, want empty (mixed)", folderDTO.MediaType)
+	}
+	if folderDTO.Present.Vela == nil || folderDTO.Present.Plex == nil || folderDTO.Present.MediaBrowser == nil {
+		t.Fatalf("new folder library must default to Vela/Plex/MediaBrowser: %+v", folderDTO.Present)
+	}
+
+	// Explicit empty present object remains console-only.
+	w = call("POST", "/", `{"name":"Console Only","mediaType":"movie","present":{}}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create console-only = %d %s", w.Code, w.Body)
+	}
+	var consoleDTO libraryDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &consoleDTO); err != nil {
+		t.Fatal(err)
+	}
+	if consoleDTO.Present.Vela != nil || consoleDTO.Present.Plex != nil || consoleDTO.Present.MediaBrowser != nil {
+		t.Fatalf("explicit empty present must stay console-only: %+v", consoleDTO.Present)
+	}
+
+	// 2. Mixed movie+TV catalogue libraries work via mediaType "" or "mixed".
+	for _, rawType := range []string{"", "mixed"} {
+		w = call("POST", "/", fmt.Sprintf(`{"name":"All Video %s","mediaType":%q,"sources":["tmdb-movies","tmdb-tv"]}`, rawType, rawType))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create mixed (%q) = %d %s", rawType, w.Code, w.Body)
+		}
+		var mixedDTO libraryDTO
+		if err := json.Unmarshal(w.Body.Bytes(), &mixedDTO); err != nil {
+			t.Fatal(err)
+		}
+		if mixedDTO.MediaType != "" || mixedDTO.Present.Vela == nil || mixedDTO.Present.Plex == nil || mixedDTO.Present.MediaBrowser == nil {
+			t.Fatalf("mixed (%q) dto = %+v", rawType, mixedDTO)
+		}
+	}
+	if _, err := a.libraries.CreateWithSources(ctx, "Bad Kind", "bogus", nil, "show", core.Presentations{}, nil); err == nil ||
+		!strings.Contains(err.Error(), "movie, show, home-video, or empty for mixed") {
+		t.Fatalf("invalid mediaType error = %v, want updated kinds list", err)
+	}
+
+	// 3. Arr PATCH guard rejects replacing an Arr source or adding one to another library.
+	arrLib, err := a.libraries.CreateWithSources(ctx, "Radarr Movies", core.TypeMovie, nil, "show",
+		libraries.DefaultCataloguePresentations(core.TypeMovie), nil,
+		libraries.WithCatalogueSources([]string{"arr:1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	arrPath := "/" + strconv.FormatInt(int64(arrLib.ID), 10)
+	w = call("PATCH", arrPath, `{"sources":["tmdb-movies"]}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "This library keeps its original integration source") {
+		t.Fatalf("patch arr library sources = %d %s, want 400 Arr guard", w.Code, w.Body)
+	}
+	consolePath := "/" + strconv.FormatInt(int64(consoleDTO.ID), 10)
+	w = call("PATCH", consolePath, `{"sources":["arr:1"]}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "This library keeps its original integration source") {
+		t.Fatalf("patch adding arr source = %d %s, want 400 Arr guard", w.Code, w.Body)
+	}
 }

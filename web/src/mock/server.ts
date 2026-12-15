@@ -3644,42 +3644,18 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
     sync: { pluginId: "ether.music", kindKey: "recording", generation: 1, items: 18 },
   });
-  mockLibs.push({
-    id: 12,
-    key: "lf-12",
-    name: "Local Media",
-    source: "local-folders",
-    mediaType: "",
-    sources: [],
-    present: {
-      vela: { type: "movies" },
-      plex: { base: "movie" },
-      mediaBrowser: { collectionType: "movies" },
-    },
-    sort: 12,
-    hidden: false,
-    createdAt: "2026-10-01T00:00:00Z",
-    updatedAt: "2026-12-09T02:45:00Z",
-    itemCount: 1570,
-  });
+  const moviesLibrary = mockLibs.find((lib) => lib.id === 1);
+  if (moviesLibrary) moviesLibrary.sources = ["tmdb-movies", "folder:101", "folder:102"];
   const localFolders = createLocalFoldersMock({
-    createLibraryRecord: (name: string) => {
-      const id = Math.max(0, ...mockLibs.map((l) => Number(l.id))) + 1;
-      const lib: Record<string, unknown> = {
-        id,
-        key: `lf-${id}`,
-        name,
-        source: "local-folders",
-        mediaType: "",
-        sources: [],
-        present: {},
-        sort: id,
-        hidden: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      mockLibs.push(lib);
-      return hydrateLib(lib);
+    onSourcesChanged: (libraryId, sources) => {
+      const library = mockLibs.find((lib) => lib.id === libraryId);
+      if (library)
+        library.sources = [
+          ...((library.sources as string[] | undefined) ?? []).filter(
+            (id) => !id.startsWith("folder:"),
+          ),
+          ...sources,
+        ];
     },
   });
   function matchesCollectionScope(title: FakeTitle, scope: string): boolean {
@@ -3749,23 +3725,42 @@ export function createFakeServer(opts: FakeOptions = {}) {
     >;
     const adapterOnly = Boolean(present.adapterOnly);
     if (lib.source !== "plugin") {
+      const isMixed = !lib.mediaType;
       const isShow = lib.mediaType === "show";
-      const avail: Record<string, unknown> = {
-        vela: { type: isShow ? "shows" : "movies" },
-        plex: { base: isShow ? "show" : "movie" },
-        mediaBrowser: { collectionType: isShow ? "tvshows" : "movies" },
-        stremio: { type: isShow ? "series" : "movie" },
-        xtream: { category: isShow ? "series" : "movie" },
-        silo: { type: isShow ? "tvshows" : "movies" },
-      };
-      const hints: Record<string, string> = {
-        vela: isShow ? "shows" : "movies",
-        plex: isShow ? "show" : "movie",
-        mediaBrowser: isShow ? "tvshows" : "movies",
-        stremio: isShow ? "series" : "movie",
-        xtream: isShow ? "series" : "movie",
-        silo: isShow ? "tvshows" : "movies",
-      };
+      const avail: Record<string, unknown> = isMixed
+        ? {
+            vela: { type: "mixed" },
+            plex: { base: "movie" },
+            mediaBrowser: { collectionType: "mixed" },
+            stremio: { type: "movie" },
+            xtream: { category: "movie" },
+            silo: { type: "movies" },
+          }
+        : {
+            vela: { type: isShow ? "shows" : "movies" },
+            plex: { base: isShow ? "show" : "movie" },
+            mediaBrowser: { collectionType: isShow ? "tvshows" : "movies" },
+            stremio: { type: isShow ? "series" : "movie" },
+            xtream: { category: isShow ? "series" : "movie" },
+            silo: { type: isShow ? "tvshows" : "movies" },
+          };
+      const hints: Record<string, string> = isMixed
+        ? {
+            vela: "mixed",
+            plex: "movie",
+            mediaBrowser: "mixed",
+            stremio: "movie",
+            xtream: "movie",
+            silo: "movies",
+          }
+        : {
+            vela: isShow ? "shows" : "movies",
+            plex: isShow ? "show" : "movie",
+            mediaBrowser: isShow ? "tvshows" : "movies",
+            stremio: isShow ? "series" : "movie",
+            xtream: isShow ? "series" : "movie",
+            silo: isShow ? "tvshows" : "movies",
+          };
       const isBuiltin = lib.source === "builtin";
       return {
         mediaClass: "video",
@@ -3776,7 +3771,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           app,
           available: true,
           enabled: isBuiltin ? true : !adapterOnly && Boolean(present[app]),
-          defaultOn: isBuiltin,
+          defaultOn: isMixed
+            ? app === "vela" || app === "plex" || app === "mediaBrowser"
+            : isBuiltin,
           source: "inferred",
           hintValue: hints[app],
         })),
@@ -4308,15 +4305,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return err(404, "not_found", "Connection not found");
     }
-    if (seg[1] === "catalogue-sources" && seg[3] === "sync" && seg[2]?.startsWith("arr:"))
+    if (
+      seg[1] === "catalogue-sources" &&
+      seg[3] === "sync" &&
+      (decodeURIComponent(seg[2] ?? "").startsWith("arr:") ||
+        decodeURIComponent(seg[2] ?? "").startsWith("iptv:"))
+    )
       return json({ running: true }, 202);
     if (seg[1] === "catalogue-sources")
       return json({
         kinds: [
           { key: "movie", label: "Movies" },
           { key: "show", label: "TV shows" },
+          { key: "home-video", label: "Home videos" },
         ],
         sources: [
+          ...localFolders.roots().map((root) => ({
+            id: `folder:${root.id}`,
+            name: root.path,
+            owner: "",
+            group: "folder",
+            mediaTypes: ["movie", "show", "home-video"],
+            enabled: true,
+            health: "ok",
+            libraries: [],
+            pluginId: undefined,
+          })),
           ...[
             ...new Set(mockLibs.flatMap((lib) => (lib.sources as string[] | undefined) ?? [])),
           ].flatMap((id) => {
@@ -4347,6 +4361,55 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 libraries: [],
               };
             }),
+          ...liveTV.vodSources(url.searchParams.get("includeDisabled") === "true").map((src) => {
+            const moviesListed = src.vodStatus?.movies ?? 0;
+            const showsListed = src.vodStatus?.series ?? 0;
+            const moviesUnmatched =
+              moviesListed > 0 ? Math.min(48, Math.max(1, Math.round(moviesListed * 0.0005))) : 0;
+            const showsUnmatched =
+              showsListed > 0 ? Math.min(19, Math.max(1, Math.round(showsListed * 0.001))) : 0;
+            const moviesMatched = Math.max(0, moviesListed - moviesUnmatched);
+            const showsMatched = Math.max(0, showsListed - showsUnmatched);
+            const totalMatched = moviesMatched + showsMatched;
+            const totalUnmatched = moviesUnmatched + showsUnmatched;
+            const totalListed = moviesListed + showsListed;
+            const synced = Boolean(src.vodStatus?.updated || totalListed > 0);
+            const id = `iptv:${src.id}`;
+            return {
+              id,
+              integrationId: src.id,
+              enabled: src.enabled,
+              name: src.name,
+              owner: "IPTV",
+              group: "iptv",
+              pluginId: undefined,
+              mediaTypes: ["movie", "show"],
+              health: src.vodStatus?.error ? "error" : synced ? "ok" : "unknown",
+              lastError: src.vodStatus?.error || undefined,
+              itemCount: synced ? totalMatched : undefined,
+              listed: totalListed || undefined,
+              unmatched: totalUnmatched || undefined,
+              kindCounts: synced
+                ? {
+                    movie: {
+                      titles: moviesMatched,
+                      matched: moviesMatched,
+                      unmatched: moviesUnmatched,
+                      listed: moviesListed,
+                    },
+                    show: {
+                      titles: showsMatched,
+                      matched: showsMatched,
+                      unmatched: showsUnmatched,
+                      listed: showsListed,
+                    },
+                  }
+                : undefined,
+              libraries: mockLibs
+                .filter((lib) => ((lib.sources as string[] | undefined) ?? []).includes(id))
+                .map((lib) => ({ id: lib.id, name: lib.name })),
+            };
+          }),
           {
             id: "tmdb-movies",
             name: "TMDB Movies",
@@ -4629,6 +4692,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     if (!seg[1]) {
       if (method === "POST") {
         const id = Math.max(0, ...mockLibs.map((l) => Number(l.id))) + 1;
+        const mediaType = b.mediaType === "mixed" ? "" : b.mediaType;
+        const defaultPresent = !mediaType
+          ? {
+              vela: { type: "mixed" },
+              plex: { base: "movie" },
+              mediaBrowser: { collectionType: "mixed" },
+            }
+          : mockResolvePresentations({ source: "catalogue", mediaType, present: {} }).available;
         const lib = {
           id,
           key: `lib-${id}`,
@@ -4637,16 +4708,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
           metadataSource: b.metadataSource,
           source: b.collectionId ? "collection" : "catalogue",
           collectionId: b.collectionId,
-          mediaType: b.mediaType,
+          mediaType,
           rules: Array.isArray(b.rules) ? b.rules : [],
           visibilityDefault: String(b.visibilityDefault ?? "show"),
-          present: b.present ?? {},
+          present: b.present ?? defaultPresent,
           sort: id,
           hidden: false,
           createdAt: "2026-01-01T00:00:00Z",
           updatedAt: "2026-01-01T00:00:00Z",
         };
         mockLibs.push(lib);
+        if (Array.isArray(b.folderPaths)) {
+          for (const path of b.folderPaths)
+            localFolders.handle("POST", ["local-folders", "roots"], url, { libraryId: id, path });
+        }
         return json(hydrateLib(lib), 201);
       }
       return err(405, "method_not_allowed", "method not allowed");
@@ -4709,6 +4784,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
           Object.assign(lib, b);
         }
         if (b.cardShape === "") delete lib.cardShape;
+        if (Array.isArray(b.folderPaths)) {
+          for (const path of b.folderPaths)
+            localFolders.handle("POST", ["local-folders", "roots"], url, {
+              libraryId: lib.id,
+              path,
+            });
+        }
         return json(hydrateLib(lib));
       }
       if (method === "DELETE") {
@@ -4780,7 +4862,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       );
     }
     if (seg[2] === "sync") {
-      if ((lib.sources as string[] | undefined)?.some((id) => id.startsWith("arr:")))
+      if (
+        (lib.sources as string[] | undefined)?.some(
+          (id) => id.startsWith("arr:") || id.startsWith("iptv:"),
+        )
+      )
         return json({ running: true }, 202);
       return json({ upserted: 1, deleted: 0, skipped: 0 });
     }

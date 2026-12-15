@@ -1,8 +1,8 @@
 import { t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
-import type { Library } from "./api";
 
 export interface LocalFolderRoot {
+  linkMount?: string;
   id: number;
   libraryId: number;
   path: string;
@@ -103,12 +103,6 @@ export interface ServerFolderListing {
 }
 
 export const localFoldersApi = {
-  createLibrary: (name: string) =>
-    apiFetch<{ library: Library }>("/local-folders/libraries", {
-      method: "POST",
-      body: JSON.stringify({ name }),
-    }).then((r) => r.library),
-
   listRoots: (libraryId: number, signal?: AbortSignal) =>
     apiFetch<{ roots: LocalFolderRoot[] }>(
       `/local-folders/roots?${new URLSearchParams({ libraryId: String(libraryId) })}`,
@@ -126,6 +120,12 @@ export const localFoldersApi = {
       method: "POST",
       body: JSON.stringify({ path }),
     }).then((r) => r.root),
+
+  setLinkMount: (id: number, path: string) =>
+    apiFetch(`/local-folders/roots/${id}/link-mount`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
 
   removeRoot: (id: number) =>
     apiFetch<{ removed: boolean }>(`/local-folders/roots/${id}/remove?confirm=1`, {
@@ -150,11 +150,12 @@ export const localFoldersApi = {
       { signal },
     ).then((r) => r.health ?? []),
 
-  needsLook: (libraryId: number, limit = 100, signal?: AbortSignal) =>
+  needsLook: (libraryId: number, limit = 100, signal?: AbortSignal, rootId?: number) =>
     apiFetch<{ items: NeedsLookItem[] }>(
       `/local-folders/needs-look?${new URLSearchParams({
         libraryId: String(libraryId),
         limit: String(limit),
+        ...(rootId ? { rootId: String(rootId) } : {}),
       })}`,
       { signal },
     ).then((r) => r.items ?? []),

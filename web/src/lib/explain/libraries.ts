@@ -65,9 +65,4 @@ export const entries: Record<string, Explain> = {
     summary: "Shows and runs this library's sync with its source.",
     what: "Shows the last sync of a plugin library with its plugin and lets you run one. If a sync would remove titles, Ether asks whether to keep the existing ones or remove those now missing.",
   },
-  "library-catalogue-sources": {
-    label: "Catalogue sources",
-    summary: "Where this library's titles come from.",
-    what: "Lists where this library's titles come from. A built-in library has a fixed source and a plugin library takes its titles from the plugin. Other libraries let you choose sources, and the Manage link opens the service's own page.",
-  },
 };

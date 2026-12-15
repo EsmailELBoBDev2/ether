@@ -119,7 +119,7 @@ func postgresMixedRankAdd() string {
 				THEN 1 ELSE 0 END AS split
 			FROM delta d LEFT JOIN LATERAL (
 				SELECT c.split,c.total FROM local_personal_rank_counts c
-				WHERE %[1]s AND c.prefix=d.prefix OFFSET 0
+				WHERE %[1]s AND c.parent=d.parent AND c.prefix=d.prefix OFFSET 0
 			) c ON TRUE
 		), tallied AS (
 			INSERT INTO local_personal_rank_counts(%[3]s,prefix,parent,total,split)
@@ -150,19 +150,23 @@ func postgresMixedRankAdd() string {
 
 func postgresMixedRankPaths(rows string) string {
 	return `
-		WITH RECURSIVE path(` + rankGroupColumns + `,sort_key,prefix,parent) AS (
-			SELECT ` + rankGroupColumns + `,sort_key,CAST('' AS TEXT) COLLATE "C",CAST('~' AS TEXT) COLLATE "C"
+		WITH RECURSIVE path(` + rankGroupColumns + `,prefix,parent,sort_keys) AS (
+			SELECT ` + rankGroupColumns + `,''::text COLLATE "C",'~'::text COLLATE "C",array_agg(sort_key COLLATE "C")
 			FROM (` + rows + `) ranks
+			GROUP BY ` + rankGroupColumns + `
 			UNION ALL
-			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,
-				substr(p.sort_key,1,length(p.prefix)+1),p.prefix
-			FROM path p WHERE EXISTS (
+			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,child.prefix,p.prefix,child.sort_keys
+			FROM path p CROSS JOIN LATERAL (
+				SELECT substr(keys.sort_key,1,length(p.prefix)+1) COLLATE "C" AS prefix,
+					array_agg(keys.sort_key COLLATE "C") AS sort_keys
+				FROM unnest(p.sort_keys) AS keys(sort_key)
+				GROUP BY 1
+			) child WHERE EXISTS (
 				SELECT 1 FROM local_personal_rank_counts c
-				WHERE ` + personalRankGroup("c", "p") + ` AND c.prefix=p.prefix AND c.split=1 OFFSET 0
+				WHERE ` + personalRankGroup("c", "p") + ` AND c.parent=p.parent AND c.prefix=p.prefix AND c.split=1 OFFSET 0
 			)
 		), delta AS (
-			SELECT ` + rankGroupColumns + `,prefix,parent,COUNT(*) AS total FROM path
-			GROUP BY ` + rankGroupColumns + `,prefix,parent
+			SELECT ` + rankGroupColumns + `,prefix,parent,cardinality(sort_keys)::bigint AS total FROM path
 		)
 	`
 }

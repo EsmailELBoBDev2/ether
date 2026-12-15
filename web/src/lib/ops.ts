@@ -146,6 +146,14 @@ export function restoreErrorMessage(error: unknown): string {
         return t(
           "That backup is stored on another node. Download or restore it from that node's admin page.",
         );
+      case "start_fresh_other_nodes":
+        return t("Remove the other computers from this cluster before starting fresh.");
+      case "start_fresh_pending":
+        return t("Finish or cancel the pending recovery before starting fresh.");
+      case "start_fresh_unavailable":
+        return t("Start fresh is unavailable on this server.");
+      case "start_fresh_failed":
+        return t("Ether couldn't prepare to start fresh. Your server was kept as it was.");
       case "guided_restore":
         return t("This server is part of a cluster. Use the guided cluster restore steps instead.");
       case "staged_expired":
@@ -244,7 +252,7 @@ export interface RestoreReport extends BackupMediaCoverage {
   status: "restored" | "failed";
   /** The backup was in place but couldn't start, so the original data was put back. */
   rolledBack?: boolean;
-  kind?: "snapshot" | "upload" | "undo";
+  kind?: "snapshot" | "upload" | "undo" | "start_fresh";
   source: string;
   backupCreated?: string;
   restoredAt: string;
@@ -262,6 +270,7 @@ export interface RestoreState {
   oneClick: boolean;
   report: RestoreReport | null;
   undoable: boolean;
+  freshUndo?: boolean;
   undoRestoredAt?: string;
   pendingUnreadable?: boolean;
   pending?: { staged: string; kind: string; source: string; requested: string } | null;
@@ -358,6 +367,11 @@ async function uploadBackup<T>(
 }
 
 export const restoreApi = {
+  startFresh: () =>
+    apiFetch<{ snapshot: string }>(`${BACKUPS}/start-fresh`, {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    }),
   state: () => apiFetch<RestoreState>(`${BACKUPS}/restore`),
   stageSnapshot: (name: string) =>
     apiFetch<StagedBackup>(`${BACKUPS}/restore/snapshot/${encodeURIComponent(name)}`, {

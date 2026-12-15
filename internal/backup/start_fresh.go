@@ -98,7 +98,7 @@ var freshTables = map[string]bool{
 	"identity_viewer_times": true, "viewer_contact_info": true,
 	"vela_profile_groups": true, "vela_profile_group_members": true, "vela_profile_pins": true, "vela_profile_sessions": true,
 	"safety_policies": true, "safety_parents": true, "safety_parent_groups": true,
-	"safety_watch_days": true, "safety_download_usage": true, "catalog_viewer_rules": true,
+	"safety_watch_days": true, "libraries_seq": true, "safety_download_usage": true, "catalog_viewer_rules": true,
 	"state_watch": true, "state_history": true, "state_continue_hidden": true, "state_fresh_titles": true,
 	"state_history_events": true, "state_history_rank": true, "state_lifetime_events": true,
 	"stats_device_registry": true, "stats_device_registry_counter": true,

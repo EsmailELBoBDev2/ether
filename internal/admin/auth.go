@@ -346,7 +346,8 @@ func (h *Handler) proxyPrefixes() []netip.Prefix {
 // setupClosed closes tokenless access immediately once a local owner exists,
 // while leaving Plex's existing claim wizard behavior unchanged.
 func (h *Handler) setupClosed(r *http.Request) bool {
-	return h.deps.Config.Get().SetupComplete || (h.deps.LocalOwnerConfigured != nil && h.deps.LocalOwnerConfigured(r.Context()))
+	cfg := h.deps.Config.Get()
+	return cfg.SetupComplete || cfg.Plex.SetupOwnerRetained || (h.deps.LocalOwnerConfigured != nil && h.deps.LocalOwnerConfigured(r.Context()))
 }
 
 // setupPlaybackHost narrows existing setup admission for the temporary source

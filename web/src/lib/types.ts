@@ -979,6 +979,7 @@ interface SetupStep {
   detail?: string;
 }
 export interface SetupStatus {
+  identityPreserved?: boolean;
   setupComplete: boolean;
   requiredComplete: boolean;
   steps: SetupStep[];

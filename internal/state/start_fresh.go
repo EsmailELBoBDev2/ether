@@ -34,7 +34,7 @@ WITH watched AS (
 )
 SELECT w.key, COALESCE(t.tmdb_id,0), COALESCE(t.tvdb,0), COALESCE(t.imdb,''),
  COALESCE(a.season,t.season,0), COALESCE(a.episode,t.episode,0),
- COALESCE(a.show_key,NULLIF(t.show_key,0),s.key,0), COALESCE(s.tmdb_id,t.show_tmdb,0),
+ COALESCE(a.show_key,NULLIF(t.show_key,0),s.key,0), COALESCE(NULLIF(s.tmdb_id,0),t.show_tmdb,0),
  COALESCE(s.tvdb,0), COALESCE(s.imdb,'')
 FROM watched w
 LEFT JOIN catalog_titles t ON t.key=w.key
@@ -81,6 +81,9 @@ func ParkFreshTitles(ctx context.Context, db *sql.DB, titles []FreshTitle) error
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE fresh_key_move (old_key BIGINT PRIMARY KEY, new_key BIGINT NOT NULL)`); err != nil {
+		return err
+	}
 	var parked int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(key),0) FROM state_fresh_titles WHERE key<0`).Scan(&parked); err != nil {
 		return err
@@ -95,17 +98,23 @@ func ParkFreshTitles(ctx context.Context, db *sql.DB, titles []FreshTitle) error
  VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`, key, f.Kind, f.TMDB, f.TVDB, f.IMDb, f.Season, f.Episode); err != nil {
 			return err
 		}
-		if key == f.Key {
-			continue
-		}
-		for table, column := range map[string]string{
-			"state_watch": "rating_key", "state_history": "rating_key", "state_history_events": "rating_key",
-			"state_lifetime_events": "rating_key", "state_history_rank": "rating_key", "state_continue_hidden": "item_key",
-		} {
-			if _, err := tx.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET %s=? WHERE %s=?", table, column, column), key, f.Key); err != nil {
+		if key != f.Key {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO fresh_key_move VALUES (?,?)`, f.Key, key); err != nil {
 				return err
 			}
 		}
+	}
+	for table, column := range map[string]string{
+		"state_watch": "rating_key", "state_history": "rating_key", "state_history_events": "rating_key",
+		"state_lifetime_events": "rating_key", "state_history_rank": "rating_key", "state_continue_hidden": "item_key",
+	} {
+		query := fmt.Sprintf("UPDATE %[1]s SET %[2]s=m.new_key FROM fresh_key_move m WHERE %[1]s.%[2]s=m.old_key", table, column)
+		if _, err := tx.ExecContext(ctx, query); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE fresh_key_move`); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

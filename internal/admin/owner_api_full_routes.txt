@@ -348,6 +348,7 @@ GET /api/stats/summary
 # Monitoring and maintenance
 GET /api/adoption/backups/{$}
 POST /api/adoption/backups/{$}
+POST /api/adoption/backups/start-fresh
 GET /api/cluster/nodes/{id}/control
 POST /api/cluster/nodes/{id}/control
 GET /api/cluster/nodes/{id}/role-preflight

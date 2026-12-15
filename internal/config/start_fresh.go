@@ -16,6 +16,7 @@ func (s *Store) WriteStartFreshConfig(path string, schema string) error {
 	fresh.Database.ResetSchema = schema
 	fresh.Server.MachineIdentifier = old.Server.MachineIdentifier
 	fresh.Server.FriendlyName = old.Server.FriendlyName
+	fresh.Server.DefaultStreamLimit = old.Server.DefaultStreamLimit
 	// These settings keep the existing console and Plex addresses reachable.
 	fresh.Server.Port, fresh.Server.PortExplicit = old.Server.Port, old.Server.PortExplicit
 	fresh.Server.BindAddress = old.Server.BindAddress
@@ -23,8 +24,13 @@ func (s *Store) WriteStartFreshConfig(path string, schema string) error {
 	fresh.Server.DisableConsoleOnMainPort = old.Server.DisableConsoleOnMainPort
 	fresh.Server.AllowRemoteConsole = old.Server.AllowRemoteConsole
 	fresh.Server.TrustedProxyCIDRs = old.Server.TrustedProxyCIDRs
+	if plex, ok := old.Frontends["plex"]; ok {
+		fresh.Frontends = map[string]Frontend{"plex": {Enabled: plex.Enabled}}
+	}
 	fresh.Plex = Plex{
-		Token: old.Plex.Token, ClientIdentifier: old.Plex.ClientIdentifier,
+		SetupOwnerRetained: true,
+		LANViewerID:        old.Plex.LANViewerID,
+		Token:              old.Plex.Token, ClientIdentifier: old.Plex.ClientIdentifier,
 		OwnerPlexID: old.Plex.OwnerPlexID, OwnerUsername: old.Plex.OwnerUsername,
 		Claimed: old.Plex.Claimed, ClaimedFromEnvironment: old.Plex.ClaimedFromEnvironment,
 		RemoteAccess: old.Plex.RemoteAccess, UseUPnP: old.Plex.UseUPnP,

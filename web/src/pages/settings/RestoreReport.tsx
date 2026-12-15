@@ -66,13 +66,18 @@ export function RestoreReportPanel({
       setBusy(false);
     }
   };
-  const title = !ok
-    ? report.rolledBack
-      ? t("The backup couldn't start")
-      : t("The restore didn't complete")
-    : report.kind === "undo"
-      ? t("Restore undone")
-      : t("Backup restored");
+  const fresh = report.kind === "start_fresh";
+  const title = fresh
+    ? ok
+      ? t("Ready for setup")
+      : t("Ether couldn't prepare to start fresh. Your server was kept as it was.")
+    : !ok
+      ? report.rolledBack
+        ? t("The backup couldn't start")
+        : t("The restore didn't complete")
+      : report.kind === "undo"
+        ? t("Restore undone")
+        : t("Backup restored");
   return (
     <section
       aria-label={title}
@@ -108,11 +113,13 @@ export function RestoreReportPanel({
               ? report.rolledBack
                 ? t("Ether put your previous data back automatically, so nothing was lost.")
                 : t("Your server kept its own data; nothing was replaced.")
-              : report.kind === "undo"
-                ? t("Your server is back on the data it had before the restore.")
-                : t("Ether restarted on the backup {when}.", {
-                    when: relativeTime(new Date(report.restoredAt)),
-                  })}
+              : fresh
+                ? t("Set up Ether again while keeping your viewers and their watch progress.")
+                : report.kind === "undo"
+                  ? t("Your server is back on the data it had before the restore.")
+                  : t("Ether restarted on the backup {when}.", {
+                      when: relativeTime(new Date(report.restoredAt)),
+                    })}
           </p>
         </div>
         <div className="flex flex-wrap gap-2 sm:shrink-0">

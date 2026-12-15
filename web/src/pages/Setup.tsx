@@ -1,3 +1,5 @@
+import { restoreApi, type RestoreState } from "../lib/ops";
+import { RestoreDrawer, type RestoreSource } from "./settings/RestoreDrawer";
 import { environmentLockNote, SchemaField } from "./settings/SchemaForm";
 import {
   Alert,
@@ -635,6 +637,11 @@ export default function Setup() {
   const mounted = useRef(false);
   const claiming = useRef(false);
 
+  const [freshRestore, setFreshRestore] = useState<RestoreState | null>(null);
+  const [undoFresh, setUndoFresh] = useState<RestoreSource | null>(null);
+  const firstFreshLoad = useRef(false);
+  const [startingFresh, setStartingFresh] = useState(false);
+
   const load = useCallback(() => {
     const current = beginRequest("load");
     Promise.all([
@@ -644,12 +651,33 @@ export default function Setup() {
         { descriptor: { id: string; name: string }; status?: { webPlayerReady?: boolean } }[]
       >("/frontends").catch(() => null),
       apiFetch<Partial<StreamRules>>("/stream-preferences/0").catch(() => null),
+      restoreApi.state().catch(() => null),
     ])
-      .then(([c, status, list, rules]) => {
+      .then(([c, status, list, rules, restore]) => {
         if (!current()) return;
         const catalog = appCatalog(list).filter(
           (item) => capabilities?.[`frontend:${item.id}`] !== false,
         );
+        const fresh = Boolean(status.identityPreserved);
+        setStartingFresh(fresh);
+        if (fresh && !firstFreshLoad.current) {
+          firstFreshLoad.current = true;
+          const stamp = restore?.report?.restoredAt ?? "pending";
+          let remembered = false;
+          try {
+            remembered = sessionStorage.getItem("ether.setup.fresh") === stamp;
+            sessionStorage.setItem("ether.setup.fresh", stamp);
+          } catch {
+            // Continue with the in-memory wizard.
+          }
+          if (!remembered) {
+            clearCheckpoints();
+            setSkipped({});
+            setStep(0);
+            resumePending.current = false;
+          }
+        }
+        setFreshRestore(restore);
         setApps(catalog);
         setFrontends(
           selectionFrom(
@@ -684,7 +712,9 @@ export default function Setup() {
           );
           if (missing) {
             const id = missing.id === "plex" ? "account" : missing.id;
-            const next = wizardSteps(true).findIndex((item) => item.id === id);
+            const next = wizardSteps(true)
+              .filter((item) => !fresh || item.id !== "account")
+              .findIndex((item) => item.id === id);
             if (next < 0) throw new Error(t("Finish the remaining setup step in Settings."));
             setStep(next);
           } else {
@@ -734,7 +764,8 @@ export default function Setup() {
   const plexSelected = Boolean(frontends.plex);
   const showLocalOwner = !plexSelected || plexLater;
   const steps = wizardSteps(plexSelected && !plexLater).filter(
-    (item) => allowsPersistentCache || item.id !== "cache",
+    (item) =>
+      (allowsPersistentCache || item.id !== "cache") && (!startingFresh || item.id !== "account"),
   );
   const stepId = steps[step]?.id ?? "apps";
   const activeStepTitle =
@@ -1270,6 +1301,19 @@ export default function Setup() {
                 </p>
               </div>
             </div>
+            {startingFresh && freshRestore?.freshUndo && freshRestore.undoRestoredAt ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const restoredAt = freshRestore.undoRestoredAt;
+                  if (restoredAt) setUndoFresh({ kind: "undo", restoredAt });
+                }}
+              >
+                {t("Undo restore")}
+              </Button>
+            ) : null}
+            <RestoreDrawer source={undoFresh} oneClick onClose={() => setUndoFresh(null)} />
             {alreadySetUp ? (
               <Button
                 variant="outline"

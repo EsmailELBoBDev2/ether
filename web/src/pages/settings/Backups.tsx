@@ -18,6 +18,7 @@ import { PagedTable } from "../../components/PagedTable";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { restoreApi, restoreErrorMessage, type RestoreState } from "../../lib/ops";
+import { StartFreshDrawer } from "./StartFreshDrawer";
 import { PendingRestore, RestoreReportPanel } from "./RestoreReport";
 import { BackupCard, RestoreDrawer, type RestoreSource } from "./RestoreDrawer";
 import { t } from "../../i18n";
@@ -87,6 +88,7 @@ export function Backups() {
   if (selectedSnapshot) lastSnapshot.current = selectedSnapshot;
   const activeSnapshot = selectedSnapshot ?? lastSnapshot.current;
   const [restoring, setRestoring] = useState<RestoreSource | null>(null);
+  const [startingFresh, setStartingFresh] = useState(false);
   const [restore, setRestore] = useState<RestoreState | null>(null);
   // Held in memory only: never saved, and gone when the page closes.
   const [password, setPassword] = useState("");
@@ -167,7 +169,10 @@ export function Backups() {
     }
   };
 
-  const undoRestoredAt = restore?.oneClick && restore.undoable ? restore.undoRestoredAt : undefined;
+  const undoRestoredAt =
+    (restore?.oneClick || restore?.freshUndo) && restore.undoable
+      ? restore.undoRestoredAt
+      : undefined;
   return (
     <>
       <div className="space-y-6">
@@ -400,9 +405,27 @@ export function Backups() {
                 onFile={(file) => setRestoring({ kind: "upload", file, password })}
               />
             </Section>
+            <Section
+              title={t("Start fresh")}
+              description={t(
+                "Set up Ether again while keeping your viewers and their watch progress.",
+              )}
+            >
+              <Button
+                variant="outline"
+                disabled={
+                  busy || restoring !== null || !!restore?.pending || !!restore?.pendingUnreadable
+                }
+                onClick={() => setStartingFresh(true)}
+              >
+                {t("Start fresh")}
+              </Button>
+            </Section>
           </>
         )}
       </div>
+
+      <StartFreshDrawer open={startingFresh} onClose={() => setStartingFresh(false)} />
 
       <Drawer
         open={selectedSnapshot !== null}

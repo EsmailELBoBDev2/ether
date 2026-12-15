@@ -112,6 +112,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	built := append(builtin.All(deps), a.arrTools()...)
 	built = append(built, a.directoryTools()...)
 	built = append(built, a.viewerContactTools()...)
+	built = append(built, a.startFreshTool())
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -127,6 +128,8 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 // literal extend.T("...") calls so web/scripts/i18n.mjs extracts every title.
 func builtinToolLabel(name, fallback string) extend.Text {
 	switch name {
+	case "start_fresh":
+		return extend.T("Start fresh")
 	case "usenet_staged_health":
 		return extend.T("Start playback before the Usenet check finishes")
 	case "viewer_contact_get":

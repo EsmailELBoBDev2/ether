@@ -391,35 +391,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			out = append(out, frontend.NotInterestedEntry{Key: entry.Key, AddedAt: entry.AddedAt})
 		}
 		return out, nil
-	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FlatPluginBrowseRules: a.catalog.FlatPluginBrowseRules, PluginBrowsePolicyEpoch: func(ctx context.Context, u *core.User, library core.LibraryID) (string, error) {
-		rev, err := experience.ReadViewerRevision(ctx, a.db, u.ID, a.state.PendingWatchRevision(u.ID))
-		if err != nil {
-			return "", err
-		}
-		epoch := fmt.Sprintf("%+v:%d", rev, a.cfg.Generation())
-		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
-		if oldest.IsZero() {
-			return epoch, nil
-		}
-		if a.pluginsRT == nil || a.pluginsRT.pluginitems == nil {
-			return "", nil
-		}
-		home, cinema, err := a.pluginsRT.pluginitems.PluginBrowseReleaseBoundary(ctx, library, oldest, upcoming)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s:%d:%d", epoch, home, cinema), nil
-	}, PluginBrowseExpiry: func(ctx context.Context, lib core.Library) (time.Time, error) {
-		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
-		if oldest.IsZero() {
-			return time.Time{}, nil
-		}
-		if a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil {
-			return time.Time{}, core.ErrNotAvailable
-		}
-		home, cinema, err := a.pluginsRT.kindCatalog.PluginLibraryReleaseBoundary(ctx, lib, oldest, upcoming)
-		return catalog.PluginBrowseDeadline(home, cinema), err
-	}, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
+	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
 		if a.availability == nil {
 			return time.Time{}
 		}
@@ -849,6 +821,37 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.collections != nil {
 		deps.WatchOrderEdge = a.collections.WatchOrderSuccessor
 		deps.WatchOrderAvailable = (surfaceEditions{app: a}).Available
+	}
+	deps.FlatPluginBrowseRules = a.catalog.FlatPluginBrowseRules
+	deps.PluginBrowsePolicyEpoch = func(ctx context.Context, u *core.User, library core.LibraryID) (string, error) {
+		rev, err := experience.ReadViewerRevision(ctx, a.db, u.ID, a.state.PendingWatchRevision(u.ID))
+		if err != nil {
+			return "", err
+		}
+		epoch := fmt.Sprintf("%+v:%d", rev, a.cfg.Generation())
+		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
+		if oldest.IsZero() {
+			return epoch, nil
+		}
+		if a.pluginsRT == nil || a.pluginsRT.pluginitems == nil {
+			return "", nil
+		}
+		home, cinema, err := a.pluginsRT.pluginitems.PluginBrowseReleaseBoundary(ctx, library, oldest, upcoming)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s:%d:%d", epoch, home, cinema), nil
+	}
+	deps.PluginBrowseExpiry = func(ctx context.Context, lib core.Library) (time.Time, error) {
+		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
+		if oldest.IsZero() {
+			return time.Time{}, nil
+		}
+		if a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil {
+			return time.Time{}, core.ErrNotAvailable
+		}
+		home, cinema, err := a.pluginsRT.kindCatalog.PluginLibraryReleaseBoundary(ctx, lib, oldest, upcoming)
+		return catalog.PluginBrowseDeadline(home, cinema), err
 	}
 	deps.Now = a.fixtureClock()
 	deps.Log = a.log.With("component", "frontend")

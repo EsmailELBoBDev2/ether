@@ -376,20 +376,38 @@ func (s *Service) HasLocalFileForSearch(ctx context.Context, req core.SearchRequ
 // HasOfflineFileForSearch reports a matching, viewer-authorized file on an
 // offline root. Use it for the failure reason after other sources are tried.
 func (s *Service) HasOfflineFileForSearch(ctx context.Context, req core.SearchRequest) bool {
+	return len(s.offlineRootsForSearch(ctx, req)) != 0
+}
+
+func (s *Service) offlineRootsForSearch(ctx context.Context, req core.SearchRequest) []int64 {
 	if req.ReleaseAliasesOnly || ctx.Err() != nil {
-		return false
+		return nil
 	}
 	id, season, episode, ok := identityForSearch(req)
 	if !ok {
-		return false
+		return nil
 	}
 	cte, args, ok := s.eligibleReleaseIDs(ctx, id, season, episode, false)
 	if !ok {
-		return false
+		return nil
 	}
-	var offline bool
-	err := s.db.QueryRowContext(ctx, cte+`SELECT EXISTS(SELECT 1 FROM eligible)`, args...).Scan(&offline)
-	return err == nil && offline
+	rows, err := s.db.QueryContext(ctx, cte+`SELECT DISTINCT f.root_id FROM eligible e JOIN local_files f ON f.id=e.id ORDER BY f.root_id`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var roots []int64
+	for rows.Next() {
+		var rootID int64
+		if err := rows.Scan(&rootID); err != nil {
+			return nil
+		}
+		roots = append(roots, rootID)
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return roots
 }
 
 // CheckPlaybackRelease rechecks catalog access and root state before admitting
@@ -399,7 +417,7 @@ func (s *Service) CheckPlaybackRelease(ctx context.Context, release core.Release
 	if !ok || release.ID != ReleaseIDFor(release.GUID) {
 		return core.ErrSourceUnavailable
 	}
-	_, _, file, err := s.libraryFilePath(ctx, id)
+	_, _, file, err := s.playbackFilePath(ctx, id)
 	if errors.Is(err, ErrRootOffline) {
 		return core.ErrLocalRootOffline
 	}
@@ -500,7 +518,7 @@ func (s *Service) OpenSTRM(ctx context.Context, fileID int64) (*os.File, error) 
 }
 
 func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, guid string, allowKind func(Kind) bool) (*os.File, error) {
-	full, root, f, err := s.libraryFilePath(ctx, fileID)
+	full, root, f, err := s.playbackFilePath(ctx, fileID)
 	if err != nil {
 		return nil, err
 	}

@@ -251,9 +251,15 @@ func uncoveredLocalSidecars(streams, existing []core.StreamInfo) []core.StreamIn
 	return out
 }
 
-func (a *App) hasOfflineLocalFile(ctx context.Context, req core.SearchRequest) bool {
+func (a *App) hasOfflineLocalFile(ctx context.Context, req core.SearchRequest, reprobe bool) (offline, recovered bool) {
 	svc := a.localMediaService()
-	return svc != nil && svc.HasOfflineFileForSearch(ctx, req) && !svc.HasLocalFileForSearch(ctx, req)
+	if svc == nil || !svc.HasOfflineFileForSearch(ctx, req) || svc.HasLocalFileForSearch(ctx, req) {
+		return false, false
+	}
+	if reprobe && svc.RecheckOfflineFileForSearch(ctx, req) {
+		return false, true
+	}
+	return true, false
 }
 
 // prepareLocalFile verifies the release is a granted local-file release whose

@@ -92,7 +92,7 @@ type LibraryProfiles interface {
 
 // Options tunes a Service. Zero values get sensible defaults.
 type Options struct {
-	OfflineLocalFile func(context.Context, core.SearchRequest) bool
+	OfflineLocalFile func(ctx context.Context, search core.SearchRequest, reprobe bool) (offline, recovered bool)
 	ReleaseHealth    *releasehealth.Service
 	Vault            vault.Store
 	Verifier         vault.Verifier
@@ -388,7 +388,7 @@ type Service struct {
 	titleBlocks          map[core.RatingKey]map[string]string
 	searchObserved       func(context.Context, *core.Title, []core.Release)
 	discovered           func(context.Context, *core.Title) []core.Release
-	offlineLocalFile     func(context.Context, core.SearchRequest) bool
+	offlineLocalFile     func(context.Context, core.SearchRequest, bool) (offline, recovered bool)
 	observed             func(context.Context, *core.Title, core.Release)
 	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
 	persistSearch        func(context.Context, *core.Title, []core.Release) error
@@ -1098,7 +1098,28 @@ func (s *Service) logger() *slog.Logger {
 
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
-func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (resolved *core.Resolution, resolveErr error) {
+func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	resolved, err := s.resolveRequest(ctx, req)
+	if resolved != nil || s.offlineLocalFile == nil || req.Title == nil || ctx.Err() != nil ||
+		!core.IsAutoVersionSelector(req.Prefer) ||
+		!(errors.Is(err, core.ErrNoSources) || errors.Is(err, core.ErrNoCopyFound) || err == core.ErrNotAvailable) {
+		return resolved, err
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
+	reprobe := playbackSearch(ctx) && !core.PrerollPreparation(ctx) && !core.IsPlaybackProbe(ctx) && !core.IsBackgroundAnalysis(ctx)
+	offline, recovered := s.offlineLocalFile(ctx, searchRequestFor(req.Title), reprobe)
+	if recovered {
+		return s.resolveRequest(ctx, req)
+	}
+	if offline {
+		return nil, core.ErrLocalRootOffline
+	}
+	return resolved, err
+}
+
+func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	if core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
 		ctx = core.WithCachedIndexerSearch(ctx)
 	}
@@ -1122,17 +1143,6 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (resolve
 	}
 	if s.indexer == nil && s.vault == nil && req.Prefer != core.MoreVersionsSelector {
 		return nil, fmt.Errorf("resolver: no indexer configured")
-	}
-	if s.offlineLocalFile != nil && core.IsAutoVersionSelector(req.Prefer) {
-		defer func() {
-			if resolved == nil && ctx.Err() == nil && (errors.Is(resolveErr, core.ErrNoSources) ||
-				errors.Is(resolveErr, core.ErrNoCopyFound) || resolveErr == core.ErrNotAvailable) {
-				search := searchRequestFor(req.Title)
-				if s.offlineLocalFile(ctx, search) {
-					resolveErr = core.ErrLocalRootOffline
-				}
-			}
-		}()
 	}
 	q := s.qualityCfg()
 	inLib := s.membershipFor(ctx, req.Title)

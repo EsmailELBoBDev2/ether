@@ -527,19 +527,19 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
-	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, nil, nil)
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, true, nil, nil)
 }
 
 func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
 	s.traceCause = reason
-	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, nil, nil)
+	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, false, nil, nil)
 	if err == errStartSuperseded {
 		return nil
 	}
 	return err
 }
 
-func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool) error {
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery, allowToneMapLift bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool) error {
 	runRequested := time.Now()
 	s.liveRecovering = false
 	cause := s.traceCause
@@ -676,6 +676,15 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		rp.decision.BitrateKbps = minPositive(rp.decision.BitrateKbps, d.BitrateKbps)
 		rp.decision.Reason, rp.rate = d.Reason, rateControl{}
 	}
+	if s.container == ContainerFMP4 && !s.isDASH() {
+		for scope, init := range s.fmp4Inits {
+			if init.reset && scope.track == s.wantTrack && scope.from > seg &&
+				(rp.planEnd < 0 || scope.from < rp.planEnd) {
+				rp.planEnd = scope.from
+			}
+		}
+	}
+	toneMapQualityLift := allowToneMapLift && !hardwareRecovery && s.refreshToneMapHeightLocked(hw, &rp, seg)
 	s.prepareRTXRunLocked(&rp, seg)
 	if (s.softSubtitleStream != nil || len(s.textSubtitleStreams) > 0) && enhancementSelected(rp.decision) {
 		// The native enhancement process cannot expose a second output from
@@ -735,6 +744,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		Protocol:             s.proto,
 		FastStart:            rp.fastStart || s.relayCutEncode,
 		Rate:                 rp.rate,
+		toneMapQualityLift:   toneMapQualityLift,
 	}
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true
@@ -781,12 +791,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if audio := retained["soun"]; spec.encodesAudio() && !spec.SilenceAudio &&
 			canEncodeAudioRate(spec.Decision.AudioCodec, int(audio.scale)) {
 			spec.Decision.AudioSampleRate = int(audio.scale)
-		}
-		for scope, init := range s.fmp4Inits {
-			if init.reset && scope.track == s.wantTrack && scope.from > seg &&
-				(rp.planEnd < 0 || scope.from < rp.planEnd) {
-				rp.planEnd = scope.from
-			}
 		}
 	}
 	if s.container == ContainerMatroska {
@@ -840,6 +844,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			var err error
 			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, autoQuality, pinned, prepare)
 			if err != nil {
+				if toneMapQualityLift {
+					return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
+				}
 				return s.continuationErrorLocked(seg, err)
 			}
 			if s.continuation != spec.hardwareReservation {
@@ -852,6 +859,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 			spec.Features.softwareToneMapOnly = true
 		}
+	}
+	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {
+		return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
 	}
 	if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(s.info) {
 		if _, hwEnc := spec.videoEncoder(); !hwEnc {
@@ -1317,6 +1327,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			return ownershipErr
 		}
 		if err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
+			if toneMapQualityLift {
+				s.traceCause = "tone-map quality fallback"
+				return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
+			}
 			switch {
 			case errors.Is(err, errHardwareCoolingDown):
 				if s.m.recordHardwareFailure(spec.Accel) {
@@ -1349,7 +1363,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
-			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, busy, capacityBusy)
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, allowToneMapLift, busy, capacityBusy)
 		}
 		if err != nil {
 			s.noteEncoder(false, spec, args)
@@ -1370,6 +1384,17 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.playlist = nil
 		}
 		s.log.Info(spec.Decision.Reason, "segment", seg, "height", spec.Decision.MaxHeight, "measuredSpeed", spec.qualityRejectedSpeed)
+	}
+	if s.wantTrack == 0 && s.container == ContainerMPEGTS && !s.staticTSQuality && !s.qualityPinned && s.decision.ToneMapCalibrationMaxHeight > 0 {
+		_, height := decisionOutputSize(s.info.Video(), spec.Decision)
+		if seg > 0 && s.toneMapRunHeight > 0 && height != s.toneMapRunHeight {
+			if s.liveDiscontinuities == nil {
+				s.liveDiscontinuities = make(map[int]bool)
+			}
+			s.liveDiscontinuities[seg] = true
+			s.playlist = nil
+		}
+		s.toneMapRunHeight = height
 	}
 	if r.rtx {
 		s.decision.Enhancement = spec.Decision.Enhancement

@@ -489,7 +489,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		decode.db, decode.log = m.opts.decodeDB, m.log
 		decode.now, decode.goos = m.opts.now, detector.goos
 		decode.onChange = m.notifyChange
-		decode.node, decode.etherVersion = m.opts.capabilityNode, m.opts.capabilityVersion
+		decode.node = m.opts.capabilityNode
 		hwSnap := hw
 		if m.opts.capabilityVersion != "" {
 			decode.identity = func(ctx context.Context) string { return capabilityDeviceIdentity(ctx, m.runner, ffmpeg, hwSnap) }

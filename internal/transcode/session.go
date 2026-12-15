@@ -177,6 +177,7 @@ type sessionInput struct {
 	managedContinuation bool
 	continuation        *hardwareReservation
 	capacityDecisions   map[int]core.Decision
+	toneMapRunHeight    int
 	sourceLimitKbps     int // capped encode on the existing input after a source downshift
 	sourceLimitPicture  *videoContract
 	copyFallback        bool // copied video failed its packet conversion; encode this session

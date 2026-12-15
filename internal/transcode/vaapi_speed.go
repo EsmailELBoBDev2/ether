@@ -675,6 +675,60 @@ func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) (
 	return capH, pending
 }
 
+// Reconsider the base rendition on encoder restart, using only completed
+// measurements. The original rendition's bitrate and the segment clock still
+// apply, as do explicit quality selections and fixed decoder configurations.
+func (s *Session) refreshToneMapHeightLocked(st *hardwareState, rp *runPlan, seg int) bool {
+	d := rp.decision
+	maxHeight := d.ToneMapCalibrationMaxHeight
+	if !d.ToneMap || !d.EncodesVideo(s.info) || d.StartupAVC || s.forceCPU || s.liveInput ||
+		s.wantTrack != 0 || s.encodeQualityPinnedLocked(s.wantTrack) || rp.budgeted ||
+		rp.mode == ModeClamp || rp.mode == ModeFastStart || d.MaxHeight != s.decision.MaxHeight ||
+		maxHeight <= d.MaxHeight || enhancementSelected(d) {
+		return false
+	}
+	spec := runSpec{Info: s.info, Decision: d, Accel: st.hw, Features: s.featuresForLocked(st)}
+	if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
+		if s.container != ContainerFMP4 || s.isDASH() || s.contract != nil || s.sourceLimitPicture != nil {
+			return false
+		}
+		scope, _ := s.clockLocked(seg, s.wantTrack)
+		init := s.fmp4Inits[scope]
+		if !init.toneMapLift || init.height <= d.MaxHeight || init.height > maxHeight {
+			return false
+		}
+		// A seek into a published clock must retain its existing geometry.
+		spec.Decision.MaxHeight = init.height
+		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.id) == nil {
+			rp.decision.MaxHeight = init.height
+			return true
+		}
+		return false
+	}
+	for height := maxHeight; height > d.MaxHeight; {
+		spec.Decision.MaxHeight = height
+		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.id) == nil {
+			rp.decision.MaxHeight = height
+			return true
+		}
+		next, _ := vaapiToneMapCapForState(st, s.info, spec.Decision)
+		if next <= 0 || next >= height {
+			break
+		}
+		height = next
+	}
+	return false
+}
+
+func measuredRealTimeToneMap(st *hardwareState, spec runSpec) bool {
+	key, ok := vaapiToneKeyForState(st, spec)
+	if !ok {
+		return false
+	}
+	result, measured := st.vaapiSpeed.measured(key)
+	return measured && result.realTime(st.feat.vaapiVulkan.unavailable())
+}
+
 func (r vaapiSpeedResult) realTime(vulkanOff bool) bool {
 	return r.cpu >= vaapiMinimumFactor || r.gpu >= vaapiMinimumFactor && (!vulkanOff || !r.method.usesVulkan())
 }

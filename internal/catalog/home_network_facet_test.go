@@ -377,7 +377,7 @@ func TestHomeNetworkDenseRulesUseScopedIntersections(t *testing.T) {
 	}
 }
 
-func TestHomeNetworkDraftFindsLateMatchAfterSeekLimit(t *testing.T) {
+func TestHomeNetworkDraftKeywordIntersectsGenreAndScore(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	c, err := New(db, nil, config.Catalog{}, nil)
@@ -393,17 +393,24 @@ func TestHomeNetworkDraftFindsLateMatchAfterSeekLimit(t *testing.T) {
 	const titles = 160
 	for i := 1; i <= titles; i++ {
 		key := core.ShowKey(int64(i))
-		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,rating)
-		 VALUES(?,'show','Fixture','Fixture',1,1,100,8)`, key)
+		score := 4
 		if i%2 == 0 {
-			exec("INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key)
+			score = 8
+		}
+		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,rating)
+		 VALUES(?,'show','Fixture','Fixture',1,1,100,?)`, key, score)
+		exec("INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key)
+		if i%2 == 0 {
 			exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation')", key)
 		} else {
 			exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", key)
 		}
 	}
-	filter := core.Filter{Type: core.TypeShow, LocalOnly: true, Keywords: []string{"underwater"}, Genres: []string{"Animation"}, MinRating: 6}
-	check := func(want core.RatingKey) {
+	base := core.Filter{Type: core.TypeShow, LocalOnly: true, Keywords: []string{"underwater"}}
+	genre, score, both := base, base, base
+	genre.Genres, score.MinRating = []string{"Animation"}, 6
+	both.Genres, both.MinRating = genre.Genres, score.MinRating
+	check := func(filter core.Filter, want core.RatingKey) {
 		t.Helper()
 		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv"})
 		if err != nil || proofs["harbor tv"] != want {
@@ -418,7 +425,14 @@ func TestHomeNetworkDraftFindsLateMatchAfterSeekLimit(t *testing.T) {
 			t.Fatalf("items=%v want=%v err=%v", items, want, err)
 		}
 	}
-	check(0)
-	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", core.ShowKey(titles))
-	check(core.ShowKey(titles))
+	for _, filter := range []core.Filter{genre, score, both} {
+		check(filter, 0)
+	}
+	want := core.ShowKey(titles)
+	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater'),(?,'rare')", want, want)
+	for _, filter := range []core.Filter{genre, score, both} {
+		check(filter, want)
+		filter.Keywords = []string{"rare"}
+		check(filter, want)
+	}
 }

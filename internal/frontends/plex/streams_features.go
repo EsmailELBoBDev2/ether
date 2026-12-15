@@ -183,15 +183,16 @@ func parseAudioProcessing(q url.Values) frontend.AudioProcessing {
 		volume = 0
 	}
 	return frontend.AudioProcessing{
-		Dialogue: audioToggle(q.Get("boostDialog")), Loudness: audioToggle(q.Get("normalizeLoudness")),
-		VolumePercent: int(max(0, volume)),
+		PlexBoostDialog: audioToggle(q.Get("boostDialog")),
+		Loudness:        audioToggle(q.Get("normalizeLoudness")),
+		VolumePercent:   int(max(0, volume)),
 	}
 }
 
 // Start requests can omit controls already supplied on the decision request.
 func (p *playRequest) inheritAudioProcessing(previous frontend.AudioProcessing) {
-	if p.audioProcessing.Dialogue == nil {
-		p.audioProcessing.Dialogue = previous.Dialogue
+	if p.audioProcessing.PlexBoostDialog == nil {
+		p.audioProcessing.PlexBoostDialog = previous.PlexBoostDialog
 	}
 	if p.audioProcessing.Loudness == nil {
 		p.audioProcessing.Loudness = previous.Loudness

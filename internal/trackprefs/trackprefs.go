@@ -34,7 +34,8 @@ type Rules struct {
 	Loudness           bool            `json:"loudness"`
 	NightMode          bool            `json:"nightMode"`
 	DialogueBoost      bool            `json:"dialogueBoost"`
-	MaxBitrateKbps     int             `json:"maxBitrateKbps,omitempty"` // 0 means no viewer preference
+	PlexBoostDialog    string          `json:"plexBoostDialog,omitempty"` // dialogue, night, both; empty inherits
+	MaxBitrateKbps     int             `json:"maxBitrateKbps,omitempty"`  // 0 means no viewer preference
 	MaxHeight          int             `json:"maxHeight,omitempty"`
 	PreferredQuality   string          `json:"preferredQuality,omitempty"`
 }
@@ -138,7 +139,7 @@ func New(db *sql.DB, opts ...Options) *Service {
 	return s
 }
 func Default() Rules {
-	return Rules{AudioLanguages: []string{}, SubtitleLanguages: []string{}, SubtitleMode: "off", SubtitleStyle: "normal"}
+	return Rules{AudioLanguages: []string{}, SubtitleLanguages: []string{}, SubtitleMode: "off", SubtitleStyle: "normal", PlexBoostDialog: "dialogue"}
 }
 
 // canonicalizeLanguages folds the viewer's stored audio and subtitle language
@@ -151,6 +152,11 @@ func (r *Rules) canonicalizeLanguages() {
 }
 
 func (r Rules) Validate() error {
+	switch r.PlexBoostDialog {
+	case "", "dialogue", "night", "both":
+	default:
+		return errors.New("invalid Plex Boost Dialog setting")
+	}
 	if r.MaxBitrateKbps < 0 || r.MaxHeight < 0 {
 		return errors.New("invalid bitrate preference")
 	}
@@ -232,6 +238,7 @@ func (s *Service) storedRules(ctx context.Context, generation uint64, user int64
 		return Default(), false, err
 	}
 	r := Default()
+	r.PlexBoostDialog = "" // Rows written before this setting inherit it.
 	if err = json.Unmarshal([]byte(row.raw), &r); err != nil {
 		return r, false, err
 	}
@@ -306,6 +313,9 @@ func overlayRules(base, over Rules) Rules {
 	base.Loudness = over.Loudness
 	base.NightMode = over.NightMode
 	base.DialogueBoost = over.DialogueBoost
+	if over.PlexBoostDialog != "" {
+		base.PlexBoostDialog = over.PlexBoostDialog
+	}
 	base.MaxBitrateKbps = over.MaxBitrateKbps
 	base.MaxHeight = over.MaxHeight
 	base.PreferredQuality = over.PreferredQuality
@@ -912,20 +922,34 @@ func (r Rules) AudioFilters(channels int) []string {
 
 // AudioProcessing carries playback-only overrides. Nil toggles use the stored rules.
 type AudioProcessing struct {
-	Dialogue      *bool
-	Loudness      *bool
-	VolumePercent int
-	Measurement   *core.Loudness
+	Dialogue        *bool
+	PlexBoostDialog *bool
+	Loudness        *bool
+	VolumePercent   int
+	Measurement     *core.Loudness
 }
 
 // RequestsFilters reports an explicit request to process the audio.
 func (p AudioProcessing) RequestsFilters() bool {
-	return (p.Dialogue != nil && *p.Dialogue) || (p.Loudness != nil && *p.Loudness) ||
+	return (p.Dialogue != nil && *p.Dialogue) || (p.PlexBoostDialog != nil && *p.PlexBoostDialog) ||
+		(p.Loudness != nil && *p.Loudness) ||
 		(p.VolumePercent > 0 && p.VolumePercent != 100)
 }
 
 // AudioFiltersForPlayback combines client controls with the owner's defaults.
 func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []string {
+	night := r.NightMode
+	if request.PlexBoostDialog != nil {
+		switch r.PlexBoostDialog {
+		case "night":
+			night = *request.PlexBoostDialog
+		case "both":
+			night = *request.PlexBoostDialog
+			request.Dialogue = request.PlexBoostDialog
+		default:
+			request.Dialogue = request.PlexBoostDialog
+		}
+	}
 	dialogue, loudness := r.DialogueBoost, r.Loudness
 	if request.Dialogue != nil {
 		dialogue = *request.Dialogue
@@ -941,7 +965,7 @@ func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []
 		// A separate center channel is unavailable for the surround mix.
 		f = append(f, "speechnorm=l=1")
 	}
-	if r.NightMode {
+	if night {
 		f = append(f, "acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2")
 	}
 	if loudness {
@@ -1086,8 +1110,10 @@ func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, de
 		var rules Rules
 		if errors.Is(err, sql.ErrNoRows) {
 			rules, err = defaults()
+			rules.PlexBoostDialog = ""
 		} else if err == nil {
 			rules = Default()
+			rules.PlexBoostDialog = ""
 			err = json.Unmarshal([]byte(old), &rules)
 		}
 		if err != nil {

@@ -820,6 +820,37 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.WatchOrderEdge = a.collections.WatchOrderSuccessor
 		deps.WatchOrderAvailable = (surfaceEditions{app: a}).Available
 	}
+	deps.FlatPluginBrowseRules = a.catalog.FlatPluginBrowseRules
+	deps.PluginBrowsePolicyEpoch = func(ctx context.Context, u *core.User, library core.LibraryID) (string, error) {
+		rev, err := experience.ReadViewerRevision(ctx, a.db, u.ID, a.state.PendingWatchRevision(u.ID))
+		if err != nil {
+			return "", err
+		}
+		epoch := fmt.Sprintf("%+v:%d", rev, a.cfg.Generation())
+		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
+		if oldest.IsZero() {
+			return epoch, nil
+		}
+		if a.pluginsRT == nil || a.pluginsRT.pluginitems == nil {
+			return "", nil
+		}
+		home, cinema, err := a.pluginsRT.pluginitems.PluginBrowseReleaseBoundary(ctx, library, oldest, upcoming)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s:%d:%d", epoch, home, cinema), nil
+	}
+	deps.PluginBrowseExpiry = func(ctx context.Context, lib core.Library) (time.Time, error) {
+		oldest, upcoming := a.catalog.PluginBrowseReleaseTimes()
+		if oldest.IsZero() {
+			return time.Time{}, nil
+		}
+		if a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil {
+			return time.Time{}, core.ErrNotAvailable
+		}
+		home, cinema, err := a.pluginsRT.kindCatalog.PluginLibraryReleaseBoundary(ctx, lib, oldest, upcoming)
+		return catalog.PluginBrowseDeadline(home, cinema), err
+	}
 	deps.Now = a.fixtureClock()
 	deps.Log = a.log.With("component", "frontend")
 	if a.db != nil {

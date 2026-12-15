@@ -1017,12 +1017,13 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		}
 	}
 	bq = pluginitems.BrowseQuery{
-		NoTotal:      q.NoTotal,
-		CheapTotal:   q.CheapTotal,
-		TitleFilter:  q.PluginTitleFilter,
-		Policy:       policy,
-		LibraryID:    rec.LibraryID,
-		CollectionID: lib.CollectionID, ScopePolicy: scopePolicy,
+		NoTotal:        q.NoTotal,
+		CheapTotal:     q.CheapTotal,
+		OrderedLibrary: experience.IndexedPluginLibraryBrowse(lib, q),
+		TitleFilter:    q.PluginTitleFilter,
+		Policy:         policy,
+		LibraryID:      rec.LibraryID,
+		CollectionID:   lib.CollectionID, ScopePolicy: scopePolicy,
 		ViewerID:         core.CatalogViewerID(ctx),
 		Level:            level,
 		Levels:           levels,
@@ -1036,6 +1037,12 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		ExcludeKeys:      q.Filter.ExcludeKeys,
 		Cursor:           cursor,
 		Limit:            limit,
+	}
+	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
+	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args
+	bq.ProjectedReleaseOldest, bq.ProjectedReleaseUpcoming = rule.Oldest, rule.Upcoming
+	if bq.ProjectedVisibility == "1=1" {
+		bq.ProjectedVisibility = ""
 	}
 	if filters := q.Filter.ReleasedFilters; len(filters) == 1 && filters[0].Op == ">=" {
 		bq.ReleaseFrom = &filters[0].Unix

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -28,24 +29,29 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal   bool
-	TitleFilter  *core.Filter
-	Policy       *libraryfilter.Filter
-	TabPolicy    *libraryfilter.Filter
-	ViewerID     int64
-	Hidden       bool
-	LibraryID    core.LibraryID
-	CollectionID int64
-	MemberRefs   []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
-	ScopePolicy  *libraryfilter.Filter
-	ParentRef    core.ItemRef
-	Level        string
-	Levels       []string
-	AnyLevel     bool
-	PersonID     int64
-	Sort         string              // title (default), added, released, year, rating, index, lastViewed
-	Desc         bool                // false = default direction for Sort; true = reverse
-	Facets       map[string][]string // field key -> values, any of (OR within key, AND across keys)
+	CheapTotal               bool
+	OrderedLibrary           bool
+	ProjectedVisibility      string
+	ProjectedVisibilityArgs  []any
+	ProjectedReleaseOldest   time.Time
+	ProjectedReleaseUpcoming time.Time
+	TitleFilter              *core.Filter
+	Policy                   *libraryfilter.Filter
+	TabPolicy                *libraryfilter.Filter
+	ViewerID                 int64
+	Hidden                   bool
+	LibraryID                core.LibraryID
+	CollectionID             int64
+	MemberRefs               []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
+	ScopePolicy              *libraryfilter.Filter
+	ParentRef                core.ItemRef
+	Level                    string
+	Levels                   []string
+	AnyLevel                 bool
+	PersonID                 int64
+	Sort                     string              // title (default), added, released, year, rating, index, lastViewed
+	Desc                     bool                // false = default direction for Sort; true = reverse
+	Facets                   map[string][]string // field key -> values, any of (OR within key, AND across keys)
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (a single {field, values} list or {any: [...]} across
@@ -214,6 +220,7 @@ type browseQueryPlan struct {
 	libraryID        core.LibraryID
 	matchSort        string
 	keyIndex         string
+	projectedCount   bool
 	baseWhere        string
 	baseArgs         []any
 	viewerID         int64
@@ -318,6 +325,9 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		if p.matchSort != "" {
 			return p.matchFirstPageSQL("WITH ", cols, pageWhere, orderBy), args
 		}
+		if isPG && p.keyIndex == libraryTitleAscendingIndex {
+			pageWhere += " AND " + libraryTitleAscendingPredicate
+		}
 		query := `SELECT ` + cols + `
 FROM ` + p.itemOrderSource(isPG) + `
 WHERE ` + pageWhere + `
@@ -390,7 +400,11 @@ func (p browseQueryPlan) countSQLAndArgs(isPG bool) (string, []any) {
 		return "SELECT COUNT(*) FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere, append(args, p.baseArgs...)
 	}
 	if p.driver == nil {
-		return `SELECT COUNT(*) FROM plugin_items i WHERE ` + p.baseWhere, p.baseArgs
+		source := "plugin_items i"
+		if !isPG && p.projectedCount {
+			source += " INDEXED BY plugin_items_projected_count"
+		}
+		return "SELECT COUNT(*) FROM " + source + " WHERE " + p.baseWhere, p.baseArgs
 	}
 	args := make([]any, 0, len(p.driver.cteArgs)+len(p.baseArgs))
 	args = append(args, p.driver.cteArgs...)
@@ -607,8 +621,10 @@ func (s *Service) buildBrowsePlan(
 	// On a single-level library where every item already belongs to the requested
 	// level, omit the redundant level/parent_ref check so SQLite can scan the
 	// sort index as a covering index until EXISTS matches.
-	omitSingleLevel := tally.singleLevel && parentRef == "" && col != "sort_title" && kind != "field"
-	sqliteSortIndexHint := driveFacetFromSort && col != "sort_title" && !isPG
+	// Ordered library pages have a level-aware index for each supported sort.
+	// Keep their scope identical so the exact count is reusable across sorts.
+	omitSingleLevel := !q.OrderedLibrary && tally.singleLevel && parentRef == "" && col != "sort_title" && kind != "field"
+	sqliteSortIndexHint := !q.OrderedLibrary && driveFacetFromSort && col != "sort_title" && !isPG
 	if parentRef != "" {
 		bw.WriteString(` AND i.parent_ref = ?`)
 		baseArgs = append(baseArgs, parentRef)
@@ -665,6 +681,18 @@ func (s *Service) buildBrowsePlan(
 			bw.WriteString(" AND (" + predicate + ")")
 			baseArgs = append(baseArgs, args...)
 		}
+	}
+	if q.ProjectedVisibility != "" {
+		bw.WriteString(" AND (" + q.ProjectedVisibility + ")")
+		baseArgs = append(baseArgs, q.ProjectedVisibilityArgs...)
+	}
+	if !q.ProjectedReleaseOldest.IsZero() {
+		where, args, err := s.projectedReleasePredicate(ctx, q)
+		if err != nil {
+			return browseQueryPlan{}, err
+		}
+		bw.WriteString(" AND (" + where + ")")
+		baseArgs = append(baseArgs, args...)
 	}
 	if q.ReleaseFrom != nil {
 		bw.WriteString(` AND i.released > 0 AND i.released >= ?`)
@@ -726,10 +754,19 @@ func (s *Service) buildBrowsePlan(
 			keyIndex = "plugin_items_level_seq"
 		}
 	}
+	if q.OrderedLibrary && parentRef == "" && q.CollectionID == 0 && driver == nil &&
+		matchSort == "" && keyIndex == "" && (!driveFromFields || q.seek) {
+		singleLevel := !omitSingleLevel && len(q.Levels) == 0 && level != ""
+		if isPG && col == "sort_title" && !desc && len(q.Levels) == 1 {
+			singleLevel = true
+		}
+		keyIndex = libraryBrowseIndex(col, desc, singleLevel)
+	}
 	return browseQueryPlan{
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
 		matchSort:        matchSort,
 		keyIndex:         keyIndex,
+		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
 		driver:           driver,
 		collectionDriver: collectionDriver,
 		baseWhere:        bw.String(),
@@ -834,6 +871,8 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	var items []core.KindItem
 	if col == "released" {
 		items, err = s.browseReleased(ctx, plan, parsedCursor, desc, limit+1)
+	} else if q.OrderedLibrary && q.CollectionID == 0 && (col == "added_at" || col == "sort_title") {
+		items, err = s.browseRanges(ctx, plan, libraryBrowseRanges(plan, col, kind, parsedCursor, desc), browseOrderBy(col, desc), limit+1)
 	} else {
 		pageWhere := plan.baseWhere
 		pageArgs := append([]any(nil), plan.baseArgs...)
@@ -1310,7 +1349,7 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 	if hasActiveExcludeQuery(q.ExcludeQuery) {
 		return browseTallyInfo{}, nil
 	}
-	noExtraFilters := q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
+	noExtraFilters := q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero() && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
 	if parentRef != "" {
 		if !noExtraFilters || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) {
 			return browseTallyInfo{}, nil
@@ -1632,7 +1671,11 @@ func (s *Service) resolveBrowseTotal(
 			return 0, false, err
 		}
 		gen = rev.data
-		minute = s.countMinuteBucket()
+		// The stored release bounds already partition digital counts. Keep
+		// the legacy minute key for additional policies that can depend on time.
+		if q.ProjectedReleaseOldest.IsZero() || !q.Policy.Passive() || !q.TabPolicy.Passive() || !q.ScopePolicy.Passive() {
+			minute = s.countMinuteBucket()
+		}
 		ckey = browseCountCacheKey("browse", countSQL, countArgs)
 		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
 			return cached, true, nil

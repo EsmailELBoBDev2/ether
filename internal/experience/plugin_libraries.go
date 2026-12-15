@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -1404,12 +1405,14 @@ func (s *Service) pluginBrowseQuery(ctx context.Context, v *core.User, lib core.
 	}
 	// Catalogue rules judge only movie and show titles; a query that reads
 	// other levels (music albums, tracks) is not held back by them.
-	if s.d.ViewerRules != nil {
-		if _, judged := s.d.ViewerRules(v); judged && s.pluginCatalogRulesApply(ctx, lib, q) {
+	if PluginProjectedPredicate(ctx, lib.ID).Where == "" {
+		if s.d.ViewerRules != nil {
+			if _, judged := s.d.ViewerRules(v); judged && s.pluginCatalogRulesApply(ctx, lib, q) {
+				return q, false
+			}
+		} else if s.d.Visibility.Policy != nil && ViewerRestricted(s.d.Visibility.Policy, v) && s.pluginCatalogRulesApply(ctx, lib, q) {
 			return q, false
 		}
-	} else if s.d.Visibility.Policy != nil && ViewerRestricted(s.d.Visibility.Policy, v) && s.pluginCatalogRulesApply(ctx, lib, q) {
-		return q, false
 	}
 	ex := s.d.PageExclusions(ctx, v, s.d.PluginLibraries.RootMediaType(ctx, lib))
 	if ex.Err != nil || len(ex.Keys) > maxIndexedExclusionSet || len(ex.ExcludeGenres) > 64 {
@@ -1462,6 +1465,14 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 			expanding = exp.MaybeExpand(ctx, lib, q)
 		}
 	}
+	if q.MediaBrowserTypes && responseexpiry.From(ctx) != nil && s.d.PluginBrowseExpiry != nil {
+		started := s.pluginRowsNow(ctx)
+		boundary, err := s.d.PluginBrowseExpiry(ctx, lib)
+		if err != nil {
+			boundary = started // Serve the page without retaining an uncertain expiry.
+		}
+		responseexpiry.Note(ctx, boundary)
+	}
 	page, err := s.readPluginLibraryItems(ctx, v, lib, q, nil)
 	if err != nil {
 		return core.Page{}, err
@@ -1493,6 +1504,21 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 // pluginSearchWindow is how many ranked search hits a library search pages
 // through.
 const pluginSearchWindow = 500
+
+// IndexedPluginLibraryBrowse identifies the standard MediaBrowser orders
+// whose pages use the library's ordering indexes.
+func IndexedPluginLibraryBrowse(lib core.Library, q frontend.ItemQuery) bool {
+	if lib.Source != core.LibraryPlugin || !q.MediaBrowserTypes || q.Limit <= 0 ||
+		q.AdjacentTo != 0 || q.StartAt != 0 || q.Filter.Query != "" {
+		return false
+	}
+	switch q.Sort {
+	case "", core.SortTitle, core.SortAdded, core.SortReleased:
+		return true
+	default:
+		return false
+	}
+}
 
 func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
 
@@ -1567,15 +1593,20 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		limit = 200
 	}
 
+	sqlCtx := s.pluginProjectedBrowseContext(ctx, v, lib, q)
 	// Fast O(limit) keyset path when the store applies every predicate in
 	// SQL, viewer predicates included (pluginBrowseQuery folded them in).
-	if sqlQ, ok := s.pluginBrowseQuery(ctx, v, lib, q); ok && q.Limit > 0 {
-		q = sqlQ
+	if sqlQ, ok := s.pluginBrowseQuery(sqlCtx, v, lib, q); ok && q.Limit > 0 {
+		ctx, q = sqlCtx, sqlQ
 		viewerID := int64(0)
 		if v != nil {
 			viewerID = v.ID
 		}
 		scope := fmt.Sprintf("lib:%d:u:%d", lib.ID, viewerID)
+		if rule := PluginProjectedPredicate(ctx, lib.ID); rule.Where != "" {
+			scope += fmt.Sprintf(":%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%v:%d:%d",
+				rule.Where, rule.Args, rule.Oldest.Add(time.Second-time.Nanosecond).Unix(), rule.Upcoming.Unix()))))
+		}
 		return s.readCommittedPluginPage(ctx, scope, &lib, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 			cursor := ""
 			curOffset := 0
@@ -1638,20 +1669,32 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		})
 	}
 
-	// In-process keyset scan for the predicates with no SQL form (anchors,
-	// fact-judging viewer rules, share rating/label clauses). It runs to
-	// exhaustion so the total is the true filtered count, never a capped
-	// count presented as the total; NoTotal callers still stop once the
-	// page is filled.
+	// Some viewer predicates require projected facts. Keep applying them
+	// before adding items to the page or its count.
+	indexed := IndexedPluginLibraryBrowse(lib, q)
+	countKey := s.projectedCountKey(ctx, v, lib, q)
+	cachedTotal, countCached, finishCount, err := s.pluginCounts.projectedCount(ctx, countKey)
+	if err != nil {
+		return core.Page{}, err
+	}
+	var saveTotal bool
+	var totalMatched int
+	if finishCount != nil {
+		defer func() { finishCount(totalMatched, saveTotal) }()
+	}
 	var permitted []core.Title
 	cursor := ""
 	needAll := q.AdjacentTo != 0 || q.StartAt != 0 || q.Limit <= 0
-	totalMatched := 0
 	exhausted := false
 	scanTruncated := false
 	scanQ := q
 	scanQ.NoTotal = true
 	scanQ.CheapTotal = false
+	if indexed && v != nil {
+		// The viewer's rating ceiling has an indexed representation even
+		// when another rule still needs the projected title.
+		scanQ.Filter.MaxContentRating = tightenRating(scanQ.Filter.MaxContentRating, v.MaxContentRating)
+	}
 	scanCtx := ctx
 	if shelfScanContext != nil {
 		scanCtx = shelfScanContext()
@@ -1698,7 +1741,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			scanTruncated = len(permitted) < limit
 			break
 		}
-		if !needAll && len(permitted) >= limit && (q.NoTotal || lib.Source == core.LibraryCollection) {
+		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || lib.Source == core.LibraryCollection) {
 			break
 		}
 		cursor = page.NextCursor
@@ -1706,6 +1749,14 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	if !needAll {
 		if permitted == nil {
 			permitted = []core.Title{}
+		}
+		if countCached && !exhausted && s.projectedCountKey(ctx, v, lib, q) == countKey {
+			totalMatched, exhausted = cachedTotal, true
+		} else if exhausted && countKey != "" && s.projectedCountKey(ctx, v, lib, q) == countKey {
+			saveTotal = true
+		} else if countCached && !exhausted && !scanTruncated {
+			// Admission changed across the page. Finish against the new epoch.
+			return s.readPluginLibraryIndexedItems(context.WithValue(ctx, skipProjectedCountKey{}, true), v, lib, q, shelfScanContext)
 		}
 		return core.Page{Items: permitted, Total: totalMatched, TotalExact: exhausted, ScanTruncated: scanTruncated}, nil
 	}

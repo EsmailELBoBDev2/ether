@@ -8,14 +8,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-type releaseBrowseRange struct {
+type browseRange struct {
 	where string
 	args  []any
 }
 
 // The existing cursor carries the signed release timestamp. Zero identifies
 // the final segment, so the wire encoding needs no new field.
-func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) []releaseBrowseRange {
+func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) []browseRange {
 	alias := "i"
 	if plan.collectionID > 0 {
 		alias = "r"
@@ -28,7 +28,7 @@ func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) [
 		current = "=0"
 	}
 	started := cursor.ItemRef == ""
-	var ranges []releaseBrowseRange
+	var ranges []browseRange
 	for _, segment := range segments {
 		boundary := !started && segment == current
 		if !started && !boundary {
@@ -51,32 +51,18 @@ func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) [
 				// statement can seek directly to its start in the index.
 				tie := where + " AND " + column + "=? AND " + alias + ".item_ref>?"
 				tieArgs := append(append([]any(nil), args...), cursor.IntVal, cursor.ItemRef)
-				ranges = append(ranges, releaseBrowseRange{tie, tieArgs})
+				ranges = append(ranges, browseRange{tie, tieArgs})
 				where += " AND " + column + op + "?"
 				args = append(append([]any(nil), args...), cursor.IntVal)
 			}
 		}
-		ranges = append(ranges, releaseBrowseRange{where, args})
+		ranges = append(ranges, browseRange{where, args})
 	}
 	return ranges
 }
 
 func (s *Service) browseReleased(ctx context.Context, plan browseQueryPlan, cursor browseCursor, desc bool, limit int) ([]core.KindItem, error) {
-	isPG := store.DialectOf(s.db) == store.Postgres
-	order := browseOrderBy("released", desc)
-	var items []core.KindItem
-	for _, span := range releaseBrowseRanges(plan, cursor, desc) {
-		query, args := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), span.where, span.args, order, limit-len(items))
-		page, err := s.queryItems(ctx, query, args, false)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, page...)
-		if len(items) == limit {
-			break
-		}
-	}
-	return items, nil
+	return s.browseRanges(ctx, plan, releaseBrowseRanges(plan, cursor, desc), browseOrderBy("released", desc), limit)
 }
 
 func (s *Service) skipReleased(ctx context.Context, plan browseQueryPlan, cursor browseCursor, desc bool, n int) (string, int, bool, error) {

@@ -28,7 +28,7 @@ func NewDirectService(d ServiceDeps) *Service {
 	if d.Search.gate == nil {
 		d.Search.gate = gate
 	}
-	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), searchGate: gate}
+	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}
 }
 
 func (*Service) NewRecent(o frontend.RecentOptions) frontend.Recent {

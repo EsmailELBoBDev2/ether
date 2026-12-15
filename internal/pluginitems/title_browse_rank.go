@@ -64,7 +64,7 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 			return core.TitleBrowseRank{}, nil
 		}
 		if policy.Viewer.DigitalOnly && len(policy.LevelTypes[core.TypeMovie]) > 0 {
-			boundarySQL, boundaryArgs = pluginReleaseBoundary(q.LibraryID, policy.Viewer, boundarySQL, boundaryArgs)
+			boundarySQL, boundaryArgs = pluginReleaseTransitionSQL(q.LibraryID, policy.Viewer, boundarySQL, boundaryArgs)
 		}
 		where += " AND (" + predicate + ")"
 		args = append(append([]any(nil), args...), bind...)
@@ -197,7 +197,7 @@ func titleRankWholeItemLevels(q BrowseQuery, where string, args []any, policies 
 	return where, args
 }
 
-func pluginReleaseBoundary(library core.LibraryID, policy libraryfilter.PluginTitlePolicy, previous string, args []any) (string, []any) {
+func pluginReleaseTransitionSQL(library core.LibraryID, policy libraryfilter.PluginTitlePolicy, previous string, args []any) (string, []any) {
 	// Use the source release index even for collection-only grants. The
 	// age cutoff is independent of the current share and title predicates.
 	boundary := "SELECT MIN(released)+? AS boundary FROM plugin_items WHERE library_id=? AND released>0 AND released>=?"

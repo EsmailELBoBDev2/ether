@@ -18,6 +18,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
 )
@@ -114,7 +116,10 @@ type ServiceDeps struct {
 	// ViewerRules is the revision of a viewer's own catalogue rules and
 	// whether the rules that apply to them (their own or the household's)
 	// judge titles on their facts. Optional; ExportPolicy stamps it.
-	ViewerRules func(*core.User) (revision int64, judged bool)
+	ViewerRules             func(*core.User) (revision int64, judged bool)
+	FlatPluginBrowseRules   func(*core.User) (*libraryfilter.Filter, time.Time, time.Time, bool)
+	PluginBrowsePolicyEpoch func(context.Context, *core.User, core.LibraryID) (string, error)
+	PluginBrowseExpiry      func(context.Context, core.Library) (time.Time, error)
 	// MatchTitleKeys intersects a materialized row with indexed filters.
 	MatchTitleKeys func(context.Context, core.Filter) (map[core.RatingKey]bool, error)
 	// FacetFilter counts a facet's values over the browsable titles matching
@@ -299,6 +304,7 @@ type Service struct {
 	d             ServiceDeps
 	cursors       *episodeCursors
 	pluginCursors *pluginCursorCache
+	pluginCounts  *pluginCountCache
 	searchGate    *descriptiveGate
 	imports       *importJobs
 }
@@ -334,7 +340,7 @@ func NewService(d ServiceDeps) (*Service, error) {
 		gate = newDescriptiveGate()
 		d.Search.gate = gate
 	}
-	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), searchGate: gate}, nil
+	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
 }
 
 func (s *Service) libraries() []Library {
@@ -761,6 +767,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 		stored = &lib
 		if lib.IsPluginBacked() {
+			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
+				responseexpiry.ReportScope(ctx)
+			}
 			if q.IndexedOnly && q.CatalogueOnly {
 				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 			}

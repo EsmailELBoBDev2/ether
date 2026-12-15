@@ -20,6 +20,9 @@ CREATE INDEX plugin_items_level_released_asc ON plugin_items(library_id, level, 
 CREATE INDEX plugin_items_level_released_desc ON plugin_items(library_id, level, released DESC, item_ref);
 CREATE INDEX plugin_items_level_title_desc ON plugin_items(library_id, level, sort_title DESC, item_ref);
 `)
+	store.Register("pluginitems", 73, `
+CREATE INDEX plugin_items_projected_count ON plugin_items(library_id, level, rating_level, released, item_ref);
+`)
 }
 
 // The protocol order keeps refs ascending in both directions. For descending

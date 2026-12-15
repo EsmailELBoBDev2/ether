@@ -75,7 +75,14 @@ func projectedPluginCondition(c condition, genreKeys []string, d store.Dialect) 
 		for _, k := range genreKeys {
 			keys = append(keys, "'"+strings.ReplaceAll(k, "'", "''")+"'")
 		}
-		prefix := "EXISTS (SELECT 1 FROM plugin_item_fields lf WHERE lf.item_ref=i.item_ref AND lf.field IN (" + strings.Join(keys, ",") + ") AND lf.v_text<>''"
+		// Match strings.TrimSpace in the title projector on either engine.
+		trim := "trim"
+		if d == store.Postgres {
+			trim = "btrim"
+		}
+		const space = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+		text := trim + "(lf.v_text,'" + space + "')"
+		prefix := "EXISTS (SELECT 1 FROM plugin_item_fields lf WHERE lf.item_ref=i.item_ref AND lf.field IN (" + strings.Join(keys, ",") + ") AND " + text + "<>''"
 		const suffix = " LIMIT 1 OFFSET 0)"
 		known := prefix + suffix
 		switch c.op {
@@ -92,7 +99,7 @@ func projectedPluginCondition(c condition, genreKeys []string, d store.Dialect) 
 		for n, value := range c.values {
 			args[n] = value
 		}
-		match := prefix + " AND " + lower + "(lf.v_text) IN (" + store.Placeholders(len(args)) + ")" + suffix
+		match := prefix + " AND " + lower + "(" + text + ") IN (" + store.Placeholders(len(args)) + ")" + suffix
 		if c.op == "notIn" || c.op == "isNot" {
 			match = known + " AND NOT " + match
 		}

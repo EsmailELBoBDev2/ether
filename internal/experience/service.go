@@ -116,7 +116,7 @@ type ServiceDeps struct {
 	// judge titles on their facts. Optional; ExportPolicy stamps it.
 	ViewerRules             func(*core.User) (revision int64, judged bool)
 	FlatPluginBrowseRules   func(*core.User) (*libraryfilter.Filter, time.Time, time.Time, bool)
-	PluginBrowsePolicyEpoch func(context.Context) (string, error)
+	PluginBrowsePolicyEpoch func(context.Context, *core.User) (string, error)
 	// MatchTitleKeys intersects a materialized row with indexed filters.
 	MatchTitleKeys func(context.Context, core.Filter) (map[core.RatingKey]bool, error)
 	// FacetFilter counts a facet's values over the browsable titles matching

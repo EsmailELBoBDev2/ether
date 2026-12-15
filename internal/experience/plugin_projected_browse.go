@@ -65,7 +65,7 @@ func (s *Service) projectedCountKey(ctx context.Context, v *core.User, lib core.
 	if !ok {
 		return ""
 	}
-	policy, err := s.d.PluginBrowsePolicyEpoch(ctx)
+	policy, err := s.d.PluginBrowsePolicyEpoch(ctx, v)
 	if err != nil || policy == "" {
 		return ""
 	}
@@ -79,6 +79,7 @@ func (s *Service) projectedCountKey(ctx context.Context, v *core.User, lib core.
 		if err != nil {
 			return ""
 		}
+		hidden = slices.Clone(hidden)
 		slices.Sort(hidden)
 	}
 	q.Sort, q.Desc, q.Offset, q.Limit, q.IndexedOnly = "", false, 0, 0, false

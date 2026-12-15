@@ -216,6 +216,7 @@ type browseQueryPlan struct {
 	libraryID        core.LibraryID
 	matchSort        string
 	keyIndex         string
+	projectedCount   bool
 	baseWhere        string
 	baseArgs         []any
 	viewerID         int64
@@ -392,7 +393,11 @@ func (p browseQueryPlan) countSQLAndArgs(isPG bool) (string, []any) {
 		return "SELECT COUNT(*) FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere, append(args, p.baseArgs...)
 	}
 	if p.driver == nil {
-		return `SELECT COUNT(*) FROM plugin_items i WHERE ` + p.baseWhere, p.baseArgs
+		source := "plugin_items i"
+		if !isPG && p.projectedCount {
+			source += " INDEXED BY plugin_items_projected_count"
+		}
+		return "SELECT COUNT(*) FROM " + source + " WHERE " + p.baseWhere, p.baseArgs
 	}
 	args := make([]any, 0, len(p.driver.cteArgs)+len(p.baseArgs))
 	args = append(args, p.driver.cteArgs...)
@@ -729,6 +734,7 @@ func (s *Service) buildBrowsePlan(
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
 		matchSort:        matchSort,
 		keyIndex:         keyIndex,
+		projectedCount:   q.ProjectedVisibility != "" && (!driveFromFields || q.seek),
 		driver:           driver,
 		collectionDriver: collectionDriver,
 		baseWhere:        bw.String(),

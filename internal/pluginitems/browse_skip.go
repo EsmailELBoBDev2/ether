@@ -61,6 +61,14 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 			return "", 0, false, nil
 		}
 	}
+	if q.OrderedLibrary && store.DialectOf(s.db) == store.Postgres {
+		var done func()
+		ctx, done, err = s.beginCatalogueRead(ctx)
+		if err != nil {
+			return "", 0, false, err
+		}
+		defer done()
+	}
 	tally, err := s.browseTallyProbe(ctx, q, parentRef, level)
 	if err != nil {
 		return "", 0, false, err
@@ -87,6 +95,13 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 	if plan.empty {
 		return "", 0, true, nil
+	}
+	if q.OrderedLibrary {
+		restore, err := s.preferLibraryOrder(ctx, plan)
+		if err != nil {
+			return "", 0, false, err
+		}
+		defer restore()
 	}
 	if col == "released" {
 		return s.skipReleased(ctx, plan, parsed, desc, n)

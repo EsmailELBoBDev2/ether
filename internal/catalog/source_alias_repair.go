@@ -14,7 +14,7 @@ import (
 func init() {
 	store.Register("catalog", 96, `
 CREATE INDEX catalog_identity_alias_canonical ON catalog_identity_alias(canonical_key,old_key);
-CREATE TABLE catalog_alias_repair (id INTEGER PRIMARY KEY, last_key INTEGER NOT NULL);
+CREATE TABLE catalog_alias_repair (id INTEGER PRIMARY KEY, last_key BIGINT NOT NULL);
 INSERT INTO catalog_alias_repair(id,last_key) VALUES (1,0);`)
 }
 

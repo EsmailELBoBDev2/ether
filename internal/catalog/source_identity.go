@@ -349,14 +349,6 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 	if key == 0 {
 		key = canonical
 	}
-	if key != 0 {
-		if err := store.LockKey(ctx, store.DialectOf(c.db), tx, "title-match:"+key.String()); err != nil {
-			return 0, err
-		}
-		if _, _, err := lockTitleRow(ctx, tx, key, store.DialectOf(c.db) == store.Postgres); err != nil {
-			return 0, err
-		}
-	}
 	now := c.now().Unix()
 	for _, id := range external {
 		mapped, err := sourceIdentity(ctx, tx, kind, id.Source, id.ID)
@@ -368,6 +360,14 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 		}
 		if key == 0 {
 			key = mapped
+		}
+	}
+	if key != 0 {
+		if err := store.LockKey(ctx, store.DialectOf(c.db), tx, "title-match:"+key.String()); err != nil {
+			return 0, err
+		}
+		if _, _, err := lockTitleRow(ctx, tx, key, store.DialectOf(c.db) == store.Postgres); err != nil {
+			return 0, err
 		}
 	}
 	for _, id := range external {
@@ -382,6 +382,12 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 	key, err = putSourceIdentity(ctx, tx, kind, ref.Source, ref.ID, key, now)
 	if err != nil {
 		return 0, err
+	}
+	if key.Allocated() {
+		key, err = sourceAliasKey(ctx, tx, key)
+		if err != nil {
+			return 0, err
+		}
 	}
 	_, match, err := titleIdentityAt(ctx, tx, key, ref.Type, ids)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

@@ -1106,7 +1106,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 			health = vault.HealthDead
 		}
 		if err := s.vault.MarkHealth(ctx, vkey, health); err != nil {
-			return HealthResult{}, fmt.Errorf("save vault health: %w", err)
+			return HealthResult{}, err
 		}
 	}
 	if definitive && !releasePinned {

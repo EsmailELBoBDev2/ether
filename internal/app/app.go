@@ -554,7 +554,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	// A restore requested before the restart replaces the settings and the
 	// database now, before anything has opened them.
-	if err := a.applyPendingRestore(); err != nil {
+	if err := a.applyPendingRestore(ctx); err != nil {
 		return nil, err
 	}
 

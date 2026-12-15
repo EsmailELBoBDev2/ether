@@ -75,7 +75,8 @@ type Service struct {
 	restoring sync.Mutex
 	// restart restarts the server to apply a requested restore, at once or
 	// once nobody is watching (SetRestart).
-	restart func(reason string, whenIdle bool) error
+	restart    func(reason string, whenIdle bool) error
+	startFresh func(context.Context) (StartFreshResult, error)
 	// media lists and locates On Air asset files (SetOnAirMedia).
 	media atomic.Pointer[OnAirMedia]
 	// onEvent is an optional non-blocking observer for backup completions and failures.

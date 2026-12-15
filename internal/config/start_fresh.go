@@ -7,12 +7,13 @@ import (
 
 // WriteStartFreshConfig stages a sealed defaults document using the live
 // credential key. The live settings stay in place until the recovery swap.
-func (s *Store) WriteStartFreshConfig(path string, database Database) error {
+func (s *Store) WriteStartFreshConfig(path string, schema string) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	old := s.storedConfig()
 	fresh := Defaults(filepath.Dir(s.path))
-	fresh.Database = database
+	fresh.Database = old.Database
+	fresh.Database.ResetSchema = schema
 	fresh.Server.MachineIdentifier = old.Server.MachineIdentifier
 	fresh.Server.FriendlyName = old.Server.FriendlyName
 	// These settings keep the existing console and Plex addresses reachable.

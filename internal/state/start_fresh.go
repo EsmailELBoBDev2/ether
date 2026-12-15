@@ -81,15 +81,15 @@ func ParkFreshTitles(ctx context.Context, db *sql.DB, titles []FreshTitle) error
 		return err
 	}
 	defer tx.Rollback()
+	var parked int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(key),0) FROM state_fresh_titles WHERE key<0`).Scan(&parked); err != nil {
+		return err
+	}
 	for _, f := range titles {
 		key := f.Key
-		switch f.Kind {
-		case core.KindMovie, core.KindShow, core.KindSeason, core.KindEpisode:
-			if f.Key.Allocated() {
-				key = -key
-			}
-		default:
-			key = -key
+		if f.Key.Allocated() || f.Kind < core.KindMovie || f.Kind > core.KindEpisode {
+			parked--
+			key = core.RatingKey(parked)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO state_fresh_titles(key,kind,tmdb,tvdb,imdb,season,episode)
  VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`, key, f.Kind, f.TMDB, f.TVDB, f.IMDb, f.Season, f.Episode); err != nil {
@@ -112,7 +112,11 @@ func ParkFreshTitles(ctx context.Context, db *sql.DB, titles []FreshTitle) error
 
 // AttachFreshTitles reuses the title-rematch transaction so history rollups
 // and Continue Watching dismissals move with the underlying playback state.
-func AttachFreshTitles(ctx context.Context, db *sql.DB) error {
+func AttachFreshTitles(ctx context.Context, db *sql.DB) (bool, error) {
+	var pending bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_fresh_titles)`).Scan(&pending); err != nil || !pending {
+		return pending, err
+	}
 	const external = `(f.tmdb>0 AND f.tmdb=p.tmdb_id OR f.tvdb>0 AND f.tvdb=p.tvdb OR f.imdb<>'' AND f.imdb=p.imdb)
  AND (f.tmdb=0 OR p.tmdb_id=0 OR f.tmdb=p.tmdb_id)
  AND (f.tvdb=0 OR p.tvdb=0 OR f.tvdb=p.tvdb)
@@ -126,33 +130,33 @@ WITH possible AS (
  JOIN catalog_titles c ON c.show_key=p.key AND c.season=f.season AND c.episode=f.episode
  WHERE (f.kind=3 AND c.type='season') OR (f.kind=4 AND c.type='episode')
 )
-SELECT key, MIN(target) FROM possible GROUP BY key HAVING COUNT(*)=1`)
+SELECT p.key, MIN(p.target), f.kind FROM possible p JOIN state_fresh_titles f ON f.key=p.key GROUP BY p.key,f.kind HAVING COUNT(*)=1`)
 	if err != nil {
-		return err
+		return true, err
 	}
-	var matches [][2]int64
+	var matches [][3]int64
 	for rows.Next() {
-		var m [2]int64
-		if err := rows.Scan(&m[0], &m[1]); err != nil {
+		var m [3]int64
+		if err := rows.Scan(&m[0], &m[1], &m[2]); err != nil {
 			rows.Close()
-			return err
+			return true, err
 		}
 		matches = append(matches, m)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return true, err
 	}
 	for _, m := range matches {
-		if err := attachFreshTitle(ctx, db, m[0], m[1]); err != nil {
-			return err
+		if err := attachFreshTitle(ctx, db, m[0], m[1], core.KeyKind(m[2])); err != nil {
+			return true, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
-func attachFreshTitle(ctx context.Context, db *sql.DB, key, target int64) error {
+func attachFreshTitle(ctx context.Context, db *sql.DB, key, target int64, kind core.KeyKind) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -166,7 +170,7 @@ func attachFreshTitle(ctx context.Context, db *sql.DB, key, target int64) error 
 	if err != nil || n == 0 {
 		return err
 	}
-	if err := RekeyTitle(ctx, tx, []core.TitleKeyRange{{First: key, Last: key, Delta: target - key}}); err != nil {
+	if err := rekeyTitle(ctx, tx, []core.TitleKeyRange{{First: key, Last: key, Delta: target - key}}, kind); err != nil {
 		return err
 	}
 	return tx.Commit()

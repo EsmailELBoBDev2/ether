@@ -1365,15 +1365,17 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				// Track preferences and profile negotiation may take locks or
 				// read storage. Check warm sources outside the manager lock.
 				if selection.CheckVideoCopy != nil {
-					if g := s.current(); g != nil {
+					if g := s.current(); g != nil && g.res != nil {
 						if refusal := m.sourceCopyRejection(ctx, g.infoSnapshot(), g.res, caps); refusal != nil {
 							if refusedSources == nil {
 								refusedSources = make(map[*generation]bool)
 							}
 							refusedSources[g] = true
 							m.recordTimeline(s, TimelineEvent{
-								Kind: "candidate", Level: "info", Message: "The prepared release cannot play",
-								Detail: refusal.Error(),
+								Kind:    "candidate",
+								Level:   "info",
+								Message: "Skipped candidate " + releaseLabel(g.res.Release),
+								Detail:  refusal.Error(),
 							})
 							continue
 						}

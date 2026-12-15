@@ -1378,7 +1378,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 	}
 	if err == nil && !selectedBitmapDelivered(ps.Info, req.Caps, req.Intent.Options, d) {
 		return d, &frontend.NoCompatiblePathError{
-			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "subtitles", Reasons: []string{"the selected image subtitle cannot be shown with this playback mode"}}},
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "subtitles", Reasons: []string{"selected image subtitle requires conversion"}}},
 		}
 	}
 	if err == nil && d.Reason == "remux for failover safety: health unverified" && b.deps.Logger != nil {

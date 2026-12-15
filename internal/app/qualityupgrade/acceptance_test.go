@@ -1104,14 +1104,15 @@ func verifyAllEndpoints(t *testing.T, label string, a *app.App, tc *fixtureTrans
 					Code  string `json:"code"`
 					Retry struct {
 						Allowed      bool `json:"allowed"`
-						AfterSeconds int  `json:"afterSeconds"`
+						AfterSeconds *int `json:"afterSeconds"`
 						MaxAttempts  int  `json:"maxAttempts"`
 					} `json:"retry"`
 				} `json:"error"`
 			}
 			if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &pending) != nil ||
 				pending.Error.Code != "preparation_pending" || !pending.Error.Retry.Allowed ||
-				pending.Error.Retry.AfterSeconds <= 0 || pending.Error.Retry.MaxAttempts <= 0 {
+				pending.Error.Retry.AfterSeconds == nil || *pending.Error.Retry.AfterSeconds != 0 ||
+				len(w.Header().Values("Retry-After")) != 0 || pending.Error.Retry.MaxAttempts <= 0 {
 				t.Fatalf("POST /vela/v0/playback HTTP %d: %s", w.Code, w.Body.String())
 			}
 			retry := pending.Error.Retry
@@ -1123,10 +1124,8 @@ func verifyAllEndpoints(t *testing.T, label string, a *app.App, tc *fixtureTrans
 			if attempt >= attemptLimit {
 				t.Fatalf("POST /vela/v0/playback still pending after %d attempts: %s", attempt, w.Body.String())
 			}
-			select {
-			case <-time.After(time.Duration(retry.AfterSeconds) * time.Second):
-			case <-t.Context().Done():
-				t.Fatalf("waiting to retry Vela playback: %v", t.Context().Err())
+			if err := t.Context().Err(); err != nil {
+				t.Fatalf("retrying Vela playback: %v", err)
 			}
 		}
 	}

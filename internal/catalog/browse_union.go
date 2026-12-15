@@ -65,13 +65,17 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 
 	const from = " FROM catalog_titles t"
 	where := " WHERE (" + strings.Join(predicates, " OR ") + ")"
+	var countIndex string
 	if len(filters) > 0 {
-		where, args = sharedTitleUnionBounds(where, args, filters)
+		where, args, countIndex = sharedTitleUnionBounds(where, args, filters)
 	}
 	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
 			catalogueRank = c.catalogueTitleRank(q, from+where, args)
+			if countIndex != "" {
+				catalogueRank.CountSQL = "SELECT COUNT(*)" + from + c.indexedBy(countIndex) + where
+			}
 		}
 		plan := newTitleUnionPlan(catalogueRank, pluginRanks)
 		if len(countScopes) == len(filters) {
@@ -148,8 +152,9 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 
 // Putting a request-wide restriction outside the library OR lets the
 // engine walk the eligible rating or year range even with several sources.
-func sharedTitleUnionBounds(where string, args []any, filters []core.Filter) (string, []any) {
+func sharedTitleUnionBounds(where string, args []any, filters []core.Filter) (string, []any, string) {
 	first := filters[0]
+	var countIndex string
 	add := func(clause string) {
 		where += " AND t.type IN ('movie','show') AND t.adult=0 AND " + clause
 	}
@@ -160,6 +165,7 @@ func sharedTitleUnionBounds(where string, args []any, filters []core.Filter) (st
 		for _, year := range first.Years {
 			args = append(args, year)
 		}
+		countIndex = "catalog_titles_union_year"
 	}
 	cap := contentrating.EnforceLevelOf(first.MaxContentRating)
 	if cap != contentrating.Unrated && !slices.ContainsFunc(filters, func(f core.Filter) bool {
@@ -167,8 +173,11 @@ func sharedTitleUnionBounds(where string, args []any, filters []core.Filter) (st
 	}) {
 		add("t.content_rating_rank>0 AND t.content_rating_rank<=?")
 		args = append(args, int(cap))
+		if countIndex == "" {
+			countIndex = "catalog_titles_union_rating"
+		}
 	}
-	return where, args
+	return where, args, countIndex
 }
 
 // catalogueTitleRank projects the same sort values as the standalone page.
@@ -238,7 +247,7 @@ func (c *Catalog) catalogueAddedRanks(q core.BrowseQuery, where string, args []a
 			exceptionArgs = append(exceptionArgs, now.Unix())
 		}
 		ranks = append(ranks,
-			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: plain, Args: plainArgs}, nonNullOrder: true},
+			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: plain, Args: plainArgs}},
 			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: prefix + exceptionValue + projection + typeWhere + extra, Args: exceptionArgs}},
 		)
 	}

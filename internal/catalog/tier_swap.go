@@ -110,6 +110,8 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_union_movie_added_asc":       true,
 		"catalog_titles_union_show_added":            true,
 		"catalog_titles_union_show_added_asc":        true,
+		"catalog_titles_union_rating":                true,
+		"catalog_titles_union_year":                  true,
 		"catalog_titles_warm_stale":                  true,
 		"catalog_titles_warm_queue_movie":            true,
 		"catalog_titles_warm_queue_show":             true,

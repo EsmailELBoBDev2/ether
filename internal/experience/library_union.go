@@ -45,7 +45,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	ranker, canRankPlugins := s.d.PluginLibraries.(interface {
 		RootTitleBrowseRank(context.Context, core.Library, frontend.ItemQuery) (core.TitleBrowseRank, error)
 	})
-	canRankPlugins = canRankPlugins && q.Sort != core.SortIndex && !q.Resumable
+	canRankPlugins = canRankPlugins && q.Sort != core.SortIndex
 	_, window := paging.Bounds(math.MaxInt, q.Offset, q.Limit)
 	exclusions := make(map[core.MediaType]LibraryPageExclusions, len(q.Types))
 	availableInSQL := true
@@ -129,9 +129,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		pluginRanks = nil
 		for _, lib := range plugins {
 			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
-			err := scanRootTitlePages(scoped, func(probe frontend.ItemQuery) (core.Page, error) {
-				return s.pluginLibraryItems(ctx, v, lib, probe)
-			}, func(items []core.Title) error {
+			err := s.scanRootPluginTitlePages(ctx, v, lib, scoped, func(items []core.Title) error {
 				var err error
 				pluginWindow, err = s.extendRootTitleWindow(ctx, q, pluginWindow, items, pluginKeys, window)
 				return err
@@ -168,16 +166,21 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			if err != nil {
 				return core.Page{}, true, err
 			}
-			for n, item := range page.Items {
+			items := page.Items[:0]
+			for _, item := range page.Items {
 				if item.Key.IsPluginKey() {
 					view, ok := views[item.Key]
 					if !ok {
-						return core.Page{}, false, nil
+						// The plugin item may have disappeared after the rank read.
+						page.Total--
+						continue
 					}
 					view.Title.LastViewedSortAt = item.LastViewedSortAt
-					page.Items[n] = view.Title
+					item = view.Title
 				}
+				items = append(items, item)
 			}
+			page.Items = items
 		}
 	}
 	if !s.indexedPageHolds(ctx, v, nativeItems, q, availableInSQL) {
@@ -235,6 +238,43 @@ func (s *Service) rootTitlePageHolds(ctx context.Context, v *core.User, q fronte
 		}
 	}
 	return len(pending) == 0, nil
+}
+
+// scanRootPluginTitlePages is the compatibility path for plugin policies
+// that still need projected facts. Advance a cursor once instead of restarting
+// each batch at a numeric offset and recounting the library.
+func (s *Service) scanRootPluginTitlePages(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, add func([]core.Title) error) error {
+	if (q.Favorite != nil && *q.Favorite) || s.pluginTitlesHidden(v) {
+		return nil
+	}
+	if !q.SuppressExpand {
+		if exp, ok := s.d.PluginLibraries.(PluginSliceExpander); ok {
+			exp.MaybeExpand(ctx, lib, q)
+		}
+	}
+	query, indexed := s.pluginBrowseQuery(ctx, v, lib, q)
+	query.NoTotal, query.CheapTotal = true, false
+	var cursor string
+	for {
+		page, err := s.d.PluginLibraries.Browse(ctx, lib, query, cursor, 500)
+		if err != nil {
+			return err
+		}
+		items := page.Items
+		if !indexed {
+			items, err = s.filterPluginTitles(ctx, v, items, q)
+			if err != nil {
+				return err
+			}
+		}
+		if err := add(items); err != nil {
+			return err
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			return nil
+		}
+		cursor = page.NextCursor
+	}
 }
 
 // scanRootTitlePages is for separate key spaces and policies that cannot be

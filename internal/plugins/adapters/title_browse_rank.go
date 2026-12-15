@@ -23,5 +23,5 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 		}
 		durationFields = append(durationFields, "duration", "runtime", "length")
 	}
-	return c.items.TitleBrowseRank(ctx, bq, q.Sort, durationFields)
+	return c.items.TitleBrowseRank(ctx, bq, q.Sort, durationFields, q.Resumable)
 }

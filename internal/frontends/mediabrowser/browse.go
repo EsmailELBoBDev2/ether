@@ -1603,6 +1603,18 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.page(w, r, v, frontend.Page{Items: []frontend.Title{}}, q.Offset)
 		return
 	}
+	if unscopedLibraryRequest(r) && q.Recursive && len(q.Types) > 0 && len(q.UnservedTypes) == 0 &&
+		!slices.ContainsFunc(q.Types, func(typ frontend.MediaType) bool {
+			return typ != frontend.TypeMovie && typ != frontend.TypeShow
+		}) {
+		// The root title union pages by the actual ordinal in SQL.
+		// The cursor-walk clamp would repeat the same deep page.
+		if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
+			if start, parseErr := strconv.Atoi(values[0]); parseErr == nil && start >= 0 {
+				q.Offset = start
+			}
+		}
+	}
 	// The experience layer reserves zero for internal unbounded reads.
 	// A count request needs only the total from a bounded first page.
 	countOnly := q.Limit == 0
@@ -1617,18 +1629,6 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// (MusicAlbum, AudioBook, Book…): list that library, not the server.
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), viewID, q)
 	} else if unscopedLibraryRequest(r) {
-		if !countOnly && q.Recursive && len(q.Types) > 0 && len(q.UnservedTypes) == 0 &&
-			!slices.ContainsFunc(q.Types, func(typ frontend.MediaType) bool {
-				return typ != frontend.TypeMovie && typ != frontend.TypeShow
-			}) {
-			// The root title union pages by the actual ordinal in SQL.
-			// The cursor-walk clamp would repeat the same deep page.
-			if values := route.Query(r.URL.Query(), "StartIndex"); len(values) == 1 {
-				if start, parseErr := strconv.Atoi(values[0]); parseErr == nil && start >= 0 {
-					q.Offset = start
-				}
-			}
-		}
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
 	} else if id, e := ids.ParseGUID(ids.View, parent[0]); e == nil {
 		// SortBy=Random: a bounded random window of the library, shuffled so

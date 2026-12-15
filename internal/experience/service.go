@@ -2425,16 +2425,24 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			}
 			return err
 		}
-		// These catalogue requests name only library roots. Disable
-		// recursion so the policy fallback keeps just its requested batch.
-		query.Recursive = plugin
-		return scanRootTitlePages(query, func(probe frontend.ItemQuery) (core.Page, error) {
-			return s.LibraryItems(ctx, v, device, view, probe)
-		}, func(items []core.Title) error {
+		addBatch := func(items []core.Title) error {
 			var err error
 			all, err = s.extendRootTitleWindow(ctx, q, all, items, seen, inner.Limit)
 			return err
-		})
+		}
+		if plugin {
+			lib, _, err := s.browseLibraryScope(ctx, v, view)
+			if err != nil {
+				return err
+			}
+			return s.scanRootPluginTitlePages(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, query), addBatch)
+		}
+		// These catalogue requests name only library roots. Disable
+		// recursion so the policy fallback keeps just its requested batch.
+		query.Recursive = false
+		return scanRootTitlePages(query, func(probe frontend.ItemQuery) (core.Page, error) {
+			return s.LibraryItems(ctx, v, device, view, probe)
+		}, addBatch)
 	}
 
 	if s.d.PluginLibraries != nil {

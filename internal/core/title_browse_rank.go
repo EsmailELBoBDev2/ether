@@ -6,4 +6,7 @@ package core
 type TitleBrowseRank struct {
 	SQL  string
 	Args []any
+	// PluginLibrary is the library that owns the keys, including keys
+	// surfaced in a collection. Distinct owners have disjoint keys.
+	PluginLibrary LibraryID
 }

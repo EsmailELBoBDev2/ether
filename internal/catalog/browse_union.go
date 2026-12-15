@@ -134,24 +134,27 @@ func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []an
 }
 
 func (c *Catalog) browseCombinedTitleRanks(ctx context.Context, q core.BrowseQuery, catalogue core.TitleBrowseRank, plugins []core.TitleBrowseRank) (core.Page, error) {
-	parts := make([]string, 0, len(plugins)+1)
-	var args []any
+	sources := make([]core.TitleBrowseRank, 0, len(plugins)+1)
 	if catalogue.SQL != "" {
-		parts = append(parts, catalogue.SQL)
-		args = append(args, catalogue.Args...)
+		sources = append(sources, catalogue)
 	}
-	for _, rank := range plugins {
-		parts = append(parts, rank.SQL)
+	sources = append(sources, plugins...)
+	parts := make([]string, len(sources))
+	var args []any
+	for i, rank := range sources {
+		parts[i] = rank.SQL
 		args = append(args, rank.Args...)
 	}
+	owners := make(map[core.LibraryID]bool, len(plugins))
+	overlap := false
+	for _, rank := range plugins {
+		overlap = overlap || owners[rank.PluginLibrary]
+		owners[rank.PluginLibrary] = true
+	}
 	ranks := strings.Join(parts, " UNION ALL ")
-	from := " FROM (" + ranks + ") ranked"
 	count := "COUNT(*)"
-	if len(plugins) > 1 {
-		// A plugin title can also occur in one or more collection libraries.
+	if overlap {
 		count = "COUNT(DISTINCT rating_key)"
-		from = " FROM (SELECT rating_key, MIN(sort_value) AS sort_value, MIN(sort_title) AS sort_title FROM (" +
-			ranks + ") candidates GROUP BY rating_key) ranked"
 	}
 	page := core.Page{Items: []core.Title{}, TotalExact: true}
 	if err := c.db.QueryRowContext(ctx, "SELECT "+count+" FROM ("+ranks+") counted", args...).Scan(&page.Total); err != nil {
@@ -172,8 +175,28 @@ func (c *Catalog) browseCombinedTitleRanks(ctx context.Context, q core.BrowseQue
 		viewed = "sort_value"
 		keyOrder = ", sort_title ASC" + keyOrder
 	}
-	rows, err := c.db.QueryContext(ctx, "SELECT rating_key, "+viewed+from+" ORDER BY sort_value"+direction+
-		" NULLS LAST"+keyOrder+" LIMIT ? OFFSET ?", append(args, q.Limit, q.Offset)...)
+	order := " ORDER BY sort_value" + direction + " NULLS LAST" + keyOrder
+	from := " FROM (" + ranks + ") ranked"
+	pageArgs := args
+	if overlap {
+		// Collections can reuse a key with a different display title.
+		// Collapse all members before ordering those overlapping scopes.
+		from = " FROM (SELECT rating_key, MIN(sort_value) AS sort_value, MIN(sort_title) AS sort_title FROM (" +
+			ranks + ") candidates GROUP BY rating_key) ranked"
+	} else {
+		// A disjoint source only needs to supply the prefix that could
+		// reach this global page. An ordered index can stop early.
+		prefix := q.Offset + min(q.Limit, page.Total-q.Offset)
+		pageArgs = nil
+		for i, rank := range sources {
+			parts[i] = "SELECT * FROM (" + rank.SQL + order + " LIMIT ?) source_page"
+			pageArgs = append(pageArgs, rank.Args...)
+			pageArgs = append(pageArgs, prefix)
+		}
+		from = " FROM (" + strings.Join(parts, " UNION ALL ") + ") ranked"
+	}
+	rows, err := c.db.QueryContext(ctx, "SELECT rating_key, "+viewed+from+order+
+		" LIMIT ? OFFSET ?", append(pageArgs, q.Limit, q.Offset)...)
 	if err != nil {
 		return core.Page{}, err
 	}

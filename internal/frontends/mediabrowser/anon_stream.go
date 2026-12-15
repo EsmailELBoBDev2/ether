@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -546,6 +547,14 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		http.NotFound(w, r)
 		return
 	}
+	var streamWidth, streamHeight int
+	if format == frontend.StreamDirect && !queryBool(r, "Static", false) &&
+		strings.HasPrefix(strings.ToLower(r.URL.Path), "/videos/") {
+		streamWidth, streamHeight = caps.VideoSizeLimits(r.URL.Query())
+		if streamWidth > 0 || streamHeight > 0 {
+			format = frontend.StreamHTTP
+		}
+	}
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
 	jellyfinStatic := i.protocol == "jellyfin" && queryBool(r, "Static", false)
 	// PlaybackInfo already started this stream. Reuse its direct file or HLS
@@ -592,8 +601,14 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		}
 	}
 	fullTimeline := format == frontend.StreamHLS
+	if fullTimeline {
+		streamWidth, streamHeight = caps.VideoSizeLimits(r.URL.Query())
+	}
 	startStreamStarted := time.Now()
-	url, err := i.host.Sessions.StartStream(r.Context(), access, sessionID, frontend.StreamRequest{Format: format, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS})
+	url, err := i.host.Sessions.StartStream(r.Context(), access, sessionID, frontend.StreamRequest{
+		Format: format, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS,
+		StreamMaxWidth: streamWidth, StreamMaxHeight: streamHeight,
+	})
 	if err != nil {
 		abortCanceledStream(r)
 		streamError(i.protocol, w, err, r.Header.Get("Accept-Language"))
@@ -613,7 +628,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	if !explicitSession && format == frontend.StreamDirect && directFilePath(url) {
+	if format == frontend.StreamHTTP || (!explicitSession && format == frontend.StreamDirect && directFilePath(url)) {
 		serveMedia(url)
 		return
 	}

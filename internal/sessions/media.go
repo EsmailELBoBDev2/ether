@@ -200,11 +200,18 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	// planning found that the original needs video conversion. Return a
 	// progressive stream in that case, using the same delivery checks.
 	encodeStaticVideo := false
-	if req.Format == frontend.StreamDirect && androidMediaBrowser(s.caps) {
+	if req.Format == frontend.StreamDirect {
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
-			encodeStaticVideo = s.decision.EncodesVideo(ps.Info)
-			if encodeStaticVideo || s.decision.StripDolbyVision || (s.decision.Kind != core.DecisionDirectPlay && !s.decision.AudioCopy && mediaBrowserFallbackTarget(s.caps, ps.Info, "http")) {
+			v := ps.Info.Video()
+			if s.opts.AllowStreamSizeLimit && v != nil &&
+				(s.opts.MaxWidth > 0 && v.Width > s.opts.MaxWidth || s.opts.MaxHeight > 0 && v.Height > s.opts.MaxHeight) {
 				req.Format = frontend.StreamHTTP
+				encodeStaticVideo = true
+			} else if androidMediaBrowser(s.caps) {
+				encodeStaticVideo = s.decision.EncodesVideo(ps.Info)
+				if encodeStaticVideo || s.decision.StripDolbyVision || (s.decision.Kind != core.DecisionDirectPlay && !s.decision.AudioCopy && mediaBrowserFallbackTarget(s.caps, ps.Info, "http")) {
+					req.Format = frontend.StreamHTTP
+				}
 			}
 		}
 	}
@@ -278,7 +285,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	qualityChanged := req.MaxHeight != nil && *req.MaxHeight >= 0 && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamDASH)
 	streamWidth, streamHeight := s.opts.MaxWidth, s.opts.MaxHeight
-	if s.opts.AllowStreamSizeLimit && req.Format == frontend.StreamHLS && !qualityChanged {
+	if s.opts.AllowStreamSizeLimit && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && !qualityChanged {
 		streamWidth = caps.TighterVideoSize(streamWidth, req.StreamMaxWidth)
 		streamHeight = caps.TighterVideoSize(streamHeight, req.StreamMaxHeight)
 	}
@@ -1501,17 +1508,26 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
-	// An opted-in client can add a tighter cap to its first playlist read.
-	// Replan only after the existing grant and playback policy checks.
-	if r.Method == http.MethodGet && s.opts.AllowStreamSizeLimit && s.format == frontend.StreamHLS &&
-		(len(tail) == 1 && tail[0] == "master.m3u8" || len(tail) == 2 && tail[0] == "base" && tail[1] == "index.m3u8") {
-		width, height := caps.VideoSizeLimits(r.URL.Query())
+	// Replan a tighter client ceiling only after grant and playback policy checks.
+	hlsEntry := s.format == frontend.StreamHLS &&
+		(len(tail) == 1 && tail[0] == "master.m3u8" || len(tail) == 2 && tail[0] == "base" && tail[1] == "index.m3u8")
+	httpEntry := s.format == frontend.StreamHTTP && len(tail) == 1 && strings.HasPrefix(tail[0], "stream.")
+	if r.Method == http.MethodGet && s.opts.AllowStreamSizeLimit && (hlsEntry || httpEntry) {
+		query := r.URL.Query()
+		width, height := caps.VideoSizeLimits(query)
+		streamingBitrate, videoBitrate := caps.VideoBitrateLimits(query)
+		if b.deps.Logger != nil && (width > 0 || height > 0 || streamingBitrate > 0 || videoBitrate > 0) {
+			b.deps.Logger.Info("playback capability selection", "session", s.public.ID, "protocol", s.public.Protocol,
+				"format", s.format, "receivedMaxWidth", width, "receivedMaxHeight", height,
+				"receivedMaxStreamingBitrateBps", streamingBitrate, "receivedVideoBitrateBps", videoBitrate,
+				"maxHeight", s.caps.MaxHeight, "maxBitrateKbps", s.caps.MaxBitrateKbps)
+		}
 		if caps.TighterVideoSize(s.opts.MaxWidth, width) != s.opts.MaxWidth ||
 			caps.TighterVideoSize(s.opts.MaxHeight, height) != s.opts.MaxHeight {
 			a := frontend.SessionAccess{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol}
 			_, err := b.StartStream(r.Context(), a, s.public.ID, frontend.StreamRequest{
-				Format: frontend.StreamHLS, Position: s.streamPosition, SegmentDuration: s.segmentDuration,
-				FullTimeline: true, AdaptiveHLS: s.adaptiveHLS, AdaptiveMaxBitrate: s.adaptiveMaxBitrate,
+				Format: s.format, Position: s.streamPosition, SegmentDuration: s.segmentDuration,
+				FullTimeline: hlsEntry, AdaptiveHLS: s.adaptiveHLS, AdaptiveMaxBitrate: s.adaptiveMaxBitrate,
 				StreamMaxWidth: width, StreamMaxHeight: height,
 			})
 			if err != nil {

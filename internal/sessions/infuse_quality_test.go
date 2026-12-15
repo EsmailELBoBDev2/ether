@@ -43,15 +43,30 @@ func (*qualityFixtureTranscoder) Decide(info core.MediaInfo, client core.ClientC
 
 func (t *qualityFixtureTranscoder) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSession, error) {
 	t.starts = append(t.starts, req.Decision)
-	return t.fakeMediaTranscoder.StartHLS(ctx, req)
+	session, err := t.fakeMediaTranscoder.StartHLS(ctx, req)
+	if err == nil && req.Protocol == core.ProtocolHTTP {
+		session, _ = t.Session(req.SessionID)
+	}
+	return session, err
+}
+
+func (t *qualityFixtureTranscoder) Session(id string) (core.HLSSession, bool) {
+	session, ok := t.sessions[id]
+	if !ok {
+		return nil, false
+	}
+	if session.protocol == core.ProtocolHTTP {
+		return &androidHTTPSession{*session}, true
+	}
+	return session, true
 }
 
 func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 	for _, front := range []frontend.Frontend{mediabrowser.Jellyfin{MachineID: "test"}, mediabrowser.Emby{MachineID: "test"}} {
 		for _, tc := range []struct {
-			name, product, query, body, playlistQuery string
-			width, height, bitrate, maxHeight         int
-			direct, copyVideo, get                    bool
+			name, product, query, body, profile, playlistQuery, streamQuery string
+			width, height, bitrate, maxHeight                               int
+			direct, copyVideo, get, surround, masterAlias                   bool
 		}{
 			{name: "fits", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 2600, copyVideo: true},
 			{name: "capped GET", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 2600, copyVideo: true, get: true},
@@ -61,7 +76,15 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 			{name: "query width", query: "?MaxStreamingBitrate=8000000&maxWidth=1920", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
 			{name: "playlist dimensions", query: "?MaxStreamingBitrate=8000000", playlistQuery: "&MaxWidth=1920&MaxHeight=1080", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
 			{name: "original", width: 1920, height: 1080, bitrate: 2600, direct: true},
-			{name: "other client", product: "Neutral Player", query: "?MaxStreamingBitrate=6000000&MaxHeight=720", width: 1920, height: 1080, bitrate: 2600, direct: true},
+			{name: "720p preset with bitrate only", query: "?MaxStreamingBitrate=4000000", width: 1920, height: 1080, bitrate: 2600, maxHeight: 720, surround: true},
+			{name: "720p preset with profile bitrate only", profile: `"MaxStreamingBitrate":4000000,`, width: 1920, height: 1080, bitrate: 2600, maxHeight: 720},
+			{name: "720p preset fits", query: "?MaxStreamingBitrate=4000000", width: 1280, height: 720, bitrate: 2600, copyVideo: true},
+			{name: "explicit width supersedes preset", query: "?MaxStreamingBitrate=4000000&MaxWidth=1920", width: 1920, height: 1080, bitrate: 2600, copyVideo: true},
+			{name: "other client explicit query cap", product: "Neutral Player", query: "?MaxStreamingBitrate=4000000&MaxHeight=720", width: 1920, height: 1080, bitrate: 2600, maxHeight: 720},
+			{name: "other client explicit profile cap", product: "Neutral Player", profile: `"MaxHeight":"720","MaxStreamingBitrate":200000000,`, width: 1920, height: 1080, bitrate: 2600, maxHeight: 720},
+			{name: "other client dimensions on master", product: "Neutral Player", masterAlias: true, streamQuery: "&MaxHeight=720", width: 1920, height: 1080, bitrate: 2600, maxHeight: 720},
+			{name: "other client dimensions on progressive stream", product: "Neutral Player", streamQuery: "&MaxWidth=1280", width: 1920, height: 1080, bitrate: 2600, maxHeight: 720},
+			{name: "other client with bitrate only", product: "Neutral Player", query: "?MaxStreamingBitrate=4000000", width: 1920, height: 1080, bitrate: 2600, direct: true},
 		} {
 			t.Run(string(front.Describe().ID)+"/"+tc.name, func(t *testing.T) {
 				ctx := t.Context()
@@ -79,6 +102,13 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 						{Type: "video", Codec: "hevc", Width: tc.width, Height: tc.height, BitrateKbps: tc.bitrate - 128},
 						{Type: "audio", Codec: "aac", Index: 1, Channels: 2, BitrateKbps: 128},
 					}},
+				}
+				if tc.surround {
+					pb.info.Streams[0].BitDepth = 10
+					pb.info.Streams[0].BitrateKbps = tc.bitrate - 384
+					pb.info.Streams[1].Codec = "eac3"
+					pb.info.Streams[1].Channels = 6
+					pb.info.Streams[1].BitrateKbps = 384
 				}
 				encoder := &qualityFixtureTranscoder{fakeMediaTranscoder: &fakeMediaTranscoder{sessions: map[string]*fakeMediaSession{}}}
 				bus := NewEventBus(nil, active)
@@ -118,16 +148,25 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 					return w
 				}
 				item := ids.RatingKeyGUID(core.MovieKey(5))
-				body := `{"IsPlayback":true,` + tc.body + `"DeviceProfile":{"MaxStreamingBitrate":200000000,"MaxStaticBitrate":200000000,
+				profile := tc.profile
+				if profile == "" {
+					profile = `"MaxStreamingBitrate":200000000,`
+				}
+				transcodingProfile := `{"Type":"Video","Context":"Streaming","Protocol":"hls","Container":"ts","VideoCodec":"hevc,h264","AudioCodec":"aac"}`
+				if tc.streamQuery != "" && !tc.masterAlias {
+					transcodingProfile = `{"Type":"Video","Context":"Streaming","Protocol":"http","Container":"mkv","VideoCodec":"hevc,h264","AudioCodec":"aac"}`
+				}
+				body := `{"IsPlayback":true,` + tc.body + `"DeviceProfile":{` + profile + `"MaxStaticBitrate":200000000,
 					"DirectPlayProfiles":[{"Type":"Video","Container":"mp4","VideoCodec":"hevc","AudioCodec":"aac"}],
-					"TranscodingProfiles":[{"Type":"Video","Context":"Streaming","Protocol":"hls","Container":"ts","VideoCodec":"hevc,h264","AudioCodec":"aac"}]}}`
+					"TranscodingProfiles":[` + transcodingProfile + `]}}`
 				method := http.MethodPost
 				if tc.get {
 					method, body = http.MethodGet, ""
 				}
 				w := do(method, "/Items/"+item+"/PlaybackInfo"+tc.query, body)
 				var result struct {
-					MediaSources []struct {
+					PlaySessionID string `json:"PlaySessionId"`
+					MediaSources  []struct {
 						SupportsDirectPlay     bool
 						SupportsDirectStream   bool
 						SupportsTranscoding    bool
@@ -139,6 +178,21 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 					t.Fatalf("PlaybackInfo %d %s", w.Code, w.Body.String())
 				}
 				source := result.MediaSources[0]
+				if tc.streamQuery != "" {
+					name, container := "stream", transcode.ContainerMatroska
+					if tc.masterAlias {
+						name, container = "master.m3u8", transcode.ContainerMPEGTS
+					}
+					w = do(http.MethodGet, "/Videos/"+item+"/"+name+"?PlaySessionId="+result.PlaySessionID+tc.streamQuery, "")
+					if w.Code != http.StatusOK || len(encoder.starts) != 1 {
+						t.Fatalf("%s: status %d, starts %v", name, w.Code, encoder.starts)
+					}
+					d := encoder.starts[0]
+					if d.VideoCopy || d.MaxHeight <= 0 || d.MaxHeight > tc.maxHeight || d.Container != container {
+						t.Fatalf("unexpected %s decision %+v", name, d)
+					}
+					return
+				}
 				if tc.direct {
 					if !source.SupportsDirectPlay || source.TranscodingURL != "" || len(encoder.starts) != 0 {
 						t.Fatalf("expected original playback, got %+v and %v", source, encoder.starts)
@@ -169,6 +223,9 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 				decision := encoder.starts[len(encoder.starts)-1]
 				if decision.VideoCopy != tc.copyVideo || (tc.maxHeight > 0 && (decision.MaxHeight <= 0 || decision.MaxHeight > tc.maxHeight)) {
 					t.Fatalf("unexpected encoder decision %+v", decision)
+				}
+				if tc.surround && (decision.AudioCopy || decision.AudioCodec != "aac") {
+					t.Fatalf("expected a converted surround track, got %+v", decision)
 				}
 				if !tc.get && decision.Container != transcode.ContainerMPEGTS {
 					t.Fatalf("expected the POST profile's TS container, got %+v", decision)

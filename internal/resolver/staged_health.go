@@ -53,8 +53,8 @@ func withAndroidOpeningHealth(ctx context.Context, req core.ResolveRequest) cont
 }
 
 // An Android Auto Play can open the file after the initial sample and keep
-// checking the same NZB during opening and playback. The playback gate still
-// waits for the full verdict when the actual delivery cannot swap sources.
+// checking the same NZB during opening. The playback gate honors the owner
+// setting and the actual delivery path when deciding when playback can start.
 func (s *Service) stagedHealthFor(ctx context.Context, rel core.Release, pinned bool) bool {
 	return !pinned && !core.IsBackgroundCheck(ctx) && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) &&
 		core.StagedHealthAllowed(ctx) && (s.stagedHealthOn() ||
@@ -126,7 +126,11 @@ func (s *Service) newStagedCheck(ctx context.Context, rel core.Release, nzb []by
 		s: s, ctx: context.WithoutCancel(ctx), rel: rel, nzb: nzb,
 		verifyKeys: verifyKeys, extraKeys: extraKeys, healthKeys: healthKeys, evidence: evidence,
 	}
-	c.request = &core.StagedHealth{Quick: s.quickRecheck(ctx, rel, verifyKeys), Done: c.done, Opened: c.opened}
+	c.request = &core.StagedHealth{
+		Quick:                 s.quickRecheck(ctx, rel, verifyKeys),
+		RequireBeforePlayback: !s.stagedHealthOn(),
+		Done:                  c.done, Opened: c.opened,
+	}
 	c.verifyKeys = appendUniqueKey(append([]string(nil), verifyKeys...), exactPlaybackHealthKey(rel.ID, nzb))
 	c.snapshot = s.captureVerification(c.verifyKeys)
 	return c

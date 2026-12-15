@@ -46,7 +46,7 @@ func (m *Manager) stagedHealthGate(ctx context.Context, s *session, g *generatio
 	// pre-play check. Segmented HLS/DASH sessions (both video transcode and
 	// video-copy remux) can fail over cleanly at a segment boundary.
 	dec := m.stagedHealthDecision(ctx, s, g)
-	if core.StagedHealthAllowed(ctx) && canStagedHealthMidPlay(ctx, s.caps, dec) {
+	if !check.RequireBeforePlayback && core.StagedHealthAllowed(ctx) && canStagedHealthMidPlay(ctx, s.caps, dec) {
 		if err, done := check.Verdict(); !done || !errors.Is(err, core.ErrArticleMissing) {
 			return nil
 		}

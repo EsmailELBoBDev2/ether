@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
@@ -424,7 +425,7 @@ func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, lead candidate
 		}
 		if c.prepared == nil {
 			c.prepared = checks.start(ctx, s, c.rel)
-			s.logger().DebugContext(ctx, "started Usenet check alongside debrid", "indexer", c.rel.Indexer)
+			s.logger().DebugContext(ctx, "started Usenet check alongside debrid", "source", logredact.IndexerRef(c.rel.IndexerID))
 		}
 		return true
 	}

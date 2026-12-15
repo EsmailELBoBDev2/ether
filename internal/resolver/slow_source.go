@@ -105,9 +105,9 @@ func (s *Service) sourceWaitFor(id string) sourceWaitState {
 
 // sourceOutcome is one source's part in a completed Play search.
 type sourceOutcome struct {
-	id, name string
-	useful   bool // supplied a playable candidate (or a Newznab hit)
-	late     bool // answered after every source that supplied one
+	id     string
+	useful bool // supplied a playable candidate (or a Newznab hit)
+	late   bool // answered after every source that supplied one
 }
 
 // recordSourceOutcomes advances each late, useless source's streak and
@@ -142,14 +142,14 @@ func (s *Service) recordSourceOutcomes(ctx context.Context, outcomes []sourceOut
 			s.sourceWait[o.id] = next
 		}
 		changed = append(changed, o.id)
-		attrs := []any{"source", logredact.Source(o.id), "name", logredact.Source(o.name), "streak", next.streak}
+		attrs := []any{"source", logredact.IndexerRef(o.id), "streak", next.streak}
 		switch {
 		case next.notWaited && !prev.notWaited:
 			s.logger().Info("play no longer waits for a slow source that adds nothing playable", append(attrs, "after_plays", sourceWaitSkipAfter)...)
 		case o.useful && prev.notWaited:
-			s.logger().Info("play waits for source again: it supplied a playable release", "source", logredact.Source(o.id), "name", logredact.Source(o.name), "previous_streak", prev.streak)
+			s.logger().Info("play waits for source again: it supplied a playable release", "source", logredact.IndexerRef(o.id), "previous_streak", prev.streak)
 		case o.useful:
-			s.logger().Info("slow source streak reset: it supplied a playable release", "source", logredact.Source(o.id), "name", logredact.Source(o.name), "previous_streak", prev.streak)
+			s.logger().Info("slow source streak reset: it supplied a playable release", "source", logredact.IndexerRef(o.id), "previous_streak", prev.streak)
 		}
 	}
 	s.sourceWaitMu.Unlock()
@@ -245,9 +245,9 @@ func (r *sourceRound) recordHandoff() []string {
 		r.handoff = time.Now()
 	}
 	var pending []string
-	for _, src := range r.sources {
+	for id, src := range r.sources {
 		if src.status == "" {
-			pending = append(pending, logredact.Source(src.name))
+			pending = append(pending, logredact.IndexerRef(id))
 		}
 	}
 	slices.Sort(pending)
@@ -271,13 +271,13 @@ func (r *sourceRound) observe(st core.IndexerSearchStatus) {
 	handoff := r.handoff
 	r.mu.Unlock()
 	if !skipped {
-		r.svc.logger().Debug("play search source answered", "source", logredact.Source(st.IndexerID),
-			"name", logredact.Source(src.name), "source_ms", st.MS, "elapsed_ms", now.Sub(r.started).Milliseconds(),
+		r.svc.logger().Debug("play search source answered", "source", logredact.IndexerRef(st.IndexerID),
+			"source_ms", st.MS, "elapsed_ms", now.Sub(r.started).Milliseconds(),
 			"status", st.Status, "results", st.Results, "after_handoff", !handoff.IsZero())
 	}
 	if r.notWaited[st.IndexerID] && !handoff.IsZero() && !skipped {
 		r.svc.logger().Info("play did not wait for a slow source",
-			"source", logredact.Source(st.IndexerID), "name", logredact.Source(src.name),
+			"source", logredact.IndexerRef(st.IndexerID),
 			"saved_ms", now.Sub(handoff).Milliseconds(), "status", st.Status, "results", st.Results,
 			"streak", r.svc.sourceWaitFor(st.IndexerID).streak)
 	}
@@ -330,13 +330,13 @@ func (p *searchPreparation) unwaitedResults(ctx context.Context, round *sourceRo
 	if round.handoff.IsZero() {
 		round.handoff = now
 	}
-	names := make([]string, 0, len(pending))
+	refs := make([]string, 0, len(pending))
 	for _, id := range pending {
-		names = append(names, logredact.Source(round.sources[id].name))
+		refs = append(refs, logredact.IndexerRef(id))
 	}
 	round.mu.Unlock()
 	p.svc.logger().Info("play stopped waiting for slow sources that add nothing playable",
-		"sources", names, "candidates", len(p.all), "elapsed_ms", now.Sub(round.started).Milliseconds())
+		"sources", refs, "candidates", len(p.all), "elapsed_ms", now.Sub(round.started).Milliseconds())
 	return append([]core.Release(nil), p.all...)
 }
 
@@ -437,7 +437,7 @@ func (p *searchPreparation) noteSourceAnswers(ctx context.Context, round *source
 		if src.status == "" || src.status == core.IndexerStatusSkipped {
 			continue // not asked in this search
 		}
-		o := sourceOutcome{id: id, name: src.name, useful: useful[id]}
+		o := sourceOutcome{id: id, useful: useful[id]}
 		if !o.useful && (src.kind == "newznab" || src.kind == "torznab") && src.results > 0 {
 			// A Newznab indexer with real hits is never held back.
 			o.useful = true

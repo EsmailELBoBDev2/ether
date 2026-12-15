@@ -891,6 +891,14 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 	}
 	if q.SeekOnly {
+		if indexedEpisodeQuery(q) && (library.Type == core.TypeShow || library.Type == "") {
+			// The stored episode query already owns its order, page boundary
+			// and exact total. It can also open a cold ordinal directly.
+			ctx := core.WithPublishedAvailability(s.NoProviderWait(ctx))
+			if page, ok, err := s.indexedRecursivePage(ctx, v, library, q); ok || err != nil {
+				return page, err
+			}
+		}
 		page, ok, err := s.indexedLibraryPage(ctx, v, library, q)
 		if ok || err != nil {
 			return page, err

@@ -24,7 +24,7 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 	switch q.Sort {
 	case "", core.SortKey, core.SortEpisodeSequence, core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated, core.SortRandom:
 		return true
-	case core.SortContentRating:
+	case core.SortContentRating, core.SortRating, core.SortDuration, core.SortIndex, core.SortYear:
 		return true
 	}
 	return false
@@ -79,6 +79,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	// Each type needs at most the requested window, never a library-size slice.
 	window := max(q.Offset, 0) + q.Limit
 	single := len(types) == 1
+	if q.SeekOnly && (!episodeListing || !single || types[0] != core.TypeEpisode) {
+		return core.Page{}, false, nil
+	}
 	keyRanges := q.Sort == core.SortKey && !single && !q.NoTotal
 	remainingOffset, remainingLimit := max(q.Offset, 0), q.Limit
 	if keyRanges {
@@ -180,6 +183,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		if q.SeriesTitleSort && q.Sort == core.SortTitle && typ == core.TypeEpisode {
 			bq.SortTerms = []core.BrowseSortTerm{{Sort: core.SortTitle, Scope: core.TypeShow, Desc: q.Desc}}
+			if q.EpisodeTitleTieBreak {
+				bq.SortTerms = append(bq.SortTerms, core.BrowseSortTerm{Sort: core.SortTitle, Desc: q.Desc})
+			}
 		}
 		check := q
 		check.Types = []core.MediaType{typ}
@@ -191,6 +197,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			check.Watched, check.Resumable = nil, false // SQL already applied these predicates.
 		}
 		if (typ == core.TypeEpisode || typ == core.TypeSeason) && seasonFallback {
+			if q.SeekOnly {
+				return core.Page{}, false, nil
+			}
 			if keyRanges && remainingLimit == 0 {
 				bq.Limit = 0
 			}
@@ -271,6 +280,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		} else if err := s.sortTitles(ctx, items, q); err != nil {
 			return core.Page{}, true, err
 		}
+	}
+	if q.SeekOnly && !q.NoTotal && !exact {
+		return core.Page{}, false, nil
 	}
 	offset := max(q.Offset, 0)
 	if single || keyRanges {

@@ -583,8 +583,10 @@ type ItemQuery struct {
 	Sort      core.SortOrder
 	// SeriesTitleSort uses the parent series title when sorting episodes by title.
 	SeriesTitleSort bool
-	Desc            bool
-	Types           []core.MediaType
+	// EpisodeTitleTieBreak applies SortName after SeriesSortName.
+	EpisodeTitleTieBreak bool
+	Desc                 bool
+	Types                []core.MediaType
 	// MediaBrowserTypes restricts video item types to plugin levels that declare video.
 	MediaBrowserTypes bool
 	// UnservedTypes names the client's requested item kinds (Jellyfin/Emby

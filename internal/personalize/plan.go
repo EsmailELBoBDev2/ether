@@ -47,8 +47,9 @@ type rule struct {
 	audience core.Audience
 	// Name is the owner's row title ("" = the source's own).
 	Name string
-	// libraryName is the library of one row of a per-library fan-out,
-	// filled into Name's "{library}".
+	// libraryName is the library name filled into Name's "{library}": the
+	// fan-out library for per-library rows, the page library on library pages,
+	// or the single selected library on Home.
 	libraryName string
 	// Derived rows are built for the page (parameters or libraries the
 	// engine's own row doesn't have); bound by row id only.
@@ -184,6 +185,7 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		}
 	}
 	pl.page = p
+	pageLibID, _, isLibPage := p.Key.Library()
 	for i := range p.Rows {
 		row := p.Rows[i]
 		look, place, layer := row.Look, row.Placement, core.RowLayerEveryone
@@ -207,6 +209,15 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		r := &rule{Row: row.ID, RowID: row.ID, Source: row.Source.Kind, Mode: place.Mode, Slot: place.Position,
 			MinSlot: place.NotAbove, MaxSlot: place.NotBelow, MaxDaysPerWeek: place.DaysPerWeek, When: place.When,
 			Look: look, Layer: layer, Order: i, Name: row.Name, row: &p.Rows[i], audience: place.Audience}
+		if isLibPage {
+			if lib, ok := libs[pageLibID]; ok {
+				r.libraryName = lib.Name
+			}
+		} else if p.Key == core.PageHome && len(row.Scope.Libraries) == 1 && !row.Scope.PerLibrary {
+			if lib, ok := libs[row.Scope.Libraries[0]]; ok {
+				r.libraryName = lib.Name
+			}
+		}
 		switch place.Mode {
 		case core.PlacementPinned:
 			r.Status = "always"

@@ -694,7 +694,7 @@ type PersonalHomeStore interface {
 // the cached body.
 type PageFreshness struct {
 	Catalog, Config, Layout, Watch, Favorite, Hidden, Listed, Images, Grants, Accounts, Safety, Libraries, KindSync, Screens uint64
-	Availability, EpisodeOrder                                                                                               uint64
+	Availability, EpisodeOrder, PlaybackPins                                                                                 uint64
 }
 
 // VirtualPathGeneration selects the inputs shared by both virtual path indexes.

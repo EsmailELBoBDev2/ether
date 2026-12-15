@@ -348,10 +348,12 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		}
 		specs = append(specs, cw)
 	}
+	incomplete := false
 	if ra, err := s.recentlyAddedHub(ctx, pr, sec, visibleCount); err == nil {
 		specs = append(specs, ra)
 	} else {
 		s.log.Warn("recently added hub", "section", sec.ID, "err", err)
+		incomplete = true
 	}
 	var sectionPlaylist *model.Hub
 	if !promotedOnly && r.URL.Query().Get("includeLibraryPlaylists") == "1" {
@@ -464,7 +466,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 
 	s.log.Debug("section hubs rendered", "section", sec.ID, "user", pr.User.ID, "count", visibleCount,
 		"candidateRows", len(specs), "eligibleRows", len(rows), "rows", len(mc.Hub))
-	return homeBuild{mc: mc, served: served, section: sec.ID, outcome: outcome}
+	return homeBuild{mc: mc, served: served, section: sec.ID, outcome: outcome, skipCache: incomplete}
 }
 
 const defaultHomeRowBudget = 20

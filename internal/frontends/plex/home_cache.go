@@ -171,7 +171,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				return
 			}
 			if stale && !refreshing {
-				s.queueHomeRefresh(key)
+				s.queueHomeRefresh(key, e)
 			}
 			s.writeBody(w, r, http.StatusOK, body, gz, offset, total)
 			s.recordCompactImpressions(pr, s.hubContext(pr, section), impressions)
@@ -362,8 +362,12 @@ type recommendationRevisionSource interface {
 	RecommendationRevision(viewerID int64) uint64
 }
 
+const sectionHomePrefix = "hubs/sections/"
+
+func isSectionHome(route string) bool { return strings.HasPrefix(route, sectionHomePrefix) }
+
 func (s *Server) sectionRecommendationRevision(route string, viewerID int64) uint64 {
-	if !strings.HasPrefix(route, "hubs/sections/") {
+	if !isSectionHome(route) {
 		return 0
 	}
 	if source, ok := s.recommender().(recommendationRevisionSource); ok {
@@ -388,23 +392,46 @@ func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
 func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
 	userJSON, _ := json.Marshal(pr.User)
-	var layout, config, catalog, libs, kindSync, availability uint64
+	var layout, config, catalog, libs, kindSync, availability, pins uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
 		layout, config, catalog, libs, kindSync, availability = f.Layout, f.Config, f.Catalog, f.Libraries, f.KindSync, f.Availability
+		pins = f.PlaybackPins
 	}
-	hard := rev.Viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON)
+	section := isSectionHome(route)
+	viewer := rev.Viewer
+	var sectionHard string
 	soft := strconv.FormatUint(catalog, 36)
+	if section && rev.ScopedSectionHubs {
+		id, _, _ := strings.Cut(strings.TrimPrefix(route, sectionHomePrefix), "/")
+		selected := []frontend.SectionHubRevision{rev.MovieHubs, rev.ShowHubs}
+		switch id {
+		case "1":
+			selected = selected[:1]
+		case "2":
+			selected = selected[1:]
+		default:
+			// Custom libraries can restrict membership with rules that
+			// depend on additional catalogue facts.
+			restricted = true
+		}
+		viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
+		sectionHard = fmt.Sprintf("|%q|%d", rev.SectionGatePolicy, pins)
+		for _, revisions := range selected {
+			sectionHard += fmt.Sprintf("|%d|%d", revisions.Visibility, revisions.Revocations)
+			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
+		}
+	}
+	hard := viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON) + sectionHard
 	if restricted {
 		hard += "|" + strconv.FormatInt(rev.Policy, 36)
-	} else {
+	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
 	stamp := homeStamp{authorization: hard, kindSync: kindSync}
-	if strings.HasPrefix(route, "hubs/sections/") {
-		// Section hub flags and cut sizes depend on the current catalogue.
+	if section && !rev.ScopedSectionHubs {
 		stamp.sectionCatalogue = catalog
 		stamp.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
 	}
@@ -419,7 +446,7 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 }
 
 func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
-	if e.outcome == homeFailed || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
+	if e.outcome == homeFailed || (isSectionHome(e.route) && e.outcome == homeProvisional) || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
 		return
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
@@ -459,7 +486,9 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 			}
 		}
 		c.bytes -= old.size
-		e.queued, e.flight = old.queued, old.flight
+		if e.flight != nil || old.hard.matches(e.hard, old.pluginItems) {
+			e.queued, e.flight = old.queued, old.flight
+		}
 		delete(c.entries, e.key)
 	}
 	for len(c.entries) >= homeCacheMaxEntries || c.bytes+e.size > homeCacheMaxBytes {
@@ -479,11 +508,11 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 	c.bytes += e.size
 }
 
-func (s *Server) queueHomeRefresh(key string) {
+func (s *Server) queueHomeRefresh(key string, expected *homeEntry) {
 	c := s.homeCache()
 	c.mu.Lock()
 	e := c.entries[key]
-	if e == nil || e.queued {
+	if e != expected || e.queued || e.flight != nil {
 		c.mu.Unlock()
 		return
 	}
@@ -493,7 +522,7 @@ func (s *Server) queueHomeRefresh(key string) {
 	case c.queue <- key:
 	default:
 		c.mu.Lock()
-		if e := c.entries[key]; e != nil {
+		if e := c.entries[key]; e == expected {
 			e.queued = false
 		}
 		c.mu.Unlock()
@@ -522,11 +551,22 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	e.queued = false
+	// Claim the flight before reading revisions so a concurrent request
+	// cannot schedule another rebuild while this one samples its inputs.
+	flight := &homeFlight{hard: e.hard}
+	e.flight = flight
 	build, tmpl, prc := e.build, e.tmpl, e.pr
 	c.generation++
 	generation := c.generation
-	route, recorded := e.route, e.hard
+	route, recorded, recordedSoft := e.route, e.hard, e.soft
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if cur := c.entries[key]; cur != nil && cur.flight == flight {
+			cur.flight = nil
+		}
+		c.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(s.ctx, homeRefreshTimeout)
 	defer cancel()
 	ctx = withRequest(ctx, &prc)
@@ -540,25 +580,13 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	hard, soft := s.homeStamps(pr, rev, route)
-	if strings.HasPrefix(route, "hubs/sections/") && !recorded.matches(hard, e.pluginItems) {
-		// The next request can build under the current model and layout.
+	if isSectionHome(route) && !recorded.matches(hard, e.pluginItems) {
+		// This entry cannot be served under the new visibility rules.
 		return
 	}
-	flight := &homeFlight{hard: hard}
-	c.mu.Lock()
-	if c.entries[key] != e || e.flight != nil {
-		c.mu.Unlock()
+	if isSectionHome(route) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
 		return
 	}
-	e.flight = flight
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		if cur := c.entries[key]; cur != nil && cur.flight == flight {
-			cur.flight = nil
-		}
-		c.mu.Unlock()
-	}()
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(ctx)
 	if !cacheable {
 		return

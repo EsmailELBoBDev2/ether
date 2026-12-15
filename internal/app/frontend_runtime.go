@@ -998,6 +998,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 	}
 	if a.catalog != nil {
 		f.Catalog = a.catalog.WriteGeneration()
+		f.PlaybackPins = a.catalog.PlaybackPinGeneration()
 	}
 	if a.cfg != nil {
 		f.Config = a.cfg.Generation()

@@ -21,6 +21,8 @@ func (c *Catalog) InvalidatePlaybackPinVisibility() {
 	c.writeGen.Add(1)
 }
 
+func (c *Catalog) PlaybackPinGeneration() uint64 { return c.pinGen.Load() }
+
 func (c *Catalog) HasPlaybackPin(key core.RatingKey) bool {
 	pins := c.playbackPins.Load()
 	return pins != nil && (*pins)(key)

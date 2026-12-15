@@ -100,18 +100,65 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		}
 		return a.cachedPlexAvatar(ctx, token, viewer.Thumb)
 	}
-	variants := artworkservice.NewVariantsQueue(ctx, a.tmdb.CachedArtworkVariants, a.tmdb.ArtworkVariants)
-	source.Variants = func(title *core.Title, language string) (*frontend.ArtworkImages, bool) {
-		if !a.catalog.TMDBConfigured() || !hasTMDBArtwork(title) {
-			return nil, false
+	source.DefaultLanguage = func() string {
+		if a.cfg != nil {
+			return a.cfg.Read().Catalog.Language
 		}
-		return variants.Get(title, language)
+		return ""
+	}
+	variants := artworkservice.NewVariantsQueue(ctx, a.tmdb.CachedArtworkVariants, a.tmdb.ArtworkVariants)
+	pluginCache := newPluginVariantsCache()
+	pluginVariants := artworkservice.NewVariantsQueue(ctx,
+		func(title *core.Title, _ string) (*frontend.ArtworkImages, bool) {
+			if title == nil {
+				return nil, false
+			}
+			return pluginCache.get(title.Key, now())
+		},
+		func(fetchCtx context.Context, title *core.Title, _ string) (*frontend.ArtworkImages, error) {
+			if title == nil {
+				return nil, nil
+			}
+			got := a.fetchExternalArtworkVariants(fetchCtx, title)
+			pluginCache.put(title.Key, got, now())
+			return got, nil
+		},
+	)
+	source.Variants = func(title *core.Title, language string) (*frontend.ArtworkImages, bool) {
+		var out *frontend.ArtworkImages
+		ready := false
+		if a.catalog.TMDBConfigured() && hasTMDBArtwork(title) {
+			if img, ok := variants.Get(title, language); ok {
+				out, ready = img, true
+			}
+		}
+		if title != nil && len(a.externalImageMetadataSources()) > 0 {
+			if img, ok := pluginVariants.Get(title, ""); ok {
+				out = mergeArtworkImages(out, img)
+				if out != nil {
+					ready = true
+				}
+			}
+		}
+		return out, ready
 	}
 	source.CachedVariants = func(title *core.Title, language string) (*frontend.ArtworkImages, bool) {
-		if !a.catalog.TMDBConfigured() || !hasTMDBArtwork(title) {
-			return nil, false
+		var out *frontend.ArtworkImages
+		ready := false
+		if a.catalog.TMDBConfigured() && hasTMDBArtwork(title) {
+			if img, ok := a.tmdb.CachedArtworkVariants(title, language); ok {
+				out, ready = img, true
+			}
 		}
-		return a.tmdb.CachedArtworkVariants(title, language)
+		if title != nil && len(a.externalImageMetadataSources()) > 0 {
+			if img, ok := pluginCache.get(title.Key, now()); ok {
+				out = mergeArtworkImages(out, img)
+				if out != nil {
+					ready = true
+				}
+			}
+		}
+		return out, ready
 	}
 	source.Generated = a.titlePosters()
 	source.Collages = &artworkservice.LibraryCollageCache{Dir: filepath.Join(a.localCacheRoot(), "library-collages")}
@@ -154,7 +201,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	}
 	source.Metadata = metadata.Get
 	source.BindMetadata(metadata)
-	return source, func() { variants.Wait(); metadata.Wait(); workers.Wait() }
+	return source, func() { variants.Wait(); pluginVariants.Wait(); metadata.Wait(); workers.Wait() }
 }
 
 func (a *App) sharedPluginArtworkItem(ctx context.Context, viewer *core.User, _ core.Device, key core.RatingKey) (*core.Title, []frontend.Image, error) {
@@ -246,4 +293,16 @@ func (p pluginArtworkTitles) StoredTitle(ctx context.Context, key core.RatingKey
 		return p.app.personalStoredTitle(ctx, key)
 	}
 	return p.catalog.StoredTitle(ctx, key)
+}
+
+func (p pluginArtworkTitles) TitledBackdrop(ctx context.Context, key core.RatingKey) (string, string) {
+	if key.IsPluginKey() || (p.app != nil && p.app.isPersonalLocalKey(key)) {
+		return "", ""
+	}
+	if lookup, ok := p.catalog.(interface {
+		TitledBackdrop(context.Context, core.RatingKey) (string, string)
+	}); ok {
+		return lookup.TitledBackdrop(ctx, key)
+	}
+	return "", ""
 }

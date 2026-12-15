@@ -471,7 +471,7 @@ func (a *App) sourceArtworkVariants(ctx context.Context, t *core.Title, source c
 		return nil
 	}
 	got, err := source.Images(ctx, ref)
-	if err != nil || (len(got.Posters) == 0 && len(got.Backdrops) == 0) {
+	if err != nil || (len(got.Posters) == 0 && len(got.Backdrops) == 0 && len(got.Thumbs) == 0) {
 		return nil
 	}
 	return &got

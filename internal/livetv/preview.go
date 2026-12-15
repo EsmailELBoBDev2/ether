@@ -22,6 +22,7 @@ var errChannelOffAir = errors.New(extend.T("This channel is off air. Enable “O
 // Extensions): H.264/AAC in MPEG-TS segments, which is what both the
 // virtual-channel transcoder and typical IPTV HLS deliver.
 var previewCaps = core.ClientCaps{
+	GuidePreview:  true,
 	Product:       "Ether Preview",
 	Platform:      "Web",
 	Device:        "Browser",

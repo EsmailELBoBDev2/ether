@@ -2,6 +2,9 @@ package core
 
 import "time"
 
+// LivePreviewCanceled is a guide preview abandoned before media was delivered.
+const LivePreviewCanceled = "client_cancelled"
+
 type AttemptState string
 
 const (

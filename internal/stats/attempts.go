@@ -122,16 +122,17 @@ func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.
 	}
 	p := &r.p
 	problem = cmp.Or(problem, clampTimelineText(p.Experience.StartFailure))
+	failed := p.AttemptOutcome.Code != core.LivePreviewCanceled
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays
 		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,error,start_failed,remote,client_ip,attempt_ms,attempt_outcome,client_protocol)
-		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,1,?,?,?,?,?)
+		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET rating_key=excluded.rating_key,username=excluded.username,title=excluded.title,
 		platform=excluded.platform,device=excluded.device,started=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.started ELSE excluded.started END,updated=excluded.updated,
-		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,attempt_outcome=excluded.attempt_outcome,client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),
+		ended=excluded.ended,error=excluded.error,start_failed=excluded.start_failed,remote=excluded.remote,client_ip=excluded.client_ip,attempt_outcome=excluded.attempt_outcome,client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),
 		attempt_ms=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.attempt_ms ELSE excluded.attempt_ms END
 		WHERE stats_plays.recovered_cancel=0 AND stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device,
-		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true), p.Client.Protocol)
+		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(failed), store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true), p.Client.Protocol)
 	return err
 }
 
@@ -169,6 +170,20 @@ func (s *Service) recordCancellation(ctx context.Context, p core.PlaySession, at
 	elapsed := max(0, at.Sub(p.StartedAt).Milliseconds())
 	p.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: core.AppStoppedWaiting}
 	return s.recordRefusal(ctx, p, at, core.AppStoppedWaiting)
+}
+
+// Guide cancellations are retained as diagnostics using the session ID.
+// They are neither refused plays nor failed-start observations.
+func (s *Service) recordPreviewCancellation(ctx context.Context, p core.PlaySession) error {
+	at := s.opts.Now().UTC()
+	p.StartedAt = cmp.Or(p.StartedAt, at)
+	elapsed := max(0, at.Sub(p.StartedAt).Milliseconds())
+	p.Experience = &core.PlayExperience{AttemptMS: &elapsed}
+	snapshot := attemptSnapshot(p, at, "")
+	if ctx.Value(queuePlayObservation{}) != nil && s.playObservations != nil {
+		return s.enqueuePlayObservation(p.ID, snapshot, nil)
+	}
+	return s.writePlayRecord(ctx, snapshot)
 }
 
 // Insert a hidden marker even if the cancellation's queued write has not

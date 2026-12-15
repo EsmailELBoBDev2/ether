@@ -169,6 +169,7 @@ type playbackRequest struct {
 	VersionID       string
 	IdempotencyKey  string
 	LiveMode        string
+	GuidePreview    bool `json:"guidePreview,omitempty"`
 	Client          client
 	PositionSeconds *float64
 	AllowTranscode  *bool
@@ -301,6 +302,10 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
+	// Released Vela guide clients identify their tune with a tune-* key.
+	// The resulting session can still be promoted to full-screen playback.
+	declared.Client.GuidePreview = b.ChannelID != "" && mvTarget == nil &&
+		!b.catchUpTarget.specified() && (b.GuidePreview || strings.HasPrefix(b.IdempotencyKey, "tune-"))
 	if b.catchUpTarget.specified() {
 		req, ok := b.catchUpTarget.selection(b.ChannelID)
 		if !ok {

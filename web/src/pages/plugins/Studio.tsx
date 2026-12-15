@@ -250,7 +250,7 @@ export default function Studio() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+        <div className="app-scroll min-h-0 flex-1 lg:overflow-y-auto">
           {phase === "stage" ? (
             <>
               <LiveStageView moments={moments} narration={narration} />
@@ -700,7 +700,7 @@ function LiveWorkspace({
       actions={
         <>
           {mode === "code" && project ? <ReferenceButton template={project.template} /> : null}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <DraftsMenu
               drafts={drafts}
               current={project?.id ?? initialProject}
@@ -812,7 +812,7 @@ function LiveWorkspace({
         >
           <section
             className={cn(
-              "order-2 flex min-h-[500px] flex-col border-t border-border lg:order-1 lg:border-r lg:border-t-0",
+              "order-2 flex min-h-[320px] flex-col border-t border-border lg:order-1 lg:min-h-[500px] lg:border-r lg:border-t-0",
               hideConversation && "hidden",
             )}
             aria-label={t("Studio conversation")}
@@ -849,7 +849,7 @@ function LiveWorkspace({
           </section>
           <section
             className={cn(
-              "order-1 min-h-[420px] overflow-auto p-5 lg:order-2",
+              "order-1 min-h-[260px] p-5 lg:order-2 lg:min-h-[420px] lg:overflow-auto",
               hidePreview && "hidden",
             )}
             aria-label={t("Draft workspace")}

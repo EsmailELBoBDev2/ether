@@ -297,7 +297,7 @@ export function CodeStudio({
       </aside>
 
       <section aria-label={t("Code")} className="flex min-h-[32rem] flex-col bg-surface lg:min-h-0">
-        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-subtle px-3 py-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-bg-subtle px-3 py-1.5">
           <span className="font-mono text-xs text-fg">{file}</span>
           <span className={cn("ml-auto text-xs", status.tone)}>{status.text}</span>
           {panes.toolsHidden ? (
@@ -320,7 +320,7 @@ export function CodeStudio({
             />
           </Suspense>
         </div>
-        <div className="flex shrink-0 items-center gap-3 border-t border-border bg-bg-subtle px-3 py-1 text-[11px] text-fg-muted">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border bg-bg-subtle px-3 py-1 text-[11px] text-fg-muted">
           <span>{file.endsWith(".ts") ? "TypeScript" : "JSON"}</span>
           <span>⌘S {t("saves, compiles and refreshes the preview")}</span>
         </div>
@@ -376,7 +376,7 @@ export function CodeStudio({
           </div>
           <StudioClose onClick={() => panes.setToolsHidden(true)} />
         </div>
-        <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="app-scroll min-h-0 flex-1 p-4 lg:overflow-y-auto">
           {panel === "preview" ? preview : null}
           {panel === "try" ? <TryIt project={project} epoch={epoch} /> : null}
           {panel === "problems" ? (

@@ -529,7 +529,7 @@ export function InstalledPluginDrawer({
               open={menu}
               onOpenChange={setMenu}
               align="end"
-              className="w-64 p-1"
+              className="w-64 max-w-[calc(100vw-2rem)] p-1"
               trigger={
                 <Button
                   variant="ghost"

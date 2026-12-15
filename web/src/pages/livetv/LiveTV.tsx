@@ -920,14 +920,16 @@ function LiveTVBody() {
   const actions = (
     <div
       className={cn(
-        "flex min-w-0 max-w-full items-center gap-2",
+        "flex min-w-0 max-w-full flex-wrap items-center gap-2",
         (activeTab !== "channels" || Boolean(error)) && "ms-auto",
       )}
     >
       <div
         className={cn(
-          "relative min-w-0",
-          activeTab === "channels" ? "w-[clamp(7rem,18vw,18rem)]" : "w-[clamp(7rem,12vw,15rem)]",
+          "relative min-w-[8rem] flex-1 sm:flex-none",
+          activeTab === "channels"
+            ? "sm:w-[clamp(7rem,18vw,18rem)]"
+            : "sm:w-[clamp(7rem,12vw,15rem)]",
         )}
       >
         <Search
@@ -1183,7 +1185,7 @@ function LiveTVBody() {
             (activeTab === "recordings" ? (
               <div
                 data-workspace-scroll=""
-                className="app-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+                className="app-scroll min-h-0 flex-1 overflow-x-hidden lg:overflow-y-auto"
               >
                 <DVRRecordings
                   channels={sorted}

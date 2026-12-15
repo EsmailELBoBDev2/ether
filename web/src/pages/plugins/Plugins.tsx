@@ -291,7 +291,7 @@ function AddPluginMenu({
       open={open}
       onOpenChange={setOpen}
       align="end"
-      className="w-80 p-1"
+      className="w-80 max-w-[calc(100vw-2rem)] p-1"
       trigger={
         <Button
           size="sm"

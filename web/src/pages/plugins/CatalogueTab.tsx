@@ -351,7 +351,7 @@ export function CatalogueTab({
 
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative min-w-[240px] flex-1">
+            <div className="relative w-full min-w-0 flex-1 sm:w-auto sm:min-w-[240px]">
               <Search
                 size={15}
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
@@ -365,7 +365,7 @@ export function CatalogueTab({
                 className="pl-9"
               />
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <ToolbarMultiPicker
                 label={t("Kind")}
                 value={kindFilter}

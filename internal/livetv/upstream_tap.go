@@ -794,15 +794,19 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 }
 
 // joinLocked picks a new reader's start for the relay URL's join query:
-// "live" is the live edge; "format" is the first keyframe of the current
-// program format (after the latest PMT change), so a decoder reopened for a
-// codec change reads the new format's backlog at once.
+// "live" is the live edge; "keyframe" is a recent keyframe behind the head so
+// HTTP live readers start cleanly without skipping forward; "format" is the
+// first keyframe of the current program format (after the latest PMT change),
+// so a decoder reopened for a codec change reads the new format's backlog at once.
 func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
 	if join == "format" && t.ts != nil {
 		if off, ok := t.formatEntryLocked(); ok {
 			return off
 		}
 		join = "live"
+	}
+	if join == "keyframe" && t.ts != nil && len(t.marks) > 0 {
+		return t.keyBeforeLocked(t.written, 2*time.Second)
 	}
 	live := join == "live"
 	if t.ts == nil || len(t.marks) == 0 {
@@ -1052,19 +1056,27 @@ func (s *Service) refillSteadyInput(ss *session) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p := t.paces[g]
-	if p == nil || !p.anchored || t.ts == nil || len(t.marks) == 0 {
+	if t.ts == nil || len(t.marks) == 0 {
 		return
 	}
-	// Only a reader the pace is actually holding back, with media waiting
-	// in the ring, is released; otherwise the reserve stays where it is.
-	due := p.dueClock(time.Now()) + int64(tapPaceLead/time.Millisecond)*tsClockHz/1000
+	// Only readers the pace is holding back, with media waiting in the
+	// ring, are released. Each may have its own schedule.
+	now := time.Now()
+	lead := int64(tapPaceLead/time.Millisecond) * tsClockHz / 1000
+	woke := false
 	for rd := range t.active {
-		if rd.g == g && rd.pace == p && rd.off < t.written && t.clockAtLocked(rd.off) >= due-tsClockHz/5 {
-			p.anchored = false
-			t.cond.Broadcast()
-			return
+		p := rd.pace
+		if rd.g != g || p == nil || !p.anchored || rd.off >= t.written {
+			continue
 		}
+		due := p.dueClock(now) + lead
+		if t.clockAtLocked(rd.off) >= due-tsClockHz/5 {
+			p.anchored = false
+			woke = true
+		}
+	}
+	if woke {
+		t.cond.Broadcast()
 	}
 }
 
@@ -1096,9 +1108,18 @@ func (s *Service) setSteadyInputRate(ss *session, rate float64) {
 			t.paces[g] = p
 		}
 		prev := p.effectiveRate()
-		p.setRate(rate, time.Now())
+		now := time.Now()
+		p.setRate(rate, now)
+		increased := p.effectiveRate() > prev
+		for rd := range t.active {
+			if rd.g == g && rd.pace != nil && rd.pace != p {
+				prev := rd.pace.effectiveRate()
+				rd.pace.setRate(rate, now)
+				increased = increased || rd.pace.effectiveRate() > prev
+			}
+		}
 		t.publishLocked()
-		if p.effectiveRate() > prev {
+		if increased {
 			t.cond.Broadcast()
 		}
 	}
@@ -1139,7 +1160,21 @@ func (t *upstreamTap) addReaderLocked(g *inputGrant, off int64) *tapReader {
 		if t.paces[g] == nil {
 			t.paces[g] = &tapPace{}
 		}
-		rd.pace = t.paces[g]
+		sharedInUse := false
+		for existing := range t.active {
+			if existing.pace == t.paces[g] {
+				sharedInUse = true
+				break
+			}
+		}
+		if sharedInUse {
+			// Concurrent readers on the same grant (for example an HTTP remux
+			// reader alongside an HLS relay, or a copy/re-encode hedge) sit at
+			// different byte offsets and must not share mutable anchor state.
+			rd.pace = &tapPace{rate: t.paces[g].rate}
+		} else {
+			rd.pace = t.paces[g]
+		}
 	}
 	defer t.publishLocked()
 	if t.active == nil {

@@ -181,3 +181,65 @@ func TestHomeNetworkIndexedRulesFindLateMatchesAfterRatingChange(t *testing.T) {
 		check(filter, 0)
 	}
 }
+
+func TestHomeNetworkKeywordAndScoreSeekOnlyAcceptVisibleNetworkMembers(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harbor, summit := core.ShowKey(1), core.ShowKey(2)
+	for _, seed := range []struct {
+		key    core.RatingKey
+		studio string
+		score  int
+	}{{harbor, "Harbor TV", 5}, {summit, "Summit Channel", 9}} {
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,rating) VALUES(?,'show','Fixture','Fixture',1,1,100,?)", seed.key, seed.score); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_studios(key,studio) VALUES(?,?)", seed.key, seed.studio); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", summit); err != nil {
+		t.Fatal(err)
+	}
+	rule := func(field, op, value string) core.Filter {
+		return core.Filter{Type: core.TypeShow, LocalOnly: true, ExtraFallback: "hide",
+			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all",
+				Rules: []core.CollectionRule{{Field: field, Op: op, Value: []byte(value)}}}}}
+	}
+	filters := []core.Filter{
+		rule("keyword", "is", `"underwater"`),
+		rule("rating", "gte", "8"),
+		{Type: core.TypeShow, LocalOnly: true, Keywords: []string{"underwater"}},
+		{Type: core.TypeShow, LocalOnly: true, MinRating: 8},
+	}
+	check := func(want core.RatingKey) {
+		t.Helper()
+		for _, filter := range filters {
+			proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"}, nil)
+			if err != nil || proofs["harbor tv"] != want || proofs["summit channel"] != summit {
+				t.Fatalf("network proofs=%v, want Harbor=%s and Summit=%s, err=%v", proofs, want, summit, err)
+			}
+			titles, err := c.HomeNetworkFacet(ctx, filter, "Harbor TV", 10)
+			if err != nil || (want == 0 && len(titles) != 0) || (want != 0 && (len(titles) != 1 || titles[0].Key != want)) {
+				t.Fatalf("Harbor rail=%v, want %s, err=%v", titles, want, err)
+			}
+		}
+	}
+	check(0)
+	if _, err := db.ExecContext(ctx, "INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater')", harbor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE catalog_titles SET rating=8 WHERE key=?", harbor); err != nil {
+		t.Fatal(err)
+	}
+	check(harbor)
+
+	var memberships int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM network_index_members WHERE key=?", harbor).Scan(&memberships); err != nil || memberships != 1 {
+		t.Fatalf("memberships=%d, want one catalogue partition, err=%v", memberships, err)
+	}
+}

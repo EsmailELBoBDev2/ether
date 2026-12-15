@@ -115,13 +115,13 @@ func init() {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
 				return store.RebuildPostgresRestoreTables(ctx, tx, []string{"network_index_members", "network_index_counts"},
-					"TRUNCATE network_index_members,network_index_counts", projection+memberRows("LOWER", ""),
+					"TRUNCATE network_index_members,network_index_counts", projection+compactMemberRows("LOWER", "", ""),
 					"INSERT INTO network_index_counts SELECT scope,studio,eligible,rating_rank,COUNT(*) FROM network_index_members GROUP BY scope,studio,eligible,rating_rank")
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM network_index_members"); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, projection+memberRows("unicode_lower", ""))
+			_, err := tx.ExecContext(ctx, projection+compactMemberRows("unicode_lower", "", ""))
 			return err
 		}, nil
 	}, "network_index_members", "network_index_counts")

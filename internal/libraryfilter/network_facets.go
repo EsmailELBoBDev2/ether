@@ -10,10 +10,13 @@ import (
 // NetworkFacetSeek identifies an indexed superset of a rule's matches.
 // The caller must still apply the complete first-match policy.
 type NetworkFacetSeek struct {
-	Where string
-	Args  []any
-	Genre bool
-	Year  bool
+	Where     string
+	Args      []any
+	Genre     bool
+	Year      bool
+	Keywords  []string
+	Score     string
+	ScoreArgs []any
 }
 
 // NetworkFacetSeeks covers every way a show can be allowed by a
@@ -51,6 +54,12 @@ func (f *Filter) NetworkFacetSeeks() []NetworkFacetSeek {
 			all.Args = append(all.Args, seek.Args...)
 			all.Genre = all.Genre || seek.Genre
 			all.Year = all.Year || seek.Year
+			if len(all.Keywords) == 0 {
+				all.Keywords = seek.Keywords
+			}
+			if all.Score == "" {
+				all.Score, all.ScoreArgs = seek.Score, seek.ScoreArgs
+			}
 		}
 		if len(parts) == 0 {
 			return nil
@@ -73,6 +82,16 @@ func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) 
 				args[i] = name
 			}
 			return NetworkFacetSeek{Where: "f.genre IN (" + store.Placeholders(len(args)) + ")", Args: args, Genre: true}, true
+		}
+	case "keyword":
+		if c.op == "is" || c.op == "in" {
+			return NetworkFacetSeek{Where: "1=1", Keywords: c.values}, true
+		}
+	case "rating":
+		switch c.op {
+		case "is", "gte", "lte", "between", "known":
+			where, args := c.sql(dialect)
+			return NetworkFacetSeek{Where: "1=1", Score: strings.ReplaceAll(where, "t.rating", "r.rating"), ScoreArgs: args}, true
 		}
 	case "year", "contentRating":
 		where, args := c.sql(dialect)

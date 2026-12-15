@@ -80,14 +80,16 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 }
 
 type networkReadPlan struct {
-	scopes  []string
-	lo, hi  int
-	owned   bool
-	now     int64
-	where   string // nonempty when the indexed bucket alone cannot prove visibility
-	params  []any
-	seeks   []libraryfilter.NetworkFacetSeek
-	dialect store.Dialect
+	scopes     []string
+	lo, hi     int
+	owned      bool
+	now        int64
+	where      string // nonempty when the indexed bucket alone cannot prove visibility
+	params     []any
+	seeks      []libraryfilter.NetworkFacetSeek
+	dialect    store.Dialect
+	browsable  bool
+	scoreIndex string
 }
 
 func networkScopes(f core.Filter) []string {
@@ -113,7 +115,7 @@ func networkScopes(f core.Filter) []string {
 	case f.ManualLibraryID != 0:
 		return []string{"nonmanual", manual}
 	default:
-		return []string{"global"}
+		return []string{"nonmanual", "manual-all"}
 	}
 }
 
@@ -160,6 +162,8 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 		return p, err
 	}
 	p.dialect = store.DialectOf(c.db)
+	p.browsable = !p.owned && !pinned
+	p.scoreIndex = c.indexedBy("catalog_titles_type_browse_rating_adult")
 	p.seeks, err = c.networkSeeks(f, p.dialect)
 	return p, err
 }
@@ -193,22 +197,62 @@ func (p networkReadPlan) policyMembers(alias, name string) (string, string, []an
 	var args []any
 	for _, seek := range p.seeks {
 		dims, params := p.dims("f", alias, name)
-		args = append(args, params...)
-		args = append(args, seek.Args...)
-		if !seek.Genre {
-			dims += " AND f.genre=''"
-		}
-		from := "network_index_facets f"
-		if p.dialect == store.SQLite {
-			if seek.Year {
-				from += " INDEXED BY network_index_facets_year"
-			} else {
-				from += " INDEXED BY network_index_facets_rating"
+		from := "network_index_members f"
+		if seek.Genre || seek.Year || (len(seek.Keywords) == 0 && seek.Score == "") {
+			from = "network_index_facets f"
+			if !seek.Genre {
+				dims += " AND f.genre=''"
+			}
+			if p.dialect == store.SQLite {
+				if seek.Year {
+					from += " INDEXED BY network_index_facets_year"
+				} else {
+					from += " INDEXED BY network_index_facets_rating"
+				}
 			}
 		}
+		// Start at the existing keyword or score index. A missing value
+		// never opens the network facet. A dense hit reads the matching
+		// indexed keys and probes each key's network and scope membership.
+		driver, values := p.policyDriver(seek)
+		if driver != "" {
+			from = driver + " CROSS JOIN " + from
+			dims += " AND f.key=d.key"
+			args = append(args, values...)
+		}
+		args = append(args, params...)
+		args = append(args, seek.Args...)
 		queries = append(queries, "SELECT f.key FROM "+from+" WHERE "+dims+" AND ("+seek.Where+")")
 	}
 	return "(" + strings.Join(queries, " UNION ALL ") + ") m", "1=1", args
+}
+
+func (p networkReadPlan) policyDriver(seek libraryfilter.NetworkFacetSeek) (string, []any) {
+	var tail string
+	if p.dialect == store.Postgres {
+		// Keep PostgreSQL from flattening the selective key driver into
+		// the network join and choosing a full scan of the latter.
+		tail = " OFFSET 0"
+	}
+	if len(seek.Keywords) > 0 {
+		pred, args := store.FoldShadowInSQL(p.dialect, "k.keyword", "k.keyword_fold", seek.Keywords)
+		hint := ""
+		if p.dialect == store.SQLite && !slices.ContainsFunc(seek.Keywords, func(value string) bool { return !store.IsASCII(value) }) {
+			hint = " INDEXED BY catalog_keywords_console_lower"
+		}
+		return "(SELECT k.key FROM catalog_keywords k" + hint + " WHERE " + pred + tail + ") d", args
+	}
+	if seek.Score != "" {
+		// The rating index partitions first by type, browse flag and
+		// adulthood. A local-source or pinned title can use both flags.
+		browsable := "r.browsable IN (0,1)"
+		if p.browsable {
+			browsable = "r.browsable=1"
+		}
+		return "(SELECT r.key FROM catalog_titles r" + p.scoreIndex + " WHERE r.type='show' AND r.adult=0 AND " +
+			browsable + " AND (" + seek.Score + ")" + tail + ") d", seek.ScoreArgs
+	}
+	return "", nil
 }
 
 func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryfilter.NetworkFacetSeek, error) {
@@ -244,10 +288,18 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 							combined = append(combined, a)
 							continue
 						}
-						combined = append(combined, libraryfilter.NetworkFacetSeek{
+						seek := libraryfilter.NetworkFacetSeek{
 							Where: "(" + a.Where + ") AND (" + b.Where + ")",
 							Args:  append(slices.Clone(a.Args), b.Args...), Genre: a.Genre || b.Genre, Year: a.Year || b.Year,
-						})
+							Keywords: a.Keywords, Score: a.Score, ScoreArgs: a.ScoreArgs,
+						}
+						if len(seek.Keywords) == 0 {
+							seek.Keywords = b.Keywords
+						}
+						if seek.Score == "" {
+							seek.Score, seek.ScoreArgs = b.Score, b.ScoreArgs
+						}
+						combined = append(combined, seek)
 					}
 				}
 				seeks = combined
@@ -258,14 +310,44 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 	if f.Kids {
 		genres = []string{"Kids"}
 	}
+	var keywords []string
+	for _, keyword := range f.Keywords {
+		if keyword = strings.ToLower(strings.TrimSpace(keyword)); keyword != "" {
+			keywords = []string{keyword}
+			break
+		}
+	}
+	if len(keywords) == 0 && f.Anime {
+		keywords = []string{"anime"}
+	}
+	var score []string
+	var scoreArgs []any
+	if f.MinRating > 0 {
+		score = append(score, "r.rating>=?")
+		scoreArgs = append(scoreArgs, f.MinRating)
+	}
+	if f.MaxRating > 0 {
+		op := "<=?"
+		if f.MaxRatingExclusive {
+			op = "<?"
+		}
+		score = append(score, "r.rating>0 AND r.rating"+op)
+		scoreArgs = append(scoreArgs, f.MaxRating)
+	}
 	if seeks == nil {
-		if len(genres) == 0 && f.YearFrom <= 0 && f.YearTo <= 0 && len(f.Years) == 0 {
+		if len(genres) == 0 && f.YearFrom <= 0 && f.YearTo <= 0 && len(f.Years) == 0 && len(keywords) == 0 && len(score) == 0 {
 			return nil, nil
 		}
 		seeks = []libraryfilter.NetworkFacetSeek{{Where: "1=1"}}
 	}
 	for i := range seeks {
 		seek := &seeks[i]
+		if len(seek.Keywords) == 0 {
+			seek.Keywords = keywords
+		}
+		if seek.Score == "" && len(score) > 0 {
+			seek.Score, seek.ScoreArgs = strings.Join(score, " AND "), scoreArgs
+		}
 		if !seek.Genre && len(genres) > 0 {
 			fold := "LOWER(?)"
 			if dialect == store.SQLite {

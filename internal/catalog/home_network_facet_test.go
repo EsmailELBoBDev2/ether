@@ -323,7 +323,7 @@ func TestHomeNetworkKeywordAndScoreSeekOnlyAcceptVisibleNetworkMembers(t *testin
 	}
 }
 
-func TestHomeNetworkDenseRulesProbeTheSmallerVisibleSet(t *testing.T) {
+func TestHomeNetworkDenseRulesUseScopedIntersections(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	c, err := New(db, nil, config.Catalog{}, nil)
@@ -337,10 +337,10 @@ func TestHomeNetworkDenseRulesProbeTheSmallerVisibleSet(t *testing.T) {
 		keyword      bool
 	}
 	for _, f := range []fixture{
-		{1, networkProbeBatch * 3, "Mature Harbor", 4, 9, true},
-		{200, networkProbeBatch + 1, "Family Harbor", 1, 5, false},
+		{1, 96, "Mature Harbor", 4, 9, true},
+		{200, 33, "Family Harbor", 1, 5, false},
 		{400, 1, "Small Harbor", 1, 5, false},
-		{500, networkProbeBatch * 3, "Other Channel", 1, 9, true},
+		{500, 96, "Other Channel", 1, 9, true},
 	} {
 		for i := f.first; i < f.first+f.count; i++ {
 			key := core.ShowKey(int64(i))
@@ -364,21 +364,6 @@ func TestHomeNetworkDenseRulesProbeTheSmallerVisibleSet(t *testing.T) {
 	} {
 		filter := core.Filter{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y", ExtraFallback: "hide",
 			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all", Rules: []core.CollectionRule{rule}}}}
-		p, err := c.networkPlan(ctx, filter, c.now().Unix())
-		if err != nil {
-			t.Fatal(err)
-		}
-		query, args := networkPresenceQuery([]networkReadPlan{p}, names, networkProbeBatch, store.DialectOf(db))
-		found := map[string]core.RatingKey{}
-		pending, err := c.networkPresenceRound(ctx, query, args, found)
-		var wantPending []string
-		if rule.Field == "keyword" {
-			// These ad hoc keywords have never been saved by a library.
-			wantPending = []string{"family harbor"}
-		}
-		if err != nil || !slices.Equal(pending, wantPending) || found["other channel"] == 0 || len(found) != 1 {
-			t.Fatalf("%s round found=%v pending=%v err=%v", rule.Field, found, pending, err)
-		}
 		all, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, names)
 		if err != nil || len(all) != 1 || all["other channel"] == 0 {
 			t.Fatalf("%s proof=%v err=%v", rule.Field, all, err)

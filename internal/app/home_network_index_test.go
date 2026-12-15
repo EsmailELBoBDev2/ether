@@ -67,6 +67,13 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	check(keyword, "Harbor TV", "harbor tv", 0)
 	check(score, "Harbor TV", "harbor tv", 0)
 	check(language, "Harbor TV", "harbor tv", 0)
+	draft := rule("keyword", "is", `"unreferenced"`)
+	check(draft, "Harbor TV", "harbor tv", harbor)
+	check(draft, "Summit Channel", "summit channel", 0)
+	exec("UPDATE catalog_titles SET released_ts=4102444800 WHERE key=?", harbor)
+	check(draft, "Harbor TV", "harbor tv", 0)
+	exec("UPDATE catalog_titles SET released_ts=100 WHERE key=?", harbor)
+	check(draft, "Harbor TV", "harbor tv", harbor)
 
 	exec("UPDATE catalog_titles SET rating=8, language='fr' WHERE key=?", harbor)
 	exec("UPDATE catalog_studios SET studio='Harbor TV' WHERE key=?", other)
@@ -81,4 +88,23 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	count("SELECT COUNT(*) FROM network_index_keywords", 0)
 	count("SELECT COUNT(*) FROM network_index_rule_fields", 0)
 	count("SELECT COUNT(*) FROM network_index_rule_facts", 0)
+	check(draft, "Harbor TV", "harbor tv", harbor)
+
+	if store.DialectOf(db) == store.SQLite {
+		// Raw SQL writes leave the catalogue's optional fold shadow empty.
+		// The projections must still agree with the rule compiler.
+		exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'ÑoÑo-kw'),(?,'ñoño-kw')", harbor, harbor)
+		unicodeRule := rule("keyword", "is", `"ñoño-kw"`)
+		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
+		count(keywordCount, 0, "ñoño-kw")
+		const unicodeGroups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"\u00a0ÑOÑO-KW\u00a0"}]}]`
+		exec("UPDATE libraries SET rules=? WHERE id=1234", unicodeGroups)
+		count(keywordCount, 1, "ñoño-kw")
+		exec("DELETE FROM catalog_keywords WHERE key=? AND keyword='ÑoÑo-kw'", harbor)
+		count(keywordCount, 1, "ñoño-kw")
+		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
+		exec("UPDATE catalog_keywords SET keyword='Above Water' WHERE key=? AND keyword='ñoño-kw'", harbor)
+		count(keywordCount, 0, "ñoño-kw")
+		check(unicodeRule, "Harbor TV", "harbor tv", 0)
+	}
 }

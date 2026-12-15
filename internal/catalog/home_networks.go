@@ -15,8 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// HomeNetworkPresence batches each probe round across the unresolved aliases.
-// The normal count-backed read completes in one round.
+// HomeNetworkPresence batches visible membership checks across all aliases.
 func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter, names []string) (map[string]core.RatingKey, error) {
 	if len(filters) == 0 || len(names) == 0 {
 		return nil, nil
@@ -30,21 +29,27 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 		}
 		plans = append(plans, p)
 	}
-	query, args := networkPresenceQuery(plans, names, networkProbeBatch, store.DialectOf(c.db))
+	query, args := networkPresenceQuery(plans, names, store.DialectOf(c.db))
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	found := make(map[string]core.RatingKey, len(names))
-	for budget := networkProbeBatch; ; budget *= 2 {
-		pending, err := c.networkPresenceRound(ctx, query, args, found)
-		if err != nil {
+	for rows.Next() {
+		var name string
+		var key core.RatingKey
+		if err := rows.Scan(&name, &key); err != nil {
 			return nil, err
 		}
-		if len(pending) == 0 {
-			return found, nil
+		if key != 0 {
+			found[name] = key
 		}
-		query, args = networkPresenceQuery(plans, pending, budget*2, store.DialectOf(c.db))
 	}
+	return found, rows.Err()
 }
 
-func networkPresenceQuery(plans []networkReadPlan, names []string, budget int, dialect store.Dialect) (string, []any) {
+func networkPresenceQuery(plans []networkReadPlan, names []string, dialect store.Dialect) (string, []any) {
 	var aliases, probes []string
 	var args []any
 	for _, name := range names {
@@ -52,14 +57,13 @@ func networkPresenceQuery(plans []networkReadPlan, names []string, budget int, d
 		args = append(args, name)
 	}
 	for _, p := range plans {
-		query, params := p.presence("a.alias", budget)
-		if query != "" {
-			probes = append(probes, "SELECT ("+query+") AS hit")
-			args = append(args, params...)
+		query, params := p.bucketWitness("a.alias", "")
+		if p.where != "" {
+			query, params = p.visibleNetworkMembers("a.alias", "")
+			query = "SELECT m.key FROM (" + query + ") m LIMIT 1"
 		}
-	}
-	if len(probes) == 0 {
-		probes = append(probes, "SELECT NULL AS hit")
+		probes = append(probes, "SELECT ("+query+") AS hit")
+		args = append(args, params...)
 	}
 	head := "WITH aliases(alias) AS (VALUES " + strings.Join(aliases, ",") + ")"
 	best := "(SELECT MAX(hit) FROM (" + strings.Join(probes, " UNION ALL ") + ") probes)"
@@ -76,28 +80,6 @@ func networkPresenceQuery(plans []networkReadPlan, names []string, budget int, d
 		return head + " SELECT a.name,COALESCE(MAX(" + best + "),0) FROM spellings a GROUP BY a.name", args
 	}
 	return head + " SELECT a.alias,COALESCE(" + best + ",0) FROM aliases a", args
-}
-
-func (c *Catalog) networkPresenceRound(ctx context.Context, query string, args []any, found map[string]core.RatingKey) ([]string, error) {
-	rows, err := c.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var pending []string
-	for rows.Next() {
-		var name string
-		var key core.RatingKey
-		if err := rows.Scan(&name, &key); err != nil {
-			return nil, err
-		}
-		if key == -1 {
-			pending = append(pending, name)
-		} else if key != 0 {
-			found[name] = key
-		}
-	}
-	return pending, rows.Err()
 }
 
 type networkReadPlan struct {
@@ -215,13 +197,22 @@ func (p networkReadPlan) dims(table, alias, name string) (string, []any) {
 
 const networkBucketMatch = "m.scope=b.scope AND m.studio=b.studio AND m.eligible=b.eligible AND m.rating_rank=b.rating_rank"
 
-type networkPagePath bool
-
-const networkPageScoped networkPagePath = true
+func (p networkReadPlan) visibleNetworkMembers(alias, name string) (string, []any) {
+	from, dims, args := p.policyMembers(alias, name)
+	const columns = "t.key,t.popularity,t.released_ts"
+	match := "t.key=m.key AND (" + p.where + ")"
+	if p.dialect == store.Postgres {
+		return "SELECT " + columns + " FROM (SELECT m.key FROM " + from + " WHERE " + dims + ") m" +
+				" CROSS JOIN LATERAL (SELECT " + columns + " FROM catalog_titles t WHERE " + match + " OFFSET 0) t",
+			append(args, p.params...)
+	}
+	return "SELECT " + columns + " FROM " + from + " CROSS JOIN catalog_titles t WHERE " + dims + " AND " + match,
+		append(args, p.params...)
+}
 
 // policyMembers intersects the network and its safe indexed rule selectors
 // first. The calling query still evaluates the full SQL visibility predicate.
-func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []networkPagePath) (string, string, []any) {
+func (p networkReadPlan) policyMembers(alias, name string) (string, string, []any) {
 	if p.seeks == nil {
 		dims, args := p.dims("m", alias, name)
 		return "network_index_members m", dims, args
@@ -231,7 +222,7 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []netwo
 	}
 	var queries []string
 	var args []any
-	for i, seek := range p.seeks {
+	for _, seek := range p.seeks {
 		if len(seek.TitleKeys) > 0 {
 			dims, params := p.dims("f", alias, name)
 			queries = append(queries, "SELECT f.key FROM catalog_titles k CROSS JOIN network_index_members f WHERE k.key IN ("+
@@ -242,23 +233,17 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []netwo
 			args = append(args, params...)
 			continue
 		}
-		if seek.Score != "" && (len(seek.Keywords) == 0 || preferNetwork == nil) {
+		if seek.Score != "" && len(seek.Keywords) == 0 {
 			query, params := p.scoreCandidates(alias, name, seek)
 			queries = append(queries, query)
 			args = append(args, params...)
 			continue
 		}
 		if len(seek.Keywords) > 0 {
-			tracked, trackedArgs := trackedNetworkKeywords(seek.Keywords)
 			query, params := p.keywordCandidates(alias, name, seek.Keywords)
-			queries = append(queries, "SELECT m.key FROM ("+query+") m WHERE "+tracked)
-			args = append(append(args, params...), trackedArgs...)
-			if i < len(preferNetwork) && preferNetwork[i] == networkPageScoped {
-				query, params = p.scopedCandidates(alias, name, seek)
-				queries = append(queries, "SELECT m.key FROM ("+query+") m WHERE NOT ("+tracked+")")
-				args = append(append(args, params...), trackedArgs...)
-				continue
-			}
+			queries = append(queries, "SELECT m.key FROM ("+query+") m")
+			args = append(args, params...)
+			continue
 		}
 		if seek.FactField != "" {
 			query, params := p.factCandidates(alias, name, seek)
@@ -266,60 +251,23 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []netwo
 			args = append(args, params...)
 		}
 		dims, params := p.dims("f", alias, name)
-		from := "network_index_members f"
-		if seek.Genre || seek.Year || (len(seek.Keywords) == 0 && seek.Score == "") {
-			from = "network_index_facets f"
-			if !seek.Genre {
-				dims += " AND f.genre=''"
-			}
-			if p.dialect == store.SQLite {
-				if seek.Year {
-					from += p.indexedBy("network_index_facets_year")
-				} else {
-					from += p.indexedBy("network_index_facets_rating")
-				}
-			}
+		const facets = "network_index_facets f"
+		if !seek.Genre {
+			dims += " AND f.genre=''"
 		}
-		// An ad hoc keyword can still seek the catalogue's keyword index.
-		driver, values := p.policyDriver(seek)
-		if driver != "" {
-			from = driver + " CROSS JOIN " + from
-			dims += " AND f.key=d.key"
-			args = append(args, values...)
+		index := "network_index_facets_rating"
+		if seek.Year {
+			index = "network_index_facets_year"
 		}
-		args = append(args, params...)
-		args = append(args, seek.Args...)
+		args = append(append(args, params...), seek.Args...)
 		guard := ""
-		if driver != "" {
-			tracked, params := trackedNetworkKeywords(seek.Keywords)
-			guard = " AND NOT (" + tracked + ")"
-			args = append(args, params...)
-		}
 		if seek.FactField != "" {
-			guard += " AND NOT EXISTS (SELECT 1 FROM network_index_rule_fields WHERE field=?)"
+			guard = " AND NOT EXISTS (SELECT 1 FROM network_index_rule_fields WHERE field=?)"
 			args = append(args, seek.FactField)
 		}
-		queries = append(queries, "SELECT f.key FROM "+from+" WHERE "+dims+" AND ("+seek.Where+")"+guard)
+		queries = append(queries, "SELECT f.key FROM "+facets+p.indexedBy(index)+" WHERE "+dims+" AND ("+seek.Where+")"+guard)
 	}
 	return "(" + strings.Join(queries, " UNION ALL ") + ") m", "1=1", args
-}
-
-func (p networkReadPlan) policyDriver(seek libraryfilter.NetworkFacetSeek) (string, []any) {
-	var tail string
-	if p.dialect == store.Postgres {
-		// Keep PostgreSQL from flattening the selective key driver into
-		// the network join and choosing a full scan of the latter.
-		tail = " OFFSET 0"
-	}
-	if len(seek.Keywords) > 0 {
-		pred, args := store.FoldShadowInSQL(p.dialect, "k.keyword", "k.keyword_fold", seek.Keywords)
-		hint := ""
-		if p.dialect == store.SQLite && !slices.ContainsFunc(seek.Keywords, func(value string) bool { return !store.IsASCII(value) }) {
-			hint = p.indexedBy("catalog_keywords_console_lower")
-		}
-		return "(SELECT k.key FROM catalog_keywords k" + hint + " WHERE " + pred + tail + ") d", args
-	}
-	return "", nil
 }
 
 func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryfilter.NetworkFacetSeek, error) {
@@ -473,13 +421,8 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 	name = strings.ToLower(name)
 	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
 	if p.where != "" {
-		preferNetwork, empty, err := c.networkPageDirections(ctx, p, name)
-		if err != nil || empty {
-			return nil, err
-		}
-		from, dims, args := p.policyMembers("?", name, preferNetwork)
-		return c.networkTitles(ctx, "SELECT DISTINCT t.key,t.popularity,t.released_ts FROM "+from+" CROSS JOIN catalog_titles t WHERE "+
-			dims+" AND t.key=m.key AND ("+p.where+") ORDER BY t.popularity DESC,t.released_ts DESC,t.key LIMIT ?", append(append(args, p.params...), limit))
+		query, args := p.visibleNetworkMembers("?", name)
+		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM ("+query+") m"+order, append(args, limit))
 	}
 	dims, args := p.dims("b", "?", name)
 	query := "SELECT b.scope,b.studio,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"

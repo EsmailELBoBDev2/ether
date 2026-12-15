@@ -55,13 +55,13 @@ func postgresMemberTriggers() string {
 		"CREATE FUNCTION network_refresh_changed_show() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
 		"IF OLD.key=NEW.key AND OLD.type=NEW.type AND OLD.adult=NEW.adult AND OLD.browsable=NEW.browsable " +
 		"AND OLD.content_rating_rank=NEW.content_rating_rank AND OLD.manual_type=NEW.manual_type AND OLD.manual_library=NEW.manual_library " +
-		"AND (OLD.released_ts<>0)=(NEW.released_ts<>0) THEN " +
+		"AND OLD.release_known=NEW.release_known THEN " +
 		"UPDATE network_index_members SET released_ts=NEW.released_ts WHERE key=NEW.key; " +
 		"ELSE IF OLD.key<>NEW.key AND OLD.type='show' THEN PERFORM network_refresh_key(OLD.key); END IF;" +
 		"PERFORM network_refresh_key(NEW.key); END IF; RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER a_network_catalog_titles_update AFTER UPDATE OF " + titleColumns + " ON catalog_titles FOR EACH ROW WHEN (" +
 		" (OLD.type='show' OR NEW.type='show') AND (OLD.key IS DISTINCT FROM NEW.key OR OLD.type IS DISTINCT FROM NEW.type OR " +
-		"OLD.adult IS DISTINCT FROM NEW.adult OR OLD.browsable IS DISTINCT FROM NEW.browsable OR OLD.released_ts IS DISTINCT FROM NEW.released_ts OR " +
+		"OLD.adult IS DISTINCT FROM NEW.adult OR OLD.browsable IS DISTINCT FROM NEW.browsable OR OLD.released_ts IS DISTINCT FROM NEW.released_ts OR OLD.release_epoch IS DISTINCT FROM NEW.release_epoch OR " +
 		"OLD.content_rating_rank IS DISTINCT FROM NEW.content_rating_rank OR OLD.manual_type IS DISTINCT FROM NEW.manual_type OR " +
 		"OLD.manual_library IS DISTINCT FROM NEW.manual_library)) EXECUTE FUNCTION network_refresh_changed_show();"
 }

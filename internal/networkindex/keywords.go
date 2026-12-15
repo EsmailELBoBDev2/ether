@@ -7,61 +7,77 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const keywordSchema = `
+// The ordered links support draft keywords as well as saved rules. Only
+// saved keywords have count rows. No request needs to intersect two dense
+// streams just to establish that an individual keyword has no members.
+func keywordSchema(d store.Dialect) string {
+	layout := ";"
+	if d == store.SQLite {
+		layout = " WITHOUT ROWID;"
+	}
+	return `
 CREATE TABLE network_index_keywords (keyword TEXT PRIMARY KEY);
 CREATE TABLE network_index_keyword_members (
  keyword TEXT NOT NULL, scope TEXT NOT NULL, studio TEXT NOT NULL, eligible BIGINT NOT NULL,
- rating_rank BIGINT NOT NULL, key BIGINT NOT NULL,
- PRIMARY KEY(keyword,scope,studio,eligible,rating_rank,key)
-);
+ rating_rank BIGINT NOT NULL, released_ts BIGINT NOT NULL, key BIGINT NOT NULL,
+ PRIMARY KEY(keyword,scope,studio,eligible,rating_rank,released_ts,key)
+)` + layout + `
 CREATE INDEX network_index_keyword_member_key ON network_index_keyword_members(key,scope,studio,keyword);
 CREATE TABLE network_index_keyword_counts (
  keyword TEXT NOT NULL, scope TEXT NOT NULL, studio TEXT NOT NULL, eligible BIGINT NOT NULL,
  rating_rank BIGINT NOT NULL, titles BIGINT NOT NULL,
  PRIMARY KEY(keyword,scope,studio,eligible,rating_rank)
 );`
-
-const keywordDims = "keyword,scope,studio,eligible,rating_rank"
-const insertKeywordMembers = "INSERT INTO network_index_keyword_members(" + keywordDims + ",key) "
-const keywordProjection = "SELECT w.keyword,m.scope,m.studio,m.eligible,m.rating_rank,m.key"
-const ignoreKeywordMember = " ON CONFLICT(" + keywordDims + ",key) DO NOTHING;"
-
-const backfillKeyword = insertKeywordMembers +
-	"SELECT NEW.keyword,m.scope,m.studio,m.eligible,m.rating_rank,m.key FROM catalog_keywords k" +
-	" JOIN network_index_members m ON m.key=k.key WHERE LOWER(k.keyword)=NEW.keyword" + ignoreKeywordMember
-
-const clearKeyword = "DELETE FROM network_index_keyword_members WHERE keyword=OLD.keyword;"
-const addTitleKeyword = insertKeywordMembers + keywordProjection +
-	" FROM network_index_keywords w JOIN network_index_members m ON m.key=NEW.key" +
-	" WHERE w.keyword=LOWER(NEW.keyword)" + ignoreKeywordMember
-const removeTitleKeyword = "DELETE FROM network_index_keyword_members WHERE key=OLD.key AND keyword=LOWER(OLD.keyword)" +
-	" AND NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=OLD.key AND LOWER(k.keyword)=LOWER(OLD.keyword));"
-
-func addMemberKeywords(members string) string {
-	return insertKeywordMembers + keywordProjection + " FROM " + members +
-		" JOIN catalog_keywords k ON k.key=m.key JOIN network_index_keywords w ON w.keyword=LOWER(k.keyword)" + ignoreKeywordMember
 }
 
+const keywordDims = "keyword,scope,studio,eligible,rating_rank"
+const insertKeywordMembers = "INSERT INTO network_index_keyword_members(" + keywordDims + ",released_ts,key) "
+const memberKeywordFields = "m.scope,m.studio,m.eligible,m.rating_rank,m.released_ts,m.key"
+const ignoreKeywordMember = " ON CONFLICT DO NOTHING;"
 const clearTitleKeywords = "DELETE FROM network_index_keyword_members WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio;"
 const countKeywordUpsert = " ON CONFLICT(" + keywordDims + ") DO UPDATE SET titles=network_index_keyword_counts.titles+excluded.titles;"
 const countKeywordDelete = "DELETE FROM network_index_keyword_counts WHERE titles=0"
+const backfillKeywordCounts = "INSERT INTO network_index_keyword_counts SELECT " + keywordDims + ",COUNT(*)" +
+	" FROM network_index_keyword_members WHERE keyword=NEW.keyword GROUP BY " + keywordDims + ";"
+const clearKeywordCounts = "DELETE FROM network_index_keyword_counts WHERE keyword=OLD.keyword;"
+const moveKeywordRelease = "UPDATE network_index_keyword_members SET released_ts=NEW.released_ts WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio;"
+
+func addTitleKeyword(d store.Dialect) string {
+	return insertKeywordMembers + "SELECT " + keywordFold(d, "NEW.keyword") + "," + memberKeywordFields +
+		" FROM network_index_members m WHERE m.key=NEW.key AND NEW.keyword<>''" + ignoreKeywordMember
+}
+
+func removeTitleKeyword(d store.Dialect) string {
+	old := keywordFold(d, "OLD.keyword")
+	return "DELETE FROM network_index_keyword_members WHERE key=OLD.key AND keyword=" + old +
+		" AND NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=OLD.key AND " + keywordFold(d, "k.keyword") + "=" + old + ");"
+}
+
+func addMemberKeywords(d store.Dialect, members string) string {
+	return insertKeywordMembers + "SELECT " + keywordFold(d, "k.keyword") + "," + memberKeywordFields + " FROM " + members +
+		" JOIN catalog_keywords k ON k.key=m.key WHERE k.keyword<>''" + ignoreKeywordMember
+}
 
 func sqliteKeywordTriggers() string {
 	const newByKey = "NEW.keyword,NEW.scope,NEW.studio,NEW.eligible,NEW.rating_rank"
 	const oldByKey = "OLD.keyword,OLD.scope,OLD.studio,OLD.eligible,OLD.rating_rank"
 	const countInsert = "INSERT INTO network_index_keyword_counts(" + keywordDims + ",titles) VALUES"
-	return "CREATE TRIGGER IF NOT EXISTS network_keyword_watch_insert AFTER INSERT ON network_index_keywords BEGIN " + backfillKeyword + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_watch_delete AFTER DELETE ON network_index_keywords BEGIN " + clearKeyword + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN EXISTS (SELECT 1 FROM network_index_keywords WHERE keyword=LOWER(NEW.keyword)) BEGIN " + addTitleKeyword + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN EXISTS (SELECT 1 FROM network_index_keywords WHERE keyword=LOWER(OLD.keyword)) BEGIN " + removeTitleKeyword + " END;" +
+	const countTable = " ON network_index_keyword_members WHEN EXISTS (SELECT 1 FROM network_index_keywords WHERE keyword="
+	add, remove := addTitleKeyword(store.SQLite), removeTitleKeyword(store.SQLite)
+	return "CREATE TRIGGER IF NOT EXISTS network_keyword_watch_insert AFTER INSERT ON network_index_keywords BEGIN " + backfillKeywordCounts + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_watch_delete AFTER DELETE ON network_index_keywords BEGIN " + clearKeywordCounts + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_insert AFTER INSERT ON catalog_keywords WHEN NEW.keyword<>'' BEGIN " + add + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_delete AFTER DELETE ON catalog_keywords WHEN OLD.keyword<>'' BEGIN " + remove + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_title_update AFTER UPDATE OF key,keyword ON catalog_keywords " +
-		"WHEN OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword BEGIN " + removeTitleKeyword + addTitleKeyword + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_insert AFTER INSERT ON network_index_members WHEN EXISTS (SELECT 1 FROM network_index_keywords) BEGIN " +
-		addMemberKeywords("(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank) m") + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members WHEN EXISTS (SELECT 1 FROM network_index_keywords) BEGIN " + clearTitleKeywords + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_insert AFTER INSERT ON network_index_keyword_members BEGIN " +
+		"WHEN OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword BEGIN " + remove + add + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_insert AFTER INSERT ON network_index_members BEGIN " +
+		addMemberKeywords(store.SQLite, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.released_ts AS released_ts) m") + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members BEGIN " + clearTitleKeywords + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_release AFTER UPDATE OF released_ts ON network_index_members" +
+		" WHEN OLD.released_ts IS NOT NEW.released_ts BEGIN " + moveKeywordRelease + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_insert AFTER INSERT" + countTable + "NEW.keyword) BEGIN " +
 		countInsert + "(" + newByKey + ",1)" + countKeywordUpsert + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_delete AFTER DELETE ON network_index_keyword_members BEGIN " +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_delete AFTER DELETE" + countTable + "OLD.keyword) BEGIN " +
 		countInsert + "(" + oldByKey + ",-1)" + countKeywordUpsert + countKeywordDelete +
 		" AND keyword=OLD.keyword AND scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank; END;"
 }
@@ -76,20 +92,32 @@ func postgresKeywordTriggers() string {
 			" REFERENCING " + transition + " TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION " + name + "();"
 	}
 	const memberJoin = "v.scope=x.scope AND v.studio=x.studio AND v.eligible=x.eligible AND v.rating_rank=x.rating_rank"
+	const lockChangedTitles = "PERFORM 1 FROM catalog_titles WHERE key IN (SELECT key FROM changed WHERE keyword<>'')" +
+		" AND type='show' ORDER BY key FOR NO KEY UPDATE;"
+	const addChangedKeywords = insertKeywordMembers + "SELECT LOWER(k.keyword)," + memberKeywordFields +
+		" FROM changed k JOIN network_index_members m ON m.key=k.key WHERE k.keyword<>''" + ignoreKeywordMember
+	const removeChangedKeywords = "DELETE FROM network_index_keyword_members v" +
+		" USING (SELECT DISTINCT key,LOWER(keyword) AS keyword FROM changed WHERE keyword<>'') x" +
+		" WHERE v.key=x.key AND v.keyword=x.keyword AND NOT EXISTS" +
+		" (SELECT 1 FROM catalog_keywords k WHERE k.key=x.key AND LOWER(k.keyword)=x.keyword);"
 	counts := func(delta string) string {
 		return "INSERT INTO network_index_keyword_counts(" + keywordDims + ",titles) SELECT " + keywordDims + "," + delta +
-			" FROM changed GROUP BY " + keywordDims + " ORDER BY " + keywordDims + countKeywordUpsert
+			" FROM changed WHERE keyword IN (SELECT keyword FROM network_index_keywords) GROUP BY " + keywordDims +
+			" ORDER BY " + keywordDims + countKeywordUpsert
 	}
-	return row("network_keyword_watch_insert", "INSERT", "network_index_keywords", backfillKeyword) +
-		row("network_keyword_watch_delete", "DELETE", "network_index_keywords", clearKeyword) +
-		row("network_keyword_title", "INSERT OR DELETE OR UPDATE OF key,keyword", "catalog_keywords",
-			"IF TG_OP='UPDATE' AND OLD.key=NEW.key AND OLD.keyword=NEW.keyword THEN RETURN NULL; END IF;"+
-				"IF TG_OP<>'INSERT' AND EXISTS (SELECT 1 FROM network_index_keywords WHERE keyword=LOWER(OLD.keyword)) THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key FOR NO KEY UPDATE; "+removeTitleKeyword+" END IF;"+
-				"IF TG_OP<>'DELETE' AND EXISTS (SELECT 1 FROM network_index_keywords WHERE keyword=LOWER(NEW.keyword)) THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key FOR NO KEY UPDATE; "+addTitleKeyword+" END IF;") +
-		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", "IF EXISTS (SELECT 1 FROM network_index_keywords) THEN "+addMemberKeywords("changed m")+" END IF;") +
+	return row("network_keyword_watch_insert", "INSERT", "network_index_keywords", backfillKeywordCounts) +
+		row("network_keyword_watch_delete", "DELETE", "network_index_keywords", clearKeywordCounts) +
+		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", lockChangedTitles+addChangedKeywords) +
+		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", lockChangedTitles+removeChangedKeywords) +
+		row("network_keyword_title_update", "UPDATE OF key,keyword", "catalog_keywords",
+			"IF OLD.key=NEW.key AND OLD.keyword=NEW.keyword THEN RETURN NULL; END IF;"+
+				"PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+
+				removeTitleKeyword(store.Postgres)+addTitleKeyword(store.Postgres)) +
+		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", addMemberKeywords(store.Postgres, "changed m")) +
 		statement("network_keyword_member_delete", "DELETE", "network_index_members", "OLD",
-			"IF EXISTS (SELECT 1 FROM network_index_keywords) THEN "+
-				"DELETE FROM network_index_keyword_members v USING changed x WHERE v.key=x.key AND v.scope=x.scope AND v.studio=x.studio; END IF;") +
+			"DELETE FROM network_index_keyword_members v USING changed x WHERE v.key=x.key AND v.scope=x.scope AND v.studio=x.studio;") +
+		row("network_keyword_member_release", "UPDATE OF released_ts", "network_index_members",
+			"IF OLD.released_ts IS DISTINCT FROM NEW.released_ts THEN "+moveKeywordRelease+" END IF;") +
 		statement("network_keyword_count_insert", "INSERT", "network_index_keyword_members", "NEW", counts("COUNT(*)")) +
 		statement("network_keyword_count_delete", "DELETE", "network_index_keyword_members", "OLD", counts("-COUNT(*)")+
 			"DELETE FROM network_index_keyword_counts v USING (SELECT DISTINCT "+keywordDims+" FROM changed) x"+
@@ -101,9 +129,19 @@ func postgresTriggerFunction(name, body string) string {
 }
 
 func init() {
-	for _, table := range []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts"} {
+	for _, table := range []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_case"} {
 		store.RegisterLocalTable(table)
 	}
+	tables := []string{"network_index_keyword_members"}
+	store.RegisterRestore("network_index_zzzx_keyword_members", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			return restoreRuleProjections(ctx, tx, tables, []string{
+				"DELETE FROM network_index_keyword_members;",
+				addMemberKeywords(store.RestoreDialect(ctx), "network_index_members m"),
+			})
+		}, nil
+	}, tables...)
+
 }
 
 // RegisterLibraryRuleFacets keeps sparse rule projections in sync with
@@ -125,21 +163,21 @@ func RegisterLibraryRuleFacets() {
 				"CREATE TRIGGER IF NOT EXISTS network_keyword_library_update AFTER UPDATE OF rules,tabs,deleted ON libraries "+
 				"WHEN OLD.rules IS NOT NEW.rules OR OLD.tabs IS NOT NEW.tabs OR OLD.deleted IS NOT NEW.deleted BEGIN "+refresh+" END;")
 		} else {
-			const lock = "LOCK TABLE catalog_titles,catalog_keywords,catalog_countries,catalog_studios,network_index_members IN SHARE ROW EXCLUSIVE MODE;"
+			const lock = "LOCK TABLE catalog_titles,catalog_keywords,catalog_countries,catalog_studios,network_index_members,network_index_keyword_members IN SHARE ROW EXCLUSIVE MODE;"
 			store.RegisterDialect(component, 1, store.Postgres, "LOCK TABLE libraries IN SHARE ROW EXCLUSIVE MODE;"+lock+view+refresh+
 				postgresTriggerFunction("network_keyword_library", "IF TG_OP='UPDATE' AND OLD.rules=NEW.rules AND OLD.tabs=NEW.tabs AND OLD.deleted=NEW.deleted THEN RETURN NULL; END IF;"+lock+refresh)+
 				"CREATE OR REPLACE TRIGGER network_keyword_library AFTER INSERT OR DELETE OR UPDATE OF rules,tabs,deleted ON libraries"+
 				" FOR EACH ROW EXECUTE FUNCTION network_keyword_library();")
 		}
 	}
-	tables := []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts"}
+	tables := []string{"network_index_keywords", "network_index_keyword_counts"}
 	store.RegisterRestore("network_index_zzzz_keywords", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			steps := []string{
-				"DELETE FROM network_index_keyword_counts; DELETE FROM network_index_keyword_members; DELETE FROM network_index_keywords;",
+				"DELETE FROM network_index_keyword_counts; DELETE FROM network_index_keywords;",
 				"INSERT INTO network_index_keywords SELECT keyword FROM network_index_wanted_keywords",
-				addMemberKeywords("network_index_members m"),
-				"INSERT INTO network_index_keyword_counts SELECT " + keywordDims + ",COUNT(*) FROM network_index_keyword_members GROUP BY " + keywordDims,
+				"INSERT INTO network_index_keyword_counts SELECT " + keywordDims + ",COUNT(*) FROM network_index_keyword_members" +
+					" WHERE keyword IN (SELECT keyword FROM network_index_keywords) GROUP BY " + keywordDims,
 			}
 			return restoreRuleProjections(ctx, tx, tables, steps)
 		}, nil
@@ -173,13 +211,13 @@ func wantedKeywords(d store.Dialect) string {
  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(c.value)='array' THEN c.value ELSE jsonb_build_array(c.value) END) v(value)
  WHERE l.deleted=0 AND jsonb_typeof(v.value)='string' AND BTRIM(v.value #>> '{}', E' \t\n\r\f\013')<>''`
 	}
-	return `SELECT DISTINCT LOWER(TRIM(v.value, ' '||CHAR(9,10,11,12,13))) AS keyword
+	trimmed := sqliteKeywordTrim("v.value")
+	return `SELECT DISTINCT ` + keywordFold(store.SQLite, trimmed) + ` AS keyword
  FROM libraries l
  CROSS JOIN json_tree(` + sqliteLibraryRuleJSON + `) c
  CROSS JOIN json_each(CASE WHEN c.type='object' THEN
    CASE json_type(c.value,'$.value') WHEN 'array' THEN json_extract(c.value,'$.value') ELSE json_array(json_extract(c.value,'$.value')) END
    ELSE '[]' END) v
  WHERE l.deleted=0 AND CASE WHEN c.type='object' THEN json_extract(c.value,'$.field')='keyword' END
-   AND v.type='text' AND TRIM(v.value, ' '||CHAR(9,10,11,12,13))<>''
-   AND v.value NOT GLOB '` + store.SQLiteNonASCIIGlob + `'`
+   AND v.type='text' AND ` + trimmed + `<>''`
 }

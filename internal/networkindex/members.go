@@ -2,7 +2,7 @@ package networkindex
 
 import "strings"
 
-const memberData = "t.content_rating_rank,CASE WHEN t.browsable=1 AND t.released_ts<>0 THEN 1 ELSE 0 END,t.released_ts,t.popularity,t.rating,t.key"
+const memberData = "t.content_rating_rank,CASE WHEN t.browsable=1 AND t.release_known=1 THEN 1 ELSE 0 END,t.released_ts,t.popularity,t.rating,t.key"
 const studioJoin = " FROM catalog_titles t JOIN catalog_studios s ON s.key=t.key"
 const networkTitle = "t.type='show' AND t.adult=0"
 const memberIgnore = " ON CONFLICT(key,scope,studio) DO NOTHING;"
@@ -64,7 +64,7 @@ func sqliteMemberTriggers() string {
 	const titleChanged = "OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.adult IS NOT NEW.adult OR " +
 		"OLD.browsable IS NOT NEW.browsable OR OLD.content_rating_rank IS NOT NEW.content_rating_rank OR " +
 		"OLD.manual_type IS NOT NEW.manual_type OR OLD.manual_library IS NOT NEW.manual_library OR " +
-		"(OLD.released_ts<>0) IS NOT (NEW.released_ts<>0)"
+		"OLD.release_known IS NOT NEW.release_known"
 	add := projection + memberRows("NEW.key", "") + ";"
 	const remove = "DELETE FROM network_index_members WHERE key=OLD.key;"
 	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_insert AFTER INSERT ON catalog_titles WHEN NEW.type='show' AND" +

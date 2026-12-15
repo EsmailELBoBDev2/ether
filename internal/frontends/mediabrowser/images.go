@@ -41,10 +41,10 @@ func (i *instance) withLibraryCardArtwork(r *http.Request, viewer *frontend.View
 	if viewID == "" {
 		viewID, _, _ = parseLibraryParentView(r)
 	}
-	if viewID == "" || i.host.Experience == nil {
+	if viewID == "" || i.host.Experience == nil || viewer == nil {
 		return r
 	}
-	views, err := i.host.Experience.Views(r.Context(), viewer)
+	views, err := i.cardLibraryViews(r, viewer)
 	if err != nil {
 		return r
 	}

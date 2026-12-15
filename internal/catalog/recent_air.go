@@ -162,15 +162,18 @@ ORDER BY released_ts DESC,key ASC LIMIT ? OFFSET ?`
 	// A short prefix usually fills the page. Retry with the existing cap
 	// if one series has several recent seasons or a large episode drop.
 	target := offset + limit
-	cap := min(target*40, 4000)
-	for bound := min(target*4, cap); ; bound = cap {
-		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, append(append(append(args, bound), groupArgs...), limit, offset)...)
+	maxEpisodes := min(target*40, 4000)
+	for bound := min(target*4, maxEpisodes); ; bound = maxEpisodes {
+		bind := append(args, bound)
+		bind = append(bind, groupArgs...)
+		bind = append(bind, limit, offset)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, bind...)
 		if err != nil {
 			return nil, nil, err
 		}
 		keys, added, err := scanAirKeys(rows)
 		_ = rows.Close()
-		if err != nil || len(keys) == limit || bound == cap {
+		if err != nil || len(keys) == limit || bound == maxEpisodes {
 			return keys, added, err
 		}
 	}

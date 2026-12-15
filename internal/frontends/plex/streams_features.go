@@ -425,9 +425,7 @@ func (s *Server) preloadShowLanguages(ctx context.Context, pr *Request, ts []fro
 	}
 	var readParents func(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]frontend.Title, error)
 	if o.storedOnly {
-		if resolver, ok := s.catalog().(interface {
-			ResolveStoredShowParents(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]frontend.Title, error)
-		}); ok {
+		if resolver, ok := s.catalog().(frontend.StoredShowParentResolver); ok {
 			readParents = resolver.ResolveStoredShowParents
 		} else if reader, ok := s.catalog().(frontend.CachedTitleBatchReader); ok {
 			readParents = reader.CachedGetMany

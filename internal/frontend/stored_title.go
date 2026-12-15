@@ -157,6 +157,10 @@ type ShowParentResolver interface {
 	ResolveShowParents(context.Context, []RatingKey) (map[RatingKey]Title, error)
 }
 
+type StoredShowParentResolver interface {
+	ResolveStoredShowParents(context.Context, []RatingKey) (map[RatingKey]Title, error)
+}
+
 // SupportVisibilityCatalog reads a title and its visibility diagnostic state for support capture.
 type SupportVisibilityCatalog interface {
 	SupportVisibility(context.Context, RatingKey) (*Title, string, error)

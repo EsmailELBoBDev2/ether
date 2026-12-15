@@ -170,6 +170,7 @@ export function ChannelsWorkspace({
 }) {
   const { locale } = useLocale();
   const compactGroups = useMediaQuery("(max-width: 1023px)");
+  const isCompactScroll = useMediaQuery("(max-width: 1023px), (max-height: 512px)");
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersTrigger = useRef<HTMLButtonElement>(null);
@@ -537,19 +538,38 @@ export function ChannelsWorkspace({
     });
   }, []);
 
-  const ensureSlotVisible = useCallback((slotIndex: number) => {
-    const el = listRef.current;
-    if (!el) return;
-    const top = slotIndex * ROW_HEIGHT;
-    const bottom = top + ROW_HEIGHT;
-    if (top < el.scrollTop) {
-      el.scrollTop = Math.max(0, top - ROW_HEIGHT);
-      setScrollTop(el.scrollTop);
-    } else if (bottom > el.scrollTop + el.clientHeight) {
-      el.scrollTop = bottom - el.clientHeight + ROW_HEIGHT;
-      setScrollTop(el.scrollTop);
-    }
-  }, []);
+  const ensureSlotVisible = useCallback(
+    (slotIndex: number) => {
+      const el = listRef.current;
+      if (!el) return;
+      const top = slotIndex * ROW_HEIGHT;
+      const bottom = top + ROW_HEIGHT;
+      if (isCompactScroll) {
+        const scroller = el.closest<HTMLElement>(".workspace-scroll-root");
+        if (!scroller) return;
+        const listOffset =
+          el.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop;
+        const absTop = listOffset + top;
+        const absBottom = listOffset + bottom;
+        if (absTop < scroller.scrollTop) {
+          scroller.scrollTop = Math.max(0, absTop - ROW_HEIGHT);
+        } else if (absBottom > scroller.scrollTop + scroller.clientHeight) {
+          scroller.scrollTop = absBottom - scroller.clientHeight + ROW_HEIGHT;
+        }
+        return;
+      }
+      if (top < el.scrollTop) {
+        el.scrollTop = Math.max(0, top - ROW_HEIGHT);
+        setScrollTop(el.scrollTop);
+      } else if (bottom > el.scrollTop + el.clientHeight) {
+        el.scrollTop = bottom - el.clientHeight + ROW_HEIGHT;
+        setScrollTop(el.scrollTop);
+      }
+    },
+    [isCompactScroll],
+  );
 
   const commitPlan = useCallback(
     async (plan: ReorderPlan, restoreFocusId?: string): Promise<boolean> => {
@@ -870,13 +890,43 @@ export function ChannelsWorkspace({
   );
 
   useEffect(() => {
-    if (listRef.current) listRef.current.scrollTop = 0;
+    const el = listRef.current;
+    if (el) {
+      if (isCompactScroll) {
+        const scroller = el.closest<HTMLElement>(".workspace-scroll-root");
+        if (scroller) scroller.scrollTop = 0;
+      } else {
+        el.scrollTop = 0;
+      }
+    }
     setScrollTop(0);
-  }, [scope, filter, statusFilter, query, sort]);
+  }, [scope, filter, statusFilter, query, sort, isCompactScroll]);
 
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
+    if (isCompactScroll) {
+      const scroller = el.closest<HTMLElement>(".workspace-scroll-root");
+      if (scroller) {
+        const sync = () => {
+          const listRect = el.getBoundingClientRect();
+          const scrollerRect = scroller.getBoundingClientRect();
+          setScrollTop(Math.max(0, scrollerRect.top - listRect.top));
+          if (scroller.clientHeight > 0) setViewportHeight(scroller.clientHeight);
+        };
+        sync();
+        scroller.addEventListener("scroll", sync, { passive: true });
+        let ro: ResizeObserver | undefined;
+        if (typeof ResizeObserver !== "undefined") {
+          ro = new ResizeObserver(sync);
+          ro.observe(scroller);
+        }
+        return () => {
+          scroller.removeEventListener("scroll", sync);
+          ro?.disconnect();
+        };
+      }
+    }
     const measure = () => {
       if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
     };
@@ -885,7 +935,7 @@ export function ChannelsWorkspace({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [isCompactScroll]);
 
   const providerGroups = useMemo(
     () => [...new Set(all.map((c) => c.group).filter((g): g is string => Boolean(g)))].sort(),
@@ -1533,7 +1583,9 @@ export function ChannelsWorkspace({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
+    <div
+      className={cn("flex min-h-0 flex-1 flex-col bg-bg", !isCompactScroll && "overflow-hidden")}
+    >
       <div
         role="toolbar"
         aria-label={t("Channels")}
@@ -1579,7 +1631,7 @@ export function ChannelsWorkspace({
             </>
           ) : null}
         </span>
-        <div className="ms-auto flex shrink-0 items-center gap-1.5">
+        <div className="ms-auto flex shrink-0 flex-wrap items-center gap-1.5">
           <Popover
             open={filtersOpen}
             onOpenChange={(open) => {
@@ -1735,7 +1787,12 @@ export function ChannelsWorkspace({
       </div>
 
       {/* Main workspace split: Left group tree + Right virtualised channel list */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[272px_minmax(0,1fr)]">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[272px_minmax(0,1fr)]",
+          !isCompactScroll && "overflow-hidden",
+        )}
+      >
         {/* Left group tree (desktop) */}
         {compactGroups ? null : (
           <nav
@@ -1749,7 +1806,10 @@ export function ChannelsWorkspace({
         {/* Right virtualised channel list */}
         <section
           aria-label={t("Channels")}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg"
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col bg-bg",
+            !isCompactScroll && "overflow-hidden",
+          )}
         >
           {/* Live drag / keyboard reorder preview banner */}
           {drag?.activated && draggedChannel ? (
@@ -1809,8 +1869,8 @@ export function ChannelsWorkspace({
           {/* Virtualised rows */}
           <div
             ref={listRef}
-            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-            className="app-scroll min-h-0 flex-1 overflow-y-auto"
+            onScroll={isCompactScroll ? undefined : (e) => setScrollTop(e.currentTarget.scrollTop)}
+            className={cn("app-scroll min-h-0 flex-1", !isCompactScroll && "overflow-y-auto")}
           >
             {channels === null ? (
               <div className="flex h-48 items-center justify-center p-6">

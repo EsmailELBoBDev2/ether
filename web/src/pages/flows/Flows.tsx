@@ -46,6 +46,7 @@ import { Drawer } from "../../components/Drawer";
 import { Field, Segmented } from "../../components/fields";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
 import { DomainPage, Section } from "../../components/layout";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { localized, t, tn } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { flowsApi } from "../../lib/flowsApi";
@@ -293,10 +294,10 @@ function FlowListTab({ flowsState }: { flowsState: ReturnType<typeof useFlowsLis
   return (
     <>
       <Section
-        className="flex min-h-[360px] flex-1 flex-col"
+        className="flex flex-1 flex-col lg:min-h-[360px]"
         actions={
           <>
-            <label className="flex w-56 max-w-full items-center gap-2 rounded-lg border border-border px-2.5 py-1.5">
+            <label className="flex w-full max-w-full items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 sm:w-56">
               <Search size={14} className="shrink-0 text-fg-subtle" />
               <input
                 value={query}
@@ -323,16 +324,31 @@ function FlowListTab({ flowsState }: { flowsState: ReturnType<typeof useFlowsLis
                 },
               ]}
             />
-            <Button variant="outline" size="sm" onClick={() => setDescribeOpen(true)}>
-              <Sparkles size={14} /> {t("Describe it")}
-            </Button>
-            <Button size="sm" onClick={() => navigate("/flows/list/new")}>
-              <Plus size={14} /> {t("New flow")}
-            </Button>
+            <ResponsiveActions
+              breakpoint="md"
+              secondary={
+                <Button variant="outline" size="sm" onClick={() => setDescribeOpen(true)}>
+                  <Sparkles size={14} /> {t("Describe it")}
+                </Button>
+              }
+              menuItems={[
+                {
+                  key: "describe",
+                  label: t("Describe it"),
+                  icon: Sparkles,
+                  onSelect: () => setDescribeOpen(true),
+                },
+              ]}
+              primary={
+                <Button size="sm" onClick={() => navigate("/flows/list/new")}>
+                  <Plus size={14} /> {t("New flow")}
+                </Button>
+              }
+            />
           </>
         }
         bodyClassName={cn(
-          "min-h-0 flex-1 overflow-y-auto",
+          "min-h-0 flex-1 lg:overflow-y-auto",
           visible.length ? "divide-y divide-border" : undefined,
         )}
       >
@@ -540,7 +556,7 @@ function TemplatesTab() {
             aria-pressed={category === c}
             onClick={() => setCategory(c)}
             className={cn(
-              "rounded-full border px-3 py-1 text-sm transition-colors",
+              "rounded-full border px-3 py-1 text-sm transition-colors max-md:min-h-10",
               category === c
                 ? "border-primary bg-primary-subtle text-primary"
                 : "border-border text-fg-muted hover:text-fg",
@@ -758,7 +774,7 @@ function TemplateParamField({
                 )
               }
               className={cn(
-                "rounded-full border px-2.5 py-1 text-xs transition-colors",
+                "rounded-full border px-2.5 py-1 text-xs transition-colors max-md:min-h-10 max-md:px-3",
                 selected.includes(c.id)
                   ? "border-primary bg-primary-subtle text-primary"
                   : "border-border text-fg-muted hover:text-fg",
@@ -921,7 +937,7 @@ function RunsTab() {
               aria-pressed={status === f.key}
               onClick={() => setStatus(f.key)}
               className={cn(
-                "rounded-full border px-3 py-1 text-sm transition-colors",
+                "rounded-full border px-3 py-1 text-sm transition-colors max-md:min-h-10",
                 status === f.key
                   ? "border-primary bg-primary-subtle text-primary"
                   : "border-border text-fg-muted hover:text-fg",
@@ -935,7 +951,7 @@ function RunsTab() {
           aria-label={t("Filter by flow")}
           value={flowId}
           onChange={(e) => setFlowId(e.target.value)}
-          className="ml-auto w-56 max-w-full"
+          className="w-full max-w-full sm:ml-auto sm:w-56"
         >
           <option value="">{t("Every flow")}</option>
           {(flowsState.data ?? []).map((f) => (

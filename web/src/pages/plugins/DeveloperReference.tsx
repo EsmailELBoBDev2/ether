@@ -14,7 +14,8 @@ import {
 import { Link, useParams, useSearchParams, useLocation } from "react-router-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Button, buttonVariants } from "@braedonsaunders/appkit-ui";
+import { Button, buttonVariants, cn } from "@braedonsaunders/appkit-ui";
+import { ChevronDown } from "lucide-react";
 import { DomainPage } from "../../components/layout";
 import { t } from "../../i18n";
 import { usePageTitle } from "../../lib/document-title";
@@ -229,6 +230,7 @@ export default function DeveloperReference() {
     (value, options) => setParams(value ? { q: value } : {}, options),
     150,
   );
+  const [topicsOpen, setTopicsOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const topics = useRef<HTMLElement>(null);
   const article = useRef<HTMLElement>(null);
@@ -333,7 +335,7 @@ export default function DeveloperReference() {
         </>
       }
     >
-      <div className="flex shrink-0 items-center justify-between gap-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <input
           ref={input}
           type="search"
@@ -346,11 +348,34 @@ export default function DeveloperReference() {
         />
         {ownerAPI ? <DownloadOpenAPIFile spec={spec.data} /> : null}
       </div>
-      <div className="grid flex-1 gap-6 lg:min-h-0 lg:grid-cols-[15rem_minmax(0,1fr)]">
+      <div className="grid flex-1 gap-4 lg:min-h-0 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-6">
+        <div className="lg:hidden">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded={topicsOpen}
+            onClick={() => setTopicsOpen((open) => !open)}
+            className="w-full justify-between"
+          >
+            <span className="min-w-0 truncate">
+              {t("Topics")}
+              {ownerAPI || guide ? ` · ${ownerAPI ? t("Owner API docs") : guide?.title}` : ""}
+            </span>
+            <ChevronDown
+              size={15}
+              aria-hidden
+              className={cn("shrink-0 transition-transform", topicsOpen && "rotate-180")}
+            />
+          </Button>
+        </div>
         <nav
           ref={topics}
           aria-label={t("Topics")}
-          className="max-h-[40dvh] space-y-4 overflow-y-auto scroll-py-2 pb-16 pr-2 lg:max-h-none"
+          className={cn(
+            "space-y-4 scroll-py-2 lg:block lg:overflow-y-auto lg:border-0 lg:bg-transparent lg:p-0 lg:pb-16 lg:pr-2",
+            topicsOpen ? "block rounded-xl border border-border bg-surface p-3" : "hidden",
+          )}
         >
           {[...new Set(guides.map((g) => g.group))].map((group) => (
             <div key={group}>
@@ -361,8 +386,9 @@ export default function DeveloperReference() {
                   <Link
                     key={g.id}
                     to={`/plugins/reference/${g.id}`}
+                    onClick={() => setTopicsOpen(false)}
                     aria-current={topic === g.id ? "page" : undefined}
-                    className={`block rounded-md px-3 py-1.5 text-sm hover:bg-surface ${topic === g.id ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
+                    className={`block rounded-md px-3 py-1.5 text-sm hover:bg-surface max-lg:py-2.5 ${topic === g.id ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
                   >
                     {g.title}
                   </Link>
@@ -370,8 +396,9 @@ export default function DeveloperReference() {
               {group === "SDKs & examples" ? (
                 <Link
                   to="/plugins/reference/owner-api"
+                  onClick={() => setTopicsOpen(false)}
                   aria-current={ownerAPI ? "page" : undefined}
-                  className={`block rounded-md px-3 py-1.5 text-sm hover:bg-surface ${ownerAPI ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
+                  className={`block rounded-md px-3 py-1.5 text-sm hover:bg-surface max-lg:py-2.5 ${ownerAPI ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
                 >
                   {t("Owner API docs")}
                 </Link>

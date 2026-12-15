@@ -573,7 +573,7 @@ export function ChannelStudio({
           </div>
         </Drawer>
       )}
-      <div className="sticky top-0 z-20 border-b border-border bg-bg px-4 sm:px-6">
+      <div className="z-20 border-b border-border bg-bg px-4 sm:px-6 lg:sticky lg:top-0">
         <SubtabNav ariaLabel={t("Channel settings")} active={tab} onSelect={setTab} tabs={tabs} />
       </div>
 
@@ -1031,7 +1031,7 @@ function StreamSources({
                   menuClassName="w-64"
                 />
               ) : null}
-              <div className="flex min-w-[18rem] flex-1 items-center gap-2">
+              <div className="flex w-full min-w-0 flex-1 items-center gap-2 sm:w-auto sm:min-w-[18rem]">
                 <Input
                   value={x.url}
                   onChange={(e) => update(i, { url: e.currentTarget.value })}

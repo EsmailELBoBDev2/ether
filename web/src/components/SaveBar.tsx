@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -89,6 +90,7 @@ type Registry = {
 };
 
 const SaveBarContext = createContext<Registry | null>(null);
+const SaveBarSpaceContext = createContext(0);
 
 /**
  * Collects every in-place form on the page into one bar: several independent
@@ -103,6 +105,7 @@ export function SaveBarHost({
   children: ReactNode;
   drawerFooter?: DrawerSaveFooter;
 }) {
+  const [space, setSpace] = useState(0);
   const [forms, setForms] = useState<Record<string, SaveBarProps>>({});
   const registry = useMemo<Registry>(
     () => ({
@@ -121,7 +124,6 @@ export function SaveBarHost({
   );
   const list = Object.values(forms);
   const dirty = list.filter((f) => f.dirty);
-  const inDrawer = drawerFooter !== undefined;
   const errors = list.filter((f) => f.error).map((f) => f.error);
   const single = dirty.length === 1 ? dirty[0]! : null;
   const actions: SaveBarProps = {
@@ -141,7 +143,7 @@ export function SaveBarHost({
     saveLabel: single?.saveLabel,
     details: single?.details,
     hidden: single?.hidden,
-    reserveSpace: dirty.some((f) => f.reserveSpace),
+    reserveSpace: list.some((f) => f.reserveSpace && (f.dirty || f.error)),
     onSave: async () => {
       for (const f of dirty) await f.onSave();
     },
@@ -149,11 +151,13 @@ export function SaveBarHost({
   };
   return (
     <SaveBarContext.Provider value={registry}>
-      {children}
+      <SaveBarSpaceContext.Provider value={drawerFooter ? 0 : space}>
+        {children}
+      </SaveBarSpaceContext.Provider>
       {drawerFooter ? (
         <DrawerSaveActions {...actions} footer={drawerFooter} />
       ) : (
-        <SaveBarView {...actions} />
+        <SaveBarView {...actions} onSpaceChange={setSpace} />
       )}
     </SaveBarContext.Provider>
   );
@@ -198,6 +202,7 @@ function DrawerSaveActions({
  */
 export function SaveBar(props: SaveBarProps) {
   const registry = useContext(SaveBarContext);
+  const space = useContext(SaveBarSpaceContext);
   const id = useId();
   const latest = useRef(props);
   latest.current = props;
@@ -232,8 +237,14 @@ export function SaveBar(props: SaveBarProps) {
     reserveSpace,
   ]);
   useEffect(() => () => registry?.set(id, null), [registry, id]);
-  if (registry) return null;
+  if (registry) {
+    return reserveSpace && !hidden && (dirty || error) ? <SaveBarSpace height={space} /> : null;
+  }
   return <SaveBarView {...props} />;
+}
+
+function SaveBarSpace({ height }: { height: number }) {
+  return <div aria-hidden="true" className="shrink-0" style={{ height }} />;
 }
 
 function SaveBarView({
@@ -248,11 +259,13 @@ function SaveBarView({
   details,
   hidden = false,
   reserveSpace = false,
-}: SaveBarProps) {
+  onSpaceChange,
+}: SaveBarProps & { onSpaceChange?: (height: number) => void }) {
   useUnsavedGuard(dirty);
   const id = useId();
   const bar = useRef<HTMLDivElement>(null);
   const [space, setSpace] = useState(0);
+  const updateSpace = onSpaceChange ?? setSpace;
   const visible = !hidden && Boolean(dirty || error);
   useEffect(() => {
     if (!dirty) return;
@@ -276,11 +289,16 @@ function SaveBarView({
     window.addEventListener("keydown", handleSave);
     return () => window.removeEventListener("keydown", handleSave);
   }, [visible, dirty, saving, disabled, onSave]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = bar.current;
-    if (!visible || !reserveSpace || !element) return;
-    const measure = () =>
-      setSpace(element.offsetHeight + parseFloat(getComputedStyle(element).bottom));
+    if (!visible || !reserveSpace || !element) {
+      updateSpace(0);
+      return;
+    }
+    const measure = () => {
+      const bottom = parseFloat(getComputedStyle(element).bottom) || 0;
+      updateSpace(element.offsetHeight + bottom);
+    };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(element);
@@ -289,13 +307,11 @@ function SaveBarView({
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [visible, reserveSpace]);
+  }, [visible, reserveSpace, updateSpace]);
   if (!visible) return null;
   return (
     <>
-      {reserveSpace ? (
-        <div aria-hidden="true" className="shrink-0" style={{ height: space }} />
-      ) : null}
+      {reserveSpace && !onSpaceChange ? <SaveBarSpace height={space} /> : null}
       <div
         ref={bar}
         role="region"

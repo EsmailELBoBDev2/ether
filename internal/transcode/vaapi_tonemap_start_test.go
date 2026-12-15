@@ -469,6 +469,10 @@ func TestRestartRefreshesToneMapHeightAfterCalibration(t *testing.T) {
 	if s.refreshToneMapHeightLocked(st, &rp, 10) {
 		t.Fatal("seek would change the configuration of an already published segment")
 	}
+	s.fmp4Inits = map[clockScope]fmp4Init{{track: 0, from: 10}: {path: "init.mp4", height: 1080, reset: true, toneMapLift: true}}
+	if !s.refreshToneMapHeightLocked(st, &rp, 10) || rp.decision.MaxHeight != 1080 {
+		t.Fatal("seek did not retain the established 1080p init geometry")
+	}
 	if len(st.vaapiSpeed.runs) != 1 {
 		t.Fatal("ceiling refresh started calibration")
 	}

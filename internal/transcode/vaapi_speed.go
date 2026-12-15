@@ -684,11 +684,27 @@ func (s *Session) refreshToneMapHeightLocked(st *hardwareState, rp *runPlan, seg
 	if !d.ToneMap || !d.EncodesVideo(s.info) || d.StartupAVC || s.forceCPU || s.liveInput ||
 		s.wantTrack != 0 || s.encodeQualityPinnedLocked(s.wantTrack) || rp.budgeted ||
 		rp.mode == ModeClamp || rp.mode == ModeFastStart || d.MaxHeight != s.decision.MaxHeight ||
-		maxHeight <= d.MaxHeight || enhancementSelected(d) ||
-		!s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
+		maxHeight <= d.MaxHeight || enhancementSelected(d) {
 		return false
 	}
 	spec := runSpec{Info: s.info, Decision: d, Accel: st.hw, Features: s.featuresForLocked(st)}
+	if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
+		if s.container != ContainerFMP4 || s.isDASH() || s.contract != nil || s.sourceLimitPicture != nil {
+			return false
+		}
+		scope, _ := s.clockLocked(seg, s.wantTrack)
+		init := s.fmp4Inits[scope]
+		if !init.toneMapLift || init.height <= d.MaxHeight || init.height > maxHeight {
+			return false
+		}
+		// A seek into a published clock must retain its existing geometry.
+		spec.Decision.MaxHeight = init.height
+		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.id) == nil {
+			rp.decision.MaxHeight = init.height
+			return true
+		}
+		return false
+	}
 	for height := maxHeight; height > d.MaxHeight; {
 		spec.Decision.MaxHeight = height
 		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.id) == nil {

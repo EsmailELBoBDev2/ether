@@ -61,10 +61,10 @@ func sqliteKeywordLinkTriggers() string {
 	const oldKeyword = "(SELECT OLD.key AS key,OLD.keyword AS keyword) k"
 	const newMember = "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.released_ts AS released_ts) m"
 	const oldMember = "(SELECT OLD.key AS key,OLD.scope AS scope,OLD.studio AS studio,OLD.eligible AS eligible,OLD.rating_rank AS rating_rank,OLD.released_ts AS released_ts) m"
-	add := keywordLinksFromKeywords(store.SQLite, newKeyword)
-	remove := keywordLinksDeleteFromKeywords(store.SQLite, oldKeyword)
-	addMember := keywordLinksFromMembers(store.SQLite, newMember)
-	removeMember := keywordLinksDeleteFromMembers(store.SQLite, oldMember)
+	add := keywordLinksFromKeywords(store.SQLite, newKeyword) + sqliteBumpChangedPresence
+	remove := keywordLinksDeleteFromKeywords(store.SQLite, oldKeyword) + sqliteBumpChangedPresence
+	addMember := keywordLinksFromMembers(store.SQLite, newMember) + sqliteBumpChangedPresence
+	removeMember := keywordLinksDeleteFromMembers(store.SQLite, oldMember) + sqliteBumpChangedPresence
 	return "CREATE TRIGGER IF NOT EXISTS network_keyword_links_insert AFTER INSERT ON catalog_keywords" +
 		" WHEN NEW.keyword<>'' AND " + now + " AND EXISTS (SELECT 1 FROM network_index_members WHERE key=NEW.key)" +
 		" BEGIN " + add + " END;" +
@@ -95,21 +95,21 @@ func postgresKeywordLinkTriggers() string {
 	const oldRelease = "(SELECT o.* FROM old_rows o JOIN new_rows n USING(key,scope,studio) WHERE o.released_ts<>n.released_ts) m"
 	const newRelease = "(SELECT n.* FROM old_rows o JOIN new_rows n USING(key,scope,studio) WHERE o.released_ts<>n.released_ts) m"
 	return statement("network_keyword_links_insert", "INSERT", "catalog_keywords", "NEW TABLE AS changed",
-		lockNewKeys+keywordLinksFromKeywords(store.Postgres, keywordNew)) +
+		lockNewKeys+keywordLinksFromKeywords(store.Postgres, keywordNew)+pgBumpChangedPresence) +
 		statement("network_keyword_links_delete", "DELETE", "catalog_keywords", "OLD TABLE AS changed",
-			lockNewKeys+keywordLinksDeleteFromKeywords(store.Postgres, keywordNew)) +
+			lockNewKeys+keywordLinksDeleteFromKeywords(store.Postgres, keywordNew)+pgBumpChangedPresence) +
 		statement("network_keyword_links_update", "UPDATE", "catalog_keywords", "OLD TABLE AS old_rows NEW TABLE AS new_rows",
 			// A shadow-only or unchanged row should not write links.
 			"IF EXISTS (SELECT key,keyword FROM old_rows EXCEPT SELECT key,keyword FROM new_rows) OR "+
 				"EXISTS (SELECT key,keyword FROM new_rows EXCEPT SELECT key,keyword FROM old_rows) THEN "+
-				lockUpdatedKeys+keywordLinksDeleteFromKeywords(store.Postgres, "old_rows k")+keywordLinksFromKeywords(store.Postgres, "new_rows k")+" END IF;") +
+				lockUpdatedKeys+keywordLinksDeleteFromKeywords(store.Postgres, "old_rows k")+pgBumpChangedPresence+keywordLinksFromKeywords(store.Postgres, "new_rows k")+pgBumpChangedPresence+" END IF;") +
 		statement("network_keyword_links_member_insert", "INSERT", "network_index_members", "NEW TABLE AS changed",
-			keywordLinksFromMembers(store.Postgres, "changed m")) +
+			keywordLinksFromMembers(store.Postgres, "changed m")+pgBumpChangedPresence) +
 		statement("network_keyword_links_member_delete", "DELETE", "network_index_members", "OLD TABLE AS changed",
-			keywordLinksDeleteFromMembers(store.Postgres, "changed m")) +
+			keywordLinksDeleteFromMembers(store.Postgres, "changed m")+pgBumpChangedPresence) +
 		statement("network_keyword_links_member_release", "UPDATE", "network_index_members", "OLD TABLE AS old_rows NEW TABLE AS new_rows",
 			"IF EXISTS (SELECT 1 FROM "+oldRelease+") THEN "+
-				keywordLinksDeleteFromMembers(store.Postgres, oldRelease)+keywordLinksFromMembers(store.Postgres, newRelease)+" END IF;")
+				keywordLinksDeleteFromMembers(store.Postgres, oldRelease)+pgBumpChangedPresence+keywordLinksFromMembers(store.Postgres, newRelease)+pgBumpChangedPresence+" END IF;")
 }
 
 // Sort the compact links in primary-key order once per SQLite bulk INSERT.
@@ -118,7 +118,7 @@ func flushSQLiteKeywordLinks() string {
 	return insertKeywordLinks + "SELECT " + keywordFold(store.SQLite, "k.keyword") + "," + keywordLinkMemberFields +
 		" FROM network_index_keyword_pending w CROSS JOIN network_index_members m" +
 		" JOIN catalog_keywords k ON k.key=w.key WHERE m.key=w.key AND k.keyword<>''" +
-		" ORDER BY 1,2,3,4,5,6,7" + keywordLinkConflict +
+		" ORDER BY 1,2,3,4,5,6,7" + keywordLinkConflict + sqliteBumpChangedPresence +
 		"DELETE FROM network_index_keyword_pending;DELETE FROM network_index_keyword_bulk;"
 }
 

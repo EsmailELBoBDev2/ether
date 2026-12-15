@@ -26,7 +26,7 @@ CREATE TABLE network_index_keyword_counts (
  keyword TEXT NOT NULL, scope TEXT NOT NULL, studio TEXT NOT NULL, eligible BIGINT NOT NULL,
  rating_rank BIGINT NOT NULL, titles BIGINT NOT NULL,
  PRIMARY KEY(keyword,scope,studio,eligible,rating_rank)
-);`
+);` + keywordGenreSchema + layout
 }
 
 const keywordDims = "keyword,scope,studio,eligible,rating_rank"
@@ -96,10 +96,13 @@ func sqliteKeywordTriggers() string {
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_facts AFTER UPDATE OF score,released_ts ON network_index_members" +
 		" WHEN (OLD.score IS NOT NEW.score OR OLD.released_ts IS NOT NEW.released_ts) AND " + hasSavedKeywords + " BEGIN " + updateKeywordFacts + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_insert AFTER INSERT" + countTable + " BEGIN " +
-		countInsert + "(" + newByKey + ",1)" + countKeywordUpsert + " END;" +
+		countInsert + "(" + newByKey + ",1)" + countKeywordUpsert + sqliteKeywordMemberGenres("NEW", "1") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_delete AFTER DELETE" + countTable + " BEGIN " +
 		countInsert + "(" + oldByKey + ",-1)" + countKeywordUpsert + countKeywordDelete +
-		" AND keyword=OLD.keyword AND scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank; END;"
+		" AND keyword=OLD.keyword AND scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank;" +
+		sqliteKeywordMemberGenres("OLD", "-1") + "DELETE FROM " + keywordGenreTable +
+		" WHERE titles=0 AND keyword=OLD.keyword AND scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank; END;" +
+		sqliteKeywordGenreTriggers()
 }
 
 func postgresKeywordTriggers() string {
@@ -140,10 +143,12 @@ func postgresKeywordTriggers() string {
 				" WHERE v.key=x.key AND v.scope=x.scope AND v.studio=x.studio; END IF;") +
 		row("network_keyword_member_facts", "UPDATE OF score,released_ts", "network_index_members",
 			"IF (OLD.score IS DISTINCT FROM NEW.score OR OLD.released_ts IS DISTINCT FROM NEW.released_ts) AND "+hasSavedKeywords+" THEN "+updateKeywordFacts+" END IF;") +
-		statement("network_keyword_count_insert", "INSERT", "network_index_keyword_members", "NEW", counts("COUNT(*)")) +
+		statement("network_keyword_count_insert", "INSERT", "network_index_keyword_members", "NEW", counts("COUNT(*)")+postgresKeywordMemberGenres("COUNT(*)")) +
 		statement("network_keyword_count_delete", "DELETE", "network_index_keyword_members", "OLD", counts("-COUNT(*)")+
 			"DELETE FROM network_index_keyword_counts v USING (SELECT DISTINCT "+keywordDims+" FROM changed) x"+
-			" WHERE v.titles=0 AND v.keyword=x.keyword AND "+memberJoin+";")
+			" WHERE v.titles=0 AND v.keyword=x.keyword AND "+memberJoin+";"+postgresKeywordMemberGenres("-COUNT(*)")+
+			"DELETE FROM "+keywordGenreTable+" v USING (SELECT DISTINCT "+keywordDims+" FROM changed) x"+
+			" WHERE v.titles=0 AND v.keyword=x.keyword AND "+memberJoin+";") + postgresKeywordGenreTriggers()
 }
 
 func postgresTriggerFunction(name, body string) string {
@@ -151,7 +156,7 @@ func postgresTriggerFunction(name, body string) string {
 }
 
 func init() {
-	for _, table := range []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_case"} {
+	for _, table := range []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", keywordGenreTable, "network_index_keyword_case"} {
 		store.RegisterLocalTable(table)
 	}
 
@@ -176,22 +181,23 @@ func RegisterLibraryRuleFacets() {
 				"CREATE TRIGGER IF NOT EXISTS network_keyword_library_update AFTER UPDATE OF rules,tabs,deleted ON libraries "+
 				"WHEN OLD.rules IS NOT NEW.rules OR OLD.tabs IS NOT NEW.tabs OR OLD.deleted IS NOT NEW.deleted BEGIN "+refresh+" END;")
 		} else {
-			const lock = "LOCK TABLE catalog_titles,catalog_keywords,catalog_countries,catalog_studios,network_index_members,network_index_keyword_members IN SHARE ROW EXCLUSIVE MODE;"
+			const lock = "LOCK TABLE catalog_titles,catalog_keywords,catalog_genres,catalog_countries,catalog_studios,network_index_members,network_index_keyword_members IN SHARE ROW EXCLUSIVE MODE;"
 			store.RegisterDialect(component, 1, store.Postgres, "LOCK TABLE libraries IN SHARE ROW EXCLUSIVE MODE;"+lock+view+refresh+
 				postgresTriggerFunction("network_keyword_library", "IF TG_OP='UPDATE' AND OLD.rules=NEW.rules AND OLD.tabs=NEW.tabs AND OLD.deleted=NEW.deleted THEN RETURN NULL; END IF;"+lock+refresh)+
 				"CREATE OR REPLACE TRIGGER network_keyword_library AFTER INSERT OR DELETE OR UPDATE OF rules,tabs,deleted ON libraries"+
 				" FOR EACH ROW EXECUTE FUNCTION network_keyword_library();")
 		}
 	}
-	tables := []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts"}
+	tables := []string{"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", keywordGenreTable}
 	store.RegisterRestore("network_index_zzzz_keywords", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			steps := []string{
-				"DELETE FROM network_index_keyword_counts; DELETE FROM network_index_keyword_members; DELETE FROM network_index_keywords;",
+				"DELETE FROM " + keywordGenreTable + "; DELETE FROM network_index_keyword_counts; DELETE FROM network_index_keyword_members; DELETE FROM network_index_keywords;",
 				"INSERT INTO network_index_keywords SELECT keyword FROM network_index_wanted_keywords",
 				addMemberKeywords(store.RestoreDialect(ctx), "network_index_members m"),
 				"INSERT INTO network_index_keyword_counts SELECT " + keywordDims + ",COUNT(*) FROM network_index_keyword_members" +
 					" WHERE keyword IN (SELECT keyword FROM network_index_keywords) GROUP BY " + keywordDims,
+				backfillKeywordGenres,
 			}
 			return restoreRuleProjections(ctx, tx, tables, steps)
 		}, nil

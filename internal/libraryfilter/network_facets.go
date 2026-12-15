@@ -11,18 +11,20 @@ import (
 // NetworkFacetSeek identifies an indexed superset of a rule's matches.
 // The caller must still apply the complete first-match policy.
 type NetworkFacetSeek struct {
-	Where     string
-	Args      []any
-	Genre     bool
-	Year      bool
-	Keywords  []string
-	Score     string
-	ScoreArgs []any
-	FactField string
-	FactWhere string
-	FactArgs  []any
-	FactText  bool
-	TitleKeys []core.RatingKey
+	Where      string
+	Args       []any
+	Genre      bool
+	GenreWhere string
+	GenreArgs  []any
+	Year       bool
+	Keywords   []string
+	Score      string
+	ScoreArgs  []any
+	FactField  string
+	FactWhere  string
+	FactArgs   []any
+	FactText   bool
+	TitleKeys  []core.RatingKey
 }
 
 // NetworkFacetSeeks covers every way a show can be allowed by a
@@ -89,6 +91,9 @@ func networkFacetBranches(conditions []condition, anyOf bool, dialect store.Dial
 // two genre conditions through different rows, so only one genre selector is
 // safe on the same candidate row.
 func (a NetworkFacetSeek) And(b NetworkFacetSeek) NetworkFacetSeek {
+	if !a.Genre && b.Genre {
+		a.GenreWhere, a.GenreArgs = b.GenreWhere, b.GenreArgs
+	}
 	if !a.Genre || !b.Genre {
 		a.Where = "(" + a.Where + ") AND (" + b.Where + ")"
 		a.Args = append(slices.Clone(a.Args), b.Args...)
@@ -118,7 +123,7 @@ func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) 
 	case "genre":
 		switch c.op {
 		case "known":
-			return NetworkFacetSeek{Where: "f.genre<>''", Genre: true}, true
+			return NetworkFacetSeek{Where: "f.genre<>''", Genre: true, GenreWhere: "f.genre<>''"}, true
 		case "is", "in":
 			args := make([]any, len(c.values))
 			for i, name := range c.values {
@@ -128,7 +133,8 @@ func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) 
 			if dialect == store.SQLite && slices.ContainsFunc(c.values, func(value string) bool { return !store.IsASCII(value) }) {
 				column = "unicode_lower(f.genre)"
 			}
-			return NetworkFacetSeek{Where: column + " IN (" + store.Placeholders(len(args)) + ")", Args: args, Genre: true}, true
+			where := column + " IN (" + store.Placeholders(len(args)) + ")"
+			return NetworkFacetSeek{Where: where, Args: args, Genre: true, GenreWhere: where, GenreArgs: args}, true
 		}
 	case "keyword":
 		if c.op == "is" || c.op == "in" {

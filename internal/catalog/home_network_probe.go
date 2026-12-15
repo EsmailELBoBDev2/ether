@@ -37,6 +37,13 @@ func (p networkReadPlan) keywordCandidates(alias, name string, seek libraryfilte
 	if useSavedScore {
 		query += " AND NOT (" + saved + ")"
 	}
+	if seek.GenreWhere != "" {
+		query += " AND CASE WHEN " + saved + " THEN EXISTS (SELECT 1 FROM network_index_keyword_genre_counts g" +
+			" WHERE g.keyword=w.keyword AND g.scope=b.scope AND g.studio=b.studio AND g.eligible=b.eligible" +
+			" AND g.rating_rank=b.rating_rank AND (" + strings.ReplaceAll(seek.GenreWhere, "f.genre", "g.genre") +
+			") AND g.titles>0 LIMIT 1 OFFSET 0) ELSE TRUE END"
+		args = append(args, seek.GenreArgs...)
+	}
 	query += ")"
 	plain, plainArgs := p.keywordBucketLinks("buckets", "network_index_keyword_links", "", libraryfilter.NetworkFacetSeek{})
 	if seek.Genre || seek.Year || seek.Score != "" {
@@ -63,7 +70,7 @@ func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFace
 	keywordMatch := "k.keyword=b.keyword AND " + strings.ReplaceAll(networkBucketMatch, "m.", "k.")
 	memberMatch := networkBucketMatch
 	var releaseArgs []any
-	if p.browsable {
+	if p.browsable && !p.ignoreRelease {
 		keywordMatch += " AND k.released_ts<=?"
 		memberMatch += " AND m.released_ts<=?"
 		releaseArgs = append(releaseArgs, p.now)
@@ -132,7 +139,7 @@ func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFace
 func (p networkReadPlan) keywordBucketLinks(buckets, table, index string, seek libraryfilter.NetworkFacetSeek) (string, []any) {
 	match := networkBucketMatch + " AND m.keyword=b.keyword"
 	var args []any
-	if p.browsable {
+	if p.browsable && !p.ignoreRelease {
 		match += " AND m.released_ts<=?"
 		args = append(args, p.now)
 	}

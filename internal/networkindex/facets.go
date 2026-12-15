@@ -41,8 +41,8 @@ func facetGenreRemoved(fold string) string {
 
 func sqliteFacetTriggers() string {
 	const fold = "LOWER"
-	addSQLite := facetGenreAdded(fold)
-	delSQLite := facetGenreRemoved(fold)
+	addSQLite := facetGenreAdded(fold) + sqliteBumpChangedPresence
+	delSQLite := facetGenreRemoved(fold) + sqliteBumpChangedPresence
 	const updateYear = "UPDATE network_index_facets SET year=NEW.year WHERE key=NEW.key;"
 	return "CREATE TRIGGER IF NOT EXISTS network_facet_member_add AFTER INSERT ON network_index_members BEGIN " +
 		facetMembers("(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.rating_rank AS rating_rank) m", "LOWER") + " END;" +
@@ -68,9 +68,9 @@ func postgresFacetTriggers() string {
 		"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_remove();" +
 		"CREATE FUNCTION network_facet_genre() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
 		"IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; " +
-		"IF FOUND THEN " + facetGenreRemoved("LOWER") + " END IF; END IF;" +
+		"IF FOUND THEN " + facetGenreRemoved("LOWER") + pgBumpChangedPresence + " END IF; END IF;" +
 		"IF TG_OP<>'DELETE' THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key AND type='show' FOR NO KEY UPDATE; " +
-		"IF FOUND THEN " + facetGenreAdded("LOWER") + " END IF; END IF;" +
+		"IF FOUND THEN " + facetGenreAdded("LOWER") + pgBumpChangedPresence + " END IF; END IF;" +
 		"RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER a_network_facet_genre AFTER INSERT OR DELETE ON catalog_genres " +
 		"FOR EACH ROW EXECUTE FUNCTION network_facet_genre();" +

@@ -29,13 +29,20 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 		}
 		plans = append(plans, p)
 	}
-	query, args := networkPresenceQuery(plans, names, store.DialectOf(c.db))
+	return c.networkPresence(ctx, plans, names)
+}
+
+func (c *Catalog) readNetworkPresence(ctx context.Context, plans []networkReadPlan, names []string, structural bool) (map[string]core.RatingKey, error) {
+	found := make(map[string]core.RatingKey, len(names))
+	if len(plans) == 0 || len(names) == 0 {
+		return found, nil
+	}
+	query, args := networkPresenceQuery(plans, names, store.DialectOf(c.db), structural)
 	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	found := make(map[string]core.RatingKey, len(names))
 	for rows.Next() {
 		var name string
 		var key core.RatingKey
@@ -49,7 +56,7 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 	return found, rows.Err()
 }
 
-func networkPresenceQuery(plans []networkReadPlan, names []string, dialect store.Dialect) (string, []any) {
+func networkPresenceQuery(plans []networkReadPlan, names []string, dialect store.Dialect, structural bool) (string, []any) {
 	var aliases, probes []string
 	var args []any
 	for _, name := range names {
@@ -59,8 +66,13 @@ func networkPresenceQuery(plans []networkReadPlan, names []string, dialect store
 	for _, p := range plans {
 		query, params := p.bucketWitness("a.alias", "")
 		if p.where != "" {
-			query, params = p.visibleNetworkMembers("a.alias", "")
-			query = "SELECT m.key FROM (" + query + ") m LIMIT 1"
+			if structural {
+				from, where, selectorArgs := p.policyMembers("a.alias", "")
+				query, params = "SELECT m.key FROM "+from+" WHERE "+where+" LIMIT 1", selectorArgs
+			} else {
+				query, params = p.visibleNetworkMembers("a.alias", "")
+				query = "SELECT m.key FROM (" + query + ") m LIMIT 1"
+			}
 		}
 		probes = append(probes, "SELECT ("+query+") AS hit")
 		args = append(args, params...)
@@ -94,6 +106,8 @@ type networkReadPlan struct {
 	browsable       bool
 	indexedBy       func(string) string
 	recordingViewer int64
+	ignoreRelease   bool
+	cachePolicy     networkPresencePolicy
 }
 
 func networkScopes(f core.Filter) []string {
@@ -172,6 +186,12 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	}
 	p.indexedBy = c.indexedBy
 	p.seeks, err = c.networkSeeks(f, p.dialect)
+	if p.compoundKeyword() {
+		p.cachePolicy = networkPresencePolicy{
+			Viewer: f.CatalogViewerID, Revision: f.CatalogRuleRevision,
+			Extra: f.ExtraRules, Tab: f.TabRules, ExtraFallback: f.ExtraFallback, TabFallback: f.TabFallback,
+		}
+	}
 	return p, err
 }
 
@@ -356,13 +376,15 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 			marks := make([]string, 0, len(genres))
 			for _, genre := range genres {
 				marks = append(marks, fold)
-				seek.Args = append(seek.Args, genre)
+				seek.GenreArgs = append(seek.GenreArgs, genre)
 			}
 			genreColumn := "f.genre"
 			if dialect == store.SQLite && slices.ContainsFunc(genres, func(genre string) bool { return !store.IsASCII(genre) }) {
 				genreColumn = "unicode_lower(f.genre)"
 			}
-			seek.Where += " AND " + genreColumn + " IN (" + strings.Join(marks, ",") + ")"
+			seek.GenreWhere = genreColumn + " IN (" + strings.Join(marks, ",") + ")"
+			seek.Where += " AND " + seek.GenreWhere
+			seek.Args = append(seek.Args, seek.GenreArgs...)
 			seek.Genre = true
 		}
 		if f.YearFrom > 0 {

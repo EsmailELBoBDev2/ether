@@ -30,6 +30,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		exec("INSERT INTO catalog_studios(key,studio) VALUES(?,?)", key, studio)
 	}
 	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Underwater')", other)
+	exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation'),(?,'ANIMATION'),(?,'Animation')", other, other, harbor)
 	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Unreferenced')", harbor)
 	const groups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"  Underwater  "}]}]`
 	const tabs = `[{"key":"spoken","filters":{"rules":[{"field":"language","op":"is","value":"fr"}]}}]`
@@ -43,6 +44,9 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		}
 	}
 	const keywordCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_counts WHERE keyword=?"
+	const keywordGenreCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE keyword='underwater' AND studio=? AND genre='animation'"
+	count(keywordGenreCount, 1, "summit channel")
+	count(keywordGenreCount, 0, "harbor tv")
 	const keywordLinks = "SELECT COUNT(*) FROM network_index_keyword_members WHERE keyword=?"
 	const allKeywordLinks = "SELECT COUNT(*) FROM network_index_keyword_links WHERE keyword=?"
 	// A bulk INSERT goes through the SQLite statement batch or the
@@ -92,6 +96,23 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	check(score, "Harbor TV", "harbor tv", harbor)
 	check(language, "Harbor TV", "harbor tv", harbor)
 	check(keyword, "Harbor TV", "harbor tv", other)
+	savedGenre := keyword
+	savedGenre.Genres = []string{"Animation"}
+	count(keywordGenreCount, 0, "summit channel")
+	count(keywordGenreCount, 1, "harbor tv")
+	check(savedGenre, "Harbor TV", "harbor tv", other)
+	exec("DELETE FROM catalog_genres WHERE key=? AND genre='ANIMATION'", other)
+	count(keywordGenreCount, 1, "harbor tv")
+	exec("UPDATE catalog_genres SET genre='Documentary' WHERE key=? AND genre='Animation'", other)
+	count(keywordGenreCount, 0, "harbor tv")
+	check(savedGenre, "Harbor TV", "harbor tv", 0)
+	exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation'),(?,'ANIMATION')", other, other)
+	count(keywordGenreCount, 1, "harbor tv")
+	check(savedGenre, "Harbor TV", "harbor tv", other)
+	exec("DELETE FROM catalog_genres WHERE key=?", other)
+	count(keywordGenreCount, 0, "harbor tv")
+	check(savedGenre, "Harbor TV", "harbor tv", 0)
+	exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation')", other)
 	savedScore := keyword
 	savedScore.MinRating = 6
 	check(savedScore, "Harbor TV", "harbor tv", 0)
@@ -102,6 +123,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	check(savedScore, "Harbor TV", "harbor tv", 0)
 	exec("UPDATE catalog_keywords SET keyword='Above Water' WHERE key=? AND keyword='Underwater'", other)
 	count(keywordCount, 0, "underwater")
+	count(keywordGenreCount, 0, "harbor tv")
 	exec("UPDATE libraries SET rules='[]', tabs='' WHERE id=1234")
 	count("SELECT COUNT(*) FROM network_index_keywords", 0)
 	count("SELECT COUNT(*) FROM network_index_keyword_members", 0)

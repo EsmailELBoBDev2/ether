@@ -427,7 +427,18 @@ func TestHomeNetworkDraftKeywordIntersectsGenreAndScore(t *testing.T) {
 	}
 	for _, filter := range []core.Filter{genre, score, both} {
 		check(filter, 0)
+		check(filter, 0)
 	}
+	odd := core.ShowKey(titles - 1)
+	exec("INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation')", odd)
+	check(genre, odd)
+	exec("DELETE FROM catalog_genres WHERE key=?", odd)
+	check(genre, 0)
+	exec("UPDATE catalog_titles SET rating=8 WHERE key=?", odd)
+	check(score, odd)
+	exec("UPDATE catalog_titles SET rating=4 WHERE key=?", odd)
+	check(score, 0)
+
 	want := core.ShowKey(titles)
 	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'underwater'),(?,'rare')", want, want)
 	for _, filter := range []core.Filter{genre, score, both} {

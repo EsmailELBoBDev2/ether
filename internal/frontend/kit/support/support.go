@@ -31,6 +31,13 @@ type bag struct {
 }
 type bagKey struct{}
 
+// SeenRequest binds an authenticated device only when Wrap is observing the request.
+func SeenRequest(r *http.Request, rec *diagnostics.Recorder, protocol string, user *frontend.Viewer, device frontend.Device) {
+	if _, ok := r.Context().Value(bagKey{}).(*bag); ok {
+		Seen(r, rec, protocol, user, device)
+	}
+}
+
 // Sighting feeds the owner device picker without retaining request data.
 func Sighting(rec *diagnostics.Recorder, protocol string, device frontend.Device) {
 	if rec == nil || device.ID == "" {
@@ -208,6 +215,9 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 
 func sampleable(protocol string, r *http.Request) bool {
 	p := strings.ToLower(r.URL.Path)
+	if protocol == "vela" {
+		return r.Method == http.MethodPost && p == "/vela/v0/playback"
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return false
 	}

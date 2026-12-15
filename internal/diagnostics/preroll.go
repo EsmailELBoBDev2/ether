@@ -126,6 +126,8 @@ func canonicalHistoryProtocol(protocol string) string {
 		return "silo"
 	case "stremio":
 		return "stremio"
+	case "vela":
+		return "vela"
 	}
 	return ""
 }

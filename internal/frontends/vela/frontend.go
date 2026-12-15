@@ -26,10 +26,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/support"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/writequeue"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/webclient"
@@ -368,8 +370,28 @@ func cursorExpiry(now time.Time) int64 {
 	return (now.Unix()/120)*120 + 600
 }
 
-func (i *instance) Handler() http.Handler { return http.HandlerFunc(i.serve) }
-func (Frontend) ReservedPaths() []string  { return []string{"/vela", "/sessions/media"} }
+func (i *instance) Handler() http.Handler {
+	next := http.HandlerFunc(i.serve)
+	if i.host.Support == nil {
+		return next
+	}
+	observed := support.Wrap(i.host.Support, "vela", func(r *http.Request) (*frontend.Viewer, frontend.Device) {
+		withIdentity := r.WithContext(i.identityContext(r))
+		v, _, err := i.resolveViewer(withIdentity)
+		if err != nil {
+			return nil, frontend.Device{}
+		}
+		return v, requestDevice(r)
+	}, func(path string) string { return diagnostics.PlaybackTrafficRoute("vela", path) }, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if diagnostics.PlaybackTrafficRoute("vela", r.URL.Path) != "" {
+			observed.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func (Frontend) ReservedPaths() []string { return []string{"/vela", "/sessions/media"} }
 
 func (i *instance) Listeners() []frontend.ListenerSpec {
 	var settings frontend.Settings
@@ -725,6 +747,14 @@ func requestDevice(r *http.Request) frontend.Device {
 	return d
 }
 func (i *instance) viewer(r *http.Request) (*frontend.Viewer, string, error) {
+	v, token, err := i.resolveViewer(r)
+	if err == nil {
+		support.SeenRequest(r, i.host.Support, "vela", v, requestDevice(r))
+	}
+	return v, token, err
+}
+
+func (i *instance) resolveViewer(r *http.Request) (*frontend.Viewer, string, error) {
 	token, ok := authhdr.Bearer(r.Header.Get("Authorization"))
 	if !ok {
 		return nil, "", frontend.ErrUnauthorized

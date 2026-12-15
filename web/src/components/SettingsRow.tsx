@@ -63,7 +63,11 @@ export function SettingsRow({
       }
       description={props.description || entry?.summary}
       stacked={stacked}
-      className={cn(!stacked && "max-sm:flex-col max-sm:items-stretch", className)}
+      className={cn(
+        "max-sm:px-4",
+        !stacked && "max-sm:flex-col max-sm:items-stretch max-sm:gap-2.5",
+        className,
+      )}
     />
   );
   // Tier hiding lives in SettingAnchor, so schema fields (which wrap their row in one) get it too.

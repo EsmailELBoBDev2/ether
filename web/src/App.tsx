@@ -313,7 +313,7 @@ function HealthIndicator({ mobile = false }: { mobile?: boolean } = {}) {
         aria-label={t("Server health: {status}", { status: label })}
         data-problems-open={open || undefined}
         onClick={mobile ? () => closeMobileDrawer(ref.current) : undefined}
-        className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="inline-flex min-h-10 shrink-0 items-center whitespace-nowrap rounded-full transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:min-h-0"
       >
         <LevelBadge level={open ? "warn" : verdict.level} label={label} />
       </Link>

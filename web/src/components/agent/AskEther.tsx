@@ -399,7 +399,7 @@ export function AskEther() {
         aria-keyshortcuts="Meta+J"
         aria-expanded={open}
         title={title}
-        className="inline-flex h-9 shrink-0 px-2 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="inline-flex h-9 min-w-10 shrink-0 px-2 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:min-w-0"
       >
         <Sparkles size={16} aria-hidden />
       </button>

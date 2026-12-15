@@ -158,7 +158,7 @@ export function ToolbarPicker<T extends string>({
             setOpen((o) => !o);
           }}
           className={cn(
-            "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-sm font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
+            "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-sm font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 max-md:min-h-10",
             open && "border-primary/40 bg-primary-subtle",
             className,
           )}
@@ -225,7 +225,7 @@ export function ToolbarPicker<T extends string>({
                 aria-checked={on}
                 onClick={() => pick(o.value)}
                 className={cn(
-                  "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                  "flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:min-h-0",
                   on ? "bg-primary-subtle text-primary" : "text-fg hover:bg-surface-hover",
                 )}
               >
@@ -318,7 +318,7 @@ export function ToolbarMultiPicker<T extends string>({
             setOpen((o) => !o);
           }}
           className={cn(
-            "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-sm font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-sm font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-10",
             (open || picked.length > 0) && "border-primary/40 bg-primary-subtle",
             className,
           )}
@@ -361,7 +361,7 @@ export function ToolbarMultiPicker<T extends string>({
               aria-checked={on}
               onClick={() => toggle(o.value)}
               className={cn(
-                "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                "flex min-h-10 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:min-h-0",
                 on ? "bg-primary-subtle text-primary" : "text-fg hover:bg-surface-hover",
               )}
             >

@@ -8,7 +8,8 @@ export const WorkspaceOverlayContext = createContext<HTMLDivElement | null>(null
 /**
  * Full-height studio pages (HomeScreen, Live TV): a one-line header, then
  * controls on the left third and the live result on the right two thirds,
- * each scrolling on its own. Below `lg` the two stack and scroll together.
+ * each scrolling on its own. Below `lg` (and on short viewports) the header
+ * and panes stack into a single page scroll.
  */
 export function Workspace({
   status,
@@ -56,51 +57,53 @@ export function Workspace({
   return (
     <WorkspaceOverlayContext.Provider value={overlay}>
       <PageShell className="relative overflow-x-hidden">
-        {hideHeader ? (
-          <h1 className="sr-only">{title}</h1>
-        ) : (
-          <PageBand
-            title={title}
-            leading={leading}
-            titleIcon={titleIcon}
-            titleBadges={titleBadges}
-            subtitle={subtitle}
-            actions={actions}
-            status={status}
-            tabs={tabs}
-          />
-        )}
-        {children != null && contentClassName !== undefined ? (
-          <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-            <div className={cn(pageGutters, "py-4 sm:py-6", contentClassName)}>{children}</div>
-          </div>
-        ) : (
-          (children ?? (
-            <div
-              data-workspace-scroll=""
-              className="app-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto lg:grid lg:grid-cols-3 lg:overflow-hidden"
-            >
-              <aside
-                className={cn(
-                  "app-scroll flex flex-col border-b border-border bg-surface lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",
-                  asideClassName,
-                )}
-                aria-label={asideLabel}
-              >
-                {aside}
-              </aside>
-              <main
-                className={cn(
-                  "app-scroll min-w-0 lg:col-span-2 lg:min-h-0 lg:overflow-y-auto",
-                  mainClassName,
-                )}
-                aria-label={mainLabel}
-              >
-                {main}
-              </main>
+        <div
+          data-workspace-scroll=""
+          className="workspace-scroll-root app-scroll flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto lg:overflow-hidden"
+        >
+          {hideHeader ? (
+            <h1 className="sr-only">{title}</h1>
+          ) : (
+            <PageBand
+              title={title}
+              leading={leading}
+              titleIcon={titleIcon}
+              titleBadges={titleBadges}
+              subtitle={subtitle}
+              actions={actions}
+              status={status}
+              tabs={tabs}
+            />
+          )}
+          {children != null && contentClassName !== undefined ? (
+            <div className="workspace-scroll-pane app-scroll min-h-0 flex-1 lg:overflow-y-auto">
+              <div className={cn(pageGutters, "py-4 sm:py-6", contentClassName)}>{children}</div>
             </div>
-          ))
-        )}
+          ) : (
+            (children ?? (
+              <div className="workspace-scroll-pane min-h-0 flex-1 lg:grid lg:grid-cols-3 lg:overflow-hidden">
+                <aside
+                  className={cn(
+                    "app-scroll flex flex-col border-b border-border bg-surface lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",
+                    asideClassName,
+                  )}
+                  aria-label={asideLabel}
+                >
+                  {aside}
+                </aside>
+                <main
+                  className={cn(
+                    "app-scroll min-w-0 lg:col-span-2 lg:min-h-0 lg:overflow-y-auto",
+                    mainClassName,
+                  )}
+                  aria-label={mainLabel}
+                >
+                  {main}
+                </main>
+              </div>
+            ))
+          )}
+        </div>
         <div
           ref={setOverlay}
           className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex justify-center"
@@ -115,7 +118,7 @@ export function PanelHead({ children, className }: { children: ReactNode; classN
   return (
     <div
       className={cn(
-        "sticky top-0 z-20 shrink-0 space-y-2 border-b border-border bg-surface px-3 pt-3 backdrop-blur sm:px-4",
+        "panel-head z-20 shrink-0 space-y-2 border-b border-border bg-surface px-3 pt-3 backdrop-blur sm:px-4 lg:sticky lg:top-0",
         className,
       )}
     >

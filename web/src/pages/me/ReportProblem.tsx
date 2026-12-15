@@ -1,4 +1,5 @@
-import { Badge, Button, Drawer, Label, Select, Textarea, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Label, Select, Textarea, toast } from "@braedonsaunders/appkit-ui";
+import { Drawer } from "../../components/Drawer";
 import { Flag } from "lucide-react";
 import { useState } from "react";
 import { t } from "../../i18n";

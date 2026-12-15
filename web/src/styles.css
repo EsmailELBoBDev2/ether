@@ -162,16 +162,107 @@ body {
   position: relative;
 }
 
-/* Short windows need to scroll the band as well so wrapped controls can't
- * leave the content with no usable viewport. */
-@media (max-height: 32rem) {
-  .domain-page {
+/* Phones (< 1024px) and short/landscape windows scroll the page band and body
+ * together as one scroll container so headers, status strips, and tabs never
+ * squeeze the content into a tiny inner scroll window. Desktop (>= 1024px and
+ * > 512px tall) is untouched. */
+@media (max-width: 63.99rem), (max-height: 32rem) {
+  .domain-page,
+  .workspace-scroll-root {
     overflow-y: auto;
+    overflow-x: clip;
   }
 
-  .domain-page-scroll {
+  .domain-page-scroll,
+  .workspace-scroll-pane,
+  .workspace-scroll-root > .app-scroll:not([data-keep-inner-scroll]) {
     flex: 1 0 auto;
     overflow: visible;
+  }
+
+  .panel-head {
+    position: static;
+  }
+}
+
+/* Landscape phones: keep top header and bottom tab bar compact so the page
+ * keeps as much vertical room as possible. */
+@media (max-height: 32rem) {
+  .ether-shell > div > div > header {
+    height: 2.75rem;
+  }
+
+  .ether-shell > div > div > nav[aria-label] > a,
+  .ether-shell > div > div > nav[aria-label] > button {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+}
+
+/* Phones (portrait < 768px and landscape <= 512px tall):
+ * - content drawers go full-screen with reachable wrapped header/footer actions;
+ * - small buttons, icon controls, tabs and menu items reach >= 40px touch targets.
+ * Desktop (>= 768px and > 512px tall) is completely untouched. */
+@media (max-width: 47.99rem), (max-height: 32rem) {
+  .ether-drawer-panel {
+    width: 100% !important;
+    max-width: none !important;
+    border-left-width: 0 !important;
+    border-right-width: 0 !important;
+  }
+
+  .ether-drawer-panel > header {
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .ether-drawer-panel > header button,
+  [data-drawer-layer] aside > header button {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ether-drawer-panel > div:has(> nav[role="tablist"]) {
+    padding-inline: 1rem;
+  }
+
+  .ether-drawer-panel > footer {
+    flex-wrap: wrap;
+    padding: 0.625rem 1rem;
+    padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  }
+
+  /* Ensure touch targets across shell controls and drawers are >= 40px. */
+  :is(.ether-shell, [data-drawer-layer])
+    :is(button, a):is(.h-7, .h-8, .h-9, .size-7, .size-8, .size-9):not([data-compact-touch]) {
+    min-height: 2.5rem;
+  }
+
+  :is(.ether-shell, [data-drawer-layer])
+    :is(button, a):is(.size-7, .size-8, .size-9):not([data-compact-touch]) {
+    min-width: 2.5rem;
+  }
+
+  :is(.ether-shell, [data-drawer-layer]) nav[role="tablist"] [role="tab"] {
+    min-height: 2.5rem;
+  }
+
+  [role="menu"] :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
+    min-height: 2.5rem;
+  }
+}
+
+@media (max-height: 32rem) {
+  .ether-drawer-panel > header {
+    padding-block: 0.5rem;
+  }
+
+  .ether-drawer-panel > footer {
+    padding-block: 0.5rem;
   }
 }
 

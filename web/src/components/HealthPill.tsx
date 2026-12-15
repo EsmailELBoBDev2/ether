@@ -1,4 +1,5 @@
-import { Drawer, cn } from "@braedonsaunders/appkit-ui";
+import { cn } from "@braedonsaunders/appkit-ui";
+import { Drawer } from "./Drawer";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";

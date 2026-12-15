@@ -35,7 +35,8 @@ func (i *instance) liveRecordingFeature(r *http.Request, v *frontend.Viewer, liv
 		return nil, false
 	}
 	out := object{"version": 2, "bodylessDelete": true, "available": false, "series": false}
-	_, out["rules"] = rec.(frontend.LiveRecordingRuleCreator)
+	_, rules := rec.(frontend.LiveRecordingRuleCreator)
+	out["rules"] = rules
 	out["reason"] = "not_allowed"
 	if live && v != nil {
 		switch err := rec.LiveRecordAccess(r.Context(), v); {

@@ -557,7 +557,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			i := base + j
 			if j > 0 {
 				tierStarts[j] = tierStarts[j-1]
-				if !sameTier(cands[base+tierStarts[j]], cands[i]) {
+				if !sameStartupRankBand(cands[base+tierStarts[j]], cands[i]) {
 					tierStarts[j] = j
 				}
 			}

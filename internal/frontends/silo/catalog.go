@@ -74,7 +74,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if source == "user_collection" || source == "library_collection" || source == "section" {
-		if seek > 0 || queryLimit > 0 || q.Get("q") != "" || q.Get("name_prefix") != "" || (q.Get("groups") != "" && q.Get("groups") != "[]") ||
+		if seek > 0 || queryLimit > 0 || q.Get("name_prefix") != "" || (q.Get("groups") != "" && q.Get("groups") != "[]") ||
 			q.Get("sort") != "" || q.Get("order") != "" {
 			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
 			return
@@ -131,11 +131,8 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			catalogUnsupported(w, "Person filtering is unavailable for Catch-up.")
 			return
 		}
-		// Catch-up pages only by its own sort. A search or filter it cannot
-		// apply is refused, as for other sources, instead of answering the
-		// whole unfiltered list as if it matched.
 		if catchUpFiltered(q, query) {
-			catalogUnsupported(w, "Search and filters are unavailable for Catch-up.")
+			catalogUnsupported(w, "Filters are unavailable for Catch-up.")
 			return
 		}
 		window.Offset = offset
@@ -832,9 +829,9 @@ func (c *captureWriter) Header() http.Header         { return c.header }
 func (c *captureWriter) Write(b []byte) (int, error) { return c.body.Write(b) }
 func (c *captureWriter) WriteHeader(status int)      { c.status = status }
 
-// catchUpFiltered reports a catalog request carrying a search or filter the
+// catchUpFiltered reports a catalog request carrying a filter the
 // Catch-up library cannot apply.
 func catchUpFiltered(q url.Values, query frontend.ItemQuery) bool {
-	return query.Filter.Group != nil || q.Get("q") != "" || q.Get("name_prefix") != "" || q.Get("group") != "" ||
+	return query.Filter.Group != nil || q.Get("name_prefix") != "" || q.Get("group") != "" ||
 		q.Has("genre") || q.Has("content_rating") || q.Has("year_min") || q.Has("year_max")
 }

@@ -2654,6 +2654,11 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)
 	externalID := catalog.IsExternalTitleSearch(query)
+	personID := catalog.IsPersonIDSearch(query)
+	if personID {
+		window = catalog.PersonSearchCandidateLimit
+		ctx = catalog.WithPersonSearchCandidates(ctx)
+	}
 	findCtx, cand := ctx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)
@@ -2786,6 +2791,9 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 			}
 		}
 		items = mergeAIAndKeyword(aiItems, items)
+	}
+	if personID {
+		window = min(window, catalog.PersonSearchLimit)
 	}
 	if len(items) > window {
 		items = items[:window]

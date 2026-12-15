@@ -333,6 +333,17 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	if want <= 0 {
 		want = 20
 	}
+	if catalog.IsPersonIDSearch(query) {
+		items, err := s.Catalog(catalog.WithPersonSearchCandidates(ctx), query, types, catalog.PersonSearchCandidateLimit)
+		if err != nil {
+			return nil, err
+		}
+		filtered := s.visibleCandidates(ctx, viewer, items, allowed)
+		if !catalog.PersonSearchCandidatesRequested(ctx) {
+			want = min(want, catalog.PersonSearchLimit)
+		}
+		return filtered[:min(want, len(filtered))], nil
+	}
 	if s.Unrestricted != nil && s.Unrestricted(viewer) {
 		var items []core.Title
 		var natural bool

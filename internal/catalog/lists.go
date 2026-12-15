@@ -344,8 +344,10 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		if !personID {
 			applySearchAffinity(ctx, items)
+		} else if PersonSearchCandidatesRequested(ctx) {
+			limit = min(limit, PersonSearchCandidateLimit)
 		} else {
-			limit = min(limit, personSearchLimit)
+			limit = min(limit, PersonSearchLimit)
 		}
 		sortTitlesForSearch(items)
 		items = limitTitles(items, limit)
@@ -491,6 +493,11 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			items, err := c.searchByTitleID(ctx, id, wantMovie, wantTV)
 			if err != nil {
 				return nil, err
+			}
+			if personID && cand != nil {
+				if err := c.hydrateFacts(ctx, items, cand.Facts|c.viewerPolicyFacts(ctx)); err != nil {
+					return nil, err
+				}
 			}
 			for i := range items {
 				items[i].SearchScore = 1

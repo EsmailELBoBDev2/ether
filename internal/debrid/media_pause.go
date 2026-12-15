@@ -60,7 +60,7 @@ func (e *Engine) accountCooldown(provider string) error {
 }
 
 func (e *Engine) checkMediaPause(provider, raw string) error {
-	if err := e.providerRefusal(e.mediaRoute(provider)); err != nil {
+	if err := e.accountMediaRefusal(provider); err != nil {
 		return err
 	}
 	if err := e.accountCooldown(provider); err != nil {

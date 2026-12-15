@@ -350,7 +350,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 		}
 		tries := 0
 		for _, host := range hosts {
-			if ctx.Err() != nil || f.e.providerRefusal(f.e.mediaRoute(p.Provider)) != nil {
+			if ctx.Err() != nil || f.e.accountMediaRefusal(p.Provider) != nil {
 				return false, false
 			}
 			if host == urlHost(failed) || f.e.backoff.down(host) {

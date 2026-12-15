@@ -60,38 +60,49 @@ type providerDialState struct {
 }
 
 type providerMediaBudget struct {
-	mu      sync.Mutex
-	states  map[string]*providerDialState
-	changed chan struct{}
+	mu             sync.Mutex
+	states         map[string]*providerDialState
+	changed        chan struct{}
+	paused         atomic.Int64 // routes with a cooldown or a recovery probe
+	requestWaiters atomic.Int64
 }
 
 func newProviderMediaBudget() *providerMediaBudget {
 	return &providerMediaBudget{
-		states:  make(map[string]*providerDialState),
-		changed: make(chan struct{}),
+		states: make(map[string]*providerDialState),
 	}
 }
 
 func (e *Engine) mediaRoute(provider string) mediaRoute {
 	if e.svc != nil {
 		if account := e.svc.entryByID(provider); account != nil {
-			cfg := account.config()
-			// Accounts of the same service share the server's network identity.
-			key := cfg.Kind
-			if cfg.Kind == config.DebridDebridge {
-				// Independently hosted instances have separate delivery networks.
-				if base, err := url.Parse(cfg.BaseURL); err == nil && base.Host != "" {
-					key += "|" + base.Host
-				}
-			}
-			return mediaRoute{key, displayName(cfg)}
+			return configuredMediaRoute(account.config())
 		}
 	}
 	return mediaRoute{provider, provider}
 }
 
+func configuredMediaRoute(cfg config.DebridProvider) mediaRoute {
+	// Accounts of the same service share the server's network identity.
+	key := cfg.Kind
+	if cfg.Kind == config.DebridDebridge {
+		// Independently hosted instances have separate delivery networks.
+		if base, err := url.Parse(cfg.BaseURL); err == nil && base.Host != "" {
+			key += "|" + base.Host
+		}
+	}
+	return mediaRoute{key, displayName(cfg)}
+}
+
+func (e *Engine) accountMediaRefusal(provider string) error {
+	if e.providerMedia == nil || e.providerMedia.paused.Load() == 0 {
+		return nil
+	}
+	return e.providerRefusal(e.mediaRoute(provider))
+}
+
 func (e *Engine) providerRefusal(route mediaRoute) error {
-	if e.providerMedia == nil || route.key == "" {
+	if e.providerMedia == nil || route.key == "" || e.providerMedia.paused.Load() == 0 {
 		return nil
 	}
 	b := e.providerMedia
@@ -129,9 +140,18 @@ func (b *providerMediaBudget) stateLocked(route mediaRoute) *providerDialState {
 	return s
 }
 
+func (b *providerMediaBudget) waitLocked() <-chan struct{} {
+	if b.changed == nil {
+		b.changed = make(chan struct{})
+	}
+	return b.changed
+}
+
 func (b *providerMediaBudget) signalLocked() {
-	close(b.changed)
-	b.changed = make(chan struct{})
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
 }
 
 func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
@@ -155,15 +175,21 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 				return nil, err
 			}
 			now := time.Now()
-			gap := s.next.Sub(now)
 			recovery := !s.retryAt.IsZero()
-			// Foreground connects use beta's host cap on healthy routes.
-			// After a connect failure, retries across all edges share one dial pace.
-			bypass := !recovery && !now.Before(s.paceUntil) && ctx.Value(hedgeDialKey{}) == nil &&
+			paced := now.Before(s.paceUntil)
+			var gap time.Duration
+			if paced {
+				gap = s.next.Sub(now)
+			}
+			// Healthy playback keeps the existing per-host policy. Background
+			// connections also share a provider cap. Only refusal starts pacing.
+			bypass := !recovery && !paced && ctx.Value(hedgeDialKey{}) == nil &&
 				ctx.Value(speedDialKey{}) == nil && providerPlayback(ctx)
 			if bypass || s.open < providerConnections && gap <= 0 {
 				s.probing = recovery
-				s.next = now.Add(providerDialGap)
+				if paced {
+					s.next = now.Add(providerDialGap)
+				}
 				if !bypass {
 					s.open++
 				}
@@ -202,7 +228,7 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 			if sweepIdle {
 				s.nextIdleSweep = time.Now().Add(providerDialGap)
 			}
-			changed := b.changed
+			changed := b.waitLocked()
 			b.mu.Unlock()
 			if sweepIdle && e.limit != nil && e.limit.closeIdle != nil {
 				e.limit.closeIdle()
@@ -228,32 +254,31 @@ func (e *Engine) finishProviderDial(ctx context.Context, s *providerDialState, r
 	b := e.providerMedia
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	defer b.signalLocked()
 	if recovery {
-		defer func() { s.probing = false }()
+		s.probing = false
 	}
-	if err == nil {
+	if err == nil && !proxied {
+		if !s.retryAt.IsZero() {
+			b.paused.Add(-1)
+		}
 		s.retryAt, s.paceUntil, s.backoff = time.Time{}, time.Time{}, 0
 		clear(s.refused)
+		b.signalLocked()
 		return
 	}
-	if ctx.Err() != nil {
+	if recovery && !s.retryAt.IsZero() {
+		// Resume edge rotation if the probe could not restore the route.
+		// A new cooldown requires fresh refusal evidence for every edge.
+		s.retryAt = time.Time{}
+		b.paused.Add(-1)
+		b.signalLocked()
+	}
+	if proxied || ctx.Err() != nil || !isConnRefused(err) || !s.retryAt.IsZero() {
 		return
 	}
 	now := time.Now()
 	s.paceUntil = now.Add(providerRefusalWindow)
 	s.next = now.Add(providerDialGap)
-	if proxied {
-		return
-	}
-	if recovery {
-		// A failed half-open dial resumes ordinary edge rotation. A new
-		// cooldown requires fresh refusals from the full inventory.
-		s.retryAt = time.Time{}
-	}
-	if !isConnRefused(err) || !s.retryAt.IsZero() {
-		return
-	}
 	s.refused[edge] = e.now()
 
 	// The ledger includes candidates we have not dialed yet. Read it
@@ -266,6 +291,8 @@ func (e *Engine) finishProviderDial(ctx context.Context, s *providerDialState, r
 	}
 	s.backoff = min(providerMaxBackoff, max(providerFirstBackoff, 2*s.backoff))
 	s.retryAt = e.now().Add(s.backoff)
+	b.paused.Add(1)
+	b.signalLocked()
 	e.log.Warn("media provider is refusing connections from this server", "provider", route.name, "retryAt", s.retryAt)
 }
 
@@ -308,12 +335,12 @@ func (e *Engine) knownProviderEdges(ctx context.Context, route mediaRoute, diale
 	}
 	var edges []string
 	for _, account := range e.svc.active() {
-		id := account.config().ID
-		if e.mediaRoute(id).key != route.key {
+		cfg := account.config()
+		if configuredMediaRoute(cfg).key != route.key {
 			continue
 		}
-		hosts := e.recent.freshest(id, "", nil, e.now())
-		hosts = append(hosts, e.svc.knownCDNHosts(ctx, id)...)
+		hosts := e.recent.freshest(cfg.ID, "", nil, e.now())
+		hosts = append(hosts, e.svc.knownCDNHosts(ctx, cfg.ID)...)
 		for _, host := range hosts {
 			if addr := dialAddr(scheme + host); addr != "" {
 				edges = append(edges, strings.ToLower(addr))
@@ -326,6 +353,15 @@ func (e *Engine) knownProviderEdges(ctx context.Context, route mediaRoute, diale
 func (e *Engine) admitProviderRequest(ctx context.Context) (func(), error) {
 	route, _ := ctx.Value(providerMediaKey{}).(mediaRoute)
 	if route.key == "" {
+		return func() {}, nil
+	}
+	if providerPlayback(ctx) && ctx.Value(hedgeDialKey{}) == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := e.providerRefusal(route); err != nil {
+			return nil, err
+		}
 		return func() {}, nil
 	}
 	b := e.providerMedia
@@ -355,12 +391,19 @@ func (e *Engine) admitProviderRequest(ctx context.Context) (func(), error) {
 				b.mu.Unlock()
 			}, nil
 		}
-		changed := b.changed
+		b.requestWaiters.Add(1)
+		changed := b.waitLocked()
+		// Recheck after publishing the wait so a concurrent promotion cannot
+		// miss waking us.
+		playback := providerPlayback(ctx) && ctx.Value(hedgeDialKey{}) == nil
 		b.mu.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-changed:
+		if !playback {
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			}
 		}
+		b.requestWaiters.Add(-1)
 	}
 }
 

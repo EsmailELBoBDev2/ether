@@ -94,10 +94,7 @@ func (s *httpSource) readAheadDialUrgent(epoch context.Context) bool {
 	return false
 }
 
-const readAheadResumeGap = 2 * time.Second
-
 type sourceSustain struct {
-	lastRead, rampAt    time.Time
 	measured            bool // a complete consumption interval
 	rate                float64
 	rateAt              time.Time
@@ -111,10 +108,6 @@ func (s *httpSource) beginConsumption(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := &s.sustain
-	if m.lastRead.IsZero() || now.Sub(m.lastRead) >= readAheadResumeGap {
-		m.rampAt = now
-	}
-	m.lastRead = now
 	if m.rateAt.IsZero() {
 		m.rateAt = now
 		m.logAt = now
@@ -134,7 +127,6 @@ func (s *httpSource) recordConsumption(n int, off int64, epoch context.Context) 
 	defer f.e.limit.wake()
 	s.mu.Lock()
 	m := &s.sustain
-	m.lastRead = now
 	if epoch == s.raCtx {
 		m.playhead = max(m.playhead, off+int64(n))
 	}

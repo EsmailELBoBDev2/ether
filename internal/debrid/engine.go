@@ -1109,7 +1109,7 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 		return p, g, err
 	}
 	if !p.IsDirect() && !p.IsPluginProvider() {
-		if err := f.e.providerRefusal(f.e.mediaRoute(p.Provider)); err != nil {
+		if err := f.e.accountMediaRefusal(p.Provider); err != nil {
 			return p, g, err
 		}
 	}
@@ -1333,7 +1333,7 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 	if replay() {
 		return true
 	}
-	if p, _ := f.payload(); f.e.providerRefusal(f.e.mediaRoute(p.Provider)) != nil {
+	if p, _ := f.payload(); f.e.accountMediaRefusal(p.Provider) != nil {
 		return false
 	}
 	f.mu.Lock()
@@ -1857,7 +1857,7 @@ func (f *remoteFile) promoteDemand(fl *blockFlight) {
 	if fl.demand.CompareAndSwap(false, true) {
 		f.e.limit.wake()
 		budget := f.e.providerMedia
-		if budget != nil {
+		if budget != nil && budget.requestWaiters.Load() > 0 {
 			budget.mu.Lock()
 			budget.signalLocked()
 			budget.mu.Unlock()
@@ -2507,9 +2507,6 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			return nil, timing{}, servedBy{}, err
 		}
 		u := snap.URL
-		if err := f.e.providerRefusal(f.e.mediaRoute(snap.Provider)); err != nil && !snap.IsDirect() && !snap.IsPluginProvider() {
-			return nil, timing{}, servedBy{}, err
-		}
 		if !core.IsSubtitleRead(ctx) && attempt == 0 && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) && f.reroute(ctx, u, gen, start) {
 			// The link points at a node other requests just found dead.
 			if snap, gen, err = f.link(ctx, false); err != nil {
@@ -2644,7 +2641,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				continue
 			}
 			if !payload.IsDirect() && !payload.IsPluginProvider() {
-				if refusal := f.e.providerRefusal(f.e.mediaRoute(payload.Provider)); refusal != nil {
+				if refusal := f.e.accountMediaRefusal(payload.Provider); refusal != nil {
 					return nil, tm, servedBy{}, refusal
 				}
 			}
@@ -3007,17 +3004,16 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	}
 	var pluginDemand bool
 	send := func(c context.Context, hc *http.Client, w *connWatch, host func()) (*http.Response, timing, error) {
-		var once sync.Once
-		release := func() { once.Do(func() { host(); <-slots }) }
 		c, stop := context.WithCancel(c)
 		done, err := e.admitProviderRequest(c)
 		if err != nil {
 			stop()
-			release()
+			host()
+			<-slots
 			return nil, timing{}, err
 		}
-		hostRelease := release
-		release = func() { done(); hostRelease() }
+		var once sync.Once
+		release := func() { once.Do(func() { done(); host(); <-slots }) }
 		resp, tm, err := e.send(c, hc, u, start, end, w)
 		if err != nil {
 			stop()
@@ -3492,13 +3488,15 @@ func (e *Engine) reduceHostCap(raw string) {
 // providerMediaContext grants the current configured provider endpoint. A
 // returned media URL can use this grant only at that exact origin.
 func (e *Engine) providerMediaContext(ctx context.Context, provider, target string) context.Context {
-	ctx = context.WithValue(ctx, providerMediaKey{}, e.mediaRoute(provider))
+	route := mediaRoute{provider, provider}
 	if e.svc != nil {
 		if entry := e.svc.entryByID(provider); entry != nil {
-			ctx = withMediaOrigin(ctx, entry.config().BaseURL, target)
+			cfg := entry.config()
+			route = configuredMediaRoute(cfg)
+			ctx = withMediaOrigin(ctx, cfg.BaseURL, target)
 		}
 	}
-	return ctx
+	return context.WithValue(ctx, providerMediaKey{}, route)
 }
 
 func withMediaOrigin(ctx context.Context, configured, target string) context.Context {
@@ -3927,7 +3925,6 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		var oldRuns *seekRuns
 		seekEnded := false
 		if seek {
-			s.sustain.rampAt = f.e.now()
 			oldRuns, _ = s.raCtx.Value(seekRunsKey{}).(*seekRuns)
 			s.sustain.playhead = off
 			s.raCancel()
@@ -4152,7 +4149,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		return
 	}
 	s.mu.Lock()
-	ctx, closed, rate, measured, rampAt := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured, s.sustain.rampAt
+	ctx, closed, rate, measured := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured
 	s.mu.Unlock()
 	if closed || ctx != epoch || ctx.Err() != nil {
 		return
@@ -4189,9 +4186,6 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		if parallel == 1 && capRuns > 1 && s.readAheadDialUrgent(epoch) {
 			parallel = 2
 		}
-	}
-	if !playbackReader(caller) && !rampAt.IsZero() {
-		parallel = min(parallel, 1+int(max(0, f.e.now().Sub(rampAt))/providerDialGap))
 	}
 	if adaptive {
 		run = max(run, span)

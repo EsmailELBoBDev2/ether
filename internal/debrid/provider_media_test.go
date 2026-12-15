@@ -97,6 +97,10 @@ func TestProviderRefusalRequiresFreshConnectFailures(t *testing.T) {
 		}
 	}
 
+	finish(second, syscall.ECONNRESET)
+	if !state.paceUntil.IsZero() {
+		t.Fatal("connection reset started provider dial pacing")
+	}
 	finish(first, syscall.ECONNREFUSED)
 	finish(second, syscall.ECONNRESET)
 	assertAvailable("a reset")

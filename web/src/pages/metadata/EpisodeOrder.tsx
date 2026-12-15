@@ -1,17 +1,27 @@
-import { Badge, Button, Input, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { ChevronRight, Search, Tv } from "lucide-react";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  Select,
+  Spinner,
+  toast,
+} from "@braedonsaunders/appkit-ui";
+import { Search, Tv } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
+import { PagedTable } from "../../components/PagedTable";
 import { localized, t, tn } from "../../i18n";
+import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { api, apiFetch, errorMessage } from "../../lib/api";
 import type { ShowOrderCard, TitleCard } from "../../lib/contract";
 import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { metadataSources } from "../../lib/metadataSources";
 import type { EtherUser } from "../../lib/types";
-import { episodeOrderReason } from "../libraries/browser/TitleEpisodeOrder";
+import { orderLabel } from "../libraries/browser/TitleEpisodeOrder";
 import { TitleInspector } from "../libraries/browser/TitleInspector";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 
@@ -51,32 +61,23 @@ export function EpisodeOrders() {
   const titleKey = params.get("title");
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
-  const [results, setResults] = useState<ShowOrderCard[] | null>(null);
   const [show, setShow] = useState<TitleCard | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const search = async (term: string) => {
-    if (!term.trim()) return;
-    setSubmitted(term);
-    setBusy(true);
-    try {
+  const results = useAsync(
+    async (signal) => {
       const searchParams = new URLSearchParams({
-        q: term.trim(),
+        q: submitted,
         type: "show",
         limit: "15",
         episodeOrder: "1",
       });
       const response = await apiFetch<{ items: ShowOrderCard[] | null }>(
         `/catalog/search?${searchParams}`,
-        { method: "POST" },
+        { method: "POST", signal },
       );
-      setResults(response.items ?? []);
-    } catch (e) {
-      toast.error(t("Search failed"), { description: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+      return response.items ?? [];
+    },
+    [submitted],
+  );
 
   const showPath = (key: string | null) => {
     const next = new URLSearchParams(params);
@@ -91,123 +92,133 @@ export function EpisodeOrders() {
         fullWidth
         aside={null}
         main={
-          <div className="mx-auto w-full max-w-4xl space-y-4 p-4 sm:p-6">
+          <div className="space-y-4 p-4 sm:p-6">
             <form
-              className="flex items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void search(query);
+              role="search"
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setSubmitted(query.trim());
               }}
             >
-              <div className="min-w-0 flex-1">
-                <Input
-                  className="min-w-0 flex-1"
-                  aria-label={t("Find a show")}
-                  value={query}
-                  onChange={(e) => setQuery(e.currentTarget.value)}
-                  placeholder={t("Search shows to customise episode order…")}
-                />
-              </div>
-              <Button
-                type="submit"
-                variant="outline"
-                className="shrink-0"
-                disabled={busy || !query.trim()}
-              >
-                <Search size={14} /> {t("Search")}
+              <Input
+                type="search"
+                className="w-full sm:w-80"
+                aria-label={t("Find a show")}
+                value={query}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setQuery(value);
+                  if (!value.trim()) setSubmitted("");
+                }}
+                placeholder={t("Find a show")}
+              />
+              <Button type="submit" variant="outline">
+                <Search size={14} aria-hidden /> {t("Search")}
               </Button>
             </form>
-
-            {tmdbAvailable === false ? (
-              <p className="text-sm text-fg-muted">
-                {t("TMDB episode groups need TMDB. Manage other orders from the show’s details.")}
-              </p>
-            ) : null}
-
-            {results === null ? (
-              <div className="metadata-empty">
-                <Tv size={24} />
-                <h2>{t("Select a show")}</h2>
-                <p>
-                  {t(
-                    "Search for any TV series to switch between aired, DVD, absolute, or viewer-specific episode orders.",
-                  )}
-                </p>
-              </div>
-            ) : results.length ? (
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-fg-muted">
-                  {tn(results.length, "{count} series found", "{count} series found")}
-                </p>
-                <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
-                  {results.map((item) => {
-                    const order = item.episodeOrder;
-                    const viewerOverrides = tmdbAvailable && order?.effective.source === "tmdb";
-                    const ariaName = item.year
-                      ? t("{title} ({year})", { title: item.title, year: item.year })
-                      : item.title;
-                    return (
-                      <li key={item.key} className="flex items-center gap-3 px-3 py-2.5">
-                        <button
-                          type="button"
-                          aria-label={ariaName}
-                          onClick={() => {
-                            if (viewerOverrides) setShow(item);
-                            else setParams(showPath(item.key));
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-3 text-left transition-colors hover:opacity-90"
-                        >
-                          <Artwork
-                            src={item.poster}
-                            alt=""
-                            title={item.title}
-                            className="aspect-[2/3] w-10 shrink-0 rounded"
-                          />
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-sm font-medium text-fg">
-                                {item.title}
-                              </span>
-                              {item.year ? (
-                                <span className="shrink-0 text-xs text-fg-muted">{item.year}</span>
-                              ) : null}
-                            </div>
-                            {order ? (
-                              <p className="truncate text-xs text-fg-muted">
-                                {episodeOrderReason(order)}
-                              </p>
-                            ) : null}
-                            {order && order.effective.source !== "tmdb" ? (
-                              <p className="text-xs text-fg-muted">
-                                {t("Viewer overrides apply to TMDB-ordered shows.")}
-                              </p>
-                            ) : null}
-                          </div>
-                          <ChevronRight size={15} className="shrink-0 text-fg-subtle" aria-hidden />
-                        </button>
-                        {viewerOverrides ? (
-                          <Link
-                            to={{ search: showPath(item.key).toString() }}
-                            className="shrink-0 text-xs font-medium text-primary hover:underline"
-                            aria-label={t("Episode order for {title}", { title: item.title })}
-                          >
-                            {t("Details")}
-                          </Link>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
+            {results.error ? (
+              <ErrorPanel error={results.error} onRetry={() => void results.reload()} />
+            ) : results.loading ? (
+              <Spinner label={t("Loading…")} />
             ) : (
-              <p className="py-6 text-center text-sm text-fg-muted">
-                {t("No shows match “{query}”.", { query: submitted })}
-              </p>
+              <PagedTable<ShowOrderCard>
+                rows={results.data ?? []}
+                rowKey={(item) => item.key}
+                pageSize={15}
+                labels={pagedTableLabels()}
+                empty={
+                  <EmptyState
+                    icon={<Tv />}
+                    title={
+                      submitted
+                        ? t("No shows match “{query}”.", { query: submitted })
+                        : t("No results")
+                    }
+                  />
+                }
+                columns={[
+                  {
+                    key: "show",
+                    header: t("Show"),
+                    mobileRole: "primary",
+                    cell: (item) => (
+                      <button
+                        type="button"
+                        className="flex min-w-0 items-center gap-3 text-left font-medium hover:underline"
+                        onClick={() => setParams(showPath(item.key), { preventScrollReset: true })}
+                      >
+                        <Artwork
+                          src={item.poster}
+                          alt=""
+                          title={item.title}
+                          className="aspect-[2/3] w-8 shrink-0 rounded"
+                        />
+                        <span className="min-w-0 break-words">
+                          {item.title}
+                          {item.year ? (
+                            <span className="block text-xs text-fg-muted">{item.year}</span>
+                          ) : null}
+                        </span>
+                      </button>
+                    ),
+                  },
+                  {
+                    key: "order",
+                    header: t("Episode order"),
+                    cell: ({ episodeOrder: order }) =>
+                      order
+                        ? orderLabel(order.effective, sources.data ?? undefined) ||
+                          t("No source configured")
+                        : "—",
+                  },
+                  {
+                    key: "default",
+                    header: t("Default order"),
+                    cell: ({ episodeOrder: order }) =>
+                      order
+                        ? orderLabel(order.libraryDefault, sources.data ?? undefined) ||
+                          t("No source configured")
+                        : "—",
+                  },
+                  {
+                    key: "actions",
+                    header: <span className="sr-only">{t("Actions")}</span>,
+                    align: "right",
+                    cell: (item) => (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {tmdbAvailable && item.episodeOrder?.effective.source === "tmdb" ? (
+                          <Button size="sm" variant="ghost" onClick={() => setShow(item)}>
+                            {t("Viewer overrides")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            setParams(showPath(item.key), { preventScrollReset: true })
+                          }
+                        >
+                          {t("Edit")}
+                        </Button>
+                      </div>
+                    ),
+                  },
+                ]}
+              />
             )}
           </div>
         }
       />
-      {show && tmdbAvailable ? <ShowOrderDrawer show={show} onClose={() => setShow(null)} /> : null}
+      {show && tmdbAvailable ? (
+        <ShowOrderDrawer
+          show={show}
+          onClose={() => {
+            setShow(null);
+            void results.reload();
+          }}
+        />
+      ) : null}
       {titleKey ? (
         <TitleInspector
           key={titleKey}
@@ -215,7 +226,7 @@ export function EpisodeOrders() {
           openEpisodeOrder
           onClose={() => setParams(showPath(null))}
           onMatch={(key) => setParams(showPath(key))}
-          onEpisodeOrderSaved={() => void search(submitted)}
+          onEpisodeOrderSaved={() => void results.reload()}
         />
       ) : null}
     </>

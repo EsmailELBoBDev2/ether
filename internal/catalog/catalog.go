@@ -383,6 +383,7 @@ type Catalog struct {
 	titleUnionReads  flight.Group[titleUnionCountKey, int]
 	titleUnionRanks  *lru.Cache[titleUnionWindowKey, []titleUnionRow]
 	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
+	browseBoundary   browseBoundaryMemo
 	airedCache       *lru.Cache[airedCacheKey, airedShowSnapshot]
 	browseShuffles   map[string]browseShuffle
 	episodeWalks     *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu

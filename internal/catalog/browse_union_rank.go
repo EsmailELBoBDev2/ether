@@ -12,6 +12,7 @@ import (
 
 type titleUnionPlan struct {
 	sources     []titleUnionSource
+	nativeRanks []titleUnionSource
 	hasPlugins  bool
 	collections []int64
 	clock       titleUnionClock
@@ -19,7 +20,8 @@ type titleUnionPlan struct {
 
 type titleUnionSource struct {
 	core.TitleBrowseRank
-	partsOnly bool
+	partsOnly    bool
+	nonNullOrder bool
 }
 
 func newTitleUnionPlan(catalogue core.TitleBrowseRank, plugins []core.TitleBrowseRank) titleUnionPlan {
@@ -156,6 +158,9 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 	} else {
 		seeks = []titleUnionSeek{{}}
 	}
+	if len(plan.nativeRanks) > 0 {
+		plan.sources = append(append([]titleUnionSource(nil), plan.nativeRanks...), plan.sources[1:]...)
+	}
 	parts := make([]string, 0, len(plan.sources))
 	var args []any
 	for i, rank := range plan.sources {
@@ -177,7 +182,11 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 			}
 			if len(plan.sources) > 1 || len(seeks) > 1 {
 				// The per-source indexes bound the inputs to the final merge.
-				source = "SELECT * FROM (" + source + order + " LIMIT ?) source_page"
+				sourceOrder := order
+				if rank.nonNullOrder {
+					sourceOrder = " ORDER BY sort_value" + direction + ties
+				}
+				source = "SELECT * FROM (" + source + sourceOrder + " LIMIT ?) source_page"
 				args = append(args, prefix)
 			}
 			parts = append(parts, source)

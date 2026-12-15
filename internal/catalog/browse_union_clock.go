@@ -234,7 +234,7 @@ func (b *titleUnionBoundaries) availability(f core.Filter, movie, show bool, now
 		b.releases("episode", now, 0)
 		if f.GateShowAired {
 			b.releases("season", now, 0)
-			b.add("SELECT MIN(last_air_ts) AS boundary FROM catalog_titles WHERE type='show' AND adult=0 AND last_air_ts>?", now)
+			b.add("SELECT MIN(last_air_ts) AS boundary FROM catalog_titles WHERE type='show' AND adult=0 AND last_air_ts<>0 AND last_air_ts>?", now)
 		}
 	}
 	if (movieGate || showGate) && f.GateSeedCutoff != 0 {

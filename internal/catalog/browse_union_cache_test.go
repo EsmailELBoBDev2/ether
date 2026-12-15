@@ -54,7 +54,7 @@ func TestTitleUnionRetriesIncompleteThirdWindow(t *testing.T) {
 		t.Fatal("missing title union cache scope")
 	}
 	countKey := titleUnionCountKey{stamp: stamp, scope: scope}
-	windowKey := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, start: 8192}
+	windowKey := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, start: q.Offset / titleUnionWindowSize * titleUnionWindowSize}
 
 	check := func(q core.BrowseQuery, total, size int) {
 		t.Helper()
@@ -216,6 +216,9 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 	// An episode airing can move an existing show in DateCreated order
 	// while the membership count stays valid.
 	episodeAir := now.Add(5 * time.Minute)
+	if _, err := db.ExecContext(ctx, "UPDATE catalog_show_added_cursor SET ts=? WHERE id=1", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		key, show core.RatingKey
 		typ       core.MediaType
@@ -229,6 +232,11 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 			VALUES(?,?,?,'Series','series',1,0,?)`, row.key, row.show, row.typ, row.at.Unix()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Triggers use the store clock. Pin the baseline projection to the
+	// test clock before exercising the pending-episode overlay.
+	if _, err := db.ExecContext(ctx, "UPDATE catalog_titles SET show_added_ts=released_ts WHERE type='show'"); err != nil {
+		t.Fatal(err)
 	}
 	rankFirst := func(want core.RatingKey) {
 		t.Helper()

@@ -8,7 +8,23 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/flight"
 )
+
+type browseBoundaryKey struct {
+	second                           int64
+	catalogue, gate, plugin          uint64
+	includePlugins, disableMovieGate bool
+	movieMode, showMode              string
+	homeOffset, evidenceDays         int
+}
+
+type browseBoundaryMemo struct {
+	key   browseBoundaryKey
+	until time.Time
+	ready bool
+	reads flight.Group[browseBoundaryKey, time.Time]
+}
 
 // NextLineupBoundary finds the next possible clock-driven membership change.
 // Each timestamp range returns only its first candidate. This is independent
@@ -63,7 +79,39 @@ func (c *Catalog) lineupBoundaries(now time.Time, availability config.Availabili
 
 // NextBrowseBoundary supplies a conservative deadline for a whole rendered
 // screen, including rows assembled by different catalogue readers.
-func (c *Catalog) NextBrowseBoundary(ctx context.Context, now time.Time, availability config.Availability, pluginItems bool) (time.Time, error) {
+func (c *Catalog) NextBrowseBoundary(ctx context.Context, now time.Time, availability config.Availability, pluginItems bool, pluginRevision ...uint64) (time.Time, error) {
+	key := browseBoundaryKey{
+		second: now.Unix(), catalogue: c.writeGen.Load(), gate: c.consoleGateGen.Load(),
+		includePlugins: pluginItems, disableMovieGate: availability.DisableMovieEvidenceGate,
+		movieMode: availability.ModeFor("movie"), showMode: availability.ModeFor("show"),
+		homeOffset: availability.HomeReleaseOffsetDays, evidenceDays: availability.EffectiveMovieEvidenceDays(),
+	}
+	if len(pluginRevision) > 0 {
+		key.plugin = pluginRevision[0]
+	}
+	load := func() (time.Time, bool) {
+		c.cacheMu.RLock()
+		defer c.cacheMu.RUnlock()
+		return c.browseBoundary.until, c.browseBoundary.ready && c.browseBoundary.key == key
+	}
+	if until, ok := load(); ok {
+		return until, nil
+	}
+	return c.browseBoundary.reads.Do(ctx, key, func(ctx context.Context) (time.Time, error) {
+		if until, ok := load(); ok {
+			return until, nil
+		}
+		until, err := c.readNextBrowseBoundary(ctx, now, availability, pluginItems)
+		if err == nil {
+			c.cacheMu.Lock()
+			c.browseBoundary.key, c.browseBoundary.until, c.browseBoundary.ready = key, until, true
+			c.cacheMu.Unlock()
+		}
+		return until, err
+	})
+}
+
+func (c *Catalog) readNextBrowseBoundary(ctx context.Context, now time.Time, availability config.Availability, pluginItems bool) (time.Time, error) {
 	b := c.lineupBoundaries(now, availability)
 	ts := now.Unix()
 	if provider := c.consoleGateFilter.Load(); provider != nil {

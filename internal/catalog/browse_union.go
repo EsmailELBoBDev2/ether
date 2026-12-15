@@ -2,7 +2,9 @@ package catalog
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
@@ -47,18 +49,24 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		if err != nil {
 			return core.Page{}, err
 		}
+		if n := len(f.Genres); n > 0 {
+			where = strings.Replace(where, genreExistsSQL(n), "t.key IN (SELECT g.key FROM catalog_genres g WHERE g.genre IN ("+placeholders(n)+"))", 1)
+		}
 		predicates = append(predicates, "("+where+")")
 		args = append(args, values...)
 	}
 
 	const from = " FROM catalog_titles t"
 	where := " WHERE (" + strings.Join(predicates, " OR ") + ")"
-	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 {
+	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
 			catalogueRank = c.catalogueTitleRank(q, from+where, args)
 		}
 		plan := newTitleUnionPlan(catalogueRank, pluginRanks)
+		if q.Sort == core.SortAdded && catalogueRank.SQL != "" {
+			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
+		}
 		if cache {
 			clock, err := c.titleUnionClock(ctx, filters, cfg, now, q.Sort, catalogueRank)
 			if err != nil {
@@ -69,7 +77,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}
 		}
-		if q.DirectTitleUnion || len(pluginRanks) > 0 {
+		if q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 			return c.readTitleUnionPage(ctx, q, plan)
 		}
 	}
@@ -97,16 +105,6 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			" ORDER BY w.last_viewed_at" + dir + " NULLS LAST" + ties + " LIMIT ? OFFSET ?"
 		items, err = c.queryHistoryTitles(ctx, true, "SELECT "+prefixedCols("t")+", COALESCE(p.viewed_at,0)"+from+
 			" JOIN ("+keys+") p ON t.key=p.page_key ORDER BY p.viewed_at"+dir+" NULLS LAST"+ties, append(values, q.Limit, q.Offset)...)
-	case q.Sort == core.SortAdded:
-		dir := " ASC"
-		if q.Desc {
-			dir = " DESC"
-		}
-		keys := "SELECT t.key AS page_key, " + c.airAddedProjection() + " AS page_added" + from + where +
-			" ORDER BY page_added" + dir + " NULLS LAST, t.key ASC LIMIT ? OFFSET ?"
-		values := append(airAddedArgs(now), args...)
-		items, err = c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+from+" JOIN ("+keys+
-			") p ON t.key=p.page_key ORDER BY p.page_added"+dir+" NULLS LAST, t.key ASC", append(values, q.Limit, q.Offset)...)
 	default:
 		switch q.Sort {
 		case core.SortIndex:
@@ -128,11 +126,6 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if err != nil {
 		return core.Page{}, err
 	}
-	if q.Sort == core.SortAdded {
-		if err := c.applyAirAddedTimes(ctx, items, now); err != nil {
-			return core.Page{}, err
-		}
-	}
 	if items != nil {
 		page.Items = items
 	}
@@ -147,8 +140,7 @@ func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []an
 	membershipArgs := args
 	switch q.Sort {
 	case core.SortAdded:
-		value = c.airAddedProjection()
-		args = append(airAddedArgs(c.now()), args...)
+		value = "NULLIF(" + value + ",0)"
 	case core.SortPlayed, core.SortLastViewed:
 		value = "(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND w.last_viewed_at>0)"
 		args = append([]any{q.SortViewerID}, args...)
@@ -165,4 +157,52 @@ func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []an
 		MembershipSQL:  "SELECT t.key AS rating_key" + scope,
 		MembershipArgs: membershipArgs,
 	}
+}
+
+func (c *Catalog) catalogueAddedRanks(q core.BrowseQuery, where string, args []any, filters []core.Filter, now time.Time) []titleUnionSource {
+	// Repair the rank of episodes that aired after the projection cursor,
+	// without recomputing the latest episode for every show in the listing.
+	pending := "SELECT DISTINCT e.show_key FROM catalog_show_added_cursor a CROSS JOIN catalog_titles e" +
+		c.indexedBy("catalog_titles_episode_recent") +
+		" WHERE a.id=1 AND e.type='episode' AND e.release_known=1 AND e.show_key<>0 AND e.released_ts>=a.ts AND e.released_ts<=?"
+	var ranks []titleUnionSource
+	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
+		if !slices.ContainsFunc(filters, func(f core.Filter) bool { return f.Type == "" || f.Type == typ }) {
+			continue
+		}
+		col, known, index := "t.released_ts", "t.release_known=1", "catalog_titles_union_movie_added"
+		if typ == core.TypeShow {
+			col, known, index = "t.show_added_ts", "t.show_added_ts<>0", "catalog_titles_union_show_added"
+		}
+		if !q.Desc {
+			index += "_asc"
+		}
+		typeWhere := where + " AND t.type='" + string(typ) + "'"
+		prefix := "SELECT t.key AS rating_key, "
+		projection := " AS sort_value, t.sort_title FROM catalog_titles t"
+		plain := prefix + col + projection + c.indexedBy(index) + typeWhere + " AND " + known + " AND " + col + "<=?"
+		plainArgs := append(slices.Clone(args), now.Unix())
+		exceptionValue := "CAST(NULL AS BIGINT)"
+		var exceptionArgs []any
+		extra := " AND t.key IN (SELECT x.key FROM catalog_titles x WHERE x.type='movie' AND x.release_known=0" +
+			" UNION ALL SELECT x.key FROM catalog_titles x WHERE x.type='movie' AND x.released_ts>?)"
+		if typ == core.TypeShow {
+			plain += " AND t.key NOT IN (" + pending + ")"
+			plainArgs = append(plainArgs, now.Unix())
+			exceptionValue = c.airAddedProjection()
+			exceptionArgs = airAddedArgs(now)
+			extra = " AND t.key IN (SELECT x.key FROM catalog_titles x WHERE x.type='show' AND x.show_added_ts=0" +
+				" UNION ALL SELECT x.key FROM catalog_titles x WHERE x.type='show' AND x.show_added_ts>?" +
+				" UNION ALL " + pending + ")"
+		}
+		exceptionArgs = append(append(exceptionArgs, args...), now.Unix())
+		if typ == core.TypeShow {
+			exceptionArgs = append(exceptionArgs, now.Unix())
+		}
+		ranks = append(ranks,
+			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: plain, Args: plainArgs}, nonNullOrder: true},
+			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: prefix + exceptionValue + projection + typeWhere + extra, Args: exceptionArgs}},
+		)
+	}
+	return ranks
 }

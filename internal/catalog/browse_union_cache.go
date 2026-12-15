@@ -16,7 +16,7 @@ import (
 
 // Store a strip of ordered keys for successive pages, with independently
 // bounded memory. Full title payloads use the regular browse page cache.
-const titleUnionWindowSize = 4096
+const titleUnionWindowSize = 2048
 
 type titleUnionStamp struct {
 	catalogue uint64

@@ -19,6 +19,7 @@
 - Vela on Apple TV gets time to load a quality level that was not ready yet, instead of failing the switch.
 - 4K HDR on older AMD graphics that cannot decode it reliably is decoded on the CPU and still encoded on the GPU, so those transcodes no longer lock up the graphics card.
 - Blocking a release for one title switches anyone watching it to another copy straight away.
+- Small Plex library sections page faster when you scroll deep into them, including for viewers with restricted libraries (thanks DaGr8Gatzby, Refs #1504).
 - Downloads that are executable programs, or that hide one as the largest file, are refused everywhere a copy is chosen, and Source health and Title availability say why.
 - Daily shows (talk shows, news) are found by their air date: Ether searches by date, matches releases named by broadcast date, and learns which shows use dates.
 - Debrid adds are paced and a refused add waits briefly before retrying, so a busy account is not hammered. Activity › History says plainly when a source is cooling down (thanks natedoggio, Refs #1502, #1503).
@@ -30,12 +31,17 @@
 - Marketplace refreshes when you open it, offers updates in the plugin drawer, and an update stops the plugin's running jobs and restarts its recurring ones afterwards.
 - Activity shows track, album and audiobook part details for music and audiobook plays.
 - History keeps the release details for short plays.
+- Plays through a plugin that adds its own app connection now show in Activity and History like any other play, and the plugin can report progress and stops (thanks ehrenstahl, Refs #1505).
 
 ### Plex
 
 - Album artwork appears again in every Plex app, music placeholders are square, and an artist without a picture uses an album cover.
 - Removing or hiding a title from Continue Watching keeps it off Home.
 - Wide Home rows stay in portrait on Plex Web, and per-library Home rows you unpinned stay as you set them.
+
+### Server
+
+- Refused sign-ins are logged without credentials: Plex refusals are now logged, and repeated unauthorized requests become one summary per minute instead of a flood of lines. A log level set with ETHER_LOG_LEVEL stays locked when you edit settings (thanks DaGr8Gatzby, Refs #1506).
 
 ## Subtitles
 

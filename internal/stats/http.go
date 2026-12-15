@@ -67,7 +67,8 @@ func (s *Service) Handler() http.Handler {
 			Message string `json:"message"`
 			Stop    bool   `json:"stop"`
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body) != nil {
+		// A valid 4096-byte message can expand sixfold when JSON-escaped.
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body) != nil {
 			fail(w, 400, "Invalid message")
 			return
 		}

@@ -245,7 +245,7 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 	add("console", http.MethodPut, "requires a clip already uploaded to the scratch reel", "/ether/api/onair/reels/{id}/clips/{clip}")
 	add("console", http.MethodDelete, "requires a clip already uploaded to the scratch reel", "/ether/api/onair/reels/{id}/clips/{clip}")
 	add("console", http.MethodPost, "requires a resolvable plugin live stream or active playback session",
-		"/ether/api/libraries/{id}/live/play", "/ether/api/stats/sessions/{id}/stop")
+		"/ether/api/libraries/{id}/live/play", "/ether/api/stats/sessions/{id}/stop", "/ether/api/stats/sessions/{id}/message")
 	add("console", http.MethodDelete, "requires a live session with a working source",
 		"/ether/api/libraries/{id}/live/sessions/{session}")
 	add("console", http.MethodPost, "requires a second registered cluster node to receive the control action",

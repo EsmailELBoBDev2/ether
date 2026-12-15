@@ -49,6 +49,7 @@
 - The viewer portal (Me) has a Watch together card listing the rooms the signed-in viewer can join, thanks to @EsmailELBoBDev2 (#1235).
 - Poster badges have a new Poster Studio with presets, a split preview and style rules per library, and Metadata lists every title that needs attention in one Titles list.
 - Cache › Library shows indexer names instead of IDs, sorts on the server, finds titles with or without accents (amelie finds Amélie), and fits on a phone.
+- Activity can send a message to a stream's player from the stream's ⋯ menu, thanks to @EsmailELBoBDev2 (#1418).
 - Overview's Now playing panel grows with its streams on narrower screens instead of scrolling inside itself, thanks to @machetie (#1541).
 - Playback › Devices lists Vela, so its video codecs can be changed from the console instead of the config file, thanks to @aZuiZui (#1316).
 

@@ -51,6 +51,7 @@
 ## Vela
 
 - Choosing a sort without a direction uses that sort's natural order: titles A to Z, and newest, highest rated and most popular first, thanks to @EsmailELBoBDev2 (#1526).
+- Scrolling to the end of a very long sorted list ends cleanly instead of failing on the next page, thanks to @EsmailELBoBDev2 (#1521).
 
 ## DLNA
 

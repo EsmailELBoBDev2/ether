@@ -834,7 +834,10 @@ func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, t
 		if kind == core.TypeEpisode || kind == core.TypeSeason {
 			kind = core.TypeShow
 		}
-		if lib, unrestricted := unrestrictedKind[kind]; unrestricted {
+		// The broad catalogue grant includes remote TMDB summaries. Stored
+		// manual, local and allocated titles still need their own membership.
+		canonical := t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindSeason || t.Key.Kind() == core.KindEpisode
+		if lib, unrestricted := unrestrictedKind[kind]; unrestricted && (admit == nil || (canonical && !t.Key.Allocated() && t.ManualType == "")) {
 			allowed[t.Key] = true
 			if admit != nil {
 				admit(t.Key, lib)
@@ -842,9 +845,15 @@ func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, t
 			continue
 		}
 		needMember = append(needMember, idx)
-		if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && t.ShowKey != 0 && !seenParent[t.ShowKey] {
-			seenParent[t.ShowKey] = true
-			parentKeys = append(parentKeys, t.ShowKey)
+		if t.Type == core.TypeSeason || t.Type == core.TypeEpisode {
+			show := t.ShowKey
+			if show == 0 && admit != nil {
+				show = seriesOfTitle(*t)
+			}
+			if show != 0 && !seenParent[show] {
+				seenParent[show] = true
+				parentKeys = append(parentKeys, show)
+			}
 		}
 	}
 	if len(needMember) == 0 {
@@ -880,8 +889,12 @@ func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, t
 	for _, idx := range needMember {
 		t := &titles[idx]
 		tk, tt := t.Key, t.Type
-		if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && t.ShowKey != 0 {
-			if show, ok := shows[t.ShowKey]; ok {
+		parent := t.ShowKey
+		if parent == 0 && admit != nil && (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) {
+			parent = seriesOfTitle(*t)
+		}
+		if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && parent != 0 {
+			if show, ok := shows[parent]; ok {
 				tk, tt = show.Key, show.Type
 			} else if s.d.CachedGet != nil {
 				continue
@@ -894,6 +907,9 @@ func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, t
 		MembersOf(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 	})
 	for _, lib := range filterLibs {
+		if admit != nil && lib.RulesBroken {
+			continue
+		}
 		wantType := filterMediaType(lib)
 		perChild := lib.ArrBacked() || lib.Source == core.LibraryLocalFolders
 		var unchecked []core.RatingKey

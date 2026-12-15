@@ -798,8 +798,8 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				libMembers, libScoped = m, true
 			}
 		}
-		if requireMembers && !libScoped {
-			return frontend.ActivityPage{TotalExact: true}, nil
+		if requireMembers && !libScoped && len(states) > processed {
+			return page, core.ErrNotAvailable
 		}
 		batchCtx := ctx
 		if titleScoped {

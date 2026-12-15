@@ -21,8 +21,11 @@ func BindLibraryTitleScope(vis Visibility, deps ServiceDeps) Visibility {
 	s := &Service{d: deps}
 	key := libraryTitleScopeKey{s}
 	vis.PrepareTitleScope = func(ctx context.Context, u *core.User, titles []core.Title) context.Context {
-		if !frontend.LibraryRestricted(u) || len(titles) == 0 {
+		if !frontend.LibraryRestricted(u) {
 			return ctx
+		}
+		if len(titles) == 0 {
+			return context.WithValue(ctx, key, libraryTitleProof{viewer: u})
 		}
 		ctx = core.WithCatalogViewer(ctx, u)
 		if !reqmemo.Active(ctx) {

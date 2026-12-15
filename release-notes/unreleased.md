@@ -7,6 +7,7 @@
 - Home Screens has a Select mode: click rows (Shift+click for a range) to hide, remove or change several at once. A row that covers several libraries can be split into one row per library from its drawer.
 - Landscape rows are now called Wide cards. By default each card shows the title's landscape artwork with its name in your language, or the backdrop with the title's logo drawn on it. Choose "Clean backdrop" in the row's Card artwork setting for plain artwork. This works in Plex, Jellyfin, Emby and Vela apps.
 - Top 10 cards use the full poster with a clearer rank number.
+- On phones, the Home Screens toolbar, the Select bar and the row drawer each fit on one line, with less-used actions in the ⋯ menu.
 
 ### Playback
 

@@ -534,16 +534,22 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 	key := t.Key
 	if art := s.getHost().Artwork; art != nil {
 		req := frontend.ArtworkRequest{
-			Viewer: pr.User,
-			Device: plexDevice(pr),
-			Item:   key,
+			Viewer:        pr.User,
+			Device:        plexDevice(pr),
+			Item:          key,
+			PluginNetwork: key.IsPluginKey(),
 		}
 		if images, _, err := art.List(r.Context(), req); err == nil {
-			if chosen, ok := pickPluginArtwork(images, t.Type, element); ok {
-				tr := frontend.ArtworkTransform{Width: width}
-				if data, ct, err := art.Read(r.Context(), req, chosen, tr); err == nil && len(data) > 0 {
-					s.writePluginImageBytes(w, r, data, ct)
-					return
+			tr := frontend.ArtworkTransform{Width: width}
+			for _, kind := range pluginArtworkKinds(t.Type, element) {
+				for _, img := range images {
+					if img.Kind != kind || img.Path == "" {
+						continue
+					}
+					if data, ct, err := art.Read(r.Context(), req, img, tr); err == nil && len(data) > 0 {
+						s.writePluginImageBytes(w, r, data, ct)
+						return
+					}
 				}
 			}
 		}
@@ -573,39 +579,29 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 	s.serveRemoteImage(w, r, s.svc().imageURL(rawURL, tmdbSize(width)))
 }
 
-func pickPluginArtwork(images []frontend.Image, typ frontend.MediaType, element string) (frontend.Image, bool) {
-	var want []string
+func pluginArtworkKinds(typ frontend.MediaType, element string) []string {
 	switch element {
 	case "art", "background":
-		want = []string{frontend.ImageBackdrop}
-	case "clearLogo":
-		want = []string{frontend.ImageLogo}
+		return []string{frontend.ImageBackdrop}
+	case "clearLogo", "logo":
+		return []string{frontend.ImageLogo}
 	case "banner":
-		want = []string{frontend.ImageBanner}
+		return []string{frontend.ImageBanner}
 	case "thumb", "poster":
 		if typ == frontend.TypeEpisode && element == "thumb" {
-			want = []string{frontend.ImageThumb, frontend.ImagePoster}
-		} else {
-			want = []string{frontend.ImagePoster, frontend.ImageThumb}
+			return []string{frontend.ImageThumb, frontend.ImagePoster}
 		}
+		return []string{frontend.ImagePoster, frontend.ImageThumb}
 	default:
-		return frontend.Image{}, false
+		return nil
 	}
-	for _, kind := range want {
-		for _, img := range images {
-			if img.Kind == kind && img.Path != "" {
-				return img, true
-			}
-		}
-	}
-	return frontend.Image{}, false
 }
 
 func pluginTitleElementPath(t *frontend.Title, element string) string {
 	switch element {
 	case "art", "background":
 		return t.BackdropPath
-	case "clearLogo":
+	case "clearLogo", "logo":
 		return t.LogoPath
 	case "thumb", "poster":
 		if t.Type == frontend.TypeEpisode && element == "thumb" && t.StillPath != "" {

@@ -200,6 +200,13 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []core.RatingKey) ([]string, []any) {
 	var conds []string
 	var args []any
+	if f.HideSpecialsInIndex {
+		name := alias + ".season_title"
+		if alias == "s" {
+			name = alias + ".title"
+		}
+		conds = append(conds, alias+".season<>0", "LOWER(TRIM("+name+"))<>'specials'")
+	}
 	if resolution, values := c.playableResolutionSQL(alias, f); resolution != "" {
 		conds = append(conds, resolution)
 		args = append(args, values...)

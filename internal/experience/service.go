@@ -2329,6 +2329,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	}
 	visible := s.visible
 	if len(arrSources) > 0 {
+		items = s.d.Visibility.Listed(core.WithCatalogViewer(ctx, v), items)
 		visible = withoutSectionCheck(s.d.Visibility).Playable
 		if s.d.StepAside != nil {
 			items = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), items)

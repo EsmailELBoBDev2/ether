@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
@@ -24,7 +25,7 @@ type seasonRuleSet struct {
 type seasonRuleCache struct {
 	mu   sync.Mutex
 	gen  uint64
-	ok   bool
+	at   time.Time
 	sets []seasonRuleSet
 }
 
@@ -35,9 +36,9 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 		return nil
 	}
 	c := &a.seasonRules
-	gen := a.libraries.Generation()
 	c.mu.Lock()
-	if c.ok && c.gen == gen {
+	gen := a.libraries.Generation()
+	if c.gen == gen && time.Since(c.at) < 30*time.Second {
 		sets := c.sets
 		c.mu.Unlock()
 		return sets
@@ -47,7 +48,7 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 	if err != nil {
 		return nil
 	}
-	var sets []seasonRuleSet
+	sets := []seasonRuleSet{{lib: core.Library{ID: core.LibraryShows}}}
 	for _, lib := range libs {
 		if !lib.SupportsSeasonRules() {
 			continue
@@ -59,12 +60,12 @@ func (a *App) seasonRuleSets(ctx context.Context) []seasonRuleSet {
 		f, _ := libraryfilter.CompilePolicy(specs, "show")
 		set := seasonRuleSet{lib: lib, filter: f}
 		if lib.ID == core.LibraryShows {
-			sets = append([]seasonRuleSet{set}, sets...)
+			sets[0] = set
 		} else {
 			sets = append(sets, set)
 		}
 	}
-	c.gen, c.ok, c.sets = gen, true, sets
+	c.gen, c.at, c.sets = gen, time.Now(), sets
 	return sets
 }
 
@@ -77,7 +78,7 @@ func (a *App) seasonHider(ctx context.Context, sets []seasonRuleSet, show core.R
 	var loaded bool
 	return func(number int, name string, canonicalSpecial bool) bool {
 		name = defaultSeasonName(number, name)
-		special := canonicalSpecial || number == 0 || strings.EqualFold(strings.TrimSpace(name), "Specials")
+		special := isSpecialSeason(number, name, canonicalSpecial)
 		if !loaded {
 			loaded = true
 			for _, set := range sets {
@@ -117,16 +118,10 @@ func (a *App) withoutHiddenSeasons(ctx context.Context, items []core.Title) []co
 	var sets []seasonRuleSet
 	var initialized bool
 	var hiders map[core.RatingKey]func(int, string, bool) bool
-	out := items
+	var out []core.Title
 	for i, item := range items {
-		if item.Type != core.TypeSeason && item.Type != core.TypeEpisode {
-			if len(out) != len(items) {
-				out = append(out, item)
-			}
-			continue
-		}
-		if item.Key.IsPluginKey() || item.Key.IsLocalPersonalKey() {
-			if len(out) != len(items) {
+		if (item.Type != core.TypeSeason && item.Type != core.TypeEpisode) || item.Key.IsPluginKey() || item.Key.IsLocalPersonalKey() {
+			if out != nil {
 				out = append(out, item)
 			}
 			continue
@@ -149,24 +144,36 @@ func (a *App) withoutHiddenSeasons(ctx context.Context, items []core.Title) []co
 		if show == 0 && (key.Kind() == core.KindEpisode || key.Kind() == core.KindSeason) {
 			show = core.ShowKey(key.TMDB())
 		}
-		hide := hiders[show]
-		if hide == nil {
+		canonicalSpecial := key.Kind() == core.KindEpisode && key.Season() == 0
+		var hidden bool
+		if len(sets) == 1 && !sets[0].filter.HasSeasonRules() {
+			hidden = !sets[0].lib.ShowSpecials && isSpecialSeason(item.Season, name, canonicalSpecial)
+		} else if hide := hiders[show]; hide != nil {
+			hidden = hide(item.Season, name, canonicalSpecial)
+		} else {
 			if hiders == nil {
 				hiders = make(map[core.RatingKey]func(int, string, bool) bool)
 			}
-			hide = a.seasonHider(ctx, sets, show)
+			hide := a.seasonHider(ctx, sets, show)
 			hiders[show] = hide
+			hidden = hide(item.Season, name, canonicalSpecial)
 		}
-		canonicalSpecial := key.Kind() == core.KindEpisode && key.Season() == 0
-		if show != 0 && hide(item.Season, name, canonicalSpecial) {
-			if len(out) == len(items) {
-				out = append(items[:0:0], items[:i]...)
+		if show != 0 && hidden {
+			if out == nil {
+				out = append(make([]core.Title, 0, len(items)-1), items[:i]...)
 			}
-		} else if len(out) != len(items) {
+		} else if out != nil {
 			out = append(out, item)
 		}
 	}
+	if out == nil {
+		return items
+	}
 	return out
+}
+
+func isSpecialSeason(number int, name string, canonicalSpecial bool) bool {
+	return canonicalSpecial || number == 0 || strings.EqualFold(strings.TrimSpace(name), "Specials")
 }
 
 // defaultSeasonName is the name the catalogue gives a season without its own.

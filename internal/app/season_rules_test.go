@@ -11,6 +11,7 @@ import (
 )
 
 func TestWithoutHiddenSeasonsHidesSpecials(t *testing.T) {
+	t.Setenv("ETHER_SHOW_SPECIALS", "false")
 	ctx := context.Background()
 	db := store.OpenTest(t)
 	libs, err := libraries.New(ctx, db, libraries.Options{})
@@ -28,8 +29,8 @@ func TestWithoutHiddenSeasonsHidesSpecials(t *testing.T) {
 		{Type: core.TypeEpisode, ShowKey: show, Season: 0, Episode: 1},
 		{Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 1, SeasonTitle: "Season 1"},
 	}
-	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 3 {
-		t.Fatalf("without season rules: %d seasons, want 3", len(got))
+	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 2 {
+		t.Fatalf("with default settings: %d seasons, want 2", len(got))
 	}
 
 	rule := core.LibraryExclusion{Name: "Hide specials", Action: "hide", MediaType: core.RuleMediaSeason, Match: "any", Rules: []core.CollectionRule{
@@ -48,8 +49,23 @@ func TestWithoutHiddenSeasonsHidesSpecials(t *testing.T) {
 	if len(eps) != 1 || eps[0].Season != 1 {
 		t.Fatalf("episodes after Hide specials = %+v", eps)
 	}
-	// Turning the switch off removes the rule, and the specials come back.
-	if err := libs.SetRules(ctx, core.LibraryShows, nil, "show"); err != nil {
+	showSpecials := true
+	if err := libs.SetRuleSettings(ctx, core.LibraryShows, []core.LibraryExclusion{rule}, "show", &showSpecials); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 2 {
+		t.Fatalf("explicit Hide over Show specials: %d seasons, want 2", len(got))
+	}
+	rule.Action = "show"
+	showSpecials = false
+	if err := libs.SetRuleSettings(ctx, core.LibraryShows, []core.LibraryExclusion{rule}, "show", &showSpecials); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 3 {
+		t.Fatalf("explicit Show with specials off: %d seasons, want 3", len(got))
+	}
+	showSpecials = true
+	if err := libs.SetRuleSettings(ctx, core.LibraryShows, nil, "show", &showSpecials); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 3 {

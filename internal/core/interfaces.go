@@ -145,6 +145,7 @@ type Filter struct {
 	LocalFileAdded      bool         `json:"-"` // order local roots by the first file added to the library
 	EpisodeShowKey      RatingKey    `json:"-"` // Indexed episode listing scoped to a series
 	EpisodeSeasonKey    RatingKey    `json:"-"` // Canonical season within EpisodeShowKey
+	HideSpecialsInIndex bool         `json:"-"` // uniform season policy for indexed child pages
 	CatalogViewerID     int64        `json:"-"`
 	CatalogRuleRevision int64        `json:"-"`
 	Group               *FilterGroup `json:"group,omitempty"`

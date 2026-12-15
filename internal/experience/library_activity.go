@@ -995,6 +995,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		}
 		titles = append(titles, title)
 	}
+	titles = s.d.Visibility.Listed(core.WithCatalogViewer(ctx, v), titles)
 	if limit > 0 {
 		titles = titles[:min(len(titles), activityLimit(limit))]
 	}

@@ -228,6 +228,17 @@ func (v Visibility) RowTitle(ctx context.Context, viewer *core.User, title *core
 	return v.Visible(ctx, viewer, title)
 }
 
+// IndexedSeasonPolicy reports whether SQL can represent season visibility
+// with its uniform specials filter, or must allow for library exceptions.
+func (v Visibility) IndexedSeasonPolicy(ctx context.Context) (hideSpecials, exceptions bool) {
+	if policy, ok := v.Policy.(interface {
+		IndexedSeasonPolicy(context.Context) (bool, bool)
+	}); ok {
+		return policy.IndexedSeasonPolicy(ctx)
+	}
+	return false, false
+}
+
 // Listed applies presentation rules to a batch independently of availability
 // and playback. The same policy is used on native Plex and shared surfaces.
 func (v Visibility) Listed(ctx context.Context, titles []core.Title) []core.Title {

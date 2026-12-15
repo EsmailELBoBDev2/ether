@@ -113,6 +113,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		filter := q.Filter
 		filter.Type = typ
+		if typ == core.TypeEpisode || typ == core.TypeSeason {
+			filter.HideSpecialsInIndex, _ = s.d.Visibility.IndexedSeasonPolicy(ctx)
+		}
 		if typ == core.TypeEpisode && episodeListing {
 			hidden, err := s.d.StoredEpisodes.HiddenSpecials(ctx, v)
 			if err != nil {
@@ -215,7 +218,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		items = append(items, kept...)
 		total += page.Total
-		exact = exact && page.TotalExact
+		exact = exact && page.TotalExact && len(kept) == len(page.Items)
 		if keyRanges {
 			remainingOffset = max(0, remainingOffset-page.Total)
 			remainingLimit -= len(kept)
@@ -249,6 +252,11 @@ func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, paren
 		}
 	} else if q.Sort == "" && !played && !q.Resumable {
 		// An unsorted show listing uses the viewer's presentation order.
+		return core.Page{}, false, nil
+	}
+	if _, exceptions := s.d.Visibility.IndexedSeasonPolicy(ctx); exceptions {
+		// A single series can use its presentation order and apply rules
+		// before paging. Library-wide requests stay on the bounded index.
 		return core.Page{}, false, nil
 	}
 	if q.Sort == core.SortEpisodeSequence {

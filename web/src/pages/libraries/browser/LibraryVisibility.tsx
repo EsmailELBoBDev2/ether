@@ -25,6 +25,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { ActionMenu } from "../../../components/ActionMenu";
 import { Drawer } from "../../../components/Drawer";
 import { Artwork } from "../../../components/Artwork";
 import { Segmented } from "../../../components/fields";
@@ -488,26 +489,6 @@ export function RulesPanel({
     <div className="@container">
       <div className="grid grid-cols-1 gap-6 @3xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="space-y-4">
-          {inheritedPolicy &&
-          (inheritedRules.length > 0 || inheritedPolicy.visibilityDefault === "hide") ? (
-            <section className="space-y-2 rounded-xl border border-border bg-surface p-4">
-              <div className="flex items-center justify-between">
-                <p className="font-medium">
-                  {inheritedPolicy.name} · {t("Rules")}
-                </p>
-                <Link to={`/libraries/${canonicalId}/rules`}>{t("Edit")}</Link>
-              </div>
-              <ul className="space-y-1 text-sm">
-                {inheritedRules.map((rule, i) => (
-                  <li key={i}>{ruleLabel(rule, mediaType, pluginLibrary?.kind)}</li>
-                ))}
-              </ul>
-              <p className="text-sm text-fg-muted">
-                {t("Titles not matched above")} ·{" "}
-                {inheritedPolicy.visibilityDefault === "hide" ? t("Hide") : t("Show")}
-              </p>
-            </section>
-          ) : null}
           <div
             className={cn(
               "flex items-center rounded-xl border border-border bg-surface px-5 font-semibold",
@@ -529,6 +510,26 @@ export function RulesPanel({
                     "{count} titles in your catalog",
                   )}
           </div>
+          {inheritedPolicy &&
+          (inheritedRules.length > 0 || inheritedPolicy.visibilityDefault === "hide") ? (
+            <section className="space-y-2 rounded-xl border border-border bg-surface p-4">
+              <div className="flex items-center justify-between">
+                <p className="font-medium">
+                  {inheritedPolicy.name} · {t("Rules")}
+                </p>
+                <Link to={`/libraries/${canonicalId}/rules`}>{t("Edit")}</Link>
+              </div>
+              <ul className="space-y-1 text-sm">
+                {inheritedRules.map((rule, i) => (
+                  <li key={i}>{ruleLabel(rule, mediaType, pluginLibrary?.kind)}</li>
+                ))}
+              </ul>
+              <p className="text-sm text-fg-muted">
+                {t("Titles not matched above")} ·{" "}
+                {inheritedPolicy.visibilityDefault === "hide" ? t("Hide") : t("Show")}
+              </p>
+            </section>
+          ) : null}
           <div className="ml-6 border-l-2 border-border pl-5 space-y-4">
             <ArrowDown className="text-fg-muted" size={20} aria-hidden />
             {!pluginLibrary ? (
@@ -623,18 +624,21 @@ export function RulesPanel({
                     >
                       <Pencil size={16} />
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={t("Delete rule {n}", { n: i + 1 })}
-                      onClick={() => {
-                        commitRules(rules.filter((_, n) => n !== i));
-                        setFresh(null);
-                        setOpenState(null);
-                      }}
-                    >
-                      <Trash2 size={16} />
-                    </Button>
+                    <ActionMenu
+                      items={[
+                        {
+                          key: "delete",
+                          label: t("Delete rule {n}", { n: i + 1 }),
+                          icon: Trash2,
+                          danger: true,
+                          onSelect: () => {
+                            commitRules(rules.filter((_, n) => n !== i));
+                            setFresh(null);
+                            setOpenState(null);
+                          },
+                        },
+                      ]}
+                    />
                   </li>
                 );
               })}

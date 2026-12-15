@@ -51,6 +51,19 @@ func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User,
 	return s.app.safety.Allowed(u, t)
 }
 
+// IndexedSeasonPolicy reports whether the uniform default can be applied in
+// SQL. Policies with per-show exceptions also need the listing check.
+func (s surfaceViewerPolicy) IndexedSeasonPolicy(ctx context.Context) (hideSpecials, exceptions bool) {
+	sets := s.app.seasonRuleSets(ctx)
+	for _, set := range sets {
+		if set.lib.ID != core.LibraryShows || set.filter.HasSeasonRules() {
+			return false, true
+		}
+		hideSpecials = !set.lib.ShowSpecials
+	}
+	return hideSpecials, false
+}
+
 func (s surfaceViewerPolicy) FilterListed(ctx context.Context, titles []core.Title) []core.Title {
 	return s.app.withoutHiddenSeasons(ctx, titles)
 }

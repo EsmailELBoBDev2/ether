@@ -28,7 +28,8 @@ func (q *MetadataQueue) prepareJobs(ready chan<- artworkMetadataJob) {
 			q.mu.Unlock()
 
 			jobs := []artworkMetadataJob{first}
-			if source != nil {
+			// An isolated job cannot warm multiple title keys. Dispatch it immediately.
+			if source != nil && len(q.jobs) > 0 {
 				jobs = q.collectVisibilityBatch(jobs)
 				if q.ctx.Err() != nil {
 					return

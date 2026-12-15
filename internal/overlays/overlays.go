@@ -44,6 +44,7 @@ type Settings struct {
 	Status            bool        `json:"status"`
 	Quality           bool        `json:"quality"`
 	Ratings           bool        `json:"ratings"`
+	RatingSources     []string    `json:"ratingSources"`
 	RatingStyle       string      `json:"ratingStyle"`
 	Details           bool        `json:"details"`
 	Personalize       bool        `json:"personalize"`
@@ -127,6 +128,7 @@ type Options struct {
 	Facts             func(context.Context, *core.User, *core.Title) Facts
 	FactsFor          func(context.Context, *core.User, *core.Title, bool, bool) Facts
 	PreparePage       func(context.Context, *core.User, []core.Title, bool, bool) context.Context
+	CatalogueRatings  func() bool
 	Ratings           *ratings.Service
 	Taste             func(context.Context, *core.User) []string
 	Now               func() time.Time

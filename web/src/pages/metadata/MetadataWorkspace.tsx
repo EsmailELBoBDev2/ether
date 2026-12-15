@@ -57,7 +57,7 @@ function MetadataWorkspaceBody({
             onSelect={(next) => navigate(`/metadata/${next}`)}
             tabs={sections}
           />
-          <SettingsViewBar inline />
+          {active !== "ratings" ? <SettingsViewBar inline /> : null}
         </>
       }
       asideLabel={t("Metadata controls")}

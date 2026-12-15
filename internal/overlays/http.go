@@ -24,6 +24,14 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		w.Header().Set("Cache-Control", "private, max-age=300")
 		reply(w, map[string]any{"presets": Presets()})
 	})
+	r.Get("/rating-sources", func(w http.ResponseWriter, r *http.Request) {
+		sources, err := s.ratingSources(r.Context())
+		if err != nil {
+			http.Error(w, "Rating sources unavailable", 500)
+			return
+		}
+		reply(w, sources)
+	})
 	r.Get("/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.Settings(r.Context())
 		if e != nil {

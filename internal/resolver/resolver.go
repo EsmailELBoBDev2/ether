@@ -1550,7 +1550,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	preferLocal := core.IsAutoVersionSelector(req.Prefer)
 	waitForLocal := false
-	if preferLocal && mayHaveLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
+	if preferLocal && mayHaveLocal && (playbackSearch(ctx) || core.PrerollPreparation(ctx)) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
 		!channelAvailabilityCheck(ctx) && (route == nil || !route.fallback) {
 		res, complete, failedLocal := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace)
 		waitForLocal = !complete
@@ -1775,7 +1775,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// Nothing to search at all (no enabled indexer, or debrid as the only
 	// source without a torrent indexer) is a setup problem: say so instead
 	// of "not available", and record nothing about the title.
-	if prepared == nil && sreq.AttachedKey == 0 && pin == nil && len(discovered) == 0 && len(library) == 0 {
+	offer := core.PlaybackVersionOffer(ctx, req.Prefer)
+	if prepared == nil && sreq.AttachedKey == 0 && pin == nil && offer.ID == "" && len(discovered) == 0 && len(library) == 0 {
 		if err := s.missingSources(); err != nil {
 			trace.Err = err.Error()
 			return nil, err
@@ -1909,7 +1910,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			"outcome", logredact.ErrorKind(searchErr),
 		)
 	}
-	offer := core.PlaybackVersionOffer(ctx, req.Prefer)
 	if searchErr != nil {
 		core.NoteSearchIncomplete(ctx) // the search did not finish
 		if prepared == nil && pin == nil && titleVC == nil && offer.ID == "" && len(discovered) == 0 && len(library) == 0 {

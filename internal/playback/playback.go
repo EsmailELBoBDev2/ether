@@ -356,8 +356,6 @@ type Manager struct {
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
-	prerollFailures *lru.Cache[flightKey, prerollFailure]
-
 	abandonedPrepares map[*flight]flightKey
 	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
 
@@ -1436,20 +1434,6 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			m.cooldownFailures.Remove(cacheKey)
 		}
 	}
-	// A confirmed pre-roll failure belongs to the imminent play of the same
-	// source. Let that play surface the original error, then allow a retry.
-	if f == nil && m.prerollFailures != nil && (recordRefusal || preroll) {
-		if failed, ok := m.prerollFailures.Get(fk); ok {
-			valid := m.now().Before(failed.until)
-			if !preroll || !valid {
-				m.prerollFailures.Remove(fk)
-			}
-			if valid {
-				m.mu.Unlock()
-				return nil, nil, failed.err
-			}
-		}
-	}
 	warmForeground := recordRefusal && !detail && !unattended && !preroll
 	if warmForeground {
 		m.admitForegroundWarmLocked(id)
@@ -1620,11 +1604,6 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 // Keep the result long enough for a feature to follow its trailers.
 const prerollHandoffWindow = 10 * time.Minute
 
-type prerollFailure struct {
-	err   error
-	until time.Time
-}
-
 func cooldownFlightKey(fk flightKey) flightKey {
 	fk.deferSupersession = false
 	fk.id.replacement = false
@@ -1667,13 +1646,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			}
 			m.cooldownFailures.Add(cooldownFlightKey(fk), cooldown)
 		}
-		var pin *core.PinnedReleaseError
-		if f.preroll && (fk.exact || errors.As(err, &pin)) && core.PrerollSourceFailed(err) {
-			if m.prerollFailures == nil {
-				m.prerollFailures = lru.New(lru.Options[flightKey, prerollFailure]{MaxEntries: 256})
-			}
-			m.prerollFailures.Add(fk, prerollFailure{err: err, until: m.now().Add(prerollHandoffWindow)})
-		}
+
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)

@@ -1021,6 +1021,15 @@ func (s *Session) finish(r *run) {
 		}
 		return
 	}
+	// An MP4 can demux successfully yet run out of analysis before a
+	// mapped stream supplies the packet data required by the output header.
+	// Retry the original copy at the same segment with the full probe budget.
+	if !s.liveInput && r.produced == 0 && !r.spec.BigProbe && r.spec.Decision.VideoCopy &&
+		isMP4Container(r.spec.Info.Container) && deterministicHeaderFailure(stderr) {
+		if retryErr := s.startRunForLocked(r.startSeg, true, "MP4 copy header probe"); retryErr == nil {
+			return
+		}
+	}
 	if !s.liveInput && r.produced == 0 && (deterministicHeaderFailure(stderr) || s.headerFallbackPending == s.input) {
 		if s.recoverHeaderLocked(r) {
 			return

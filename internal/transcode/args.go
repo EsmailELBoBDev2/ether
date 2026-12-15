@@ -560,6 +560,9 @@ func buildCodecArgs(s runSpec) []string {
 		httpArgs = append(httpArgs, "-reconnect_streamed", "1")
 	}
 	args = append(args, httpArgs...)
+	if !pceBounded {
+		args = appendMP4SeekArgs(args, s)
+	}
 	if s.LiveInput {
 		if s.RelayCopyStream {
 			// Reopening this sequential input would replay the first cut.

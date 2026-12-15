@@ -103,7 +103,7 @@ export function SourceOrderSection() {
           </div>
         }
         control={
-          <div className="w-52">
+          <div className="w-full sm:w-52">
             <SearchSelect
               {...searchSelectLabels()}
               value={draft || "auto"}

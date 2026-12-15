@@ -153,10 +153,10 @@ function Answer({
   const kindText = explainKindLabel(answer.kind);
 
   return (
-    <div className="space-y-5 border-t border-border p-5" aria-live="polite">
-      <div className="flex items-center gap-4 rounded-xl border border-primary/20 bg-primary/5 p-5">
+    <div className="space-y-5 border-t border-border p-4 sm:p-5" aria-live="polite">
+      <div className="flex items-start gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 sm:items-center sm:gap-4 sm:p-5">
         <MonitorCheck size={36} className="shrink-0 text-primary" />
-        <div className="space-y-2">
+        <div className="min-w-0 space-y-2">
           <p className="text-xs font-medium text-fg-muted">{t("Available quality")}</p>
           {kindText || answer.profile ? (
             <div className="flex flex-wrap items-center gap-2" data-testid="quality-media">
@@ -165,7 +165,7 @@ function Answer({
             </div>
           ) : null}
           <div data-testid="quality-headline" className="flex flex-wrap items-center gap-2">
-            <span className="text-3xl font-semibold tracking-tight">
+            <span className="text-2xl font-semibold tracking-tight sm:text-3xl">
               {answer.blocked ? t("Can't play away from home") : resolutionName(answer.maxHeight)}
             </span>
             {!answer.blocked ? (
@@ -242,7 +242,7 @@ function Answer({
                     return (
                       <button
                         type="button"
-                        className="text-sm text-primary underline"
+                        className="text-sm text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                         onClick={() => onOpenRule(ref)}
                       >
                         {label}
@@ -251,7 +251,7 @@ function Answer({
                   }
                   return (
                     <Link
-                      className="text-sm text-primary underline"
+                      className="text-sm text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                       to={l.kind === "remote-blocked" ? "/viewers" : "/playback/devices/apps"}
                     >
                       {label}
@@ -429,7 +429,7 @@ export function WhoGetsWhat() {
           actions={
             viewers && devices.data ? (
               <>
-                <div className="w-36 sm:w-44">
+                <div className="min-w-0 flex-1 basis-36 sm:w-44 sm:flex-none">
                   <SearchSelect
                     {...searchSelectLabels()}
                     value={filterViewer}
@@ -438,7 +438,7 @@ export function WhoGetsWhat() {
                     ariaLabel={t("Filter by viewer")}
                   />
                 </div>
-                <div className="w-36 sm:w-48">
+                <div className="min-w-0 flex-1 basis-36 sm:w-48 sm:flex-none">
                   <SearchSelect
                     {...searchSelectLabels()}
                     value={filterDevice}
@@ -470,7 +470,7 @@ export function WhoGetsWhat() {
               {globalExceptions.length > 0 ? (
                 <div
                   data-testid="global-exceptions"
-                  className="space-y-2 border-b border-border px-5 py-3.5"
+                  className="space-y-2 border-b border-border px-4 py-3.5 sm:px-5"
                 >
                   <p className="text-xs text-fg-muted">
                     {t("Changes for some people or devices, in every library")}
@@ -489,7 +489,7 @@ export function WhoGetsWhat() {
               ) : null}
 
               {/* Desktop summary table */}
-              <div className="hidden sm:block">
+              <div className="hidden md:block">
                 <table className="w-full border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-border text-xs font-medium text-fg-muted">
@@ -592,7 +592,7 @@ export function WhoGetsWhat() {
               </div>
 
               {/* Mobile stacked cards */}
-              <div className="divide-y divide-border sm:hidden">
+              <div className="divide-y divide-border md:hidden">
                 {summary.data.rows.map((row) => {
                   const rowExceptions = row.exceptions.filter(
                     (ex) => !globalRuleIds.has(ex.ruleId),
@@ -671,7 +671,7 @@ export function WhoGetsWhat() {
         ) : !viewers || !devices.data ? (
           <LoadingRows rows={3} />
         ) : !clientId ? (
-          <p className="px-5 py-4 text-sm text-fg-muted">
+          <p className="px-4 py-4 text-sm text-fg-muted sm:px-5">
             {t("{device} covers several devices. Choose one device or app above to check a play.", {
               device: deviceName,
             })}
@@ -680,7 +680,7 @@ export function WhoGetsWhat() {
           <>
             <div
               data-setting="check-quality"
-              className="flex flex-wrap items-end gap-x-6 gap-y-4 px-5 py-4"
+              className="flex flex-wrap items-end gap-x-6 gap-y-4 px-4 py-4 sm:px-5"
             >
               <div className="space-y-2">
                 <p className="text-xs font-medium text-fg-muted">{t("Where")}</p>
@@ -695,16 +695,16 @@ export function WhoGetsWhat() {
                   ]}
                 />
               </div>
-              <div className="min-w-0 flex-1 basis-64 space-y-2">
+              <div className="min-w-0 flex-1 basis-full space-y-2 sm:basis-64">
                 <p className="text-xs font-medium text-fg-muted">
                   {t("Movie or episode (optional)")}
                 </p>
                 {title ? (
-                  <div className="flex h-9 items-center gap-2 text-sm">
+                  <div className="flex min-h-9 flex-wrap items-center gap-2 text-sm">
                     <span>{title.name}</span>
                     <button
                       type="button"
-                      className="text-primary underline"
+                      className="text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                       onClick={() => setTitle(null)}
                     >
                       {t("Clear")}
@@ -715,7 +715,7 @@ export function WhoGetsWhat() {
                 )}
               </div>
               {!title && libraryOptions.length > 1 ? (
-                <div className="w-48 max-w-full space-y-2">
+                <div className="w-full max-w-full space-y-2 sm:w-48">
                   <p className="text-xs font-medium text-fg-muted">{t("Library")}</p>
                   <SearchSelect
                     {...searchSelectLabels()}

@@ -567,7 +567,7 @@ function OverrideList({
                 }}
               />
               <Input
-                className="min-w-0 flex-1"
+                className="w-full sm:w-auto sm:min-w-0 sm:flex-1"
                 aria-label={kind === "header" ? t("Header value") : t("Parameter value")}
                 placeholder={ov.remove ? t("Removed") : valuePlaceholder}
                 value={ov.value ?? ""}
@@ -763,7 +763,7 @@ function RuleEditorDrawer({
 
       size="lg"
       footer={
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div>
             {!isNew && onRemove ? (
               <Button
@@ -777,7 +777,7 @@ function RuleEditorDrawer({
               </Button>
             ) : null}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2 sm:ml-0">
             <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={saving}>
               {t("Cancel")}
             </Button>
@@ -1332,8 +1332,8 @@ export function IdentityRulesDrawer({
           {error && !editing ? <MutationError error={error} /> : null}
 
           <div className="space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 basis-52 space-y-0.5">
                 <h3 className="text-sm font-semibold text-fg">{t("Identity rules")}</h3>
                 <p className="text-xs text-fg-muted">
                   {t(
@@ -1367,7 +1367,7 @@ export function IdentityRulesDrawer({
                   const previewOpen = Boolean(openPreviews[rule.id]);
                   return (
                     <article className="rounded-xl border border-border bg-surface p-3.5">
-                      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 sm:gap-y-1">
+                      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-2 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-y-1">
                         <div className="col-start-1 row-start-1 flex shrink-0 items-center sm:row-span-2 sm:self-start sm:pt-0.5">
                           <DragHandle
                             handle={handle}
@@ -1396,36 +1396,6 @@ export function IdentityRulesDrawer({
                             </Badge>
                           ) : null}
                         </div>
-                        <div className="col-start-3 row-start-1 flex shrink-0 items-center gap-1 sm:row-span-2 sm:self-start">
-                          <OrderButtons
-                            label={targetName}
-                            i={i}
-                            n={rules.length}
-                            onMove={(d) => void moveRule(i, d)}
-                          />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            aria-label={t("Edit {name}", { name: targetName })}
-                            onClick={() => {
-                              setError(null);
-                              setEditing({ index: i, rule: structuredClone(rule) });
-                            }}
-                          >
-                            <Pencil size={13} />
-                            <span className="hidden sm:inline">{t("Edit")}</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            aria-label={t("Remove {name}", { name: targetName })}
-                            onClick={() => void deleteRule(i)}
-                          >
-                            <Trash2 size={14} />
-                          </Button>
-                        </div>
                         <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-fg-muted sm:col-span-1 sm:col-start-2">
                           <Badge variant="outline" className="whitespace-nowrap sm:hidden">
                             {targetKindBadge(rule.target)}
@@ -1448,12 +1418,42 @@ export function IdentityRulesDrawer({
                             </Badge>
                           ) : null}
                         </div>
+                        <div className="col-span-full flex flex-wrap items-center justify-end gap-1 sm:col-span-1 sm:col-start-3 sm:row-span-2 sm:row-start-1 sm:flex-nowrap sm:self-start">
+                          <OrderButtons
+                            label={targetName}
+                            i={i}
+                            n={rules.length}
+                            onMove={(d) => void moveRule(i, d)}
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            aria-label={t("Edit {name}", { name: targetName })}
+                            onClick={() => {
+                              setError(null);
+                              setEditing({ index: i, rule: structuredClone(rule) });
+                            }}
+                          >
+                            <Pencil size={13} />
+                            <span>{t("Edit")}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t("Remove {name}", { name: targetName })}
+                            onClick={() => void deleteRule(i)}
+                          >
+                            <Trash2 size={14} />
+                          </Button>
+                        </div>
                       </div>
 
                       <div className="mt-2.5 border-t border-border/70 pt-2">
                         <button
                           type="button"
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline max-md:min-h-10"
                           aria-expanded={previewOpen}
                           onClick={() => togglePreview(rule.id)}
                         >
@@ -1493,7 +1493,7 @@ export function IdentityRulesDrawer({
                 </div>
                 <button
                   type="button"
-                  className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                  className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-primary hover:underline max-md:min-h-10"
                   aria-expanded={Boolean(openPreviews.__default__)}
                   onClick={() => togglePreview("__default__")}
                 >

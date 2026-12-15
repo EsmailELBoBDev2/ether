@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -195,7 +194,7 @@ func parseSearchTitleID(query string) searchTitleID {
 			if n, ok := positive(n); ok {
 				return searchTitleID{personTMDB: n}
 			}
-			return searchTitleID{}
+			return searchTitleID{rejectedLink: true}
 		}
 		if n, ok := strings.CutPrefix(text, "tv:"); ok {
 			return tmdb(n, core.TypeShow)
@@ -251,6 +250,7 @@ func parseSearchTitleID(query string) searchTitleID {
 		if validPersonIMDB(parts[1]) {
 			return searchTitleID{personIMDB: parts[1]}
 		}
+		return searchTitleID{rejectedLink: true}
 	case host == "themoviedb.org":
 		text, _, _ := strings.Cut(parts[1], "-")
 		switch parts[0] {
@@ -258,6 +258,7 @@ func parseSearchTitleID(query string) searchTitleID {
 			if n, ok := positive(text); ok {
 				return searchTitleID{personTMDB: n}
 			}
+			return searchTitleID{rejectedLink: true}
 		case "movie":
 			return tmdb(text, core.TypeMovie)
 		case "tv":
@@ -267,14 +268,19 @@ func parseSearchTitleID(query string) searchTitleID {
 	return searchTitleID{}
 }
 
-// IsExternalTitleSearch recognizes TVDB and anime ID searches, including
+// IsExternalTitleSearch recognizes TVDB, anime and person ID searches, including
 // provider links that must be rejected rather than passed to text providers.
 func IsExternalTitleSearch(query string) bool {
 	return parseSearchTitleID(query).external()
 }
 
+// IsPersonIDSearch reports whether the query names a person by provider ID.
+func IsPersonIDSearch(query string) bool {
+	return parseSearchTitleID(query).person()
+}
+
 func (id searchTitleID) external() bool {
-	return id.tvdb != 0 || id.animeID != 0 || id.rejectedLink
+	return id.tvdb != 0 || id.animeID != 0 || id.person() || id.rejectedLink
 }
 
 func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMovie, wantTV bool) ([]core.Title, error) {
@@ -286,7 +292,7 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 		return nil, nil
 	}
 	if id.person() {
-		return c.searchByPerson(ctx, id, wantMovie, wantTV)
+		return c.searchByPerson(ctx, id, wantMovie, wantTV, wait)
 	}
 	if id.animeID != 0 {
 		lookup := c.animeTitleIDs.Load()
@@ -404,114 +410,4 @@ func (c *Catalog) imdbSearchTitles(ctx context.Context, id string, found *tmdb.F
 		hits = append(hits, hit)
 	}
 	return hits
-}
-
-// searchByPerson answers an IMDb or TMDB person id with the films and shows
-// that credit the person, most popular first. Credits already stored answer
-// offline; otherwise TMDB's combined credits are read once (cached like the
-// other explicit lookups) and the person's credits are stored for later.
-func (c *Catalog) searchByPerson(ctx context.Context, id searchTitleID, wantMovie, wantTV bool) ([]core.Title, error) {
-	var types []core.MediaType
-	if wantMovie {
-		types = append(types, core.TypeMovie)
-	}
-	if wantTV {
-		types = append(types, core.TypeShow)
-	}
-	if len(types) == 0 {
-		return nil, nil
-	}
-	stored := func(person int64) ([]core.Title, error) {
-		keys, err := c.PersonCreditKeys(ctx, person, types, personSearchLimit)
-		if err != nil {
-			return nil, err
-		}
-		var out []core.Title
-		for _, key := range keys {
-			if t, err := c.Get(ctx, key); err == nil && t != nil {
-				out = append(out, *t)
-			}
-		}
-		return out, nil
-	}
-	var local []core.Title
-	if id.personTMDB != 0 {
-		var err error
-		if local, err = stored(id.personTMDB); err != nil || len(local) >= 8 {
-			return local, err
-		}
-	}
-	client := c.tmdb()
-	pc, ok := client.(personCreditsTMDB)
-	if !ok || !boundedExplicitTMDB(ctx) || !c.TMDBConfigured() {
-		return local, nil
-	}
-	key := fmt.Sprintf("explicit-person:%s:%d:%s:%v:%v", c.config().Language, id.personTMDB, id.personIMDB, wantMovie, wantTV)
-	hits, _ := c.cachedExplicitTMDBSearch(ctx, key, explicitTMDBSearchWait, func(work context.Context) ([]core.Title, error) {
-		person := id.personTMDB
-		if person == 0 {
-			found, err := client.FindByExternalID(work, "imdb_id", id.personIMDB)
-			if err != nil || found == nil || len(found.PersonResults) == 0 {
-				return nil, err
-			}
-			person = found.PersonResults[0].ID
-		}
-		credits, err := pc.PersonCombinedCredits(work, person)
-		if err != nil || credits == nil {
-			return nil, err
-		}
-		c.ensurePersonCredits(context.WithoutCancel(work), person)
-		return c.personCreditTitles(work, credits, wantMovie, wantTV), nil
-	})
-	if len(hits) == 0 {
-		return local, nil
-	}
-	return hits, nil
-}
-
-// personCreditTitles turns a person's combined credits into released,
-// non-adult titles above the catalogue threshold: acting roles and the
-// directing and writing crew credits, most popular first.
-func (c *Catalog) personCreditTitles(ctx context.Context, credits *tmdb.PersonCombinedCredits, wantMovie, wantTV bool) []core.Title {
-	now := c.now()
-	type ranked struct {
-		title      core.Title
-		popularity float64
-	}
-	var works []ranked
-	seen := map[core.RatingKey]bool{}
-	add := func(w tmdb.PersonCredit) {
-		var t core.Title
-		switch {
-		case w.MediaType == "movie" && wantMovie:
-			t = c.movieToTitle(ctx, w.AsMovie())
-		case w.MediaType == "tv" && wantTV:
-			t = c.tvToTitle(ctx, w.AsTV())
-		default:
-			return
-		}
-		if t.Key == 0 || seen[t.Key] || t.Adult || !t.IsReleased(now) || !c.meetsThreshold(t) {
-			return
-		}
-		seen[t.Key] = true
-		works = append(works, ranked{title: t, popularity: w.Popularity})
-	}
-	for _, w := range credits.Cast {
-		add(w)
-	}
-	for _, w := range credits.Crew {
-		switch strings.ToLower(strings.TrimSpace(w.Job)) {
-		case "director", "writer", "screenplay", "author", "novel", "story", "teleplay", "creator":
-			add(w)
-		}
-	}
-	sort.SliceStable(works, func(i, j int) bool { return works[i].popularity > works[j].popularity })
-	if len(works) > personSearchLimit {
-		works = works[:personSearchLimit]
-	}
-	out := make([]core.Title, len(works))
-	for i, w := range works {
-		out[i] = w.title
-	}
-	return out
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/programmekind"
 )
 
 const maxCompactLiveChannels = 2048
@@ -218,7 +219,7 @@ func (i *instance) guide(w http.ResponseWriter, r *http.Request) {
 	}
 	now := i.catchUpNow()
 	tag := i.liveETag(r, []any{
-		"guide",
+		"guide-series-eligibility",
 		from.UTC().Format(time.RFC3339),
 		until.UTC().Format(time.RFC3339),
 		cursor.Offset,
@@ -349,17 +350,18 @@ func (i *instance) liveProgrammeWire(r *http.Request, token string, p frontend.L
 		art = append(art, images...)
 	}
 	programme := object{
-		"id":            p.ID,
-		"channelId":     p.ChannelID,
-		"name":          p.Title,
-		"summary":       p.Summary,
-		"start":         p.Start.UTC().Format(time.RFC3339),
-		"end":           p.End.UTC().Format(time.RFC3339),
-		"episodeTitle":  p.EpisodeTitle,
-		"seasonNumber":  p.Season,
-		"episodeNumber": p.Episode,
-		"artwork":       art,
-		"rating":        p.Rating,
+		"id":             p.ID,
+		"channelId":      p.ChannelID,
+		"name":           p.Title,
+		"summary":        p.Summary,
+		"start":          p.Start.UTC().Format(time.RFC3339),
+		"end":            p.End.UTC().Format(time.RFC3339),
+		"episodeTitle":   p.EpisodeTitle,
+		"seasonNumber":   p.Season,
+		"episodeNumber":  p.Episode,
+		"seriesEligible": programmekind.Classify(p.MediaType, p.Episode, p.Genres) != programmekind.Movie,
+		"artwork":        art,
+		"rating":         p.Rating,
 	}
 	if len(p.Genres) > 0 {
 		programme["genres"] = p.Genres
@@ -477,7 +479,7 @@ func (i *instance) guideWindow(w http.ResponseWriter, r *http.Request) {
 		flags[index] = archiveFlagFingerprint(ch.Programmes, ch.ArchiveDays, now)
 	}
 	tag := i.liveETag(r, []any{
-		"guide-window",
+		"guide-window-series-eligibility",
 		req.ChannelIDs,
 		from.UTC().Format(time.RFC3339),
 		until.UTC().Format(time.RFC3339),

@@ -1375,7 +1375,11 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	out := object{"title": ts[0], "extras": extras, "chapters": detailChapters(d), "cast": cast, "crew": crew}
 	if i.host.TitleDetails != nil {
-		if details := i.host.TitleDetails.TitleDetails(r.Context(), v, d.Title); len(details) > 0 {
+		details, pending := i.host.TitleDetails.TitleDetails(r.Context(), v, d.Title)
+		if pending {
+			out["titleDetailsPending"] = true
+		}
+		if len(details) > 0 {
 			out["titleDetails"] = details
 		}
 	}

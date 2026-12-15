@@ -475,7 +475,19 @@ type LiveRecorder interface {
 	DeleteLiveRecordingRule(ctx context.Context, v *Viewer, id string) error
 }
 
+// LiveRecordingRuleCreator plans the selected airing when creating a rule.
+type LiveRecordingRuleCreator interface {
+	CreateLiveRecordingRule(ctx context.Context, v *Viewer, programmeID string) (LiveRecordingRuleResult, error)
+}
+
+type LiveRecordingRuleResult struct {
+	Rule      LiveRecordingRule
+	Recording *LiveRecording
+	Outcome   string
+}
+
 var (
+	ErrLiveProgrammeEnded      = errors.New("the programme has ended")
 	ErrLiveRecordingOff        = errors.New("live tv recording is not available")
 	ErrLiveRecordingBusy       = errors.New("this recording can no longer be edited")
 	ErrLiveRecordingNotAllowed = errors.New("this viewer may not record live tv")

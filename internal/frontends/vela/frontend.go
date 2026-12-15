@@ -832,10 +832,11 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
+	recordingDelete := r.Pattern == "DELETE /vela/v0/live/recordings/{id}" || r.Pattern == "DELETE /vela/v0/live/recording-rules/{id}"
 	// Recording mutations can be replayed from storage without dispatching
 	// to their handlers. Check current access before touching those receipts.
 	switch r.Pattern {
-	case "POST /vela/v0/live/recordings", "DELETE /vela/v0/live/recordings/{id}", "DELETE /vela/v0/live/recording-rules/{id}":
+	case "POST /vela/v0/live/recordings", "POST /vela/v0/live/recording-rules", "DELETE /vela/v0/live/recordings/{id}", "DELETE /vela/v0/live/recording-rules/{id}":
 		if _, _, ok := i.liveRecordingViewer(w, r); !ok {
 			return
 		}
@@ -854,8 +855,12 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 			i.mux.ServeHTTP(w, r)
 			return
 		}
-		problem(w, 400, "request", "invalid_json")
-		return
+		if recordingDelete && errors.Is(err, io.EOF) {
+			raw = json.RawMessage("{}")
+		} else {
+			problem(w, 400, "request", "invalid_json")
+			return
+		}
 	}
 	if r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
 		r.Pattern == "POST /vela/v0/downloads/{job}/grant" ||
@@ -1009,6 +1014,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	case authRoute:
 		// Finish short identity mutations after a transport disconnect.
 		mutationBound = authMutationBound
+	case recordingDelete || r.Pattern == "POST /vela/v0/live/recording-rules":
+		mutationBound = liveRecordingMutationBound
 	case r.Pattern == "POST /vela/v0/playback":
 		var target struct {
 			ChannelID string
@@ -1142,7 +1149,8 @@ func releasable(r *http.Request, out *httptest.ResponseRecorder, cancelled bool)
 		return true
 	case (out.Code < 200 || out.Code > 299) && out.Header().Get("Retry-After") != "":
 		return true
-	case out.Code >= 500 && strings.HasPrefix(r.URL.Path, "/vela/v0/auth/"):
+	case out.Code >= 500 && (strings.HasPrefix(r.URL.Path, "/vela/v0/auth/") || r.Pattern == "POST /vela/v0/live/recording-rules"):
+		// Series rule planning can be retried against a rule already created.
 		return true
 	case cancelled && (out.Code < 200 || out.Code > 299):
 		return true
@@ -1261,6 +1269,7 @@ func (i *instance) routes() {
 	i.route("GET", "/live/stream", i.liveEventsStream)
 	i.route("GET", "/live/recordings", i.liveRecordings)
 	i.route("POST", "/live/recordings", i.recordLive)
+	i.route("POST", "/live/recording-rules", i.createLiveRecordingRule)
 	i.route("DELETE", "/live/recordings/{id}", i.cancelLiveRecording)
 	i.route("DELETE", "/live/recording-rules/{id}", i.deleteLiveRecordingRule)
 	i.route("GET", "/screens/{id}/pages/{page}/document", i.screenDocument)

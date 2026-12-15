@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	_ frontend.LiveDVR                = surfaceLiveTV{}
-	_ frontend.LiveRecordingCatalogue = surfaceLiveTV{}
+	_ frontend.LiveRecordingRuleCreator = surfaceLiveTV{}
+	_ frontend.LiveDVR                  = surfaceLiveTV{}
+	_ frontend.LiveRecordingCatalogue   = surfaceLiveTV{}
 )
 
 type liveTVRecordingResult struct {
@@ -108,6 +109,23 @@ func (s surfaceLiveTV) RecordLiveSeries(ctx context.Context, v *core.Viewer, pro
 		return frontend.LiveRecordingRule{}, liveRecordError(err)
 	}
 	return liveRecordingRule(r), nil
+}
+
+func (s surfaceLiveTV) CreateLiveRecordingRule(ctx context.Context, v *core.Viewer, programmeID string) (frontend.LiveRecordingRuleResult, error) {
+	u, err := s.recorder(ctx, v)
+	if err != nil {
+		return frontend.LiveRecordingRuleResult{}, err
+	}
+	rule, job, outcome, err := s.app.livetv.DVRCreateSeriesForAiring(s.withApp(ctx), u, programmeID)
+	if err != nil {
+		return frontend.LiveRecordingRuleResult{}, liveRecordError(err)
+	}
+	result := frontend.LiveRecordingRuleResult{Rule: liveRecordingRule(rule), Outcome: outcome}
+	if job.ID != "" {
+		rec := liveRecording(job)
+		result.Recording = &rec
+	}
+	return result, nil
 }
 
 func (s surfaceLiveTV) CancelLiveRecording(ctx context.Context, v *core.Viewer, id string) error {

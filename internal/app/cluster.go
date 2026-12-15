@@ -206,7 +206,7 @@ func (a *App) nodeCaps() cluster.Caps {
 	}
 	if cfg.Server.NodeRoles.Has(config.RoleLiveTV) && a.livetv != nil && a.liveTVWorkAllowed() {
 		caps.LiveTVWorker = true
-		caps.LiveTVSessions = len(a.livetv.ViewingSessions())
+		caps.LiveTVSessions, caps.LiveTVRecordings = a.livetv.ActiveWork()
 	}
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {
@@ -345,18 +345,19 @@ func (a *App) sampleHealth(ctx context.Context) {
 
 // clusterStatus is GET /ether/api/cluster/.
 type clusterStatus struct {
-	SelfRuntime         *selfRuntimeStatus `json:"selfRuntime,omitempty"`
-	Engine              string             `json:"engine,omitempty"`
-	Mode                string             `json:"mode"`
-	Self                cluster.Node       `json:"self"`
-	Leader              string             `json:"leader,omitempty"` // leader node ID, when known
-	Epoch               int64              `json:"epoch"`            // this node's leader epoch (0 unless leading)
-	Nodes               []cluster.Node     `json:"nodes"`            // every recorded node, with liveness
-	Health              *cluster.Health    `json:"health,omitempty"`
-	Error               string             `json:"error,omitempty"`
-	DeploymentManaged   bool               `json:"deploymentManaged,omitempty"`
-	SelfUpdateSupported bool               `json:"selfUpdateSupported,omitempty"`
-	Upgrade             *UpgradeSummary    `json:"upgrade,omitempty"`
+	LiveTV              *clusterLiveTVStatus `json:"liveTV,omitempty"`
+	SelfRuntime         *selfRuntimeStatus   `json:"selfRuntime,omitempty"`
+	Engine              string               `json:"engine,omitempty"`
+	Mode                string               `json:"mode"`
+	Self                cluster.Node         `json:"self"`
+	Leader              string               `json:"leader,omitempty"` // leader node ID, when known
+	Epoch               int64                `json:"epoch"`            // this node's leader epoch (0 unless leading)
+	Nodes               []cluster.Node       `json:"nodes"`            // every recorded node, with liveness
+	Health              *cluster.Health      `json:"health,omitempty"`
+	Error               string               `json:"error,omitempty"`
+	DeploymentManaged   bool                 `json:"deploymentManaged,omitempty"`
+	SelfUpdateSupported bool                 `json:"selfUpdateSupported,omitempty"`
+	Upgrade             *UpgradeSummary      `json:"upgrade,omitempty"`
 	// Warnings are cluster conditions the owner should act on.
 	Warnings []string `json:"warnings,omitempty"`
 	// Database is this node's shared-database connectivity (clustered
@@ -384,6 +385,11 @@ func (a *App) clusterHandler() http.Handler {
 			st.Error = err.Error()
 		}
 		st.Nodes = nodes
+		if a.clustered() && a.cfg != nil {
+			id := a.cfg.Get().LiveTV.NodeID
+			worker, available := findLiveTVWorker(nodes, id)
+			st.LiveTV = &clusterLiveTVStatus{NodeID: id, Available: available, Sessions: worker.Caps.LiveTVSessions, Recordings: worker.Caps.LiveTVRecordings}
+		}
 		if st.Nodes == nil {
 			st.Nodes = []cluster.Node{}
 		}
@@ -420,6 +426,7 @@ func (a *App) clusterHandler() http.Handler {
 	})
 	mux.Handle("GET /console", a.clusterConsoleHandler())
 	mux.Handle("/node", a.clusterManageHandler())
+	mux.HandleFunc("PATCH /live-tv", a.setClusterLiveTVPlacement)
 	mux.Handle("DELETE /nodes/{id}", a.removeOfflineNodeHandler())
 	mux.Handle("GET /nodes/{id}/control", a.nodeControlHandler())
 	mux.Handle("GET /nodes/{id}/role-preflight", a.nodeRolePreflightHandler())

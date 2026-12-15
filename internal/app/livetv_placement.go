@@ -2,12 +2,17 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -137,4 +142,54 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+type clusterLiveTVStatus struct {
+	NodeID     string `json:"nodeId"`
+	Available  bool   `json:"available"`
+	Sessions   int    `json:"sessions"`
+	Recordings int    `json:"recordings"`
+}
+
+func (a *App) setClusterLiveTVPlacement(w http.ResponseWriter, r *http.Request) {
+	access, _ := admin.RequestAccess(r.Context())
+	if !access.Owner {
+		http.Error(w, "Access denied", http.StatusForbidden)
+		return
+	}
+	if !a.clustered() || !a.cfg.Get().SetupComplete || !a.cfg.OperatorPolicy().Allows(operatorpolicy.LiveTV) {
+		http.Error(w, "Live TV placement is unavailable", http.StatusConflict)
+		return
+	}
+	var in struct {
+		NodeID *string `json:"nodeId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil || in.NodeID == nil {
+		http.Error(w, "Choose a Live TV node", http.StatusBadRequest)
+		return
+	}
+	if id := *in.NodeID; id != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		nodes, err := a.cluster.Nodes(ctx)
+		if err != nil {
+			http.Error(w, "Could not check the cluster", http.StatusServiceUnavailable)
+			return
+		}
+		if !slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+			return n.ID == id && n.Live && !n.Draining && n.Caps.Roles.Has(config.RoleLiveTV) && n.ProtocolVersion != 0 && n.InternalAddress != ""
+		}) {
+			http.Error(w, "The Live TV node is unavailable", http.StatusConflict)
+			return
+		}
+	}
+	if err := a.cfg.Update(func(c *config.Config) error {
+		c.LiveTV.NodeID = *in.NodeID
+		return nil
+	}); err != nil {
+		http.Error(w, "Could not save Live TV placement", http.StatusServiceUnavailable)
+		return
+	}
+	a.wakePrivateReconcile()
+	w.WriteHeader(http.StatusNoContent)
 }

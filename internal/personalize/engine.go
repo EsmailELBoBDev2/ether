@@ -387,7 +387,7 @@ func New(opts Options) (*Engine, error) {
 	}
 	e.extraHomeRows = opts.ExtraHomeRows
 	e.ctx, e.cancel = context.WithCancel(context.Background())
-	e.startRanker() // learned ranker: load model, serve-log writer, training loop (ranker.go)
+	e.startRanker()
 	e.wg.Add(1)
 	go func() { defer e.wg.Done(); e.rec.run(e.ctx) }()
 	e.wg.Add(1)
@@ -401,7 +401,6 @@ func New(opts Options) (*Engine, error) {
 	if opts.Events != nil {
 		e.unsub = opts.Events.Subscribe(e.onEvent)
 	}
-	e.ensureModel(genericID)
 	if opts.RefreshEvery > 0 {
 		e.wg.Add(1)
 		go e.scheduler(e.ctx)

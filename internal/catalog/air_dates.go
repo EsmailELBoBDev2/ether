@@ -357,27 +357,26 @@ func (m *Mirror) ShowAirDates(ctx context.Context, keys []core.RatingKey, now ti
 	return out, nil
 }
 
-// OtherEpisodeAirsOn checks the local episode order before interpreting a
-// neighboring date as a timezone shift. It never refreshes metadata.
-func (c *Catalog) OtherEpisodeAirsOn(ctx context.Context, show core.RatingKey, order core.EpisodeOrder, season, episode int, date time.Time) (bool, error) {
-	day := date.UTC().Format(time.DateOnly)
+// EpisodeNumbersByAirDate returns the mirrored episode numbers in the
+// requested order. It never refreshes metadata.
+func (c *Catalog) EpisodeNumbersByAirDate(ctx context.Context, show core.RatingKey, order core.EpisodeOrder) (map[string][]core.EpisodeNumber, error) {
 	key := fmt.Sprintf("catalog:broadcast-layout:%p:%d:%v", c, show, order)
-	layout, err := reqmemo.Do(ctx, key, func() (EpisodeLayout, error) {
+	return reqmemo.Do(ctx, key, func() (map[string][]core.EpisodeNumber, error) {
 		t, err := c.storedTitle(ctx, show)
 		if err != nil {
-			return EpisodeLayout{}, err
+			return nil, err
 		}
 		layout, _, err := c.readEpisodeLayout(ctx, t, order.Normalized())
-		return layout, err
-	})
-	if err != nil {
-		return false, err
-	}
-	for _, ep := range layout.Episodes {
-		if ep.Season > 0 && (ep.Season != season || ep.Episode != episode) &&
-			!ep.AirDate.IsZero() && ep.AirDate.UTC().Format(time.DateOnly) == day {
-			return true, nil
+		if err != nil {
+			return nil, err
 		}
-	}
-	return false, nil
+		numbers := make(map[string][]core.EpisodeNumber)
+		for _, ep := range layout.Episodes {
+			if ep.Season > 0 && ep.Episode > 0 && !ep.AirDate.IsZero() {
+				day := ep.AirDate.UTC().Format(time.DateOnly)
+				numbers[day] = append(numbers[day], core.EpisodeNumber{Season: ep.Season, Episode: ep.Episode})
+			}
+		}
+		return numbers, nil
+	})
 }

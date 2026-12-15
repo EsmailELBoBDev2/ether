@@ -23,7 +23,7 @@ func TestUniqueSearchAttemptsPreservesDifferentWireQueries(t *testing.T) {
 
 func TestDailySearchAttempts(t *testing.T) {
 	req := core.SearchRequest{
-		Type: core.TypeEpisode, Title: "Friday Night Showcase", Season: 28, Episode: 50,
+		Type: core.TypeEpisode, Title: "Friday Night Showcase", Season: 28, Episode: 50, Daily: true,
 		IDs: core.IDs{TVDB: 42}, Released: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
 	}
 	got := dailySearchAttempts(req, nil)

@@ -2552,11 +2552,9 @@ func (c *Client) primarySearchAttempts(req core.SearchRequest, caps *Caps, mode 
 	return c.searchAttempts(req, caps)
 }
 
-// dailySearchAttempts are a bounded fallback for a dated episode. An empty
-// or unusable numbered search is enough to try the calendar before we have
-// any release names from which to recognize the show's naming convention.
+// dailySearchAttempts builds the supported date queries for a date-identified show.
 func dailySearchAttempts(req core.SearchRequest, caps *Caps) []url.Values {
-	if !req.CanSearchByAirDate() {
+	if !req.Daily || !req.CanSearchByAirDate() {
 		return nil
 	}
 	titles := queryTitles(req)
@@ -2689,9 +2687,6 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	catState := c.loadSearchCatState(ctx, searchIdentity(cfg))
 	packsFirst := core.SeasonLookupFrom(ctx) != nil
 	key := cacheKey(c, req) + "|rescue"
-	if !packsFirst && (!cfg.UsesBackend() || cfg.IsBuiltin()) && req.CanSearchByAirDate() {
-		key += "|daily:" + req.Released.UTC().Format(time.DateOnly)
-	}
 	stremioFilmNZB := req.UsenetOnly && req.Type == core.TypeMovie && cfg.IsStremio()
 	if stremioFilmNZB {
 		// Ordinary film rescues never queried the add-on.
@@ -2848,13 +2843,11 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	usesDefaultCat := c.usesDefaultSearchCats(cfg, req) && !animeOnly(cfg, caps)
 	attempts := c.rescueAttempts(req, caps, packsFirst)
 	var daily []url.Values
-	if !packsFirst {
+	if req.Daily && !packsFirst {
 		daily = dailySearchAttempts(req, caps)
-		if req.Daily {
-			// A successful structured primary response can still contain
-			// unrelated rows. Try the text date before retrying the structured form.
-			slices.Reverse(daily)
-		}
+		// A structured primary response can contain unrelated rows.
+		// Try the text date before the structured form in rescue.
+		slices.Reverse(daily)
 		for _, query := range daily {
 			applyDefaultSearchCats(query, cfg, caps, true, catState.mode)
 		}

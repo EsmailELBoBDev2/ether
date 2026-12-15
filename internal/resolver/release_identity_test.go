@@ -549,11 +549,27 @@ func TestDailyShowSearchLearnsFromMajorityOfSameShowReleases(t *testing.T) {
 	dateTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E17.2026-04-24.1080p"})
 	numbered := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E50.1080p"})
 	unrelated := withParsed(core.Release{Name: "Unrelated.Series.2026-12-11.1080p"})
-	cache.observe(req, []core.Release{dateOne, dateOne, numbered, unrelated}, now)
+	lookup := func(context.Context, core.RatingKey, core.EpisodeOrder) (map[string][]core.EpisodeNumber, error) {
+		return map[string][]core.EpisodeNumber{
+			"2026-05-08": {{Season: 28, Episode: 20}},
+			"2026-04-24": {{Season: 28, Episode: 18}},
+		}, nil
+	}
+	cache.observe(context.Background(), req, []core.Release{dateOne, dateOne, numbered, unrelated}, now, lookup)
 	if cache.known(req, now) {
 		t.Fatal("duplicate or unrelated dates established a daily naming pattern")
 	}
-	cache.observe(req, []core.Release{dateOne, dateTwo, numbered}, now)
+	cache.observe(context.Background(), req, []core.Release{dateOne, dateTwo, numbered}, now, nil)
+	if cache.known(req, now) {
+		t.Fatal("dates without catalogue evidence established a daily naming pattern")
+	}
+	numberedOne := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E20.2026-05-08.1080p"})
+	numberedTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E18.2026-04-24.1080p"})
+	cache.observe(context.Background(), req, []core.Release{numberedOne, numberedTwo, dateOne}, now, lookup)
+	if cache.known(req, now) {
+		t.Fatal("dates that agree with catalogue numbering established a daily naming pattern")
+	}
+	cache.observe(context.Background(), req, []core.Release{dateOne, dateTwo, numbered}, now, lookup)
 	next := req
 	next.Episode++
 	next.Released = next.Released.AddDate(0, 0, 7)

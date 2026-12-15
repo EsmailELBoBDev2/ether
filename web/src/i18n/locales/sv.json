@@ -6567,6 +6567,7 @@
   "m_1086584d9aca6a": "Allmänt",
   "m_108685d2f9e078": "Allt fungerar",
   "m_108778e8b8214f": "Lägg till en kvalitetsregel",
+  "m_1087f74b4e13ca": "Senaste fel {time}: {error}",
   "m_1088e8316eb2f9": "Indexeraren har återhämtat sig",
   "m_10896b341bd1af": "Ta bort parameterändring",
   "m_1089c04c64834f": "Kanalåtgärder",
@@ -9256,6 +9257,7 @@
   "m_172b046696a3f0": "Skapa en Xtream-inloggning nedan (eller på din kontosida) för att få ett användarnamn och lösenord.",
   "m_172cd37bfd4d77": "Montera samma NAS-resurs på varje deltagande nod. Varje nod kan använda en egen monteringssökväg. Budgetar, bevarande, fästningar och förladdning delas; när du sparar den här policyn uppdateras alla medlemmar i poolen.",
   "m_172d09b2c53ab0": "den eller före",
+  "m_172e0df4bc57e5": "Ether kontrollerar nedladdningen igen om {app} försöker igen.",
   "m_17309d1a17bb6b": "Helg",
   "m_1730aeb43859ec": "Populär release",
   "m_17317792e2ad4c": "Fredag och lördag",
@@ -11214,6 +11216,7 @@
   "m_1c15dae39bb62c": "Fortsatte söka i dina andra indexerare",
   "m_1c175d0d71873b": "Molnbaserad",
   "m_1c1790917262bb": "Säkerhetskopior",
+  "m_1c17e9a53a20cb": "{app} kan prova en annan utgåva.",
   "m_1c1828f63c431a": "I kväll",
   "m_1c186997b9b132": "Förslag",
   "m_1c189141a4a7f0": "Återställ reglage",
@@ -12161,6 +12164,7 @@
   "m_1e8417b7c36326": "Asiatisk",
   "m_1e85a1f0a51b63": "Normalisera ljudstyrka",
   "m_1e860d153ce6e4": "Storslagna filmer för helgen",
+  "m_1e862484383749": "Prova en annan utgåva i {app}.",
   "m_1e864543e3c68b": {
     "one": "{count} klipp · {duration} totalt",
     "other": "{count} klipp · {duration} totalt"

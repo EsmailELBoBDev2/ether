@@ -6567,6 +6567,7 @@
   "m_1086584d9aca6a": "Allgemein",
   "m_108685d2f9e078": "Alles in Ordnung",
   "m_108778e8b8214f": "Qualitätsregel hinzufügen",
+  "m_1087f74b4e13ca": "Letzter Fehler um {time}: {error}",
   "m_1088e8316eb2f9": "Indexer wieder erreichbar",
   "m_10896b341bd1af": "Parameter-Änderung löschen",
   "m_1089c04c64834f": "Kanalaktionen",
@@ -9256,6 +9257,7 @@
   "m_172b046696a3f0": "Erstelle unten (oder auf deiner Kontoseite) einen Xtream-Zugang, um Benutzernamen und Passwort zu erhalten.",
   "m_172cd37bfd4d77": "Binde dieselbe NAS-Freigabe auf jedem beteiligten Knoten ein. Jeder Knoten darf einen anderen Mount-Pfad verwenden. Budgets, Aufbewahrung, Anheftungen und Vorladen werden gemeinsam genutzt; das Speichern dieser Richtlinie aktualisiert alle Mitglieder des Pools.",
   "m_172d09b2c53ab0": "am oder vor dem",
+  "m_172e0df4bc57e5": "Ether prüft den Download erneut, wenn {app} es noch einmal versucht.",
   "m_17309d1a17bb6b": "Wochenende",
   "m_1730aeb43859ec": "Beliebter Filmstart",
   "m_17317792e2ad4c": "Freitag und Samstag",
@@ -11214,6 +11216,7 @@
   "m_1c15dae39bb62c": "Weiter in deinen anderen Indexern gesucht",
   "m_1c175d0d71873b": "Gehostet",
   "m_1c1790917262bb": "Backups",
+  "m_1c17e9a53a20cb": "{app} kann eine andere Veröffentlichung versuchen.",
   "m_1c1828f63c431a": "Heute Abend",
   "m_1c186997b9b132": "Vorschläge",
   "m_1c189141a4a7f0": "Regler zurücksetzen",
@@ -12161,6 +12164,7 @@
   "m_1e8417b7c36326": "Asiatisch",
   "m_1e85a1f0a51b63": "Lautheit normalisieren",
   "m_1e860d153ce6e4": "Filmepen fürs Wochenende",
+  "m_1e862484383749": "Versuche eine andere Veröffentlichung in {app}.",
   "m_1e864543e3c68b": {
     "one": "{count} Clip · insgesamt {duration}",
     "other": "{count} Clips · insgesamt {duration}"

@@ -6567,6 +6567,7 @@
   "m_1086584d9aca6a": "Generelt",
   "m_108685d2f9e078": "Alt i orden",
   "m_108778e8b8214f": "Tilføj en kvalitetsregel",
+  "m_1087f74b4e13ca": "Seneste fejl {time}: {error}",
   "m_1088e8316eb2f9": "Indexer genoprettet",
   "m_10896b341bd1af": "Slet parameterændring",
   "m_1089c04c64834f": "Kanalhandlinger",
@@ -9256,6 +9257,7 @@
   "m_172b046696a3f0": "Opret et Xtream-login nedenfor (eller på din kontoside) for at få et brugernavn og en adgangskode.",
   "m_172cd37bfd4d77": "Montér den samme NAS-deling på hver deltagende node. Hver node kan bruge en forskellig monteringssti. Budgetter, opbevaring, fastgørelser og forudindlæsning deles; når du gemmer denne politik, opdateres alle puljens medlemmer.",
   "m_172d09b2c53ab0": "på eller før",
+  "m_172e0df4bc57e5": "Ether kontrollerer downloadet igen, hvis {app} prøver igen.",
   "m_17309d1a17bb6b": "Weekend",
   "m_1730aeb43859ec": "Populær udgivelse",
   "m_17317792e2ad4c": "Fredag og lørdag",
@@ -11214,6 +11216,7 @@
   "m_1c15dae39bb62c": "Søgte videre i dine andre indexere",
   "m_1c175d0d71873b": "Hostet",
   "m_1c1790917262bb": "Backups",
+  "m_1c17e9a53a20cb": "{app} kan prøve en anden udgivelse.",
   "m_1c1828f63c431a": "I aften",
   "m_1c186997b9b132": "Forslag",
   "m_1c189141a4a7f0": "Nulstil justeringer",
@@ -12161,6 +12164,7 @@
   "m_1e8417b7c36326": "Asiatiske",
   "m_1e85a1f0a51b63": "Normalisér lydstyrke",
   "m_1e860d153ce6e4": "Storslåede film til weekenden",
+  "m_1e862484383749": "Prøv en anden udgivelse i {app}.",
   "m_1e864543e3c68b": {
     "one": "{count} klip · {duration} i alt",
     "other": "{count} klip · {duration} i alt"

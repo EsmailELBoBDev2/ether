@@ -6567,6 +6567,7 @@
   "m_1086584d9aca6a": "Yleiset",
   "m_108685d2f9e078": "Kaikki kunnossa",
   "m_108778e8b8214f": "Lisää laatusääntö",
+  "m_1087f74b4e13ca": "Viimeisin virhe ({time}): {error}",
   "m_1088e8316eb2f9": "Indeksoija palautui",
   "m_10896b341bd1af": "Poista parametrimuokkaus",
   "m_1089c04c64834f": "Kanavatoiminnot",
@@ -9256,6 +9257,7 @@
   "m_172b046696a3f0": "Luo alla (tai tilisivullasi) Xtream-tunnus saadaksesi käyttäjätunnuksen ja salasanan.",
   "m_172cd37bfd4d77": "Liitä sama NAS-jako jokaiselle osallistuvalle solmulle. Jokainen solmu voi käyttää eri liitospolkua. Budjetit, säilytys, kiinnitykset ja esilataus jaetaan; tämän käytännön tallentaminen päivittää kaikki varannon jäsenet.",
   "m_172d09b2c53ab0": "samana päivänä tai sitä ennen",
+  "m_172e0df4bc57e5": "Ether tarkistaa latauksen uudelleen, jos {app} yrittää uudelleen.",
   "m_17309d1a17bb6b": "Viikonloppu",
   "m_1730aeb43859ec": "Suosittu julkaisu",
   "m_17317792e2ad4c": "Perjantai ja lauantai",
@@ -11214,6 +11216,7 @@
   "m_1c15dae39bb62c": "Jatkoi hakua muista indeksoijistasi",
   "m_1c175d0d71873b": "Palveluna",
   "m_1c1790917262bb": "Varmuuskopiot",
+  "m_1c17e9a53a20cb": "{app} voi kokeilla toista julkaisua.",
   "m_1c1828f63c431a": "Tänä iltana",
   "m_1c186997b9b132": "Ehdotukset",
   "m_1c189141a4a7f0": "Palauta säätimet",
@@ -12161,6 +12164,7 @@
   "m_1e8417b7c36326": "Aasialaiset",
   "m_1e85a1f0a51b63": "Normalisoi äänenvoimakkuus",
   "m_1e860d153ce6e4": "Eeppisiä elokuvia viikonlopuksi",
+  "m_1e862484383749": "Kokeile toista julkaisua sovelluksessa {app}.",
   "m_1e864543e3c68b": {
     "one": "{count} klippi · yhteensä {duration}",
     "other": "{count} klippiä · yhteensä {duration}"

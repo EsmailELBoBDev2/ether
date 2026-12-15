@@ -3155,6 +3155,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     downloadStatus?: {
       registered: boolean;
       lastGrab?: number;
+      lastSuccessfulGrabAt?: number;
+      lastGrabErrorAt?: number;
+      grabError?: string;
+      grabErrorAction?: "retry" | "failed_history";
       etherUrl?: string;
       folderPath?: string;
       folderState?: "visible" | "missing";
@@ -3184,7 +3188,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       defaultCompletedFolder: "/data/arr-completed",
       downloadStatus: {
         registered: true,
-        lastGrab: 1796317200,
+        lastGrab: Date.parse("2026-12-15T00:05:00Z") / 1000,
+        lastSuccessfulGrabAt: 1796317200 * 1_000_000,
+        lastGrabErrorAt: Date.parse("2026-12-15T00:05:00Z") * 1000,
+        grabError: "The download has too many missing pieces",
+        grabErrorAction: "failed_history",
         etherUrl: "http://ether.example:32400",
         folderPath: "/downloads/ether",
         folderState: "visible",

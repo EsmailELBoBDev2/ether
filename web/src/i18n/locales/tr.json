@@ -6558,6 +6558,7 @@
   "m_1086584d9aca6a": "Genel",
   "m_108685d2f9e078": "Hepsi sağlıklı",
   "m_108778e8b8214f": "Kalite kuralı ekle",
+  "m_1087f74b4e13ca": "Son hata ({time}): {error}",
   "m_1088e8316eb2f9": "Dizinleyici düzeldi",
   "m_10896b341bd1af": "Parametre düzenlemesini sil",
   "m_1089c04c64834f": "Kanal işlemleri",
@@ -9247,6 +9248,7 @@
   "m_172b046696a3f0": "Kullanıcı adı ve parola almak için aşağıdan (veya hesap sayfanızdan) bir Xtream girişi oluşturun.",
   "m_172cd37bfd4d77": "Aynı NAS paylaşımını katılan her düğüme bağlayın. Her düğüm farklı bir bağlama yolu kullanabilir. Bütçeler, saklama, sabitlemeler ve önyükleme paylaşılır; bu ilkeyi kaydetmek havuzun tüm üyelerini günceller.",
   "m_172d09b2c53ab0": "şu tarihte veya öncesinde",
+  "m_172e0df4bc57e5": "{app} yeniden denerse Ether indirmeyi tekrar kontrol eder.",
   "m_17309d1a17bb6b": "Hafta sonu",
   "m_1730aeb43859ec": "Popüler çıkış",
   "m_17317792e2ad4c": "Cuma ve cumartesi",
@@ -11202,6 +11204,7 @@
   "m_1c15dae39bb62c": "Diğer dizinleyicilerinizde aramaya devam etti",
   "m_1c175d0d71873b": "Barındırılan",
   "m_1c1790917262bb": "Yedekler",
+  "m_1c17e9a53a20cb": "{app} başka bir sürümü deneyebilir.",
   "m_1c1828f63c431a": "Bu akşam",
   "m_1c186997b9b132": "Öneriler",
   "m_1c189141a4a7f0": "Ayarları sıfırla",
@@ -12149,6 +12152,7 @@
   "m_1e8417b7c36326": "Asya",
   "m_1e85a1f0a51b63": "Ses seviyesini normalleştir",
   "m_1e860d153ce6e4": "Hafta sonu için destansı filmler",
+  "m_1e862484383749": "{app} içinde başka bir sürüm deneyin.",
   "m_1e864543e3c68b": {
     "one": "{count} klip · toplam {duration}",
     "other": "{count} klip · toplam {duration}"

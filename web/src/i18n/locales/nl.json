@@ -6567,6 +6567,7 @@
   "m_1086584d9aca6a": "Algemeen",
   "m_108685d2f9e078": "Alles in orde",
   "m_108778e8b8214f": "Kwaliteitsregel toevoegen",
+  "m_1087f74b4e13ca": "Laatste fout ({time}): {error}",
   "m_1088e8316eb2f9": "Indexer hersteld",
   "m_10896b341bd1af": "Parameterbewerking verwijderen",
   "m_1089c04c64834f": "Kanaalacties",
@@ -9256,6 +9257,7 @@
   "m_172b046696a3f0": "Maak hieronder (of op je accountpagina) een Xtream-login aan om een gebruikersnaam en wachtwoord te krijgen.",
   "m_172cd37bfd4d77": "Koppel dezelfde NAS-share op elke deelnemende node. Elke node mag een ander mountpad gebruiken. Budgetten, bewaring, pins en vooraf laden worden gedeeld; als je dit beleid opslaat, worden alle leden van de pool bijgewerkt.",
   "m_172d09b2c53ab0": "op of voor",
+  "m_172e0df4bc57e5": "Ether controleert de download opnieuw als {app} het nog eens probeert.",
   "m_17309d1a17bb6b": "Weekend",
   "m_1730aeb43859ec": "Populaire release",
   "m_17317792e2ad4c": "Vrijdag en zaterdag",
@@ -11214,6 +11216,7 @@
   "m_1c15dae39bb62c": "Verder gezocht in je andere indexers",
   "m_1c175d0d71873b": "Gehost",
   "m_1c1790917262bb": "Back-ups",
+  "m_1c17e9a53a20cb": "{app} kan een andere release proberen.",
   "m_1c1828f63c431a": "Vanavond",
   "m_1c186997b9b132": "Suggesties",
   "m_1c189141a4a7f0": "Regelaars terugzetten",
@@ -12161,6 +12164,7 @@
   "m_1e8417b7c36326": "Aziatisch",
   "m_1e85a1f0a51b63": "Luidheid normaliseren",
   "m_1e860d153ce6e4": "Epische films voor het weekend",
+  "m_1e862484383749": "Probeer een andere release in {app}.",
   "m_1e864543e3c68b": {
     "one": "{count} clip · {duration} totaal",
     "other": "{count} clips · {duration} totaal"

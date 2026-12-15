@@ -6574,6 +6574,7 @@
   "m_1086584d9aca6a": "General",
   "m_108685d2f9e078": "All healthy",
   "m_108778e8b8214f": "Add a quality rule",
+  "m_1087f74b4e13ca": "Last error {time}: {error}",
   "m_1088e8316eb2f9": "Indexer recovered",
   "m_10896b341bd1af": "Delete parameter edit",
   "m_1089c04c64834f": "Channel actions",
@@ -9263,6 +9264,7 @@
   "m_172b046696a3f0": "Create an Xtream login below (or on your account page) to get a username and password.",
   "m_172cd37bfd4d77": "Mount the same NAS share on every participating node. Each node may use a different mount path. Budgets, retention, pins, and preloading are shared; saving this policy updates all members of the pool.",
   "m_172d09b2c53ab0": "on or before",
+  "m_172e0df4bc57e5": "Ether will check again if {app} retries.",
   "m_17309d1a17bb6b": "Weekend",
   "m_1730aeb43859ec": "Popular release",
   "m_17317792e2ad4c": "Friday and Saturday",
@@ -11229,6 +11231,7 @@
   "m_1c15dae39bb62c": "Kept searching your other indexers",
   "m_1c175d0d71873b": "Hosted",
   "m_1c1790917262bb": "Backups",
+  "m_1c17e9a53a20cb": "{app} can try another release.",
   "m_1c1828f63c431a": "Tonight",
   "m_1c186997b9b132": "Suggestions",
   "m_1c189141a4a7f0": "Reset dials",
@@ -12179,6 +12182,7 @@
   "m_1e8417b7c36326": "Asian",
   "m_1e85a1f0a51b63": "Normalize loudness",
   "m_1e860d153ce6e4": "Epic Weekend Watches",
+  "m_1e862484383749": "Try another release in {app}.",
   "m_1e864543e3c68b": {
     "one": "{count} clip · {duration} total",
     "other": "{count} clips · {duration} total"

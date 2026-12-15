@@ -219,6 +219,7 @@ export const MAX_BULK_COLLECTIONS = 500;
 export type CollectionBulkResult =
   { id: string; ok: true } | { id: string; ok: false; reason: string };
 
+export const CONFIG_SAVED = "ether:config-saved";
 export const CONFIG_SAVE_FAILURE = "ether:config-save-failure";
 
 export class ApiError extends Error {
@@ -377,6 +378,9 @@ export async function apiFetch<T>(
       window.dispatchEvent(new CustomEvent(CONFIG_SAVE_FAILURE, { detail: error }));
     }
     throw error;
+  }
+  if (/^(PUT|PATCH)$/.test(init.method ?? "") && /^\/config(?:\/|$)/.test(path)) {
+    window.dispatchEvent(new Event(CONFIG_SAVED));
   }
   return data as T;
 }

@@ -9,7 +9,7 @@ import { Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api, apiFetch, errorMessage } from "../lib/api";
+import { api, apiFetch, CONFIG_SAVED, errorMessage } from "../lib/api";
 import { t, tn } from "../i18n";
 import { BUILTIN, textOf, useRegistry, type Descriptor } from "../lib/extend";
 import {
@@ -21,8 +21,12 @@ import {
 import { destinationsFrom } from "../lib/sitemap";
 import { settingsIndex } from "../lib/settings-index";
 import { searchSettings, tokenize, truncateAtWord } from "../lib/setting-search";
-import { useChangedSettings } from "../lib/changed-settings";
-import { explainEntry } from "../lib/explain";
+import {
+  loadChangedSettings,
+  refreshChangedSettings,
+  useChangedSettings,
+} from "../lib/changed-settings";
+import { explainEntry, explainId } from "../lib/explain";
 import { settingHref } from "./SettingFocus";
 import { loadViewers, viewerName } from "./pickers";
 
@@ -64,7 +68,12 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
   const changed = useChangedSettings();
   const isChangedRef = useRef(changed.isChanged);
   isChangedRef.current = changed.isChanged;
+  useEffect(() => {
+    window.addEventListener(CONFIG_SAVED, refreshChangedSettings);
+    return () => window.removeEventListener(CONFIG_SAVED, refreshChangedSettings);
+  }, []);
   const searchRoot = useRef<HTMLDivElement>(null);
+  const settingsView = useRef<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
 
   useEffect(() => {
@@ -143,7 +152,10 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
   const search = useCallback(
     async (q: string, signal: AbortSignal): Promise<GlobalSearchResult> => {
       const all = live.current;
-      if (!q.trim()) {
+      const view = q.trim().toLowerCase();
+      const settingsOnly = settingsView.current === view;
+      if (!settingsOnly) settingsView.current = null;
+      if (!view) {
         return {
           groups: [
             {
@@ -184,10 +196,16 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
           href: d.href,
         }));
       if (places.length) groups.push({ id: "places", label: t("Go to"), hits: places });
+      const snapshot = view === "changed" ? await loadChangedSettings() : null;
+      if (signal.aborted) return { groups: [], total: 0 };
       const ranked = searchSettings(q, settingsIndex(), {
-        isChanged: (k, sc) => isChangedRef.current(k, sc),
-      }).slice(0, 12);
-      const settings = ranked.map((r) => {
+        isChanged: (key, scope) => {
+          if (!snapshot) return isChangedRef.current(key, scope);
+          const id = explainId(key, scope);
+          return id !== undefined && snapshot.changed.has(id);
+        },
+      });
+      const settings = (settingsOnly ? ranked : ranked.slice(0, 12)).map((r) => {
         const s = r.hit;
         const summary = explainEntry(s.key, s.scope)?.summary;
         return {
@@ -205,6 +223,13 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
           href: settingHref(s.href, s.key, s.more),
         };
       });
+      const settingsGroup: GlobalSearchGroup = {
+        id: "settings",
+        label: t("Settings"),
+        hits: settings,
+      };
+      if (settingsOnly)
+        return { groups: settings.length ? [settingsGroup] : [], total: settings.length };
       // Settings lead when a word of the query names a setting but no page.
       const pageText = tokenize(
         destinationsFrom(pages)
@@ -218,11 +243,6 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             w.length >= 2 &&
             !pageText.some((p) => p.startsWith(w) || (w.length >= 3 && p.includes(w))),
         );
-      const settingsGroup: GlobalSearchGroup = {
-        id: "settings",
-        label: t("Settings"),
-        hits: settings,
-      };
       if (settings.length && settingsFirst) groups.unshift(settingsGroup);
       else if (settings.length) groups.push(settingsGroup);
       const actions = commands
@@ -306,6 +326,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
     (href: string) => {
       if (href.startsWith(FILL_PREFIX)) {
         const text = href.slice(FILL_PREFIX.length);
+        settingsView.current = text;
         window.setTimeout(() => {
           const input = searchRoot.current?.querySelector<HTMLInputElement>("input");
           if (!input) return;

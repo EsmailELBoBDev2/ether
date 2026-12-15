@@ -118,7 +118,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 		p.building[key] = done
 		p.mu.Unlock()
 
-		pool := e.buildLibraryPool(ctx, key)
+		pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
 		p.mu.Lock()
 		delete(p.building, key)
 		close(done)
@@ -146,7 +146,7 @@ type libraryWindows struct {
 	trends                   map[string][]core.Title
 }
 
-func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey) *libraryPool {
+func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey, refreshBuiltin bool) *libraryPool {
 	ctx = core.WithSearchLocalOnly(core.WithLocalResponse(core.WithoutCatalogViewer(ctx)))
 	now := e.now()
 	pool := &libraryPool{}
@@ -156,7 +156,7 @@ func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey) *libr
 		}
 		f.Type = key.media
 		limit := libraryPoolPageSize
-		if sort == core.SortReleased {
+		if refreshBuiltin && sort == core.SortReleased {
 			limit = 400
 		}
 		page, err := e.opts.BrowsePageLibrary(ctx, key.id, core.BrowseQuery{
@@ -233,7 +233,7 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 	pool, _ := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
 	if refreshBuiltin {
 		responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool {
-			return pool != nil && pool.retryAt.IsZero() && pool.revision.source == e.libraryCandidateSource()
+			return pool != nil && pool.retryAt.IsZero()
 		}})
 	}
 	if pool == nil || len(pool.rows) == 0 {

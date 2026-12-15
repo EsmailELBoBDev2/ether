@@ -53,20 +53,21 @@ type ViewerMembershipRevision struct {
 }
 
 func ReadViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (ViewerRevision, error) {
-	return readViewerRevision(ctx, db, id, pending, nil)
+	return readViewerRevision(ctx, db, id, pending, nil, "")
 }
 
 // ReadPlexHomeRevision folds the two catalogue counters into the existing
 // viewer read, so a warm section response still needs one database query.
-func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (HomeRevision, error) {
+func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, gatePolicy string) (HomeRevision, error) {
 	var sections [2]frontend.SectionHubRevision
-	viewer, err := readViewerRevision(ctx, db, id, pending, &sections)
+	viewer, err := readViewerRevision(ctx, db, id, pending, &sections, gatePolicy)
 	rev := viewer.Home()
+	rev.SectionViewer, rev.SectionGatePolicy = rev.Viewer, gatePolicy
 	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = sections[0], sections[1], true
 	return rev, err
 }
 
-func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, sections *[2]frontend.SectionHubRevision) (ViewerRevision, error) {
+func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, sections *[2]frontend.SectionHubRevision, gatePolicy string) (ViewerRevision, error) {
 	rev := ViewerRevision{Watch: WatchRevision{Pending: pending}}
 	m := &rev.Membership
 	m.PendingWatch = pending
@@ -81,13 +82,16 @@ COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0),
 COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
 	dest := []any{&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy}
+	args := []any{id, id, id, id, id, id, id, id}
 	if sections != nil {
 		for i, media := range []string{"movie", "show"} {
 			query += ",(SELECT generation FROM catalog_section_hub_revision WHERE media='" + media + "'),(SELECT visibility FROM catalog_section_hub_revision WHERE media='" + media + "')"
-			dest = append(dest, &sections[i].Generation, &sections[i].Visibility)
+			query += ",COALESCE((SELECT generation FROM availability_section_hub_revision WHERE media='" + media + "' AND policy=?),0),COALESCE((SELECT visibility FROM availability_section_hub_revision WHERE media='" + media + "' AND policy=?),0)"
+			args = append(args, gatePolicy, gatePolicy)
+			dest = append(dest, &sections[i].Generation, &sections[i].Visibility, &sections[i].Admissions, &sections[i].Revocations)
 		}
 	}
-	err := db.QueryRowContext(ctx, query, id, id, id, id, id, id, id, id).Scan(dest...)
+	err := db.QueryRowContext(ctx, query, args...).Scan(dest...)
 	return rev, err
 }
 

@@ -831,7 +831,16 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			var revision frontend.HomeRevision
 			var err error
 			if protocol == "plex" {
-				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending)
+				var policy string
+				var fallback uint64
+				if a.availability != nil {
+					policy = a.availability.SectionHubGatePolicy()
+					// Seed observations and legacy matchers can change visibility
+					// without writing a published gate row.
+					fallback = a.availability.SectionHubGateFallback()
+				}
+				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy)
+				revision.SectionGateFallback = fallback
 			} else {
 				var viewerRevision experience.ViewerRevision
 				viewerRevision, err = experience.ReadViewerRevision(ctx, db, u.ID, pending)

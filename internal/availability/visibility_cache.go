@@ -129,6 +129,14 @@ func (s *Service) PublishedVisibilityGeneration() uint64 {
 	return s.gateRev.Load() << 1
 }
 
+// SectionHubGateFallback tracks visibility changes outside the published gate.
+func (s *Service) SectionHubGateFallback() uint64 {
+	if gen := s.PublishedVisibilityGeneration(); !s.hasGateTable || gen&1 != 0 {
+		return gen
+	}
+	return 0
+}
+
 // FilterDiscoveryCurrent bypasses node-local visibility and resolver memos for
 // one bounded policy preflight batch. It performs no provider lookup.
 func (s *Service) FilterDiscoveryCurrent(ctx context.Context, items []core.Title) []core.Title {

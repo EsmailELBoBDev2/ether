@@ -988,7 +988,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}
 	if _, hardware := spec.videoEncoder(); !hardware && !s.liveInput && spec.Decision.EncodesVideo(s.info) && !enhancementSelected(spec.Decision) {
-		if s.m.softwareUHDTooSlow(spec) {
+		// Initial software quality is selected before publishing the master.
+		// Require realtime evidence here when recovery changes the route.
+		if (s.replacementInput || hardwareRecovery) && s.m.softwareUHDNeedsDownshift(spec, true) {
 			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
 				return errCopyRecoveryHardware
 			}

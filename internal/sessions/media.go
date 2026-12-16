@@ -816,8 +816,14 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{"bitrate_limit"}}}}
 			}
 		}
+	}
+	if proto == core.ProtocolHLS {
+		// Use the encoder's admitted output for single-variant masters too.
+		// Startup admission may have selected a lower resolution.
 		if output, ok := hs.(interface{ Decision() core.Decision }); ok {
-			dec = output.Decision()
+			if actual := output.Decision(); actual.Kind != "" {
+				dec = actual
+			}
 		}
 	}
 	httpExt := ""

@@ -61,11 +61,15 @@ func continuationCommand(spec runSpec) Command {
 	}
 }
 
-// UHD software output needs positive realtime evidence for this workload.
-func (m *Manager) softwareUHDTooSlow(spec runSpec) bool {
+// A fresh software start can use UHD until a sample shows it cannot keep up.
+// Recovery and contention paths can require proof before committing to UHD.
+func (m *Manager) softwareUHDNeedsDownshift(spec runSpec, requireMeasured bool) bool {
 	pic := spec.hardwareLoad()
-	return core.ResolutionTier(pic.width, pic.height) >= 2160 &&
-		m.measuredEncodeSpeed(spec, continuationCommand(spec)) < 1
+	if core.ResolutionTier(pic.width, pic.height) < 2160 {
+		return false
+	}
+	speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
+	return speed < 1 && (speed > 0 || requireMeasured)
 }
 
 func (m *Manager) softwareUHDDownshift(spec runSpec) runSpec {
@@ -84,7 +88,7 @@ func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec,
 		reason = lowerQualityForCapacity
 	}
 	var unmeasured *runSpec
-	if m.softwareUHDTooSlow(spec) {
+	if m.softwareUHDNeedsDownshift(spec, measuredOnly) {
 		spec = m.softwareUHDDownshift(spec)
 	}
 	for {

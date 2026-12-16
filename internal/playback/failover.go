@@ -223,6 +223,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	// whose plan is ready while its sample still runs (early_warm.go).
 	warmOpening := shouldWarmOpening(ctx, s.caps)
 	ctx, warms := m.withEarlyWarms(ctx, warmOpening)
+	if warms != nil {
+		warms.admissionIndex = warmOpening && s.caps.AwaitAdmissionIndex && transcode.AndroidMatroskaHLS(s.caps)
+	}
 	defer warms.close()
 	finishPolicy := m.velaSelectionStage(ctx, s, "source_preferences")
 	original := m.titleOriginalLanguage(s.title)

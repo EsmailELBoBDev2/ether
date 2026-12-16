@@ -22,7 +22,7 @@ import (
 // container headers and the Matroska tail cold. While a Play's own health
 // check samples, the warm-up below opens the planned file on the background
 // lane, runs the same native probe over it (pulling those bytes into the
-// engine's hot buffer and segment cache), and then warms the container
+// engine's hot buffer and segment cache) while warming the container
 // keyframe index (MKV Cues / MP4 moov) and opening encoder input bytes in
 // parallel. The normal open and probe run unchanged after the verdict and
 // find warm bytes; if the early keyframe index already finished for the same
@@ -62,13 +62,14 @@ func indexableContainer(container string) bool {
 }
 
 type earlyWarm struct {
-	ref         string // logredact fingerprint of the release ID
-	hooked      time.Time
-	planAfter   time.Duration
-	payloadHash [sha256.Size]byte
-	cancel      context.CancelFunc
-	done        chan struct{}
-	indexDone   chan struct{}
+	ref            string // logredact fingerprint of the release ID
+	hooked         time.Time
+	planAfter      time.Duration
+	payloadHash    [sha256.Size]byte
+	cancel         context.CancelFunc
+	done           chan struct{}
+	indexDone      chan struct{}
+	admissionIndex bool
 
 	probeStarted atomic.Int64 // unix nanoseconds; 0 until the probe starts
 
@@ -91,11 +92,12 @@ type earlyWarm struct {
 
 // earlyWarms belongs to one initial source selection.
 type earlyWarms struct {
-	m           *Manager
-	opener      core.NZBProbeOpener
-	ctx         context.Context
-	wg          sync.WaitGroup
-	warmOpening bool
+	m              *Manager
+	opener         core.NZBProbeOpener
+	ctx            context.Context
+	wg             sync.WaitGroup
+	warmOpening    bool
+	admissionIndex bool
 
 	mu             sync.Mutex
 	closed         bool
@@ -150,13 +152,14 @@ func (w *earlyWarms) planReady(releaseID string, nzb []byte, planAfter time.Dura
 	w.m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(w.ctx, earlyWarmLimit)
 	ew := &earlyWarm{
-		ref:         logredact.Fingerprint(releaseID),
-		hooked:      time.Now(),
-		planAfter:   planAfter,
-		payloadHash: sha256.Sum256(nzb),
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		indexDone:   make(chan struct{}),
+		ref:            logredact.Fingerprint(releaseID),
+		hooked:         time.Now(),
+		planAfter:      planAfter,
+		payloadHash:    sha256.Sum256(nzb),
+		cancel:         cancel,
+		done:           make(chan struct{}),
+		indexDone:      make(chan struct{}),
+		admissionIndex: w.admissionIndex && w.started == 0 && !debrid.IsPayload(nzb),
 	}
 	w.byID[releaseID] = ew
 	w.active++
@@ -213,7 +216,7 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		postWG.Go(func() { w.prefetchOpening(ctx, ew, src, nil) })
 		probeStarted := time.Now()
 		ew.probeStarted.Store(probeStarted.UnixNano())
-		info, err = w.m.deps.NativeProbe(ctx, earlyProbeSource{src})
+		info, err = w.m.deps.NativeProbe(ctx, earlyProbeSource{MediaSource: src})
 		ew.probeDur = time.Since(probeStarted)
 		ew.ok = err == nil
 	}
@@ -258,7 +261,17 @@ func (w *earlyWarms) warmIndex(ctx context.Context, ew *earlyWarm, src core.Medi
 	}
 	ictx := core.WithReadOrigin(ctx, "playback.early_index", "container keyframes before the health verdict")
 	start := time.Now()
-	pts, ptsSrc, err := containerIndexWithSourceErr(ictx, earlyProbeSource{src}, src.Size())
+	reader := earlyProbeSource{MediaSource: src}
+	// Give the first Android Matroska admission's index bounded reads a
+	// foreground lane while the independent native probe runs.
+	if ew.admissionIndex && (container == "mkv" || container == "matroska") {
+		if priority, ok := src.(interface {
+			ReadAdmissionIndexAtContext(context.Context, []byte, int64) (int, error)
+		}); ok {
+			reader.admissionRead = priority.ReadAdmissionIndexAtContext
+		}
+	}
+	pts, ptsSrc, err := containerIndexWithSourceErr(ictx, reader, src.Size())
 	if err == nil && len(pts) > 0 {
 		ew.size = src.Size()
 		ew.name = src.Name()
@@ -435,9 +448,15 @@ func (w *earlyWarms) wait() { w.wg.Wait() }
 // earlyProbeSource keeps the native probe's metadata reads on the
 // background (prefetch) lane, so the warm-up yields to the health check's
 // live article sample and to every playing stream.
-type earlyProbeSource struct{ core.MediaSource }
+type earlyProbeSource struct {
+	core.MediaSource
+	admissionRead func(context.Context, []byte, int64) (int, error)
+}
 
 func (s earlyProbeSource) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if s.admissionRead != nil {
+		return s.admissionRead(ctx, p, off)
+	}
 	if pr, ok := s.MediaSource.(prefetchReaderAt); ok {
 		return pr.ReadAtPrefetchContext(ctx, p, off)
 	}

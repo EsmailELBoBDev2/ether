@@ -1889,6 +1889,12 @@ func (s *Store) update(fn func(*Config) error) error {
 		s.writeMu.Unlock()
 		return err
 	}
+	if !sameConfig(raw, next) {
+		if err := s.backupSettings(); err != nil {
+			s.writeMu.Unlock()
+			return err
+		}
+	}
 	if err := s.saveCfg(next); err != nil {
 		s.writeMu.Unlock()
 		return err

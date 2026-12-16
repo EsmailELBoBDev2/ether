@@ -21,6 +21,9 @@ const (
 	// SlotLivePrep is a single reserved lane for imminent channel masters.
 	// It cannot be preempted by a viewer or consume the viewer encoder budget.
 	SlotLivePrep
+	// An unclaimed adjacent rendition gives way to a viewer, but retains
+	// its capacity charge until its process has drained.
+	slotAdjacentRung
 )
 
 type transcodeSlot struct {
@@ -123,7 +126,7 @@ func (m *Manager) acquirePrioritySlot(ctx context.Context, p SlotPriority, wait 
 }
 
 func (m *Manager) acquirePrioritySlotForGroup(ctx context.Context, p SlotPriority, wait bool, multiviewGroup string) (jobCtx context.Context, holder *transcodeSlot, release func(), err error) {
-	if p != SlotViewer && p != SlotBackground && p != SlotLivePrep {
+	if p != SlotViewer && p != SlotBackground && p != SlotLivePrep && p != slotAdjacentRung {
 		return nil, nil, nil, errors.New("transcode: invalid slot priority")
 	}
 	m.mu.Lock()
@@ -175,7 +178,7 @@ func (m *Manager) waitBackgroundSlotLocked(ctx context.Context, p SlotPriority, 
 			if m.livePrepEncodes == 0 {
 				return nil
 			}
-		case SlotBackground:
+		case SlotBackground, slotAdjacentRung:
 			if m.slotViewers.Len() == 0 && !m.transcodeFullLocked("", "") {
 				return nil
 			}
@@ -298,9 +301,16 @@ func (m *Manager) releaseSlotLocked(h *transcodeSlot) {
 func (m *Manager) preemptBackgroundLocked() bool {
 	for i := len(m.slotHolders) - 1; i >= 0; i-- {
 		h := m.slotHolders[i]
-		if h.priority == SlotBackground && !h.released {
+		if h.released {
+			continue
+		}
+		if h.priority == SlotBackground {
 			m.releaseSlotLocked(h)
 			return true
+		}
+		if h.priority == slotAdjacentRung && h.cancel != nil {
+			h.cancel()
+			h.cancel = nil
 		}
 	}
 	return false

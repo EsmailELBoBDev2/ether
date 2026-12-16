@@ -385,22 +385,38 @@ func TestMediaIndexSelectsVariant(t *testing.T) {
 	if rec.Code != http.StatusOK || pb.prepared != 1 || len(pb.variantCalls) != 1 {
 		t.Fatalf("auto decision code=%d prepared=%d variantCalls=%v", rec.Code, pb.prepared, pb.variantCalls)
 	}
-	// An out-of-range index refuses rather than silently playing another version.
+	// An out-of-range index in an issued list falls back to Auto.
 	rec = f.get(t, base+"&mediaIndex=9&session=v3")
-	if rec.Code != http.StatusBadRequest || len(pb.variantCalls) != 1 {
-		t.Fatalf("oob decision code=%d variantCalls=%v", rec.Code, pb.variantCalls)
+	if rec.Code != http.StatusOK || pb.prepared != 2 || len(pb.variantCalls) != 1 {
+		t.Fatalf("fallback decision code=%d prepared=%d variantCalls=%v", rec.Code, pb.prepared, pb.variantCalls)
+	}
+	if entry, ok := f.srv.transcodes.get("v3"); !ok || entry.requested.mediaIndex != 0 {
+		t.Fatalf("fallback decision did not bind Auto: %+v", entry)
 	}
 }
 
-func TestMediaIndexWithoutIssuedListRefusesUnknownVersion(t *testing.T) {
+func TestMediaIndexWithoutIssuedListRefusesUnknownVersionAndAllowsRetry(t *testing.T) {
 	f, pb := newVariantPlaybackFixture(t)
+	const decision = "/video/:/transcode/universal/decision?path=/library/metadata/"
 	// No issued list: a stored position must not select a new candidate.
-	rec := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+fightClub.Key.String()+"&mediaIndex=2&session=v9")
+	rec := f.get(t, decision+fightClub.Key.String()+"&mediaIndex=2&session=v9")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	if len(pb.variantCalls) != 0 || pb.prepared != 0 {
 		t.Fatalf("variant calls %v", pb.variantCalls)
+	}
+	// A failed plan leaves a claim for this viewer and device. They can
+	// retry with Auto and then use the same session ID for the next title.
+	for _, key := range []core.RatingKey{fightClub.Key, alien.Key} {
+		rec = f.get(t, decision+key.String()+"&mediaIndex=0&session=v9")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("retry for %v: status %d: %s", key, rec.Code, rec.Body.String())
+		}
+		entry, ok := f.srv.transcodes.get("v9")
+		if !ok || entry.key != key || entry.playID == "" {
+			t.Fatalf("retry for %v did not open a session: %+v", key, entry)
+		}
 	}
 }
 

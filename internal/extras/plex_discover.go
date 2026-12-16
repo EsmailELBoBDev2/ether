@@ -37,11 +37,12 @@ type PlexDiscoverOptions struct {
 	GUID        func(ctx context.Context, key core.RatingKey) string
 	ResolveGUID func(ctx context.Context, key core.RatingKey) (string, error)
 	// CachedGUID reads the current mapping without resolving or scheduling work.
-	CachedGUID func(ctx context.Context, key core.RatingKey) string
-	Token      func() string
-	ClientID   func() string
-	Now        func() time.Time
-	Logger     *slog.Logger
+	CachedGUID  func(ctx context.Context, key core.RatingKey) string
+	CachedGUIDs func(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string
+	Token       func() string
+	ClientID    func() string
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // PlexDiscover fetches direct-MP4 trailers and extras from Plex Discover using
@@ -53,6 +54,7 @@ type PlexDiscover struct {
 	guid        func(ctx context.Context, key core.RatingKey) string
 	resolveGUID func(ctx context.Context, key core.RatingKey) (string, error)
 	cachedGUID  func(ctx context.Context, key core.RatingKey) string
+	cachedGUIDs func(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string
 	token       func() string
 	clientID    func() string
 	now         func() time.Time
@@ -88,6 +90,7 @@ func NewPlexDiscover(o PlexDiscoverOptions) *PlexDiscover {
 		guid:        o.GUID,
 		resolveGUID: o.ResolveGUID,
 		cachedGUID:  o.CachedGUID,
+		cachedGUIDs: o.CachedGUIDs,
 		token:       o.Token,
 		clientID:    o.ClientID,
 		now:         o.Now,

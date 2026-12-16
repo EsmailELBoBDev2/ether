@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/namematch"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/unicode/norm"
 )
@@ -961,6 +962,7 @@ func (s *Server) hubInSections(ctx context.Context, h frontend.Hub, ids []int) b
 }
 
 func (s *Server) homeHubs(w http.ResponseWriter, r *http.Request, promotedOnly bool) {
+	perftrace.CataloguePhase(r.Context(), "home_hubs")
 	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
 	route := "hubs"
 	if promotedOnly {
@@ -970,6 +972,7 @@ func (s *Server) homeHubs(w http.ResponseWriter, r *http.Request, promotedOnly b
 }
 
 func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
+	perftrace.CataloguePhase(r.Context(), "home_candidates")
 	q := r.URL.Query()
 	if strings.TrimSpace(q.Get("contentDirectoryID")) != "" ||
 		(q.Has("contentDirectoryID") || q.Has("pinnedContentDirectoryID")) &&
@@ -1042,6 +1045,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	for _, hub := range discovery {
 		add(hub)
 	}
+	perftrace.CataloguePhase(ctx, "home_render")
 	paintedRows := s.paintHubPages(ctx, pr, pages)
 	painted := make(map[string][]model.Hub, len(ids))
 	layoutTitles := make(map[string][]frontend.Title, len(pages))

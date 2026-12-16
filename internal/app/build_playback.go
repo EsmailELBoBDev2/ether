@@ -343,8 +343,8 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 				log.Warn("encoder recovery exhausted", "session", id, "err", recoverErr)
 			}
 		}))
+		a.optionalStartup(ctx, "transcoder", "Video conversion", err)
 		if err != nil {
-			log.Warn("transcoder unavailable; only direct play will work", "err", err)
 			a.transcoder = nil
 		} else {
 			tcPtr.Store(tc)

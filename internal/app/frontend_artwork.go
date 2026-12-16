@@ -9,7 +9,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -66,7 +65,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		source.Catalog, _ = a.spikeLibrary.Catalog().(core.StoredTitleLookup)
 		source.Collections = a.spikeLibrary.Collections()
 		source.Playlists = a.spikeLibrary.Playlists()
-		source.Visibility = experienceVisibility(a.safety, nil, nil, a.spikeLibrary.Playback().Sessions, serverLibraries(a.cfg.Read()))
+		source.Visibility = experienceVisibility(a.safety, nil, nil, a.spikeLibrary.Playback().Sessions, serverLibraries(a.spikeLibrary != nil))
 	} else {
 		source.PersonalItem = a.sharedPersonalArtworkItem
 		source.PersonalPoster = a.readPersonalPoster
@@ -249,9 +248,9 @@ func (a *App) readPluginArtworkURL(ctx context.Context, libraryID core.LibraryID
 }
 
 // serverLibraries preserves the canonical section IDs/order without a Plex server.
-func serverLibraries(cfg config.Config) []experience.Library {
+func serverLibraries(testLibraryRunning bool) []experience.Library {
 	out := []experience.Library{{ID: 1, Name: "Movies", Type: core.TypeMovie}}
-	if !cfg.Spike.Enabled {
+	if !testLibraryRunning {
 		out = append(out, experience.Library{ID: 2, Name: "TV Shows", Type: core.TypeShow})
 	}
 	return out

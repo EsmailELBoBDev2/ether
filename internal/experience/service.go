@@ -788,7 +788,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
 				responseexpiry.ReportScope(ctx)
 			}
-			if q.IndexedOnly && q.CatalogueOnly {
+			if q.CatalogueOnly && (q.IndexedOnly || q.CandidateScanLimit > 0) {
 				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 			}
 			if q.IndexedOnly && q.Filter.Group != nil {
@@ -1040,6 +1040,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if expand && wantShowChildren && s.d.Children == nil {
 		return core.Page{}, errors.New("experience: recursive library unavailable")
 	}
+	scanLimit := 0
+	if bounded && q.NoTotal {
+		scanLimit = q.CandidateScanLimit
+	}
 	for offset := 0; ; {
 		filter := q.Filter
 		if expand {
@@ -1050,6 +1054,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			filter.MaxContentRating = v.MaxContentRating
 		}
 		bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: 500}
+		if scanLimit > 0 {
+			bq.Limit = min(bq.Limit, scanLimit-offset)
+			bq.NoTotal = true
+		}
 		if q.Sort.IsLastViewed() {
 			bq.Sort = core.SortTitle
 			bq.SortLastViewed = true
@@ -1212,7 +1220,11 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{Items: permitted[:q.Limit], Total: page.Total, TotalExact: page.TotalExact}, nil
 		}
 		offset += len(page.Items)
-		if offset >= page.Total {
+		if scanLimit > 0 {
+			if offset >= scanLimit || len(page.Items) < bq.Limit || len(permitted) >= q.Limit {
+				return core.Page{Items: permitted, Total: q.Offset + len(permitted)}, nil
+			}
+		} else if offset >= page.Total {
 			break
 		}
 		if len(page.Items) == 0 {
@@ -1464,12 +1476,18 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
+		if req.IntroOnly {
+			return s.localPersonalStoredDetail(ctx, v, req.Key)
+		}
 		return s.localPersonalDetail(ctx, v, req.Key)
 	}
 	if req.Key.IsPluginKey() {
 		piv, err := s.pluginItem(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
+		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Title: piv.Title}, nil
 		}
 		canPlay, canRead := pluginPlayRead(piv)
 		d := frontend.ItemDetail{
@@ -1524,6 +1542,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Collection: c}, nil
+		}
 		items, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
 		if err != nil {
 			return frontend.ItemDetail{}, err
@@ -1546,6 +1567,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		p, err := s.ownedPlaylist(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
+		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Playlist: p}, nil
 		}
 		contents, err := s.playlistContents(ctx, v, p)
 		if err != nil {
@@ -1585,6 +1609,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		}
 	}
 	d := frontend.ItemDetail{Title: *title}
+	if req.IntroOnly {
+		return d, nil
+	}
 	if s.d.Enrich != nil {
 		d, err = s.d.Enrich(ctx, v, req, title)
 		if err != nil {

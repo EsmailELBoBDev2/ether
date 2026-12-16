@@ -742,10 +742,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			},
 		})
 
-		if err := studioSvc.OpenStorage(ctx, a.db); err != nil {
-			cancelRun()
-			unsubscribe()
-			return nil, err
+		err := studioSvc.OpenStorage(ctx, a.db)
+		a.optionalStartup(ctx, "studio-storage", "Add-on Studio", err)
+		if err != nil {
+			studioSvc = nil
 		}
 	}
 	// Auto-import Live TV channels when a native channels plugin is newly installed.

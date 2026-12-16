@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/problems"
@@ -95,6 +96,33 @@ func (a *App) wireProblems() {
 	if a.playback != nil {
 		a.closers = append(a.closers, a.playback.Subscribe(a.observeProblemStart))
 	}
+}
+
+// optionalStartup records a node-local feature failure without changing its settings.
+func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
+	if err != nil {
+		a.log.Warn("Optional feature unavailable", "feature", name, "err", err)
+	}
+	svc := a.problemsService()
+	if svc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	id = a.cacheNodeID() + ":" + id
+	if err == nil {
+		svc.Recover(ctx, problems.TypeOptionalStartup, id, "")
+		return
+	}
+	reason := logredact.String(err.Error())
+	if a.cfg != nil {
+		reason = diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))(reason)
+	}
+	svc.Report(ctx, problems.Occurrence{
+		Type:    problems.TypeOptionalStartup,
+		Subject: problems.Subject{Kind: "integration", ID: id, Name: name},
+		Facts:   map[string]string{"reason": reason},
+	})
 }
 
 // reportCacheStartupIssue keeps one problem open until the configured folder

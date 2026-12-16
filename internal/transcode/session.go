@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -59,9 +60,17 @@ type Session struct {
 	adaptiveHLS             bool
 	adaptiveOpeningWarm     bool
 	adaptiveOpeningWarmSeq  int
+	velaRungSwitch          bool
+	adjacentWarm            *adjacentRungWarm
+	lastAdjacentWarm        time.Time
+	lastWarmRunID           int
+	playbackPosition        time.Duration
+	playbackReportedAt      time.Time
+	playbackBuffering       bool
 	failedRungRoutes        map[int]map[hardwareRoute]bool
 	vaapiRungRetry          map[int]map[hardwareRoute]time.Time
 	failedRungs             map[int]bool
+	ladderSpeeds            map[int]ladderSpeedSample
 	coldSourceOpening       bool
 	adaptiveUnavailable     string
 	sdrFallback             string // quality rung an HDR master lists as its SDR alternative
@@ -70,6 +79,7 @@ type Session struct {
 	adaptiveCopyDecodeLead  time.Duration
 	adaptiveMaxKbps         int
 	adaptiveLastRequest     time.Time
+	adaptiveMediaFetched    map[int]time.Time
 	adaptiveInitRequests    int
 	copyOrigin              bool // continuous copy uses a measured presentation origin
 	copyOriginLead          time.Duration
@@ -270,6 +280,7 @@ func (s *Session) videoTranscodingOff() bool {
 // sessionEncoding owns one aspect of the session. Fields are guarded by Session.mu.
 type sessionEncoding struct {
 	starting         <-chan struct{}
+	cancelStarting   context.CancelFunc
 	pendingStart     bool
 	pendingSegment   int
 	pendingTrack     int
@@ -615,6 +626,8 @@ func (s *Session) PlaybackState(state string) {
 	now := s.m.now()
 	switch state {
 	case "paused":
+		s.cancelAdjacentWarmLocked()
+		s.playbackReportedAt = time.Time{}
 		retention := s.m.effectivePauseRetention()
 		s.pausedKeepalive.Store(now.UnixNano())
 		if s.pausedAt.CompareAndSwap(0, now.UnixNano()) {
@@ -629,6 +642,8 @@ func (s *Session) PlaybackState(state string) {
 			s.log.Info("player resumed")
 		}
 	case "stopped":
+		s.cancelAdjacentWarmLocked()
+		s.playbackReportedAt = time.Time{}
 		s.pausedAt.Store(0)
 		s.stoppedAt.Store(now.UnixNano())
 		s.resetClientPullLocked()

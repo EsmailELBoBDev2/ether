@@ -1126,6 +1126,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			finish[sec.ID] = prepareSection(sec, includeContinue, candidateSelection)
 		}
 	}
+	perftrace.CataloguePhase(ctx, "home_render")
 	painted := s.paintHubPages(ctx, pr, pages)
 
 	served := map[string]frontend.Hub{}

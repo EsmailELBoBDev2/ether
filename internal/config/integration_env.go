@@ -17,6 +17,20 @@ const PublishedAddressesEnv = "ETHER_PUBLISHED_ADDRESSES"
 const PlexLANViewerEnv = "ETHER_PLEX_LAN_VIEWER_ID"
 const PlexClaimEnv = "ETHER_PLEX_CLAIM"
 const OwnerContactEnv = "ETHER_OWNER_CONTACT"
+const SpikeLocalFilesEnv = "ETHER_SPIKE_LOCAL_FILES"
+
+// EnvSpikeLocalFiles uses the same list format as the saved setting.
+func EnvSpikeLocalFiles() ([]string, bool, error) {
+	raw := strings.TrimSpace(os.Getenv(SpikeLocalFilesEnv))
+	if raw == "" {
+		return nil, false, nil
+	}
+	var files []string
+	if err := json.Unmarshal([]byte(raw), &files); err != nil {
+		return nil, true, fmt.Errorf("%s must be a JSON list of file paths", SpikeLocalFilesEnv)
+	}
+	return files, true, nil
+}
 
 // AcceptRemoteTranscodesEnv fixes transcode.acceptRemoteTranscodes (true or false).
 const AcceptRemoteTranscodesEnv = "ETHER_ACCEPT_REMOTE_TRANSCODES"
@@ -137,6 +151,13 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 		lock.environment = variable
 		locks[path] = lock
 		return nil
+	}
+	if files, set, _ := EnvSpikeLocalFiles(); set {
+		// An invalid optional override locks an empty list. Startup reports
+		// the parse error and keeps the normal library active.
+		if err := add("spike.localFiles", SpikeLocalFilesEnv, files); err != nil {
+			return nil, err
+		}
 	}
 	if level, set := EnvLogLevel(); set {
 		if err := add("server.logLevel", LogLevelEnv, strings.ToLower(level.String())); err != nil {

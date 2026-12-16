@@ -56,49 +56,33 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		},
 		Remember: a.playback.Remember, Logger: a.log.With("component", "managed-cache"),
 	})
-	if err != nil {
-		return fmt.Errorf("managed cache: %w", err)
-	}
+	a.optionalStartup(ctx, "managed-cache", "Cache warming", err)
 	step()
 	step = a.startupStep("notifications and insights")
 	a.buildInsights()
-	if err := a.notifications.InitializePush(ctx); err != nil {
-		a.log.Warn("notifications: push identity unavailable", "err", err)
-	}
+	a.optionalStartup(ctx, "push", "Push notifications", a.notifications.InitializePush(ctx))
 	a.buildDiscovery()
 	a.episodeorder = episodeorder.New(a.db, a.tmdb, a.catalog)
 	a.catalog.SetMetadataEpisodeGroupMapping(a.episodeorder.MetadataGroupMapping)
 	a.buildUploadBudget()
 	step()
 	step = a.startupStep("live TV and calendar")
-	if err := a.buildLiveTV(); err != nil {
-		return fmt.Errorf("live TV: %w", err)
-	}
+	a.optionalStartup(ctx, "live-tv", "Live TV", a.buildLiveTV())
 	a.buildCalendar()
 	a.cfg.Subscribe(a.applyConfig)
 
 	step()
 	step = a.startupStep("availability and previews")
-	if err := a.buildAvailability(); err != nil {
-		return err
-	}
+	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability())
 	a.buildExtras()
-	if err := a.buildPrerolls(); err != nil {
-		return fmt.Errorf("pre-rolls: %w", err)
-	}
+	a.optionalStartup(ctx, "prerolls", "Pre-rolls", a.buildPrerolls())
 	step()
 	step = a.startupStep("plugins and extensibility")
-	if err := a.buildExtensibility(ctx, cfg); err != nil {
-		return err
-	}
+	a.buildExtensibility(ctx, cfg)
 	step()
 	step = a.startupStep("row options and DVR library")
-	if err := a.personalize.MigrateEtherRowOptions(ctx); err != nil {
-		return fmt.Errorf("built-in row options: %w", err)
-	}
-	if err := a.collections.PruneEtherRowPlugins(ctx); err != nil {
-		return fmt.Errorf("plugin row collections: %w", err)
-	}
+	a.optionalStartup(ctx, "row-options", "Home screen row settings", a.personalize.MigrateEtherRowOptions(ctx))
+	a.optionalStartup(ctx, "plugin-rows", "Add-on rows", a.collections.PruneEtherRowPlugins(ctx))
 	a.buildDVRLibrary(ctx)
 	step()
 	step = a.startupStep("seek previews and local playback")
@@ -124,11 +108,15 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}
 	a.frontendClients = newFrontendClients(a.db, a.log.With("component", "frontend-clients"), nil)
 	a.closers = append(a.closers, a.frontendClients.Close)
-	if cfg.Spike.Enabled {
-		a.spikeLibrary, err = spike.New(ctx, a.cfg.Read, spike.Options{Logger: a.log.With("component", "spike")})
-		if err != nil {
-			return fmt.Errorf("local library: %w", err)
-		}
+	_, envFilesSet, testFilesErr := config.EnvSpikeLocalFiles()
+	if len(cfg.Spike.LocalFiles) == 0 && cfg.Spike.Enabled && !envFilesSet {
+		a.log.Warn("No test files were added. Ether will start with its usual library.")
+	}
+	if len(cfg.Spike.LocalFiles) > 0 {
+		a.spikeLibrary, testFilesErr = spike.New(ctx, a.cfg.Read, spike.Options{Logger: a.log.With("component", "spike")})
+	}
+	a.optionalStartup(ctx, "test-files", "Test files", testFilesErr)
+	if a.spikeLibrary != nil {
 		if mgr, ok := a.spikeLibrary.Playback().(*playback.Manager); ok && mgr != nil {
 			mgr.Subscribe(func(playback.Event) {
 				a.notifySessionsChanged()
@@ -136,11 +124,11 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		}
 		a.closers = append(a.closers, func() { _ = a.spikeLibrary.Close() })
 	}
-	if a.transcoder != nil && !cfg.Spike.Enabled {
-		if download, e := a.transcoder.NewDownloadRemuxer(cfg.Downloads); e == nil {
+	if a.transcoder != nil && a.spikeLibrary == nil {
+		download, err := a.transcoder.NewDownloadRemuxer(cfg.Downloads)
+		a.optionalStartup(ctx, "offline-downloads", "Offline downloads", err)
+		if err == nil {
 			a.downloadRemuxer = download
-		} else {
-			a.log.Warn("offline downloads unavailable", "err", e)
 		}
 	}
 	step()

@@ -2280,20 +2280,26 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	holdRuntimeFallback := false
 	var runtimeReason string
 	if !pinned && !mi.Estimated && !mi.DurationEstimated && mi.Duration > 0 && effTitle != nil && !knownDisc && !(s.ident.discNavigation && s.isKind()) {
-		mismatch := releaseRuntimeMismatch(effTitle, res.Release, src.Name(), mi.Duration) ||
+		implicitPair := implicitDoubleEpisode(s.title, res.Release, src.Name(), mi.Duration)
+		slotMismatch := implicitPair && m.broadcastSlotMismatch(ctx, s.title, res, src.Name())
+		mismatch := releaseRuntimeMismatch(effTitle, res.Release, src.Name(), mi.Duration, slotMismatch) ||
 			(!res.Release.GrantedLocalFile() && m.namesakeRequest(ctx, effTitle) && effTitle.Type != core.TypeEpisode &&
 				namesakeDurationMismatch(effTitle.Runtime, mi.Duration))
+		runtimeAllowed := mismatch && m.runtimeReleaseAllowed(ctx, s.title.Key, res.Release.ID)
+		if runtimeAllowed {
+			mismatch, slotMismatch = false, false
+		}
 		tentative, _ := ctx.Value(tentativeStartupProbeKey{}).(bool)
 		singleEpisode := effTitle.Type == core.TypeEpisode && effTitle.KindLevel == "" &&
 			!res.Release.GrantedLocalFile() && !namesakeTitleConflict(effTitle, res.Release) &&
 			len(fileEpisodes(src.Name(), res.Release.Name)) <= 1 && !res.Release.Info.FullSeason
-		if singleEpisode {
+		if singleEpisode && !slotMismatch && !runtimeAllowed {
 			// The show's observed episode lengths can corroborate a longer
 			// cut, but cannot excuse a sample or other severe shortfall.
 			if !durationsAgree(effTitle.Runtime, mi.Duration) && mi.Duration >= effTitle.Runtime/2 &&
 				mi.Duration >= 5*time.Minute && m.siblingEpisodeRuntime(effTitle, mi.Duration) {
 				mismatch = false
-				if !tentative && effTitle.Runtime != mi.Duration.Round(time.Second) {
+				if !tentative && !implicitPair && effTitle.Runtime != mi.Duration.Round(time.Second) {
 					m.recordConsensusRuntime(ctx, s.title, mi.Duration)
 				}
 			}
@@ -2303,7 +2309,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 		runtimeRelease := res.Release
 		if mismatch {
-			runtimeReason = runtimeMismatchReason(mi.Duration, expectedReleaseRuntime(effTitle, res.Release, src.Name()))
+			expected := expectedReleaseRuntime(effTitle, res.Release, src.Name())
+			if slotMismatch {
+				expected = s.title.Runtime
+			}
+			runtimeReason = runtimeMismatchReason(mi.Duration, expected)
 			runtimeRelease.RuntimeRejection = runtimeReason
 		}
 		if mismatch && fileRetry < maxRuntimeFileRetries && res.Release.Protocol == core.ProtocolUsenet {
@@ -2333,8 +2343,17 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.dropGeneration(g)
 			return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
 		}
+		if slotMismatch {
+			// Matching lengths across these releases cannot corroborate the
+			// episode identity when they use the same broadcast numbering.
+			m.dropGeneration(g)
+			if err := m.rejectRuntimeRelease(ctx, s, runtimeRelease); err != nil {
+				return nil, fmt.Errorf("remember runtime rejection: %w", err)
+			}
+			return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
+		}
 		if !mismatch {
-			if rt != nil && !tentative {
+			if rt != nil && !tentative && !runtimeAllowed {
 				rt.observeMatch(res.Release, mi.Duration)
 			}
 		} else if rt != nil {

@@ -96,6 +96,11 @@ func (s *playSession) applyOutput(copy *playSession) {
 			s.plan[key] = value
 		}
 	}
+	if ladder, ok := copy.plan["ladder"]; ok {
+		s.plan["ladder"] = ladder
+	} else {
+		delete(s.plan, "ladder")
+	}
 	if loudness, ok := copy.plan["loudness"]; ok {
 		s.plan["loudness"] = loudness
 	} else {

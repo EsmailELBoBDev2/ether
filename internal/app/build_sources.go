@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,29 @@ import (
 	"github.com/braedonsaunders/ether/internal/usenet"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
+
+// Source clients already skip structurally invalid rows and providers denied
+// by operator policy. Report the reasons without removing the saved rows,
+// including rows set by the hosting environment.
+func (a *App) reportSourceStartupIssues(ctx context.Context, cfg config.Config) {
+	for _, section := range []struct{ key, name string }{
+		{"indexers", "Indexers"}, {"usenet", "Usenet providers"},
+		{"debrid", "Debrid accounts"}, {"subtitles", "Subtitle providers"},
+	} {
+		var issues []error
+		for _, problem := range admin.ValidateConfigSections(cfg, []string{section.key}) {
+			issues = append(issues, fmt.Errorf("%s %s", problem.Field, problem.Message))
+		}
+		if section.key == "debrid" {
+			for i, provider := range cfg.Debrid.Providers {
+				if !cfg.OperatorPolicy().AllowsDebridKind(provider.Kind) {
+					issues = append(issues, &config.DebridKindPolicyError{Index: i, Kind: provider.Kind})
+				}
+			}
+		}
+		a.optionalStartup(ctx, "source-settings-"+section.key, section.name, errors.Join(issues...))
+	}
+}
 
 func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	cfg = admin.RuntimeSourceConfig(cfg)

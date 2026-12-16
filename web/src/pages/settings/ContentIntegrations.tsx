@@ -190,13 +190,18 @@ function statusVariant(source: ContentService) {
 type SetupOptions = Record<string, { value: string; label: string }[]>;
 
 function hasSetupOptions(source: ContentService) {
-  return Boolean(source.service.testRoute && source.service.fields?.some((field) => field.optionsFrom));
+  return Boolean(
+    source.service.testRoute && source.service.fields?.some((field) => field.optionsFrom),
+  );
 }
 
 async function testSetup(source: ContentService) {
-  const result = await apiFetch<{ ok: boolean; options?: SetupOptions }>(`${endpoint(source)}/test`, {
-    method: "POST",
-  });
+  const result = await apiFetch<{ ok: boolean; options?: SetupOptions }>(
+    `${endpoint(source)}/test`,
+    {
+      method: "POST",
+    },
+  );
   if (result.ok) toast.success(t("Connection works"));
   else toast.error(t("Connection test failed"));
   return result.options ?? {};
@@ -399,10 +404,15 @@ export function ContentIntegrationCards({
 
 function maskSavedSecrets(source: ContentService, values: Record<string, unknown>) {
   const secretKeys = new Set(
-    (source.service.fields ?? []).filter((field) => field.kind === "secret").map((field) => field.key),
+    (source.service.fields ?? [])
+      .filter((field) => field.kind === "secret")
+      .map((field) => field.key),
   );
   return Object.fromEntries(
-    Object.entries(values).map(([key, value]) => [key, secretKeys.has(key) && value ? "Saved" : value]),
+    Object.entries(values).map(([key, value]) => [
+      key,
+      secretKeys.has(key) && value ? "Saved" : value,
+    ]),
   );
 }
 

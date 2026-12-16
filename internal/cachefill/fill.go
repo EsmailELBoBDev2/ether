@@ -857,7 +857,8 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	}
 	_, items = m.localSnapshot()
 	for _, it := range items {
-		if plan.UnavailableShows[it.ShowKey] || plan.UnavailableShows[rootKey(it.Key)] {
+		kept := keptWarm(cfg, it.Key) || keptWarm(cfg, it.ShowKey)
+		if scheduled && kept || plan.UnavailableShows[it.ShowKey] || plan.UnavailableShows[rootKey(it.Key)] {
 			ranks[it.Key] = -1
 		}
 	}

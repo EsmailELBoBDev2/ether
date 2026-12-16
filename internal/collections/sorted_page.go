@@ -36,6 +36,24 @@ func (s *Service) SortedCollectionPage(ctx context.Context, user *core.User, key
 	}
 	card := s.collectionWithArt(ctx, row, section, nil, nil)
 	card.Key, card.UpdatedAt = key, row.stamp()
+	if row.spec.WatchOrder {
+		// A watch order may contain episodes as well as movies. Keep its
+		// authored keys instead of using the movie/show card predicates.
+		keys, err := s.serve(ctx, row, user, false)
+		if err != nil {
+			return card, core.Page{}, true, err
+		}
+		keys = s.sectionKeysFor(ctx, keys, section)
+		keys = keys[:min(len(keys), collectionReadLimit(row.spec))]
+		window := make([]core.CollectionCardMember, len(keys))
+		for index, key := range keys {
+			window[index] = core.CollectionCardMember{Key: key, Position: int64(index)}
+		}
+		card.MembershipRevision = buildHash(row.spec, keys, nil)
+		page, err := source.SortedCollectionCardWindow(ctx, query, row.id, row.spec.ReleaseMode, window)
+		return card, page, true, err
+	}
+
 	if rotatingCollection(row.spec) || row.spec.Sort == "personal" {
 		window, revision, err := s.orderedCardWindow(ctx, user, row, section)
 		if err != nil {

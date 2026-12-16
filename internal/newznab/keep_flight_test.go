@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -241,5 +242,77 @@ func TestKeepSerialSearch(t *testing.T) {
 			close(gate)
 			synctest.Wait()
 		})
+	}
+}
+
+// No refused search can consume a departure, even when the atomic
+// budget check discovers a refusal after a successful preflight.
+func TestKeepPacedRefusal(t *testing.T) {
+	for _, site := range []string{"newznab", "torznab", "prowlarr", "zilean", "stremio", "cardigann", "addon"} {
+		for _, phase := range []string{"ceiling", "reservation"} {
+			t.Run(site+"/"+phase, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					cfg := budgetIndexer()
+					if phase == "ceiling" {
+						cfg.DailyLimit = 2
+					}
+					switch site {
+					case "torznab":
+						cfg.Protocol = "torrent"
+					case "stremio", "cardigann", "addon", "zilean":
+						cfg.Kind = site
+					}
+					opts := Options{}
+					if site == "prowlarr" {
+						opts.ProwlarrURL = cfg.URL
+					}
+					c := New(cfg, nil, opts)
+					key := c.paceKey(cfg.URL)
+					p := c.hosts.pacer(key)
+					p.noteHeader(time.Minute, paceQuietPeriod)
+					ctx := core.WithKeptBackground(t.Context())
+					ctx = core.WithBackgroundBudget(ctx, func(context.Context, string, string, int64) error { return core.ErrBudgetExhausted })
+					var err error
+					if cfg.UsesBackend() {
+						_, err = c.stampBackend(ctx, "search", false, func(ctx context.Context, reserve func(context.Context, string) error) ([]core.Release, error) {
+							return nil, reserve(ctx, "hit")
+						})
+					} else {
+						_, err = pacedSearchRequest(ctx, c, 1)
+					}
+					if !errors.Is(err, core.ErrBudgetExhausted) {
+						t.Fatal(err)
+					}
+					before := time.Now()
+					if err = c.waitForPacer(core.WithExplicitPlay(t.Context()), key); err != nil || !time.Now().Equal(before) {
+						t.Fatal("refused hit delayed Play", time.Since(before), err)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestKeepProvisionalDeparture(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		db := store.OpenTest(t)
+		cfg := budgetIndexer()
+		cfg.DailyLimit = 10
+		c := New(cfg, db, Options{})
+		ctx, cancel := context.WithCancel(core.WithKeptBackground(t.Context()))
+		var hit PendingHit
+		if err := c.reserve(hit.Context(ctx), "hit"); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		cancel()
+		hit.Sent = sent
+		if err := hit.Settle(); err != nil {
+			t.Fatal(err)
+		}
+		usage, err := c.Remaining(t.Context())
+		if err != nil || (usage.HitsUsed > 0) != sent {
+			t.Fatalf("sent=%v usage=%v err=%v", sent, usage, err)
+		}
 	}
 }

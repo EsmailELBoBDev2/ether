@@ -358,8 +358,44 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 	return nil
 }
 
+// PendingHit lets a backend with its own site delay release a provisional
+// charge if playback overtakes it and it never hands off the request.
+type PendingHit struct {
+	Sent   bool
+	finish func(bool) error
+}
+type pendingHitKey struct{}
+
+func (h *PendingHit) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pendingHitKey{}, h)
+}
+func (h *PendingHit) Settle() error {
+	if h.finish == nil {
+		return nil
+	}
+	return h.finish(h.Sent)
+}
+
 // reserve spends a request for a backend that owns its transport.
 func (c *Client) reserve(ctx context.Context, kind string) error {
+	if keepFlight(ctx) && kind == "hit" {
+		if h, _ := ctx.Value(pendingHitKey{}).(*PendingHit); h != nil {
+			finish, err := c.reserveRequest(ctx, kind, defaultBudgetLeaseTimeout)
+			h.finish = finish
+			return err
+		}
+		if cfg := c.Config(); cfg.IsStremio() {
+			finish, err := c.reserveRequest(ctx, kind, defaultBudgetLeaseTimeout)
+			if err != nil {
+				return err
+			}
+			if err = c.waitForPacer(ctx, c.paceKey(cfg.URL)); err != nil {
+				_ = finish(false)
+				return err
+			}
+			return finish(true)
+		}
+	}
 	finish, err := reserveBudget(c, ctx, kind, 0)
 	if err != nil {
 		return err
@@ -738,6 +774,12 @@ const emptySearchCacheTTL = 3 * time.Minute
 // cachePut stores results with the private hashes ctx's record holds
 // (core.PrivateHashes), which a de-duplication may have dropped from them.
 func (c *Client) cachePut(ctx context.Context, key string, results []core.Release) {
+	// A plugin can return a different answer for playback. Even an
+	// empty Keep result must not suppress a later foreground request.
+	if core.KeepWork(ctx) && (len(results) == 0 || ctx.Err() != nil || core.SearchCoverageFrom(ctx).Incomplete() ||
+		c.Config().UsesBackend() && c.backendDependsOnPurpose(ctx)) {
+		return
+	}
 	results = c.bindReleases(results)
 	private := core.PrivateHashesFrom(ctx).Hashes()
 	// The owner's "Remember searches for" is a hard cap: age may only shorten it.

@@ -147,7 +147,7 @@ function uint32(value: string): number {
 }
 
 export function adGroups(
-  s: Settings,
+  s: Pick<Settings, "groupBase" | "groupFilter">,
   d: Directory,
   user: Entry,
   attrs: string[],
@@ -228,7 +228,8 @@ export function openLDAPGroups(
         const rawDN = decode(entry);
         const dn = parseDN(rawDN);
         const key = dnKey(dn, true);
-        if (seen.has(key) || checked.has(key) || !withinBase(dn, base)) continue;
+        if (seen.has(key) || checked.has(key) || !withinBase(dn, base))
+          continue;
         checked.add(key);
         const found = search(rawDN, 0, 1, s.groupFilter, attrs)[0];
         if (found) add(found);

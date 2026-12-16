@@ -2273,17 +2273,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 	}
 	if info == nil && !s.isKind() && fileRetry == 0 {
-		if relInfo, ok := m.cachedReleaseProbeForPayload(ctx, res.Release, res.NZB); ok {
-			if clean, valid := validCachedPlaybackProbe(relInfo, src.Size(), s.caps.Protocol); valid {
-				facts = &probeCache{
-					releaseID:    res.Release.ID,
-					info:         clean,
-					needsAugment: true,
-				}
-				copy := facts.info
-				info = &copy
-				prober = "release-cache"
-			}
+		if clean, ok := m.cachedReleaseProbeForPayload(ctx, res.Release, res.NZB, src.Size(), s.caps.Protocol); ok {
+			facts = &probeCache{releaseID: res.Release.ID, info: clean, needsAugment: true}
+			copy := facts.info
+			info = &copy
+			prober = "release-cache"
 		}
 	}
 	if rel := res.Release; rel.GrantedLocalFile() && m.deps.ProbeDeferredLocal != nil &&
@@ -2789,7 +2783,24 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		g.startupProbeProgress.Store(progress)
 		defer g.startupProbeProgress.Store(nil)
 	}
+	if !background && g.res != nil && g.sess.caps.Protocol == "plex" && !g.res.Release.GrantedLocalFile() {
+		switch containerFromName(src.Name()) {
+		case "mkv", "webm":
+			ctx = transcode.WithRemoteMatroskaProbe(ctx, g.res.Release.Info.DolbyVision)
+		}
+	}
+	reads := &probeRangeReads{}
+	countReads := g.probeRangeReads.CompareAndSwap(nil, reads)
+	if countReads {
+		defer g.probeRangeReads.CompareAndSwap(reads, nil)
+	}
+	started := time.Now()
 	info, err := m.deps.Transcoder.Probe(ctx, input)
+	if countReads {
+		m.log.DebugContext(ctx, "ffprobe source reads", "session", g.sess.id, "release", g.releaseID(),
+			"ranges", reads.ranges.Load(), "source_reads", reads.reads.Load(), "source_bytes", reads.bytes.Load(),
+			"ffprobe_ms", time.Since(started).Milliseconds())
+	}
 	info = applyAuthoredDuration(info)
 	if err == nil && m.deps.ReadMatroskaTracks != nil && transcode.NeedsMatroskaSubtitleTracks(info) {
 		if tracks == nil && trackCtx != nil {

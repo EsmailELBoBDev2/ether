@@ -67,7 +67,7 @@ func TestConfirmPlaybackSeesDurableRestrictionBeforeCacheReload(t *testing.T) {
 	if _, err := users.Authenticate(ctx, "friend-token"); err != nil {
 		t.Fatal("cache should still accept the token before reload")
 	}
-	if _, err := policy.ConfirmPlayback(ctx, friend, false, time.Now()); err != core.ErrUnauthorized {
+	if _, err := policy.ConfirmPlayback(ctx, friend, false, time.Now()); err != core.PlaybackViewerInactive {
 		t.Fatalf("deactivated viewer: %v", err)
 	}
 }

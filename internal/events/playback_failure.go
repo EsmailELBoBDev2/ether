@@ -55,6 +55,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var audio *core.RequiredAudioLanguageError
 	var indexers *core.IndexersPausedError
 	var sourceAuth *core.SourceAuthError
+	var refusal core.PlaybackRefusal
 	var throttled *core.DebridThrottleError
 	var profile *core.NoProfileReleaseError
 	var copies interface{ OtherCopiesTried() bool }
@@ -121,6 +122,39 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 			p.ReasonCode, p.Reason = bedtime.Code(), "this viewer reached their episodes-in-a-row limit"
 		default:
 			p.ReasonCode, p.Reason = "bedtime", "playback is blocked by this viewer's bedtime settings"
+		}
+	case errors.As(err, &refusal):
+		p.ReasonCode = string(refusal)
+		viewer := logredact.Source(cmp.Or(p.Viewer.DisplayName, p.Viewer.Username, "This viewer"))
+		switch refusal {
+		case core.PlaybackViewerMissing:
+			p.Reason = "Ether could not find the viewer for this request"
+		case core.PlaybackViewerInactive:
+			p.Reason = viewer + " is inactive"
+		case core.PlaybackRemoteDisabled:
+			p.Reason = "Remote streaming is off for " + viewer
+		case core.PlaybackPolicyUnavailable:
+			p.Reason = "Ether could not read the playback rules for " + viewer
+		case core.PlaybackPolicyDenied:
+			p.Reason = "The playback rules for " + viewer + " refused this request"
+		case core.PlaybackClientMissing:
+			p.Reason = "The device sent no client ID"
+		case core.PlaybackSessionViewerClash:
+			p.Reason = "Another viewer's session is using this ID"
+		case core.PlaybackSessionClientClash:
+			p.Reason = "Another device's session is using this ID"
+		case core.PlaybackSessionProtocolClash:
+			p.Reason = "Another app's session is using this ID"
+		case core.PlaybackSessionIDInvalid:
+			p.Reason = "The app sent an invalid session ID"
+		case core.PlaybackRequestInvalid:
+			p.Reason = "The app sent an invalid playback request"
+		case core.PlaybackPlanExpired:
+			p.Reason = "The app waited too long to start playback"
+		case core.PlaybackBitrateChanged:
+			p.Reason = "The stream would exceed the current quality limit"
+		default:
+			p.Reason = "This viewer isn't allowed to play here"
 		}
 	case errors.Is(err, core.ErrUnauthorized):
 		p.ReasonCode, p.Reason = "access_denied", "this viewer isn't allowed to play here"
@@ -261,7 +295,12 @@ func (p PlaybackSessionFailedPayload) AttemptOutcome() core.AttemptOutcome {
 		state = core.AttemptCanceled
 	case "source_cooldown", "indexer_budget_exhausted", "source_budget_exhausted", "search_paused", "download_service_busy", "preparing", "download_queued", "more_candidates":
 		state = core.AttemptDeferred
-	case "content_rating", "content_policy", "bedtime", "access_denied", "release_identity_rejected", "wrong_content", "release_rejected":
+	case "content_rating", "content_policy", "bedtime", "access_denied",
+		string(core.PlaybackViewerMissing), string(core.PlaybackViewerInactive), string(core.PlaybackRemoteDisabled),
+		string(core.PlaybackPolicyUnavailable), string(core.PlaybackPolicyDenied), string(core.PlaybackClientMissing),
+		string(core.PlaybackSessionViewerClash), string(core.PlaybackSessionClientClash), string(core.PlaybackSessionProtocolClash),
+		string(core.PlaybackSessionIDInvalid), string(core.PlaybackRequestInvalid), string(core.PlaybackPlanExpired), string(core.PlaybackBitrateChanged),
+		"release_identity_rejected", "wrong_content", "release_rejected":
 		state = core.AttemptRejected
 	case "no_release", "no_matching_version":
 		state = core.AttemptEmpty

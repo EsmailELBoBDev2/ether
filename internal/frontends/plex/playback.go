@@ -1386,9 +1386,10 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		failureReason = s.playbackContentRefusal(ctx, pr, t)
 		return nil, nil, frontend.Decision{}, frontend.ErrNotFound
 	}
-	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, p.caps.Remote, s.now()) {
-		s.notePlaybackRefusal(ctx, pr, t, p.caps, started)
-		return nil, nil, frontend.Decision{}, frontend.ErrUnauthorized
+	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok {
+		if err := frontend.PlaybackAccessError(policy, pr.User, p.caps.Remote, s.now()); err != nil {
+			return nil, nil, frontend.Decision{}, err
+		}
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
 	if s.cfg().Transcode.VideoTranscodingOff() {
@@ -1404,8 +1405,8 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	}
 	explicitBitrateCap := !p.caps.DefaultRemoteBitrate && p.opts.MaxBitrateKbps > 0
 	s.observeClientAdmission(pr, p.caps)
-	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
-		return t, nil, frontend.Decision{}, frontend.ErrUnauthorized
+	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
+		return t, nil, frontend.Decision{}, err
 	}
 	// The version list this client was issued stays pinned while the
 	// session is admitted, so a page render racing a background refill
@@ -2738,7 +2739,8 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
+	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
+		s.reportPlaybackFailure(ctx, pr, &p, nil, err)
 		writePlaybackStatus(w, http.StatusForbidden)
 		return
 	}
@@ -4152,11 +4154,12 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, pr.ClientCaps(0).Remote, s.now()) {
-		reportFailure(frontend.ErrUnauthorized, title)
-		s.notePartRefusal(r, pr, title, key, started)
-		writeHTTPError(w, http.StatusForbidden)
-		return
+	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok {
+		if err := frontend.PlaybackAccessError(policy, pr.User, pr.ClientCaps(0).Remote, s.now()); err != nil {
+			reportFailure(err, title)
+			writeHTTPError(w, http.StatusForbidden)
+			return
+		}
 	}
 	var (
 		dlPolicy        frontend.DownloadLimitPolicy

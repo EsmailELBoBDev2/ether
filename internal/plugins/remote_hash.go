@@ -188,7 +188,7 @@ func (h *host) hashPermission(ctx context.Context, req HashRequest) error {
 		}
 		if _, err := validateKeepHeadersOnRedirect(r.Manifest, g, req.KeepHeadersOnRedirect); err != nil {
 			if errors.Is(err, ErrPermissionDenied) {
-				h.noteDenied("network")
+				h.noteDenied(ctx, "network")
 			}
 			return err
 		}

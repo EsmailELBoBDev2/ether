@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -105,5 +106,76 @@ func TestKeepTunnelAdmission(t *testing.T) {
 	resp, err := e.m.Call(core.WithExplicitPlay(t.Context()), rec.ID, req)
 	if err != nil || resp.Status != 200 || !opened {
 		t.Fatal("Play", resp.Status, err)
+	}
+}
+
+func TestKeepFetchReserve(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newFetchHostLimiter(0)
+		keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+		const target = "https://upstream.invalid/search"
+		var held []func()
+		for range DefaultMaxFetchPerHost - 1 {
+			release, err := l.Acquire(keep, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held = append(held, release)
+		}
+		defer func() {
+			for _, release := range held {
+				release()
+			}
+		}()
+		waiting, cancel := context.WithCancel(keep)
+		defer cancel()
+		got := make(chan func(), 1)
+		go func() {
+			release, err := l.Acquire(waiting, target)
+			if err != nil {
+				t.Error(err)
+			}
+			got <- release
+		}()
+		synctest.Wait()
+		if len(got) != 0 {
+			t.Fatal("Keep took the viewer slot")
+		}
+		viewer, err := l.Acquire(play, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewer()
+		synctest.Wait()
+		if len(got) != 0 {
+			t.Fatal("Keep took the last free slot")
+		}
+		held[0]()
+		release := <-got
+		if release == nil {
+			t.Fatal("Keep did not recover")
+		}
+		release()
+	})
+}
+
+func TestKeepDeniedHealth(t *testing.T) {
+	e := newTestEnv(t)
+	r := e.installHello(t, "1.0.0")
+	if err := e.m.store.putHealth(t.Context(), r.ID, Health{Status: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	h := e.m.HostFor(r.ID)
+	for _, tc := range []struct {
+		ctx  context.Context
+		want string
+	}{{core.WithKeptBackground(t.Context()), "ok"}, {core.WithExplicitPlay(t.Context()), "attention"}} {
+		if _, err := h.SecretGet(tc.ctx, "undeclared"); !errors.Is(err, ErrPermissionDenied) {
+			t.Fatal(err)
+		}
+		health, err := e.m.store.health(t.Context(), r.ID)
+		if err != nil || health.Status != tc.want {
+			t.Fatal(health.Status, err)
+		}
 	}
 }

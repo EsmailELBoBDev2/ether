@@ -35,16 +35,25 @@ func TestKeepSearchAllowance(t *testing.T) {
 				t.Fatal(err)
 			}
 			keep := core.WithKeptBackground(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeKeep))
-			for _, ctx := range []context.Context{keep, core.WithExplicitPlay(t.Context())} {
-				for range 3 {
-					if err := s.spendSearch(ctx, r); err != nil {
-						t.Fatalf("keep=%t lost allowance: %v", core.KeepWork(ctx), err)
-					}
-					clock.add(time.Minute)
+			play := core.WithExplicitPlay(t.Context())
+			for _, tc := range []struct {
+				ctx     context.Context
+				allowed bool
+			}{{keep, true}, {keep, false}, {play, true}, {play, true}, {play, false}} {
+				err := s.spendSearch(tc.ctx, r)
+				if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, core.ErrBudgetExhausted) {
+					t.Fatalf("keep=%t allowed=%t err=%v", core.KeepWork(tc.ctx), tc.allowed, err)
 				}
-				if err := s.spendSearch(ctx, r); !errors.Is(err, core.ErrBudgetExhausted) {
-					t.Fatalf("keep=%t exceeded allowance: %v", core.KeepWork(ctx), err)
+				clock.add(time.Minute)
+			}
+			clock.add(24 * time.Hour)
+			for range 3 {
+				if err := s.spendSearch(play, r); err != nil {
+					t.Fatal(err)
 				}
+			}
+			if err := s.spendSearch(keep, r); !errors.Is(err, core.ErrBudgetExhausted) {
+				t.Fatal("combined limit", err)
 			}
 		})
 	}

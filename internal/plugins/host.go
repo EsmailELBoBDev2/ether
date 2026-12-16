@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -40,7 +41,7 @@ func (h *host) requireToolNetwork(ctx context.Context) error {
 
 func (h *host) rejectReadOnlyTool(ctx context.Context, action string) error {
 	if readOnly, _ := ctx.Value(readOnlyToolContextKey{}).(bool); readOnly {
-		h.noteDenied("read-only tool")
+		h.noteDenied(ctx, "read-only tool")
 		return fmt.Errorf("%w: read-only tool cannot %s", ErrPermissionDenied, action)
 	}
 	return nil
@@ -53,15 +54,18 @@ func (h *host) record(ctx context.Context) (Record, Grants, error) {
 	return h.m.store.hostAccess(ctx, h.plugin)
 }
 
-func (h *host) deny(r Record, g Grants, key, level string, allowed func(string) bool) error {
+func (h *host) deny(ctx context.Context, r Record, g Grants, key, level string, allowed func(string) bool) error {
 	if g.revoked(key) || !allowed(level) {
-		h.noteDenied(key)
+		h.noteDenied(ctx, key)
 		return fmt.Errorf("%w: %s", ErrPermissionDenied, key)
 	}
 	return nil
 }
 
-func (h *host) noteDenied(key string) {
+func (h *host) noteDenied(ctx context.Context, key string) {
+	if core.KeepWork(ctx) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	h.m.healthMu.Lock()
@@ -177,7 +181,7 @@ func (h *host) checkSecretAccess(ctx context.Context, name string) (Record, erro
 			break
 		}
 	}
-	if err := h.deny(r, g, "secrets", "", func(string) bool { return declared }); err != nil {
+	if err := h.deny(ctx, r, g, "secrets", "", func(string) bool { return declared }); err != nil {
 		return Record{}, err
 	}
 	return r, nil
@@ -298,7 +302,7 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 		return false
 	}
 	if g.revoked("network") {
-		h.noteDenied("network")
+		h.noteDenied(ctx, "network")
 		return false
 	}
 	network := r.Manifest.Ether.Permissions.Network
@@ -316,7 +320,7 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 		m.noteBlockedLocalHost(ctx, pluginID, hostName)
 		return false
 	}
-	h.noteDenied("network")
+	h.noteDenied(ctx, "network")
 	return false
 }
 
@@ -392,7 +396,7 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 	}
 	blocked := &liveStreamNetworkError{Host: u.Hostname()}
 	if g.revoked("network") {
-		h.noteDenied("network")
+		h.noteDenied(ctx, "network")
 		return ctx, false, blocked
 	}
 	ctx = safefetch.WithoutMediaURLPolicy(ctx)
@@ -421,7 +425,7 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 	case IsLocalNetworkHost(u.Hostname()):
 		m.noteBlockedLocalHost(ctx, pluginID, urlHostPortDisplay(u))
 	default:
-		h.noteDenied("network")
+		h.noteDenied(ctx, "network")
 	}
 	return ctx, false, blocked
 }
@@ -565,7 +569,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		return nil, err
 	}
 	if g.revoked("network") {
-		h.noteDenied("network")
+		h.noteDenied(ctx, "network")
 		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
 	}
 	if !networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) &&
@@ -581,13 +585,13 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 			h.m.noteBlockedLocalHost(ctx, h.plugin, blocked)
 			return nil, &BlockedLocalHostError{Host: blocked}
 		}
-		h.noteDenied("network")
+		h.noteDenied(ctx, "network")
 		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
 	}
 	redirectPatterns, err := validateKeepHeadersOnRedirect(r.Manifest, g, req.KeepHeadersOnRedirect)
 	if err != nil {
 		if errors.Is(err, ErrPermissionDenied) {
-			h.noteDenied("network")
+			h.noteDenied(ctx, "network")
 		}
 		return nil, err
 	}
@@ -679,7 +683,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 			return err
 		}
 		if grants.revoked("network") {
-			h.noteDenied("network")
+			h.noteDenied(ctx, "network")
 			return fmt.Errorf("%w: network", ErrPermissionDenied)
 		}
 		if !networkAllowedURL(current.Manifest.Ether.Permissions.Network, next.URL) &&
@@ -695,7 +699,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 				h.m.noteBlockedLocalHost(next.Context(), h.plugin, blocked)
 				return &BlockedLocalHostError{Host: blocked}
 			}
-			h.noteDenied("network")
+			h.noteDenied(ctx, "network")
 			return fmt.Errorf("%w: network", ErrPermissionDenied)
 		}
 		*next = *next.WithContext(safefetch.WithTrustedHosts(next.Context(), trustedFetchHosts(current.Manifest, grants)))
@@ -748,7 +752,7 @@ func (h *host) catalogCheck(ctx context.Context) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	return r, h.deny(r, g, "catalog", normLevel(r.Manifest.Ether.Permissions.Catalog), func(l string) bool { return l == "read" })
+	return r, h.deny(ctx, r, g, "catalog", normLevel(r.Manifest.Ether.Permissions.Catalog), func(l string) bool { return l == "read" })
 }
 
 func (h *host) CatalogSearch(ctx context.Context, query string, limit, offset int) (json.RawMessage, error) {
@@ -803,7 +807,7 @@ func (h *host) ViewerHistory(ctx context.Context, viewerID int64, limit, offset 
 	if level == "own_items" {
 		return h.ownItemHistory(ctx, r, g, viewerID, limit, offset)
 	}
-	if err := h.deny(r, g, "viewers.watch_history", level,
+	if err := h.deny(ctx, r, g, "viewers.watch_history", level,
 		func(l string) bool { return viewerOK(g, l, viewerID) }); err != nil {
 		return nil, err
 	}
@@ -845,7 +849,7 @@ func (h *host) SetWatchState(ctx context.Context, viewerID int64, titleID string
 	if err != nil {
 		return err
 	}
-	if err := h.deny(r, g, "viewers.write_watch_state", normLevel(r.Manifest.Ether.Permissions.Viewers.WriteWatchState),
+	if err := h.deny(ctx, r, g, "viewers.write_watch_state", normLevel(r.Manifest.Ether.Permissions.Viewers.WriteWatchState),
 		func(l string) bool { return viewerOK(g, l, viewerID) }); err != nil {
 		return err
 	}
@@ -870,7 +874,7 @@ func (h *host) CollectionsUpsert(ctx context.Context, doc json.RawMessage) error
 	if err != nil {
 		return err
 	}
-	if err := h.deny(r, g, "collections", normLevel(r.Manifest.Ether.Permissions.Collections),
+	if err := h.deny(ctx, r, g, "collections", normLevel(r.Manifest.Ether.Permissions.Collections),
 		func(l string) bool { return l == "write" }); err != nil {
 		return err
 	}
@@ -994,7 +998,7 @@ func (h *host) folderCheck(ctx context.Context, root, path string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if err := h.deny(r, g, "folders", normLevel(r.Manifest.Ether.Permissions.Folders),
+	if err := h.deny(ctx, r, g, "folders", normLevel(r.Manifest.Ether.Permissions.Folders),
 		func(l string) bool { return l == "read" }); err != nil {
 		return "", err
 	}
@@ -1005,7 +1009,7 @@ func (h *host) folderCheck(ctx context.Context, root, path string) (string, erro
 		}
 	}
 	if !granted {
-		h.noteDenied("folders")
+		h.noteDenied(ctx, "folders")
 		return "", fmt.Errorf("%w: folder was not picked for this plugin", ErrPermissionDenied)
 	}
 	cleanRoot := filepath.Clean(root)

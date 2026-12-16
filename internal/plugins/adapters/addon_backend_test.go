@@ -743,3 +743,18 @@ func TestKeepSkipsTunnelBeforeReservation(t *testing.T) {
 		t.Fatal("Play", err)
 	}
 }
+
+func TestKeepSingleSearchPolicy(t *testing.T) {
+	e := newStreamTestEnv(t)
+	rec := e.installSourcePlugin("community.example.single", "Single", "indexer", "", map[string]any{"searchPerHour": 1}, nil)
+	b := e.addonBackend(rec, "single")
+	reserved := false
+	ctx, coverage := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+	rows, err := b.Search(ctx, movieRequest(), func(context.Context, string) error { reserved = true; return nil })
+	if err != nil || len(rows) != 0 || reserved || coverage.Incomplete() {
+		t.Fatal("policy spent or incomplete", reserved, err)
+	}
+	if _, err = b.Search(core.WithExplicitPlay(t.Context()), movieRequest(), abNoReserve); err != nil {
+		t.Fatal(err)
+	}
+}

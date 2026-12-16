@@ -145,10 +145,15 @@ func streamManifest(man plugins.Manifest) stremio.Manifest {
 	return m
 }
 
+func skipKeepSource(mgr *plugins.Manager, rec plugins.Record) bool {
+	lim := parseLimits(rec.Manifest)
+	return mgr.UsesTunnel(rec) || lim.SearchPerHour == 1 || lim.Searches == 1 || lim.DailySearches == 1
+}
+
 // SkipKeep excludes policy refusals before any search accounting.
 func (b *addonBackend) SkipKeep(ctx context.Context) bool {
 	mgr, rec, err := b.record(ctx)
-	return err == nil && mgr.UsesTunnel(rec)
+	return err == nil && skipKeepSource(mgr, rec)
 }
 
 // Search implements newznab.Backend.
@@ -157,7 +162,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 	if err != nil {
 		return nil, err
 	}
-	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && mgr.UsesTunnel(rec)) {
+	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && skipKeepSource(mgr, rec)) {
 		return nil, nil
 	}
 	if req.Category != "" {

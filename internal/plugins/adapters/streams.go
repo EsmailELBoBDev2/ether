@@ -1041,21 +1041,26 @@ func (s *StreamSources) spendSearch(ctx context.Context, rec plugins.Record) err
 	defer s.mu.Unlock()
 	now := s.now()
 	u := s.usageForLocked(rec.ID)
-	// Enforce the same limits independently for Keep. Usage totals still
-	// include every search, but a background lookup cannot block Play.
-	times := &u.searchTimes
-	if core.KeepWork(ctx) {
-		times = &u.keepSearchTimes
+	// All searches count toward the declared limits. Keep also has its
+	// own half-window ceiling, rounded down.
+	full := func(times []time.Time, share int) bool {
+		hourly := countSince(times, now.Add(-time.Hour))
+		return lim.SearchPerHour > 0 && hourly >= lim.SearchPerHour/share ||
+			lim.Searches > 0 && hourly >= lim.Searches/share ||
+			lim.DailySearches > 0 && len(times) >= lim.DailySearches/share
 	}
-	*times = pruneTimes(*times, now.Add(-24*time.Hour))
-	hourly := countSince(*times, now.Add(-time.Hour))
-	daily := len(*times)
-	if (lim.SearchPerHour > 0 && hourly >= lim.SearchPerHour) ||
-		(lim.Searches > 0 && hourly >= lim.Searches) ||
-		(lim.DailySearches > 0 && daily >= lim.DailySearches) {
+	u.searchTimes = pruneTimes(u.searchTimes, now.Add(-24*time.Hour))
+	if full(u.searchTimes, 1) {
 		return core.ErrBudgetExhausted
 	}
-	*times = append(*times, now)
+	if core.KeepWork(ctx) {
+		u.keepSearchTimes = pruneTimes(u.keepSearchTimes, now.Add(-24*time.Hour))
+		if full(u.keepSearchTimes, 2) {
+			return core.ErrBudgetExhausted
+		}
+		u.keepSearchTimes = append(u.keepSearchTimes, now)
+	}
+	u.searchTimes = append(u.searchTimes, now)
 	u.searches++
 	return nil
 }

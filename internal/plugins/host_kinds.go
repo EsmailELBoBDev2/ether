@@ -326,7 +326,7 @@ func (h *host) kindCheck(ctx context.Context, kindKey string, caps ...Capability
 		}
 	}
 	if !allowed {
-		h.noteDenied(string(caps[0]))
+		h.noteDenied(ctx, string(caps[0]))
 		return Record{}, MediaKindMeta{}, fmt.Errorf("%w: %s", ErrPermissionDenied, caps[0])
 	}
 	decl, ok := man.MediaKindByKey(kindKey)
@@ -866,7 +866,7 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 	man := r.Manifest
 	man.Ether = man.EffectiveEther()
 	if !man.HasCapability(CapKindResolver) {
-		h.noteDenied(string(CapKindResolver))
+		h.noteDenied(ctx, string(CapKindResolver))
 		return core.SourceResolveResult{}, fmt.Errorf("%w: %s", ErrPermissionDenied, CapKindResolver)
 	}
 	if q.TimeoutMS < 0 && (q.Kind == "indexer_search" || q.Kind == "release_files" || q.Kind == "usenet_check") {
@@ -995,7 +995,7 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 		}}}
 	}
 	level := normLevel(r.Manifest.Ether.Permissions.Sources)
-	if err := h.deny(r, g, "sources", level, func(l string) bool {
+	if err := h.deny(ctx, r, g, "sources", level, func(l string) bool {
 		return SourcesPermissionAllowsAcquire(l) || (need == "search" && SourcesPermissionAllowsSearch(l))
 	}); err != nil {
 		return core.SourceResolveResult{}, err
@@ -1003,7 +1003,7 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 	nzbQuery := q.Kind == "usenet_check" || q.Kind == "nzb_request"
 	bgUsenetCheck := nzbQuery && isBackgroundCall(ctx)
 	if bgUsenetCheck {
-		if err := h.deny(r, g, "sources.check", level, SourcesPermissionAllowsBackgroundCheck); err != nil {
+		if err := h.deny(ctx, r, g, "sources.check", level, SourcesPermissionAllowsBackgroundCheck); err != nil {
 			return core.SourceResolveResult{}, err
 		}
 	}
@@ -1451,7 +1451,7 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 	man := rec.Manifest
 	man.Ether = man.EffectiveEther()
 	if man.Ether == nil || !man.HasCapability(CapFrontendAdapter) {
-		h.noteDenied(string(CapFrontendAdapter))
+		h.noteDenied(ctx, string(CapFrontendAdapter))
 		return "", fmt.Errorf("%w: %s", ErrPermissionDenied, CapFrontendAdapter)
 	}
 	viewerID, ok := ViewerFromContext(ctx)
@@ -1512,7 +1512,7 @@ func (h *host) ReportPlayback(ctx context.Context, report FrontendPlaybackReport
 	}
 	viewer, ok := ViewerFromContext(ctx)
 	if !ok || viewer <= 0 || !isFrontendAdapterRoute(callPathFromContext(ctx)) || !rec.Manifest.HasCapability(CapFrontendAdapter) {
-		h.noteDenied(string(CapFrontendAdapter))
+		h.noteDenied(ctx, string(CapFrontendAdapter))
 		return ErrPermissionDenied
 	}
 	const maxMS = (1<<63 - 1) / int64(time.Millisecond)
@@ -1607,7 +1607,7 @@ func (h *host) CacheDelete(ctx context.Context, blobRef string) error {
 	man := rec.Manifest
 	man.Ether = man.EffectiveEther()
 	if man.Ether == nil || len(man.Ether.Contributes.MediaKinds) == 0 || !(man.HasCapability(CapCatalogProvider) || man.HasCapability(CapKindResolver)) {
-		h.noteDenied("cache")
+		h.noteDenied(ctx, "cache")
 		return fmt.Errorf("%w: cache", ErrPermissionDenied)
 	}
 	if err := validateBlobRef(blobRef); err != nil {
@@ -1640,7 +1640,7 @@ func (h *host) cacheWriteCheck(ctx context.Context, libraryKey, name string) (Me
 		}
 	}
 	if !found || !(man.HasCapability(CapCatalogProvider) || man.HasCapability(CapKindResolver)) {
-		h.noteDenied("cache")
+		h.noteDenied(ctx, "cache")
 		return MediaKindMeta{}, fmt.Errorf("%w: cache", ErrPermissionDenied)
 	}
 	if strings.TrimSpace(name) == "" {
@@ -1666,7 +1666,7 @@ func (h *host) archiveExtractCheck(ctx context.Context, explicitLibraryKey strin
 	man := rec.Manifest
 	man.Ether = man.EffectiveEther()
 	if man.Ether == nil || len(man.Ether.Contributes.MediaKinds) == 0 || !(man.HasCapability(CapCatalogProvider) || man.HasCapability(CapKindResolver)) {
-		h.noteDenied("cache")
+		h.noteDenied(ctx, "cache")
 		return "", fmt.Errorf("%w: cache", ErrPermissionDenied)
 	}
 	return core.PluginLibraryKey(h.plugin, man.Ether.Contributes.MediaKinds[0].Key), nil

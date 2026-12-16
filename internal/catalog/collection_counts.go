@@ -2,13 +2,14 @@ package catalog
 
 import (
 	"context"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // CollectionMemberCounts counts shared members under the same filter as
-// Browse with CollectionMembers set, without fetching a sample title.
+// Browse with CollectionMembers set, up to the display count limit.
 func (c *Catalog) CollectionMemberCounts(ctx context.Context, f core.Filter, ids []int64) (map[int64]int, error) {
 	out := make(map[int64]int, len(ids))
 	if len(ids) == 0 {
@@ -19,15 +20,21 @@ func (c *Catalog) CollectionMemberCounts(ctx context.Context, f core.Filter, ids
 		return nil, err
 	}
 	for part := range store.Chunks(ids, 400) {
-		args := make([]any, 0, len(part)+len(baseArgs))
+		args := make([]any, 0, len(part)+len(baseArgs)+1)
 		for _, id := range part {
 			args = append(args, id)
 		}
+		const collectionCountLimit = 1025
 		args = append(args, baseArgs...)
-		rows, err := c.db.QueryContext(ctx, `SELECT cm.spec_id,COUNT(DISTINCT cm.key)
-			FROM collections_members cm JOIN catalog_titles t ON t.key=cm.key
-			WHERE cm.spec_id IN (`+placeholders(len(part))+`) AND cm.shared=1 AND `+where+`
-			GROUP BY cm.spec_id`, args...)
+		args = append(args, collectionCountLimit)
+		requested := strings.Repeat("(CAST(? AS BIGINT)),", len(part))
+		rows, err := c.db.QueryContext(ctx, `WITH requested(spec_id) AS (VALUES `+strings.TrimSuffix(requested, ",")+`)
+			SELECT r.spec_id, (SELECT COUNT(*) FROM (
+				SELECT cm.key FROM collections_members cm
+				CROSS JOIN catalog_titles t ON t.key=cm.key
+				WHERE cm.spec_id=r.spec_id AND cm.shared=1 AND `+where+`
+				GROUP BY cm.key LIMIT ?
+			) matches) FROM requested r`, args...)
 		if err != nil {
 			return nil, err
 		}

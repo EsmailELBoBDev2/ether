@@ -878,6 +878,10 @@ func (s *Service) LookupWithGeneration(ctx context.Context, req core.SearchReque
 	id, episode, ok = idx.lookup(req, db)
 	if !ok && core.KeepWork(ctx) && s.expired(idx) {
 		idx, err = s.refreshKeep(ctx, false)
+		if err == nil {
+			// The map expired after load: check the new one the same way.
+			idx, err = s.checkForKeep(ctx, idx)
+		}
 		if err != nil {
 			return 0, 0, 0, false, err
 		}

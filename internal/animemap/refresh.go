@@ -61,16 +61,7 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 				return nil, err
 			}
 		}
-		if s.expired(idx) {
-			core.NoteKeepEvidenceGap(ctx)
-		} else if !idx.keepChecked.Load() {
-			if !keepUsable(idx) {
-				core.NoteKeepEvidenceGap(ctx)
-				return nil, ErrUnavailable
-			}
-			idx.keepChecked.Store(true)
-		}
-		return idx, nil
+		return s.checkForKeep(ctx, idx)
 	}
 	configs := s.feedConfigs()
 	for {
@@ -131,6 +122,21 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 		}
 		return idx, nil
 	}
+}
+
+// checkForKeep marks a current, usable snapshot as checked by Keep. An
+// expired one stays a hint and records a gap.
+func (s *Service) checkForKeep(ctx context.Context, idx *index) (*index, error) {
+	if s.expired(idx) {
+		core.NoteKeepEvidenceGap(ctx)
+	} else if !idx.keepChecked.Load() {
+		if !keepUsable(idx) {
+			core.NoteKeepEvidenceGap(ctx)
+			return nil, ErrUnavailable
+		}
+		idx.keepChecked.Store(true)
+	}
+	return idx, nil
 }
 
 // Cached hits remain usable. A miss is authoritative only on a current map.

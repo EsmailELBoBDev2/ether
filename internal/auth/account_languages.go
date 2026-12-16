@@ -3,11 +3,13 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/store"
-	_ "github.com/braedonsaunders/ether/internal/trackprefs" // registers the default rules table
+	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
 const accountLanguageSchema = `
@@ -48,7 +50,10 @@ func fallbackLanguageJSON(language string) string {
 }
 
 func migrateAccountLanguages(ctx context.Context, tx *sql.Tx, defaultsQuery string) error {
-	if _, err := tx.ExecContext(ctx, accountLanguageSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE auth_users ADD COLUMN inherits_languages INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE auth_language_fallback (id INTEGER PRIMARY KEY, languages TEXT NOT NULL)`); err != nil {
 		return err
 	}
 	language, _ := ctx.Value(migrationLanguageKey{}).(string)
@@ -68,16 +73,83 @@ func migrateAccountLanguages(ctx context.Context, tx *sql.Tx, defaultsQuery stri
 
 // SetAccountLanguageFallback also handles stores opened before shared catalogue
 // settings were available, such as a node joining an existing cluster.
-func SetAccountLanguageFallback(ctx context.Context, db *sql.DB, language string) error {
+func SetAccountLanguageFallback(ctx context.Context, db *sql.DB, language string) (bool, error) {
 	languages := fallbackLanguageJSON(language)
-	_, err := db.ExecContext(ctx, `UPDATE auth_language_fallback SET languages=? WHERE id=1 AND languages<>?`, languages, languages)
-	return err
+	res, err := db.ExecContext(ctx, `UPDATE auth_language_fallback SET languages=? WHERE id=1 AND languages<>?`, languages, languages)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n != 0, err
 }
 
 // InsertAccountSQL is the common account insertion statement. The caller owns
 // conflict policy, membership checks, and any accompanying identity writes.
 func InsertAccountSQL(columns, values, suffix string) string {
-	return `INSERT INTO auth_users (audio_languages, subtitle_languages, inherits_languages, ` + columns + `)
-		SELECT defaults.audio, defaults.subtitles, 1, ` + values + ` FROM auth_language_defaults defaults
-		WHERE TRUE ` + suffix
+	return accountInsertPrefix(columns) + ` VALUES ((SELECT audio FROM auth_language_defaults),
+		(SELECT subtitles FROM auth_language_defaults), 1, ` + values + `) ` + suffix
+}
+
+func accountInsertPrefix(columns string) string {
+	return `INSERT INTO auth_users (audio_languages, subtitle_languages, inherits_languages, ` + columns + `)`
+}
+
+// SyncTrackLanguages mirrors the current saved lists. Read the rule under the
+// viewer lock so delayed save or reset callbacks cannot restore older lists.
+func (s *Service) SyncTrackLanguages(ctx context.Context, user int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET updated_at=updated_at WHERE id=? AND active=1`, user); err != nil {
+		return err
+	}
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&raw)
+	var changed bool
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
+			audio_languages=(SELECT audio FROM auth_language_defaults),
+			subtitle_languages=(SELECT subtitles FROM auth_language_defaults), updated_at=?
+			WHERE id=? AND active=1 AND inherits_languages=0`, s.o.Now().Unix(), user)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		changed = n != 0
+	case err != nil:
+		return err
+	default:
+		var rules trackprefs.Rules
+		if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+			return err
+		}
+		changed, err = s.WriteTrackLanguages(ctx, tx, user, rules.AudioLanguages, rules.SubtitleLanguages)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if changed {
+		return s.TrackLanguagesCommitted(context.WithoutCancel(ctx))
+	}
+	return nil
+}
+
+// PersonalAudioLanguages exposes the account's own audio layer to trackprefs.
+// Inherited account mirrors would otherwise override frontend account layers.
+func (s *Service) PersonalAudioLanguages(user int64) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if r := s.users[user]; r != nil && r.Active && !r.inheritsLanguages {
+		return append([]string(nil), r.AudioLanguages...)
+	}
+	return nil
 }

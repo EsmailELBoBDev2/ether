@@ -68,7 +68,8 @@ func (s *Service) unavailableRetention() time.Duration {
 // resolver rows that can no longer be served: expired availability, health
 // passes older than the health TTL, automatic bad marks not re-marked
 // within badRetention (owner blocks and deliberate rejections never expire),
-// and burned-in subtitle probes older than subtitleCheckRetention.
+// expired slow playback observations, and burned-in subtitle probes older
+// than subtitleCheckRetention.
 // Indexer reputation is a handful of counters and is kept. It is meant to be
 // called periodically (the app runs it daily).
 func (s *Service) Prune(ctx context.Context) (int64, error) {

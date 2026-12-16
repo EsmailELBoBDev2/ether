@@ -675,8 +675,10 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		}
 	}
 	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
-	if learnsPlaybackSpeed && realPlay && !grace && blocked < time.Second &&
-		sourceRate >= media*1.15 && (!hasDelivery || sampleOK) {
+	// Fresh network bytes delivered faster than playback also prove
+	// recovery when the buffer is already healthy.
+	fastSource := sourceRate >= media*1.15 && (!hasDelivery || sampleOK || netBps >= media*1.15)
+	if learnsPlaybackSpeed && realPlay && !grace && blocked < time.Second && fastSource {
 		g.observePlaybackSpeed(observer, s.ident.key, now, false)
 	}
 	// A replacement can look slow while building its first buffer. Only

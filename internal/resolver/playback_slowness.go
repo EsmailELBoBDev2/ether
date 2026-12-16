@@ -169,16 +169,20 @@ func (paths playbackSourcePaths) forRelease(r core.Release) playbackPaths {
 		}
 		return paths.debrid
 	case core.ProtocolHTTP:
+		host := r.PlaybackHTTPHost
+		if host == "" {
+			for _, raw := range []string{r.StreamURL, r.StreamOrigin} {
+				if u, err := url.Parse(raw); err == nil && u.Host != "" {
+					host = u.Host
+					break
+				}
+			}
+		}
+		if host != "" {
+			return playbackPaths{fmt.Sprintf("http:host:%q:%q", strings.ToLower(host), r.StreamProvider)}
+		}
 		if r.StreamProvider != "" {
 			return playbackPaths{"http:provider:" + r.StreamProvider}
-		}
-		if r.PlaybackHTTPHost != "" {
-			return playbackPaths{"http:host:" + strings.ToLower(r.PlaybackHTTPHost)}
-		}
-		for _, raw := range []string{r.StreamURL, r.StreamOrigin} {
-			if u, err := url.Parse(raw); err == nil && u.Host != "" {
-				return playbackPaths{"http:host:" + strings.ToLower(u.Host)}
-			}
 		}
 		return playbackPaths{"http:indexer:" + r.IndexerID}
 	}

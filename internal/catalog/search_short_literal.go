@@ -78,7 +78,7 @@ CREATE TRIGGER catalog_title_short_delete AFTER DELETE ON catalog_titles BEGIN
  DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
  INSERT INTO catalog_title_short_pending(id) VALUES(old.key) ON CONFLICT(id) DO NOTHING;
 END;
-CREATE TRIGGER catalog_title_short_update AFTER UPDATE ON catalog_titles
+CREATE TRIGGER catalog_title_short_update AFTER UPDATE OF key,rowid,_rowid_,oid,title,original_title ON catalog_titles
 WHEN new.key IS NOT old.key OR new.title IS NOT old.title OR new.original_title IS NOT old.original_title BEGIN
  DELETE FROM catalog_title_short_fts WHERE rowid IN (old.key, new.key);
  INSERT INTO catalog_title_short_pending(id) VALUES(new.key) ON CONFLICT(id) DO NOTHING;
@@ -92,7 +92,7 @@ CREATE TRIGGER catalog_alt_short_delete AFTER DELETE ON catalog_alt_titles BEGIN
  DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
  INSERT INTO catalog_alt_short_pending(id,key) VALUES(old.rowid,old.key) ON CONFLICT(id) DO UPDATE SET key=excluded.key;
 END;
-CREATE TRIGGER catalog_alt_short_update AFTER UPDATE ON catalog_alt_titles
+CREATE TRIGGER catalog_alt_short_update AFTER UPDATE OF key,rowid,_rowid_,oid,title ON catalog_alt_titles
 WHEN new.rowid IS NOT old.rowid OR new.key IS NOT old.key OR new.title IS NOT old.title BEGIN
  DELETE FROM catalog_alt_short_fts WHERE rowid IN (old.rowid, new.rowid);
  INSERT INTO catalog_alt_short_pending(id,key) VALUES(new.rowid,new.key) ON CONFLICT(id) DO UPDATE SET key=excluded.key;

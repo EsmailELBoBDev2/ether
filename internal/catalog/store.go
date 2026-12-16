@@ -1659,6 +1659,11 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	if err != nil {
 		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
 	}
+	if !o.postgres {
+		if err := shortLiteralTitle.indexKeys(ctx, tx, int64(t.Key)); err != nil {
+			return fmt.Errorf("catalog: index literal title %d: %w", t.Key, err)
+		}
+	}
 	if o.replaceMetadata {
 		// Ordinary summary writes preserve blank fields. An explicit provider
 		// refresh can also withdraw an overview or an image. Providers without

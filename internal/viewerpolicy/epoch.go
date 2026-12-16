@@ -65,7 +65,7 @@ func init() {
 		pg += fmt.Sprintf(` DO $$ BEGIN IF to_regclass('%s') IS NOT NULL THEN EXECUTE 'CREATE TRIGGER viewer_policy_%s AFTER %s ON %s FOR EACH STATEMENT EXECUTE FUNCTION viewer_policy_bump()'; END IF; END $$;`, table, table, operation, table)
 	}
 	store.RegisterDialect("viewer_policy", 1, store.Postgres, pg)
-	store.RegisterRestore("viewer_policy", restoreEpoch, "viewer_policy_epoch")
+	store.RegisterRestore("viewer_policy", restoreEpoch, "viewer_policy_epoch", "viewer_policy_pending")
 }
 
 // restoreEpoch advances the epoch once past both the restored value and the
@@ -116,8 +116,9 @@ func CheckReadSnapshot(ctx context.Context, db *sql.DB, epoch, version int64, cl
 	return nil
 }
 
-// Fence locks the epoch until commit. PostgreSQL policy triggers update this
-// same row. SQLite explicitly obtains the write lock even on connections that
+// Fence locks the epoch for authority publication until commit. Plain reads
+// validate a statement snapshot instead. PostgreSQL policy writes publish to
+// this same row just before commit. SQLite explicitly obtains the write lock even on connections that
 // use deferred transactions; it must not rely on a particular DSN.
 func Fence(ctx context.Context, db *sql.DB, tx *sql.Tx, expected int64) error {
 	query := `SELECT generation FROM viewer_policy_epoch WHERE id=1`

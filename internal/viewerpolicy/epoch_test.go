@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	_ "github.com/braedonsaunders/ether/internal/auth"
 	_ "github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -90,5 +91,25 @@ func TestExistingStateMigration(t *testing.T) {
 	after, err := Read(ctx, db)
 	if err != nil || after <= before {
 		t.Fatalf("migrated fence %d -> %d %v", before, after, err)
+	}
+}
+
+func TestMembershipCoordinationDoesNotChangeViewerPolicy(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	before, err := Read(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`UPDATE auth_membership_epoch SET epoch=epoch WHERE id=1`,
+		`UPDATE auth_membership_epoch SET epoch=epoch+1 WHERE id=1`,
+	} {
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CheckReadSnapshot(ctx, db, before, 0, false); err != nil {
+		t.Fatalf("sign-in bookkeeping invalidated a read: %v", err)
 	}
 }

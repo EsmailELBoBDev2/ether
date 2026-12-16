@@ -12,11 +12,10 @@ import (
 )
 
 const (
-	// playIntentProbeWait caps non-queue play probes and the version work
-	// associated with a queue probe.
+	// playIntentProbeWait caps play-time metadata waits and their version work.
 	playIntentProbeWait = 4 * time.Second
 	// playIntentVersionWait bounds the extra wait for header probes on other
-	// versions after Auto's probe, on queue and pre-play metadata reads.
+	// versions after Auto's probe on pre-play metadata reads.
 	playIntentVersionWait = 1500 * time.Millisecond
 	// playIntentActiveQueueWindow bounds how long a client's active PlayQueue
 	// classifies a lean pre-play /library/metadata/<id> fetch as play intent
@@ -83,7 +82,7 @@ type activePrepareObserver interface {
 
 // startQueuePlayProbe leaves queue rendering on the stored menu and media
 // facts. Decision can join the probe as soon as the queue is returned.
-func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title) bool {
+func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title, explicit bool) bool {
 	if pr == nil || pr.User == nil || !isPlayable(t.Type) || libraryToolClient(pr) {
 		return false
 	}
@@ -100,10 +99,18 @@ func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title) bool {
 		return false
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
-	if !s.cfg().Transcode.VideoTranscodingOff() {
-		caps = preferFireTVSource(caps)
+	rule, _ := deviceProfile(pr)
+	caps.NoVideoTranscode = caps.NoVideoTranscode || rule.refuseConversion || s.cfg().Transcode.VideoTranscodingOff()
+	if caps.DefaultRemoteBitrate {
+		caps.MaxBitrateKbps = 0
+		caps.DefaultRemoteBitrate = false
 	}
-	starter.StartPlayMetadata(frontend.WithExplicitPlay(context.Background()), pr.User, t.Key, caps)
+	caps = preferFireTVSource(caps)
+	ctx := context.Background()
+	if explicit {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	starter.StartPlayMetadata(ctx, pr.User, t.Key, caps)
 	return true
 }
 

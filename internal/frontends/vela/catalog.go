@@ -802,11 +802,11 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			}
 			row := rowFromPage(view, page)
 			expiry := earlierRowExpiry(view.ExpiresAt, page.ExpiresAt)
-			if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok && !expiry.IsZero() {
+			if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok && !view.ExpiresAt.IsZero() {
 				if lease.visits == nil {
 					lease.visits = make(map[string]time.Time, len(vv))
 				}
-				lease.visits[row.ID] = expiry
+				lease.visits[row.ID] = view.ExpiresAt
 			}
 			wireID := row.ID
 			if row.Layout.Present.Surface != nil {

@@ -18,9 +18,9 @@ func TestMemoryLimit(t *testing.T) {
 	}{
 		{"env wins over everything", "2GiB", 4 * gib, 8 * gib, 0, LimitSourceEnv},
 		{"env off still wins", "off", 0, 8 * gib, 0, LimitSourceEnv},
-		{"6GiB container reserves 2GiB", "", 6 * gib, 8 * gib, 4 * gib, LimitSourceCgroupV2},
-		{"3GiB container reserves half", "", 3 * gib, 128 * gib, 3 * gib / 2, LimitSourceCgroupV2},
-		{"small container reserves at most half", "", 512 << 20, 8 * gib, 256 << 20, LimitSourceCgroupV2},
+		{"6GiB container leaves 15 percent", "", 6 * gib, 8 * gib, 6 * gib * 85 / 100, LimitSourceCgroupV2},
+		{"NAS container leaves 15 percent", "", 3 * gib / 2, 128 * gib, 3 * gib / 2 * 85 / 100, LimitSourceCgroupV2},
+		{"small container leaves 15 percent", "", 512 << 20, 8 * gib, (512 << 20) * 85 / 100, LimitSourceCgroupV2},
 		{"unlimited sentinel ignored", "", 9223372036854771712, 8 * gib, 4 * gib, LimitSourceRAM},
 		{"8GiB ram half", "", 0, 8 * gib, 4 * gib, LimitSourceRAM},
 		{"128GiB ram half", "", 0, 128 * gib, 64 * gib, LimitSourceRAM},
@@ -42,10 +42,10 @@ func TestMemoryLimit(t *testing.T) {
 
 func TestMemoryCeiling(t *testing.T) {
 	const gib = 1 << 30
-	if got := memoryCeiling(6*gib, 8*gib, swapAllowed); got != 7*gib/2 {
-		t.Errorf("container guard ceiling = %d, want %d", got, 7*gib/2)
+	if got := memoryCeiling(6*gib, 8*gib); got != 6*gib*85/100 {
+		t.Errorf("container guard ceiling = %d, want %d", got, 6*gib*85/100)
 	}
-	if got := memoryCeiling(0, 8*gib, swapUnknown); got != 7*gib {
+	if got := memoryCeiling(0, 8*gib); got != 7*gib {
 		t.Errorf("bare-metal guard ceiling = %d, want %d", got, 7*gib)
 	}
 }
@@ -85,6 +85,27 @@ func TestCgroupLimitFiles(t *testing.T) {
 		root := t.TempDir()
 		write(t, root, "sys/fs/cgroup/memory.max", "2147483648")
 		if n, src := CgroupLimit(root); n != 2147483648 || src != LimitSourceCgroupV2 {
+			t.Fatalf("= %d,%q", n, src)
+		}
+	})
+	t.Run("v2 delegated mount uses the tightest visible ancestor", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "proc/self/cgroup", "0::/system.slice/ether.service")
+		write(t, root, "proc/self/mountinfo", "29 23 0:26 /system.slice /sys/fs/ether-cgroup rw - cgroup2 cgroup rw")
+		write(t, root, "sys/fs/ether-cgroup/ether.service/memory.max", "max")
+		write(t, root, "sys/fs/ether-cgroup/memory.max", "1610612736")
+		if n, src := CgroupLimit(root); n != 1610612736 || src != LimitSourceCgroupV2 {
+			t.Fatalf("= %d,%q", n, src)
+		}
+	})
+	t.Run("hybrid host has memory on a co-mounted v1 controller", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "proc/self/cgroup", "0::/tenant\n4:cpu,memory:/tenant/ether")
+		write(t, root, "proc/self/mountinfo", "29 23 0:26 / /sys/fs/cgroup/unified rw - cgroup2 cgroup rw\n"+
+			"30 23 0:27 / /sys/fs/cgroup/cpu,memory rw - cgroup cgroup rw,cpu,memory")
+		write(t, root, "sys/fs/cgroup/cpu,memory/tenant/memory.limit_in_bytes", "1610612736")
+		write(t, root, "sys/fs/cgroup/cpu,memory/tenant/ether/memory.limit_in_bytes", "2147483648")
+		if n, src := CgroupLimit(root); n != 1610612736 || src != LimitSourceCgroupV1 {
 			t.Fatalf("= %d,%q", n, src)
 		}
 	})

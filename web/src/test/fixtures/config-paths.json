@@ -280,6 +280,7 @@
   "posters.baseUrl",
   "posters.enabled",
   "posters.generation",
+  "posters.order",
   "posters.ownerEnabled",
   "posters.profile",
   "posters.source",

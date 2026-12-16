@@ -61,7 +61,7 @@ func (s *playSession) outputSnapshot() *playSession {
 		copy := *s.archive
 		archive = &copy
 	}
-	return &playSession{archive: archive, client: s.client, channelID: s.channelID, accessDevice: s.accessDevice, position: s.position, plan: copyPlanValue(s.plan).(object), source: s.source, seek: s.seek,
+	return &playSession{archive: archive, item: s.item, client: s.client, channelID: s.channelID, accessDevice: s.accessDevice, position: s.position, plan: copyPlanValue(s.plan).(object), source: s.source, seek: s.seek,
 		qualityRungs: s.qualityRungs, media: s.media,
 		unavailableSubtitleID: s.unavailableSubtitleID, canBurn: s.canBurn, adaptiveUnavailable: s.adaptiveUnavailable, preparation: s.preparation, diagnostics: s.diagnostics}
 }
@@ -100,6 +100,11 @@ func (s *playSession) applyOutput(copy *playSession) {
 		s.plan["ladder"] = ladder
 	} else {
 		delete(s.plan, "ladder")
+	}
+	if loudness, ok := copy.plan["loudness"]; ok {
+		s.plan["loudness"] = loudness
+	} else {
+		delete(s.plan, "loudness")
 	}
 	s.unavailableSubtitleID = copy.unavailableSubtitleID
 	if copy.archive != nil {

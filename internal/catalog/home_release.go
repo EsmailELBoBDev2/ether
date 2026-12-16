@@ -30,6 +30,23 @@ func HomeReleaseAgeAdmitted(t *core.Title, now time.Time) bool {
 	return t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.Before(now.Add(-homeReleaseAge))
 }
 
+// MovieEvidenceCutoff bounds the configurable evidence window by cinema-age admission.
+func MovieEvidenceCutoff(now time.Time, evidenceDays int) int64 {
+	return max(now.Add(-time.Duration(evidenceDays)*24*time.Hour).Unix(), homeReleaseCutoff(now)-1)
+}
+
+// digitalEvidenceSQL is shared by viewer browse, search, and recently
+// released rows. The catalogue's home-date policy is applied separately.
+func digitalEvidenceSQL(alias string, f core.Filter, now time.Time) (string, []any) {
+	sql := "(" + alias + ".release_known=1 AND " + alias + ".released_ts<?) OR " + observedHomeReleaseSQL(alias+".key")
+	args := []any{homeReleaseCutoff(now)}
+	if f.DigitalDateEvidence {
+		sql += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=" + alias + ".key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=? LIMIT 1 OFFSET 0)"
+		args = append(args, homeReleaseDeadline(now, f.HomeReleaseOffsetDays))
+	}
+	return sql, args
+}
+
 func homeReleaseCutoff(now time.Time) int64 {
 	cutoff := now.Add(-homeReleaseAge)
 	if cutoff.Nanosecond() != 0 {
@@ -68,7 +85,12 @@ func homeReleaseVisible(t *core.Title, now time.Time, offsetDays int) bool {
 }
 
 func (c *Catalog) homeVisible(t *core.Title) bool {
-	return homeReleaseVisible(t, c.now(), c.config().HomeReleaseOffsetDays)
+	return c.homeVisibleAt(context.Background(), t, c.now(), c.config().HomeReleaseOffsetDays)
+}
+
+func (c *Catalog) homeVisibleAt(ctx context.Context, t *core.Title, now time.Time, offsetDays int) bool {
+	return homeReleaseVisible(t, now, offsetDays) ||
+		t.Type == core.TypeMovie && t.IsReleased(now) && c.observedHomeRelease(ctx, t.Key)
 }
 
 // homeReleaseSQL's EXISTS sit inside an OR; LIMIT 1 OFFSET 0 keeps each a
@@ -76,7 +98,7 @@ func (c *Catalog) homeVisible(t *core.Title) bool {
 // whole of catalog_home_release per request. SQLite probes by key either
 // way and needs the LIMIT for the OFFSET.
 func homeReleaseSQL(alias string) string {
-	return "(" + alias + ".type<>'movie' OR " + alias + ".manual_type<>'' OR (" + alias + ".release_known=1 AND " + alias + ".released_ts<? AND NOT EXISTS (SELECT 1 FROM catalog_home_release hk WHERE hk.key=" + alias + ".key AND hk.checked=1 AND hk.earliest_ts<>0 LIMIT 1 OFFSET 0)) OR EXISTS (SELECT 1 FROM catalog_home_release hr WHERE hr.key=" + alias + ".key AND hr.checked=1 AND hr.earliest_ts<>0 AND hr.earliest_ts<=? LIMIT 1 OFFSET 0))"
+	return "(" + alias + ".type<>'movie' OR " + alias + ".manual_type<>'' OR (" + alias + ".release_known=1 AND " + alias + ".released_ts<? AND NOT EXISTS (SELECT 1 FROM catalog_home_release hk WHERE hk.key=" + alias + ".key AND hk.checked=1 AND hk.earliest_ts<>0 LIMIT 1 OFFSET 0)) OR EXISTS (SELECT 1 FROM catalog_home_release hr WHERE hr.key=" + alias + ".key AND hr.checked=1 AND hr.earliest_ts<>0 AND hr.earliest_ts<=? LIMIT 1 OFFSET 0) OR " + observedHomeReleaseSQL(alias+".key") + ")"
 }
 
 func (c *Catalog) hydrateHomeRelease(ctx context.Context, items []core.Title) error {
@@ -296,8 +318,7 @@ func (c *Catalog) checkExactSearchMovieHomeRelease(ctx context.Context, q search
 // BackfillHomeReleases fetches at most limit details, never from a browse.
 // Missing and future dates are revisited daily; failures also cool down for a
 // day so an unavailable title cannot starve the remaining catalogue.
-// Recently reached dates are rechecked daily; settled dates are revisited
-// after 90 days to pick up later corrections.
+// Recent movies and older browsable movies share the same request budget.
 func (c *Catalog) BackfillHomeReleases(ctx context.Context, limit int) (int, error) {
 	return c.backfillHomeReleases(ctx, limit, false)
 }
@@ -310,9 +331,10 @@ func (c *Catalog) backfillHomeReleases(ctx context.Context, limit int, legacyOnl
 	dayAgo := now - int64((24 * time.Hour).Seconds())
 	query := `SELECT t.key,t.tmdb_id FROM catalog_titles t LEFT JOIN catalog_home_release h ON h.key=t.key
  WHERE t.type='movie' AND t.tmdb_id>0 AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?
+ AND (t.released_ts>=? OR t.browsable=1)
  AND (h.key IS NULL OR (h.attempted_at<=? AND (h.checked=0 OR h.earliest_ts=0 OR h.earliest_ts>? OR h.attempted_at<=?)))
  ORDER BY COALESCE(h.attempted_at,0), t.browsable DESC, t.popularity DESC,t.key LIMIT ?`
-	args := []any{now, dayAgo, now - int64((30 * 24 * time.Hour).Seconds()), now - int64((90 * 24 * time.Hour).Seconds()), limit}
+	args := []any{now, now - int64(settledReleaseAge.Seconds()), dayAgo, now - int64((30 * 24 * time.Hour).Seconds()), now - int64((90 * 24 * time.Hour).Seconds()), limit}
 	if legacyOnly {
 		query = `SELECT t.key,t.tmdb_id FROM catalog_home_release h JOIN catalog_titles t ON t.key=h.key
  WHERE h.checked=1 AND h.theatrical=-1 AND h.attempted_at<=? AND t.type='movie' AND t.tmdb_id>0

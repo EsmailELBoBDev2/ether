@@ -84,7 +84,7 @@ func (c *Catalog) cachedPortraitTitles(ctx context.Context, subjects map[core.Ra
 		}
 		for _, title := range items {
 			upcoming := cfg.ShowUpcomingMovies && title.Type == core.TypeMovie && !title.Released.IsZero() && title.Released.After(now)
-			if !c.cachedListVisible(&title) || title.Adult || (!upcoming && !title.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(&title) && filter.Hidden(&title)) || (!upcoming && cfg.ReleaseMode == config.ModeDigital && !homeReleaseVisible(&title, now, cfg.HomeReleaseOffsetDays)) {
+			if !c.cachedListVisible(&title) || title.Adult || (!upcoming && !title.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(&title) && filter.Hidden(&title)) || (!upcoming && cfg.ReleaseMode == config.ModeDigital && !c.homeVisibleAt(ctx, &title, now, cfg.HomeReleaseOffsetDays)) {
 				continue
 			}
 			out[title.Key] = title

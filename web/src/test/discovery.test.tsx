@@ -367,15 +367,22 @@ describe("Metadata › Ratings", () => {
 describe("Metadata › Posters", () => {
   it("saves poster settings in place without a viewer picker", async () => {
     const { fake } = renderAppWith("/metadata/artwork", metadataRoutes());
-    const posters = await screen.findByLabelText("Ether posters", {}, WAIT);
+    const rail = await screen.findByRole("region", { name: "Poster elements and layers" }, WAIT);
     expect(screen.queryByRole("button", { name: /Edit artwork preferences/ })).toBeNull();
     expect(screen.queryByLabelText("Viewer")).toBeNull();
-    const deck = screen.getByRole("tablist", { name: "Studio sections" });
-    fireEvent.click(within(deck).getByRole("tab", { name: "Badges" }));
-    expect(screen.getByLabelText("Quality badge")).toBeDisabled();
-    fireEvent.click(posters);
-    fireEvent.click(screen.getByLabelText("Quality badge"));
-    fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+    expect(screen.getByRole("button", { name: "Overlays off" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    const quality = within(rail).getByRole("button", { name: "Quality mark" });
+    expect(quality).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(quality);
+    expect(quality).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Overlays: Custom" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(calls(fake, "PUT", "/discovery/overlays/settings").at(-1)?.body).toMatchObject({
         enabled: true,

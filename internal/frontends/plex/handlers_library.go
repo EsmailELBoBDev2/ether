@@ -226,6 +226,8 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) {
 	u := FromContext(r.Context()).User
 	mc := &model.MediaContainer{AllowSync: model.Ptr(s.downloadsAllowed(u)), Title1: "Plex Library"}
 	now := s.now().Unix()
+	cfg := s.cfg()
+	allowSync := s.downloadsAllowedByOperator() && (*mc.AllowSync || u != nil && u.IsOwner && (cfg.Plex.Claimed || cfg.Plex.Token != ""))
 	for _, sec := range s.viewerSections(r) {
 		agent, scanner := agentFor(sec.Type)
 		location := "/ether/" + strings.ToLower(strings.ReplaceAll(sec.Title, " ", "-"))
@@ -233,7 +235,7 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) {
 			location = "/ether/catch-up"
 		}
 		mc.Directory = append(mc.Directory, model.Directory{
-			AllowSync:        model.Ptr(s.downloadsAllowedByOperator() && (s.downloadsAllowed(u) || u != nil && u.IsOwner && (s.cfg().Plex.Claimed || s.cfg().Plex.Token != ""))),
+			AllowSync:        model.Ptr(allowSync),
 			Filters:          model.Ptr(sec.ID != catchUpSectionID),
 			Refreshing:       model.Ptr(false),
 			Key:              strconv.Itoa(sec.ID),
@@ -2647,7 +2649,7 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 	wantSection, _ := strconv.Atoi(rq.Get("sectionID"))
 	var selected []Section
 	hasKind := false
-	for _, sec := range s.browsableSections(pr) {
+	for _, sec := range s.browsableSections(r.Context(), pr) {
 		mixedType := wantSection == sec.ID && sec.Mixed && (wantType == frontend.TypeMovie || wantType == frontend.TypeShow)
 		if wantSection > 0 && sec.ID != wantSection || wantType != "" && wantType != sec.Type && !mixedType {
 			continue

@@ -26,6 +26,12 @@ type VideoLoudnessReader interface {
 	VideoTrackLoudness(key core.RatingKey, source string, stream int) (core.Loudness, bool)
 }
 
+// VideoPageLoudnessReader returns a measured track for each requested video
+// title, preferring a known default audio track.
+type VideoPageLoudnessReader interface {
+	PageVideoLoudness(keys []core.RatingKey) map[core.RatingKey]core.Loudness
+}
+
 // Loudness re-exports core.Loudness for frontends.
 type Loudness = core.Loudness
 

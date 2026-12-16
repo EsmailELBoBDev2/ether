@@ -343,6 +343,17 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	if source := strings.TrimSpace(os.Getenv("ETHER_CACHE_PRELOAD_SOURCE")); source != "" {
+		switch source {
+		case "smart", "popular", "recent":
+			if err := add("cache.preloadSource", "ETHER_CACHE_PRELOAD_SOURCE", source); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("ETHER_CACHE_PRELOAD_SOURCE: must be smart, popular or recent")
+		}
+	}
+
 	for path, variable := range integrationEnvironment {
 		value := strings.TrimSpace(os.Getenv(variable))
 		if value == "" {

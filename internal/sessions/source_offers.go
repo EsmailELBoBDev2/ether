@@ -82,8 +82,8 @@ func (s *sourceOffers) authorize(ctx context.Context, scope frontend.VersionScop
 	scope.Viewer = viewer
 	scope.Caps.Protocol = s.protocol
 	scope.Caps.ClientID = clientKey(s.protocol, scope.Device)
-	if !s.broker.permitted(viewer, scope.Caps) {
-		return scope, core.ErrUnauthorized
+	if err := s.broker.playbackAccess(viewer, scope.Caps); err != nil {
+		return scope, err
 	}
 	lookup := s.broker.deps.MediaLookup
 	if lookup == nil {
@@ -454,4 +454,17 @@ func (s *sourceOffers) Revoke(ctx context.Context, scope frontend.VersionScope, 
 		return frontend.ErrSourceGone
 	}
 	return tx.Commit()
+}
+
+// playbackAccess applies the viewer's playback access rules with a specific
+// refusal reason.
+func (b *Broker) playbackAccess(v *core.Viewer, caps core.ClientCaps) error {
+	at := b.deps.Now()
+	if b.deps.PlaybackAccessError != nil {
+		return b.deps.PlaybackAccessError(v, caps.Remote, at)
+	}
+	if b.deps.CanPlay != nil && !b.deps.CanPlay(v, caps.Remote, at) {
+		return core.PlaybackPolicyDenied
+	}
+	return nil
 }

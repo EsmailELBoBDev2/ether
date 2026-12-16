@@ -21,6 +21,7 @@ import (
 
 func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	var err error
+	step := a.startupStep("managed cache")
 	var sharedShelf *cachefill.SharedStore
 	if a.cache.Shared() {
 		sharedShelf = cachefill.NewSharedStore(a.db, a.cacheNodeID())
@@ -58,6 +59,8 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("managed cache: %w", err)
 	}
+	step()
+	step = a.startupStep("notifications and insights")
 	a.buildInsights()
 	if err := a.notifications.InitializePush(ctx); err != nil {
 		a.log.Warn("notifications: push identity unavailable", "err", err)
@@ -66,12 +69,16 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	a.episodeorder = episodeorder.New(a.db, a.tmdb, a.catalog)
 	a.catalog.SetMetadataEpisodeGroupMapping(a.episodeorder.MetadataGroupMapping)
 	a.buildUploadBudget()
+	step()
+	step = a.startupStep("live TV and calendar")
 	if err := a.buildLiveTV(); err != nil {
 		return fmt.Errorf("live TV: %w", err)
 	}
 	a.buildCalendar()
 	a.cfg.Subscribe(a.applyConfig)
 
+	step()
+	step = a.startupStep("availability and previews")
 	if err := a.buildAvailability(); err != nil {
 		return err
 	}
@@ -79,9 +86,13 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	if err := a.buildPrerolls(); err != nil {
 		return fmt.Errorf("pre-rolls: %w", err)
 	}
+	step()
+	step = a.startupStep("plugins and extensibility")
 	if err := a.buildExtensibility(ctx, cfg); err != nil {
 		return err
 	}
+	step()
+	step = a.startupStep("row options and DVR library")
 	if err := a.personalize.MigrateEtherRowOptions(ctx); err != nil {
 		return fmt.Errorf("built-in row options: %w", err)
 	}
@@ -89,6 +100,8 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("plugin row collections: %w", err)
 	}
 	a.buildDVRLibrary(ctx)
+	step()
+	step = a.startupStep("seek previews and local playback")
 	if a.transcoder != nil {
 		if a.subtitles != nil {
 			a.subtitles.SetFFmpeg(a.transcoder.FFmpegPath())
@@ -130,12 +143,16 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 			a.log.Warn("offline downloads unavailable", "err", e)
 		}
 	}
+	step()
+	step = a.startupStep("client adapters")
 	a.frontends, err = newFrontendRuntime(a, cfg)
 	if err != nil {
 		return fmt.Errorf("front-end registry: %w", err)
 	}
 	a.closers = append(a.closers, a.frontends.close)
 	a.cfg.Subscribe(a.frontends.reconcile)
+	step()
+	step = a.startupStep("console and media routes")
 	consoleMux := http.NewServeMux()
 	consoleMux.HandleFunc("POST "+arrWebhookRoute+"{connection}", a.receiveArrEvent)
 	consoleMux.Handle("/ether/", a.perf.wrap("console", a.buildAdmin()))
@@ -183,6 +200,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		}
 		mux.ServeHTTP(w, r)
 	})
+	step()
 	return nil
 }
 

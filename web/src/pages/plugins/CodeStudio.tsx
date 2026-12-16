@@ -132,7 +132,6 @@ export function CodeStudio({
   preview,
   onFile,
   onChange,
-  onSave,
 }: {
   project: StudioProject | null;
   file: string;
@@ -145,23 +144,11 @@ export function CodeStudio({
   preview: ReactNode;
   onFile: (f: string) => void;
   onChange: (v: string) => void;
-  onSave: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>("preview");
   const panes = useStudioPanes();
   const unsaved = dirty || Object.keys(edits).length > 0;
   const [install, setInstall] = useState<{ ok: boolean; message: string } | null>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-        e.preventDefault();
-        if (unsaved && !saving) onSave();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [unsaved, saving, onSave]);
 
   // The real install check, re-run on every save.
   useEffect(() => {
@@ -305,9 +292,6 @@ export function CodeStudio({
               {t("Tools")}
             </Button>
           ) : null}
-          <Button size="sm" disabled={saving || !unsaved} onClick={onSave}>
-            <Play size={13} /> {saving ? t("Saving…") : t("Save and run")}
-          </Button>
         </div>
         <div className="min-h-0 flex-1">
           <Suspense fallback={<p className="p-4 text-xs text-fg-muted">{t("Loading editor…")}</p>}>

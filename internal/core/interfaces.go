@@ -1423,6 +1423,18 @@ func (m MediaInfo) Video() *StreamInfo {
 	return nil
 }
 
+// DefaultEmbeddedAudioIndex returns the container's default audio stream
+// index, or the first embedded audio stream when none is flagged.
+func (m MediaInfo) DefaultEmbeddedAudioIndex() int {
+	index := -1
+	for _, stream := range m.Streams {
+		if stream.Type == "audio" && !stream.External && (index < 0 || stream.Default) {
+			index = stream.Index
+		}
+	}
+	return index
+}
+
 type DecisionKind string
 
 const (

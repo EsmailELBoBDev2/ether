@@ -35,7 +35,7 @@ func discoveryLibraryAllowed(vis experience.Visibility) func(context.Context, *c
 }
 
 func (a *App) buildDiscovery() {
-	a.ratings = ratings.New(a.db, ratings.Options{Sealer: a.cfg, Certification: a.catalog.ApplyProviderCertification, Unrated: a.catalog.UnratedTitles})
+	a.ratings = ratings.New(a.db, ratings.Options{Sealer: a.cfg, Certification: a.catalog.ApplyProviderCertification, Unrated: a.catalog.UnratedTitles, PosterSources: a.explicitPosterRatings})
 	var sourceResolver core.Resolver
 	var sourceEngine core.Engine
 	var sourceCache core.CacheProvenanceRecorder
@@ -178,7 +178,7 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), Images: a.images, Allowed: a.safety.Allowed, Ratings: a.ratings, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), Images: a.images, PosterSources: a.posterSources, OwnerPosterVersion: a.orderedOwnerPosterVersion, Allowed: a.safety.Allowed, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {
 			return nil
@@ -591,6 +591,7 @@ func (a *App) overlayPluginBadgeSets(ctx context.Context) []overlays.PluginBadge
 	out := make([]overlays.PluginBadgeSet, len(active))
 	for i, ps := range active {
 		out[i] = overlays.PluginBadgeSet{
+			RatingMark:  ps.RatingMark,
 			PluginID:    ps.PluginID,
 			PluginName:  ps.PluginName,
 			Key:         ps.Key,

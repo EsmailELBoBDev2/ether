@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -23,15 +24,39 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	if err != nil || t == nil {
 		return TitleEvidence{Code: "unknown"}, err
 	}
+	key = t.Key
 	ctx = WithDiscoveryMemo(ctx)
 	input := s.snapshotFor(ctx)
 	if input.usesReleaseDate(t.Type) && t.IsReleased(input.now) && input.evidenceEligible(*t) {
 		return TitleEvidence{Code: "release_date"}, nil
 	}
-	if !input.needsEvidence(*t) {
+	needsEvidence := input.needsEvidence(*t)
+	var holdCode string
+	var usesCatalogHold bool
+	if c, ok := s.d.Catalog.(interface {
+		MovieReleaseHold(context.Context, core.Title) catalog.BrowsabilityReason
+	}); ok && t.Type == core.TypeMovie {
+		if !t.IsReleased(input.now) && !s.hasPlaybackPin(t.Key) {
+			return TitleEvidence{Code: "outside"}, nil
+		}
+		usesCatalogHold = true
+		holdCode = c.MovieReleaseHold(ctx, *t).Code
+	}
+	if holdCode == "release_gate_home" {
+		if !catalog.HomeReleaseAgeAdmitted(t, input.now) && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
+			return TitleEvidence{Code: "theatrical"}, nil
+		}
+		return TitleEvidence{Code: "home_release_wait"}, nil
+	}
+	if !needsEvidence && holdCode == "" {
 		return TitleEvidence{Code: "outside"}, nil
 	}
-	visible := len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
+	var visible bool
+	if usesCatalogHold {
+		visible = holdCode == ""
+	} else {
+		visible = len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
+	}
 	check, err := s.readTitleCheck(ctx, key, input.gatePolicy)
 	if err != nil {
 		return TitleEvidence{}, err
@@ -52,6 +77,13 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 			out.Code = "playable"
 			return out, nil
 		}
+		if t.Type == core.TypeMovie && input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
+			observed := map[core.RatingKey]bool{}
+			s.acceptObservedHomeReleases(ctx, []core.RatingKey{key}, observed)
+			if observed[key] {
+				return TitleEvidence{Code: "search"}, nil
+			}
+		}
 		out.Code = "digital"
 		return out, nil
 	}
@@ -59,7 +91,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		out.Code = "quality"
 		return out, nil
 	}
-	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
+	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital && !catalog.HomeReleaseAgeAdmitted(t, input.now) && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
 		out.Code = "theatrical"
 		return out, nil
 	}
@@ -93,6 +125,13 @@ func (s *Service) AwaitingDigitalRelease(ctx context.Context, t core.Title) bool
 	if !needsDigitalReleaseNotice(t, cfg, s.now()) {
 		return false
 	}
+	if cfg.ModeFor(hiddenMovies) == config.ModeDigital {
+		observed := map[core.RatingKey]bool{}
+		s.acceptObservedHomeReleases(ctx, []core.RatingKey{t.Key}, observed)
+		if observed[t.Key] {
+			return false
+		}
+	}
 	if s.hasGateTable && s.visibleGateKeys(ctx, s.currentGatePolicy(), []core.RatingKey{t.Key})[t.Key] {
 		return false
 	}
@@ -119,6 +158,13 @@ func (s *Service) AwaitingDigitalReleases(ctx context.Context, titles []core.Tit
 	}
 	if len(keys) == 0 {
 		return out, nil
+	}
+	if cfg.ModeFor(hiddenMovies) == config.ModeDigital {
+		observed := map[core.RatingKey]bool{}
+		s.acceptObservedHomeReleases(ctx, keys, observed)
+		for key := range observed {
+			delete(out, key)
+		}
 	}
 	if s.hasGateTable {
 		for key := range s.visibleGateKeys(ctx, s.currentGatePolicy(), keys) {

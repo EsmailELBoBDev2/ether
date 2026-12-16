@@ -59,40 +59,42 @@ type DirectStream struct {
 }
 
 type session struct {
-	archiveProgress     archiveProgress
-	channelPIN          channelPINGrant
-	sweepEvidence       *sweepProbeEvidence
-	archiveInput        bool // staged relay grants have a finite upstream
-	catchUp             *catchUpSession
-	outputProvider      *providerChange // direct DASH or HTTP input
-	broadcastPolicy     broadcastViewerPolicy
-	broadcastPolicyRead uint64
-	broadcast           *broadcastLease
-	ephemeral           bool
-	allowCheck          func(context.Context, *core.User) error
-	direct              *directStreamState
-	sniffedManifest     *cachedManifest
-	inputURL            string // selected upstream, immutable once the tune is ready
-	inputSource         StreamSource
-	inputHeaders        http.Header
-	firstMediaDelivered bool
-	firstDeliveredAt    time.Time
-	firstMediaByte      bool
-	bytesServed         int64
-	tuneStartedAt       time.Time
-	startDeadline       time.Time // bounded post-probe startup window for Direct playout
-	lastMediaWarning    time.Time
-	consumed            bool
-	mediaStarted        bool
-	activeReads         atomic.Int32
-	startupCancel       context.CancelFunc // immutable after publication; cancels I/O before locking
-	view                core.PlaySession   // immutable monitoring snapshot, including pending tunes
-	reserved            bool
-	ready               bool
-	relayInfo           *core.MediaInfo
-	captionPlaylist     captionPlaylistKind // fixed when the HLS entrypoint is first served
-	copyFirst           bool                // effective tune policy, fixed across failover
-	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
+	observedAudioEffects core.AudioEffects            // guarded by mu
+	audioShaping         *core.LiveAudioShapingReport // guarded by mu
+	archiveProgress      archiveProgress
+	channelPIN           channelPINGrant
+	sweepEvidence        *sweepProbeEvidence
+	archiveInput         bool // staged relay grants have a finite upstream
+	catchUp              *catchUpSession
+	outputProvider       *providerChange // direct DASH or HTTP input
+	broadcastPolicy      broadcastViewerPolicy
+	broadcastPolicyRead  uint64
+	broadcast            *broadcastLease
+	ephemeral            bool
+	allowCheck           func(context.Context, *core.User) error
+	direct               *directStreamState
+	sniffedManifest      *cachedManifest
+	inputURL             string // selected upstream, immutable once the tune is ready
+	inputSource          StreamSource
+	inputHeaders         http.Header
+	firstMediaDelivered  bool
+	firstDeliveredAt     time.Time
+	firstMediaByte       bool
+	bytesServed          int64
+	tuneStartedAt        time.Time
+	startDeadline        time.Time // bounded post-probe startup window for Direct playout
+	lastMediaWarning     time.Time
+	consumed             bool
+	mediaStarted         bool
+	activeReads          atomic.Int32
+	startupCancel        context.CancelFunc // immutable after publication; cancels I/O before locking
+	view                 core.PlaySession   // immutable monitoring snapshot, including pending tunes
+	reserved             bool
+	ready                bool
+	relayInfo            *core.MediaInfo
+	captionPlaylist      captionPlaylistKind // fixed when the HLS entrypoint is first served
+	copyFirst            bool                // effective tune policy, fixed across failover
+	steadyRefused        string              // why Steady refused this tune; Direct must not escalate back into it
 
 	clientMediaCancelled  bool      // a media request disconnected before delivery
 	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
@@ -319,12 +321,19 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		p.Archive = archiveIdentity(archive.info)
 		p.Info.Duration = archive.info.End.Sub(archive.info.Start)
 		p.Watched, p.PlayedTo = ss.archiveProgress.watched, ss.archiveProgress.reached
+	} else if ss.broadcast != nil {
+		p.AudioEffects |= ss.broadcast.audioEffects
 	} else if ss.dash == nil && ss.owned != nil && ss.owned.relay != nil {
 		relay := ss.owned.relay
 		relay.mu.Lock()
 		decision := relay.dec
 		relay.mu.Unlock()
 		applyPlayoutDecision(&p, decision)
+	}
+	if ss.audioShaping != nil {
+		p.ObservedAudioEffects = ss.observedAudioEffects
+		p.AudioShaping = &ss.audioShaping.State
+		p.AudioEffects |= p.AudioShaping.Effects()
 	}
 	if p.LiveChannel != nil {
 		ch := *p.LiveChannel
@@ -376,6 +385,7 @@ func applyPlayoutDecision(p *core.PlaySession, decision core.Decision) {
 		p.Decision = decision.Kind
 		p.DecisionVideoCopy = decision.VideoCopy
 		p.DecisionAudioCopy = decision.AudioCopy
+		p.AudioEffects = decision.AppliedAudioEffects()
 	}
 }
 
@@ -1399,7 +1409,8 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	c := ss.info.Channel
 	c.StreamURL = ss.inputURL
 	analyze := len(ss.caps.VideoCodecs) > 0 || len(ss.caps.AudioCodecs) > 0 || ss.caps.ProbeLiveWithoutCodecs || (ss.caps.MultiviewGroup != "" && ss.caps.MaxHeight > 0) || broadcastUsesFMP4(ss.caps)
-	probe := analyze || c.Transcode || ss.copyFirst || ss.caps.ProbeLiveInput
+	shapeAudio := ss.caps.LiveAudioProcessing.RequestsFilters()
+	probe := analyze || c.Transcode || ss.copyFirst || ss.caps.ProbeLiveInput || shapeAudio
 	// A cold tune overlaps codec analysis with the prefix read. When a
 	// previous tune supplied facts, verify them while the relay starts.
 	facts := s.lastTuneFacts(ss)
@@ -1415,7 +1426,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	}
 	isHLS := strings.HasPrefix(strings.TrimSpace(string(prefix)), "#EXTM3U") || strings.Contains(strings.ToLower(ctype), "mpegurl")
 	var info *core.MediaInfo
-	if isHLS && !c.Transcode && !ss.copyFirst {
+	if isHLS && !c.Transcode && !ss.copyFirst && !shapeAudio {
 		if s.transcoder() != nil && probe {
 			probeWaitCtx := probeCtx
 			var waitCancel context.CancelFunc

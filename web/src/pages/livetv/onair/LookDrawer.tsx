@@ -12,6 +12,7 @@ import {
 import { Drawer, resetShellHorizontalScroll } from "../../../components/Drawer";
 import { SubtabNav } from "../../../components/layout";
 import { useUnsavedGuard } from "../../../components/SaveBar";
+import { ZoomControls } from "../../../components/studio";
 import { t } from "../../../i18n";
 import { api, apiBlob } from "../../../lib/api";
 import { useMediaQuery } from "../../../lib/hooks";
@@ -30,9 +31,6 @@ import {
   Redo2,
   MoreHorizontal,
   ChevronDown,
-  ZoomIn,
-  ZoomOut,
-  Scan,
   Shield,
   Volume2,
   VolumeX,
@@ -718,30 +716,7 @@ export function LookDrawer({
                   bindings={bindings.slots}
                 >
                   <span className="mx-1 h-5 border-l border-border" />
-                  <ToolButton
-                    label={t("Zoom out")}
-                    shortcut="−"
-                    onClick={() => setZoom((z) => Math.max(0.25, z - 0.1))}
-                  >
-                    <ZoomOut size={15} />
-                  </ToolButton>
-                  <button
-                    className="w-10 shrink-0 text-center text-[11px] tabular-nums text-fg-muted"
-                    aria-label={t("Reset zoom")}
-                    onClick={() => setZoom(1)}
-                  >
-                    {Math.round(zoom * 100)}%
-                  </button>
-                  <ToolButton
-                    label={t("Zoom in")}
-                    shortcut="+"
-                    onClick={() => setZoom((z) => Math.min(3, z + 0.1))}
-                  >
-                    <ZoomIn size={15} />
-                  </ToolButton>
-                  <ToolButton label={t("Fit to viewport")} onClick={() => setZoom(1)}>
-                    <Scan size={15} />
-                  </ToolButton>
+                  <ZoomControls zoom={zoom} onZoom={setZoom} onFit={() => setZoom(1)} />
                   <ToolButton label={t("Safe areas")} active={safe} onClick={() => setSafe(!safe)}>
                     <Shield size={15} />
                   </ToolButton>

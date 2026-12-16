@@ -94,6 +94,9 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errEpisodeMapping):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errEpisodeMapping.Error(), "code": "invalid_episode_mapping"})
 		return
+	case errors.Is(err, ErrUnsafeLinkMount):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": ErrUnsafeLinkMount.Error(), "code": "unsafe_link_folder"})
+		return
 	case errors.Is(err, ErrInvalid):
 		status, msg = http.StatusBadRequest, err.Error()
 	case errors.Is(err, ErrConfirmNeeded):

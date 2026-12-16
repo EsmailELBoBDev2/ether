@@ -36,7 +36,57 @@ func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Tit
 	if err != nil {
 		return Presentation{}, err
 	}
-	return s.presentation(ctx, u, t, cfg, lang), nil
+	return s.inspectWithAspect(ctx, u, t, cfg, lang, cfg.Landscape), nil
+}
+
+func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) Presentation {
+	out := s.presentation(ctx, u, t, cfg, lang)
+	if cfg.ArtworkMode == ArtworkModeTextless {
+		out.Layers = append(out.Layers, s.logoLayerReport(ctx, u, t, cfg, lang, landscape))
+	}
+	return out
+}
+
+func (s *Service) logoLayerReport(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) LayerReport {
+	l := LayerReport{Key: "logo", State: "off", Labels: []string{}, Reason: "Layer switched off"}
+	if !cfg.Enabled {
+		l.Reason = "Ether posters switched off"
+		return l
+	}
+	if cfg.Canvas != nil && cfg.Canvas.isHidden("logo") {
+		l.Reason = "Clearlogo layer is hidden"
+		return l
+	}
+	if t == nil || t.Type == core.TypeEpisode {
+		l.State = "unavailable"
+		l.Reason = "Clearlogo is not added to episode stills"
+		return l
+	}
+	if t.LogoPath == "" {
+		l.State = "unavailable"
+		l.Reason = "No clearlogo available for this title"
+		return l
+	}
+	var isTextless bool
+	if landscape {
+		art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetLandscape)
+		if art.Backdrop != "" {
+			isTextless = art.BackdropTextless
+		} else {
+			isTextless = art.PosterTextless
+		}
+	} else if !s.usesExternalPosterOverride(ctx, t) {
+		art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
+		isTextless = art.PosterTextless
+	}
+	if !isTextless {
+		l.State = "unavailable"
+		l.Reason = "Skipped clearlogo because selected artwork already carries a title"
+		return l
+	}
+	l.State = "ready"
+	l.Reason = "Textless artwork paired with clearlogo"
+	return l
 }
 
 const maxPosterLabels = 6
@@ -49,24 +99,73 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	if episodeBadgesOff(t, cfg) {
 		return posterPlan(t, cfg, time.Time{}, Facts{}, nil, nil, nil, lang)
 	}
+	evalCfg := cfg
+	if preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview); preview != nil && cfg.Canvas != nil {
+		evalCfg.Enabled = true
+	}
 	var f Facts
-	if cfg.Enabled && (cfg.Status || cfg.Quality) {
+	wantQuality := evalCfg.Quality || (evalCfg.Status && evalCfg.RibbonTrigger == RibbonTriggerQuality)
+	if evalCfg.Enabled && (evalCfg.Status || wantQuality) {
 		if s.o.FactsFor != nil {
-			f = s.o.FactsFor(ctx, u, t, cfg.Status, cfg.Quality)
+			f = s.o.FactsFor(ctx, u, t, evalCfg.Status, wantQuality)
 		} else if s.o.Facts != nil {
 			f = s.o.Facts(ctx, u, t)
 		}
 	}
-	var scores []ratings.Badge
-	if cfg.Enabled && cfg.Ratings {
-		scores = s.posterRatings(ctx, t)
-	}
 	sets := s.PluginBadgeSets(ctx)
 	var pluginLabels map[string][]string
-	if cfg.Enabled && len(sets) > 0 {
-		pluginLabels = s.pluginBadgeLabelsForTitle(ctx, t, cfg, sets)
+	if evalCfg.Enabled && len(sets) > 0 {
+		pluginLabels = s.pluginBadgeLabelsForTitle(ctx, t, evalCfg, sets)
 	}
-	return posterPlan(t, cfg, s.o.Now(), f, scores, sets, pluginLabels, lang)
+	var scores []ratings.Badge
+	wantRatings := evalCfg.Ratings || (evalCfg.Status && evalCfg.RibbonTrigger == RibbonTriggerTopRated)
+	if evalCfg.Enabled && wantRatings {
+		scores = s.posterRatings(ctx, t, evalCfg.RatingSources, sets, pluginLabels)
+	}
+	return posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang)
+}
+
+func firstEnabledPluginLabel(cfg Settings, pluginSets []PluginBadgeSet, pluginLabels map[string][]string) string {
+	for _, ps := range pluginSets {
+		if cfg.IsBadgeSetDisabled(ps.PluginID, ps.Key) {
+			continue
+		}
+		layerKey := ps.LayerKey
+		if layerKey == "" {
+			layerKey = "plugin:" + ps.PluginID + ":" + ps.Key
+		}
+		for _, label := range pluginLabels[layerKey] {
+			if clean := sanitizeLabel(label); clean != "" {
+				return clean
+			}
+		}
+	}
+	return ""
+}
+
+func ribbonQualityLabel(tokens []string) string {
+	has4K, hasDV, hasHDR := false, false, false
+	for _, tok := range tokens {
+		switch strings.ToUpper(strings.TrimSpace(tok)) {
+		case "4K":
+			has4K = true
+		case "DV":
+			hasDV = true
+		case "HDR", "HDR10", "HDR10+":
+			hasHDR = true
+		}
+	}
+	switch {
+	case has4K:
+		return "4K UHD"
+	case hasDV:
+		return "DOLBY VISION"
+	case hasHDR:
+		return "HDR"
+	default:
+		return ""
+	}
+
 }
 
 func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string) Presentation {
@@ -107,70 +206,147 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 		out.Layers = append(out.Layers, l)
 	}
-	var status []string
-	var studioStatus []string
-	if enabled && cfg.Status {
-		switch {
-		case f.NewSeason:
-			if studio {
-				status = append(status, "New Season")
-			} else {
-				status = append(status, "NEW SEASON")
+
+	var scoreAvg float64
+	if enabled && len(scores) > 0 {
+		var sum float64
+		var count int
+		for _, b := range scores {
+			if b.Scale > 0 {
+				sum += (b.Value / b.Scale) * 10
+				count++
 			}
-			studioStatus = append(studioStatus, "New Season")
-		case f.NewEpisode:
-			if studio {
-				status = append(status, "New Episode")
-			} else {
-				status = append(status, "NEW EPISODE")
-			}
-			studioStatus = append(studioStatus, "New Episode")
-		case (t.Type == core.TypeMovie || t.Type == core.TypeShow) && !t.Released.IsZero() && !t.Released.After(now) && now.Sub(t.Released) < 30*24*time.Hour:
-			if studio {
-				status = append(status, "New Release")
-			} else {
-				status = append(status, "NEW RELEASE")
-			}
-			studioStatus = append(studioStatus, "New Release")
 		}
-		// Returning Series is a broad lifecycle status, not evidence of a recent
-		// release. Never turn it into a time-sensitive badge.
-		if !f.LastChance.IsZero() && f.LastChance.After(now) {
-			leaving := formatLeavingDate(f.LastChance, lang)
-			status = append(status, leaving)
-			studioStatus = append(studioStatus, leaving)
+		if count > 0 {
+			scoreAvg = sum / float64(count)
 		}
 	}
-	add("status", cfg.Status, status, "Recent releases, unwatched episodes or a scheduled row expiry", "No recent release or unwatched new episode")
-	var quality []string
-	var qualityTokens []string
-	if enabled && cfg.Quality {
-		var q []string
+
+	var observedQuality []string
+	if enabled && (cfg.Quality || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerQuality)) {
 		if f.Width > 0 || f.Height > 0 {
 			label := "SD"
 			if core.ResolutionTier(f.Width, f.Height) >= 720 {
 				label = core.ResolutionLabel(f.Width, f.Height)
 			}
-			q = append(q, label)
+			observedQuality = append(observedQuality, label)
 		}
 		if f.DolbyVision {
-			q = append(q, "DV")
+			observedQuality = append(observedQuality, "DV")
 		} else if f.HDR {
-			q = append(q, "HDR")
+			observedQuality = append(observedQuality, "HDR")
 		}
 		if f.Atmos {
-			q = append(q, "ATMOS")
+			observedQuality = append(observedQuality, "ATMOS")
 		}
-		if len(q) > 0 {
-			qualityTokens = q
+	}
+
+	var status []string
+	var studioStatus []string
+	if enabled && cfg.Status {
+		var newLabel, studioNewLabel, leavingLabel string
+		switch {
+		case f.NewSeason:
 			if studio {
-				quality = append(quality, strings.Join(q, " · "))
+				newLabel = "New Season"
 			} else {
-				quality = append(quality, "PLAYED "+strings.Join(q, " · "))
+				newLabel = "NEW SEASON"
+			}
+			studioNewLabel = "New Season"
+		case f.NewEpisode:
+			if studio {
+				newLabel = "New Episode"
+			} else {
+				newLabel = "NEW EPISODE"
+			}
+			studioNewLabel = "New Episode"
+		case (t.Type == core.TypeMovie || t.Type == core.TypeShow) && !t.Released.IsZero() && !t.Released.After(now) && now.Sub(t.Released) < 30*24*time.Hour:
+			if studio {
+				newLabel = "New Release"
+			} else {
+				newLabel = "NEW RELEASE"
+			}
+			studioNewLabel = "New Release"
+		}
+		// Returning Series is a broad lifecycle status, not evidence of a recent
+		// release. Never turn it into a time-sensitive badge.
+		if !f.LastChance.IsZero() && f.LastChance.After(now) {
+			leavingLabel = formatLeavingDate(f.LastChance, lang)
+		}
+
+		switch cfg.RibbonTrigger {
+		case "", RibbonTriggerAutomatic:
+			if newLabel != "" {
+				status = append(status, newLabel)
+				studioStatus = append(studioStatus, studioNewLabel)
+			}
+			if leavingLabel != "" {
+				status = append(status, leavingLabel)
+				studioStatus = append(studioStatus, leavingLabel)
+			}
+		case RibbonTriggerNew:
+			if newLabel != "" {
+				status = []string{newLabel}
+				studioStatus = []string{studioNewLabel}
+			}
+		case RibbonTriggerLeaving:
+			if leavingLabel != "" {
+				status = []string{leavingLabel}
+				studioStatus = []string{leavingLabel}
+			}
+		case RibbonTriggerTopRated:
+			if scoreAvg >= 8.0 {
+				status = []string{"TOP RATED"}
+				studioStatus = []string{"TOP RATED"}
+			}
+		case RibbonTriggerQuality:
+			if ql := ribbonQualityLabel(observedQuality); ql != "" {
+				status = []string{ql}
+				studioStatus = []string{ql}
+			}
+		case RibbonTriggerCollection:
+			label := sanitizeLabel(t.CollectionName)
+			if label == "" {
+				label = firstEnabledPluginLabel(cfg, pluginSets, pluginLabels)
+			}
+			if label != "" {
+				status = []string{label}
+				studioStatus = []string{label}
+			}
+		case RibbonTriggerCustom:
+			if label := sanitizeLabel(cfg.RibbonText); label != "" {
+				status = []string{label}
+				studioStatus = []string{label}
 			}
 		}
 	}
-	add("quality", cfg.Quality, quality, "Verified from this viewer's playback within 30 days; the next release may differ", "No verified playback yet; release-name guesses are excluded")
+	add("status", cfg.Status && cfg.RibbonShape != RibbonShapeOff, status, "Recent releases, unwatched episodes or a scheduled row expiry", "No recent release or unwatched new episode")
+
+	var quality []string
+	var qualityTokens []string
+	if enabled && cfg.Quality {
+		if len(observedQuality) > 0 {
+			qualityTokens = observedQuality
+			if studio {
+				quality = append(quality, strings.Join(observedQuality, " · "))
+			} else {
+				quality = append(quality, "PLAYED "+strings.Join(observedQuality, " · "))
+			}
+		}
+		if cfg.ShowAgeRating() && strings.TrimSpace(t.ContentRating) != "" {
+			age := strings.TrimSpace(t.ContentRating)
+			switch cfg.QualityStyle {
+			case QualityStyleAgeOnly:
+				quality = []string{age}
+			case QualityStyleQualityAge:
+				if len(quality) == 0 {
+					quality = []string{age}
+				}
+			}
+		}
+	}
+	add("quality", cfg.Quality && cfg.QualityStyle != QualityStyleOff, quality, "Verified from this viewer's playback within 30 days; the next release may differ", "No verified playback yet; release-name guesses are excluded")
+
 	var ratingLabels []string
 	var studioRatings []string
 	var numericScore float64
@@ -183,15 +359,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			ratingLabels, ratingsReason = formatRatings(scores, cfg)
 			studioRatings, _ = formatStudioRatings(scores, cfg)
 		}
-		if len(scores) > 0 {
-			var sum float64
-			for _, b := range scores {
-				if b.Scale > 0 {
-					sum += (b.Value / b.Scale) * 10
-				}
-			}
-			numericScore = sum / float64(len(scores))
-		}
+		numericScore = scoreAvg
 	}
 	add("ratings", cfg.Ratings, ratingLabels, ratingsReason, "No rated votes yet; optional rating providers can add more sources")
 	var details []string
@@ -218,6 +386,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
 	var allPluginLabels []string
 	for _, ps := range pluginSets {
+		if ps.RatingMark != "" {
+			continue
+		}
 		layerKey := ps.LayerKey
 		if layerKey == "" {
 			layerKey = "plugin:" + ps.PluginID + ":" + ps.Key
@@ -272,7 +443,11 @@ func formatRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
 	}
 	scores := make([]string, 0, len(selected))
 	for _, b := range selected {
-		label := fmt.Sprintf("%s %.1f", strings.ToUpper(b.Source), b.Value)
+		name := strings.ToUpper(b.Source)
+		if cfg.RatingSources != nil {
+			name = ratingMark(b)
+		}
+		label := fmt.Sprintf("%s %.1f", name, b.Value)
 		if !cfg.HideDenominator {
 			label += fmt.Sprintf("/%.0f", b.Scale)
 		}
@@ -305,7 +480,7 @@ func formatStudioRatings(selected []ratings.Badge, cfg Settings) ([]string, stri
 // posterRatings honors the selected sources in slot order, rather than provider
 // response order. None disables a slot; a missing selected source only falls
 // back to the honestly labelled catalogue score when the owner permits it.
-func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Badge {
+func (s *Service) posterRatings(ctx context.Context, t *core.Title, selected []string, sets []PluginBadgeSet, labels map[string][]string) []ratings.Badge {
 	catalogue := ratingkit.CatalogueBadge(t)
 	var cfg ratings.Settings
 	var badges []ratings.Badge
@@ -322,6 +497,13 @@ func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Ba
 				return nil
 			}
 		}
+	}
+	if selected != nil {
+		badges = ratings.CanonicalBadges(badges)
+		if catalogue != nil {
+			badges = append([]ratings.Badge{*catalogue}, badges...)
+		}
+		return selectPosterRatings(selected, append(badges, pluginRatings(sets, labels)...))
 	}
 	if !cfg.Enabled {
 		if catalogue != nil {

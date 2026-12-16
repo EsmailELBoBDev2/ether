@@ -373,7 +373,7 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 		opts.ProviderOptions.Now = opts.Now
 	}
 	s := &Service{opts: opts, log: opts.Logger, db: opts.DB, now: opts.Now, known: map[string]knownState{}, payloadMeta: map[string]CachedFileMeta{}}
-	s.opts.ProviderOptions.paces = &accountPaces{onPause: s.publishAccountPause, onAddPause: s.notifyChange, share: s.slotsFor, answers: &answerStore{
+	s.opts.ProviderOptions.paces = &accountPaces{onPause: s.publishAccountPause, onRecovered: s.publishAccountRecovered, onThrottleImpact: s.publishAccountThrottleImpact, onAddPause: s.notifyChange, share: s.slotsFor, answers: &answerStore{
 		db:         opts.DB,
 		queueFiles: func(fill answerFileWrite) { s.verdictWriter.enqueueAnswerFiles(s, fill) },
 		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
@@ -538,6 +538,7 @@ func (e *entry) blocked(now time.Time) error {
 func (e *entry) acquire(ctx context.Context) error {
 	if e.api != nil {
 		if err := e.api.cooldown(); err != nil {
+			e.api.throttleImpact(ctx, err)
 			return err
 		}
 	}
@@ -561,6 +562,7 @@ func (e *entry) acquire(ctx context.Context) error {
 	if e.api != nil {
 		if err := e.api.cooldown(); err != nil {
 			e.sem.release()
+			e.api.throttleImpact(ctx, err)
 			return err
 		}
 	}
@@ -1635,6 +1637,9 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		e := account.entry
 		base.TorrentID = account.torrentID
 		if err := e.blocked(s.now()); err != nil {
+			if e.api != nil {
+				e.api.throttleImpact(ctx, err)
+			}
 			checks.add(err)
 			continue
 		}

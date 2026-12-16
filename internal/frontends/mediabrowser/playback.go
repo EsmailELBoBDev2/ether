@@ -879,6 +879,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				i.host.Log.Warn("jellyfin static PlaybackInfo open", "err", err)
 			}
 		} else {
+			i.introStarts.supersede(v.ID, dev.ID, session.ID)
 			timings.session = session.ID
 			i.rememberAnonymousSession(r, v, session.ID, key, channel, dev, version, detailSource, sourceID, planBase)
 			if channel == "" {
@@ -923,9 +924,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			fullTimeline := channel == "" && format == frontend.StreamHLS
 			output := plan.Decision
 			startStreamStarted := time.Now()
-			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS, StartedDecision: &output})
+			streamRequest := frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS, StartedDecision: &output}
+			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, streamRequest)
 			if err != nil && format == frontend.StreamHLS && staticPlayable {
-				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position})
+				streamRequest = frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position}
+				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, streamRequest)
 				if err == nil {
 					format = frontend.StreamDirect
 				}
@@ -942,6 +945,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					i.host.Log.Warn("jellyfin static PlaybackInfo stream", "err", err)
 				}
 			} else {
+				i.rememberIntroStart(planBase, streamRequest, session.ID, url)
 				scopedURL := url
 				if format == frontend.StreamDirect {
 					if prefix, ok := r.Context().Value(prefixKey{}).(string); ok {
@@ -1710,7 +1714,7 @@ type timelineRequest struct {
 }
 
 func (i *instance) playingPing(w http.ResponseWriter, r *http.Request) {
-	v, _, err := i.viewer(r)
+	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -1740,6 +1744,11 @@ func (i *instance) playingPing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	if clip := i.introExtraKey(timelineRequest{ItemId: id, MediaSourceId: id}, credential); clip != 0 {
+		i.introProgress(r, v, clip)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
 	// A late ping is harmless. The playback manager owns the timeout.
 	_ = i.host.Sessions.KeepAlive(r.Context(), access, id)
@@ -1765,7 +1774,14 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if body.PlaySessionId == "" && body.LiveStreamId != "" {
 		body.PlaySessionId = body.LiveStreamId
 	}
-	if timelineThemeItem(body) || i.timelineExtraItem(body, credential) {
+	if clip := i.introExtraKey(body, credential); clip != 0 {
+		if !stopped && !body.IsPaused {
+			i.introProgress(r, v, clip)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if timelineThemeItem(body) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1779,6 +1795,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if i.protocol == "jellyfin" && body.LiveStreamId == "" && !timelineLiveItem(body) {
 		body.PlaySessionId = canonicalPlaySessionID(body.PlaySessionId)
 	}
+	i.introFeatureTimeline(r, v, &body, stopped)
 	// One out-of-range tick field must not drop the whole report (#1315).
 	// Clients send -1 for "position unknown" while live, paused or before a
 	// seek. An unknown runtime is treated like an omitted one. An unknown
@@ -1924,20 +1941,6 @@ func canonicalPlaySessionID(id string) string {
 		}
 	}
 	return id
-}
-
-func (i *instance) timelineExtraItem(body timelineRequest, credential string) bool {
-	// Some players keep the feature's item ID and identify the intro by its
-	// media source. Ignore either form before applying session side effects.
-	for _, value := range []string{body.ItemId, body.MediaSourceId} {
-		if key, err := ids.ParseRatingKeyGUID(value); err == nil && key.Kind() == frontend.KindExtra {
-			return true
-		}
-	}
-	// PlaybackInfo can return an opaque source ID for an extra. A report
-	// may carry that ID alongside the feature's item and play session IDs.
-	grant, ok := i.extraGrants.lookup(body.MediaSourceId)
-	return ok && grant.credential == credential
 }
 
 func timelineThemeItem(body timelineRequest) bool {
@@ -2284,6 +2287,27 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 	// /Videos/{id}/stream?Static=true. Reuse the session PlaybackInfo
 	// already started so Range hits the same file. Without a session,
 	// open the source through the authenticated lazy broker.
+	if channel == "" && r.PathValue("rendition") == "" {
+		entry := i.introStarts.lookup(requestedSession, introPlayer{viewer.ID, access.Device.ID})
+		if entry != nil && entry.plan.Viewer.ID == viewer.ID && entry.plan.Device.ID == access.Device.ID &&
+			entry.plan.Item == key && entry.stream.Format == format &&
+			sameVersionHandle(entry.plan.Version, version) && sameVersionHandle(entry.plan.DetailSource, detailSource) &&
+			(sessionID == "" || sessionID == entry.originalID) {
+			resource := ""
+			if format == frontend.StreamHLS && name == "main.m3u8" {
+				resource = "base/index.m3u8"
+			}
+			if path := i.resumeIntroStart(r, entry, resource, sessionID == ""); path != "" {
+				if format == frontend.StreamHLS && i.serveAliasVideoHLS(w, r, videoHLSItem(key, ""), path, true) {
+					return
+				}
+				forward := r.Clone(r.Context())
+				forward.URL.Path, forward.URL.RawPath = path, ""
+				i.serveSessionMedia(w, forward)
+				return
+			}
+		}
+	}
 	if sessionID == "" && staticFile && !explicitSession {
 		lazy, ok := i.host.LazyStreams.(frontend.AuthenticatedLazyStreams)
 		if !ok || i.host.Capabilities == nil {

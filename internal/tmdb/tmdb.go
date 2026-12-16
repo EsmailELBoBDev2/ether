@@ -164,12 +164,13 @@ type Client struct {
 	lim *rateLimiter
 	brk breaker
 
-	mu         sync.Mutex
-	cache      *respCache
-	disk       *diskCache
-	flights    flight.Group[string, []byte]
-	generation uint64
-	cacheEpoch uint64 // advances when an authoritative fetch updates the cache
+	mu          sync.Mutex
+	cache       *respCache
+	disk        *diskCache
+	flights     flight.Group[string, []byte]
+	wireFlights flight.Group[string, wireResponse]
+	generation  uint64
+	cacheEpoch  uint64 // advances when an authoritative fetch updates the cache
 
 	cfgMu sync.RWMutex
 	img   *Configuration
@@ -179,6 +180,7 @@ type cacheEntry struct {
 	body    []byte
 	etag    string
 	expires time.Time
+	miss    error
 }
 
 // New creates a client with an explicit key (v3 api_key or v4 bearer).

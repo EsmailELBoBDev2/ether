@@ -70,12 +70,13 @@ type PlaybackViewerContext struct {
 
 // PlaybackClientContext describes the playback client device and protocol.
 type PlaybackClientContext struct {
-	ID       string `json:"id,omitempty" event:"label=Client ID;example=appletv-living-room"`
-	Name     string `json:"name,omitempty" event:"label=Client name;example=Living Room Apple TV"`
-	Platform string `json:"platform,omitempty" event:"label=Client platform;example=tvOS"`
-	Product  string `json:"product,omitempty" event:"label=Client product;example=Vela"`
-	Version  string `json:"version,omitempty" event:"label=Client version;example=1.8.0"`
-	Protocol string `json:"protocol,omitempty" event:"label=Client protocol;enum=vela|plex|jellyfin|emby|dlna|webdav|silo;example=vela"`
+	AttemptID string `json:"attemptId,omitempty" event:"label=Client playback attempt ID"`
+	ID        string `json:"id,omitempty" event:"label=Client ID;example=appletv-living-room"`
+	Name      string `json:"name,omitempty" event:"label=Client name;example=Living Room Apple TV"`
+	Platform  string `json:"platform,omitempty" event:"label=Client platform;example=tvOS"`
+	Product   string `json:"product,omitempty" event:"label=Client product;example=Vela"`
+	Version   string `json:"version,omitempty" event:"label=Client version;example=1.8.0"`
+	Protocol  string `json:"protocol,omitempty" event:"label=Client protocol;enum=vela|plex|jellyfin|emby|dlna|webdav|silo;example=vela"`
 }
 
 // PlaybackNetworkContext describes network locality for a playback session.
@@ -172,6 +173,7 @@ type PlaybackSessionCompletedPayload struct {
 
 // PlaybackSessionFailedPayload is emitted when playback fails to start or continue.
 type PlaybackSessionFailedPayload struct {
+	ReasonSubject    string `json:"reasonSubject,omitempty" event:"label=Name in reason;pii"`
 	OtherCopiesTried bool   `json:"otherCopiesTried,omitempty" event:"label=Other copies tried"`
 	Pictured         bool   `json:"pictured,omitempty" event:"label=Playback showed a picture"`
 	QualityProfile   string `json:"qualityProfile,omitempty" event:"label=Quality profile"`

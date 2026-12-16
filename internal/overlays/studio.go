@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
@@ -33,10 +34,21 @@ const (
 	RatingPalettePoster = "poster"
 	RatingPaletteAccent = "accent"
 
-	RibbonShapePill  = "pill"
-	RibbonShapeNotch = "notch"
-	RibbonShapeSash  = "sash"
-	RibbonShapeOff   = "off"
+	RibbonShapePill   = "pill"
+	RibbonShapeNotch  = "notch"
+	RibbonShapeSash   = "sash"
+	RibbonShapeBanner = "banner"
+	RibbonShapeTop    = "top_strip"
+	RibbonShapeBottom = "bottom_strip"
+	RibbonShapeOff    = "off"
+
+	RibbonTriggerAutomatic  = "automatic"
+	RibbonTriggerNew        = "new"
+	RibbonTriggerLeaving    = "leaving"
+	RibbonTriggerTopRated   = "top_rated"
+	RibbonTriggerQuality    = "quality"
+	RibbonTriggerCollection = "collection"
+	RibbonTriggerCustom     = "custom"
 
 	RibbonFinishFrosted = "frosted"
 	RibbonFinishFilled  = "filled"
@@ -48,6 +60,10 @@ const (
 	QualityStyleIconRow    = "icon_row"
 	QualityStyleAgeOnly    = "age_only"
 	QualityStyleOff        = "off"
+
+	AgeStyleShield  = "shield"
+	AgeStylePill    = "pill"
+	AgeStyleMinimal = "minimal"
 )
 
 // Scope identifies the library and frontend client requesting a poster so
@@ -85,29 +101,34 @@ func ScopeFromContext(ctx context.Context) Scope {
 // StyleOverride holds optional field-level overrides applied by a Preset or
 // StyleRule on top of the server's base Settings.
 type StyleOverride struct {
-	Enabled         *bool  `json:"enabled,omitempty"`
-	Status          *bool  `json:"status,omitempty"`
-	Quality         *bool  `json:"quality,omitempty"`
-	Ratings         *bool  `json:"ratings,omitempty"`
-	Details         *bool  `json:"details,omitempty"`
-	EpisodeBadges   *bool  `json:"episodeBadges,omitempty"`
-	Landscape       *bool  `json:"landscape,omitempty"`
-	AgeRating       *bool  `json:"ageRating,omitempty"`
-	Style           string `json:"style,omitempty"`
-	Position        string `json:"position,omitempty"`
-	Size            string `json:"size,omitempty"`
-	Accent          string `json:"accent,omitempty"`
-	RatingStyle     string `json:"ratingStyle,omitempty"`
-	ArtworkMode     string `json:"artworkMode,omitempty"`
-	LogoSize        string `json:"logoSize,omitempty"`
-	Vignette        string `json:"vignette,omitempty"`
-	RatingLayout    string `json:"ratingLayout,omitempty"`
-	RatingPalette   string `json:"ratingPalette,omitempty"`
-	RibbonShape     string `json:"ribbonShape,omitempty"`
-	RibbonFinish    string `json:"ribbonFinish,omitempty"`
-	QualityStyle    string `json:"qualityStyle,omitempty"`
-	HideDenominator *bool  `json:"hideDenominator,omitempty"`
-	HideDot         *bool  `json:"hideDot,omitempty"`
+	Enabled         *bool         `json:"enabled,omitempty"`
+	Status          *bool         `json:"status,omitempty"`
+	Quality         *bool         `json:"quality,omitempty"`
+	Ratings         *bool         `json:"ratings,omitempty"`
+	Details         *bool         `json:"details,omitempty"`
+	EpisodeBadges   *bool         `json:"episodeBadges,omitempty"`
+	Landscape       *bool         `json:"landscape,omitempty"`
+	AgeRating       *bool         `json:"ageRating,omitempty"`
+	Style           string        `json:"style,omitempty"`
+	Position        string        `json:"position,omitempty"`
+	Size            string        `json:"size,omitempty"`
+	Accent          string        `json:"accent,omitempty"`
+	RatingStyle     string        `json:"ratingStyle,omitempty"`
+	ArtworkMode     string        `json:"artworkMode,omitempty"`
+	LogoSize        string        `json:"logoSize,omitempty"`
+	Vignette        string        `json:"vignette,omitempty"`
+	RatingLayout    string        `json:"ratingLayout,omitempty"`
+	RatingPalette   string        `json:"ratingPalette,omitempty"`
+	RibbonShape     string        `json:"ribbonShape,omitempty"`
+	RibbonFinish    string        `json:"ribbonFinish,omitempty"`
+	RibbonTrigger   string        `json:"ribbonTrigger,omitempty"`
+	RibbonText      string        `json:"ribbonText,omitempty"`
+	RibbonColor     string        `json:"ribbonColor,omitempty"`
+	QualityStyle    string        `json:"qualityStyle,omitempty"`
+	AgeStyle        string        `json:"ageStyle,omitempty"`
+	Canvas          *CanvasDesign `json:"canvas,omitempty"`
+	HideDenominator *bool         `json:"hideDenominator,omitempty"`
+	HideDot         *bool         `json:"hideDot,omitempty"`
 }
 
 // StyleRule scopes a poster style override to a specific library, client
@@ -324,6 +345,7 @@ func presetByID(id string) (Preset, bool) {
 // ApplyOverride merges a StyleOverride onto base settings without mutating base.
 func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	out := base
+	out.Canvas = cloneCanvas(base.Canvas)
 	if ov.Enabled != nil {
 		out.Enabled = *ov.Enabled
 	}
@@ -386,8 +408,23 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	if ov.RibbonFinish != "" {
 		out.RibbonFinish = ov.RibbonFinish
 	}
+	if ov.RibbonTrigger != "" {
+		out.RibbonTrigger = ov.RibbonTrigger
+	}
+	if ov.RibbonText != "" {
+		out.RibbonText = ov.RibbonText
+	}
+	if ov.RibbonColor != "" {
+		out.RibbonColor = ov.RibbonColor
+	}
 	if ov.QualityStyle != "" {
 		out.QualityStyle = ov.QualityStyle
+	}
+	if ov.AgeStyle != "" {
+		out.AgeStyle = ov.AgeStyle
+	}
+	if ov.Canvas != nil {
+		out.Canvas = cloneCanvas(ov.Canvas)
 	}
 	if ov.HideDenominator != nil {
 		out.HideDenominator = *ov.HideDenominator
@@ -451,9 +488,17 @@ func ResolveSettings(base Settings, library, client string) Settings {
 	}
 	resolved := base
 	resolved.Rules = nil // avoid recursive resolution on the resolved copy
+	resolved.CustomPresets = nil
 	if best.Preset != "" {
 		if applied, ok := ApplyPreset(resolved, best.Preset); ok {
 			resolved = applied
+		} else {
+			for _, cp := range base.CustomPresets {
+				if strings.EqualFold(cp.ID, best.Preset) {
+					resolved = ApplyOverride(resolved, cp.Override)
+					break
+				}
+			}
 		}
 	}
 	resolved = ApplyOverride(resolved, best.Override)
@@ -463,7 +508,9 @@ func ResolveSettings(base Settings, library, client string) Settings {
 // UsesStudioCompositor reports whether settings enable any clean-room Poster
 // Studio visual feature beyond Ether's legacy unset-studio pill renderer.
 func (v Settings) UsesStudioCompositor() bool {
-	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" || v.QualityStyle != "" {
+	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
+		v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
+		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
 		return true
 	}
 	return false
@@ -520,7 +567,7 @@ func studioRatingSourceName(source string) string {
 // 100-point scales render as integer percentages ("RT 94%"), while 10-point
 // and 5-point scales render compactly ("IMDb 7.2", "LB 4.1").
 func formatStudioRatingBadge(b ratings.Badge, hideDenom bool) string {
-	name := studioRatingSourceName(b.Source)
+	name := ratingMark(b)
 	if b.Scale == 100 {
 		return fmt.Sprintf("%s %.0f%%", name, math.Round(b.Value))
 	}
@@ -538,7 +585,12 @@ func normalizeStudioSettings(v Settings) Settings {
 	v.RatingPalette = strings.ToLower(strings.TrimSpace(v.RatingPalette))
 	v.RibbonShape = strings.ToLower(strings.TrimSpace(v.RibbonShape))
 	v.RibbonFinish = strings.ToLower(strings.TrimSpace(v.RibbonFinish))
+	v.RibbonTrigger = strings.ToLower(strings.TrimSpace(v.RibbonTrigger))
+	v.RibbonText = sanitizeLabel(v.RibbonText)
+	v.RibbonColor = strings.ToLower(strings.TrimSpace(v.RibbonColor))
 	v.QualityStyle = strings.ToLower(strings.TrimSpace(v.QualityStyle))
+	v.AgeStyle = strings.ToLower(strings.TrimSpace(v.AgeStyle))
+	v.Canvas = normalizeCanvas(v.Canvas)
 	if len(v.Rules) > 0 {
 		clean := make([]StyleRule, len(v.Rules))
 		for i, r := range v.Rules {
@@ -553,6 +605,22 @@ func normalizeStudioSettings(v Settings) Settings {
 		v.Rules = clean
 	} else {
 		v.Rules = nil
+	}
+	if len(v.CustomPresets) > 0 {
+		clean := make([]Preset, len(v.CustomPresets))
+		for i, p := range v.CustomPresets {
+			p.ID = strings.ToLower(strings.TrimSpace(p.ID))
+			p.Name = strings.TrimSpace(p.Name)
+			p.Description = strings.TrimSpace(p.Description)
+			p.Override = normalizeStyleOverride(p.Override)
+			clean[i] = p
+		}
+		v.CustomPresets = clean
+	} else {
+		v.CustomPresets = nil
+	}
+	if v.Canvas != nil {
+		v.Enabled = v.hasDesign()
 	}
 	return v
 }
@@ -570,11 +638,19 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.RatingPalette = strings.ToLower(strings.TrimSpace(ov.RatingPalette))
 	ov.RibbonShape = strings.ToLower(strings.TrimSpace(ov.RibbonShape))
 	ov.RibbonFinish = strings.ToLower(strings.TrimSpace(ov.RibbonFinish))
+	ov.RibbonTrigger = strings.ToLower(strings.TrimSpace(ov.RibbonTrigger))
+	ov.RibbonText = sanitizeLabel(ov.RibbonText)
+	ov.RibbonColor = strings.ToLower(strings.TrimSpace(ov.RibbonColor))
 	ov.QualityStyle = strings.ToLower(strings.TrimSpace(ov.QualityStyle))
+	ov.AgeStyle = strings.ToLower(strings.TrimSpace(ov.AgeStyle))
+	ov.Canvas = normalizeCanvas(ov.Canvas)
 	return ov
 }
 
 func validateStudioSettings(v Settings) error {
+	if err := validateCanvas(v.Canvas); err != nil {
+		return err
+	}
 	switch v.ArtworkMode {
 	case "", ArtworkModeOriginal, ArtworkModeTextless:
 	default:
@@ -601,19 +677,63 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("ratingPalette must be tiered, poster, or accent")
 	}
 	switch v.RibbonShape {
-	case "", RibbonShapePill, RibbonShapeNotch, RibbonShapeSash, RibbonShapeOff:
+	case "", RibbonShapePill, RibbonShapeNotch, RibbonShapeSash, RibbonShapeBanner, RibbonShapeTop, RibbonShapeBottom, RibbonShapeOff:
 	default:
-		return errors.New("ribbonShape must be pill, notch, sash, or off")
+		return errors.New("ribbonShape must be pill, notch, sash, banner, top_strip, bottom_strip, or off")
 	}
 	switch v.RibbonFinish {
 	case "", RibbonFinishFrosted, RibbonFinishFilled:
 	default:
 		return errors.New("ribbonFinish must be frosted or filled")
 	}
+	switch v.RibbonTrigger {
+	case "", RibbonTriggerAutomatic, RibbonTriggerNew, RibbonTriggerLeaving, RibbonTriggerTopRated, RibbonTriggerQuality, RibbonTriggerCollection, RibbonTriggerCustom:
+	default:
+		return errors.New("ribbonTrigger must be automatic, new, leaving, top_rated, quality, collection, or custom")
+	}
+	if utf8.RuneCountInString(v.RibbonText) > 40 {
+		return errors.New("ribbonText must be 40 characters or fewer")
+	}
+	if v.RibbonColor != "" && v.RibbonColor != "artwork" && !validHexColor(v.RibbonColor) {
+		return errors.New("ribbonColor must be artwork or a six-digit hex color")
+	}
 	switch v.QualityStyle {
 	case "", QualityStylePills, QualityStyleBookmark, QualityStyleEdgePill, QualityStyleQualityAge, QualityStyleIconRow, QualityStyleAgeOnly, QualityStyleOff:
 	default:
 		return errors.New("qualityStyle must be pills, bookmark, edge_pill, quality_age, icon_row, age_only, or off")
+	}
+	switch v.AgeStyle {
+	case "", AgeStyleShield, AgeStylePill, AgeStyleMinimal:
+	default:
+		return errors.New("ageStyle must be shield, pill, or minimal")
+	}
+	if len(v.CustomPresets) > 32 {
+		return errors.New("maximum 32 custom presets")
+	}
+	customPresetIDs := make(map[string]bool, len(v.CustomPresets))
+	for i, p := range v.CustomPresets {
+		if p.ID == "" {
+			return fmt.Errorf("custom preset %d requires an id", i)
+		}
+		if p.Name == "" {
+			return fmt.Errorf("custom preset %d requires a name", i)
+		}
+		if len(p.ID) > 64 || utf8.RuneCountInString(p.Name) > 80 || utf8.RuneCountInString(p.Description) > 200 {
+			return fmt.Errorf("custom preset %d exceeds maximum length", i)
+		}
+		if _, builtin := presetByID(p.ID); builtin {
+			return fmt.Errorf("custom preset %q conflicts with a built-in preset", p.ID)
+		}
+		if customPresetIDs[p.ID] {
+			return fmt.Errorf("duplicate custom preset id %q", p.ID)
+		}
+		customPresetIDs[p.ID] = true
+		merged := ApplyOverride(Settings{}, p.Override)
+		merged.Rules = nil
+		merged.CustomPresets = nil
+		if err := validateSettings(merged); err != nil {
+			return fmt.Errorf("custom preset %d: %w", i, err)
+		}
 	}
 	if len(v.Rules) > 32 {
 		return errors.New("maximum 32 style rules")
@@ -638,12 +758,13 @@ func validateStudioSettings(v Settings) error {
 			return fmt.Errorf("style rule %d has unknown client %q", i, r.Client)
 		}
 		if r.Preset != "" {
-			if _, ok := presetByID(r.Preset); !ok {
+			if _, ok := presetByID(r.Preset); !ok && !customPresetIDs[r.Preset] {
 				return fmt.Errorf("style rule %d references unknown preset %q", i, r.Preset)
 			}
 		}
 		merged := ApplyOverride(Settings{}, r.Override)
 		merged.Rules = nil
+		merged.CustomPresets = nil
 		if err := validateSettings(merged); err != nil {
 			return fmt.Errorf("style rule %d: %w", i, err)
 		}

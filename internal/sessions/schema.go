@@ -1,7 +1,11 @@
 // Package sessions owns protocol-independent playback sessions.
 package sessions
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"strconv"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 func init() {
 	store.RegisterAfter("sessions", "plex") // Historical migration identity.
@@ -133,4 +137,14 @@ DROP INDEX IF EXISTS sessions_active_device;
 CREATE UNIQUE INDEX sessions_active_device ON plex_sessions(user_id,surface,device_id,multiview_tile)
  WHERE active=1 AND static_read=0 AND protocol IS NOT NULL AND protocol NOT IN ('plex','webdav') AND surface IS NOT NULL AND device_id IS NOT NULL;
 `)
+
+	// Legacy Plex tracker snapshots have no surface and expire separately.
+	const index = `CREATE INDEX sessions_external_active_updated ON plex_sessions(updated_at)
+ WHERE broker_managed=0 AND surface IS NOT NULL AND active=1;`
+	const retire = `UPDATE plex_sessions SET active=0
+ WHERE broker_managed=0 AND surface IS NOT NULL AND active=1 AND updated_at < `
+	idleMillis := strconv.FormatInt(externalSessionIdle.Milliseconds(), 10)
+	store.Register("sessions", 15, index+retire+store.ClockMillisSQL(store.SQLite)+" - "+idleMillis+";")
+	store.RegisterDialect("sessions", 15, store.Postgres, index+retire+
+		"CAST(EXTRACT(EPOCH FROM statement_timestamp()) * 1000 AS BIGINT) - "+idleMillis+";")
 }

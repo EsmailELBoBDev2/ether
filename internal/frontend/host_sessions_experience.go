@@ -1079,13 +1079,24 @@ func (t *BindingTable[R]) Put(e *Binding[R]) {
 // Claim reserves a client-chosen ID before any playback/transcoder work. A
 // different viewer or device cannot replace, reuse, stop, or probe that binding.
 func (t *BindingTable[R]) Claim(ID string, UserID int64, ClientID string, now time.Time) bool {
+	return t.ClaimPlayback(ID, UserID, ClientID, now) == nil
+}
+
+// ClaimPlayback checks ownership under the same lock as the reservation.
+func (t *BindingTable[R]) ClaimPlayback(ID string, UserID int64, ClientID string, now time.Time) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e, ok := t.m[ID]; ok {
-		return e.UserID == UserID && e.ClientID == ClientID
+		if e.UserID != UserID {
+			return core.PlaybackSessionViewerClash
+		}
+		if e.ClientID != ClientID {
+			return core.PlaybackSessionClientClash
+		}
+		return nil
 	}
 	t.m[ID] = &Binding[R]{ID: ID, UserID: UserID, ClientID: ClientID, StreamToken: crand.Text(), UpdatedAt: now}
-	return true
+	return nil
 }
 
 func (t *BindingTable[R]) Get(ID string) (*Binding[R], bool) {
@@ -1253,7 +1264,7 @@ type PlayQueues interface {
 	Configure(now func() time.Time, persistence *PlayQueuePersistence)
 	Persistent() bool
 	Len() int
-	FollowingPlayable(userID int64, key core.RatingKey, playable func(core.RatingKey) bool) core.RatingKey
+	FollowingPlayable(userID int64, client string, key core.RatingKey, playable func(core.RatingKey) bool) core.RatingKey
 	TimelineQueue(user int64, client string, key core.RatingKey, raw string, present bool) (core.RatingKey, int64)
 	ActiveQueueRole(userID int64, clientID string, key core.RatingKey, maxAge time.Duration) (role int, previous core.RatingKey, itemID int64)
 }
@@ -1898,6 +1909,9 @@ type EpisodeBatch interface {
 
 // EpisodeBatchOptions configures an EpisodeBatch.
 type EpisodeBatchOptions struct {
+	// WatchKeys, when non-nil, covers persisted watches and pending edits.
+	// Callers that only need the viewed badge can skip other watch rows.
+	WatchKeys    map[RatingKey]bool
 	Catalog      core.Catalog
 	State        core.State
 	EpisodeOrder EpisodeOrderGrouped

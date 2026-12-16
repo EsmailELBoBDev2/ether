@@ -52,7 +52,7 @@ const catchUpMetadataPrefix = "/library/metadata/"
 
 func (s *Server) viewerSections(r *http.Request) []Section {
 	pr := FromContext(r.Context())
-	sections := s.browsableSections(pr)
+	sections := s.browsableSections(r.Context(), pr)
 	if exp := s.exp(); pr.User != nil && pr.User.MaxContentRating != "" {
 		if views, err := exp.Views(r.Context(), pr.User); err == nil && views != nil {
 			visible := make(map[int]bool, len(views))

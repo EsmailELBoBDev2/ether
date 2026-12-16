@@ -209,7 +209,9 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 	if t.Rating > 0 {
 		m["CommunityRating"] = t.Rating
 	}
-	if date := cmp.Or(future, t.EpisodeAirDate, t.Released); !date.IsZero() {
+	// PremiereDate is metadata. Playback gating can use a different date
+	// when release evidence changes when the episode can be played.
+	if date := cmp.Or(t.EpisodeAirDate, t.Released); !date.IsZero() {
 		m["PremiereDate"] = wireTime(date)
 	}
 	if len(t.Genres) > 0 {
@@ -1703,7 +1705,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	}
 	// Recursive watch-state episode pages count only when requested.
 	countOnly := q.Limit == 0
-	if watchEpisodes || (q.Limit > 0 && slices.Contains(q.Types, frontend.TypeEpisode)) {
+	if watchEpisodes || q.Limit > 0 {
 		q.NoTotal = !queryBool(r, "EnableTotalRecordCount", !watchEpisodes)
 	}
 	if countOnly && q.NoTotal {

@@ -198,6 +198,10 @@ type Options struct {
 	// Progress, when set, hears what opening is doing: the pre-migrate
 	// snapshot and each pending migration (for a startup status page).
 	Progress func(Progress)
+	// DeferPlannerStats leaves missing SQLite statistics to scheduled
+	// maintenance. Schema migrations still analyze indexes they create
+	// when subsequent migrations may rely on the new query plans.
+	DeferPlannerStats bool
 }
 
 // Progress is reported while a database opens. Stage is StageSnapshot
@@ -305,7 +309,7 @@ func OpenWith(ctx context.Context, o Options) (*sql.DB, Dialect, error) {
 		if o.DataDir == "" {
 			return nil, d, errors.New("store: sqlite requires a data directory")
 		}
-		db, err := openSQLiteWithLog(ctx, filepath.Join(o.DataDir, "ether.db"), log, o.SnapshotFiles, o.Progress)
+		db, err := openSQLiteWithOptions(ctx, filepath.Join(o.DataDir, "ether.db"), o)
 		return db, d, err
 	}
 }
@@ -330,6 +334,11 @@ func openSQLite(ctx context.Context, path string, files []SnapshotFile, progress
 }
 
 func openSQLiteWithLog(ctx context.Context, path string, log *slog.Logger, files []SnapshotFile, progress func(Progress)) (*sql.DB, error) {
+	return openSQLiteWithOptions(ctx, path, Options{Logger: log, SnapshotFiles: files, Progress: progress})
+}
+
+func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql.DB, error) {
+	log, files, progress := opts.Logger, opts.SnapshotFiles, opts.Progress
 	if log == nil {
 		log = storeLog()
 	}
@@ -449,9 +458,11 @@ func openSQLiteWithLog(ctx context.Context, path string, log *slog.Logger, files
 	}
 	// Seed missing statistics before requests can use new indexes.
 	// Routine refreshes of existing statistics wait for maintenance.
-	WorkProgress(ctx, "optimizing", 0, 0)
-	if _, err := refreshStatistics(ctx, db, true); err != nil {
-		log.Warn("store: could not refresh planner statistics", "err", err)
+	if !opts.DeferPlannerStats {
+		WorkProgress(ctx, "optimizing", 0, 0)
+		if _, err := refreshStatistics(ctx, db, true); err != nil {
+			log.Warn("store: could not refresh planner statistics", "err", err)
+		}
 	}
 	if path != ":memory:" {
 		if err := db.PingContext(ctx); err != nil {

@@ -186,6 +186,8 @@ func (f SearcherFunc) Search(ctx context.Context, query string, year int, kind s
 
 // Options carries the callbacks and per-file facts Identify needs.
 type Options struct {
+	// PersonalOnly collects companions without rematching or grouping home videos.
+	PersonalOnly bool
 	// RefreshMatch decides whether to resolve title evidence after collecting
 	// companions. Nil resolves every item, as in a folder preview.
 	RefreshMatch func(rel, evidence, arrEvidence string) bool

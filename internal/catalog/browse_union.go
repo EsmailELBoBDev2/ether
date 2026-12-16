@@ -152,7 +152,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if items != nil {
 		page.Items = items
 	}
-	c.kickBrowseMovieYears(ctx, items)
+
 	return page, nil
 }
 

@@ -122,7 +122,7 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 			ranker.fallback = visibility.Visible
 		}
 		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(req.Viewer) {
-			ctx = personalize.WithCandidateTitlePreparation(ctx, visibility.PrepareTitleScope)
+			ctx = core.WithCandidateTitlePreparation(ctx, visibility.PrepareTitleScope)
 		}
 		composer := experience.CandidateComposer{Ranker: ranker, Resume: appResumeCandidates{a, libraries, visibility}, Libraries: libraries, Visibility: visibility, Restricted: a.safety.Restricted}
 		return composer.Rows(ctx, req, sit)

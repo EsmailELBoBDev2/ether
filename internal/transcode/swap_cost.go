@@ -47,7 +47,10 @@ func (s *Session) softwareUHDReplacementLocked(info core.MediaInfo, next core.De
 	if info.Video() == nil || !next.EncodesVideo(info) {
 		return false
 	}
-	spec := runSpec{Info: info, Decision: next, Target: s.contract}
+	return s.softwareUHDRequiredLocked(runSpec{Info: info, Decision: next, Target: s.contract}, 0)
+}
+
+func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 	pic := spec.hardwareLoad()
 	if core.ResolutionTier(pic.width, pic.height) < 2160 {
 		return false
@@ -55,17 +58,18 @@ func (s *Session) softwareUHDReplacementLocked(info core.MediaInfo, next core.De
 	hw := s.hardware()
 	if !s.forceCPU {
 		for _, dev := range hw.devices() {
-			if s.gpuFailover.failed[routeFor(dev.hw)] || s.failedRungRoutes[0][routeFor(dev.hw)] {
+			if s.gpuFailover.failed[routeFor(dev.hw)] || s.failedRungRoutes[track][routeFor(dev.hw)] {
 				continue
 			}
 			spec.Accel, spec.Features = dev.hw, s.featuresForLocked(dev)
 			cmd := continuationCommand(spec)
-			if spec.usesHardwarePipeline() && graphFailure(spec) == nil && s.m.hardwareAvailable(cmd) {
+			if _, hardware := spec.videoEncoder(); hardware && graphFailure(spec) == nil && s.m.hardwareAvailable(cmd) {
 				return false
 			}
 		}
 	}
-	return true
+	spec.Accel, spec.Features, spec.SoftwareDecode = core.HWAccel{Name: AccelNone}, hw.feat, true
+	return s.m == nil || s.m.softwareUHDTooSlow(spec)
 }
 
 func (s *Session) canResizeReplacementLocked() bool {
@@ -92,7 +96,7 @@ func (s *Session) softwareReplacementDecisionLocked(info core.MediaInfo, next co
 	spec := runSpec{Info: info, Decision: next, Accel: core.HWAccel{Name: AccelNone}, Features: s.hardware().feat, SoftwareDecode: true}
 	// Start software recovery at a conservative rung. Retain the codec for
 	// an in-place handoff and use existing workload samples to step lower.
-	spec = lowerEncodeSpec(spec, nextEncodeHeight(1080), lowerQualityForSpeed)
+	spec = s.m.softwareUHDDownshift(spec)
 	picked, _ := s.m.autoSoftwareQuality(spec, false)
 	return picked.Decision
 }

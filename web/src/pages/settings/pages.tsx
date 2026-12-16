@@ -115,7 +115,8 @@ const SKIP_DB: FieldGroup[] = localized(() => [
 export function ServicesPage() {
   const [enabledTabs, setTabs] = useState(() => integrationTabs({}));
   const tabs = [...enabledTabs, ...STREAMING_INTEGRATIONS];
-  const [query, setQuery] = useState("");
+  const [params] = useSearchParams();
+  const [query, setQuery] = useState(() => params.get("search") ?? "");
   const tab = useRouteTab(tabs);
   return (
     <DomainPage

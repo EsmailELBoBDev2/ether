@@ -106,6 +106,7 @@ type BrokerDeps struct {
 	SourceHistory        SourceHistoryWriter
 	ActiveViewer         func(context.Context, int64) (*core.Viewer, error)
 	CanPlay              func(*core.Viewer, bool, time.Time) bool
+	PlaybackAccessError  func(*core.Viewer, bool, time.Time) error
 	// CurrentPlay rechecks a running item without imposing bedtime.
 	CurrentPlay func(context.Context, *core.Viewer, bool, time.Time) (*core.Viewer, error)
 	// FreshPlay re-reads fenced policy before admission. ErrPolicyUnconfirmed
@@ -503,16 +504,20 @@ func (b *Broker) isKindKey(key core.RatingKey) bool {
 }
 func (b *Broker) viewer(ctx context.Context, v *core.Viewer) (*core.Viewer, error) {
 	if v == nil || v.ID <= 0 {
-		return nil, core.ErrUnauthorized
+		return nil, core.PlaybackViewerMissing
 	}
 	active, err := b.deps.ActiveViewer(ctx, v.ID)
+	var refusal core.PlaybackRefusal
+	if errors.As(err, &refusal) {
+		return nil, err
+	}
+	if err != nil && !errors.Is(err, core.ErrUnauthorized) {
+		return nil, core.PlaybackPolicyUnavailable
+	}
 	if err != nil || active == nil || active.ID != v.ID {
-		return nil, core.ErrUnauthorized
+		return nil, core.PlaybackViewerInactive
 	}
 	return active, nil
-}
-func (b *Broker) permitted(v *core.Viewer, caps core.ClientCaps) bool {
-	return b.deps.CanPlay == nil || b.deps.CanPlay(v, caps.Remote, b.deps.Now())
 }
 
 // confirm applies a fenced playback policy when one is installed. The returned
@@ -543,7 +548,7 @@ func (b *Broker) confirmCurrent(ctx context.Context, v *core.Viewer, caps core.C
 }
 func (b *Broker) confirmPolicy(ctx context.Context, v *core.Viewer, caps core.ClientCaps, freshPlay func(context.Context, *core.Viewer, bool, time.Time) (*core.Viewer, error)) (*core.Viewer, error) {
 	if v == nil || v.ID <= 0 {
-		return nil, core.ErrUnauthorized
+		return nil, core.PlaybackViewerMissing
 	}
 	at := time.Now()
 	if b.deps.Now != nil {
@@ -555,14 +560,20 @@ func (b *Broker) confirmPolicy(ctx context.Context, v *core.Viewer, caps core.Cl
 			return fresh, nil
 		}
 		if err != nil && !errors.Is(err, core.ErrPolicyUnconfirmed) {
-			if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			var refusal core.PlaybackRefusal
+			if errors.As(err, &refusal) || (errors.Is(err, core.ErrUnauthorized) && err != core.ErrUnauthorized) ||
+				errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
-			return nil, core.ErrUnauthorized
+			return nil, core.PlaybackPolicyDenied
 		}
 	}
-	if !b.permitted(v, caps) {
-		return nil, core.ErrUnauthorized
+	if b.deps.PlaybackAccessError != nil {
+		if err := b.deps.PlaybackAccessError(v, caps.Remote, at); err != nil {
+			return nil, err
+		}
+	} else if b.deps.CanPlay != nil && !b.deps.CanPlay(v, caps.Remote, at) {
+		return nil, core.PlaybackPolicyDenied
 	}
 	return v, nil
 }
@@ -729,10 +740,21 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	planReqStarted := time.Now()
 	requested := b.deps.Now()
 	req = copyRequest(req)
-	v, err := b.viewer(ctx, req.Viewer)
+	req.Caps.ClientAttemptID = cmp.Or(req.Caps.ClientAttemptID, req.Intent.PlaybackID)
+	var failureTitle *core.Title
+	v := req.Viewer
+	if play {
+		defer func() {
+			failureReq := req
+			failureReq.Viewer = v
+			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr, requested)
+		}()
+	}
+	confirmedViewer, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
 		return frontend.PlayPlan{}, err
 	}
+	v = confirmedViewer
 	targets := 0
 	if req.Item != 0 {
 		targets++
@@ -743,11 +765,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.DirectLive != nil {
 		targets++
 	}
-	if req.Protocol == "" || req.Device.ID == "" || targets != 1 {
-		return frontend.PlayPlan{}, core.ErrUnauthorized
+	if req.Device.ID == "" {
+		return frontend.PlayPlan{}, core.PlaybackClientMissing
+	}
+	if req.Protocol == "" || targets != 1 {
+		return frontend.PlayPlan{}, core.PlaybackRequestInvalid
 	}
 	if req.Protocol == "silo" && req.Intent.ClientSessionID != "" && !canonicalUUID(req.Intent.ClientSessionID) {
-		return frontend.PlayPlan{}, core.ErrUnauthorized
+		return frontend.PlayPlan{}, core.PlaybackSessionIDInvalid
 	}
 	if req.Protocol == "vela" {
 		req.Caps.OriginalPlayback = nil
@@ -768,18 +793,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			ctx = core.WithoutPlayCacheHints(ctx)
 		}
 	}
-	var failureTitle *core.Title
 	conversionForbidden := req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding
 	if conversionForbidden {
 		ctx = core.WithClientConversionDisabled(ctx)
 		defer func() { planErr = frontend.WithoutPlaybackConversion(planErr) }()
-	}
-	if play {
-		defer func() {
-			failureReq := req
-			failureReq.Viewer = v
-			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr, requested)
-		}()
 	}
 
 	// Plex-specific version and stream identifiers remain on the existing Plex
@@ -1348,7 +1365,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Intent.ExactVersion && !ps.Resolution.AcceptsVersion(release) {
 			return frontend.PlayPlan{}, core.ErrVersionUnavailable
 		}
-		return frontend.PlayPlan{}, nil
+		return frontend.PlayPlan{PrerollSource: ps.ID}, nil
 	}
 	// An exact start is the viewer's pick only when they chose a version.
 	// The Auto entry a client was handed (Silo's default file, Jellyfin's
@@ -1554,6 +1571,16 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	opened := b.deps.Now()
 	v, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
+		// Attribute an inactive viewer's Open only if the plan matches the
+		// requesting viewer, device and protocol.
+		if req.Viewer != nil && req.Device.ID != "" {
+			b.mu.Lock()
+			p, ok := b.plans[req.PlanID]
+			b.mu.Unlock()
+			if ok && p.request.Viewer.ID == req.Viewer.ID && p.request.Device.ID == req.Device.ID && p.request.Protocol == req.Protocol {
+				b.reportPlaybackFailure(ctx, "open", p.request, nil, err, opened)
+			}
+		}
 		return frontend.Session{}, err
 	}
 	b.mu.Lock()
@@ -1561,18 +1588,34 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if b.closed {
 		ok = false
 	}
-	if ok && (p.opening || p.request.Viewer.ID != v.ID || p.request.Protocol != req.Protocol || req.Device.ID == "" || p.request.Device.ID != req.Device.ID) {
-		ok = false
+	var refusal error
+	switch {
+	case !ok || p.opening:
+		refusal = core.ErrUnauthorized
+	case p.request.Viewer.ID != v.ID:
+		refusal = core.PlaybackSessionViewerClash
+	case req.Device.ID == "":
+		refusal = core.PlaybackClientMissing
+	case p.request.Device.ID != req.Device.ID:
+		refusal = core.PlaybackSessionClientClash
+	case p.request.Protocol != req.Protocol:
+		refusal = core.PlaybackSessionProtocolClash
 	}
 	var openEpoch uint64
-	if ok {
+	if refusal == nil {
 		p.opening = true
 		b.plans[req.PlanID] = p
 		openEpoch = b.nonGroupEpoch[ownerGateKey(v.ID, p.request.Caps.ClientID)]
 	}
 	b.mu.Unlock()
-	if !ok {
-		return frontend.Session{}, core.ErrUnauthorized
+	if refusal != nil {
+		if refusal == core.PlaybackClientMissing && p.request.Protocol == req.Protocol {
+			failureReq := p.request
+			failureReq.Caps.ClientID = ""
+			failureReq.Device = req.Device
+			b.reportPlaybackFailure(ctx, "open", failureReq, nil, refusal, opened)
+		}
+		return frontend.Session{}, refusal
 	}
 	if p.request.Intent.AllowTranscoding != nil && !*p.request.Intent.AllowTranscoding {
 		defer func() { openErr = frontend.WithoutPlaybackConversion(openErr) }()
@@ -1635,29 +1678,29 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		}
 	}()
 	if b.deps.Now().Sub(p.created) > planLifetime {
-		return frontend.Session{}, core.ErrUnauthorized
+		return frontend.Session{}, core.PlaybackPlanExpired
 	}
 	v, err = b.viewer(ctx, req.Viewer)
 	if err != nil {
-		return frontend.Session{}, core.ErrUnauthorized
+		return frontend.Session{}, err
 	}
 	v, err = b.confirm(ctx, v, p.request.Caps)
 	if err != nil {
 		return frontend.Session{}, err
 	}
 	if limit := b.deps.BitrateLimit(v); limit > 0 && (p.request.Caps.MaxBitrateKbps == 0 || p.request.Caps.MaxBitrateKbps > limit) {
-		return frontend.Session{}, core.ErrUnauthorized
+		return frontend.Session{}, core.PlaybackBitrateChanged
 	}
 	if p.request.Caps.Remote && b.deps.RemoteBitrateLimit != nil {
 		if limit := b.deps.RemoteBitrateLimit(); limit > 0 && (p.request.Caps.MaxBitrateKbps == 0 || p.request.Caps.MaxBitrateKbps > limit) {
-			return frontend.Session{}, core.ErrUnauthorized
+			return frontend.Session{}, core.PlaybackBitrateChanged
 		}
 	}
 	if b.deps.ApplyRuleLimits != nil {
 		probe := p.request.Caps
 		probe.MaxBitrateKbps = 0
 		if limit := b.deps.ApplyRuleLimits(ctx, probe, v, nil).MaxBitrateKbps; limit > 0 && (p.request.Caps.MaxBitrateKbps == 0 || p.request.Caps.MaxBitrateKbps > limit) {
-			return frontend.Session{}, core.ErrUnauthorized
+			return frontend.Session{}, core.PlaybackBitrateChanged
 		}
 	}
 	if p.live {
@@ -1751,6 +1794,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 			return frontend.Session{}, core.ErrNotAvailable
 		}
 		id = p.request.Intent.ClientSessionID
+		unlockID, err := b.gates.Acquire(ctx, "broker/external/"+id)
+		if err != nil {
+			return frontend.Session{}, err
+		}
+		defer unlockID()
 		if reused, ok, reuseErr := b.reusePlexSession(ctx, v, req, p, ps, id); ok || reuseErr != nil {
 			if ok {
 				transferred = true
@@ -1766,6 +1814,8 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	session := frontend.Session{StaticRead: p.request.Caps.StaticRead, ID: id, MediaPath: "/sessions/media/" + id + "/" + grant + "/file", Protocol: req.Protocol, ViewerID: v.ID, Device: p.request.Device, Item: p.request.Item, StartedAt: b.deps.Now(), PlayMethod: playMethod(p.decision.Kind)}
 	if req.Protocol == "silo" {
 		session.ClientSessionID = p.request.Intent.ClientSessionID
+	} else if b.policy(req.Protocol).ExternalAdmission {
+		session.ClientSessionID = playbackID
 	}
 	if err := b.enrichCapabilities(ctx, &session); err != nil {
 		return frontend.Session{}, err
@@ -2069,6 +2119,7 @@ func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]fron
 		}
 	}
 	b.mu.Unlock()
+	localCount := len(out)
 	if b.cluster != nil {
 		remote, err := b.cluster.remote(ctx)
 		if err != nil {
@@ -2082,8 +2133,16 @@ func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]fron
 	}
 	visible := out[:0]
 	for i := range out {
-		if !isolated[out[i].ID] && out[i].Purpose != "preview" && b.cluster != nil && !b.policy(out[i].Protocol).ExternalAdmission {
-			active, err := b.cluster.store.current(ctx, out[i].ID)
+		if !isolated[out[i].ID] && out[i].Purpose != "preview" && b.cluster != nil {
+			var active bool
+			var err error
+			if !b.policy(out[i].Protocol).ExternalAdmission {
+				active, err = b.cluster.store.current(ctx, out[i].ID)
+			} else if i < localCount {
+				active, err = b.cluster.store.ownsExternal(ctx, out[i].ID)
+			} else {
+				active = true // Remote entries were filtered by the cluster query.
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -2108,7 +2167,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	// Resolve ownership first. Reconfirm playback policy under the owner
 	// gate only if this report will actually apply session effects.
 	s, _, err := b.accessSession(ctx, a, id, false)
-	if errors.Is(err, core.ErrNotFound) {
+	if errors.Is(err, core.ErrNotFound) && (b.cluster == nil || !b.policy(a.Protocol).ExternalAdmission) {
 		item, retired, retiredErr := b.retiredAccess(ctx, a, id)
 		if retiredErr != nil {
 			return retiredErr
@@ -2163,6 +2222,18 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	s, v, err := b.accessSession(ctx, a, id, t.State != "stopped")
 	if err != nil {
 		return err
+	}
+	if b.cluster != nil && b.policy(s.public.Protocol).ExternalAdmission {
+		owned, err := b.cluster.store.ownsExternal(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return b.cluster.forwardReport(ctx, a, id, t)
+		}
+	}
+	if a.Item != 0 && a.Item != s.public.Item {
+		return nil
 	}
 	if v.ID != s.public.ViewerID {
 		v, err = b.deps.ActiveViewer(ctx, s.public.ViewerID)
@@ -2292,7 +2363,11 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			if live, ok := b.deps.Live.(interface {
 				TouchLiveSession(context.Context, *core.Viewer, string) error
 			}); ok {
-				if err := live.TouchLiveSession(core.WithLiveApp(ctx, string(s.public.Protocol)), v, s.playID); err != nil {
+				liveCtx := core.WithLiveApp(ctx, string(s.public.Protocol))
+				if t.AudioShaping != nil {
+					liveCtx = core.WithLiveAudioShaping(liveCtx, &core.LiveAudioShapingReport{State: *t.AudioShaping, Sequence: t.Sequence})
+				}
+				if err := live.TouchLiveSession(liveCtx, v, s.playID); err != nil {
 					rollbackSequence()
 					return err
 				}
@@ -2367,6 +2442,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if err != nil {
 		rollbackSequence()
+		if b.policy(s.public.Protocol).ExternalAdmission && t.State == "stopped" {
+			return errors.Join(err, b.stopLocked(ctx, s))
+		}
 		if sequenced && errors.Is(err, errSampleNotApplied) && report.outcome == frontend.ReportReplayed && report.sample.Stop {
 			return b.stopLocked(ctx, s)
 		}
@@ -2396,6 +2474,13 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		b.mu.Unlock()
 	}
 
+	if s.public.Protocol == "vela" && t.AudioShaping != nil {
+		if playback, ok := b.deps.Playback.(interface {
+			ObserveAudioShaping(string, core.AudioShapingState)
+		}); ok {
+			playback.ObserveAudioShaping(s.playID, *t.AudioShaping)
+		}
+	}
 	if s.format != "" {
 		b.recordSourceHistory(ctx, s)
 	}
@@ -2658,35 +2743,7 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	}
 	s, _, err := b.accessSession(ctx, a, id, false)
 	if errors.Is(err, core.ErrNotFound) {
-		if b.cluster == nil {
-			return nil
-		}
-		v, err := b.viewer(ctx, a.Viewer)
-		if err != nil {
-			return err
-		}
-		owner := a.Owner && v.IsOwner && !v.Delegated
-		if a.Owner && !owner {
-			return core.ErrUnauthorized
-		}
-		remote, err := b.cluster.remote(ctx)
-		if err != nil {
-			return err
-		}
-		for _, r := range remote {
-			if r.session.ID != id {
-				continue
-			}
-			if !owner && (r.session.ViewerID != v.ID || r.session.Protocol != a.Protocol || a.Device.ID == "" || r.session.Device.ID != a.Device.ID) {
-				return core.ErrUnauthorized
-			}
-			payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner})
-			if err != nil {
-				return err
-			}
-			return b.cluster.node.Publish(ctx, brokerStopTopic, payload)
-		}
-		return nil
+		return b.forwardStop(ctx, a, id)
 	}
 	if err != nil {
 		return err
@@ -2699,6 +2756,18 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	s, viewer, err := b.accessSession(ctx, a, id, false)
 	if err != nil {
 		return err
+	}
+	if b.cluster != nil && b.policy(s.public.Protocol).ExternalAdmission {
+		owned, err := b.cluster.store.ownsExternal(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return b.forwardStop(ctx, a, id)
+		}
+	}
+	if a.Item != 0 && a.Item != s.public.Item {
+		return nil
 	}
 	if !s.outgoing && b.cluster != nil && !b.policy(s.public.Protocol).ExternalAdmission {
 		active, updated, err := b.cluster.store.brokerRowState(ctx, s.public.ID)
@@ -2723,6 +2792,42 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	}
 	return b.stopLocked(ctx, s)
 }
+
+func (b *Broker) forwardStop(ctx context.Context, a frontend.SessionAccess, id string) error {
+	if b.cluster == nil || ctx.Value(forwardedBrokerControl{}) != nil {
+		return nil
+	}
+	v, err := b.viewer(ctx, a.Viewer)
+	if err != nil {
+		return err
+	}
+	owner := a.Owner && v.IsOwner && !v.Delegated
+	if a.Owner && !owner {
+		return core.ErrUnauthorized
+	}
+	remote, err := b.cluster.remote(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range remote {
+		if r.session.ID != id {
+			continue
+		}
+		if !owner && (r.session.ViewerID != v.ID || r.session.Protocol != a.Protocol || a.Device.ID == "" || r.session.Device.ID != a.Device.ID) {
+			return core.ErrUnauthorized
+		}
+		if a.Item != 0 && a.Item != r.session.Item {
+			return nil
+		}
+		payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Item: a.Item})
+		if err != nil {
+			return err
+		}
+		return b.cluster.node.Publish(ctx, brokerStopTopic, payload)
+	}
+	return nil
+}
+
 func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	if err := b.retireAudio(ctx, s); err != nil {
 		return err
@@ -2775,10 +2880,14 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 		}
 	}
 	if b.cluster != nil {
-		if err := b.cluster.store.remove(ctx, s.public.ID); err != nil && b.deps.OnEventError != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if err := b.cluster.store.remove(cleanupCtx, s.public.ID); err != nil && b.deps.OnEventError != nil {
 			b.deps.OnEventError(err)
 		}
-		b.cluster.announceRetired(ctx, s)
+		cancel()
+		if !b.policy(s.public.Protocol).ExternalAdmission {
+			b.cluster.announceRetired(ctx, s)
+		}
 	}
 	b.bindings.Remove(s.public.ID)
 	if s.live {
@@ -2852,6 +2961,15 @@ func (b *Broker) stopSourceSession(ctx context.Context, s *brokerSession, comman
 		return false
 	}
 	defer unlock()
+	// The source can stop while this gate is held by a new Plex open
+	// reusing the same public ID. Retire only the source that ended.
+	b.mu.Lock()
+	current := b.sessions[s.public.ID]
+	matches := current != nil && current.live == s.live && current.playID == s.playID && current.public.StartedAt.Equal(s.public.StartedAt)
+	b.mu.Unlock()
+	if !matches {
+		return true
+	}
 	if command {
 		cmd := frontend.Command{Kind: frontend.CommandStop}
 		b.publish(ctx, frontend.Event{Type: "SessionCommand", ViewerID: s.public.ViewerID, SessionID: s.public.ID, TargetProtocol: s.public.Protocol, TargetDeviceID: s.public.Device.ID, Command: &cmd})

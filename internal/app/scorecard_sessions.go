@@ -608,3 +608,14 @@ func (s scorecardSessionWrapper) VelaMasterRungs(id string, hs frontend.HLSSessi
 	}
 	return nil
 }
+
+func (s scorecardSessionWrapper) KeepPrerollAlive(a frontend.SessionAccess, item frontend.RatingKey, id string, opened bool) {
+	if control, ok := s.embeddedScorecardSessions.(frontend.PrerollSessionControl); ok {
+		control.KeepPrerollAlive(a, item, id, opened)
+	}
+}
+
+func (s scorecardSessionWrapper) PrerollSessionReady(a frontend.SessionAccess, item frontend.RatingKey, id string) bool {
+	control, ok := s.embeddedScorecardSessions.(frontend.PrerollSessionControl)
+	return ok && control.PrerollSessionReady(a, item, id)
+}

@@ -19,6 +19,7 @@ ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN npm install --global pnpm@10
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.pnpmfile.cjs ./
+COPY web/patches/ ./patches/
 RUN pnpm install --frozen-lockfile
 # Style Studio/On Air, schema and ViewSpec typechecks import shared data from internal/.
 COPY internal/onair/ /src/internal/onair/

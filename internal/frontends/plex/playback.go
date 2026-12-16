@@ -532,6 +532,7 @@ func (p playRequest) settingsDiff(other playRequest) []string {
 	check("sessionID", p.sessionID == other.sessionID)
 	check("protocol", p.protocol == other.protocol)
 	check("copyTimestamps", p.copyTimestamps == other.copyTimestamps)
+	check("audioProcessing", reflect.DeepEqual(p.audioProcessing, other.audioProcessing))
 	check("audioSel", p.audioSel == other.audioSel)
 	check("audioStream", reflect.DeepEqual(p.audioStream, other.audioStream))
 	check("subSel", p.subSel == other.subSel)
@@ -828,6 +829,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
+	caps.ClientAttemptID = sessionID
 	p := playRequest{audioProcessing: parseAudioProcessing(q), client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	p.refuseConversion = rule.refuseConversion
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
@@ -1260,27 +1262,20 @@ func applySelections(p *playRequest, info frontend.MediaInfo, langs []string) {
 	p.audioSel = audio
 }
 
-func (s *Server) notePlaybackRefusal(ctx context.Context, pr *Request, title *frontend.Title, caps frontend.ClientCaps, started time.Time) {
-	if frontend.IsPlaybackProbe(ctx) {
-		return
-	}
-	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
-		observer.NotePlaybackAttempt(pr.User, title, caps, started, fmt.Errorf("%s: %w", http.StatusText(http.StatusForbidden), frontend.ErrUnauthorized))
-	}
-}
-
-// notePartRefusal resolves telemetry identity without changing how the part
+// partRefusalCaps resolves telemetry identity without changing how the part
 // request is matched to an existing source.
-func (s *Server) notePartRefusal(r *http.Request, pr *Request, title *frontend.Title, key frontend.RatingKey, started time.Time) {
-	if frontend.IsPlaybackProbe(r.Context()) {
-		return
-	}
+func (s *Server) partRefusalCaps(r *http.Request, pr *Request, key frontend.RatingKey, started time.Time) frontend.ClientCaps {
 	client := *pr
 	s.recentClients.apply(r, &client, key, started)
 	if client.ClientID == "" {
 		client.adoptNativeDevice(r)
 	}
-	s.notePlaybackRefusal(r.Context(), &client, title, client.ClientCaps(0), started)
+	caps := client.ClientCaps(0)
+	caps.ClientAttemptID = sanitizeSessionID(client.SessionID)
+	if caps.ClientAttemptID == "" && caps.ClientID != "" {
+		caps.ClientAttemptID = sanitizeSessionID(caps.ClientID + "-" + key.String())
+	}
+	return caps
 }
 
 func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *playRequest, title *frontend.Title, err error) {
@@ -1386,9 +1381,10 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		failureReason = s.playbackContentRefusal(ctx, pr, t)
 		return nil, nil, frontend.Decision{}, frontend.ErrNotFound
 	}
-	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, p.caps.Remote, s.now()) {
-		s.notePlaybackRefusal(ctx, pr, t, p.caps, started)
-		return nil, nil, frontend.Decision{}, frontend.ErrUnauthorized
+	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok {
+		if err := frontend.PlaybackAccessError(policy, pr.User, p.caps.Remote, s.now()); err != nil {
+			return nil, nil, frontend.Decision{}, err
+		}
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
 	if s.cfg().Transcode.VideoTranscodingOff() {
@@ -1404,8 +1400,8 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	}
 	explicitBitrateCap := !p.caps.DefaultRemoteBitrate && p.opts.MaxBitrateKbps > 0
 	s.observeClientAdmission(pr, p.caps)
-	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
-		return t, nil, frontend.Decision{}, frontend.ErrUnauthorized
+	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
+		return t, nil, frontend.Decision{}, err
 	}
 	// The version list this client was issued stays pinned while the
 	// session is admitted, so a page render racing a background refill
@@ -2738,7 +2734,8 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
+	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
+		s.reportPlaybackFailure(ctx, pr, &p, nil, err)
 		writePlaybackStatus(w, http.StatusForbidden)
 		return
 	}
@@ -2775,15 +2772,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	expected := entryExpectedStart(entry)
 	if entry != nil && entry.key == p.key && entry.userID == pr.User.ID {
-		if p.audioProcessing.Dialogue == nil {
-			p.audioProcessing.Dialogue = expected.audioProcessing.Dialogue
-		}
-		if p.audioProcessing.Loudness == nil {
-			p.audioProcessing.Loudness = expected.audioProcessing.Loudness
-		}
-		if p.audioProcessing.VolumePercent == 0 {
-			p.audioProcessing.VolumePercent = expected.audioProcessing.VolumePercent
-		}
+		p.inheritAudioProcessing(expected.audioProcessing)
 	}
 	if reboundPrior {
 		expected.sessionID = p.sessionID
@@ -3330,7 +3319,20 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	}
 	id := sanitizeSessionID(r.URL.Query().Get("session"))
 	pr := FromContext(r.Context())
-	if e, ok := s.transcodes.get(id); !ok || e.userID != pr.User.ID {
+	if e, ok := s.transcodes.get(id); !ok || pr.User == nil || e.userID != pr.User.ID || e.clientID != pr.ClientID {
+		// The encoder binding may already be gone, or the request may land
+		// on another cluster node. Resolve the authenticated broker session.
+		if rt, b := s.brokerRuntime(), s.broker(); rt != nil && b != nil && pr.User != nil && id != "" {
+			access := s.plexAccess(pr)
+			if sid, err := rt.PlexSessionForPlayback(r.Context(), access, 0, pr.SessionID, id); err == nil && sid == id {
+				if err := b.Stop(r.Context(), access, sid); err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
 		if pr.User != nil && s.transcodes.wasStoppedBy(id, pr.User.ID, s.now()) {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -3405,7 +3407,12 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 					playID, known := lookup.PlexSessionSource(sid)
 					if sid == id || (known && playID == e.playID) {
 						if b := s.broker(); b != nil {
-							_ = b.Stop(r.Context(), s.plexAccess(pr), sid)
+							access := s.plexAccess(pr)
+							access.Item = e.key
+							if err := b.Stop(r.Context(), access, sid); err != nil {
+								s.writeErr(w, r, err)
+								return
+							}
 						}
 					}
 				}
@@ -4137,9 +4144,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusForbidden)
 		return
 	}
-	partRequest := playRequest{key: key, caps: pr.ClientCaps(0)}
 	reportFailure := func(err error, title *frontend.Title) {
 		if !download && r.Method == http.MethodGet {
+			partRequest := playRequest{key: key, caps: s.partRefusalCaps(r, pr, key, started)}
 			s.reportPlaybackFailure(ctx, pr, &partRequest, title, err)
 		}
 	}
@@ -4152,11 +4159,18 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, pr.ClientCaps(0).Remote, s.now()) {
-		reportFailure(frontend.ErrUnauthorized, title)
-		s.notePartRefusal(r, pr, title, key, started)
-		writeHTTPError(w, http.StatusForbidden)
-		return
+	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok {
+		if err := frontend.PlaybackAccessError(policy, pr.User, pr.ClientCaps(0).Remote, s.now()); err != nil {
+			if download && !frontend.IsPlaybackProbe(ctx) {
+				if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+					observer.NotePlaybackAttempt(pr.User, title, s.partRefusalCaps(r, pr, key, started), started, err)
+				}
+			} else {
+				reportFailure(err, title)
+			}
+			writeHTTPError(w, http.StatusForbidden)
+			return
+		}
 	}
 	var (
 		dlPolicy        frontend.DownloadLimitPolicy
@@ -4169,7 +4183,12 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// policy (an owner override or plex.tv allowSync=0) refuses it. The
 		// download queue being off is a different feature.
 		if p, ok := s.policy().(frontend.DownloadAccessPolicy); ok && !p.AllowDownloads(pr.User) {
-			s.notePartRefusal(r, pr, title, key, started)
+			if !frontend.IsPlaybackProbe(ctx) {
+				if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+					err := fmt.Errorf("%s: %w", http.StatusText(http.StatusForbidden), frontend.ErrUnauthorized)
+					observer.NotePlaybackAttempt(pr.User, title, s.partRefusalCaps(r, pr, key, started), started, err)
+				}
+			}
 			writeHTTPError(w, http.StatusForbidden)
 			return
 		}

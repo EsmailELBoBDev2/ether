@@ -26,6 +26,7 @@ type extendRuntime struct {
 // descriptor and tool, then builds the console stream, the plugin host and
 // the agent, in that order: each later part may use the earlier ones.
 func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
+	step := a.startupStep("extension descriptors and tools")
 	a.extendRT = &extendRuntime{registry: extend.New(), tools: tools.NewCatalogue()}
 	if err := a.registerBuiltinDescriptors(a.extendRT.registry); err != nil {
 		return fmt.Errorf("extension registry: %w", err)
@@ -37,6 +38,8 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 	if a.streamRT, err = a.buildConsoleStream(ctx, cfg); err != nil {
 		return fmt.Errorf("console stream: %w", err)
 	}
+	step()
+	step = a.startupStep("flows and plugins")
 	a.buildFlows()
 	if a.pluginsRT, err = a.buildPlugins(ctx, cfg); err != nil {
 		return fmt.Errorf("plugins: %w", err)
@@ -46,12 +49,13 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 			a.log.Warn("Could not fill favorite roles", "error", err)
 		}
 	})
+	step()
+	step = a.startupStep("assistant transcript upgrade")
 	if _, err := a.migrateAssistantTranscripts(ctx); err != nil {
 		return fmt.Errorf("assistant transcript upgrade: %w", err)
 	}
-	if err := a.favorites.BackfillRoles(ctx); err != nil {
-		return fmt.Errorf("favorite roles: %w", err)
-	}
+	step()
+	step = a.startupStep("live events and agent")
 	a.buildLiveEvents()
 	a.buildLoudness()
 	// Add-ons entered before they had one home move into installed
@@ -78,6 +82,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 	if a.agentRT, err = a.buildAgent(ctx, cfg); err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
+	step()
 	return nil
 }
 

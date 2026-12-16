@@ -14,12 +14,11 @@ import (
 const playableReserve = 90 * time.Second
 
 var (
-	errStandbyNeedsEncoding     = errors.New("standby candidate needs video encoding")
 	errReplacementNeedsEncoding = fmt.Errorf("replacement needs video encoding: %w", core.ErrNotAvailable)
 )
 
 func isNeedsEncodingRejection(err error) bool {
-	return errors.Is(err, errStandbyNeedsEncoding) || errors.Is(err, errReplacementNeedsEncoding)
+	return errors.Is(err, errReplacementNeedsEncoding)
 }
 
 // swapLatencyWindow keeps only a bounded recent history. The target is a
@@ -314,78 +313,47 @@ func (m *Manager) prepareSpeedAlternate(g *generation) {
 			return r.Size > 0 && g.infoSnapshot().Duration > 0 && float64(r.Size)/g.infoSnapshot().Duration.Seconds() >= currentBps
 		})
 
-		var requiresEncode sync.Map
-		accept := func(ctx context.Context, next *generation) error {
-			if hls, ok := m.deps.HLSLookup(s.id); ok {
-				if p, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool }); ok && !p.SwapWouldCopyVideo(next.infoSnapshot()) {
-					requiresEncode.Store(next.releaseID(), true)
-					return errStandbyNeedsEncoding
-				}
-			}
-			bps := replacementBps(next, g.infoSnapshot().Duration)
-			if bps <= 0 || bps >= currentBps {
-				return core.ErrNotAvailable
-			}
-			if err := m.warmAlternateWindow(ctx, g, next); err != nil {
-				m.rememberOpenFailure(s, next.res.Release, err)
-				return err
-			}
-			return nil
+		ctx = context.WithValue(ctx, slowSourceSearchKey{}, g.res.Release)
+		res, err := m.nextResolutionWithBudget(ctx, s, &tried, nil, alts, searchKnownAlternates, &failoverBudget{remaining: 1})
+		if err != nil {
+			return
 		}
 		fallback := func(size int64) core.MediaInfo { return core.MediaInfo{Size: size, Estimated: true} }
-		prepared, failed, raceErr := m.raceAlternates(ctx, s, tried, alts, fallback, failoverRaceWidth, accept, nil)
-		// Try remaining known alternates sequentially. Live recovery owns
-		// discovery if the prepared standby does not suffice.
-		if prepared == nil && !transientDatabaseOpen(raceErr) {
-			tried = append(tried, failed...)
-			limit := failoverRaceWidth
-			if m.opts.MaxAttempts > 0 && m.opts.MaxAttempts < limit {
-				limit = m.opts.MaxAttempts
+		prepared, err := m.openGeneration(ctx, s, res, fallback)
+		if err != nil {
+			return
+		}
+		keep := false
+		defer func() {
+			if !keep {
+				m.dropGeneration(prepared)
 			}
-			for attempt := 0; attempt < limit && ctx.Err() == nil; attempt++ {
-				res, err := m.nextResolutionTracking(ctx, s, &tried, nil, alts, searchKnownAlternates)
-				if err != nil {
-					break
-				}
-				tried = append(tried, res.Release.ID)
-				next, err := m.openGeneration(ctx, s, res, fallback)
-				if err != nil {
-					if transientDatabaseOpen(err) {
-						break
-					}
-					failed = append(failed, res.Release.ID)
-					continue
-				}
-				if perr := m.preflightSwap(ctx, s, next); perr != nil {
-					m.dropGeneration(next)
-					failed = append(failed, res.Release.ID)
-					continue
-				}
-				if aerr := accept(ctx, next); aerr != nil {
-					m.dropGeneration(next)
-					if !isNeedsEncodingRejection(aerr) {
-						failed = append(failed, res.Release.ID)
-					}
-					continue
-				}
-				prepared = next
-				break
+		}()
+		if err := m.preflightSwap(ctx, s, prepared); err != nil {
+			return
+		}
+		copyable := true
+		if hls, ok := m.deps.HLSLookup(s.id); ok {
+			if p, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool }); ok {
+				copyable = p.SwapWouldCopyVideo(prepared.infoSnapshot())
 			}
 		}
-		// A speculative copy preference cannot exclude a candidate from
-		// later recovery, where its input can be trialed and re-encoded.
-		failed = slices.DeleteFunc(failed, func(id string) bool {
-			_, convertible := requiresEncode.Load(id)
-			return convertible
-		})
-		m.noteTriedReleases(s, failed)
-		if prepared == nil {
-			return
+		// A standby that needs encoding can still be used after the live
+		// search checks for a compatible copy. Skip speculative read-ahead.
+		if copyable {
+			bps := replacementBps(prepared, g.infoSnapshot().Duration)
+			if bps <= 0 || bps >= currentBps {
+				return
+			}
+			if err := m.warmAlternateWindow(ctx, g, prepared); err != nil {
+				m.rememberOpenFailure(s, prepared.res.Release, err)
+				return
+			}
 		}
 		if ctx.Err() != nil || s.current() != g {
-			m.dropGeneration(prepared)
 			return
 		}
+		keep = true
 		d.mu.Lock()
 		d.ready = prepared
 		d.mu.Unlock()
@@ -490,13 +458,20 @@ func (m *Manager) joinSpeedAlternate(ctx context.Context, g *generation, tried [
 	if !known || buffer < 4*time.Second {
 		return nil
 	}
+	return waitSpeedAlternate(ctx, g, tried, min(2*time.Second, buffer/4))
+}
+
+func waitSpeedAlternate(ctx context.Context, g *generation, tried []string, wait time.Duration) *generation {
+	if ready := g.takeSpeedAlternate(tried); ready != nil {
+		return ready
+	}
 	g.standby.mu.Lock()
 	done := g.standby.prepared
 	g.standby.mu.Unlock()
 	if done == nil {
 		return nil
 	}
-	timer := time.NewTimer(min(2*time.Second, buffer/4))
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-done:

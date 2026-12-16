@@ -47,12 +47,14 @@ var defaultRDAddHoldSteps = [...]time.Duration{2 * time.Minute, 5 * time.Minute,
 var rdAddMarkTTLs = [...]time.Duration{6 * time.Hour, 24 * time.Hour, blockedHashTTL}
 
 type accountPaces struct {
-	mu         sync.Mutex
-	accounts   map[[32]byte]*accountPacer
-	onPause    func(*accountPacer, time.Time, bool)
-	onAddPause func()
-	share      func(int) int
-	answers    *answerStore
+	mu               sync.Mutex
+	accounts         map[[32]byte]*accountPacer
+	onPause          func(*accountPacer, time.Time, bool)
+	onAddPause       func()
+	onRecovered      func(*accountPacer, time.Time)
+	onThrottleImpact func(context.Context, *accountPacer, time.Time)
+	share            func(int) int
+	answers          *answerStore
 }
 
 func (r *accountPaces) forAccount(kind, key string, now func() time.Time) *accountPacer {
@@ -70,7 +72,7 @@ func (r *accountPaces) forAccount(kind, key string, now func() time.Time) *accou
 		r.accounts = make(map[[32]byte]*accountPacer)
 	}
 	if r.accounts[id] == nil {
-		r.accounts[id] = &accountPacer{identity: identity, kind: kind, now: now, answers: r.answers, onPause: r.onPause, onAddPause: r.onAddPause, share: r.share}
+		r.accounts[id] = &accountPacer{identity: identity, kind: kind, now: now, answers: r.answers, onPause: r.onPause, onAddPause: r.onAddPause, onRecovered: r.onRecovered, onThrottleImpact: r.onThrottleImpact, share: r.share}
 	}
 	return r.accounts[id]
 }
@@ -80,6 +82,7 @@ type accountPacer struct {
 	adds, other                                     []time.Time
 	waiting, spacingWaiters, foreground, background int
 	until, lastLimited                              time.Time
+	reportedRecovery                                time.Time
 	rdAdds                                          rdAddState
 	rdAdmissionMu                                   sync.Mutex
 	rdPendingAdmissions                             []rdPendingAdd
@@ -99,6 +102,8 @@ type accountPacer struct {
 	api                                             APICallStats
 	onPause                                         func(*accountPacer, time.Time, bool)
 	onAddPause                                      func()
+	onRecovered                                     func(*accountPacer, time.Time)
+	onThrottleImpact                                func(context.Context, *accountPacer, time.Time)
 	share                                           func(int) int
 }
 
@@ -419,6 +424,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	slot, release, err := p.reserve(ctx, add)
 	r.slot = slot
 	if err != nil {
+		p.throttleImpact(ctx, err)
 		return zero, err
 	}
 	var delay time.Duration
@@ -426,6 +432,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	if !slot.keepAt.IsZero() {
 		r.dispatched = new(bool)
 	}
+	began := p.clock()
 	value, err := request(ctx, r)
 	if r.dispatched != nil && !*r.dispatched {
 		if refundErr := p.refundKeepAdmission(ctx, slot.keepAt); refundErr != nil {
@@ -434,6 +441,11 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	}
 	if !errors.Is(err, ErrRateLimited) {
 		release()
+		if err == nil {
+			p.successAfterPause(began)
+		} else {
+			p.throttleImpact(ctx, err)
+		}
 		return value, err
 	}
 	var httpLimit *rateLimitError
@@ -452,6 +464,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	if yieldsToPlay(ctx) {
 		cause = fmt.Errorf("%w: %w", cause, core.ErrBudgetExhausted)
 	}
+	p.throttleImpact(ctx, cause)
 	return zero, cause
 }
 
@@ -480,8 +493,9 @@ func (p *accountPacer) pause(delay time.Duration) {
 	}
 }
 
-func allAccountsCoolingDown(entries []*entry) error {
+func allAccountsCoolingDown(ctx context.Context, entries []*entry) error {
 	var first error
+	var firstAccount *accountPacer
 	for _, e := range entries {
 		if e.api == nil {
 			return nil
@@ -491,8 +505,34 @@ func allAccountsCoolingDown(entries []*entry) error {
 			return nil
 		}
 		if first == nil || core.SourceRetryAt(err).Before(core.SourceRetryAt(first)) {
-			first = err
+			first, firstAccount = err, e.api
 		}
 	}
+	if firstAccount != nil {
+		firstAccount.throttleImpact(ctx, first)
+	}
 	return first
+}
+
+func (p *accountPacer) successAfterPause(began time.Time) {
+	if p.onRecovered == nil {
+		return
+	}
+	p.mu.Lock()
+	now := p.clock()
+	report := !began.Before(p.until) && (p.reportedRecovery.IsZero() || p.until.After(p.reportedRecovery))
+	if report {
+		p.reportedRecovery = now
+	}
+	p.mu.Unlock()
+	if report {
+		p.onRecovered(p, now)
+	}
+}
+
+func (p *accountPacer) throttleImpact(ctx context.Context, err error) {
+	var throttle *core.DebridThrottleError
+	if p.onThrottleImpact != nil && errors.As(err, &throttle) && !throttle.Until.IsZero() {
+		p.onThrottleImpact(ctx, p, throttle.Until)
+	}
 }

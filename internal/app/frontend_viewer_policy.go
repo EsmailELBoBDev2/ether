@@ -147,6 +147,16 @@ func (s surfaceViewerPolicy) CanPlay(u *core.User, remote bool, now time.Time) b
 	return s.app.safety.CanPlay(u, remote, now)
 }
 
+func (s surfaceViewerPolicy) PlaybackAccessError(u *core.User, remote bool, now time.Time) error {
+	if u == nil {
+		return core.PlaybackViewerMissing
+	}
+	if !s.CanPlay(u, remote, now) {
+		return core.PlaybackRemoteDisabled
+	}
+	return nil
+}
+
 func (s surfaceViewerPolicy) ConfirmPlayback(ctx context.Context, u *core.User, remote bool, now time.Time) (*core.User, error) {
 	if s.app == nil || s.app.safety == nil {
 		return nil, core.ErrPolicyUnconfirmed

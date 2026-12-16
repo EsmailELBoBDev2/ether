@@ -429,6 +429,8 @@ export interface RuleConditionMeta {
 }
 
 export interface PosterBadgeSetMeta {
+  /** Opt into poster ratings. Push a single value/scale label per title. */
+  ratingMark?: string;
   key: string;
   label: string;
   description?: string;

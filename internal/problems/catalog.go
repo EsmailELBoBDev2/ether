@@ -175,6 +175,7 @@ var (
 	recordedHeadline        = def("recorded.headline", "You recorded a problem")
 	recordedOn              = def("recorded.headline_device", "You recorded a problem on {name}")
 	serverErrorSummary      = defN("server.error.summary", "Ether logged this error {count} time: {message}", "Ether logged this error {count} times: {message}")
+	rateLimitExplanation    = def("indexer.rate_limited.summary", "{name} refused requests because too many arrived too quickly.")
 	rateLimitSummary        = def("source.rate_limit.summary", "{name} asked Ether to slow down. Ether will try this account again at {time}.")
 	throttledSummary        = defN("provider.throttled.summary", "{name} refused requests because too many arrived too quickly, so {count} Play couldn't start.", "{name} refused requests because too many arrived too quickly, so {count} Plays couldn't start.")
 	rejectedSummary         = defN("playback.releases_rejected.summary", "Ether found versions of {name}, but none of them matched, so {count} Play couldn't start.", "Ether found versions of {name}, but none of them matched, so {count} Plays couldn't start.")
@@ -369,9 +370,9 @@ var catalog = map[string]spec{
 		alreadyDone: []template{def("indexer.budget.done.stopped", "Stopped using this indexer until its limit resets"), doneOtherIndexers},
 		fixes:       []fixSpec{link(fixIndexerUsage, "/sources/usage"), link(fixIndexerSettings, "/sources/indexers")},
 	},
-	TypeIndexerRateLimited: {severity: Info, quiet: 6 * time.Hour,
-		headline:    fixed(def("indexer.rate_limited.headline", "{name} keeps asking Ether to slow down")),
-		summary:     withFact(rateLimitSummary, def("indexer.rate_limited.summary", "{name} refused requests because too many arrived too quickly."), "time", "retryTime"),
+	TypeIndexerRateLimited: {severity: Info,
+		headline:    indexerThrottleHeadline,
+		summary:     throttleSummary,
 		alreadyDone: []template{def("indexer.rate_limited.done.waited", "Waited before asking again")},
 		fixes:       []fixSpec{link(fixIndexerUsage, "/sources/usage")},
 	},
@@ -649,14 +650,9 @@ var catalog = map[string]spec{
 		alreadyDone: []template{def("server.error.done.saved", "Saved the log lines from around each time it happened")},
 		fixes:       []fixSpec{link(def("server.error.fix.logs", "Open the logs"), "/problems/logs")},
 	},
-	TypeProviderThrottled: {severity: Warning, quiet: 6 * time.Hour,
-		headline: fixed(def("provider.throttled.headline", "{name} asked Ether to slow down")),
-		summary: func(r *record) text {
-			if at := r.Facts["retryTime"]; at != "" {
-				return rateLimitSummary.with("name", r.Subject.Name, "time", at)
-			}
-			return counted(throttledSummary, plays)(r)
-		},
+	TypeProviderThrottled: {severity: Warning,
+		headline:    fixed(throttleHeadline),
+		summary:     throttleSummary,
 		alreadyDone: []template{def("provider.throttled.done.waited", "Waited before asking again"), doneOtherProviders},
 		fixes:       []fixSpec{link(fixDebridSettings, "/sources/debrid")},
 	},
@@ -768,4 +764,29 @@ func plural(n int, one, many string) string {
 		return "twice"
 	}
 	return strconv.Itoa(n) + " " + many
+}
+
+func throttleSummary(r *record) text {
+	if r.Status == StatusOpen {
+		if at := r.Facts["retryTime"]; at != "" {
+			return rateLimitSummary.with("name", r.Subject.Name, "time", at)
+		}
+		if r.Type == TypeProviderThrottled && r.Affected.Plays > 0 {
+			return counted(throttledSummary, plays)(r)
+		}
+	}
+	return rateLimitExplanation.with("name", r.Subject.Name)
+}
+
+var (
+	throttleHeadline                = def("provider.throttled.headline", "{name} asked Ether to slow down")
+	repeatedIndexerThrottleHeadline = def("indexer.rate_limited.headline", "{name} keeps asking Ether to slow down")
+)
+
+func indexerThrottleHeadline(r *record) text {
+	headline := throttleHeadline
+	if r.Status == StatusOpen && r.Affected.Plays == 0 {
+		headline = repeatedIndexerThrottleHeadline
+	}
+	return headline.with("name", r.Subject.Name)
 }

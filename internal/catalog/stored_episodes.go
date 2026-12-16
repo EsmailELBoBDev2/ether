@@ -566,7 +566,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 				return 0, err
 			}
 			var total int
-			err = store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*)`+resumableEpisodesFrom+where, append([]any{uid}, args...), &total)
+			err = store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COUNT(*)`+resumableEpisodesFrom+where, append([]any{uid}, args...), &total)
 			return total, err
 		}
 		if watchedOnly(*g) {
@@ -648,14 +648,14 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		}
 		if !bySeries {
 			if scoped {
-				if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
+				if err := store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
 					append([]any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}, args...), &total); err != nil {
 					return 0, err
 				}
 			} else if byParent {
 				// Look up each show by primary key. Choosing a secondary
 				// index here can force a replan at every parameter bind.
-				if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), store.SQLiteOnly+`SELECT COUNT(*) FROM
+				if err := store.ScanRead(ctx, c.metadataReader(ctx), store.SQLiteOnly+`SELECT COUNT(*) FROM
 					(SELECT DISTINCT show_key FROM catalog_titles`+seriesIndex+`WHERE type='episode' AND adult=0 AND show_key<>0) s
 					CROSS JOIN catalog_titles t NOT INDEXED CROSS JOIN catalog_titles e`+episodeIndex+`
 					WHERE t.key=s.show_key AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
@@ -663,7 +663,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 					return 0, err
 				}
 			} else {
-				if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles e WHERE e.key>? AND e.key<? AND `+where,
+				if err := store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COUNT(*) FROM catalog_titles e WHERE e.key>? AND e.key<? AND `+where,
 					append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...), &total); err != nil {
 					return 0, err
 				}
@@ -982,7 +982,15 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("e", q)
-		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e` + c.episodeOrderIndex(q) + ` WHERE ` + where + ` ORDER BY ` + order + browseKeyOrder("e", q) + ` LIMIT ? OFFSET ?`
+		pageOrder := order + browseKeyOrder("e", q)
+		// Hydrate only the selected keys. A lateral PK probe keeps
+		// PostgreSQL from hashing the title table for the short page.
+		fromPage := ` FROM keys CROSS JOIN catalog_titles e WHERE e.key=keys.key`
+		if store.DialectOf(c.db) == store.Postgres {
+			fromPage = ` FROM keys CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=keys.key LIMIT 1) e`
+		}
+		sqlQ := `WITH keys AS MATERIALIZED (SELECT e.key FROM catalog_titles e` + c.episodeOrderIndex(q) + ` WHERE ` + where +
+			` ORDER BY ` + pageOrder + ` LIMIT ? OFFSET ?) SELECT ` + prefixedCols("e") + fromPage + ` ORDER BY ` + pageOrder
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, args...), limit, offset)...)
 	default:
 		filter := q.Filter

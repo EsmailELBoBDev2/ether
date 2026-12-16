@@ -2,6 +2,7 @@ package availability
 
 import (
 	"context"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -71,11 +72,35 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 			}
 		}
 	} else if len(shows) > 0 {
+		if reader, ok := s.d.Catalog.(interface {
+			ShowsWithSettledDiscoveryEpisode(context.Context, []core.RatingKey, time.Time) (map[core.RatingKey]bool, error)
+		}); ok && !noTVFeed {
+			cutoff := input.episodeGateCutoff
+			if cutoff.IsZero() {
+				cutoff = initialEpisodeGateCutoff(input.now)
+			}
+			if cutoff.After(input.now) {
+				cutoff = input.now
+			}
+			if settled, err := reader.ShowsWithSettledDiscoveryEpisode(ctx, keys, cutoff); err == nil {
+				remaining := shows[:0]
+				keys = keys[:0]
+				for _, show := range shows {
+					if !show.Adult && show.IsReleased(input.now) && show.Key.Kind() == core.KindShow && settled[show.Key] {
+						allowed[show.Key] = true
+						continue
+					}
+					remaining = append(remaining, show)
+					keys = append(keys, show.Key)
+				}
+				shows = remaining
+			}
+		}
 		children := map[core.RatingKey][]core.Title{}
 		var err error
 		if c, ok := s.d.Catalog.(interface {
 			CachedDiscoveryEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
-		}); ok {
+		}); ok && len(keys) > 0 {
 			children, err = c.CachedDiscoveryEpisodes(ctx, keys)
 		}
 		var episodes []core.Title

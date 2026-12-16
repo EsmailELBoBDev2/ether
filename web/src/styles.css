@@ -141,14 +141,14 @@ body {
  * > 512px tall) is untouched. */
 @media (max-width: 63.99rem), (max-height: 32rem) {
   .domain-page,
-  .workspace-scroll-root {
+  .workspace-scroll-root:not([data-fixed-workspace]) {
     overflow-y: auto;
     overflow-x: clip;
   }
 
   .domain-page-scroll,
   .workspace-scroll-pane,
-  .workspace-scroll-root > .app-scroll:not([data-keep-inner-scroll]) {
+  .workspace-scroll-root:not([data-fixed-workspace]) > .app-scroll:not([data-keep-inner-scroll]) {
     flex: 1 0 auto;
     overflow: visible;
     scrollbar-gutter: auto;

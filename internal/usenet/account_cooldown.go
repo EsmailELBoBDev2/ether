@@ -1,6 +1,7 @@
 package usenet
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -54,7 +55,7 @@ func (p *pool) recordAccountCooldown(err error) error {
 			_ = p.o.Events.PublishTyped(events.EventProviderQuotaExhausted, events.ProviderQuotaExhaustedPayload{
 				ProviderID: p.key, ProviderName: name, Kind: "usenet",
 				Metric: "rate_limit", ResetsAt: &cooldown.Until,
-			}, events.WithCorrelation(events.Correlation{SourceID: p.key}))
+			}, events.WithCorrelation(events.Correlation{SourceID: p.key}), events.WithOccurredAt(now))
 		}
 	}
 	return cooldown
@@ -87,4 +88,13 @@ func (b *breaker) accountCooldown() error {
 
 func (b *breaker) accountCooldownLocked() *core.SourceCooldownError {
 	return &core.SourceCooldownError{Account: b.rateName, Until: b.rateUntil, Cause: ErrProviderBackoff}
+}
+
+func (p *pool) reportThrottleImpact(ctx context.Context, err error) {
+	var cooldown *core.SourceCooldownError
+	if p.o != nil && p.o.Events != nil && errors.As(err, &cooldown) {
+		p.o.Events.PublishThrottleImpact(ctx, events.SourceThrottlePayload{
+			SourceID: p.key, SourceName: providerLabel(p.cfg), SourceKind: "provider",
+		}, cooldown.Until)
+	}
 }

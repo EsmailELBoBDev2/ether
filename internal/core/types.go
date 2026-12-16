@@ -776,12 +776,16 @@ type ClientCaps struct {
 	BroadcastExclude      []string `json:"-"`
 	BroadcastReadyRelease string   `json:"-"`
 
+	// ClientAttemptID groups refusals for a client-chosen playback session.
+	ClientAttemptID string `json:"-"`
 	// Playback telemetry is supplied by the adapter.
 	InferBuffering      bool `json:"inferBuffering,omitempty"`
 	NoPlaybackTelemetry bool `json:"noPlaybackTelemetry,omitempty"`
 
 	// LiveRecoveryEncode requires an encoded live timeline for this tune.
 	LiveRecoveryEncode bool `json:"-"`
+	// LiveAudioProcessing carries explicit playback overrides to the live worker.
+	LiveAudioProcessing AudioProcessing `json:",omitzero"`
 
 	// BestEffortLiveStart bounds startup waits; playlist requests finish admission.
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`

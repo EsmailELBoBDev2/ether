@@ -112,6 +112,15 @@ CREATE TABLE problem_counts (id INTEGER PRIMARY KEY, open_count BIGINT NOT NULL,
 INSERT INTO problem_counts(id,open_count,resolved_count)
 SELECT 1, COUNT(CASE WHEN status='open' THEN 1 END), COUNT(CASE WHEN status<>'open' THEN 1 END) FROM problems;
 `)
+	// Move legacy one-off pauses to history while retaining their reference and timeline.
+	store.Register("problems", 6, `
+UPDATE problems SET status='resolved', resolved_by='observed', resolved_at=last_seen
+WHERE status='open' AND type IN ('provider.throttled', 'indexer.rate_limited')
+AND occurrences=1 AND affected NOT LIKE '%"plays"%';
+UPDATE problem_counts SET
+ open_count=(SELECT COUNT(*) FROM problems WHERE status='open'),
+ resolved_count=(SELECT COUNT(*) FROM problems WHERE status<>'open') WHERE id=1;
+`)
 }
 
 // ErrNotFound is returned for an unknown problem id.
@@ -177,6 +186,9 @@ func scanRecord(row scanner) (*record, error) {
 	if err := row.Scan(&r.ID, &r.Ref, &r.CameBack, &r.Type, &r.Subject.Kind, &r.Subject.ID, &r.Subject.Name, &r.Severity, &r.Status, &r.Headline,
 		&r.Occurrences, &first, &last, &resolved, &r.ResolvedBy, &affected, &facts, &r.LogLines); err != nil {
 		return nil, err
+	}
+	if r.Subject.Kind == "provider" {
+		r.Subject.Name = providerDisplayName(r.Subject.ID, "", r.Subject.Name)
 	}
 	r.FirstSeen, r.LastSeen = time.UnixMilli(first).UTC(), time.UnixMilli(last).UTC()
 	r.storedStatus = r.Status

@@ -515,7 +515,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	// in-memory title index (search_titles.go); seasons and episodes, and
 	// every type until the index's first build, from the literal match.
 	var localErr error
-	ix := c.searchIndex(ctx, !noReadWait(ctx))
+	ix := c.searchIndexes(ctx, wantMovie || wantTV)
 	if ix == nil && c.searchIndexBuilding() {
 		// Just after startup the index is still being built: the literal
 		// match answers without franchises, aliases or spelling, so a

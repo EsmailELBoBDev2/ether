@@ -147,6 +147,21 @@ func (t *sessionActivities) remove(id string) (playEntry, bool) {
 	delete(t.local, id)
 	return e, true
 }
+
+// removeItem is called with the playback owner gate held. A stopped
+// timeline can reuse the tracker ID of a different, still-playing episode.
+func (t *sessionActivities) removeItem(id string, item frontend.RatingKey) (playEntry, bool) {
+	if item == 0 {
+		return t.remove(id)
+	}
+	for _, e := range t.list() {
+		if e.id == id && e.key == item {
+			return t.remove(id)
+		}
+	}
+	return playEntry{}, false
+}
+
 func (t *sessionActivities) list() []playEntry {
 	if t == nil {
 		return nil

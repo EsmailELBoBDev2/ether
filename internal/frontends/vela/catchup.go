@@ -179,6 +179,7 @@ func (i *instance) startCatchUp(w http.ResponseWriter, r *http.Request, v *front
 	plan := object{"sessionId": info.ID, "title": info.Title, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1),
 		"state": "ready", "positionSeconds": float64(0), "paths": []object{path}, "selectedPathId": "primary",
 		"audioTracks": []object{}, "subtitleTracks": []object{}, "chapters": []object{}, "fallback": object{"state": "unsupported"}}
+	plan["audioDefaults"] = i.audioDefaults(r.Context(), v)
 	s := &playSession{id: info.ID, client: c, declaredCaps: caps, scope: scope, viewer: v.ID, device: dev.ID,
 		accessViewer: v, accessDevice: dev, plan: plan, source: 1, seek: 1, revision: 1, cursor: 1, signal: make(chan struct{}),
 		archive: &catchUpPlayback{info: info, tuneID: info.ID, mediaKey: key}}

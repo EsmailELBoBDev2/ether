@@ -61,6 +61,19 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 	return hasFolders || hasNativeFiles
 }
 
+// WithNativeLocalFilePage builds the same search identities used by
+// nativeLocalFilesFor, including cached alternate episode numbering.
+func (s *Service) WithNativeLocalFilePage(ctx context.Context, titles []core.Title, load func(context.Context, []core.SearchRequest) context.Context) context.Context {
+	var requests []core.SearchRequest
+	for i := range titles {
+		key := titles[i].Key
+		if key.Kind() == core.KindMovie || key.Kind() == core.KindEpisode {
+			requests = append(requests, s.cachedSearchRequest(&titles[i]))
+		}
+	}
+	return load(ctx, requests)
+}
+
 // nativeLocalFilesFor reads viewer-scoped native local-file releases from the
 // database without running indexers or filesystem I/O, and records them in the
 // title release lookup table for subsequent explicit play/choice lookups.

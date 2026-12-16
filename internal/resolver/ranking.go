@@ -97,6 +97,9 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if a.langOK != b.langOK {
 		return a.langOK
 	}
+	if a.playbackSlowness != b.playbackSlowness {
+		return a.playbackSlowness < b.playbackSlowness
+	}
 	if a.bandwidth != b.bandwidth {
 		return a.bandwidth > b.bandwidth
 	}
@@ -450,11 +453,12 @@ func preferredSource(mode string) string {
 // delivery promotions, keeping identity and required-audio checks first.
 func prioritizeOwnerTracks(cands []candidate) { prioritizeOwnerTracksAt(cands, 0) }
 
-// keepAudioFallbacksLast restores the audio demotions after quality, device
-// and provider promotions. The existing order within each tier still applies.
+// keepAudioFallbacksLast restores audio and measured playback demotions
+// after quality, device and provider promotions.
 func keepAudioFallbacksLast(cands []candidate) {
 	tier := func(c candidate) core.AudioEvidence { return min(core.AudioUnknown, c.audioEvidence) }
-	if len(cands) < 2 || !slices.ContainsFunc(cands, func(c candidate) bool { return tier(c) < core.AudioUnknown }) {
+	hasSlowness := slices.ContainsFunc(cands, func(c candidate) bool { return c.playbackSlowness > 0 })
+	if len(cands) < 2 || !hasSlowness && !slices.ContainsFunc(cands, func(c candidate) bool { return tier(c) < core.AudioUnknown }) {
 		return
 	}
 	slices.SortStableFunc(cands, func(a, b candidate) int {
@@ -464,7 +468,32 @@ func keepAudioFallbacksLast(cands []candidate) {
 			}
 			return -1
 		}
-		return cmp.Compare(tier(b), tier(a))
+		if order := cmp.Compare(tier(b), tier(a)); order != 0 {
+			return order
+		}
+		if !hasSlowness {
+			return 0
+		}
+		// Keep existing title, track and policy gates ahead of delivery.
+		if order := comparePreferred(a.localFirst, b.localFirst); order != 0 {
+			return order
+		}
+		if order := comparePreferred(!a.audioUnverified, !b.audioUnverified); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(b.audioEvidenceRank(), a.audioEvidenceRank()); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(b.trackPreference, a.trackPreference); order != 0 {
+			return order
+		}
+		if order := compareFallbackRanks(a, b); order != 0 {
+			return order
+		}
+		if order := comparePreferred(a.langOK, b.langOK); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.playbackSlowness, b.playbackSlowness)
 	})
 }
 
@@ -533,7 +562,7 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 }
 
 func samePreferenceTier(a, b candidate) bool {
-	return a.autoVideo == b.autoVideo && a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
+	return a.playbackSlowness == b.playbackSlowness && a.autoVideo == b.autoVideo && a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }
 

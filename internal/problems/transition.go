@@ -14,6 +14,7 @@ type signalTransition struct {
 	newest                  Occurrence
 	credit                  int
 	create, reopen, resolve bool
+	history                 bool
 }
 
 // transition decides which samples qualify and how many have yet to be

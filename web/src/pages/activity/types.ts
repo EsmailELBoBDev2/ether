@@ -44,6 +44,7 @@ export type AttemptOutcome = {
   state: "pending" | "succeeded" | "failed" | "deferred" | "canceled" | "rejected" | "empty";
   code?: string;
   detail?: string;
+  subject?: string;
   stage?: string;
   releaseDate?: string;
   profile?: string;
@@ -53,6 +54,7 @@ export type AttemptOutcome = {
 };
 
 export type Play = {
+  audioEffects?: number;
   attemptOutcome?: AttemptOutcome;
   screen?: ScreenSize;
   id: string;
@@ -300,4 +302,17 @@ export function decisionReasonLabel(reason: string): string {
         t("tone-map speed at higher quality has not been confirmed yet"),
       );
   }
+}
+
+// These flags mirror core.AudioEffects in playback and history responses.
+export function audioEffectsLabel(effects = 0): string {
+  const labels: string[] = [];
+  const append = (effect: string, server: number, device: number) => {
+    if (effects & server) labels.push(effect);
+    if (effects & device) labels.push(t("{effect} · on device", { effect }));
+  };
+  append(t("Dialogue boost"), 1, 8);
+  append(t("Loudness levelling"), 2, 16);
+  append(t("Night mode"), 4, 32);
+  return labels.join(" · ");
 }

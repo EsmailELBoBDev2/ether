@@ -12,9 +12,11 @@ import {
   type QualityStyle,
   type RatingLayout,
   type RibbonShape,
+  type StudioPreset,
   type StyleOverride,
   type StyleRule,
 } from "./model";
+import { makeStudioId } from "./studio/elements";
 
 export function ruleDisplayName(rule: StyleRule): string {
   if (rule.name?.trim()) return rule.name.trim();
@@ -41,12 +43,8 @@ export function ruleSummary(rule: StyleRule): string {
 }
 
 function emptyRule(): StyleRule {
-  const id =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID().slice(0, 8)
-      : `rule-${Date.now().toString(36)}`;
   return {
-    id,
+    id: makeStudioId("rule"),
     name: "",
     library: "",
     client: "",
@@ -59,6 +57,7 @@ export function StyleRuleDrawer({
   open,
   rule,
   libraries,
+  customPresets = [],
   onClose,
   onSave,
   onDelete,
@@ -66,6 +65,7 @@ export function StyleRuleDrawer({
   open: boolean;
   rule: StyleRule | null;
   libraries: string[];
+  customPresets?: StudioPreset[];
   onClose: () => void;
   onSave: (rule: StyleRule) => void;
   onDelete?: (id: string) => void;
@@ -216,6 +216,11 @@ export function StyleRuleDrawer({
               value={draft.preset ?? ""}
               options={[
                 { value: "", label: t("Inherit default design") },
+                ...customPresets.map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                  hint: p.description || t("Your presets"),
+                })),
                 ...STUDIO_PRESETS.map((p) => ({
                   value: p.id,
                   label: p.name,
@@ -287,6 +292,9 @@ export function StyleRuleDrawer({
                   { value: "notch", label: t("Top notch") },
                   { value: "sash", label: t("Corner sash") },
                   { value: "pill", label: t("Corner pill") },
+                  { value: "banner", label: t("Banner") },
+                  { value: "top_strip", label: t("Top strip") },
+                  { value: "bottom_strip", label: t("Bottom strip") },
                   { value: "off", label: t("Off") },
                 ]}
                 onChange={(v) =>

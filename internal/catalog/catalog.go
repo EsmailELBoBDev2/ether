@@ -370,10 +370,12 @@ type Catalog struct {
 	posterPrefetch func(context.Context, []core.Title)
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
-	writeGen         atomic.Uint64
-	evidenceGen      atomic.Uint64
-	plannerStatsWake chan struct{}
-	plannerStatsRows atomic.Uint64
+	writeGen            atomic.Uint64
+	evidenceGen         atomic.Uint64
+	plannerStatsWake    chan struct{}
+	plannerStatsRows    atomic.Uint64
+	sortTitleDemand     chan struct{}
+	sortTitleDemandOnce sync.Once
 	// frozenMinute drops the wall-clock minute from cache keys
 	// (FreezeCacheMinute).
 	frozenMinute   atomic.Bool
@@ -406,7 +408,6 @@ type Catalog struct {
 
 	personMu       sync.Mutex
 	personHydrated map[int64]time.Time
-	personMeta     map[int64]personMetaEntry
 	// listMirrored is when each related list's summaries were last saved
 	// (mirror_lists.go), guarded by personMu.
 	listMirrored map[string]time.Time
@@ -679,7 +680,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if stale <= 0 {
 		stale = 24 * time.Hour
 	}
-	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, hydrateSlots: make(chan struct{}, hydrateLimit), plannerStatsWake: make(chan struct{}, 1),
+	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, hydrateSlots: make(chan struct{}, hydrateLimit), plannerStatsWake: make(chan struct{}, 1), sortTitleDemand: make(chan struct{}),
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},
@@ -836,5 +837,5 @@ func (c *Catalog) ContentGeneration() uint64 {
 	return c.writeGen.Load()
 }
 
-// FinishStartup completes optional bulk maintenance after the listener is ready.
+// FinishStartup completes the sort title repair when explicitly requested.
 func (c *Catalog) FinishStartup(ctx context.Context) { c.ensureSortTitlesFolded(ctx) }

@@ -109,6 +109,8 @@ type Entry struct {
 	DiskRelPath string
 	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
 	VerifiedRootVolume bool
+	ContentSample      string
+	SampleUnreadable   bool
 }
 
 // Op is what happened to an entry.
@@ -129,6 +131,8 @@ type Change struct {
 	FromRelPath string
 	// VolumeOnly changes the stored key without scheduling identification.
 	VolumeOnly bool
+	// SampleOnly backfills identity evidence for an unchanged file.
+	SampleOnly bool
 }
 
 // RootStatus reports a root's health at scan start and finish.
@@ -158,9 +162,10 @@ type RootStatus struct {
 
 // DirFingerprint is what the scanner remembers about a directory.
 type DirFingerprint struct {
-	ModTime    time.Time
-	EntryCount int
-	NamesHash  string // case-sensitive directory listing fingerprint on Windows
+	ModTime             time.Time
+	EntryCount          int
+	NamesHash           string // case-sensitive directory listing fingerprint on Windows
+	NeedsSampleBackfill bool
 	// DiskRel is the on-disk (un-normalised) rel path when it differs from
 	// the NFC rel key (e.g. NFD folder names on Linux/NAS filesystems).
 	DiskRel string
@@ -222,14 +227,16 @@ type Root struct {
 
 // Summary is what one scan observed beyond the emitted changes.
 type Summary struct {
-	Status       RootStatus
-	FilesSeen    int64
-	DirsSeen     int64
-	DirsSkipped  int64 // fingerprint unchanged, skipped the per-file diff
-	Changes      int64
-	Pending      []Entry // still settling, never emitted
-	Recheck      []Entry // newly observed pending versions that need a follow-up
-	SkippedLinks []string
+	Status              RootStatus
+	FilesSeen           int64
+	DirsSeen            int64
+	DirsSkipped         int64 // fingerprint unchanged, skipped the per-file diff
+	Changes             int64
+	Pending             []Entry // still settling, never emitted
+	Recheck             []Entry // newly observed pending versions that need a follow-up
+	SkippedLinks        []string
+	RejectedLinkTargets []string
+	Incomplete          bool // an I/O error prevented a complete walk
 }
 
 type pendingSample struct {
@@ -608,12 +615,13 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 	}
 	if rel != "" && fromState {
-		resolved, err := run.links.Resolve(abs)
+		resolved, err := run.links.resolve(abs)
 		if err != nil {
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.
 			if info, statErr := os.Lstat(abs); errors.Is(err, ErrLinkOutside) || statErr == nil && IsLink(info.Mode()) {
-				run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
+				run.sum.Incomplete = true
+				run.skipLink(rel, resolved, err)
 				return nil, nil
 			}
 		} else {
@@ -636,7 +644,8 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 				return nil, oerr
 			}
 		}
-		return nil, nil // unreadable directory: skip, lose nothing
+		run.sum.Incomplete = true
+		return nil, nil // leave the directory inventory alone
 	}
 	run.sum.DirsSeen++
 	knownSubs, err := s.State.Dirs(run.root.ID, rel)
@@ -646,7 +655,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	canSkip := haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	canSkip := haveFP && !priorFP.NeedsSampleBackfill && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {
 		return run.skipDirectory(knownSubs, childAncestors), nil
 	}

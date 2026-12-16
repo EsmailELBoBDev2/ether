@@ -57,8 +57,7 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 	allowed := map[core.RatingKey]bool{}
 	var pending []core.Title
 	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), input.tvFeed, gateRevision)
-	s.visibilityMu.Lock()
-	revision := s.visibilityRevision
+	var candidates []core.Title
 	for _, t := range items {
 		pinned := !t.Adult && s.hasPlaybackPin(t.Key) && (t.Type != core.TypeShow || !input.usesReleaseDate(core.TypeEpisode))
 		if pinned || input.upcomingMovie(t) || !input.needsEvidence(t) {
@@ -71,7 +70,14 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 		raw, _ := json.Marshal(t)
 		key := fmt.Sprintf("%s:%x", policy, sha256.Sum256(raw))
 		keys[t.Key] = key
-		if e, ok := s.visibilityCache[key]; ok && now.Sub(e.at) < 15*time.Second && !now.Before(e.at) {
+		candidates = append(candidates, t)
+	}
+	// The title digest and release-policy checks can be expensive for a
+	// large candidate pool. Only the map lookup needs the service lock.
+	s.visibilityMu.Lock()
+	revision := s.visibilityRevision
+	for _, t := range candidates {
+		if e, ok := s.visibilityCache[keys[t.Key]]; ok && now.Sub(e.at) < 15*time.Second && !now.Before(e.at) {
 			allowed[t.Key] = e.visible
 		} else {
 			pending = append(pending, t)

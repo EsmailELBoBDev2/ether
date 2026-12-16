@@ -385,10 +385,9 @@ type Manager struct {
 	sharedMu sync.Mutex
 	shared   map[string]*sharedHold
 
-	releaseProbeMu      sync.RWMutex
-	releaseProbes       *lru.Cache[string, core.MediaInfo]
-	releaseProbeKeys    *lru.Cache[string, string]
-	releaseProbesLoaded bool
+	releaseProbeMu   sync.RWMutex
+	releaseProbes    *lru.Cache[string, core.MediaInfo]
+	releaseProbeKeys *lru.Cache[string, string]
 
 	versionProbeMu       sync.Mutex
 	versionProbeClosed   bool
@@ -638,7 +637,7 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 			rs.hold(deps.Availability, m.log)
 		}
 		m.resume = rs
-		m.preloadReleaseProbes()
+		m.registerReleaseProbeCache()
 	}
 	if deps.Cluster != nil {
 		if deps.DB == nil {
@@ -1666,6 +1665,8 @@ func cooldownFlightKey(fk flightKey) flightKey {
 
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
+	ctx, reportThrottle := events.DeferThrottleImpact(ctx)
+	defer reportThrottle(false)
 	defer func() {
 		if r := recover(); r != nil {
 			m.mu.Lock()
@@ -1716,6 +1717,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace
 	m.mu.Unlock()
+	reportThrottle(f.failedSess != nil && !preroll && !attemptAt.IsZero() && canceledAt.IsZero() && !core.SourceRetryAt(err).IsZero())
 	if s != nil && (preroll || !playAt.IsZero() || !attemptAt.IsZero()) {
 		s.mu.Lock()
 		s.preparedForPreroll = preroll
@@ -1772,11 +1774,14 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			errSess.preparedOnly = false
 			errSess.exp.noteRequest(attemptAt)
 			errSess.exp.failure = OwnerError(err)
+			if events.DetailedPlaybackFailure(err) {
+				errSess.exp.failure = events.PlaybackStartOutcome("open", err, errSess.title, errSess.exp.failure, user).Detail
+			}
 			errSess.mu.Unlock()
 		}
 		if errSess == nil && !attemptAt.IsZero() {
 			m.reportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err, attemptAt)
-			if !pending || queuedChoice {
+			if (!pending || queuedChoice) && (m.deps.Events == nil || !events.DetailedPlaybackFailure(err)) {
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
 			}
 		}
@@ -1847,6 +1852,13 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
+	if !caps.NoPlaybackTelemetry && !core.IsBackgroundAnalysis(ctx) && !core.IsPlaybackProbe(ctx) && !deferSupersession {
+		ctx = core.WithPlaybackRead(ctx, core.PlaybackRead{
+			PlayID: s.id, TitleKey: id.key.String(), TitleName: title.Title,
+			ViewerID: s.user.ID, ViewerName: cmp.Or(s.user.Title, s.user.Username),
+			DeviceID: caps.ClientID, DeviceName: cmp.Or(caps.DeviceName, caps.Device),
+		})
+	}
 	s.threeDMode = profile.ThreeDMode
 	s.profileAudioLanguage = m.profileAudioLanguage(profile, title)
 	s.qualityOrder = profile.QualityOrder
@@ -2119,6 +2131,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		MediaBytes:       s.mediaBytes.Load(),
 		LastMediaAt:      s.lastMediaAt,
 		LastActive:       s.lastActive,
+		LastPreroll:      s.lastPreroll,
 		StartupGrace:     m.opts.StreamActivityTimeout,
 		IdleTimeout:      m.opts.IdleTimeout,
 		PauseRetention:   m.pauseRetention(),
@@ -2291,6 +2304,16 @@ func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
 	}
 }
 
+// ObserveAudioShaping records client telemetry on the active source.
+func (m *Manager) ObserveAudioShaping(id string, state core.AudioShapingState) {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		s.audioShaping = &state
+		s.observedAudioEffects |= state.Effects()
+		s.mu.Unlock()
+	}
+}
+
 // Session returns a snapshot of a live session.
 func (m *Manager) Session(id string) (*core.PlaySession, bool) {
 	s := m.lookup(id)
@@ -2328,6 +2351,7 @@ func (m *Manager) snapshotWithEncoder(s *session, now time.Time) *core.PlaySessi
 			ps.DecisionReason = e.Decision.Reason
 			decision := e.Decision
 			ps.DeliveryDecision = &decision
+			ps.AudioEffects = decision.AppliedAudioEffects() | ps.AudioShaping.Effects()
 		}
 	}
 	return ps
@@ -2658,6 +2682,25 @@ func (m *Manager) KeepAlive(id string) bool {
 	if !s.lastMediaAt.IsZero() || s.mediaBytes.Load() > 0 || !s.lastProgressAt.IsZero() || !s.viewerAt.IsZero() || s.viewerState == "playing" || s.viewerState == "paused" {
 		s.lastActive = now
 	}
+	return true
+}
+
+// KeepPrerollAlive renews the startup deadline for an existing feature.
+// It does not start playback, resume a stopped source, or record feature progress.
+func (m *Manager) KeepPrerollAlive(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[id]
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState == "paused" ||
+		s.viewerState == "stopped" || !s.lastMediaAt.IsZero() || s.viewerPosition != 0 || s.mediaBytes.Load() != 0 {
+		return false
+	}
+	s.lastPreroll = m.now()
 	return true
 }
 
@@ -3009,7 +3052,18 @@ func (m *Manager) expire() {
 		l := m.sessionLiveness(s, now)
 		if l.Expired {
 			m.log.Debug("session expired", "session", s.id, "liveness", l.State)
-			m.Stop(s.id)
+			m.mu.Lock()
+			s.mu.Lock()
+			renewed := !s.lastPreroll.IsZero() && !s.lastPreroll.Before(now) &&
+				!s.stoppedBySurface && s.stopAt.IsZero() && s.viewerState != "stopped"
+			s.mu.Unlock()
+			if m.sessions[s.id] != s || renewed {
+				m.mu.Unlock()
+				continue
+			}
+			g := m.detachSessionLocked(s)
+			m.mu.Unlock()
+			m.finishSessionStop(s, g)
 		}
 	}
 }

@@ -24,6 +24,7 @@ function compareText(a: string, b: string) {
 export function createCacheMock(
   restartRequired = false,
   titleName?: (key: number) => string | undefined,
+  preloadPreview?: string | null,
 ) {
   const GiB = 1024 ** 3;
   const artwork: ArtworkStorage = {
@@ -412,7 +413,9 @@ export function createCacheMock(
     }
     const requestedBytes = cfg.cache.memoryBytes ?? 0;
     const limitBytes = Math.min(requestedBytes, 4 * GiB);
-    if (method === "GET" && seg.length === 1)
+    if (method === "GET" && seg.length === 1) {
+      const hasSelection = !preloadPreview || preloadPreview === "deferred";
+      const zeroTitles = preloadPreview === "zero";
       return {
         status: 200,
         body: {
@@ -431,80 +434,89 @@ export function createCacheMock(
             files.filter((file) => file.inUse || file.retained).reduce((sum, f) => sum + f.size, 0),
           releases,
           preload: {
-            state: "ready",
-            message: "Shelf selection is ready; the next pass starts in 15 minutes",
+            state:
+              preloadPreview === "deferred"
+                ? "waiting"
+                : hasSelection || zeroTitles
+                  ? "ready"
+                  : "idle",
+            message: "",
+            ...(preloadPreview === "deferred" ? { deferredReason: "playback" } : {}),
+            ...(zeroTitles ? { emptySelectionReason: "no-viewers" } : {}),
+            ...(hasSelection || zeroTitles
+              ? { lastSelectedAt: new Date(Date.now() - 12 * 60_000).toISOString() }
+              : {}),
             title: "",
             fetched: 0,
             size: 0,
-            allocated: 9 * GiB,
-            ready: 1,
-            failed: 1,
+            allocated: hasSelection ? 7 * GiB : 0,
+            ready: hasSelection ? 1 : 0,
+            failed: hasSelection ? 7 : 0,
             paused: false,
-            items: [
-              {
-                key: 400001,
-                title: "Severance · S02E04 · Woe's Hollow",
-                releaseId: "demo-severance-s02e04",
-                size: 3 * GiB,
-                complete: true,
-                state: "cached",
-              },
-              {
-                key: 100001,
-                title: "The Wild Robot",
-                releaseId: "demo-wild-robot",
-                size: 4 * GiB,
-                complete: false,
-                state: "queued",
-              },
-              {
-                key: 100002,
-                title: "Dune: Part Two",
-                releaseId: "demo-dune-2160",
-                size: 22 * GiB,
-                complete: false,
-                state: "failed",
-              },
-            ],
-            viewers: 3,
-            selection: [
-              {
-                key: 400001,
-                title: "Severance · S02E04 · Woe's Hollow",
-                type: "episode",
-                score: 91,
-                catalogue: 88,
-                household: 96,
-                reason:
-                  "Recent viewing from 3 household viewers · next in a household viewing sequence",
-                reasonCodes: ["household-viewing", "next-in-sequence"],
-                reasonArgs: { viewers: 3 },
-                state: "cached",
-              },
-              {
-                key: 100001,
-                title: "The Wild Robot",
-                type: "movie",
-                score: 85,
-                catalogue: 80,
-                household: 88,
-                reason: "Recent viewing from 2 household viewers",
-                reasonCodes: ["household-viewing"],
-                reasonArgs: { viewers: 2 },
-                state: "queued",
-              },
-              {
-                key: 100002,
-                title: "Dune: Part Two",
-                type: "movie",
-                score: 72,
-                catalogue: 94,
-                household: 60,
-                reason: "Matches household genre interests",
-                reasonCodes: ["household-genres"],
-                state: "failed",
-              },
-            ],
+            ...(hasSelection
+              ? { failureSummary: { unavailable: 4, unplayable: 2, service: 1 } }
+              : {}),
+            items: hasSelection
+              ? [
+                  {
+                    key: 400001,
+                    title: "Severance · S02E04 · Woe's Hollow",
+                    releaseId: "demo-severance-s02e04",
+                    size: 3 * GiB,
+                    complete: true,
+                    state: "cached",
+                  },
+                  {
+                    key: 100001,
+                    title: "The Wild Robot",
+                    releaseId: "demo-wild-robot",
+                    size: 4 * GiB,
+                    complete: false,
+                    state: "queued",
+                  },
+                ]
+              : [],
+            viewers: hasSelection ? 3 : 0,
+            selection: hasSelection
+              ? [
+                  {
+                    key: 400001,
+                    title: "Severance · S02E04 · Woe's Hollow",
+                    type: "episode",
+                    score: 91,
+                    catalogue: 88,
+                    household: 96,
+                    reason:
+                      "Recent viewing from 3 household viewers · next in a household viewing sequence",
+                    reasonCodes: ["household-viewing", "next-in-sequence"],
+                    reasonArgs: { viewers: 3 },
+                    state: "cached",
+                  },
+                  {
+                    key: 100001,
+                    title: "The Wild Robot",
+                    type: "movie",
+                    score: 85,
+                    catalogue: 80,
+                    household: 88,
+                    reason: "Recent viewing from 2 household viewers",
+                    reasonCodes: ["household-viewing"],
+                    reasonArgs: { viewers: 2 },
+                    state: "queued",
+                  },
+                  {
+                    key: 100002,
+                    title: "Dune: Part Two",
+                    type: "movie",
+                    score: 72,
+                    catalogue: 94,
+                    household: 60,
+                    reason: "Matches household genre interests",
+                    reasonCodes: ["household-genres"],
+                    state: "failed",
+                  },
+                ]
+              : [],
           },
           metrics: { hits: 824, misses: 96, servedBytes: 42 * GiB, evictedBytes: 18 * GiB },
           prefetch: {
@@ -517,6 +529,7 @@ export function createCacheMock(
           },
         } satisfies CacheSnapshot,
       };
+    }
     if (method === "GET" && seg[1] === "releases" && seg[2]) {
       const detail = details[decodeURIComponent(seg[2])];
       return detail ? { status: 200, body: detail } : { status: 404, body: null };

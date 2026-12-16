@@ -21,7 +21,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 
+	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
@@ -125,17 +127,18 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
-	searchTurns   frontend.SearchTurnTable
-	unauthorized  atomic.Pointer[requestlog.UnauthorizedSummary]
-	timelineStore timeline.Store
-	bindMu        sync.Mutex
-	rtState       atomic.Pointer[runtimeState]
-	hostPtr       atomic.Pointer[frontend.Host]
-	svcPtr        atomic.Pointer[hostServices]
-	expState      atomic.Pointer[expHolder]
-	sectionsPtr   atomic.Pointer[[]Section]
-	titlesPtr     atomic.Pointer[titleCache]
-	homePtr       atomic.Pointer[homeCache]
+	searchTurns    frontend.SearchTurnTable
+	unauthorized   atomic.Pointer[requestlog.UnauthorizedSummary]
+	timelineStore  timeline.Store
+	introSequences frontend.PrerollSequences
+	bindMu         sync.Mutex
+	rtState        atomic.Pointer[runtimeState]
+	hostPtr        atomic.Pointer[frontend.Host]
+	svcPtr         atomic.Pointer[hostServices]
+	expState       atomic.Pointer[expHolder]
+	sectionsPtr    atomic.Pointer[[]Section]
+	titlesPtr      atomic.Pointer[titleCache]
+	homePtr        atomic.Pointer[homeCache]
 
 	pluginShelfReadsMu  sync.Mutex
 	pluginShelfReads    map[string]*pluginShelfRead
@@ -144,6 +147,7 @@ type Server struct {
 
 	activityMu      sync.Mutex
 	activities      map[string]recordedActivity
+	hubCandidates   flight.Group[hubCandidateKey, []hubSpec]
 	emittedHubMu    sync.Mutex
 	emittedHubs     map[string]emittedHub
 	emittedHubBytes int
@@ -152,27 +156,28 @@ type Server struct {
 	historyMu         sync.Mutex
 	historyBoundaries map[historyBoundaryKey]historyBoundary
 
-	shelfMu          sync.Mutex
-	shelfCuts        map[string]shelfCut
-	shelfGenerations map[string]shelfGeneration
-	shelfBytes       int
-	shelfSerial      uint64
-	shelfWriter      *shelfPersistence
-	plexEncoderMu    sync.RWMutex
-	plexEncoder      SegmentedEncoder
-	homeSharedMu     sync.Mutex
-	homeShared       map[string]*homeSharedEntry
-	shelfRefMu       sync.Mutex
-	shelfRefs        map[string]shelfRef
-	shelfRefRebuilt  time.Time
-	shelfRebuild     chan struct{}
-	guidResolveMu    sync.Mutex
-	liveLogoKeyOnce  sync.Once
-	liveLogoKey      []byte
-	publishedLogos   publishedLiveLogoIndex
-	liveGUIDHints    liveGUIDHintCache
-	guidResolving    map[string]*guidResolution
-	home             *homeCache
+	shelfMu           sync.Mutex
+	shelfCuts         map[string]shelfCut
+	shelfGenerations  map[string]shelfGeneration
+	shelfBytes        int
+	shelfSerial       uint64
+	shelfWriter       *shelfPersistence
+	plexEncoderMu     sync.RWMutex
+	plexEncoder       SegmentedEncoder
+	homeSharedMu      sync.Mutex
+	homeShared        map[string]*homeSharedEntry
+	hubCandidateCache *lru.Cache[hubCandidateKey, hubCandidateSnapshot]
+	shelfRefMu        sync.Mutex
+	shelfRefs         map[string]shelfRef
+	shelfRefRebuilt   time.Time
+	shelfRebuild      chan struct{}
+	guidResolveMu     sync.Mutex
+	liveLogoKeyOnce   sync.Once
+	liveLogoKey       []byte
+	publishedLogos    publishedLiveLogoIndex
+	liveGUIDHints     liveGUIDHintCache
+	guidResolving     map[string]*guidResolution
+	home              *homeCache
 
 	d              Deps
 	host           frontend.Host

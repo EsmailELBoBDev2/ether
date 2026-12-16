@@ -665,6 +665,7 @@ export function TitleSearch({
   onPick,
   onRemove,
   onResults,
+  filterResults,
   type,
   excludeKeys,
   action,
@@ -681,6 +682,7 @@ export function TitleSearch({
   onPick: (title: TitleCard) => void;
   onRemove?: (title: TitleCard) => void;
   onResults?: (items: TitleCard[]) => void;
+  filterResults?: (item: TitleCard) => boolean;
   type?: string;
   excludeKeys?: Set<string>;
   /** Explicit row affordance: "add" for list builders, "open" for inspector, "select" for single-title pickers. */
@@ -746,7 +748,8 @@ export function TitleSearch({
     };
   }, [needle, queryKey, type, includeUnbrowsable]);
   const current = response?.key === queryKey ? response : undefined;
-  const items = current?.items ?? [];
+  const results = current?.items ?? [];
+  const items = filterResults ? results.filter(filterResults) : results;
   const onResultsRef = useRef(onResults);
   onResultsRef.current = onResults;
   useEffect(() => {

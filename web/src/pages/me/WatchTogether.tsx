@@ -95,7 +95,7 @@ export function WatchTogether({ token }: { token: string }) {
                 key={`${room.name}-${i}`}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm text-fg"
               >
-                <span className="min-w-0 truncate font-medium">
+                <span className="min-w-0 [overflow-wrap:anywhere] font-medium">
                   {room.name || t("Watch party")}
                 </span>
                 <span className="flex items-center gap-2">

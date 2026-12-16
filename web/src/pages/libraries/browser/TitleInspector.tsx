@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowUpRight,
+  Bookmark,
   Ellipsis,
   Film,
   Pencil,
@@ -67,6 +68,7 @@ export function TitleInspector({
   onLibraryChange,
   onMatch,
   manualSeed,
+  initialEditTitle,
   openEpisodeOrder = false,
   openAvailability = false,
   initialEpisodeKey = null,
@@ -76,11 +78,17 @@ export function TitleInspector({
   arrSource?: string;
   manualSeed?: ManualTitleSeed;
   onClose: () => void;
-  watchlistAction?: ReactNode;
+  watchlistAction?: {
+    saved: boolean;
+    label: string;
+    disabled: boolean;
+    toggle: () => void;
+  };
   watchlistViewers?: ReactNode;
   memberAction?: ReactNode;
   onLibraryChange?: () => void;
   onMatch?: (key: string) => void;
+  initialEditTitle?: string;
   openEpisodeOrder?: boolean;
   openAvailability?: boolean;
   initialEpisodeKey?: string | null;
@@ -126,7 +134,9 @@ export function TitleInspector({
   );
   const spendingPage = spending.data?.entries?.length ? spending.data : undefined;
   const [editFooter, setEditFooter] = useState<HTMLDivElement | null>(null);
-  const [editing, setEditing] = useState<{ key: string; title: string }>();
+  const [editing, setEditing] = useState<{ key: string; title: string } | undefined>(() =>
+    initialEditTitle === undefined ? undefined : { key: titleKey, title: initialEditTitle },
+  );
   const [addingNzb, setAddingNzb] = useState<{ target?: AddNzbTarget } | null>(null);
   const [episodeMenuOpen, setEpisodeMenuOpen] = useState(false);
   const [episodeRevision, setEpisodeRevision] = useState(0);
@@ -179,6 +189,21 @@ export function TitleInspector({
         <Tags size={15} />
         {t("Edit tags")}
       </Button>
+      {watchlistAction ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          disabled={watchlistAction.disabled}
+          onClick={() => {
+            close();
+            watchlistAction.toggle();
+          }}
+        >
+          <Bookmark size={15} fill={watchlistAction.saved ? "currentColor" : "none"} />
+          {watchlistAction.label}
+        </Button>
+      ) : null}
       {watchlistViewers ? (
         <Button
           variant="ghost"
@@ -231,7 +256,6 @@ export function TitleInspector({
       headerActions={
         title && !editing && (isShow || isMovie) ? (
           <>
-            {watchlistAction}
             {matchingLibraries?.length || library.data?.canInclude ? (
               <Button
                 size="sm"
@@ -303,7 +327,6 @@ export function TitleInspector({
           </>
         ) : title && !editing ? (
           <>
-            {watchlistAction}
             {pluginActions}
             <Popover
               open={episodeMenuOpen}
@@ -507,6 +530,7 @@ export function TitleInspector({
             schedule={schedule.data ?? null}
             episodeKey={availabilityKey}
             onEpisodeKey={setAvailabilityKey}
+            onLibraryReload={library.reload}
             arrDownloaded={arr.facts.some(
               (fact) => fact.downloaded && fact.connection === arrSource,
             )}
@@ -571,6 +595,8 @@ export function libraryReasonLine(item: TitleLibraryReason): string {
       return t("Excluded by your catalogue rules");
     case "catalog_default_hide":
       return t("Hidden by your default catalogue visibility");
+    case "release_gate_home":
+      return t("Waiting for a home release");
     case "release_gate_movie":
       return t("Waiting for a playable release (new movie)");
     case "release_gate_show":
@@ -948,6 +974,7 @@ function evidenceLine(code: string, date?: string) {
   if (code === "playable" || code === "digital") return t("Ready to play");
   if (code === "search")
     return t("Viewers can see this title because Ether found a matching release.");
+  if (code === "home_release_wait") return t("Waiting for a home release");
   if (code === "theatrical") return t("In theatres only");
   if (code === "quality") return t("Hidden by your quality profile");
   if (code === "release_date")

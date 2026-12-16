@@ -1581,6 +1581,8 @@ const (
 )
 
 type PlayPlan struct {
+	// PrerollSource is the source staged by an intro-only preparation.
+	PrerollSource string `json:"-"`
 	// DeliveryUnchanged is set by a version command that only changed the
 	// selection. Keep the active media URL, transport and timeline.
 	DeliveryUnchanged          bool
@@ -1729,7 +1731,8 @@ type SessionCapabilities struct {
 func ValidClientThroughput(bps float64) bool { return core.ValidClientThroughput(bps) }
 
 type Timeline struct {
-	DecoderError bool `json:"decoderError,omitempty"`
+	AudioShaping *core.AudioShapingState `json:"audioShaping,omitempty"`
+	DecoderError bool                    `json:"decoderError,omitempty"`
 	// StartupStalled is set by the Plex start guard after delivery with no
 	// playhead movement. A provisional "playing" report can precede it.
 	StartupStalled bool `json:"startupStalled,omitempty"`
@@ -1882,6 +1885,8 @@ type SessionAccess struct {
 	Device   core.Device
 	Protocol Protocol
 	Owner    bool
+	// Item scopes playback control when a client can reuse its session ID.
+	Item RatingKey
 	// VisibleOnly restricts Sessions() to actively playing or explicitly
 	// paused sessions (for activity/device lists), hiding freshly opened
 	// Starting sessions before their first media byte.

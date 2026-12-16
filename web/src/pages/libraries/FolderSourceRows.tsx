@@ -223,6 +223,60 @@ export function FolderSourceRows({
           const linkMount = root.linkMount ? (
             <BreakablePath path={t("Links can point to {path}", { path: root.linkMount })} />
           ) : null;
+          const skipped = root.skippedLinks;
+          const target = skipped?.target;
+          const allowDisabled = busy === root.id || isScanning || !root.online;
+          const allowLinks = () => {
+            if (!target || allowDisabled) return;
+            setMenuRoot(null);
+            void mutate(root, () => localFoldersApi.setLinkMount(root.id, target));
+          };
+          const targetCount = skipped?.targetCount ?? skipped?.count ?? 0;
+          const skippedLine =
+            skipped && skipped.count > 0 ? (
+              <span className="block text-sm text-fg-muted">
+                {!target || targetCount < skipped.count ? (
+                  <>
+                    {tn(skipped.count, "{count} link was skipped", "{count} links were skipped", {
+                      count: formatNumber(skipped.count, 0),
+                    })}
+                    {target ? " · " : null}
+                  </>
+                ) : null}
+                {target ? (
+                  <BreakablePath
+                    path={
+                      root.linkMount
+                        ? tn(
+                            targetCount,
+                            "{count} linked file points to {path}, outside the allowed folder.",
+                            "{count} linked files point to {path}, outside the allowed folder.",
+                            { count: formatNumber(targetCount, 0), path: target },
+                          )
+                        : tn(
+                            targetCount,
+                            "{count} file is a link to {path}",
+                            "{count} files are links to {path}",
+                            { count: formatNumber(targetCount, 0), path: target },
+                          )
+                    }
+                  />
+                ) : null}
+                {target ? (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      className="relative z-20 text-link underline disabled:opacity-50"
+                      disabled={allowDisabled}
+                      onClick={allowLinks}
+                    >
+                      {t("Allow links there")}
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            ) : null;
           const actions = (
             <Popover
               open={menuRoot === root.id}
@@ -268,6 +322,14 @@ export function FolderSourceRows({
                     setDrawer({ root, mode: "links" });
                   }}
                 />
+                {target ? (
+                  <MenuItem
+                    icon={<Link2 size={14} />}
+                    label={t("Allow links there")}
+                    disabled={allowDisabled}
+                    onClick={allowLinks}
+                  />
+                ) : null}
                 <MenuItem
                   icon={<Trash2 size={14} />}
                   label={t("Remove")}
@@ -290,6 +352,7 @@ export function FolderSourceRows({
                   <>
                     {status}
                     {linkMount}
+                    {skippedLine}
                   </>
                 }
                 hint={offlineReason}
@@ -308,6 +371,7 @@ export function FolderSourceRows({
                   </p>
                   <div className="text-sm text-fg-muted">{status}</div>
                   {linkMount ? <p className="text-sm text-fg-muted">{linkMount}</p> : null}
+                  {skippedLine}
                 </div>
               </div>
               {actions}

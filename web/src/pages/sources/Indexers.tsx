@@ -166,6 +166,7 @@ type LiveIndexerStatus = Partial<
     | "hitsRemaining"
     | "grabsRemaining"
     | "missingDefinition"
+    | "lastError"
   >
 >;
 
@@ -183,19 +184,25 @@ function LiveStatusBadge({
 }) {
   if (!s) return null;
   const now = Date.now() / 1000;
+  let status;
   if (Number(s.pausedUntil ?? 0) > now) {
-    return <Badge variant="warning">{t("Paused · retries automatically")}</Badge>;
-  }
-  if (Number(s.retryAt ?? 0) > now) {
-    return <Badge variant="warning">{t("Waiting for service · retries automatically")}</Badge>;
-  }
-  if (
+    status = <Badge variant="warning">{t("Paused · retries automatically")}</Badge>;
+  } else if (Number(s.retryAt ?? 0) > now) {
+    status = <Badge variant="warning">{t("Waiting for service · retries automatically")}</Badge>;
+  } else if (
     (!unlimitedDailyLimit && dailyLimit > 0 && Number(s.hitsRemaining) === 0) ||
     (dailyGrabs > 0 && Number(s.grabsRemaining) === 0)
   ) {
-    return <Badge variant="warning">{t("Personal cap reached")}</Badge>;
+    status = <Badge variant="warning">{t("Personal cap reached")}</Badge>;
   }
-  return null;
+  const loginRejected = s.lastError === "auth_failed";
+  if (!loginRejected) return status ?? null;
+  return (
+    <>
+      <Badge variant="destructive">{t("Login rejected")}</Badge>
+      {status}
+    </>
+  );
 }
 
 function blankIndexer(priority: number): Indexer {

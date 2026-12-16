@@ -8,9 +8,12 @@ import (
 	"strings"
 )
 
-// Follow the process cgroup to catch limits below the mount root, including
-// tighter ancestor limits shared with sibling processes. A private Docker
-// cgroup namespace exposes its own limit at the root of the mount instead.
+var mountPathUnescaper = strings.NewReplacer(
+	`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`,
+)
+
+// memoryGroups walks the process's memory hierarchy up to each visible mount
+// root. The mount root can itself be a delegated cgroup under Docker or systemd.
 func memoryGroups(root string) []cacheMemoryGroup {
 	if root == "" {
 		if runtime.GOOS != "linux" {
@@ -18,22 +21,9 @@ func memoryGroups(root string) []cacheMemoryGroup {
 		}
 		root = "/"
 	}
-	mount := filepath.Join(root, "sys/fs/cgroup")
-	v2 := cacheMemoryGroup{dir: mount, limit: "memory.max", current: "memory.current"}
-	v1 := cacheMemoryGroup{dir: filepath.Join(mount, "memory"), limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"}
-	groups := make([]cacheMemoryGroup, 0, 4)
-	add := func(group cacheMemoryGroup, path string) {
-		for dir := filepath.Join(group.dir, filepath.Clean("/"+path)); ; dir = filepath.Dir(dir) {
-			entry := group
-			entry.dir = dir
-			if _, err := os.Stat(filepath.Join(dir, group.limit)); err == nil && !slices.Contains(groups, entry) {
-				groups = append(groups, entry)
-			}
-			if dir == group.dir {
-				break
-			}
-		}
-	}
+	v2 := cacheMemoryGroup{limit: "memory.max", current: "memory.current"}
+	v1 := cacheMemoryGroup{limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"}
+	var v2Path, v1Path string
 	b, _ := os.ReadFile(filepath.Join(root, "proc/self/cgroup"))
 	for line := range strings.SplitSeq(string(b), "\n") {
 		fields := strings.SplitN(line, ":", 3)
@@ -42,12 +32,60 @@ func memoryGroups(root string) []cacheMemoryGroup {
 		}
 		switch {
 		case fields[0] == "0" && fields[1] == "":
-			add(v2, fields[2])
+			v2Path = fields[2]
 		case slices.Contains(strings.Split(fields[1], ","), "memory"):
-			add(v1, fields[2])
+			v1Path = fields[2]
 		}
 	}
-	add(v2, "")
-	add(v1, "")
+
+	groups := make([]cacheMemoryGroup, 0, 4)
+	add := func(group cacheMemoryGroup, mount, mountRoot, member string) {
+		mount = filepath.Join(root, mount)
+		relative, err := filepath.Rel(mountRoot, filepath.Clean("/"+member))
+		if err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+			// A private cgroup namespace can report "/" for a mount
+			// whose root is shown with its host-side path.
+			if member != "/" {
+				return
+			}
+			relative = "."
+		}
+		for dir := filepath.Join(mount, relative); ; dir = filepath.Dir(dir) {
+			entry := group
+			entry.dir = dir
+			if _, err := os.Stat(filepath.Join(dir, group.limit)); err == nil && !slices.Contains(groups, entry) {
+				groups = append(groups, entry)
+			}
+			if dir == mount {
+				break
+			}
+		}
+	}
+	info, _ := os.ReadFile(filepath.Join(root, "proc/self/mountinfo"))
+	var v2Mounted, v1Mounted bool
+	for line := range strings.SplitSeq(string(info), "\n") {
+		before, after, ok := strings.Cut(line, " - ")
+		fields, fs := strings.Fields(before), strings.Fields(after)
+		if !ok || len(fields) < 5 || len(fs) < 3 {
+			continue
+		}
+		mountRoot := mountPathUnescaper.Replace(fields[3])
+		mount := mountPathUnescaper.Replace(fields[4])
+		switch {
+		case fs[0] == "cgroup2" && v2Path != "":
+			add(v2, mount, mountRoot, v2Path)
+			v2Mounted = true
+		case fs[0] == "cgroup" && v1Path != "" && slices.Contains(strings.Split(fs[2], ","), "memory"):
+			add(v1, mount, mountRoot, v1Path)
+			v1Mounted = true
+		}
+	}
+	// Conventional mounts also work when procfs is unavailable.
+	if !v2Mounted && (len(b) == 0 || v2Path != "") {
+		add(v2, "/sys/fs/cgroup", "/", v2Path)
+	}
+	if !v1Mounted && (len(b) == 0 || v1Path != "") {
+		add(v1, "/sys/fs/cgroup/memory", "/", v1Path)
+	}
 	return groups
 }

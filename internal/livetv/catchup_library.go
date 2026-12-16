@@ -25,12 +25,15 @@ const (
 	postgresArchiveChannel = `data::jsonb->>'kind'='iptv' AND (data::jsonb->'archive'->>'days')::integer>0`
 )
 
-func (s *Service) searchArchiveChannels(ctx context.Context) ([]Channel, error) {
-	predicate := sqliteArchiveChannel
+func (s *Service) archiveChannelPredicate() string {
 	if store.DialectOf(s.o.DB) == store.Postgres {
-		predicate = postgresArchiveChannel
+		return postgresArchiveChannel
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE `+predicate+` ORDER BY id`)
+	return sqliteArchiveChannel
+}
+
+func (s *Service) searchArchiveChannels(ctx context.Context) ([]Channel, error) {
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE `+s.archiveChannelPredicate()+` ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +42,7 @@ func (s *Service) searchArchiveChannels(ctx context.Context) ([]Channel, error) 
 	return channels, err
 }
 
-func (s *Service) catchUpChannels(ctx context.Context, u *core.User, first, search bool) (context.Context, []Channel, error) {
+func (s *Service) catchUpChannels(ctx context.Context, u *core.User, search bool) (context.Context, []Channel, error) {
 	ctx, pol, err := s.withPolicy(ctx, u)
 	if err != nil || pol.Disabled {
 		return ctx, nil, err
@@ -56,9 +59,6 @@ func (s *Service) catchUpChannels(ctx context.Context, u *core.User, first, sear
 	for _, ch := range archived {
 		if s.allowedWithLookup(ctx, u, ch, nil, nil, false) {
 			out = append(out, ch)
-			if first {
-				break
-			}
 		}
 	}
 	return ctx, out, nil
@@ -95,8 +95,40 @@ func (s *Service) CatchUpMaxDays(ctx context.Context, u *core.User) (int, error)
 }
 
 func (h liveTVHost) CatchUpLibraryVisible(ctx context.Context, u *frontend.Viewer) (bool, error) {
-	_, channels, err := h.s.catchUpChannels(ctx, u, true, false)
-	return len(channels) > 0, err
+	if u == nil {
+		return false, nil
+	}
+	s := h.s
+	// Library discovery only needs one eligible archive channel. Use the
+	// partial index and leave the full lineup snapshot to guide and tune reads.
+	// Close each page before evaluating policy, which can read the database.
+	const batch = 16
+	query := `SELECT data FROM livetv_channels WHERE ` + s.archiveChannelPredicate() + ` AND id>? ORDER BY id LIMIT ?`
+	var after string
+	for {
+		rows, err := s.o.DB.QueryContext(ctx, query, after, batch)
+		if err != nil {
+			return false, err
+		}
+		channels, err := decodeChannelRows(rows)
+		if err != nil || len(channels) == 0 {
+			return false, err
+		}
+		var pol Policy
+		ctx, pol, err = s.withPolicy(ctx, u)
+		if err != nil || pol.Disabled {
+			return false, err
+		}
+		for _, ch := range channels {
+			if s.allowedWithLookup(ctx, u, ch, nil, nil, false) {
+				return true, nil
+			}
+		}
+		if len(channels) < batch {
+			return false, nil
+		}
+		after = channels[len(channels)-1].ID
+	}
 }
 
 func catchUpLibraryItem(p Programme, kind frontend.MediaType) frontend.CatchUpItem {
@@ -331,7 +363,7 @@ func (h liveTVHost) catchUpViewOf(ctx context.Context, u *core.User) (context.Co
 }
 
 func (h liveTVHost) catchUpView(ctx context.Context, u *core.User, search bool) (context.Context, *catchUpView, error) {
-	ctx, channels, err := h.s.catchUpChannels(ctx, u, false, search)
+	ctx, channels, err := h.s.catchUpChannels(ctx, u, search)
 	if err != nil || len(channels) == 0 {
 		return ctx, nil, err
 	}

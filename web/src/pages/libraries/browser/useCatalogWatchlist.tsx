@@ -153,28 +153,38 @@ export function useCatalogWatchlist(keys: string[]) {
         inline={inline}
       />
     ) : null;
-  const watchButton = (key: string, inHeader = false) => (
-    <div className="catalog-watchlist-action">
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={!targets.length || membership.loading || !!membership.error || writing}
-        aria-pressed={allSaved(key)}
-        onClick={() => void toggleWatchlist(key)}
-      >
-        <Bookmark size={14} fill={allSaved(key) ? "currentColor" : "none"} />
-        <span className={inHeader ? "max-md:sr-only" : undefined}>
-          {allSaved(key) ? t("Remove from Watchlist") : t("Add to Watchlist")}
-        </span>
-      </Button>
-      {targets.length > 1 && !membership.loading && !membership.error ? (
-        <span>
-          {t("Watchlist")} {targets.filter((id) => membership.data?.[id]?.[key]).length}/
-          {targets.length}
-        </span>
-      ) : null}
-    </div>
-  );
+  const watchlistAction = (key: string) => {
+    const saved = allSaved(key);
+    return {
+      saved,
+      label: saved ? t("Remove from Watchlist") : t("Add to Watchlist"),
+      disabled: !targets.length || membership.loading || !!membership.error || writing,
+      toggle: () => void toggleWatchlist(key),
+    };
+  };
+  const watchButton = (key: string) => {
+    const { saved, label, disabled, toggle } = watchlistAction(key);
+    return (
+      <div className="catalog-watchlist-action">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          aria-pressed={saved}
+          onClick={toggle}
+        >
+          <Bookmark size={14} fill={saved ? "currentColor" : "none"} />
+          <span>{label}</span>
+        </Button>
+        {targets.length > 1 && !membership.loading && !membership.error ? (
+          <span>
+            {t("Watchlist")} {targets.filter((id) => membership.data?.[id]?.[key]).length}/
+            {targets.length}
+          </span>
+        ) : null}
+      </div>
+    );
+  };
   const addBulkWatchlist = async (titleKeys: string[]) => {
     setWriting(true);
     let failed = false;
@@ -205,6 +215,7 @@ export function useCatalogWatchlist(keys: string[]) {
     viewers: viewers.data,
     error: viewers.error || membership.error,
     watchButton,
+    watchlistAction,
     watchlistPicker,
     addBulkWatchlist: targets.length ? addBulkWatchlist : undefined,
   };

@@ -302,23 +302,30 @@ func (a Source) OwnerArtwork(ctx context.Context, req frontend.ArtworkRequest, k
 	if err != nil || t == nil || t.Key != req.Item || (!personal && !t.IsReleased(a.now())) {
 		return nil, "", core.ErrNotFound
 	}
+	return a.ReadTitleOwnerArtwork(ctx, t, kind)
+}
+
+// ReadTitleOwnerArtwork reads owner art for a title the caller has authorized.
+func (a Source) ReadTitleOwnerArtwork(ctx context.Context, t *core.Title, kind string) ([]byte, string, error) {
 	if !manualArtworkKind(kind) {
 		return nil, "", core.ErrNotFound
 	}
+	ctx = frontend.WithArtworkTitle(ctx, t)
 	if t.ManualArtwork != 0 && a.ManualArtworkDB != nil && (a.OwnerEnabled == nil || a.OwnerEnabled()) {
 		var data []byte
 		var ct string
-		err := a.ManualArtworkDB.QueryRowContext(ctx, `SELECT data,content_type FROM catalog_manual_artwork WHERE key=? AND kind=?`, req.Item, kind).Scan(&data, &ct)
+		err := a.ManualArtworkDB.QueryRowContext(ctx, `SELECT data,content_type FROM catalog_manual_artwork WHERE key=? AND kind=?`, t.Key, kind).Scan(&data, &ct)
 		if err == nil {
 			return data, ct, nil
 		}
 	}
-	p := a.selectedOwnerPath(ctx, req.Item, kind)
+	p := a.selectedOwnerPath(ctx, t.Key, kind)
 	if p == "" {
 		return nil, "", core.ErrNotFound
 	}
 	var f *os.File
-	if p != a.ownerPath(req.Item, kind) && a.AssetFolder != nil {
+	var err error
+	if p != a.ownerPath(t.Key, kind) && a.AssetFolder != nil {
 		folder := a.AssetFolder()
 		root, e := os.OpenRoot(folder)
 		if e != nil {

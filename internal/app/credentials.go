@@ -94,13 +94,13 @@ func (a *App) checkCredentialKey(ctx context.Context) error {
 		return nil
 	}
 	for _, t := range sealedTables {
-		var n int
-		err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+t.table+` WHERE `+t.column+` LIKE '%ether-sealed:%'`).Scan(&n)
+		var sealed bool
+		err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+t.table+` WHERE `+t.column+` LIKE '%ether-sealed:%')`).Scan(&sealed)
 		if err != nil {
 			a.log.Warn("credentials: could not check for values sealed with another key", "table", t.table, "err", err)
 			continue
 		}
-		if n > 0 {
+		if sealed {
 			if err := os.WriteFile(marker, []byte(fp+"\n"), 0o600); err != nil {
 				return fmt.Errorf("%w (and recording the refusal failed: %v)", errCredentialKeyLost, err)
 			}
@@ -109,6 +109,8 @@ func (a *App) checkCredentialKey(ctx context.Context) error {
 	}
 	return nil
 }
+
+const legacySearchCacheUpgrade = "purged-legacy-search-cache-v2"
 
 // migrateCredentials converts old stored secrets once before background work
 // and listeners start. An interrupted pass resumes safely at the next startup.
@@ -144,6 +146,8 @@ func (a *App) migrateStoredSecrets(ctx context.Context) (int, error) {
 	total := 0
 	var errs []error
 	run := func(name string, fn func(context.Context) (int, error)) {
+		done := a.startupStep("stored credentials: " + name)
+		defer done()
 		store.WorkProgress(ctx, name, 0, 0)
 		n, err := fn(ctx)
 		total += n
@@ -171,12 +175,28 @@ func (a *App) migrateStoredSecrets(ctx context.Context) (int, error) {
 		run("indexer sites", func(ctx context.Context) (int, error) { return a.sites.MigrateSecrets(ctx, indexers) })
 	}
 	if a.indexers != nil {
-		run("search cache", func(ctx context.Context) (int, error) {
-			n, err := a.indexers.PurgeLegacyCache(ctx)
-			return int(n), err
-		})
+		run("search cache", a.purgeLegacySearchCache)
 	}
 	return total, errors.Join(errs...)
+}
+
+func (a *App) purgeLegacySearchCache(ctx context.Context) (int, error) {
+	// Cluster peers still on older releases may write legacy entries during
+	// a rollout. A standalone database can remember a completed purge.
+	standalone := store.DialectOf(a.db) == store.SQLite
+	if standalone {
+		var done bool
+		if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials_upgrades WHERE name=?)`,
+			legacySearchCacheUpgrade).Scan(&done); err != nil || done {
+			return 0, err
+		}
+	}
+	n, err := a.indexers.PurgeLegacyCache(ctx)
+	if err == nil && standalone {
+		_, err = a.db.ExecContext(ctx, `INSERT INTO credentials_upgrades(name) VALUES(?) ON CONFLICT(name) DO NOTHING`,
+			legacySearchCacheUpgrade)
+	}
+	return int(n), err
 }
 
 // migrateCredentialBlobs converts old identity blobs and cached releases in

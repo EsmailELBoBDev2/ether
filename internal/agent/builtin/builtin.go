@@ -30,6 +30,8 @@ import (
 // services to these interfaces; tests use fakes. Plugins and Approvals may
 // be nil until WS7 and WS4 land.
 type Deps struct {
+	PlexBoostDialog        func(context.Context, int64) (string, error)
+	SetPlexBoostDialog     func(context.Context, int64, string) error
 	BlockBadRelease        func(context.Context, resolver.BlockRequest, string) (resolver.BlockEntry, error)
 	Problems               *problems.Service
 	SetViewerTags          func(context.Context, int64, safety.ViewerTags) (safety.Policy, error)
@@ -298,6 +300,9 @@ func All(d Deps) []tools.Tool {
 		out = append(out, usenetStagedHealthTool(d))
 	}
 	out = append(out, memberEditTools(d)...)
+	if d.PlexBoostDialog != nil && d.SetPlexBoostDialog != nil {
+		out = append(out, plexBoostDialogTools(d)...)
+	}
 	if d.CheckPlexRemote != nil {
 		out = append(out, plexRemoteCheckTool(d))
 	}

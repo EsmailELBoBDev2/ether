@@ -90,11 +90,21 @@ func TestTwoStrikeMissingAndOffline(t *testing.T) {
 	}
 
 	// A later online scan that completes without the file reappearing
-	// confirms the removal (the scanner emits Missing only once).
+	// keeps the row during the grace period and only then confirms removal.
 	if err := svc.ApplyRootStatus(ctx, localmedia.RootStatus{RootID: "1", Online: true}); err != nil {
 		t.Fatal(err)
 	}
 	testNow = testNow.Add(time.Hour)
+	if err := svc.MarkScanStarted(ctx, root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MarkScanFinished(ctx, root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyFile(t, svc, root.ID, "Movie (2020)"); got.ID != f.ID {
+		t.Fatalf("grace period changed file identity: got %d, want %d", got.ID, f.ID)
+	}
+	testNow = testNow.Add(24 * time.Hour)
 	if err := svc.MarkScanStarted(ctx, root.ID); err != nil {
 		t.Fatal(err)
 	}

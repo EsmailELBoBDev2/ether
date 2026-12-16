@@ -58,7 +58,7 @@ describe("Collection Studio editor", () => {
         ).toBe(true),
       WAIT,
     );
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(
       () =>
         expect(
@@ -104,7 +104,7 @@ describe("Collection Studio editor", () => {
     expect(within(pageMenu).queryByRole("menuitem", { name: /Music/ })).toBeNull();
     expect(within(pageMenu).queryByRole("menuitem", { name: /Studio Clips/ })).toBeNull();
     fireEvent.click(within(drawer).getByRole("switch", { name: /Show in the Collections tab/ }));
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(
       () =>
         expect(
@@ -147,7 +147,7 @@ describe("Collection Studio editor", () => {
     expect(within(drawer).queryByRole("button", { name: "Include everything" })).toBeNull();
     await waitFor(() => expect(previewBodies(fake).length).toBeGreaterThan(0), WAIT);
 
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     const editDrawer = await screen.findByRole("dialog", { name: "Edit collection" }, WAIT);
     fireEvent.click(within(editDrawer).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
@@ -239,7 +239,7 @@ describe("Collection Studio editor", () => {
     await waitFor(() => expect(screen.getByLabelText("Rule 1 value")).toHaveValue(7));
 
     // Save creates the collection with the edited spec and app listings on.
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(
       () =>
         expect(
@@ -489,7 +489,11 @@ describe("Collection Studio gallery", () => {
     const poster = await within(preview).findByRole("img", { name: "Bright Archive" }, WAIT);
     fireEvent.click(poster);
     const title = await screen.findByRole("dialog", { name: "Bright Archive" }, WAIT);
-    expect(within(title).getByRole("button", { name: "Add to Watchlist" })).toBeVisible();
+    const menuTrigger = within(title).getByRole("button", { name: "Metadata" });
+    expect(screen.queryByRole("button", { name: "Add to Watchlist" })).not.toBeInTheDocument();
+    fireEvent.click(menuTrigger);
+    expect(await screen.findByRole("button", { name: "Add to Watchlist" }, WAIT)).toBeVisible();
+    fireEvent.click(menuTrigger);
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     expect(screen.getByRole("main", { name: "Collection preview" })).toBe(preview);
@@ -532,7 +536,7 @@ describe("Collection Studio gallery", () => {
       await within(drawer).findByRole("button", { name: "Use The Matrix poster" }, WAIT),
     );
     expect(within(drawer).getByLabelText("Custom image URL")).toHaveValue("/matrix.jpg");
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PUT", "/collections/c1")).toHaveLength(1), WAIT);
     expect(
       (calls(fake, "PUT", "/collections/c1")[0]!.body as CollectionSpec).artwork,
@@ -649,7 +653,7 @@ describe("Collection Studio gallery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
     fireEvent.click(screen.getByRole("button", { name: /Add source/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Hand-picked/ }, WAIT));
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Before you save", {}, WAIT)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Collection actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Discard unsaved changes" }, WAIT));

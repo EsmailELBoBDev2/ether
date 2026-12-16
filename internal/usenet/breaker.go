@@ -63,14 +63,16 @@ type breaker struct {
 	probeSeq     uint64 // last probe ID handed out; IDs are never reused
 	cause        tripCause
 
-	connectFailures int
-	connectUntil    time.Time
-	connectIPLocked bool // only a fresh recovery probe can clear an IP refusal
-	commandFailures int
-	commandUntil    time.Time
-	rateUntil       time.Time
-	rateName        string
-	readTimeouts    int // consecutive read timeouts
+	connectFailures     int
+	connectUntil        time.Time
+	connectIPLocked     bool // only a fresh recovery probe can clear an IP refusal
+	commandFailures     int
+	commandUntil        time.Time
+	rateUntil           time.Time
+	rateRecovered       time.Time
+	onThrottleRecovered func(time.Time)
+	rateName            string
+	readTimeouts        int // consecutive read timeouts
 
 	authErr   error
 	authFails int       // consecutive failed logins (initial failure + probes)
@@ -266,7 +268,11 @@ func (b *breaker) bodyOK(probeID uint64) {
 	var trans bool
 	var prevState, curState string
 	var outageDur time.Duration
+	var recoveredAt time.Time
 	defer func() {
+		if !recoveredAt.IsZero() && b.onThrottleRecovered != nil {
+			b.onThrottleRecovered(recoveredAt)
+		}
 		if trans && b.onTransition != nil {
 			b.onTransition(prevState, curState, 0, outageDur, nil)
 		}
@@ -276,6 +282,11 @@ func (b *breaker) bodyOK(probeID uint64) {
 	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	now := b.now()
+	if !b.rateUntil.IsZero() && !now.Before(b.rateUntil) && b.rateUntil.After(b.rateRecovered) {
+		b.rateRecovered = now
+		recoveredAt = now
+	}
 	var prevErr string
 	prevState, prevErr = b.reportedLocked()
 	b.commandFailures = 0

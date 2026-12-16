@@ -418,7 +418,13 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items []core.Title
 		err   error
 	)
-	if (q.Get("all") == "1" || q.Get("all") == "true") && h.deps.CatalogHelper != nil {
+	if browser, ok := h.deps.CatalogHelper.(CatalogBrowser); ok && withOrder && strings.TrimSpace(q.Get("q")) == "" {
+		page, browseErr := browser.BrowseTitles(ctx, core.BrowseQuery{
+			Filter: core.Filter{Type: core.TypeShow, LocalOnly: true},
+			Limit:  limit, Sort: core.SortPopularity, Desc: true, NoTotal: true,
+		})
+		items, err = page.Items, browseErr
+	} else if (q.Get("all") == "1" || q.Get("all") == "true") && h.deps.CatalogHelper != nil {
 		if all, ok := h.deps.CatalogHelper.(CatalogUnfilteredSearch); ok {
 			items, err = all.SearchAllTitles(ctx, q.Get("q"), typ, limit)
 		} else {

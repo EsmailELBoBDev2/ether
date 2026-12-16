@@ -100,12 +100,18 @@ func (c *Catalog) loadByKey(ctx context.Context, key core.RatingKey) (*storedTit
 }
 
 func (c *Catalog) loadStoredTitle(ctx context.Context, key core.RatingKey, requireMetadata bool) (*storedTitle, error) {
+	return c.readStoredTitle(ctx, key, requireMetadata, false)
+}
+
+func (c *Catalog) readStoredTitle(ctx context.Context, key core.RatingKey, requireMetadata, refresh bool) (*storedTitle, error) {
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	// Movies, shows, seasons and episodes are read again while a list builds
 	// image grants and versions. The cache is generation-scoped, same as movies.
-	if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok && (!requireMetadata || cached.metaKnown) {
-		return &cached, nil
+	if !refresh {
+		if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok && (!requireMetadata || cached.metaKnown) {
+			return &cached, nil
+		}
 	}
 	row := storedTitleRead{ctx: ctx, db: c.metadataReader(ctx), key: key}
 	var detailAt int64
@@ -131,11 +137,18 @@ func (c *Catalog) loadStoredTitle(ctx context.Context, key core.RatingKey, requi
 	}
 	st.t = items[0]
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	if !deferred && !(minimum && !st.detail) && cacheStoredTitle(key.Kind()) && c.writeGen.Load() == gen {
+	if !deferred && !(minimum && !st.detail) && cacheStoredTitle(key.Kind()) {
 		c.cacheMu.Lock()
-		cp := *st
-		cp.t = cloneTitle(st.t)
-		c.putSnapshotLocked(key, gen, minBucket, cp)
+		if c.writeGen.Load() == gen && c.minuteBucket() == minBucket {
+			if refresh {
+				// Replace the entry only after the fresh read succeeds, so
+				// concurrent readers can keep using the existing snapshot.
+				delete(c.titleCache, key)
+			}
+			cp := *st
+			cp.t = cloneTitle(st.t)
+			c.putSnapshotLocked(key, gen, minBucket, cp)
+		}
 		c.cacheMu.Unlock()
 	}
 	return st, nil
@@ -2229,12 +2242,28 @@ func (c *Catalog) setMeta(ctx context.Context, k, v string) error {
 const (
 	sortTitleFoldedKey     = "sort_title_folded"
 	sortTitleFoldedVersion = "2"
-	sortTitleFoldBatchSize = 2000
+	sortTitleFoldBatchSize = 128
 )
 
 type sortTitleUpdate struct {
-	key  int64
-	sort string
+	key                  int64
+	title, before, after string
+}
+
+func (c *Catalog) requestSortTitleRepair() {
+	if c.sortTitleDemand != nil {
+		c.sortTitleDemandOnce.Do(func() { close(c.sortTitleDemand) })
+	}
+}
+
+// RunSortTitleRepair waits for title ordering or alphabet navigation to be
+// requested before scanning older sort titles.
+func (c *Catalog) RunSortTitleRepair(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-c.sortTitleDemand:
+		c.FinishStartup(ctx)
+	}
 }
 
 // ensureSortTitlesFolded normalizes any pre-existing catalog_titles.sort_title
@@ -2245,8 +2274,14 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 	if c.getMeta(ctx, sortTitleFoldedKey) == sortTitleFoldedVersion {
 		return
 	}
+	// Keep the upgrade's reads off SQLite's single writer, and off the
+	// reserved catalogue pool used by foreground requests.
+	reader := c.db
+	if c.metadataReadDB != nil {
+		reader = c.metadataReadDB
+	}
 	var total int
-	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles`).Scan(&total); err != nil {
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles`).Scan(&total); err != nil {
 		return
 	}
 	done := 0
@@ -2257,7 +2292,7 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		rows, err := c.db.QueryContext(ctx,
+		rows, err := reader.QueryContext(ctx,
 			`SELECT key, title, sort_title FROM catalog_titles WHERE key > ? ORDER BY key ASC LIMIT ?`,
 			lastKey, sortTitleFoldBatchSize)
 		if err != nil {
@@ -2275,7 +2310,7 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 			lastKey = key
 			pageRows++
 			if want := foldedSortTitleForRow(title, stored); want != stored {
-				updates = append(updates, sortTitleUpdate{key: key, sort: want})
+				updates = append(updates, sortTitleUpdate{key: key, title: title, before: stored, after: want})
 			}
 		}
 		closeErr := rows.Close()
@@ -2285,6 +2320,14 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 		if len(updates) > 0 {
 			if !c.applySortTitleBatch(ctx, updates) {
 				return
+			}
+			// Give queued foreground writes a chance between upgrade batches.
+			timer := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
 		}
 		done += pageRows
@@ -2301,13 +2344,13 @@ func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUp
 	if err != nil {
 		return false
 	}
-	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=? AND title=? AND sort_title=?`)
 	if err != nil {
 		_ = tx.Rollback()
 		return false
 	}
 	for _, u := range updates {
-		if _, err := stmt.ExecContext(ctx, u.sort, u.key); err != nil {
+		if _, err := stmt.ExecContext(ctx, u.after, u.key, u.title, u.before); err != nil {
 			_ = stmt.Close()
 			_ = tx.Rollback()
 			return false

@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // HomeRevision is the frontend host contract type.
@@ -118,7 +119,7 @@ COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
 			dest = append(dest, &section.collectionHash)
 		}
 	}
-	err := db.QueryRowContext(ctx, query, args...).Scan(dest...)
+	err := store.ScanRead(ctx, store.CatalogueReader(ctx, db), query, args, dest...)
 	return rev, err
 }
 

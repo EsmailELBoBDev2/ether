@@ -990,18 +990,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {
 		return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
 	}
-	// The route can become busy or fail after candidate admission. Do not
-	// silently continue a UHD replacement with a full-size software encode.
-	if s.replacementInput && !s.liveInput && spec.Decision.EncodesVideo(s.info) && !spec.usesHardwarePipeline() {
-		pic := spec.hardwareLoad()
-		if core.ResolutionTier(pic.width, pic.height) >= 2160 {
-			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
-				return errCopyRecoveryHardware
-			}
-			spec.Decision = s.softwareReplacementDecisionLocked(s.info, spec.Decision)
-			spec.Target, spec.Rate = nil, rateControl{}
-		}
-	}
 	// Apply the guard after normal route selection so a compatible GPU can
 	// still recover the copy, including one on an alternate device. A busy
 	// or incompatible route must not silently turn into a software UHD encode.
@@ -1015,14 +1003,19 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			return fmt.Errorf("%w: hardware video encoder required: %w", errHardwareDevice, core.ErrNotAvailable)
 		}
 	}
-	if autoQuality && spec.Decision.EncodesVideo(s.info) && !spec.usesHardwarePipeline() &&
-		autoQualityChanged(spec.Decision.Reason) {
-		// A software downshift can also skip rungs that this encoder has
-		// already shown it cannot sustain.
-		var err error
-		spec, err = s.m.autoSoftwareQuality(spec, false)
-		if err != nil {
-			return s.continuationErrorLocked(seg, err)
+	if _, hardware := spec.videoEncoder(); !hardware && !s.liveInput && spec.Decision.EncodesVideo(s.info) && !enhancementSelected(spec.Decision) {
+		if s.m.softwareUHDTooSlow(spec) {
+			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
+				return errCopyRecoveryHardware
+			}
+			spec = s.m.softwareUHDDownshift(spec)
+		}
+		if autoQualityChanged(spec.Decision.Reason) {
+			var err error
+			spec, err = s.m.autoSoftwareQuality(spec, false)
+			if err != nil {
+				return s.continuationErrorLocked(seg, err)
+			}
 		}
 	}
 	if spec.Decision.EncodesVideo(s.info) && s.container == ContainerFMP4 &&

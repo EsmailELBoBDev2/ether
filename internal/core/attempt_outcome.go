@@ -24,6 +24,7 @@ type AttemptOutcome struct {
 	Code        string       `json:"code,omitempty"`
 	Stage       string       `json:"stage,omitempty"`
 	Detail      string       `json:"detail,omitempty"`
+	Subject     string       `json:"subject,omitempty"`
 	ReleaseDate string       `json:"releaseDate,omitempty"`
 	Profile     string       `json:"profile,omitempty"`
 	RetryAt     time.Time    `json:"retryAt,omitzero"`

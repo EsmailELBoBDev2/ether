@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 
 // PluginBadgeSet describes one enabled plugin poster badge set (#594).
 type PluginBadgeSet struct {
+	RatingMark  string `json:"ratingMark,omitempty"`
 	PluginID    string `json:"pluginId"`
 	PluginName  string `json:"pluginName"`
 	Key         string `json:"key"`
@@ -126,7 +128,8 @@ func (s *Service) enabledPluginLayerMap(cfg Settings, sets []PluginBadgeSet) map
 	}
 	var out map[string]bool
 	for _, ps := range sets {
-		if cfg.IsBadgeSetDisabled(ps.PluginID, ps.Key) {
+		if ps.RatingMark != "" && (!cfg.Ratings || !slices.Contains(cfg.RatingSources, ps.LayerKey)) ||
+			ps.RatingMark == "" && cfg.IsBadgeSetDisabled(ps.PluginID, ps.Key) {
 			continue
 		}
 		if out == nil {

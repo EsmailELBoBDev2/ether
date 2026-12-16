@@ -1755,7 +1755,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 				ps.Selected = model.Ptr(true)
 			}
 			measurement, measured := s.videoLoudness(info, key, st)
-			ps.CanNormalizeLoudness = model.Ptr(measured)
+			ps.CanNormalizeLoudness = model.Ptr(measured || (!st.External && info.Video() != nil && s.svc().trackPrefs != nil))
 			if measured {
 				ps.Loudness = model.Ptr(measurement.LUFS)
 				ps.Peak = model.Ptr(measurement.PeakDBTP)
@@ -2223,6 +2223,14 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		s.sectionsForTitles(ctx, ts)
 	}
 	batch, batched := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	if !batched && !o.detail && shelfContainsAll(ctx, ts) {
+		// Generation URLs reach the shared renderer directly after slicing
+		// their membership, without going through paintHubPages.
+		ctx = s.host.WithReleaseSummaryPage(ctx, ts, s.now())
+		if o.media {
+			ctx = s.withHubVersionPage(ctx, pr, ts)
+		}
+	}
 	if !o.storedOnly {
 		s.warmTitleDetails(ts)
 	}
@@ -2563,7 +2571,19 @@ func (s *Server) prefetchHubLeafCounts(ctx context.Context, pr *Request, titles 
 	}
 	batch := &hubLeafCounts{watched: watched}
 	if len(subset) > 0 {
-		batch.episodes, batch.states = s.prefetchListEpisodes(ctx, pr, subset)
+		var keys map[frontend.RatingKey]bool
+		if pending, ok := s.state().(frontend.PendingWatchKeys); ok {
+			keys = make(map[frontend.RatingKey]bool)
+			for _, t := range subset {
+				for _, k := range watched[t.Key] {
+					keys[k] = true
+				}
+			}
+			for _, k := range pending.PendingKeys(pr.User.ID) {
+				keys[k] = true
+			}
+		}
+		batch.episodes, batch.states = s.prefetchListEpisodes(ctx, pr, subset, keys)
 	}
 	return batch
 }
@@ -2742,7 +2762,7 @@ func (s *Server) applyLeafCounts(ctx context.Context, pr *Request, items []model
 // shows listed without their seasons whose episode order is the catalogue's
 // (an episode group changes the episode set); the rest keep the per-show
 // path. states holds every prefetched episode's watch state.
-func (s *Server) prefetchListEpisodes(ctx context.Context, pr *Request, ts []frontend.Title) (showEpisodes, map[frontend.RatingKey]frontend.WatchStatus) {
+func (s *Server) prefetchListEpisodes(ctx context.Context, pr *Request, ts []frontend.Title, watchKeys ...map[frontend.RatingKey]bool) (showEpisodes, map[frontend.RatingKey]frontend.WatchStatus) {
 	// Leaf counts need only episode keys and numbering when no title policy
 	// can depend on hydrated fields. Unknown policies retain full metadata.
 	light := pr.User != nil && pr.User.MaxContentRating == "" && !s.viewerRestricted(pr.User)
@@ -2750,11 +2770,14 @@ func (s *Server) prefetchListEpisodes(ctx context.Context, pr *Request, ts []fro
 		policy, known := s.policy().(frontend.ArtworkAccessPolicy)
 		light = light && known && !policy.Restricted(pr.User)
 	}
-	return s.prefetchListEpisodesWith(ctx, pr, ts, light)
+	return s.prefetchListEpisodesWith(ctx, pr, ts, light, watchKeys...)
 }
 
-func (s *Server) prefetchListEpisodesWith(ctx context.Context, pr *Request, ts []frontend.Title, selectionOnly bool) (showEpisodes, map[frontend.RatingKey]frontend.WatchStatus) {
+func (s *Server) prefetchListEpisodesWith(ctx context.Context, pr *Request, ts []frontend.Title, selectionOnly bool, watchKeys ...map[frontend.RatingKey]bool) (showEpisodes, map[frontend.RatingKey]frontend.WatchStatus) {
 	batchOpts := frontend.EpisodeBatchOptions{Catalog: s.catalog(), State: s.state()}
+	if len(watchKeys) > 0 {
+		batchOpts.WatchKeys = watchKeys[0]
+	}
 	if s.episodeOrder() != nil {
 		batchOpts.EpisodeOrder = s.episodeOrder()
 	}

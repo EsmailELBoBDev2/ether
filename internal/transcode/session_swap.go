@@ -353,6 +353,17 @@ func (s *Session) reduceOutputBitrate(ctx context.Context, input string, limitKb
 		return core.Decision{}, err
 	}
 	d := sourceLimitedDecision(s.decision, s.info, &contract)
+	if s.m != nil && s.softwareUHDRequiredLocked(runSpec{Info: s.info, Decision: d, Target: &contract}, 0) {
+		if !s.canResizeReplacementLocked() {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+		d = s.softwareReplacementDecisionLocked(s.info, d)
+		resized, ok := contractOf(s.info, d)
+		if !ok {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+		contract = *resized
+	}
 	window := s.hlsPeakWindowLocked()
 	rate := boundedHLSRate(s.info, d, rateControl{}, limitKbps, window)
 	if (clientSeek != nil && (rate.TargetKbps+decisionAudioKbps(s.info, d) >= limitKbps ||

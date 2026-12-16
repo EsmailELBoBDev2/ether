@@ -116,6 +116,22 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	if a.users != nil {
 		deps.Viewers = &appViewerService{a: a}
 	}
+	if a.trackprefs != nil && a.users != nil {
+		deps.PlexBoostDialog = func(ctx context.Context, id int64) (string, error) {
+			if id > 0 {
+				viewer, err := a.users.User(ctx, id)
+				if err != nil {
+					return "", err
+				}
+				if viewer == nil {
+					return "", core.ErrNotFound
+				}
+			}
+			rules, err := a.trackprefs.GetRules(ctx, id)
+			return rules.PlexBoostDialog, err
+		}
+		deps.SetPlexBoostDialog = a.trackprefs.SetPlexBoostDialog
+	}
 	if a.personalize != nil {
 		deps.Pages = &appPageService{a: a}
 		deps.DescribePageCollection = a.describePageCollection
@@ -279,6 +295,10 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Change catalogue visibility")
 	case "viewer_languages_set":
 		return extend.T("Change preferred languages")
+	case "plex_boost_dialog_get":
+		return extend.T("View Plex Boost Dialog setting")
+	case "plex_boost_dialog_set":
+		return extend.T("Change Plex Boost Dialog setting")
 	case "curation_undo":
 		return extend.T("Undo a change")
 	case "viewer_taste_set":

@@ -1,38 +1,60 @@
 import {
   Badge,
   Button,
-  Checkbox,
+  Popover,
   SearchSelect,
-  Select,
   Spinner,
-  SubtabNav,
-  Switch,
   cn,
   toast,
   type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
 import {
+  Bookmark,
   Check,
+  Eye,
   Folder,
+  Frame,
+  Globe,
   ImageIcon,
+  LayoutGrid,
   Pin,
   Plus,
-  RefreshCw,
+  Redo2,
   RotateCcw,
-  SlidersHorizontal,
+  Save,
+  Scan,
+  Shield,
+  Shuffle,
+  Sparkles,
+  Square,
+  Star,
+  Tv,
+  Type,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { ListInput } from "../../components/fields";
 import { TitleSearch } from "../../components/pickers";
-import { SaveBar, useDraft } from "../../components/SaveBar";
-import { localized, t, tn } from "../../i18n";
+import { useDraft, useUnsavedGuard } from "../../components/SaveBar";
+import {
+  StudioLayers,
+  ToolButton,
+  ZoomControls,
+  useStudioHistory,
+  type StudioLayerNode,
+} from "../../components/studio";
+import { t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
 import { api, apiFetch } from "../../lib/api";
+import { setSaveBarDirty } from "../../lib/console-editing";
 import type { TitleCard } from "../../lib/contract";
 import { isPluginDescriptor, textOf, useRegistry } from "../../lib/extend";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
@@ -47,51 +69,51 @@ import {
   clientLabel,
   detectPresetId,
   explanationURL,
+  inferOverlaysEnabled,
   normalizeOverlays,
   resolveRuleSettings,
+  snapshotAsStyleOverride,
   type ArtworkExplanation,
-  type ArtworkMode,
-  type LogoSize,
+  type BuiltinLayerId,
+  type CanvasElementKind,
+  type CanvasLayer,
   type Overlays,
-  type QualityStyle,
-  type RatingLayout,
-  type RatingPalette,
-  type RibbonFinish,
-  type RibbonShape,
+  type StudioPreset,
   type StyleRule,
-  type VignetteMode,
 } from "./model";
 import { PosterCanvas, type PreviewMode } from "./PosterCanvas";
 import { PosterFolder } from "./PosterFolder";
-import { PosterProviders } from "./PosterProviders";
-import { StyleRuleDrawer, ruleDisplayName, ruleSummary } from "./StyleRuleDrawer";
+import { StyleRuleDrawer, ruleDisplayName } from "./StyleRuleDrawer";
+import { ElementPalette } from "./studio/ElementPalette";
+import {
+  addPosterElement,
+  clearAllOverlays,
+  duplicatePosterElement,
+  isBuiltinLayerId,
+  listPosterLayers,
+  removePosterElement,
+  reorderPosterLayers,
+  updateCustomElement,
+  updateObjectPlacement,
+} from "./studio/elements";
+import { PresetsPopover } from "./studio/PresetsPopover";
+import { PosterEditorCanvas } from "./studio/PosterEditorCanvas";
+import { PosterInspector } from "./studio/PosterInspector";
+import { PosterSubjectPicker } from "./studio/PosterSubjectPicker";
+import type {
+  AddElementOptions,
+  LiveLayerTransform,
+  PluginBadgeSetItem,
+} from "./studio/types";
 
-type StudioSection = "presets" | "artwork" | "ratings" | "ribbons" | "badges" | "rules";
+type MobilePanel = "elements" | "canvas" | "inspector";
+type LeftRailTab = "add" | "layers";
 
-const DECK_SECTIONS = localized(() => [
-  { key: "presets" as const, label: t("Presets") },
-  { key: "artwork" as const, label: t("Artwork") },
-  { key: "ratings" as const, label: t("Rating badges") },
-  { key: "ribbons" as const, label: t("Ribbons") },
-  { key: "badges" as const, label: t("Badges") },
-  { key: "rules" as const, label: t("Rules") },
-]);
+const EMPTY_OVERLAYS = normalizeOverlays({});
 
-function LayerExplanation({ layer }: { layer: ArtworkExplanation["layers"][number] }) {
-  return (
-    <>
-      {layer.state !== "overflow" && (
-        <p className={`metadata-layer-state is-${layer.state}`} title={layer.reason}>
-          {layer.state === "ready" ? layer.labels.join(" · ") : layer.reason}
-        </p>
-      )}
-      {layer.overflow?.length ? (
-        <p className="metadata-layer-state is-unavailable">
-          {t("No room on the poster for {badges}", { badges: layer.overflow.join(" · ") })}
-        </p>
-      ) : null}
-    </>
-  );
+function withInferredEnabled(next: Overlays): Overlays {
+  const enabled = inferOverlaysEnabled(next);
+  return next.enabled === enabled ? next : { ...next, enabled };
 }
 
 function displayLanguage(locale: string, code: string) {
@@ -99,6 +121,83 @@ function displayLanguage(locale: string, code: string) {
     return new Intl.DisplayNames([locale], { type: "language" }).of(code) || code;
   } catch {
     return code;
+  }
+}
+
+function layerIcon(kind: BuiltinLayerId | CanvasElementKind) {
+  switch (kind) {
+    case "vignette":
+      return Sparkles;
+    case "logo":
+    case "text":
+      return Type;
+    case "ribbon":
+      return Bookmark;
+    case "marks":
+      return Tv;
+    case "age":
+      return Shield;
+    case "ratings":
+      return Star;
+    case "shape":
+    default:
+      return Square;
+  }
+}
+
+function layerSubtitle(
+  layer: ReturnType<typeof listPosterLayers>[number],
+  settings: Overlays,
+): string | undefined {
+  switch (layer.kind) {
+    case "vignette":
+      return settings.vignette === "tinted" ? t("Poster tint") : t("Dark scrim");
+    case "logo":
+      return settings.logoSize === "small"
+        ? t("Small")
+        : settings.logoSize === "large"
+          ? t("Large")
+          : t("Medium");
+    case "ribbon":
+      return settings.ribbonTrigger === "custom" && settings.ribbonText.trim()
+        ? settings.ribbonText.trim()
+        : settings.ribbonShape.replace(/_/g, " ");
+    case "marks":
+      return settings.qualityStyle.replace(/_/g, " ");
+    case "age":
+      return settings.ageStyle;
+    case "ratings":
+      return settings.ratingLayout.replace(/_/g, " ");
+    case "text":
+      return layer.custom?.text?.trim() || t("Custom text");
+    case "shape":
+      return layer.custom?.shape || t("Shape");
+    default:
+      return undefined;
+  }
+}
+
+const SUBJECT_STORAGE_PREFIX = "ether:poster-studio:subject:";
+
+function readStoredSubject(storageKey: string): TitleCard | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TitleCard> | null;
+    if (!parsed || typeof parsed.key !== "string" || typeof parsed.title !== "string") {
+      return null;
+    }
+    return parsed as TitleCard;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSubject(storageKey: string, card: TitleCard): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(card));
+  } catch {
+    // Ignore private-mode or quota storage errors.
   }
 }
 
@@ -138,6 +237,7 @@ type Art = {
 type ScopeOption = {
   value: string;
   label: string;
+  hint?: string;
   library: string;
   client: string;
 };
@@ -161,13 +261,129 @@ export function ArtworkSettings() {
   }, []);
   const users = useAsync(() => api.users(), []);
   const posterBadgesRegistry = useRegistry<PosterBadgeMeta>("posterBadge");
-  const { draft, setDraft, dirty, reset } = useDraft(doc.data);
-  const [section, setSection] = useState<StudioSection>("presets");
+  const docDesign = useMemo(() => {
+    if (!doc.data) return null;
+    const { customPresets: _cp, ...rest } = doc.data;
+    return rest as Overlays;
+  }, [doc.data]);
+  const { draft, setDraft, dirty, reset } = useDraft(docDesign);
+  const [customPresets, setCustomPresets] = useState<StudioPreset[]>([]);
+  const [savingPresets, setSavingPresets] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const dirtyId = useId();
+  const saveRef = useRef<() => Promise<void>>(async () => {});
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const [toolbarWidth, setToolbarWidth] = useState(0);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!doc.data) return;
+    setCustomPresets(doc.data.customPresets ?? []);
+  }, [doc.data]);
+
+  useEffect(() => {
+    const el = toolbarRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setToolbarWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [Boolean(draft)]);
+
+  useUnsavedGuard(dirty);
+
+  useEffect(() => {
+    if (!dirty) return;
+    return setSaveBarDirty(dirtyId);
+  }, [dirty, dirtyId]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== "s" ||
+        document.querySelector('[aria-modal="true"], [data-ui-overlay], #appkit-confirm-title')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (!saving && !event.repeat) void saveRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dirty, saving]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onDocumentClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const anchor = (event.target as Element | null)?.closest("a[href]");
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      if (anchor.target && anchor.target !== "_self") return;
+      if (anchor.hasAttribute("download")) return;
+      let dest: URL;
+      try {
+        dest = new URL(anchor.href, window.location.href);
+      } catch {
+        return;
+      }
+      if (dest.origin !== window.location.origin) return;
+      if (dest.pathname === window.location.pathname && dest.search === window.location.search) {
+        return;
+      }
+      if (!window.confirm(t("Discard unsaved changes?"))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onDocumentClick, true);
+    return () => document.removeEventListener("click", onDocumentClick, true);
+  }, [dirty]);
+
+  // Studio UI state
+  const [mobilePanel, setMobilePanel] = useState<MobilePanel>("canvas");
+  const [leftTab, setLeftTab] = useState<LeftRailTab>("add");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [measuredLayers, setMeasuredLayers] = useState<CanvasLayer[]>([]);
+  const [liveTransform, setLiveTransform] = useState<LiveLayerTransform | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [safeGuides, setSafeGuides] = useState(false);
+  const [previewContextOpen, setPreviewContextOpen] = useState(false);
+  const lastActiveDraftRef = useRef<Overlays | null>(null);
+
+  // Drawers (records & rare actions)
+  const [pinDrawerOpen, setPinDrawerOpen] = useState(false);
+  const [pinning, setPinning] = useState<TitleCard | null>(null);
+  const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
+  const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<StyleRule | null>(null);
+
+  const history = useStudioHistory<Overlays>(
+    draft ?? EMPTY_OVERLAYS,
+    (next) => setDraft(next),
+    {
+      enabled:
+        Boolean(draft) && !saving && !pinDrawerOpen && !folderDrawerOpen && !ruleDrawerOpen,
+    },
+  );
 
   // Use the same catalogue and image pipeline as the Collection Studio.
-  // A bounded pool keeps refresh instant and avoids refetching the catalogue.
+  // Deterministic ordering ensures the first visit always lands on a strong showcase title.
   const samples = useAsync(async (signal) => {
     const result = await api.previewCollection(
       { ...blankSpec("mixed"), name: "Artwork preview", limit: 60 },
@@ -180,19 +396,56 @@ export function ArtworkSettings() {
           .map((card) => [card.key, card]),
       ).values(),
     ];
-    for (let i = titles.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [titles[i], titles[j]] = [titles[j]!, titles[i]!];
-    }
+    titles.sort((a, b) => {
+      const scoreA = (a.rating ?? 0) * 10 + (a.year ?? 0) * 0.01;
+      const scoreB = (b.rating ?? 0) * 10 + (b.year ?? 0) * 0.01;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return a.key.localeCompare(b.key);
+    });
     return titles;
   }, []);
 
+  const ownerRecord = users.data?.find((u) => u.isOwner) ?? users.data?.[0];
+  const ownerStorageKey =
+    ownerRecord?.id != null
+      ? `${SUBJECT_STORAGE_PREFIX}${ownerRecord.id}`
+      : `${SUBJECT_STORAGE_PREFIX}default`;
+
   const [pickedTitle, setPickedTitle] = useState<TitleCard | null>(null);
+  const [hydratedOwnerKey, setHydratedOwnerKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (users.loading) return;
+    if (hydratedOwnerKey === ownerStorageKey) return;
+    const saved = readStoredSubject(ownerStorageKey);
+    if (saved) {
+      const fresh = samples.data?.find((card) => card.key === saved.key);
+      setPickedTitle(fresh ?? saved);
+    }
+    setHydratedOwnerKey(ownerStorageKey);
+  }, [users.loading, ownerStorageKey, hydratedOwnerKey, samples.data]);
+
+  // Refresh metadata on a restored subject once the catalogue sample pool arrives.
+  useEffect(() => {
+    if (!pickedTitle || !samples.data?.length) return;
+    const fresh = samples.data.find((card) => card.key === pickedTitle.key);
+    if (fresh && fresh !== pickedTitle && fresh.poster !== pickedTitle.poster) {
+      setPickedTitle(fresh);
+    }
+  }, [pickedTitle, samples.data]);
+
+  const selectSubject = (card: TitleCard) => {
+    setPickedTitle(card);
+    setLiveTransform(null);
+    writeStoredSubject(ownerStorageKey, card);
+  };
+
   const title = pickedTitle ?? samples.data?.[0] ?? null;
   const alternatives = (samples.data ?? []).filter((card) => card.key !== title?.key);
   const refreshTitle = () => {
     if (alternatives.length) {
-      setPickedTitle(alternatives[Math.floor(Math.random() * alternatives.length)]!);
+      const next = alternatives[Math.floor(Math.random() * alternatives.length)]!;
+      selectSubject(next);
     }
   };
 
@@ -210,19 +463,17 @@ export function ArtworkSettings() {
   const [viewer, setViewer] = useState<number | null>(null);
   const [nonce, setNonce] = useState(0);
   const [mode, setMode] = useState<PreviewMode>("single");
-  const previewToolbar = useRef<HTMLDivElement>(null);
   const [scopeKey, setScopeKey] = useState("default");
-
-  // Drawers (records & rare actions)
-  const [pinDrawerOpen, setPinDrawerOpen] = useState(false);
-  const [pinning, setPinning] = useState<TitleCard | null>(null);
-  const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
-  const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false);
-  const [editingRule, setEditingRule] = useState<StyleRule | null>(null);
 
   const scopeOptions = useMemo<ScopeOption[]>(() => {
     const list: ScopeOption[] = [
-      { value: "default", label: t("Default"), library: "", client: "" },
+      {
+        value: "default",
+        label: t("All libraries"),
+        hint: t("Applies to all libraries"),
+        library: "",
+        client: "",
+      },
     ];
     const seen = new Set<string>(["|"]);
     for (const r of draft?.rules ?? []) {
@@ -231,9 +482,19 @@ export function ArtworkSettings() {
       const key = `${lib}|${cli}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      const label = lib
+        ? t("Only {library}", { library: lib })
+        : cli
+          ? t("Only {scope}", { scope: clientLabel(cli) })
+          : ruleDisplayName(r);
+      const hint =
+        lib && cli
+          ? clientLabel(cli)
+          : r.name?.trim() || t("Custom override");
       list.push({
         value: `rule:${r.id}`,
-        label: ruleDisplayName(r),
+        label,
+        hint,
         library: lib,
         client: cli,
       });
@@ -242,14 +503,26 @@ export function ArtworkSettings() {
       const key = `${lib}|`;
       if (seen.has(key)) continue;
       seen.add(key);
-      list.push({ value: `lib:${lib}`, label: lib, library: lib, client: "" });
+      list.push({
+        value: `lib:${lib}`,
+        label: t("Only {library}", { library: lib }),
+        hint: t("Uses all libraries design"),
+        library: lib,
+        client: "",
+      });
     }
     for (const cli of CLIENT_OPTIONS) {
       if (!cli.value) continue;
       const key = `|${cli.value}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      list.push({ value: `cli:${cli.value}`, label: cli.label, library: "", client: cli.value });
+      list.push({
+        value: `cli:${cli.value}`,
+        label: t("Only {scope}", { scope: cli.label }),
+        hint: t("Uses all libraries design"),
+        library: "",
+        client: cli.value,
+      });
     }
     return list;
   }, [draft?.rules, libraries.data, locale]);
@@ -283,61 +556,163 @@ export function ArtworkSettings() {
       ? explanation.data?.report
       : null;
 
-  const titleOptions = useMemo(() => {
-    const map = new Map<string, TitleCard>();
-    if (title) map.set(title.key, title);
-    for (const card of samples.data ?? []) map.set(card.key, card);
-    return [...map.values()].map((c) => ({
-      value: c.key,
-      label: c.year ? `${c.title} (${c.year})` : c.title,
-    }));
-  }, [title, samples.data]);
-
   if (doc.error) {
     return (
       <MetadataWorkspace
-        aside={<ErrorPanel error={doc.error} onRetry={() => void doc.reload()} />}
-        main={null}
+        fullBleed
+        main={
+          <div className="p-6">
+            <ErrorPanel error={doc.error} onRetry={() => void doc.reload()} />
+          </div>
+        }
       />
     );
   }
   if (!draft || !preview) {
     return (
       <MetadataWorkspace
-        aside={<Spinner size={20} label={t("Loading artwork settings")} />}
-        main={null}
+        fullBleed
+        main={
+          <div className="flex flex-1 items-center justify-center p-6">
+            <Spinner size={20} label={t("Loading artwork settings")} />
+          </div>
+        }
       />
     );
   }
 
-  const set = (patch: Partial<Overlays>) => setDraft({ ...draft, ...patch });
-  const appearanceDisabled = !draft.enabled || saving;
-  const activePresetId = detectPresetId(draft);
-  const effectivePreview = resolveRuleSettings(preview, activeScope.library, activeScope.client);
+  const commitDraft = (next: Overlays) => {
+    const normalized = withInferredEnabled(next);
+    if (JSON.stringify(normalized) === JSON.stringify(draft)) return;
+    history.commit(normalized);
+  };
+  const allPresets = [...customPresets, ...STUDIO_PRESETS];
+  const overlaysActive = inferOverlaysEnabled(draft);
+  const draftPresetId = detectPresetId(draft, allPresets);
+  const draftLookName =
+    draftPresetId && draftPresetId !== "clean_posters"
+      ? allPresets.find((p) => p.id === draftPresetId)?.name
+      : undefined;
+  const effectiveDraft = resolveRuleSettings(
+    draft,
+    activeScope.library,
+    activeScope.client,
+    allPresets,
+  );
+  const effectiveDraftActive = inferOverlaysEnabled(effectiveDraft);
+  const effectiveDraftPresetId = detectPresetId(effectiveDraft, allPresets);
+  const effectiveDraftLookName =
+    effectiveDraftPresetId && effectiveDraftPresetId !== "clean_posters"
+      ? allPresets.find((p) => p.id === effectiveDraftPresetId)?.name
+      : undefined;
+  const effectivePreview = resolveRuleSettings(
+    preview,
+    activeScope.library,
+    activeScope.client,
+    allPresets,
+  );
+  const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
+  const shelfCount = Math.min(6, title ? 1 + alternatives.length : (samples.data ?? []).length || 1);
 
-  const pluginBadgeSets = posterBadgesRegistry.descriptors.filter(isPluginDescriptor).map((d) => {
-    const pluginId = d.owner;
-    const setKey = d.meta?.key || (d.id.includes("/") ? d.id.slice(d.id.indexOf("/") + 1) : d.id);
-    const entryKey = `${pluginId}:${setKey}`;
-    const layerKey = d.meta?.layerKey || `plugin:${pluginId}:${setKey}`;
-    const setLabel = textOf(d.label) || setKey;
-    const pluginName = d.meta?.pluginName || d.group || pluginId;
+  const layers = listPosterLayers(draft);
+  const effectiveSelectedId =
+    selectedId && layers.some((layer) => layer.id === selectedId) ? selectedId : null;
+
+  const measuredById = new Map(measuredLayers.map((ml) => [ml.id, ml]));
+  const layerNodes: StudioLayerNode[] = layers.map((layer) => {
+    const measured = measuredById.get(layer.id);
+    const Icon = layerIcon(layer.kind);
     return {
-      pluginId,
-      setKey,
-      entryKey,
-      layerKey,
-      fullLabel: `${setLabel} · ${pluginName}`,
-      hint: textOf(d.hint),
-      enabled: !isBadgeSetDisabled(draft.disabledBadgeSets, pluginId, setKey),
+      id: layer.id,
+      label: layer.name,
+      subtitle: layerSubtitle(layer, draft),
+      kind: layer.kind,
+      icon: Icon,
+      thumbnail: measured?.src ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#0d1420] p-0.5">
+          <img
+            src={measured.src}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className="max-h-full max-w-full object-contain"
+          />
+        </div>
+      ) : (
+        <Icon size={14} />
+      ),
+      hidden: layer.hidden,
+      locked: layer.locked,
+      canRename: !isBuiltinLayerId(layer.id),
+      canDuplicate: !isBuiltinLayerId(layer.id),
+      canDelete: true,
     };
   });
+
+  const pluginBadgeSets: PluginBadgeSetItem[] = posterBadgesRegistry.descriptors
+    .filter(isPluginDescriptor)
+    .map((d) => {
+      const pluginId = d.owner;
+      const setKey = d.meta?.key || (d.id.includes("/") ? d.id.slice(d.id.indexOf("/") + 1) : d.id);
+      const entryKey = `${pluginId}:${setKey}`;
+      const layerKey = d.meta?.layerKey || `plugin:${pluginId}:${setKey}`;
+      const setLabel = textOf(d.label) || setKey;
+      const pluginName = d.meta?.pluginName || d.group || pluginId;
+      return {
+        pluginId,
+        setKey,
+        entryKey,
+        layerKey,
+        fullLabel: `${setLabel} · ${pluginName}`,
+        hint: textOf(d.hint),
+        enabled: !isBadgeSetDisabled(draft.disabledBadgeSets, pluginId, setKey),
+      };
+    });
+
+  const handleAddElement = (
+    kind: BuiltinLayerId | CanvasElementKind,
+    opts?: AddElementOptions,
+  ) => {
+    const { next, addedId } = addPosterElement(draft, kind, opts);
+    commitDraft(next);
+    setSelectedId(addedId);
+    setMode("single");
+  };
+
+  const handleDuplicateLayer = (id: string) => {
+    if (isBuiltinLayerId(id)) return;
+    const { next, duplicatedId } = duplicatePosterElement(draft, id);
+    commitDraft(next);
+    if (duplicatedId) {
+      setSelectedId(duplicatedId);
+      setMode("single");
+    }
+  };
+
+  const handleDeleteLayer = (id: string) => {
+    commitDraft(removePosterElement(draft, id));
+    if (effectiveSelectedId === id) setSelectedId(null);
+  };
+
+  const handleReorderLayers = (
+    dragId: string,
+    _targetId: string,
+    opts: { parentId?: string; index: number; intoGroup?: boolean },
+  ) => {
+    const ids = layers.map((layer) => layer.id);
+    if (!ids.includes(dragId)) return;
+    const nextOrder = ids.filter((id) => id !== dragId);
+    const clampedIndex = Math.max(0, Math.min(nextOrder.length, opts.index));
+    nextOrder.splice(clampedIndex, 0, dragId);
+    if (nextOrder.every((id, i) => id === ids[i])) return;
+    commitDraft(reorderPosterLayers(draft, nextOrder));
+  };
 
   const toggleBadgeSet = (pluginId: string, setKey: string, checked: boolean) => {
     const aliases = new Set(badgeSetAliases(pluginId, setKey));
     const kept = (draft.disabledBadgeSets ?? []).filter((entry) => !aliases.has(entry));
     const nextDisabled = checked ? kept : [...kept, `${pluginId}:${setKey}`];
-    set({ disabledBadgeSets: nextDisabled });
+    commitDraft({ ...draft, disabledBadgeSets: nextDisabled });
   };
 
   const upsertRule = (rule: StyleRule) => {
@@ -345,23 +720,71 @@ export function ArtworkSettings() {
     const nextRules = exists
       ? draft.rules.map((r) => (r.id === rule.id ? rule : r))
       : [...draft.rules, rule];
-    set({ rules: nextRules });
+    commitDraft({ ...draft, rules: nextRules });
   };
 
   const deleteRule = (id: string) => {
-    set({ rules: draft.rules.filter((r) => r.id !== id) });
+    commitDraft({ ...draft, rules: draft.rules.filter((r) => r.id !== id) });
     if (scopeKey === `rule:${id}`) setScopeKey("default");
+  };
+
+  const persistCustomPresets = async (next: StudioPreset[], message: string) => {
+    setSavingPresets(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{ customPresets?: StudioPreset[] }>("/discovery/overlays/presets", {
+        method: "PUT",
+        body: JSON.stringify({ customPresets: next }),
+      });
+      setCustomPresets(res.customPresets ?? next);
+      toast.success(message);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSavingPresets(false);
+    }
+  };
+
+  const handleSaveCustomPreset = async (name: string) => {
+    const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const created: StudioPreset = {
+      id,
+      name: name.trim(),
+      description: "",
+      override: snapshotAsStyleOverride(draft),
+    };
+    await persistCustomPresets([...customPresets, created], t("Preset saved"));
+  };
+
+  const handleRenameCustomPreset = async (id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const next = customPresets.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
+    await persistCustomPresets(next, t("Preset renamed"));
+  };
+
+  const handleDeleteCustomPreset = async (id: string) => {
+    const next = customPresets.filter((p) => p.id !== id);
+    await persistCustomPresets(next, t("Preset deleted"));
   };
 
   const save = async () => {
     setSaving(true);
     setError(null);
     try {
+      const payload: Overlays = {
+        ...withInferredEnabled(draft),
+        ...(customPresets.length > 0 ? { customPresets } : {}),
+      };
       const next = await apiFetch<Overlays>("/discovery/overlays/settings", {
         method: "PUT",
-        body: JSON.stringify(draft),
+        body: JSON.stringify(payload),
       });
-      doc.setData(normalizeOverlays(next));
+      const normalized = normalizeOverlays(next);
+      doc.setData(normalized);
+      setCustomPresets(normalized.customPresets ?? customPresets);
+      lastActiveDraftRef.current = null;
+      history.clear();
       setNonce((n) => n + 1);
       toast.success(t("Artwork settings saved"), {
         description: t("Clients pick up the new artwork automatically on next browse."),
@@ -372,8 +795,164 @@ export function ArtworkSettings() {
       setSaving(false);
     }
   };
+  saveRef.current = save;
+
+  const discard = () => {
+    reset();
+    lastActiveDraftRef.current = null;
+    history.clear();
+    setSelectedId(null);
+    setLiveTransform(null);
+    setError(null);
+  };
+
+  const toggleOverlays = () => {
+    if (overlaysActive) {
+      lastActiveDraftRef.current = draft;
+      commitDraft(clearAllOverlays(draft));
+      setSelectedId(null);
+    } else {
+      const restored = lastActiveDraftRef.current;
+      const next =
+        restored && inferOverlaysEnabled(restored)
+          ? {
+              ...restored,
+              rules: draft.rules,
+              disabledBadgeSets: draft.disabledBadgeSets,
+            }
+          : applyPresetById(draft, "frosted_notch", allPresets);
+      commitDraft(next);
+    }
+  };
+
+  // Single-row toolbar width budget: lowest-priority controls fold into ⋯ as space tightens.
+  const effectiveToolbarW = toolbarWidth || 1600;
+  const showOverlaysToggle = effectiveToolbarW >= 1220;
+  const showUndoRedo = effectiveToolbarW >= 1100;
+  const showZoom = effectiveToolbarW >= 1010;
+  const showGuidesAndContext = effectiveToolbarW >= 870;
+  const showViewSwitch = effectiveToolbarW >= 790;
+  const showScope = effectiveToolbarW >= 580;
+  const showPresets = effectiveToolbarW >= 490;
+  const showShuffle = effectiveToolbarW >= 440;
+
+  const viewModes = [
+    ["single", t("Single")],
+    ["compare", t("Compare")],
+    ["shelf", t("Shelf · {count}", { count: shelfCount })],
+    ["landscape", "16:9"],
+  ] as const;
+
+  const foldedItems: ContextMenuEntry[] = [];
+  if (!showPresets) {
+    foldedItems.push({
+      key: "open-presets",
+      label: t("Presets…"),
+      icon: LayoutGrid,
+      onSelect: () => setPresetsOpen(true),
+    });
+  }
+  if (!showShuffle) {
+    foldedItems.push({
+      key: "shuffle-title",
+      label: t("Try another artwork"),
+      icon: Shuffle,
+      disabled: alternatives.length === 0 || samples.loading,
+      onSelect: refreshTitle,
+    });
+  }
+  if (!showScope) {
+    for (const opt of scopeOptions) {
+      foldedItems.push({
+        key: `scope:${opt.value}`,
+        label: opt.label,
+        icon: activeScope.value === opt.value ? Check : undefined,
+        onSelect: () => setScopeKey(opt.value),
+      });
+    }
+  }
+  if (!showViewSwitch) {
+    for (const [key, label] of viewModes) {
+      foldedItems.push({
+        key: `view:${key}`,
+        label,
+        icon: mode === key ? Check : undefined,
+        onSelect: () => {
+          setMode(key);
+          setLiveTransform(null);
+        },
+      });
+    }
+  }
+  if (!showGuidesAndContext) {
+    foldedItems.push({
+      key: "preview-context",
+      label: t("Preview context…"),
+      icon: Globe,
+      onSelect: () => setPreviewContextOpen(true),
+    });
+    if (mode === "single") {
+      foldedItems.push({
+        key: "safe-guides",
+        label: t("Safe guides"),
+        icon: safeGuides ? Check : Frame,
+        onSelect: () => setSafeGuides((v) => !v),
+      });
+    }
+  }
+  if (!showZoom && mode === "single") {
+    foldedItems.push(
+      {
+        key: "zoom-in",
+        label: t("Zoom in"),
+        icon: ZoomIn,
+        onSelect: () => setZoom((z) => Math.min(2, Number((z + 0.1).toFixed(2)))),
+      },
+      {
+        key: "zoom-out",
+        label: t("Zoom out"),
+        icon: ZoomOut,
+        onSelect: () => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2)))),
+      },
+      {
+        key: "fit-viewport",
+        label: t("Fit to viewport"),
+        icon: Scan,
+        onSelect: () => setZoom(1),
+      },
+    );
+  }
+  if (!showUndoRedo) {
+    foldedItems.push(
+      {
+        key: "undo",
+        label: t("Undo"),
+        icon: Undo2,
+        disabled: !history.canUndo || saving,
+        onSelect: history.undo,
+      },
+      {
+        key: "redo",
+        label: t("Redo"),
+        icon: Redo2,
+        disabled: !history.canRedo || saving,
+        onSelect: history.redo,
+      },
+    );
+  }
+  if (!showOverlaysToggle) {
+    foldedItems.push({
+      key: "toggle-overlays",
+      label: overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays"),
+      icon: Eye,
+      disabled: saving,
+      onSelect: toggleOverlays,
+    });
+  }
 
   const menuItems: ContextMenuEntry[] = [
+    ...foldedItems,
+    ...(foldedItems.length > 0 ? [{ key: "sep-overflow", separator: true as const }] : []),
     {
       key: "pin-artwork",
       label: t("Pin artwork for title…"),
@@ -390,830 +969,602 @@ export function ArtworkSettings() {
       onSelect: () => setFolderDrawerOpen(true),
     },
     {
+      key: "add-rule",
+      label: t("Add style rule…"),
+      icon: Plus,
+      disabled: saving,
+      onSelect: () => {
+        setEditingRule(null);
+        setRuleDrawerOpen(true);
+      },
+    },
+    {
       key: "reset-defaults",
       label: t("Reset to defaults"),
       icon: RotateCcw,
       disabled: saving,
-      onSelect: () => setDraft(applyPresetById(draft, STUDIO_PRESETS[0]!.id)),
+      onSelect: () => {
+        commitDraft(applyPresetById(draft, "frosted_notch", allPresets));
+        setSelectedId(null);
+      },
     },
   ];
 
-  const layerFor = (key: string) =>
-    explanationData?.layers.find((l) => l.key === key && l.state !== "off");
+  const previewContextPopover = (hideTrigger: boolean) => (
+    <Popover
+      open={previewContextOpen}
+      onOpenChange={setPreviewContextOpen}
+      align="end"
+      className="w-72 max-w-[calc(100vw-2rem)] space-y-3 p-3"
+      trigger={
+        hideTrigger ? (
+          <span className="pointer-events-none block h-0 w-0" aria-hidden="true" />
+        ) : (
+          <Button
+            size="icon"
+            variant={previewContextOpen ? "secondary" : "outline"}
+            className="h-8 w-8 shrink-0"
+            aria-label={t("Preview context")}
+            title={t("Preview context")}
+            onClick={() => setPreviewContextOpen((o) => !o)}
+          >
+            <Globe size={14} />
+          </Button>
+        )
+      }
+    >
+      <div className="space-y-1.5">
+        <label htmlFor="overlay-preview-viewer" className="block text-xs font-medium text-fg">
+          {t("Preview as")}
+        </label>
+        <SearchSelect
+          className="w-full"
+          id="overlay-preview-viewer"
+          ariaLabel={t("Preview as")}
+          value={previewUser != null ? String(previewUser) : ""}
+          options={(users.data ?? []).map((u) => ({
+            value: String(u.id),
+            label: u.title || u.username,
+          }))}
+          onChange={(v) => setViewer(Number(v))}
+          {...searchSelectLabels()}
+          placeholder={t("Select a viewer")}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <label htmlFor="overlay-preview-language" className="block text-xs font-medium text-fg">
+          {t("Preview language")}
+        </label>
+        <SearchSelect
+          className="w-full"
+          id="overlay-preview-language"
+          ariaLabel={t("Preview language")}
+          value={lang}
+          options={languages}
+          onChange={setLang}
+          searchable
+          {...searchSelectLabels()}
+        />
+      </div>
+      {users.error ? (
+        <ErrorPanel error={users.error} onRetry={() => void users.reload()} />
+      ) : null}
+    </Popover>
+  );
+
+  const presetsControl = (hideTrigger: boolean) => (
+    <PresetsPopover
+      settings={draft}
+      customPresets={customPresets}
+      title={title}
+      user={previewUser}
+      lang={lang}
+      nonce={nonce}
+      scopeLibrary={activeScope.library}
+      scopeClient={activeScope.client}
+      disabled={saving}
+      savingPresets={savingPresets}
+      open={presetsOpen}
+      onOpenChange={setPresetsOpen}
+      hideTrigger={hideTrigger}
+      onApplyPreset={(id) => {
+        commitDraft(applyPresetById(draft, id, allPresets));
+        setSelectedId(null);
+      }}
+      onSaveCustomPreset={handleSaveCustomPreset}
+      onRenameCustomPreset={handleRenameCustomPreset}
+      onDeleteCustomPreset={handleDeleteCustomPreset}
+    />
+  );
+
+  const studioToolbar = (
+    <div
+      ref={toolbarRef}
+      className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden"
+    >
+      <PosterSubjectPicker
+        value={title}
+        quickPicks={samples.data ?? []}
+        loading={samples.loading}
+        onSelect={selectSubject}
+        onShuffle={refreshTitle}
+        canShuffle={alternatives.length > 0}
+        showShuffle={showShuffle}
+      />
+
+      {showScope ? (
+        <div
+          className="metadata-toolbar-control metadata-toolbar-scope shrink-0"
+          title={activeScope.hint}
+        >
+          <SearchSelect
+            ariaLabel={t("Applies to")}
+            searchable={false}
+            value={activeScope.value}
+            options={scopeOptions.map((o) => ({
+              value: o.value,
+              label: o.label,
+              hint: o.hint,
+            }))}
+            onChange={setScopeKey}
+            {...searchSelectLabels()}
+          />
+        </div>
+      ) : null}
+
+      {showPresets ? presetsControl(false) : null}
+
+      {showViewSwitch ? (
+        <div
+          className="metadata-view-switch shrink-0"
+          role="group"
+          aria-label={t("Preview view")}
+        >
+          {viewModes.map(([key, label]) => (
+            <button
+              type="button"
+              aria-pressed={mode === key}
+              key={key}
+              onClick={() => {
+                setMode(key);
+                setLiveTransform(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {showGuidesAndContext ? (
+        <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
+          {previewContextPopover(false)}
+          {mode === "single" ? (
+            <ToolButton
+              label={t("Safe guides")}
+              active={safeGuides}
+              onClick={() => setSafeGuides((v) => !v)}
+            >
+              <Frame size={15} />
+            </ToolButton>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showZoom && mode === "single" ? (
+        <div className="flex shrink-0 flex-nowrap items-center gap-0.5 border-l border-border pl-1">
+          <ZoomControls zoom={zoom} onZoom={setZoom} onFit={() => setZoom(1)} />
+        </div>
+      ) : null}
+
+      <div className="ml-auto flex shrink-0 flex-nowrap items-center gap-1">
+        {showUndoRedo ? (
+          <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
+            <ToolButton
+              label={t("Undo")}
+              shortcut="⌘Z"
+              disabled={!history.canUndo || saving}
+              onClick={history.undo}
+            >
+              <Undo2 size={15} />
+            </ToolButton>
+            <ToolButton
+              label={t("Redo")}
+              shortcut="⇧⌘Z"
+              disabled={!history.canRedo || saving}
+              onClick={history.redo}
+            >
+              <Redo2 size={15} />
+            </ToolButton>
+          </div>
+        ) : null}
+
+        {showOverlaysToggle ? (
+          <Button
+            size="sm"
+            variant={overlaysActive ? "secondary" : "outline"}
+            className="h-8 max-w-[144px] shrink-0 px-2 text-xs"
+            aria-pressed={overlaysActive}
+            disabled={saving}
+            title={overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays")}
+            onClick={toggleOverlays}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-1.5 w-1.5 shrink-0 rounded-full",
+                overlaysActive ? "bg-emerald-500" : "bg-fg-muted/50",
+              )}
+            />
+            <span className="truncate">
+              {overlaysActive
+                ? draftLookName
+                  ? t("Overlays: {look}", { look: draftLookName })
+                  : t("Overlays: Custom")
+                : t("Overlays off")}
+            </span>
+          </Button>
+        ) : null}
+
+        {!showPresets ? presetsControl(true) : null}
+        {!showGuidesAndContext ? previewContextPopover(true) : null}
+
+        <ActionMenu
+          items={menuItems}
+          variant="outline"
+          scrollable
+          label={t("Poster studio actions")}
+        />
+
+        <div className="flex shrink-0 flex-nowrap items-center gap-1.5 border-l border-border pl-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 shrink-0 px-2 text-xs"
+            disabled={!dirty || saving}
+            onClick={discard}
+          >
+            {t("Discard")}
+          </Button>
+          <span
+            aria-hidden="true"
+            title={dirty ? t("Unsaved changes") : undefined}
+            className={cn(
+              "h-2 w-2 shrink-0 rounded-full bg-amber-400 transition-opacity",
+              dirty ? "opacity-100" : "opacity-0",
+            )}
+          />
+          <Button
+            size="sm"
+            className="h-8 shrink-0 px-2.5 text-xs"
+            disabled={!dirty || saving}
+            aria-label={saving ? t("Saving…") : t("Save")}
+            onClick={() => void save()}
+          >
+            <Save size={14} className="shrink-0" aria-hidden="true" />
+            <span className="inline-grid">
+              <span className={cn("col-start-1 row-start-1", saving && "invisible")}>
+                {t("Save")}
+              </span>
+              <span
+                aria-hidden={!saving}
+                className={cn("col-start-1 row-start-1", !saving && "invisible")}
+              >
+                {t("Saving…")}
+              </span>
+            </span>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <>
       <MetadataWorkspace
-        fitPreview
-        aside={
-          <div className="metadata-artwork-controls">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="self-end lg:hidden"
-              onClick={() => previewToolbar.current?.scrollIntoView({ block: "start" })}
-            >
-              {t("Preview ↓")}
-            </Button>
-            <div className="metadata-enable">
-              <div>
-                <label htmlFor="overlay-enabled">{t("Ether posters")}</label>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Switch
-                  id="overlay-enabled"
-                  aria-label={t("Ether posters")}
-                  checked={draft.enabled}
-                  disabled={saving}
-                  onChange={(e) => set({ enabled: e.currentTarget.checked })}
-                />
-                <ActionMenu
-                  items={menuItems}
-                  variant="outline"
-                  label={t("Poster studio actions")}
-                />
-              </div>
-            </div>
-
-            <div className="md:hidden">
-              <Select
-                aria-label={t("Studio sections")}
-                searchable={false}
-                value={section}
-                onChange={(event) => setSection(event.target.value as StudioSection)}
-              >
-                {DECK_SECTIONS.map((tab) => (
-                  <option key={tab.key} value={tab.key}>
-                    {tab.key === "rules" && draft.rules.length
-                      ? `${tab.label} · ${draft.rules.length}`
-                      : tab.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="hidden border-b border-border md:block">
-              <SubtabNav
-                className="metadata-deck-tabs"
-                ariaLabel={t("Studio sections")}
-                active={section}
-                onSelect={(key) => setSection(key as StudioSection)}
-                tabs={DECK_SECTIONS.map((tab) => ({
-                  ...tab,
-                  count: tab.key === "rules" ? draft.rules.length || undefined : undefined,
-                }))}
-              />
-            </div>
-
-            {section === "presets" ? (
-              <section className="metadata-control-section" aria-label={t("Design presets")}>
-                <div className="metadata-section-title">
-                  <h3>{t("Preset")}</h3>
-                  <span className="text-[11px] text-fg-muted">
-                    {activePresetId
-                      ? STUDIO_PRESETS.find((p) => p.id === activePresetId)?.name
-                      : t("Custom")}
-                  </span>
-                </div>
-                <div className="metadata-presets">
-                  {STUDIO_PRESETS.map((p) => {
-                    const selected = activePresetId === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={cn("metadata-preset", selected && "selected")}
-                        aria-pressed={selected}
-                        disabled={saving}
-                        onClick={() => setDraft(applyPresetById(draft, p.id))}
-                      >
-                        <span className={`metadata-preset-art preset-${p.id}`}>
-                          <span className="preset-accent" />
-                          <span className="preset-mark" />
-                          {selected ? (
-                            <span className="preset-check">
-                              <Check size={11} />
-                            </span>
-                          ) : null}
-                        </span>
-                        <strong>{p.name}</strong>
-                        <small>{p.description}</small>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            ) : null}
-
-            {section === "artwork" ? (
-              <div className="space-y-4">
-                <PosterProviders onSaved={() => setNonce((n) => n + 1)} />
-                <fieldset disabled={appearanceDisabled} className="metadata-control-section">
-                  <div className="metadata-section-title">
-                    <h3>{t("Artwork & clearlogo")}</h3>
-                  </div>
-                  <div className="metadata-field">
-                    <label htmlFor="overlay-artwork-mode">{t("Artwork mode")}</label>
-                    <SearchSelect
-                      className="w-full"
-                      id="overlay-artwork-mode"
-                      ariaLabel={t("Artwork mode")}
-                      disabled={appearanceDisabled}
-                      value={draft.artworkMode || "original"}
-                      options={[
-                        { value: "textless", label: t("Textless + clearlogo") },
-                        { value: "original", label: t("Original art") },
-                      ]}
-                      onChange={(v) => set({ artworkMode: v as ArtworkMode })}
-                      {...searchSelectLabels()}
-                    />
-                  </div>
-                  {draft.artworkMode === "textless" ? (
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-logo-size">{t("Clearlogo size")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-logo-size"
-                        ariaLabel={t("Clearlogo size")}
-                        disabled={appearanceDisabled}
-                        value={draft.logoSize || "medium"}
-                        options={[
-                          { value: "small", label: t("Small") },
-                          { value: "medium", label: t("Medium") },
-                          { value: "large", label: t("Large") },
-                        ]}
-                        onChange={(v) => set({ logoSize: v as LogoSize })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                  ) : null}
-                  <div className="metadata-field">
-                    <label htmlFor="overlay-vignette">{t("Backdrop vignette")}</label>
-                    <SearchSelect
-                      className="w-full"
-                      id="overlay-vignette"
-                      ariaLabel={t("Backdrop vignette")}
-                      disabled={appearanceDisabled}
-                      value={draft.vignette || "none"}
-                      options={[
-                        { value: "tinted", label: t("Poster tint") },
-                        { value: "dark", label: t("Dark scrim") },
-                        { value: "none", label: t("None") },
-                      ]}
-                      onChange={(v) => set({ vignette: v as VignetteMode })}
-                      {...searchSelectLabels()}
-                    />
-                  </div>
-                  <div className="metadata-toggle mt-2">
-                    <div>
-                      <label htmlFor="overlay-landscape">{t("16:9 landscape cards")}</label>
-                      <p>{t("Style wide backdrop cards for Jellyfin, Emby, Vela and Silo.")}</p>
-                    </div>
-                    <Switch
-                      id="overlay-landscape"
-                      aria-label={t("16:9 landscape cards")}
-                      checked={draft.landscape}
-                      disabled={appearanceDisabled}
-                      onChange={(e) => set({ landscape: e.currentTarget.checked })}
-                    />
-                  </div>
-                  <div className="metadata-toggle">
-                    <div>
-                      <label htmlFor="overlay-personalize">{t("Match posters to taste")}</label>
-                      <p>{t("Choose tagged artwork for each viewer.")}</p>
-                    </div>
-                    <Switch
-                      id="overlay-personalize"
-                      aria-label={t("Match posters to taste")}
-                      checked={draft.personalize}
-                      disabled={appearanceDisabled}
-                      onChange={(e) => set({ personalize: e.currentTarget.checked })}
-                    />
-                  </div>
-                  <div className="metadata-toggle">
-                    <div>
-                      <label htmlFor="overlay-localize">{t("Localized artwork")}</label>
-                      <p>{t("Follow the language requested by the client app.")}</p>
-                    </div>
-                    <Switch
-                      id="overlay-localize"
-                      aria-label={t("Localized artwork")}
-                      checked={draft.localize}
-                      disabled={appearanceDisabled}
-                      onChange={(e) => set({ localize: e.currentTarget.checked })}
-                    />
-                  </div>
-                </fieldset>
-                <section className="metadata-control-section" aria-label={t("Preview context")}>
-                  <div className="metadata-section-title">
-                    <h3>{t("Preview context")}</h3>
-                  </div>
-                  <div className="metadata-field">
-                    <label htmlFor="overlay-preview-viewer">{t("Preview as")}</label>
-                    <SearchSelect
-                      className="w-full"
-                      id="overlay-preview-viewer"
-                      ariaLabel={t("Preview as")}
-                      value={previewUser != null ? String(previewUser) : ""}
-                      options={(users.data ?? []).map((u) => ({
-                        value: String(u.id),
-                        label: u.title || u.username,
-                      }))}
-                      onChange={(v) => setViewer(Number(v))}
-                      {...searchSelectLabels()}
-                      placeholder={t("Select a viewer")}
-                    />
-                  </div>
-                  <div className="metadata-field">
-                    <label htmlFor="overlay-preview-language">{t("Preview language")}</label>
-                    <SearchSelect
-                      className="w-full"
-                      id="overlay-preview-language"
-                      ariaLabel={t("Preview language")}
-                      value={lang}
-                      options={languages}
-                      onChange={setLang}
-                      searchable
-                      {...searchSelectLabels()}
-                    />
-                  </div>
-                  {users.error ? (
-                    <ErrorPanel error={users.error} onRetry={() => void users.reload()} />
-                  ) : null}
-                </section>
-              </div>
-            ) : null}
-
-            {section === "ratings" ? (
-              <fieldset disabled={appearanceDisabled} className="metadata-control-section">
-                <div className="metadata-section-title">
-                  <h3>{t("Ratings & footer")}</h3>
-                </div>
-                <div className="metadata-toggle">
-                  <div>
-                    <label htmlFor="overlay-ratings">{t("Rating badges")}</label>
-                    <p>{t("TMDB by default; cached provider scores when configured.")}</p>
-                    {layerFor("ratings") ? <LayerExplanation layer={layerFor("ratings")!} /> : null}
-                  </div>
-                  <Switch
-                    id="overlay-ratings"
-                    aria-label={t("Rating badges")}
-                    checked={draft.ratings}
-                    disabled={appearanceDisabled}
-                    onChange={(e) => set({ ratings: e.currentTarget.checked })}
-                  />
-                </div>
-                {draft.ratings ? (
-                  <>
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-rating-layout">{t("Ratings display")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-rating-layout"
-                        ariaLabel={t("Ratings display")}
-                        disabled={appearanceDisabled}
-                        value={draft.ratingLayout || "pills"}
-                        options={[
-                          { value: "frosted_bar", label: t("Frosted bar") },
-                          { value: "score_bar", label: t("Score bar") },
-                          { value: "minimalist", label: t("Minimalist") },
-                          { value: "clean", label: t("Clean text") },
-                          { value: "pills", label: t("Source pills") },
-                        ]}
-                        onChange={(v) => set({ ratingLayout: v as RatingLayout })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-rating-style">{t("Rating style")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-rating-style"
-                        ariaLabel={t("Rating style")}
-                        disabled={appearanceDisabled}
-                        value={draft.ratingStyle}
-                        options={[
-                          { value: "combined", label: t("One combined score") },
-                          { value: "sources", label: t("Each source") },
-                        ]}
-                        onChange={(ratingStyle) =>
-                          set({ ratingStyle: ratingStyle as Overlays["ratingStyle"] })
-                        }
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-rating-palette">{t("Color theme")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-rating-palette"
-                        ariaLabel={t("Color theme")}
-                        disabled={appearanceDisabled}
-                        value={draft.ratingPalette || "tiered"}
-                        options={[
-                          { value: "tiered", label: t("Tiered (Gold / Silver / Bronze)") },
-                          { value: "poster", label: t("Poster tint") },
-                          { value: "accent", label: t("Custom accent") },
-                        ]}
-                        onChange={(v) => set({ ratingPalette: v as RatingPalette })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                    <div className="metadata-field">
-                      <span>{t("Accent colour")}</span>
-                      <div className="metadata-swatches">
-                        {[
-                          ["#d4a574", t("Sand")],
-                          ["#a7c4b5", t("Sage")],
-                          ["#9ab6d4", t("Glacier")],
-                          ["#c0a6d8", t("Lavender")],
-                          ["#e8e4dc", t("Pearl")],
-                        ].map(([color, name]) => (
-                          <button
-                            type="button"
-                            key={color}
-                            aria-label={name}
-                            aria-pressed={draft.accent === color}
-                            onClick={() => set({ accent: color })}
-                            style={{ background: color }}
-                          >
-                            {draft.accent === color && <Check size={15} />}
-                          </button>
-                        ))}
-                        <label className="metadata-custom-color" title={t("Custom accent")}>
-                          <input
-                            type="color"
-                            aria-label={t("Custom accent")}
-                            value={draft.accent}
-                            onChange={(e) => set({ accent: e.currentTarget.value })}
-                          />
-                          <SlidersHorizontal size={14} />
-                        </label>
-                        <code>{draft.accent}</code>
-                      </div>
-                    </div>
-                    <label className="mt-2.5 flex items-center gap-2 text-xs text-fg">
-                      <Checkbox
-                        disabled={appearanceDisabled}
-                        checked={!draft.hideDenominator}
-                        onChange={(e) => set({ hideDenominator: !e.currentTarget.checked })}
-                      />
-                      {t("Show rating denominator")}
-                    </label>
-                    <label className="mt-2 flex items-center gap-2 text-xs text-fg">
-                      <Checkbox
-                        disabled={appearanceDisabled}
-                        checked={!draft.hideDot}
-                        onChange={(e) => set({ hideDot: !e.currentTarget.checked })}
-                      />
-                      {t("Show leading dot")}
-                    </label>
-                  </>
-                ) : null}
-
-                <div className="metadata-toggle mt-2 border-t border-border/60 pt-2">
-                  <div>
-                    <label htmlFor="overlay-details">{t("Title details")}</label>
-                    <p>{t("Year, runtime and content rating from the catalogue.")}</p>
-                    {layerFor("details") ? <LayerExplanation layer={layerFor("details")!} /> : null}
-                  </div>
-                  <Switch
-                    id="overlay-details"
-                    aria-label={t("Title details")}
-                    checked={draft.details}
-                    disabled={appearanceDisabled}
-                    onChange={(e) => set({ details: e.currentTarget.checked })}
-                  />
-                </div>
-
-                <div className="mt-2 border-t border-border/60 pt-2">
-                  <div className="metadata-field">
-                    <label htmlFor="overlay-style">{t("Badge finish")}</label>
-                    <SearchSelect
-                      className="w-full"
-                      id="overlay-style"
-                      ariaLabel={t("Badge finish")}
-                      disabled={appearanceDisabled}
-                      value={draft.style}
-                      options={[
-                        { value: "glass", label: t("Glass") },
-                        { value: "solid", label: t("Solid") },
-                        { value: "minimal", label: t("Minimal") },
-                      ]}
-                      onChange={(style) => set({ style: style as Overlays["style"] })}
-                      {...searchSelectLabels()}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-position">{t("Placement")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-position"
-                        ariaLabel={t("Placement")}
-                        disabled={appearanceDisabled}
-                        value={draft.position}
-                        options={[
-                          { value: "bottom", label: t("Bottom") },
-                          { value: "top", label: t("Top") },
-                        ]}
-                        onChange={(position) => set({ position: position as Overlays["position"] })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-size">{t("Badge size")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-size"
-                        ariaLabel={t("Badge size")}
-                        disabled={appearanceDisabled}
-                        value={draft.size}
-                        options={[
-                          { value: "small", label: t("Small") },
-                          { value: "medium", label: t("Medium") },
-                          { value: "large", label: t("Large") },
-                          { value: "extra-large", label: t("Extra large") },
-                        ]}
-                        onChange={(size) => set({ size: size as Overlays["size"] })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </fieldset>
-            ) : null}
-
-            {section === "ribbons" ? (
-              <fieldset disabled={appearanceDisabled} className="metadata-control-section">
-                <div className="metadata-section-title">
-                  <h3>{t("Ribbons & sashes")}</h3>
-                </div>
-                <div className="metadata-toggle">
-                  <div>
-                    <label htmlFor="overlay-status">{t("Release status badge")}</label>
-                    <p>{t("Recent releases, unwatched new episodes and scheduled expiry.")}</p>
-                    {layerFor("status") ? <LayerExplanation layer={layerFor("status")!} /> : null}
-                  </div>
-                  <Switch
-                    id="overlay-status"
-                    aria-label={t("Release status badge")}
-                    checked={draft.status}
-                    disabled={appearanceDisabled}
-                    onChange={(e) => set({ status: e.currentTarget.checked })}
-                  />
-                </div>
-                {draft.status ? (
-                  <>
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-ribbon-shape">{t("Ribbon shape")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-ribbon-shape"
-                        ariaLabel={t("Ribbon shape")}
-                        disabled={appearanceDisabled}
-                        value={draft.ribbonShape || "notch"}
-                        options={[
-                          { value: "notch", label: t("Top notch") },
-                          { value: "sash", label: t("Corner sash") },
-                          { value: "pill", label: t("Corner pill") },
-                        ]}
-                        onChange={(v) => set({ ribbonShape: v as RibbonShape })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                    <div className="metadata-field">
-                      <label htmlFor="overlay-ribbon-finish">{t("Ribbon finish")}</label>
-                      <SearchSelect
-                        className="w-full"
-                        id="overlay-ribbon-finish"
-                        ariaLabel={t("Ribbon finish")}
-                        disabled={appearanceDisabled}
-                        value={draft.ribbonFinish || "frosted"}
-                        options={[
-                          { value: "frosted", label: t("Frosted") },
-                          { value: "filled", label: t("Filled") },
-                        ]}
-                        onChange={(v) => set({ ribbonFinish: v as RibbonFinish })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                  </>
-                ) : null}
-                <p className="mt-3 text-[11px] leading-relaxed text-fg-muted">
-                  {t(
-                    "Priority order: New Season or New Episode, then New Release, then Leaving Soon, then plugin ribbons.",
-                  )}
-                </p>
-              </fieldset>
-            ) : null}
-
-            {section === "badges" ? (
-              <section className="metadata-control-section" aria-label={t("Poster layers")}>
-                <div className="metadata-section-title">
-                  <h3>{t("Quality, age & plugins")}</h3>
-                  <span className="text-[10px] text-fg-muted">
-                    {explanation.loading || draft !== preview
-                      ? t("Checking title…")
-                      : t("Live title data")}
-                  </span>
-                </div>
-                <div className="metadata-toggle">
-                  <div>
-                    <label htmlFor="overlay-quality">{t("Quality badge")}</label>
-                    <p>{t("Last verified playback: resolution, HDR, Dolby Vision and Atmos.")}</p>
-                    {layerFor("quality") ? <LayerExplanation layer={layerFor("quality")!} /> : null}
-                  </div>
-                  <Switch
-                    id="overlay-quality"
-                    aria-label={t("Quality badge")}
-                    checked={draft.quality}
-                    disabled={appearanceDisabled}
-                    onChange={(e) => set({ quality: e.currentTarget.checked })}
-                  />
-                </div>
-                {draft.quality ? (
-                  <div className="metadata-field mb-2">
-                    <label htmlFor="overlay-quality-style">{t("Quality & age mark")}</label>
-                    <SearchSelect
-                      className="w-full"
-                      id="overlay-quality-style"
-                      ariaLabel={t("Quality & age mark")}
-                      disabled={appearanceDisabled}
-                      value={draft.qualityStyle || "bookmark"}
-                      options={[
-                        { value: "bookmark", label: t("Corner bookmark") },
-                        { value: "edge_pill", label: t("Edge pill") },
-                        { value: "quality_age", label: t("Quality + age pill") },
-                        { value: "icon_row", label: t("Badge row") },
-                        { value: "age_only", label: t("Age rating only") },
-                      ]}
-                      onChange={(v) => set({ qualityStyle: v as QualityStyle })}
-                      {...searchSelectLabels()}
-                    />
-                  </div>
-                ) : null}
-                <div className="metadata-toggle">
-                  <div>
-                    <label htmlFor="overlay-age-rating">{t("Content rating")}</label>
-                    <p>{t("Show age certification such as PG-13 or TV-MA once per poster.")}</p>
-                  </div>
-                  <Switch
-                    id="overlay-age-rating"
-                    aria-label={t("Content rating")}
-                    checked={draft.ageRating}
-                    disabled={appearanceDisabled}
-                    onChange={(e) => set({ ageRating: e.currentTarget.checked })}
-                  />
-                </div>
-                <div className="metadata-toggle">
-                  <div>
-                    <label htmlFor="overlay-episodeBadges">{t("Badges on episodes")}</label>
-                    <p>{t("Show badges on individual episode artwork.")}</p>
-                  </div>
-                  <Switch
-                    id="overlay-episodeBadges"
-                    aria-label={t("Badges on episodes")}
-                    checked={draft.episodeBadges}
-                    disabled={appearanceDisabled}
-                    onChange={(e) => set({ episodeBadges: e.currentTarget.checked })}
-                  />
-                </div>
-                {explanationData?.episodeBadgesOff ? (
-                  <p className="text-xs text-fg-muted">{t("Episode badges are off")}</p>
-                ) : null}
-                {pluginBadgeSets.length > 0 ? (
-                  <div
-                    role="group"
-                    aria-label={t("From plugins")}
-                    className="mt-2.5 border-t border-border/60 pt-2.5"
-                  >
-                    <div className="metadata-section-title">
-                      <h4 className="text-[11px] font-semibold text-fg-muted">
-                        {t("From plugins")}
-                      </h4>
-                    </div>
-                    {pluginBadgeSets.map((b) => {
-                      const layer = layerFor(b.layerKey);
-                      const inputId = `overlay-plugin-${b.pluginId}-${b.setKey}`;
-                      return (
-                        <div className="metadata-toggle" key={b.entryKey}>
-                          <div>
-                            <label htmlFor={inputId}>{b.fullLabel}</label>
-                            {b.hint ? <p>{b.hint}</p> : null}
-                            {layer ? <LayerExplanation layer={layer} /> : null}
-                          </div>
-                          <Switch
-                            id={inputId}
-                            aria-label={b.fullLabel}
-                            checked={b.enabled}
-                            disabled={appearanceDisabled}
-                            onChange={(e) =>
-                              toggleBadgeSet(b.pluginId, b.setKey, e.currentTarget.checked)
-                            }
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
-
-            {section === "rules" ? (
-              <section className="metadata-control-section" aria-label={t("Style rules")}>
-                <div className="metadata-section-title">
-                  <h3>{t("Library & client rules")}</h3>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={() => {
-                      setEditingRule(null);
-                      setRuleDrawerOpen(true);
-                    }}
-                  >
-                    <Plus size={13} /> {t("Add rule")}
-                  </Button>
-                </div>
-                {draft.rules.length > 0 ? (
-                  <ul className="divide-y divide-border rounded-lg border border-border bg-bg-subtle/40">
-                    {draft.rules.map((rule) => (
-                      <li key={rule.id}>
-                        <button
-                          type="button"
-                          className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-bg-subtle"
-                          onClick={() => {
-                            setEditingRule(rule);
-                            setRuleDrawerOpen(true);
-                          }}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-semibold text-fg">
-                              {ruleDisplayName(rule)}
-                            </div>
-                            <div className="truncate text-[11px] text-fg-muted">
-                              {ruleSummary(rule)}
-                            </div>
-                          </div>
-                          <Badge variant="outline" className="shrink-0">
-                            {rule.client ? clientLabel(rule.client) : rule.library || t("Scoped")}
-                          </Badge>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="space-y-2 py-2">
-                    <p className="text-xs leading-relaxed text-fg-muted">
-                      {t(
-                        "Your default style applies to every library and client app. Add an override for Kids, Anime, Stremio, or Jellyfin.",
-                      )}
-                    </p>
-                  </div>
-                )}
-              </section>
-            ) : null}
-          </div>
-        }
+        fullBleed
+        toolbar={studioToolbar}
+        onBeforeNavigate={() => !dirty || window.confirm(t("Discard unsaved changes?"))}
         main={
           <>
-            <div className="metadata-preview-toolbar" ref={previewToolbar}>
-              <div className="metadata-toolbar-left">
-                <div className="metadata-toolbar-control metadata-toolbar-title">
-                  <SearchSelect
-                    {...searchSelectLabels()}
-                    ariaLabel={t("Preview title")}
-                    searchable
-                    disabled={!titleOptions.length}
-                    value={title?.key ?? ""}
-                    options={titleOptions}
-                    placeholder={t("Preview title")}
-                    onChange={(key) => {
-                      const next = samples.data?.find((c) => c.key === key);
-                      if (next) setPickedTitle(next);
-                    }}
-                  />
-                </div>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  className="size-8 shrink-0"
-                  aria-label={t("Try another artwork")}
-                  title={t("Try another artwork")}
-                  disabled={!alternatives.length || samples.loading}
-                  onClick={refreshTitle}
+            {/* Mobile compact panel switcher */}
+            <div
+              className="flex shrink-0 items-center gap-1 border-b border-border bg-surface px-3 py-1.5 lg:hidden"
+              role="tablist"
+              aria-label={t("Studio panels")}
+            >
+              {(
+                [
+                  ["elements", t("Elements")],
+                  ["canvas", t("Canvas")],
+                  ["inspector", t("Inspector")],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={mobilePanel === key}
+                  onClick={() => setMobilePanel(key)}
+                  className={cn(
+                    "flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                    mobilePanel === key
+                      ? "bg-primary-subtle text-primary"
+                      : "text-fg-muted hover:bg-surface-hover hover:text-fg",
+                  )}
                 >
-                  <RefreshCw size={14} />
-                </Button>
-                <div className="metadata-toolbar-control metadata-toolbar-scope">
-                  <SearchSelect
-                    ariaLabel={t("Preview scope")}
-                    searchable={false}
-                    value={activeScope.value}
-                    options={scopeOptions.map((o) => ({ value: o.value, label: o.label }))}
-                    onChange={setScopeKey}
-                    {...searchSelectLabels()}
-                  />
-                </div>
-              </div>
-              <div className="metadata-view-switch" role="group" aria-label={t("Preview view")}>
-                {(
-                  [
-                    ["single", t("Single")],
-                    ["compare", t("Compare")],
-                    ["shelf", t("Shelf")],
-                    ["landscape", "16:9"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    type="button"
-                    aria-pressed={mode === key}
-                    key={key}
-                    onClick={() => setMode(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                  {label}
+                </button>
+              ))}
             </div>
 
-            {title ? (
-              <PosterCanvas
-                title={title}
-                neighbours={alternatives}
-                mode={mode}
-                settings={preview}
-                user={previewUser}
-                lang={lang}
-                nonce={nonce}
-                scopeLibrary={activeScope.library}
-                scopeClient={activeScope.client}
-                onSelectTitle={setPickedTitle}
-              />
-            ) : (
-              <div className="metadata-stage metadata-artwork-empty">
-                {samples.loading ? (
-                  <Spinner size={22} label={t("Loading catalogue artwork")} />
-                ) : samples.error ? (
-                  <ErrorPanel error={samples.error} onRetry={() => void samples.reload()} />
-                ) : (
-                  <>
-                    <ImageIcon size={28} />
-                    <h2>{t("No catalogue artwork yet")}</h2>
-                    <p>
-                      {t(
-                        "Refresh after your catalogue has synced to preview posters on real movies and shows.",
-                      )}
-                    </p>
-                    <Button size="sm" variant="outline" onClick={() => void samples.reload()}>
-                      {t("Reload catalogue artwork")}
-                    </Button>
-                  </>
+            {/* 3-Column Studio Body */}
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {/* Left Rail: Add Palette & Layers */}
+              <section
+                aria-label={t("Poster elements and layers")}
+                className={cn(
+                  "flex min-h-0 shrink-0 flex-col overflow-hidden border-border bg-surface/50 lg:w-64 lg:border-r xl:w-[272px]",
+                  mobilePanel === "elements" ? "flex-1 lg:flex-none" : "hidden lg:flex",
                 )}
-              </div>
-            )}
-
-            <div className="metadata-preview-caption">
-              <span className="metadata-live-dot" />
-              {explanation.error && !explanation.loading ? (
-                <span>
-                  {t("Preview data unavailable.")}{" "}
+              >
+                <div
+                  className="metadata-studio-rail-tabs flex shrink-0 items-center gap-1 border-b border-border p-1.5"
+                  role="tablist"
+                  aria-label={t("Left panel")}
+                >
                   <button
                     type="button"
-                    className="underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
-                    onClick={() => void explanation.reload()}
+                    role="tab"
+                    aria-selected={leftTab === "add"}
+                    onClick={() => setLeftTab("add")}
+                    className={cn(
+                      "flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      leftTab === "add"
+                        ? "bg-surface text-fg shadow-xs"
+                        : "text-fg-muted hover:bg-surface-hover hover:text-fg",
+                    )}
                   >
-                    {t("Retry title data")}
+                    {t("Add")}
                   </button>
-                </span>
-              ) : mode === "shelf" ? (
-                <span>
-                  {tn(
-                    Math.min(5, (samples.data ?? []).length || 1),
-                    "Shelf preview · {count} title",
-                    "Shelf preview · {count} titles",
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftTab === "layers"}
+                    onClick={() => setLeftTab("layers")}
+                    className={cn(
+                      "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      leftTab === "layers"
+                        ? "bg-surface text-fg shadow-xs"
+                        : "text-fg-muted hover:bg-surface-hover hover:text-fg",
+                    )}
+                  >
+                    <span>{t("Layers")}</span>
+                    <Badge variant="outline" className="h-4 px-1 text-[10px] leading-none">
+                      {layers.length}
+                    </Badge>
+                  </button>
+                </div>
+
+                {leftTab === "add" ? (
+                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3">
+                    <ElementPalette
+                      settings={draft}
+                      disabled={saving}
+                      onAddElement={handleAddElement}
+                      onSelectElement={(id) => {
+                        setSelectedId(id);
+                        setMode("single");
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3">
+                    <StudioLayers
+                      title=""
+                      ariaLabel={t("Layers")}
+                      nodes={layerNodes}
+                      selected={effectiveSelectedId ? [effectiveSelectedId] : []}
+                      onSelect={(ids) => {
+                        const nextId = ids[0] ?? null;
+                        setSelectedId(nextId);
+                        if (nextId) setMode("single");
+                      }}
+                      onToggleHidden={(id) => {
+                        const target = layers.find((l) => l.id === id);
+                        if (!target) return;
+                        commitDraft(updateObjectPlacement(draft, id, { hidden: !target.hidden }));
+                      }}
+                      onToggleLocked={(id) => {
+                        const target = layers.find((l) => l.id === id);
+                        if (!target) return;
+                        commitDraft(updateObjectPlacement(draft, id, { locked: !target.locked }));
+                      }}
+                      onRename={(id, name) => {
+                        if (isBuiltinLayerId(id)) return;
+                        commitDraft(updateCustomElement(draft, id, { name }));
+                      }}
+                      onDuplicate={handleDuplicateLayer}
+                      onDelete={handleDeleteLayer}
+                      onReorder={handleReorderLayers}
+                      emptyState={
+                        <p className="rounded-lg border border-dashed border-border px-3 py-5 text-center text-xs text-fg-muted">
+                          {t("No active layers yet.")}
+                        </p>
+                      }
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* Center Stage */}
+              <main
+                aria-label={t("Metadata preview")}
+                className={cn(
+                  "min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg",
+                  mobilePanel === "canvas" ? "flex" : "hidden lg:flex",
+                )}
+              >
+                {/* Main Stage Area */}
+                <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {error ? (
+                    <div className="pointer-events-none absolute inset-x-4 top-3 z-30 flex justify-center">
+                      <div className="pointer-events-auto relative w-full max-w-lg rounded-lg shadow-lg">
+                        <MutationError error={error} />
+                        <button
+                          type="button"
+                          aria-label={t("Close")}
+                          onClick={() => setError(null)}
+                          className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {title ? (
+                    mode === "single" ? (
+                      <PosterEditorCanvas
+                        title={title}
+                        settings={draft}
+                        effectiveSettings={effectiveDraft}
+                        selectedId={effectiveSelectedId}
+                        onSelect={setSelectedId}
+                        onChange={commitDraft}
+                        onBeginGesture={history.beginGesture}
+                        onEndGesture={history.endGesture}
+                        onLiveTransformChange={setLiveTransform}
+                        user={previewUser}
+                        lang={lang}
+                        nonce={nonce}
+                        scopeLibrary={activeScope.library}
+                        scopeClient={activeScope.client}
+                        zoom={zoom}
+                        onZoomChange={setZoom}
+                        safeGuides={safeGuides}
+                        disabled={saving}
+                        onLayersMeasured={setMeasuredLayers}
+                      />
+                    ) : (
+                      <div className="metadata-studio-stage-wrap app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+                        <PosterCanvas
+                          title={title}
+                          neighbours={alternatives}
+                          mode={mode}
+                          settings={preview}
+                          user={previewUser}
+                          lang={lang}
+                          nonce={nonce}
+                          scopeLibrary={activeScope.library}
+                          scopeClient={activeScope.client}
+                          onSelectTitle={selectSubject}
+                        />
+                      </div>
+                    )
+                  ) : (
+                    <div className="metadata-artwork-empty flex flex-1 p-6">
+                      {samples.loading ? (
+                        <Spinner size={22} label={t("Loading catalogue artwork")} />
+                      ) : samples.error ? (
+                        <ErrorPanel error={samples.error} onRetry={() => void samples.reload()} />
+                      ) : (
+                        <>
+                          <ImageIcon size={28} />
+                          <h2>{t("No catalogue artwork yet")}</h2>
+                          <p>
+                            {t(
+                              "Refresh after your catalogue has synced to preview posters on real movies and shows.",
+                            )}
+                          </p>
+                          <Button size="sm" variant="outline" onClick={() => void samples.reload()}>
+                            {t("Reload catalogue artwork")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   )}
-                </span>
-              ) : explanationData &&
-                effectivePreview.enabled &&
-                explanationData.labels.length > 0 ? (
-                <span className="truncate">{explanationData.labels.join(" · ")}</span>
-              ) : !explanation.loading &&
-                explanationData &&
-                effectivePreview.enabled &&
-                explanationData.labels.length === 0 ? (
-                <span>{t("No selected badges available for this title")}</span>
-              ) : (
-                <span>{t("Originals preserved · truthful facts only")}</span>
-              )}
-              <Badge variant="outline" className="ml-auto shrink-0">
-                {activeScope.value !== "default"
-                  ? activeScope.label
-                  : effectivePreview.enabled
-                    ? (STUDIO_PRESETS.find((p) => p.id === detectPresetId(effectivePreview))
-                        ?.name ?? t("Ether design"))
-                    : t("Original artwork")}
-              </Badge>
+                </div>
+
+                {/* Compact Bottom Status Bar */}
+                <div className="metadata-preview-caption shrink-0 border-t border-border bg-surface/60 px-3 py-1.5">
+                  <span className="metadata-live-dot" />
+                  {explanation.error && !explanation.loading ? (
+                    <span>
+                      {t("Preview data unavailable.")}{" "}
+                      <button
+                        type="button"
+                        className="underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+                        onClick={() => void explanation.reload()}
+                      >
+                        {t("Retry title data")}
+                      </button>
+                    </span>
+                  ) : mode === "shelf" ? (
+                    <span>
+                      {tn(
+                        shelfCount,
+                        "Shelf preview · {count} title",
+                        "Shelf preview · {count} titles",
+                      )}
+                    </span>
+                  ) : explanationData &&
+                    effectivePreviewActive &&
+                    explanationData.labels.length > 0 ? (
+                    <span className="truncate">{explanationData.labels.join(" · ")}</span>
+                  ) : !explanation.loading &&
+                    explanationData &&
+                    effectivePreviewActive &&
+                    explanationData.labels.length === 0 ? (
+                    <span>{t("No selected badges available for this title")}</span>
+                  ) : (
+                    <span>{t("Originals preserved · truthful facts only")}</span>
+                  )}
+                  <Badge variant="outline" className="ml-auto shrink-0">
+                    {activeScope.value !== "default"
+                      ? activeScope.label
+                      : effectiveDraftActive
+                        ? (effectiveDraftLookName ?? t("Ether design"))
+                        : t("Original artwork")}
+                  </Badge>
+                </div>
+              </main>
+
+              {/* Right Inspector Rail */}
+              <section
+                aria-label={t("Poster inspector")}
+                className={cn(
+                  "app-scroll min-h-0 shrink-0 overflow-y-auto border-border bg-surface/50 px-3.5 py-2 pb-4 [scrollbar-gutter:stable] lg:w-80 lg:border-l xl:w-[336px]",
+                  mobilePanel === "inspector" ? "flex-1 lg:flex-none" : "hidden lg:block",
+                )}
+              >
+                <PosterInspector
+                  settings={draft}
+                  selectedId={effectiveSelectedId}
+                  measuredLayers={measuredLayers}
+                  liveTransform={liveTransform}
+                  explanation={explanationData}
+                  explanationLoading={explanation.loading}
+                  pluginBadgeSets={pluginBadgeSets}
+                  disabled={saving}
+                  onChange={commitDraft}
+                  onSelect={(id) => {
+                    setSelectedId(id);
+                    if (id) setMode("single");
+                  }}
+                  onDuplicate={handleDuplicateLayer}
+                  onRemove={handleDeleteLayer}
+                  onToggleBadgeSet={toggleBadgeSet}
+                  onAddRule={() => {
+                    setEditingRule(null);
+                    setRuleDrawerOpen(true);
+                  }}
+                  onEditRule={(rule) => {
+                    setEditingRule(rule);
+                    setRuleDrawerOpen(true);
+                  }}
+                  onProvidersSaved={() => setNonce((n) => n + 1)}
+                />
+              </section>
             </div>
           </>
         }
@@ -1223,6 +1574,7 @@ export function ArtworkSettings() {
         open={ruleDrawerOpen}
         rule={editingRule}
         libraries={libraries.data ?? []}
+        customPresets={customPresets}
         onClose={() => setRuleDrawerOpen(false)}
         onSave={upsertRule}
         onDelete={deleteRule}
@@ -1241,17 +1593,6 @@ export function ArtworkSettings() {
         open={folderDrawerOpen}
         onClose={() => setFolderDrawerOpen(false)}
         onSaved={() => setNonce((n) => n + 1)}
-      />
-
-      <SaveBar
-        dirty={dirty}
-        saving={saving}
-        error={error}
-        onSave={save}
-        onDiscard={() => {
-          reset();
-          setError(null);
-        }}
       />
     </>
   );

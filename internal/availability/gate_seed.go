@@ -226,7 +226,7 @@ func (s *Service) provisionalGateKeys(ctx context.Context, titles map[core.Ratin
 		for _, key := range batch {
 			args = append(args, int64(key))
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ap.rating_key FROM availability_releases ap
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT DISTINCT ap.rating_key FROM availability_releases ap
  WHERE NOT EXISTS (SELECT 1 FROM availability_gate_policy apc WHERE apc.policy=?)
  AND ap.last_seen>=? AND ap.state='verified' AND `+store.AvailabilityGateNotClosedSQL("ap.rating_key")+` AND ap.rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {

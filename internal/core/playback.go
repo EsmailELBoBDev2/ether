@@ -266,6 +266,25 @@ type SubtitleExtractor interface {
 	ExtractSubtitle(ctx context.Context, inputURL string, streamIndex int, codec string, w io.Writer) error
 }
 
+// AudioProcessing carries playback-only overrides. Nil toggles use the stored rules.
+type AudioProcessing struct {
+	NightMode *bool
+	Dialogue  *bool
+	// PlexBoostDialog is Plex's Boost Dialog switch; the owner maps it to
+	// dialogue, night mode or both.
+	PlexBoostDialog *bool
+	Loudness        *bool
+	VolumePercent   int
+	Measurement     *Loudness
+}
+
+// RequestsFilters reports an explicit request to process the audio.
+func (p AudioProcessing) RequestsFilters() bool {
+	return (p.NightMode != nil && *p.NightMode) || (p.Dialogue != nil && *p.Dialogue) ||
+		(p.PlexBoostDialog != nil && *p.PlexBoostDialog) || (p.Loudness != nil && *p.Loudness) ||
+		(p.VolumePercent > 0 && p.VolumePercent != 100)
+}
+
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
 	// QualityPinned preserves the per-play quality during encoder selection.
@@ -292,16 +311,14 @@ type DecideOptions struct {
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
 	// ServerHLS records when Ether chooses HLS instead of the allowed original delivery.
-	ServerHLS      bool     `json:",omitempty"`
-	MaxBitrateKbps int      // client-requested cap (maxVideoBitrate)
-	MaxHeight      int      // from videoResolution
-	MaxWidth       int      // explicit output width ceiling
-	AudioStream    int      // selected stream index, -1 default
-	SubtitleStream int      // -1 none
-	AudioFilters   []string // trusted owner/viewer audio processing; forces audio encoding
-	// PreserveVideoForAudioFilters skips optional audio processing if it
-	// would turn a playable video copy into a video encode.
-	PreserveVideoForAudioFilters bool
+	ServerHLS       bool            `json:",omitempty"`
+	MaxBitrateKbps  int             // client-requested cap (maxVideoBitrate)
+	MaxHeight       int             // from videoResolution
+	MaxWidth        int             // explicit output width ceiling
+	AudioStream     int             // selected stream index, -1 default
+	SubtitleStream  int             // -1 none
+	AudioFilters    []string        // trusted owner/viewer audio processing; forces audio encoding
+	AudioProcessing AudioProcessing `json:",omitzero"`
 	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
 	PreserveLosslessAudio bool
 	ForceAudioEncode      bool // a copied track failed the negotiated output profile
@@ -402,10 +419,13 @@ type PlaySession struct {
 	// DecisionVideoCopy and DecisionAudioCopy say whether the current
 	// decision copies each stream (additive): a remux with
 	// DecisionAudioCopy false is transcoding only the audio.
-	DecisionVideoCopy bool  `json:"decisionVideoCopy,omitempty"`
-	DecisionAudioCopy bool  `json:"decisionAudioCopy,omitempty"`
-	BytesServed       int64 // media bytes written to client responses
-	SpeedBps          int64 // recent delivery rate, bytes per second
+	DecisionVideoCopy    bool               `json:"decisionVideoCopy,omitempty"`
+	DecisionAudioCopy    bool               `json:"decisionAudioCopy,omitempty"`
+	ObservedAudioEffects AudioEffects       `json:"-"` // accumulated client reports for History
+	AudioShaping         *AudioShapingState `json:"audioShaping,omitempty"`
+	AudioEffects         AudioEffects       `json:"audioEffects,omitempty"`
+	BytesServed          int64              // media bytes written to client responses
+	SpeedBps             int64              // recent delivery rate, bytes per second
 	// BufferedBytes is contiguous media downloaded ahead of the reader; zero
 	// when the source cannot report it. BufferedUntil is the absolute media
 	// time that read-ahead reaches, zero when unknown.

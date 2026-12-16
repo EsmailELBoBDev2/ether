@@ -557,6 +557,7 @@ export function CatalogBrowser({
     viewers,
     error: watchlistError,
     watchButton,
+    watchlistAction,
     watchlistPicker,
     addBulkWatchlist,
   } = useCatalogWatchlist(keys);
@@ -1340,7 +1341,7 @@ export function CatalogBrowser({
             void browsed.reload();
             void count.reload();
           }}
-          watchlistAction={watchButton(selected, true)}
+          watchlistAction={watchlistAction(selected)}
           memberAction={
             libraryScope?.collectionId ? (
               <Button

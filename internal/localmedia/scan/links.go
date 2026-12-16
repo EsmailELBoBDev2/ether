@@ -47,6 +47,16 @@ func NewLinkResolver(roots []string, paths LinkPaths) LinkResolver {
 var ErrLinkOutside = errors.New("link target is outside the allowed folders")
 
 func (r LinkResolver) Resolve(name string) (string, error) {
+	real, err := r.resolve(name)
+	if err != nil {
+		return "", err
+	}
+	return real, nil
+}
+
+// resolve can return a canonical destination for a rejected link so the scan
+// can report it. Resolve never hands that destination to filesystem callers.
+func (r LinkResolver) resolve(name string) (string, error) {
 	name, err := filepath.Abs(name)
 	if err != nil {
 		return "", err
@@ -66,11 +76,18 @@ func (r LinkResolver) Resolve(name string) (string, error) {
 		}
 		mapped, ok := r.translatePath(name)
 		if !ok {
-			return "", err
+			return real, err
 		}
 		name = mapped
 	}
 	return "", ErrLinkOutside
+}
+
+func (run *scanRun) skipLink(rel, resolved string, err error) {
+	run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
+	if errors.Is(err, ErrLinkOutside) && resolved != "" {
+		run.sum.RejectedLinkTargets = append(run.sum.RejectedLinkTargets, resolved)
+	}
 }
 
 func (r LinkResolver) locate(name string, canonical bool) (linkRoot, string, bool) {

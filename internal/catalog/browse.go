@@ -20,13 +20,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
-// Local-only readers use the stored catalogue without scheduling metadata work.
-func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) {
-	if !core.SearchLocalOnly(ctx) {
-		c.kickMovieYears(items)
-	}
-}
-
 func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 	if !f.LocalOnly && f.Person > 0 {
 		c.ensurePersonCredits(ctx, f.Person)
@@ -44,6 +37,10 @@ func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+	if q.Sort == "" || q.Sort == core.SortTitle || sortNameRangeOf(q.Filter).bounded ||
+		slices.ContainsFunc(q.SecondarySorts, func(term core.SortSpec) bool { return term.Sort == core.SortTitle }) {
+		c.requestSortTitleRepair()
+	}
 	// Share labels read live owner tags and collection membership. Their
 	// durable policy epoch lets the small-page path reuse counts and offsets
 	// across requests, including edits that bypass the catalogue write stamp.
@@ -173,7 +170,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	if ent, ok := c.browseCache.Get(rkey); rank != nil && pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
@@ -186,7 +183,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if err := c.finishRankPage(ctx, cand, items, partial); err != nil {
 			return core.Page{}, err
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	cntEnt, hasCnt := c.countCache[ckey]
@@ -295,7 +292,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	if q.Sort != core.SortReleased && q.Sort != core.SortKey && q.Filter.CollectionMembers != 0 {
@@ -339,7 +336,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	pageWhere, pageArgs := where, args
@@ -528,7 +525,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		c.browseCache.Add(key, cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: totalExact}, gen: gen, minute: minBucket, partial: partial})
 		c.cacheMu.Unlock()
 	}
-	c.kickBrowseMovieYears(ctx, items)
+
 	return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 }
 
@@ -1167,13 +1164,9 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
 	if !owned && !iptvOnly && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
-		// FilterDiscovery admits digital-mode movies only when a passed
-		// home date is known. Local, IPTV VOD, and explicitly upcoming movies bypass
-		// that evidence window, as they do in the availability service.
-		digital := "1=0"
-		if f.DigitalDateEvidence {
-			digital = "EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=t.key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=?)"
-		}
+		// Digital discovery also admits movies by cinema age or a matching
+		// home release. Local, IPTV VOD, and upcoming movies can bypass it.
+		digital, digitalArgs := digitalEvidenceSQL("t", f, c.now())
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"
 		}
@@ -1182,9 +1175,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 		conds = append(conds, c.orPlaybackPin("t", "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))"))
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, nowTS, flagInt(c.config().ShowUpcomingMovies))
-		if f.DigitalDateEvidence {
-			args = append(args, homeReleaseDeadline(c.now(), f.HomeReleaseOffsetDays))
-		}
+		args = append(args, digitalArgs...)
 		for _, key := range f.AvailabilityKeepKeys {
 			args = append(args, key)
 		}
@@ -1874,6 +1865,7 @@ func (c *Catalog) Facet(ctx context.Context, t core.MediaType, facet string) ([]
 func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
 	f = c.viewerPaging(ctx, f)
 	if facet == "firstCharacter" {
+		c.requestSortTitleRepair()
 		f.FirstCharacter = ""
 	}
 	if core.TallyOnlyFacetReads(ctx) {

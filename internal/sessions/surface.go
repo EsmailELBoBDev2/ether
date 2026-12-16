@@ -1054,3 +1054,14 @@ func (s surface) VelaMasterRungs(id string, hs frontend.HLSSession, query url.Va
 	}
 	return nil
 }
+
+func (s surface) KeepPrerollAlive(a frontend.SessionAccess, item frontend.RatingKey, id string, opened bool) {
+	if control, ok := s.broker.(frontend.PrerollSessionControl); ok && a.Protocol == s.protocol {
+		control.KeepPrerollAlive(a, item, id, opened)
+	}
+}
+
+func (s surface) PrerollSessionReady(a frontend.SessionAccess, item frontend.RatingKey, id string) bool {
+	control, ok := s.broker.(frontend.PrerollSessionControl)
+	return ok && a.Protocol == s.protocol && control.PrerollSessionReady(a, item, id)
+}

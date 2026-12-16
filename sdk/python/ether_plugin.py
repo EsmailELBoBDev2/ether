@@ -544,6 +544,8 @@ _IMDB_BADGE_RE = re.compile(r"^tt[0-9]{1,12}$")
 
 
 class PosterBadgeSetMeta(TypedDict, total=False):
+    # Opt into poster ratings. Push a single value/scale label per title.
+    ratingMark: str
     key: str
     label: str
     description: str

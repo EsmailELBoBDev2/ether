@@ -168,7 +168,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 			return selectBrokerTracks(ctx, prefs, viewer, title, info, opts, audioSet, subtitleSet, func(err error) { a.log.Warn("track preferences unavailable", "err", err) })
 		},
 		Lookup: func(ctx context.Context, v *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
-			return a.admissionSessionTitle(ctx, v, key, visibility, false)
+			return a.admissionSessionTitle(ctx, v, key, visibility, frontend.ExportTitlesOnly(ctx))
 		},
 		StoredTitle: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 			if a.isPersonalLocalKey(key) {
@@ -212,12 +212,17 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		ArrLibraryDownloaded: a.catalog.ArrLibraryDownloaded,
 		ActiveViewer: func(ctx context.Context, id int64) (*core.Viewer, error) {
 			v, err := a.users.ActiveUser(ctx, id)
+			if errors.Is(err, core.ErrUnauthorized) {
+				if _, lookupErr := a.users.User(ctx, id); errors.Is(lookupErr, core.ErrNotFound) {
+					return nil, core.PlaybackViewerMissing
+				}
+			}
 			if err != nil || v == nil {
 				return v, err
 			}
 			return a.safety.UserPolicy(v), nil
 		},
-		CanPlay: a.safety.CanPlay, FreshPlay: a.safety.ConfirmAdmission, CurrentPlay: a.safety.ConfirmPlayback, PreviewPlay: a.safety.PreviewPlayback, ReceiptCurrent: a.users.ReceiptCurrent, BitrateLimit: func(*core.Viewer) int { return 0 }, ViewerVideoTranscodingOff: a.safety.VideoTranscodingDisabled,
+		CanPlay: a.safety.CanPlay, PlaybackAccessError: (surfaceViewerPolicy{app: a}).PlaybackAccessError, FreshPlay: a.safety.ConfirmAdmission, CurrentPlay: a.safety.ConfirmPlayback, PreviewPlay: a.safety.PreviewPlayback, ReceiptCurrent: a.users.ReceiptCurrent, BitrateLimit: func(*core.Viewer) int { return 0 }, ViewerVideoTranscodingOff: a.safety.VideoTranscodingDisabled,
 		ApplyRuleLimits: func(ctx context.Context, caps core.ClientCaps, viewer *core.Viewer, title *core.Title) core.ClientCaps {
 			q := a.cfg.Read().Quality
 			if title != nil {

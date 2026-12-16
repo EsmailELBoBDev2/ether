@@ -596,11 +596,8 @@ func (e *Engine) scheduler(ctx context.Context) {
 			}
 		}
 	}
-	for ctx.Err() == nil {
+	for schedule.Wait(ctx, e.now, e.opts.RefreshEvery) {
 		tick()
-		if !schedule.Wait(ctx, e.now, e.opts.RefreshEvery) {
-			return
-		}
 	}
 }
 

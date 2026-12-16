@@ -128,6 +128,7 @@ func (l *HostLimiter) sweepPacersLocked(now time.Time) {
 
 func (c *Client) waitForPacer(ctx context.Context, key string) error {
 	if err := c.activeCooldown(); err != nil && core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
+		c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
 		return err
 	}
 	if key == "" {
@@ -353,6 +354,7 @@ type heldHost struct {
 func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Context, func(), error) {
 	ctx = c.withCooldownAccount(ctx)
 	if err := c.activeCooldown(); err != nil && core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
+		c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
 		return ctx, nil, err
 	}
 	key := hostKey(rawURL)

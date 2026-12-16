@@ -504,3 +504,198 @@ func TestStudioTextlessPreferenceAndTruthfulFacts(t *testing.T) {
 		t.Fatalf("fabricated quality tokens for unplayed title: %+v", report.Elements.QualityTokens)
 	}
 }
+
+func TestStudioClearlogoOnlyPaintedOnConfirmedTextlessArtwork(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	posterBytes := makeTestPosterJPEG(t, 500, 750, color.RGBA{32, 48, 72, 255})
+	wideBytes := makeTestPosterJPEG(t, 960, 540, color.RGBA{26, 42, 64, 255})
+	logoBytes := makeTestLogoPNG(t, 280, 90)
+
+	var providerArtwork Artwork
+	images := &studioFakeImages{poster: posterBytes, logo: logoBytes}
+	var ownerStamp string
+	s := New(db, Options{
+		Images: images,
+		Variants: func(context.Context, *core.Title, string) (Artwork, error) {
+			return providerArtwork, nil
+		},
+		OwnerPosterVersion: func(*core.Title) string {
+			return ownerStamp
+		},
+	})
+
+	// Textless mode with no other overlays so any compositing comes solely from clearlogo.
+	cfg := Settings{
+		Enabled:      true,
+		ArtworkMode:  ArtworkModeTextless,
+		Vignette:     VignetteNone,
+		RatingLayout: RatingLayoutOff,
+		RibbonShape:  RibbonShapeOff,
+		QualityStyle: QualityStyleOff,
+	}
+	if err := s.SaveSettings(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	title := &core.Title{
+		Key:          core.ShowKey(77),
+		Type:         core.TypeShow,
+		PosterPath:   "/titled-en.jpg",
+		BackdropPath: "/backdrop-en.jpg",
+		LogoPath:     "/logo.png",
+	}
+
+	hasLogoLayer := func(cp *canvasPreview) bool {
+		for _, layer := range cp.Layers {
+			if layer.ID == "logo" {
+				return true
+			}
+		}
+		return false
+	}
+	findLogoReport := func(rep Presentation) *LayerReport {
+		for i := range rep.Layers {
+			if rep.Layers[i].Key == "logo" {
+				return &rep.Layers[i]
+			}
+		}
+		return nil
+	}
+
+	// 1. Only titled variants exist -> clearlogo MUST be skipped everywhere.
+	providerArtwork = Artwork{
+		Posters:   []Variant{{Path: "/titled-en.jpg", Language: "en"}},
+		Backdrops: []Variant{{Path: "/backdrop-en.jpg", Language: "en"}},
+	}
+	images.paths = nil
+	out, _, err := s.Poster(ctx, nil, title, "en")
+	if err != nil {
+		t.Fatalf("titled fallback Poster failed: %v", err)
+	}
+	if !bytes.Equal(out, posterBytes) {
+		t.Fatal("clearlogo was painted onto a titled poster")
+	}
+	cp := &canvasPreview{}
+	if _, _, err := s.Poster(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en"); err != nil {
+		t.Fatalf("titled fallback canvas preview failed: %v", err)
+	}
+	if hasLogoLayer(cp) {
+		t.Fatal("canvas preview included logo layer over titled poster")
+	}
+	rep, err := s.InspectWithLang(ctx, nil, title, "en")
+	if err != nil {
+		t.Fatalf("InspectWithLang failed: %v", err)
+	}
+	if lr := findLogoReport(rep); lr == nil || lr.State != "unavailable" {
+		t.Fatalf("expected logo layer report unavailable for titled poster, got %+v", lr)
+	}
+
+	// 2. Provider has a textless poster -> selects textless poster and paints clearlogo.
+	providerArtwork = Artwork{
+		Posters: []Variant{
+			{Path: "/titled-en.jpg", Language: "en"},
+			{Path: "/textless-poster.jpg", Language: ""},
+		},
+		Backdrops: []Variant{
+			{Path: "/backdrop-en.jpg", Language: "en"},
+			{Path: "/textless-backdrop.jpg", Language: ""},
+		},
+	}
+	images.paths = nil
+	out, _, err = s.Poster(ctx, nil, title, "en")
+	if err != nil {
+		t.Fatalf("textless Poster failed: %v", err)
+	}
+	if bytes.Equal(out, posterBytes) {
+		t.Fatal("expected clearlogo composite over textless poster")
+	}
+	fetchedTextless := false
+	for _, p := range images.paths {
+		if p == "/textless-poster.jpg" {
+			fetchedTextless = true
+		}
+	}
+	if !fetchedTextless {
+		t.Fatalf("expected /textless-poster.jpg fetch, got %v", images.paths)
+	}
+	cp = &canvasPreview{}
+	if _, _, err := s.Poster(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en"); err != nil {
+		t.Fatalf("textless canvas preview failed: %v", err)
+	}
+	if !hasLogoLayer(cp) {
+		t.Fatal("canvas preview omitted logo layer for confirmed textless poster")
+	}
+	rep, err = s.InspectWithLang(ctx, nil, title, "en")
+	if err != nil {
+		t.Fatalf("InspectWithLang failed: %v", err)
+	}
+	if lr := findLogoReport(rep); lr == nil || lr.State != "ready" {
+		t.Fatalf("expected logo layer report ready for textless poster, got %+v", lr)
+	}
+
+	// 3. LandscapeCard prefers textless backdrop + clearlogo, and skips logo when only titled exists.
+	images.poster = wideBytes
+	images.paths = nil
+	cp = &canvasPreview{}
+	if _, _, err := s.LandscapeCard(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en", 960); err != nil {
+		t.Fatalf("textless LandscapeCard failed: %v", err)
+	}
+	if !hasLogoLayer(cp) {
+		t.Fatal("landscape canvas preview omitted logo layer for confirmed textless backdrop")
+	}
+	providerArtwork.Backdrops = []Variant{{Path: "/backdrop-en.jpg", Language: "en"}}
+	cp = &canvasPreview{}
+	if _, _, err := s.LandscapeCard(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en", 960); err != nil {
+		t.Fatalf("titled LandscapeCard failed: %v", err)
+	}
+	if hasLogoLayer(cp) {
+		t.Fatal("landscape canvas preview included logo layer over titled backdrop")
+	}
+
+	// 4. Owner custom poster override must skip clearlogo even if TMDB has textless art.
+	images.poster = posterBytes
+	ownerStamp = "owner-v1"
+	cp = &canvasPreview{}
+	if _, _, err := s.Poster(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en"); err != nil {
+		t.Fatalf("owner override canvas preview failed: %v", err)
+	}
+	if hasLogoLayer(cp) {
+		t.Fatal("canvas preview included logo layer over owner-uploaded poster")
+	}
+	ownerStamp = ""
+
+	// 5. Pinned titled poster must skip clearlogo; pinned textless poster keeps clearlogo.
+	if err := s.SaveArtwork(ctx, title.Key, Artwork{
+		PinnedPoster: "/titled-en.jpg",
+		Posters:      []Variant{{Path: "/titled-en.jpg", Language: "en"}, {Path: "/textless-poster.jpg", Language: ""}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cp = &canvasPreview{}
+	if _, _, err := s.Poster(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en"); err != nil {
+		t.Fatalf("pinned titled canvas preview failed: %v", err)
+	}
+	if hasLogoLayer(cp) {
+		t.Fatal("canvas preview included logo layer over pinned titled poster")
+	}
+
+	if err := s.SaveArtwork(ctx, title.Key, Artwork{
+		PinnedPoster: "/textless-poster.jpg",
+		Posters:      []Variant{{Path: "/titled-en.jpg", Language: "en"}, {Path: "/textless-poster.jpg", Language: ""}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cp = &canvasPreview{}
+	if _, _, err := s.Poster(context.WithValue(ctx, canvasPreviewKey{}, cp), nil, title, "en"); err != nil {
+		t.Fatalf("pinned textless canvas preview failed: %v", err)
+	}
+	if !hasLogoLayer(cp) {
+		t.Fatal("canvas preview omitted logo layer for pinned textless poster")
+	}
+}

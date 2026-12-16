@@ -14,7 +14,7 @@ func (s *Service) mountLinkPaths(ctx context.Context, root Root) scan.LinkPaths 
 	if s.linkPaths != nil {
 		paths = s.linkPaths(ctx, root.Path)
 	}
-	if root.LinkMount != "" {
+	if root.LinkMount != "" && s.linkMountAllowed(root.LinkMount) {
 		paths.Mounts = append(append([]string(nil), paths.Mounts...), root.LinkMount)
 	}
 	return paths

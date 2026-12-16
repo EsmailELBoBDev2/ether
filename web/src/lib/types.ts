@@ -418,6 +418,7 @@ export interface DebridProviderStatus {
 }
 
 export interface PosterProviderConfig {
+  order?: string[];
   assetFolder?: string;
   ownerEnabled?: boolean;
   version?: number;
@@ -1243,6 +1244,7 @@ export interface IndexerStatus {
   retryAt?: number;
   pausedUntil?: number;
   missingDefinition?: boolean;
+  lastError?: string;
   enabled: boolean;
   torrent: boolean;
 }

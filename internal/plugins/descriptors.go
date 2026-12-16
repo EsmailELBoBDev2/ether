@@ -67,6 +67,9 @@ func DescriptorsFor(man Manifest) []extend.Descriptor {
 	}
 	if man.HasCapability(CapPosterBadges) {
 		for _, pb := range c.PosterBadges {
+			if pb.RatingMark != "" {
+				continue
+			}
 			d := extend.Descriptor{
 				Kind:  extend.KindPosterBadge,
 				ID:    extend.PluginID(id, pb.Key),

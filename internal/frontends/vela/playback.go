@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -27,7 +28,8 @@ import (
 
 type client struct {
 	Features struct {
-		AdaptiveHLS bool `json:"adaptiveHLS,omitempty"`
+		AdaptiveHLS  bool                     `json:"adaptiveHLS,omitempty"`
+		AudioShaping audioShapingCapabilities `json:"audioShaping,omitzero"`
 		// RecapPreviewMarkers: the app can label recap and preview skip
 		// ranges. Older apps showed "Skip credits" over them.
 		RecapPreviewMarkers bool `json:"recapPreviewMarkers,omitempty"`
@@ -173,6 +175,7 @@ type playbackRequest struct {
 	Client          client
 	PositionSeconds *float64
 	AllowTranscode  *bool
+	AudioShaping    audioShapingOverride `json:"audioShaping,omitzero"`
 	AudioTrackID    string
 	SubtitleTrackID json.RawMessage
 	Multiview       *multiviewPlaybackRequest `json:"multiview,omitempty"`
@@ -192,7 +195,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b playbackRequest
-	if body(r, &b) != nil || b.Client.Device.ID != requestDevice(r).ID {
+	if body(r, &b) != nil || b.Client.Device.ID != requestDevice(r).ID || !b.AudioShaping.valid() {
 		problem(w, 400, "request", "invalid_target")
 		return
 	}
@@ -306,6 +309,10 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 	// The resulting session can still be promoted to full-screen playback.
 	declared.Client.GuidePreview = b.ChannelID != "" && mvTarget == nil &&
 		!b.catchUpTarget.specified() && (b.GuidePreview || strings.HasPrefix(b.IdempotencyKey, "tune-"))
+	options.AudioProcessing = b.AudioShaping.processing(b.Client.Features.AudioShaping)
+	if b.ChannelID != "" {
+		declared.Client.LiveAudioProcessing = options.AudioProcessing
+	}
 	if b.catchUpTarget.specified() {
 		req, ok := b.catchUpTarget.selection(b.ChannelID)
 		if !ok {
@@ -514,6 +521,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
+	p["audioDefaults"] = i.audioDefaults(r.Context(), v)
 	logBitmapSubtitleDelivery(r.Context(), s.ID, 1, plan.Media, b.Client, path, p)
 	if audioOnly {
 		p["media"] = "audio"
@@ -526,6 +534,8 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 				p["loudness"] = loudnessWire(l)
 			}
 		}
+	} else if b.ChannelID == "" {
+		i.setVideoLoudness(p, s.Item, plan.Media, plan.Decision.AudioStream)
 	}
 	if plan.Media.Duration <= 0 {
 		delete(p, "durationSeconds")
@@ -1289,6 +1299,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		if audio != nil {
 			s.plan["selectedAudioTrackId"] = b.AudioTrackID
+			i.setVideoLoudness(s.plan, s.item, s.media, *audio)
 		}
 		s.setSubtitleSelection(desired, subID)
 		s.invalidatePrepared(path)
@@ -1452,6 +1463,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(s.plan, "selectedAudioTrackId")
 		}
+		i.setVideoLoudness(s.plan, s.item, plan.Media, plan.Decision.AudioStream)
 		s.setSubtitleSelection(plan.SubtitleStream(), selectedSub)
 		s.plan["chapters"] = chapters(plan.Media)
 		setSkipMarkers(s.plan, markers)
@@ -1687,6 +1699,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		ThroughputBps                              json.RawMessage
 		State, SelectedPathID                      string
 		AudioTrackID, SubtitleTrackID, Error       json.RawMessage
+		AudioShaping                               json.RawMessage
 	}
 	if body(r, &b) != nil {
 		problem(w, 400, "request", "invalid_request")
@@ -1727,6 +1740,10 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var discarded []string
+	shaping, validShaping := observedAudioShaping(b.AudioShaping)
+	if !validShaping {
+		discarded = append(discarded, "audioShaping")
+	}
 	var throughput float64
 	if len(b.ThroughputBps) > 0 {
 		if json.Unmarshal(b.ThroughputBps, &throughput) != nil || !frontend.ValidClientThroughput(throughput) {
@@ -1796,13 +1813,17 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if archive {
-			err := i.playbackKeepAlive(r.Context(), i.access(r, v), r.PathValue("id"), s)
+			ctx := r.Context()
+			if shaping != nil {
+				ctx = core.WithLiveAudioShaping(ctx, &core.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
+			}
+			err := i.playbackKeepAlive(ctx, i.access(r, v), r.PathValue("id"), s)
 			if err == nil && save {
 				i.saveCatchUp(r.Context(), v, saveInfo, pos, b.State)
 			}
 			return err
 		}
-		return i.host.Sessions.Report(r.Context(), i.access(r, v), r.PathValue("id"), frontend.Timeline{Sequence: b.Sequence, Position: pos, State: b.State, ThroughputBps: throughput, SourceError: clientError != nil && clientError.Class == "source", DecoderError: playerFailed, AudioStreamIndex: audioIndex, SubtitleStreamIndex: subtitleIndex, AllowStaleTrackIndices: true})
+		return i.host.Sessions.Report(r.Context(), i.access(r, v), r.PathValue("id"), frontend.Timeline{Sequence: b.Sequence, AudioShaping: shaping, Position: pos, State: b.State, ThroughputBps: throughput, SourceError: clientError != nil && clientError.Class == "source", DecoderError: playerFailed, AudioStreamIndex: audioIndex, SubtitleStreamIndex: subtitleIndex, AllowStaleTrackIndices: true})
 	}()
 	if stale(w, s, b.SourceGeneration, b.SeekGeneration) {
 		return
@@ -1842,6 +1863,11 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	s.sequence = b.Sequence
 	s.observedSource = s.source
 	s.position = pos
+	previousShaping, _ := s.plan["audioShaping"].(*core.AudioShapingState)
+	shapingChanged := shaping != nil && (previousShaping == nil || *shaping != *previousShaping)
+	if shapingChanged {
+		s.plan["audioShaping"] = shaping
+	}
 	if b.State != s.observedState {
 		attrs := []any{"session", s.id, "state", b.State, "previous", s.observedState, "position", pos.Round(time.Millisecond)}
 		if !s.observedAt.IsZero() {
@@ -1895,7 +1921,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.updateServerHandoff()
-		clockOnly := !adapted && !tracksChanged && previousHandoff == s.plan["serverHandoff"] && (previous == state ||
+		clockOnly := !adapted && !tracksChanged && !shapingChanged && previousHandoff == s.plan["serverHandoff"] && (previous == state ||
 			((previous == "playing" || previous == "recovering") && (state == "playing" || state == "recovering")))
 		if clockOnly && time.Since(s.lastPlanEvent) < observationPlanInterval {
 			s.revisePlan()
@@ -2098,6 +2124,9 @@ func offeredTrack(plan object, key, id string) (int, bool) {
 // selected. It is offered on demand, as an explicit choice; nothing starts
 // until the client switches to it.
 func originalChoicePath(plan frontend.PlayPlan, audioOnly bool, c client) object {
+	if len(plan.Decision.AudioFilters) != 0 {
+		return nil
+	}
 	d := plan.OriginalOverClientCap
 	if d == nil || d.Kind != frontend.DecisionDirectPlay {
 		return nil

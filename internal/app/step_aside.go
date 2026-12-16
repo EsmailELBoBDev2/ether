@@ -22,7 +22,6 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 			}
 			return a.mediaServers.Held(protocol)
 		},
-		State: a.state,
 		Sessions: func() []*core.PlaySession {
 			if a.playback == nil {
 				return nil
@@ -44,15 +43,15 @@ func (a *App) plexStepAsideHeld() core.StepAsideHeld {
 		ShowCopies: snap.ShowCopies, EpisodeShows: snap.EpisodeShows}
 }
 
-// mediaServerFilter uses indexed membership with only the viewer's in-progress
-// titles as arguments, regardless of the connected servers' library sizes.
+// mediaServerFilter uses indexed membership with only the viewer's active playback
+// keys as arguments, regardless of the connected servers' library sizes.
 func (a *App) mediaServerFilter(ctx context.Context, f core.Filter, stepAside *experience.StepAside, protocol core.Protocol) core.Filter {
 	if core.DiscoveryRulesWaived(ctx) && (protocol != "plex" || f.Type != core.TypeMovie) {
 		return f
 	}
 	if rev := a.mediaServers.IndexRevision(); rev != 0 && stepAside.Active() {
 		f.StepAsideProtocol, f.StepAsideRevision = protocol, rev
-		f.StepAsideKeepKeys = stepAside.ProgressKeys(ctx, core.CatalogViewerID(ctx))
+		f.StepAsideKeepKeys = stepAside.ActiveSessionKeys(ctx, core.CatalogViewerID(ctx))
 	}
 	return f
 }

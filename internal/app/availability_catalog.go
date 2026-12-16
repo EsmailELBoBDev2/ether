@@ -67,7 +67,7 @@ func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (c
 }
 
 // withStepAside excludes titles held on matching servers while keeping what
-// the viewer has in progress on Ether.
+// the viewer is currently playing on Ether.
 func (c *availabilityCatalog) withStepAside(ctx context.Context, f core.Filter) core.Filter {
 	if c.app != nil {
 		return c.app.mediaServerFilter(ctx, f, c.stepAside, c.protocol)

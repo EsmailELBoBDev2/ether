@@ -22,9 +22,6 @@ type StepAsideOptions struct {
 	IndexedShows func() (map[core.RatingKey]struct{}, uint64)
 	// Held returns the current in-memory matched-title snapshot.
 	Held func() StepAsideHeld
-	// State reads viewer watch progress on Ether so in-progress titles stay
-	// visible and playable.
-	State core.State
 	// Sessions returns active playback sessions on Ether.
 	Sessions func() []*core.PlaySession
 }
@@ -40,22 +37,19 @@ type stepAsideSnapshot struct {
 	fullShows map[core.RatingKey]struct{}
 }
 
-// viewerProgress tracks rating keys that must stay visible and playable for one
-// viewer despite being held by a step-aside server.
-//
-// Playback on Ether keeps the movie or the whole show visible for that viewer
-// until the viewer finishes or clears their progress.
-type viewerProgress struct {
+// viewerSessions tracks the titles and containers protected by open playback
+// sessions for one viewer.
+type viewerSessions struct {
 	items map[core.RatingKey]struct{}
 	shows map[core.RatingKey]struct{}
 }
 
-func (p viewerProgress) hasItem(k core.RatingKey) bool {
+func (p viewerSessions) hasItem(k core.RatingKey) bool {
 	_, ok := p.items[k]
 	return ok
 }
 
-func (p viewerProgress) hasShow(k core.RatingKey) bool {
+func (p viewerSessions) hasShow(k core.RatingKey) bool {
 	_, ok := p.shows[k]
 	return ok
 }
@@ -97,7 +91,7 @@ func (s *StepAside) HidesShow(ctx context.Context, show core.RatingKey) bool {
 		return false
 	}
 	_, full := c.fullShows[show]
-	return full && !s.viewerProgress(ctx, core.CatalogViewerID(ctx)).hasShow(show)
+	return full && !s.viewerSessions(ctx, core.CatalogViewerID(ctx)).hasShow(show)
 }
 
 // WrapAvailable composes base availability filtering with step-aside filtering.
@@ -111,7 +105,7 @@ func (s *StepAside) WrapAvailable(base func(context.Context, []core.Title) []cor
 }
 
 // FilterAvailable removes movies, fully held shows/seasons, and held episodes
-// while preserving titles in progress for the request's viewer on Ether.
+// while preserving titles with an open playback session for the request's viewer.
 func (s *StepAside) FilterAvailable(ctx context.Context, ts []core.Title) []core.Title {
 	return s.filter(ctx, ts, s.snapshot())
 }
@@ -122,7 +116,7 @@ func (s *StepAside) HidesPlexMovie(ctx context.Context, key core.RatingKey) bool
 		return false
 	}
 	_, held := s.opts.Held().Movies[key]
-	return held && !s.viewerProgress(ctx, core.CatalogViewerID(ctx)).hasItem(key)
+	return held && !s.viewerSessions(ctx, core.CatalogViewerID(ctx)).hasItem(key)
 }
 
 // FilterPlexMovies applies the Plex movie policy to list and detail paths
@@ -164,7 +158,7 @@ func (s *StepAside) filter(ctx context.Context, ts []core.Title, c *stepAsideSna
 	if !anyCandidate {
 		return ts
 	}
-	prog := s.viewerProgress(ctx, core.CatalogViewerID(ctx))
+	prog := s.viewerSessions(ctx, core.CatalogViewerID(ctx))
 	out := make([]core.Title, 0, len(ts))
 	for i := range ts {
 		if !c.hidden(&ts[i], prog) {
@@ -202,7 +196,7 @@ func (c *stepAsideSnapshot) matchesRaw(t *core.Title) bool {
 	return ok
 }
 
-func (c *stepAsideSnapshot) hidden(t *core.Title, prog viewerProgress) bool {
+func (c *stepAsideSnapshot) hidden(t *core.Title, prog viewerSessions) bool {
 	if t.Key.Kind() == core.KindMovie {
 		_, held := c.movies[t.Key]
 		return held && !prog.hasItem(t.Key)
@@ -231,12 +225,12 @@ func (s *StepAside) indexedShows() (map[core.RatingKey]struct{}, uint64) {
 	return nil, 0
 }
 
-func (s *StepAside) viewerProgress(ctx context.Context, viewerID int64) viewerProgress {
+func (s *StepAside) viewerSessions(ctx context.Context, viewerID int64) viewerSessions {
 	if viewerID == 0 {
-		return viewerProgress{}
+		return viewerSessions{}
 	}
-	load := func() (viewerProgress, error) {
-		p := viewerProgress{
+	load := func() (viewerSessions, error) {
+		p := viewerSessions{
 			items: map[core.RatingKey]struct{}{},
 			shows: map[core.RatingKey]struct{}{},
 		}
@@ -259,31 +253,22 @@ func (s *StepAside) viewerProgress(ctx context.Context, viewerID int64) viewerPr
 				}
 			}
 		}
-		if s.opts.State != nil {
-			if rows, err := s.opts.State.InProgress(ctx, viewerID, 500); err == nil {
-				for _, st := range rows {
-					if st.ViewOffset > 0 && st.ViewCount == 0 {
-						mark(st.Key)
-					}
-				}
-			}
-		}
 		if s.opts.Sessions != nil {
 			for _, sess := range s.opts.Sessions() {
-				if sess != nil && sess.UserID == viewerID && sess.Key != 0 {
+				if sess != nil && sess.UserID == viewerID && sess.Key != 0 && !sess.PreparedOnly && core.SessionVisible(sess) {
 					mark(sess.Key)
 				}
 			}
 		}
 		return p, nil
 	}
-	got, _ := reqmemo.Do(ctx, "experience:step-aside-progress:"+strconv.FormatInt(viewerID, 10), load)
+	got, _ := reqmemo.Do(ctx, "experience:step-aside-sessions:"+strconv.FormatInt(viewerID, 10), load)
 	return got
 }
 
-// ProgressKeys returns only the viewer's protected titles and their containers.
-func (s *StepAside) ProgressKeys(ctx context.Context, viewer int64) []core.RatingKey {
-	prog := s.viewerProgress(ctx, viewer)
+// ActiveSessionKeys returns only the viewer's protected titles and their containers.
+func (s *StepAside) ActiveSessionKeys(ctx context.Context, viewer int64) []core.RatingKey {
+	prog := s.viewerSessions(ctx, viewer)
 	keys := make([]core.RatingKey, 0, len(prog.items)+len(prog.shows))
 	for _, group := range []map[core.RatingKey]struct{}{prog.items, prog.shows} {
 		for key := range group {

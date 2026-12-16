@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// buildServer compiles cmd/ether from the current tree, CGO-free as shipped.
+// buildServer compiles the measured server with development DB warnings.
 func buildServer(ctx context.Context, out string) error {
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", out, "./cmd/ether")
+	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "dev", "-trimpath", "-o", out, "./cmd/ether")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	return cmd.Run()

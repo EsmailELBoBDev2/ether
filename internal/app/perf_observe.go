@@ -147,8 +147,7 @@ type PerfTraceRecord struct {
 // path should not do).
 var perfTestRequest func(context.Context, *http.Request)
 
-// Enabled by the dev build or the app test binary. Traced perf runs opt in
-// through their existing trace configuration.
+// Enabled by the dev build or the app test binary.
 var perfDBGuardEnabled bool
 
 type perfRequestTag struct{}
@@ -184,7 +183,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		settleTrace := p.settleTrace
 		asyncTrace := p.asyncTrace
 		p.mu.Unlock()
-		guard := (perfDBGuardEnabled || tracing) && clientDBGuardSurface(surface, r.URL.Path)
+		guard := perfDBGuardEnabled && clientDBGuardSurface(surface, r.URL.Path)
 		if guard {
 			stats.TrackLongestStatement()
 		}

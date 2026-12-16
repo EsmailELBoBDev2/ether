@@ -45,9 +45,9 @@ func (s *Session) ObservePlaybackPosition(position time.Duration, state string) 
 }
 
 func (s *Session) maybeWarmAdjacentLocked() {
-	now := s.adjacentWarmTimeLocked(false)
+	now, detail := s.adjacentWarmTimeLocked(false)
 	r := s.cur
-	if now.IsZero() || r.finished || !r.spec.Decision.EncodesVideo(s.info) ||
+	if detail != "" || r.finished || !r.spec.Decision.EncodesVideo(s.info) ||
 		s.deliveredTrack != r.track || s.deliveredCount < 2 || s.deliveredSeg < s.lastReq-1 ||
 		s.playbackReportedAt.IsZero() {
 		return
@@ -77,67 +77,107 @@ func (s *Session) maybeWarmAdjacentLocked() {
 
 // WarmRung queues a single rendition on the same spare slot as automatic
 // warming. A segment GET retains ownership of any foreground switch.
-func (s *Session) WarmRung(id string) string {
+func (s *Session) WarmRung(id string) (reason, detail string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.velaRungSwitch || s.closed {
-		return "adaptive_unavailable"
+		return "adaptive_unavailable", ""
 	}
-	now := s.adjacentWarmTimeLocked(false)
-	if now.IsZero() || s.wantTrack != s.cur.track {
-		return "warm_unavailable"
+	now, detail := s.adjacentWarmTimeLocked(false)
+	if detail != "" {
+		return "warm_unavailable", detail
+	}
+	if s.wantTrack != s.cur.track {
+		return "warm_unavailable", "rung_switch_pending"
 	}
 	track := s.rungTrack(id)
 	if track < 0 || !s.rungWithinAdaptiveCapLocked(track) ||
 		!s.adaptiveRungAdmittedLocked(track) || !s.ladderSpeedAdmittedLocked(track) {
-		return "variant_unavailable"
+		return "variant_unavailable", ""
 	}
 	if track == s.cur.track || !s.rungs[track].decision.EncodesVideo(s.info) {
-		return "warm_not_needed"
+		return "warm_not_needed", ""
 	}
 	if s.videoTranscodingOff() {
-		return "warm_unavailable"
+		return "warm_unavailable", "transcoding_off"
 	}
 	// The client chose the rendition after measuring startup. Use the current
 	// request clock so hints can work before two segments or a timeline report.
 	return s.queueRungWarmLocked(track, max(s.cur.startSeg, s.lastReq), now, false)
 }
 
-func (s *Session) adjacentWarmTimeLocked(demand bool) time.Time {
+func (s *Session) adjacentWarmTimeLocked(demand bool) (time.Time, string) {
 	r := s.cur
-	if !s.velaRungSwitch || s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
-		s.qualityPinned || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
-		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
-		r == nil || r.stopped || r.rtx ||
-		s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.inputFailed ||
-		s.failedInputDrain != nil || s.headerRecovering || s.retryRecovering || s.skipProbing ||
-		s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil || s.adjacentWarm != nil {
-		return time.Time{}
+	switch {
+	case !s.velaRungSwitch || s.m == nil || s.closed:
+		return time.Time{}, "adaptive_inactive"
+	case s.liveInput:
+		return time.Time{}, "live_input"
+	case s.archiveInput:
+		return time.Time{}, "archive_input"
+	case s.speculative:
+		return time.Time{}, "speculative"
+	case s.qualityPinned:
+		return time.Time{}, "quality_pinned"
+	case s.shortMedia:
+		return time.Time{}, "short_media"
+	case s.sourceLimitKbps > 0:
+		return time.Time{}, "source_limited"
+	case s.plan == nil || s.total <= 0:
+		return time.Time{}, "plan_not_ready"
+	case !s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS:
+		return time.Time{}, "unsupported_container"
+	case s.pausedAt.Load() != 0:
+		return time.Time{}, "paused"
+	case s.stoppedAt.Load() != 0 || r != nil && r.stopped:
+		return time.Time{}, "stopped"
+	case s.inputFailed:
+		return time.Time{}, "input_failed"
+	case s.failedInputDrain != nil || s.headerRecovering || s.retryRecovering:
+		return time.Time{}, "recovering"
+	case s.skipProbing:
+		return time.Time{}, "skip_probing"
+	case s.pendingStart:
+		return time.Time{}, "rung_switch_pending"
+	case s.starting != nil:
+		return time.Time{}, "starting"
+	case r == nil:
+		return time.Time{}, "no_current_run"
+	case r.rtx:
+		return time.Time{}, "rtx_active"
+	case !s.adjacentDrainReadyLocked():
+		return time.Time{}, "drain_not_ready"
+	case s.handoff != nil:
+		return time.Time{}, "handoff"
+	case s.adjacentWarm != nil:
+		return time.Time{}, "warm_in_flight"
 	}
 	now := s.m.now()
-	if (!demand && now.Sub(s.lastAdjacentWarm) < adjacentWarmCooldown) ||
-		s.m.opts.cpuLoad != nil && s.m.opts.cpuLoad() >= vaapiHighCPU {
-		return time.Time{}
+	if !demand && now.Sub(s.lastAdjacentWarm) < adjacentWarmCooldown {
+		return time.Time{}, "cooldown"
 	}
-	return now
+	if s.m.opts.cpuLoad != nil && s.m.opts.cpuLoad() >= vaapiHighCPU {
+		return time.Time{}, "cpu_high"
+	}
+	return now, ""
 }
 
-func (s *Session) queueRungWarmLocked(track, start int, now time.Time, demand bool) string {
+func (s *Session) queueRungWarmLocked(track, start int, now time.Time, demand bool) (reason, detail string) {
 	if start >= s.total || !demand && (start >= s.total-1 ||
 		s.segmentPublishedLocked(track, start) && s.segmentPublishedLocked(track, start+1)) {
-		return "warm_not_needed"
+		return "warm_not_needed", ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), adjacentWarmWindow)
 	slotCtx, release, err := s.m.acquirePrioritySlot(ctx, slotAdjacentRung, false)
 	if err != nil {
 		cancel()
-		return "warm_unavailable"
+		return "warm_unavailable", "no_slot"
 	}
 	work, err := s.encoder.reserve(1)
 	if err != nil {
 		cancel()
 		release()
-		return "warm_unavailable"
+		return "warm_unavailable", "encoder_busy"
 	}
 	warm := &adjacentRungWarm{from: s.cur.track, track: track, segment: start, through: start + 1, ctx: slotCtx, cancel: cancel}
 	s.adjacentWarm = warm
@@ -148,7 +188,7 @@ func (s *Session) queueRungWarmLocked(track, start int, now time.Time, demand bo
 		defer work[0].finish()
 		s.startAdjacentWarm(slotCtx, warm, release)
 	}()
-	return ""
+	return "", ""
 }
 
 func (s *Session) adjacentTrackLocked(active int, up bool) int {
@@ -285,9 +325,9 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 	}
 	d := s.trackDecisionLocked(track)
 	if !*attempted && !s.videoTranscodingOff() && d.EncodesVideo(s.info) {
-		if now := s.adjacentWarmTimeLocked(true); !now.IsZero() {
+		if now, detail := s.adjacentWarmTimeLocked(true); detail == "" {
 			*attempted = true
-			if s.queueRungWarmLocked(track, segment, now, true) == "" {
+			if reason, _ := s.queueRungWarmLocked(track, segment, now, true); reason == "" {
 				return true, 0
 			}
 		}

@@ -347,7 +347,7 @@ type tunnelRanking struct{ plugins.HotRuntime }
 func (tunnelRanking) HotReady(string) (plugins.HotRuntime, bool)                   { return tunnelRanking{}, true }
 func (tunnelRanking) RecordRanking(context.Context, string, plugins.RankingReport) {}
 func (tunnelRanking) HotShadow(string) bool                                        { return false }
-func (tunnelRanking) HotTunnel(context.Context, string) bool                       { return true }
+func (tunnelRanking) HotTunnel(context.Context, string) (bool, error)              { return true, nil }
 func (tunnelRanking) HasRankKey() bool                                             { return true }
 func (tunnelRanking) HasCondMatch() bool                                           { return true }
 func (tunnelRanking) Budgets() plugins.HotBudgets {

@@ -4185,7 +4185,7 @@
   },
   {
     "path": "internal/plugins/hosted.go#*Manager.HotTunnel",
-    "code": "// HotTunnel reports a plugin whose runtime needs a tunnel.\nfunc (m *Manager) HotTunnel(ctx context.Context, pluginID string) bool {\n\tr, err := m.Get(ctx, pluginID)\n\treturn err == nil \u0026\u0026 m.UsesTunnel(r)\n}"
+    "code": "// HotTunnel reports a plugin whose runtime needs a tunnel. A record that\n// cannot be read returns the error: it is not proof of either.\nfunc (m *Manager) HotTunnel(ctx context.Context, pluginID string) (bool, error) {\n\tr, err := m.Get(ctx, pluginID)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\treturn m.UsesTunnel(r), nil\n}"
   },
   {
     "path": "internal/plugins/hosted.go#*Manager.prewarmHot",

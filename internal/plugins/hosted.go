@@ -326,10 +326,14 @@ func (m *Manager) HotShadow(pluginID string) bool {
 	return m.shadow[pluginID]
 }
 
-// HotTunnel reports a plugin whose runtime needs a tunnel.
-func (m *Manager) HotTunnel(ctx context.Context, pluginID string) bool {
+// HotTunnel reports a plugin whose runtime needs a tunnel. A record that
+// cannot be read returns the error: it is not proof of either.
+func (m *Manager) HotTunnel(ctx context.Context, pluginID string) (bool, error) {
 	r, err := m.Get(ctx, pluginID)
-	return err == nil && m.UsesTunnel(r)
+	if err != nil {
+		return false, err
+	}
+	return m.UsesTunnel(r), nil
 }
 
 // prewarmHot loads, in the background, the runtime of an enabled plugin

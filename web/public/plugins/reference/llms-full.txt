@@ -24886,10 +24886,14 @@ func (m *Manager) HotShadow(pluginID string) bool {
 ## Source: internal/plugins/hosted.go#*Manager.HotTunnel
 
 ``````
-// HotTunnel reports a plugin whose runtime needs a tunnel.
-func (m *Manager) HotTunnel(ctx context.Context, pluginID string) bool {
+// HotTunnel reports a plugin whose runtime needs a tunnel. A record that
+// cannot be read returns the error: it is not proof of either.
+func (m *Manager) HotTunnel(ctx context.Context, pluginID string) (bool, error) {
 	r, err := m.Get(ctx, pluginID)
-	return err == nil && m.UsesTunnel(r)
+	if err != nil {
+		return false, err
+	}
+	return m.UsesTunnel(r), nil
 }
 ``````
 

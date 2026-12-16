@@ -13,10 +13,13 @@ import (
 type rankingModesFake struct {
 	*rankingManagerFake
 	shadow, tunnel bool
+	tunnelErr      error
 }
 
-func (m rankingModesFake) HotShadow(string) bool                  { return m.shadow }
-func (m rankingModesFake) HotTunnel(context.Context, string) bool { return m.tunnel }
+func (m rankingModesFake) HotShadow(string) bool { return m.shadow }
+func (m rankingModesFake) HotTunnel(context.Context, string) (bool, error) {
+	return m.tunnel, m.tunnelErr
+}
 
 type noHooks struct{ deterministicRanking }
 
@@ -50,6 +53,7 @@ func TestKeepRankingPresence(t *testing.T) {
 		{name: "no plugin host", step: dubStep, noHost: true, match: [2]bool{false, true}},
 		{name: "shadow", step: dubStep, setup: func(m *rankingModesFake) { m.notReady, m.shadow = true, true }, match: [2]bool{false, true}},
 		{name: "shadow behind a tunnel", step: dubStep, setup: func(m *rankingModesFake) { m.notReady, m.shadow, m.tunnel = true, true, true }, match: [2]bool{false, true}},
+		{name: "tunnel unknown", step: dubStep, setup: func(m *rankingModesFake) { m.tunnelErr = context.Canceled }, gap: true, ranked: true, match: [2]bool{true, true}},
 		{name: "loading", step: dubStep, setup: func(m *rankingModesFake) { m.notReady = true }, gap: true, match: [2]bool{false, true}},
 		{name: "tunnel", step: dubStep, setup: func(m *rankingModesFake) { m.tunnel = true }, kinds: []string{core.KeepCoverageTunnelCondition, core.KeepCoverageTunnelRanking}, ranked: true, match: [2]bool{true, true}},
 	} {
@@ -73,14 +77,18 @@ func TestKeepRankingPresence(t *testing.T) {
 				field := cond
 				field.Field = tc.step
 				matched, known := s.Match(rels[1], field, false)
-				// Playback runs a tunnel plugin; Keep never does.
-				wantRanked := tc.ranked && !(keep && tc.name == "tunnel")
-				if (keys != nil) != wantRanked {
+				// Playback runs a tunnel plugin; Keep never does, and does not
+				// run one it cannot yet tell apart.
+				skipped := keep && (tc.name == "tunnel" || tc.name == "tunnel unknown")
+				if (keys != nil) != (tc.ranked && !skipped) {
 					t.Fatalf("keep=%t ranked %v", keep, keys)
 				}
 				want := tc.match
-				if keep && tc.name == "tunnel" {
+				switch {
+				case keep && tc.name == "tunnel":
 					want = [2]bool{false, false} // unknown
+				case keep && tc.name == "tunnel unknown":
+					want = [2]bool{false, true} // as while loading
 				}
 				if [2]bool{matched, known} != want {
 					t.Fatalf("keep=%t condition (%t,%t), want %v", keep, matched, known, want)

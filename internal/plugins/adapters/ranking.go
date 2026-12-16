@@ -49,7 +49,7 @@ const (
 // runtime is not offered.
 type rankingModes interface {
 	HotShadow(string) bool
-	HotTunnel(context.Context, string) bool
+	HotTunnel(context.Context, string) (bool, error)
 }
 
 var _ rankingModes = (*plugins.Manager)(nil)
@@ -110,8 +110,13 @@ func (s *rankingSession) load(id string) (*rankingRuntime, rankingPresence) {
 	if modes != nil && modes.HotShadow(id) {
 		return nil, rankingAbsent // never offered, so never run
 	}
-	if modes != nil && core.KeepWork(s.ctx) && modes.HotTunnel(s.ctx, id) {
-		return nil, rankingTunnel
+	if modes != nil && core.KeepWork(s.ctx) {
+		switch tunnel, err := modes.HotTunnel(s.ctx, id); {
+		case err != nil:
+			return nil, rankingLoading // unknown for now; a later pass asks again
+		case tunnel:
+			return nil, rankingTunnel
+		}
 	}
 	hot, ok := s.manager.HotReady(id)
 	if !ok {

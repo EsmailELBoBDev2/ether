@@ -118,12 +118,12 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	if first {
 		s.schedulePlayVersionHeaders(pr.User, t.Key, caps, playIntentVersionWait)
 	}
-	return (exact && release == "") || s.schedulePlayMetadata(ctx, pr.User, t.Key, caps, release, first)
+	return (exact && release == "") || s.schedulePlayMetadata(ctx, pr.User, t.Key, caps, release, first, queuePlayProbeWait)
 }
 
 // Older playback hosts can still warm Auto through the blocking interface.
 // Invoke it from a service-owned worker with a fresh context.
-func (s *Server) schedulePlayMetadata(ctx context.Context, user *frontend.User, key frontend.RatingKey, caps frontend.ClientCaps, release string, first bool) bool {
+func (s *Server) schedulePlayMetadata(ctx context.Context, user *frontend.User, key frontend.RatingKey, caps frontend.ClientCaps, release string, first bool, budget time.Duration) bool {
 	if scheduler, ok := s.playback().(playMetadataScheduler); ok {
 		scheduler.SchedulePlexPlayMetadata(ctx, user, key, caps, release)
 		return true
@@ -133,7 +133,7 @@ func (s *Server) schedulePlayMetadata(ctx context.Context, user *frontend.User, 
 			user := *user
 			explicit := frontend.ExplicitPlay(ctx)
 			go func() {
-				work, cancel := context.WithTimeout(s.ctx, queuePlayProbeWait)
+				work, cancel := context.WithTimeout(s.ctx, budget)
 				defer cancel()
 				if explicit {
 					work = frontend.WithExplicitPlay(work)

@@ -29,6 +29,8 @@ import (
 //     file request will use. Stored tracks are returned when available.
 
 const (
+	// plezyPlayProbeWait bounds the preparation call on older playback hosts.
+	plezyPlayProbeWait = 4 * time.Second
 	// plezyVersionProbeWait bounds parallel header probes on free-source
 	// non-Auto versions during a Plezy play-time metadata read (#678).
 	plezyVersionProbeWait = 4 * time.Second
@@ -188,7 +190,7 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 	caps := s.clientCapsForKey(pr, t.Key)
 	first := s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, -int64(t.Key)}, time.Now(), plezyVersionProbeWait)
 	if !exact {
-		s.schedulePlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps, "", first)
+		s.schedulePlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps, "", first, plezyPlayProbeWait)
 	} else {
 		s.plezyReasks.forget(k)
 	}
@@ -203,7 +205,9 @@ func (s *Server) schedulePlayVersionHeaders(user *frontend.User, key frontend.Ra
 		go func() {
 			ctx, cancel := context.WithTimeout(s.ctx, budget)
 			defer cancel()
-			_ = prober.ProbeVersionHeaders(ctx, &user, key, caps)
+			// Watch for the Auto search to appear within this worker's
+			// budget, even if it was just admitted and hasn't started.
+			_ = prober.ProbeVersionHeaders(frontend.WithVersionProbeSearchWait(ctx, ctx.Done()), &user, key, caps)
 		}()
 	}
 }

@@ -14,6 +14,24 @@ type earlyNZBStatsKey struct{}
 
 type earlyNZBStats struct {
 	present sync.Map
+	head    atomic.Pointer[openingArticle]
+}
+
+type openingArticle struct {
+	id   string
+	done chan struct{}
+	data []byte
+	part core.ArticlePart
+}
+
+func openingArticleFor(ctx context.Context, id string) *openingArticle {
+	early, _ := ctx.Value(earlyNZBStatsKey{}).(*earlyNZBStats)
+	if early != nil {
+		if head := early.head.Load(); head != nil && head.id == id {
+			return head
+		}
+	}
+	return nil
 }
 
 func openingSTATPresent(ctx context.Context, id string) bool {
@@ -26,7 +44,7 @@ func openingSTATPresent(ctx context.Context, id string) bool {
 }
 
 // BeginNZBOpening gives one actual Play candidate a bounded connection and
-// STAT head start. Only a positive answer for the exact message ID can count
+// article head start. Only a positive answer for the exact message ID can count
 // toward the normal sample. Missing and undecided IDs follow normal health
 // checks, including alternate and repair handling.
 func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context.Context, func()) {
@@ -37,6 +55,7 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 	type article struct {
 		id       string
 		postedAt time.Time
+		head     *openingArticle
 	}
 	opening := make(chan article, 2)
 	state := &earlyNZBStats{}
@@ -56,10 +75,20 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 			for {
 				select {
 				case a := <-opening:
-					if work.Err() != nil {
-						return
-					}
+
 					at := time.Now()
+					if a.head != nil {
+						data, part, err := e.fetcher.BodyPart(core.WithPostedAt(work, a.postedAt), a.id, nil, core.PriorityReadahead)
+						if err == nil {
+							state.present.Store(a.id, struct{}{})
+							a.head.data, a.head.part = data, part
+						}
+						close(a.head.done)
+						e.log.DebugContext(work, "cold Usenet opening BODY", "release_ref", ref,
+							"start_ms", at.Sub(started).Milliseconds(), "body_ms", time.Since(at).Milliseconds(),
+							"outcome", logredact.ErrorKind(err))
+						continue
+					}
 					present, err := e.fetcher.Stat(core.WithPostedAt(work, a.postedAt), a.id)
 					if present && err == nil {
 						state.present.Store(a.id, struct{}{})
@@ -76,13 +105,20 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 	ctx = context.WithValue(ctx, earlyNZBStatsKey{}, state)
 	var offered atomic.Int32
 	ctx = core.WithNZBSegmentObserver(ctx, func(id string, postedAt time.Time) {
-		if offered.Add(1) > int32(cap(opening)) {
+		n := offered.Add(1)
+		if n > int32(cap(opening)) {
 			return
 		}
+		a := article{id: id, postedAt: postedAt}
+		if n == 1 {
+			a.head = &openingArticle{id: id, done: make(chan struct{})}
+		}
 		select {
-		case opening <- article{id, postedAt}:
+		case opening <- a:
+			if a.head != nil {
+				state.head.Store(a.head)
+			}
 		case <-work.Done():
-		default:
 		}
 	})
 	return ctx, func() {

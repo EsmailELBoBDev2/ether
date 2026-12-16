@@ -120,6 +120,7 @@ type fetchOpts struct {
 	cacheID        string                // release ID for the disk cache; "" = don't use it
 	meter          *deliveryMeter        // the source this fetch delivers for; nil = none
 	afterJump      bool                  // let a forward jump bypass the stream wait on a raised flight
+	opening        *openingArticle       // bounded descriptor-prefix read of this exact article
 	prefix         *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
 	progress       *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
 	prefixFailure  *prefixFailure        // the provisional read already tried the first slot
@@ -279,6 +280,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			if read := core.PlaybackReadFrom(ctx); read.PlayID != "" {
 				parent = core.WithPlaybackRead(parent, read)
 			}
+		}
+		if head := openingArticleFor(ctx, id); head != nil {
+			fo.opening = head
 		}
 		fctx, cancel := context.WithCancelCause(parent)
 		liveCtx, liveCancel := context.WithCancel(fctx)
@@ -848,6 +852,19 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 	if admit := core.UsenetRead(ctx); admit != nil {
 		if err := admit(ctx); err != nil {
 			return nil, false, err
+		}
+	}
+	if head := fo.opening; head != nil && head.id == id {
+		select {
+		case <-head.done:
+			if len(head.data) > 0 && pf.validateArticleIdentity(i, head.data, head.part) == nil {
+				if seg, err := e.normalize(pf, i, head.data, head.part); err == nil {
+					e.noteBodyOutcome(id, nil, ctx)
+					return seg, false, nil
+				}
+			}
+		default:
+			// Keep the regular provider path available if the hint is slow.
 		}
 	}
 	var lastErr error

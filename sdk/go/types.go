@@ -655,9 +655,15 @@ const (
 
 // KindSyncDecl is how a kind's items reach Ether's store.
 type KindSyncDecl struct {
-	Mode    string `json:"mode"` // pull|push
-	Refresh string `json:"refresh,omitempty"`
-	Undo    string `json:"undo,omitempty"` // snapshots|ids, push only
+	Mode    string            `json:"mode"` // pull|push
+	Refresh string            `json:"refresh,omitempty"`
+	OnOpen  *KindOpenSyncDecl `json:"onOpen,omitempty"`
+	Undo    string            `json:"undo,omitempty"` // snapshots|ids, push only
+}
+
+// KindOpenSyncDecl opts a pull library into refresh on an owner visit.
+type KindOpenSyncDecl struct {
+	Job string `json:"job,omitempty"` // optional /ether/job/ name to prepare the catalogue
 }
 
 // KindCacheDecl is the per-library blob cache budget; 0 means server default.

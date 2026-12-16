@@ -355,6 +355,20 @@ host service; refused for pull kinds — one writer per kind). A pull
 walk that would delete more than half the library aborts and raises
 owner attention instead of wiping it.
 
+A pull kind with a library can set `"onOpen": {}` inside `sync`. Opening
+that library as the owner serves the stored catalogue immediately and queues
+one background pull sync for the plugin and kind. Ether waits at least one
+minute after a run finishes before another visit can queue one. Viewer visits,
+home shelves, previews, and timers do not trigger this hook. Regular scheduled
+and manual syncs retain their existing behavior.
+
+If the plugin needs to prepare a cached catalogue first, set
+`"onOpen": { "job": "refresh-book-sources" }`. Ether runs or joins
+`/ether/job/refresh-book-sources` and starts the pull sync after it succeeds.
+The job uses the normal job continuation and timeout rules. Ether sends
+`onDemand: true` on incremental `/changes` requests during owner-open and
+manual syncs. Scheduled syncs and initial cursor probes omit the flag.
+
 Push writes are journalled for undo, which keeps up to 30 days, 10,000
 entries, or 256 MiB of inverse data per plugin. By default (`sync.undo:
 "snapshots"`), unchanged items with the same content hash are skipped

@@ -882,6 +882,17 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 	return out, nil
 }
 
+// QueueLibraryOpen runs only after Experience authorizes an owner library visit.
+func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
+	if c == nil || c.items == nil || c.mgr == nil || lib.Source != core.LibraryPlugin {
+		return
+	}
+	c.items.QueueLibraryOpen(ctx, lib.ID, func(ctx context.Context, pluginID, job string) bool {
+		return c.IsPluginLibraryActive(ctx, lib) &&
+			(job == "" || c.mgr.PrepareOpenedKind(ctx, pluginID, job))
+	})
+}
+
 // Browse implements experience.PluginLibraries. It reads strictly from the
 // pluginitems store and never invokes the plugin runtime.
 func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {

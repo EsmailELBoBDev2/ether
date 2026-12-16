@@ -1283,9 +1283,15 @@ const (
 // only for a resolver-only kind, which owns no item sync; a catalog
 // provider must pick pull or push.
 type KindSyncDecl struct {
-	Mode    string `json:"mode"`              // pull|push
-	Refresh string `json:"refresh,omitempty"` // at least 15m, pull only
-	Undo    string `json:"undo,omitempty"`    // snapshots|ids, push only
+	Mode    string            `json:"mode"`              // pull|push
+	Refresh string            `json:"refresh,omitempty"` // at least 15m, pull only
+	OnOpen  *KindOpenSyncDecl `json:"onOpen,omitempty"`
+	Undo    string            `json:"undo,omitempty"` // snapshots|ids, push only
+}
+
+// KindOpenSyncDecl opts a pull library into refresh on an owner visit.
+type KindOpenSyncDecl struct {
+	Job string `json:"job,omitempty"` // optional /ether/job/ name to prepare the catalogue
 }
 
 // KindCacheDecl is the per-library blob cache budget (§5.4).

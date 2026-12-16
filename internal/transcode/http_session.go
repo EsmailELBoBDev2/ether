@@ -741,12 +741,13 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
 		var hwDecode bool
+		var args []string
 		var hardwareInit hardwareInitCheck
 		start := func(spec runSpec) (Process, error) {
 			if err := graphFailure(spec); err != nil {
 				return nil, err
 			}
-			args := buildArgs(spec)
+			args = buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
 			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
@@ -818,6 +819,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if spec.Decision.EncodesVideo(spec.Info) {
 			encoder, _ = spec.videoEncoder()
 			s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
+			logVAAPIHDRRun(s.log, spec, encoder, args)
 			s.gpuFailover.emit(s.m, s.id, root.hw, spec.Accel, encoder)
 		}
 		s.log.Info("ffmpeg started", "at", spec.Start, "kind", spec.Decision.Kind,

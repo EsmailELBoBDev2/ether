@@ -862,6 +862,10 @@ func outputContainer(caps core.ClientCaps, opts core.DecideOptions, videoCodec, 
 // Decide chooses direct play, remux into HLS, or full transcode, in that
 // order of preference, and explains why in Decision.Reason.
 func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, pol Policy) core.Decision {
+	return decide(info, caps, opts, pol, "")
+}
+
+func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, pol Policy, sdrCodec string) core.Decision {
 	if sub := pickSubtitle(info, opts.SubtitleStream); sub != nil &&
 		ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleImageWindow {
 		opts.SubtitleStream = -1
@@ -1204,7 +1208,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		srcRange = dynamicRange(v)
 	}
 	keepHDR := false
-	if v != nil && isHDR(v) && caps.HDR10 && pol.HEVCEncoder && (caps.SupportsVideo("hevc") || len(caps.VideoCodecs) == 0) {
+	if sdrCodec == "" && v != nil && isHDR(v) && caps.HDR10 && pol.HEVCEncoder && (caps.SupportsVideo("hevc") || len(caps.VideoCodecs) == 0) {
 		switch srcRange {
 		case rangeHDR10, rangeHLG:
 			keepHDR = true
@@ -1245,6 +1249,11 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			codec = preferred
 			break
 		}
+	}
+
+	if sdrCodec != "" {
+		codec = sdrCodec
+		d.VAAPISDRFallback = true
 	}
 
 	// A per-decoder bound limits only the output codec it names.

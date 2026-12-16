@@ -446,11 +446,13 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		}
 		return 0, err
 	}
+	guardedDecode := st.hw.Name == AccelVAAPI && !liveCalibration && key.input == 2160 &&
+		amdVAAPIMain10Unsafe(vaapiDevice(st.hw))
 	measureGPU := func() (float64, error) {
 		if method == "" || method.usesVulkan() && d.vaapiVulkan.unavailable() {
 			return 0, nil
 		}
-		input, chain, _ := vaapiToneGraph(method, st.hw.Device, w, h, true, key.tenBit, false)
+		input, chain, _ := vaapiToneGraph(method, st.hw.Device, w, h, !guardedDecode, key.tenBit, false)
 		if st.hw.Name == AccelQSV {
 			input, chain, _ = qsvToneMapGraph(qsvToneMapMethod(method), st.hw.Device, w, h)
 			if st.hw.Device != "" && !contains(input, "-init_hw_device") {
@@ -467,7 +469,10 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	if key.tenBit {
 		pixel = "p010le"
 	}
-	cpuInput := []string{"-init_hw_device", "vaapi=va:" + st.hw.Device, "-filter_hw_device", "va", "-hwaccel", "vaapi", "-hwaccel_device", "va"}
+	cpuInput := []string{"-init_hw_device", "vaapi=va:" + vaapiDevice(st.hw), "-filter_hw_device", "va"}
+	if !guardedDecode {
+		cpuInput = append(cpuInput, "-hwaccel", "vaapi", "-hwaccel_device", "va")
+	}
 	cpuFilter := vaapiCPUToneFilter(st.feat, key.tenBit)
 	if key.input != key.output {
 		scale := fmt.Sprintf("scale=%d:%d", w, h)
@@ -478,7 +483,7 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		}
 	}
 	cpuChain := cpuFilter + ",format=" + pixel + ",hwupload"
-	swDecode := false
+	swDecode := guardedDecode
 	var alternateCPU []string
 	cpuDownload := ""
 	if st.hw.Name == AccelQSV {
@@ -510,7 +515,7 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	if liveCalibration {
 		gpu, gpuErr = measureGPU()
 	}
-	if st.hw.Name == AccelVAAPI && key.input > key.output && !st.hw.NoGPUScale &&
+	if st.hw.Name == AccelVAAPI && !guardedDecode && key.input > key.output && !st.hw.NoGPUScale &&
 		!key.tenBit && st.feat.hasFilter("tonemapx") && st.feat.hasFilter("scale_vaapi") {
 		input := append(cpuInput, "-hwaccel_output_format", "vaapi")
 		filter := strings.Join(vaapiToneScaleDownload(w, h), ",") + "," + vaapiCPUToneFilter(st.feat, false) + ",format=nv12,hwupload"
@@ -544,6 +549,10 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 }
 
 func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU int) VAAPIToneDecision {
+	return r.chooseRoute(output, hostBusy, activeCPU, activeGPU, false)
+}
+
+func (r vaapiSpeedResult) chooseRoute(output int, hostBusy bool, activeCPU, activeGPU int, preferGPU bool) VAAPIToneDecision {
 	cpuBusy := hostBusy || activeCPU >= vaapiCPUStreams
 	d := VAAPIToneDecision{Route: "cpu", Output: output, CPU: r.cpu, GPU: r.gpu, softwareDecode: r.softwareDecode, cpuScale: r.cpuScale}
 	// The finite frame-copy and memory bandwidth is shared by both
@@ -561,7 +570,7 @@ func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU
 	fasterGPU := (r.liveSDR || r.gpu >= r.cpu || cpu < minimum) && gpu > cpu && gpu >= minimum
 	offload := !r.liveSDR && cpuBusy && gpu >= 1
 	switch {
-	case fasterGPU || offload:
+	case fasterGPU || offload || preferGPU && r.method != "" && gpu >= minimum:
 		d.Route, d.method = "gpu", r.method
 	case !r.incomplete && cpu < minimum && (r.cpu > 0 || r.gpu > 0):
 		d.Route = "unavailable"
@@ -774,7 +783,7 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 			}
 		}
 	}
-	choice := result.choose(key.output, hostBusy, cpu, gpu)
+	choice := result.chooseRoute(key.output, hostBusy, cpu, gpu, s.Decision.VAAPISDRFallback)
 	admission.Unlock()
 	if choice.Route != "unavailable" {
 		return nil
@@ -872,6 +881,10 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 	}
 	vulkanOff := st.feat.vaapiVulkan.unavailable()
 	result, _ := st.vaapiSpeed.demand(key)
+	var qualifiedMethod vaapiToneMethod
+	if s.Decision.VAAPISDRFallback && s.Accel.Name == AccelVAAPI && result.cpu == 0 && result.gpu == 0 {
+		qualifiedMethod = s.vaapiToneMethod(s.Info.Video(), planPicture(*s, s.Info.Video(), s.Decision.VideoCodec))
+	}
 	if lowerRes, lowerUnavailable := st.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff); lowerUnavailable && !result.realTime(vulkanOff) {
 		choice := VAAPIToneDecision{Route: "unavailable", Output: key.output, CPU: lowerRes.cpu, GPU: lowerRes.gpu, key: key}
 		s.vaapiToneDecision = &choice
@@ -885,7 +898,12 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
 	admission.Lock()
-	choice := result.choose(key.output, hostBusy, admission.cpu, admission.gpu[device])
+	choice := result.chooseRoute(key.output, hostBusy, admission.cpu, admission.gpu[device], s.Decision.VAAPISDRFallback)
+	if qualifiedMethod != "" && admission.gpu[device] == 0 {
+		// Before speed calibration finishes, allow one stream on the
+		// validated conversion and let hardware encode admission cap load.
+		choice.Route, choice.method = "gpu", qualifiedMethod
+	}
 	choice.key = key
 	s.vaapiToneDecision = &choice
 	switch choice.Route {

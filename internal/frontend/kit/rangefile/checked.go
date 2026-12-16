@@ -1,6 +1,7 @@
 package rangefile
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
@@ -45,8 +46,7 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 				if r.Method == http.MethodHead || length == 0 {
 					return nil
 				}
-				_, err := io.Copy(out, io.NewSectionReader(reader, start, length))
-				return err
+				return copyBody(out, io.NewSectionReader(reader, start, length))
 			},
 		})
 	} else {
@@ -74,6 +74,27 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 	}
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+// bodyBufferSize is the most one source read asks for. io.Copy's 32 KiB would
+// turn each read into its own upstream request on a source whose ReadAt costs a
+// round trip (a ranged HTTPS plugin source), capping a download near 100 KiB/s.
+const bodyBufferSize = 1 << 20
+
+var bodyReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, bodyBufferSize) }}
+
+// copyBody copies src to dst in source reads of up to bodyBufferSize. The
+// bufio reader's WriteTo does the copying, so neither io.Copy nor a writer's
+// ReadFrom can bring back smaller reads.
+func copyBody(dst io.Writer, src io.Reader) error {
+	br := bodyReaders.Get().(*bufio.Reader)
+	br.Reset(src)
+	defer func() {
+		br.Reset(nil)
+		bodyReaders.Put(br)
+	}()
+	_, err := br.WriteTo(dst)
+	return err
 }
 
 type checkedFailure struct {

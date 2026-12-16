@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -193,7 +194,14 @@ func TestKeepSeaDexEmptyExpand(t *testing.T) {
 				defer s.Close()
 				s.runSeaDexJob(lane == "Keep", seaDexJob{alID: 1})
 				var raw string
-				if err := db.QueryRowContext(t.Context(), "SELECT payload FROM resolver_seadex WHERE anilist_id=1").Scan(&raw); err != nil || raw != "{}" || s.seaDexMem[1] == nil {
+				err := db.QueryRowContext(t.Context(), "SELECT payload FROM resolver_seadex WHERE anilist_id=1").Scan(&raw)
+				if lane == "Keep" && name != "empty list" {
+					if !errors.Is(err, sql.ErrNoRows) || s.seaDexMem[1] != nil {
+						t.Fatal("published incomplete ranking", raw, err)
+					}
+					return
+				}
+				if err != nil || raw != "{}" || s.seaDexMem[1] == nil {
 					t.Fatal(raw, err)
 				}
 			})

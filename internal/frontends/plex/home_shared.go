@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/homefilter"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 )
 
 // homeSharedEntry carries only shared discovery candidate hubs across a
@@ -124,6 +125,12 @@ type hubCandidateKey struct {
 	section, count                               int
 }
 
+type hubCandidateSnapshot struct {
+	hubs  []hubSpec
+	until time.Time
+	bytes int64
+}
+
 func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, count int, kind string, load func(context.Context) ([]hubSpec, error)) ([]hubSpec, error) {
 	if pr.User == nil {
 		return load(ctx)
@@ -137,7 +144,38 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 		scope: s.shelfScopeHash(pr, rev), viewerRevision: rev.Viewer, client: pr.ClientID, session: pr.SessionID,
 		hard: hard, soft: soft, section: section, count: count, kind: kind,
 	}
-	return s.hubCandidates.Do(ctx, key, load)
+	return s.hubCandidates.Do(ctx, key, func(ctx context.Context) ([]hubSpec, error) {
+		if pr.ClientID == "" {
+			return load(ctx)
+		}
+
+		s.homeSharedMu.Lock()
+		if s.hubCandidateCache == nil {
+			s.hubCandidateCache = lru.New(lru.Options[hubCandidateKey, hubCandidateSnapshot]{
+				MaxEntries: 16, MaxCost: 8 << 20,
+				Cost: func(_ hubCandidateKey, v hubCandidateSnapshot) int64 { return v.bytes },
+			})
+		}
+		entry, hit := s.hubCandidateCache.Get(key)
+		s.homeSharedMu.Unlock()
+		if hit && time.Now().Before(entry.until) {
+			return entry.hubs, nil
+		}
+
+		hubs, err := load(ctx)
+		if err == nil && ctx.Err() == nil && len(hubs) > 0 {
+			// The viewer limit can make a fan-out arrive in waves. Keep
+			// just enough of the completed candidate set for the next wave.
+			if wire, encodeErr := json.Marshal(hubs); encodeErr == nil && len(wire) <= 1<<20 {
+				s.homeSharedMu.Lock()
+				s.hubCandidateCache.Add(key, hubCandidateSnapshot{
+					hubs: hubs, until: time.Now().Add(2 * time.Second), bytes: int64(len(wire)),
+				})
+				s.homeSharedMu.Unlock()
+			}
+		}
+		return hubs, err
+	})
 }
 
 func (s *Server) sharedRecommendationCandidates(ctx context.Context, pr *Request, sec Section, count int, scoped bool) ([]hubSpec, error) {

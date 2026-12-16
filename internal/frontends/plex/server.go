@@ -23,6 +23,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
@@ -154,27 +155,28 @@ type Server struct {
 	historyMu         sync.Mutex
 	historyBoundaries map[historyBoundaryKey]historyBoundary
 
-	shelfMu          sync.Mutex
-	shelfCuts        map[string]shelfCut
-	shelfGenerations map[string]shelfGeneration
-	shelfBytes       int
-	shelfSerial      uint64
-	shelfWriter      *shelfPersistence
-	plexEncoderMu    sync.RWMutex
-	plexEncoder      SegmentedEncoder
-	homeSharedMu     sync.Mutex
-	homeShared       map[string]*homeSharedEntry
-	shelfRefMu       sync.Mutex
-	shelfRefs        map[string]shelfRef
-	shelfRefRebuilt  time.Time
-	shelfRebuild     chan struct{}
-	guidResolveMu    sync.Mutex
-	liveLogoKeyOnce  sync.Once
-	liveLogoKey      []byte
-	publishedLogos   publishedLiveLogoIndex
-	liveGUIDHints    liveGUIDHintCache
-	guidResolving    map[string]*guidResolution
-	home             *homeCache
+	shelfMu           sync.Mutex
+	shelfCuts         map[string]shelfCut
+	shelfGenerations  map[string]shelfGeneration
+	shelfBytes        int
+	shelfSerial       uint64
+	shelfWriter       *shelfPersistence
+	plexEncoderMu     sync.RWMutex
+	plexEncoder       SegmentedEncoder
+	homeSharedMu      sync.Mutex
+	homeShared        map[string]*homeSharedEntry
+	hubCandidateCache *lru.Cache[hubCandidateKey, hubCandidateSnapshot]
+	shelfRefMu        sync.Mutex
+	shelfRefs         map[string]shelfRef
+	shelfRefRebuilt   time.Time
+	shelfRebuild      chan struct{}
+	guidResolveMu     sync.Mutex
+	liveLogoKeyOnce   sync.Once
+	liveLogoKey       []byte
+	publishedLogos    publishedLiveLogoIndex
+	liveGUIDHints     liveGUIDHintCache
+	guidResolving     map[string]*guidResolution
+	home              *homeCache
 
 	d              Deps
 	host           frontend.Host

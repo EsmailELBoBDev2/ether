@@ -31,6 +31,7 @@ type CatalogueReadGate struct {
 	bulkInUse          int
 	bulkShare          int
 	interactiveReserve int
+	singleConnection   bool
 	interactive        list.List
 	finishing          list.List
 	bulk               list.List
@@ -44,6 +45,7 @@ func NewCatalogueReadGate(primary, db *sql.DB) *CatalogueReadGate {
 		free:               capacity,
 		bulkShare:          max(1, capacity/4),
 		interactiveReserve: capacity / 4,
+		singleConnection:   capacity == 1,
 	}
 }
 
@@ -138,6 +140,15 @@ func (g *CatalogueReadGate) releaseLocked(bulk bool) {
 		queue = &g.interactive
 	}
 	serveBulk := g.bulk.Len() > 0 && g.canAdmitBulkLocked()
+	if queue.Len() != 0 {
+		if g.singleConnection {
+			// A one-connection host cannot keep a reserve. Alternate when
+			// both classes are waiting so neither can monopolize it.
+			serveBulk = serveBulk && !bulk
+		} else {
+			serveBulk = serveBulk && g.bulkInUse < g.bulkShare
+		}
+	}
 	if serveBulk {
 		queue = &g.bulk
 	}

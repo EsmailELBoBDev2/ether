@@ -70,6 +70,46 @@ func TestKeepInventoryStates(t *testing.T) {
 					t.Errorf("%s: items %v, err %v", state.name, inv.Items, err)
 				}
 			}
+			// A ready row can change while Keep is choosing which details to read.
+			states := []string{tc.pending, tc.failed, tc.unknown}
+			if tc.name == "TorBox" {
+				states = append(states, `"completed","download_finished":true,"download_present":false`)
+			}
+			for _, state := range append(states, tc.held) {
+				row := fmt.Sprintf(tc.row, 1, testHash, state)
+				detail := tc.provider(keepReadOptions(func(r *http.Request) (int, string) {
+					switch r.URL.Path {
+					case "/torrents/info/1":
+						return 200, strings.TrimSuffix(row, "}") + `,"files":[{"id":1,"path":"movie.mkv","bytes":9,"selected":1}],"links":["link"]}`
+					case "/v4.1/magnet/status":
+						return 200, fmt.Sprintf(tc.list, row)
+					case "/v4/magnet/files":
+						return 200, `{"status":"success","data":{"magnets":[{"id":1,"files":[{"n":"movie.mkv","s":9,"l":"link"}]}]}}`
+					case "/torrents/mylist":
+						return 200, `{"success":true,"data":` + strings.TrimSuffix(row, "}") + `,"files":[{"name":"movie.mkv","size":9}]}}`
+					case "/seedbox/list":
+						return 200, fmt.Sprintf(tc.list, strings.TrimSuffix(row, "}")+`,"files":[{"name":"movie.mkv","size":9}]}`)
+					case "/cloud/status":
+						return 200, row
+					case "/cloud/explore/1":
+						return 200, `[{"path":"movie.mkv","size":9,"url":"link"}]`
+					case "/api/jobs/1":
+						return 200, strings.TrimSuffix(row, "}") + `,"stream_urls":[{"file_name":"movie.mkv","size":9}]}`
+					default:
+						t.Fatal(r.URL.Path)
+						return 500, ""
+					}
+				}))
+				files, err := keepFiles(ctx, detail, testHash, "1")
+				if state == tc.held {
+					if err != nil || len(files) != 1 || files[0] != (KeepFile{"movie.mkv", 9, true}) {
+						t.Errorf("held: %v, %v", files, err)
+					}
+				} else if err == nil || len(files) > 0 {
+					t.Errorf("accepted %s detail %v", state, files)
+				}
+			}
+
 		})
 	}
 }

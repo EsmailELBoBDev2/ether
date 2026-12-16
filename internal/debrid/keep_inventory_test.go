@@ -98,6 +98,8 @@ func TestKeepAdapters(t *testing.T) {
 			body = `{"success":true,"value":[{"id":"7","hashString":"HASH","downloadPercent":100,"files":[{"name":"Movie.mkv","size":99}]}]}`
 		case "GET /cloud/history":
 			body = `[{"requestId":"7","originalLink":"magnet:?xt=urn:btih:HASH","status":"downloaded"}]`
+		case "POST /cloud/status":
+			body = `{"status":"downloaded"}`
 		case "GET /cloud/explore/7":
 			body = `[{"path":"Movie.mkv","size":99,"url":"redact"}]`
 		case "GET /api/jobs":

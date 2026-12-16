@@ -101,6 +101,69 @@ const (
 	keepFailed
 )
 
+type keepCloudRow struct{ RequestID, Status, OriginalLink string }
+
+// A detail read must still be held by the same rule as the listing.
+// Only known activity can keep a match pending.
+func classifyKeepRow(row any) keepState {
+	switch r := row.(type) {
+	case rdListItem:
+		switch r.Status {
+		case "downloaded":
+			return keepHeld
+		case "magnet_conversion", "waiting_files_selection", "queued", "downloading", "compressing", "uploading":
+			return keepPending
+		case "error", "magnet_error", "virus", "dead":
+			return keepFailed
+		}
+	case adListed:
+		if r.StatusCode == nil || *r.StatusCode < 0 {
+			return keepUnknown
+		}
+		if *r.StatusCode == adStatusReady {
+			return keepHeld
+		}
+		if *r.StatusCode < adStatusReady {
+			return keepPending
+		}
+		return keepFailed
+	case tbTorrent:
+		return keepTorBoxState(r)
+	case tbQueued:
+		return keepPending
+	case dlTorrent:
+		if r.SrvMaint || r.Status < 0 {
+			return keepUnknown
+		}
+		if dlComplete(&r) {
+			return keepHeld
+		}
+		if r.DownloadPercent > 0 {
+			return keepPending
+		}
+	case keepCloudRow:
+		switch strings.ToLower(r.Status) {
+		case "downloaded":
+			return keepHeld
+		case "created", "queued", "downloading":
+			return keepPending
+		case "error", "failed", "canceled", "cancelled", "stalled":
+			return keepFailed
+		}
+	case torrinJob:
+		if r.ready() {
+			return keepHeld
+		}
+		switch r.Status {
+		case "pending", "queued", "downloading", "processing", "publishing":
+			return keepPending
+		case "failed", "evicted":
+			return keepFailed
+		}
+	}
+	return keepUnknown
+}
+
 func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 	seen := map[string]bool{}
 	var partial error
@@ -130,15 +193,7 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 	case *realDebrid:
 		rows, _, err := p.listPages(ctx, true)
 		for _, r := range rows {
-			switch r.Status {
-			case "downloaded":
-				add(r.Hash, r.ID, keepHeld)
-			case "magnet_conversion", "waiting_files_selection", "queued", "downloading", "compressing", "uploading":
-				add(r.Hash, r.ID, keepPending)
-			case "error", "magnet_error", "virus", "dead":
-			default:
-				partial = ErrListIncomplete
-			}
+			add(r.Hash, r.ID, classifyKeepRow(r))
 		}
 		if err != nil {
 			return err
@@ -154,21 +209,12 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			return err
 		}
 		for _, r := range rows {
-			if r.StatusCode == nil || *r.StatusCode < 0 {
-				partial = ErrListIncomplete
-				continue
-			}
-			switch {
-			case *r.StatusCode == adStatusReady:
-				add(r.Hash, r.ID.String(), keepHeld)
-			case *r.StatusCode < adStatusReady:
-				add(r.Hash, r.ID.String(), keepPending)
-			}
+			add(r.Hash, r.ID.String(), classifyKeepRow(r))
 		}
 	case *torBox:
 		rows, err := p.keepTorrents(ctx)
 		for _, r := range rows {
-			add(r.Hash, tbID(r.ID), keepTorBoxState(r))
+			add(r.Hash, tbID(r.ID), classifyKeepRow(r))
 		}
 		if err != nil {
 			partial = err
@@ -193,7 +239,7 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			if id != "" {
 				id = "queued:" + id
 			}
-			add(q.Hash, id, keepPending)
+			add(q.Hash, id, classifyKeepRow(q))
 		}
 	case *debridLink:
 		get.path = "/seedbox/list"
@@ -207,15 +253,7 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			return ErrListIncomplete
 		}
 		for _, r := range rows {
-			state := keepUnknown
-			switch {
-			case r.SrvMaint || r.Status < 0:
-			case dlComplete(&r):
-				state = keepHeld
-			case r.DownloadPercent > 0:
-				state = keepPending
-			}
-			add(r.HashString, r.ID, state)
+			add(r.HashString, r.ID, classifyKeepRow(r))
 		}
 		if len(rows) >= 100 {
 			return ErrListIncomplete
@@ -226,20 +264,11 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 		if err != nil {
 			return err
 		}
-		var rows []struct{ RequestID, Status, OriginalLink string }
+		var rows []keepCloudRow
 		if json.Unmarshal(data, &rows) != nil || rows == nil {
 			return ErrListIncomplete
 		}
 		for _, r := range rows {
-			state := keepUnknown
-			switch strings.ToLower(r.Status) {
-			case "downloaded":
-				state = keepHeld
-			case "created", "queued", "downloading":
-				state = keepPending
-			case "error", "failed", "canceled", "cancelled", "stalled":
-				state = keepFailed
-			}
 			u, err := url.Parse(r.OriginalLink)
 			if err != nil {
 				partial = ErrListIncomplete
@@ -259,7 +288,7 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 					hash = strings.TrimPrefix(xt, "urn:btmh:1220")
 				}
 			}
-			add(hash, r.RequestID, state)
+			add(hash, r.RequestID, classifyKeepRow(r))
 		}
 	case *torrin:
 		get.path = torrinJobsPath
@@ -270,16 +299,7 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 				return err
 			}
 			for _, r := range rows {
-				state := keepUnknown
-				switch r.Status {
-				case "complete", "seeding":
-					state = keepHeld
-				case "pending", "queued", "downloading", "processing", "publishing":
-					state = keepPending
-				case "failed", "evicted":
-					state = keepFailed
-				}
-				add(r.InfoHash, r.ID, state)
+				add(r.InfoHash, r.ID, classifyKeepRow(r))
 			}
 			if len(rows) < 50 {
 				return partial
@@ -308,7 +328,7 @@ func keepFiles(ctx context.Context, p Provider, hash, id string) ([]KeepFile, er
 		if err != nil {
 			return nil, err
 		}
-		if r.ID != id || !strings.EqualFold(r.Hash, hash) || r.Status != "downloaded" {
+		if r.ID != id || !strings.EqualFold(r.Hash, hash) || classifyKeepRow(rdListItem{Status: r.Status}) != keepHeld {
 			return nil, ErrListIncomplete
 		}
 		files, selected = rdFiles(r), true
@@ -317,18 +337,25 @@ func keepFiles(ctx context.Context, p Provider, hash, id string) ([]KeepFile, er
 		if statusErr != nil {
 			return nil, statusErr
 		}
-		if r.ID.String() != id || !strings.EqualFold(r.Hash, hash) || r.StatusCode != adStatusReady {
+		if r.ID.String() != id || !strings.EqualFold(r.Hash, hash) || classifyKeepRow(adListed{StatusCode: &r.StatusCode}) != keepHeld {
 			return nil, ErrListIncomplete
 		}
 		files, err = p.magnetFiles(ctx, id, hash)
 	case *offcloud:
+		status, statusErr := p.status(ctx, id)
+		if statusErr != nil {
+			return nil, statusErr
+		}
+		if classifyKeepRow(keepCloudRow{Status: status}) != keepHeld {
+			return nil, ErrListIncomplete
+		}
 		files, err = p.files(ctx, id)
 	case *torBox:
 		r, err := p.torrent(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if tbID(r.ID) != id || !strings.EqualFold(r.Hash, hash) || (!r.DownloadPresent && !r.DownloadFinished) {
+		if tbID(r.ID) != id || !strings.EqualFold(r.Hash, hash) || classifyKeepRow(*r) != keepHeld {
 			return nil, ErrListIncomplete
 		}
 		for _, f := range r.Files {
@@ -342,7 +369,7 @@ func keepFiles(ctx context.Context, p Provider, hash, id string) ([]KeepFile, er
 		if err != nil {
 			return nil, err
 		}
-		if !strings.EqualFold(r.HashString, hash) || r.IsZip || r.SrvMaint || !dlComplete(r) {
+		if !strings.EqualFold(r.HashString, hash) || r.IsZip || classifyKeepRow(*r) != keepHeld {
 			return nil, ErrListIncomplete
 		}
 		files = dlFiles(r)
@@ -351,7 +378,7 @@ func keepFiles(ctx context.Context, p Provider, hash, id string) ([]KeepFile, er
 		if err != nil {
 			return nil, err
 		}
-		if r.ID != id || !strings.EqualFold(r.InfoHash, hash) || !r.ready() {
+		if r.ID != id || !strings.EqualFold(r.InfoHash, hash) || classifyKeepRow(r) != keepHeld {
 			return nil, ErrListIncomplete
 		}
 		for _, f := range r.Streams {

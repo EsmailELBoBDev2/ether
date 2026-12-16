@@ -155,7 +155,7 @@ func (m *Manager) ObserveHLSCopyDelivery(id string, event core.HLSCopyDelivery) 
 		return
 	}
 	m.recordTimeline(s, TimelineEvent{
-		Kind: "hls_copy_step_down", Level: "info", Message: "Playback switched to a lower bitrate",
+		Kind: "hls_copy_step_down", Level: "info", Message: "Playback switched to a lower video quality",
 		Detail: fmt.Sprintf("%d|%d|%d|%d", event.Segment, event.GoodputKbps, event.PullKbps, event.MediaKbps),
 	})
 }

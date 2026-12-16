@@ -153,7 +153,7 @@ function timelineMessage(entry: TimelineEntry) {
     }
   }
   if (entry.kind === "hls_copy_step_down") {
-    return t("Playback switched to a lower bitrate");
+    return t("Playback switched to a lower video quality");
   }
   if (entry.kind === "media_request") {
     return t("Media request");

@@ -396,6 +396,15 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 
 	dec := s.decision
+	if req.CopyRecovery != nil {
+		// Recovery applies to the effective HLS output, which can use a
+		// different mux and track mapping from the admitted playback plan.
+		entry, bound := b.bindings.Get(id)
+		if !bound || !entry.Decision.VideoCopy {
+			return "", core.ErrNotAvailable
+		}
+		dec = entry.Decision
+	}
 	if ps.ReplacementRestartHeight > 0 || tracksChanged || reencode || explicitAdaptiveCap || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
 		options := s.opts
 		if sizeChanged {

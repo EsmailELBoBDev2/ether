@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -405,6 +406,10 @@ func (s *Service) allowedProgrammeWithLookup(ctx context.Context, u *core.User, 
 // SearchLiveTV searches identities once, regardless of group overlap. Only a
 // bounded candidate window is decoded and checked by the normal viewer policy.
 func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query string, limit int) (frontend.LiveSearchResults, error) {
+	return h.searchLiveTV(ctx, viewer, query, limit, false)
+}
+
+func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query string, limit int, groupAirings bool) (frontend.LiveSearchResults, error) {
 	out := frontend.LiveSearchResults{Channels: []frontend.LiveTVChannel{}, Programmes: []frontend.LiveTVProgramme{}}
 	plainWords := searchWords(query)
 	if len(plainWords) == 0 || len(query) > 1024 {
@@ -631,6 +636,8 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	})
 	channelIDs := map[string]bool{}
 	seen := map[string]bool{}
+	seenSlots := map[string]bool{}
+	seenProgrammes := map[string]bool{}
 	for i := 0; i < len(ps) && len(out.Programmes) < limit; {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -641,10 +648,12 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		for i < len(ps) && len(batch) < batchSize {
 			p := ps[i]
 			i++
-			if _, ok := allowed[p.ChannelID]; !ok || seen[p.ID] {
+			if _, ok := allowed[p.ChannelID]; !ok || (!groupAirings && seen[p.ID]) {
 				continue
 			}
-			seen[p.ID] = true
+			if !groupAirings {
+				seen[p.ID] = true
+			}
 			batch = append(batch, p)
 			if p.policyTag == nil && p.Item.Key != 0 {
 				preloadKeys = append(preloadKeys, p.Item.Key)
@@ -665,6 +674,16 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 			p := batch[j]
 			c := allowed[p.ChannelID]
 			if h.s.allowedProgrammeWithLookup(ctx, viewer, c, &p, policyCache.lookup(c)) {
+				if groupAirings {
+					programme := dvrProgramme(p, c.Name)
+					slot := dvr.AiringKey(programme)
+					identity := consoleProgrammeIdentity(p, programme, slot)
+					if seenSlots[slot] || seenProgrammes[identity] {
+						continue
+					}
+					seenSlots[slot] = true
+					seenProgrammes[identity] = true
+				}
 				out.Programmes = append(out.Programmes, toFrontendProgramme(p))
 				if !channelIDs[c.ID] {
 					channelIDs[c.ID] = true
@@ -674,6 +693,21 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		}
 	}
 	return out, nil
+}
+
+func consoleProgrammeIdentity(p Programme, programme dvr.Programme, slot string) string {
+	if p.Item.Key != 0 {
+		return "item:" + p.Item.Key.String()
+	}
+	if identity := dvr.EpisodeKey(programme); identity != slot {
+		return identity
+	}
+	// Some guides publish only a title and a description for a repeat.
+	// Keep separate slots when there is no description to identify it by.
+	if summary := dvr.NormTitle(p.Item.Summary); summary != "" && !p.Item.Live {
+		return "description:" + dvr.NormTitle(p.Item.Title) + ":" + summary
+	}
+	return slot
 }
 
 // First use asks for preparation and returns immediately; never walk a large
@@ -896,7 +930,7 @@ func (s *Service) buildSearchIndex(ctx context.Context, backfill bool) error {
 }
 
 func (s *Service) ownerSearchRoute(w http.ResponseWriter, r *http.Request) {
-	result, err := (liveTVHost{s: s}).SearchLiveTV(r.Context(), &core.User{IsOwner: true}, r.URL.Query().Get("q"), 8)
+	result, err := (liveTVHost{s: s}).searchLiveTV(r.Context(), &core.User{IsOwner: true}, r.URL.Query().Get("q"), 8, true)
 	channels := []map[string]any{}
 	programmes := []map[string]any{}
 	for _, c := range result.Channels {

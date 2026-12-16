@@ -463,6 +463,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		catalog.RankTitleNames(q.Get("q"), items)
 	}
 	if commandSearch {
+		items = distinctCommandTitles(items)
 		items = diversifyCommandTitles(q.Get("q"), items, limit)
 	} else {
 		items = items[:min(limit, len(items))]

@@ -21,6 +21,7 @@ import {
   useChangedSettings,
 } from "../lib/changed-settings";
 import { explainEntry, explainId } from "../lib/explain";
+import { formatDateTime } from "../lib/format";
 import { Artwork } from "./Artwork";
 import { settingHref } from "./SettingFocus";
 import { loadViewers, viewerName } from "./pickers";
@@ -574,7 +575,12 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
         q.trim()
           ? apiFetch<{
               channels: { id: string; name: string; number: string }[];
-              programmes: { id: string; channelId: string; title: string; episodeTitle?: string }[];
+              programmes: {
+                channelId: string;
+                title: string;
+                episodeTitle?: string;
+                start: string;
+              }[];
             }>(`/livetv/search?q=${encodeURIComponent(q)}`, { signal }).catch(() => null)
           : null,
         q.trim().length >= 3
@@ -644,10 +650,10 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
           id: "live-programmes",
           label: t("Guide"),
           hits: liveTV.programmes.map((p) => ({
-            id: `live-programme:${p.id}`,
+            id: `live-programme:${p.channelId}:${p.start}`,
             type: "programme",
             title: p.title,
-            subtitle: p.episodeTitle,
+            subtitle: [p.episodeTitle, formatDateTime(p.start)].filter(Boolean).join(" · "),
             href: `/livetv?channel=${encodeURIComponent(p.channelId)}`,
           })),
         });

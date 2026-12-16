@@ -289,7 +289,7 @@ func operatorCandidateCovered(man Manifest, g Grants, cand string) bool {
 
 // PendingOperatorHosts returns distinct unapproved host or host:port entries
 // referenced by a plugin's non-secret settings or recently blocked at runtime
-// for a plugin declaring "operator" in permissions.network.
+// for a plugin requesting owner-entered network addresses.
 func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schema json.RawMessage, blocked []string, excludeLoopback bool) []string {
 	if !needsOperatorAddresses(man) {
 		return nil

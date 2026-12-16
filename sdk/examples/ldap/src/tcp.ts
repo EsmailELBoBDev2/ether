@@ -14,13 +14,14 @@ const alphabet =
 export function encodeTCPBytes(bytes: Uint8Array): string {
   let encoded = "";
   for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i];
+    const a = bytes[i]!;
     const b = bytes[i + 1] ?? 0;
     const c = bytes[i + 2] ?? 0;
-    encoded += alphabet[a >> 2] + alphabet[((a & 3) << 4) | (b >> 4)];
     encoded +=
-      i + 1 < bytes.length ? alphabet[((b & 15) << 2) | (c >> 6)] : "=";
-    encoded += i + 2 < bytes.length ? alphabet[c & 63] : "=";
+      alphabet.charAt(a >> 2) + alphabet.charAt(((a & 3) << 4) | (b >> 4));
+    encoded +=
+      i + 1 < bytes.length ? alphabet.charAt(((b & 15) << 2) | (c >> 6)) : "=";
+    encoded += i + 2 < bytes.length ? alphabet.charAt(c & 63) : "=";
   }
   return encoded;
 }
@@ -31,10 +32,10 @@ export function decodeTCPBytes(encoded: string): Uint8Array {
     (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
   const bytes = new Uint8Array(size);
   for (let i = 0, j = 0; i < encoded.length; i += 4) {
-    const a = alphabet.indexOf(encoded[i]);
-    const b = alphabet.indexOf(encoded[i + 1]);
-    const c = alphabet.indexOf(encoded[i + 2]);
-    const d = alphabet.indexOf(encoded[i + 3]);
+    const a = alphabet.indexOf(encoded.charAt(i));
+    const b = alphabet.indexOf(encoded.charAt(i + 1));
+    const c = alphabet.indexOf(encoded.charAt(i + 2));
+    const d = alphabet.indexOf(encoded.charAt(i + 3));
     bytes[j++] = (a << 2) | (b >> 4);
     if (c >= 0) bytes[j++] = (b << 4) | (c >> 2);
     if (d >= 0) bytes[j++] = (c << 6) | d;

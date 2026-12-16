@@ -496,7 +496,10 @@ export function PermissionSheet({
 
       {needsOperatorHosts && onChangeOperatorHosts ? (
         <OperatorHostGrantsPicker
-          exact={permissions.includes(TCP_OWNER_PERMISSION)}
+          exact={
+            permissions.includes(TCP_OWNER_PERMISSION) &&
+            !permissions.includes("Connects to addresses you approve")
+          }
           value={operatorHosts ?? []}
           pending={pendingOperatorHosts}
           onChange={onChangeOperatorHosts}

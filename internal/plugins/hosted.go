@@ -136,7 +136,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 			if err != nil {
 				return nil, err
 			}
-			return newHostedRuntime(p), nil
+			return newHostedRuntime(p, inst.Manifest.Ether.Permissions.TCP != nil), nil
 		case decl.Entry != "":
 			src, ok := inst.Files(decl.Entry)
 			if !ok {
@@ -154,7 +154,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 			if err != nil {
 				return nil, err
 			}
-			return newHostedRuntime(p), nil
+			return newHostedRuntime(p, inst.Manifest.Ether.Permissions.TCP != nil), nil
 		default:
 			return nil, fmt.Errorf("plugin %s: hosted runtime needs an entry or a module", inst.ID)
 		}
@@ -180,9 +180,12 @@ type hostedRuntime struct {
 	stop     context.CancelFunc
 }
 
-func newHostedRuntime(p *wasm.Plugin) *hostedRuntime {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &hostedRuntime{p: p, lifetime: ctx, stop: cancel}
+func newHostedRuntime(p *wasm.Plugin, tcp bool) *hostedRuntime {
+	r := &hostedRuntime{p: p}
+	if tcp {
+		r.lifetime, r.stop = context.WithCancel(context.Background())
+	}
+	return r
 }
 
 // EffectiveBudgets mirrors the engine's clamping: the budgets a manifest
@@ -207,13 +210,16 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 }
 
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	if r.lifetime != nil {
+		if r.lifetime.Err() != nil {
+			return Response{}, ErrDisabled
+		}
+		callCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		stop := context.AfterFunc(r.lifetime, cancel)
 		defer stop()
+		ctx = context.WithValue(callCtx, tcpScopeKey{}, &tcpScope{ctx: callCtx, sockets: make(map[int]*tcpSocket)})
 	}
-	ctx = context.WithValue(ctx, tcpScopeKey{}, &tcpScope{ctx: ctx, sockets: make(map[int]*tcpSocket)})
 	q := make(map[string][]string, len(req.Query))
 	for k, v := range req.Query {
 		q[k] = []string{v}

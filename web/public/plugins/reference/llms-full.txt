@@ -479,6 +479,10 @@ const ok = batch.filter((item) => !item.error && item.status === 200);
 
 The declarations and implementations below specify arguments, return types, defaults, permission checks, limits, and errors. SDK adapters translate raw hosted calls to portable clients. See [SDKs](/plugins/reference/sdk-typescript) and [Errors](/plugins/reference/troubleshooting).
 
+## Open a TCP connection
+
+Declare `ether.permissions.tcp: {destinations: ["operator"]}` and ask the owner to enter an exact host and port. Call `dialTCP(address, implicitTLS)` from the TypeScript SDK, or use `ether.tcp.dial(address, implicitTLS)` and the handle-based `startTLS`, `read`, `write`, `deadlines`, and `close` methods. Raw WASM uses the same `tcp.*` calls with JSON arguments. Use implicit TLS for protocols that start encrypted, or negotiate the upgrade before calling `startTLS`. The host checks DNS results, dials a pinned IP through the applicable egress route, and closes sockets when the request or runtime ends. The generated TCP contract describes owner settings, deadlines and byte limits.
+
 ## Catalogue lookup
 
 Requires catalog: read. Hosted search clamps invalid limits to 100; get accepts one title ID. SDK and raw global argument shapes differ: use the exact declarations below. Do not scan all titles to answer a single request.
@@ -3534,10 +3538,82 @@ of this plugin's kind) in place of `category` to apply the kind defaults
 and the owner's per-indexer override. These controls do not invoke providers
 or change the behaviour of movie and TV categories.
 
+### Hosted TCP connections
+
+Declare `ether.permissions.tcp`, for example:
+
+```json
+{
+  "destinations": ["operator", "public.example.com:9000"],
+  "caSetting": "certificateAuthority",
+  "insecureSetting": "skipCertificateChecks"
+}
+```
+
+List up to 32 exact `host:port` addresses. Use `operator` to let the owner
+enter more addresses under **Approved addresses**. The owner reviews the
+permission at installation and again when an update expands it. A network
+or TCP permission revocation stops further socket operations. Wildcards,
+port ranges, URLs and CIDRs are invalid. Bracket IPv6 addresses before adding
+the port.
+
+```ts
+import { dialTCP } from "@ether/plugin-sdk";
+
+const conn = dialTCP("public.example.com:9000", true);
+try {
+  conn.deadlines(2000, 2000);
+  conn.write(new TextEncoder().encode("ping\n"));
+  const reply = conn.read(4096);
+} finally {
+  conn.close();
+}
+```
+
+In QuickJS the corresponding global is `ether.tcp`. Raw WASM uses the same
+operation names with the ordinary JSON argument-array ABI:
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `tcp.dial` | `[address, implicitTLS]` | Integer connection handle |
+| `tcp.startTLS` | `[handle]` | Upgrades the existing stream and verifies the peer |
+| `tcp.read` | `[handle, maxBytes]` | Standard base64, empty string at EOF |
+| `tcp.write` | `[handle, base64]` | Number of bytes written |
+| `tcp.deadlines` | `[handle, readMs, writeMs]` | Sets the limits for subsequent operations, 1–5000 ms |
+| `tcp.close` | `[handle]` | Closes the connection |
+
+For a protocol with StartTLS, dial with `implicitTLS: false`, complete its
+upgrade negotiation, then call `startTLS()` before sending credentials. TLS
+uses the original hostname, TLS 1.2 or newer, and system roots. The optional
+`caSetting` names an owner-supplied PEM setting. `insecureSetting` names an
+explicit owner-supplied boolean setting. Give it a clear insecure label and
+leave it off by default. Switching it on disables certificate verification.
+
+Ether resolves the name, checks the returned IPs, and dials a checked numeric
+destination. The configured plugin egress proxy receives the same numeric
+destination. A private LAN IP or local DNS name can be approved. For a fully qualified
+name on a private LAN, enter both the name and its private IP with the same port. Loopback,
+link-local and metadata addresses require the owner to type the exact IP and
+port. A DNS name cannot grant access to those addresses. Each opened socket
+is recorded in plugin activity without application data.
+
+Handles belong to one hosted request. Ether closes them when the call finishes,
+the runtime stops or the plugin is disabled. Each plugin can have up to
+8 open sockets. Each socket is capped at 20 seconds and 2 MiB of combined
+application reads and writes. One hosted request can attempt up to 16 dials
+and transfer up to 8 MiB. The limit per read or write is 32 KiB. The request
+deadline still applies. The Go SDK exposes `DialTCP` and
+`RawHostedTCP` for a compatible raw WASM binding. TypeScript is the supported
+source-to-hosted runtime path. Go and Python HTTP sidecars use their own network.
+
 ### Sign-in providers
 
-An integration with a remote runtime can declare `sign_in` in
-`ether.capabilities`. Use a trusted sidecar connection or an HTTPS endpoint.
+An integration can declare `sign_in` in `ether.capabilities` and implement the
+following private POST routes in a hosted or remote runtime. For a remote
+runtime, use a trusted sidecar connection or an HTTPS endpoint. Ether authorizes
+these routes internally and keeps credentials out of the request inspector.
+The [LDAP and Active Directory package](../sdk/examples/ldap/) uses the hosted
+TCP API. Keep credentials out of logs, storage, errors and response bodies.
 
 - `POST /ether/sign-in/verify` takes `{username, password}`. Verify the supplied
   password before returning an active identity. Use HTTP 200 with
@@ -8450,9 +8526,10 @@ func (m Manifest) RuntimeKind() string {
 // RuntimeDecl declares how a plugin runs: hosted (Entry JS or Module WASM)
 // or remote (the manifest URL or a tunnel is the endpoint).
 type RuntimeDecl struct {
-	Kind   string         `json:"kind"` // "hosted" or "remote"
-	Entry  string         `json:"entry,omitempty"`
-	Module string         `json:"module,omitempty"`
+	Kind   string `json:"kind"` // "hosted" or "remote"
+	Entry  string `json:"entry,omitempty"`
+	Module string `json:"module,omitempty"`
+
 	Limits *RuntimeLimits `json:"limits,omitempty"`
 }
 ``````
@@ -8577,10 +8654,33 @@ type ScheduleEntry struct {
 }
 ``````
 
+## Source: internal/plugins/contract.go#TCPPermission.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `destinations` | `[]string` | emitted (validation may require a value) |  |
+| `caSetting` | `string` | may be omitted (see validation for conditions) |  |
+| `insecureSetting` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/contract.go#TCPPermission
+
+``````
+// Permissions is what a plugin asks for; anything not declared is denied
+// (SPEC §5.4). Empty means none.
+// TCPPermission lists exact addresses (or "operator" for owner-entered addresses).
+type TCPPermission struct {
+	Destinations    []string `json:"destinations" yaml:"destinations"`
+	CASetting       string   `json:"caSetting,omitempty" yaml:"caSetting,omitempty"`
+	InsecureSetting string   `json:"insecureSetting,omitempty" yaml:"insecureSetting,omitempty"`
+}
+``````
+
 ## Source: internal/plugins/contract.go#Permissions.fields.md
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `tcp` | `*TCPPermission` | may be omitted (see validation for conditions) |  |
 | `network` | `[]string` | may be omitted (see validation for conditions) |  |
 | `catalog` | `string` | may be omitted (see validation for conditions) | ""\|none\|read |
 | `viewers` | `ViewerPerms` | may be omitted (see validation for conditions) |  |
@@ -8596,14 +8696,13 @@ type ScheduleEntry struct {
 ## Source: internal/plugins/contract.go#Permissions
 
 ``````
-// Permissions is what a plugin asks for; anything not declared is denied
-// (SPEC §5.4). Empty means none.
 type Permissions struct {
-	Network     []string    `json:"network,omitempty" yaml:"network,omitempty"`
-	Catalog     string      `json:"catalog,omitempty" yaml:"catalog,omitempty"` // ""|none|read
-	Viewers     ViewerPerms `json:"viewers,omitempty" yaml:"viewers,omitempty"`
-	Collections string      `json:"collections,omitempty" yaml:"collections,omitempty"` // ""|none|write
-	Folders     string      `json:"folders,omitempty" yaml:"folders,omitempty"`         // ""|none|read
+	TCP         *TCPPermission `json:"tcp,omitempty" yaml:"tcp,omitempty"`
+	Network     []string       `json:"network,omitempty" yaml:"network,omitempty"`
+	Catalog     string         `json:"catalog,omitempty" yaml:"catalog,omitempty"` // ""|none|read
+	Viewers     ViewerPerms    `json:"viewers,omitempty" yaml:"viewers,omitempty"`
+	Collections string         `json:"collections,omitempty" yaml:"collections,omitempty"` // ""|none|write
+	Folders     string         `json:"folders,omitempty" yaml:"folders,omitempty"`         // ""|none|read
 	// Sources lets a kind resolver ask Ether to find bytes through the
 	// owner's indexers and debrid accounts (spec §4.5).
 	Sources string `json:"sources,omitempty" yaml:"sources,omitempty"` // ""|none|search|acquire
@@ -12428,6 +12527,7 @@ func PermissionSheet(man Manifest) (lines []string, needsViewers, needsFolders b
 		lines = append(lines, "Connects to the add-on it was made from")
 	}
 	p := man.Ether.Permissions
+	lines = append(lines, tcpPermissionLines(p.TCP)...)
 	var localHosts []string
 	for _, h := range p.Network {
 		switch {
@@ -12565,6 +12665,9 @@ func (m *Manager) permissionDiff(cur, next Manifest) []string {
 	}
 	a, b := cur.Ether.Permissions, next.Ether.Permissions
 	var added []string
+	if tcpPermissionIncreased(a.TCP, b.TCP) {
+		added = append(added, tcpPermissionLines(b.TCP)...)
+	}
 	have := map[string]bool{}
 	for _, h := range a.Network {
 		have[h] = true
@@ -24402,6 +24505,517 @@ func (h *host) deleteDurableBlob(ctx context.Context, ref string) error {
 }
 ``````
 
+## Source: internal/plugins/host_tcp.go#maxTCPSockets
+
+``````
+const (
+	maxTCPSockets      = 8
+	maxTCPChunk        = 32 << 10
+	maxTCPBytes        = 2 << 20
+	maxTCPLifetime     = 20 * time.Second
+	maxTCPIO           = 5 * time.Second
+	tcpPermissionLabel = "This plugin can connect to servers you list"
+)
+``````
+
+## Source: internal/plugins/host_tcp.go#errTCPArgument
+
+``````
+var (
+	errTCPArgument   = errors.New("invalid TCP arguments")
+	errTCPConnection = errors.New("server connection failed")
+	errTCPLimit      = errors.New("server connection limit reached")
+)
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpScopeKey.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/host_tcp.go#tcpScopeKey
+
+``````
+type tcpScopeKey struct{}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpScope.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/host_tcp.go#tcpScope
+
+``````
+type tcpScope struct {
+	ctx     context.Context
+	mu      sync.Mutex
+	next    int
+	dials   int
+	bytes   int
+	sockets map[int]*tcpSocket
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpSocket.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/host_tcp.go#tcpSocket
+
+``````
+type tcpSocket struct {
+	conn                      net.Conn
+	close                     func()
+	address                   string
+	ip                        netip.Addr
+	tlsConfig                 *tls.Config
+	encrypted                 bool
+	expires                   time.Time
+	readTimeout, writeTimeout time.Duration
+	remaining                 int
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpAddress
+
+``````
+func tcpAddress(raw string) string {
+	norm, err := NormalizeOperatorHost(raw)
+	if err != nil {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(norm)
+	n, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || portErr != nil || n == 0 {
+		return ""
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(n, 10))
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#declaresOperatorTCP
+
+``````
+func declaresOperatorTCP(man Manifest) bool {
+	return man.Ether != nil && man.Ether.Permissions.TCP != nil &&
+		slices.Contains(man.Ether.Permissions.TCP.Destinations, OperatorNetworkEntry)
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#operatorTCPApproved
+
+``````
+func operatorTCPApproved(granted []string, address string) bool {
+	return slices.ContainsFunc(granted, func(raw string) bool { return tcpAddress(raw) == address })
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpPermissionLines
+
+``````
+func tcpPermissionLines(p *TCPPermission) []string {
+	if p == nil {
+		return nil
+	}
+	var lines []string
+	for _, target := range p.Destinations {
+		if target == OperatorNetworkEntry {
+			lines = append(lines, tcpPermissionLabel)
+		} else {
+			lines = append(lines, "Connects to "+target)
+		}
+	}
+	return lines
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpPermissionIncreased
+
+``````
+func tcpPermissionIncreased(old, next *TCPPermission) bool {
+	if next == nil {
+		return false
+	}
+	if old == nil || old.CASetting != next.CASetting || old.InsecureSetting != next.InsecureSetting {
+		return true
+	}
+	for _, target := range next.Destinations {
+		if !slices.Contains(old.Destinations, target) {
+			return true
+		}
+	}
+	return false
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpAccess.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/host_tcp.go#tcpAccess
+
+``````
+type tcpAccess struct {
+	permission    *TCPPermission
+	operatorHosts []string
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpAccess.allowsIP
+
+``````
+func (a tcpAccess) allowsIP(address string, ip netip.Addr) bool {
+	host, port, _ := net.SplitHostPort(address)
+	literal, _ := netip.ParseAddr(host)
+	listedIP := slices.ContainsFunc(a.operatorHosts, func(raw string) bool {
+		return tcpAddress(raw) == net.JoinHostPort(ip.String(), port)
+	})
+	return safefetch.PluginTCPIPAllowed(ip, listedIP && literal.Unmap() == ip, IsLocalNetworkHost(host) || listedIP)
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*host.tcpAccess
+
+``````
+func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error) {
+	r, g, err := h.record(ctx)
+	if err != nil {
+		return tcpAccess{}, err
+	}
+	if r.Shadow || !h.m.effectiveRecord(r).Enabled || r.Manifest.Ether == nil ||
+		r.Manifest.RuntimeKind() != "hosted" || g.revoked("network") || g.revoked("tcp") {
+		return tcpAccess{}, ErrPermissionDenied
+	}
+	p := r.Manifest.Ether.Permissions.TCP
+	if p == nil || address == "" {
+		return tcpAccess{}, ErrPermissionDenied
+	}
+	host, _, _ := net.SplitHostPort(address)
+	if h.m.CheckIndexerNetwork(host) != nil {
+		return tcpAccess{}, ErrPermissionDenied
+	}
+	access := tcpAccess{permission: p}
+	if declaresOperatorTCP(r.Manifest) {
+		access.operatorHosts = g.OperatorHosts
+	}
+	if operatorTCPApproved(access.operatorHosts, address) || slices.ContainsFunc(p.Destinations, func(raw string) bool { return tcpAddress(raw) == address }) {
+		return access, nil
+	}
+	if declaresOperatorTCP(r.Manifest) {
+		h.m.noteBlockedOperatorHost(ctx, h.plugin, address)
+	}
+	return tcpAccess{}, ErrPermissionDenied
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*host.reserveTCPSocket
+
+``````
+func (h *host) reserveTCPSocket() (func(), bool) {
+	m := h.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tcpConnections[h.plugin] >= maxTCPSockets {
+		return nil, false
+	}
+	if m.tcpConnections == nil {
+		m.tcpConnections = make(map[string]int)
+	}
+	m.tcpConnections[h.plugin]++
+	return func() {
+		m.mu.Lock()
+		m.tcpConnections[h.plugin]--
+		if m.tcpConnections[h.plugin] == 0 {
+			delete(m.tcpConnections, h.plugin)
+		}
+		m.mu.Unlock()
+	}, true
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*host.dialTCP
+
+``````
+func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, implicitTLS bool) (any, error) {
+	access, err := h.tcpAccess(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	release, ok := h.reserveTCPSocket()
+	if !ok {
+		return nil, errTCPLimit
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, maxTCPIO)
+	defer cancel()
+	conn, ip, cfg, err := h.openTCP(dialCtx, access, address)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	var once sync.Once
+	closeSocket := func() { once.Do(func() { _ = conn.Close(); release() }) }
+	life, end := context.WithTimeout(scope.ctx, maxTCPLifetime)
+	stop := context.AfterFunc(life, closeSocket)
+	s := &tcpSocket{
+		conn: conn, address: address, ip: ip, tlsConfig: cfg, remaining: maxTCPBytes,
+		readTimeout: maxTCPIO, writeTimeout: maxTCPIO,
+		close: func() { stop(); end(); closeSocket() },
+	}
+	s.expires, _ = life.Deadline()
+	if implicitTLS {
+		if err := s.startTLS(dialCtx); err != nil {
+			s.close()
+			return nil, err
+		}
+	}
+	if dialCtx.Err() != nil || life.Err() != nil {
+		s.close()
+		return nil, errTCPConnection
+	}
+	scope.next++
+	scope.sockets[scope.next] = s
+	return scope.next, nil
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*host.openTCP
+
+``````
+func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (net.Conn, netip.Addr, *tls.Config, error) {
+	host, port, _ := net.SplitHostPort(address)
+	p := access.permission
+	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	if p.CASetting != "" || p.InsecureSetting != "" {
+		row, err := h.m.store.requestSettings(ctx, h.plugin)
+		if err != nil {
+			return nil, netip.Addr{}, nil, errTCPConnection
+		}
+		if p.InsecureSetting != "" {
+			cfg.InsecureSkipVerify, _ = row.Settings[p.InsecureSetting].(bool)
+		}
+		if pem, _ := row.Settings[p.CASetting].(string); p.CASetting != "" && strings.TrimSpace(pem) != "" {
+			if len(pem) > 64<<10 {
+				return nil, netip.Addr{}, nil, errTCPArgument
+			}
+			cfg.RootCAs, err = x509.SystemCertPool()
+			if err != nil || cfg.RootCAs == nil {
+				cfg.RootCAs = x509.NewCertPool()
+			}
+			if !cfg.RootCAs.AppendCertsFromPEM([]byte(pem)) {
+				return nil, netip.Addr{}, nil, errTCPArgument
+			}
+		}
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return nil, netip.Addr{}, nil, errTCPConnection
+	}
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !access.allowsIP(address, ip) ||
+			h.m.CheckIndexerNetwork(ip.String()) != nil {
+			return nil, netip.Addr{}, nil, ErrPermissionDenied
+		}
+	}
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		pinned := net.JoinHostPort(ip.String(), port)
+		conn, err := egress.DialPluginTCP(ctx, address, pinned)
+		if err == nil {
+			h.m.store.addLog(ctx, h.plugin, "info: Connected to "+address)
+			return conn, ip, cfg, nil
+		}
+	}
+	return nil, netip.Addr{}, nil, errTCPConnection
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*tcpSocket.startTLS
+
+``````
+func (s *tcpSocket) startTLS(ctx context.Context) error {
+	if s.encrypted {
+		return errTCPArgument
+	}
+	c := tls.Client(s.conn, s.tlsConfig)
+	if err := c.HandshakeContext(ctx); err != nil {
+		s.close()
+		return errTCPConnection
+	}
+	s.conn, s.encrypted = c, true
+	return nil
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpArg
+
+``````
+func tcpArg[T any](args []json.RawMessage, index int) (T, bool) {
+	var value T
+	ok := index < len(args) && string(args[index]) != "null" && json.Unmarshal(args[index], &value) == nil
+	return value, ok
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*host.callTCP
+
+``````
+func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args []json.RawMessage) (any, error) {
+	if err := h.rejectReadOnlyTool(ctx, "connect to a server"); err != nil {
+		return nil, err
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	if ctx.Err() != nil || scope.ctx.Err() != nil {
+		return nil, errTCPConnection
+	}
+	if name == "tcp.dial" {
+		if scope.dials >= 16 {
+			return nil, errTCPLimit
+		}
+		scope.dials++
+		address, ok := tcpArg[string](args, 0)
+		implicitTLS, valid := tcpArg[bool](args, 1)
+		if !ok || !valid || tcpAddress(address) == "" {
+			return nil, errTCPArgument
+		}
+		return h.dialTCP(ctx, scope, tcpAddress(address), implicitTLS)
+	}
+	id, ok := tcpArg[int](args, 0)
+	s := scope.sockets[id]
+	if !ok || s == nil {
+		return nil, errTCPArgument
+	}
+	drop := func() {
+		delete(scope.sockets, id)
+		s.close()
+	}
+	if name == "tcp.close" {
+		drop()
+		return nil, nil
+	}
+	access, err := h.tcpAccess(ctx, s.address)
+	if err != nil || !access.allowsIP(s.address, s.ip) {
+		drop()
+		return nil, ErrPermissionDenied
+	}
+	deadline, _ := ctx.Deadline()
+	now := time.Now()
+	_ = s.conn.SetReadDeadline(earliestTCPDeadline(now.Add(s.readTimeout), s.expires, deadline))
+	_ = s.conn.SetWriteDeadline(earliestTCPDeadline(now.Add(s.writeTimeout), s.expires, deadline))
+	switch name {
+	case "tcp.startTLS":
+		return nil, s.startTLS(ctx)
+	case "tcp.deadlines":
+		readMs, readOK := tcpArg[int](args, 1)
+		writeMs, writeOK := tcpArg[int](args, 2)
+		if !readOK || !writeOK || readMs < 1 || writeMs < 1 || readMs > int(maxTCPIO.Milliseconds()) || writeMs > int(maxTCPIO.Milliseconds()) {
+			return nil, errTCPArgument
+		}
+		s.readTimeout = time.Duration(readMs) * time.Millisecond
+		s.writeTimeout = time.Duration(writeMs) * time.Millisecond
+		return nil, nil
+	case "tcp.read":
+		size, ok := tcpArg[int](args, 1)
+		if !ok || size < 1 || size > maxTCPChunk {
+			return nil, errTCPArgument
+		}
+		if s.remaining == 0 || scope.bytes >= 4*maxTCPBytes {
+			drop()
+			return nil, errTCPLimit
+		}
+		buf := make([]byte, min(size, s.remaining, 4*maxTCPBytes-scope.bytes))
+		n, err := s.conn.Read(buf)
+		s.remaining -= n
+		scope.bytes += n
+		if err != nil && !errors.Is(err, io.EOF) {
+			drop()
+			return nil, errTCPConnection
+		}
+		return base64.StdEncoding.EncodeToString(buf[:n]), nil
+	case "tcp.write":
+		body, ok := tcpArg[string](args, 1)
+		if !ok || len(body) > base64.StdEncoding.EncodedLen(maxTCPChunk) {
+			return nil, errTCPArgument
+		}
+		buf, err := base64.StdEncoding.DecodeString(body)
+		if err != nil || len(buf) > maxTCPChunk {
+			return nil, errTCPArgument
+		}
+		if len(buf) > s.remaining || len(buf) > 4*maxTCPBytes-scope.bytes {
+			drop()
+			return nil, errTCPLimit
+		}
+		n, err := s.conn.Write(buf)
+		s.remaining -= n
+		scope.bytes += n
+		if err != nil || n != len(buf) {
+			drop()
+			return nil, errTCPConnection
+		}
+		return n, nil
+	default:
+		return nil, errTCPArgument
+	}
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#earliestTCPDeadline
+
+``````
+func earliestTCPDeadline(a, b, c time.Time) time.Time {
+	if b.Before(a) {
+		a = b
+	}
+	if !c.IsZero() && c.Before(a) {
+		a = c
+	}
+	return a
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#validateTCPSettings
+
+``````
+func validateTCPSettings(p *TCPPermission, schema json.RawMessage) error {
+	if p == nil || (p.CASetting == "" && p.InsecureSetting == "") {
+		return nil
+	}
+	var doc map[string]any
+	_ = json.Unmarshal(schema, &doc)
+	var caOK, insecureOK bool
+	visitSettingsFields(doc, func(key string, field map[string]any) {
+		kind, _ := field["kind"].(string)
+		if key == p.CASetting {
+			caOK = kind == "text" || kind == "textarea" ||
+				(kind == "" && field["type"] == "string" && field["format"] != "password")
+		}
+		if key == p.InsecureSetting {
+			boolean := kind == "bool" || (kind == "" && field["type"] == "boolean")
+			insecureOK = boolean && (field["default"] == nil || field["default"] == false)
+		}
+	})
+	var problems []FieldError
+	if p.CASetting != "" && !caOK {
+		problems = append(problems, FieldError{"ether.permissions.tcp.caSetting", "must name a text setting for the trusted certificate"})
+	}
+	if p.InsecureSetting != "" && !insecureOK {
+		problems = append(problems, FieldError{"ether.permissions.tcp.insecureSetting", "must name a switch that starts off"})
+	}
+	if len(problems) != 0 {
+		return &ValidationError{problems}
+	}
+	return nil
+}
+``````
+
 ## Source: internal/plugins/hosted.go#HotRuntime
 
 ``````
@@ -24579,7 +25193,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 			if err != nil {
 				return nil, err
 			}
-			return &hostedRuntime{p: p}, nil
+			return newHostedRuntime(p, inst.Manifest.Ether.Permissions.TCP != nil), nil
 		case decl.Entry != "":
 			src, ok := inst.Files(decl.Entry)
 			if !ok {
@@ -24597,7 +25211,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 			if err != nil {
 				return nil, err
 			}
-			return &hostedRuntime{p: p}, nil
+			return newHostedRuntime(p, inst.Manifest.Ether.Permissions.TCP != nil), nil
 		default:
 			return nil, fmt.Errorf("plugin %s: hosted runtime needs an entry or a module", inst.ID)
 		}
@@ -24632,7 +25246,21 @@ func diagnosticsError(diags []wasm.Diagnostic) error {
 
 ``````
 type hostedRuntime struct {
-	p *wasm.Plugin
+	p        *wasm.Plugin
+	lifetime context.Context
+	stop     context.CancelFunc
+}
+``````
+
+## Source: internal/plugins/hosted.go#newHostedRuntime
+
+``````
+func newHostedRuntime(p *wasm.Plugin, tcp bool) *hostedRuntime {
+	r := &hostedRuntime{p: p}
+	if tcp {
+		r.lifetime, r.stop = context.WithCancel(context.Background())
+	}
+	return r
 }
 ``````
 
@@ -24669,6 +25297,16 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 
 ``````
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
+	if r.lifetime != nil {
+		if r.lifetime.Err() != nil {
+			return Response{}, ErrDisabled
+		}
+		callCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(r.lifetime, cancel)
+		defer stop()
+		ctx = context.WithValue(callCtx, tcpScopeKey{}, &tcpScope{ctx: callCtx, sockets: make(map[int]*tcpSocket)})
+	}
 	q := make(map[string][]string, len(req.Query))
 	for k, v := range req.Query {
 		q[k] = []string{v}
@@ -24712,7 +25350,12 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 ## Source: internal/plugins/hosted.go#*hostedRuntime.Close
 
 ``````
-func (r *hostedRuntime) Close() error              { return r.p.Close() }
+func (r *hostedRuntime) Close() error {
+	if r.stop != nil {
+		r.stop()
+	}
+	return r.p.Close()
+}
 ``````
 
 ## Source: internal/plugins/hosted.go#*hostedRuntime.HasRankKey
@@ -24917,10 +25560,13 @@ type hostBridge struct{ h Host }
 
 ``````
 func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessage) (json.RawMessage, error) {
+	if ctx.Value(signInCallKey{}) == true && name == "log" {
+		return json.RawMessage("null"), nil
+	}
 	if isFrontendPublic(ctx) {
 		return nil, wasm.Forbidden("public adapter paths cannot call host services")
 	}
-	if localLaunchPrefetch(ctx) && (strings.HasPrefix(name, "http.") || name == "sources.resolve") {
+	if localLaunchPrefetch(ctx) && (strings.HasPrefix(name, "http.") || strings.HasPrefix(name, "tcp.") || name == "sources.resolve") {
 		return nil, &wasm.Fault{Code: "play_required", Message: "Network and indexed sources require playback"}
 	}
 
@@ -24965,6 +25611,14 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, wasm.Forbidden("only pairing calls are available on pairing paths")
 		}
 		return result(pairing(ctx, name, args[0]))
+	}
+	if strings.HasPrefix(name, "tcp.") {
+		h, ok := b.h.(*host)
+		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
+		if !ok || scope == nil {
+			return nil, wasm.Forbidden("TCP is only available inside hosted requests")
+		}
+		return result(h.callTCP(ctx, scope, name, args))
 	}
 	if strings.HasPrefix(name, "kinds.") {
 		if vs, ok := b.h.(interface {
@@ -30343,8 +30997,11 @@ func (m Manifest) Validate() error {
 	if e.Icon != "" && !strings.HasSuffix(strings.ToLower(e.Icon), ".svg") && !strings.HasPrefix(e.Icon, "http") {
 		add("ether.icon", "must be an SVG file")
 	}
-	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" {
-		add("ether.runtime.kind", "sign-in providers require a remote runtime")
+	if e.Permissions.TCP != nil && e.Runtime.Kind != "hosted" {
+		add("ether.permissions.tcp", "requires a hosted runtime")
+	}
+	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" && e.Runtime.Kind != "hosted" {
+		add("ether.runtime.kind", "sign-in providers require a hosted or remote runtime")
 	}
 	if len(e.Contributes.Looks) > 0 && !m.HasCapability(CapLiveTVPack) {
 		add("ether.capabilities", "livetv_pack is required for style contributions")
@@ -30545,6 +31202,16 @@ func isHTTPSURL(s string) bool {
 
 ``````
 func validatePermissions(p Permissions, add func(string, string)) {
+	if p.TCP != nil {
+		if len(p.TCP.Destinations) < 1 || len(p.TCP.Destinations) > 32 {
+			add("ether.permissions.tcp.destinations", "list between 1 and 32 addresses")
+		}
+		for _, address := range p.TCP.Destinations {
+			if address != OperatorNetworkEntry && tcpAddress(address) == "" {
+				add("ether.permissions.tcp.destinations", "enter a specific host name or IP address with a port")
+			}
+		}
+	}
 	for i, h := range p.Network {
 		if !isValidManifestNetworkEntry(h) {
 			add(fmt.Sprintf("ether.permissions.network[%d]", i), "must be a host name, \"operator\", or a wildcard only as *.example.com")
@@ -33193,13 +33860,21 @@ func DeclaresOperatorHosts(man Manifest) bool {
 }
 ``````
 
-## Source: internal/plugins/operator_hosts.go#NormalizeOperatorHost
+## Source: internal/plugins/operator_hosts.go#needsOperatorAddresses
 
 ``````
 // NormalizeOperatorHost validates a single owner-approved host grant ("host"
 // or "host:port", or a single IP literal with optional port, without schemes,
 // wildcards, or CIDRs) and returns its canonical lowercase form. Wildcards
 // (including bare "*") and the manifest token "operator" are rejected.
+func needsOperatorAddresses(man Manifest) bool {
+	return DeclaresOperatorHosts(man) || declaresOperatorTCP(man)
+}
+``````
+
+## Source: internal/plugins/operator_hosts.go#NormalizeOperatorHost
+
+``````
 func NormalizeOperatorHost(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if strings.Contains(trimmed, "*") {
@@ -33347,9 +34022,7 @@ func extractSettingHost(raw string, hostField bool) (string, bool) {
 		if err != nil || u.Hostname() == "" {
 			return "", false
 		}
-		switch strings.ToLower(u.Scheme) {
-		case "http", "https", "stremio", "ws", "wss":
-		default:
+		if u.Scheme == "" || u.Scheme == "file" || u.User != nil {
 			return "", false
 		}
 		norm, err := NormalizeOperatorHost(urlHostPortDisplay(u))
@@ -33469,9 +34142,9 @@ func operatorCandidateCovered(man Manifest, g Grants, cand string) bool {
 ``````
 // PendingOperatorHosts returns distinct unapproved host or host:port entries
 // referenced by a plugin's non-secret settings or recently blocked at runtime
-// for a plugin declaring "operator" in permissions.network.
+// for a plugin requesting owner-entered network addresses.
 func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schema json.RawMessage, blocked []string, excludeLoopback bool) []string {
-	if !DeclaresOperatorHosts(man) {
+	if !needsOperatorAddresses(man) {
 		return nil
 	}
 	var secrets []string
@@ -33489,7 +34162,19 @@ func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schem
 		if excludeLoopback && isExplicitLoopbackEntry(norm) {
 			continue
 		}
-		if operatorCandidateCovered(man, g, norm) {
+		if declaresOperatorTCP(man) {
+			h, _, _ := net.SplitHostPort(norm)
+			ip, _ := netip.ParseAddr(h)
+			// Sensitive literals can only be approved by typing them.
+			if safefetch.PluginTCPRequiresExactIP(ip) {
+				continue
+			}
+		}
+		if declaresOperatorTCP(man) && !DeclaresOperatorHosts(man) {
+			if tcpAddress(norm) == "" || operatorTCPApproved(g.OperatorHosts, norm) {
+				continue
+			}
+		} else if operatorCandidateCovered(man, g, norm) {
 			continue
 		}
 		seen[norm] = true
@@ -39889,6 +40574,14 @@ globalThis.ether = (() => {
     secret: { get: (n) => call("secret.get", [n]),
               set: (n, v, ttlSec) => call("secret.set", ttlSec === undefined ? [n, v] : [n, v, ttlSec]),
               delete: (n) => call("secret.delete", [n]) },
+    tcp: {
+      dial: (address, tls) => call("tcp.dial", [address, tls === true]),
+      startTLS: (id) => call("tcp.startTLS", [id]),
+      read: (id, size) => call("tcp.read", [id, size]),
+      write: (id, base64) => call("tcp.write", [id, base64]),
+      deadlines: (id, readMs, writeMs) => call("tcp.deadlines", [id, readMs, writeMs]),
+      close: (id) => call("tcp.close", [id]),
+    },
     http: { hash: (req) => call("http.hash", [req]),
             fetch: (req) => call("http.fetch", [req]),
             fetchMany: (reqs, opts) => call("http.fetchMany", opts == null ? [reqs == null ? [] : reqs] : [reqs == null ? [] : reqs, opts]),
@@ -41351,6 +42044,7 @@ type HostFunc func(ctx context.Context, name string, args json.RawMessage) (json
 // additionally charges ArchiveExtractUnitsPerMiB per started MiB streamed.
 var DefaultCosts = map[string]int64{
 	"log": 1, "runtime.limits": 1, "kv.get": 5, "kv.put": 10, "kv.delete": 5, "kv.list": 10, "kv.usage": 5, "badges.set": 20, "badges.clear": 10, "badges.usage": 5,
+	"tcp.dial": 100, "tcp.startTLS": 100, "tcp.read": 5, "tcp.write": 5, "tcp.deadlines": 5, "tcp.close": 5,
 	"secret.get": 5, "secret.set": 10, "secret.delete": 5, "http.fetch": 100, "http.fetchMany": 100, "http.fetchToCache": 100, "http.hash": 100, "cache.read": 20, "cache.stat": 20, "cache.usage": 5, "cache.rasterize": 50, "archive.list": 50, "archive.open": 50, "archive.read": 50, "archive.extract": 50, "addon.get": 100, "catalog.search": 50, "catalog.get": 20,
 	"viewers.history": 50, "viewers.setWatchState": 50, "collections.upsert": 50,
 	"kinds.upsert": 50, "kinds.delete": 50, "kinds.items": 20, "kinds.visible": 15, "kinds.browse": 20,
@@ -43692,6 +44386,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.permissions.secrets` | `array` | false | {} |
 | `ether.permissions.sources` | `any` | false | {"description":"Ask Ether to search indexers and inspect or acquire debrid/Usenet releases via sources.resolve (\"search\", \"search+check\", \"acquire\", or \"acquire+check\"). The \"+check\" variants also permit background usenet_check calls in jobs and schedules within the owner's per-plugin daily allowance. Requires the kind_resolver capability.","enum":["none","search","search+check","acquire","acquire+check"]} |
 | `ether.permissions.storage` | `any` | false | {"description":"Keep up to 1 GiB of durable blobs per plugin. Durable blobs are removed by cache.delete or plugin uninstall.","enum":["none","durable"]} |
+| `ether.permissions.tcp` | `object` | false | {"additionalProperties":false,"required":["destinations"]} |
+| `ether.permissions.tcp.caSetting` | `string` | false | {} |
+| `ether.permissions.tcp.destinations` | `array` | true | {"description":"Exact host:port destinations, or operator for addresses entered by the owner.","maxItems":32,"minItems":1} |
+| `ether.permissions.tcp.insecureSetting` | `string` | false | {} |
 | `ether.permissions.viewers` | `object` | false | {} |
 | `ether.permissions.viewers.identity` | `any` | false | {"enum":["none","granted_viewers","all"]} |
 | `ether.permissions.viewers.watch_history` | `any` | false | {"enum":["none","own_items","granted_viewers","all"]} |
@@ -46159,6 +46857,22 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                 "probe"
               ]
             },
+            "tcp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["destinations"],
+              "properties": {
+                "destinations": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": { "type": "string" },
+                  "description": "Exact host:port destinations, or operator for addresses entered by the owner."
+                },
+                "caSetting": { "type": "string" },
+                "insecureSetting": { "type": "string" }
+              }
+            },
             "network": {
               "items": {
                 "pattern": "^(\\*\\.)?([a-z0-9-]+\\.)*[a-z0-9-]+$",
@@ -47275,7 +47989,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 
 A plugin is a manifest plus a request handler. **Kind** decides where the owner
 finds it; **capabilities** advertise behavior; **contributes** describes that
-behavior; **permissions** request access. A capability never grants permission.
+behavior; **permissions** request access. A capability never grants permission. Hosted plugins can request exact outbound
+TCP destinations through `permissions.tcp`.
 Hosted TypeScript/JavaScript runs in QuickJS inside wazero, not Node: no process,
 filesystem, npm resolution, or direct network. Export `handle(req)` returning
 `{status, headers?, body}`. Use the synchronous permission-checked `ether` global.
@@ -48375,7 +49090,7 @@ In TypeScript, throw `new PluginHttpError(429, "rate_limited", message, 300)`.
 In Python, raise `PluginHttpError(429, "rate_limited", message, retry_after_seconds=300)`.
 In Go, return `&etherplugin.RouteError{Status: 429, Code: "rate_limited", Message: message, RetryAfterSeconds: 300}`.
 
-For a password-based sign-in integration, declare the remote `sign_in`
+For a password-based sign-in integration, declare the `sign_in`
 capability and implement both verification and lookup. Return immutable account
 IDs and effective groups. Keep request credentials out of settings, storage,
 logs, errors and response bodies. See the sign-in provider protocol in
@@ -55339,6 +56054,1095 @@ export function handle(req: Request) {
 }
 
 (globalThis as any).handle = handle;
+
+``````
+
+## Source: sdk/examples/ldap/README.md
+
+# LDAP and Active Directory sign-in
+
+Requires Ether 0.4.2 or later. Install the package from Plugins when it becomes
+available, or upload an Ether package built from this folder. Ether connects to
+the directory directly on Linux, Docker, Windows and macOS. The package supplies
+the settings form and implements the private sign-in routes in its hosted handler.
+
+## Set up the directory connection
+
+1. Choose Active Directory or OpenLDAP. The account and group filters start
+   with values for the selected directory. Edit them only if your directory
+   uses different account or group types.
+2. Enter the directory address. Use `ldap://directory.example` for StartTLS
+   (port 389) or `ldaps://directory.example` for TLS from the start (port 636).
+   Include a port if yours is different. Approve the exact server name and port under **Approved addresses** in the
+   plugin settings, for example `directory.example.com:636`. If a fully qualified
+   name points to a private IP, enter the private IP with the same port as well. If Ether runs in Docker, the
+   address needs to be reachable from inside the container.
+3. If the server certificate comes from your own certificate authority, paste
+   its PEM certificate into **Trusted certificate**. **Skip certificate checks
+   (insecure)** allows a connection with an unverified certificate. Both
+   connection modes require encryption before Ether sends credentials.
+4. Enter the full directory name (DN) and password of a read-only directory
+   search account. It needs to read users, groups and their membership
+   attributes. Ether saves the search account password as a secret.
+5. Enter the account and group search bases, for example
+   `ou=People,dc=example,dc=org` and `ou=Groups,dc=example,dc=org`. An empty
+   group base uses the account base. Use a base that covers the groups you want
+   Ether to use for access.
+6. Under **Viewers → Access**, add this provider and set the order of your
+   group-to-access mappings. Use group names or UUIDs. A UUID keeps the
+   mapping valid after a rename. If more than one group shares a name, use its
+   UUID. An owner can link an existing viewer from **Viewers → People →
+   Actions → Link to directory account**.
+
+## Directory attributes
+
+| | Active Directory | OpenLDAP |
+| --- | --- | --- |
+| Sign-in name | `sAMAccountName` | `uid` |
+| Permanent account ID | `objectGUID` | `entryUUID` |
+| Display name | `displayName` | `cn` |
+| Email | `mail` | `mail` |
+
+Use the fields in the table unless your directory uses different names. Keep the
+permanent account ID setting the same after linking viewers. When entering a
+custom account filter, use `{username}` to insert the sign-in name as an escaped
+LDAP value. Ether also requires an exact match on the sign-in name field.
+
+Active Directory uses its transitive group matching rule and reads the primary
+group when it is within the group search base. OpenLDAP follows `memberOf` and
+searches for groups with matching `member` or `uniqueMember` values. OpenLDAP
+traversal is limited to 12 levels. Both presets return up to 256 effective
+groups. A directory failure or exceeded limit makes sign-in temporarily
+unavailable. Existing sessions follow Ether's sign-in refresh policy.
+
+The Active Directory disabled flag is checked after a successful password bind.
+Active Directory usually rejects a disabled account at bind time. In that case,
+sign-in receives the same response as a bad password, while refresh checks the
+flag using the search account and removes access.
+
+## Central lab proof
+
+Use disposable OpenLDAP and Samba AD directories and an isolated Ether instance
+in the lab. Build and install the same package artifact on Linux/Docker, Windows
+and macOS. Confirm it installs and enables without a companion service.
+
+- Capture the install permission and address approval. Attempt to sign in before
+  approving the directory, after approving it, and after revoking approval.
+  With the generic host harness, request a different port and the metadata
+  address `169.254.169.254:80` without an exact owner grant. Both must be refused
+  before opening a socket.
+- Connect to OpenLDAP using StartTLS and to Samba AD using LDAPS. Exercise a
+  trusted private CA, an untrusted certificate, and the explicit insecure
+  setting. Verify that missing or revoked network permission prevents a
+  connection and that an unavailable server times out. Confirm neither password
+  appears in plugin diagnostics.
+- For each preset, sign in with a valid account. Try a wrong password, an empty
+  password, a filter metacharacter payload and an ambiguous login. Confirm an
+  exact owner lookup succeeds and an ambiguous or absent lookup yields no match.
+- Map both a direct group and a parent group to viewer access. Verify effective
+  group order and membership changes on refresh. Cover a reverse membership
+  search without `memberOf` on OpenLDAP, and the matching rule and primary
+  group on Samba AD. Try a domain-root search base as well as an OU base.
+- Link an existing viewer and verify its history and devices remain attached
+  after a rename and sign-in under the new login. Remove access by disabling the
+  Samba account and by deleting the OpenLDAP account. Confirm a directory outage
+  is reported separately from a disabled or missing account. Unlink and check
+  that local sign-in is restored.
+- Exercise the existing remote sign-in provider path and the normal local owner
+  sign-in on the integrated branch.
+
+The hosted package fixture covers the handler. Fake-directory tests live in
+`tests/directory.test.ts`.
+
+
+## Source: sdk/examples/ldap/manifest.json
+
+``````
+{
+  "id": "ether.ldap",
+  "name": "LDAP and Active Directory",
+  "version": "1.1.0",
+  "description": "Let viewers sign in with their directory accounts.",
+  "types": [],
+  "resources": [],
+  "catalogs": [],
+  "idPrefixes": [],
+  "ether": {
+    "protocol": 1,
+    "kind": "integration",
+    "capabilities": ["sign_in"],
+    "summary": "$t:summary",
+    "author": { "name": "Ether", "url": "https://github.com/braedonsaunders/ether" },
+    "runtime": { "kind": "hosted", "entry": "src/index.ts" },
+    "permissions": { "tcp": {
+        "destinations": ["operator"],
+        "caSetting": "certificateAuthority",
+        "insecureSetting": "skipVerify"
+      },
+      "secrets": ["bindPassword"] },
+    "settings": { "$ref": "settings.schema.json" },
+    "strings": { "en": "i18n/en.json", "fr": "i18n/fr.json" }
+  }
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/ber.ts
+
+``````
+// LDAP uses definite-length BER. Keep framing and limits inside the plugin.
+export const encode = (text: string) => new TextEncoder().encode(text);
+export const decode = (bytes: Uint8Array) =>
+  new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+
+export function invalid(): never {
+  throw new Error("Invalid directory data");
+}
+
+export function join(parts: Uint8Array[]): Uint8Array {
+  const bytes = new Uint8Array(
+    parts.reduce((len, part) => len + part.length, 0),
+  );
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
+}
+
+function unsigned(n: number): Uint8Array {
+  const bytes = [n % 256];
+  for (n = Math.floor(n / 256); n > 0; n = Math.floor(n / 256))
+    bytes.unshift(n % 256);
+  return Uint8Array.from(bytes);
+}
+
+export function field(tag: number, ...parts: Uint8Array[]): Uint8Array {
+  const size = parts.reduce((len, part) => len + part.length, 0);
+  const length = unsigned(size);
+  const header =
+    size < 128 ? [tag, size] : [tag, 128 + length.length, ...length];
+  return join([Uint8Array.from(header), ...parts]);
+}
+
+export function integer(value: number, tag = 2): Uint8Array {
+  const bytes = unsigned(value);
+  return field(tag, ...(bytes[0] >= 128 ? [Uint8Array.of(0), bytes] : [bytes]));
+}
+
+export const sequence = (...parts: Uint8Array[]) => field(0x30, ...parts);
+export const octets = (value: string | Uint8Array) =>
+  field(4, typeof value === "string" ? encode(value) : value);
+
+export function number(bytes: Uint8Array): number {
+  if (!bytes.length || bytes.length > 5 || bytes[0] >= 128) invalid();
+  return bytes.reduce((n, byte) => n * 256 + byte, 0);
+}
+
+export const maxMessage = 512 * 1024;
+
+export function lengthWidth(first: number): number {
+  if (first < 128) return 0;
+  if (first < 129 || first > 131) invalid();
+  return first - 128;
+}
+
+export function lengthValue(first: number, trailing: Uint8Array): number {
+  const length =
+    first < 128 ? first : trailing.reduce((n, byte) => n * 256 + byte, 0);
+  if (length > maxMessage) invalid();
+  return length;
+}
+
+export class Reader {
+  private offset = 0;
+  constructor(private readonly bytes: Uint8Array) {}
+
+  get done(): boolean {
+    return this.offset === this.bytes.length;
+  }
+  private take(size: number): Uint8Array {
+    if (this.offset + size > this.bytes.length) invalid();
+    const part = this.bytes.subarray(this.offset, this.offset + size);
+    this.offset += size;
+    return part;
+  }
+  next(expected?: number) {
+    const [tag, first] = this.take(2);
+    if (expected !== undefined && tag !== expected) invalid();
+    const length = lengthValue(first, this.take(lengthWidth(first)));
+    return { tag, data: this.take(length) };
+  }
+  child(tag: number): Reader {
+    return new Reader(this.next(tag).data);
+  }
+  text(): string {
+    return decode(this.next(4).data);
+  }
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/directory.ts
+
+``````
+import { dialTCP, type HostedConn } from "./tcp";
+import {
+  decode,
+  encode,
+  field,
+  integer,
+  invalid,
+  lengthValue,
+  lengthWidth,
+  number,
+  octets,
+  Reader,
+  sequence,
+} from "./ber";
+import { compileFilter } from "./filter";
+
+export const maxGroups = 256;
+const chunkSize = 32 * 1024;
+const scopeDomain = sequence(octets("1.2.840.113556.1.4.1339"));
+
+export interface Entry {
+  dn: string;
+  attributes: Map<string, Uint8Array[]>;
+}
+export const values = (entry: Entry, name: string) =>
+  entry.attributes.get(name.toLowerCase()) ?? [];
+export const raw = (entry: Entry, name: string) =>
+  values(entry, name)[0] ?? new Uint8Array();
+export const text = (entry: Entry, name: string) => decode(raw(entry, name));
+
+export interface Directory {
+  bind(dn: string, password: string): number;
+  search(
+    base: string,
+    scope: number,
+    limit: number,
+    filter: string,
+    attributes: string[],
+  ): Entry[];
+  close(): void;
+}
+
+function entryFrom(data: Uint8Array): Entry {
+  const body = new Reader(data);
+  const dn = body.text();
+  const attributes = new Map<string, Uint8Array[]>();
+  const list = body.child(0x30);
+  while (!list.done) {
+    const attribute = list.child(0x30);
+    const key = attribute.text().toLowerCase();
+    const set = attribute.child(0x31);
+    const all: Uint8Array[] = [];
+    while (!set.done) all.push(set.next(4).data);
+    if (attributes.has(key) || !attribute.done) invalid();
+    attributes.set(key, all);
+  }
+  if (!body.done) invalid();
+  return { dn, attributes };
+}
+
+function resultCode(data: Uint8Array): number {
+  const result = new Reader(data);
+  const code = number(result.next(0x0a).data);
+  result.next(4);
+  result.next(4);
+  // Referral status and any unexpected referral field fail closed.
+  if (code === 10) invalid();
+  while (!result.done) {
+    const { tag } = result.next();
+    if (tag !== 0x8a && tag !== 0x8b) invalid();
+  }
+  return code;
+}
+
+class LDAPConnection implements Directory {
+  private id = 0;
+  constructor(
+    private readonly conn: HostedConn,
+    private readonly ad: boolean,
+  ) {}
+
+  close() {
+    // Cleanup is best effort if the host already dropped the connection.
+    try {
+      this.conn.close();
+    } catch {
+      /* request teardown closes it */
+    }
+  }
+
+  private read(size: number): Uint8Array {
+    const data = new Uint8Array(size);
+    let offset = 0;
+    while (offset < size) {
+      const chunk = this.conn.read(Math.min(chunkSize, size - offset));
+      if (!chunk.length) invalid();
+      data.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return data;
+  }
+
+  private send(operation: Uint8Array, controls?: Uint8Array) {
+    this.id++;
+    const packet = sequence(
+      integer(this.id),
+      operation,
+      ...(controls ? [controls] : []),
+    );
+    for (let i = 0; i < packet.length; i += chunkSize) {
+      this.conn.write(packet.subarray(i, i + chunkSize));
+    }
+  }
+
+  private receive() {
+    const [tag, first] = this.read(2);
+    if (tag !== 0x30) invalid();
+    const size = lengthValue(first, this.read(lengthWidth(first)));
+    const message = new Reader(this.read(size));
+    if (number(message.next(2).data) !== this.id) invalid();
+    const op = message.next();
+    if (!message.done) message.next(0xa0);
+    if (!message.done) invalid();
+    return op;
+  }
+
+  upgrade() {
+    this.send(field(0x77, field(0x80, encode("1.3.6.1.4.1.1466.20037"))));
+    const answer = this.receive();
+    if (answer.tag !== 0x78 || resultCode(answer.data) !== 0) invalid();
+    this.conn.startTLS();
+  }
+
+  bind(dn: string, password: string): number {
+    if (!dn || !password) invalid();
+    this.send(
+      field(0x60, integer(3), octets(dn), field(0x80, encode(password))),
+    );
+    const answer = this.receive();
+    if (answer.tag !== 0x61) invalid();
+    return resultCode(answer.data);
+  }
+
+  search(
+    base: string,
+    scope: number,
+    limit: number,
+    filter: string,
+    attributes: string[],
+  ): Entry[] {
+    this.send(
+      field(
+        0x63,
+        octets(base),
+        integer(scope, 0x0a),
+        integer(0, 0x0a),
+        integer(limit),
+        integer(3),
+        field(1, Uint8Array.of(0)),
+        compileFilter(filter),
+        sequence(...attributes.map(octets)),
+      ),
+      this.ad && scope === 2 ? field(0xa0, scopeDomain) : undefined,
+    );
+    const entries: Entry[] = [];
+    for (;;) {
+      const answer = this.receive();
+      if (answer.tag === 0x65) {
+        const code = resultCode(answer.data);
+        if (code !== 0 && !(code === 4 && limit === 2 && entries.length === 2))
+          invalid();
+        return entries;
+      }
+      if (answer.tag !== 0x64 || entries.length >= limit) invalid();
+      entries.push(entryFrom(answer.data));
+    }
+  }
+}
+
+export function connect(
+  address: string,
+  startTLS: boolean,
+  ad: boolean,
+): Directory {
+  const conn = dialTCP(address, !startTLS);
+  const directory = new LDAPConnection(conn, ad);
+  try {
+    conn.deadlines(3000, 3000);
+    if (startTLS) directory.upgrade();
+    return directory;
+  } catch (error) {
+    directory.close();
+    throw error;
+  }
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/dn.ts
+
+``````
+import { decode, encode, invalid, join } from "./ber";
+
+type RDN = [attribute: string, value: string][];
+
+function split(raw: string, delimiter: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "\\") {
+      if (++i === raw.length) invalid();
+    } else if (raw[i] === delimiter) {
+      pieces.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return [...pieces, raw.slice(start)];
+}
+
+function value(raw: string): string {
+  // Strip separator whitespace while preserving trailing escaped spaces.
+  raw = raw.trimStart();
+  while (raw.endsWith(" ")) {
+    let escapes = 0;
+    for (let i = raw.length - 2; i >= 0 && raw[i] === "\\"; i--) escapes++;
+    if (escapes % 2) break;
+    raw = raw.slice(0, -1);
+  }
+  if (raw.startsWith("#")) {
+    if (!/^#(?:[\da-f]{2})+$/i.test(raw)) invalid();
+    // Keep hex BER values distinct from ordinary strings.
+    return "#" + raw.slice(1).toLowerCase();
+  }
+  const bytes: Uint8Array[] = [];
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== "\\") continue;
+    bytes.push(encode(raw.slice(start, i)));
+    const pair = raw.slice(i + 1, i + 3);
+    if (/^[\da-f]{2}$/i.test(pair)) {
+      bytes.push(Uint8Array.of(parseInt(pair, 16)));
+      i += 2;
+    } else {
+      const escaped = raw[++i];
+      if (!escaped || !' "#+,;<=>\\'.includes(escaped)) invalid();
+      bytes.push(encode(escaped));
+    }
+    start = i + 1;
+  }
+  return ":" + decode(join([...bytes, encode(raw.slice(start))]));
+}
+
+export function parseDN(raw: string): RDN[] {
+  if (!raw || raw.length > 16_384) invalid();
+  return split(raw, ",").map((rdn) =>
+    split(rdn, "+").map((part): RDN[number] => {
+      const eq = part.indexOf("=");
+      const attr = part.slice(0, eq).trim().toLowerCase();
+      if (eq < 1 || !/^(?:[a-z][a-z0-9-]*|[0-9]+(?:\.[0-9]+)+)$/.test(attr))
+        invalid();
+      return [attr, value(part.slice(eq + 1))];
+    }),
+  );
+}
+
+export function dnKey(dn: RDN[], foldValues = false): string {
+  return JSON.stringify(
+    dn.map((rdn) =>
+      rdn
+        .map(([key, val]) =>
+          JSON.stringify([key, foldValues ? val.toLowerCase() : val]),
+        )
+        .sort(),
+    ),
+  );
+}
+
+export function withinBase(dn: RDN[], base: RDN[]): boolean {
+  return (
+    dn.length >= base.length &&
+    dnKey(dn.slice(-base.length), true) === dnKey(base, true)
+  );
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/filter.ts
+
+``````
+import { encode, field, invalid, join, octets } from "./ber";
+
+const attribute = /^(?:[a-z][a-z0-9-]*|[0-9]+(?:\.[0-9]+)+)(?:;[a-z0-9-]+)*$/i;
+const hexByte = /^[\da-f]{2}$/i;
+
+export function escapeFilter(value: string | Uint8Array): string {
+  return [...(typeof value === "string" ? encode(value) : value)]
+    .map((byte) =>
+      byte < 32 || byte >= 127 || [40, 41, 42, 92].includes(byte)
+        ? "\\" + byte.toString(16).padStart(2, "0")
+        : String.fromCharCode(byte),
+    )
+    .join("");
+}
+
+function assertion(raw: string): Uint8Array[] {
+  const segments: Uint8Array[] = [];
+  let bytes: Uint8Array[] = [];
+  let text = "";
+  const flush = () => {
+    if (text) bytes.push(encode(text));
+    text = "";
+  };
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "\\") {
+      flush();
+      const escaped = raw.slice(i + 1, i + 3);
+      if (!hexByte.test(escaped)) invalid();
+      bytes.push(Uint8Array.of(parseInt(escaped, 16)));
+      i += 2;
+    } else if (raw[i] === "*") {
+      flush();
+      segments.push(join(bytes));
+      bytes = [];
+    } else {
+      if ("()\0".includes(raw[i])) invalid();
+      text += raw[i];
+    }
+  }
+  flush();
+  return [...segments, join(bytes)];
+}
+
+function item(raw: string): Uint8Array {
+  const match = /^([^=<>~]+?)(:=|~=|>=|<=|=)([\s\S]*)$/.exec(raw);
+  if (!match) invalid();
+  const [, name, op, value] = match;
+  const parts = assertion(value);
+  if (op === ":=") {
+    const [attr, ...modifiers] = name.split(":");
+    const dn = modifiers[0]?.toLowerCase() === "dn";
+    if (dn) modifiers.shift();
+    const [rule] = modifiers;
+    if (
+      modifiers.length > 1 ||
+      (!attr && !rule) ||
+      (attr && !attribute.test(attr)) ||
+      (rule !== undefined && !attribute.test(rule)) ||
+      parts.length !== 1
+    )
+      invalid();
+    return field(
+      0xa9,
+      ...(rule ? [field(0x81, encode(rule))] : []),
+      ...(attr ? [field(0x82, encode(attr))] : []),
+      field(0x83, parts[0]),
+      ...(dn ? [field(0x84, Uint8Array.of(255))] : []),
+    );
+  }
+  if (!attribute.test(name)) invalid();
+  if (parts.length > 1) {
+    if (op !== "=") invalid();
+    if (parts.length === 2 && parts.every((part) => !part.length))
+      return field(0x87, encode(name));
+    const components = parts.flatMap((part, i) =>
+      part.length
+        ? [field(i === 0 ? 0x80 : i === parts.length - 1 ? 0x82 : 0x81, part)]
+        : [],
+    );
+    if (!components.length) invalid();
+    return field(0xa4, octets(name), field(0x30, ...components));
+  }
+  const tag =
+    op === "=" ? 0xa3 : op === ">=" ? 0xa5 : op === "<=" ? 0xa6 : 0xa8;
+  return field(tag, octets(name), octets(parts[0]));
+}
+
+export function compileFilter(filter: string): Uint8Array {
+  if (filter.length > 16_384) invalid();
+  let offset = 0;
+  function node(depth: number): Uint8Array {
+    if (depth > 32 || filter[offset++] !== "(") invalid();
+    const op = filter[offset];
+    let bytes: Uint8Array;
+    if (op === "&" || op === "|" || op === "!") {
+      offset++;
+      const children: Uint8Array[] = [];
+      while (filter[offset] === "(") children.push(node(depth + 1));
+      if (!children.length || (op === "!" && children.length !== 1)) invalid();
+      bytes = field(op === "&" ? 0xa0 : op === "|" ? 0xa1 : 0xa2, ...children);
+    } else {
+      const end = filter.indexOf(")", offset);
+      if (end < 0) invalid();
+      bytes = item(filter.slice(offset, end));
+      offset = end;
+    }
+    if (filter[offset++] !== ")") invalid();
+    return bytes;
+  }
+
+  const encoded = node(0);
+  if (offset !== filter.length) invalid();
+  return encoded;
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/identity.ts
+
+``````
+import { decode, invalid } from "./ber";
+import {
+  connect,
+  maxGroups,
+  raw,
+  text,
+  values,
+  type Directory,
+  type Entry,
+} from "./directory";
+import { dnKey, parseDN, withinBase } from "./dn";
+import { compileFilter, escapeFilter } from "./filter";
+
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const noUUID = "00000000-0000-0000-0000-000000000000";
+const loginAttribute = /^[A-Za-z][A-Za-z0-9-]*$/;
+const substitution = "{username}";
+
+type IDAttribute = "objectGUID" | "entryUUID";
+
+interface Settings {
+  address: string;
+  startTLS: boolean;
+  ad: boolean;
+  bindDN: string;
+  userBase: string;
+  groupBase: string;
+  login: string;
+  name: string;
+  email: string;
+  id: IDAttribute;
+  userFilter: string;
+  groupFilter: string;
+  accountType: string;
+}
+
+function parseSettings(settings: Record<string, unknown>): Settings {
+  const get = (key: string) =>
+    typeof settings[key] === "string" ? settings[key].trim() : "";
+  const match =
+    /^(ldap|ldaps):\/\/(\[[a-f0-9:.]+\]|[a-z0-9._-]+)(?::([0-9]+))?\/?$/i.exec(
+      get("directoryAddress"),
+    );
+  if (!match) invalid();
+  const startTLS = match[1].toLowerCase() === "ldap";
+  const port = Number(match[3] ?? (startTLS ? 389 : 636));
+  if (port < 1 || port > 65535) invalid();
+  const preset = get("preset") || "ad";
+  if (preset !== "ad" && preset !== "openldap") invalid();
+  const ad = preset === "ad";
+  const requestedID = get("idAttribute") || "auto";
+  const id =
+    requestedID === "auto" ? (ad ? "objectGUID" : "entryUUID") : requestedID;
+  if (id !== "objectGUID" && id !== "entryUUID") invalid();
+  const userBase = get("userBase");
+  const s: Settings = {
+    address: match[2] + ":" + port,
+    startTLS,
+    ad,
+    id,
+    userBase,
+    bindDN: get("bindDN"),
+    groupBase: get("groupBase") || userBase,
+    login: get("loginAttribute") || (ad ? "sAMAccountName" : "uid"),
+    name: get("nameAttribute") || (ad ? "displayName" : "cn"),
+    email: get("emailAttribute") || "mail",
+    userFilter: get(ad ? "adUserFilter" : "openLDAPUserFilter"),
+    accountType: ad
+      ? "(&(objectCategory=person)(objectClass=user))"
+      : "(objectClass=inetOrgPerson)",
+    groupFilter:
+      get(ad ? "adGroupFilter" : "openLDAPGroupFilter") ||
+      (ad
+        ? "(objectClass=group)"
+        : "(|(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))"),
+  };
+  for (const dn of [s.bindDN, s.userBase, s.groupBase]) parseDN(dn);
+  if (![s.login, s.name, s.email].every((name) => loginAttribute.test(name)))
+    invalid();
+  compileFilter(exactFilter(s, "example"));
+  compileFilter(s.groupFilter);
+  return s;
+}
+
+export function exactFilter(
+  s: Pick<Settings, "login" | "userFilter" | "accountType">,
+  username: string,
+): string {
+  const escaped = escapeFilter(username);
+  return (
+    "(&(" +
+    s.login +
+    "=" +
+    escaped +
+    ")" +
+    (s.userFilter
+      ? s.userFilter.split(substitution).join(escaped)
+      : s.accountType) +
+    ")"
+  );
+}
+
+function guidByteOrder(bytes: Uint8Array): Uint8Array {
+  if (bytes.length !== 16) invalid();
+  return Uint8Array.from(
+    [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15],
+    (i) => bytes[i],
+  );
+}
+
+export function storedID(entry: Entry, attr: IDAttribute): string {
+  let id: string;
+  if (attr === "objectGUID") {
+    const hex = [...guidByteOrder(raw(entry, attr))]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    id = [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      hex.slice(12, 16),
+      hex.slice(16, 20),
+      hex.slice(20),
+    ].join("-");
+  } else {
+    id = text(entry, attr).toLowerCase();
+  }
+  if (!uuidPattern.test(id) || id === noUUID) invalid();
+  return id;
+}
+
+function idAssertion(id: string, attr: IDAttribute): string {
+  if (!uuidPattern.test(id)) invalid();
+  if (attr === "entryUUID") return "(entryUUID=" + id + ")";
+  const bytes = Uint8Array.from(id.replace(/-/g, "").match(/../g)!, (part) =>
+    parseInt(part, 16),
+  );
+  const escaped = [...guidByteOrder(bytes)]
+    .map((byte) => "\\" + byte.toString(16).padStart(2, "0"))
+    .join("");
+  return "(objectGUID=" + escaped + ")";
+}
+
+function uint32(value: string): number {
+  if (!/^\d+$/.test(value) || Number(value) > 0xffffffff) invalid();
+  return Number(value);
+}
+
+function adGroups(
+  s: Settings,
+  d: Directory,
+  user: Entry,
+  attrs: string[],
+): Entry[] {
+  const chain = (dn: string) =>
+    "(member:1.2.840.113556.1.4.1941:=" + escapeFilter(dn) + ")";
+  const sid = raw(user, "objectSid").slice();
+  if (sid.length < 12 || !sid[1] || sid.length !== 8 + 4 * sid[1]) invalid();
+  new DataView(sid.buffer).setUint32(
+    sid.length - 4,
+    uint32(text(user, "primaryGroupID")),
+    true,
+  );
+  const primary = "(objectSid=" + escapeFilter(sid) + ")";
+  const group = d.search(
+    s.groupBase,
+    2,
+    1,
+    "(&(objectClass=group)" + primary + ")",
+    ["1.1"],
+  )[0];
+  const membership = group
+    ? "(|" + chain(user.dn) + primary + chain(group.dn) + ")"
+    : chain(user.dn);
+  return d.search(
+    s.groupBase,
+    2,
+    maxGroups,
+    "(&" + s.groupFilter + membership + ")",
+    attrs,
+  );
+}
+
+export function openLDAPGroups(
+  s: Pick<Settings, "groupBase" | "groupFilter">,
+  d: Directory,
+  user: Entry,
+  attrs: string[],
+): Entry[] {
+  const base = parseDN(s.groupBase);
+  const seen = new Set<string>();
+  const groups: Entry[] = [];
+  let queue = [user];
+  for (let depth = 0; queue.length; depth++) {
+    const next: Entry[] = [];
+    const add = (entry: Entry) => {
+      const dn = parseDN(entry.dn);
+      if (!withinBase(dn, base)) invalid();
+      const key = dnKey(dn);
+      if (seen.has(key)) return;
+      if (depth >= 12 || groups.length >= maxGroups) invalid();
+      seen.add(key);
+      groups.push(entry);
+      next.push(entry);
+    };
+    for (const member of queue) {
+      const v = escapeFilter(member.dn);
+      const filter =
+        "(&" + s.groupFilter + "(|(member=" + v + ")(uniqueMember=" + v + ")))";
+      for (const parent of d.search(s.groupBase, 2, maxGroups, filter, attrs))
+        add(parent);
+      for (const entry of values(member, "memberOf")) {
+        const rawDN = decode(entry);
+        const dn = parseDN(rawDN);
+        if (seen.has(dnKey(dn)) || !withinBase(dn, base)) continue;
+        const found = d.search(rawDN, 0, 1, s.groupFilter, attrs)[0];
+        if (found) add(found);
+      }
+    }
+    queue = next;
+  }
+  return groups;
+}
+
+const inactive = { active: false };
+
+export function resolve(
+  operation: "verify" | "find" | "lookup",
+  input: { username?: unknown; password?: unknown; externalId?: unknown },
+  getSettings: () => Record<string, unknown>,
+  getBindPassword: () => string,
+  openDirectory = connect,
+) {
+  const username = typeof input.username === "string" ? input.username : "";
+  const password =
+    typeof input.password === "string" && operation === "verify"
+      ? input.password
+      : "";
+  if (
+    operation !== "lookup" &&
+    (!username.trim() || (operation === "find" && username.length > 128))
+  )
+    return inactive;
+  if (operation === "verify" && !password) return inactive;
+  const s = parseSettings(getSettings());
+  const assertion =
+    operation === "lookup"
+      ? idAssertion(
+          typeof input.externalId === "string" ? input.externalId : "",
+          s.id,
+        )
+      : "";
+  const filter = !assertion
+    ? exactFilter(s, username)
+    : s.userFilter.includes(substitution)
+      ? assertion
+      : "(&" + (s.userFilter || s.accountType) + assertion + ")";
+  const bindPassword = getBindPassword();
+  if (!bindPassword) invalid();
+  const d = openDirectory(s.address, s.startTLS, s.ad);
+  try {
+    if (d.bind(s.bindDN, bindPassword) !== 0) invalid();
+    const attrs = [
+      ...new Set(
+        [
+          s.login,
+          s.id,
+          s.name,
+          s.email,
+          ...(s.ad
+            ? ["userAccountControl", "objectSid", "primaryGroupID"]
+            : ["memberOf"]),
+        ].map((attr) => attr.toLowerCase()),
+      ),
+    ];
+    const users = d.search(s.userBase, 2, 2, filter, attrs);
+    if (!users.length || (users.length > 1 && !assertion)) return inactive;
+    if (users.length !== 1) invalid();
+    const [user] = users;
+    if (!withinBase(parseDN(user.dn), parseDN(s.userBase))) invalid();
+    if (assertion && s.userFilter.includes(substitution)) {
+      const login = text(user, s.login);
+      if (!login) invalid();
+      if (
+        !d.search(
+          user.dn,
+          0,
+          1,
+          "(&" + assertion + exactFilter(s, login) + ")",
+          ["1.1"],
+        ).length
+      )
+        return inactive;
+    }
+    if (password) {
+      const verifier = openDirectory(s.address, s.startTLS, s.ad);
+      try {
+        const result = verifier.bind(user.dn, password);
+        if (result === 49) return inactive;
+        if (result !== 0) invalid();
+      } finally {
+        verifier.close();
+      }
+    }
+    const externalId = storedID(user, s.id);
+    if (s.ad && uint32(text(user, "userAccountControl")) & 2) {
+      return password ? { active: false, externalId } : inactive;
+    }
+    const groupID = s.ad ? "objectGUID" : "entryUUID";
+    const groupAttrs = ["cn", groupID];
+    const entries = s.ad
+      ? adGroups(s, d, user, groupAttrs)
+      : openLDAPGroups(s, d, user, [...groupAttrs, "memberOf"]);
+    const groups = new Map<string, { id: string; name: string }>();
+    for (const entry of entries) {
+      const id = storedID(entry, groupID);
+      if (!groups.has(id)) groups.set(id, { id, name: text(entry, "cn") });
+    }
+    return {
+      active: true,
+      externalId,
+      displayName: text(user, s.name),
+      email: text(user, s.email),
+      groups: [...groups.values()].sort((a, b) =>
+        a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+      ),
+    };
+  } finally {
+    d.close();
+  }
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/index.ts
+
+``````
+import { resolve } from "./identity";
+
+declare const ether: {
+  settings: { get(): Record<string, unknown> };
+  secret: { get(name: string): string };
+};
+
+export function handle(req: { method: string; path: string; body?: unknown }) {
+  if (req.method === "GET" && req.path === "/ether/health") {
+    return { status: 200, body: { status: "ok" } };
+  }
+  if (req.method !== "POST") return { status: 404, body: "" };
+  if (req.path === "/ether/configure")
+    return { status: 200, body: { errors: {} } };
+
+  const operation = req.path.slice("/ether/sign-in/".length);
+  if (
+    !req.path.startsWith("/ether/sign-in/") ||
+    (operation !== "verify" && operation !== "find" && operation !== "lookup")
+  ) {
+    return { status: 404, body: "" };
+  }
+  try {
+    if (!req.body || typeof req.body !== "object")
+      return { status: 400, body: "" };
+    const result = resolve(
+      operation,
+      req.body,
+      () => ether.settings.get(),
+      () => ether.secret.get("bindPassword"),
+    );
+    return { status: 200, body: result };
+  } catch {
+    return { status: 503, body: "" };
+  }
+}
+
+``````
+
+## Source: sdk/examples/ldap/src/tcp.ts
+
+``````
+/** The raw, synchronous hosted socket API. Binary chunks use standard base64. */
+export interface HostedTCP {
+  dial(address: string, implicitTLS?: boolean): number;
+  startTLS(id: number): void;
+  read(id: number, size: number): string;
+  write(id: number, base64: string): number;
+  deadlines(id: number, readMs: number, writeMs: number): void;
+  close(id: number): void;
+}
+
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function encodeTCPBytes(bytes: Uint8Array): string {
+  let encoded = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = bytes[i + 1] ?? 0;
+    const c = bytes[i + 2] ?? 0;
+    encoded +=
+      alphabet.charAt(a >> 2) + alphabet.charAt(((a & 3) << 4) | (b >> 4));
+    encoded +=
+      i + 1 < bytes.length ? alphabet.charAt(((b & 15) << 2) | (c >> 6)) : "=";
+    encoded += i + 2 < bytes.length ? alphabet.charAt(c & 63) : "=";
+  }
+  return encoded;
+}
+
+export function decodeTCPBytes(encoded: string): Uint8Array {
+  const size =
+    (encoded.length * 3) / 4 -
+    (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
+  const bytes = new Uint8Array(size);
+  for (let i = 0, j = 0; i < encoded.length; i += 4) {
+    const a = alphabet.indexOf(encoded.charAt(i));
+    const b = alphabet.indexOf(encoded.charAt(i + 1));
+    const c = alphabet.indexOf(encoded.charAt(i + 2));
+    const d = alphabet.indexOf(encoded.charAt(i + 3));
+    bytes[j++] = (a << 2) | (b >> 4);
+    if (c >= 0) bytes[j++] = (b << 4) | (c >> 2);
+    if (d >= 0) bytes[j++] = (c << 6) | d;
+  }
+  return bytes;
+}
+
+export interface HostedConn {
+  startTLS(): void;
+  /** An empty chunk means EOF. */
+  read(size: number): Uint8Array;
+  write(bytes: Uint8Array): number;
+  deadlines(readMs: number, writeMs: number): void;
+  close(): void;
+}
+
+/** Open a connection that belongs to the current hosted request. */
+export function dialTCP(address: string, implicitTLS = false): HostedConn {
+  const tcp = (globalThis as unknown as { ether?: { tcp?: HostedTCP } }).ether
+    ?.tcp;
+  if (!tcp) throw new Error("TCP requires the Ether hosted runtime");
+  const id = tcp.dial(address, implicitTLS);
+  return {
+    startTLS: () => tcp.startTLS(id),
+    read: (size) => decodeTCPBytes(tcp.read(id, size)),
+    write: (bytes) => tcp.write(id, encodeTCPBytes(bytes)),
+    deadlines: (readMs, writeMs) => tcp.deadlines(id, readMs, writeMs),
+    close: () => tcp.close(id),
+  };
+}
 
 ``````
 
@@ -71785,6 +73589,148 @@ type SignInIdentity struct {
 }
 ``````
 
+## Source: sdk/go/tcp.go#TCPPermission.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `destinations` | `[]string` | emitted (validation may require a value) |  |
+| `caSetting` | `string` | may be omitted (see validation for conditions) |  |
+| `insecureSetting` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/tcp.go#TCPPermission
+
+``````
+// TCPPermission declares exact hosted TCP destinations. Use "operator" for
+// addresses entered by the owner; the two setting keys supply TLS options.
+type TCPPermission struct {
+	Destinations    []string `json:"destinations"`
+	CASetting       string   `json:"caSetting,omitempty"`
+	InsecureSetting string   `json:"insecureSetting,omitempty"`
+}
+``````
+
+## Source: sdk/go/tcp.go#HostedTCPCall
+
+``````
+// HostedTCPCall adapts a raw WASM guest's ether.host_call binding.
+// The Go HTTP and tunnel sidecar clients do not expose this host service.
+type HostedTCPCall func(ctx context.Context, method string, args []any, result any) error
+``````
+
+## Source: sdk/go/tcp.go#HostedConn.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: sdk/go/tcp.go#HostedConn
+
+``````
+// HostedConn owns one socket for the current hosted request.
+type HostedConn struct {
+	call HostedTCPCall
+	id   int
+}
+``````
+
+## Source: sdk/go/tcp.go#DialTCP
+
+``````
+func DialTCP(ctx context.Context, call HostedTCPCall, address string, implicitTLS bool) (*HostedConn, error) {
+	conn := &HostedConn{call: call}
+	err := call(ctx, "tcp.dial", []any{address, implicitTLS}, &conn.id)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+``````
+
+## Source: sdk/go/tcp.go#*HostedConn.StartTLS
+
+``````
+func (c *HostedConn) StartTLS(ctx context.Context) error {
+	return c.call(ctx, "tcp.startTLS", []any{c.id}, nil)
+}
+``````
+
+## Source: sdk/go/tcp.go#*HostedConn.Read
+
+``````
+func (c *HostedConn) Read(ctx context.Context, p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	// A JSON string decodes from base64 when the destination is a byte slice.
+	var chunk []byte
+	err := c.call(ctx, "tcp.read", []any{c.id, min(len(p), 32<<10)}, &chunk)
+	if err != nil {
+		return 0, err
+	}
+	if len(chunk) == 0 {
+		return 0, io.EOF
+	}
+	return copy(p, chunk), nil
+}
+``````
+
+## Source: sdk/go/tcp.go#*HostedConn.Write
+
+``````
+func (c *HostedConn) Write(ctx context.Context, p []byte) (int, error) {
+	var total int
+	for total < len(p) {
+		chunk := p[total:min(len(p), total+32<<10)]
+		var n int
+		if err := c.call(ctx, "tcp.write", []any{c.id, chunk}, &n); err != nil {
+			return total, err
+		}
+		total += n
+		if n != len(chunk) {
+			return total, io.ErrShortWrite
+		}
+	}
+	return total, nil
+}
+``````
+
+## Source: sdk/go/tcp.go#*HostedConn.Deadlines
+
+``````
+func (c *HostedConn) Deadlines(ctx context.Context, read, write time.Duration) error {
+	return c.call(ctx, "tcp.deadlines", []any{c.id, read.Milliseconds(), write.Milliseconds()}, nil)
+}
+``````
+
+## Source: sdk/go/tcp.go#*HostedConn.Close
+
+``````
+func (c *HostedConn) Close(ctx context.Context) error {
+	return c.call(ctx, "tcp.close", []any{c.id}, nil)
+}
+``````
+
+## Source: sdk/go/tcp.go#RawHostedTCP
+
+``````
+// RawHostedTCP adapts a binding that uses the raw host ABI's JSON arguments
+// and JSON response. The binding must return host faults as errors.
+func RawHostedTCP(binding func(context.Context, string, json.RawMessage) (json.RawMessage, error)) HostedTCPCall {
+	return func(ctx context.Context, method string, args []any, result any) error {
+		body, err := json.Marshal(args)
+		if err != nil {
+			return err
+		}
+		answer, err := binding(ctx, method, body)
+		if err != nil || result == nil {
+			return err
+		}
+		return json.Unmarshal(answer, result)
+	}
+}
+``````
+
 ## Source: sdk/go/templates.go#TemplateOptions.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -72844,6 +74790,7 @@ type ScheduleEntry struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `tcp` | `*TCPPermission` | may be omitted (see validation for conditions) |  |
 | `network` | `[]string` | may be omitted (see validation for conditions) |  |
 | `catalog` | `string` | may be omitted (see validation for conditions) |  |
 | `viewers` | `*ViewerPermissions` | may be omitted (see validation for conditions) |  |
@@ -72861,6 +74808,7 @@ type ScheduleEntry struct {
 ``````
 // Permissions declares the host access a plugin requests.
 type Permissions struct {
+	TCP         *TCPPermission     `json:"tcp,omitempty"`
 	Network     []string           `json:"network,omitempty"`
 	Catalog     string             `json:"catalog,omitempty"`
 	Viewers     *ViewerPermissions `json:"viewers,omitempty"`
@@ -85241,6 +87189,8 @@ export {
   type TemplateOptions,
 } from "./templates.ts";
 
+export { dialTCP, type HostedTCP, type HostedConn } from "./tcp.ts";
+
 ``````
 
 ## Source: sdk/typescript/src/kinds.ts
@@ -88190,6 +90140,80 @@ function normalizeSetting(
 
 ``````
 
+## Source: sdk/typescript/src/tcp.ts
+
+``````
+/** The raw, synchronous hosted socket API. Binary chunks use standard base64. */
+export interface HostedTCP {
+  dial(address: string, implicitTLS?: boolean): number;
+  startTLS(id: number): void;
+  read(id: number, size: number): string;
+  write(id: number, base64: string): number;
+  deadlines(id: number, readMs: number, writeMs: number): void;
+  close(id: number): void;
+}
+
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function encodeTCPBytes(bytes: Uint8Array): string {
+  let encoded = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = bytes[i + 1] ?? 0;
+    const c = bytes[i + 2] ?? 0;
+    encoded +=
+      alphabet.charAt(a >> 2) + alphabet.charAt(((a & 3) << 4) | (b >> 4));
+    encoded +=
+      i + 1 < bytes.length ? alphabet.charAt(((b & 15) << 2) | (c >> 6)) : "=";
+    encoded += i + 2 < bytes.length ? alphabet.charAt(c & 63) : "=";
+  }
+  return encoded;
+}
+
+export function decodeTCPBytes(encoded: string): Uint8Array {
+  const size =
+    (encoded.length * 3) / 4 -
+    (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
+  const bytes = new Uint8Array(size);
+  for (let i = 0, j = 0; i < encoded.length; i += 4) {
+    const a = alphabet.indexOf(encoded.charAt(i));
+    const b = alphabet.indexOf(encoded.charAt(i + 1));
+    const c = alphabet.indexOf(encoded.charAt(i + 2));
+    const d = alphabet.indexOf(encoded.charAt(i + 3));
+    bytes[j++] = (a << 2) | (b >> 4);
+    if (c >= 0) bytes[j++] = (b << 4) | (c >> 2);
+    if (d >= 0) bytes[j++] = (c << 6) | d;
+  }
+  return bytes;
+}
+
+export interface HostedConn {
+  startTLS(): void;
+  /** An empty chunk means EOF. */
+  read(size: number): Uint8Array;
+  write(bytes: Uint8Array): number;
+  deadlines(readMs: number, writeMs: number): void;
+  close(): void;
+}
+
+/** Open a connection that belongs to the current hosted request. */
+export function dialTCP(address: string, implicitTLS = false): HostedConn {
+  const tcp = (globalThis as unknown as { ether?: { tcp?: HostedTCP } }).ether
+    ?.tcp;
+  if (!tcp) throw new Error("TCP requires the Ether hosted runtime");
+  const id = tcp.dial(address, implicitTLS);
+  return {
+    startTLS: () => tcp.startTLS(id),
+    read: (size) => decodeTCPBytes(tcp.read(id, size)),
+    write: (bytes) => tcp.write(id, encodeTCPBytes(bytes)),
+    deadlines: (readMs, writeMs) => tcp.deadlines(id, readMs, writeMs),
+    close: () => tcp.close(id),
+  };
+}
+
+``````
+
 ## Source: sdk/typescript/src/templates.ts
 
 ``````
@@ -88783,6 +90807,7 @@ export interface ViewerPermissions {
 }
 
 export interface Permissions {
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
   network?: string[];
   catalog?: "none" | "read";
   viewers?: ViewerPermissions;

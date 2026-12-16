@@ -231,7 +231,10 @@ func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (n
 				return nil, netip.Addr{}, nil, errTCPArgument
 			}
 			cfg.RootCAs, err = x509.SystemCertPool()
-			if err != nil || !cfg.RootCAs.AppendCertsFromPEM([]byte(pem)) {
+			if err != nil || cfg.RootCAs == nil {
+				cfg.RootCAs = x509.NewCertPool()
+			}
+			if !cfg.RootCAs.AppendCertsFromPEM([]byte(pem)) {
 				return nil, netip.Addr{}, nil, errTCPArgument
 			}
 		}
@@ -397,10 +400,12 @@ func validateTCPSettings(p *TCPPermission, schema json.RawMessage) error {
 	visitSettingsFields(doc, func(key string, field map[string]any) {
 		kind, _ := field["kind"].(string)
 		if key == p.CASetting {
-			caOK = kind == "text" || kind == "textarea"
+			caOK = kind == "text" || kind == "textarea" ||
+				(kind == "" && field["type"] == "string" && field["format"] != "password")
 		}
 		if key == p.InsecureSetting {
-			insecureOK = kind == "bool" && (field["default"] == nil || field["default"] == false)
+			boolean := kind == "bool" || (kind == "" && field["type"] == "boolean")
+			insecureOK = boolean && (field["default"] == nil || field["default"] == false)
 		}
 	})
 	var problems []FieldError

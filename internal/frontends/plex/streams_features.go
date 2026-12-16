@@ -19,13 +19,17 @@ type TrackPreferences = frontend.PlaybackTrackPreferences
 type MarkerProvider = frontend.MarkerRanges
 
 func (s *Server) trackScope(ctx context.Context, key frontend.RatingKey) frontend.TrackScope {
+	return s.trackScopeWithShow(ctx, key, 0)
+}
+
+func (s *Server) trackScopeWithShow(ctx context.Context, key, showHint frontend.RatingKey) frontend.TrackScope {
 	scope, _ := reqmemo.Do(ctx, "plex:track-scope:"+key.String()+":"+FromContext(ctx).ClientID, func() (frontend.TrackScope, error) {
-		return s.readTrackScope(ctx, key), nil
+		return s.readTrackScope(ctx, key, showHint), nil
 	})
 	return scope
 }
 
-func (s *Server) readTrackScope(ctx context.Context, key frontend.RatingKey) frontend.TrackScope {
+func (s *Server) readTrackScope(ctx context.Context, key, showHint frontend.RatingKey) frontend.TrackScope {
 	scope := frontend.TrackScope{Device: FromContext(ctx).ClientID}
 	wanted := frontend.TypeMovie
 	switch key.Kind() {
@@ -37,6 +41,9 @@ func (s *Server) readTrackScope(ctx context.Context, key frontend.RatingKey) fro
 		show := key.Parent()
 		if key.Kind() == frontend.KindEpisode {
 			show = show.Parent()
+		}
+		if show == 0 {
+			show = showHint
 		}
 		if show == 0 {
 			if local, ok := s.catalog().(frontend.StoredTitleLookup); ok {
@@ -535,7 +542,8 @@ func (s *Server) preloadTrackChoices(ctx context.Context, pr *Request, ts []fron
 		}
 		for _, title := range ts {
 			if selected[title.Key] && isPlayable(title.Type) {
-				page = append(page, frontend.PlaybackPreferenceScope(s.trackScope(ctx, title.Key)))
+				scope := s.trackScopeWithShow(ctx, title.Key, titleShow(&title))
+				page = append(page, frontend.PlaybackPreferenceScope(scope))
 			}
 		}
 		if err := scopes.PreloadScopes(ctx, pr.User.ID, page); err != nil {

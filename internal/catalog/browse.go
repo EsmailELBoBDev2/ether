@@ -1222,7 +1222,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		args = append(args, iptvMatchArgs...)
 	}
 	if f.ManualLibraryID != 0 && !hasRestrictedCatalogueSources(f.CatalogueSources) {
-		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")
+		conds = append(conds, manualLibraryPredicate)
 		args = append(args, f.ManualLibraryID)
 	}
 	if !joinedLocalMembership && hasRestrictedCatalogueSources(f.CatalogueSources) && !(owned && child) {
@@ -1752,6 +1752,8 @@ func cheapCountableFilter(f core.Filter) bool {
 	return ownedLibrarySource(f) || f.IncludeKeys != nil || f.CollectionMembers != 0 || f.Collection > 0 || f.Person > 0 || (f.Group != nil && watchedOnly(*f.Group))
 }
 
+const manualLibraryPredicate = "(t.manual_type='' OR t.manual_library=?)"
+
 func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, where string, args []any, cacheable, tallyOnly bool) (int, bool, error) {
 	if f.IncludeKeys != nil && len(f.IncludeKeys) == 0 {
 		return 0, true, nil
@@ -1780,6 +1782,15 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 			// Keep the country lookup correlated so the capped count can probe
 			// the covering index by country and title key as it walks titles.
 			where = strings.Replace(where, countryExistsSQL(n, ""), countryExistsSQL(n, " LIMIT 1 OFFSET 0"), 1)
+		}
+		// The browse count index covers ordinary movie rows except for the
+		// manual override columns. Probe the sparse manual index by key so
+		// only actual overrides need a random read of a wide title row.
+		if f.Type == core.TypeMovie && f.ManualLibraryID != 0 {
+			if hint := c.indexedBy("catalog_manual_titles"); hint != "" {
+				where = strings.Replace(where, manualLibraryPredicate,
+					`NOT EXISTS (SELECT 1 FROM catalog_titles mt`+hint+`WHERE mt.key=t.key AND mt.manual_type<>'' AND mt.manual_library<>?)`, 1)
+			}
 		}
 		query := `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles t` +
 			c.browseIndexHint(f) + ` WHERE ` + where + ` LIMIT ?) matches`

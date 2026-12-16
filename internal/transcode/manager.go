@@ -890,6 +890,12 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	sdrCodec := ""
 	if fallback, ok := m.vaapiHDRFallback(st, info, caps, opts, pol, d); ok {
 		d, sdrCodec = fallback, fallback.VideoCodec
+	} else if opts.BudgetedDolbyVisionEncode && d.EncodesVideo(info) && d.VideoCodec == "hevc" &&
+		!d.ToneMap && keepsHDR(info.Video()) && !hasBudgetedMain10Encoder(st, info, d) {
+		// Generic HEVC capability includes eight-bit hardware. Check the
+		// Main10 route with the bitrate control required by adaptive HLS.
+		caps.HDR10 = false
+		d = Decide(info, caps, opts, pol)
 	}
 	uncapped := d
 	capacityLimited, calibrationPending := false, false
@@ -921,6 +927,16 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 		d.ToneMapCalibrationMaxHeight = uncapped.MaxHeight
 	}
 	return m.enhanceDecision(info, caps, opts, d, pol)
+}
+
+func hasBudgetedMain10Encoder(st *hardwareState, info core.MediaInfo, d core.Decision) bool {
+	for _, device := range st.devices() {
+		spec := runSpec{Info: info, Decision: d, Accel: device.hw, Features: device.feat, AdaptiveHLS: true}
+		if _, hardware := spec.videoEncoder(); hardware {
+			return true
+		}
+	}
+	return false
 }
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]+`)

@@ -460,6 +460,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// Track restarts must package the selected source tracks, never silently
 		// return the original file's default audio selection.
 		options.DirectPlay = false
+		if req.RestoreVideoCopy {
+			options.BudgetedDolbyVisionEncode = false
+		}
 		decisionOptions := options
 		if req.CopyRecovery != nil {
 			decisionOptions.AudioStream = dec.AudioStream
@@ -467,6 +470,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				decisionOptions.SubtitleStream, decisionOptions.BurnSubtitles = dec.SubtitleStream, dec.BurnSubtitles
 			}
 			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, req.AdaptiveMaxBitrate/1000)
+			options.BudgetedDolbyVisionEncode = transcode.OutputDynamicRange(ps.Info, dec) == "dv"
+			decisionOptions.BudgetedDolbyVisionEncode = options.BudgetedDolbyVisionEncode
 		}
 		if !req.RestoreVideoCopy && dec.ClientOpeningCapKbps > 0 {
 			decisionOptions.DirectStream = false
@@ -475,6 +480,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				limit = max(1, req.AdaptiveMaxBitrate/1000)
 			}
 			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, limit)
+			decisionOptions.BudgetedDolbyVisionEncode = ps.Info.Video() != nil && ps.Info.Video().DolbyVision
 		}
 		d, e := b.decideProfile(ps, frontend.PlanRequest{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Item: s.public.Item, Caps: s.caps, Intent: frontend.PlayIntent{Options: decisionOptions, AllowTranscoding: s.allowTranscoding}})
 		if e != nil {
@@ -564,13 +570,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if estimator, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
 			budget := estimator.ClientOpeningBudgetKbps(ps)
 			if budget >= 1000 && transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) > budget {
-				options := s.opts
-				options.DirectPlay, options.DirectStream, options.Protocol = false, false, core.ProtocolHLS
-				options.AudioStream, options.SubtitleStream, options.BurnSubtitles = dec.AudioStream, dec.SubtitleStream, dec.BurnSubtitles
-				options.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, budget*4/5)
-				if encoded, allowed := b.hlsOutputDecision(ps, s.caps, options, s.allowTranscoding, core.Decision{Kind: core.DecisionDirectPlay}); allowed &&
-					encoded.EncodesVideo(ps.Info) && encoded.AudioStream == dec.AudioStream &&
-					encoded.SubtitleStream == dec.SubtitleStream && encoded.BurnSubtitles == dec.BurnSubtitles {
+				if encoded, ok := b.budgetedHLSEncode(ps, s, dec, budget); ok {
 					dec = encoded
 					req.AdaptiveMaxBitrate = stricterLimit(req.AdaptiveMaxBitrate, budget*1000)
 				}
@@ -1106,6 +1106,17 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 		return dec, false
 	}
 	return dec, matched && selectedBitmapDelivered(ps.Info, caps, opts, dec)
+}
+
+func (b *Broker) budgetedHLSEncode(ps *core.PlaySession, s *brokerSession, copied core.Decision, budgetKbps int) (core.Decision, bool) {
+	opts := s.opts
+	opts.DirectPlay, opts.DirectStream, opts.Protocol = false, false, core.ProtocolHLS
+	opts.AudioStream, opts.SubtitleStream, opts.BurnSubtitles = copied.AudioStream, copied.SubtitleStream, copied.BurnSubtitles
+	opts.MaxBitrateKbps = stricterLimit(opts.MaxBitrateKbps, max(1, budgetKbps*4/5))
+	opts.BudgetedDolbyVisionEncode = transcode.OutputDynamicRange(ps.Info, copied) == "dv"
+	encoded, allowed := b.hlsOutputDecision(ps, s.caps, opts, s.allowTranscoding, core.Decision{Kind: core.DecisionDirectPlay})
+	return encoded, allowed && encoded.EncodesVideo(ps.Info) && encoded.AudioStream == copied.AudioStream &&
+		encoded.SubtitleStream == copied.SubtitleStream && encoded.BurnSubtitles == copied.BurnSubtitles
 }
 
 // hlsOutputDecision is shared by advisory planning and stream startup, so a

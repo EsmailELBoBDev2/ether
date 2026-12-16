@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,9 +176,16 @@ func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.De
 	if s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps) {
 		return dec, nil, nil, "transcoding_disabled"
 	}
-	if uhdVideoCopy(ps.Info, dec) && (maxKbps == 0 || transcode.HLSCopyPeakKbps(ps.Info, 0) <= maxKbps) {
+	copyPeak := 0
+	if dec.VideoCopy {
+		copyPeak = transcode.HLSCopyPeakKbps(ps.Info, 0)
+	}
+	if uhdVideoCopy(ps.Info, dec) && (maxKbps == 0 || copyPeak > 0 && copyPeak <= maxKbps) {
 		base, variants, limits, reason := b.adaptiveVariants(ps, s, dec, maxKbps)
-		if reason == "" && len(variants) > 0 {
+		codecs := s.caps.DeliveryVideoCodecs()
+		if reason == "" && slices.ContainsFunc(variants, func(v core.QualityVariant) bool {
+			return slices.Contains(codecs, v.Decision.VideoCodec) && (copyPeak == 0 || v.Rung.Bandwidth < copyPeak*1000)
+		}) {
 			return base, variants, limits, ""
 		}
 	}
@@ -187,6 +195,11 @@ func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.De
 	// Decoder support for both codecs does not promise switching across
 	// them. Keep the fallback ladder in the re-negotiated decoder family.
 	base := b.adaptiveVideoDecision(ps, s, dec)
+	if maxKbps > 0 && copyPeak > maxKbps && transcode.OutputDynamicRange(ps.Info, dec) == "dv" {
+		if encoded, ok := b.budgetedHLSEncode(ps, s, dec, maxKbps); ok {
+			base = encoded
+		}
+	}
 	planned, variants, limits, reason := b.adaptiveVariants(ps, s, base, maxKbps)
 	if reason != "" {
 		return dec, nil, nil, reason

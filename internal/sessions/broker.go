@@ -3321,6 +3321,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	segmented.Intent.Options.DirectPlay = false
 	segmented.Intent.Options.DirectStream = false
 	segmented.Intent.Options.MaxBitrateKbps = stricterLimit(segmented.Intent.Options.MaxBitrateKbps, outputKbps)
+	segmented.Intent.Options.BudgetedDolbyVisionEncode = clientOpening && transcode.OutputDynamicRange(ps.Info, dec) == "dv"
 	encoded, encodeErr := admit(ps, &segmented)
 	if encodeErr != nil || !encoded.EncodesVideo(ps.Info) ||
 		segmented.Intent.Options.SubtitleStream != req.Intent.Options.SubtitleStream ||

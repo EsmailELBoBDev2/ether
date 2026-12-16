@@ -3533,7 +3533,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			if sf.wantSeasons && !slices.Contains(queryTypes, frontend.TypeSeason) {
 				queryTypes = append(queryTypes, frontend.TypeSeason)
 			}
-			if sf.wantEpisodes && !slices.Contains(queryTypes, frontend.TypeEpisode) {
+			if sf.allow[frontend.TypeEpisode] && !slices.Contains(queryTypes, frontend.TypeEpisode) {
 				queryTypes = append(queryTypes, frontend.TypeEpisode)
 			}
 		}

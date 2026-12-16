@@ -229,6 +229,12 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 	if q.CursorPage && hasMore && len(page.Items) > 0 {
 		nextCursor = encodeCatalogCursor(q, page.Items[len(page.Items)-1].Key)
 	}
+	titleQuery := false
+	if q.Filter.Query != "" {
+		// Keep the cursor in the original browse order. The response can
+		// promote whole-title matches within the fetched page.
+		titleQuery = catalog.RankTitleNames(q.Filter.Query, page.Items) != catalog.UnmatchedTitleName
+	}
 	cards := cardsFor(page.Items)
 	if h.deps.CatalogPoster != nil {
 		for i, title := range page.Items {
@@ -238,7 +244,7 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": cards, "total": page.Total, "totalExact": !q.NoTotal, "hasMore": hasMore, "nextCursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"items": cards, "total": page.Total, "totalExact": !q.NoTotal, "hasMore": hasMore, "nextCursor": nextCursor, "titleQuery": titleQuery})
 }
 
 // ImageProxy serves TMDB artwork by path at the TMDB size covering w.
@@ -438,6 +444,19 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		h.writeServiceError(w, err)
 		return
 	}
+	if typ == "" && q.Get("includeEpisodes") == "1" {
+		if search, ok := h.deps.CatalogHelper.(interface {
+			SearchEpisodeTitles(context.Context, string, int) ([]core.Title, error)
+		}); ok {
+			// Episode matches supplement the owner's global title search.
+			episodes, _ := search.SearchEpisodeTitles(ctx, q.Get("q"), limit)
+			items = append(items, episodes...)
+		}
+	}
+	if !catalog.IsExternalTitleSearch(q.Get("q")) {
+		catalog.RankTitleNames(q.Get("q"), items)
+	}
+	items = items[:min(limit, len(items))]
 	if !withOrder {
 		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items)})
 		return

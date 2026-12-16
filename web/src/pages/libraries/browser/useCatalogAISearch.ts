@@ -82,7 +82,9 @@ export function useCatalogAISearch(key: string, query: string, mediaType: string
           tools.get(chunk.toolCallId) === "collection_draft" &&
           chunk.output?.spec
         ) {
-          const spec = normalizeSpec(chunk.output.spec as CollectionSpec);
+          const draft = normalizeSpec(chunk.output.spec as CollectionSpec);
+          const spec =
+            mediaType === "movie" || mediaType === "show" ? { ...draft, mediaType } : draft;
           const version = ++draftNumber;
           update({ spec });
           // Same preview path as DescribeWall; only the newest draft may land.

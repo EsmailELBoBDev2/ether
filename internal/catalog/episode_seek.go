@@ -166,34 +166,22 @@ CREATE INDEX catalog_episode_seek_fetched_at_desc ON catalog_titles(fetched_at D
 
 // DatePlayed has two runs: dated watch rows and then unplayed catalogue rows
 // in ascending title order. Each run has an independent indexed boundary.
-func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, joinedWhere string, joinedArgs []any, after core.RatingKey, limit int) ([]core.Title, error) {
+func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, joinedWhere string, joinedArgs []any, after core.Title, limit int) ([]core.Title, error) {
 	where, args, err := c.storedEpisodesProbeWhere(q.Filter)
 	if err != nil {
 		return nil, err
 	}
 	sqlite := store.DialectOf(c.db) == store.SQLite
-	anchorFrom, anchorWhere, anchorArgs := "catalog_titles e", where, args
-	if sqlite {
-		anchorFrom, anchorWhere, anchorArgs = sqliteEpisodeHistoryTitles, joinedWhere, joinedArgs
-	}
-	var viewed int64
-	var title string
-	err = c.db.QueryRowContext(ctx, "SELECT e.sort_title, COALESCE((SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND w.last_viewed_at>0),0) FROM "+anchorFrom+" WHERE e.key=? AND "+anchorWhere,
-		append([]any{q.SortViewerID, after}, anchorArgs...)...).Scan(&title, &viewed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrSeekUnavailable
-	}
-	if err != nil {
-		return nil, err
-	}
-
+	// Use the sort values from the page already sent to the client. An
+	// ascending walk can otherwise meet the rewatched anchor again.
+	viewed := after.LastViewedSortAt
 	var items []core.Title
 	if viewed > 0 {
 		direction, index := " ASC", "state_watch_last_viewed_asc"
 		if q.Desc {
 			direction, index = " DESC", "state_watch_last_viewed"
 		}
-		spans := browseSeekRanges([]string{"w.last_viewed_at"}, []core.SortSpec{{Desc: q.Desc}}, []any{viewed}, "w.rating_key", false, after)
+		spans := browseSeekRanges([]string{"w.last_viewed_at"}, []core.SortSpec{{Desc: q.Desc}}, []any{viewed}, "w.rating_key", false, after.Key)
 		from := "state_watch w CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=w.rating_key LIMIT 1) e"
 		watchWhere, watchArgs := where, args
 		if sqlite {
@@ -204,7 +192,7 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 			watchArgs = joinedArgs
 		}
 		items, err = c.readEpisodeSeekRanges(ctx, from,
-			"w.user_id=? AND w.last_viewed_at>0 AND "+watchWhere, append([]any{q.SortViewerID}, watchArgs...),
+			"w.user_id=? AND w.last_viewed_at>0 AND w.rating_key<>? AND "+watchWhere, append([]any{q.SortViewerID, after.Key}, watchArgs...),
 			"w.last_viewed_at"+direction+", w.rating_key ASC", []consoleSeekRange{spans[1], spans[0]}, limit, true)
 		if err != nil || len(items) == limit {
 			return items, err
@@ -213,11 +201,11 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 
 	ranges := []consoleSeekRange{{}}
 	if viewed == 0 {
-		spans := browseSeekRanges([]string{"e.sort_title"}, []core.SortSpec{{}}, []any{title}, "e.key", false, after)
+		spans := browseSeekRanges([]string{"e.sort_title"}, []core.SortSpec{{}}, []any{after.SortTitle}, "e.key", false, after.Key)
 		ranges = []consoleSeekRange{spans[1], spans[0]}
 	}
-	where += " AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND w.last_viewed_at>0)"
+	where += " AND e.key<>? AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND w.last_viewed_at>0)"
 	unplayed, err := c.readEpisodeSeekRanges(ctx, "catalog_titles e"+c.episodeOrderIndex(core.BrowseQuery{Sort: core.SortTitle}),
-		where, append(args, q.SortViewerID), "e.sort_title ASC, e.key ASC", ranges, limit-len(items), false)
+		where, append(args, after.Key, q.SortViewerID), "e.sort_title ASC, e.key ASC", ranges, limit-len(items), false)
 	return append(items, unplayed...), err
 }

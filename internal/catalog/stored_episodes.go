@@ -796,8 +796,14 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	rememberEnd := func(items []core.Title) {
 		if len(items) > 0 {
+			last := items[len(items)-1]
+			boundary := core.Title{Key: last.Key}
+			if historySeek {
+				boundary.LastViewedSortAt = last.LastViewedSortAt
+				boundary.SortTitle = last.SortTitle
+			}
 			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
-				page: core.Page{Items: []core.Title{{Key: items[len(items)-1].Key}}}, gen: gen, minute: minBucket, at: time.Now(),
+				page: core.Page{Items: []core.Title{boundary}}, gen: gen, minute: minBucket, at: time.Now(),
 			})
 		}
 	}
@@ -805,6 +811,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	scopedWalk := scope != "" && keyOrder && !uncacheable
 	var walkKey episodeWalkKey
 	var afterKey core.RatingKey
+	var afterHistory core.Title
 	if scopedWalk {
 		walkKey = storedEpisodeWalkKey(scope, q.Filter, offset)
 		if offset > 0 {
@@ -829,7 +836,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	if offset > 0 && !scopedWalk && cursorable && (!q.SortLastViewed || historySeek) {
 		if cur, ok := c.browseCache.Get(cursorPrefix + strconv.Itoa(offset)); ok && pageCursorLive(cur, gen, minBucket) {
-			afterKey = cur.page.Items[0].Key
+			afterHistory = cur.page.Items[0]
+			afterKey = afterHistory.Key
 		}
 	}
 	c.cacheMu.Unlock()
@@ -876,9 +884,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		var items []core.Title
 		if historySeek && afterKey != 0 {
-			items, err = c.seekEpisodeHistory(ctx, q, where, args, afterKey, limit)
+			items, err = c.seekEpisodeHistory(ctx, q, where, args, afterHistory, limit)
 		}
-		if afterKey == 0 || !historySeek || errors.Is(err, core.ErrSeekUnavailable) {
+		if afterKey == 0 || !historySeek {
 			items, err = c.browseHistoryPage(ctx, q, where, args, "e", offset, limit)
 		}
 		if err != nil {

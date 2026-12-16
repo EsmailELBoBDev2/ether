@@ -501,14 +501,12 @@ func (s *Service) consoleCandidates(ctx context.Context, req core.ResolveRequest
 	if err := ctx.Err(); err != nil {
 		return nil, online, err
 	}
-	results := slices.Clone(online.results)
+	results := slices.Clone(s.stripNativeLocalFiles(online.results))
 	kept, _, _, _ := s.libraryCandidates(ctx, req, localSearch, profile, "", nil, true)
-	for _, rel := range kept {
+	for _, rel := range s.stripNativeLocalFiles(kept) {
 		results = withRelease(results, rel)
 	}
-	for _, rel := range s.localFilesFor(ctx, localSearch) {
-		results = withRelease(results, rel)
-	}
+	results = s.menuLocalFiles(ctx, req, results)
 	for _, raw := range online.packs {
 		rel := retargetPack(raw, *search)
 		if len(rel.TorrentFiles) > 0 {

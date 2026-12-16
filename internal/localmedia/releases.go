@@ -194,7 +194,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 func releaseFilesSQL(episode bool) string {
 	const files = ` FROM eligible e JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=e.id
         JOIN local_roots r ON r.id=f.root_id`
-	const fields = `SELECT f.*, r.library_id, r.path, r.device_id, `
+	const fields = `SELECT f.*, r.path, r.device_id, `
 	if episode {
 		return fields + `COALESCE(ep.season, -1) AS episode_season, COALESCE(ep.episode, 0) AS episode_number, COALESCE(ep.absolute, 0) AS episode_absolute` + files + `
 			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
@@ -209,7 +209,6 @@ type releaseIdentity struct {
 }
 
 type physicalRelease struct {
-	library             core.LibraryID
 	device, path, parts string
 	key                 FileKey
 	size, mtime         int64
@@ -229,7 +228,7 @@ func scanReleaseHits(rows *sql.Rows, batched bool) (map[int][]releaseHit, error)
 		var physical physicalRelease
 		var rootPath string
 		var slot int
-		extra := []any{&physical.library, &rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute}
+		extra := []any{&rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute}
 		if batched {
 			extra = append(extra, &slot)
 		}
@@ -275,6 +274,8 @@ func (s *Service) releaseStacks(ctx context.Context, groups map[int][]releaseHit
 func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[int64]stackResult) ([]core.Release, error) {
 	id, season, episode := identity.id, identity.season, identity.episode
 	var out []core.Release
+	// The query already restricted hits to roots the viewer can use. The
+	// same file can be indexed under multiple of those libraries.
 	seen := make(map[physicalRelease]bool, len(hits))
 	for _, h := range hits {
 		name := path.Base(h.RelPath)

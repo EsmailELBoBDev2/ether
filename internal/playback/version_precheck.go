@@ -126,8 +126,8 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 			delete(r.running, run)
 			r.mu.Unlock()
 		}()
-		ctx, cancel := context.WithCancel(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup))
-		defer cancel()
+		parent, cancelParent := context.WithCancel(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup))
+		defer cancelParent()
 		if warm != nil && warm.detailPreparation && warm.extrasOwner != nil {
 			// The warm's cache-only search is invisible to the resolver's
 			// live-search watcher. Let it finish before a speculative slot
@@ -150,11 +150,11 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 				if warm.extrasOwner.Err() != nil {
 					return
 				}
-				stop := context.AfterFunc(warm.extrasOwner, cancel)
+				stop := context.AfterFunc(warm.extrasOwner, cancelParent)
 				defer stop()
 			}
 		}
-		ctx, cancel := context.WithTimeout(ctx, versionPrecheckTimeout)
+		ctx, cancel := context.WithTimeout(parent, versionPrecheckTimeout)
 		defer cancel()
 		title, err := m.deps.Catalog.Get(ctx, key)
 		if err != nil || title == nil || title.Key != key || (title.Type != core.TypeMovie && title.Type != core.TypeEpisode) || title.IsFutureRelease(m.now()) {

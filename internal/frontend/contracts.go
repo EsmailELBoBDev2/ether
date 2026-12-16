@@ -1505,8 +1505,9 @@ type VelaOpeningVariant struct {
 }
 
 type StreamRequest struct {
-	VelaABR     *VelaABRHint
-	VelaOpening *VelaOpeningVariant `json:"-"`
+	VelaABR           *VelaABRHint
+	VelaOpening       *VelaOpeningVariant `json:"-"`
+	VelaOpeningReason func(string) string `json:"-"`
 
 	// StartedDecision receives the actual output on successful conversion.
 	// Playback DTOs use it when the stream differs from the advisory plan.

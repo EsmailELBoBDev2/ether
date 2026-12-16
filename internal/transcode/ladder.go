@@ -449,7 +449,7 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 			}
 			if s.velaRungSwitch {
 				admission, speed := s.ladderRungSpeedLocked(t + 1)
-				if admission < ladderAdmissionSpeed && !(s.velaOpening != nil && admission == unknownLadderSpeed && (t == 0 || s.velaOpening.Uncertain && r.Bandwidth < base.Bandwidth)) {
+				if admission < ladderAdmissionSpeed {
 					continue
 				}
 				r.EncodeSpeed = speed
@@ -520,7 +520,7 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 		if s.velaRungSwitch {
 			admission, speed := s.ladderRungSpeedLocked(t)
 			r.EncodeSpeed = speed
-			if admission < ladderAdmissionSpeed {
+			if admission < ladderAdmissionSpeed && !(s.velaOpening != nil && admission == unknownLadderSpeed && (t == 0 || s.velaOpening.Uncertain && r.Bandwidth < base.Bandwidth)) {
 				// With a cold calibration cache, keep one ordinary startup
 				// rendition available. Unknown routes cannot form a switching
 				// set, and a route with evidence of low speed cannot bootstrap.

@@ -30,6 +30,8 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
+	velaOpening          *core.VelaOpeningPolicy
+	velaLastRead         velaRead
 	clientPullEpoch      uint64
 	clientPull           [4]pullSegment // guarded by mu
 	hw                   *hardwareState
@@ -238,8 +240,6 @@ type sessionInput struct {
 	autoEncodeQuality          bool
 	allowUnmeasuredH264Opening bool
 	preferredOpeningRendition  string
-	velaOpening                *core.VelaOpeningPolicy
-	velaLastRead               velaRead
 	encoderQualityReason       string
 	staticTSQuality            bool
 

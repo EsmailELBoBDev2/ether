@@ -1009,6 +1009,13 @@ func (b *Broker) openingPath(req frontend.StreamRequest, s *brokerSession, ps *c
 					if req.VelaOpening != nil {
 						*req.VelaOpening = frontend.VelaOpeningVariant{Rung: rung, Reason: reason}
 					}
+					if req.VelaOpeningReason != nil {
+						if timeline, ok := b.deps.Playback.(interface {
+							NoteVelaOpening(string, core.HLSRung, string)
+						}); ok {
+							timeline.NoteVelaOpening(ps.ID, rung, req.VelaOpeningReason(reason))
+						}
+					}
 					if req.PrimeOpening {
 						if encoder, ok := hs.(interface{ PrimeOpening() }); ok {
 							go encoder.PrimeOpening()

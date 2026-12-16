@@ -470,6 +470,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
 		format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}
+	if b.ABR != nil && format == frontend.StreamHLS && plan.Decision.Kind == frontend.DecisionDirectPlay &&
+		plan.OriginalOverClientCap == nil {
+		original := plan.Decision
+		plan.OriginalOverClientCap = &original
+	}
 	var opening frontend.VelaOpeningVariant
 	var startedDecision frontend.Decision
 	if format == "" {
@@ -481,6 +486,9 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		Format: format, Position: pos, LazyStart: true, PrimeOpening: format == frontend.StreamHLS && (b.discAuthored || b.TitleID != "" && !b.Queued && !audioOnly),
 		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
 		VelaABR: b.ABR, VelaOpening: &opening, StartedDecision: &startedDecision,
+		VelaOpeningReason: func(reason string) string {
+			return openingVariantReason(reason, requestDevice(r).Language)
+		},
 	})
 	if e != nil {
 		stop()

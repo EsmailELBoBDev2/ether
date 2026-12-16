@@ -18,18 +18,21 @@ func playbackABR(b playbackRequest) *frontend.VelaABRHint {
 }
 
 func openingVariantWire(opening frontend.VelaOpeningVariant, languages string) object {
-	_, locale := language.MatchStrings(downloadLocaleMatcher, languages)
 	r := opening.Rung
 	mode := "transcode"
 	if r.VideoCopy {
 		mode = "copy"
 	}
-	messages := openingMeasuredMessages
-	if opening.Reason == "seed" {
-		messages = openingSeedMessages
-	}
 	return object{"id": r.ID, "height": r.Height, "bitrateKbps": (r.Bandwidth + 999) / 1000,
-		"mode": mode, "reason": messages[locale]}
+		"mode": mode, "reason": openingVariantReason(opening.Reason, languages)}
+}
+
+func openingVariantReason(reason, languages string) string {
+	_, locale := language.MatchStrings(downloadLocaleMatcher, languages)
+	if reason == "seed" {
+		return openingSeedMessages[locale]
+	}
+	return openingMeasuredMessages[locale]
 }
 
 // Each row follows downloadLocaleMatcher.

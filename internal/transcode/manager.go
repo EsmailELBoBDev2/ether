@@ -1556,7 +1556,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	copyFallbackOffset, fallbackOrigin, fallbackStart := offset, copyOrigin, copyStart
 	if req.AdaptiveEncodeTop && req.AdaptiveHLS && req.AdaptiveUnavailable == "" && d.VideoCopy &&
 		(!copyStart.closed || !adaptiveCopyIndex(req.Info, offset, copyStart.next, segDur)) {
-		if top := adaptiveEncodedTop(req.Info, rungs, req.AdaptiveMaxKbps); top > 0 {
+		if top := adaptiveEncodedTop(req.Info, rungs, req.AdaptiveMaxKbps); top > 0 && req.VelaOpening == nil {
 			// Standalone copy can use its own clock if the switching set
 			// cannot start. Keep negotiated caps and authored seeks intact.
 			if !copyOverCap && req.Resume == nil {
@@ -1573,6 +1573,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if policy := req.VelaOpening; policy != nil && req.AdaptiveHLS && !req.QualityPinned {
 		if rungs[0].decision.VideoCopy {
 			rungs[0].peakKbps = VerifiedCopyPeakKbps(req.Info, segDur)
+			if a := findStream(req.Info, d.AudioStream, "audio"); a != nil && !d.AudioCopy {
+				rungs[0].peakKbps += max(0, decisionAudioKbps(req.Info, d)-copiedAudioKbps(a))
+			}
+			if req.AdaptiveMaxKbps > 0 && rungs[0].peakKbps > req.AdaptiveMaxKbps {
+				rungs[0].outsideRealtimeLadder = true
+			}
 		}
 		top := velaOpeningBase(rungs, policy)
 		if top < 0 {
@@ -1581,13 +1587,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if top > 0 {
 			selected := rungs[top]
 			selected.id = "base"
-			// A copy cannot share the new encoded GOP grid.
-			alternatives := rungs[1:top]
-			for _, candidate := range rungs[top+1:] {
-				alternatives = append(alternatives, candidate)
-			}
-			rungs = append(rungs[:1], alternatives...)
+			previous := rungs[0]
+			rungs = append(rungs[:top], rungs[top+1:]...)
 			rungs[0], d = selected, selected.decision
+			if !previous.decision.VideoCopy && !previous.outsideRealtimeLadder {
+				previous.id = "source-size"
+				rungs = append(rungs, previous)
+			}
 			offset, copyOrigin, copyStart = requestedOffset, false, copyOpening{}
 		}
 		// The contract's peak and decoder checks apply to the opening even

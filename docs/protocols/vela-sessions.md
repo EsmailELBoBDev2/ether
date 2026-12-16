@@ -44,6 +44,22 @@ A listed release with a recorded source failure has
 or session snapshot reflects the recorded health, including for an
 already-open version menu. A subsequent plan event can update that menu.
 
+## SDR display viewport
+
+For title playback, `POST /vela/v0/playback` accepts this optional top-level
+field in the first request.
+
+```json
+{"sdrViewport":{"maxWidth":1920,"maxHeight":1080}}
+```
+
+Supply both dimensions as integers of at least 2 pixels. Ether uses the box
+when the selected source is HDR10, HLG or Dolby Vision and `client.hdr`
+declares none of `hdr10`, `hlg` or `dv`. Output fits the box while keeping the
+source aspect ratio and avoiding upscaling. The box also limits the highest
+quality in the playback ladder. SDR sources and clients declaring HDR output
+ignore the box. The existing client size and bitrate limits still apply.
+
 ## Audio shaping
 
 Discover per-play override support from `GET /vela/v0/capabilities`. Ether

@@ -276,10 +276,8 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 	// This ladder is for encoded alternatives. The original copy is offered separately.
 	width := stricterLimit(s.opts.MaxWidth, s.opts.EncodeMaxWidth)
 	height := stricterLimit(stricterLimit(s.opts.MaxHeight, caps.MaxHeight), s.opts.EncodeMaxHeight)
-	viewportHeight := transcode.SDROutputHeightLimit(info.Video(), s.opts, false)
-	height = stricterLimit(height, viewportHeight)
+	height = stricterLimit(height, transcode.SDROutputHeightLimit(info.Video(), s.opts, adaptive && dec.ToneMap))
 	if adaptive && dec.ToneMap {
-		height = stricterLimit(height, transcode.SDROutputHeightLimit(info.Video(), s.opts, true))
 		// A speed-based starting size belongs to the base encode. The
 		// other variants still have to fit the requested and decoder limits.
 		switch dec.ReasonCode {

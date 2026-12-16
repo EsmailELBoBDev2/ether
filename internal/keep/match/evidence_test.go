@@ -264,3 +264,25 @@ func TestNoListedAccountsWaitsForAdd(t *testing.T) {
 		t.Fatalf("got %v with resume %q", r.Verdict, r.ResumeRelease)
 	}
 }
+
+func TestBareEpisodeProof(t *testing.T) {
+	for _, tc := range []struct {
+		release, path string
+		want          bool
+	}{
+		{"Signal.Complete.Series", "E02.mkv", false},
+		{"Signal.S01", "Signal.S01-S02/E02.mkv", false},
+		{"Signal.S01", "Signal.S01-S02\\E02.mkv", false},
+		{"Signal.S02", "E02.mkv", false},
+		{"Signal.Complete.Series", "Signal.S01\\E02.mkv", true},
+		{"Signal.S01", "E02.mkv", true},
+		{"Signal.Complete.Series", "Signal.S01E02.mkv", true},
+	} {
+		r := pack
+		r.Name = tc.release
+		_, _, ok := choose(&episode, r, []debrid.KeepFile{file(tc.path)})
+		if ok != tc.want {
+			t.Errorf("%s / %s: got %v want %v", tc.release, tc.path, ok, tc.want)
+		}
+	}
+}

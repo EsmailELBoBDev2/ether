@@ -48,13 +48,17 @@ func choose(t *core.Title, r core.Release, files []debrid.KeepFile) (debrid.File
 	// A ranked target identifies the requested season, not the season
 	// of an unqualified E02 inside a multi-season pack.
 	if t.Type == core.TypeEpisode && t.Season > 0 {
-		info := releaseparse.Parse(path.Base(chosen.Path))
-		if len(info.Episodes) > 0 && len(info.Seasons) == 0 && len(releaseparse.FolderSeasons(chosen.Path)) != 1 {
-			seasons := r.Info.Seasons
+		normalized := strings.ReplaceAll(chosen.Path, "\\", "/")
+		info := releaseparse.Parse(path.Base(normalized))
+		if len(info.Episodes) > 0 && len(info.Seasons) == 0 {
+			seasons := releaseparse.FolderSeasons(normalized)
+			if len(seasons) == 0 {
+				seasons = r.Info.Seasons
+			}
 			if len(seasons) == 0 {
 				seasons = releaseparse.Parse(r.Name).Seasons
 			}
-			if len(seasons) > 1 {
+			if len(seasons) != 1 || seasons[0] != target.Season {
 				return chosen, selection, false
 			}
 		}

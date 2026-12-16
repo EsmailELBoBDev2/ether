@@ -937,15 +937,21 @@ func (s *Session) hlsPeakWindowLocked() time.Duration {
 	return ((target + time.Second - 1) / time.Second * time.Second) / 2
 }
 
+// A switching ladder declares a fixed peak for each rendition. Changing
+// the client cap filters those declarations, including the lowest-rung
+// fallback. A standalone encode can use the full VBR reservoir.
+func (s *Session) hasAdaptiveLadderBudget() bool {
+	return s.adaptiveHLS && len(s.rungs) > 1
+}
+
 func (s *Session) adaptivePeakBudgetLocked(t int, window time.Duration) int {
 	r := s.rungs[t]
+	if s.hasAdaptiveLadderBudget() {
+		return r.peakKbps
+	}
 	peak := encodedHLSPeakKbps(s.info, r.decision, rateControl{}, window)
 	if cap := s.adaptiveMaxKbps; cap > 0 {
-		// Preserve admission and the lowest-rung fallback under a cap.
 		peak = min(peak, max(cap, r.peakKbps))
-	}
-	if base := s.rungs[0]; t > 0 && base.decision.VideoCopy && r.peakKbps < base.peakKbps {
-		peak = min(peak, base.peakKbps-1)
 	}
 	return peak
 }
@@ -962,7 +968,7 @@ func (s *Session) rungPeakKbpsLocked(t int) int {
 				rate = velaFloorRate(s.info, r.decision, rate)
 				peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
 			}
-		case s.adaptiveHLS:
+		case s.adaptiveHLS && !s.hasAdaptiveLadderBudget():
 			rate := adaptiveHLSRate(s.info, r.decision, rateControl{}, s.adaptivePeakBudgetLocked(t, window), window)
 			peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
 		}

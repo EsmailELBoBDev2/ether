@@ -869,11 +869,6 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Pattern {
-	case "POST /vela/v0/sessions/{id}/observations":
-		// The session generation and sequence deduplicate reports. Deliver them
-		// without competing with playback starts for durable replay capacity.
-		i.mux.ServeHTTP(w, r)
-		return
 	case "DELETE /vela/v0/downloads/{job}":
 		i.mux.ServeHTTP(w, r)
 		return
@@ -908,7 +903,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Pattern == "POST /vela/v0/sessions/{id}/warm" ||
+	if r.Pattern == "POST /vela/v0/sessions/{id}/observations" ||
+		r.Pattern == "POST /vela/v0/sessions/{id}/warm" ||
 		r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
 		r.Pattern == "POST /vela/v0/downloads/{job}/grant" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
@@ -918,6 +914,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		// keystroke queue for the database writer behind background writes.
 		// A download POST deduplicates quota usage, but issues a fresh ticket.
 		// A warm hint is transient and the encoder applies its own cooldown.
+		// A playback observation is deduplicated by generation and sequence.
 		var trailing any
 		if dec.Decode(&trailing) != io.EOF {
 			problem(w, 400, "request", "invalid_json")

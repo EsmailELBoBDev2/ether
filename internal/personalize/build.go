@@ -186,6 +186,12 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 			return nil, fmt.Errorf("personalize: preference changed during model build")
 		}
 	}
+	// Plex can serve rows from a ready model without waiting for engagement
+	// queries. Warm the shared statistics before publishing the model so a
+	// complete first section read can also populate the response cache.
+	if bctx.Err() == nil {
+		e.statsFor(bctx)
+	}
 	e.mu.Lock()
 	if old := e.models[userID]; old == nil || !old.builtAt.After(m.builtAt) {
 		if old != nil && m.degraded &&

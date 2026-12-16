@@ -221,7 +221,7 @@ func scanEntryToLocal(e scan.Entry) Entry {
 	return Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample,
+		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample, sampleUnreadable: e.SampleUnreadable,
 	}
 }
 

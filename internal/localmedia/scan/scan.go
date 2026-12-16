@@ -110,6 +110,7 @@ type Entry struct {
 	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
 	VerifiedRootVolume bool
 	ContentSample      string
+	SampleUnreadable   bool
 }
 
 // Op is what happened to an entry.

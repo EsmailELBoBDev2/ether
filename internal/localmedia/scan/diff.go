@@ -298,12 +298,14 @@ func (run *scanRun) sampleEntry(abs string, e *Entry) {
 	f, err := run.links.Open(abs)
 	if err != nil {
 		run.sum.Incomplete = true
+		e.SampleUnreadable = true
 		return
 	}
 	defer f.Close()
 	sample, err := sampleContent(f, abs, *e)
 	if err != nil {
 		run.sum.Incomplete = true
+		e.SampleUnreadable = true
 		return
 	}
 	e.ContentSample = sample

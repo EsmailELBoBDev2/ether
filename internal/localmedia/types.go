@@ -62,6 +62,7 @@ type Entry struct {
 	// Verified by the scanner against the root's stable storage identity.
 	verifiedRootVolume bool
 	contentSample      string
+	sampleUnreadable   bool
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".

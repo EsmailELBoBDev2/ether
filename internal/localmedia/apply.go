@@ -55,7 +55,11 @@ func ownerMatch(manual int, source string) bool {
 }
 
 func (s *Service) getFileByIDTx(ctx context.Context, tx *sql.Tx, id int64) (File, bool, error) {
-	f, err := scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE id=?`, id))
+	q := `SELECT ` + fileCols + ` FROM local_files WHERE id=?`
+	if store.DialectOf(s.db) == store.Postgres {
+		q += ` FOR UPDATE`
+	}
+	f, err := scanFile(tx.QueryRowContext(ctx, q, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, false, nil
 	}
@@ -63,7 +67,11 @@ func (s *Service) getFileByIDTx(ctx context.Context, tx *sql.Tx, id int64) (File
 }
 
 func (s *Service) getFileByPathTx(ctx context.Context, tx *sql.Tx, rootID int64, rel string) (File, bool, error) {
-	f, err := scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE root_id=? AND relpath=?`, rootID, rel))
+	q := `SELECT ` + fileCols + ` FROM local_files WHERE root_id=? AND relpath=?`
+	if store.DialectOf(s.db) == store.Postgres {
+		q += ` FOR UPDATE`
+	}
+	f, err := scanFile(tx.QueryRowContext(ctx, q, rootID, rel))
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, false, nil
 	}
@@ -609,6 +617,9 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e) // move from unknown = add
 			}
 		}
+		if e.sampleUnreadable && f.Version().Changed(scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}) {
+			return nil
+		}
 		// Keep the displaced identity recoverable even when a later observation
 		// has yet to discover its new path. The synthetic path is outside the
 		// normalized path namespace; disk_relpath retains the real location.
@@ -674,6 +685,9 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath}, laterMoveFrom, parked, touched)
 			}
 			return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e)
+		}
+		if e.sampleUnreadable {
+			return nil // the existing recording can be observed again once readable
 		}
 		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
 			return err

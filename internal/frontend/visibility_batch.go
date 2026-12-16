@@ -14,6 +14,11 @@ func (v Visibility) prepareTitles(ctx context.Context, viewer *core.User, titles
 	if v.PrepareTitleChecks != nil {
 		ctx = v.PrepareTitleChecks(ctx, viewer, titles)
 	}
+	if policy, ok := v.Policy.(interface {
+		PrepareVisibilityEvidence(context.Context, *core.User, []core.Title) context.Context
+	}); ok {
+		ctx = policy.PrepareVisibilityEvidence(ctx, viewer, titles)
+	}
 	return ctx
 }
 

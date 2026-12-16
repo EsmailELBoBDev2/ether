@@ -111,6 +111,16 @@ func (c *Catalog) ArrLibraryDownloaded(ctx context.Context, key core.RatingKey) 
 }
 
 func (c *Catalog) arrLibraryDownloadedForViewer(ctx context.Context, key core.RatingKey, viewer *core.User) bool {
+	if batch, _ := ctx.Value(visibilityEvidenceKey{}).(visibilityEvidenceBatch); batch.catalog == c && batch.viewer == viewer {
+		if fact, ok := batch.byKey[key]; ok && fact.ownedChecked {
+			return fact.owned
+		}
+	}
+	library, args := ownedViewerLibraryScope(viewer)
+	return c.arrLibraryDownloaded(ctx, key, library, args)
+}
+
+func ownedViewerLibraryScope(viewer *core.User) (string, []any) {
 	library := " AND l.hidden=0 AND (l.media_type='' OR l.media_type=CASE WHEN t.type IN ('season','episode') THEN 'show' ELSE t.type END)"
 	var args []any
 	if viewer != nil && !viewer.IsOwner && len(viewer.AllowedLibraries) > 0 {
@@ -119,7 +129,7 @@ func (c *Catalog) arrLibraryDownloadedForViewer(ctx context.Context, key core.Ra
 			args = append(args, id)
 		}
 	}
-	return c.arrLibraryDownloaded(ctx, key, library, args)
+	return library, args
 }
 
 func (c *Catalog) arrLibraryDownloaded(ctx context.Context, key core.RatingKey, libraryScope string, args []any) bool {

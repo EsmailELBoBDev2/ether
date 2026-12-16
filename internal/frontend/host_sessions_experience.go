@@ -298,8 +298,21 @@ func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []c
 		}); ok {
 			allowed = policy.DiscoveryAllowed
 		}
+		if policy, ok := v.Policy.(interface {
+			DiscoveryAllowedContext(context.Context, *core.User, *core.Title) bool
+		}); ok {
+			allowed = func(viewer *core.User, title *core.Title) bool {
+				return policy.DiscoveryAllowedContext(ctx, viewer, title)
+			}
+		}
 		if scope, scoped := core.LibraryVisibilityScope(ctx); scoped {
 			if policy, ok := v.Policy.(interface {
+				DiscoveryAllowedInLibraryContext(context.Context, core.Filter, *core.User, *core.Title) bool
+			}); ok {
+				allowed = func(viewer *core.User, title *core.Title) bool {
+					return policy.DiscoveryAllowedInLibraryContext(ctx, scope, viewer, title)
+				}
+			} else if policy, ok := v.Policy.(interface {
 				DiscoveryAllowedInLibrary(core.Filter, *core.User, *core.Title) bool
 			}); ok {
 				allowed = func(viewer *core.User, title *core.Title) bool {

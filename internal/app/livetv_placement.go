@@ -47,7 +47,7 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 			return err
 		}
 	}
-	a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+	a.safety.SetContextCatalogPolicy(a.catalog.VisibleForViewerContext, a.catalog.DiscoveryVisibleForViewerContext)
 	a.safety.SetOwnerTags(a.catalog)
 	a.buildUploadBudget()
 	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, NodeID: a.clusterNodeID(), Logger: a.log.With("component", "stats")})

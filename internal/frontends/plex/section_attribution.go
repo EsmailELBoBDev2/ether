@@ -249,19 +249,18 @@ func (s *Server) preparePlaybackTitleScopes(ctx context.Context, u *frontend.Use
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
-	ctx = s.withSeriesRows(ctx, u, titles)
-	if parents, ok := ctx.Value(seriesRowsKey{}).(map[frontend.RatingKey]frontend.Title); ok {
-		titles = slices.Clone(titles)
-		for _, parent := range parents {
-			if parent.Key != 0 {
-				titles = append(titles, parent)
-			}
+	// Parent visibility still uses the ordinary series lookup. A show's
+	// library membership needs only its key and media type.
+	candidates := slices.Clone(titles)
+	for _, title := range titles {
+		if title.ShowKey != 0 {
+			candidates = append(candidates, frontend.Title{Key: title.ShowKey, Type: frontend.TypeShow})
 		}
 	}
-	attribution, libs := s.playbackSections(ctx, u, titles)
+	attribution, libs := s.playbackSections(ctx, u, candidates)
 	byLibrary := make(map[frontend.LibraryID]playbackTitleScope)
-	proofs := make(map[frontend.RatingKey]playbackTitleScope, len(titles))
-	for _, title := range titles {
+	proofs := make(map[frontend.RatingKey]playbackTitleScope, len(candidates))
+	for _, title := range candidates {
 		lib := libs[title.Key]
 		section, allowed := attribution.byLib[lib]
 		if !allowed {

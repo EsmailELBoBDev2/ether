@@ -126,8 +126,8 @@ type OwnerTagSource interface {
 type Service struct {
 	ownerTags             OwnerTagSource
 	ownerCollectionLabels bool
-	catalogBrowseAllowed  func(*core.User, *core.Title) bool
-	catalogAllowed        func(*core.User, *core.Title) bool // installed once before request serving
+	catalogBrowseAllowed  func(context.Context, *core.User, *core.Title) bool
+	catalogAllowed        func(context.Context, *core.User, *core.Title) bool // installed once before request serving
 	db                    *sql.DB
 	mu                    sync.RWMutex
 	policies              map[int64]Policy
@@ -496,6 +496,17 @@ func ReadPolicyInputs(ctx context.Context, tx *sql.Tx) (viewerpolicy.Inputs, err
 
 // SetCatalogPolicy installs viewer-aware direct and discovery catalogue policies during construction.
 func (s *Service) SetCatalogPolicy(direct, browse func(*core.User, *core.Title) bool) {
+	wrap := func(check func(*core.User, *core.Title) bool) func(context.Context, *core.User, *core.Title) bool {
+		if check == nil {
+			return nil
+		}
+		return func(_ context.Context, u *core.User, t *core.Title) bool { return check(u, t) }
+	}
+	s.SetContextCatalogPolicy(wrap(direct), wrap(browse))
+}
+
+// SetContextCatalogPolicy installs catalogue checks that can share batch evidence.
+func (s *Service) SetContextCatalogPolicy(direct, browse func(context.Context, *core.User, *core.Title) bool) {
 	s.catalogAllowed = direct
 	s.catalogBrowseAllowed = browse
 }
@@ -522,7 +533,11 @@ func (s *Service) TitleFacts(u *core.User) core.TitleFacts {
 }
 
 func (s *Service) Allowed(u *core.User, t *core.Title) bool {
-	if s.catalogAllowed != nil && !s.catalogAllowed(u, t) {
+	return s.allowedInContext(context.Background(), u, t)
+}
+
+func (s *Service) allowedInContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	if s.catalogAllowed != nil && !s.catalogAllowed(ctx, u, t) {
 		return false
 	}
 	return s.PolicyAllowed(u, t)
@@ -804,7 +819,11 @@ func (s *Service) Restricted(u *core.User) bool {
 
 // DiscoveryAllowed adds browsing preferences without weakening content safety.
 func (s *Service) DiscoveryAllowed(u *core.User, t *core.Title) bool {
-	return s.Allowed(u, t) && (s.catalogBrowseAllowed == nil || s.catalogBrowseAllowed(u, t))
+	return s.DiscoveryAllowedContext(context.Background(), u, t)
+}
+
+func (s *Service) DiscoveryAllowedContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	return s.allowedInContext(ctx, u, t) && (s.catalogBrowseAllowed == nil || s.catalogBrowseAllowed(ctx, u, t))
 }
 
 // LabelSources reports which shared-label stores direct title policy checks.

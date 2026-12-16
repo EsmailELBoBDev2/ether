@@ -3066,8 +3066,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if scopedSection {
-		ai := s.filterSectionMembers(ctx, scopedSec, result.Items[:result.AIItems])
-		keyword := s.filterSectionMembers(ctx, scopedSec, result.Items[result.AIItems:])
+		prefix := min(max(result.AIItems, 0), len(result.Items))
+		ai := s.filterSectionMembers(ctx, scopedSec, result.Items[:prefix])
+		keyword := s.filterSectionMembers(ctx, scopedSec, result.Items[prefix:])
 		result.Items, result.AIItems = frontend.MergeSearchTitleIdentities(ai, keyword)
 		for mt, rts := range people.titles {
 			people.titles[mt] = s.filterSectionReasoned(ctx, scopedSec, rts)
@@ -3548,13 +3549,17 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	fetch := s.saferFetchCount(pr.User, limit)
 	var pluginItems []frontend.Title
 	wantPluginTitles := !sf.filtered || len(sf.allow) > 0
-	if wantPluginTitles {
-		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
+	readPluginTitles := func(ctx context.Context) []frontend.Title {
+		items := s.searchPluginTitles(ctx, pr, query, 0, limit)
 		if sf.filtered {
-			pluginItems = slices.DeleteFunc(slices.Clone(pluginItems), func(t frontend.Title) bool {
+			items = slices.DeleteFunc(items, func(t frontend.Title) bool {
 				return !sf.allow[t.Type] && !sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))]
 			})
 		}
+		return items
+	}
+	if wantPluginTitles {
+		pluginItems = readPluginTitles(ctx)
 	}
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	// /library/search renders titles as list items (no trailers, keywords,
@@ -3601,7 +3606,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	if wantPluginTitles && len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(live.results)+len(collections)+len(playlists) == 0 &&
 		!(sf.wantCollections && result.CollectionSearch && result.Collection != nil) &&
 		pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
-		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
+		pluginItems = readPluginTitles(ctx)
 	}
 	vibe, isVibe := result.Collection, result.CollectionSearch
 	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)

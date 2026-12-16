@@ -240,6 +240,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var mc *model.MediaContainer
+	var detailProbeTitle *frontend.Title
 	pending := false
 	for _, k := range keys {
 		var md model.Metadata
@@ -424,6 +425,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
+				detailProbeTitle = t
 			}
 			if url := s.themeURL(*t, true); url != "" {
 				switch t.Type {
@@ -458,6 +460,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 	}
 	s.write(w, r, mc)
+	if detailProbeTitle != nil && reqCtx.Err() == nil && pr.versionErr == nil {
+		s.watchDetailProbe(pr, detailProbeTitle)
+	}
 }
 
 func metadataOptionOn(raw string) bool {

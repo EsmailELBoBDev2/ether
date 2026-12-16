@@ -50,7 +50,15 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 			},
 		})
 	} else {
-		Serve(out, r, name, identity, size, modTime, io.NewSectionReader(reader, 0, size))
+		reader.reportOnDemand = true
+		section := io.NewSectionReader(reader, 0, size)
+		content := &bufferedSeeker{src: section, onReadErr: func(err error) {
+			offset, _ := section.Seek(0, io.SeekCurrent)
+			reader.mu.Lock()
+			defer reader.mu.Unlock()
+			reader.recordFailure(offset, err)
+		}}
+		serve(out, r, name, identity, size, modTime, content, cancel)
 	}
 	// ServeContent's multipart writer may still be in a source read after
 	// a downstream write fails. Cancel and join that read before returning
@@ -103,11 +111,12 @@ type checkedFailure struct {
 }
 
 type checkedReader struct {
-	src     io.ReaderAt
-	ctx     context.Context
-	hasData atomic.Bool // ServeContent reads multipart bodies from a pipe producer.
-	mu      sync.Mutex
-	failure *checkedFailure
+	src            io.ReaderAt
+	ctx            context.Context
+	reportOnDemand bool
+	hasData        atomic.Bool // ServeContent reads multipart bodies from a pipe producer.
+	mu             sync.Mutex
+	failure        *checkedFailure
 }
 
 func (r *checkedReader) ReadAt(p []byte, off int64) (n int, err error) {
@@ -131,10 +140,17 @@ func (r *checkedReader) ReadAt(p []byte, off int64) (n int, err error) {
 	if err == nil || err == io.EOF {
 		err = io.ErrUnexpectedEOF
 	}
-	if r.failure == nil {
-		r.failure = &checkedFailure{offset: off + int64(n), err: err}
+	if !r.reportOnDemand {
+		r.recordFailure(off+int64(n), err)
 	}
 	return n, err
+}
+
+// recordFailure must be called with r.mu held.
+func (r *checkedReader) recordFailure(offset int64, err error) {
+	if r.failure == nil {
+		r.failure = &checkedFailure{offset: offset, err: err}
+	}
 }
 
 type checkedResponse struct {

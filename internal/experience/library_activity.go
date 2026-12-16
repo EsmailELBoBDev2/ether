@@ -242,11 +242,11 @@ func (s *Service) latestFromLibrary(ctx context.Context, v *core.User, lib core.
 			if s.d.AddedTimes == nil {
 				return nil, core.ErrNotAvailable
 			}
-			return s.latestFromBrowseScan(ctx, v, baseFilter, limit, false, true)
+			return s.latestEpisodes(ctx, v, baseFilter, limit, false)
 		}
 	}
 	if !group && mt == core.TypeShow {
-		return s.latestScopedEpisodes(ctx, v, baseFilter, limit)
+		return s.latestEpisodes(ctx, v, baseFilter, limit, true)
 	}
 	req := frontend.ItemQuery{
 		Filter:  baseFilter,
@@ -317,7 +317,7 @@ func (s *Service) latestFromMixedLibrary(ctx context.Context, v *core.User, lib 
 		}
 	}
 	if wantEpisodes {
-		eps, err := s.latestScopedEpisodes(ctx, v, baseFilter, limit)
+		eps, err := s.latestEpisodes(ctx, v, baseFilter, limit, true)
 		if err != nil {
 			return nil, err
 		}
@@ -355,7 +355,7 @@ func (s *Service) latestFromMixedLibrary(ctx context.Context, v *core.User, lib 
 	return sortLatestItems(dedupeLatestItems(out), limit), nil
 }
 
-func (s *Service) latestScopedEpisodes(ctx context.Context, v *core.User, baseFilter core.Filter, limit int) ([]frontend.LatestItem, error) {
+func (s *Service) latestEpisodes(ctx context.Context, v *core.User, baseFilter core.Filter, limit int, scoped bool) ([]frontend.LatestItem, error) {
 	epFilter := baseFilter
 	epFilter.Type = core.TypeEpisode
 	epFilter.KnownAddedDate = true
@@ -400,7 +400,7 @@ func (s *Service) latestScopedEpisodes(ctx context.Context, v *core.User, baseFi
 					check := req
 					check.Watched = nil
 					if s.d.ParentTitles != nil {
-						kept, err := s.visibleEpisodes(ctx, v, page.Items, check, ex.AvailabilityInSQL, true)
+						kept, err := s.visibleEpisodes(ctx, v, page.Items, check, ex.AvailabilityInSQL, scoped)
 						if err != nil {
 							return nil, err
 						}
@@ -414,7 +414,7 @@ func (s *Service) latestScopedEpisodes(ctx context.Context, v *core.User, baseFi
 			}
 		}
 	}
-	return s.latestFromBrowseScan(ctx, v, epFilter, limit, true, false)
+	return s.latestFromBrowseScan(ctx, v, epFilter, limit, scoped, !scoped)
 }
 
 func (s *Service) latestItemsWithAdded(ctx context.Context, items []core.Title) ([]frontend.LatestItem, error) {
@@ -675,20 +675,20 @@ func (s *Service) latestFromRecent(ctx context.Context, v *core.User, library Li
 		if len(titles) == 0 {
 			break
 		}
+		visible, err := s.allowTitles(ctx, v, titles)
+		if err != nil {
+			return nil, err
+		}
 		var watched map[core.RatingKey]bool
 		playedOnly, filterPlayed := frontend.LatestPlayedFilter(ctx)
 		if filterPlayed {
 			if s.d.State == nil {
 				return nil, core.ErrNotAvailable
 			}
-			watched, err = s.titlesWatched(ctx, v, titles)
+			watched, err = s.titlesWatched(ctx, v, visible)
 			if err != nil {
 				return nil, err
 			}
-		}
-		visible, err := s.allowTitles(ctx, v, titles)
-		if err != nil {
-			return nil, err
 		}
 		for _, title := range visible {
 			if title.AddedAt.IsZero() || (filterPlayed && watched[title.Key] != playedOnly) {

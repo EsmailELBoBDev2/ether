@@ -411,38 +411,38 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 			targets = append(targets, target)
 		}
 	}
-	for len(targets) > 0 {
-		n := min(len(targets), 500)
-		batch := targets[:n]
-		targets = targets[n:]
-		args := []any{user}
-		for _, target := range batch {
-			args = append(args, target)
-		}
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
-		if err != nil {
-			return err
-		}
-		values := map[string]storedValue{}
+	if len(targets) == 0 {
+		return nil
+	}
+	encoded, _ := json.Marshal(targets)
+	ids := "SELECT value FROM json_each(?)"
+	if store.DialectOf(s.db) == store.Postgres {
+		ids = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db),
+		`SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (`+ids+`)`, user, string(encoded))
+	values := map[string]storedValue{}
+	if err == nil {
+		defer rows.Close()
 		for rows.Next() {
 			var target int64
 			var kind, raw string
 			if err = rows.Scan(&target, &kind, &raw); err != nil {
-				rows.Close()
-				return err
+				break
 			}
 			values[memoryMemoKey(user, target, kind)] = storedValue{raw: raw, found: true}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
+		if err == nil {
+			err = rows.Err()
 		}
-		for _, target := range batch {
-			for _, kind := range []string{"audio", "subtitle"} {
-				key := memoryMemoKey(user, target, kind)
-				_, _ = reqmemo.Do(ctx, key, func() (storedValue, error) { return values[key], nil })
-			}
+	}
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		for _, kind := range []string{"audio", "subtitle"} {
+			key := memoryMemoKey(user, target, kind)
+			_, _ = reqmemo.Do(ctx, key, func() (storedValue, error) { return values[key], nil })
 		}
 	}
 	return nil

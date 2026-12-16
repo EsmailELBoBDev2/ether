@@ -29,6 +29,9 @@ func Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		LogProxyDNS(CapUsenet, host)
+	}
 	switch proxy.Scheme {
 	case "socks5", "socks5h":
 		return dialSOCKS(ctx, proxy, addr)

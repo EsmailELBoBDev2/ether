@@ -3,50 +3,18 @@
 // URLs that arrive in remote data (an indexer's feed, a definitions
 // listing) can point at cloud metadata endpoints, loopback services or
 // LAN hosts that the remote peer has no business reaching through Ether.
-// A Guard client therefore binds every request to the destination it
-// validated, before any transport sees it:
+// Direct fetches resolve and validate every address before dialing, then pin
+// the connection to that set. A separate pool allows an explicitly trusted
+// local origin, such as an owner-configured LAN indexer.
 //
-//   - O destino é resolvido e validado UMA vez por RoundTrip (cada hop
-//     de redirect é um novo RoundTrip e decide de novo): todo endereço
-//     candidato precisa ser público — qualquer um não-público recusa a
-//     requisição — e os endereços validados são preservados para o dial direto.
-//   - Direct connections use a pool key containing the original hostname
-//     and validated address set. The dial hook connects only to that set,
-//     and TLS uses the
-//     original hostname. Proxy requests carry the IP in the absolute URI
-//     or CONNECT target; their Host header and TLS name remain original.
-//     HTTP proxy requests and HTTPS CONNECT tunnels use dedicated connections.
+// A configured outbound source proxy resolves its own destinations. For
+// those requests the guard rejects local hostnames and non-public address
+// literals before forwarding the hostname. The proxy is responsible for
+// restricting the addresses it can reach after resolution. Ambient proxies
+// and caller-supplied proxy selectors retain the IP-pinned behavior.
 //
-// The one exception is the owner-configured origin: an indexer or a
-// definitions source the owner deliberately pointed at a LAN host must
-// keep working. Callers mark that origin with WithTrustedOrigin; dials
-// to exactly that host:port are allowed whatever address it resolves to.
-// Any other destination — including every redirect hop away from the
-// trusted origin — must be public. Redirects are revalidated on each hop
-// both by CheckRedirect (scheme/length) and by the dialer (address).
-//
-// Proxy handling is explicit, never a silent bypass of the owner's
-// network setup:
-//
-//   - A rota é selecionada UMA vez por requisição: a função Proxy do
-//     transporte base (configurada ou do ambiente) é chamada uma única
-//     vez, a decisão (proxy ou direto, IP validado, hostname original)
-//     é guardada no contexto do clone da requisição, e a Proxy func do
-//     transporte interno apenas CONSOME essa decisão — nunca chama o
-//     seletor de novo. Um seletor stateful não pode mudar a rota entre
-//     a validação e o uso.
-//   - Sem proxy: o dial é direto, no IP já validado (pinado).
-//   - Com proxy: a rota do dono é PRESERVADA, mas o destino já vai
-//     reescrito para o IP validado (acima), e destino não-público é
-//     recusado antes de o proxy ser chamado. O host do proxy em si pode
-//     ser privado: é a origem de rede que o dono escolheu.
-//   - http, https and socks5 proxies are pinned to the validated IP.
-//     socks5 is not allowed to resolve the name (the address type is the
-//     IP, not a domain). Any other scheme, or a proxy with no host,
-//     returns ErrUnsupportedTransport. A failed proxy dial is not retried
-//     as a direct connection. A destination the guard has already allowed
-//     that is not public (the trusted-origin exception) stays direct, so
-//     a LAN indexer is not sent to the proxy.
+// Route selection and validation apply on each redirect hop. A failed proxy
+// request is never retried directly.
 //
 // Two further invariants keep the check from being bypassed:
 //
@@ -83,6 +51,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/egress"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -169,6 +138,10 @@ func IsPrivateLANIP(ip netip.Addr) bool {
 // LookupIP and Dial exist so tests can map fake public host names onto
 // local test servers.
 type Guard struct {
+	// RequireProxyDNSOrigin limits proxy-side resolution to origins vouched
+	// for by the caller. Set for provider media clients receiving dynamic URLs.
+	RequireProxyDNSOrigin bool
+
 	// LookupIP resolves host to addresses; nil uses the system resolver.
 	LookupIP func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Dial opens a connection to a validated "IP:port" address; nil uses
@@ -961,26 +934,9 @@ func (u unsupportedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("%w: %T, want *http.Transport", ErrUnsupportedTransport, u.base)
 }
 
-// policyTransport is one policy's pool pair. Per request (per
-// RoundTrip, so per redirect hop) it decides the route ONCE, in this
-// order:
-//
-//  1. Resolve e valida todos os endereços: público (qualquer
-//     candidato não-público recusa), ou — só nesta pool confiável e só
-//     para exatamente a origem do dono — endereços mesmo privados.
-//     Destino recusado aqui nunca toca seletor, proxy nem destino.
-//  2. Chama o seletor do dono (selector: a Proxy func do transporte
-//     base, que em http.DefaultTransport é ProxyFromEnvironment) UMA
-//     vez, com a requisição original. Proxy com scheme não-http ou sem
-//     host não pode ser amarrado ao IP validado: ErrUnsupportedTransport.
-//  3. Guarda a decisão no contexto de um clone da requisição, reescreve
-//     o host do clone para o IP validado (IP:port literal) preservando
-//     req.Host, e entrega o clone à variante da rota decidida. A Proxy
-//     func da variante via-proxy (proxyFromDecision) só devolve o proxy
-//     já decidido do contexto — o seletor não roda de novo — e, direto,
-//     o DialContext/DialTLSContext recebem o IP literal, sem nova
-//     resolução. Via proxy, CONNECT/forma absoluta levam o IP literal:
-//     o proxy não resolve o hostname.
+// policyTransport selects one route per request. It pins validated addresses
+// for direct and generic proxy routes, or forwards a checked hostname to a
+// configured outbound source proxy.
 type policyTransport struct {
 	guard   *Guard
 	trusted bool
@@ -1022,22 +978,39 @@ func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		allowLoopback = false
 	}
 	ctx := req.Context()
-	// 1) Resolver+validar o destino ANTES de seletor/proxy/dial.
+	var proxyURL *url.URL
+	var category egress.Capability
+	var proxyErr error
+	if p.selector != nil {
+		proxyURL, category, proxyErr = egress.SelectGuardedProxy(req, p.selector)
+	}
+	// An explicit LAN grant preserves the direct route for local names.
+	if category != egress.CapDirect && reqTrusted && !hasMediaURLPolicy(ctx) &&
+		localProxyName(strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")) {
+		proxyURL, category, proxyErr = nil, egress.CapDirect, nil
+	}
+	if category != egress.CapDirect && proxyErr != nil {
+		return nil, proxyErr
+	}
+	if proxyURL != nil && category != egress.CapDirect &&
+		(!p.guard.RequireProxyDNSOrigin || hasProxyDNSOrigin(req)) {
+		if err := supportedProxy(proxyURL); err != nil {
+			return nil, err
+		}
+		return p.roundTripWithProxyDNS(req, proxyURL, category)
+	}
+
+	// Direct connections and generic proxies keep address validation and
+	// pinning. Configured LAN origins stay direct when this check permits them.
 	ips, err := p.guard.resolveValidatedIPs(ctx, req.URL.Hostname(), p.trusted, allowLoopback)
 	if err != nil {
 		return nil, err
 	}
 	ip := ips[0]
-	// 2) Selecionar a rota UMA vez, sobre a requisição original.
-	// A trusted destination that is not public stays direct: the proxy
-	// must not be asked to dial a LAN address the guard already accepted.
-	var proxyURL *url.URL
-	if IsPublicIP(ip) && p.selector != nil {
-		u, err := p.selector(req)
-		if err != nil {
-			return nil, err
-		}
-		proxyURL = u
+	if !IsPublicIP(ip) {
+		proxyURL = nil
+	} else if proxyErr != nil {
+		return nil, proxyErr
 	}
 	if err := supportedProxy(proxyURL); err != nil {
 		return nil, err
@@ -1105,8 +1078,8 @@ func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// roundTripViaHTTPProxy sends one plain-HTTP request through the
-// decided http proxy on a dedicated connection. It exists because
+// roundTripViaHTTPProxy sends a pinned plain-HTTP request through an
+// HTTP proxy on a dedicated connection. It exists because
 // net/http's WriteProxy builds the absolute-form URI from req.Host:
 // delegating to http.Transport would either send the hostname to the
 // proxy (which would resolve it — the v4 hole) or lose the original

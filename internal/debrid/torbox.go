@@ -18,7 +18,6 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -68,8 +67,8 @@ type torBox struct {
 func newTorBox(key string, opts ProviderOptions) *torBox {
 	defaultMediaClient := opts.MediaHTTPClient == nil
 	if defaultMediaClient {
-		base := egress.Client(egress.CapDebrid, 20*time.Second)
-		opts.MediaHTTPClient = (&safefetch.Guard{}).Client(base)
+		base := newDebridClient(20 * time.Second)
+		opts.MediaHTTPClient = (&safefetch.Guard{RequireProxyDNSOrigin: true}).Client(base)
 	}
 	return &torBox{api: opts.paces.forAccount("torbox", key, opts.Now), key: key, opts: opts.withDefaults(torBoxBase), mediaOrigin: opts.BaseURL, defaultMediaClient: defaultMediaClient, known: make(map[string]string)}
 }

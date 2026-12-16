@@ -88,6 +88,8 @@ type Options struct {
 	// InstallID names this installation on the add claims it writes
 	// (LoadInstallID); "" writes claims that name none.
 	InstallID string
+	// ProviderLinkKey authenticates provider-issued URLs across payload storage.
+	ProviderLinkKey []byte
 }
 
 // Service holds the configured debrid providers and applies priority,
@@ -2927,6 +2929,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		l.Samples++
 	})
 	p.URL, p.Expires, p.RefreshAt, p.noCache, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, dl.redirectable
+	s.attestProviderLink(e.p, &p)
 	if dl.Size > 0 && p.Size <= 0 {
 		p.Size = dl.Size
 	}
@@ -3221,6 +3224,7 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 		// right here — and ends before the save, because a stored link is
 		// reused verbatim and must not come back wearing the old marker.
 		p.URL, p.Expires, p.RefreshAt, p.noCache, p.OnReplayEdge, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, false, dl.redirectable
+		s.attestProviderLink(e.p, &p)
 		e.count(func(st *ProviderStats) { st.LinksRefreshed++ })
 		s.savePayload(ctx, p)
 		return p, nil

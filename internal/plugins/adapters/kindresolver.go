@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/debuggate"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/libraries"
@@ -258,12 +259,8 @@ var (
 )
 
 func defaultKindHTTPClient() *http.Client {
-	client := &http.Client{}
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		tr := dt.Clone()
-		tr.ResponseHeaderTimeout = 30 * time.Second
-		client.Transport = tr
-	}
+	client := egress.Client(egress.CapPlugins, 0)
+	client.Transport.(*http.Transport).ResponseHeaderTimeout = 30 * time.Second
 	return (&safefetch.Guard{}).Client(client)
 }
 

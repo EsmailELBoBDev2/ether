@@ -219,10 +219,12 @@ const (
 )
 
 func newStreamingTransport(limit *connCap) *http.Transport {
-	return streamingTransport(limit, egress.CapDebrid)
+	tr := egress.Transport(egress.CapDebrid)
+	configureStreamingTransport(tr, limit)
+	return tr
 }
 
-func streamingTransport(limit *connCap, cap egress.Capability, wrap ...func(dialFunc) dialFunc) *http.Transport {
+func configureStreamingTransport(tr *http.Transport, limit *connCap, wrap ...func(dialFunc) dialFunc) {
 	d := &net.Dialer{Timeout: mediaDialTimeout, KeepAlive: 30 * time.Second}
 	dial := d.DialContext
 	for _, apply := range wrap {
@@ -231,19 +233,16 @@ func streamingTransport(limit *connCap, cap egress.Capability, wrap ...func(dial
 	if limit != nil {
 		dial = limit.wrap(dial)
 	}
-	return &http.Transport{
-		Proxy:                 egress.ProxyFunc(cap),
-		DialContext:           dial,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   16,
-		IdleConnTimeout:       120 * time.Second,
-		TLSHandshakeTimeout:   mediaTLSTimeout,
-		ResponseHeaderTimeout: 15 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		ReadBufferSize:        64 << 10,
-		WriteBufferSize:       16 << 10,
-	}
+	tr.DialContext = dial
+	tr.ForceAttemptHTTP2 = true
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 120 * time.Second
+	tr.TLSHandshakeTimeout = mediaTLSTimeout
+	tr.ResponseHeaderTimeout = 15 * time.Second
+	tr.ExpectContinueTimeout = time.Second
+	tr.ReadBufferSize = 64 << 10
+	tr.WriteBufferSize = 16 << 10
 }
 
 // NewEngine wraps inner with debrid streaming.
@@ -260,9 +259,11 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	limit.dialGap = 250 * time.Millisecond
 	var owned []*http.Client
 	client := func() *http.Client {
-		t := streamingTransport(limit, egress.CapDebrid, e.wrapProviderDial)
-		guard := &safefetch.Guard{Dial: t.DialContext}
-		guarded := guard.Client(&http.Client{Transport: t})
+		base := newDebridClient(0)
+		t := base.Transport.(*http.Transport)
+		configureStreamingTransport(t, limit, e.wrapProviderDial)
+		guard := &safefetch.Guard{Dial: t.DialContext, RequireProxyDNSOrigin: true}
+		guarded := guard.Client(base)
 		owned = append(owned, guarded)
 		if opts.WrapMediaTransport != nil {
 			wrapped := *guarded
@@ -811,7 +812,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 			delete(e.files, f.id)
 		}
 		if f.pl.noCache {
-			f.pl.URL = ""
+			f.pl.URL, f.pl.ProviderLinkProof = "", ""
 		}
 		hunt = f.huntCancel
 		f.huntCancel = nil
@@ -1062,6 +1063,7 @@ func (f *remoteFile) adopt(p Payload) {
 		// torrent: take its identity with it, so refreshes and timings go
 		// to the right place.
 		f.pl.URL, f.pl.Expires, f.pl.RefreshAt, f.pl.noCache = p.URL, p.Expires, p.RefreshAt, p.noCache
+		f.pl.ProviderLinkProof = p.ProviderLinkProof
 		f.pl.Provider, f.pl.Kind, f.pl.TorrentID, f.pl.FileID, f.pl.Link, f.pl.Zip = p.Provider, p.Kind, p.TorrentID, p.FileID, p.Link, p.Zip
 		f.pl.Redirectable, f.pl.PlainAddonStream = p.Redirectable, p.PlainAddonStream
 		f.pl.MediaLink, f.pl.PluginStream, f.pl.StreamProvider = p.MediaLink, p.PluginStream, p.StreamProvider
@@ -2583,6 +2585,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				rctx = withDirect(rctx, payload)
 			} else {
 				rctx = f.e.providerMediaContext(rctx, payload.Provider, payload.URL)
+				rctx = f.e.svc.withProviderLinkDNS(rctx, payload, u)
 				if replayRead {
 					rctx = withReplay(rctx)
 				}

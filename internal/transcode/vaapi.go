@@ -110,6 +110,19 @@ func vaapiScale(w, h int, pixel string) string {
 	return fmt.Sprintf("scale_vaapi=w=%d:h=%d:format=%s", w, h, pixel)
 }
 
+// Main10 has no implicit rate-control default. Either preference can use
+// the other probe result when its own result is missing.
+func vaapiMain10RC(hw core.HWAccel, quality bool) string {
+	preferred, alternate := hw.VAAPIBitrateRC[vaapiMain10], hw.VAAPIQualityRC[vaapiMain10]
+	if quality {
+		preferred, alternate = alternate, preferred
+	}
+	if preferred != "" {
+		return preferred
+	}
+	return alternate
+}
+
 func vaapiDevice(hw core.HWAccel) string {
 	if hw.Device != "" {
 		return hw.Device
@@ -199,7 +212,7 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 		for _, source := range []string{rangeHDR10, rangeHLG} {
 			for _, encoder := range hw.Encoders {
 				for _, tenBit := range []bool{false, true} {
-					if tenBit && (encoder != "hevc_vaapi" || hw.VAAPIQualityRC[vaapiMain10] == "") {
+					if tenBit && (encoder != "hevc_vaapi" || vaapiMain10RC(hw, false) == "") {
 						continue
 					}
 					for _, full := range []bool{false, true} {

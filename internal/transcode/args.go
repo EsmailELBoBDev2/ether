@@ -189,7 +189,7 @@ func (s runSpec) videoEncoder() (string, bool) {
 		// Other backends without a constrained mode retain the software route.
 		return videoEncoder(codec, core.HWAccel{}, s.Features)
 	}
-	if s.Accel.Name == AccelVAAPI && codec == "hevc" && s.Accel.VAAPIQualityRC[vaapiMain10] == "" {
+	if s.Accel.Name == AccelVAAPI && codec == "hevc" && vaapiMain10RC(s.Accel, s.Rate.Quality) == "" {
 		if v := s.Info.Video(); v != nil && planPicture(s, v, codec).tenBit {
 			return videoEncoder(codec, core.HWAccel{}, s.Features)
 		}
@@ -2296,22 +2296,20 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			e = append(e, "-header_insertion_mode", "gop")
 		}
 	case "h264_vaapi", "hevc_vaapi":
-		rcKey := enc
-		if enc == "hevc_vaapi" && pic.tenBit {
-			rcKey = vaapiMain10
-		}
 		// The VAAPI driver requires the target bitrate to fit within maxrate.
 		if peakKbps < videoKbps {
 			videoKbps, b = peakKbps, maxr
 		}
 		rcMode := "VBR"
 		constrainedAVC := enc == "h264_vaapi" && s.Decision.StartupAVC && s.Decision.H264Level > 0
-		if s.Rate.Quality && !constrainedAVC {
+		if enc == "hevc_vaapi" && pic.tenBit {
+			rcMode = vaapiMain10RC(s.Accel, s.Rate.Quality)
+		} else if s.Rate.Quality && !constrainedAVC {
 			rcMode = "QVBR"
-			if m := s.Accel.VAAPIQualityRC[rcKey]; m != "" {
+			if m := s.Accel.VAAPIQualityRC[enc]; m != "" {
 				rcMode = m
 			}
-		} else if m := s.Accel.VAAPIBitrateRC[rcKey]; m != "" {
+		} else if m := s.Accel.VAAPIBitrateRC[enc]; m != "" {
 			rcMode = m
 		}
 		switch rcMode {

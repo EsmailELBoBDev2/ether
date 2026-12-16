@@ -960,7 +960,7 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	m.mu.Unlock()
 	m.state("resolving", "Selecting a release using the owner's quality rules")
 	resolveCtx, cancel := context.WithTimeout(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup), 90*time.Second)
-	caps := core.ClientCaps{ClientID: "ether-managed-cache", Product: "Ether Managed Cache"}
+	caps := core.ClientCaps{ClientID: "ether-managed-cache", Product: "Ether Managed Cache", NoDeviceFit: true}
 	req := core.ResolveRequest{Title: title, User: owner, Client: caps, Prefer: previous.ReleaseID}
 	// A retry keeps its earlier release so cached segments are reused. That
 	// explicit pick would skip the owner's preference, so resolve through Auto

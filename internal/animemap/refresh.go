@@ -61,7 +61,11 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 		}
 		if s.expired(idx) {
 			core.NoteKeepEvidenceGap(ctx)
-		} else {
+		} else if !idx.keepChecked.Load() {
+			if idx.asOf.IsZero() || !hasPrimaryMappings(idx) {
+				core.NoteKeepEvidenceGap(ctx)
+				return nil, ErrUnavailable
+			}
 			idx.keepChecked.Store(true)
 		}
 		return idx, nil

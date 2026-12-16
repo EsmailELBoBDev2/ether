@@ -20,6 +20,8 @@ const pageSize = 100
 
 var errMissingEndpoint = errors.New("media server endpoint unavailable")
 
+var authTokenEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 type providerIDs [3]string
 
 var providers = [3]string{"tmdb", "imdb", "tvdb"}
@@ -81,12 +83,15 @@ func (s *Service) read(ctx context.Context, protocol core.Protocol, base string,
 	}
 	req.URL.RawQuery = params.Encode()
 	req.Header.Set("Accept", "application/json, application/problem+json")
-	if protocol == "silo" {
+	switch protocol {
+	case "silo":
 		req.Header.Set("Authorization", "Bearer "+access.token)
 		if access.profileID != "" {
 			req.Header.Set("X-Profile-Id", access.profileID)
 		}
-	} else {
+	case "jellyfin":
+		req.Header.Set("Authorization", `MediaBrowser Token="`+authTokenEscaper.Replace(access.token)+`"`)
+	default:
 		req.Header.Set("X-Emby-Token", access.token)
 	}
 	res, err := s.client.Do(req)

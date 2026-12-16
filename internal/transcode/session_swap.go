@@ -166,9 +166,6 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	next := s.decision
 	if inputURL != previousInput {
 		next = s.replacementDecisionLocked(info)
-		if !s.liveInput && s.canResizeReplacementLocked() && s.softwareUHDReplacementLocked(info, next) {
-			next = s.softwareReplacementDecisionLocked(info, next)
-		}
 	}
 	next = s.applyAudioMatchLocked(inputURL, next)
 	if inputURL == previousInput {
@@ -353,15 +350,7 @@ func (s *Session) reduceOutputBitrate(ctx context.Context, input string, limitKb
 	}
 	d := sourceLimitedDecision(s.decision, s.info, &contract)
 	if s.m != nil && s.softwareUHDRequiredLocked(runSpec{Info: s.info, Decision: d, Target: &contract}, 0) {
-		if !s.canResizeReplacementLocked() {
-			return core.Decision{}, core.ErrNotAvailable
-		}
-		d = s.softwareReplacementDecisionLocked(s.info, d)
-		resized, ok := contractOf(s.info, d)
-		if !ok {
-			return core.Decision{}, core.ErrNotAvailable
-		}
-		contract = *resized
+		return core.Decision{}, core.ErrNotAvailable
 	}
 	window := s.hlsPeakWindowLocked()
 	rate := boundedHLSRate(s.info, d, rateControl{}, limitKbps, window)

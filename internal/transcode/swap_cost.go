@@ -72,17 +72,12 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 	return s.m == nil || s.m.softwareUHDTooSlow(spec)
 }
 
-func (s *Session) canResizeReplacementLocked() bool {
-	return s.contract == nil && !s.fixedHLSEncodeQualityLocked() && !s.isDASH() && !s.staticTSQuality &&
-		(s.container == ContainerMPEGTS || s.container == ContainerFMP4)
-}
-
 // ReplacementRestartHeight gives playback the lower starting rung when the
 // current playlist cannot advertise a new picture format at a boundary.
 func (s *Session) ReplacementRestartHeight(info core.MediaInfo) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.m == nil || s.liveInput || info.Estimated || s.videoTranscodingOff() || s.m.opts.hardwareOnly || s.canResizeReplacementLocked() {
+	if s.m == nil || s.liveInput || info.Estimated || s.videoTranscodingOff() || s.m.opts.hardwareOnly {
 		return 0
 	}
 	next := s.replacementDecisionLocked(info)

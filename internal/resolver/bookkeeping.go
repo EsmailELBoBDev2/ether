@@ -55,6 +55,15 @@ type bookkeepingJob struct {
 	choice  bool
 }
 
+// units weighs a job in the queue bound; a stored search weighs by its size.
+func (j bookkeepingJob) units() int {
+	n := 0
+	for _, h := range j.history {
+		n += 1 + len(h.all)/historySearchUnit
+	}
+	return max(1, n)
+}
+
 // Client admission must not wait for optional evidence/history writes behind
 // the catalog's SQLite writer. Keep a bounded queue and one lazy worker; idle
 // resolvers have no worker. Memory state is updated before enqueuing persistence.
@@ -100,8 +109,8 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		return
 	}
 	const limit = 256
-	units := max(1, len(job.history))
-	for s.bookkeepingSize+units > limit {
+	units := job.units()
+	for s.bookkeepingSize+units > limit && len(s.bookkeeping) > 0 {
 		// Prefer to replace old diagnostics before a selected release.
 		index := 0
 		if !job.choice {
@@ -112,7 +121,8 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 				}
 			}
 		}
-		s.bookkeepingSize -= max(1, len(s.bookkeeping[index].history))
+		s.bookkeepingSize -= s.bookkeeping[index].units()
+		s.historyDropped.Add(int64(len(s.bookkeeping[index].history)))
 		copy(s.bookkeeping[index:], s.bookkeeping[index+1:])
 		s.bookkeeping[len(s.bookkeeping)-1] = bookkeepingJob{}
 		s.bookkeeping = s.bookkeeping[:len(s.bookkeeping)-1]
@@ -150,7 +160,7 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 				return
 			}
 			next := s.bookkeeping[0]
-			s.bookkeepingSize -= max(1, len(next.history))
+			s.bookkeepingSize -= next.units()
 			s.bookkeeping[0] = bookkeepingJob{}
 			s.bookkeeping = s.bookkeeping[1:]
 			s.bgMu.Unlock()
@@ -159,6 +169,7 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 				write = func(ctx context.Context) error { return s.writeHistory(ctx, next.history) }
 			}
 			if err := store.RetryWrite(s.bookkeepingCtx, 2*time.Second, write); err != nil {
+				s.historyDropped.Add(int64(len(next.history)))
 				s.log.Warn("resolver bookkeeping write unfinished", "err", err)
 			}
 		}

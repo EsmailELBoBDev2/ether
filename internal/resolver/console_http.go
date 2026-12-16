@@ -66,8 +66,8 @@ type ConsoleDeps struct {
 //	GET    /blocklist?key=&source=&q=&limit=&offset=
 //	POST   /blocklist {releaseId, key, reason, name, indexer}
 //	DELETE /blocklist/{releaseId}
-//	GET    /history?key=&limit=&offset=
-//	GET    /history/{id}
+//	GET    /history?key=&show=&background=1&limit=&offset=
+//	GET    /history/{id}?candidates=all
 //	GET    /trash/{app}/profiles         TRaSH Guides quality profiles (radarr, sonarr)
 //	GET    /dictionarry/{app}/profiles   Profilarr (Dictionarry) quality profiles (radarr, sonarr)
 //	POST   /quality-import/preview       {app, source, profile | json}
@@ -781,6 +781,14 @@ func (h *consoleAPI) history(w http.ResponseWriter, r *http.Request) {
 		}
 		f.TitleKey = k
 	}
+	if raw := r.URL.Query().Get("show"); raw != "" {
+		k, ok := parseKey(w, raw, false)
+		if !ok {
+			return
+		}
+		f.ShowKey = k
+	}
+	f.Background = r.URL.Query().Get("background") == "1"
 	f.Limit, f.Offset = pageParams(r)
 	items, total, err := h.s.History(r.Context(), f)
 	if err != nil {
@@ -797,6 +805,9 @@ func (h *consoleAPI) historyEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := h.s.HistoryEntry(r.Context(), id)
+	if err == nil && r.URL.Query().Get("candidates") == "all" {
+		e.Search, err = h.s.HistorySearch(r.Context(), id)
+	}
 	if err != nil {
 		h.fail(w, err)
 		return

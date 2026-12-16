@@ -159,7 +159,7 @@ type Options struct {
 	// release is sampled again (default 6h; negative disables the cache).
 	HealthTTL time.Duration
 	// HistoryMax bounds the persisted resolution history (default 5000
-	// rows); HistoryMaxAge drops older rows (default 60 days).
+	// rows); HistoryMaxAge drops older rows (default 90 days).
 	HistoryMax    int
 	HistoryMaxAge time.Duration
 	// Events receives non-blocking resolver.* domain events when set.
@@ -202,6 +202,9 @@ type CandidateTrace struct {
 	localFile      bool
 	animeDeferred  bool
 	stagedHealth   *core.StagedHealth
+	// src and rank feed the stored search (search_history.go).
+	src  candidateSource
+	rank int
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -215,6 +218,7 @@ type Trace struct {
 	Discovery                 []DiscoveryTrace `json:"discovery,omitempty"`
 	Limits                    *TraceLimits     `json:"limits,omitempty"`
 	TitleKey                  core.RatingKey   `json:"titleKey"`
+	ShowKey                   core.RatingKey   `json:"showKey,omitempty"` // an episode's show
 	TitleName                 string           `json:"titleName"`
 	Profile                   string           `json:"profile"`
 	ProfileSource             ProfileSource    `json:"profileSource,omitempty"`
@@ -502,6 +506,7 @@ type Service struct {
 	bgClosed                 bool
 	bookkeeping              []bookkeepingJob
 	bookkeepingSize          int
+	historyDropped           atomic.Int64 // history writes lost since the last written row
 	bookkeepingRunning       bool
 	bookkeepingIdle          chan struct{}
 	bookkeepingCtx           context.Context
@@ -1399,7 +1404,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	profSource, profRuleID, limitRuleIDs := dec.ruleDecision(q)
 	// A title with a repeated problem gets its decision trace logged.
 	ctx = debuggate.WithScope(ctx, "title:"+t.Key.String())
-	trace := Trace{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
+	trace := Trace{TitleKey: t.Key, ShowKey: t.EpisodeShowKey(), TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
 		preferredRelease: req.Prefer, At: s.now(), Failover: hasExclude,
 		ClientID: req.Client.ClientID, Speculative: warming || core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx)}
@@ -1525,9 +1530,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 		}
 		s.addTrace(retained)
-		if !trace.Speculative {
-			s.queueHistory(retained, nil)
-		}
+		// Background searches keep one row per title (search_history.go).
+		s.queueHistory(trace, nil)
 		s.emitResolveOutcome(req, profile, trace, resolved, resolveErr)
 	}()
 
@@ -2541,6 +2545,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 	cands = groupRepostCandidates(cands, pinID, req.Prefer)
+	noteTraceRanks(&trace, cands)
 	trace.SourcePreparationDuration = time.Since(prepareStart)
 	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" &&
 		!s.stagedHealthFor(ctx, cands[0].rel, core.IsOwnerPinnedRelease(ctx, cands[0].rel.ID)) {
@@ -3936,7 +3941,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		in := &inputs[ri]
 		rel, candidateReq, seasonEvidence := in.rel, in.request, in.seasonEvidence
 		identityEv := in.identityEv
-		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
+		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile(), src: sourceOf(rel)}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
 		} else if rel.Info.FullSeason && (rel.Protocol == core.ProtocolTorrent || rel.Protocol == core.ProtocolUsenet) &&

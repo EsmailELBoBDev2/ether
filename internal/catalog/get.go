@@ -1073,6 +1073,11 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 		if core.ColdDetail(ctx, key) && c.TMDBConfigured() && !key.Allocated() && resolved.ManualType == "" {
 			return c.coldShowSeasons(ctx, resolved)
 		}
+		if !noReadWait(ctx) {
+			if _, err := c.ensureShow(ctx, key.TMDB()); err != nil && !errors.Is(err, core.ErrDetailPending) {
+				return nil, err
+			}
+		}
 		return c.seasonsOfShow(ctx, key.TMDB())
 	case core.KindSeason:
 		if core.ColdDetail(ctx, key) {

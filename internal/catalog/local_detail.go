@@ -115,8 +115,19 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	if err != nil || len(items) > 0 {
 		return items, err
 	}
+	budget := coldDetailWait
+	if allowance, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok && !core.LocalResponse(ctx) {
+		budget = min(budget, time.Duration(allowance.remaining.Load()))
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, max(0, time.Until(deadline)-250*time.Millisecond))
+	}
+	wait, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	refresh := showRefreshKey(show.Key.TMDB())
 	c.hydrateMu.Lock()
-	showFill := c.hydrating[showRefreshKey(show.Key.TMDB())]
+	showFill := c.hydrating[refresh]
 	seasonFill := c.seasonLoading[show.Key.TMDB()]
 	if fill := c.coldSeasonLoads[show.Key.TMDB()]; fill != nil {
 		seasonFill = fill.done
@@ -125,15 +136,6 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 
 	var waitErr error
 	if showFill != nil || seasonFill != nil {
-		budget := coldDetailWait
-		if remaining, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok && !core.LocalResponse(ctx) {
-			budget = min(budget, time.Duration(remaining.remaining.Load()))
-		}
-		if deadline, ok := ctx.Deadline(); ok {
-			budget = min(budget, max(0, time.Until(deadline)-250*time.Millisecond))
-		}
-		wait, cancel := context.WithTimeout(ctx, budget)
-		defer cancel()
 		var showDone <-chan struct{}
 		if showFill != nil {
 			showDone = showFill.done
@@ -167,8 +169,45 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 		return nil, err
 	}
 	if len(stubs) > 0 {
+		if err := c.hydrateShows(ctx, stubs); err != nil {
+			return nil, err
+		}
 		core.ReportDetailPending(ctx, show.Key, "episodes")
 		return stubs, nil
+	}
+	if show.ChildCount > 0 && ctx.Err() == nil && !c.refreshMissed(refresh) {
+		// Older writes could commit a fresh show before its season summaries.
+		// Repair that gap through the same per-show flight on demand.
+		hasSummaries := func(readCtx context.Context) (bool, error) {
+			var stored bool
+			err := c.db.QueryRowContext(readCtx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
+				` WHERE type='season' AND show_key=?)`, show.Key).Scan(&stored)
+			return stored, err
+		}
+		stored, err := hasSummaries(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !stored {
+			deadline, _ := wait.Deadline()
+			left := time.Until(deadline)
+			waitErr = c.hydrate(WithReadWaitBudget(ctx, left), refresh, left, func(bg context.Context) error {
+				if stored, err := hasSummaries(bg); stored || err != nil {
+					return err
+				}
+				if err := c.fetchShowDetails(bg, show.Key.TMDB()); err != nil {
+					return err
+				}
+				if stored, err := hasSummaries(bg); stored || err != nil {
+					return err
+				}
+				return core.ErrDetailPending
+			})
+			items, err = c.readSeasonsOfShow(ctx, show.Key.TMDB())
+			if err != nil || len(items) > 0 {
+				return items, err
+			}
+		}
 	}
 	c.log.WarnContext(ctx, "show has no season children after cold read", "show", show.Key, "err", waitErr)
 	if waitErr != nil || show.ChildCount > 0 {

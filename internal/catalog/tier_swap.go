@@ -141,6 +141,11 @@ var tierPinnedIndexes = func() map[string]bool {
 			indexes[swap.replacement] = true
 		}
 	}
+	for _, name := range scopedTitleNames {
+		for length := 0; length <= 3; length++ {
+			indexes[scopedNameRankIndex(name, length)] = true
+		}
+	}
 	return indexes
 }()
 

@@ -112,22 +112,34 @@ func (c *Catalog) queryScopedCatalogue(ctx context.Context, kind core.MediaType,
 // bucket. Membership and year predicates run before the limit.
 func (c *Catalog) queryScopedLeading(ctx context.Context, alias, query string, year, limit int, eligible string, eligibleArgs []any) ([]core.RatingKey, error) {
 	needle := strings.ToLower(query)
-	length := min(3, len(needle))
+	needles := scopedCaseVariants(needle)
+	runeCount := utf8.RuneCountInString(needle)
+	length := min(3, runeCount)
+	wholeWord := length == 3 && isSearchFiller(needle)
 	var streams []string
 	var args []any
 	for _, name := range scopedTitleNames {
 		fold := scopedNameRankExpr(alias+".", name, 0)
 		for exactOrder := 0; exactOrder <= 1; exactOrder++ {
-			bucket, value := 0, needle
+			bucket := 0
 			match := ""
 			var matchArgs []any
 			if exactOrder == 1 {
-				bucket, value = length, needle[:length]
-				match = " AND " + fold + ` LIKE ? ESCAPE '\'`
-				matchArgs = append(matchArgs, escapeLike(needle)+"%")
+				bucket = length
+				if runeCount > length {
+					match = " AND " + fold + ` LIKE ? ESCAPE '\'`
+					matchArgs = append(matchArgs, escapeLike(needle)+"%")
+				}
+				if wholeWord {
+					next := "substr(" + fold + ",4,1)"
+					match += " AND (" + next + "='' OR " + store.Contains(store.DialectOf(c.db), "?", next) + ")"
+					matchArgs = append(matchArgs, " \t\r\n\u00a0\u202f-–—:;,.!?/\\()[]{}'\"‘’“”")
+				}
 				for _, col := range scopedTitleNames {
-					match += " AND " + scopedNameRankExpr(alias+".", col, 0) + "<>?"
-					matchArgs = append(matchArgs, needle)
+					match += " AND " + scopedNameRankExpr(alias+".", col, 0) + " NOT IN (" + placeholders(len(needles)) + ")"
+					for _, value := range needles {
+						matchArgs = append(matchArgs, value)
+					}
 				}
 			}
 			firstYearOrder := 1
@@ -144,16 +156,22 @@ func (c *Catalog) queryScopedLeading(ctx context.Context, alias, query string, y
 				}
 				index := scopedNameRankIndex(name, bucket)
 				from := "catalog_titles AS " + alias + c.indexedBy(index)
-				streams = append(streams, fmt.Sprintf(
+				stream := fmt.Sprintf(
 					"SELECT * FROM (SELECT %[1]s.key AS key,%[1]s.popularity AS popularity,%[2]d AS exact_order,%[3]d AS year_order,1 AS prefix_order FROM %[4]s WHERE %[5]s=?%[6]s%[7]s AND %[8]s ORDER BY %[1]s.popularity DESC,%[1]s.key LIMIT ?) AS candidates",
-					alias, exactOrder, yearOrder, from, scopedNameRankExpr(alias+".", name, bucket), match, yearMatch, eligible))
-				args = append(args, value)
-				args = append(args, matchArgs...)
-				if year > 0 {
-					args = append(args, year)
+					alias, exactOrder, yearOrder, from, scopedNameRankExpr(alias+".", name, bucket), match, yearMatch, eligible)
+				for _, value := range needles {
+					if bucket != 0 && runeCount > bucket {
+						value = string([]rune(value)[:bucket])
+					}
+					streams = append(streams, stream)
+					args = append(args, value)
+					args = append(args, matchArgs...)
+					if year > 0 {
+						args = append(args, year)
+					}
+					args = append(args, eligibleArgs...)
+					args = append(args, limit)
 				}
-				args = append(args, eligibleArgs...)
-				args = append(args, limit)
 			}
 		}
 	}
@@ -240,19 +258,7 @@ func (c *Catalog) scopedShortNameArms(kind core.MediaType, alias, query string) 
 	needle := strings.ToLower(query)
 	needles := []string{needle}
 	if store.DialectOf(c.db) == store.SQLite && !store.IsASCII(query) && utf8.RuneCountInString(query) < 3 {
-		needles = []string{""}
-		for _, r := range needle {
-			var next []string
-			for _, prefix := range needles {
-				next = append(next, prefix+string(r))
-				for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
-					if folded > unicode.MaxASCII {
-						next = append(next, prefix+string(folded))
-					}
-				}
-			}
-			needles = next
-		}
+		needles = scopedCaseVariants(needle)
 	}
 	var arms []scopedCatalogueArm
 	for _, needle := range needles {
@@ -271,4 +277,26 @@ func (c *Catalog) scopedShortNameArms(kind core.MediaType, alias, query string) 
 		}
 	}
 	return arms
+}
+
+// SQLite lower() only folds ASCII and PostgreSQL lower() depends on the
+// database locale. Seek each case form of short Unicode names in its own bucket.
+func scopedCaseVariants(needle string) []string {
+	if store.IsASCII(needle) {
+		return []string{needle}
+	}
+	needles := []string{""}
+	for _, r := range needle {
+		var next []string
+		for _, prefix := range needles {
+			next = append(next, prefix+string(r))
+			for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+				if folded > unicode.MaxASCII {
+					next = append(next, prefix+string(folded))
+				}
+			}
+		}
+		needles = next
+	}
+	return needles
 }

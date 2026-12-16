@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -65,11 +66,20 @@ func (c *Catalog) scopedSearchMembership(ctx context.Context, scope core.Filter,
 
 const (
 	scopedSearchMemberLimit      = 5000
-	scopedShortSearchMemberLimit = 10000
+	scopedTrigramlessMemberLimit = 10000
 )
+
+func scopedLeadingOnly(query string) bool {
+	length := utf8.RuneCountInString(query)
+	return length > 0 && (length <= 2 || isSearchFiller(strings.ToLower(query)))
+}
 
 func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, kind core.MediaType, query string, year, limit int, skipRelease bool, supplemental []core.RatingKey) ([]core.RatingKey, error) {
 	defer core.MeasureSearch(ctx, "scoped_title_sql")()
+	if scopedLeadingOnly(query) {
+		keys, _, err := c.queryScopedTitleKeys(ctx, scope, kind, query, year, limit, skipRelease, nil, scopedMemberSource{}, 0)
+		return keys, err
+	}
 	members, err := c.scopedSearchMembers(ctx, scope, kind)
 	if err != nil {
 		return nil, err
@@ -92,12 +102,11 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 	if yearless, y := searchTitleYear(query); y != 0 && c.scopedSearchHasTrigrams(yearless) {
 		return keys, nil
 	}
-	// A short term has no trigram posting for infixes. Preserve the
-	// bounded member lookup for that case without replaying trigram queries.
-	if ok, err := members.fits(ctx, c.db, scopedShortSearchMemberLimit); err != nil {
+	// Longer terms without usable trigrams can still use a bounded member lookup.
+	if ok, err := members.fits(ctx, c.db, scopedTrigramlessMemberLimit); err != nil {
 		return nil, err
 	} else if ok {
-		full, overflow, err := search(scopedShortSearchMemberLimit)
+		full, overflow, err := search(scopedTrigramlessMemberLimit)
 		if err != nil || !overflow {
 			return full, err
 		}
@@ -126,8 +135,21 @@ func (c *Catalog) queryScopedTitleKeys(ctx context.Context, scope core.Filter, k
 		year = titleYear
 	}
 	d := store.DialectOf(c.db)
-	predicate := alias + ".type=? AND " + alias + ".adult=0 AND " + searchWithoutAlias(alias+".key")
+	predicate := alias + ".type=? AND " + alias + ".adult=0"
+	eligible := searchWithoutAlias(alias + ".key")
 	args := []any{string(kind)}
+	if scopedLeadingOnly(query) {
+		eligible += " AND " + where
+		if d == store.Postgres {
+			// Keep membership as a per-row filter on the ordered prefix seek.
+			eligible = "(SELECT " + eligible + " OFFSET 0)"
+		}
+		args = append(args, membershipArgs...)
+		args = append(args, gateArgs...)
+		keys, err := c.queryScopedLeading(ctx, alias, query, year, limit, predicate+" AND "+eligible, args)
+		return keys, false, err
+	}
+	predicate += " AND " + eligible
 	if memberLimit == 0 {
 		predicate += " AND " + where
 		args = append(args, membershipArgs...)

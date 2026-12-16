@@ -529,15 +529,19 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	// in-memory title index (search_titles.go); seasons and episodes, and
 	// every type until the index's first build, from the literal match.
 	var localErr error
-	ix := c.searchIndexes(ctx, wantMovie || wantTV)
-	if ix == nil && c.searchIndexBuilding() {
-		// Just after startup the index is still being built: the literal
-		// match answers without franchises, aliases or spelling, so a
-		// client that can ask again (core.WithSearchPending) does.
-		core.SearchPendingFrom(ctx).Mark()
+	searchScope, scoped := searchLibraryScope(ctx)
+	leadingOnly := scoped && scopedLeadingOnly(query)
+	var ix *titleIndex
+	if !leadingOnly {
+		ix = c.searchIndexes(ctx, wantMovie || wantTV)
+		if ix == nil && c.searchIndexBuilding() {
+			// Just after startup the index is still being built: the literal
+			// match answers without franchises, aliases or spelling, so a
+			// client that can ask again (core.WithSearchPending) does.
+			core.SearchPendingFrom(ctx).Mark()
+		}
 	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
-	searchScope, scoped := searchLibraryScope(ctx)
 	if scoped {
 		var supplemental []core.RatingKey
 		var scores map[core.RatingKey]float64
@@ -598,7 +602,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				}
 			}
 		}
-		if year == 0 && (wantSeason || wantEpisode) && !slices.ContainsFunc(out, func(t core.Title) bool {
+		if !leadingOnly && year == 0 && (wantSeason || wantEpisode) && !slices.ContainsFunc(out, func(t core.Title) bool {
 			return matchName(t) != UnmatchedTitleName
 		}) {
 			fuzzyCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)

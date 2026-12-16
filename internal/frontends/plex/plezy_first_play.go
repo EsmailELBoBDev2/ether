@@ -193,7 +193,9 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 	} else {
 		s.plezyReasks.forget(k)
 	}
-	s.schedulePlayVersionHeaders(pr.User, t.Key, caps, plezyVersionProbeWait)
+	if s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, -int64(t.Key)}, time.Now(), plezyVersionProbeWait) {
+		s.schedulePlayVersionHeaders(pr.User, t.Key, caps, plezyVersionProbeWait)
+	}
 }
 
 func (s *Server) schedulePlayVersionHeaders(user *frontend.User, key frontend.RatingKey, caps frontend.ClientCaps, budget time.Duration) {

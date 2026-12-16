@@ -2218,7 +2218,7 @@ func (m *Manager) ObserveDetailProbe(user *core.User, caps core.ClientCaps, key 
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	m.mu.Lock()
 	e := m.warm[id]
-	if e == nil || !e.detailPreparation || e.detailProbeObserved || !m.now().Before(e.expires) {
+	if e == nil || (!e.detailPreparation && !e.plexTap) || e.detailProbeObserved || !m.now().Before(e.expires) {
 		m.mu.Unlock()
 		return nil
 	}

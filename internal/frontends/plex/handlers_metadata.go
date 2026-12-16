@@ -422,8 +422,10 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), metadataOptionOn(q.Get("includeRelated")), metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
-			if warmDetail && !pr.detailTracksKnown {
-				s.scheduleSingleDetailWarm(ctx, pr, t)
+			if !pr.detailTracksKnown && isPlayable(t.Type) {
+				if warmDetail {
+					s.scheduleSingleDetailWarm(ctx, pr, t)
+				}
 				detailProbeTitle = t
 			}
 			if url := s.themeURL(*t, true); url != "" {

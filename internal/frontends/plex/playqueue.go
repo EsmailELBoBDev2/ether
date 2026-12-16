@@ -878,7 +878,9 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	}
 	// A plugin item is prepared by its own resolver when the client asks for
 	// the playback decision; the catalogue warm-up below does not apply to it.
+	var probeTitle *frontend.Title
 	if targetTitle, ok := byKey[targetItem.Key]; ok && !s.isExpKindKey(targetItem.Key) && !pr.queueSourceFailed {
+		probeTitle = targetTitle
 		probeCtx := ctx
 		if r.Method == http.MethodPost || q.Get("own") == "1" {
 			probeCtx = frontend.WithExplicitPlay(ctx)
@@ -1002,6 +1004,9 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	applyExcludedElements(mc.Metadata, excludedElements(q))
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
+	if probeTitle != nil && ctx.Err() == nil {
+		s.watchDetailProbe(pr, probeTitle)
+	}
 }
 
 func dedupeKeys(ks []frontend.RatingKey) []frontend.RatingKey {

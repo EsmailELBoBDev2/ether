@@ -123,13 +123,14 @@ func (b *Broker) withVideoCopyAdmission(ctx context.Context, req frontend.PlanRe
 	return core.WithSourceDecision(ctx, selection)
 }
 
-func (b *Broker) withOriginalSource(ctx context.Context, req frontend.PlanRequest) context.Context {
+func (b *Broker) withOriginalSource(ctx context.Context, req frontend.PlanRequest, title *core.Title) context.Context {
 	selection, ok := core.PlaybackSourceDecision(ctx)
 	if !ok {
 		selection.Options = req.Intent.Options
 	}
-	selection.DirectPlayCheck = func(info core.MediaInfo, caps core.ClientCaps) (string, bool) {
+	selection.DirectPlayCheck = func(info core.MediaInfo, release core.Release, caps core.ClientCaps) (string, bool) {
 		request := req
+		b.clearRememberedSDRViewport(&request.Intent.Options, &core.Resolution{Release: release}, title, req.Viewer.ID)
 		request.Caps = caps
 		if err := bindSourceTracks(&request.Intent, info); err != nil {
 			return "", false

@@ -1052,6 +1052,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	}
+	viewportWidth, viewportHeight := req.Intent.Options.SDRViewportMaxWidth, req.Intent.Options.SDRViewportMaxHeight
 	if req.Intent.ExactVersion && !core.IsAutoVersionSelector(req.Version) {
 		clearSDRViewport(&req.Intent.Options)
 	}
@@ -1228,7 +1229,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		ctx = b.withSourceDecision(ctx, req, title)
 	}
 	if conversionForbidden && req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
-		ctx = b.withOriginalSource(ctx, copyRequest(req))
+		ctx = b.withOriginalSource(ctx, copyRequest(req), title)
 	}
 	var ps *core.PlaySession
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
@@ -1327,7 +1328,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			lifted := clientCapLifted(req, clientCap.ownerKbps, clientCap.ownerHeight)
 			liftedCtx := b.withSourceDecision(prepareCtx, lifted, title)
 			if lifted.Intent.Options.DirectPlay && lifted.Intent.OriginalPlayback.Valid() {
-				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted))
+				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted), title)
 			}
 			if rememberedFallback || autoRelease {
 				liftedCtx = core.WithAutomaticVersion(liftedCtx)
@@ -1440,6 +1441,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
+	// A later switch to Auto uses the viewport declared on the original request.
+	admission.opts.SDRViewportMaxWidth = viewportWidth
+	admission.opts.SDRViewportMaxHeight = viewportHeight
 	var pinErr error
 	if ps.Resolution != nil && offered.Release.ID != "" && offered.Release.ID != ps.Resolution.Release.ID {
 		remapOfferedAudio(&req.Intent, offered.Info, ps.Info)

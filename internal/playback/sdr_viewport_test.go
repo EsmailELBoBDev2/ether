@@ -14,11 +14,13 @@ import (
 
 func TestVelaResumeKeepsRememberedHDR10WithSDRViewport(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		remembered  bool
-		unavailable bool
+		name         string
+		remembered   bool
+		unavailable  bool
+		originalOnly bool
 	}{
 		{name: "remembered 4K HDR10", remembered: true},
+		{name: "remembered 4K HDR10 original with conversion disabled", remembered: true, originalOnly: true},
 		{name: "unavailable remembered release falls back to Auto", remembered: true, unavailable: true},
 		{name: "Auto without a remembered release"},
 	} {
@@ -82,6 +84,15 @@ func TestVelaResumeKeepsRememberedHDR10WithSDRViewport(t *testing.T) {
 					},
 				},
 			}
+			if tc.originalOnly {
+				allowTranscoding := false
+				req.Intent.AllowTranscoding = &allowTranscoding
+				req.Intent.OriginalPlayback = &core.OriginalPlaybackCapabilities{
+					Version: 1, Range: true, DemuxContainers: []string{"mkv"},
+					VideoDecoders: []string{"h264", "hevc"}, AudioDecoders: []string{"eac3"},
+				}
+				req.Caps.OriginalPlayback = req.Intent.OriginalPlayback
+			}
 			// Make both candidates known before Resume, as after opening Versions.
 			if _, err := service.Resolve(ctx, core.ResolveRequest{Title: h.catalog.titles[movieKey], Client: req.Caps, User: owner}); err != nil {
 				t.Fatal(err)
@@ -96,7 +107,11 @@ func TestVelaResumeKeepsRememberedHDR10WithSDRViewport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.remembered && !tc.unavailable {
+			if tc.originalOnly {
+				if plan.ReleaseID != hdr.ID || plan.Decision.Kind != core.DecisionDirectPlay {
+					t.Fatalf("Resume selected %q with %+v, want the remembered 4K original", plan.ReleaseID, plan.Decision)
+				}
+			} else if tc.remembered && !tc.unavailable {
 				if plan.ReleaseID != hdr.ID || !plan.Decision.ToneMap || plan.Decision.MaxHeight != 2160 {
 					t.Fatalf("Resume selected %q with %+v, want remembered HDR10 tone mapped at 2160p", plan.ReleaseID, plan.Decision)
 				}

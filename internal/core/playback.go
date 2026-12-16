@@ -53,6 +53,10 @@ func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
 }
 
 type HLSRequest struct {
+	// PreviousHLS is the exact local producer that a lazy seek will replace.
+	// It stays readable until the caller publishes the new plan.
+	PreviousHLS HLSSession `json:"-"`
+
 	// ReplaySource is the authorized source file revision for local opening reuse.
 	ReplaySource string `json:"-"`
 

@@ -37,6 +37,7 @@ func (s *Session) HLSRenditionPlaylistName() string {
 	return s.scopeMediaName("index.m3u8")
 }
 
+// IsScopedRenditionPlaylistName reports whether name addresses a generated variant playlist.
 func IsScopedRenditionPlaylistName(name string) bool {
 	_, file, ok := splitMediaGeneration(name)
 	return ok && file == "index.m3u8"

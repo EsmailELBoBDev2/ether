@@ -68,15 +68,15 @@ func softwareEncodeFits(spec runSpec, speed float64) bool {
 	return speed >= 1 || speed == 0 && pic.width <= 1920 && pic.height <= 1080
 }
 
-// A fresh software start can use UHD until a sample shows it cannot keep up.
-// Recovery and contention paths can require proof before committing to UHD.
-func (m *Manager) softwareUHDNeedsDownshift(spec runSpec, requireMeasured bool) bool {
+// Source replacement checks whether an existing UHD contract can still
+// run in real time if its hardware route is no longer available.
+func (m *Manager) softwareUHDNeedsDownshift(spec runSpec) bool {
 	pic := spec.hardwareLoad()
 	if core.ResolutionTier(pic.width, pic.height) < 2160 {
 		return false
 	}
 	speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
-	return speed < 1 && (speed > 0 || requireMeasured)
+	return speed < 1
 }
 
 func (m *Manager) softwareUHDDownshift(spec runSpec) runSpec {

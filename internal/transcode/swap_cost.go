@@ -70,7 +70,7 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 		}
 	}
 	spec.Accel, spec.Features, spec.SoftwareDecode = core.HWAccel{Name: AccelNone}, hw.feat, true
-	return s.m == nil || s.m.softwareUHDNeedsDownshift(spec, true)
+	return s.m == nil || s.m.softwareUHDNeedsDownshift(spec)
 }
 
 // ReplacementRestartHeight gives playback the lower starting rung when the

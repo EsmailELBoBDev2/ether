@@ -486,8 +486,12 @@ export function CatalogBrowser({
   const regularResults = collection
     ? { ...members, data: collectionPage }
     : { ...browsed, data: browsed.data ?? undefined };
+  const currentBrowse = browsed.data?.requestKey === browseRequestKey ? browsed.data : undefined;
   const regularBusy =
-    regularResults.loading || query !== debouncedQuery || advancedRaw !== advanced;
+    regularResults.loading ||
+    query !== debouncedQuery ||
+    advancedRaw !== advanced ||
+    (!collection && !currentBrowse && !regularResults.error);
   const describeParams = new URLSearchParams({
     ...ruleFilter,
     describe: "1",
@@ -507,7 +511,6 @@ export function CatalogBrowser({
   };
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
-  const currentBrowse = browsed.data?.requestKey === browseRequestKey ? browsed.data : undefined;
   const titleQuery = currentBrowse?.titleQuery === true;
   const mayDescribe =
     !collection &&

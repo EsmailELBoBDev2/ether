@@ -159,7 +159,9 @@ func TestKeepSentHash(t *testing.T) {
 			top.InfoHash, top.Protocol, top.NZBURL = hashTop, core.ProtocolTorrent, ""
 			leader, stop := context.WithCancel(ctx)
 			defer stop()
-			svc.SetKeepAdds(true, config.DebridRealDebrid)
+			if err := svc.SetKeepAdds(true, config.DebridRealDebrid); err != nil {
+				t.Fatal(err)
+			}
 			done := make(chan error, 1)
 			go func() {
 				_, err := svc.AcquireForKeep(leader, "rd", debrid.KeepAdd{Purpose: debrid.KeepPurposeNew, Release: top})

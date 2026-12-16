@@ -138,7 +138,10 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 				for i, h := range hashes {
 					f.hash.Store(h)
 					adds := f.adds.Load()
-					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: true})
+					// Without a database Keep cannot count Play's uncached
+					// TorBox adds, so it sends none: a cached add there.
+					download := kind != "torbox" || side == "database"
+					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: download})
 					if err == nil || !keepRefused(err) && !slices.Contains(keepNoRefusalKinds, kind) {
 						t.Fatalf("Keep add %d was not refused: %v", i, err)
 					}
@@ -445,7 +448,7 @@ func TestKeepDifferentialPlay(t *testing.T) {
 								if withKeep {
 									forgetKeepState(t, s)
 									adds := f.adds.Load()
-									_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: st.hash, Name: "Film"}, Download: true, Hinted: st.hinted})
+									_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: st.hash, Name: "Film"}, Download: kind != "torbox" || side == "database", Hinted: st.hinted})
 									if msg := keepStepWrong(kind, st.state, err, f.adds.Load()-adds); msg != "" {
 										t.Fatalf("Keep step %d (%s on %s): %s", i, st.state, st.hash[:4], msg)
 									}
@@ -586,7 +589,7 @@ func TestKeepSwitchReadAtGate(t *testing.T) {
 			id := s.active()[0].config().ID
 			rechecks, lastChecks := 0, 0
 			s.keepBeforeSend = func() { lastChecks++ }
-			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: true,
+			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: kind != "torbox", // TorBox: a cached add; uncached needs the database
 				Recheck: func(context.Context) error { rechecks++; s.keepAdds.set(false, keepClass(kind)); return nil }})
 			// The gate itself stops it: the last check is never reached.
 			if err == nil || f.adds.Load() != 0 || rechecks != 1 || lastChecks != 0 {

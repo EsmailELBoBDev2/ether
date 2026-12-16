@@ -118,8 +118,23 @@ func (k *keepSwitch) set(on bool, classes ...string) {
 // SetKeepAdds switches Keep adds on or off for provider kinds (a plugin
 // provider's kind is "plugin"). Nothing calls it yet: every kind stays
 // off until the step that turns Keep on.
-func (s *Service) SetKeepAdds(on bool, kinds ...string) {
+// A kind without measured numbers for Keep (keepPaceFor) cannot be
+// switched on.
+func (s *Service) SetKeepAdds(on bool, kinds ...string) error {
+	for _, kind := range kinds {
+		if _, measured := keepPaceFor(kind, false); on && !measured {
+			return fmt.Errorf("%w: %s", ErrKeepUnmeasured, kind)
+		}
+	}
 	s.keepAdds.set(on, kinds...)
+	return nil
+}
+
+// SetKeepBackup turns the backup-copy rule on or off (off by default).
+func (s *Service) SetKeepBackup(on bool) {
+	s.keepAdds.mu.Lock()
+	s.keepAdds.backup = on
+	s.keepAdds.mu.Unlock()
 }
 
 // keepTicket travels with an admitted Keep add. It is the only thing that
@@ -295,19 +310,33 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err := s.keepRefusalWait(ctx, e, hash, now); err != nil {
 		return nil, err
 	}
+	base, download := keepPayload(rel, hash, req.Download)
+	pace, _ := keepPaceFor(kind, req.Hinted)
+	reserved, err := s.reserveKeepAdd(ctx, e, pace, download, now)
+	if err != nil {
+		return nil, err
+	}
 	t := &keepTicket{class: class, purpose: req.Purpose, sw: &s.keepAdds, recheck: req.Recheck, waiting: e.playWaiting, beforeSend: s.keepBeforeSend}
 	ctx = context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, t)
-	base, download := keepPayload(rel, hash, req.Download)
+	if pace.spaced {
+		ctx = context.WithValue(ctx, keepOwnPaceKey{}, true)
+	}
 	choose := func(files []File) (File, error) { return chooseReleaseFile(files, rel) }
 	p, err := s.acquireOn(hintedAdd(ctx, req.Hinted), e, base, choose, download, false)
 	t.mu.Lock()
 	vetoed, granted, refused := t.vetoed, t.granted, t.refused
 	t.mu.Unlock()
-	if vetoed != nil {
-		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
-	}
 	if err != nil && refused != nil {
 		err = refused // as the provider answered
+	}
+	if !granted {
+		// No add request went out: the allowance is given back.
+		if rerr := s.refundKeepAdd(ctx, e, reserved); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+	if vetoed != nil {
+		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
 	}
 	if err == nil || granted || refused != nil {
 		if rerr := s.noteKeepOutcome(ctx, e, hash, err); rerr != nil {

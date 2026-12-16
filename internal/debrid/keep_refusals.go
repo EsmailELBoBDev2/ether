@@ -26,7 +26,7 @@ CREATE INDEX debrid_keep_admission_expiry ON debrid_keep_admission(expires_at);`
 	store.RegisterBackupExcludedTable("debrid_keep_admission")
 }
 
-// keepAdmissionState is Keep's own record of refused adds on one account, shared
+// keepAdmissionState is Keep's own record of adds on one account, shared
 // by every node through the database: the wait refusals started, and the
 // releases Keep does not send there again for a while. Play never reads
 // it, and Keep's refusals write nothing Play reads.
@@ -36,6 +36,10 @@ type keepAdmissionState struct {
 	Refusals int        `json:",omitempty"` // other providers: refusals in a row
 	Last     time.Time  `json:",omitzero"`  // the latest refusal
 	Marks    []keepMark `json:",omitempty"`
+	// Keep's allowance (keep_allowance.go): its adds in the last minute,
+	// and its uncached adds in the last hour.
+	Sends    []time.Time `json:",omitempty"`
+	Uncached []time.Time `json:",omitempty"`
 }
 
 type keepMark struct {
@@ -125,6 +129,12 @@ func (s *keepAdmissionState) expires() time.Time {
 	at := s.Until
 	if next := s.Last.Add(rdAddDeclineRecentWindow); next.After(at) {
 		at = next
+	}
+	if n := len(s.Sends); n > 0 {
+		at = later(at, s.Sends[n-1].Add(time.Minute))
+	}
+	if n := len(s.Uncached); n > 0 {
+		at = later(at, s.Uncached[n-1].Add(time.Hour))
 	}
 	for _, m := range s.Marks {
 		if m.Until.After(at) {

@@ -170,6 +170,10 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 	if !add || !p.pacesRDAdds() {
 		return p.window(now, add, background), nil
 	}
+	if keepOwnPaced(ctx) {
+		// Keep's own window paced it; Play's add ledger does not count it.
+		return time.Time{}, nil
+	}
 
 	pace := p.rdAddPace(ctx, background)
 	spacing := p.addSpacing

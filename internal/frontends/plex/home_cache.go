@@ -210,6 +210,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	if b.skipCache || b.outcome == homeFailed {
 		w.Header().Set("Cache-Control", "no-store")
+		publishHomePartial(r, e.body)
 	}
 	s.collectHomeEntryFacts(r, b, e)
 	// Publish before the response can reach another device and before browse

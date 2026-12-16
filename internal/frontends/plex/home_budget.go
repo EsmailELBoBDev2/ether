@@ -19,8 +19,14 @@ type homeRowBudget struct {
 
 func withHomeRowBudget(ctx context.Context) context.Context {
 	// Leave time for layout and encoding once the row reads stop.
-	budget := &homeRowBudget{until: time.Now().Add(1400 * time.Millisecond)}
-	return context.WithValue(ctx, homeRowBudgetKey{}, budget)
+	until := time.Now().Add(1400 * time.Millisecond)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-300*time.Millisecond).Before(until) {
+		until = deadline.Add(-300 * time.Millisecond)
+	}
+	budget := &homeRowBudget{until: until}
+	return frontend.WithHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
+		budget.partial.Store(true)
+	})
 }
 
 func homeRowsPartial(ctx context.Context) bool {

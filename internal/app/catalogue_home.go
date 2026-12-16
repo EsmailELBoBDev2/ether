@@ -120,7 +120,11 @@ func (w *homeFallbackWriter) WriteHeader(code int) {
 	}
 	h.Set("Cache-Control", "no-store")
 	if w.surface == "plex" {
-		plex.WritePartialHome(w.ResponseWriter, w.request)
+		var body []byte
+		if partial := w.partial.Load(); partial != nil {
+			body = *partial
+		}
+		plex.WritePartialHome(w.ResponseWriter, w.request, body)
 		return
 	}
 	body := []byte(`{"Items":[],"TotalRecordCount":0}`)

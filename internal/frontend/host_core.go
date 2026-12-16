@@ -427,3 +427,8 @@ const (
 func EstimateDownloadBytes(info MediaInfo, mode DownloadSizeMode, outputKbps int) int64 {
 	return core.EstimateDownloadBytes(info, mode, outputKbps)
 }
+
+// WithHomeWorkPending observes deferred work that can change a home page.
+func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
+	return core.WithHomeWorkPending(ctx, pending)
+}

@@ -1296,7 +1296,6 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 		return model.Hub{}, frontend.Row{}, false
 	}
 	owned := pls[:0:0]
-	var memberKeys []frontend.RatingKey
 	plKeys := make([]frontend.RatingKey, 0, len(pls))
 	for _, pl := range pls {
 		if pl.UserID != pr.User.ID {
@@ -1304,20 +1303,23 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 		}
 		owned = append(owned, pl)
 		plKeys = append(plKeys, pl.Key)
-		memberKeys = append(memberKeys, pl.Items...)
 	}
 	var states map[frontend.RatingKey]frontend.WatchStatus
 	if s.state() != nil && len(plKeys) > 0 {
 		states, _ = s.state().GetMany(ctx, pr.User.ID, plKeys)
 	}
-	known := s.playlistRuntimeRows(ctx, memberKeys)
-	meta := make(map[frontend.RatingKey]model.Metadata, len(owned))
-	for i := range owned {
-		st, hasState := states[owned[i].Key]
-		meta[owned[i].Key] = s.playlistListingMetadataWithState(ctx, &owned[i], s.playlistType(ctx, &owned[i]), st, hasState, known)
+	recency := func(pl frontend.Playlist) int64 {
+		st := states[pl.Key]
+		if !st.UpdatedAt.IsZero() || st.ViewCount > 0 || !st.LastViewedAt.IsZero() {
+			return unixOrZero(st.LastViewedAt)
+		}
+		if pl.AddedAt.IsZero() {
+			return unixOrZero(pl.UpdatedAt)
+		}
+		return unixOrZero(pl.AddedAt)
 	}
 	pls = owned
-	sort.SliceStable(pls, func(i, j int) bool { return meta[pls[i].Key].LastViewedAt > meta[pls[j].Key].LastViewedAt })
+	sort.SliceStable(pls, func(i, j int) bool { return recency(pls[i]) > recency(pls[j]) })
 	more := len(pls) > count
 	if more {
 		pls = pls[:count]
@@ -1336,9 +1338,15 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 		Promoted:      model.Ptr(true),
 	}
 	row := frontend.Row{ID: "home.playlists", Title: "Recent Playlists", Purpose: frontend.RowPurpose("playlist"), Style: "shelf", Promoted: true, More: more}
+	var memberKeys []frontend.RatingKey
+	for _, pl := range pls {
+		memberKeys = append(memberKeys, pl.Items...)
+	}
+	known := s.playlistRuntimeRows(ctx, memberKeys)
 	keys := make([]string, 0, len(pls))
 	for i := range pls {
-		h.Metadata = append(h.Metadata, meta[pls[i].Key])
+		st, hasState := states[pls[i].Key]
+		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, &pls[i], s.playlistType(ctx, &pls[i]), st, hasState, known))
 		if pls[i].UserID == pr.User.ID {
 			p := pls[i]
 			p.Items = nil

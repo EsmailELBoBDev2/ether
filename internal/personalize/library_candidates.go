@@ -69,9 +69,9 @@ func (e *Engine) libraryPoolRevision(library int64) libraryPoolRevision {
 	return rev
 }
 
-// scopedLibraryPool is shared by every viewer. One request builds a revision;
-// concurrent requests reuse it or fall back to their existing model if their
-// request ends. Limit simultaneous builds across different libraries as well.
+// scopedLibraryPool is shared by every viewer. Interactive home requests
+// schedule missing revisions and use the existing model while they warm.
+// Other callers can wait for the same bounded build.
 func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media core.MediaType, refreshBuiltin bool) (*libraryPool, bool) {
 	if id <= 0 || media == "" || e.opts.BrowsePageLibrary == nil || e.opts.LibraryMembers == nil {
 		return nil, false
@@ -85,6 +85,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	ctx, cancel := context.WithTimeout(ctx, libraryPoolBuildBudget)
 	defer cancel()
 	p := &e.libraryPools
+	readyOnly := core.HomePrefersReadyRows(ctx)
 	for ctx.Err() == nil {
 		p.mu.Lock()
 		if p.cache == nil {
@@ -92,12 +93,19 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 			p.building = make(map[libraryPoolKey]chan struct{})
 		}
 		if pool, ok := p.cache.Get(key); ok && pool.revision == rev &&
-			(pool.retryAt.IsZero() || !refreshBuiltin && e.now().Before(pool.retryAt)) {
+			(pool.retryAt.IsZero() || (readyOnly || !refreshBuiltin) && e.now().Before(pool.retryAt)) {
 			p.mu.Unlock()
+			if !pool.retryAt.IsZero() {
+				core.ReportHomeWorkPending(ctx)
+			}
 			return pool, true
 		}
 		if done := p.building[key]; done != nil {
 			p.mu.Unlock()
+			if readyOnly {
+				core.ReportHomeWorkPending(ctx)
+				return nil, true
+			}
 			select {
 			case <-done:
 				// The revision may have changed while we waited. The next
@@ -112,33 +120,60 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 		}
 		if len(p.building) >= 2 {
 			p.mu.Unlock()
+			core.ReportHomeWorkPending(ctx)
 			return nil, true
 		}
 		done := make(chan struct{})
 		p.building[key] = done
 		p.mu.Unlock()
 
-		pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
-		p.mu.Lock()
-		delete(p.building, key)
-		close(done)
-		p.version++
-		pool.revision, pool.version = rev, p.version
-		if ctx.Err() == nil && rev == e.libraryPoolRevision(revision) {
-			p.cache.Add(key, pool)
-		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) && rev == e.libraryPoolRevision(revision) {
-			// Share the completed windows during backoff rather than
-			// repeating a timed-out build on every request.
-			pool.retryAt = e.now().Add(libraryPoolRetryDelay)
-			p.cache.Add(key, pool)
-		}
-		p.mu.Unlock()
-		if rev != e.libraryPoolRevision(revision) {
+		if readyOnly {
+			core.ReportHomeWorkPending(ctx)
+			e.mu.Lock()
+			if e.closed {
+				e.mu.Unlock()
+				p.mu.Lock()
+				delete(p.building, key)
+				close(done)
+				p.mu.Unlock()
+				return nil, true
+			}
+			e.wg.Add(1)
+			e.mu.Unlock()
+			go func() {
+				defer e.wg.Done()
+				work, cancel := context.WithTimeout(e.ctx, libraryPoolBuildBudget)
+				defer cancel()
+				e.finishLibraryPool(work, key, rev, done, refreshBuiltin)
+			}()
 			return nil, true
 		}
-		return pool, true
+		return e.finishLibraryPool(ctx, key, rev, done, refreshBuiltin), true
 	}
 	return nil, true
+}
+
+func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev libraryPoolRevision, done chan struct{}, refreshBuiltin bool) *libraryPool {
+	pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
+	p := &e.libraryPools
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.building, key)
+	close(done)
+	if rev != e.libraryPoolRevision(rev.library) {
+		return nil
+	}
+	p.version++
+	pool.revision, pool.version = rev, p.version
+	if ctx.Err() == nil {
+		p.cache.Add(key, pool)
+	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// Share completed windows during backoff instead of retrying on
+		// each request during a cold startup burst.
+		pool.retryAt = e.now().Add(libraryPoolRetryDelay)
+		p.cache.Add(key, pool)
+	}
+	return pool
 }
 
 type libraryWindows struct {

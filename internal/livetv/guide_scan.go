@@ -44,7 +44,12 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 	if err != nil {
 		return err
 	}
-	ctx, err = s.withVirtualGuide(ctx, channels)
+	var ready map[string]bool
+	if partialVirtual {
+		ctx, ready, err = s.withOnNowVirtual(ctx, channels)
+	} else {
+		ctx, err = s.withVirtualGuide(ctx, channels)
+	}
 	if err != nil {
 		return err
 	}
@@ -56,6 +61,9 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 			continue
 		}
 		if c.Kind == "virtual" {
+			if partialVirtual && !ready[c.ID] {
+				continue
+			}
 			next, err := s.virtualGuideScan(ctx, c, u, from, until, partialVirtual)
 			if err != nil {
 				return err

@@ -81,15 +81,17 @@ func adaptiveHLSRate(info core.MediaInfo, d core.Decision, rate rateControl, pea
 		if rateLimit < 1 {
 			return boundedHLSRate(info, d, rate, peak, window)
 		}
-		maxrate = min(maxrate, rateLimit)
-		target = min(target, maxrate)
+		target = min(target, rateLimit)
 		buffer = min(buffer, target*2)
+		// Share headroom using the requested VBR peak before applying the
+		// one-frame ceiling to the resulting maxrate.
 		headroom := payload - float64(target)
 		wanted := float64(maxrate-target) + float64(buffer)/seconds
 		if headroom < wanted {
 			maxrate = target + int(math.Floor(float64(maxrate-target)*headroom/wanted))
-			buffer = min(buffer, int(math.Floor((payload-float64(maxrate))*seconds)))
 		}
+		maxrate = min(maxrate, rateLimit)
+		buffer = min(buffer, int(math.Floor((payload-float64(maxrate))*seconds)))
 	}
 	rate.TargetKbps, rate.MaxrateKbps, rate.BufsizeKbps = target, maxrate, max(1, buffer)
 	return rate

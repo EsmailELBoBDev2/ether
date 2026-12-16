@@ -1665,39 +1665,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if failedPreference != "" {
 		exclude[failedPreference] = true
 	}
-	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
-	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
-	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
-		titleVC = nil
-	}
-	if titleVC != nil && effectiveThreeD == core.ThreeDOff {
-		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
-		if s.rememberedChoiceRejectReason(titleVC.Release, s.withBroadcastEpisodes(ctx, sreq, []core.Release{titleVC.Release}), exclude) == "" {
-			vResults := withRelease(nil, titleVC.Release)
-			vReq := req
-			vReq.Prefer, vReq.PreferredOnly = titleVC.Release.ID, true
-			vCtx := ctx
-			if route != nil && !route.only {
-				vCtx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
-			}
-			// Use concrete-version ranking for this attempt so Auto copy and
-			// screen preferences apply only if the saved source falls through.
-			if cands, _, rankErr := s.rankCandidatesLocal(vCtx, vReq, sreq, profile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
-				if out, vErr := s.resolvePreferred(vCtx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
-					if out.optimistic {
-						optimisticPick = true
-					}
-					if autoVersion(req.Prefer) {
-						selector, slotRelease = req.Prefer, titleVC.Release.ID
-					}
-					choiceReason = "your saved version choice"
-					rememberedVersion = true
-					return out.resolution, nil
-				}
-			}
-		}
-	}
-
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	mayHaveLocal := !streamOnly && s.mayHaveLocalFileFor(ctx, sreq)
 	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:") || strings.HasPrefix(req.Prefer, core.VersionSelectorPrefix)
@@ -1729,6 +1696,41 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				}
 			}
 			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool { return exclude[rel.ID] })
+		}
+	}
+
+	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
+	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
+	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
+		titleVC = nil
+	}
+	if titleVC != nil && effectiveThreeD == core.ThreeDOff {
+		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
+		if s.rememberedChoiceRejectReason(titleVC.Release, s.withBroadcastEpisodes(ctx, sreq, []core.Release{titleVC.Release}), exclude) == "" {
+			vResults := withRelease(nil, titleVC.Release)
+			vReq := req
+			vReq.Prefer, vReq.PreferredOnly = titleVC.Release.ID, true
+			vCtx := ctx
+			if route != nil && !route.only {
+				vCtx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
+			}
+			// Keep the Auto profile and its eligibility checks. Vela's
+			// playback decisions already clear the SDR viewport for this
+			// release, so skip only the soft Auto copy ranking here.
+			env := rankEnv{skipAutoCopyPreference: req.Client.Protocol == "vela"}
+			if cands, _, rankErr := s.rankCandidatesWith(vCtx, req, sreq, profile, vResults, &trace, "", env); rankErr == nil && len(cands) > 0 {
+				if out, vErr := s.resolvePreferred(vCtx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
+					if out.optimistic {
+						optimisticPick = true
+					}
+					if autoVersion(req.Prefer) {
+						selector, slotRelease = req.Prefer, titleVC.Release.ID
+					}
+					choiceReason = "your saved version choice"
+					rememberedVersion = true
+					return out.resolution, nil
+				}
+			}
 		}
 	}
 
@@ -3623,22 +3625,23 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
-	consolePin            *core.Release
-	animeIDOnly           *bool // records admission without title evidence for this ranking pass
-	policy                *releasepolicy.Policy
-	hot                   RankingSession
-	seaDex                *seaDexEntry
-	exclude               map[string]bool
-	excludeReleases       []core.Release
-	skipPreference        string // a preferred release this resolve already tried
-	feedRejections        map[core.RatingKey][]core.Release
-	rcfg                  config.Resolver
-	lang                  string
-	wanted, accepted      []string
-	wantedSubs            []string
-	allowReleaseTitleSync bool
-	allowReleaseTitleWarm bool
-	movieNameConflict     func(core.Release) bool
+	consolePin             *core.Release
+	animeIDOnly            *bool // records admission without title evidence for this ranking pass
+	policy                 *releasepolicy.Policy
+	hot                    RankingSession
+	seaDex                 *seaDexEntry
+	exclude                map[string]bool
+	excludeReleases        []core.Release
+	skipPreference         string // a preferred release this resolve already tried
+	feedRejections         map[core.RatingKey][]core.Release
+	rcfg                   config.Resolver
+	lang                   string
+	wanted, accepted       []string
+	wantedSubs             []string
+	skipAutoCopyPreference bool
+	allowReleaseTitleSync  bool
+	allowReleaseTitleWarm  bool
+	movieNameConflict      func(core.Release) bool
 }
 
 // audio fills the request's wanted and accepted audio languages.
@@ -3759,9 +3762,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 	}
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
-	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
+	copyFirst := !env.skipAutoCopyPreference && !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
-	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
+	captureRanking := reuseRanking && !menu && !env.skipAutoCopyPreference && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
 		!core.PlaybackAudioSearch(ctx).HasEvidence()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {

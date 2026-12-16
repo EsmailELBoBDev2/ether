@@ -11,34 +11,22 @@ const draft = {
   sort: "rating",
   limit: 50,
 };
+const items = [{ key: "1", title: "Amélie", type: "movie" }];
+// The server runs the draft and streams its preview; the hook never fetches
+// /collections/preview itself.
 const chunks = [
   { type: "start", messageId: "turn-1" },
   { type: "text-start" },
   { type: "text-delta", delta: "Checking cosy, whimsical films." },
-  {
-    type: "tool-input-available",
-    toolCallId: "call-1",
-    toolName: "collection_draft",
-    input: { spec: draft },
-  },
-  { type: "tool-output-available", toolCallId: "call-1", output: { spec: draft, total: 1 } },
+  { type: "data-catalog-search-preview", data: { spec: draft, items } },
   { type: "finish" },
 ];
 describe("catalogue AI collection flow", () => {
-  it("uses the collection agent and preview, preserving the prompt rather than generating chips", async () => {
+  it("streams the collection agent's preview, preserving the prompt rather than generating chips", async () => {
     const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.endsWith("/agent/status")) return new Response(JSON.stringify({ enabled: true }));
       if (url.endsWith("/agent/turn"))
         return new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join(""));
-      if (url.includes("/collections/preview"))
-        return new Response(
-          JSON.stringify({
-            items: [{ key: "1", title: "Amélie", type: "movie" }],
-            total: 1,
-            warnings: [],
-            tookMs: 1,
-          }),
-        );
       throw new Error("unexpected route " + url);
     });
     vi.stubGlobal("fetch", fetch);
@@ -52,7 +40,7 @@ describe("catalogue AI collection flow", () => {
       error: false,
       query: "cute whimsical rainy girls night in",
       spec: { name: draft.name },
-      preview: { items: [{ title: "Amélie" }] },
+      items: [{ title: "Amélie" }],
     });
     const request = fetch.mock.calls.find(([url]) => url.endsWith("/agent/turn"))!;
     expect(JSON.parse(request[1]!.body as string)).toEqual({
@@ -60,6 +48,7 @@ describe("catalogue AI collection flow", () => {
       context: { route: "/catalog/search", mediaType: "movie" },
     });
     expect(fetch.mock.calls.some(([url]) => url.includes("/catalog/interpret"))).toBe(false);
+    expect(fetch.mock.calls.some(([url]) => url.includes("/collections/preview"))).toBe(false);
   });
   it("cancels the previous stream and refuses late drafts after the query changes", async () => {
     let cancelled = false;

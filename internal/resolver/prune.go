@@ -129,6 +129,13 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 	}
 	s.mu.Unlock()
 	s.pruneReleaseTitlesMem(now)
+	s.delivery.mu.Lock()
+	for key, expires := range s.delivery.slow {
+		if expires <= now.Unix() {
+			delete(s.delivery.slow, key)
+		}
+	}
+	s.delivery.mu.Unlock()
 	if s.db == nil {
 		return 0, nil
 	}
@@ -150,6 +157,7 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 		{`DELETE FROM resolver_failed_grabs WHERE updated_at<?`, []any{now.Add(-failedGrabRetention).Unix()}},
 		{`DELETE FROM resolver_content_links WHERE updated_at<?`, []any{now.Add(-badRetention).Unix()}},
 		{`DELETE FROM resolver_release_titles WHERE expires_at<=?`, []any{now.Unix()}},
+		{`DELETE FROM resolver_slow_playback WHERE expires_at<=?`, []any{now.Unix()}},
 	} {
 		res, err := s.db.ExecContext(ctx, q.sql, q.args...)
 		if err != nil {

@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sync"
@@ -21,50 +22,33 @@ type deliverySample struct {
 type deliveryState struct {
 	mu      sync.Mutex
 	samples map[string]deliverySample
-	slow    map[playbackSourceKey]time.Time
+	slow    map[playbackSourceKey]int64
 }
-
-type playbackSourceKey struct {
-	title core.RatingKey
-	id    string
-}
-
-const slowPlaybackRetention = 15 * time.Minute
 
 func (s *Service) ObserveSlowPlaybackSource(title core.RatingKey, r core.Release) {
-	if r.ID == "" || (r.Protocol != core.ProtocolUsenet && r.Protocol != core.ProtocolTorrent && r.Protocol != core.ProtocolHTTP) {
+	protocol := protocolOf(r)
+	if r.ID == "" || (protocol != core.ProtocolUsenet && protocol != core.ProtocolTorrent && protocol != core.ProtocolHTTP) {
 		return
 	}
-	now := s.now()
-	s.delivery.mu.Lock()
-	defer s.delivery.mu.Unlock()
-	if s.delivery.slow == nil {
-		s.delivery.slow = make(map[playbackSourceKey]time.Time)
+	key := playbackSourceKey{title, slowPlaybackPath{r.ID, protocol}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.storeSlowPlayback(ctx, key, s.now().Add(slowPlaybackRetention).Unix()); err != nil {
+		s.log.Warn("could not remember slow playback", "error", err)
 	}
-	key := playbackSourceKey{title, r.ID}
-	const maxRememberedSlowSources = 256
-	if _, found := s.delivery.slow[key]; !found && len(s.delivery.slow) >= maxRememberedSlowSources {
-		var oldest playbackSourceKey
-		var at time.Time
-		for k, recorded := range s.delivery.slow {
-			if at.IsZero() || recorded.Before(at) {
-				oldest, at = k, recorded
-			}
-		}
-		delete(s.delivery.slow, oldest)
-	}
-	s.delivery.slow[key] = now
 }
 
 func (s *Service) ObserveRecoveredPlaybackSource(title core.RatingKey, r core.Release) {
-	s.delivery.mu.Lock()
-	defer s.delivery.mu.Unlock()
-	key := playbackSourceKey{title, r.ID}
-	if _, ok := s.delivery.slow[key]; ok {
-		delete(s.delivery.slow, key)
-		if r.Protocol == core.ProtocolTorrent || r.Protocol == core.ProtocolHTTP {
-			s.clearReleaseStallLocked(deliveryKey(r))
-		}
+	key := playbackSourceKey{title, slowPlaybackPath{r.ID, protocolOf(r)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.clearSlowPlayback(ctx, key); err != nil {
+		s.log.Warn("could not clear slow playback", "error", err)
+	}
+	if r.Protocol == core.ProtocolTorrent || r.Protocol == core.ProtocolHTTP {
+		s.delivery.mu.Lock()
+		s.clearReleaseStallLocked(deliveryKey(r))
+		s.delivery.mu.Unlock()
 	}
 }
 
@@ -75,33 +59,43 @@ func (s *Service) clearReleaseStallLocked(key string) {
 	}
 }
 
-func (s *Service) forgetSlowPlaybackSources(title core.RatingKey) {
+func (s *Service) forgetSlowPlaybackSources(ctx context.Context, title core.RatingKey, releases map[string]core.Release) error {
 	s.delivery.mu.Lock()
-	defer s.delivery.mu.Unlock()
+	for id := range releases {
+		s.clearReleaseStallLocked(core.ProtocolTorrent + ":" + id)
+		s.clearReleaseStallLocked(core.ProtocolHTTP + ":" + id)
+	}
 	for k := range s.delivery.slow {
 		if k.title == title {
 			delete(s.delivery.slow, k)
-			s.clearReleaseStallLocked(core.ProtocolTorrent + ":" + k.id)
-			s.clearReleaseStallLocked(core.ProtocolHTTP + ":" + k.id)
 		}
 	}
+	s.delivery.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM resolver_slow_playback WHERE rating_key=?`, int64(title))
+	return err
 }
 
-// The newest slow observations carry the largest penalty. After the
-// evidence expires, the release returns to its normal ranking.
 func (s *Service) PlaybackSourceWasSlow(title core.RatingKey, releaseID string) bool {
 	return s.playbackSlowness(title, releaseID) > 0
 }
 
 func (s *Service) playbackSlowness(title core.RatingKey, releaseID string) int {
-	s.delivery.mu.Lock()
-	at := s.delivery.slow[playbackSourceKey{title, releaseID}]
-	s.delivery.mu.Unlock()
-	elapsed := s.now().Sub(at)
-	if at.IsZero() || elapsed < 0 || elapsed >= slowPlaybackRetention {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	now := s.now().Unix()
+	rows, err := s.readSlowPlayback(ctx, title, []string{releaseID}, now)
+	if err != nil {
+		s.log.Warn("could not read slow playback", "error", err)
 		return 0
 	}
-	return int((slowPlaybackRetention - elapsed + time.Minute - 1) / time.Minute)
+	var remaining int64
+	for _, expiry := range rows {
+		remaining = max(remaining, expiry-now)
+	}
+	return int(remaining)
 }
 
 // Measured delivery is a short-lived routing hint, never a permanent rejection.

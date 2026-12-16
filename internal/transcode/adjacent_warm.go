@@ -263,6 +263,7 @@ func (s *Session) claimAdjacentWarmLocked(track, segment int) (pending bool) {
 	s.stopCurrentRunLocked()
 	warm.drained = s.reaping
 	s.cur, s.wantTrack, s.resumeAt = warm.run, track, -1
+	s.runSeq = warm.run.seq
 	s.deliveredCount = 0
 	s.endSeg = -1
 	s.log.Debug("using warmed rendition", "track", track, "segment", segment)

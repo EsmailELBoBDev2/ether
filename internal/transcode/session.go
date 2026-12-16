@@ -59,6 +59,7 @@ type Session struct {
 	adaptiveHLS             bool
 	adjacentWarm            *adjacentRungWarm
 	lastAdjacentWarm        time.Time
+	lastWarmRunID           int
 	playbackPosition        time.Duration
 	playbackReportedAt      time.Time
 	playbackBuffering       bool

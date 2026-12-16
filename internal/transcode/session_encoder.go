@@ -587,12 +587,13 @@ func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) 
 
 func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery, allowToneMapLift bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool, warm *adjacentRungWarm) error {
 	runRequested := time.Now()
+	cause := "rendition warm"
 	if warm == nil {
 		s.cancelAdjacentWarmLocked()
+		s.liveRecovering = false
+		cause = s.traceCause
+		s.traceCause = ""
 	}
-	s.liveRecovering = false
-	cause := s.traceCause
-	s.traceCause = ""
 	if s.closed {
 		return errors.New("transcode: session closed")
 	}
@@ -671,11 +672,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	// Reserve this transition before dropping the lock. A later seek or swap
 	// supersedes it; only the newest transition may start another encoder.
-	s.runSeq++
-	sequence := s.runSeq
+	runID := max(s.runSeq, s.lastWarmRunID) + 1
 	if warm == nil {
+		s.runSeq = runID
 		s.pendingStart, s.pendingSegment, s.pendingTrack = true, seg, s.wantTrack
+	} else {
+		// Warm output needs unique paths, but must leave foreground
+		// publication and requests attached to their original run.
+		s.lastWarmRunID = runID
 	}
+	sequence := s.runSeq
 	defer func() {
 		if warm == nil && sequence == s.runSeq {
 			if !started && s.cur == nil && s.handoff != nil {
@@ -791,7 +797,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		RTXTimeline:          s.rtxTimeline,
 		AudioGainDB:          s.audioMatch.gain,
 		LiveKeyframeInput:    s.liveKeyframeInput,
-		LiveKeyframeOpening:  s.liveKeyframeOpening && (s.runSeq == 1 || (seg == 0 && !rp.decision.VideoCopy)),
+		LiveKeyframeOpening:  s.liveKeyframeOpening && (runID == 1 || (seg == 0 && !rp.decision.VideoCopy)),
 		LiveInput:            s.liveInput,
 		LiveFromBacklog:      s.liveFromBacklog,
 		RelayCopyChunks:      s.relayCopyChunks && rp.decision.VideoCopy && rp.decision.Container == ContainerFMP4 && !rp.decision.ConvertDolbyVision,
@@ -807,9 +813,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		SegDur:               rp.hlsDur,
 		StartSeg:             seg,
 		Dir:                  s.runDirLocked(),
-		Playlist:             fmt.Sprintf("run-%d.m3u8", s.runSeq),
-		InitName:             fmt.Sprintf("init-%d.mp4", s.runSeq),
-		AudioConfigName:      fmt.Sprintf("adts-%d.aac", s.runSeq),
+		Playlist:             fmt.Sprintf("run-%d.m3u8", runID),
+		InitName:             fmt.Sprintf("init-%d.mp4", runID),
+		AudioConfigName:      fmt.Sprintf("adts-%d.aac", runID),
 		Accel:                accel,
 		Features:             s.featuresForLocked(hw),
 		BigProbe:             bigProbe,
@@ -837,7 +843,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.softSubtitleStream != nil && s.softSubtitleInputIndex >= 0 {
 		spec.SoftSubtitleIndex = s.softSubtitleInputIndex
 		var pathErr error
-		spec.SoftSubtitlePath, pathErr = filepath.Abs(filepath.Join(s.dir, fmt.Sprintf("subtitle-%d.ass", s.runSeq)))
+		spec.SoftSubtitlePath, pathErr = filepath.Abs(filepath.Join(s.dir, fmt.Sprintf("subtitle-%d.ass", runID)))
 		if pathErr != nil {
 			return pathErr
 		}
@@ -845,7 +851,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	spec.TextSubtitlePaths = make(map[int]string)
 	for _, index := range s.textSubtitleStreams {
 		if track := findStream(s.info, index, "subtitle"); track != nil && !track.External && IsTextSubtitle(track.Codec) {
-			path, err := filepath.Abs(filepath.Join(s.dir, fmt.Sprintf("text-%d-%d.ass", index, s.runSeq)))
+			path, err := filepath.Abs(filepath.Join(s.dir, fmt.Sprintf("text-%d-%d.ass", index, runID)))
 			if err != nil {
 				return err
 			}
@@ -869,7 +875,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}
 	if s.container == ContainerMatroska {
-		spec.InitName = fmt.Sprintf("header-%d.mkv", s.runSeq)
+		spec.InitName = fmt.Sprintf("header-%d.mkv", runID)
 	}
 	if rp.decision.EncodesVideo(s.info) {
 		spec.Target = s.contract
@@ -1003,7 +1009,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	var dr *dashRun
 	if s.isDASH() {
-		spec.Dir = filepath.Join(s.dir, fmt.Sprintf("run-%d", s.runSeq))
+		spec.Dir = filepath.Join(s.dir, fmt.Sprintf("run-%d", runID))
 		spec.Playlist = "manifest.mpd"
 		spec.ChunkDur = dashChunkDuration
 		if spec.ChunkDur > s.segDur/2 {
@@ -1050,7 +1056,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	var cr *chunkRun
 	if s.chunkedLocked(spec.Decision) {
-		spec.ChunkDir = filepath.Join(spec.Dir, fmt.Sprintf("c-%d", s.runSeq))
+		spec.ChunkDir = filepath.Join(spec.Dir, fmt.Sprintf("c-%d", runID))
 		spec.ChunkCut = chunkCutFor(s.segDur)
 		if spec.Decision.EncodesVideo(s.info) && s.measuredMKV {
 			// Reuse every advertised boundary when a replacement needs
@@ -1112,7 +1118,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		releaseID:   s.releaseID,
 		reason:      cause,
 		chunks:      cr,
-		seq:         s.runSeq,
+		seq:         runID,
 		startSeg:    seg,
 		spec:        spec,
 		hw:          spec.usesHardwarePipeline(),
@@ -1380,7 +1386,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		proc, args, err = s.m.startArchiveRunFor(ctx, runHW.ffmpeg, spec, runDir, stdout, stderr)
 		cancel()
 	} else if err == nil && proc == nil {
-		args, r.previewTap = s.m.appendPreviewTap(spec, args, sequence)
+		args, r.previewTap = s.m.appendPreviewTap(spec, args, runID)
 		launchCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go func() {
@@ -1412,7 +1418,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				runLog.Info("Lowering live video resolution for software decoding", "height", spec.Decision.MaxHeight)
 			}
 			r.spec = spec
-			args, r.previewTap = s.m.appendPreviewTap(spec, buildArgs(spec), sequence)
+			args, r.previewTap = s.m.appendPreviewTap(spec, buildArgs(spec), runID)
 			proc, err = start()
 		}
 	}

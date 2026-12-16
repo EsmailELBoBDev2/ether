@@ -1127,16 +1127,6 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
-		if !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
-			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
-			changed := s.changed
-			s.mu.Unlock()
-			select {
-			case <-changed:
-			case <-waitCtx.Done():
-			}
-			continue
-		}
 		name := s.initFileLocked(t)
 		if version > 0 {
 			name = s.fmp4InitVersions[clockScope{t, version}]
@@ -1178,6 +1168,16 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			}
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
+		}
+		if !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
+			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
+			changed := s.changed
+			s.mu.Unlock()
+			select {
+			case <-changed:
+			case <-waitCtx.Done():
+			}
+			continue
 		}
 		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
 			err := s.failErr

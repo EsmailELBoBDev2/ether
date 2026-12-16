@@ -2793,6 +2793,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			s.requiresRemux = false
 			s.directRestartAt = 0
 			s.directRestartBitrate = 0
+			s.replacementRestartHeight = 0
 			s.directRestartReason = ""
 		}
 		s.mu.Unlock()

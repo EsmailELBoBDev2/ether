@@ -45,7 +45,9 @@ func (s *Session) WaitForReplacementOutput(ctx context.Context, input string) er
 			return errors.New("transcode: replacement input failed")
 		}
 		b := s.recoveryBufferLocked()
-		if b.ReadyUntil > max(b.Position, s.segStart(s.swapBoundary)) {
+		track := min(max(0, s.wantTrack), len(s.completedDeliveries)-1)
+		delivered := track >= 0 && b.Position > s.segStart(s.swapBoundary) && s.completedDeliveries[track][s.swapBoundary]
+		if delivered || b.ReadyUntil > max(b.Position, s.segStart(s.swapBoundary)) {
 			if s.inputRecoveryPending {
 				s.inputRecoveryPending = false
 				s.broadcastLocked()

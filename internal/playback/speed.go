@@ -873,6 +873,7 @@ func (m *Manager) restartDirectAtBitrate(s *session, g *generation, at time.Dura
 	s.requiresRemux = true
 	s.directRestartAt = at
 	s.directRestartBitrate = limit
+	s.replacementRestartHeight = 0
 	s.directRestartReason = reason
 	s.directBitrateRestart.Store(true)
 	s.downFailovers++

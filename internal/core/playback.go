@@ -357,6 +357,8 @@ type PlaySession struct {
 
 	// RestartBitrateKbps bounds a new delivery decision after a direct-play stall.
 	RestartBitrateKbps int `json:"-"`
+	// ReplacementRestartHeight bounds a newly negotiated software encode.
+	ReplacementRestartHeight int `json:"-"`
 	// RestartAudioStream identifies the matching track in a replacement file.
 	RestartAudioStream *int `json:"-"`
 

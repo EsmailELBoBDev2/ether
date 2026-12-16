@@ -410,26 +410,27 @@ type session struct {
 	// glitch escalates as before. A per-outage reset would need sustained
 	// healthy progress plus a cumulative starvation cap (issue #169), not
 	// merely a new request. Guarded by mu; see takeStallContinue.
-	stallContinues       int
-	requiresRemux        bool
-	directRestartAt      time.Duration
-	directRestartBitrate int
-	directRestartReason  string
-	directBitrateRestart atomic.Bool
-	prefer               string             // release ID the viewer picked (PrepareVariant); read-only after creation
-	exact                bool               // exact selection must never switch releases
-	binding              core.SourceBinding // why an exact session holds its release: which failures may still replace it
-	lastActive           time.Time
-	lastRead             time.Time
-	lastMediaAt          time.Time // last client-facing media bytes / segment / direct redirect served (zero until media delivered)
-	directFillUntil      time.Time // active initial/post-seek buffer-fill window for direct-play upload-budget metering
-	openedAt             time.Time // last Prepare/MarkSurfaceOpened time for StartupGrace
-	pausedAt             time.Time // set when viewerState enters "paused"
-	stopAt               time.Time // set by a "stopped" timeline; expiry after a grace
-	decision             core.DecisionKind
-	decisionReason       string
-	deliveryDecision     *core.Decision
-	transcodeNodeID      string
+	stallContinues           int
+	requiresRemux            bool
+	directRestartAt          time.Duration
+	directRestartBitrate     int
+	replacementRestartHeight int
+	directRestartReason      string
+	directBitrateRestart     atomic.Bool
+	prefer                   string             // release ID the viewer picked (PrepareVariant); read-only after creation
+	exact                    bool               // exact selection must never switch releases
+	binding                  core.SourceBinding // why an exact session holds its release: which failures may still replace it
+	lastActive               time.Time
+	lastRead                 time.Time
+	lastMediaAt              time.Time // last client-facing media bytes / segment / direct redirect served (zero until media delivered)
+	directFillUntil          time.Time // active initial/post-seek buffer-fill window for direct-play upload-budget metering
+	openedAt                 time.Time // last Prepare/MarkSurfaceOpened time for StartupGrace
+	pausedAt                 time.Time // set when viewerState enters "paused"
+	stopAt                   time.Time // set by a "stopped" timeline; expiry after a grace
+	decision                 core.DecisionKind
+	decisionReason           string
+	deliveryDecision         *core.Decision
+	transcodeNodeID          string
 
 	// Encoded responses are metered at the client-facing writer.
 	encodedOutput bool
@@ -739,6 +740,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DirectRestartAt:   s.directRestartAt,
 	}
 	ps.RestartBitrateKbps = s.directRestartBitrate
+	ps.ReplacementRestartHeight = s.replacementRestartHeight
 	if s.requiresRemux && s.cur != nil {
 		ps.RestartAudioStream = s.cur.restartAudioStream
 	}

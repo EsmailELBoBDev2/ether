@@ -2928,6 +2928,9 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 		fo.reason, fo.fileRecovery = *reason, true
 	}
 	_, err := m.failoverWith(ctx, s, g, at, fo)
+	if errors.Is(err, errRequireRemux) {
+		return nil
+	}
 	return err
 }
 
@@ -3238,13 +3241,54 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.mu.Unlock()
 
 	oldInfo := cur.infoSnapshot()
+	var videoCost func(core.MediaInfo) transcode.SwapVideoCost
+	if !fo.encoder && !direct {
+		if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
+			if planner, ok := hls.(interface {
+				SwapVideoCost(core.MediaInfo) transcode.SwapVideoCost
+			}); ok && (deliveryDecision != nil && deliveryDecision.VideoCopy || canSwapToVideoCopy(hls)) {
+				videoCost = planner.SwapVideoCost
+			}
+		}
+	} else if direct {
+		videoCost = func(info core.MediaInfo) transcode.SwapVideoCost {
+			if info.Estimated {
+				return transcode.SwapVideoUnknown
+			}
+			decision, encodes := m.probedNeedsVideoTranscode(info, s.caps)
+			if encodes {
+				return transcode.SwapVideoEncode
+			}
+			if decision.VideoCopy {
+				return transcode.SwapVideoCopy
+			}
+			return transcode.SwapVideoUnknown
+		}
+	}
+	orderCopyCost := func(alts []core.Release) []core.Release {
+		if videoCost == nil || len(alts) < 2 || core.SingleOnDemandAddon(alts) != "" {
+			return alts
+		}
+		ordered := slices.Clone(alts)
+		probeCtx := m.withPreloadedReleaseProbes(ctx, ordered)
+		ranks := make(map[string]int, len(ordered))
+		for _, release := range ordered {
+			rank := transcode.SwapVideoUnknown
+			if info, ok := m.cachedReleaseProbe(probeCtx, release); ok {
+				rank = videoCost(info)
+			}
+			ranks[release.ID] = int(rank)
+		}
+		sortStableByRank(ordered, func(r core.Release) int { return ranks[r.ID] })
+		return ordered
+	}
 	var wantedAudio []string
 	if fo.down {
 		wantedAudio = failoverAudioLanguages(oldInfo, deliveryDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
 	}
 	current := cur.res.Release
 	current.Size = cur.src.Size()
-	orderAlternates := func(alts []core.Release) []core.Release {
+	orderByPolicy := func(alts []core.Release) []core.Release {
 		if core.SingleOnDemandAddon(alts) != "" {
 			return alts
 		}
@@ -3281,6 +3325,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return ordered
 		}
 		return s.orderFallbackQuality(alts)
+	}
+	orderAlternates := func(alts []core.Release) []core.Release {
+		return orderCopyCost(orderByPolicy(alts))
 	}
 	alternates = orderAlternates(alternates)
 	if fo.encoder {
@@ -3405,7 +3452,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil
 	}
-	if fo.down && !fo.repeatedStalls {
+	if fo.down && !fo.repeatedStalls && videoCost == nil {
 		g = m.joinSpeedAlternate(ctx, cur, tried)
 		if g != nil {
 			err := acceptDown(ctx, g)
@@ -3421,7 +3468,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 	}
 	var preferCopy func(*generation) bool
-	if !direct && !fo.encoder {
+	if !direct && !fo.encoder && videoCost == nil {
 		if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
 			if p, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool }); ok {
 				preferCopy = func(next *generation) bool { return p.SwapWouldCopyVideo(next.infoSnapshot()) }
@@ -3440,7 +3487,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		defer stopSearch()
 	}
 	const maxStartupCandidates = 6
-	if g == nil && !direct && prepared == nil && !s.isKind() {
+	if g == nil && !direct && prepared == nil && !s.isKind() && videoCost == nil {
 		// Any healthy alternate continues an encoder session, so open
 		// several at once instead of stalling through each broken one.
 		var failed []string
@@ -3488,6 +3535,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	const maxHLSSwapAttempts = 3
 	var newInfo core.MediaInfo
 	var hasHLS bool
+	var restartHeight int
+	deferred := make(map[string]bool)
+	fallbackCost := transcode.SwapVideoSoftwareUHD
 	var releaseClaim func()
 	var usenetLimitErr error
 	defer func() {
@@ -3515,7 +3565,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 				return nil, ctx.Err()
 			}
-			if searchCtx.Err() != nil {
+			if attemptCtx.Err() != nil {
 				break
 			}
 			var (
@@ -3566,6 +3616,29 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				m.dropGeneration(g)
 				g, err = nil, errReplacementNeedsEncoding
 			}
+			if err == nil && videoCost != nil && !fo.encoder {
+				cost := videoCost(g.infoSnapshot())
+				if cost != transcode.SwapVideoCopy {
+					if fallbackGen == nil || cost < fallbackCost {
+						if fallbackGen != nil {
+							m.dropGeneration(fallbackGen)
+						}
+						fallbackGen, fallbackCost = g, cost
+						if copySearchCtx == nil {
+							copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, 8*time.Second)
+						}
+					} else {
+						m.dropGeneration(g)
+					}
+					deferred[res.Release.ID] = true
+					tried = append(tried, res.Release.ID)
+					g = nil
+					if len(res.Alternates) > 0 {
+						alternates = orderAlternates(res.Alternates)
+					}
+					continue
+				}
+			}
 			// Every newly opened file needs a fresh representation. Keep it
 			// available for a remux restart while applying the stall grace.
 			if err == nil && direct {
@@ -3584,7 +3657,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					break
 				}
 			}
-			if err == nil && !direct && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
+			if err == nil && !direct && videoCost == nil && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
 				m.dropGeneration(g)
 				g = nil
 				break
@@ -3770,6 +3843,18 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if !hasHLS {
 			break
 		}
+		if planner, ok := hls.(interface{ ReplacementRestartHeight(core.MediaInfo) int }); ok {
+			restartHeight = planner.ReplacementRestartHeight(newInfo)
+			if restartHeight > 0 {
+				// Fixed headers require a fresh client decision to change size.
+				// Publish the selected source and its lower output limit together.
+				hasHLS, remuxSwitch = false, true
+				if position, ok := hls.(core.PlaybackPosition); ok && fo.followPlayer {
+					at = position.RequestedPosition()
+				}
+				break
+			}
+		}
 		var seekAt time.Time
 		if source, ok := hls.(core.RecoveryBufferSource); ok {
 			seekAt = source.RecoveryBuffer().SeekAt
@@ -3873,6 +3958,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		releaseClaim()
 		releaseClaim = nil
 		failedID := g.releaseID()
+		delete(deferred, failedID)
 		if isPlaybackFileFailure(err) {
 			m.rememberFileFailure(g, err)
 			m.recordTimeline(s, TimelineEvent{
@@ -3936,6 +4022,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if remuxSwitch {
 			s.requiresRemux = true
 			s.directRestartBitrate = 0
+			s.replacementRestartHeight = restartHeight
 			s.directRestartAt = AlignTime(at, oldInfo.Duration, newInfo.Duration)
 		}
 		if fo.down {
@@ -3946,7 +4033,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			tried = []string{cur.releaseID()}
 		}
 		for _, id := range tried {
-			if !slices.Contains(s.tried, id) {
+			if !deferred[id] && !slices.Contains(s.tried, id) {
 				s.tried = append(s.tried, id)
 			}
 		}

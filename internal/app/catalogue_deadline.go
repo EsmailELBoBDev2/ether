@@ -87,12 +87,11 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			// These are read-only even on POST. Share the listing budget
 			// without replacing the guide handler's existing deadlines.
 			if admission != nil {
-				release, err := acquireCatalogueAdmission(ctx, admission, reserve, false)
-				if err != nil {
-					http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-					return
-				}
-				defer release()
+				ctx = frontend.WithCatalogueViewerAdmission(ctx, func(ctx context.Context, _ int64) (func(), error) {
+					wait, cancel := context.WithTimeout(ctx, budget)
+					defer cancel()
+					return acquireCatalogueAdmission(wait, admission, reserve, false)
+				})
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return

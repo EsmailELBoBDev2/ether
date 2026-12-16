@@ -559,6 +559,15 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		return 0, err
 	}
 	show = c.viewerPaging(ctx, show)
+	if core.BoundedItemTotals(ctx) {
+		where, args, err := c.storedEpisodesProbeWhere(show)
+		if err != nil {
+			return 0, err
+		}
+		from := " FROM catalog_titles e" + c.arrIndexHint(show) + " WHERE e.key>? AND e.key<? AND " + where
+		return countItemMatches(ctx, c.metadataReader(ctx), from,
+			append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...))
+	}
 	if g := show.Group; g != nil {
 		if uid, ok := episodeResumeViewer(g); ok {
 			where, args, err := c.storedEpisodesWhere(show)
@@ -732,7 +741,7 @@ func (c *Catalog) CanSearchStoredChildren() bool {
 // BrowseStoredEpisodes pages stored, aired episodes in the library without
 // refreshing shows or seasons from TMDB. Sequential key-ordered pages advance
 // via a cached key cursor so deep offsets stay O(limit).
-func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) (page core.Page, pageErr error) {
 	if q.Filter.IncludeKeys != nil && len(q.Filter.IncludeKeys) == 0 {
 		return emptyStoredChildPage(q), nil
 	}
@@ -822,6 +831,11 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 	}
 
+	boundedTotal := core.BoundedItemTotals(ctx) && !q.NoTotal
+	if boundedTotal {
+		bkey += "|bounded-total"
+	}
+
 	c.cacheMu.Lock()
 	if ent, ok := c.browseCache.Get(bkey); !uncacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
 		c.cacheMu.Unlock()
@@ -851,9 +865,18 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if err != nil {
 			return core.Page{}, err
 		}
-		if total == 0 || offset >= total {
+		if !(boundedTotal && total > itemTotalCap) && (total == 0 || offset >= total) {
 			return core.Page{Items: []core.Title{}, Total: total, TotalExact: !q.NoTotal && published}, nil
 		}
+	}
+
+	if boundedTotal && total > itemTotalCap {
+		defer func() {
+			if pageErr == nil {
+				page.Total = itemPageTotal(total, offset, limit, len(page.Items))
+				page.TotalExact = false
+			}
+		}()
 	}
 
 	if len(q.SortTerms) != 0 {
@@ -904,7 +927,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	// A popularity page can seek the stored order directly, including the
 	// common all-zero case. Avoid a separate probe of the entire population.
-	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
+	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && (!boundedTotal || total <= itemTotalCap) && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
 	var items []core.Title
 	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable && !played {
 		items, err = c.seekEpisodePage(ctx, q, seekSpecs, afterKey, limit)
@@ -952,7 +975,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 	case keyOrder && !unplayed && (offset == 0 || afterKey > 0):
 		items, err = c.StoredEpisodesByKey(ctx, q.Filter, afterKey, limit)
-	case keyOrder && !unplayed && storedShowScoped(q.Filter):
+	case keyOrder && !unplayed && storedShowScoped(q.Filter) && !boundedTotal:
 		where, args, werr := c.storedEpisodesWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -1033,7 +1056,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	if q.NoTotal {
 		total = offset + len(items)
 	}
-	if !uncacheable && !q.SortLastViewed {
+	if !uncacheable && !q.SortLastViewed && !(boundedTotal && total > itemTotalCap) {
 		c.cacheMu.Lock()
 		if c.writeGen.Load() == gen {
 			cachedItems := make([]core.Title, len(items))
@@ -1266,6 +1289,14 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 		return 0, err
 	}
 	show = c.viewerPaging(ctx, show)
+	if core.BoundedItemTotals(ctx) {
+		where, args, err := c.storedSeasonsWhere(show, true)
+		if err != nil {
+			return 0, err
+		}
+		return countItemMatches(ctx, c.metadataReader(ctx),
+			" FROM catalog_titles s"+c.arrIndexHint(show)+" WHERE "+where, args)
+	}
 	if g := show.Group; g != nil {
 		if watchedOnly(*g) {
 			plain := show
@@ -1364,7 +1395,7 @@ func (c *Catalog) countPlayedSeasons(ctx context.Context, show core.Filter, user
 
 // BrowseStoredSeasons pages stored, listable seasons in the library without
 // refreshing shows or seasons from TMDB.
-func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (page core.Page, pageErr error) {
 	if q.Filter.IncludeKeys != nil && len(q.Filter.IncludeKeys) == 0 {
 		return emptyStoredChildPage(q), nil
 	}
@@ -1402,6 +1433,11 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	bkey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal)
 	cursorPrefix := fmt.Sprintf("cursor:%s|%s|%v|%v|", ckey, q.Sort, q.Desc, q.SecondarySorts)
 
+	boundedTotal := core.BoundedItemTotals(ctx) && !q.NoTotal
+	if boundedTotal {
+		bkey += "|bounded-total"
+	}
+
 	c.cacheMu.Lock()
 	if ent, ok := c.browseCache.Get(bkey); cacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
 		c.cacheMu.Unlock()
@@ -1428,9 +1464,18 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		if err != nil {
 			return core.Page{}, err
 		}
-		if !q.SortLastViewed && (total == 0 || offset >= total) {
+		if !(boundedTotal && total > itemTotalCap) && !q.SortLastViewed && (total == 0 || offset >= total) {
 			return core.Page{Items: []core.Title{}, Total: total}, nil
 		}
+	}
+
+	if boundedTotal && total > itemTotalCap {
+		defer func() {
+			if pageErr == nil {
+				page.Total = itemPageTotal(total, offset, limit, len(page.Items))
+				page.TotalExact = false
+			}
+		}()
 	}
 
 	if len(q.SortTerms) != 0 {
@@ -1544,7 +1589,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	if q.NoTotal {
 		total = offset + len(items)
 	}
-	if cacheable && !q.SortLastViewed {
+	if cacheable && !q.SortLastViewed && !(boundedTotal && total > itemTotalCap) {
 		c.cacheMu.Lock()
 		if c.writeGen.Load() == gen {
 			cachedItems := make([]core.Title, len(items))

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -1643,6 +1644,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
+	r = r.WithContext(core.WithBoundedItemTotals(r.Context()))
 	perftrace.CataloguePhase(r.Context(), "listing")
 	var page frontend.Page
 	if len(musicParents) > 0 {
@@ -1728,9 +1730,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	}
 	// Recursive watch-state episode pages count only when requested.
 	countOnly := q.Limit == 0
-	if watchEpisodes || q.Limit > 0 {
-		q.NoTotal = !queryBool(r, "EnableTotalRecordCount", !watchEpisodes)
-	}
+	q.NoTotal = !queryBool(r, "EnableTotalRecordCount", !watchEpisodes)
 	if countOnly && q.NoTotal {
 		count := false
 		i.pageWithCount(w, r, v, frontend.Page{}, q.Offset, 0, "", &count)

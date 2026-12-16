@@ -275,6 +275,14 @@ describe("Libraries workspace", () => {
     });
     expect(await screen.findByText("Added to My Watch Picks")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "2 selected" })).not.toBeInTheDocument();
+
+    const inspect = screen.getAllByRole("button", { name: /^Inspect / })[0]!;
+    const title = inspect.getAttribute("aria-label")!.slice("Inspect ".length);
+    fireEvent.click(inspect);
+    const drawer = await screen.findByRole("dialog", { name: title });
+    expect(screen.queryByRole("button", { name: "Add to Watchlist" })).not.toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Metadata" }));
+    expect(await screen.findByRole("button", { name: "Add to Watchlist" })).toBeVisible();
   });
 
   it("deletes the built-in Movies library like any other library", async () => {

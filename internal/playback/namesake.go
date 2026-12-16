@@ -203,7 +203,53 @@ func expectedReleaseRuntime(t *core.Title, r core.Release, filename string) time
 	return expected
 }
 
-func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, probed time.Duration) bool {
+// implicitDoubleEpisode reports the runtime shape that might be either an
+// unmarked pair of catalogue episodes or a single broadcast slot.
+func implicitDoubleEpisode(t *core.Title, r core.Release, filename string, probed time.Duration) bool {
+	return t != nil && t.Type == core.TypeEpisode && t.KindLevel == "" &&
+		t.Runtime > 0 && probed > t.Runtime && !r.GrantedLocalFile() &&
+		expectedReleaseRuntime(t, r, filename) == t.Runtime &&
+		math.Abs(float64(probed-2*t.Runtime)) <= math.Max(float64(2*time.Minute), float64(t.Runtime)*0.10)
+}
+
+func (m *Manager) runtimeReleaseAllowed(ctx context.Context, key core.RatingKey, releaseID string) bool {
+	resolver, ok := m.deps.Resolver.(interface {
+		RuntimeReleaseAllowed(context.Context, core.RatingKey, string) bool
+	})
+	return ok && resolver.RuntimeReleaseAllowed(ctx, key, releaseID)
+}
+
+func (m *Manager) broadcastSlotMismatch(ctx context.Context, t *core.Title, res *core.Resolution, filename string) bool {
+	for _, title := range []string{t.Title, t.OriginalTitle, t.EnglishTitle} {
+		if title != "" && (releaseparse.EpisodeTitleEvidence(res.Release.Name, title) ||
+			releaseparse.EpisodeTitleEvidence(filename, title)) {
+			return false
+		}
+	}
+	resolver, ok := m.deps.Resolver.(interface {
+		HighestKnownSeasonReleaseEpisode(*core.Title, *core.Resolution) int
+	})
+	if !ok {
+		return false
+	}
+	highest := resolver.HighestKnownSeasonReleaseEpisode(t, res)
+	if highest <= 0 {
+		return false
+	}
+	catalog, ok := m.deps.Catalog.(interface {
+		StoredSeasonEpisodeCount(context.Context, *core.Title) (int, error)
+	})
+	if !ok {
+		return false
+	}
+	count, err := catalog.StoredSeasonEpisodeCount(ctx, t)
+	return err == nil && count >= 4 && int64(highest)*100 <= int64(count)*55
+}
+
+func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, probed time.Duration, slotMismatch bool) bool {
+	if slotMismatch {
+		return true
+	}
 	if t == nil || t.KindLevel != "" || t.Runtime <= 0 || probed <= 0 || r.GrantedLocalFile() {
 		return false
 	}
@@ -212,8 +258,7 @@ func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, prob
 		if probed < expected/2 {
 			return true
 		}
-		if !namesakeTitleConflict(t, r) && expected == t.Runtime &&
-			math.Abs(float64(probed-2*expected)) <= math.Max(float64(2*time.Minute), float64(expected)*0.10) {
+		if !namesakeTitleConflict(t, r) && implicitDoubleEpisode(t, r, filename, probed) {
 			return false
 		}
 	}

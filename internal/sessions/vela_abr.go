@@ -102,6 +102,8 @@ func (b *Broker) velaOpeningSet(ps *core.PlaySession, s *brokerSession, request 
 		}
 	}
 	policy.MaxWidth, policy.MaxHeight = viewport.opts.MaxWidth, viewport.opts.MaxHeight
-	dec = b.adaptiveVideoDecision(ps, &viewport, dec)
+	if !dec.VideoCopy {
+		dec = b.adaptiveVideoDecision(ps, &viewport, dec)
+	}
 	return b.adaptiveVariants(ps, &viewport, dec, hardCap)
 }

@@ -486,14 +486,16 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		problem(w, 422, "decoder", "unsupported_transport")
 		return
 	}
-	url, e := i.host.Sessions.StartStream(r.Context(), i.access(r, v), s.ID, frontend.StreamRequest{
+	stream := frontend.StreamRequest{
 		Format: format, Position: pos, LazyStart: true, PrimeOpening: format == frontend.StreamHLS && (b.discAuthored || b.TitleID != "" && !b.Queued && !audioOnly),
 		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
-		VelaABR: b.ABR, VelaOpening: &opening, StartedDecision: &startedDecision,
-		VelaOpeningReason: func(reason string) string {
-			return openingVariantReason(reason, requestDevice(r).Language)
-		},
-	})
+	}
+	if b.ABR != nil && format == frontend.StreamHLS && !audioOnly {
+		stream.VelaABR, stream.VelaOpening, stream.StartedDecision = b.ABR, &opening, &startedDecision
+		languages := requestDevice(r).Language
+		stream.VelaOpeningReason = func(reason string) string { return openingVariantReason(reason, languages) }
+	}
+	url, e := i.host.Sessions.StartStream(r.Context(), i.access(r, v), s.ID, stream)
 	if e != nil {
 		stop()
 		i.failFor(w, v, e, r)

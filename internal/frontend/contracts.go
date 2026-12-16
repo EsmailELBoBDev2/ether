@@ -1372,7 +1372,7 @@ type TitleBatchReader interface {
 }
 
 type PlayIntent struct {
-	VelaABROpening bool
+	VelaABROpening bool `json:",omitempty"`
 	// OriginalPlayback declares an installed demux/decoder runtime independently
 	// of native media element capabilities. Originals are pinned for byte reads.
 	OriginalPlayback *OriginalPlaybackCapabilities
@@ -1505,7 +1505,7 @@ type VelaOpeningVariant struct {
 }
 
 type StreamRequest struct {
-	VelaABR           *VelaABRHint
+	VelaABR           *VelaABRHint        `json:",omitempty"`
 	VelaOpening       *VelaOpeningVariant `json:"-"`
 	VelaOpeningReason func(string) string `json:"-"`
 

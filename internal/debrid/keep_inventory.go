@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -56,7 +57,7 @@ func (s *Service) KeepInventories(ctx context.Context) []KeepInventory {
 			if !current() || core.ExplicitPlay(ctx) {
 				return ErrListIncomplete
 			}
-			ctx, cancel := context.WithTimeout(core.WithKeptBackground(ctx), 20*time.Second)
+			ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(core.WithKeptBackground(ctx), core.IndexerPurposeKeep), 20*time.Second)
 			defer cancel()
 			if err := e.blocked(s.now()); err != nil {
 				return err
@@ -91,17 +92,38 @@ func (s *Service) KeepInventories(ctx context.Context) []KeepInventory {
 	return out
 }
 
+type keepState int
+
+const (
+	keepUnknown keepState = iota
+	keepHeld
+	keepPending
+	keepFailed
+)
+
 func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 	seen := map[string]bool{}
 	var partial error
-	add := func(hash, id string, pending bool) {
+	add := func(hash, id string, state keepState) {
+		if state == keepFailed {
+			return
+		}
+		if len(hash) == 64 {
+			if _, err := hex.DecodeString(hash); err == nil {
+				return
+			}
+		}
+		if state == keepUnknown {
+			partial = ErrListIncomplete
+			return
+		}
 		hash = strings.ToLower(hash)
 		if !reInfoHash.MatchString(hash) || id == "" || len(id) > 256 || seen[id] || len(seen) >= rdListMaxRows {
 			partial = ErrListIncomplete
 			return
 		}
 		seen[id] = true
-		inv.Items[hash] = append(inv.Items[hash], KeepItem{id, pending})
+		inv.Items[hash] = append(inv.Items[hash], KeepItem{id, state == keepPending})
 	}
 	get := apiRequest{method: http.MethodGet}
 	switch p := p.(type) {
@@ -110,9 +132,9 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 		for _, r := range rows {
 			switch r.Status {
 			case "downloaded":
-				add(r.Hash, r.ID, false)
+				add(r.Hash, r.ID, keepHeld)
 			case "magnet_conversion", "waiting_files_selection", "queued", "downloading", "compressing", "uploading":
-				add(r.Hash, r.ID, true)
+				add(r.Hash, r.ID, keepPending)
 			case "error", "magnet_error", "virus", "dead":
 			default:
 				partial = ErrListIncomplete
@@ -127,29 +149,26 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 		if err != nil {
 			return err
 		}
-		rows, err := adMagnetList(raw)
+		rows, err := decodeADMagnetList(raw, true)
 		if err != nil {
 			return err
 		}
 		for _, r := range rows {
-			if r.StatusCode == nil {
+			if r.StatusCode == nil || *r.StatusCode < 0 {
 				partial = ErrListIncomplete
 				continue
 			}
-			if *r.StatusCode <= adStatusReady {
-				add(r.Hash, r.ID.String(), *r.StatusCode != adStatusReady)
+			switch {
+			case *r.StatusCode == adStatusReady:
+				add(r.Hash, r.ID.String(), keepHeld)
+			case *r.StatusCode < adStatusReady:
+				add(r.Hash, r.ID.String(), keepPending)
 			}
 		}
 	case *torBox:
-		get.path = "/torrents/mylist"
-		get.query = url.Values{"bypass_cache": {"true"}, "files": {"false"}}
-		data, err := p.do(ctx, get)
-		if err == nil {
-			var rows []tbTorrent
-			rows, err = decodeTorBoxTorrents(data)
-			for _, r := range rows {
-				add(r.Hash, tbID(r.ID), !r.DownloadPresent && !r.DownloadFinished)
-			}
+		rows, err := p.keepTorrents(ctx)
+		for _, r := range rows {
+			add(r.Hash, tbID(r.ID), keepTorBoxState(r))
 		}
 		if err != nil {
 			partial = err
@@ -158,11 +177,11 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 		// separate namespace from the promoted torrent ID.
 		get.path = "/queued/getqueued"
 		get.query = url.Values{"type": {"torrent"}, "bypass_cache": {"true"}}
-		data, err = p.do(ctx, get)
+		data, err := p.do(ctx, get)
 		if err != nil {
 			return err
 		}
-		queued, err := decodeTorBoxQueued(data)
+		queued, err := keepTorBoxQueue(data)
 		if err != nil {
 			return err
 		}
@@ -174,7 +193,7 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			if id != "" {
 				id = "queued:" + id
 			}
-			add(q.Hash, id, true)
+			add(q.Hash, id, keepPending)
 		}
 	case *debridLink:
 		get.path = "/seedbox/list"
@@ -188,7 +207,15 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			return ErrListIncomplete
 		}
 		for _, r := range rows {
-			add(r.HashString, r.ID, !dlComplete(&r))
+			state := keepUnknown
+			switch {
+			case r.SrvMaint || r.Status < 0:
+			case dlComplete(&r):
+				state = keepHeld
+			case r.DownloadPercent > 0:
+				state = keepPending
+			}
+			add(r.HashString, r.ID, state)
 		}
 		if len(rows) >= 100 {
 			return ErrListIncomplete
@@ -204,9 +231,35 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			return ErrListIncomplete
 		}
 		for _, r := range rows {
-			if m := reMagnetHash.FindStringSubmatch(r.OriginalLink); m != nil {
-				add(m[1], r.RequestID, r.Status != "downloaded")
+			state := keepUnknown
+			switch strings.ToLower(r.Status) {
+			case "downloaded":
+				state = keepHeld
+			case "created", "queued", "downloading":
+				state = keepPending
+			case "error", "failed", "canceled", "cancelled", "stalled":
+				state = keepFailed
 			}
+			u, err := url.Parse(r.OriginalLink)
+			if err != nil {
+				partial = ErrListIncomplete
+				continue
+			}
+			if u.Scheme == "http" || u.Scheme == "https" {
+				continue
+			}
+			var hash string
+			for _, xt := range u.Query()["xt"] {
+				xt = strings.ToLower(xt)
+				if strings.HasPrefix(xt, "urn:btih:") {
+					hash = strings.TrimPrefix(xt, "urn:btih:")
+					break
+				}
+				if strings.HasPrefix(xt, "urn:btmh:1220") && len(xt) == len("urn:btmh:1220")+64 {
+					hash = strings.TrimPrefix(xt, "urn:btmh:1220")
+				}
+			}
+			add(hash, r.RequestID, state)
 		}
 	case *torrin:
 		get.path = torrinJobsPath
@@ -217,9 +270,16 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 				return err
 			}
 			for _, r := range rows {
-				if r.Status != "failed" && r.Status != "evicted" {
-					add(r.InfoHash, r.ID, !r.ready())
+				state := keepUnknown
+				switch r.Status {
+				case "complete", "seeding":
+					state = keepHeld
+				case "pending", "queued", "downloading", "processing", "publishing":
+					state = keepPending
+				case "failed", "evicted":
+					state = keepFailed
 				}
+				add(r.InfoHash, r.ID, state)
 			}
 			if len(rows) < 50 {
 				return partial
@@ -253,7 +313,14 @@ func keepFiles(ctx context.Context, p Provider, hash, id string) ([]KeepFile, er
 		}
 		files, selected = rdFiles(r), true
 	case *allDebrid:
-		files, err = p.files(ctx, id)
+		r, statusErr := p.status(ctx, id)
+		if statusErr != nil {
+			return nil, statusErr
+		}
+		if r.ID.String() != id || !strings.EqualFold(r.Hash, hash) || r.StatusCode != adStatusReady {
+			return nil, ErrListIncomplete
+		}
+		files, err = p.magnetFiles(ctx, id, hash)
 	case *offcloud:
 		files, err = p.files(ctx, id)
 	case *torBox:

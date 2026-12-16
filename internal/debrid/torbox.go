@@ -238,6 +238,11 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 		}
 		return nil, err
 	}
+	if core.KeepWork(ctx) && r.path == "/queued/getqueued" && status/100 == 2 {
+		if raw := bytes.TrimSpace(body); len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte("[]")) {
+			return nil, nil
+		}
+	}
 	var env tbEnvelope
 	derr := decodeJSON("torbox", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Success {

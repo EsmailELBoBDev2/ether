@@ -89,7 +89,7 @@ func TestKeepAdapters(t *testing.T) {
 			}
 			body = `{"success":true,"data":[{"id":7,"type":"torrent","hash":"0123456789abcdef0123456789abcdef01234567"}]}`
 		case "GET /torrents/mylist":
-			row := `{"id":7,"hash":"HASH","download_finished":true,"files":[{"id":8,"name":"Movie.mkv","size":99}]}`
+			row := `{"id":7,"hash":"HASH","download_finished":true,"download_present":true,"files":[{"id":8,"name":"Movie.mkv","size":99}]}`
 			if r.URL.Query().Get("id") == "" {
 				row = "[" + row + "]"
 			}

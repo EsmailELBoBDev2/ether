@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -68,9 +69,11 @@ func (s *Server) preferredSelection(ctx context.Context, u *frontend.Viewer, key
 	if s.svc().trackPrefs == nil || u == nil {
 		return sel
 	}
-	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) { s.log.Warn("scoped stream preferences unavailable", "error", err) })
+	start := time.Now()
+	pr := FromContext(ctx)
+	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) { s.warnEnrichment(ctx, pr, "scoped stream preferences unavailable", start, err) })
 	if err != nil {
-		s.log.Warn("stream preferences unavailable", "error", err)
+		s.warnEnrichment(ctx, pr, "stream preferences unavailable", start, err)
 		return sel
 	}
 	sel.audio, sel.audioSet = selected.Audio, selected.AudioSet
@@ -510,7 +513,8 @@ func (s *Server) preloadTrackChoices(ctx context.Context, pr *Request, ts []fron
 	if len(keys) == 0 {
 		return
 	}
+	start := time.Now()
 	if err := s.svc().trackPrefs.PreloadChoices(ctx, pr.User.ID, keys); err != nil {
-		s.log.Warn("preload stream preferences", "err", err)
+		s.warnEnrichment(ctx, pr, "preload stream preferences", start, err)
 	}
 }

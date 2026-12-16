@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
@@ -94,6 +95,10 @@ type Service struct {
 	rulesCache       map[rulesCacheKey]cachedRules
 	rulesGeneration  uint64
 	viewerGeneration uint64
+
+	choiceMu         sync.Mutex
+	choiceGeneration uint64
+	choices          *lru.Cache[string, storedValue]
 }
 
 type cachedRules struct {
@@ -132,7 +137,7 @@ func cloneRules(r Rules) Rules {
 }
 
 func New(db *sql.DB, opts ...Options) *Service {
-	s := &Service{db: db}
+	s := &Service{db: db, choices: lru.New(lru.Options[string, storedValue]{MaxEntries: 8192})}
 	if len(opts) > 0 {
 		s.options = opts[0]
 	}
@@ -367,6 +372,9 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 	}
 	b, _ := json.Marshal(c)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO trackprefs_memory VALUES(?,?,?,?,?) ON CONFLICT(user_id,show_id,kind) DO UPDATE SET choice=excluded.choice,updated_at=excluded.updated_at`, user, target, kind, string(b), time.Now().Unix())
+	if err == nil {
+		s.invalidateChoices(ctx, user, target, kind)
+	}
 	return err
 }
 
@@ -381,6 +389,9 @@ func (s *Service) ForgetChoice(ctx context.Context, user int64, key core.RatingK
 		return errors.New("invalid stream memory")
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind)
+	if err == nil {
+		s.invalidateChoices(ctx, user, target, kind)
+	}
 	return err
 }
 
@@ -393,6 +404,9 @@ func (s *Service) SubtitleOff(ctx context.Context, user int64, key core.RatingKe
 
 func (s *Service) Forget(ctx context.Context, user, show int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=?`, user, show)
+	if err == nil {
+		s.invalidateChoices(ctx, user, show, "audio", "subtitle")
+	}
 	return err
 }
 
@@ -414,6 +428,7 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 	if len(targets) == 0 {
 		return nil
 	}
+	gen := s.choiceSnapshotGeneration()
 	encoded, _ := json.Marshal(targets)
 	ids := "SELECT value FROM json_each(?)"
 	if store.DialectOf(s.db) == store.Postgres {
@@ -436,20 +451,58 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 			err = rows.Err()
 		}
 	}
-	if err != nil {
-		return err
-	}
 	for _, target := range targets {
 		for _, kind := range []string{"audio", "subtitle"} {
 			key := memoryMemoKey(user, target, kind)
-			_, _ = reqmemo.Do(ctx, key, func() (storedValue, error) { return values[key], nil })
+			value := values[key]
+			choiceErr := err
+			if err == nil {
+				s.cacheChoice(gen, key, value)
+			} else if cached, ok := s.choices.Get(key); ok {
+				value, choiceErr = cached, nil
+			}
+			// Keep the batch outcome for the render, even on failure. A
+			// failed batch must not turn into two DB retries per title.
+			_, _ = reqmemo.Do(ctx, key, func() (choiceRead, error) {
+				return choiceRead{value: value, err: choiceErr}, nil
+			})
 		}
 	}
-	return nil
+	return err
 }
 
 func memoryMemoKey(user, target int64, kind string) string {
 	return fmt.Sprintf("trackprefs:memory:%d:%v:%s", user, target, kind)
+}
+
+type choiceRead struct {
+	value storedValue
+	err   error
+}
+
+func (s *Service) choiceSnapshotGeneration() uint64 {
+	s.choiceMu.Lock()
+	defer s.choiceMu.Unlock()
+	return s.choiceGeneration
+}
+
+func (s *Service) cacheChoice(gen uint64, key string, value storedValue) {
+	s.choiceMu.Lock()
+	defer s.choiceMu.Unlock()
+	if gen == s.choiceGeneration {
+		s.choices.Add(key, value)
+	}
+}
+
+func (s *Service) invalidateChoices(ctx context.Context, user, target int64, kinds ...string) {
+	s.choiceMu.Lock()
+	defer s.choiceMu.Unlock()
+	s.choiceGeneration++
+	for _, kind := range kinds {
+		key := memoryMemoKey(user, target, kind)
+		s.choices.Remove(key)
+		reqmemo.Forget(ctx, key)
+	}
 }
 
 func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, kind string) (Choice, bool, error) {
@@ -458,22 +511,25 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	if !ok {
 		return c, false, nil
 	}
-	row, err := reqmemo.Do(ctx, memoryMemoKey(user, target, kind), func() (storedValue, error) {
+	memoKey := memoryMemoKey(user, target, kind)
+	read, err := reqmemo.Do(ctx, memoKey, func() (choiceRead, error) {
+		gen := s.choiceSnapshotGeneration()
 		var v storedValue
 		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, []any{user, target, kind}, &v.raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return v, nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return choiceRead{}, err
 		}
 		v.found = err == nil
-		return v, err
+		s.cacheChoice(gen, memoKey, v)
+		return choiceRead{value: v}, nil
 	})
 	if err != nil {
 		return c, false, err
 	}
-	if !row.found {
-		return c, false, nil
+	if read.err != nil || !read.value.found {
+		return c, false, read.err
 	}
-	err = json.Unmarshal([]byte(row.raw), &c)
+	err = json.Unmarshal([]byte(read.value.raw), &c)
 	return c, err == nil, err
 }
 

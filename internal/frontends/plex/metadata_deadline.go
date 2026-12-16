@@ -61,3 +61,10 @@ func isMetadataRead(r *http.Request) bool {
 	}
 	return false
 }
+
+func (s *Server) warnEnrichment(ctx context.Context, pr *Request, stage string, start time.Time, err error) {
+	if pr.enrichmentPartial != nil {
+		pr.enrichmentPartial.Store(true)
+	}
+	s.log.WarnContext(ctx, stage, "path", pr.path, "elapsed", time.Since(start), "err", err)
+}

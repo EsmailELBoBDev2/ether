@@ -127,6 +127,7 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
+	watchFallback  *lru.Cache[watchFallbackKey, frontend.WatchStatus]
 	searchTurns    frontend.SearchTurnTable
 	unauthorized   atomic.Pointer[requestlog.UnauthorizedSummary]
 	timelineStore  timeline.Store
@@ -296,6 +297,7 @@ func NewServer(d Deps) *Server {
 		db = rt.DB()
 	}
 	s := &Server{
+		watchFallback:     lru.New(lru.Options[watchFallbackKey, frontend.WatchStatus]{MaxEntries: 8192}),
 		activities:        map[string]recordedActivity{},
 		d:                 d,
 		host:              host,

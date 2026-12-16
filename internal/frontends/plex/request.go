@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -92,6 +93,8 @@ type Request struct {
 	versionErr           error
 	episodeBrowse        bool
 	episodeBrowsePartial bool
+	path                 string
+	enrichmentPartial    *atomic.Bool
 	supportSession       string // diagnostics-only transcode session correlation
 	supportAttempt       string // diagnostics-only request correlation; never sent to clients
 
@@ -187,20 +190,22 @@ func ParseRequest(r *http.Request, trusted ...netip.Prefix) *Request {
 
 func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Request {
 	pr := &Request{
-		Token:            plexParam(r, "X-Plex-Token"),
-		ClientID:         plexParam(r, "X-Plex-Client-Identifier"),
-		Product:          plexParam(r, "X-Plex-Product"),
-		Version:          plexParam(r, "X-Plex-Version"),
-		Platform:         plexParam(r, "X-Plex-Platform"),
-		PlatformVersion:  plexParam(r, "X-Plex-Platform-Version"),
-		Device:           plexParam(r, "X-Plex-Device"),
-		DeviceName:       plexParam(r, "X-Plex-Device-Name"),
-		Model:            plexParam(r, "X-Plex-Model"),
-		Vendor:           plexParam(r, "X-Plex-Device-Vendor"),
-		ScreenResolution: plexParam(r, "X-Plex-Device-Screen-Resolution"),
-		DevicePixelRatio: plexParam(r, "X-Plex-Device-Pixel-Ratio"),
-		Language:         requestLanguage(r),
-		RowLocale:        rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
+		path:              r.URL.Path,
+		enrichmentPartial: new(atomic.Bool),
+		Token:             plexParam(r, "X-Plex-Token"),
+		ClientID:          plexParam(r, "X-Plex-Client-Identifier"),
+		Product:           plexParam(r, "X-Plex-Product"),
+		Version:           plexParam(r, "X-Plex-Version"),
+		Platform:          plexParam(r, "X-Plex-Platform"),
+		PlatformVersion:   plexParam(r, "X-Plex-Platform-Version"),
+		Device:            plexParam(r, "X-Plex-Device"),
+		DeviceName:        plexParam(r, "X-Plex-Device-Name"),
+		Model:             plexParam(r, "X-Plex-Model"),
+		Vendor:            plexParam(r, "X-Plex-Device-Vendor"),
+		ScreenResolution:  plexParam(r, "X-Plex-Device-Screen-Resolution"),
+		DevicePixelRatio:  plexParam(r, "X-Plex-Device-Pixel-Ratio"),
+		Language:          requestLanguage(r),
+		RowLocale:         rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
 
 		MixedNextUp:  frontend.MixedNextUp(r),
 		Features:     plexParam(r, "X-Plex-Features"),

@@ -462,7 +462,7 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int,
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
-	if pr.episodeBrowsePartial {
+	if pr.episodeBrowsePartial || (pr.enrichmentPartial != nil && pr.enrichmentPartial.Load()) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	body, err := s.encodeResponse(r, v)

@@ -909,8 +909,10 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	if err := s.replaceSidecarsTx(ctx, tx, f.ID, p.Sidecars); err != nil {
 		return err
 	}
-	if err := s.replacePartsTx(ctx, tx, root, f, p.Parts, touched); err != nil {
-		return err
+	if !p.preserveParts {
+		if err := s.replacePartsTx(ctx, tx, root, f, p.Parts, touched); err != nil {
+			return err
+		}
 	}
 	previous := strings.TrimPrefix(matchEvidence, "retry:")
 	if f.Manual {
@@ -923,7 +925,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	// A weaker filename result after a move or NFO change must not wipe
 	// an established title or reclassify a personal recording. Explicit
 	// evidence (including Arr, tags and valid NFO edits) can still rematch.
-	weak := p.Source != "arr" && p.Source != "tag" && p.Source != "nfo"
+	weak := p.Kind != "extra" && p.Source != "arr" && p.Source != "tag" && p.Source != "nfo"
 	moved := strings.HasPrefix(previous, "moved:")
 	inconclusive := len(p.Candidates) == 0 || p.NeedsLook || p.Confidence < MatchThreshold
 	movedToDifferentTitle := moved && len(p.Candidates) > 0 && titleKeyFor(p.Candidates[0], p.Kind) != f.TitleKey

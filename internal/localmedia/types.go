@@ -181,6 +181,7 @@ type Proposal struct {
 	retryMatch                           bool
 	companionsOnly                       bool
 	scannedID, scannedMtime, scannedSize int64
+	preserveParts                        bool
 }
 
 // Scanner runs roots. It mirrors internal/localmedia/scan.Scanner's

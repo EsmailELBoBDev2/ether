@@ -189,7 +189,7 @@ func (ix *index) collectItems() []item {
 		case KindDisc:
 			add("disc\x00"+e.RelPath, e, 0, true, false)
 		case KindVideo, KindStrm:
-			if key, num, ok := StackPart(e.RelPath); ok {
+			if key, num, ok := StackPart(e.RelPath); ok && !ix.opts.PersonalOnly {
 				add("part\x00"+key, e, num, false, true)
 			} else {
 				add("one\x00"+e.RelPath, e, 0, false, false)
@@ -396,7 +396,13 @@ func folderEpisodeCoordinates(fc folderContext) (int, []int) {
 // identifyItem produces the Proposal for one item.
 func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	rel := it.rel
-	p := Proposal{RelPath: rel, Season: -1, Source: "none", Parts: it.parts}
+	p := Proposal{RelPath: rel, Season: -1, Source: "none", Parts: it.parts, Sidecars: ix.sidecarsFor(rel)}
+	if ix.opts.PersonalOnly {
+		p.Kind = KindPersonal
+		p.Title = stemOf(baseOf(rel))
+		p.PersonalPath = splitPath(dirOf(rel))
+		return p, nil
+	}
 	parsed, fc, nameForParse := parseItemName(rel, it.disc, len(it.parts) > 0, ix.hasTVShowNFO)
 	if !it.modTime.IsZero() {
 		parsed.FileYear = it.modTime.Year()
@@ -404,7 +410,6 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	p.Title, p.Year = parsed.Title, parsed.Year
 	p.Season, p.Episodes, p.Absolute, p.AirDate = parsed.Season, parsed.Episodes, parsed.Absolute, parsed.AirDate
 	p.Edition = parsed.Edition
-	p.Sidecars = ix.sidecarsFor(rel)
 
 	refresh := func(ids IDs, nfo nfoData, role string) bool {
 		if ix.opts.RefreshMatch == nil {

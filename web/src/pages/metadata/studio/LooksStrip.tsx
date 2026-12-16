@@ -1,6 +1,6 @@
 import { cn } from "@braedonsaunders/appkit-ui";
 import { Check } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
 import { consoleImage, consoleImageNeedsFetch } from "../../../lib/api";
 import {
@@ -95,12 +95,19 @@ function LookPreviewThumb({ id, url }: { id: string; url: string | null }) {
   const resolvedSrc = needsFetch ? blobUrl : url;
   const failed = Boolean(url) && (failedUrl === url || (resolvedSrc !== null && failedUrl === resolvedSrc));
   const ready = Boolean(resolvedSrc) && !failed && loadedUrl === resolvedSrc;
+  const imgRef = useCallback(
+    (img: HTMLImageElement | null) => {
+      if (img && resolvedSrc && img.complete && img.naturalWidth > 0) setLoadedUrl(resolvedSrc);
+    },
+    [resolvedSrc],
+  );
 
   return (
     <div className="relative h-full w-full">
       <LookPlaceholderThumb id={id} />
       {resolvedSrc && !failed ? (
         <img
+          ref={imgRef}
           src={resolvedSrc}
           alt=""
           aria-hidden="true"

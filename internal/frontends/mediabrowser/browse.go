@@ -3,6 +3,7 @@ package mediabrowser
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -324,13 +326,21 @@ func (i *instance) collectionTypeDTO(kind string) string {
 
 // collectionFolder is one library view identified by a view GUID.
 func (i *instance) collectionFolder(r *http.Request, v *frontend.Viewer, view frontend.View) (map[string]any, bool) {
+	item, viewNum, viewID, ok := i.baseCollectionFolder(r, view)
+	if ok {
+		i.enrichCollectionFolder(r, v, view, viewNum, viewID, item)
+	}
+	return item, ok
+}
+
+func (i *instance) baseCollectionFolder(r *http.Request, view frontend.View) (map[string]any, int64, string, bool) {
 	viewNum, e := ids.ParseDecimal(view.ID)
 	if e != nil {
-		return nil, false
+		return nil, 0, "", false
 	}
 	viewID, e := ids.GUID(ids.View, viewNum)
 	if e != nil {
-		return nil, false
+		return nil, 0, "", false
 	}
 	kind := mediaBrowserCollectionType(view)
 	item := map[string]any{"Id": viewID, "Name": view.Name, "Type": "CollectionFolder", "CollectionType": i.collectionTypeDTO(kind), "IsFolder": true, "ServerId": i.info.ID, "SortName": view.Name, "DisplayPreferencesId": viewID, "CanDelete": false, "CanDownload": false, "ProviderIds": map[string]string{}}
@@ -357,14 +367,15 @@ func (i *instance) collectionFolder(r *http.Request, v *frontend.Viewer, view fr
 		// Every library sits under the same user root. The id is stable so
 		// ParentId does not change between responses.
 		item["ParentId"] = jellyfinRootID()
-		// ChildCount is the number of items this viewer can list in the view.
-		// A failed count stays absent rather than a fabricated zero. Counts and
-		// the two library dates are cached for the catalogue generation so a
-		// warm view list does not walk the library.
+	}
+	return item, viewNum, viewID, true
+}
+
+func (i *instance) enrichCollectionFolder(r *http.Request, v *frontend.Viewer, view frontend.View, viewNum int64, viewID string, item map[string]any) {
+	if i.protocol == "jellyfin" {
 		i.fillJellyfinViewFacts(r, v, view.ID, item)
 		i.attachLibraryCollage(r, v, viewNum, viewID, item)
 	}
-	return item, true
 }
 
 func (i *instance) writeCollectionFolder(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, viewNum int64) {
@@ -448,6 +459,18 @@ func (i *instance) browseRoutes() error {
 		if err != nil {
 			http.Error(w, "Unavailable", 503)
 			return
+		}
+		if core.SmallHostHomeRead(r.Context()) {
+			// Publish navigation before artwork, counts and synthetic views.
+			items := make([]any, 0, len(vs))
+			for _, view := range vs {
+				if item, _, _, ok := i.baseCollectionFolder(r, view); ok {
+					items = append(items, item)
+				}
+			}
+			if body, err := json.Marshal(i.queryResult(items, len(items), 0)); err == nil {
+				frontend.PublishHomePartial(r.Context(), body)
+			}
 		}
 		items := make([]any, 0, len(vs)+1)
 		for _, view := range vs {

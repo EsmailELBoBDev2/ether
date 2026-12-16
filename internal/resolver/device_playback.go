@@ -58,10 +58,10 @@ func hasHybridDolbyVision(name string, probe core.MediaInfo, probed bool) bool {
 		!dolbyVisionProfileFiveTag.MatchString(name)
 }
 
-func deviceRangeFit(rel core.Release, title *core.Title, caps core.ClientCaps, probe core.MediaInfo, probed bool, profile core.QualityProfile) int {
+func deviceRangeFit(rel core.Release, title *core.Title, caps core.ClientCaps, probe core.MediaInfo, probed bool, profile core.QualityProfile, hybrid bool) int {
 	caps.DolbyVision = caps.DolbyVision && profile.AllowDolbyVision
 	caps.HDR10 = caps.HDR10 && profile.AllowHDR
-	if !probed && hasHybridDolbyVision(rel.Name, probe, false) {
+	if !probed && hybrid {
 		rel.Info.DolbyVision, rel.Info.HDR10 = true, true
 	}
 	if !probed && !rel.Info.DolbyVision && !rel.Info.HDR10 {

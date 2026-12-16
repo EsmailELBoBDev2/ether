@@ -1819,7 +1819,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 		}()
 	}
-	hdrAuto := deviceHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
+	hdrAuto := req.Client.Protocol == "vela" && deviceHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
 	finishLibrary := core.SourceSelectionStage(ctx, "library_sources")
 	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || screenHeight > 0 || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
 	finishLibrary()
@@ -4365,7 +4365,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if core.IsAutoVersionSelector(req.Prefer) && !addonOrdered {
 			ct.hybridDV = (profile.AllowHDR || profile.AllowDolbyVision) && hasHybridDolbyVision(rel.Name, probe, probed)
 			if videoPenalty == 0 && deviceHDRSourcePreference(req.Client, profile) {
-				ct.rangeFit = deviceRangeFit(rel, t, deviceCaps, probe, probed, profile)
+				ct.rangeFit = deviceRangeFit(rel, t, deviceCaps, probe, probed, profile, ct.hybridDV)
 			}
 		}
 		tr := -1

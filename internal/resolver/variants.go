@@ -163,7 +163,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	// and an explicit non-Auto version pick stays on its own entry rather than
 	// relabelling Auto.
 	played := req.PlayedRelease
-	if autoRemembered || deviceHDRSourcePreference(req.Client, profile) || !core.IsAutoVersionSelector(req.PlayedSelector) {
+	if autoRemembered || req.Client.Protocol == "vela" && deviceHDRSourcePreference(req.Client, profile) || !core.IsAutoVersionSelector(req.PlayedSelector) {
 		played = ""
 	}
 	if hasOwnerPin && len(vs) > 0 && vs[0].Release.ID == ownerPin.Release.ID {
@@ -181,7 +181,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	}) {
 		played = ""
 	}
-	if played != "" && lead.trackPreference > 0 && !slices.ContainsFunc(pool, func(c candidate) bool {
+	if played != "" && (lead.trackPreference > 0 || lead.hybridDV) && !slices.ContainsFunc(pool, func(c candidate) bool {
 		return c.rel.ID == played && !weakerPlaybackPreference(c, lead)
 	}) {
 		played = ""

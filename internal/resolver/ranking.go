@@ -550,7 +550,7 @@ func prioritizeOwnerTracksAt(cands []candidate, preferred int) {
 }
 
 // weakerPlaybackPreference reports when playback history would undo a local
-// file or audio track preference.
+// file, picture range or audio track preference.
 func weakerPlaybackPreference(played, lead candidate) bool {
 	if lead.localFirst && !played.localFirst {
 		return true
@@ -561,12 +561,21 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 	if cachedUsenetPrecedes(lead, played) {
 		return true
 	}
-	return played.trackPreference < lead.trackPreference
+	return played.trackPreference < lead.trackPreference || hybridRangeDecides(lead, played)
 }
 
 func samePreferenceTier(a, b candidate) bool {
 	return a.sizeFit == b.sizeFit && a.playbackSlowness == b.playbackSlowness && a.autoVideo == b.autoVideo && a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.hybridDV == b.hybridDV && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
+}
+
+// hybridRangeDecides reports whether the candidates reach the hybrid comparison.
+func hybridRangeDecides(lead, peer candidate) bool {
+	if !lead.hybridDV || peer.hybridDV || lead.videoPenalty != peer.videoPenalty || !compareCandidates(lead, peer) {
+		return false
+	}
+	lead.hybridDV, peer.hybridDV = false, true
+	return compareCandidates(peer, lead)
 }
 
 // declaredHeight is the height cap the client explicitly declared, 0 when the

@@ -1154,7 +1154,7 @@ func (c *Catalog) episodeOrderIndex(q core.BrowseQuery) string {
 		return c.indexedBy("catalog_titles_episode_date" + suffix)
 	case core.SortEpisodeSequence:
 		return c.indexedBy("catalog_episode_seek_sequence")
-	case core.SortPopularity, core.SortUpdated, core.SortRating, core.SortDuration:
+	case core.SortPopularity, core.SortUpdated, core.SortRating, core.SortDuration, core.SortYear:
 		column := strings.TrimPrefix(browseSortColumn("e", core.TypeEpisode, q.Sort), "e.")
 		return c.indexedBy("catalog_episode_seek_" + column + suffix)
 	default:
@@ -1599,12 +1599,18 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		}
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
-	case q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil && !storedShowScoped(q.Filter):
+	case len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil &&
+		(q.Sort == core.SortContentRating && !storedShowScoped(q.Filter) ||
+			core.BoundedItemTotals(ctx) && q.Sort == core.SortPopularity && !ownedLibrarySource(q.Filter) && !hasCollectionMembers(q.Filter)):
 		where, args, werr := c.storedSeasonsWhere(q.Filter, true)
 		if werr != nil {
 			return core.Page{}, werr
 		}
-		index := c.indexedBy(ratingOrderIndex("catalog_titles_rating_order", q.Desc))
+		indexName := ratingOrderIndex("catalog_titles_rating_order", q.Desc)
+		if q.Sort == core.SortPopularity {
+			indexName = ratingOrderIndex("catalog_season_popularity", q.Desc)
+		}
+		index := c.indexedBy(indexName)
 		order := storedChildOrder("s", q) + browseKeyOrder("s", q)
 		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + index + " WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...)

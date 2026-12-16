@@ -501,6 +501,11 @@ func filterUnset(f core.Filter) bool {
 //
 // U is read from the release, hidden-key, title-key and manual-title indexes.
 func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, args []any) (int, bool, error) {
+	if core.BoundedItemTotals(ctx) && (f.Group != nil || len(f.ExtraRules) != 0) {
+		// These shapes subtract an exact count of watch or policy matches
+		// from the tally. Use the listing's capped count for the final predicate.
+		return 0, false, nil
+	}
 	if g := f.Group; g != nil && unwatchedOnly(*g) {
 		// Unwatched titles are the listing's titles less the ones the
 		// viewer watched: the tally, less a count over the viewer's own

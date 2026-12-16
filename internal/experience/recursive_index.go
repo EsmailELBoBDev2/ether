@@ -234,12 +234,20 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 				batch = 500
 			}
 			for len(page.Items) < window && len(page.Items) >= batch && (!page.TotalExact || offset+len(page.Items) < page.Total) {
-				bq.Offset, bq.Limit, bq.NoTotal = offset+len(page.Items), window-len(page.Items), true
+				bq.Offset, bq.Limit = offset+len(page.Items), window-len(page.Items)
+				bq.NoTotal = q.NoTotal || !boundedTotals || page.TotalExact
 				next, err := s.d.Browse(ctx, bq)
 				if err != nil {
 					return core.Page{}, true, err
 				}
 				page.Items = append(page.Items, next.Items...)
+				if !bq.NoTotal {
+					if next.TotalExact {
+						page.Total, page.TotalExact = next.Total, true
+					} else {
+						page.Total = max(page.Total, next.Total)
+					}
+				}
 				if len(next.Items) < batch {
 					break
 				}

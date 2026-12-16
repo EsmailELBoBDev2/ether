@@ -87,6 +87,7 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 					total int
 				}{
 					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Limit=1", core.ItemTotalMatchLimit},
+					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Recursive=true&Limit=1&Fields=Overview&EnableImages=false", core.ItemTotalMatchLimit},
 					{"/Items?IncludeItemTypes=Movie,Episode&Limit=1", core.ItemTotalMatchLimit},
 					{"/Items?IncludeItemTypes=Episode&Limit=1&EnableTotalRecordCount=false", 0},
 				} {

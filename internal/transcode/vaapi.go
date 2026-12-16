@@ -44,10 +44,11 @@ func (d hwDetector) probeVAAPIDeinterlace(ctx context.Context, device string) bo
 type vaapiToneMethod string
 
 const (
-	vaapiToneVPP       vaapiToneMethod = "vaapi"
-	vaapiToneOpenCL    vaapiToneMethod = "opencl"
-	vaapiToneVulkan    vaapiToneMethod = "vulkan"
-	vaapiToneVulkanVPP vaapiToneMethod = "vulkan-vpp"
+	vaapiToneVPP          vaapiToneMethod = "vaapi"
+	vaapiToneOpenCL       vaapiToneMethod = "opencl"
+	vaapiToneVulkan       vaapiToneMethod = "vulkan"
+	vaapiToneVulkanVPP    vaapiToneMethod = "vulkan-vpp"
+	vaapiToneVulkanDirect vaapiToneMethod = "vulkan-direct"
 )
 
 type vaapiToneKey struct {
@@ -56,7 +57,7 @@ type vaapiToneKey struct {
 }
 
 func (m vaapiToneMethod) usesVulkan() bool {
-	return m == vaapiToneVulkan || m == vaapiToneVulkanVPP
+	return m == vaapiToneVulkan || m == vaapiToneVulkanVPP || m == vaapiToneVulkanDirect
 }
 
 // FFmpeg names the first VAAPI device opened with -vaapi_device vaapi0.
@@ -139,12 +140,21 @@ func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneM
 	return s.Features.vaapiToneMap(vaapiToneKey{source: encodedRange(v), encoder: codec + "_vaapi", tenBit: pic.tenBit, full: pictureOf(v).full})
 }
 
-// The Vulkan device is derived from the selected render node. The copy path
-// avoids importing radeonsi's decoded DRM modifiers into RADV, which can fail
-// even when both APIs individually support P010. Keep libplacebo's input and
-// output in software frames: reverse-mapping the Vulkan output into VAAPI can
-// fault and reset the AMD compute ring.
+func vaapiVulkanDirectCandidate(f features, hw core.HWAccel) bool {
+	// The Radeon copy path avoids importing radeonsi DRM modifiers into RADV
+	// and mapping Vulkan output back into VAAPI, which can reset the AMD
+	// compute ring. Require a positively identified Intel render node before
+	// attempting the direct interop probe.
+	return !hw.NoGPUScale && f.hwaccels["vulkan"] && f.hasFilter("libplacebo") &&
+		f.hasFilter("hwmap") && f.hasFilter("scale_vaapi") && GPUVendor(vaapiDevice(hw)) == "intel"
+}
+
 func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, tenBit, softwareOut bool) (input, chain []string, upload string) {
+	if method == vaapiToneVulkanDirect && (!decode || softwareOut) {
+		// Preserve the copied graph for software decode and filters that need
+		// a software canvas, including the first retry after decoder failure.
+		method = vaapiToneVulkanVPP
+	}
 	pixel := "nv12"
 	if tenBit {
 		pixel = "p010le"
@@ -152,7 +162,7 @@ func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, ten
 	input = []string{"-vaapi_device", device}
 	upload = "hwupload"
 	switch method {
-	case vaapiToneVulkan, vaapiToneVulkanVPP:
+	case vaapiToneVulkan, vaapiToneVulkanVPP, vaapiToneVulkanDirect:
 		input = append(input, "-init_hw_device", vaapiVulkanDevice, "-filter_hw_device", "vk")
 		upload = "hwupload=derive_device=vaapi"
 	case vaapiToneOpenCL:
@@ -166,6 +176,11 @@ func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, ten
 		chain = append(chain, "format=p010le", upload)
 	}
 	switch method {
+	case vaapiToneVulkanDirect:
+		chain = append(chain,
+			"hwmap=derive_device=vulkan:mode=read+direct", "format=vulkan",
+			"libplacebo=format="+pixel+":tonemapping=hable:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+			"hwmap=derive_device=vaapi:mode=read+direct", "format=vaapi", vaapiScale(w, h, pixel))
 	case vaapiToneVPP:
 		chain = append(chain, vaapiScale(w, h, "p010le"), "tonemap_vaapi=format="+pixel+":t=bt709:m=bt709:p=bt709")
 	case vaapiToneOpenCL:
@@ -258,6 +273,9 @@ func vaapiToneCandidates(f features, hw core.HWAccel, key vaapiToneKey) []vaapiT
 	}
 	if f.hwaccels["vulkan"] && f.hasFilter("libplacebo") && f.hasFilter("hwdownload") && f.hasFilter("hwupload") {
 		if !hw.NoGPUScale {
+			if vaapiVulkanDirectCandidate(f, hw) {
+				candidates = append(candidates, vaapiToneVulkanDirect)
+			}
 			candidates = append(candidates, vaapiToneVulkanVPP)
 		}
 		candidates = append(candidates, vaapiToneVulkan)
@@ -299,7 +317,7 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		if method.usesVulkan() && d.vaapiVulkan.unavailable() {
 			continue
 		}
-		input, chain, _ := vaapiToneGraph(method, hw.Device, pic.w, pic.h, true, key.tenBit, false)
+		input, chain, _ := vaapiToneGraph(method, vaapiDevice(hw), pic.w, pic.h, true, key.tenBit, false)
 		args = append(append([]string{}, prefix...), input...)
 		args = append(args, "-i", sample, "-vf", strings.Join(chain, ","), "-an")
 		args = append(args, encode...)

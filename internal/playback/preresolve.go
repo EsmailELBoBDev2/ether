@@ -1429,7 +1429,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		var tapHooks core.PlexTapCandidateHooks
 		if e.tapHeaders != nil {
-			tapHooks = e.tapHeaders.hooks(ctx, m, key)
+			defer e.tapHeaders.stop()
+			tapHooks = e.tapHeaders.hooks(core.WithCatalogViewer(ctx, &u), m, key)
 			resolveCtx = core.WithPlexTapCandidateHooks(resolveCtx, tapHooks)
 		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {

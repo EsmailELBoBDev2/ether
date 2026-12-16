@@ -18,6 +18,7 @@ type plexTapHeaders struct {
 	completed string
 	changed   chan struct{}
 	facts     *probeCache
+	stopped   bool
 }
 
 type tapHeaderPayload struct {
@@ -29,7 +30,7 @@ func (p *plexTapHeaders) hooks(ctx context.Context, m *Manager, key core.RatingK
 	var start func()
 	start = func() {
 		payload, ok := p.payloads[p.lead]
-		if p.active != "" || p.completed == p.lead || !ok || ctx.Err() != nil {
+		if p.stopped || p.active != "" || p.completed == p.lead || !ok || ctx.Err() != nil {
 			return
 		}
 		p.active = p.lead
@@ -44,8 +45,11 @@ func (p *plexTapHeaders) hooks(ctx context.Context, m *Manager, key core.RatingK
 		go func() {
 			defer m.wg.Done()
 			facts := m.readPlexTapHeaders(ctx, payload)
+			if facts != nil && ctx.Err() == nil {
+				m.noteSelectionProbe(key, &core.Resolution{Release: payload.release, NZB: payload.data}, facts.info)
+			}
 			p.mu.Lock()
-			if p.lead == payload.release.ID && ctx.Err() == nil {
+			if !p.stopped && p.lead == payload.release.ID && ctx.Err() == nil {
 				p.facts, p.completed = facts, payload.release.ID
 			}
 			p.active = ""
@@ -57,15 +61,15 @@ func (p *plexTapHeaders) hooks(ctx context.Context, m *Manager, key core.RatingK
 				start()
 			}
 			p.mu.Unlock()
-			if facts != nil {
-				m.noteSelectionProbe(key, &core.Resolution{Release: payload.release, NZB: payload.data}, facts.info)
-			}
 		}()
 	}
 	return core.PlexTapCandidateHooks{
 		Choose: func(rel core.Release) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
+			if p.stopped {
+				return
+			}
 			if p.lead != rel.ID {
 				p.lead, p.facts, p.completed = rel.ID, nil, ""
 				close(p.changed)
@@ -78,13 +82,20 @@ func (p *plexTapHeaders) hooks(ctx context.Context, m *Manager, key core.RatingK
 			defer p.mu.Unlock()
 			// Speculative discovery can deliver a payload before ranking
 			// chooses it. Retain only a small number of those descriptors.
-			if len(payload) == 0 || (rel.ID != p.lead && len(p.payloads) >= 8) || rel.ID == p.active || rel.ID == p.completed {
+			if p.stopped || len(payload) == 0 || (rel.ID != p.lead && len(p.payloads) >= 8) || rel.ID == p.active || rel.ID == p.completed {
 				return
 			}
 			p.payloads[rel.ID] = tapHeaderPayload{rel, payload}
 			start()
 		},
 	}
+}
+
+func (p *plexTapHeaders) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopped = true
+	p.payloads, p.facts = nil, nil
 }
 
 func (p *plexTapHeaders) snapshot() (*probeCache, bool, <-chan struct{}) {

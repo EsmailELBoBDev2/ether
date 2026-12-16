@@ -1099,7 +1099,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		keepMenu := pin.frozen || pr.versionFlowKey == t.Key || batchDetail
 		// A new file-check request after Stop must see the resume source.
 		// A still-frozen Play flow continues to use its admitted menu.
-		if withStreams && keepMenu && (!req.ResumePlayback || pin.frozen) && pin.configured && len(pin.variants) > 0 {
+		reuseMenu := withStreams && keepMenu && (!req.ResumePlayback || pin.frozen) && pin.configured && len(pin.variants) > 0
+		if reuseMenu {
 			versions = pin.variants
 			// Release choices follow the configured slots. Trim only their
 			// suffix if the owner revoked access during a pinned menu flow.
@@ -1131,6 +1132,17 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		}
 		if len(versions) > 0 {
 			pr.configuredSlots = true
+			if singleDetail && reuseMenu && versions[0].Auto && versions[0].Info.Estimated {
+				// The pinned menu preserves Media IDs and order. Its Auto
+				// source can gain probe facts while the menu is still pinned.
+				if cache, ok := s.playback().(frontend.CachedVariantPlayback); ok {
+					cached := cache.WithCachedVariantInfo(ctx, pr.User, t, versions[:1])
+					if len(cached) == 1 && !cached[0].Info.Estimated && cached[0].Info.HasPlayableMedia() {
+						versions = slices.Clone(versions)
+						versions[0] = cached[0]
+					}
+				}
+			}
 			if singleDetail && versions[0].Auto && !versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
 				pr.detailTracksKnown = true
 			}

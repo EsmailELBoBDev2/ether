@@ -258,7 +258,9 @@ func (i *instance) releaseVersionSource(r *http.Request, scope frontend.VersionS
 func (i *instance) releaseVersionSources(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, title frontend.Title, auto map[string]any) []any {
 	variants := i.releaseVariants(r, scope, title)
 	if len(variants) == 1 && variants[0].Auto && auto != nil {
-		info := variants[0].Info
+		variant := variants[0]
+		i.applyProbedAutoSource(r, scope.Viewer, title, auto, variant)
+		info := variant.Info
 		if size := mediaSourceSize(info); size > 0 && auto["Size"] == nil {
 			auto["Size"] = size
 		}
@@ -267,6 +269,19 @@ func (i *instance) releaseVersionSources(r *http.Request, scope frontend.Version
 		}
 	}
 	return i.releaseVersionSourcesWith(r, scope, key, title, variants, auto, nil)
+}
+
+// applyProbedAutoSource upgrades a single Auto source with verified menu
+// facts. A resolved plan still owns its stream indexes and defaults.
+func (i *instance) applyProbedAutoSource(r *http.Request, viewer *frontend.Viewer, title frontend.Title, source map[string]any, variant frontend.ReleaseVariant) {
+	if variant.Info.Estimated || source["SupportsProbing"] == true {
+		return
+	}
+	i.applyVersionMediaFacts(source, ids.RatingKeyGUID(title.Key), variant.Info)
+	if source["SupportsProbing"] == true {
+		i.viewerStreamDefaults(r, viewer, title.Key, title.Language, source, variant.Info)
+		applyPreferredAudio(source, variant.PreferredAudioStream)
+	}
 }
 
 // applyVersionMediaFacts fills an Auto source from its version, preferring

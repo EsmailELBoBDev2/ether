@@ -571,6 +571,19 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 	out := append([]core.ReleaseVariant(nil), variants...)
 	var viewerProbes map[string]viewerProbe
 	viewerProbesLoaded := false
+	viewerInfoForRelease := func(rel core.Release) (core.MediaInfo, bool) {
+		if m.resume == nil || user == nil || user.ID <= 0 {
+			return core.MediaInfo{}, false
+		}
+		if info, ok := m.resume.liveVariantProbe(user.ID, title.Key, rel); ok {
+			return info, true
+		}
+		if !viewerProbesLoaded {
+			viewerProbes = m.cachedVariantProbes(ctx, user.ID, title.Key)
+			viewerProbesLoaded = true
+		}
+		return cachedViewerProbe(viewerProbes, rel)
+	}
 	for i := range out {
 		// Menu identity may be a logical slot; probes belong to its concrete source.
 		release := out[i].Release.ID
@@ -581,28 +594,20 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 		if !placeholder {
 			probeRel := probeReleaseForTitle(out[i].Release, title)
 			probeRel.ID = release
-			// Content-ID probe cache and vault tracks work across viewers and
-			// indexers in O(1) memory without touching the database.
-			if info, ok := m.CachedReleaseProbe(probeRel); ok {
+			// Prefer the viewer's selected-file probe for Auto. Other
+			// offers continue to prefer shared content and vault facts.
+			info, found := core.MediaInfo{}, false
+			if out[i].Auto {
+				info, found = viewerInfoForRelease(probeRel)
+			}
+			if !found {
+				info, found = m.cachedReleaseProbe(ctx, probeRel)
+			}
+			if !found && !out[i].Auto {
+				info, found = viewerInfoForRelease(probeRel)
+			}
+			if found {
 				out[i].Info = info
-			} else if user != nil && user.ID > 0 {
-				var found bool
-				if m.resume != nil {
-					if info, ok := m.resume.liveVariantProbe(user.ID, title.Key, probeRel); ok {
-						out[i].Info = info
-						found = true
-					}
-				}
-				if !found {
-					if !viewerProbesLoaded {
-						viewerProbes = m.cachedVariantProbes(ctx, user.ID, title.Key)
-						viewerProbesLoaded = true
-					}
-					if info, ok := cachedViewerProbe(viewerProbes, probeRel); ok {
-						out[i].Info = info
-						found = true
-					}
-				}
 			}
 			if out[i].Info.Estimated {
 				m.enrichVariantEstimate(&out[i], title, probeRel)

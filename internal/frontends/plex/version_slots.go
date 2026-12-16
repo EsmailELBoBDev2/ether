@@ -144,10 +144,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if ps != nil {
 		if selected == 0 {
 			selected = int64(t.Key)
-			if ps.Resolution != nil {
+			if ps.Resolution != nil && !frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) {
 				for _, v := range versions {
 					if (ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
-						(!frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) && v.ID == ps.Resolution.VersionSelector) {
+						v.ID == ps.Resolution.VersionSelector {
 						selected = s.variantMediaID(t, v, ids)
 						break
 					}
@@ -220,8 +220,16 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// Auto its real tracks when that release was probed through the
 		// explicit slot. A different Auto pick keeps its own facts.
 		sameRelease := probedRelease != "" && v.Release.ID == probedRelease
+		if sameRelease && ps != nil && ps.Resolution != nil {
+			sameRelease = v.Release.SelectedFileScope() == ps.Resolution.Release.SelectedFileScope()
+		} else if sameRelease && hasResumed {
+			sameRelease = v.Release.SelectedFileScope() == resumedRel.SelectedFileScope()
+		}
 		playedSlot := id == infoTarget && (probed || (ps != nil && (!sameRelease || v.Info.Estimated)))
-		probedAuto := v.Auto && sameRelease && probed
+		// A saved Auto session can fill an unresolved Auto row even when
+		// the same release also has a named offer in the menu.
+		resumedAuto := streams && !batchDetail && pr.versionItemKey == t.Key && ps == nil && hasResumed && frontend.IsAutoVersionSelector(resumedSelector) && placeholderSlot(v)
+		probedAuto := v.Auto && (sameRelease || resumedAuto) && probed
 		if playedSlot || probedAuto {
 			v.Info = slotInfo
 			appliedSlotProbe = probed && slotInfo.Video() != nil
@@ -230,17 +238,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			} else if ps == nil && hasResumed && (resumedRel.Name != "" || resumedRel.Info.Height > 0) {
 				if v.Release.ID == "" || strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) || v.Release.ID == resumedRel.ID {
 					v.Release = resumedRel
-				}
-			}
-		}
-		// The pinned menu keeps the same sources. A single-item request
-		// can still refresh Auto's facts from a probe for that source.
-		if v.Auto && v.Info.Estimated && pin.frozen && streams && !batchDetail && pr.versionItemKey == t.Key {
-			if cache, ok := s.playback().(frontend.CachedVariantPlayback); ok {
-				cached := cache.WithCachedVariantInfo(ctx, pr.User, t, []frontend.ReleaseVariant{v})
-				if len(cached) == 1 && !cached[0].Info.Estimated && cached[0].Info.HasPlayableMedia() {
-					v.Info = cached[0].Info
-					appliedSlotProbe = v.Info.Video() != nil
 				}
 			}
 		}

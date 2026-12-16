@@ -74,6 +74,8 @@ type ReleaseVariant struct {
 	Info MediaInfo `json:"info"`
 	// PreferredAudioStream is the viewer's selected stream index for these facts.
 	PreferredAudioStream *int `json:"-"`
+	// PreferredSubtitleStream is the viewer's selected stream index, or -1 for Off.
+	PreferredSubtitleStream *int `json:"-"`
 }
 
 // DisplayBitrateKbps uses the known rate first, then estimates it from the

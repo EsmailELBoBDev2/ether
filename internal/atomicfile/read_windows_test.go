@@ -2,31 +2,31 @@ package atomicfile
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"io/fs"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"golang.org/x/sys/windows"
 )
 
+// The sharing violation is simulated: whether another handle's share mode
+// blocks an open depends on the filesystem under the test's temp directory.
 func TestReadRetriesSharingViolation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "ready.json")
-		const marker = `{"ready":true}`
-		if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
-			t.Fatal(err)
+		const path, marker = `C:\ether\ready.json`, `{"ready":true}`
+		var locked atomic.Bool
+		var attempts atomic.Int32
+		locked.Store(true)
+		previous := readFile
+		readFile = func(name string) ([]byte, error) {
+			attempts.Add(1)
+			if locked.Load() {
+				return nil, &fs.PathError{Op: "open", Path: name, Err: windows.ERROR_SHARING_VIOLATION}
+			}
+			return []byte(marker), nil
 		}
-		name, err := windows.UTF16PtrFromString(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lock := os.NewFile(uintptr(handle), path)
-		defer lock.Close()
+		defer func() { readFile = previous }()
 
 		type result struct {
 			data []byte
@@ -41,15 +41,16 @@ func TestReadRetriesSharingViolation(t *testing.T) {
 		synctest.Wait()
 		select {
 		case got := <-done:
-			t.Fatalf("read returned while the exclusive handle was open: %q, %v", got.data, got.err)
+			t.Fatalf("read returned while the file was locked: %q, %v", got.data, got.err)
 		default:
 		}
-		if err := lock.Close(); err != nil {
-			t.Fatal(err)
-		}
+		locked.Store(false)
 		got := <-done
 		if got.err != nil || string(got.data) != marker {
-			t.Fatalf("read after releasing the exclusive handle = %q, %v", got.data, got.err)
+			t.Fatalf("read after the lock was released = %q, %v", got.data, got.err)
+		}
+		if attempts.Load() < 2 {
+			t.Fatalf("read attempts = %d, want a retry", attempts.Load())
 		}
 	})
 }

@@ -13,10 +13,13 @@ import (
 
 const maxWindowsRetryDelay = 256 * time.Millisecond
 
+// readFile is os.ReadFile; tests replace it to simulate sharing errors.
+var readFile = os.ReadFile
+
 // Read retries transient Windows sharing errors while a file is being published.
 // Each attempt closes the file before returning or trying again.
 func Read(ctx context.Context, path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if runtime.GOOS != "windows" {
 		return data, err
 	}
@@ -28,7 +31,7 @@ func Read(ctx context.Context, path string) ([]byte, error) {
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
-		data, err = os.ReadFile(path)
+		data, err = readFile(path)
 	}
 	return data, err
 }

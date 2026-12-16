@@ -470,6 +470,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.withoutHiddenSeasons(ctx, items), err
 	}, SeasonEpisodes: func(ctx context.Context, u *core.User, show core.RatingKey, season, offset, limit int) (core.Page, bool, error) {
+		// The raw season page cannot count and page only the episodes protected
+		// by live sessions. Let the filtered child paths handle held shows.
 		if stepAside.HoldsTitle(&core.Title{Key: show}) {
 			return core.Page{}, false, nil
 		}

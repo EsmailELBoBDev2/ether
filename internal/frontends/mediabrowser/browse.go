@@ -641,6 +641,7 @@ func (i *instance) browseRoutes() error {
 			i.fillSeriesTitles(r, v, page)
 			i.prefetchParentArtwork(r, page)
 			r = i.primeTitleLibraries(r, v, page)
+			r = i.withListedVersionPage(r, v, page)
 			for index, title := range page {
 				item := i.itemDTO(r, title, state[title.Key])
 				if p := paths[title.Key]; p != "" {
@@ -808,10 +809,10 @@ func (i *instance) browseRoutes() error {
 			dto["EnableMediaSourceDisplay"] = false
 		}
 		if !mbIsBookItem(d.Title) && (len(d.Versions) > 0 || d.Title.Type == "movie" || d.Title.Type == "episode") {
-			sources := i.detailSources(r, v, token, &d, key, releaseID)
+			sources := i.detailSources(r, v, token, &d, key, versionID, releaseID)
 			sourceDetail := d
-			if sources == nil && versionID != "" && i.protocol == "jellyfin" {
-				sources = []any{i.selectedVersionSource(r, v, d.Title, key, versionID, releaseID)}
+			if versionID != "" && i.protocol == "jellyfin" {
+				// The parent item's tracks can describe a different copy.
 				sourceDetail.Tracks = nil
 			}
 			if sources != nil {
@@ -1272,7 +1273,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	ratingFacts := i.pageRatingFacts(r, v, titles)
 	paths := i.virtualPaths(r, v, keys)
 	r = i.pageEditions(r, v, keys)
-	r = i.withListedVersionPage(r, titles)
+	r = i.withListedVersionPage(r, v, titles)
 	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), titles, time.Now()))
 	r = i.noteLocalUnplayedCounts(r, v, titles)
 	i.fillSeriesTitles(r, v, titles)

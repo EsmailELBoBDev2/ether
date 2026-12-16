@@ -396,9 +396,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		i.prefetchGenreItems(r, viewer, titles)
 	}
 	r = i.pageEditions(r, viewer, keys)
-	if latest {
-		r = i.withListedVersionPage(r, titles)
-	}
+	r = i.withListedVersionPage(r, viewer, titles)
 	r = i.primeTitleLibraries(r, viewer, titles)
 	frontend.FinishCatalogueReads(r.Context())
 	perftrace.CataloguePhase(r.Context(), "activity_artwork")

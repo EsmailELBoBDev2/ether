@@ -114,17 +114,36 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	if !s.cfg().Transcode.VideoTranscodingOff() {
 		caps = preferFireTVSource(caps)
 	}
-	if !exact || release != "" {
-		if scheduler, ok := s.playback().(playMetadataScheduler); ok {
-			scheduler.SchedulePlexPlayMetadata(ctx, pr.User, t.Key, caps, release)
-		} else {
-			return false
-		}
-	}
-	if s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), queuePlayProbeWait) {
+	first := s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), queuePlayProbeWait)
+	if first {
 		s.schedulePlayVersionHeaders(pr.User, t.Key, caps, playIntentVersionWait)
 	}
-	return true
+	return (exact && release == "") || s.schedulePlayMetadata(ctx, pr.User, t.Key, caps, release, first)
+}
+
+// Older playback hosts can still warm Auto through the blocking interface.
+// Invoke it from a service-owned worker with a fresh context.
+func (s *Server) schedulePlayMetadata(ctx context.Context, user *frontend.User, key frontend.RatingKey, caps frontend.ClientCaps, release string, first bool) bool {
+	if scheduler, ok := s.playback().(playMetadataScheduler); ok {
+		scheduler.SchedulePlexPlayMetadata(ctx, user, key, caps, release)
+		return true
+	}
+	if prober, ok := s.playback().(frontend.PlayMetadataProber); ok && release == "" {
+		if first {
+			user := *user
+			explicit := frontend.ExplicitPlay(ctx)
+			go func() {
+				work, cancel := context.WithTimeout(s.ctx, queuePlayProbeWait)
+				defer cancel()
+				if explicit {
+					work = frontend.WithExplicitPlay(work)
+				}
+				_ = prober.ProbePlayMetadata(work, &user, key, caps)
+			}()
+		}
+		return true
+	}
+	return false
 }
 
 func googleTVStreamer(pr *Request) bool {
@@ -171,6 +190,7 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	role, previous, itemID := s.queues.ActiveQueueRole(pr.User.ID, pr.ClientID, t.Key, maxAge)
 	switch role {
 	case 1:
+		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
 			return s.hasActivePrepare(pr, t)

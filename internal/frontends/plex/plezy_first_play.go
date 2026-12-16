@@ -186,14 +186,13 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 		reqCtx = ctx
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
+	first := s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, -int64(t.Key)}, time.Now(), plezyVersionProbeWait)
 	if !exact {
-		if scheduler, ok := s.playback().(playMetadataScheduler); ok {
-			scheduler.SchedulePlexPlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps, "")
-		}
+		s.schedulePlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps, "", first)
 	} else {
 		s.plezyReasks.forget(k)
 	}
-	if s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, -int64(t.Key)}, time.Now(), plezyVersionProbeWait) {
+	if first {
 		s.schedulePlayVersionHeaders(pr.User, t.Key, caps, plezyVersionProbeWait)
 	}
 }

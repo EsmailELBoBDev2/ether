@@ -493,8 +493,9 @@ func (p *accountPacer) pause(delay time.Duration) {
 	}
 }
 
-func allAccountsCoolingDown(entries []*entry) error {
+func allAccountsCoolingDown(ctx context.Context, entries []*entry) error {
 	var first error
+	var firstAccount *accountPacer
 	for _, e := range entries {
 		if e.api == nil {
 			return nil
@@ -504,8 +505,11 @@ func allAccountsCoolingDown(entries []*entry) error {
 			return nil
 		}
 		if first == nil || core.SourceRetryAt(err).Before(core.SourceRetryAt(first)) {
-			first = err
+			first, firstAccount = err, e.api
 		}
+	}
+	if firstAccount != nil {
+		firstAccount.throttleImpact(ctx, first)
 	}
 	return first
 }

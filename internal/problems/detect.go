@@ -344,7 +344,7 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		r.Subject.Name = o.Subject.Name
 	}
 	for k, v := range o.Facts {
-		if k == throttleRetryAt && v < r.Facts[k] && o.At.Before(r.LastSeen) {
+		if o.At.Before(r.LastSeen) && (k == throttleRetryAt || k == "retryTime") && r.Facts[k] != "" {
 			continue
 		}
 		if v != "" {
@@ -788,6 +788,13 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	}
 	if r.Type == TypeRecorded {
 		localizeRecordedTimeline(tl)
+	}
+	if r.Type == TypeProviderThrottled {
+		for i := range tl {
+			if name, tail, ok := strings.Cut(tl[i].Text, " asked Ether to slow down"); ok && strings.EqualFold(name, r.Subject.ID) {
+				tl[i].Text = r.Subject.Name + " asked Ether to slow down" + tail
+			}
+		}
 	}
 	related, err := s.related(ctx, id)
 	if err != nil {

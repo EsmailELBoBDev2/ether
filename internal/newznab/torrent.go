@@ -717,6 +717,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		name = r.Name
 	}
 	r.SetTorrentSource(MagnetFor(meta.InfoHash, name, meta.Trackers), body)
+	c.throttleRecovered(hctx, began)
 	return r, true, nil
 }
 

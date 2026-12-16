@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -38,6 +39,33 @@ func init() {
 	})
 }
 
+type throttleImpactKey struct{}
+
+// DeferThrottleImpact records account refusals during source selection. The
+// caller reports them only if a real Play could not start due to a cooldown.
+func DeferThrottleImpact(ctx context.Context) (context.Context, func(bool)) {
+	var mu sync.Mutex
+	pending := make(map[[2]string]func())
+	record := func(source SourceThrottlePayload, publish func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		if pending != nil {
+			pending[[2]string{source.SourceKind, source.SourceID}] = publish
+		}
+	}
+	return context.WithValue(ctx, throttleImpactKey{}, record), func(affected bool) {
+		mu.Lock()
+		publishes := pending
+		pending = nil
+		mu.Unlock()
+		if affected {
+			for _, publish := range publishes {
+				publish()
+			}
+		}
+	}
+}
+
 // PublishThrottleImpact links a cooldown to the foreground Play it interrupted.
 func (b *Bus) PublishThrottleImpact(ctx context.Context, source SourceThrottlePayload, until time.Time) {
 	if b == nil || until.IsZero() || core.IsPlaybackProbe(ctx) || core.IsSpeculative(ctx) || core.IsBackgroundCheck(ctx) {
@@ -49,7 +77,14 @@ func (b *Bus) PublishThrottleImpact(ctx context.Context, source SourceThrottlePa
 	}
 	source.RetryAt = &until
 	source.TitleName, source.ViewerName, source.DeviceName = read.TitleName, read.ViewerName, read.DeviceName
-	_ = b.PublishTyped(EventSourceThrottlePlayAffected, source, WithCorrelation(Correlation{
-		SourceID: source.SourceID, PlayID: read.PlayID, TitleID: read.TitleKey, ViewerID: read.ViewerID, DeviceID: read.DeviceID,
-	}))
+	publish := func() {
+		_ = b.PublishTyped(EventSourceThrottlePlayAffected, source, WithCorrelation(Correlation{
+			SourceID: source.SourceID, PlayID: read.PlayID, TitleID: read.TitleKey, ViewerID: read.ViewerID, DeviceID: read.DeviceID,
+		}))
+	}
+	if record, ok := ctx.Value(throttleImpactKey{}).(func(SourceThrottlePayload, func())); ok {
+		record(source, publish)
+		return
+	}
+	publish()
 }

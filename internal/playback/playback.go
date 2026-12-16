@@ -1666,6 +1666,8 @@ func cooldownFlightKey(fk flightKey) flightKey {
 
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
+	ctx, reportThrottle := events.DeferThrottleImpact(ctx)
+	defer reportThrottle(false)
 	defer func() {
 		if r := recover(); r != nil {
 			m.mu.Lock()
@@ -1716,6 +1718,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace
 	m.mu.Unlock()
+	reportThrottle(f.failedSess != nil && !preroll && !attemptAt.IsZero() && canceledAt.IsZero() && !core.SourceRetryAt(err).IsZero())
 	if s != nil && (preroll || !playAt.IsZero() || !attemptAt.IsZero()) {
 		s.mu.Lock()
 		s.preparedForPreroll = preroll

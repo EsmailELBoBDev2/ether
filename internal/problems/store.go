@@ -113,7 +113,7 @@ INSERT INTO problem_counts(id,open_count,resolved_count)
 SELECT 1, COUNT(CASE WHEN status='open' THEN 1 END), COUNT(CASE WHEN status<>'open' THEN 1 END) FROM problems;
 `)
 	// Move legacy one-off pauses to history while retaining their reference and timeline.
-	store.Register("problems", 5, `
+	store.Register("problems", 6, `
 UPDATE problems SET status='resolved', resolved_by='observed', resolved_at=last_seen
 WHERE status='open' AND type IN ('provider.throttled', 'indexer.rate_limited')
 AND occurrences=1 AND affected NOT LIKE '%"plays"%';

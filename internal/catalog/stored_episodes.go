@@ -803,7 +803,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			cursorable = true
 		}
 	}
+	pageLimit := limit
 	rememberEnd := func(items []core.Title) {
+		items = items[:min(pageLimit, len(items))]
 		if len(items) > 0 {
 			last := items[len(items)-1]
 			boundary := core.Title{Key: last.Key}
@@ -844,7 +846,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
 		if scopedWalk {
-			c.rememberEpisodeWalk(walkKey, items)
+			c.rememberEpisodeWalk(walkKey, items[:min(pageLimit, len(items))])
 		}
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
@@ -871,10 +873,13 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 
 	if boundedTotal && total > itemTotalCap {
+		pageLimit := limit
+		limit++
 		defer func() {
 			if pageErr == nil {
-				page.Total = itemPageTotal(total, offset, limit, len(page.Items))
-				page.TotalExact = false
+				page.Total = itemPageTotal(total, offset, pageLimit, len(page.Items))
+				page.TotalExact = len(page.Items) > 0 && len(page.Items) <= pageLimit
+				page.Items = page.Items[:min(pageLimit, len(page.Items))]
 			}
 		}()
 	}
@@ -927,7 +932,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	// A popularity page can seek the stored order directly, including the
 	// common all-zero case. Avoid a separate probe of the entire population.
-	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && (!boundedTotal || total <= itemTotalCap) && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
+	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) &&
+		((!q.NoTotal && !boundedTotal && total <= 5000) || hasCollectionMembers(q.Filter) || ownedLibrarySource(q.Filter))
 	var items []core.Title
 	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable && !played {
 		items, err = c.seekEpisodePage(ctx, q, seekSpecs, afterKey, limit)
@@ -1001,9 +1007,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		release := q
 		release.Filter.Type = core.TypeEpisode
 		items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
-	case (!smallScoped || unplayed) && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortAdded || q.Sort == core.SortContentRating ||
-		(q.Desc && (q.Sort == core.SortUpdated || q.Sort == core.SortPopularity)) ||
-		(unplayed && len(seekSpecs) != 0)):
+	case (!smallScoped || unplayed) && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortAdded || len(seekSpecs) != 0):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -1076,7 +1080,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		c.cacheMu.Unlock()
 	}
 	if scopedWalk {
-		c.rememberEpisodeWalk(walkKey, items)
+		c.rememberEpisodeWalk(walkKey, items[:min(pageLimit, len(items))])
 	}
 	return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, nil
 }
@@ -1470,10 +1474,13 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 
 	if boundedTotal && total > itemTotalCap {
+		pageLimit := limit
+		limit++
 		defer func() {
 			if pageErr == nil {
-				page.Total = itemPageTotal(total, offset, limit, len(page.Items))
-				page.TotalExact = false
+				page.Total = itemPageTotal(total, offset, pageLimit, len(page.Items))
+				page.TotalExact = len(page.Items) > 0 && len(page.Items) <= pageLimit
+				page.Items = page.Items[:min(pageLimit, len(page.Items))]
 			}
 		}()
 	}

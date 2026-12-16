@@ -20,13 +20,12 @@ func countItemMatches(ctx context.Context, db *sql.DB, from string, args []any) 
 }
 
 func itemPageTotal(total, offset, limit, returned int) int {
-	if returned < limit {
+	if returned <= limit {
 		if returned == 0 {
 			return min(total, offset)
 		}
 		return offset + returned
 	}
-	// A full page can continue past the count cap. The following request
-	// can still open its ordinal even when it exceeds that cap.
-	return max(total, min(offset, math.MaxInt-returned-1)+returned+1)
+	// The lookahead row proves another page exists after the returned window.
+	return max(total, min(offset, math.MaxInt-returned)+returned)
 }

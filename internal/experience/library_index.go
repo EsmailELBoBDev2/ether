@@ -70,7 +70,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.SortLastViewed = true
 		bq.SortViewerID = v.ID
 	}
-	countWatched := !q.SeekOnly && !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
+	countWatched := !core.BoundedItemTotals(ctx) && !q.SeekOnly && !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
 	if countWatched {
 		// A state predicate is not a cacheable count: counting it scanned
 		// the whole type on every page. The total comes from the viewer's

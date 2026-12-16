@@ -233,7 +233,7 @@ func writeProviderEpisodeAir(ctx context.Context, tx *sql.Tx, items []upsertItem
 		return err
 	}
 	for _, item := range items {
-		if !item.o.airDates || item.t.Type != core.TypeEpisode {
+		if !item.o.airDates || (item.t.Type != core.TypeEpisode && item.t.Type != core.TypeSeason) {
 			continue
 		}
 		var stamp int64

@@ -278,6 +278,8 @@ func (c *Catalog) writeSeasonPage(ctx context.Context, key core.RatingKey) error
 	}
 	// Prepare scene numbering as on the regular season refresh path, so
 	// Play can use the cached crosswalk as soon as it has been built.
-	c.cacheReleaseCrosswalk(ctx, &show, tmdbAired)
+	if !core.MetadataRefreshRequested(ctx) {
+		c.cacheReleaseCrosswalk(ctx, &show, tmdbAired)
+	}
 	return nil
 }

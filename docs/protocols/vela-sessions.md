@@ -46,8 +46,11 @@ already-open version menu. A subsequent plan event can update that menu.
 
 ## SDR display viewport
 
-For title playback, `POST /vela/v0/playback` accepts this optional top-level
-field in the first request.
+Check `features.sdrViewport.available` in `GET /vela/v0/capabilities` or
+`capabilities.features.sdrViewport.available` in the `POST /vela/v0/negotiate`
+response. Ether advertises the feature as `{"available": true}` and advances
+the capabilities revision. When the value is `true`, clients can include this
+optional top-level field in the initial `POST /vela/v0/playback` request.
 
 ```json
 {"sdrViewport":{"maxWidth":1920,"maxHeight":1080}}

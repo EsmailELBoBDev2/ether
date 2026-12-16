@@ -2,6 +2,7 @@ package vela
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,6 +10,42 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
+
+func TestVelaAdvertisesSDRViewport(t *testing.T) {
+	movie := frontend.MovieKey(603)
+	handler := mountVersionsVela(t, movie, &versionsEditionsFake{}, &versionsHandlesFake{item: movie}, &versionsSessionsFake{})
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/vela/v0/capabilities", ""},
+		{http.MethodPost, "/vela/v0/negotiate", `{"idempotencyKey":"viewport-negotiate","client":{"protocolVersions":[0],"device":{"id":"dev-1","appVersion":"0.2.0"}}}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, velaReq(tc.method, tc.path, tc.body))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+			}
+			type capabilities struct {
+				Features map[string]json.RawMessage `json:"features"`
+			}
+			var doc struct {
+				capabilities
+				Negotiated capabilities `json:"capabilities"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+				t.Fatal(err)
+			}
+			caps := doc.capabilities
+			if tc.method == http.MethodPost {
+				caps = doc.Negotiated
+			}
+			if feature := caps.Features["sdrViewport"]; string(feature) != `{"available":true}` {
+				t.Fatalf("sdrViewport = %s, want {\"available\":true}", feature)
+			}
+		})
+	}
+}
 
 func TestPlaybackSDRViewportDeclaration(t *testing.T) {
 	movie := frontend.MovieKey(603)

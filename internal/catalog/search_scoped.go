@@ -186,8 +186,45 @@ func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (s
 			UNION SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate, append(primaryArgs, alternateArgs...)
 	}
 	needle := strings.ToLower(query)
+	needles := []string{needle}
+	if d == store.SQLite && !store.IsASCII(query) {
+		// SQLite LOWER only changes ASCII. Seek each short Unicode case
+		// variant with the same index, including on a cold catalogue.
+		needles = []string{""}
+		for _, r := range needle {
+			var next []string
+			for _, prefix := range needles {
+				next = append(next, prefix+string(r))
+				for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+					if folded > unicode.MaxASCII {
+						next = append(next, prefix+string(folded))
+					}
+				}
+			}
+			needles = next
+		}
+	}
+	var parts []string
+	var args []any
+	for _, needle := range needles {
+		upper := searchPrefixUpperBound(needle)
+		for _, col := range []string{"title", "original_title"} {
+			expr := "lower(" + col + ")"
+			part := "SELECT key FROM catalog_titles WHERE type=? AND " + expr + ">=?"
+			args = append(args, string(kind), needle)
+			if upper != "" {
+				part += " AND " + expr + "<?"
+				args = append(args, upper)
+			}
+			parts = append(parts, part+` AND `+expr+` LIKE ? ESCAPE '\'`)
+			args = append(args, escapeLike(needle)+"%")
+		}
+	}
+	return strings.Join(parts, " UNION "), args
+}
+
+func searchPrefixUpperBound(needle string) string {
 	runes := []rune(needle)
-	var upper string
 	for i := len(runes) - 1; i >= 0; i-- {
 		next := runes[i] + 1
 		if next == 0xD800 {
@@ -195,27 +232,10 @@ func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (s
 		}
 		if next <= unicode.MaxRune {
 			runes[i] = next
-			upper = string(runes[:i+1])
-			break
+			return string(runes[:i+1])
 		}
 	}
-	var parts []string
-	var args []any
-	for _, col := range []string{"title", "original_title"} {
-		expr := "lower(" + col + ")"
-		if d == store.SQLite && !store.IsASCII(query) {
-			expr = col + "_fold"
-		}
-		part := "SELECT key FROM catalog_titles WHERE type=? AND " + expr + ">=?"
-		args = append(args, string(kind), needle)
-		if upper != "" {
-			part += " AND " + expr + "<?"
-			args = append(args, upper)
-		}
-		parts = append(parts, part+` AND `+expr+` LIKE ? ESCAPE '\'`)
-		args = append(args, escapeLike(needle)+"%")
-	}
-	return strings.Join(parts, " UNION "), args
+	return ""
 }
 
 func hasSearchTrigram(query string) bool {

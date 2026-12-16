@@ -1225,7 +1225,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if !req.Intent.Queued && !req.Intent.AudioSet && !req.Intent.SubtitleSet &&
 		req.Intent.AudioOrdinal == nil && req.Intent.SubtitleOrdinal == nil && detail == nil &&
 		req.ExpectedSourceETag == "" {
-		ctx = b.withSourceDecision(ctx, req)
+		ctx = b.withSourceDecision(ctx, req, title)
 	}
 	if conversionForbidden && req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
 		ctx = b.withOriginalSource(ctx, copyRequest(req))
@@ -1325,7 +1325,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			// Try the existing over-preset copy fallback only after searching
 			// within the preset. Household and network limits still apply.
 			lifted := clientCapLifted(req, clientCap.ownerKbps, clientCap.ownerHeight)
-			liftedCtx := b.withSourceDecision(prepareCtx, lifted)
+			liftedCtx := b.withSourceDecision(prepareCtx, lifted, title)
 			if lifted.Intent.Options.DirectPlay && lifted.Intent.OriginalPlayback.Valid() {
 				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted))
 			}
@@ -1438,7 +1438,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
-	b.applyRememberedSDRViewport(&req.Intent.Options, ps, title, v.ID, existed)
+	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	var pinErr error
 	if ps.Resolution != nil && offered.Release.ID != "" && offered.Release.ID != ps.Resolution.Release.ID {

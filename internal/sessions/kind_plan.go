@@ -234,7 +234,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	if rememberedRelease != "" && ps.SourceReleaseID() == rememberedRelease {
 		clearSDRViewport(&req.Intent.Options)
 	}
-	b.applyRememberedSDRViewport(&req.Intent.Options, ps, in.Title, v.ID, existed)
+	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, in.Title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	ps, pinned, err = b.pinRequestedTracks(ctx, &req, ps)
 	if err != nil {

@@ -160,13 +160,15 @@ func (m *Manager) rememberedChoiceMatch(s *session, releaseID string) (allowed, 
 	return true, false
 }
 
-// RememberedVersionMatches rechecks the choice when a prepared source is reused.
+// RememberedVersionMatches checks the current choice for a prepared source.
+// A title choice identifies a release directly. A show profile can match
+// multiple releases, so it also needs the resolver's selection marker.
 func (m *Manager) RememberedVersionMatches(userID int64, title *core.Title, release core.Release) bool {
 	if reader, ok := m.deps.Resolver.(interface {
 		MatchViewerChoice(int64, *core.Title, []core.Release) (int, string)
 	}); ok {
-		idx, _ := reader.MatchViewerChoice(userID, title, []core.Release{release})
-		return idx >= 0
+		idx, scope := reader.MatchViewerChoice(userID, title, []core.Release{release})
+		return idx >= 0 && (scope == "title" || release.RememberedVersion)
 	}
 	return release.RememberedVersion
 }

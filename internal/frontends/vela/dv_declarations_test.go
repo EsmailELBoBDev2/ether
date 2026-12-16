@@ -221,13 +221,18 @@ func brokerPlan(t *testing.T, req frontend.PlanRequest, info core.MediaInfo) fro
 
 func brokerPlanForRelease(t *testing.T, req frontend.PlanRequest, info core.MediaInfo, release core.Release) frontend.PlayPlan {
 	t.Helper()
+	return brokerPlanWithPlayback(t, req, dvBrokerPlayback{mvBrokerPlaybackFake: &mvBrokerPlaybackFake{}, info: info, release: release})
+}
+
+func brokerPlanWithPlayback(t *testing.T, req frontend.PlanRequest, playback core.Playback) frontend.PlayPlan {
+	t.Helper()
 	ctx := context.Background()
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 	events := sessions.NewEventBus(nil, active)
 	t.Cleanup(events.Close)
 	broker, err := sessions.NewBroker(sessions.BrokerDeps{
 		Events:       events,
-		Playback:     dvBrokerPlayback{mvBrokerPlaybackFake: &mvBrokerPlaybackFake{}, info: info, release: release},
+		Playback:     playback,
 		Transcoder:   dvDecider{},
 		Progress:     mvBrokerProgressFake{},
 		ActiveViewer: active,

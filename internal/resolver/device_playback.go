@@ -216,7 +216,7 @@ const (
 )
 
 func foregroundVideoCopy(ctx context.Context, req core.ResolveRequest, mode string) bool {
-	if mode != "only" || !playbackSearch(ctx) || !core.IsAutoVersionSelector(req.Prefer) ||
+	if req.Client.NoDeviceFit || mode != "only" || !playbackSearch(ctx) || !core.IsAutoVersionSelector(req.Prefer) ||
 		req.PreferredOnly || req.Client.Download || req.Client.BroadcastBitrateKbps > 0 ||
 		core.DiscNavigation(ctx) || channelAvailabilityCheck(ctx) {
 		return false

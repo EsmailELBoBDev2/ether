@@ -3750,7 +3750,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var rankKey [32]byte
 	var reuseRanking bool
-	if env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
+	if !req.Client.NoDeviceFit && env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
 	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
@@ -4251,7 +4251,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		baseBandwidth := bandwidth
 		slowness := playbackHistory.penalty(rel)
 		var deliveryDemotion core.AutoSelectionReason
-		if req.Client.Protocol == "vela" && !req.Client.Download && !req.Client.NoPlaybackTelemetry {
+		if !req.Client.NoDeviceFit && req.Client.Protocol == "vela" && !req.Client.Download && !req.Client.NoPlaybackTelemetry {
 			baseBandwidth = sourceBandwidthFit(sized, req.Client, t)
 			if bandwidth < 0 && baseBandwidth >= 0 {
 				deliveryDemotion = core.AutoSourceDelivery
@@ -5155,8 +5155,9 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 		return ReasonAboveProfileMaxResolution
 	}
 	if reason := releaseRangeRejection(rel.Info, profile.AllowHDR, profile.AllowDolbyVision); reason != "" {
-		// Streaming can tone-map HDR10. Downloads use the profile's
-		// native range policy, even when a higher version was requested.
+		// Streaming can tone-map HDR10. Device-free caching follows
+		// the profile range policy. Downloads enforce it even when
+		// a higher version was requested.
 		if caps.Download || (!ceilingBypass && (caps.NoDeviceFit || rel.Info.DolbyVision)) {
 			return reason
 		}

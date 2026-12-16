@@ -624,6 +624,9 @@ func (c *librariesConsole) browseTitles(ctx context.Context, lib core.Library, r
 	if q.Limit <= 0 {
 		q.Limit = 48
 	}
+	if q.Filter.Query != "" && (lib.Source != core.LibraryBuiltin || core.HasLibraryScopedRules(lib.Rules)) {
+		return c.app.catalog.BrowseLibrarySearch(store.WithCatalogueRead(ctx), q)
+	}
 	return c.app.collections.BrowseTitles(store.WithCatalogueRead(ctx), q)
 }
 

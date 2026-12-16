@@ -2768,7 +2768,15 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
-		ctx = core.WithScopedSearch(s.withArrLibraryScope(ctx, v, q.SearchView))
+		filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{})
+		if scope.Source == core.LibraryCollection && scope.CollectionID <= 0 {
+			filter.IncludeKeys = []core.RatingKey{}
+		}
+		if scope.ArrBacked() || scope.FolderOnly() {
+			filter.MaxContentRating = v.MaxContentRating
+			ctx = core.WithLibraryVisibilityScope(ctx, filter)
+		}
+		ctx = core.WithSearchLibraryFilter(core.WithScopedSearch(ctx), filter)
 	}
 	var types []core.MediaType
 	show := false

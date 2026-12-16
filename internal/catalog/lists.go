@@ -537,10 +537,101 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		core.SearchPendingFrom(ctx).Mark()
 	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
+	searchScope, scoped := searchLibraryScope(ctx)
+	if scoped {
+		var supplemental []core.RatingKey
+		var scores map[core.RatingKey]float64
+		var exact map[core.RatingKey]string
+		if ix != nil && (wantMovie || wantTV) {
+			supplemental, scores, exact = c.searchKeys(sq, wantMovie, wantTV, searchMaxCandidates, true)
+		}
+		for _, target := range []struct {
+			kind core.MediaType
+			want bool
+		}{
+			{core.TypeMovie, wantMovie}, {core.TypeShow, wantTV},
+			{core.TypeSeason, wantSeason}, {core.TypeEpisode, wantEpisode},
+		} {
+			if !target.want {
+				continue
+			}
+			extra := supplemental
+			child := target.kind == core.TypeSeason || target.kind == core.TypeEpisode
+			if child {
+				extra = nil
+				if ix != nil {
+					extra, _ = ix.childShort.candidates(query, target.kind == core.TypeSeason, target.kind == core.TypeEpisode)
+				}
+			}
+			keys, err := c.scopedSearchTitleKeys(ctx, searchScope, target.kind, query, year, max(limit*3, 30), skipRelease, extra)
+			if err != nil {
+				return nil, err
+			}
+			var hits []core.Title
+			if child && !deferEpisodes {
+				hits, err = c.searchCandidates(ctx, keys, skipRelease, cand != nil)
+			} else {
+				hits, err = c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
+				if err == nil && child {
+					err = c.hydrateRows(ctx, hits, factSet(windowFacts)|factEpisodeAirLoaded, false)
+					if err == nil {
+						err = c.hydrateShowPolicy(ctx, hits)
+					}
+				} else if err == nil {
+					err = c.hydrateFacts(ctx, hits, windowFacts)
+				}
+			}
+			if err != nil {
+				return nil, err
+			}
+			for i := range hits {
+				hits[i].SearchScore = scores[hits[i].Key]
+				hits[i].SearchExactName = exact[hits[i].Key]
+			}
+			add(hits)
+			for _, hit := range hits {
+				if seen[hit.Key] {
+					localKeys[hit.Key] = true
+					if !child || deferEpisodes {
+						partial[hit.Key] = true
+					}
+				}
+			}
+		}
+		if year == 0 && (wantSeason || wantEpisode) && !slices.ContainsFunc(out, func(t core.Title) bool {
+			return matchName(t) != UnmatchedTitleName
+		}) {
+			fuzzyCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+			for _, anchor := range childSearchAnchors(sq.words) {
+				for _, kind := range []core.MediaType{core.TypeSeason, core.TypeEpisode} {
+					if (kind == core.TypeSeason && !wantSeason) || (kind == core.TypeEpisode && !wantEpisode) {
+						continue
+					}
+					keys, err := c.scopedSearchTitleKeys(fuzzyCtx, searchScope, kind, anchor, 0, 32, skipRelease, nil)
+					if err != nil {
+						break
+					}
+					hits, err := c.searchCandidates(fuzzyCtx, keys, skipRelease, cand != nil)
+					if err != nil {
+						break
+					}
+					hits = slices.DeleteFunc(hits, func(t core.Title) bool { return matchName(t) == UnmatchedTitleName })
+					add(hits)
+					for _, hit := range hits {
+						if seen[hit.Key] {
+							localKeys[hit.Key] = true
+						}
+					}
+				}
+			}
+			cancel()
+		}
+		hydrateLocalLate = true
+	}
 	// Mixed searches reserve separate root and child windows even before the
 	// lexicon is published. Popular episode matches cannot crowd out a series.
 	mixed := cand != nil && (wantMovie || wantTV) && (wantSeason || wantEpisode)
-	if (ix != nil || mixed) && (wantMovie || wantTV) {
+	if !scoped && (ix != nil || mixed) && (wantMovie || wantTV) {
 		var local []core.Title
 		var err error
 		var scores map[core.RatingKey]float64
@@ -580,7 +671,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 		}
 	}
-	if ix == nil || wantSeason || wantEpisode {
+	if !scoped && (ix == nil || wantSeason || wantEpisode) {
 		var children []string
 		if wantSeason {
 			children = append(children, "'season'")

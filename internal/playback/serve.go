@@ -1121,7 +1121,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		}
 	}
 	if err := ctx.Err(); err != nil && written < length {
-		return written, context.Cause(ctx), nil
+		if errors.Is(context.Cause(ctx), errStalledPlaybackRead) {
+			return written, errStalledPlaybackRead, nil
+		}
+		return written, err, nil
 	}
 	return written, nil, nil
 }

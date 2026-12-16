@@ -69,12 +69,13 @@ func (m *Manager) rememberStalledRead(g *generation, read *sourceRead) {
 	m.stalledMu.Lock()
 	defer m.stalledMu.Unlock()
 	if m.stalledRanges == nil {
-		m.stalledRanges = make(map[stalledReleaseKey]map[stalledFileRange]*sourceRead)
+		m.stalledRanges = make(map[stalledReleaseKey]map[stalledFileRange]uint64)
 	}
 	if m.stalledRanges[key] == nil {
-		m.stalledRanges[key] = make(map[stalledFileRange]*sourceRead)
+		m.stalledRanges[key] = make(map[stalledFileRange]uint64)
 	}
-	m.stalledRanges[key][span] = read
+	m.stalledVersion++
+	m.stalledRanges[key][span] = m.stalledVersion
 }
 
 func (m *Manager) releaseNeedsStallVerification(key core.RatingKey, id string) bool {
@@ -115,10 +116,10 @@ func (m *Manager) noteStalledRangeRead(g *generation, offset, length int64) {
 func (m *Manager) verifyStalledRanges(ctx context.Context, g *generation) error {
 	key := stalledReleaseKey{g.sess.ident.key, g.releaseID()}
 	m.stalledMu.Lock()
-	pending := make(map[stalledFileRange]*sourceRead, len(m.stalledRanges[key]))
-	for span, read := range m.stalledRanges[key] {
+	pending := make(map[stalledFileRange]uint64, len(m.stalledRanges[key]))
+	for span, version := range m.stalledRanges[key] {
 		if g.src.Name() == span.name && g.src.Size() == span.size {
-			pending[span] = read
+			pending[span] = version
 		}
 	}
 	m.stalledMu.Unlock()
@@ -127,15 +128,27 @@ func (m *Manager) verifyStalledRanges(ctx context.Context, g *generation) error 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	for span, read := range pending {
+	for span, version := range pending {
 		if _, err := m.trialSourceRange(ctx, g, span.offset, span.length); err != nil {
 			return errors.Join(core.ErrSourceUnavailable, err)
 		}
 		m.stalledMu.Lock()
-		if m.stalledRanges[key][span] == read {
+		if m.stalledRanges[key][span] == version {
 			m.clearStalledRangeLocked(key, span)
 		}
 		m.stalledMu.Unlock()
 	}
 	return nil
+}
+
+// StalledSourceContinuation authorizes an existing encoder grant after its
+// pinned tracks have been checked against a replacement for a stalled input.
+func (m *Manager) StalledSourceContinuation(id, encoderID, requestedRevision, currentRevision string) bool {
+	s := m.lookup(id)
+	if s == nil || requestedRevision == "" || currentRevision == "" {
+		return false
+	}
+	g := s.current()
+	return g != nil && g.stalledFromRevision == requestedRevision && g.stalledEncoderID == encoderID &&
+		core.SourceRevision(&core.PlaySession{Key: s.ident.key, Source: g.src}) == currentRevision
 }

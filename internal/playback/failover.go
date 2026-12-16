@@ -3240,10 +3240,16 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: pinned release is still selected", core.ErrNotAvailable)
 	}
-	var pinnedTracks interface{ CheckStalledInputTracks(core.MediaInfo) error }
+	var pinnedTracks interface {
+		core.HLSSession
+		CheckStalledInputTracks(core.MediaInfo) error
+	}
 	if canRecoverStall && revisionPinned && m.deps.HLSLookup != nil {
 		if hls, ok := m.deps.HLSLookup(s.id); ok {
-			pinnedTracks, _ = hls.(interface{ CheckStalledInputTracks(core.MediaInfo) error })
+			pinnedTracks, _ = hls.(interface {
+				core.HLSSession
+				CheckStalledInputTracks(core.MediaInfo) error
+			})
 			if pinnedTracks != nil {
 				replaceable = !picked
 				direct = false
@@ -3981,6 +3987,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		// An HLS session restarts ffmpeg on fresh headers.
 		hls, foundHLS := m.deps.HLSLookup(s.id)
 		hasHLS = foundHLS && hls != nil
+		if pinnedTracks != nil && hls != pinnedTracks {
+			m.dropGeneration(g)
+			return cur, core.ErrSourceChanged
+		}
 		if hasHLS {
 			remuxSwitch = false
 		}
@@ -4094,6 +4104,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 						log.Debug("adaptive bitrate cap could not be applied after source replacement", "err", capErr)
 					}
 				}
+			}
+			if pinnedTracks != nil && hls == pinnedTracks {
+				revision := cur.stalledFromRevision
+				if revision == "" || cur.stalledEncoderID != hls.ID() {
+					revision = core.SourceRevision(&core.PlaySession{Key: s.ident.key, Source: cur.src})
+				}
+				g.stalledFromRevision, g.stalledEncoderID = revision, hls.ID()
 			}
 			break
 		}

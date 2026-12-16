@@ -47,6 +47,8 @@ type generation struct {
 	historyRecorded      atomic.Bool
 	historyReason        string
 	historyFailover      bool
+	stalledFromRevision  string // original revision of the encoder grant carried through recovery
+	stalledEncoderID     string
 	warmReads            *core.WarmReadWindow
 	prewarmReads         *core.WarmReadWindow
 	backgroundReadBytes  atomic.Int64

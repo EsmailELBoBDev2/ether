@@ -212,7 +212,11 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 			}
 		}
 	}
+	var previousLimit string
 	for i, m := range msgs {
+		if m.Role == "user" {
+			previousLimit = ""
+		}
 		if m.Role != "assistant" && m.Role != "user" {
 			continue
 		}
@@ -239,6 +243,15 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 				}
 			case typ == "step-start":
 				flush()
+			case typ == workLimitPartType && m.Role == "assistant":
+				data, _ := p["data"].(map[string]any)
+				count, _ := data["steps"].(json.Number)
+				steps, _ := count.Int64()
+				previousLimit = "Ether ended the previous turn at its per-turn work limit"
+				if steps > 0 {
+					previousLimit += fmt.Sprintf(" after %d steps", steps)
+				}
+				previousLimit += "; continue from where it stopped."
 			case typ == "text":
 				if txt, _ := p["text"].(string); txt != "" {
 					if sm.Content != "" {
@@ -263,6 +276,9 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 			}
 		}
 		flush()
+	}
+	if previousLimit != "" {
+		out = append(out, llm.StreamMessage{Role: "system", Content: previousLimit})
 	}
 	return out
 }
@@ -488,10 +504,14 @@ func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc 
 		}
 	}
 
+	var notice part
 	if reason == "error" {
 		outcome.parts = append(outcome.parts, part{"type": "text", "text": note, "turnStatus": "error"})
 	} else if note != "" {
 		outcome.parts = append(outcome.parts, part{"type": "step-start"}, part{"type": "text", "text": note, "turnStatus": reason})
+	} else if outcome.workLimitSteps > 0 {
+		notice = workLimitPart(outcome.workLimitSteps)
+		outcome.parts = append(outcome.parts, notice)
 	}
 	saveErr := s.saveTurnParts(ctx, turnID, outcome.parts)
 	if saveErr != nil {
@@ -506,6 +526,8 @@ func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc 
 		_ = emit(chunkTextStart(id))
 		_ = emit(chunkTextDelta(id, note))
 		_ = emit(chunkTextEnd(id))
+	} else if notice != nil {
+		_ = emit(Chunk(notice))
 	}
 	return errors.Join(saveErr, emit(chunkFinish(reason)))
 }

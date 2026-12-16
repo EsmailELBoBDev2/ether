@@ -270,6 +270,9 @@ func (s *Store) Messages(ctx context.Context, threadID, before string, limit int
 			return nil, false, err
 		}
 		m.Parts = json.RawMessage(parts)
+		if m.Role == "assistant" {
+			m.Parts = readWorkLimitPart(m.Parts)
+		}
 		m.CreatedAt = time.UnixMilli(ms).UTC().Format(time.RFC3339)
 		rev = append(rev, m)
 	}

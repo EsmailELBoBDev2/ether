@@ -69,10 +69,11 @@ var errMissingToolCall = errors.New("model did not complete its promised tool ca
 const missingToolNote = "The model could not finish the requested step. Try again."
 
 type turnOutcome struct {
-	reason string
-	note   string
-	err    error
-	parts  []part
+	reason         string
+	workLimitSteps int
+	note           string
+	err            error
+	parts          []part
 }
 
 // loop runs the bounded tool-calling loop for one turn.
@@ -491,7 +492,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			if s.headlessDescribe {
 				return turnOutcome{reason: "tool-calls"}
 			}
-			return turnOutcome{reason: "other", note: "I stopped because this turn used its token budget. Ask me to continue, or narrow the request."}
+			return turnOutcome{reason: "other", workLimitSteps: iterations}
 		}
 	}
 	if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {
@@ -501,8 +502,8 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		return turnOutcome{reason: "tool-calls"}
 	}
 	return turnOutcome{
-		reason: "tool-calls",
-		note:   fmt.Sprintf("I stopped after %d steps without finishing. Ask me to continue and I will pick up from here.", maxSteps),
+		reason:         "tool-calls",
+		workLimitSteps: iterations,
 	}
 }
 

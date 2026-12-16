@@ -1265,7 +1265,13 @@ export interface DashboardData {
 }
 
 /** One resolver decision (internal/resolver.Trace). Durations are nanoseconds. */
+export interface ReleaseOrigin {
+  id: string;
+  label: string;
+}
+
 export interface CandidateTrace {
+  origin?: ReleaseOrigin;
   releaseId: string;
   name: string;
   indexer: string;

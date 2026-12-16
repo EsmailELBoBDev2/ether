@@ -1,9 +1,18 @@
 import type { ScreenSize } from "./screen";
 import { localized, t } from "../i18n";
 import { apiFetch } from "./api";
-import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./types";
+import type {
+  QualityProfile,
+  ResolverTrace,
+  ReleasePreferenceResult,
+  ReleaseOrigin,
+} from "./types";
 
 /** Release console API (/ether/api/releases): search, pins, blocklist, history. */
+
+export function releaseIndexerLabel(indexer: string, origin?: ReleaseOrigin): string {
+  return origin ? t("{origin} via {indexer}", { origin: origin.label, indexer }) : indexer;
+}
 
 export const NOT_MEDIA_FILE_REASON = "Not a media file";
 
@@ -101,6 +110,7 @@ export interface HealthResult {
 }
 
 export interface ConsoleRelease {
+  origin?: ReleaseOrigin;
   runtimeRejectionId?: string;
   titleBlocked?: boolean;
   preferences?: ReleasePreferenceResult;
@@ -128,6 +138,7 @@ type PinStatus = "" | "healthy" | "unhealthy" | "rejected" | "unavailable";
 export type PinUpkeep = "ready" | "missing" | "unknown";
 
 export interface Pin {
+  origin?: ReleaseOrigin;
   titleKey: string;
   titleName: string;
   release: Release;
@@ -164,6 +175,7 @@ export interface ConsoleSearch {
 }
 
 export interface ConsoleSeasonPack {
+  origin?: ReleaseOrigin;
   id: string;
   name: string;
   indexer: string;
@@ -214,6 +226,7 @@ export interface BlockEntry {
 }
 
 export interface HistoryRecord {
+  origin?: ReleaseOrigin;
   screen?: ScreenSize;
   played?: boolean;
   playbackDevice?: string;

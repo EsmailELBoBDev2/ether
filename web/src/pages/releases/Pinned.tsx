@@ -25,11 +25,13 @@ import {
   qualityLabel,
   releaseConsole,
   releaseReasonLabel,
+  releaseIndexerLabel,
   type Pin,
 } from "../../lib/releases";
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { pinModeLabel } from "./pinMode";
+import { OriginFilter } from "./OriginFilter";
 import { ReleaseName } from "./ReleaseName";
 
 /** Last outcome of a pin: playing, failing, not playable for an app, or not tried yet. */
@@ -63,6 +65,7 @@ export function PinUpkeepStatus({ pin }: { pin: Pin }) {
 
 export function PinnedTab() {
   const state = useAsync((signal) => releaseConsole.pins(signal), []);
+  const [origin, setOrigin] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   const unpin = async (p: Pin) => {
@@ -104,7 +107,15 @@ export function PinnedTab() {
   return (
     <Section title={t("Pinned releases")}>
       <div className="paged-table-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3">
-        <div className="paged-table-actions flex justify-end">
+        <OriginFilter
+          sources={(state.data ?? []).map((pin) => ({
+            indexer: pin.release.indexer,
+            origin: pin.origin,
+          }))}
+          value={origin}
+          onChange={setOrigin}
+        />
+        <div className="paged-table-actions col-start-2 flex justify-end">
           <Button variant="outline" size="sm" onClick={() => void state.reload()}>
             <RefreshCw size={14} /> {t("Refresh")}
           </Button>
@@ -120,7 +131,7 @@ export function PinnedTab() {
         ) : (
           <div className="paged-table-results [&_th:nth-child(2)]:w-1/3 [&_th:nth-child(5)]:whitespace-nowrap">
             <PagedTable<Pin>
-              rows={state.data}
+              rows={state.data.filter((pin) => !origin || pin.origin?.id === origin)}
               rowKey={(p) => p.titleKey}
               searchable
               pageSize={25}
@@ -136,7 +147,7 @@ export function PinnedTab() {
                     ? qualityLabel(p.release.info)
                     : null,
                   p.release.size > 0 ? formatBytes(p.release.size) : null,
-                  p.release.indexer,
+                  releaseIndexerLabel(p.release.indexer, p.origin),
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -250,7 +261,7 @@ export function PinnedTab() {
                             ? qualityLabel(p.release.info)
                             : null,
                           p.release.size > 0 ? formatBytes(p.release.size) : null,
-                          p.release.indexer,
+                          releaseIndexerLabel(p.release.indexer, p.origin),
                         ]
                           .filter(Boolean)
                           .join(" · ")}

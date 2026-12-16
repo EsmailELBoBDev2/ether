@@ -13,6 +13,7 @@ import {
   PROFILE_NONE,
   normalizeInfoHash,
   qualityLabel,
+  releaseIndexerLabel,
   releaseConsole,
   type ConsoleSeasonEpisode,
   type ConsoleSeasonSearch,
@@ -20,6 +21,7 @@ import {
   type PinBatchItem,
 } from "../../lib/releases";
 import { RecordDrawer } from "../sources/form";
+import { OriginFilter } from "./OriginFilter";
 import { PinModeField } from "./pinMode";
 
 interface PinBatchError {
@@ -88,6 +90,7 @@ export function SeasonPinDrawer({
   const [profile, setProfile] = useState("");
   const [freshTick, setFreshTick] = useState(0);
   const [sourceMode, setSourceMode] = useState("best");
+  const [origin, setOrigin] = useState("");
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [hashValue, setHashValue] = useState("");
   const [hashName, setHashName] = useState("");
@@ -308,6 +311,19 @@ export function SeasonPinDrawer({
 
         {episodes.length > 0 ? (
           <div className="space-y-2">
+            <OriginFilter
+              sources={[
+                ...packs,
+                ...episodes.flatMap((ep) =>
+                  (ep.releases ?? []).map((row) => ({
+                    indexer: row.release.indexer,
+                    origin: row.origin,
+                  })),
+                ),
+              ]}
+              value={origin}
+              onChange={setOrigin}
+            />
             <Field label={t("Release source")} htmlFor={`${id}-source`}>
               <Select
                 id={`${id}-source`}
@@ -317,14 +333,17 @@ export function SeasonPinDrawer({
                 onChange={(e) => applySourceMode(e.target.value)}
               >
                 <option value="best">{t("Best release per episode")}</option>
-                {packs.map((pack) => (
-                  <option key={pack.id} value={`pack:${pack.id}`}>
-                    {t("Season pack · {name} ({quality})", {
-                      name: pack.name,
-                      quality: qualityLabel(pack.info),
-                    })}
-                  </option>
-                ))}
+                {packs
+                  .filter((pack) => !origin || pack.origin?.id === origin || pack === activePack)
+                  .map((pack) => (
+                    <option key={pack.id} value={`pack:${pack.id}`}>
+                      {t("Season pack · {name} ({quality})", {
+                        name: pack.name,
+                        quality: qualityLabel(pack.info),
+                      })}
+                      {pack.origin ? ` · ${releaseIndexerLabel(pack.indexer, pack.origin)}` : ""}
+                    </option>
+                  ))}
                 <option value="hash">{t("Pin by info hash")}</option>
               </Select>
             </Field>
@@ -333,7 +352,7 @@ export function SeasonPinDrawer({
                 <p className="break-all font-mono text-fg">{activePack.name}</p>
                 <p className="mt-0.5">
                   {qualityLabel(activePack.info)} · {formatBytes(activePack.size)} ·{" "}
-                  {activePack.indexer} ·{" "}
+                  {releaseIndexerLabel(activePack.indexer, activePack.origin)} ·{" "}
                   {tn(
                     Object.keys(activePack.episodeReleases).length,
                     "Covers {count} episode",
@@ -408,7 +427,11 @@ export function SeasonPinDrawer({
             {episodes.map((ep: ConsoleSeasonEpisode) => {
               const epReleases = ep.releases ?? [];
               const chosenId = choices[ep.key] ?? "";
-              const chosen = epReleases.find((r) => r.release.id === chosenId)?.release;
+              const chosenRow = epReleases.find((r) => r.release.id === chosenId);
+              const chosen = chosenRow?.release;
+              const choices = epReleases.filter(
+                (r) => !origin || r.origin?.id === origin || r === chosenRow,
+              );
               const code = `E${pad(ep.episode)}${ep.title ? ` · ${ep.title}` : ""}`;
               return (
                 <li key={ep.key} className="space-y-2 px-3 py-3">
@@ -428,9 +451,9 @@ export function SeasonPinDrawer({
                     <option value="">
                       {epReleases.length ? t("Skip this episode") : t("No matching release")}
                     </option>
-                    {epReleases.map((cr) => (
+                    {choices.map((cr) => (
                       <option key={cr.release.id} value={cr.release.id}>
-                        {`${cr.release.name} (${qualityLabel(cr.release.info)} · ${formatBytes(cr.release.size)} · ${cr.release.indexer})`}
+                        {`${cr.release.name} (${qualityLabel(cr.release.info)} · ${formatBytes(cr.release.size)} · ${releaseIndexerLabel(cr.release.indexer, cr.origin)})`}
                       </option>
                     ))}
                   </Select>
@@ -438,7 +461,8 @@ export function SeasonPinDrawer({
                     <p className="text-xs text-fg-muted">
                       <span className="break-all font-mono text-fg">{chosen.name}</span>
                       {" · "}
-                      {qualityLabel(chosen.info)} · {formatBytes(chosen.size)} · {chosen.indexer}
+                      {qualityLabel(chosen.info)} · {formatBytes(chosen.size)} ·{" "}
+                      {releaseIndexerLabel(chosen.indexer, chosenRow?.origin)}
                     </p>
                   ) : activePack && !activePack.episodeReleases[ep.key] ? (
                     <p className="text-xs text-fg-subtle">

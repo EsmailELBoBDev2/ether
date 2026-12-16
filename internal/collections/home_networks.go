@@ -157,6 +157,7 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 		}
 		if len(titles) != 0 {
 			orderNetworkTitles(titles, s.now())
+			applyNetworkArtwork(&n.card, s.NetworkCardArtwork(ctx, n.card.Title, false))
 			return n.card, titles, nil
 		}
 		break
@@ -211,4 +212,13 @@ func orderNetworkTitles(titles []core.Title, now time.Time) {
 		x, y := ranks[a.Key], ranks[b.Key]
 		return cmp.Or(cmp.Compare(y.score, x.score), y.activity.Compare(x.activity), cmp.Compare(a.Key, b.Key))
 	})
+}
+
+// QueueHomeNetworkArtwork starts lookups for the visible cards selected for Home.
+func (s *Service) QueueHomeNetworkArtwork(ctx context.Context, cards []core.Collection) {
+	for _, card := range cards {
+		if card.Key.IsHomeNetwork() {
+			s.NetworkCardArtwork(ctx, card.Title, true)
+		}
+	}
 }

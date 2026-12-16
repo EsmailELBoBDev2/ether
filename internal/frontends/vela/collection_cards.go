@@ -162,7 +162,7 @@ func (i *instance) openCollectionLayout(w http.ResponseWriter, r *http.Request) 
 	}
 	id := ids.RatingKeyGUID(k)
 	collection := object{"id": id, "kind": "collection", "name": page.Collection.Title, "summary": page.Collection.Summary}
-	if k.IsHomeNetwork() {
+	if k.IsHomeNetwork() || page.Collection.BrandColor != "" || page.Collection.LogoIsWordmark {
 		ctx := frontend.WithCollectionCardArtwork(r.Context())
 		cols, err := i.collectionsWire(r.WithContext(ctx), viewer, token, []frontend.Collection{page.Collection})
 		if err != nil {
@@ -170,6 +170,7 @@ func (i *instance) openCollectionLayout(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		collection["artwork"] = cols[0]["artwork"]
+		setNetworkCardBrand(collection, page.Collection.BrandColor, page.Collection.LogoIsWordmark)
 	}
 	varyLanguage(w)
 	cache(w, r, object{

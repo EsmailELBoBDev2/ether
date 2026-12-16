@@ -2663,18 +2663,25 @@ func (s *Service) LibraryFacetCollections(ctx context.Context, viewer *core.View
 	for _, title := range visible {
 		allowed[title.Key] = true
 	}
+	networkArt, _ := s.d.Collections.(interface {
+		NetworkCardArtwork(context.Context, string, bool) core.NetworkCardArtwork
+	})
 	items := make([]frontend.FacetCollection, 0, len(raw.Items))
 	for _, entry := range raw.Items {
 		var newest *core.Title
 		if entry.NewestItem != nil && allowed[entry.NewestItem.Key] {
 			newest = entry.NewestItem
 		}
-		items = append(items, frontend.FacetCollection{
+		item := frontend.FacetCollection{
 			ID:         entry.ID,
 			Name:       entry.Name,
 			ItemCount:  entry.ItemCount,
 			NewestItem: newest,
-		})
+		}
+		if canonFacet == "network" && !page.NamesOnly && networkArt != nil {
+			item.NetworkArtwork = networkArt.NetworkCardArtwork(ctx, entry.Name, true)
+		}
+		items = append(items, item)
 	}
 	return frontend.FacetCollectionPage{Items: items, More: raw.More}, nil
 }

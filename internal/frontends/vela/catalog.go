@@ -1088,6 +1088,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 				base["itemCount"] = e.Collection.ChildCount
 			}
 			base["artwork"] = colByID[colID]["artwork"]
+			setNetworkCardBrand(base, e.Collection.BrandColor, e.Collection.LogoIsWordmark)
 		case e.Playlist != nil:
 			pl := e.Playlist
 			id := ids.RatingKeyGUID(pl.Key)

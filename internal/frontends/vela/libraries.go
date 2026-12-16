@@ -1252,7 +1252,9 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 	art := map[frontend.RatingKey][]object{}
 	if len(cols) > 0 && i.host.ImageGrants != nil {
 		kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop}
-		if slices.ContainsFunc(cols, func(c frontend.Collection) bool { return c.Key.IsHomeNetwork() }) {
+		if slices.ContainsFunc(cols, func(c frontend.Collection) bool {
+			return c.Key.IsHomeNetwork() || c.BrandColor != "" || c.LogoIsWordmark
+		}) {
 			kinds = append(kinds, frontend.ImageLogo)
 		}
 		if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
@@ -1342,12 +1344,22 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 		if !col.Key.IsHomeNetwork() {
 			entry["itemCount"] = col.ChildCount
 		}
+		setNetworkCardBrand(entry, col.BrandColor, col.LogoIsWordmark)
 		if col.SortTitle != "" {
 			entry["sortTitle"] = col.SortTitle
 		}
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+func setNetworkCardBrand(card object, color string, wordmark bool) {
+	if color != "" {
+		card["brandColor"] = color
+	}
+	if color != "" || wordmark {
+		card["logoIsWordmark"] = wordmark
+	}
 }
 
 func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, token, facetField string, view frontend.View, items []frontend.FacetCollection) ([]object, error) {
@@ -1385,15 +1397,28 @@ func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, tok
 			"itemCount": fc.ItemCount,
 			"artwork":   images,
 		}
+		if network := fc.NetworkArtwork; network.BrandColor != "" {
+			setNetworkCardBrand(col, network.BrandColor, network.LogoIsWordmark)
+			if network.LogoURL != "" {
+				col["artwork"] = append([]object{{
+					"id":    hash(network.LogoURL),
+					"kind":  frontend.ImageLogo,
+					"tag":   hash(network.LogoURL),
+					"sizes": []object{{"url": network.LogoURL, "width": 0, "height": 0}},
+				}}, images...)
+			}
+		}
 		if fc.CountLowerBound {
 			col["countLowerBound"] = true
 		}
-		entries = append(entries, object{
+		entry := object{
 			"id":           colID,
 			"kind":         "collection",
 			"collection":   col,
 			"receiptToken": "",
-		})
+		}
+		setNetworkCardBrand(entry, fc.NetworkArtwork.BrandColor, fc.NetworkArtwork.LogoIsWordmark)
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }

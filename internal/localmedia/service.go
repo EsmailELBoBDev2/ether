@@ -46,6 +46,8 @@ type Options struct {
 	// OnMembershipChanged fires after local-file catalogue membership or
 	// episode rows commit, so catalog browse/count caches invalidate.
 	OnMembershipChanged func(core.LibraryID)
+	// DataDir is Ether’s private storage, which cannot be exposed as a link folder.
+	DataDir string
 	// LinkPaths supplies the mount permissions for a local root.
 	LinkPaths func(context.Context, string) scan.LinkPaths
 }
@@ -61,6 +63,7 @@ type Service struct {
 	batch                  int
 	expandAllowedLibraries func(ctx context.Context, allowed []core.LibraryID, matchKind string) []core.LibraryID
 	onMembershipChanged    func(core.LibraryID)
+	dataDir                string
 	linkPaths              func(context.Context, string) scan.LinkPaths
 
 	// countMu guards appliedSinceCount, the per-root count of bulk
@@ -109,6 +112,7 @@ func New(db *sql.DB, o Options) (*Service, error) {
 		batch:                  b,
 		expandAllowedLibraries: o.ExpandAllowedLibraries,
 		onMembershipChanged:    o.OnMembershipChanged,
+		dataDir:                o.DataDir,
 		linkPaths:              o.LinkPaths,
 		appliedSinceCount:      map[int64]int64{},
 	}, nil
@@ -226,7 +230,7 @@ func nextSeq(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
 	return next - 1, nil
 }
 
-const rootCols = `r.id, r.library_id, r.path, r.link_mount,
+const rootCols = `r.id, r.library_id, r.path, r.link_mount, r.skipped_link_count, r.skipped_link_target,
 	r.device_id, COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
 	COALESCE(nr.offline_reason, r.offline_reason), COALESCE(nr.dir_times_unreliable, r.dir_times_unreliable),
 	COALESCE(nr.last_scan_started, r.last_scan_started), COALESCE(nr.last_scan_finished, r.last_scan_finished),
@@ -237,7 +241,7 @@ func scanRoot(row interface{ Scan(...any) error }) (Root, error) {
 	var network, online, dirUnrel int
 	var started, finished, created, updated int64
 	var libID int64
-	err := row.Scan(&r.ID, &libID, &r.Path, &r.LinkMount, &r.DeviceID, &network, &online, &r.OfflineReason,
+	err := row.Scan(&r.ID, &libID, &r.Path, &r.LinkMount, &r.SkippedLinks.Count, &r.SkippedLinks.Target, &r.DeviceID, &network, &online, &r.OfflineReason,
 		&dirUnrel, &started, &finished, &r.FileCount, &r.NeedsLookCount, &r.UnreadableCount, &created, &updated, &r.generation)
 	if err != nil {
 		return Root{}, err
@@ -443,7 +447,7 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	defer func() { _ = tx.Rollback() }()
 	var libraryID core.LibraryID
 	err = tx.QueryRowContext(ctx, `UPDATE local_roots
-		SET path=?,
+		SET path=?, skipped_link_count=0, skipped_link_target='',
 			device_id='', file_key_volume=0, dir_times_unreliable=0, scan_interrupted=1,
             online=0, offline_reason='', binding_pending=1, last_scan_finished=0,
             binding_generation=binding_generation+1,
@@ -478,7 +482,13 @@ func (s *Service) SetLinkMount(ctx context.Context, id int64, path string) error
 		if err != nil {
 			return err
 		}
+		if !s.linkMountAllowed(path) {
+			return ErrUnsafeLinkMount
+		}
 	}
+	lock := s.rootLock(id)
+	lock.Lock()
+	defer lock.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

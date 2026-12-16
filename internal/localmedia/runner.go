@@ -685,6 +685,13 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		return out, err
 	}
 
+	// A subtree scan cannot replace the counts for the entire folder.
+	if retryDir == "" {
+		if err := r.svc.saveSkippedLinks(ctx, root, sum); err != nil {
+			return out, err
+		}
+	}
+
 	r.mu.Lock()
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil

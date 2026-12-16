@@ -32,7 +32,8 @@ type Session struct {
 	clientPullEpoch    uint64
 	clientPull         [4]pullSegment // guarded by mu
 	hw                 *hardwareState
-	countedAsTranscode bool // registration snapshot, guarded by Manager.mu
+	hardwareSession    string // shared with speculative children of this playback
+	countedAsTranscode bool   // registration snapshot, guarded by Manager.mu
 	replayKey          [32]byte
 	replayProbe        replayOpeningProbe
 	replaySegments     [][]byte
@@ -186,7 +187,6 @@ type sessionInput struct {
 	gpuFailover          hardwareFailover
 	managedContinuation  bool
 	continuation         *hardwareReservation
-	hardwareSession      string // shared with speculative children of this playback
 	capacityDecisions    map[int]core.Decision
 	toneMapRunHeight     int
 	sourceLimitKbps      int // capped encode on the existing input after a source downshift

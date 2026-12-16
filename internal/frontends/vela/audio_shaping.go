@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -36,9 +35,9 @@ func (a audioShapingOverride) valid() bool {
 	return a.DialogueBoost == nil || a.DialogueBoost.valid()
 }
 
-func (a audioShapingOverride) processing(c audioShapingCapabilities) core.AudioProcessing {
+func (a audioShapingOverride) processing(c audioShapingCapabilities) frontend.AudioProcessing {
 	disabled := false
-	p := core.AudioProcessing{NightMode: a.NightMode, Loudness: a.Loudness}
+	p := frontend.AudioProcessing{NightMode: a.NightMode, Loudness: a.Loudness}
 	if a.DialogueBoost != nil {
 		// Ether has one server-side dialogue boost setting.
 		enabled := *a.DialogueBoost != dialogueOff
@@ -65,7 +64,7 @@ type audioShapingDefaults struct {
 func (i *instance) audioDefaults(ctx context.Context, v *frontend.Viewer) audioShapingDefaults {
 	defaults := audioShapingDefaults{DialogueBoost: dialogueOff}
 	if i.host.TrackPreferences != nil {
-		rules, err := i.host.TrackPreferences.GetRules(core.WithCatalogViewer(ctx, v), v.ID)
+		rules, err := i.host.TrackPreferences.GetRules(frontend.WithCatalogViewer(ctx, v), v.ID)
 		if err == nil {
 			defaults.NightMode = rules.NightMode
 			defaults.Loudness = rules.Loudness
@@ -77,7 +76,7 @@ func (i *instance) audioDefaults(ctx context.Context, v *frontend.Viewer) audioS
 	return defaults
 }
 
-func observedAudioShaping(raw json.RawMessage) (*core.AudioShapingState, bool) {
+func observedAudioShaping(raw json.RawMessage) (*frontend.AudioShapingState, bool) {
 	if len(raw) == 0 {
 		return nil, true
 	}
@@ -89,5 +88,5 @@ func observedAudioShaping(raw json.RawMessage) (*core.AudioShapingState, bool) {
 		!report.DialogueBoost.valid() || report.Loudness == nil || (report.AppliedBy != "client" && report.AppliedBy != "server") {
 		return nil, false
 	}
-	return &core.AudioShapingState{NightMode: *report.NightMode, DialogueBoost: string(*report.DialogueBoost), Loudness: *report.Loudness, AppliedBy: report.AppliedBy}, true
+	return &frontend.AudioShapingState{NightMode: *report.NightMode, DialogueBoost: string(*report.DialogueBoost), Loudness: *report.Loudness, AppliedBy: report.AppliedBy}, true
 }

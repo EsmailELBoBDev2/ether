@@ -1261,12 +1261,19 @@ func scoreGuideCandidate(prof eventMatchProfile, cand GuideCandidate) (float64, 
 		case core.LiveEventStatePost, core.LiveEventStateCanceled, core.LiveEventStatePostponed:
 			return 0, 0, false
 		}
+		if hasMatchupSeparator(cand.ChannelName, normalizeTokensRaw(cand.ChannelName)) ||
+			hasMatchupSeparator(cand.TvgName, normalizeTokensRaw(cand.TvgName)) {
+			return 0, 0, false
+		}
 		if linearExact {
 			return 0.60, watchTierBroadcaster, true
 		}
 		return 0.52, watchTierBroadcaster, true
 	}
 
+	if programmeNamesDifferentMatchup(prof, cand) {
+		return 0, 0, false
+	}
 	if conf, ok := scoreGuideProgramme(prof, cand); ok {
 		return conf, watchTierGuide, true
 	}
@@ -1278,6 +1285,25 @@ func scoreGuideCandidate(prof eventMatchProfile, cand GuideCandidate) (float64, 
 		return conf, watchTierEventChan, true
 	}
 	return 0, 0, false
+}
+
+// A channel label or network cannot override an explicit matchup in the guide.
+func programmeNamesDifferentMatchup(prof eventMatchProfile, cand GuideCandidate) bool {
+	if len(prof.competitors) != 2 || prof.hasCardTitle {
+		return false
+	}
+	for _, name := range []string{cand.Title, cand.EpisodeTitle} {
+		if !hasMatchupSeparator(name, normalizeTokensRaw(name)) {
+			continue
+		}
+		tokens := normalizeTokens(name)
+		a, _ := phraseMatched(tokens, prof.competitors[0].phrases)
+		b, _ := phraseMatched(tokens, prof.competitors[1].phrases)
+		if !a || !b {
+			return true
+		}
+	}
+	return false
 }
 
 func scoreGuideProgramme(prof eventMatchProfile, cand GuideCandidate) (float64, bool) {
@@ -1652,6 +1678,15 @@ func matchEventToCandidatesAt(ev core.LiveEvent, candidates []GuideCandidate, no
 	// Deduplicate by channelId, retaining the highest-ranked match per channel
 	// (preferring healthy over unhealthy if both appear for the same channel).
 	bestByChannel := make(map[string]scoredWatchTarget)
+	blockedLiveChannels := make(map[string]bool)
+	if eventLive {
+		for _, cand := range candidates {
+			if !cand.ChannelOnly && !cand.Start.IsZero() && !cand.Start.After(now) && cand.End.After(now) &&
+				programmeNamesDifferentMatchup(prof, cand) {
+				blockedLiveChannels[cand.ChannelID] = true
+			}
+		}
+	}
 	for _, cand := range candidates {
 		conf, tier, ok := scoreGuideCandidate(prof, cand)
 		if !ok {
@@ -1686,6 +1721,11 @@ func matchEventToCandidatesAt(ev core.LiveEvent, candidates []GuideCandidate, no
 			if catchUp || !cand.Start.After(now) && cand.End.After(now) {
 				st.target.Programme = &core.LiveEventWatchProgramme{ID: cand.ProgrammeID, Start: cand.Start.UTC(), End: cand.End.UTC(), CatchUp: catchUp, StartOver: startOver, ArchiveDays: cand.ArchiveDays}
 			}
+		}
+		outsideLiveSlot := eventLive && !cand.ChannelOnly && !cand.Start.IsZero() && !cand.End.IsZero() &&
+			(cand.Start.After(now) || !cand.End.After(now))
+		if (outsideLiveSlot || blockedLiveChannels[cand.ChannelID]) && (st.target.Programme == nil || !st.target.Programme.CatchUp) {
+			continue
 		}
 		if cand.Unhealthy && (st.target.Programme == nil || !st.target.Programme.CatchUp) {
 			st.target.Available = boolPtr(false)

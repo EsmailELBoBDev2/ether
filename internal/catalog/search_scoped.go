@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,6 +17,21 @@ func searchLibraryScope(ctx context.Context) (core.Filter, bool) {
 		f, ok = core.LibraryVisibilityScope(ctx)
 	}
 	return f, ok
+}
+
+// BrowseLibrarySearch keeps browse sorting, filters and totals for the
+// console's in-library title search, including a submitted title and year.
+func (c *Catalog) BrowseLibrarySearch(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+	page, err := c.Browse(ctx, q)
+	if err != nil || page.Total != 0 || len(page.Items) != 0 {
+		return page, err
+	}
+	title, year := searchTitleYear(strings.TrimSpace(q.Filter.Query))
+	if year == 0 || (len(q.Filter.Years) != 0 && !slices.Contains(q.Filter.Years, year)) {
+		return page, nil
+	}
+	q.Filter.Query, q.Filter.Years = title, []int{year}
+	return c.Browse(ctx, q)
 }
 
 // Children inherit library membership from their show. Owned libraries
@@ -68,6 +84,17 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 		}
 	}
 	matches, args := c.scopedSearchTitleMatches(kind, query)
+	yearlessTitle, titleYear := searchTitleYear(query)
+	if titleYear != 0 {
+		// Keep literal numeric titles as well as matches for "Title (year)".
+		yearless, yearlessArgs := c.scopedSearchTitleMatches(kind, yearlessTitle)
+		matches += " UNION SELECT y.key FROM (" + yearless + ") y WHERE EXISTS (SELECT 1 FROM catalog_titles yr WHERE yr.key=y.key AND yr.year=? LIMIT 1 OFFSET 0)"
+		args = append(args, yearlessArgs...)
+		args = append(args, titleYear)
+		if year == 0 {
+			year = titleYear
+		}
+	}
 	if len(supplemental) > 0 {
 		keyMatch, keyArgs := c.keyMembership("key", false, supplemental)
 		matches += " UNION SELECT key FROM catalog_titles WHERE " + keyMatch
@@ -84,8 +111,9 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 	original := "lower(" + alias + ".original_title)"
 	q := "WITH matches(key) AS (" + matches + ") SELECT " + alias + ".key FROM matches m CROSS JOIN " + titleTable +
 		" WHERE " + alias + ".type=? AND " + alias + ".adult=0 AND " + searchWithoutAlias(alias+".key") + join + " AND " + where +
-		" ORDER BY CASE WHEN ?>0 AND " + alias + ".year=? THEN 0 ELSE 1 END," +
-		` CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0
+		` ORDER BY CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0 ELSE 1 END,
+		 CASE WHEN ?>0 AND ` + alias + `.year=? THEN 0 ELSE 1 END,
+		 CASE
 		 WHEN (` + title + ` LIKE ? ESCAPE '\' OR ` + original + ` LIKE ? ESCAPE '\') THEN 1 ELSE 2 END, ` +
 		alias + ".popularity DESC," + alias + ".key LIMIT ?"
 	args = append(args, string(kind))
@@ -93,7 +121,7 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 	args = append(args, gateArgs...)
 	needle := strings.ToLower(query)
 	prefix := escapeLike(needle) + "%"
-	args = append(args, year, year, needle, needle, prefix, prefix, limit)
+	args = append(args, needle, needle, year, year, prefix, prefix, limit)
 	rows, err := c.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -116,9 +144,10 @@ func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (s
 	d := store.DialectOf(c.db)
 	if d == store.SQLite && sqliteTrigramMatch(query) {
 		like := "%" + query + "%"
-		return `SELECT rowid FROM catalog_titles_fts WHERE title LIKE ?
+		return `SELECT rowid AS key FROM catalog_titles_fts WHERE title LIKE ?
 			UNION SELECT rowid FROM catalog_titles_fts WHERE original_title LIKE ?
-			UNION SELECT a.key FROM catalog_alt_titles a WHERE a.rowid IN (SELECT rowid FROM catalog_alt_titles_fts WHERE title LIKE ?)`, []any{like, like, like}
+			UNION SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
+				WHERE f.title LIKE ? AND a.rowid=f.rowid`, []any{like, like, like}
 	}
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	if d == store.Postgres && (folded && postgresTitleHasTrigrams(query, true) || hasSearchTrigram(query)) {

@@ -568,11 +568,16 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				return nil, err
 			}
 			var hits []core.Title
-			if child {
+			if child && !deferEpisodes {
 				hits, err = c.searchCandidates(ctx, keys, skipRelease, cand != nil)
 			} else {
 				hits, err = c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
-				if err == nil {
+				if err == nil && child {
+					err = c.hydrateRows(ctx, hits, factSet(windowFacts)|factEpisodeAirLoaded, false)
+					if err == nil {
+						err = c.hydrateShowPolicy(ctx, hits)
+					}
+				} else if err == nil {
 					err = c.hydrateFacts(ctx, hits, windowFacts)
 				}
 			}
@@ -587,11 +592,39 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			for _, hit := range hits {
 				if seen[hit.Key] {
 					localKeys[hit.Key] = true
-					if !child {
+					if !child || deferEpisodes {
 						partial[hit.Key] = true
 					}
 				}
 			}
+		}
+		if year == 0 && (wantSeason || wantEpisode) && !slices.ContainsFunc(out, func(t core.Title) bool {
+			return matchName(t) != UnmatchedTitleName
+		}) {
+			fuzzyCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+			for _, anchor := range childSearchAnchors(sq.words) {
+				for _, kind := range []core.MediaType{core.TypeSeason, core.TypeEpisode} {
+					if (kind == core.TypeSeason && !wantSeason) || (kind == core.TypeEpisode && !wantEpisode) {
+						continue
+					}
+					keys, err := c.scopedSearchTitleKeys(fuzzyCtx, searchScope, kind, anchor, 0, 32, skipRelease, nil)
+					if err != nil {
+						break
+					}
+					hits, err := c.searchCandidates(fuzzyCtx, keys, skipRelease, cand != nil)
+					if err != nil {
+						break
+					}
+					hits = slices.DeleteFunc(hits, func(t core.Title) bool { return matchName(t) == UnmatchedTitleName })
+					add(hits)
+					for _, hit := range hits {
+						if seen[hit.Key] {
+							localKeys[hit.Key] = true
+						}
+					}
+				}
+			}
+			cancel()
 		}
 		hydrateLocalLate = true
 	}

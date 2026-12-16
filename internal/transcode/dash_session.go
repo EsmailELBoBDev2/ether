@@ -166,7 +166,7 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 			}
 			if complete || timedOut || (idle && s.info.Duration > 0) {
 				body = s.renderMPDLocked()
-				if complete && s.info.Duration > 0 && len(s.rungs) <= 1 {
+				if complete && s.info.Duration > 0 && (!s.velaRungSwitch || len(s.rungs) <= 1) {
 					s.dash.mpd = body
 				}
 			}
@@ -233,8 +233,10 @@ func (s *Session) commonDoneLocked() int {
 
 // renderMPDLocked renders the MPD with the best codecs known.
 func (s *Session) renderMPDLocked() []byte {
-	eligible := make(map[string]bool)
-	if len(s.rungs) > 1 && !s.liveInput {
+	filter := s.velaRungSwitch && len(s.rungs) > 1 && !s.liveInput
+	var eligible map[string]bool
+	if filter {
+		eligible = make(map[string]bool)
 		rungs := s.rungsLocked()
 		candidates := rungs[:0]
 		for track, r := range rungs {
@@ -248,7 +250,7 @@ func (s *Session) renderMPDLocked() []byte {
 	}
 	reps := make([]dashRep, 0, len(s.dash.reps))
 	for i, rep := range s.dash.reps {
-		if rep.Kind == "video" && len(s.rungs) > 1 && !s.liveInput {
+		if filter && rep.Kind == "video" {
 			track := rungForDashTrack(rep.ID)
 			if track < 0 || track >= len(s.rungs) || !eligible[s.rungs[track].id] {
 				continue

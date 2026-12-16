@@ -102,6 +102,19 @@ func (m *Manager) hardwareAvailable(c Command) bool {
 	return true
 }
 
+func supportsVelaFloorRate(spec runSpec, encoder string) bool {
+	switch spec.Accel.Name {
+	case AccelQSV:
+		return qsvMode(spec, encoder) == qsvVBR
+	case AccelVAAPI:
+		if encoder == "hevc_vaapi" && planPicture(spec, spec.Info.Video(), "hevc").tenBit {
+			encoder = vaapiMain10
+		}
+		return spec.Accel.VAAPIBitrateRC[encoder] != "CQP"
+	}
+	return true
+}
+
 func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec) {
 	return m.pickRunHardware(root, original, failed, session, prepare, nil, nil)
 }
@@ -146,6 +159,12 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			continue
 		}
 		encoder, _ := spec.videoEncoder()
+		if spec.VelaFloor && !m.opts.hardwareOnly && !spec.startupAVCHybrid() && !supportsVelaFloorRate(spec, encoder) {
+			// A quality-only mode ignores the floor's VBV. Prefer another
+			// accelerator or bounded software encoding when allowed.
+			skip(st, "no capped bitrate mode for the low rendition")
+			continue
+		}
 		load := spec.hardwareLoad()
 		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load, hardwareReservation: spec.hardwareReservation}
 		// Check encode capacity before queuing source-specific decode probes.

@@ -27,12 +27,25 @@ func (s *Session) boundHLSRateLocked(track int, rp *runPlan) {
 		peak = max(peak, hlsMuxKbps(minimumPayload))
 	}
 	rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, peak, window)
-	if s.velaRungSwitch && velaFloorDecision(s.info, rp.decision) && rp.rate.TargetKbps > 0 {
-		// A large reservoir can spend most of a segment above the floor
-		// target. Limit the burst without reducing the nominal video rate.
-		rp.rate.BufsizeKbps = min(rp.rate.BufsizeKbps, max(1, rp.rate.TargetKbps*2/5))
-		rp.rate.Quality = false
+	if s.velaRungSwitch && velaFloorDecision(s.info, rp.decision) {
+		rp.rate = velaFloorRate(s.info, rp.decision, rp.rate)
 	}
+}
+
+func velaFloorRate(info core.MediaInfo, d core.Decision, rate rateControl) rateControl {
+	if rate.TargetKbps <= 0 {
+		return rate
+	}
+	fps := hlsRateFrameRate(info)
+	if d.H264FrameRate > 0 {
+		fps = d.H264FrameRate
+	}
+	// Limit the burst without reducing the nominal video rate. Very slow
+	// sources still need room for at least one frame.
+	frame := int(math.Ceil(float64(rate.TargetKbps) / fps))
+	rate.BufsizeKbps = min(rate.BufsizeKbps, max(frame, rate.TargetKbps*2/5))
+	rate.Quality = false
+	return rate
 }
 
 func (s *Session) boundedHLSVideo(d core.Decision) bool {

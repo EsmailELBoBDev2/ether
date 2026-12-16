@@ -577,6 +577,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	request := core.HLSRequest{WaitForEncoder: !req.PrepareOnly && !req.NoEncoderWait, EncoderViewer: viewer.Username, FirstSegmentAt: firstSegmentAt, LazyStart: req.LazyStart, Diagnostics: req.Continuous, Continuous: req.Continuous, RequireIndependentProof: b.policy(s.public.Protocol).DistributedBindings, SessionID: id, ReleaseID: ps.SourceReleaseID(), InputURL: b.deps.Playback.InputURL(s.playID), NoVideoTranscode: !s.live && b.videoOff(s.caps), Info: ps.Info, Decision: dec, StartOffset: startAt, SegmentDuration: req.SegmentDuration, Protocol: proto}
 	request.QualityPinned = s.opts.QualityPinned
+	request.VelaRungSwitch = s.public.Protocol == "vela" && (adaptive || proto == core.ProtocolDASH)
 	// MediaBrowser profiles describe supported formats, but do not declare
 	// that a decoder can reconfigure inside a media playlist.
 	request.StableTSOpening = s.public.Protocol == "jellyfin" || s.public.Protocol == "emby"
@@ -588,7 +589,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if adaptive && ps.Info.Video() != nil {
 		request.AdaptiveHLS = true
-		request.VelaRungSwitch = s.public.Protocol == "vela"
 		request.AdaptiveEncodeTop = !s.live
 		// The upload allocation is an admission-time ceiling. Budget the
 		// peak of the base rather than the source's average bitrate.

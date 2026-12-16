@@ -360,6 +360,10 @@ func (s *Session) rungsLocked() []core.HLSRung {
 			}
 		}
 
+		if s.velaRungSwitch && r.decision.VideoCopy && avg > 0 {
+			avg = min(peak, hlsMuxKbps(float64(avg)))
+		}
+
 		frameRate := fr
 		if s.adaptiveHLS && r.decision.H264FrameRate > 0 {
 			frameRate = r.decision.H264FrameRate
@@ -832,6 +836,14 @@ func (s *Session) hlsPeakWindowLocked() time.Duration {
 func (s *Session) rungPeakKbpsLocked(t int) int {
 	r := s.rungs[t]
 	peak := r.peakKbps
+	if s.velaRungSwitch && s.boundedHLSVideo(r.decision) && velaFloorDecision(s.info, r.decision) {
+		window := s.hlsPeakWindowLocked()
+		rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, window)
+		if rate.TargetKbps > 0 {
+			rate = velaFloorRate(s.info, r.decision, rate)
+			peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
+		}
+	}
 	if !s.isDASH() && t == 0 && s.plan != nil && s.plan.rampSegs > 0 && s.rampTranscodesLocked() {
 		peak = max(peak, encodedHLSPeakKbps(s.info, fastStartDecision(r.decision, s.info, s.adapt), rateControl{}, s.hlsPeakWindowLocked()))
 	}

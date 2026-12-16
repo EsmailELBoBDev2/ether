@@ -470,7 +470,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 	if selected != nil {
 		close(selected)
 	}
-	if !prime || s.velaRungSwitch {
+	if !prime || s.velaRungSwitch && s.adaptiveHLS {
 		return
 	}
 	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
@@ -635,7 +635,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	hw := s.hardware()
 	var rungExit, rungCleanup <-chan struct{}
 	if warm == nil {
-		if s.velaRungSwitch && demand && s.cancelStarting != nil {
+		if s.velaRungSwitch && s.adaptiveHLS && demand && s.cancelStarting != nil {
 			s.cancelStarting()
 		}
 		s.stopHandoffLocked()
@@ -666,7 +666,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			// Adaptive HLS writes each rung into a separate directory.
 			// Wait for the encoder slot to clear, then let its remaining
 			// file cleanup finish in the background.
-			if s.velaRungSwitch && demand && !s.isDASH() && s.reaping == nil &&
+			if s.velaRungSwitch && s.adaptiveHLS && demand && s.reaping == nil &&
 				s.cur != nil && s.cur.proc != nil && !s.cur.finished && s.cur.track != s.wantTrack &&
 				s.cur.spec.Dir != s.runDirLocked() && s.cur.releaseArchiveInput == nil {
 				rungExit = s.cur.proc.Done()
@@ -800,6 +800,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.sourceLimitKbps > 0 && rp.decision.EncodesVideo(s.info) {
 		rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, s.sourceLimitKbps, s.hlsPeakWindowLocked())
 	}
+	plannedRate := rp.rate
 	if warm == nil {
 		s.seekRampSeg = -1
 	}
@@ -1029,11 +1030,15 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	// A capacity step clears the old rate settings. Fit the replacement
 	// encoder to the same advertised peak before constructing its arguments.
-	if spec.Decision.EncodesVideo(s.info) && spec.Decision.MaxHeight != rp.decision.MaxHeight {
+	if s.boundedHLSVideo(spec.Decision) && (spec.Decision.MaxHeight != rp.decision.MaxHeight ||
+		spec.Decision.BitrateKbps != rp.decision.BitrateKbps || spec.Rate != plannedRate) {
 		adjusted := rp
 		adjusted.decision, adjusted.rate = spec.Decision, spec.Rate
 		s.boundHLSRateLocked(s.wantTrack, &adjusted)
 		spec.Rate = adjusted.rate
+		if s.sourceLimitKbps > 0 {
+			spec.Rate = boundedHLSRate(s.info, spec.Decision, spec.Rate, s.sourceLimitKbps, s.hlsPeakWindowLocked())
+		}
 	}
 	var dr *dashRun
 	if s.isDASH() {
@@ -1631,6 +1636,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
 			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "accel", spec.Accel.Name, "encoder", encoder,
 			"softwareDecode", spec.SoftwareDecode || (!r.rtx && !spec.Decision.VideoCopy && !hasHardwareDecode(args)),
+			"target_kbps", spec.Rate.TargetKbps, "maxrate_kbps", spec.Rate.MaxrateKbps, "vbv_kbits", spec.Rate.BufsizeKbps,
 			"prepare_ms", launchStarted.Sub(runRequested).Milliseconds(), "gpu_wait_ms", hardwareWait.Milliseconds(),
 			"launch_ms", (launchTime - hardwareWait).Milliseconds())
 	} else {

@@ -1548,7 +1548,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 				// cuts short through the jump to the normal four-second grid.
 				opening = []time.Duration{time.Second, time.Second, time.Second, time.Second}
 			}
-			if req.VelaRungSwitch && len(rungs) > 1 && segDur > time.Second {
+			if req.AdaptiveHLS && req.VelaRungSwitch && segDur > time.Second &&
+				(len(rungs) > 1 || velaFloorDecision(req.Info, d)) {
 				// Keep the first two steady segments' worth of playback on
 				// short cuts. Every rendition uses the same authored clock.
 				openingEnd := time.Duration(0)
@@ -1941,7 +1942,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		openingNote:             opened,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
-		velaRungSwitch:          req.AdaptiveHLS && req.VelaRungSwitch,
+		velaRungSwitch:          req.VelaRungSwitch && (req.AdaptiveHLS || proto == core.ProtocolDASH),
 		coldSourceOpening:       coldOpening,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,
 		sdrFallback:             req.SDRFallbackRungID,

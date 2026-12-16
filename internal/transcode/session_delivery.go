@@ -117,10 +117,12 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	}
 	if s.adaptiveHLS && r.Method == http.MethodGet {
 		now := s.m.now()
-		if s.adaptiveMediaFetched == nil {
-			s.adaptiveMediaFetched = make(map[int]time.Time)
+		if s.velaRungSwitch {
+			if s.adaptiveMediaFetched == nil {
+				s.adaptiveMediaFetched = make(map[int]time.Time)
+			}
+			s.adaptiveMediaFetched[t] = now
 		}
-		s.adaptiveMediaFetched[t] = now
 		if s.cur != nil && s.cur.track == t {
 			s.adaptiveLastRequest = now
 		}
@@ -431,7 +433,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				writeStartError(errInputExhausted)
 				return
 			}
-			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); !s.velaRungSwitch && left > 0 {
+			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); (!s.velaRungSwitch || !s.adaptiveHLS) && left > 0 {
 				// Another rung's run is inside its dwell: wait it out
 				// instead of restarting the encoder now.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining
@@ -477,7 +479,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 		}
 		waitingRun = 0
-		if s.pendingStart && (!s.adaptiveHLS || s.pendingRunCoversLocked(t, dependency)) {
+		if s.pendingStart && (!s.velaRungSwitch || !s.adaptiveHLS || s.pendingRunCoversLocked(t, dependency)) {
 			waitingRun = s.runSeq
 		}
 		if s.adaptiveHLS {
@@ -739,7 +741,7 @@ func stopTimer(t *time.Timer) {
 // A fetch on the spare adaptive encoder must leave the foreground playhead
 // and its throttle alone. DASH audio still shares its video playhead.
 func (s *Session) tracksPlayheadLocked(track int) bool {
-	if !s.adaptiveHLS || s.isDASH() {
+	if !s.velaRungSwitch || !s.adaptiveHLS {
 		return true
 	}
 	foreground := s.adaptiveForegroundTrackLocked()
@@ -1306,7 +1308,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				s.wantTrack = t
 			}
 			left := time.Duration(0)
-			if !s.velaRungSwitch {
+			if !s.velaRungSwitch || !s.adaptiveHLS {
 				left = s.rungDwellLocked(false, s.lastReq)
 			}
 			if s.isDASH() && selectTrack && !s.videoRequested && s.runSeq <= 1 {
@@ -1355,7 +1357,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			}
 		}
 		waitingRun = 0
-		if s.pendingStart && (!s.adaptiveHLS || s.pendingTrack == t) {
+		if s.pendingStart && (!s.velaRungSwitch || !s.adaptiveHLS || s.pendingTrack == t) {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed

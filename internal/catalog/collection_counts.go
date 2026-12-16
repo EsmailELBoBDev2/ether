@@ -28,11 +28,13 @@ func (c *Catalog) CollectionMemberCounts(ctx context.Context, f core.Filter, ids
 		args = append(args, baseArgs...)
 		args = append(args, collectionCountLimit)
 		requested := strings.Repeat("(CAST(? AS BIGINT)),", len(part))
+		// Keep the SQLite member-first scan with a CROSS JOIN. PostgreSQL
+		// requires its join predicate in WHERE.
 		rows, err := c.db.QueryContext(ctx, `WITH requested(spec_id) AS (VALUES `+strings.TrimSuffix(requested, ",")+`)
 			SELECT r.spec_id, (SELECT COUNT(*) FROM (
 				SELECT cm.key FROM collections_members cm
-				CROSS JOIN catalog_titles t ON t.key=cm.key
-				WHERE cm.spec_id=r.spec_id AND cm.shared=1 AND `+where+`
+				CROSS JOIN catalog_titles t
+				WHERE t.key=cm.key AND cm.spec_id=r.spec_id AND cm.shared=1 AND `+where+`
 				GROUP BY cm.key LIMIT ?
 			) matches) FROM requested r`, args...)
 		if err != nil {

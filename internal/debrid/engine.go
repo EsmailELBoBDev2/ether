@@ -262,7 +262,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 		base := newDebridClient(0)
 		t := base.Transport.(*http.Transport)
 		configureStreamingTransport(t, limit, e.wrapProviderDial)
-		guard := &safefetch.Guard{Dial: t.DialContext}
+		guard := &safefetch.Guard{Dial: t.DialContext, RequireProxyDNSOrigin: true}
 		guarded := guard.Client(base)
 		owned = append(owned, guarded)
 		if opts.WrapMediaTransport != nil {
@@ -2584,6 +2584,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				rctx = withDirect(rctx, payload)
 			} else {
 				rctx = f.e.providerMediaContext(rctx, payload.Provider, payload.URL)
+				rctx = f.e.svc.withProviderLinkDNS(rctx, payload, u)
 				if replayRead {
 					rctx = withReplay(rctx)
 				}

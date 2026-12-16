@@ -304,7 +304,7 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 		return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
 	}
 	routed := p.routes(cap)
-	if cap == CapPlugins && req != nil {
+	if (cap == CapPlugins || cap == CapStremio) && req != nil {
 		source, _ := req.Context().Value(pluginSourceRouteKey{}).(Capability)
 		if p.routes(source) {
 			cap, routed = source, true

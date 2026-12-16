@@ -85,8 +85,13 @@ func (d *directClients) init() {
 			// Xtream VOD shares these guarded stream pools with addon files.
 			tr.Proxy = func(req *http.Request) (*url.URL, error) {
 				cap := egress.CapStremio
-				if p, ok := req.Context().Value(directKey{}).(Payload); ok && p.StreamProvider != "" {
-					cap = egress.CapLiveTV
+				if p, ok := req.Context().Value(directKey{}).(Payload); ok {
+					if p.StreamProvider != "" {
+						cap = egress.CapLiveTV
+					} else if p.IsPluginProvider() {
+						ctx := egress.WithPluginSourceRoute(req.Context(), egress.CapDebrid)
+						req = req.WithContext(ctx)
+					}
 				}
 				return egress.ProxyFunc(cap)(req)
 			}

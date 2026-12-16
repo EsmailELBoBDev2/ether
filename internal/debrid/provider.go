@@ -338,8 +338,9 @@ type Provider interface {
 // ProviderOptions are shared by provider constructors (tests point BaseURL
 // at an httptest server and shorten the polls).
 type ProviderOptions struct {
-	paces      *accountPaces
-	HTTPClient *http.Client
+	paces           *accountPaces
+	customAPIClient bool
+	HTTPClient      *http.Client
 	// MediaHTTPClient overrides the guarded client for provider media reads.
 	MediaHTTPClient *http.Client
 	BaseURL         string
@@ -357,6 +358,7 @@ func newDebridClient(timeout time.Duration) *http.Client {
 }
 
 func (o ProviderOptions) withDefaults(base string) ProviderOptions {
+	o.customAPIClient = o.HTTPClient != nil
 	if o.HTTPClient == nil {
 		o.HTTPClient = newDebridClient(20 * time.Second)
 	}

@@ -68,7 +68,7 @@ func newTorBox(key string, opts ProviderOptions) *torBox {
 	defaultMediaClient := opts.MediaHTTPClient == nil
 	if defaultMediaClient {
 		base := newDebridClient(20 * time.Second)
-		opts.MediaHTTPClient = (&safefetch.Guard{}).Client(base)
+		opts.MediaHTTPClient = (&safefetch.Guard{RequireProxyDNSOrigin: true}).Client(base)
 	}
 	return &torBox{api: opts.paces.forAccount("torbox", key, opts.Now), key: key, opts: opts.withDefaults(torBoxBase), mediaOrigin: opts.BaseURL, defaultMediaClient: defaultMediaClient, known: make(map[string]string)}
 }

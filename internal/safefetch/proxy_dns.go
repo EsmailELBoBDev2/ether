@@ -29,6 +29,29 @@ func hasProxyDNSOrigin(req *http.Request) bool {
 	return ok && origin == urlOrigin(req.URL)
 }
 
+// ValidatePublicURLForProxy applies the same destination check as a guarded
+// client with a source proxy. A subsequent fetch must still use that guard
+// to re-evaluate its live route and each redirect.
+func ValidatePublicURLForProxy(ctx context.Context, rawURL string, cap egress.Capability) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
+		return fmt.Errorf("%w: invalid HTTP destination", ErrBlocked)
+	}
+	proxy, category, err := egress.SelectGuardedProxy(req, egress.ProxyFunc(cap))
+	if category != egress.CapDirect && err != nil {
+		return err
+	}
+	if proxy != nil && category != egress.CapDirect {
+		return validateProxyDestination(req.URL)
+	}
+	return (&Guard{}).validatePublicDestination(ctx, req.URL)
+}
+
+func localProxyName(host string) bool {
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan")
+}
+
 func validateProxyDestination(u *url.URL) error {
 	host := u.Hostname()
 	if ip, err := netip.ParseAddr(strings.TrimSuffix(host, ".")); err == nil {
@@ -40,9 +63,7 @@ func validateProxyDestination(u *url.URL) error {
 	ascii, err := idna.Lookup.ToASCII(host)
 	ascii = strings.TrimSuffix(strings.ToLower(ascii), ".")
 	_, suffix, dotted := strings.Cut(ascii, ".")
-	if err == nil && dotted && suffix != "" && ascii != "localhost" &&
-		!strings.HasSuffix(ascii, ".localhost") && !strings.HasSuffix(ascii, ".local") &&
-		!strings.HasSuffix(ascii, ".lan") {
+	if err == nil && dotted && suffix != "" && !localProxyName(ascii) {
 		// Prevent alternate IP spellings such as abbreviated IPv4.
 		tld := ascii[strings.LastIndexByte(ascii, '.')+1:]
 		if tld != "" && tld[0] >= 'a' && tld[0] <= 'z' {

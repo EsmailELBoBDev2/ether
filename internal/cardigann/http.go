@@ -309,6 +309,41 @@ func (s *httpSession) do(ctx context.Context, req request) (*response, error) {
 	return resp, nil
 }
 
+// Send session cookies only to the site. A rejected search may set
+// anonymous cookies, so never let its response rewrite the shared jar.
+func (s *httpSession) readSession(req *http.Request, row sessionRow) *http.Client {
+	client := *s.client
+	client.Jar = nil
+	live := s.jar.Cookies(req.URL)
+	if len(row.Cookies) == 0 {
+		for _, c := range live {
+			req.AddCookie(c)
+		}
+		return &client
+	}
+	// A challenge retry uses the fresh clearance and browser identity.
+	renewed := false
+	for _, c := range live {
+		if clearanceCookie(c.Name) {
+			req.AddCookie(c)
+			renewed = true
+		}
+	}
+	for _, c := range row.Cookies {
+		if c.Name != "" && !(clearanceCookie(c.Name) && hasCookie(live, c.Name)) {
+			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
+	}
+	if !renewed && row.UserAgent != "" && req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", row.UserAgent)
+	}
+	return &client
+}
+
+func hasCookie(cookies []*http.Cookie, name string) bool {
+	return slices.ContainsFunc(cookies, func(c *http.Cookie) bool { return c.Name == name })
+}
+
 func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, error) {
 	method := strings.ToUpper(req.method)
 	if method == "" {
@@ -377,6 +412,9 @@ func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, er
 			for _, v := range vs {
 				hreq.Header.Add(k, v)
 			}
+		}
+		if row, ok := ctx.Value(keepSessionKey{}).(sessionRow); ok && !anonymous {
+			client = s.readSession(hreq, row)
 		}
 		if hreq.Header.Get("User-Agent") == "" {
 			hreq.Header.Set("User-Agent", s.userAgent())

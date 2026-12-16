@@ -454,7 +454,7 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 					if out.Err == nil {
 						out.Err = result.Err
 					}
-					stop = stop || stopsAttempts(result.Err)
+					stop = stop || stopsAttempts(result.Err) || core.KeepWork(ctx) && errors.Is(result.Err, ErrLogin)
 					r.log.Debug("cardigann search attempt failed", "indexer", r.id, "mode", batch[i].mode, "err", result.Err)
 				}
 				for _, rel := range result.Releases {
@@ -493,9 +493,8 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		}
 		run(fallbacks, width, 1)
 	}
-	// A rejected sign-in excludes this site for the current Keep pass.
-	// The shared login path owns the failure and its retry deadline.
-	if core.KeepWork(ctx) && ctx.Err() == nil && r.loginRefused(out.Err) {
+	// Missing or rejected sessions exclude the site for this pass.
+	if core.KeepWork(ctx) && ctx.Err() == nil && errors.Is(out.Err, ErrLogin) {
 		return nil, nil
 	}
 	out.Releases = stampMissing(out.Releases)
@@ -520,7 +519,11 @@ func (r *Runner) Recent(ctx context.Context, movieCats, tvCats []int, reserve Re
 		tvCats = []int{5000}
 	}
 	wanted := append(append([]int{}, movieCats...), tvCats...)
-	return r.search(ctx, query{mode: "search", wanted: wanted}, reserve).Finish(ctx)
+	out := r.search(ctx, query{mode: "search", wanted: wanted}, reserve)
+	if core.KeepWork(ctx) && ctx.Err() == nil && errors.Is(out.Err, ErrLogin) {
+		return nil, nil
+	}
+	return out.Finish(ctx)
 }
 
 // found is one parsed row before conversion.
@@ -547,7 +550,8 @@ func (r *Runner) search(ctx context.Context, q query, reserve Reserver) newznab.
 			return newznab.AttemptResult{}
 		}
 	}
-	if err := r.ensureLogin(ctx); err != nil {
+	ctx, err := r.searchSession(ctx)
+	if err != nil {
 		return newznab.AttemptResult{Err: err}
 	}
 	v, err := r.searchVars(q, cats)
@@ -573,7 +577,7 @@ func (r *Runner) search(ctx context.Context, q query, reserve Reserver) newznab.
 				newznab.NoteBackendRateLimit(ctx, rateLimit)
 				break
 			}
-			if stopsAttempts(err) {
+			if stopsAttempts(err) || core.KeepWork(ctx) && errors.Is(err, ErrLogin) {
 				break
 			}
 		}
@@ -708,14 +712,10 @@ func (r *Runner) searchPath(ctx context.Context, p SearchPath, v vars, reserve R
 			if err := r.reauth(ctx, version); err != nil {
 				return nil, err
 			}
-			_, version = r.session()
 			if resp, err = r.http.do(ctx, req); err != nil {
 				return nil, err
 			}
 			if needed, hard := r.loginNeeded(resp, p.Response.Type); needed && hard {
-				if core.KeepWork(ctx) {
-					r.invalidateSession(version)
-				}
 				return nil, fmt.Errorf("%s: %w: the site did not accept the session after signing in", r.def.Name, ErrLogin)
 			}
 		}

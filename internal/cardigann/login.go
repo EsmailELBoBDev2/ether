@@ -56,10 +56,32 @@ func (r *Runner) setLoggedIn(ok bool) {
 func (r *Runner) loadSession(ctx context.Context) (sessionRow, bool, error) {
 	row, ok, err := r.sessions.load(ctx, r.id, siteOrigin(r.site))
 	if errors.Is(err, errSessionUnreadable) {
-		r.log.Warn("cardigann: stored session unusable; logging in again", "indexer", r.id, "err", err)
+		r.log.Warn("cardigann: stored session unusable", "indexer", r.id, "err", err)
 		return sessionRow{}, false, nil
 	}
 	return row, ok, err
+}
+
+type keepSessionKey struct{}
+
+// A search can use an existing session without adopting it on behalf of
+// Play. Only Play validates, replaces and persists the shared session.
+func (r *Runner) searchSession(ctx context.Context) (context.Context, error) {
+	if r.def.Login == nil || !core.KeepWork(ctx) {
+		return ctx, r.ensureLogin(ctx)
+	}
+	var row sessionRow
+	if logged, _ := r.session(); !logged {
+		saved, ok, err := r.loadSession(ctx)
+		if err != nil {
+			return ctx, err
+		}
+		if !ok || len(saved.Cookies) == 0 {
+			return ctx, ErrLogin
+		}
+		row = saved
+	}
+	return context.WithValue(ctx, keepSessionKey{}, row), nil
 }
 
 // ensureLogin makes sure the jar holds a working session. The database
@@ -72,6 +94,9 @@ func (r *Runner) ensureLogin(ctx context.Context) error {
 	loggedIn, version := r.session()
 	if loggedIn {
 		return nil
+	}
+	if core.KeepWork(ctx) {
+		return ErrLogin
 	}
 	row, ok, err := r.loadSession(ctx)
 	if err != nil {
@@ -95,28 +120,10 @@ func (r *Runner) ensureLogin(ctx context.Context) error {
 // in again.
 func (r *Runner) reauth(ctx context.Context, stale int64) error {
 	if core.KeepWork(ctx) {
-		r.invalidateSession(stale)
-	} else {
-		r.setLoggedIn(false)
+		return ErrLogin
 	}
+	r.setLoggedIn(false)
 	return r.login(ctx, stale, false)
-}
-
-func (r *Runner) invalidateSession(stale int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.version == stale {
-		r.loggedIn = false
-	}
-}
-
-func (r *Runner) loginRefused(err error) bool {
-	if err == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return errors.Is(err, ErrLogin) || errors.Is(err, r.loginFailed)
 }
 
 // login performs a single-flight login. Inside the lock the stored row is
@@ -124,6 +131,9 @@ func (r *Runner) loginRefused(err error) bool {
 // in, and that session is used instead (unless force is set, as for an
 // owner's explicit test).
 func (r *Runner) login(ctx context.Context, stale int64, force bool) error {
+	if core.KeepWork(ctx) {
+		return ErrLogin
+	}
 	unlock, err := r.lock(ctx, r.lockKey())
 	if err != nil {
 		return err

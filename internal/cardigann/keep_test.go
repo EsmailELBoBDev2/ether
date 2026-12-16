@@ -16,68 +16,100 @@ import (
 )
 
 func TestKeepSharesLogin(t *testing.T) {
-	for _, mode := range []string{"cold", "expired", "stored", "Keep fails", "Play fails"} {
+	for _, mode := range []string{"cold", "stored", "expired", "live", "401", "login page", "Play fails", "yield"} {
 		t.Run(mode, func(t *testing.T) {
 			site := newPrivateSite(t)
-			var attempts atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/takelogin.php" {
-					attempts.Add(1)
-				}
-				site.serve(w, r)
-			}))
-			defer srv.Close()
+			var attempts, keepLogins atomic.Int32
 			now := testNow
 			sessions := &sessionStore{now: func() time.Time { return now }}
 			fresh := func() *Runner {
-				r := testRunner(t, loadDef(t, "private.yml"), srv.URL, runnerSetup{settings: aliceSettings, sessions: sessions})
+				r := testRunner(t, loadDef(t, "private.yml"), site.srv.URL, runnerSetup{settings: aliceSettings, sessions: sessions})
 				r.now = func() time.Time { return now }
+				base := r.http.client.Transport
+				if base == nil {
+					base = http.DefaultTransport
+				}
+				r.http.client.Transport = keepTransport(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/takelogin.php" {
+						attempts.Add(1)
+					}
+					if core.KeepWork(req.Context()) && (req.URL.Path == "/login.php" || req.URL.Path == "/takelogin.php") {
+						keepLogins.Add(1)
+					}
+					if req.URL.Path == "/torrents.php" && (mode == "401" || mode == "login page") && core.KeepWork(req.Context()) {
+						w := httptest.NewRecorder()
+						w.Header().Set("Set-Cookie", "session=anonymous; Path=/")
+						if mode == "401" {
+							w.WriteHeader(http.StatusUnauthorized)
+						} else {
+							w.WriteString(`<form id="loginform"></form>`)
+						}
+						resp := w.Result()
+						resp.Request = req
+						return resp, nil
+					}
+					return base.RoundTrip(req)
+				})
 				return r
 			}
+			defer func() {
+				if keepLogins.Load() != 0 {
+					t.Errorf("Keep attempted sign-in %d times", keepLogins.Load())
+				}
+			}()
 			r := fresh()
 			keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
 			search := func(ctx context.Context, fail bool) {
 				t.Helper()
-				ctx, coverage := core.WithSearchCoverage(ctx)
+				ctx, cov := core.WithSearchCoverage(ctx)
 				rows, err := r.Search(ctx, core.SearchRequest{Type: core.TypeMovie, Title: "Private Film", Year: 2020}, nil, nil, nil)
 				if fail {
-					if len(rows) != 0 || core.KeepWork(ctx) && (err != nil || coverage.Incomplete()) || !core.KeepWork(ctx) && !errors.Is(err, ErrLogin) {
-						t.Fatalf("failure: rows=%d err=%v gap=%t", len(rows), err, coverage.Incomplete())
+					if len(rows) != 0 || core.KeepWork(ctx) && (err != nil || cov.Incomplete()) || !core.KeepWork(ctx) && !errors.Is(err, ErrLogin) {
+						t.Errorf("refusal: rows=%d err=%v gap=%t", len(rows), err, cov.Incomplete())
 					}
-				} else if err != nil || coverage.Incomplete() || len(rows) != 1 || rows[0].Name != "Private.Film.2020.1080p" {
-					t.Fatalf("search: rows=%d err=%v gap=%t", len(rows), err, coverage.Incomplete())
+				} else if err != nil || cov.Incomplete() || len(rows) != 1 || rows[0].Name != "Private.Film.2020.1080p" {
+					t.Errorf("search: rows=%d err=%v gap=%t", len(rows), err, cov.Incomplete())
 				}
 			}
+			want := 1
 			switch mode {
-			case "stored":
+			case "stored", "expired":
 				search(play, false)
 				r = fresh()
-			case "expired":
-				r.setLoggedIn(true)
-			case "Keep fails", "Play fails":
+				if mode == "expired" {
+					site.expire()
+					want++
+				}
+			case "live", "401", "login page":
+				search(play, false)
+			case "Play fails":
 				r.settings = map[string]string{"username": "alice", "password": "wrong"}
-				first := keep
-				if mode == "Play fails" {
-					first = play
-				}
-				search(first, true)
-				if r.loginFailedAt.IsZero() || attempts.Load() != 1 {
-					t.Fatal("missing cooldown")
-				}
+				search(play, true)
 				r.settings = aliceSettings
 				now = now.Add(loginFailureCooldown - time.Second)
 				search(keep, true)
 				search(play, true)
 				if attempts.Load() != 1 {
-					t.Fatal("retried before Play cooldown expired")
+					t.Fatal("retried during cooldown")
 				}
 				now = now.Add(time.Second)
+			case "yield":
+				r.http.playing++
 			}
-			search(keep, false)
+			logged, version := r.session()
+			failed := r.loginFailedAt
+			for range 2 {
+				search(keep, mode != "stored" && mode != "live")
+			}
+			if l, v := r.session(); l != logged || v != version || failed != r.loginFailedAt {
+				t.Error("Keep changed Play login state")
+			}
+			if mode == "yield" {
+				r.http.playing--
+			}
 			search(play, false)
-			search(keep, false)
-			if site.loginCount() != 1 {
-				t.Fatalf("logins=%d", site.loginCount())
+			if site.loginCount() != want {
+				t.Errorf("logins=%d want %d", site.loginCount(), want)
 			}
 		})
 	}

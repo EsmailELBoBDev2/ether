@@ -185,6 +185,10 @@ func (s runSpec) usesHardwarePipeline() bool {
 	return s.usesHW() || s.startupAVCHybrid()
 }
 
+func (s runSpec) requiresHLSPeak() bool {
+	return s.AdaptiveHLS
+}
+
 func (s runSpec) videoEncoder() (string, bool) {
 	codec := s.Decision.VideoCodec
 	if s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.Accel.Name != AccelNVENC &&
@@ -196,6 +200,24 @@ func (s runSpec) videoEncoder() (string, bool) {
 	if s.Accel.Name == AccelVAAPI && codec == "hevc" && vaapiMain10RC(s.Accel, s.Rate.Quality) == "" {
 		if v := s.Info.Video(); v != nil && planPicture(s, v, codec).tenBit {
 			return videoEncoder(codec, core.HWAccel{}, s.Features)
+		}
+	}
+	if s.requiresHLSPeak() {
+		switch s.Accel.Name {
+		case AccelVAAPI:
+			enc := codec + "_vaapi"
+			tenBit := false
+			if v := s.Info.Video(); codec == "hevc" && v != nil {
+				tenBit = planPicture(s, v, codec).tenBit
+			}
+			if mode := vaapiRateMode(s, enc, tenBit); mode == "CQP" || s.AdaptiveHLS && mode == "QVBR" {
+				return videoEncoder(codec, core.HWAccel{}, s.Features)
+			}
+		case AccelQSV:
+			// A device with only ICQ/LA-ICQ cannot enforce a VBV peak.
+			if modes := s.Accel.QSVBitrateModes[codec+"_qsv"]; len(modes) > 0 && !contains(modes, qsvVBR) {
+				return videoEncoder(codec, core.HWAccel{}, s.Features)
+			}
 		}
 	}
 	if s.Accel.Name == AccelAMF && codec == "hevc" && !s.Accel.AMFMain10 {
@@ -2175,6 +2197,16 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			bufferKbits = min(bufferKbits, maxBuffer)
 		}
 	}
+	if codec == "hevc" && s.AdaptiveHEVCLevel > 0 {
+		for _, level := range adaptiveHEVCLevels {
+			if level.id == s.AdaptiveHEVCLevel {
+				videoKbps = min(videoKbps, level.kbps)
+				peakKbps = min(peakKbps, level.kbps)
+				bufferKbits = min(bufferKbits, level.kbps)
+				break
+			}
+		}
+	}
 	b := fmt.Sprintf("%dk", videoKbps)
 	maxr := fmt.Sprintf("%dk", peakKbps)
 	buf := fmt.Sprintf("%dk", bufferKbits)
@@ -2205,7 +2237,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		threads := strconv.Itoa(softwareThreadBudget(pic.w, pic.h, runtime.GOMAXPROCS(0)))
 		e = append(e, "-preset", xPreset)
 		peak := b
-		if s.Rate.Quality || s.VelaFloor {
+		if s.Rate.Quality || s.VelaFloor || s.AdaptiveHLS {
 			peak = maxr
 		}
 		if s.VelaFloor {
@@ -2254,7 +2286,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			params += hdrX265Params(pic.outRange)
 		}
 		peak := b
-		if s.Rate.Quality {
+		if s.Rate.Quality || s.VelaFloor || s.AdaptiveHLS {
 			peak = maxr
 		}
 		e = append(e, "-preset", xPreset)
@@ -2294,7 +2326,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			preset, bframes, _ = nvencFramePlan(s)
 			e = append(e, "-bf", strconv.Itoa(bframes))
 		}
-		if s.Rate.Quality {
+		if s.Rate.Quality && !s.AdaptiveHLS {
 			e = append(e, "-preset", preset, "-rc", "vbr", "-cq", "21", "-maxrate", maxr, "-bufsize", buf, "-forced-idr", "1")
 		} else {
 			e = append(e, "-preset", preset, "-rc", "vbr", "-b:v", b, "-maxrate", maxr, "-bufsize", buf, "-forced-idr", "1")
@@ -2339,19 +2371,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		if peakKbps < videoKbps {
 			videoKbps, b = peakKbps, maxr
 		}
-		rcMode := "VBR"
-		constrainedAVC := enc == "h264_vaapi" && s.Decision.StartupAVC && s.Decision.H264Level > 0
-		if enc == "hevc_vaapi" && pic.tenBit {
-			rcMode = vaapiMain10RC(s.Accel, s.Rate.Quality)
-		} else if s.Rate.Quality && !constrainedAVC {
-			rcMode = "QVBR"
-			if m := s.Accel.VAAPIQualityRC[enc]; m != "" {
-				rcMode = m
-			}
-		} else if m := s.Accel.VAAPIBitrateRC[enc]; m != "" {
-			rcMode = m
-		}
-		switch rcMode {
+		switch vaapiRateMode(s, enc, pic.tenBit) {
 		case "QVBR":
 			// FFmpeg VAAPI QVBR still requires a target bitrate (unlike QSV
 			// quality modes). Without -b:v, encode fails with "Bitrate must

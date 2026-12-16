@@ -20,6 +20,35 @@ import (
 
 const vaapiDeinterlace = "deinterlace_vaapi=rate=frame:mode=default"
 
+func vaapiRateMode(s runSpec, enc string, tenBit bool) string {
+	key := enc
+	if enc == "hevc_vaapi" && tenBit {
+		if !s.AdaptiveHLS {
+			return vaapiMain10RC(s.Accel, s.Rate.Quality)
+		}
+		key = vaapiMain10
+		if s.Accel.VAAPIBitrateRC[key] == "" {
+			return "CQP" // No bitrate-controlled Main10 mode was qualified.
+		}
+	}
+	bitrate := s.Accel.VAAPIBitrateRC[key]
+	if bitrate == "" {
+		bitrate = "VBR"
+	}
+	constrainedAVC := enc == "h264_vaapi" && s.Decision.StartupAVC && s.Decision.H264Level > 0
+	if s.AdaptiveHLS || !s.Rate.Quality || constrainedAVC {
+		return bitrate
+	}
+	quality := s.Accel.VAAPIQualityRC[key]
+	if quality == "" {
+		return "QVBR"
+	}
+	if quality == "CQP" && s.requiresHLSPeak() {
+		return bitrate
+	}
+	return quality
+}
+
 // A driver can accept the VPP call and still leave the fields combed.
 // Admit the filter only when it removes combing from a known interlaced
 // moving picture, allowing idet's initial classification to settle.

@@ -1086,7 +1086,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// A capacity step clears the old rate settings. Fit the replacement
 	// encoder to the same advertised peak before constructing its arguments.
 	if s.boundedHLSVideo(spec.Decision) && (spec.Decision.MaxHeight != rp.decision.MaxHeight ||
-		spec.Decision.BitrateKbps != rp.decision.BitrateKbps || spec.Rate != plannedRate) {
+		spec.Decision.BitrateKbps != rp.decision.BitrateKbps || spec.Rate != plannedRate || s.adaptiveHLS && spec.Rate.MaxrateKbps == 0) {
 		adjusted := rp
 		adjusted.decision, adjusted.rate = spec.Decision, spec.Rate
 		s.boundHLSRateLocked(s.wantTrack, &adjusted)

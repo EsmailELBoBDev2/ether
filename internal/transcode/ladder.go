@@ -510,7 +510,8 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 			// The base anchors the segment clock. An encoded base can be
 			// cheaper than another admitted encode that shares that clock.
 			copyCeiling := base.VideoCopy && r.Bandwidth >= base.Bandwidth
-			duplicate := r.Bandwidth == base.Bandwidth && r.Width == base.Width && r.Height == base.Height
+			duplicate := r.Bandwidth == base.Bandwidth && r.AverageBandwidth == base.AverageBandwidth &&
+				r.Width == base.Width && r.Height == base.Height
 			if copyCeiling || duplicate || r.Codec != base.Codec || r.DynamicRange != base.DynamicRange ||
 				r.FrameRate != base.FrameRate || !adaptiveTracksMatch(s.rungs[t], s.rungs[0]) {
 				continue
@@ -728,30 +729,30 @@ func adaptiveCopyIndex(info core.MediaInfo, base, next, segment time.Duration) b
 	return previous < info.Duration && info.Duration-previous <= 3*segment
 }
 
-// For adaptive HEVC outputs, choose a Main-tier level that fits the coded
-// picture, sample rate and video peak. The encoder applies the same level to
-// its parameter sets. Limits are from ITU-T H.265 Annex A.
+// Main-tier limits from ITU-T H.265 Annex A.
+var adaptiveHEVCLevels = [...]struct {
+	id, picture, kbps int
+	samples           float64
+}{
+	{60, 122880, 1500, 3686400},
+	{63, 245760, 3000, 7372800},
+	{90, 552960, 6000, 16588800},
+	{93, 983040, 10000, 33177600},
+	{120, 2228224, 12000, 66846720},
+	{123, 2228224, 20000, 133693440},
+	{150, 8912896, 25000, 267386880},
+	{153, 8912896, 40000, 534773760},
+	{156, 8912896, 60000, 1069547520},
+	{180, 35651584, 60000, 1069547520},
+	{183, 35651584, 120000, 2139095040},
+	{186, 35651584, 240000, 4278190080},
+}
+
+// Choose a Main-tier level that fits the picture, sample rate and video peak.
 func adaptiveHEVCLevel(r rung, fps float64) int {
-	levels := [...]struct {
-		id, picture, kbps int
-		samples           float64
-	}{
-		{60, 122880, 1500, 3686400},
-		{63, 245760, 3000, 7372800},
-		{90, 552960, 6000, 16588800},
-		{93, 983040, 10000, 33177600},
-		{120, 2228224, 12000, 66846720},
-		{123, 2228224, 20000, 133693440},
-		{150, 8912896, 25000, 267386880},
-		{153, 8912896, 40000, 534773760},
-		{156, 8912896, 60000, 1069547520},
-		{180, 35651584, 60000, 1069547520},
-		{183, 35651584, 120000, 2139095040},
-		{186, 35651584, 240000, 4278190080},
-	}
 	picture := r.width * r.height
 	side := max(r.width, r.height)
-	for _, l := range levels {
+	for _, l := range adaptiveHEVCLevels {
 		if picture <= l.picture && side*side <= 8*l.picture && float64(picture)*fps <= l.samples && r.peakKbps <= l.kbps {
 			return l.id
 		}
@@ -837,10 +838,30 @@ func (s *Session) hlsPeakWindowLocked() time.Duration {
 	return ((target + time.Second - 1) / time.Second * time.Second) / 2
 }
 
+func (s *Session) adaptivePeakBudgetLocked(t int, window time.Duration) int {
+	r := s.rungs[t]
+	peak := encodedHLSPeakKbps(s.info, r.decision, rateControl{}, window)
+	if cap := s.adaptiveMaxKbps; cap > 0 {
+		// Preserve admission and the lowest-rung fallback under a cap.
+		peak = min(peak, max(cap, r.peakKbps))
+	}
+	if base := s.rungs[0]; t > 0 && base.decision.VideoCopy && r.peakKbps < base.peakKbps {
+		peak = min(peak, base.peakKbps-1)
+	}
+	return peak
+}
+
 func (s *Session) rungPeakKbpsLocked(t int) int {
 	r := s.rungs[t]
 	peak := r.peakKbps
-	if s.velaRungSwitch && s.boundedHLSVideo(r.decision) && velaFloorDecision(s.info, r.decision) {
+	if s.adaptiveHLS && s.boundedHLSVideo(r.decision) {
+		window := s.hlsPeakWindowLocked()
+		rate := adaptiveHLSRate(s.info, r.decision, rateControl{}, s.adaptivePeakBudgetLocked(t, window), window)
+		if s.velaRungSwitch && velaFloorDecision(s.info, r.decision) {
+			rate = velaFloorRate(s.info, r.decision, rate)
+		}
+		peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
+	} else if s.velaRungSwitch && s.boundedHLSVideo(r.decision) && velaFloorDecision(s.info, r.decision) {
 		window := s.hlsPeakWindowLocked()
 		rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, window)
 		if rate.TargetKbps > 0 {

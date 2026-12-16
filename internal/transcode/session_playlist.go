@@ -543,6 +543,18 @@ func (s *Session) trackRatePlanLocked(t int, fallback core.Decision, capKbps, bu
 	if !allowVBV || !s.adapt.VBV || plan.decision.VideoCopy || peak <= 0 {
 		return plan
 	}
+	if s.adaptiveHLS {
+		// Keep the goodput limit and allow a configured shorter reservoir.
+		// The adaptive rate planner also reserves audio and mux overhead.
+		plan.rate.Quality = true
+		if gp := s.goodput.Kbps(); gp > 0 {
+			plan.rate.MaxrateKbps = max(gp*9/10, core.MinUploadBudgetKbps)
+		}
+		if s.adapt.VBVBufSeconds == 1 {
+			plan.rate.BufsizeKbps = videoBitrate(s.info, plan.decision)
+		}
+		return plan
+	}
 	if gp := s.goodput.Kbps(); gp > 0 {
 		// Leave a modest delivery margin while allowing the reservoir to
 		// spend bits on complex scenes.

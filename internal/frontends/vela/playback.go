@@ -210,6 +210,9 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(frontend.WithLivePIN(r.Context(), frontend.LivePIN{PIN: b.PIN, Create: b.CreatePIN, Device: requestDevice(r).ID}))
 	}
 	b.ABR = playbackABR(b)
+	if b.ABR != nil {
+		b.Client.Features.AdaptiveHLS = true
+	}
 	i.rememberNegotiatedClient(r, b.Client)
 	if b.Context != nil && b.TitleID != "" {
 		i.recordPlayContext(r, v, *b.Context)
@@ -470,10 +473,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
 		format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}
+	var abrOriginal bool
 	if b.ABR != nil && format == frontend.StreamHLS && plan.Decision.Kind == frontend.DecisionDirectPlay &&
 		plan.OriginalOverClientCap == nil {
 		original := plan.Decision
-		plan.OriginalOverClientCap = &original
+		plan.OriginalOverClientCap, abrOriginal = &original, true
 	}
 	var opening frontend.VelaOpeningVariant
 	var startedDecision frontend.Decision
@@ -611,6 +615,9 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	if b.TitleID != "" && !original {
 		if choice := originalChoicePath(plan, audioOnly, b.Client); choice != nil {
+			if abrOriginal {
+				delete(choice, "exceedsClientCap")
+			}
 			p["paths"] = append(p["paths"].([]object), choice)
 		}
 		if plan.Decision.ClientOpeningCopyKbps > 0 && transport == "hls" {

@@ -7,7 +7,7 @@ import (
 
 func playbackABR(b playbackRequest) *frontend.VelaABRHint {
 	h := b.ABR
-	if h == nil || b.TitleID == "" || b.Queued || !b.Client.Features.AdaptiveHLS || !(b.Client.HLS || b.Client.MSE) ||
+	if h == nil || b.TitleID == "" || b.Queued || !(b.Client.HLS || b.Client.MSE) ||
 		h.NetworkClass != "metered" && h.NetworkClass != "unmetered" ||
 		h.EstimateSource != "history" && h.EstimateSource != "seed" ||
 		h.SustainableBitrateKbps < 0 || h.SustainableBitrateKbps > 10_000_000 ||

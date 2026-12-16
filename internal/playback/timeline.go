@@ -367,12 +367,12 @@ func (m *Manager) NoteVelaOpening(id string, r core.HLSRung, reason string) {
 	if s == nil || !s.timelineEnabled {
 		return
 	}
-	mode := "transcode"
+	kind := "opening_transcode"
 	if r.VideoCopy {
-		mode = "copy"
+		kind = "opening_copy"
 	}
-	detail := fmt.Sprintf("%dp · %.1f Mbps · %s", r.Height, float64(r.Bandwidth)/1_000_000, mode)
-	m.recordTimeline(s, TimelineEvent{Kind: "opening_quality", Level: "info", Message: reason, Detail: detail})
+	detail := fmt.Sprintf("%dp · %.1f Mbps", r.Height, float64(r.Bandwidth)/1_000_000)
+	m.recordTimeline(s, TimelineEvent{Kind: kind, Level: "info", Message: reason, Detail: detail})
 }
 
 func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {

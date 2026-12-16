@@ -1,6 +1,7 @@
 package animemap
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -98,11 +99,20 @@ func TestKeepRetriesSecondaryOnlySnapshot(t *testing.T) {
 				if got := primaryHits.Load() - before; got != wantFetches {
 					t.Fatalf("primary fetches %d, want %d", got, wantFetches)
 				}
-				if wantOK != (ok && err == nil && id == 301 && !cov.MissingEvidence() && s.KeepGeneration() != 0) {
-					t.Fatalf("id %d ok %v err %v gap %v generation %d", id, ok, err, cov.MissingEvidence(), s.KeepGeneration())
+				if wantOK {
+					if !ok || err != nil || id != 301 || cov.MissingEvidence() || s.KeepGeneration() == 0 {
+						t.Fatalf("id %d ok %v err %v gap %v generation %d", id, ok, err, cov.MissingEvidence(), s.KeepGeneration())
+					}
+				} else if ok || !errors.Is(err, ErrUnavailable) || !cov.MissingEvidence() || s.KeepGeneration() != 0 {
+					t.Fatalf("want unavailable with a gap: ok %v err %v gap %v generation %d", ok, err, cov.MissingEvidence(), s.KeepGeneration())
 				}
 			}
 			keep(1, false) // refresh at once; the primary feed is still unusable
+			// The secondary-only snapshot is what the service holds, restored
+			// from disk in the restored case, not an empty cold service.
+			if idx := s.idx.Load(); idx == nil || idx.asOf.IsZero() || hasPrimaryMappings(idx) {
+				t.Fatal("secondary-only snapshot not held after the failed refresh")
+			}
 			now = now.Add(30 * time.Minute)
 			keep(0, false) // inside Keep's retry hour
 			primary.Store(goodPrimary)

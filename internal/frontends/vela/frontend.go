@@ -1310,6 +1310,7 @@ func (i *instance) routes() {
 	i.route("POST", "/sessions/{id}/observations", i.observe)
 	i.route("POST", "/sessions/{id}/warm", i.warmRung)
 	i.route("GET", "/live/channels", i.channels)
+	i.route("PUT", "/live/channels/{id}/favorite", i.setLiveChannelFavorite)
 	i.route("GET", "/live/guide", i.guide)
 	i.route("POST", "/live/guide/window", i.guideWindow)
 	i.route("GET", "/live/stream", i.liveEventsStream)

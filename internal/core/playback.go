@@ -381,6 +381,7 @@ type PlaybackArchive struct {
 }
 
 type PlaySession struct {
+	LiveGenres string `json:"-"` // Normalized guide genres when the channel was tuned.
 	// InputFailure is the last source or encoder failure that interrupted this play.
 	InputFailure string `json:"-"`
 	// DeliveredOutput describes the most recent output that served media.

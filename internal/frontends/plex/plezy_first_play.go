@@ -210,7 +210,7 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 	}
 }
 
-// Version headers run in parallel from stored offers. The response waits
+// Version headers run in parallel from ready offers. The response waits
 // for them only when the selected source already has tracks to render.
 func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *frontend.Title, autoProbe func(context.Context) error, versionWait, versionTail time.Duration) {
 	vhp, hasVersionProber := s.playback().(frontend.VersionHeaderProber)
@@ -229,12 +229,17 @@ func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *fronte
 		_ = vhp.ProbeVersionHeaders(frontend.WithLocalResponse(tailCtx), user, t.Key, caps)
 		return
 	}
+	autoDone := make(chan struct{})
 	versionDone := make(chan struct{})
 	go func() {
 		defer close(versionDone)
-		_ = vhp.ProbeVersionHeaders(frontend.WithLocalResponse(versionCtx), user, t.Key, caps)
+		// Reuse the Auto search's published candidates while the selected
+		// file is being probed. The version prober only opens ready sources.
+		_ = vhp.ProbeVersionHeaders(frontend.WithVersionProbeSearchWait(versionCtx, autoDone), user, t.Key, caps)
 	}()
-	if autoProbe(ctx) != nil || versionCtx.Err() != nil {
+	err := autoProbe(ctx)
+	close(autoDone)
+	if err != nil || versionCtx.Err() != nil {
 		return
 	}
 	timer := time.NewTimer(versionTail)

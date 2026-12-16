@@ -556,6 +556,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			v.err = core.ErrArticleMissing
 			return v
 		}
+		if payload := core.PlexTapCandidateFrom(ctx).Payload; payload != nil && !rel.OpensOnDemand() && !rel.GrantedLocalFile() && !s.usenetVerdictRejected(rel, v.nzb) {
+			payload(rel, v.nzb)
+		}
 		v.healthy = true
 		if reusedPrepared {
 			if s.usenetVerdictRejected(rel, v.nzb) {

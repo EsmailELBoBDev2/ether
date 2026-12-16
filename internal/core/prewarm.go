@@ -165,6 +165,24 @@ type PlayMetadataProber interface {
 	ProbePlayMetadata(context.Context, *User, RatingKey, ClientCaps) error
 }
 
+// PlexTapCandidateHooks lets the playback manager read the ranked lead's
+// headers independently of the resolver's validation and the playback open.
+type PlexTapCandidateHooks struct {
+	Choose  func(Release)
+	Payload func(Release, []byte)
+}
+
+type plexTapCandidateKey struct{}
+
+func WithPlexTapCandidateHooks(ctx context.Context, hooks PlexTapCandidateHooks) context.Context {
+	return context.WithValue(ctx, plexTapCandidateKey{}, hooks)
+}
+
+func PlexTapCandidateFrom(ctx context.Context) PlexTapCandidateHooks {
+	hooks, _ := ctx.Value(plexTapCandidateKey{}).(PlexTapCandidateHooks)
+	return hooks
+}
+
 type plexTapPreparationKey struct{}
 
 // WithPlexTapPreparation marks a detached source resolve for a Plex Play tap.

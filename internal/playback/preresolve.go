@@ -56,6 +56,7 @@ type warmEntry struct {
 	detailProbeObserved bool // guarded by Manager.mu
 	plexTap             bool // guarded by Manager.mu
 	headers             plexHeaderProbe
+	tapHeaders          *plexTapHeaders
 
 	nextEpisode    bool
 	offset         time.Duration
@@ -456,8 +457,8 @@ func (p *plexHeaderProbe) wait(ctx context.Context, published <-chan struct{}) e
 	}
 }
 
-// ProbePlexPlayHeaders optionally admits service-owned preparation. It waits
-// only if an opened candidate is already being probed for this selection.
+// ProbePlexPlayHeaders optionally admits service-owned preparation. The queue
+// can await ranking and the lead's read-only header probe within its deadline.
 func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, exactVersion string, schedule bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -483,13 +484,18 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 	ctx, cancel := context.WithTimeout(ctx, maxPlayProbeMetadataWait)
 	defer cancel()
 	if entry != nil {
-		if err := entry.headers.wait(ctx, entry.done); err == nil {
-			m.mu.Lock()
-			ready := entry.hasExactProbe()
-			m.mu.Unlock()
-			if ready {
-				return nil
-			}
+		wait := entry.headers.wait
+		if entry.tapHeaders != nil {
+			wait = entry.tapHeaders.wait
+		}
+		if err := wait(ctx, entry.done); err == nil {
+			return nil
+		}
+		m.mu.Lock()
+		ready := entry.hasExactProbe()
+		m.mu.Unlock()
+		if ready {
+			return nil
 		}
 	}
 	if flight != nil {
@@ -1188,6 +1194,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		markPlay()
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
+	if tap {
+		e.tapHeaders = &plexTapHeaders{payloads: make(map[string]tapHeaderPayload), changed: make(chan struct{})}
+	}
 	e.detailPreparation = reason == core.PrewarmDetail && !playProbe && !opts.DuringPlayback
 	if e.detailPreparation && caps.Protocol == "jellyfin" {
 		e.openingUpdate = make(chan struct{})
@@ -1418,6 +1427,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				}
 			}
 		}
+		var tapHooks core.PlexTapCandidateHooks
+		if e.tapHeaders != nil {
+			tapHooks = e.tapHeaders.hooks(ctx, m, key)
+			resolveCtx = core.WithPlexTapCandidateHooks(resolveCtx, tapHooks)
+		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if attempt > 0 {
 				resetPlexHeaderProbe(ctx)
@@ -1462,6 +1476,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			e.sourceReady = true
 			m.mu.Unlock()
 			e.markSourced()
+			if tapHooks.Choose != nil && !res.Release.OpensOnDemand() && !res.Release.GrantedLocalFile() {
+				tapHooks.Choose(res.Release)
+				tapHooks.Payload(res.Release, res.NZB)
+			}
 			if len(res.NZB) > 0 {
 				res.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
 			}
@@ -1548,7 +1566,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if !cachedMetadata && !detailOnly {
 				probeCtx = withRuntimeTracker(probeCtx, rt)
 			}
-			generation, err := m.probeGeneration(probeCtx, session, res, src, finish, fallbackInfo, m.persistedProbe(ctx, u.ID, key, res.Release.ID, res.NZB))
+			cached := m.persistedProbe(ctx, u.ID, key, res.Release.ID, res.NZB)
+			if cached == nil && e.tapHeaders != nil {
+				// probeGeneration checks release, payload, file scope and
+				// size again against the actual playback open.
+				cached, _, _ = e.tapHeaders.snapshot()
+			}
+			generation, err := m.probeGeneration(probeCtx, session, res, src, finish, fallbackInfo, cached)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -2287,14 +2311,17 @@ func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key co
 	if e == nil {
 		return core.MediaInfo{}, "", false
 	}
+	var probe *probeCache
 	select {
 	case <-e.done:
+		m.mu.Lock()
+		probe = e.probe
+		m.mu.Unlock()
 	default:
-		return core.MediaInfo{}, "", false
+		if e.tapHeaders != nil {
+			probe, _, _ = e.tapHeaders.snapshot()
+		}
 	}
-	m.mu.Lock()
-	probe := e.probe
-	m.mu.Unlock()
 	if probe == nil || probe.info.Estimated || len(probe.info.Streams) == 0 {
 		return core.MediaInfo{}, "", false
 	}

@@ -52,10 +52,11 @@ func distinctCommandTitles(items []core.Title) []core.Title {
 	return out
 }
 
-func commandTitleIdentities(t core.Title) [4]commandTitleIdentity {
-	ids := [4]commandTitleIdentity{{key: t.Key}, {item: t.ItemRef}}
+func commandTitleIdentities(t core.Title) [6]commandTitleIdentity {
+	ids := [6]commandTitleIdentity{{key: t.Key}, {item: t.ItemRef}}
 	identity := commandTitleIdentity{typ: t.Type}
-	tmdb, imdb := t.IDs.TMDB, t.IDs.IMDB
+	tmdb := t.IDs.TMDB
+	imdb := strings.ToLower(strings.TrimSpace(t.IDs.IMDB))
 	switch t.Type {
 	case core.TypeMovie, core.TypeShow:
 		if tmdb == 0 && (t.Type == core.TypeMovie && t.Key.Kind() == core.KindMovie ||
@@ -70,10 +71,20 @@ func commandTitleIdentities(t core.Title) [4]commandTitleIdentity {
 		// and coordinates. Different episodes can share the same display name.
 		identity.season, identity.episode = t.Season, t.Episode
 		identity.order = t.EpisodeOrder.Normalized()
-		tmdb, imdb = t.ShowIDs.TMDB, t.ShowIDs.IMDB
-		if show := t.EpisodeShowKey(); tmdb == 0 && show.Kind() == core.KindShow {
-			tmdb = show.TMDB()
+		showTMDB := t.ShowIDs.TMDB
+		showIMDB := strings.ToLower(strings.TrimSpace(t.ShowIDs.IMDB))
+		if show := t.EpisodeShowKey(); showTMDB == 0 && show.Kind() == core.KindShow {
+			showTMDB = show.TMDB()
 		}
+		// An episode ID known to differ from the show's can also link copies
+		// indexed under different episode orders.
+		if tmdb > 0 && showTMDB > 0 && tmdb != showTMDB {
+			ids[4] = commandTitleIdentity{typ: t.Type, tmdb: tmdb}
+		}
+		if imdb != "" && showIMDB != "" && imdb != showIMDB {
+			ids[5] = commandTitleIdentity{typ: t.Type, imdb: imdb}
+		}
+		tmdb, imdb = showTMDB, showIMDB
 	default:
 		return ids
 	}
@@ -81,7 +92,7 @@ func commandTitleIdentities(t core.Title) [4]commandTitleIdentity {
 		ids[2] = identity
 		ids[2].tmdb = tmdb
 	}
-	if imdb = strings.ToLower(strings.TrimSpace(imdb)); imdb != "" {
+	if imdb != "" {
 		ids[3] = identity
 		ids[3].imdb = imdb
 	}

@@ -102,6 +102,29 @@ func TestLiveSearchAcrossGuidesScale(t *testing.T) {
 			t.Fatalf("programme %q: %+v %v", query, hits, e)
 		}
 	}
+	repeat := p
+	repeat.Start, repeat.End = p.Start.Add(2*time.Hour), p.End.Add(2*time.Hour)
+	otherEpisode := repeat
+	otherEpisode.Start, otherEpisode.End = p.Start.Add(3*time.Hour), p.End.Add(3*time.Hour)
+	otherEpisode.Item.EpisodeTitle = "Moon Landing"
+	for _, airing := range []Programme{repeat, otherEpisode} {
+		raw, err := json.Marshal(airing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.o.DB.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`, "provider", "c00042", airing.Start.UnixMilli(), airing.End.UnixMilli(), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grouped, err := host.searchLiveTV(ctx, owner, "Morning Report", 2, true)
+	if err != nil || len(grouped.Programmes) != 2 || !grouped.Programmes[0].Start.Equal(p.Start) ||
+		!grouped.Programmes[1].Start.Equal(otherEpisode.Start) {
+		t.Fatalf("grouped search should keep the earliest repeat and a distinct episode: %+v %v", grouped, err)
+	}
+	ungrouped, err := host.SearchLiveTV(ctx, owner, "Morning Report", 3)
+	if err != nil || len(ungrouped.Programmes) != 3 {
+		t.Fatalf("frontend search should keep each airing: %+v %v", ungrouped, err)
+	}
 	hits, err := host.SearchLiveTV(ctx, owner, "c09999", 20)
 	if err != nil || len(hits.Channels) != 0 {
 		t.Fatalf("hidden: %+v %v", hits, err)

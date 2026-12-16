@@ -492,9 +492,11 @@ describe("Collection Studio gallery", () => {
     const menuTrigger = within(title).getByRole("button", { name: "Metadata" });
     expect(screen.queryByRole("button", { name: "Add to Watchlist" })).not.toBeInTheDocument();
     fireEvent.click(menuTrigger);
-    expect(await screen.findByRole("button", { name: "Add to Watchlist" }, WAIT)).toBeVisible();
+    const actions = await screen.findByRole("dialog", { name: "Metadata" }, WAIT);
+    expect(within(actions).getByRole("button", { name: "Add to Watchlist" })).toBeVisible();
     fireEvent.click(menuTrigger);
     fireEvent.keyDown(document, { key: "Escape" });
+    expect(actions).not.toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     expect(screen.getByRole("main", { name: "Collection preview" })).toBe(preview);
     expect(within(preview).getByRole("heading", { name: "Edge of Your Seat" })).toBeVisible();

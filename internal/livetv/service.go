@@ -763,8 +763,8 @@ type queryer interface {
 
 // channels reads every channel in number order straight from db (a
 // transaction sees its own writes). Request paths use allChannels.
-func channels(ctx context.Context, db queryer) ([]Channel, error) {
-	rows, err := db.QueryContext(ctx, `SELECT data FROM livetv_channels ORDER BY id`)
+func channels(ctx context.Context, db store.Querier) ([]Channel, error) {
+	rows, err := store.QueryRead(ctx, db, `SELECT data FROM livetv_channels ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1490,11 +1490,11 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 	}
 	var rev int64
 	var rawPolicy, rawGroups string
-	err := s.o.DB.QueryRowContext(
-		ctx,
+	err := store.ScanRead(
+		ctx, store.CatalogueReader(ctx, s.o.DB),
 		`SELECT generation,COALESCE((SELECT data FROM livetv_policies WHERE user_id=?),''),CASE WHEN generation=? THEN '' ELSE COALESCE((SELECT data FROM livetv_owner_groups WHERE id=1),'[]') END FROM livetv_channel_epoch WHERE id=1 AND (EXISTS(SELECT 1 FROM livetv_policies WHERE user_id=?) OR (generation!=? AND (?=1 OR EXISTS(SELECT 1 FROM livetv_owner_groups WHERE id=1))))`,
-		u.ID, prevGroupRev, u.ID, prevGroupRev, prevHasGroups,
-	).Scan(&rev, &rawPolicy, &rawGroups)
+		[]any{u.ID, prevGroupRev, u.ID, prevGroupRev, prevHasGroups}, &rev, &rawPolicy, &rawGroups,
+	)
 	pol := Policy{UserID: u.ID}
 	groupIdx := prevGroupIdx
 	if errors.Is(err, sql.ErrNoRows) {

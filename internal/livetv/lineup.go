@@ -515,7 +515,7 @@ func (s *Service) readChannelsByIDs(ctx context.Context, ids []string, out map[s
 			marks = append(marks, "?")
 			args = append(args, id)
 		}
-		rows, err := s.o.DB.QueryContext(ctx, `SELECT id, data FROM livetv_channels WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), `SELECT id, data FROM livetv_channels WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
 		if err != nil {
 			return nil, err
 		}

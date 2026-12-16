@@ -181,7 +181,7 @@ func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart boo
 		}
 	}
 	var runtimes [2]Runtime
-	close := stale || !r.Enabled || restart
+	close := stale || !r.Enabled || r.Shadow || restart
 	if close {
 		runtimes = m.detachRuntimesLocked(r.ID)
 	}
@@ -327,6 +327,7 @@ func (m *Manager) removeInstalledOwner(ctx context.Context, id string) {
 	m.mu.Lock()
 	delete(m.liveFeeds, id)
 	delete(m.shadow, id)
+	delete(m.tcpBudgets, id)
 	delete(m.eventPublishTimes, id)
 	delete(m.usenetCheckTimes, id)
 	delete(m.aiCompleteTimes, id)

@@ -146,7 +146,7 @@ function uint32(value: string): number {
   return Number(value);
 }
 
-function adGroups(
+export function adGroups(
   s: Settings,
   d: Directory,
   user: Entry,
@@ -169,16 +169,22 @@ function adGroups(
     "(&(objectClass=group)" + primary + ")",
     ["1.1"],
   )[0];
+  const base = parseDN(s.groupBase);
+  if (group && !withinBase(parseDN(group.dn), base)) invalid();
   const membership = group
     ? "(|" + chain(user.dn) + primary + chain(group.dn) + ")"
     : chain(user.dn);
-  return d.search(
+  const groups = d.search(
     s.groupBase,
     2,
     maxGroups,
     "(&" + s.groupFilter + membership + ")",
     attrs,
   );
+  for (const entry of groups) {
+    if (!withinBase(parseDN(entry.dn), base)) invalid();
+  }
+  return groups;
 }
 
 export function openLDAPGroups(
@@ -189,6 +195,15 @@ export function openLDAPGroups(
 ): Entry[] {
   const base = parseDN(s.groupBase);
   const seen = new Set<string>();
+  const checked = new Set<string>();
+  // Leave room for one membership search and one memberOf lookup per group.
+  const maxSearches = 2 * (maxGroups + 1);
+  let searches = 0;
+  const search: Directory["search"] = (...args) => {
+    if (searches >= maxSearches) invalid();
+    searches++;
+    return d.search(...args);
+  };
   const groups: Entry[] = [];
   let queue = [user];
   for (let depth = 0; queue.length; depth++) {
@@ -196,7 +211,7 @@ export function openLDAPGroups(
     const add = (entry: Entry) => {
       const dn = parseDN(entry.dn);
       if (!withinBase(dn, base)) invalid();
-      const key = dnKey(dn);
+      const key = dnKey(dn, true);
       if (seen.has(key)) return;
       if (depth >= 12 || groups.length >= maxGroups) invalid();
       seen.add(key);
@@ -207,13 +222,15 @@ export function openLDAPGroups(
       const v = escapeFilter(member.dn);
       const filter =
         "(&" + s.groupFilter + "(|(member=" + v + ")(uniqueMember=" + v + ")))";
-      for (const parent of d.search(s.groupBase, 2, maxGroups, filter, attrs))
+      for (const parent of search(s.groupBase, 2, maxGroups, filter, attrs))
         add(parent);
       for (const entry of values(member, "memberOf")) {
         const rawDN = decode(entry);
         const dn = parseDN(rawDN);
-        if (seen.has(dnKey(dn)) || !withinBase(dn, base)) continue;
-        const found = d.search(rawDN, 0, 1, s.groupFilter, attrs)[0];
+        const key = dnKey(dn, true);
+        if (seen.has(key) || checked.has(key) || !withinBase(dn, base)) continue;
+        checked.add(key);
+        const found = search(rawDN, 0, 1, s.groupFilter, attrs)[0];
         if (found) add(found);
       }
     }

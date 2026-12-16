@@ -147,7 +147,8 @@ type Deps struct {
 
 // Manager is the plugin host. It is safe for concurrent use.
 type Manager struct {
-	tcpConnections map[string]int // guarded by mu
+	tcpConnections map[string]int        // guarded by mu
+	tcpBudgets     map[string]*tcpBudget // guarded by mu
 	shareRequests  shareRequestLimiter
 
 	globalSearch        sync.Map     // plugin ID to globalSearchDecision
@@ -1615,12 +1616,14 @@ func (m *Manager) Revoke(ctx context.Context, id, reason string) (bool, error) {
 	healthReason := "Revoked: " + reason
 	h, _ := m.store.health(ctx, id)
 	if !r.Enabled && h.Status == "disabled" && h.Reason == healthReason {
+		m.closeRuntime(id)
 		return false, nil
 	}
 	r.Enabled = false
 	if err := m.store.upsert(ctx, r); err != nil {
 		return false, err
 	}
+	m.closeRuntime(id)
 	h.Status = "disabled"
 	h.Reason = healthReason
 	h.LastError = reason
@@ -1673,6 +1676,9 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 		}
 		m.failing[id] = h.Status == "error"
 		m.healthMu.Unlock()
+	}
+	if !enabled {
+		m.closeRuntime(id)
 	}
 	m.broadcast(ctx)
 	if enabled {
@@ -1741,6 +1747,9 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 	r.Shadow = shadow
 	if err := m.store.upsert(ctx, r); err != nil {
 		return err
+	}
+	if shadow {
+		m.closeRuntime(id)
 	}
 	m.broadcast(ctx)
 	return nil

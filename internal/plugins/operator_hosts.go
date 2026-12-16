@@ -309,13 +309,14 @@ func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schem
 		if excludeLoopback && isExplicitLoopbackEntry(norm) {
 			continue
 		}
-		if declaresOperatorTCP(man) {
-			h, _, _ := net.SplitHostPort(norm)
-			ip, _ := netip.ParseAddr(h)
-			// Sensitive literals can only be approved by typing them.
-			if safefetch.PluginTCPRequiresExactIP(ip) {
-				continue
-			}
+		host := norm
+		if h, _, err := net.SplitHostPort(norm); err == nil {
+			host = h
+		}
+		ip, _ := netip.ParseAddr(strings.Trim(host, "[]"))
+		// Local and sensitive literals can only be approved by typing them.
+		if safefetch.PluginTCPRequiresExactIP(ip) {
+			continue
 		}
 		if declaresOperatorTCP(man) && !DeclaresOperatorHosts(man) {
 			if tcpAddress(norm) == "" || operatorTCPApproved(g.OperatorHosts, norm) {

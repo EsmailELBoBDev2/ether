@@ -38,12 +38,24 @@ var (
 type tcpScopeKey struct{}
 type tcpScope struct {
 	ctx     context.Context
+	cancel  context.CancelFunc
 	mu      sync.Mutex
 	next    int
 	dials   int
 	bytes   int
 	sockets map[int]*tcpSocket
 }
+
+func (s *tcpScope) closeAll() {
+	s.cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, socket := range s.sockets {
+		socket.close()
+		delete(s.sockets, id)
+	}
+}
+
 type tcpSocket struct {
 	conn                      net.Conn
 	close                     func()
@@ -191,13 +203,20 @@ func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error)
 	return tcpAccess{}, ErrPermissionDenied
 }
 
-func (h *host) reserveTCPSocket() (func(), bool) {
+func (h *host) reserveTCPSocket(ctx context.Context) (func(), bool) {
 	m := h.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.tcpConnections[h.plugin] >= maxTCPSockets {
+	if ctx.Err() != nil || m.tcpConnections[h.plugin] >= maxTCPSockets {
 		return nil, false
 	}
+	budget := m.tcpBudgetLocked(h.plugin)
+	now := budget.second()
+	dials, _ := budget.usage(now)
+	if dials >= maxPluginTCPDials {
+		return nil, false
+	}
+	budget.bucket(now).dials++
 	if m.tcpConnections == nil {
 		m.tcpConnections = make(map[string]int)
 	}
@@ -217,7 +236,7 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	if err != nil {
 		return nil, err
 	}
-	release, ok := h.reserveTCPSocket()
+	release, ok := h.reserveTCPSocket(scope.ctx)
 	if !ok {
 		return nil, errTCPLimit
 	}
@@ -371,7 +390,11 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 	_ = s.conn.SetWriteDeadline(earliestTCPDeadline(now.Add(s.writeTimeout), s.expires, deadline))
 	switch name {
 	case "tcp.startTLS":
-		return nil, s.startTLS(ctx)
+		err := s.startTLS(ctx)
+		if err != nil {
+			drop()
+		}
+		return nil, err
 	case "tcp.deadlines":
 		readMs, readOK := tcpArg[int](args, 1)
 		writeMs, writeOK := tcpArg[int](args, 2)
@@ -390,8 +413,14 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 			drop()
 			return nil, errTCPLimit
 		}
-		buf := make([]byte, min(size, s.remaining, 4*maxTCPBytes-scope.bytes))
+		size, settle := h.reserveTCPBytes(scope.ctx, min(size, s.remaining, 4*maxTCPBytes-scope.bytes), 1)
+		if settle == nil {
+			drop()
+			return nil, errTCPLimit
+		}
+		buf := make([]byte, size)
 		n, err := s.conn.Read(buf)
+		settle(n)
 		s.remaining -= n
 		scope.bytes += n
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -412,7 +441,13 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 			drop()
 			return nil, errTCPLimit
 		}
+		_, settle := h.reserveTCPBytes(scope.ctx, len(buf), len(buf))
+		if settle == nil {
+			drop()
+			return nil, errTCPLimit
+		}
 		n, err := s.conn.Write(buf)
+		settle(n)
 		s.remaining -= n
 		scope.bytes += n
 		if err != nil || n != len(buf) {

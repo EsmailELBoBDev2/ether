@@ -11,6 +11,7 @@ import (
 	"math"
 	"path"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -178,6 +179,8 @@ type hostedRuntime struct {
 	p        *wasm.Plugin
 	lifetime context.Context
 	stop     context.CancelFunc
+	tcpMu    sync.Mutex
+	scopes   map[*tcpScope]struct{}
 }
 
 func newHostedRuntime(p *wasm.Plugin, tcp bool) *hostedRuntime {
@@ -211,14 +214,27 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
 	if r.lifetime != nil {
+		r.tcpMu.Lock()
 		if r.lifetime.Err() != nil {
+			r.tcpMu.Unlock()
 			return Response{}, ErrDisabled
 		}
 		callCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
 		stop := context.AfterFunc(r.lifetime, cancel)
-		defer stop()
-		ctx = context.WithValue(callCtx, tcpScopeKey{}, &tcpScope{ctx: callCtx, sockets: make(map[int]*tcpSocket)})
+		scope := &tcpScope{ctx: callCtx, cancel: cancel, sockets: make(map[int]*tcpSocket)}
+		if r.scopes == nil {
+			r.scopes = make(map[*tcpScope]struct{})
+		}
+		r.scopes[scope] = struct{}{}
+		r.tcpMu.Unlock()
+		defer func() {
+			stop()
+			scope.closeAll()
+			r.tcpMu.Lock()
+			delete(r.scopes, scope)
+			r.tcpMu.Unlock()
+		}()
+		ctx = context.WithValue(callCtx, tcpScopeKey{}, scope)
 	}
 	q := make(map[string][]string, len(req.Query))
 	for k, v := range req.Query {
@@ -261,7 +277,12 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 
 func (r *hostedRuntime) Close() error {
 	if r.stop != nil {
+		r.tcpMu.Lock()
 		r.stop()
+		for scope := range r.scopes {
+			scope.closeAll()
+		}
+		r.tcpMu.Unlock()
 	}
 	return r.p.Close()
 }

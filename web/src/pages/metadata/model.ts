@@ -4,42 +4,15 @@ export type ArtworkMode = "" | "original" | "textless";
 export type LogoSize = "" | "small" | "medium" | "large";
 export type VignetteMode = "" | "none" | "dark" | "tinted";
 export type RatingLayout =
-  | ""
-  | "pills"
-  | "frosted_bar"
-  | "score_bar"
-  | "minimalist"
-  | "clean"
-  | "off";
+  "" | "pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "off";
 export type RatingPalette = "" | "tiered" | "poster" | "accent";
 export type RibbonShape =
-  | ""
-  | "pill"
-  | "notch"
-  | "sash"
-  | "banner"
-  | "top_strip"
-  | "bottom_strip"
-  | "off";
+  "" | "pill" | "notch" | "sash" | "banner" | "top_strip" | "bottom_strip" | "off";
 export type RibbonFinish = "" | "frosted" | "filled";
 export type RibbonTrigger =
-  | ""
-  | "automatic"
-  | "new"
-  | "leaving"
-  | "top_rated"
-  | "quality"
-  | "collection"
-  | "custom";
+  "" | "automatic" | "new" | "leaving" | "top_rated" | "quality" | "collection" | "custom";
 export type QualityStyle =
-  | ""
-  | "pills"
-  | "bookmark"
-  | "edge_pill"
-  | "quality_age"
-  | "icon_row"
-  | "age_only"
-  | "off";
+  "" | "pills" | "bookmark" | "edge_pill" | "quality_age" | "icon_row" | "age_only" | "off";
 export type AgeStyle = "" | "shield" | "pill" | "minimal";
 
 export type BuiltinLayerId = "vignette" | "logo" | "ribbon" | "marks" | "age" | "ratings";

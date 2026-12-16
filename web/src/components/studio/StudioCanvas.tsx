@@ -166,9 +166,7 @@ export function StudioSelectionOverlay({
   const yPillW = yLabelText ? estimatePillWidth(yLabelText, screenUnit) : 0;
   const yPillX = -guideTick - yPillW;
   const yPillCenter =
-    guides?.y !== undefined
-      ? Math.max(pillH / 2, Math.min(height - pillH / 2, guides.y))
-      : 0;
+    guides?.y !== undefined ? Math.max(pillH / 2, Math.min(height - pillH / 2, guides.y)) : 0;
 
   return (
     <svg
@@ -237,12 +235,7 @@ export function StudioSelectionOverlay({
           })}
           {rotatable && (
             <>
-              <line
-                x1={selectionBox.w / 2}
-                x2={selectionBox.w / 2}
-                y1={0}
-                y2={-30 * screenUnit}
-              />
+              <line x1={selectionBox.w / 2} x2={selectionBox.w / 2} y1={0} y2={-30 * screenUnit} />
               <circle
                 data-mode="rotate"
                 className="pointer-events-auto cursor-grab"
@@ -284,7 +277,9 @@ export function StudioSelectionOverlay({
             y2={height}
             stroke={xGuideColor}
             strokeWidth={1.5 * screenUnit}
-            strokeDasharray={guides.xKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined}
+            strokeDasharray={
+              guides.xKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined
+            }
           />
           {xLabelText && (
             <g>
@@ -324,7 +319,9 @@ export function StudioSelectionOverlay({
             x2={width}
             stroke={yGuideColor}
             strokeWidth={1.5 * screenUnit}
-            strokeDasharray={guides.yKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined}
+            strokeDasharray={
+              guides.yKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined
+            }
           />
           {yLabelText && (
             <g>

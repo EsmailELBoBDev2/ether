@@ -210,9 +210,7 @@ describe("Metadata poster studio", () => {
         position: "bottom",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled(),
-    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
   });
 
@@ -482,9 +480,7 @@ describe("Metadata poster studio", () => {
     failed = false;
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls(fake, "PUT", "/discovery/overlays/settings")).toHaveLength(2));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled(),
-    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
   });
 
@@ -501,9 +497,7 @@ describe("Metadata poster studio", () => {
       },
     );
     const emptyInspector = await screen.findByRole("region", { name: "Poster inspector" }, WAIT);
-    await waitFor(() =>
-      expect(calls(emptyFake, "GET", "/extend/registry")).not.toHaveLength(0),
-    );
+    await waitFor(() => expect(calls(emptyFake, "GET", "/extend/registry")).not.toHaveLength(0));
     expect(within(emptyInspector).queryByText("Plugin badges")).not.toBeInTheDocument();
     expect(screen.queryByText("From plugins")).not.toBeInTheDocument();
     unmount();
@@ -544,9 +538,9 @@ describe("Metadata poster studio", () => {
       return undefined;
     });
     const inspector = await screen.findByRole("region", { name: "Poster inspector" }, WAIT);
-    const pluginSection = (
-      await within(inspector).findByText("Plugin badges", {}, WAIT)
-    ).closest("details")!;
+    const pluginSection = (await within(inspector).findByText("Plugin badges", {}, WAIT)).closest(
+      "details",
+    )!;
     const dubSwitch = within(pluginSection).getByRole("switch", {
       name: "Dub languages · Anime Hub",
     });
@@ -567,9 +561,7 @@ describe("Metadata poster studio", () => {
         disabledBadgeSets: ["org.example.anime:dub_languages"],
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled(),
-    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
 
     fireEvent.click(dubSwitch);

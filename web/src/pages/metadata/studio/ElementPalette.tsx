@@ -7,11 +7,7 @@ import type { AddElementOptions, ElementPaletteProps } from "./types";
 
 function MiniPosterFrame({ children }: { children: ReactNode }) {
   return (
-    <svg
-      viewBox="0 0 44 56"
-      className="h-11 w-9 shrink-0 overflow-visible"
-      aria-hidden="true"
-    >
+    <svg viewBox="0 0 44 56" className="h-11 w-9 shrink-0 overflow-visible" aria-hidden="true">
       <rect
         x="2"
         y="2"
@@ -47,15 +43,35 @@ function BuiltinGlyph({ id }: { id: BuiltinLayerId }) {
             strokeWidth="0.9"
           />
           <circle cx="11" cy="46" r="2.2" fill="#f5c451" />
-          <rect x="15.5" y="44.7" width="9" height="2.6" rx="1.3" fill="currentColor" fillOpacity="0.88" />
-          <rect x="27" y="44.7" width="8.5" height="2.6" rx="1.3" fill="currentColor" fillOpacity="0.45" />
+          <rect
+            x="15.5"
+            y="44.7"
+            width="9"
+            height="2.6"
+            rx="1.3"
+            fill="currentColor"
+            fillOpacity="0.88"
+          />
+          <rect
+            x="27"
+            y="44.7"
+            width="8.5"
+            height="2.6"
+            rx="1.3"
+            fill="currentColor"
+            fillOpacity="0.45"
+          />
         </MiniPosterFrame>
       );
     case "ribbon":
       return (
         <MiniPosterFrame>
           <path d="M2 15 L15 2 H24 L2 24 Z" fill="#d4a574" />
-          <path d="M13 2 H31 V7.5 Q31 10 28.5 10 H15.5 Q13 10 13 7.5 Z" fill="currentColor" fillOpacity="0.2" />
+          <path
+            d="M13 2 H31 V7.5 Q31 10 28.5 10 H15.5 Q13 10 13 7.5 Z"
+            fill="currentColor"
+            fillOpacity="0.2"
+          />
         </MiniPosterFrame>
       );
     case "marks":
@@ -77,14 +93,30 @@ function BuiltinGlyph({ id }: { id: BuiltinLayerId }) {
             stroke="#d4a574"
             strokeWidth="1.4"
           />
-          <rect x="29.3" y="13.2" width="5.4" height="2" rx="1" fill="currentColor" fillOpacity="0.85" />
+          <rect
+            x="29.3"
+            y="13.2"
+            width="5.4"
+            height="2"
+            rx="1"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
         </MiniPosterFrame>
       );
     case "logo":
       return (
         <MiniPosterFrame>
           <rect x="16" y="29" width="12" height="2" rx="1" fill="currentColor" fillOpacity="0.45" />
-          <rect x="8" y="33.5" width="28" height="4.5" rx="2" fill="currentColor" fillOpacity="0.85" />
+          <rect
+            x="8"
+            y="33.5"
+            width="28"
+            height="4.5"
+            rx="2"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
           <line
             x1="13"
             y1="41"
@@ -113,7 +145,13 @@ function BuiltinGlyph({ id }: { id: BuiltinLayerId }) {
   }
 }
 
-function CustomGlyph({ kind, shape }: { kind: CanvasElementKind; shape?: AddElementOptions["shape"] }) {
+function CustomGlyph({
+  kind,
+  shape,
+}: {
+  kind: CanvasElementKind;
+  shape?: AddElementOptions["shape"];
+}) {
   if (kind === "text") {
     return (
       <svg viewBox="0 0 56 40" className="h-9 w-12 shrink-0" aria-hidden="true">

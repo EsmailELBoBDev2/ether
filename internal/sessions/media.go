@@ -588,6 +588,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if adaptive && ps.Info.Video() != nil {
 		request.AdaptiveHLS = true
+		request.VelaRungSwitch = s.public.Protocol == "vela"
 		request.AdaptiveEncodeTop = !s.live
 		// The upload allocation is an admission-time ceiling. Budget the
 		// peak of the base rather than the source's average bitrate.
@@ -919,8 +920,8 @@ func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSessi
 	if !req.PrimeOpening || req.PrepareOnly || req.Format != frontend.StreamHLS || (!s.discAuthored && !videoEncode && s.public.Protocol != "vela") {
 		return path
 	}
-	if adaptive {
-		if s.public.Protocol == "vela" && videoEncode {
+	if adaptive && s.public.Protocol == "vela" {
+		if videoEncode {
 			return path + "?start=opening"
 		}
 		return path

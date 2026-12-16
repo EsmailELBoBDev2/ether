@@ -30,7 +30,7 @@ func HLSMasterRungs(hs HLSSession) []HLSRung {
 			switchable = append(switchable, r)
 		}
 	}
-	return OneEncodePerResolution(switchable)
+	return switchable
 }
 
 func hlsRungCodecParts(r HLSRung) (video, audio string) {

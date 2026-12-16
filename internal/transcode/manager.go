@@ -1929,6 +1929,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		openingNote:             opened,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
+		velaRungSwitch:          req.AdaptiveHLS && req.VelaRungSwitch,
 		coldSourceOpening:       coldOpening,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,
 		sdrFallback:             req.SDRFallbackRungID,

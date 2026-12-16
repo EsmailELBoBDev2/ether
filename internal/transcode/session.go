@@ -58,6 +58,7 @@ type Session struct {
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
+	velaRungSwitch          bool
 	adjacentWarm            *adjacentRungWarm
 	lastAdjacentWarm        time.Time
 	lastWarmRunID           int

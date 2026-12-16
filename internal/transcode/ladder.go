@@ -495,18 +495,20 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 				continue
 			}
 		}
-		admission, speed := s.ladderRungSpeedLocked(t)
-		r.EncodeSpeed = speed
-		if admission < ladderAdmissionSpeed {
-			// With a cold calibration cache, keep one ordinary startup
-			// rendition available. Unknown routes cannot form a switching
-			// set, and a route with evidence of low speed cannot bootstrap.
-			if admission == unknownLadderSpeed && (unmeasured.Bandwidth == 0 ||
-				r.Width*r.Height < unmeasured.Width*unmeasured.Height ||
-				r.Width*r.Height == unmeasured.Width*unmeasured.Height && r.Bandwidth < unmeasured.Bandwidth) {
-				unmeasured = r
+		if s.velaRungSwitch {
+			admission, speed := s.ladderRungSpeedLocked(t)
+			r.EncodeSpeed = speed
+			if admission < ladderAdmissionSpeed {
+				// With a cold calibration cache, keep one ordinary startup
+				// rendition available. Unknown routes cannot form a switching
+				// set, and a route with evidence of low speed cannot bootstrap.
+				if admission == unknownLadderSpeed && (unmeasured.Bandwidth == 0 ||
+					r.Width*r.Height < unmeasured.Width*unmeasured.Height ||
+					r.Width*r.Height == unmeasured.Width*unmeasured.Height && r.Bandwidth < unmeasured.Bandwidth) {
+					unmeasured = r
+				}
+				continue
 			}
-			continue
 		}
 		if capKbps > 0 && r.Bandwidth/1000 > capKbps {
 			capped = true
@@ -528,7 +530,9 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 		// cap, preserving the published audio format and actual peak rate.
 		out = append(out, lowestEncode)
 	}
-	out = core.OneEncodePerResolution(out)
+	if s.velaRungSwitch {
+		out = core.OneEncodePerResolution(out)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Bandwidth > out[j].Bandwidth })
 	switch {
 	case len(out) > 1:

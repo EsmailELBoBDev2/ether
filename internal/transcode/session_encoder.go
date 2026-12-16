@@ -470,7 +470,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 	if selected != nil {
 		close(selected)
 	}
-	if !prime || s.adaptiveHLS {
+	if !prime || s.velaRungSwitch {
 		return
 	}
 	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
@@ -635,7 +635,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	hw := s.hardware()
 	var rungExit, rungCleanup <-chan struct{}
 	if warm == nil {
-		if s.adaptiveHLS && demand && s.cancelStarting != nil {
+		if s.velaRungSwitch && demand && s.cancelStarting != nil {
 			s.cancelStarting()
 		}
 		s.stopHandoffLocked()
@@ -666,7 +666,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			// Adaptive HLS writes each rung into a separate directory.
 			// Wait for the encoder slot to clear, then let its remaining
 			// file cleanup finish in the background.
-			if s.adaptiveHLS && demand && !s.isDASH() && s.reaping == nil &&
+			if s.velaRungSwitch && demand && !s.isDASH() && s.reaping == nil &&
 				s.cur != nil && s.cur.proc != nil && !s.cur.finished && s.cur.track != s.wantTrack &&
 				s.cur.spec.Dir != s.runDirLocked() && s.cur.releaseArchiveInput == nil {
 				rungExit = s.cur.proc.Done()

@@ -80,7 +80,7 @@ func (s *Session) maybeWarmAdjacentLocked() {
 func (s *Session) WarmRung(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.adaptiveHLS || s.isDASH() || s.closed {
+	if !s.velaRungSwitch || s.closed {
 		return "adaptive_unavailable"
 	}
 	now := s.adjacentWarmTimeLocked(false)
@@ -255,7 +255,7 @@ func (s *Session) adaptiveForegroundTrackLocked() int {
 // still has demand. With no spare capacity, give recent foreground GETs a
 // short grace period before allowing the serial switch.
 func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attempted *bool) (bool, time.Duration) {
-	if !s.adaptiveHLS || s.isDASH() {
+	if !s.velaRungSwitch {
 		return false, 0
 	}
 	foreground := s.adaptiveForegroundTrackLocked()

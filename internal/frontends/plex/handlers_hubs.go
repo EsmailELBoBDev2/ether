@@ -555,6 +555,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
+		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		s.preloadUltraBlur(ctx, all)
 		batch.state = s.stateFor(ctx, pr, all)
 		if pr.User != nil {
@@ -702,7 +703,6 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		for _, page := range pages {
 			titles = append(titles, page.titles...)
 		}
-		ctx = s.host.WithReleaseSummaryPage(ctx, titles, s.now())
 		s.sectionsForTitles(ctx, titles)
 	}
 	return s.paintHubPages(ctx, pr, pages)
@@ -1541,7 +1541,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			}
 			hc, vis := s.hubVisibility(ctx, hs, hc)
 			prepared := s.prepareHub(ctx, pr, hs, hc, vis)
-			mh := prepared.paint(ctx)
+			mh := s.paintHubPages(ctx, pr, []hubRender{prepared})[0]
 			if strings.HasPrefix(rowHubID(id), "plugin:") && ctx.Err() != nil {
 				writePluginShelfError(w, ctx.Err())
 				return

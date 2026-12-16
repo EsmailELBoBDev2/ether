@@ -39,11 +39,13 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 		// Detail responses expose stable logical choices immediately. Only
 		// the background snapshot may attach policy-checked concrete sources;
 		// a cold snapshot must never make the client's version menu disappear.
-		return s.VersionSlots(ctx, req, max, true)
+		versions, err := s.VersionSlots(ctx, req, max, true)
+		return limitVersions(versions, max), err
 	}
 	versions, err := s.variants(ctx, req, max)
 	if err == nil && len(versions) == 0 && req.StepAside {
-		return s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+		versions, err := s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+		return limitVersions(versions, max), err
 	}
 	if err == nil {
 		versions = s.cacheDetailVariants(req, max, false, versions)
@@ -54,6 +56,7 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 	if err == nil {
 		versions = s.withMoreVersions(ctx, req, versions)
 		versions = s.presentResolvedAuto(ctx, req, versions)
+		versions = limitVersions(labelEditionAuto(versions), max)
 	}
 	return versions, err
 }
@@ -63,6 +66,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if req.Title == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
+	limit := max
 	if max <= 0 || max > maxVariants {
 		max = maxVariants
 	}
@@ -231,6 +235,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		}
 	}
 	vs = s.includeVideoCopyVersion(ctx, req, pool, vs, wanted, max)
+	vs = s.withEditionVersions(ctx, req, vs, strict, pool, profile, wanted, ok, limit)
 	return s.appendStereoVersions(ctx, req, vs, stereo, wanted, ok), nil
 }
 
@@ -678,6 +683,21 @@ func autoLabel(rel core.Release) string {
 
 // EstimateReleaseMedia returns the resolver's playback estimate for a ranked release.
 func (s *Service) EstimateReleaseMedia(t *core.Title, rel core.Release, wanted []string) core.MediaInfo {
+	info := &rel.Info
+	if rel.Name != "" && !strings.HasPrefix(rel.ID, core.VersionSelectorPrefix) &&
+		(info.Height == 0 || info.VideoCodec == "" || info.AudioCodec == "" ||
+			info.Channels == "" || info.Container == "" || len(info.Languages) == 0) {
+		// Older cached release records may have only part of the parsed name.
+		parsed := releaseparse.Parse(rel.Name)
+		info.Height = cmp.Or(info.Height, parsed.Height)
+		info.VideoCodec = cmp.Or(info.VideoCodec, parsed.VideoCodec)
+		info.AudioCodec = cmp.Or(info.AudioCodec, parsed.AudioCodec)
+		info.Channels = cmp.Or(info.Channels, parsed.Channels)
+		info.Container = cmp.Or(info.Container, parsed.Container)
+		if len(info.Languages) == 0 {
+			info.Languages = parsed.Languages
+		}
+	}
 	return estimateVariantInfo(t, sizedForEpisode(rel), wanted)
 }
 
@@ -772,7 +792,7 @@ func estimateVariantInfo(t *core.Title, rel core.Release, wanted []string) core.
 	bitrate := 0
 	switch {
 	case rel.Size > 0 && dur > 0:
-		bitrate = int(float64(rel.Size) * 8 / dur.Seconds() / 1000)
+		bitrate = max(1, int(float64(rel.Size)*8/dur.Seconds()/1000))
 	case rel.Size > 0:
 		bitrate = typicalVariantKbps(height, codec)
 	default:

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -86,6 +87,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		if labels {
 			versions = s.presentResolvedAuto(ctx, req, versions)
+			versions = labelEditionAuto(versions)
+		} else {
+			versions = limitVersions(versions, limit)
 		}
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
@@ -113,6 +117,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				if slots[j].ID != version.ID || version.Release.ID == "" || version.Release.ID == version.ID {
 					continue
 				}
+				if req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
+					// The search card shows only Auto. Keep its cached release
+					// and facts together, just as on the full version menu.
+					slots[j] = version
+					break
+				}
 				plexSlot := req.Client.Protocol == "plex" && !slots[j].Auto
 				if plexSlot {
 					version.Info = version.DisplayMedia(req.Title.Runtime)
@@ -129,7 +139,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				break
 			}
 		}
-		return slots, err
+		return appendCachedEditionVersions(slots, cached), err
 	}
 	if labels && core.LocalResponse(ctx) {
 		if req.Title == nil {
@@ -215,7 +225,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
 	for j := range versions {
 		v := &versions[j]
-		if !v.Info.Estimated || v.Release.ID == "" || v.Release.ID == v.ID {
+		if !v.Info.Estimated || v.Release.ID == "" || (v.Release.ID == v.ID && !v.EditionSlot) {
 			continue
 		}
 		if info, ok := s.probedMediaFor(v.Release); ok {
@@ -249,6 +259,7 @@ func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.Rel
 	}
 	if auto.Release.ID != rel.ID {
 		auto.Release = rel
+		auto.EditionSlot = false
 		auto.Edition = rel.Info.Edition
 		auto.AboveProfileLimit = false
 		if info, ok := s.probedMediaFor(rel); ok {
@@ -490,7 +501,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	req.Client = dec.caps
 	profile := dec.profile
 	langVersions := s.languageVersionLanguages(profile, req.User)
-	var candidates []candidate
+	var candidates, strictCandidates []candidate
 	var discCandidates []candidate
 	var stereoCandidates []candidate
 	var auto core.Release
@@ -526,7 +537,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				clearCands := clearIdentityVariants(ranked)
 				discCandidates = rankDiscCandidates(clearCands, pinID)
 				strictCands := pinFirst(s.menuAudioCandidates(clearCands, langVersions, req.Title), pinID)
-				candidates = strictCands
+				strictCandidates, candidates = strictCands, strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
 						if pool, _, e := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, relaxed, results, nil, pinID, false); e == nil {
@@ -592,7 +603,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				if slot.Kind == "language" {
 					slotWanted = wantedForLanguage(wanted, slot.Language)
 				}
-				info = estimateVariantInfo(req.Title, r, slotWanted)
+				info = estimateVariantInfo(req.Title, sizedForEpisode(r), slotWanted)
 			}
 			kind := "alt"
 			if i == 0 {
@@ -616,6 +627,12 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			// target as file facts lets clients pick a fictitious source
 			// over Auto. Keep the selector so an explicit pick can search.
 			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
+			if req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
+				// Use the slot's target tier for the cold picker rate.
+				// The selector still has no file, container or tracks.
+				info.BitrateKbps = typicalVariantKbps(height, "")
+				info.SyntheticBitrate = true
+			}
 		}
 		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {
@@ -632,6 +649,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		out = dedupeVersionSlots(out)
 	}
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
+	out = s.withEditionVersions(ctx, req, out, strictCandidates, candidates, profile, wanted, searchWarm, limit)
 	if !onePerResolution && labels && req.Client.Protocol == "vela" && !req.Client.Download {
 		seen := map[string]bool{}
 		added := 0
@@ -981,6 +999,7 @@ func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveReque
 
 	auto := &versions[0]
 	if auto.Release.ID != rel.ID || auto.Release.SelectedFileScope() != rel.SelectedFileScope() {
+		auto.EditionSlot = false
 		if !core.IsAutoVersionSelector(auto.ID) {
 			auto.ID = core.KindAutoVersionID
 		}

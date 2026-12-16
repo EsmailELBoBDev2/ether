@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -160,7 +161,7 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 			!core.SpeculativeIndexerWork(p.ctx) && !core.IsBackgroundCheck(p.ctx) &&
 			p.svc.resolverCfg().SourcePreference == PreferDebrid {
 			now := time.Now()
-			if now.Sub(p.first) < preferredDebridGrace && round.preferredDebridNeedsWindow(now) {
+			if now.Sub(p.first) < preferredDebridGrace && round.preferredDebridNeedsWindow(now, p.all) {
 				p.waitedForPreferredDebrid = true
 				return false
 			}
@@ -179,12 +180,16 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 	return round != nil && !round.pendingMayImprove(lead, time.Now())
 }
 
-func (r *sourceRound) preferredDebridNeedsWindow(now time.Time) bool {
+func (r *sourceRound) preferredDebridNeedsWindow(now time.Time, arrived []core.Release) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, src := range r.sources {
+	for id, src := range r.sources {
+		if !src.torrent {
+			continue
+		}
 		// A positive status can arrive just before the source publishes its batch.
-		if src.torrent && (src.status == "" || src.results > 0 && now.Sub(src.at) < sourceWaitSettle) {
+		if src.status == "" || (src.results > 0 && now.Sub(src.at) < sourceWaitSettle &&
+			!slices.ContainsFunc(arrived, func(rel core.Release) bool { return rel.IndexerID == id })) {
 			return true
 		}
 	}

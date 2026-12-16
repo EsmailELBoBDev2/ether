@@ -2517,7 +2517,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 	preferred, err := s.resolvePreferred(ctx, req, pin, cands, &trace, rcfg.HealthRace)
-	if err != nil && preferredCand != nil && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, errOnDemandForeground) {
+	if preferred.attempted && preferred.resolution == nil && preferredCand != nil &&
+		!errors.Is(err, core.ErrPreparing) && !errors.Is(err, errOnDemandForeground) {
 		if res := tryLateReplacement([]candidate{*preferredCand}); res != nil {
 			return res, nil
 		}

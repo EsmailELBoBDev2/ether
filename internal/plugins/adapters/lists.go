@@ -116,11 +116,13 @@ func (b *Bridge) Sync(ctx context.Context, r plugins.Record) {
 		if strings.HasPrefix(strings.TrimSpace(ls.Label), "$t:") {
 			resolve = listText()
 		}
-		kind.title = extend.ResolvePluginRowTitle(kind.ID(), ls.Label, resolve)
+		kind.label = extend.ResolvePluginRowTitle(kind.ID(), ls.Label, resolve)
+		kind.title = kind.label
 		// Generated Stremio labels append the wire media type to distinguish
-		// catalogues in pickers. The row itself uses the catalogue name.
+		// catalogues in pickers and source warnings. Row headings use the
+		// catalogue name alone.
 		if kind.declared {
-			kind.title = strings.TrimSuffix(kind.title, " · "+kind.catalog.Type)
+			kind.title = strings.TrimSuffix(kind.label, " · "+kind.catalog.Type)
 		}
 		if b.cols != nil {
 			_ = b.cols.RegisterSourceKind(kind)
@@ -180,9 +182,12 @@ type listSourceKind struct {
 	mgr        *plugins.Manager
 	pluginID   string
 	pluginName string
-	title      string
-	meta       plugins.ListSourceMeta
-	fields     []plugins.ListParamField
+	// label names the source in pickers and warnings; title is the row
+	// heading, without the generated " · type" suffix.
+	label  string
+	title  string
+	meta   plugins.ListSourceMeta
+	fields []plugins.ListParamField
 	// catalog is the catalog the list reads. Its Type is empty for a
 	// plugin list that serves whichever of movies and series a collection
 	// asks for. declared marks a catalog the manifest declares (every
@@ -221,7 +226,7 @@ func (k *listSourceKind) Describe() collections.KindDescribe {
 		defaults = `{"params":` + defaults + `}`
 	}
 	label := pluginText(k.pluginID, strings.TrimSpace(k.meta.Label))
-	label.Resolved = k.title
+	label.Resolved = k.label
 	return collections.KindDescribe{
 		Label:      label,
 		Hint:       pluginText(k.pluginID, k.meta.Hint),
@@ -319,10 +324,10 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 	if k.mgr == nil {
 		g.Incomplete()
 		if g.Strict {
-			g.Fail(fmt.Errorf("%s can't be read because plugins are not running on this server", k.title))
+			g.Fail(fmt.Errorf("%s can't be read because plugins are not running on this server", k.label))
 			return
 		}
-		g.Warn("%s is unavailable", k.title)
+		g.Warn("%s is unavailable", k.label)
 		return
 	}
 	rec, err := k.mgr.Get(g.Ctx, k.pluginID)
@@ -332,7 +337,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 			g.Fail(err)
 			return
 		}
-		g.Warn("%s: %v", k.title, err)
+		g.Warn("%s: %v", k.label, err)
 		return
 	}
 	preview := collections.IsPreview(g.Ctx)
@@ -400,7 +405,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 				g.Fail(err)
 				return
 			}
-			g.Warn("%s: %v", k.title, err)
+			g.Warn("%s: %v", k.label, err)
 		}
 		if err == nil || len(metas) > 0 {
 			read = true
@@ -427,7 +432,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 	if !preview {
 		g.Paged(total, limit)
 		if granted && total >= limit {
-			g.Warn("%s: synced the first %d titles; raise Titles per list in the plugin's limits to sync more", k.title, limit)
+			g.Warn("%s: synced the first %d titles; raise Titles per list in the plugin's limits to sync more", k.label, limit)
 		}
 	}
 	if total == 0 {
@@ -436,7 +441,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 		}
 		return
 	}
-	g.ResolveExternal(k.title, refs, unidentified)
+	g.ResolveExternal(k.label, refs, unidentified)
 }
 
 func catalogMetaType(typ, fallback string) string {

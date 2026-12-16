@@ -25,22 +25,7 @@ func (s *Service) rememberSeasonReleaseNumbers(req core.SearchRequest, rows []co
 	if req.Type != core.TypeEpisode || req.ArrTitleKey == 0 || req.ManualQuery != "" || req.ReleaseAliasesOnly {
 		return
 	}
-	var highest int
-	for _, r := range rows {
-		info := r.Info
-		if len(info.Seasons) != 1 || info.Seasons[0] != req.Season || info.FullSeason ||
-			info.CourRelative || len(info.Episodes) == 0 || r.GrantedLocalFile() {
-			continue
-		}
-		if _, conflict := releaseparse.CompareTitleIDs(r.TitleIDs, req.IDs); conflict && !r.TitleIDsEchoed {
-			continue
-		}
-		if !releaseparse.TitleMatchesAny(info, req.Title, req.AlternativeTitles) &&
-			!releaseparse.TitleMatches(info, req.OriginalTitle) && !releaseparse.TitleMatches(info, req.EnglishTitle) {
-			continue
-		}
-		highest = max(highest, slices.Max(info.Episodes))
-	}
+	highest := highestSeasonReleaseEpisode(req, rows)
 	if highest <= 0 {
 		return
 	}
@@ -58,14 +43,49 @@ func (s *Service) rememberSeasonReleaseNumbers(req core.SearchRequest, rows []co
 	s.seasonReleaseNumbers[key] = seasonReleaseNumbers{highest, now.Add(s.searchTTL())}
 }
 
-// HighestKnownSeasonReleaseEpisode is a cache-only lookup for playback.
-func (s *Service) HighestKnownSeasonReleaseEpisode(t *core.Title) int {
-	key := seasonReleaseKey{t.EpisodeShowKey(), t.EpisodeOrder.Normalized(), t.Season}
+func highestSeasonReleaseEpisode(req core.SearchRequest, rows []core.Release) int {
+	var highest int
+	for _, r := range rows {
+		info := r.Info
+		if len(info.Seasons) == 0 {
+			info = releaseparse.Parse(r.Name)
+		}
+		if len(info.Seasons) != 1 || info.Seasons[0] != req.Season || info.FullSeason ||
+			info.CourRelative || len(info.Episodes) == 0 || r.GrantedLocalFile() {
+			continue
+		}
+		if !releaseparse.YearMatches(releaseparse.EpisodeSeriesYear(r.Name, info.Year), req.Year) {
+			continue
+		}
+		if _, conflict := releaseparse.CompareTitleIDs(r.TitleIDs, req.IDs); conflict && !r.TitleIDsEchoed {
+			continue
+		}
+		if !releaseparse.TitleMatchesAny(info, req.Title, req.AlternativeTitles) &&
+			!releaseparse.TitleMatches(info, req.OriginalTitle) && !releaseparse.TitleMatches(info, req.EnglishTitle) {
+			continue
+		}
+		highest = max(highest, slices.Max(info.Episodes))
+	}
+	return highest
+}
+
+// HighestKnownSeasonReleaseEpisode reads only the search summary and the
+// candidates already carried by this resolution.
+func (s *Service) HighestKnownSeasonReleaseEpisode(t *core.Title, res *core.Resolution) int {
+	req := searchRequestFor(t)
+	if req.ManualQuery != "" {
+		return 0
+	}
+	key := seasonReleaseKey{req.ArrTitleKey, req.EffectiveEpisodeOrder(), req.Season}
 	s.mu.RLock()
 	entry := s.seasonReleaseNumbers[key]
 	s.mu.RUnlock()
-	if !s.now().Before(entry.expires) {
+	highest := highestSeasonReleaseEpisode(req, res.Alternates)
+	if s.now().Before(entry.expires) {
+		highest = max(highest, entry.highest)
+	}
+	if highest == 0 {
 		return 0
 	}
-	return entry.highest
+	return max(highest, highestSeasonReleaseEpisode(req, []core.Release{res.Release}))
 }

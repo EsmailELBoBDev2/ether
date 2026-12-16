@@ -64,7 +64,7 @@ func TestWrongShowRuntimePersistedResume(t *testing.T) {
 		{"Show.S01E11-E12", "obfuscated.mkv", 25 * time.Minute, true},
 		{"Show.S01E11", "", 32 * time.Minute, false},
 	} {
-		if got := releaseRuntimeMismatch(title, core.Release{Name: tc.name}, tc.filename, tc.duration); got != tc.wrong {
+		if got := releaseRuntimeMismatch(title, core.Release{Name: tc.name}, tc.filename, tc.duration, false); got != tc.wrong {
 			t.Errorf("%s, file %q: mismatch %v", tc.name, tc.filename, got)
 		}
 	}

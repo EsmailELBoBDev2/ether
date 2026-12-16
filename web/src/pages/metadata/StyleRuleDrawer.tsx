@@ -15,6 +15,7 @@ import {
   type StyleOverride,
   type StyleRule,
 } from "./model";
+import { makeStudioId } from "./studio/elements";
 
 export function ruleDisplayName(rule: StyleRule): string {
   if (rule.name?.trim()) return rule.name.trim();
@@ -41,12 +42,8 @@ export function ruleSummary(rule: StyleRule): string {
 }
 
 function emptyRule(): StyleRule {
-  const id =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID().slice(0, 8)
-      : `rule-${Date.now().toString(36)}`;
   return {
-    id,
+    id: makeStudioId("rule"),
     name: "",
     library: "",
     client: "",
@@ -287,6 +284,9 @@ export function StyleRuleDrawer({
                   { value: "notch", label: t("Top notch") },
                   { value: "sash", label: t("Corner sash") },
                   { value: "pill", label: t("Corner pill") },
+                  { value: "banner", label: t("Banner") },
+                  { value: "top_strip", label: t("Top strip") },
+                  { value: "bottom_strip", label: t("Bottom strip") },
                   { value: "off", label: t("Off") },
                 ]}
                 onChange={(v) =>

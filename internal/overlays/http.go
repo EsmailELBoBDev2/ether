@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/go-chi/chi/v5"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/go-chi/chi/v5"
 )
 
 // Router must be owner authenticated. Previews pass through the same generator
@@ -23,6 +25,21 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 	r.Get("/presets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, max-age=300")
 		reply(w, map[string]any{"presets": Presets()})
+	})
+	r.Get("/poster-sources", func(w http.ResponseWriter, r *http.Request) {
+		if s.o.PosterSources == nil {
+			http.Error(w, "Poster sources unavailable", 503)
+			return
+		}
+		reply(w, s.o.PosterSources(r.Context()))
+	})
+	r.Get("/rating-sources", func(w http.ResponseWriter, r *http.Request) {
+		sources, err := s.ratingSources(r.Context())
+		if err != nil {
+			http.Error(w, "Rating sources unavailable", 500)
+			return
+		}
+		reply(w, sources)
 	})
 	r.Get("/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.Settings(r.Context())
@@ -53,7 +70,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		cfg := Settings{Enabled: true, Status: true, Quality: true, Ratings: true}
 		if raw := r.URL.Query().Get("settings"); raw != "" {
 			cfg = Settings{}
-			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &cfg) != nil {
+			if len(raw) > 32768 || json.Unmarshal([]byte(raw), &cfg) != nil {
 				http.Error(w, "Invalid preview settings", 400)
 				return
 			}
@@ -163,7 +180,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		ctx := WithScope(r.Context(), r.URL.Query().Get("library"), r.URL.Query().Get("client"))
 		if raw := r.URL.Query().Get("settings"); raw != "" {
 			var cfg Settings
-			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &cfg) != nil {
+			if len(raw) > 32768 || json.Unmarshal([]byte(raw), &cfg) != nil {
 				http.Error(w, "Invalid preview settings", 400)
 				return
 			}
@@ -185,6 +202,12 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			reply(w, report)
 			return
 		}
+		isCanvas := strings.HasPrefix(r.URL.Path, "/canvas/") || strings.Contains(r.URL.Path, "/overlays/canvas/")
+		var cp *canvasPreview
+		if isCanvas {
+			cp = &canvasPreview{}
+			ctx = context.WithValue(ctx, canvasPreviewKey{}, cp)
+		}
 		var data []byte
 		var ct string
 		if r.URL.Query().Get("aspect") == "landscape" {
@@ -194,6 +217,11 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		}
 		if e != nil {
 			http.Error(w, "Preview unavailable", 502)
+			return
+		}
+		if isCanvas {
+			w.Header().Set("Cache-Control", "private, no-store")
+			reply(w, cp)
 			return
 		}
 		etag := fmt.Sprintf("\"%x\"", sha256.Sum256(data))
@@ -209,9 +237,13 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 	}
 	r.Get("/preview/{key}", preview)
 	r.Get("/explain/{key}", preview)
+	r.Get("/canvas/{key}", preview)
 	r.Get("/badge-sets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		reply(w, map[string]any{"sets": s.PluginBadgeSets(r.Context())})
+		sets := slices.DeleteFunc(s.PluginBadgeSets(r.Context()), func(set PluginBadgeSet) bool {
+			return set.RatingMark != ""
+		})
+		reply(w, map[string]any{"sets": sets})
 	})
 	r.Get("/cache", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")

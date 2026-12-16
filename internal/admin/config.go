@@ -413,7 +413,7 @@ func postersEqual(a, b config.Posters) bool {
 	}
 	a.OwnerEnabled, b.OwnerEnabled = nil, nil
 	a.Generation, b.Generation = 0, 0
-	return a == b
+	return config.PostersEqual(a, b)
 }
 
 func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {

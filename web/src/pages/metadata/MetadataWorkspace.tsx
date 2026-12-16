@@ -25,14 +25,18 @@ export function MetadataWorkspace({
   aside,
   main,
   actions,
+  bottom,
   fitPreview = false,
   fullWidth = false,
+  fullBleed = false,
 }: {
-  aside: ReactNode;
+  aside?: ReactNode;
   main: ReactNode;
   actions?: ReactNode;
+  bottom?: ReactNode;
   fitPreview?: boolean;
   fullWidth?: boolean;
+  fullBleed?: boolean;
 }) {
   const { tab } = useParams();
   const active = resolveMetadataTab(tab);
@@ -41,6 +45,7 @@ export function MetadataWorkspace({
     <Workspace
       title={t("Metadata")}
       actions={actions}
+      bottom={bottom}
       tabs={
         <>
           <PageTabBar
@@ -58,7 +63,11 @@ export function MetadataWorkspace({
       aside={<div className="metadata-controls">{aside}</div>}
       main={main}
       children={
-        fullWidth ? (
+        fullBleed ? (
+          <div className="metadata-studio-shell flex min-h-0 flex-1 flex-col overflow-hidden">
+            {main}
+          </div>
+        ) : fullWidth ? (
           <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
             {main}
           </div>

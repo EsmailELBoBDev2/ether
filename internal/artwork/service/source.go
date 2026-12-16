@@ -26,6 +26,7 @@ import (
 // Source has no protocol server or protocol wire model dependencies.
 type Source struct {
 	Keep                 func(context.Context, core.RatingKey) bool
+	OrderedPosters       func() bool
 	OwnerEnabled         func() bool
 	PosterGen            func() uint64
 	OwnerDir             string
@@ -489,15 +490,20 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 				ownerKind = frontend.ImageStill
 			}
 		}
-		if title != nil && title.ManualArtwork != 0 {
-			if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
+		orderedPoster := ownerKind == frontend.ImagePoster && selected.PosterVersion != "" &&
+			title != nil && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
+			a.OrderedPosters != nil && a.OrderedPosters()
+		if !orderedPoster {
+			if title != nil && title.ManualArtwork != 0 {
+				if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
+					add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
+					continue
+				}
+			}
+			if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
 				add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
 				continue
 			}
-		}
-		if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
-			add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
-			continue
 		}
 
 		path, _, err := s.ArtPath(ctx, req, item.element)

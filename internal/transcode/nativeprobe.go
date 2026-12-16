@@ -148,6 +148,7 @@ func (s *nativeSource) read(off int64, n int) ([]byte, error) {
 	} else {
 		got, err = s.src.ReadAt(b, off)
 	}
+	core.NoteSourceBytesRead(s.ctx, got)
 	if got != n {
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err

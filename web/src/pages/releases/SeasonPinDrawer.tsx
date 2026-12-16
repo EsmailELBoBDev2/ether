@@ -146,7 +146,7 @@ export function SeasonPinDrawer({
     setSaving(true);
     setSaveError(null);
     try {
-      const saved = await releaseConsole.pinBatch(selectedPins, note, fallback);
+      const saved = await releaseConsole.pinBatch(selectedPins, note, fallback, data?.pinSearch);
       toast.success(tn(saved.length, "Pinned {count} episode", "Pinned {count} episodes"), {
         description: saved.some((pin) => pin.blocklistRemoved)
           ? t("Removed from the blocklist")

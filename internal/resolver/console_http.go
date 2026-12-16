@@ -3,6 +3,7 @@ package resolver
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -399,9 +400,27 @@ func (h *consoleAPI) season(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	// Keep exactly the releases shown to the owner, with their original
+	// episode and server-only file selectors. The shared recent cache can
+	// evict earlier episodes before a large season search even finishes.
+	choices := make(map[seasonPinChoice]core.Release)
 	for i := range res.Episodes {
 		ep := &res.Episodes[i]
+		for _, result := range ep.Releases {
+			choice := seasonPinChoice{key: ep.Key, id: result.Release.ID}
+			if _, exists := choices[choice]; !exists {
+				choices[choice] = result.Release
+			}
+		}
 		redactSearchResults(ep.Releases, ep.Pin)
+	}
+	if len(choices) > 0 {
+		id := rand.Text()
+		h.s.con.mu.Lock()
+		if h.s.con.seasonPins.Add(id, choices) {
+			res.PinSearch = id
+		}
+		h.s.con.mu.Unlock()
 	}
 	consoleJSON(w, http.StatusOK, res)
 }
@@ -590,7 +609,8 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 			InfoHash  string `json:"infoHash"`
 			Name      string `json:"name"`
 		} `json:"pins"`
-		Note string `json:"note"`
+		Note      string `json:"note"`
+		PinSearch string `json:"pinSearch"`
 		// Fallback applies to every pin in the batch; omitted means strict.
 		Fallback bool `json:"fallback"`
 	}
@@ -613,6 +633,12 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 		key  core.RatingKey
 		name string
 		rel  core.Release
+	}
+	var choices map[seasonPinChoice]core.Release
+	if in.PinSearch != "" {
+		h.s.con.mu.Lock()
+		choices, _ = h.s.con.seasonPins.Get(in.PinSearch)
+		h.s.con.mu.Unlock()
 	}
 	ready := make([]prepared, 0, len(in.Pins))
 	for _, item := range in.Pins {
@@ -641,7 +667,11 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 		var rel core.Release
 		if hasID {
 			var found bool
-			rel, found = h.s.LookupRelease(item.ReleaseID)
+			if in.PinSearch != "" {
+				rel, found = choices[seasonPinChoice{key: key, id: item.ReleaseID}]
+			} else {
+				rel, found = h.s.LookupRelease(item.ReleaseID)
+			}
 			if !found {
 				h.fail(w, ErrUnknownRelease)
 				return

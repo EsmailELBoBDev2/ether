@@ -189,10 +189,11 @@ export class SSH {
 
   private exchange(serverInit?: Bytes) {
     const wasKeyed = !!this.state.session;
+    const offeredKex = wasKeyed ? clientKex : [...clientKex, strictClient];
     const init = concat(
       bytes(20),
       cryptoBytes("random", 16),
-      str([...clientKex, strictClient].join(",")),
+      str(offeredKex.join(",")),
       str(hostKeys.join(",")),
       str(encryption),
       str(encryption),
@@ -297,6 +298,7 @@ export class SSH {
         ),
       );
 
+    // OpenSSH strict KEX resets each direction after every NEWKEYS, including rekeys.
     this.send(bytes(21));
     this.state.tx = {
       iv: derive("A", 16),

@@ -26,7 +26,7 @@ import (
 //     and re-fetches. Missing flags still read as playable in Plezy
 //     (isPlayable is accessible != false && exists != false).
 //   - A re-fetch at Play admits preparation under the same identity the
-//     file request will use. Stored tracks are returned when available.
+//     file request will use and can wait for the selected file’s headers.
 
 const (
 	// plezyPlayProbeWait bounds the preparation call on older playback hosts.
@@ -153,7 +153,7 @@ func (st *plezyReaskStore) forget(k plezyReaskKey) {
 
 // plezyFirstPlay runs on a single-item metadata read for a playable
 // title. Nothing happens unless the client is Plezy asking with file
-// checks. It schedules playback preparation and returns stored tracks.
+// checks. A play-time re-ask can wait for headers from an opened source.
 func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *frontend.Title, q url.Values, rawQuery string) {
 	if pr == nil || pr.User == nil || t == nil || !plezyClient(pr) || libraryToolClient(pr) {
 		return
@@ -188,27 +188,61 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 		reqCtx = ctx
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
-	first := s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, -int64(t.Key)}, time.Now(), plezyVersionProbeWait)
+	var autoProbe func(context.Context) error
 	if !exact {
-		s.schedulePlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps, "", first, plezyPlayProbeWait)
-	} else {
-		s.plezyReasks.forget(k)
+		autoProbe = func(c context.Context) error {
+			switch prober := s.playback().(type) {
+			case plexPlayHeaderProber:
+				return prober.ProbePlexPlayHeaders(frontend.WithExplicitPlay(c), pr.User, t.Key, caps, "", true)
+			case frontend.PlayMetadataProber:
+				return prober.ProbePlayMetadata(c, pr.User, t.Key, caps)
+			case frontend.MetadataProber:
+				return prober.ProbeMetadata(c, pr.User, t.Key, caps)
+			}
+			return nil
+		}
 	}
-	if first {
-		s.schedulePlayVersionHeaders(pr.User, t.Key, caps, plezyVersionProbeWait)
+	probeCtx, cancel := context.WithTimeout(reqCtx, plezyPlayProbeWait)
+	defer cancel()
+	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, plezyPlayProbeWait, plezyVersionProbeWait)
+	if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
+		s.plezyReasks.forget(k)
 	}
 }
 
-func (s *Server) schedulePlayVersionHeaders(user *frontend.User, key frontend.RatingKey, caps frontend.ClientCaps, budget time.Duration) {
-	if prober, ok := s.playback().(frontend.VersionHeaderProber); ok {
-		user := *user
-		go func() {
-			ctx, cancel := context.WithTimeout(s.ctx, budget)
-			defer cancel()
-			// Watch for the Auto search to appear within this worker's
-			// budget, even if it was just admitted and hasn't started.
-			_ = prober.ProbeVersionHeaders(frontend.WithVersionProbeSearchWait(ctx, ctx.Done()), &user, key, caps)
-		}()
+// Version headers run in parallel from stored offers. The response waits
+// for them only when the selected source already has tracks to render.
+func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *frontend.Title, autoProbe func(context.Context) error, versionWait, versionTail time.Duration) {
+	vhp, hasVersionProber := s.playback().(frontend.VersionHeaderProber)
+	if !hasVersionProber {
+		if autoProbe != nil {
+			_ = autoProbe(ctx)
+		}
+		return
+	}
+	versionCtx, cancel := context.WithTimeout(ctx, versionWait)
+	defer cancel()
+	user, caps := pr.User, s.clientCapsForKey(pr, t.Key)
+	if autoProbe == nil {
+		tailCtx, cancelTail := context.WithTimeout(versionCtx, versionTail)
+		defer cancelTail()
+		_ = vhp.ProbeVersionHeaders(frontend.WithLocalResponse(tailCtx), user, t.Key, caps)
+		return
+	}
+	versionDone := make(chan struct{})
+	go func() {
+		defer close(versionDone)
+		_ = vhp.ProbeVersionHeaders(frontend.WithLocalResponse(versionCtx), user, t.Key, caps)
+	}()
+	if autoProbe(ctx) != nil || versionCtx.Err() != nil {
+		return
+	}
+	timer := time.NewTimer(versionTail)
+	defer timer.Stop()
+	select {
+	case <-versionDone:
+	case <-versionCtx.Done():
+	case <-timer.C:
 	}
 }
 

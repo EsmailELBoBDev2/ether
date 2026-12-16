@@ -55,6 +55,7 @@ type warmEntry struct {
 	detailPreparation   bool
 	detailProbeObserved bool // guarded by Manager.mu
 	plexTap             bool // guarded by Manager.mu
+	headers             plexHeaderProbe
 
 	nextEpisode    bool
 	offset         time.Duration
@@ -405,15 +406,101 @@ func isTVDetailKey(key core.RatingKey) bool {
 	}
 }
 
-// SchedulePlexPlayMetadata registers the shared opening before the Plex
-// response is written. The manager owns the worker and its deadline.
-func (m *Manager) SchedulePlexPlayMetadata(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, exactVersion string) {
-	if ctx.Err() != nil {
-		return
+// plexHeaderProbe tracks one opened candidate. Waiters stop when selection
+// advances to another candidate, before any further discovery or validation.
+type plexHeaderProbe struct {
+	mu      sync.Mutex
+	retried chan struct{}
+}
+
+type plexHeaderProbeKey struct{}
+
+func (p *plexHeaderProbe) started() {
+	p.mu.Lock()
+	if p.retried == nil {
+		p.retried = make(chan struct{})
 	}
-	m.prewarm(ctx, user, key, caps, core.PrewarmOptions{
-		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true, ExactVersion: exactVersion,
-	}, true, true, nil)
+	p.mu.Unlock()
+}
+
+func resetPlexHeaderProbe(ctx context.Context) {
+	if p, ok := ctx.Value(plexHeaderProbeKey{}).(*plexHeaderProbe); ok {
+		p.mu.Lock()
+		if p.retried != nil {
+			close(p.retried)
+			p.retried = nil
+		}
+		p.mu.Unlock()
+	}
+}
+
+func (p *plexHeaderProbe) wait(ctx context.Context, published <-chan struct{}) error {
+	p.mu.Lock()
+	retried := p.retried
+	p.mu.Unlock()
+	select {
+	case <-published:
+		return nil
+	default:
+	}
+	if retried == nil {
+		return core.ErrPrepareSlow
+	}
+	select {
+	case <-published:
+		return nil
+	case <-retried:
+		return core.ErrPrepareSlow
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ProbePlexPlayHeaders optionally admits service-owned preparation. It waits
+// only if an opened candidate is already being probed for this selection.
+func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, exactVersion string, schedule bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if user == nil || caps.ClientID == "" {
+		return core.ErrPrepareSlow
+	}
+	if schedule {
+		m.prewarm(ctx, user, key, caps, core.PrewarmOptions{
+			Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true, ExactVersion: exactVersion,
+		}, true, true, nil)
+	}
+
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol)), variant: exactVersion, exact: exactVersion != ""}
+	m.mu.Lock()
+	flight := m.activeFlightLocked(id)
+	entry := m.warm[id]
+	if entry != nil && !m.now().Before(entry.expires) {
+		entry = nil
+	}
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, maxPlayProbeMetadataWait)
+	defer cancel()
+	if entry != nil {
+		if err := entry.headers.wait(ctx, entry.done); err == nil {
+			m.mu.Lock()
+			ready := entry.hasExactProbe()
+			m.mu.Unlock()
+			if ready {
+				return nil
+			}
+		}
+	}
+	if flight != nil {
+		if err := flight.headers.wait(ctx, flight.done); err != nil {
+			return err
+		}
+	}
+	if exactVersion == "" && m.hasExactPlayMetadata(ctx, id, user, key, caps) {
+		return nil
+	}
+	return core.ErrPrepareSlow
 }
 
 // ProbeMetadata resolves and probes the detail page's source without creating a
@@ -1183,6 +1270,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.setCancel(cancel)
 		ctx = context.WithValue(ctx, warmOpenOwnerKey{}, e)
+		if caps.Protocol == "plex" {
+			ctx = context.WithValue(ctx, plexHeaderProbeKey{}, &e.headers)
+		}
 		defer cancel()
 		if ctx.Err() != nil || e.openingAborted() {
 			return
@@ -1213,7 +1303,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
 			defer func() {
-				if e.extrasOwner.Err() == nil && time.Now().Before(e.extrasUntil) {
+				if ctx.Err() == nil && (tap || e.extrasOwner.Err() == nil && time.Now().Before(e.extrasUntil)) {
 					m.scheduleVersionProbes(&u, key, caps)
 				}
 			}()
@@ -1329,6 +1419,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
+			if attempt > 0 {
+				resetPlexHeaderProbe(ctx)
+			}
 			if ctx.Err() != nil || e.openingAborted() {
 				return
 			}

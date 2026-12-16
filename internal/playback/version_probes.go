@@ -1504,7 +1504,11 @@ func (m *Manager) ProbeVersionHeaders(ctx context.Context, user *core.User, key 
 		}
 	}
 
-	if watcher, ok := m.deps.Resolver.(versionSlotWatcher); ok {
+	if core.LocalResponse(ctx) {
+		var variants []core.ReleaseVariant
+		variants, err = m.offeredVariantsForProbing(ctx, user, title, caps)
+		schedule(variants)
+	} else if watcher, ok := m.deps.Resolver.(versionSlotWatcher); ok {
 		req := m.versionProbeRequest(ctx, user, title, caps)
 		err = watcher.WatchVersionSlots(
 			core.WithoutLocalResponse(ctx),

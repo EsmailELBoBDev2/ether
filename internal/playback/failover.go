@@ -724,6 +724,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		openFailuresSettled = openFailuresSettled && settledCooldownCandidate(err)
 	}
 	for attempt := 0; (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+		resetPlexHeaderProbe(ctx)
 		if slowPrepared && (capFallbackAttempted || !m.attemptAllowed(attempt)) {
 			slowPrepared, capFallbackAttempted = false, false
 			alternates = nil
@@ -1922,6 +1923,7 @@ func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, r
 // marked bad. When the probe fails for another reason, fallback supplies the
 // media info.
 func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(size int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	resetPlexHeaderProbe(ctx)
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
 	}
@@ -2250,6 +2252,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			return nil, err
 		}
 	}
+	if headers, ok := ctx.Value(plexHeaderProbeKey{}).(*plexHeaderProbe); ok {
+		headers.started()
+	}
 	probeStarted := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, m.opts.ProbeTimeout)
 	var info *core.MediaInfo
@@ -2370,6 +2375,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
 					next := *res
 					next.NZB = payload
+					resetPlexHeaderProbe(ctx)
 					nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next)
 					if err == nil || transientDatabaseOpen(err) {
 						m.dropGeneration(g)
@@ -2473,6 +2479,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 					m.log.Info("trying next file in NZB", "session", s.id, "release", res.Release.Name,
 						"reason", "runtime doesn't match this title", "file", src.Name(), "file_size", src.Size(),
 						"probed", mi.Duration, "catalogue", effTitle.Runtime)
+					resetPlexHeaderProbe(ctx)
 					nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next)
 					if err == nil {
 						m.dropGeneration(g)

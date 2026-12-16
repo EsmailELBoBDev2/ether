@@ -31,6 +31,7 @@ var networkAliases = map[string][]string{
 	"hbo max":   {"Max"},
 	"apple tv+": {"Apple TV"},
 	"amc+":      {"AMC Plus"},
+	"itv":       {"ITV1"},
 }
 
 var networkLogoPath = regexp.MustCompile(`^/[a-zA-Z0-9_-]+\.(jpg|png|webp)$`)

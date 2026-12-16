@@ -8,9 +8,15 @@ import (
 
 const HomeNetworkCollectionsEnv = "ETHER_HOME_NETWORK_COLLECTIONS"
 
+// Keep the original starter cards first, followed by the remaining network templates by name.
 var defaultHomeNetworkCollections = []string{
 	"HBO Max", "Netflix", "Disney+", "Hulu", "Prime Video",
 	"Apple TV+", "Paramount+", "Peacock", "Starz", "AMC+",
+	"ABC", "Adult Swim", "AMC", "BBC One", "BBC Two",
+	"Cartoon Network", "CBS", "Channel 4", "Comedy Central", "Crunchyroll",
+	"Discovery", "Disney Channel", "FOX", "FX", "HBO",
+	"ITV", "National Geographic", "NBC", "Nickelodeon", "PBS",
+	"Showtime", "Syfy", "The CW", "TNT", "USA Network",
 }
 
 func HomeNetworkCollectionsEnvironmentSet() bool {

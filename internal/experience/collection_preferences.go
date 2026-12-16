@@ -1593,6 +1593,12 @@ func (s *Service) PageArtworkSmartCollections(ctx context.Context, viewer *core.
 		if c == nil || !s.d.Visibility.CollectionAllowed(v, c) || (c.OwnerUserID != 0 && c.OwnerUserID != v.ID) {
 			continue
 		}
+		if k.IsHomeNetwork() {
+			// Presence and viewer visibility were established by the network
+			// header read. Artwork has no dependency on a member preview.
+			out[k] = *c
+			continue
+		}
 		eligible[c.Type] = append(eligible[c.Type], candidate{key: k, col: *c})
 	}
 	for typ, cols := range eligible {

@@ -199,7 +199,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 			return data, ct, err
 		}
 	}
-	return nil, "", core.ErrNotFound
+	return nil, "", core.ErrUnauthorized
 }
 
 func artworkReadError(err error) error {
@@ -308,7 +308,7 @@ func (a Source) remote(ctx context.Context, path string, width int) ([]byte, str
 	}
 	image, err := a.Images.Get(ctx, a.ImageURL(path, TMDBSize(width)), a.now())
 	if err != nil {
-		return nil, "", artworkReadError(err)
+		return nil, "", err
 	}
 	return image.Data, image.ContentType, nil
 }

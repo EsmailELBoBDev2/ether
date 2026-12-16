@@ -1,22 +1,42 @@
-import { dialTCP, type HostedConn } from './tcp';
-import { decode, encode, field, integer, invalid, lengthValue, lengthWidth, number, octets, Reader, sequence } from './ber';
-import { compileFilter } from './filter';
+import { dialTCP, type HostedConn } from "./tcp";
+import {
+  decode,
+  encode,
+  field,
+  integer,
+  invalid,
+  lengthValue,
+  lengthWidth,
+  number,
+  octets,
+  Reader,
+  sequence,
+} from "./ber";
+import { compileFilter } from "./filter";
 
 export const maxGroups = 256;
 const chunkSize = 32 * 1024;
-const scopeDomain = sequence(octets('1.2.840.113556.1.4.1339'));
+const scopeDomain = sequence(octets("1.2.840.113556.1.4.1339"));
 
 export interface Entry {
   dn: string;
   attributes: Map<string, Uint8Array[]>;
 }
-export const values = (entry: Entry, name: string) => entry.attributes.get(name.toLowerCase()) ?? [];
-export const raw = (entry: Entry, name: string) => values(entry, name)[0] ?? new Uint8Array();
+export const values = (entry: Entry, name: string) =>
+  entry.attributes.get(name.toLowerCase()) ?? [];
+export const raw = (entry: Entry, name: string) =>
+  values(entry, name)[0] ?? new Uint8Array();
 export const text = (entry: Entry, name: string) => decode(raw(entry, name));
 
 export interface Directory {
   bind(dn: string, password: string): number;
-  search(base: string, scope: number, limit: number, filter: string, attributes: string[]): Entry[];
+  search(
+    base: string,
+    scope: number,
+    limit: number,
+    filter: string,
+    attributes: string[],
+  ): Entry[];
   close(): void;
 }
 
@@ -54,11 +74,18 @@ function resultCode(data: Uint8Array): number {
 
 class LDAPConnection implements Directory {
   private id = 0;
-  constructor(private readonly conn: HostedConn, private readonly ad: boolean) {}
+  constructor(
+    private readonly conn: HostedConn,
+    private readonly ad: boolean,
+  ) {}
 
   close() {
     // Cleanup is best effort if the host already dropped the connection.
-    try { this.conn.close(); } catch { /* request teardown closes it */ }
+    try {
+      this.conn.close();
+    } catch {
+      /* request teardown closes it */
+    }
   }
 
   private read(size: number): Uint8Array {
@@ -75,7 +102,11 @@ class LDAPConnection implements Directory {
 
   private send(operation: Uint8Array, controls?: Uint8Array) {
     this.id++;
-    const packet = sequence(integer(this.id), operation, ...(controls ? [controls] : []));
+    const packet = sequence(
+      integer(this.id),
+      operation,
+      ...(controls ? [controls] : []),
+    );
     for (let i = 0; i < packet.length; i += chunkSize) {
       this.conn.write(packet.subarray(i, i + chunkSize));
     }
@@ -94,7 +125,7 @@ class LDAPConnection implements Directory {
   }
 
   upgrade() {
-    this.send(field(0x77, field(0x80, encode('1.3.6.1.4.1.1466.20037'))));
+    this.send(field(0x77, field(0x80, encode("1.3.6.1.4.1.1466.20037"))));
     const answer = this.receive();
     if (answer.tag !== 0x78 || resultCode(answer.data) !== 0) invalid();
     this.conn.startTLS();
@@ -102,22 +133,42 @@ class LDAPConnection implements Directory {
 
   bind(dn: string, password: string): number {
     if (!dn || !password) invalid();
-    this.send(field(0x60, integer(3), octets(dn), field(0x80, encode(password))));
+    this.send(
+      field(0x60, integer(3), octets(dn), field(0x80, encode(password))),
+    );
     const answer = this.receive();
     if (answer.tag !== 0x61) invalid();
     return resultCode(answer.data);
   }
 
-  search(base: string, scope: number, limit: number, filter: string, attributes: string[]): Entry[] {
-    this.send(field(0x63, octets(base), integer(scope, 0x0a), integer(0, 0x0a),
-      integer(limit), integer(3), field(1, Uint8Array.of(0)), compileFilter(filter),
-      sequence(...attributes.map(octets))), this.ad && scope === 2 ? field(0xa0, scopeDomain) : undefined);
+  search(
+    base: string,
+    scope: number,
+    limit: number,
+    filter: string,
+    attributes: string[],
+  ): Entry[] {
+    this.send(
+      field(
+        0x63,
+        octets(base),
+        integer(scope, 0x0a),
+        integer(0, 0x0a),
+        integer(limit),
+        integer(3),
+        field(1, Uint8Array.of(0)),
+        compileFilter(filter),
+        sequence(...attributes.map(octets)),
+      ),
+      this.ad && scope === 2 ? field(0xa0, scopeDomain) : undefined,
+    );
     const entries: Entry[] = [];
     for (;;) {
       const answer = this.receive();
       if (answer.tag === 0x65) {
         const code = resultCode(answer.data);
-        if (code !== 0 && !(code === 4 && limit === 2 && entries.length === 2)) invalid();
+        if (code !== 0 && !(code === 4 && limit === 2 && entries.length === 2))
+          invalid();
         return entries;
       }
       if (answer.tag !== 0x64 || entries.length >= limit) invalid();
@@ -126,7 +177,11 @@ class LDAPConnection implements Directory {
   }
 }
 
-export function connect(address: string, startTLS: boolean, ad: boolean): Directory {
+export function connect(
+  address: string,
+  startTLS: boolean,
+  ad: boolean,
+): Directory {
   const conn = dialTCP(address, !startTLS);
   const directory = new LDAPConnection(conn, ad);
   try {

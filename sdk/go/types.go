@@ -160,6 +160,7 @@ type ScheduleEntry struct {
 
 // Permissions declares the host access a plugin requests.
 type Permissions struct {
+	TCP         *TCPPermission     `json:"tcp,omitempty"`
 	Network     []string           `json:"network,omitempty"`
 	Catalog     string             `json:"catalog,omitempty"`
 	Viewers     *ViewerPermissions `json:"viewers,omitempty"`

@@ -3,7 +3,7 @@
 Requires Ether 0.4.2 or later. Install the package from Plugins when it becomes
 available, or upload an Ether package built from this folder. Ether connects to
 the directory directly on Linux, Docker, Windows and macOS. The package supplies
-the settings form. Ether's built-in LDAP driver handles private sign-in calls.
+the settings form and implements the private sign-in routes in its hosted handler.
 
 ## Set up the directory connection
 
@@ -12,8 +12,9 @@ the settings form. Ether's built-in LDAP driver handles private sign-in calls.
    uses different account or group types.
 2. Enter the directory address. Use `ldap://directory.example` for StartTLS
    (port 389) or `ldaps://directory.example` for TLS from the start (port 636).
-   Include a port if yours is different. Approve that server address under
-   **On your network** in the plugin settings. If Ether runs in Docker, the
+   Include a port if yours is different. Approve the exact server name and port under **Approved addresses** in the
+   plugin settings, for example `directory.example.com:636`. If a fully qualified
+   name points to a private IP, enter the private IP with the same port as well. If Ether runs in Docker, the
    address needs to be reachable from inside the container.
 3. If the server certificate comes from your own certificate authority, paste
    its PEM certificate into **Trusted certificate**. **Skip certificate checks
@@ -64,6 +65,11 @@ Use disposable OpenLDAP and Samba AD directories and an isolated Ether instance
 in the lab. Build and install the same package artifact on Linux/Docker, Windows
 and macOS. Confirm it installs and enables without a companion service.
 
+- Capture the install permission and address approval. Attempt to sign in before
+  approving the directory, after approving it, and after revoking approval.
+  With the generic host harness, request a different port and the metadata
+  address `169.254.169.254:80` without an exact owner grant. Both must be refused
+  before opening a socket.
 - Connect to OpenLDAP using StartTLS and to Samba AD using LDAPS. Exercise a
   trusted private CA, an untrusted certificate, and the explicit insecure
   setting. Verify that missing or revoked network permission prevents a
@@ -84,5 +90,5 @@ and macOS. Confirm it installs and enables without a companion service.
 - Exercise the existing remote sign-in provider path and the normal local owner
   sign-in on the integrated branch.
 
-The hosted package fixture covers the package handler. The fake-directory Go
-unit tests live beside the built-in driver in `internal/plugins/ldapdir`.
+The hosted package fixture covers the handler. Fake-directory tests live in
+`tests/directory.test.ts`.

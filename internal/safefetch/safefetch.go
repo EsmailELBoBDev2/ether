@@ -1332,8 +1332,14 @@ func PluginTCPIPAllowed(ip netip.Addr, exactOwnerIP, localName bool) bool {
 	if !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || isCloudServiceIP(ip) {
+	if PluginTCPRequiresExactIP(ip) {
 		return exactOwnerIP
 	}
 	return IsPublicIP(ip) || localName && IsPrivateLANIP(ip)
+}
+
+// PluginTCPRequiresExactIP identifies addresses the owner must type explicitly.
+func PluginTCPRequiresExactIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || isCloudServiceIP(ip)
 }

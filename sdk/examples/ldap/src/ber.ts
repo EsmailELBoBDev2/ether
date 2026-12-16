@@ -1,13 +1,16 @@
 // LDAP uses definite-length BER. Keep framing and limits inside the plugin.
 export const encode = (text: string) => new TextEncoder().encode(text);
-export const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+export const decode = (bytes: Uint8Array) =>
+  new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 export function invalid(): never {
-  throw new Error('Invalid directory data');
+  throw new Error("Invalid directory data");
 }
 
 export function join(parts: Uint8Array[]): Uint8Array {
-  const bytes = new Uint8Array(parts.reduce((len, part) => len + part.length, 0));
+  const bytes = new Uint8Array(
+    parts.reduce((len, part) => len + part.length, 0),
+  );
   let offset = 0;
   for (const part of parts) {
     bytes.set(part, offset);
@@ -18,14 +21,16 @@ export function join(parts: Uint8Array[]): Uint8Array {
 
 function unsigned(n: number): Uint8Array {
   const bytes = [n % 256];
-  for (n = Math.floor(n / 256); n > 0; n = Math.floor(n / 256)) bytes.unshift(n % 256);
+  for (n = Math.floor(n / 256); n > 0; n = Math.floor(n / 256))
+    bytes.unshift(n % 256);
   return Uint8Array.from(bytes);
 }
 
 export function field(tag: number, ...parts: Uint8Array[]): Uint8Array {
   const size = parts.reduce((len, part) => len + part.length, 0);
   const length = unsigned(size);
-  const header = size < 128 ? [tag, size] : [tag, 128 + length.length, ...length];
+  const header =
+    size < 128 ? [tag, size] : [tag, 128 + length.length, ...length];
   return join([Uint8Array.from(header), ...parts]);
 }
 
@@ -35,7 +40,8 @@ export function integer(value: number, tag = 2): Uint8Array {
 }
 
 export const sequence = (...parts: Uint8Array[]) => field(0x30, ...parts);
-export const octets = (value: string | Uint8Array) => field(4, typeof value === 'string' ? encode(value) : value);
+export const octets = (value: string | Uint8Array) =>
+  field(4, typeof value === "string" ? encode(value) : value);
 
 export function number(bytes: Uint8Array): number {
   if (!bytes.length || bytes.length > 5 || bytes[0] >= 128) invalid();
@@ -51,7 +57,8 @@ export function lengthWidth(first: number): number {
 }
 
 export function lengthValue(first: number, trailing: Uint8Array): number {
-  const length = first < 128 ? first : trailing.reduce((n, byte) => n * 256 + byte, 0);
+  const length =
+    first < 128 ? first : trailing.reduce((n, byte) => n * 256 + byte, 0);
   if (length > maxMessage) invalid();
   return length;
 }

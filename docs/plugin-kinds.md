@@ -2499,15 +2499,82 @@ of this plugin's kind) in place of `category` to apply the kind defaults
 and the owner's per-indexer override. These controls do not invoke providers
 or change the behaviour of movie and TV categories.
 
+### Hosted TCP connections
+
+Declare `ether.permissions.tcp`, for example:
+
+```json
+{
+  "destinations": ["operator", "public.example.com:9000"],
+  "caSetting": "certificateAuthority",
+  "insecureSetting": "skipCertificateChecks"
+}
+```
+
+List up to 32 exact `host:port` addresses. Use `operator` to let the owner
+enter more addresses under **Approved addresses**. The owner reviews the
+permission at installation and again when an update expands it. A network
+or TCP permission revocation stops further socket operations. Wildcards,
+port ranges, URLs and CIDRs are invalid. Bracket IPv6 addresses before adding
+the port.
+
+```ts
+import { dialTCP } from "@ether/plugin-sdk";
+
+const conn = dialTCP("public.example.com:9000", true);
+try {
+  conn.deadlines(2000, 2000);
+  conn.write(new TextEncoder().encode("ping\n"));
+  const reply = conn.read(4096);
+} finally {
+  conn.close();
+}
+```
+
+In QuickJS the corresponding global is `ether.tcp`. Raw WASM uses the same
+operation names with the ordinary JSON argument-array ABI:
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `tcp.dial` | `[address, implicitTLS]` | Integer connection handle |
+| `tcp.startTLS` | `[handle]` | Upgrades the existing stream and verifies the peer |
+| `tcp.read` | `[handle, maxBytes]` | Standard base64, empty string at EOF |
+| `tcp.write` | `[handle, base64]` | Number of bytes written |
+| `tcp.deadlines` | `[handle, readMs, writeMs]` | Sets the limits for subsequent operations, 1–5000 ms |
+| `tcp.close` | `[handle]` | Closes the connection |
+
+For a protocol with StartTLS, dial with `implicitTLS: false`, complete its
+upgrade negotiation, then call `startTLS()` before sending credentials. TLS
+uses the original hostname, TLS 1.2 or newer, and system roots. The optional
+`caSetting` names an owner-supplied PEM setting. `insecureSetting` names an
+explicit owner-supplied boolean setting. Give it a clear insecure label and
+leave it off by default. Switching it on disables certificate verification.
+
+Ether resolves the name, checks the returned IPs, and dials a checked numeric
+destination. The configured plugin egress proxy receives the same numeric
+destination. A private LAN IP or local DNS name can be approved. For a fully qualified
+name on a private LAN, enter both the name and its private IP with the same port. Loopback,
+link-local and metadata addresses require the owner to type the exact IP and
+port. A DNS name cannot grant access to those addresses. Each opened socket
+is recorded in plugin activity without application data.
+
+Handles belong to one hosted request. Ether closes them when the call finishes,
+the runtime stops or the plugin is disabled. Each plugin can have up to
+8 open sockets. Each socket is capped at 20 seconds and 2 MiB of combined
+application reads and writes. One hosted request can attempt up to 16 dials
+and transfer up to 8 MiB. The limit per read or write is 32 KiB. The request
+deadline still applies. The Go SDK exposes `DialTCP` and
+`RawHostedTCP` for a compatible raw WASM binding. TypeScript is the supported
+source-to-hosted runtime path. Go and Python HTTP sidecars use their own network.
+
 ### Sign-in providers
 
-An integration can declare `sign_in` in `ether.capabilities`. For a remote
-runtime, use a trusted sidecar connection or an HTTPS endpoint. The
-[LDAP and Active Directory package](../sdk/examples/ldap/) uses a hosted
-runtime with `ether.runtime.signInDriver: "ldap"`. Ether runs that driver's
-private sign-in routes itself, using the plugin's secret settings and the
-directory address approved by the owner. The hosted script receives no
-sign-in calls.
+An integration can declare `sign_in` in `ether.capabilities` and implement the
+following private POST routes in a hosted or remote runtime. For a remote
+runtime, use a trusted sidecar connection or an HTTPS endpoint. Ether authorizes
+these routes internally and keeps credentials out of the request inspector.
+The [LDAP and Active Directory package](../sdk/examples/ldap/) uses the hosted
+TCP API. Keep credentials out of logs, storage, errors and response bodies.
 
 - `POST /ether/sign-in/verify` takes `{username, password}`. Verify the supplied
   password before returning an active identity. Use HTTP 200 with

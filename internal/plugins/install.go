@@ -473,6 +473,9 @@ func resolvePackage(man Manifest, sourceKind string, read packageFileReader) (re
 	if err := LintSettingsSchema(out.schema); err != nil {
 		return resolvedPackage{}, err
 	}
+	if err := validateTCPSettings(man.Ether.Permissions.TCP, out.schema); err != nil {
+		return resolvedPackage{}, err
+	}
 	if err := validateGlobalSearchSetting(man, out.schema); err != nil {
 		return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.search.globalSetting", err.Error()}}}
 	}

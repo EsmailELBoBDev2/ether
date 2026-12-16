@@ -8,23 +8,27 @@ export interface HostedTCP {
   close(id: number): void;
 }
 
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 export function encodeTCPBytes(bytes: Uint8Array): string {
-  let encoded = '';
+  let encoded = "";
   for (let i = 0; i < bytes.length; i += 3) {
     const a = bytes[i];
     const b = bytes[i + 1] ?? 0;
     const c = bytes[i + 2] ?? 0;
     encoded += alphabet[a >> 2] + alphabet[((a & 3) << 4) | (b >> 4)];
-    encoded += i + 1 < bytes.length ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
-    encoded += i + 2 < bytes.length ? alphabet[c & 63] : '=';
+    encoded +=
+      i + 1 < bytes.length ? alphabet[((b & 15) << 2) | (c >> 6)] : "=";
+    encoded += i + 2 < bytes.length ? alphabet[c & 63] : "=";
   }
   return encoded;
 }
 
 export function decodeTCPBytes(encoded: string): Uint8Array {
-  const size = encoded.length * 3 / 4 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
+  const size =
+    (encoded.length * 3) / 4 -
+    (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
   const bytes = new Uint8Array(size);
   for (let i = 0, j = 0; i < encoded.length; i += 4) {
     const a = alphabet.indexOf(encoded[i]);
@@ -49,8 +53,9 @@ export interface HostedConn {
 
 /** Open a connection that belongs to the current hosted request. */
 export function dialTCP(address: string, implicitTLS = false): HostedConn {
-  const tcp = (globalThis as unknown as { ether?: { tcp?: HostedTCP } }).ether?.tcp;
-  if (!tcp) throw new Error('TCP requires the Ether hosted runtime');
+  const tcp = (globalThis as unknown as { ether?: { tcp?: HostedTCP } }).ether
+    ?.tcp;
+  if (!tcp) throw new Error("TCP requires the Ether hosted runtime");
   const id = tcp.dial(address, implicitTLS);
   return {
     startTLS: () => tcp.startTLS(id),

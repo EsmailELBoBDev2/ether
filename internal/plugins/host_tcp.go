@@ -40,6 +40,8 @@ type tcpScope struct {
 	ctx     context.Context
 	mu      sync.Mutex
 	next    int
+	dials   int
+	bytes   int
 	sockets map[int]*tcpSocket
 }
 type tcpSocket struct {
@@ -72,8 +74,8 @@ func declaresOperatorTCP(man Manifest) bool {
 		slices.Contains(man.Ether.Permissions.TCP.Destinations, OperatorNetworkEntry)
 }
 
-func operatorTCPApproved(g Grants, address string) bool {
-	return slices.ContainsFunc(g.OperatorHosts, func(raw string) bool { return tcpAddress(raw) == address })
+func operatorTCPApproved(granted []string, address string) bool {
+	return slices.ContainsFunc(granted, func(raw string) bool { return tcpAddress(raw) == address })
 }
 
 func tcpPermissionLines(p *TCPPermission) []string {
@@ -106,31 +108,48 @@ func tcpPermissionIncreased(old, next *TCPPermission) bool {
 	return false
 }
 
-func (h *host) tcpAccess(ctx context.Context, address string) (*TCPPermission, bool, error) {
+type tcpAccess struct {
+	permission    *TCPPermission
+	operatorHosts []string
+}
+
+func (a tcpAccess) allowsIP(address string, ip netip.Addr) bool {
+	host, port, _ := net.SplitHostPort(address)
+	literal, _ := netip.ParseAddr(host)
+	listedIP := slices.ContainsFunc(a.operatorHosts, func(raw string) bool {
+		return tcpAddress(raw) == net.JoinHostPort(ip.String(), port)
+	})
+	return safefetch.PluginTCPIPAllowed(ip, listedIP && literal.Unmap() == ip, IsLocalNetworkHost(host) || listedIP)
+}
+
+func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error) {
 	r, g, err := h.record(ctx)
 	if err != nil {
-		return nil, false, err
+		return tcpAccess{}, err
 	}
 	if r.Shadow || !h.m.effectiveRecord(r).Enabled || r.Manifest.Ether == nil ||
 		r.Manifest.RuntimeKind() != "hosted" || g.revoked("network") || g.revoked("tcp") {
-		return nil, false, ErrPermissionDenied
+		return tcpAccess{}, ErrPermissionDenied
 	}
 	p := r.Manifest.Ether.Permissions.TCP
 	if p == nil || address == "" {
-		return nil, false, ErrPermissionDenied
+		return tcpAccess{}, ErrPermissionDenied
 	}
 	host, _, _ := net.SplitHostPort(address)
 	if h.m.CheckIndexerNetwork(host) != nil {
-		return nil, false, ErrPermissionDenied
+		return tcpAccess{}, ErrPermissionDenied
 	}
-	explicit := declaresOperatorTCP(r.Manifest) && operatorTCPApproved(g, address)
-	if explicit || slices.ContainsFunc(p.Destinations, func(raw string) bool { return tcpAddress(raw) == address }) {
-		return p, explicit, nil
+	access := tcpAccess{permission: p}
+	if declaresOperatorTCP(r.Manifest) {
+		access.operatorHosts = g.OperatorHosts
+	}
+	if operatorTCPApproved(access.operatorHosts, address) || slices.ContainsFunc(p.Destinations, func(raw string) bool { return tcpAddress(raw) == address }) {
+		return access, nil
 	}
 	if declaresOperatorTCP(r.Manifest) {
 		h.m.noteBlockedOperatorHost(ctx, h.plugin, address)
 	}
-	return nil, false, ErrPermissionDenied
+	return tcpAccess{}, ErrPermissionDenied
 }
 
 func (h *host) reserveTCPSocket() (func(), bool) {
@@ -155,7 +174,7 @@ func (h *host) reserveTCPSocket() (func(), bool) {
 }
 
 func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, implicitTLS bool) (any, error) {
-	p, explicit, err := h.tcpAccess(ctx, address)
+	access, err := h.tcpAccess(ctx, address)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +184,7 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, maxTCPIO)
 	defer cancel()
-	conn, ip, cfg, err := h.openTCP(dialCtx, p, address, explicit)
+	conn, ip, cfg, err := h.openTCP(dialCtx, access, address)
 	if err != nil {
 		release()
 		return nil, err
@@ -195,8 +214,9 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	return scope.next, nil
 }
 
-func (h *host) openTCP(ctx context.Context, p *TCPPermission, address string, explicit bool) (net.Conn, netip.Addr, *tls.Config, error) {
+func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (net.Conn, netip.Addr, *tls.Config, error) {
 	host, port, _ := net.SplitHostPort(address)
+	p := access.permission
 	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if p.CASetting != "" || p.InsecureSetting != "" {
 		row, err := h.m.store.requestSettings(ctx, h.plugin)
@@ -220,11 +240,9 @@ func (h *host) openTCP(ctx context.Context, p *TCPPermission, address string, ex
 	if err != nil || len(ips) == 0 {
 		return nil, netip.Addr{}, nil, errTCPConnection
 	}
-	literal, literalErr := netip.ParseAddr(host)
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		exact := explicit && literalErr == nil && literal.Unmap() == ip
-		if !safefetch.PluginTCPIPAllowed(ip, exact, IsLocalNetworkHost(host)) ||
+		if !access.allowsIP(address, ip) ||
 			h.m.CheckIndexerNetwork(ip.String()) != nil {
 			return nil, netip.Addr{}, nil, ErrPermissionDenied
 		}
@@ -270,6 +288,10 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		return nil, errTCPConnection
 	}
 	if name == "tcp.dial" {
+		if scope.dials >= 16 {
+			return nil, errTCPLimit
+		}
+		scope.dials++
 		address, ok := tcpArg[string](args, 0)
 		implicitTLS, valid := tcpArg[bool](args, 1)
 		if !ok || !valid || tcpAddress(address) == "" {
@@ -290,10 +312,8 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		drop()
 		return nil, nil
 	}
-	_, explicit, err := h.tcpAccess(ctx, s.address)
-	host, _, _ := net.SplitHostPort(s.address)
-	literal, _ := netip.ParseAddr(host)
-	if err != nil || !safefetch.PluginTCPIPAllowed(s.ip, explicit && literal.Unmap() == s.ip, IsLocalNetworkHost(host)) {
+	access, err := h.tcpAccess(ctx, s.address)
+	if err != nil || !access.allowsIP(s.address, s.ip) {
 		drop()
 		return nil, ErrPermissionDenied
 	}
@@ -318,13 +338,14 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		if !ok || size < 1 || size > maxTCPChunk {
 			return nil, errTCPArgument
 		}
-		if s.remaining == 0 {
+		if s.remaining == 0 || scope.bytes >= 4*maxTCPBytes {
 			drop()
 			return nil, errTCPLimit
 		}
-		buf := make([]byte, min(size, s.remaining))
+		buf := make([]byte, min(size, s.remaining, 4*maxTCPBytes-scope.bytes))
 		n, err := s.conn.Read(buf)
 		s.remaining -= n
+		scope.bytes += n
 		if err != nil && !errors.Is(err, io.EOF) {
 			drop()
 			return nil, errTCPConnection
@@ -339,12 +360,13 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		if err != nil || len(buf) > maxTCPChunk {
 			return nil, errTCPArgument
 		}
-		if len(buf) > s.remaining {
+		if len(buf) > s.remaining || len(buf) > 4*maxTCPBytes-scope.bytes {
 			drop()
 			return nil, errTCPLimit
 		}
 		n, err := s.conn.Write(buf)
 		s.remaining -= n
+		scope.bytes += n
 		if err != nil || n != len(buf) {
 			drop()
 			return nil, errTCPConnection
@@ -363,4 +385,33 @@ func earliestTCPDeadline(a, b, c time.Time) time.Time {
 		a = c
 	}
 	return a
+}
+
+func validateTCPSettings(p *TCPPermission, schema json.RawMessage) error {
+	if p == nil || (p.CASetting == "" && p.InsecureSetting == "") {
+		return nil
+	}
+	var doc map[string]any
+	_ = json.Unmarshal(schema, &doc)
+	var caOK, insecureOK bool
+	visitSettingsFields(doc, func(key string, field map[string]any) {
+		kind, _ := field["kind"].(string)
+		if key == p.CASetting {
+			caOK = kind == "text" || kind == "textarea"
+		}
+		if key == p.InsecureSetting {
+			insecureOK = kind == "bool" && (field["default"] == nil || field["default"] == false)
+		}
+	})
+	var problems []FieldError
+	if p.CASetting != "" && !caOK {
+		problems = append(problems, FieldError{"ether.permissions.tcp.caSetting", "must name a text setting for the trusted certificate"})
+	}
+	if p.InsecureSetting != "" && !insecureOK {
+		problems = append(problems, FieldError{"ether.permissions.tcp.insecureSetting", "must name a switch that starts off"})
+	}
+	if len(problems) != 0 {
+		return &ValidationError{problems}
+	}
+	return nil
 }

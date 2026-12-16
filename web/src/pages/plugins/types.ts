@@ -63,7 +63,10 @@ export interface PluginGrants {
   operatorHosts?: string[];
 }
 
+export const TCP_OWNER_PERMISSION = "This plugin can connect to servers you list";
+
 export interface DeclaredPermissions {
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
   network?: string[];
   catalog?: string;
   viewers?: {
@@ -550,6 +553,9 @@ export function translatePermissionLine(line: string): string {
       screen: line.slice(ADDS_SCREEN_PREFIX.length),
     });
   }
+  if (line === TCP_OWNER_PERMISSION) {
+    return t("This plugin can connect to servers you list");
+  }
   if (line === "Provides live event feeds") {
     return t("Provides live event feeds");
   }
@@ -597,6 +603,16 @@ export function buildGrantItems(detail: PluginDetail): GrantItem[] {
     items.push({
       key: "network",
       label,
+      revocable: true,
+    });
+  }
+  if (d.tcp?.destinations.length) {
+    const servers = d.tcp.destinations.filter((host) => host !== "operator");
+    items.push({
+      key: "tcp",
+      label: d.tcp.destinations.includes("operator")
+        ? t("This plugin can connect to servers you list")
+        : t("Connects to {hosts}", { hosts: servers.join(", ") }),
       revocable: true,
     });
   }

@@ -4899,7 +4899,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			return "series year mismatch"
 		}
 		if sreq.EpisodeCrosswalk != nil && !rel.Info.FullSeason && !crosswalkEpisodeMatches(rel, sreq) {
-			return "season/episode mismatch"
+			return "season/episode mismatch: crosswalk"
 		}
 		httpLookupMatch, httpLookupConflict := releaseparse.CompareTitleIDs(rel.StremioHTTPEpisodeLookup, sreq.IDs)
 		httpEpisode := rel.Protocol == core.ProtocolHTTP && httpLookupMatch && !httpLookupConflict && episodeMatchesRequest(rel.Info, sreq)

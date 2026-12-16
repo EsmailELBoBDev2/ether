@@ -17,6 +17,8 @@ import (
 
 var tvdbAired = core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
 
+const releaseCrosswalkVersion = 1
+
 func init() {
 	// Keep this derived cache separate from episode identities and rating keys.
 	store.Register("catalog", 99, `
@@ -39,6 +41,7 @@ type crosswalkEpisode struct {
 }
 
 type releaseCrosswalk struct {
+	Version       int
 	Episodes      []crosswalkEpisode
 	SceneEpisodes []crosswalkEpisode
 	Different     bool
@@ -89,7 +92,7 @@ func (c *Catalog) readReleaseCrosswalk(ctx context.Context, show core.RatingKey,
 		return walk, false, err
 	}
 	err = json.Unmarshal([]byte(payload), &walk)
-	return walk, err == nil && c.orderFresh(stamp), err
+	return walk, err == nil && walk.Version == releaseCrosswalkVersion && c.orderFresh(stamp), err
 }
 
 func (c *Catalog) ensureReleaseCrosswalk(ctx context.Context, show *core.Title, order core.EpisodeOrder) (releaseCrosswalk, error) {
@@ -128,6 +131,7 @@ func (c *Catalog) ensureReleaseCrosswalk(ctx context.Context, show *core.Title, 
 			}
 			walk = buildReleaseCrosswalk(shown, aired, order == tmdbAired)
 		}
+		walk.Version = releaseCrosswalkVersion
 		payload, err := json.Marshal(walk)
 		if err != nil {
 			return releaseCrosswalk{}, err
@@ -270,6 +274,24 @@ func buildReleaseCrosswalk(shown, aired []core.EpisodeDetail, inferAbsolute bool
 		return compatible(i, j) && (name(a) == "" || name(b) == "" || name(a) == name(b)) &&
 			(day(a) == "" || day(b) == "" || day(a) == day(b))
 	})
+	// Both lists are sorted by season and episode. Identical coordinates
+	// establish a shared order unless a stronger match points elsewhere
+	// or the episodes at those coordinates have conflicting provider IDs.
+	sameOrder := len(shown) == len(aired)
+	if sameOrder {
+		for i := range shown {
+			j, paired := matched[i]
+			if numberOf(shown[i]) != numberOf(aired[i]) || !compatible(i, i) || paired && j != i {
+				sameOrder = false
+				break
+			}
+		}
+	}
+	if sameOrder {
+		for i := range shown {
+			matched[i] = i
+		}
+	}
 	for i, ep := range shown {
 		row := crosswalkEpisode{Number: numberOf(ep), Title: ep.Title, Date: day(ep)}
 		if j, ok := matched[i]; ok {

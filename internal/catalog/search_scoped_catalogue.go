@@ -82,10 +82,11 @@ func (c *Catalog) queryScopedCatalogue(ctx context.Context, kind core.MediaType,
 		arms = append(arms, arm)
 	}
 	if len(leading) != 0 {
-		literal, values := scopedNameMatch(d, alias+".", query)
+		prefix := escapeLike(strings.ToLower(query)) + "%"
+		prefixMatch := "(lower(" + alias + ".title) LIKE ? ESCAPE '\\' OR lower(" + alias + ".original_title) LIKE ? ESCAPE '\\')"
 		arms = append(arms, scopedCatalogueArm{
-			from: "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN " + table, where: alias + ".key=k.key AND " + literal,
-			args: append([]any{ratingKeyJSON(leading)}, values...),
+			from: "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN " + table, where: alias + ".key=k.key AND " + prefixMatch,
+			args: []any{ratingKeyJSON(leading), prefix, prefix},
 		})
 	}
 
@@ -207,19 +208,19 @@ func (c *Catalog) scopedSubstringArms(kind core.MediaType, alias, query string) 
 		if !store.IsASCII(query) {
 			fold = "unicode_lower"
 		}
-		var arms []scopedCatalogueArm
-		for _, col := range scopedTitleNames {
-			arms = append(arms, scopedCatalogueArm{
+		return []scopedCatalogueArm{
+			{
 				from:  "catalog_titles_fts f CROSS JOIN " + table + " NOT INDEXED",
-				where: "catalog_titles_fts MATCH ? AND " + alias + ".key=f.rowid AND instr(" + fold + "(" + alias + "." + col + "),?)>0",
-				args:  []any{col + " : (" + trigrams + ")", needle},
-			})
+				where: "catalog_titles_fts MATCH ? AND " + alias + ".key=f.rowid AND (instr(" + fold + "(" + alias + ".title),?)>0 OR instr(" + fold + "(" + alias + ".original_title),?)>0)",
+				args:  []any{trigrams, needle, needle},
+			},
+			{
+				from:     "catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a CROSS JOIN " + table + " NOT INDEXED",
+				where:    "catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND " + alias + ".key=a.key AND instr(" + fold + "(a.title),?)>0",
+				args:     []any{trigrams, needle},
+				distinct: true,
+			},
 		}
-		return append(arms, scopedCatalogueArm{
-			from:  "catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a CROSS JOIN " + table + " NOT INDEXED",
-			where: "catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND " + alias + ".key=a.key AND instr(" + fold + "(a.title),?)>0",
-			args:  []any{trigrams, needle}, distinct: true,
-		})
 	}
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	if d == store.Postgres && c.scopedSearchHasTrigrams(query) {

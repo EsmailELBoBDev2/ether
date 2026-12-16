@@ -1082,52 +1082,21 @@ func verifyAllEndpoints(t *testing.T, label string, a *app.App, tc *fixtureTrans
 			"positionSeconds": 0.0,
 			"client":          clientObj,
 		})
-		// Vela polls pending preparation with the same idempotency key.
-		attemptLimit := 0
-		for attempt := 1; ; attempt++ {
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/vela/v0/playback", strings.NewReader(string(reqPayload)))
-			req.RemoteAddr = remoteAddr
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+idsOut.velaTokens[uid])
-			req.Header.Set("X-Vela-Device-Id", velaDeviceID)
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, req)
-			if w.Code == http.StatusOK || w.Code == http.StatusCreated {
-				var out velaPlayWire
-				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-					t.Fatalf("decode vela playback: %v (body=%s)", err, w.Body.String())
-				}
-				return out
-			}
-			var pending struct {
-				Error struct {
-					Code  string `json:"code"`
-					Retry struct {
-						Allowed      bool `json:"allowed"`
-						AfterSeconds *int `json:"afterSeconds"`
-						MaxAttempts  int  `json:"maxAttempts"`
-					} `json:"retry"`
-				} `json:"error"`
-			}
-			if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &pending) != nil ||
-				pending.Error.Code != "preparation_pending" || !pending.Error.Retry.Allowed ||
-				pending.Error.Retry.AfterSeconds == nil || *pending.Error.Retry.AfterSeconds != 0 ||
-				len(w.Header().Values("Retry-After")) != 0 || pending.Error.Retry.MaxAttempts <= 0 {
-				t.Fatalf("POST /vela/v0/playback HTTP %d: %s", w.Code, w.Body.String())
-			}
-			retry := pending.Error.Retry
-			if attemptLimit == 0 {
-				attemptLimit = retry.MaxAttempts
-			} else {
-				attemptLimit = min(attemptLimit, retry.MaxAttempts)
-			}
-			if attempt >= attemptLimit {
-				t.Fatalf("POST /vela/v0/playback still pending after %d attempts: %s", attempt, w.Body.String())
-			}
-			if err := t.Context().Err(); err != nil {
-				t.Fatalf("retrying Vela playback: %v", err)
-			}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/vela/v0/playback", strings.NewReader(string(reqPayload)))
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+idsOut.velaTokens[uid])
+		req.Header.Set("X-Vela-Device-Id", velaDeviceID)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK && w.Code != http.StatusCreated {
+			t.Fatalf("first POST /vela/v0/playback HTTP %d: %s", w.Code, w.Body.String())
 		}
+		var out velaPlayWire
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode vela playback: %v (body=%s)", err, w.Body.String())
+		}
+		return out
 	}
 
 	findOriginalPath := func(paths []velaPathWire) (velaPathWire, bool) {

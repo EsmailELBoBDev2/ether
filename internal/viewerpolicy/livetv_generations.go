@@ -42,6 +42,7 @@ BEGIN UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1; END;
 			}
 		}
 		_, err := tx.ExecContext(ctx, `
+DROP TRIGGER IF EXISTS viewer_policy_livetv_guide_publish;
 CREATE TRIGGER viewer_policy_livetv_guide_publish AFTER UPDATE OF active ON livetv_guide_generations
 WHEN new.active<>old.active
 BEGIN UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1; END;`)

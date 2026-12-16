@@ -48,8 +48,6 @@ func keepAll(s *Service) *Service {
 	return s
 }
 
-func lifecycleClass(kind string) string { return kind }
-
 // playState is the state Ether's own Play reads before an add on the
 // account, for the given hashes: the account's add pause and its
 // refusal count, every remembered refusal of a hash (in memory and in
@@ -302,23 +300,20 @@ func TestKeepRefusalLadders(t *testing.T) {
 	}
 }
 
-// keepSharedState is the state a Keep add shares with Play on purpose,
-// which the differential leaves out of playState:
+// R9: generated sequences of Play adds on hashes Keep does not keep, run
+// once alone and once with Keep adds (refused and accepted) on other
+// hashes in between: Play's results and Play's state are identical.
+//
+// Shared with Play on purpose, and so left out of playState:
 //   - pacer windows: the account's per-minute request and add windows
 //     (Keep's sends count in them, Play's never wait on Keep's), and a
 //     provider's own throttle answer (429 or Retry-After), which holds
 //     every caller because the provider holds every caller;
 //   - the provider answer cache: cached, pending and cold answers about a
 //     hash are facts about the provider's cache, whoever asked;
-//   - the TorBox uncached-add counter (60 an hour per account) and the
-//     cache-hint answers and indexer solver results (later steps).
-const keepSharedState = "pacer windows, provider throttles, answer cache, TorBox uncached counter, hint and solver results"
-
-// R9: generated sequences of Play adds on hashes Keep does not keep, run
-// once alone and once with Keep adds (refused and accepted) on other
-// hashes in between: Play's results and Play's state are identical.
+//   - the TorBox uncached-add counter and the cache-hint answers and
+//     indexer solver results (later steps).
 func TestKeepDifferentialPlay(t *testing.T) {
-	_ = keepSharedState
 	playStates := []string{"ready", "refuse", "pending", "terminal"}
 	keepStates := []string{"refuse", "refuse", "ready"}
 	for _, kind := range lifecycleKinds {

@@ -214,7 +214,9 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 	}
 	var previousLimit string
 	for i, m := range msgs {
-		if m.Role == "user" {
+		// RunTurn stores the new prompt before loading history. Keep the
+		// preceding turn's notice when this is that trailing user message.
+		if m.Role == "user" && i+1 < len(msgs) {
 			previousLimit = ""
 		}
 		if m.Role != "assistant" && m.Role != "user" {
@@ -243,6 +245,7 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 				}
 			case typ == "step-start":
 				flush()
+				previousLimit = ""
 			case typ == workLimitPartType && m.Role == "assistant":
 				data, _ := p["data"].(map[string]any)
 				if data["kind"] != workLimitKind {

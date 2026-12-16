@@ -634,7 +634,13 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		return nil, err
 	}
 	shareLimits := configuredShareLimits(row, runtimeContentSettings(r, row))
-	if len(shareLimits) > 0 {
+	if req.HTTPBasicAuth != nil {
+		wrap, _, err := h.m.RangeBasicAuth(ctx, h.plugin, req.URL, *req.HTTPBasicAuth, 0, false)
+		if err != nil {
+			return nil, err
+		}
+		client.Transport = wrap(client.Transport)
+	} else if len(shareLimits) > 0 {
 		client.Transport = shareHTTPTransport{base: client.Transport, limiter: &h.m.shareRequests, plugin: h.plugin, limits: shareLimits}
 	}
 	if HasQuerySecret(req.URL) {
@@ -663,7 +669,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	release := func() {}
 	acquire := func(ctx context.Context, target *url.URL) error {
 		release = func() {}
-		if !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
+		if req.HTTPBasicAuth != nil || !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
 			return nil
 		}
 		var err error
@@ -677,6 +683,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		lastURL = next.URL
 		initial := via[0]
+		if req.HTTPBasicAuth != nil && !withinShare(parseShareURL(initial.URL.String()), next.URL) {
+			return fmt.Errorf("%w: the file address changed to another share", safefetch.ErrBlocked)
+		}
 		if shareLimits[fetchHostKey(initial.URL.String())] > 0 &&
 			strings.HasPrefix(strings.ToLower(initial.Header.Get("Authorization")), "basic ") &&
 			!safefetch.SameOrigin(initial.URL.String(), next.URL.String()) {

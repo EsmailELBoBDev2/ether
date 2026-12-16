@@ -1569,7 +1569,9 @@ export interface KindMatchScore {
 /** Setting keys for an HTTPS range source. Ether reads them when opening the source. */
 export interface HTTPBasicAuth {
   addressSetting: string;
-  usernameSetting: string;
+  usernameSetting?: string;
+  usernameSecret?: string;
+  allowPrivateHttp?: boolean;
   passwordSecret: string;
 }
 

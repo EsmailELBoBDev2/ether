@@ -1807,11 +1807,12 @@ type StreamWaitPolicy struct {
 
 // FetchRequest is one plugin outbound HTTP call.
 type FetchRequest struct {
-	TimeoutMS int64             `json:"timeoutMs,omitempty"`
-	Method    string            `json:"method"`
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      []byte            `json:"body,omitempty"`
+	HTTPBasicAuth *core.HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	TimeoutMS     int64               `json:"timeoutMs,omitempty"`
+	Method        string              `json:"method"`
+	URL           string              `json:"url"`
+	Headers       map[string]string   `json:"headers,omitempty"`
+	Body          []byte              `json:"body,omitempty"`
 	// KeepHeadersOnRedirect lists optional host or wildcard (*.example.org)
 	// patterns (within permissions.network / granted hosts) that may keep
 	// credentials and caller headers across redirects when the target is not

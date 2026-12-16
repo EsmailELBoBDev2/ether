@@ -13,6 +13,7 @@ import type { ArchiveMember } from "./kit.ts";
 export type { BadgeEntry, BadgeTitleRef, BadgeUsage };
 
 export interface HostFetchRequest {
+  httpBasicAuth?: import("./types.ts").HTTPBasicAuth;
   /** Bounded by the call deadline. Timeout throws an error with code "timeout". */
   timeoutMs?: number;
   method?: string;

@@ -990,11 +990,13 @@ func libraryKeySlug(s string) string {
 	return b.String()
 }
 
-// HTTPBasicAuth references current plugin settings for an HTTPS range source.
+// HTTPBasicAuth references current plugin settings for an authenticated share.
 type HTTPBasicAuth struct {
-	AddressSetting  string `json:"addressSetting"`
-	UsernameSetting string `json:"usernameSetting"`
-	PasswordSecret  string `json:"passwordSecret"`
+	AddressSetting   string `json:"addressSetting"`
+	UsernameSetting  string `json:"usernameSetting"`
+	PasswordSecret   string `json:"passwordSecret"`
+	UsernameSecret   string `json:"usernameSecret,omitempty"`
+	AllowPrivateHTTP bool   `json:"allowPrivateHttp,omitempty"`
 }
 
 // PlayableAudioFacts supplies optional facts about the audio file selected

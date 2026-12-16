@@ -990,7 +990,7 @@ func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	// An explicit LAN grant preserves the direct route for local names.
 	if category != egress.CapDirect && reqTrusted && !hasMediaURLPolicy(ctx) &&
-		localProxyName(strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")) {
+		(localProxyName(strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")) || privateIPLiteral(req.URL.Hostname())) {
 		proxyURL, category, proxyErr = nil, egress.CapDirect, nil
 	}
 	if category != egress.CapDirect && proxyErr != nil {

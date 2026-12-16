@@ -497,52 +497,42 @@ export function CatalogBrowser({
   const aiActive = !!aiResult;
   const currentBrowse = browsed.data?.requestKey === browseRequestKey ? browsed.data : undefined;
   const titleQuery = currentBrowse?.titleQuery === true;
+  const mayDescribe =
+    !collection &&
+    page === 1 &&
+    !!query.trim() &&
+    !regularResults.error &&
+    !titleQuery &&
+    (query.trim().split(/\s+/).length >= 2 || currentBrowse?.items.length === 0);
+  const waitingForDescription =
+    !aiResult && mayDescribe && (ai.checking || (ai.enabled && !regularBusy && !!currentBrowse));
   useEffect(() => {
     if (requestedAIQuery.current === query) {
       requestedAIQuery.current = null;
       void ai.start();
-      return;
-    }
-    if (
-      !collection &&
-      ai.enabled &&
-      !aiResult &&
-      query.trim() &&
-      !regularBusy &&
-      !regularResults.error &&
-      page === 1 &&
-      currentBrowse &&
-      !titleQuery &&
-      (currentBrowse.items.length === 0 || query.trim().split(/\s+/).length >= 2)
-    )
+    } else if (mayDescribe && ai.enabled && !aiResult && !regularBusy && currentBrowse) {
       void ai.start();
-  }, [
-    collection,
-    ai.enabled,
-    aiResult,
-    query,
-    regularBusy,
-    regularResults.error,
-    page,
-    currentBrowse,
-    titleQuery,
-    ai.start,
-  ]);
+    }
+  }, [ai.enabled, aiResult, ai.start, currentBrowse, mayDescribe, query, regularBusy]);
+
   const mergedItems = useMemo(() => {
     const titleItems = currentBrowse?.items ?? [];
-    const describedItems = (page === 1 ? (aiResult?.preview?.items ?? []) : []).filter(
-      (item) => (type !== "movie" && type !== "show") || item.type === type,
-    );
+    if (!aiResult) return titleItems;
+    const describedItems = page === 1 ? (aiResult.items ?? []) : [];
     const rankedItems = titleQuery
       ? [...titleItems, ...describedItems]
-      : [...describedItems, ...titleItems];
+      : aiResult.items
+        ? describedItems
+        : aiResult.busy
+          ? []
+          : titleItems;
     const seen = new Set<string>();
     return rankedItems.filter((item) => {
       if (seen.has(item.key)) return false;
       seen.add(item.key);
       return true;
     });
-  }, [aiResult?.preview, currentBrowse, page, titleQuery, type]);
+  }, [aiResult, currentBrowse, page, titleQuery]);
   const results = aiResult
     ? {
         data: { items: mergedItems, total: mergedItems.length },
@@ -558,7 +548,7 @@ export function CatalogBrowser({
         reload: ai.start,
       }
     : regularResults;
-  const busy = aiResult ? aiResult.busy : regularBusy;
+  const busy = aiResult ? aiResult.busy : regularBusy || waitingForDescription;
   const currentCount = count.data?.key === countKey ? count.data : null;
   const total = aiResult
     ? mergedItems.length
@@ -566,7 +556,7 @@ export function CatalogBrowser({
       (results.data?.total ?? 0) + (collection ? 0 : (page - 1) * PAGE_SIZE));
   const totalExact =
     aiActive || collection || currentCount?.totalExact || browsed.data?.totalExact !== false;
-  const items = results.data?.items ?? [];
+  const items = waitingForDescription ? [] : (results.data?.items ?? []);
   const libraryToolbar = !!libraryScope?.id;
   const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
   const keys = Array.from(
@@ -617,7 +607,7 @@ export function CatalogBrowser({
   const resolvedHeaderActions =
     typeof headerActions === "function"
       ? headerActions(
-          aiResult ? (aiResult.preview && !aiResult.busy ? aiResult.spec : undefined) : null,
+          aiResult ? (aiResult.items?.length && !aiResult.busy ? aiResult.spec : undefined) : null,
         )
       : headerActions;
   const hasActiveViewers = (viewers ?? []).some((v) => v.accessStatus !== "inactive");
@@ -1137,7 +1127,7 @@ export function CatalogBrowser({
                   <LoaderCircle size={20} className="animate-spin" aria-hidden />
                 ) : null}
                 {busy
-                  ? aiActive
+                  ? aiActive || waitingForDescription
                     ? t("Searching with AI…")
                     : t("Loading titles…")
                   : results.error

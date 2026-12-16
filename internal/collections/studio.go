@@ -486,6 +486,9 @@ func (s *Service) preview(ctx context.Context, sp core.CollectionSpec, n int, co
 	if err := s.validate(&named); err != nil {
 		return nil, err
 	}
+	if IsSearchPreview(ctx) && describesNothing(named) {
+		return &core.CollectionPreview{Items: []core.Title{}, Warnings: []string{}}, nil
+	}
 	if _, dynamic := etherSource(named); dynamic {
 		var viewer *core.User
 		if auth := s.authDep(); auth != nil {

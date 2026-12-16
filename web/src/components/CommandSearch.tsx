@@ -264,7 +264,7 @@ function CommandSearchBox({
                     itemIndex += 1;
                     const index = itemIndex;
                     const selected = index === active;
-                    const isTitle = hit.type === "movie" || hit.type === "show";
+                    const isTitle = group.id === "titles";
                     return (
                       <button
                         key={`${hit.type}-${hit.id}`}

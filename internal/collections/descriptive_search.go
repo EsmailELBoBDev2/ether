@@ -393,7 +393,7 @@ func (s *Service) runDescribeDraft(ctx context.Context, key, query string, draft
 				listener(partialSpec, partialItems)
 			}
 		}
-		spec, err = agent.DescribeCollection(core.WithDescribeProgress(core.WithoutCatalogViewer(ctx), progress), query)
+		spec, err = agent.DescribeCollection(core.WithDescribeProgress(WithSearchPreview(core.WithoutCatalogViewer(ctx)), progress), query)
 	} else {
 		err = ErrLLMDisabled
 	}
@@ -472,7 +472,7 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 			poolSpec.Limit = candidateLimit
 		}
 		var preview *core.CollectionPreview
-		preview, err = s.Preview(core.WithoutCatalogViewer(ctx), poolSpec, candidateLimit)
+		preview, err = s.Preview(WithSearchPreview(core.WithoutCatalogViewer(ctx)), poolSpec, candidateLimit)
 		if err == nil {
 			result.Items = copyDescribeTitles(preview.Items)
 		}
@@ -569,7 +569,7 @@ func describesNothing(spec core.CollectionSpec) bool {
 		return false
 	}
 	for _, src := range spec.Sources {
-		if src.Kind != "catalog" {
+		if src.Kind != "catalog" || strings.TrimSpace(src.Params["topic"]) != "" {
 			return false
 		}
 	}

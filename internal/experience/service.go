@@ -2895,6 +2895,15 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			<-pluginDone
 			return frontend.SearchPage{}, false, err
 		}
+		if s.d.Protocol == "vela" && show && q.CatalogueOnly && slices.Equal(q.Types, []core.MediaType{core.TypeShow}) &&
+			containsMediaType(types, core.TypeShow) && !externalID {
+			parents, err := s.exactEpisodeShows(findCtx, v, query)
+			if err != nil {
+				<-pluginDone
+				return frontend.SearchPage{}, false, err
+			}
+			candidates = mergeRankedSearchTitles(parents, candidates)
+		}
 		items = make([]core.Title, 0, len(candidates))
 		for _, title := range candidates {
 			ok, e := s.matchesUserQuery(ctx, v, title, q)

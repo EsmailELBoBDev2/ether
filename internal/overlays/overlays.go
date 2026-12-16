@@ -72,6 +72,7 @@ type Settings struct {
 	AgeRating         *bool         `json:"ageRating,omitempty"`
 	Canvas            *CanvasDesign `json:"canvas,omitempty"`
 	Rules             []StyleRule   `json:"rules,omitempty"`
+	CustomPresets     []Preset      `json:"customPresets,omitempty"`
 }
 
 func (v Settings) BadgesOnEpisodes() bool { return v.EpisodeBadges == nil || *v.EpisodeBadges }

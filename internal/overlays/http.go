@@ -26,6 +26,31 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		w.Header().Set("Cache-Control", "private, max-age=300")
 		reply(w, map[string]any{"presets": Presets()})
 	})
+	r.Put("/presets", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CustomPresets []Preset `json:"customPresets"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 131072)).Decode(&body) != nil {
+			http.Error(w, "Invalid presets", 400)
+			return
+		}
+		v, e := s.Settings(r.Context())
+		if e != nil {
+			http.Error(w, "Overlay settings unavailable", 500)
+			return
+		}
+		v.CustomPresets = body.CustomPresets
+		v = normalizeSettings(v)
+		if e := validateSettings(v); e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		}
+		if s.SaveSettings(r.Context(), v) != nil {
+			http.Error(w, "Presets could not be saved", 500)
+			return
+		}
+		reply(w, map[string]any{"customPresets": v.CustomPresets})
+	})
 	r.Get("/poster-sources", func(w http.ResponseWriter, r *http.Request) {
 		if s.o.PosterSources == nil {
 			http.Error(w, "Poster sources unavailable", 503)
@@ -51,7 +76,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 	})
 	r.Put("/settings", func(w http.ResponseWriter, r *http.Request) {
 		var v Settings
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&v) != nil {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 131072)).Decode(&v) != nil {
 			http.Error(w, "Invalid settings", 400)
 			return
 		}

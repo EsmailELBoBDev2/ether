@@ -13,6 +13,7 @@ export type PosterSubjectPickerProps = {
   onSelect: (card: TitleCard) => void;
   onShuffle: () => void;
   canShuffle?: boolean;
+  showShuffle?: boolean;
 };
 
 function kindLabel(card: TitleCard): string {
@@ -28,6 +29,7 @@ export function PosterSubjectPicker({
   onSelect,
   onShuffle,
   canShuffle = false,
+  showShuffle = true,
 }: PosterSubjectPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -162,7 +164,7 @@ export function PosterSubjectPicker({
             aria-expanded={open}
             onClick={() => setOpen((o) => !o)}
             className={cn(
-              "inline-flex h-8 max-w-[230px] min-w-0 items-center gap-2 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              "inline-flex h-8 max-w-[164px] min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
               open && "border-primary/40 bg-primary-subtle",
             )}
           >
@@ -241,17 +243,19 @@ export function PosterSubjectPicker({
         )}
       </Popover>
 
-      <Button
-        size="icon"
-        variant="outline"
-        className="h-8 w-8 shrink-0"
-        aria-label={t("Try another artwork")}
-        title={t("Try another artwork")}
-        disabled={!canShuffle || loading}
-        onClick={onShuffle}
-      >
-        <Shuffle size={14} />
-      </Button>
+      {showShuffle ? (
+        <Button
+          size="icon"
+          variant="outline"
+          className="h-8 w-8 shrink-0"
+          aria-label={t("Try another artwork")}
+          title={t("Try another artwork")}
+          disabled={!canShuffle || loading}
+          onClick={onShuffle}
+        >
+          <Shuffle size={14} />
+        </Button>
+      ) : null}
     </div>
   );
 }

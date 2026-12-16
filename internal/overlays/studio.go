@@ -488,9 +488,17 @@ func ResolveSettings(base Settings, library, client string) Settings {
 	}
 	resolved := base
 	resolved.Rules = nil // avoid recursive resolution on the resolved copy
+	resolved.CustomPresets = nil
 	if best.Preset != "" {
 		if applied, ok := ApplyPreset(resolved, best.Preset); ok {
 			resolved = applied
+		} else {
+			for _, cp := range base.CustomPresets {
+				if strings.EqualFold(cp.ID, best.Preset) {
+					resolved = ApplyOverride(resolved, cp.Override)
+					break
+				}
+			}
 		}
 	}
 	resolved = ApplyOverride(resolved, best.Override)
@@ -598,6 +606,19 @@ func normalizeStudioSettings(v Settings) Settings {
 	} else {
 		v.Rules = nil
 	}
+	if len(v.CustomPresets) > 0 {
+		clean := make([]Preset, len(v.CustomPresets))
+		for i, p := range v.CustomPresets {
+			p.ID = strings.ToLower(strings.TrimSpace(p.ID))
+			p.Name = strings.TrimSpace(p.Name)
+			p.Description = strings.TrimSpace(p.Description)
+			p.Override = normalizeStyleOverride(p.Override)
+			clean[i] = p
+		}
+		v.CustomPresets = clean
+	} else {
+		v.CustomPresets = nil
+	}
 	if v.Canvas != nil {
 		v.Enabled = v.hasDesign()
 	}
@@ -686,6 +707,34 @@ func validateStudioSettings(v Settings) error {
 	default:
 		return errors.New("ageStyle must be shield, pill, or minimal")
 	}
+	if len(v.CustomPresets) > 32 {
+		return errors.New("maximum 32 custom presets")
+	}
+	customPresetIDs := make(map[string]bool, len(v.CustomPresets))
+	for i, p := range v.CustomPresets {
+		if p.ID == "" {
+			return fmt.Errorf("custom preset %d requires an id", i)
+		}
+		if p.Name == "" {
+			return fmt.Errorf("custom preset %d requires a name", i)
+		}
+		if len(p.ID) > 64 || utf8.RuneCountInString(p.Name) > 80 || utf8.RuneCountInString(p.Description) > 200 {
+			return fmt.Errorf("custom preset %d exceeds maximum length", i)
+		}
+		if _, builtin := presetByID(p.ID); builtin {
+			return fmt.Errorf("custom preset %q conflicts with a built-in preset", p.ID)
+		}
+		if customPresetIDs[p.ID] {
+			return fmt.Errorf("duplicate custom preset id %q", p.ID)
+		}
+		customPresetIDs[p.ID] = true
+		merged := ApplyOverride(Settings{}, p.Override)
+		merged.Rules = nil
+		merged.CustomPresets = nil
+		if err := validateSettings(merged); err != nil {
+			return fmt.Errorf("custom preset %d: %w", i, err)
+		}
+	}
 	if len(v.Rules) > 32 {
 		return errors.New("maximum 32 style rules")
 	}
@@ -709,12 +758,13 @@ func validateStudioSettings(v Settings) error {
 			return fmt.Errorf("style rule %d has unknown client %q", i, r.Client)
 		}
 		if r.Preset != "" {
-			if _, ok := presetByID(r.Preset); !ok {
+			if _, ok := presetByID(r.Preset); !ok && !customPresetIDs[r.Preset] {
 				return fmt.Errorf("style rule %d references unknown preset %q", i, r.Preset)
 			}
 		}
 		merged := ApplyOverride(Settings{}, r.Override)
 		merged.Rules = nil
+		merged.CustomPresets = nil
 		if err := validateSettings(merged); err != nil {
 			return fmt.Errorf("style rule %d: %w", i, err)
 		}

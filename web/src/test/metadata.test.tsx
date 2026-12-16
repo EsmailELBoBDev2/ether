@@ -12,8 +12,11 @@ async function choose(label: string, option: string | RegExp) {
 }
 
 function applyLook(name: string | RegExp) {
-  const looks = screen.getByRole("region", { name: "Ready-made looks" });
-  fireEvent.click(within(looks).getByRole("button", { name }));
+  if (!screen.queryByRole("region", { name: "Presets" })) {
+    fireEvent.click(screen.getByRole("button", { name: "Presets" }));
+  }
+  const presets = screen.getByRole("region", { name: "Presets" });
+  fireEvent.click(within(presets).getByRole("button", { name }));
 }
 
 function selectPaletteElement(name: string) {
@@ -157,7 +160,7 @@ describe("Metadata poster studio", () => {
     const { fake } = renderAppWith("/metadata", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
-    await screen.findByRole("region", { name: "Ready-made looks" }, WAIT);
+    await screen.findByRole("button", { name: "Presets" }, WAIT);
     applyLook("Spotlight");
     expect(calls(fake, "PUT", "/discovery/overlays/settings")).toHaveLength(0);
     await waitFor(() => {
@@ -344,7 +347,7 @@ describe("Metadata poster studio", () => {
       }
       return undefined;
     });
-    await screen.findByRole("region", { name: "Ready-made looks" }, WAIT);
+    await screen.findByRole("button", { name: "Presets" }, WAIT);
     applyLook("Cinema");
     selectPaletteElement("Rating badges");
     const inspector = inspectorRegion();
@@ -573,7 +576,7 @@ describe("Metadata poster studio", () => {
 
   it("keeps the Plex metadata switch off the Posters page", async () => {
     renderAppWith("/metadata/posters", () => undefined);
-    await screen.findByRole("region", { name: "Ready-made looks" }, WAIT);
+    await screen.findByRole("button", { name: "Presets" }, WAIT);
     expect(screen.queryByLabelText("Use Plex's metadata for Plex apps")).toBeNull();
   });
 

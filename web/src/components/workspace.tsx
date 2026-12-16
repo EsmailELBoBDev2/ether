@@ -17,6 +17,7 @@ export function Workspace({
   leading,
   title,
   hideHeader = false,
+  customHeader,
   titleIcon,
   titleBadges,
   subtitle,
@@ -39,6 +40,8 @@ export function Workspace({
   title: string;
   /** Keep the accessible heading and document title without a page band. */
   hideHeader?: boolean;
+  /** Replace the default two-row PageBand with a custom single-row studio header. */
+  customHeader?: ReactNode;
   titleIcon?: ReactNode;
   titleBadges?: ReactNode;
   subtitle?: ReactNode;
@@ -71,20 +74,21 @@ export function Workspace({
               : "workspace-scroll-root app-scroll flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto lg:overflow-hidden"
           }
         >
-          {hideHeader ? (
-            <h1 className="sr-only">{title}</h1>
-          ) : (
-            <PageBand
-              title={title}
-              leading={leading}
-              titleIcon={titleIcon}
-              titleBadges={titleBadges}
-              subtitle={subtitle}
-              actions={actions}
-              status={status}
-              tabs={tabs}
-            />
-          )}
+          {customHeader ??
+            (hideHeader ? (
+              <h1 className="sr-only">{title}</h1>
+            ) : (
+              <PageBand
+                title={title}
+                leading={leading}
+                titleIcon={titleIcon}
+                titleBadges={titleBadges}
+                subtitle={subtitle}
+                actions={actions}
+                status={status}
+                tabs={tabs}
+              />
+            ))}
           {children != null && contentClassName !== undefined ? (
             <div className="workspace-scroll-pane app-scroll min-h-0 flex-1 lg:overflow-y-auto">
               <div className={cn(pageGutters, "py-4 sm:py-6", contentClassName)}>{children}</div>

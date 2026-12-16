@@ -97,7 +97,8 @@ func hardwareDisplayName(hw core.HWAccel) string {
 
 func (m *Manager) hardwareAvailable(c Command) bool {
 	if runner, ok := m.runner.(hardwareRunner); ok {
-		return runner.gate.available(c)
+		available, _ := runner.gate.availability(c, runner.log)
+		return available
 	}
 	return true
 }
@@ -122,6 +123,9 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool, allow func(runSpec, Command) bool) (*hardwareState, runSpec) {
 	if !original.Decision.EncodesVideo(original.Info) {
 		return root, original
+	}
+	if original.hardwareOwner.session == "" {
+		original.hardwareOwner = hardwareOwner{m, session}
 	}
 	var hybrid *runSpec
 	var skipped []string
@@ -166,9 +170,9 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			continue
 		}
 		load := spec.hardwareLoad()
-		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load, hardwareReservation: spec.hardwareReservation}
+		cmd := Command{Args: []string{"-c:v", encoder}, hardwareDevice: spec.Accel.Device, hardwareLoad: load, hardwareOwner: spec.hardwareOwner, hardwareReservation: spec.hardwareReservation}
 		// Check encode capacity before queuing source-specific decode probes.
-		if !m.hardwareAvailable(cmd) && contended == nil {
+		if contended == nil && !m.hardwareAvailable(cmd) {
 			skip(st, "device is busy or cooling down")
 			continue
 		}
@@ -201,7 +205,7 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		if err := m.checkVAAPIToneFor(st, spec, session); err != nil {
 			skip(st, err.Error())
 			if contended != nil && errors.Is(err, ErrVAAPIToneCapacity) {
-				available, full := m.runner.(hardwareRunner).gate.availability(cmd)
+				available, full := m.runner.(hardwareRunner).gate.availability(cmd, nil)
 				*contended = *contended || available || full
 			}
 			continue
@@ -209,7 +213,8 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		var available bool
 		if contended != nil {
 			var full bool
-			available, full = m.runner.(hardwareRunner).gate.availability(cmd)
+			runner := m.runner.(hardwareRunner)
+			available, full = runner.gate.availability(cmd, runner.log)
 			*contended = *contended || full
 		} else {
 			available = m.hardwareAvailable(cmd)

@@ -760,6 +760,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Progressive encodes use normal priority. The output pipe
 			// backpressures them when the client has enough media.
 			cmd.hardwareLoad, cmd.hardwareDevice, cmd.hardwareTry = spec.hardwareLoad(), spec.Accel.Device, true
+			cmd.hardwareOwner = hardwareOwner{s.m, s.id}
 			cmd.hardwareRejectedParameters = func() bool {
 				stderrLines.Flush()
 				return skipHardwareCooldown(spec, stderr.String())

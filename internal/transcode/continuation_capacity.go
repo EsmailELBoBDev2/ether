@@ -57,7 +57,7 @@ func continuationCommand(spec runSpec) Command {
 	return Command{
 		Args:           append(planVideo(spec, spec.Info.Video()).inputArgs, "-c:v", encoder),
 		hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareTry: true,
-		hardwareReservation: spec.hardwareReservation,
+		hardwareOwner: spec.hardwareOwner, hardwareReservation: spec.hardwareReservation,
 	}
 }
 
@@ -205,12 +205,13 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			if held := picked.hardwareReservation; held != nil {
 				device, budget, weight := hardwareCommand(cmd)
 				guard.gate.mu.Lock()
-				fits := held.fitsLocked(cmd, device, budget, weight)
-				if fits {
-					held.extendLocked(cmd, weight)
+				usage := held.state.usage(held.key)
+				err := held.refusalLocked(cmd, device, budget, weight, usage)
+				if err == nil {
+					held.extendLocked(cmd, weight, usage)
 				}
 				guard.gate.mu.Unlock()
-				if fits {
+				if err == nil {
 					return hw, picked, nil
 				}
 			}

@@ -27,6 +27,7 @@ type Command struct {
 	hardwareLoad        hardwareLoad
 	hardwareDevice      string
 	hardwareTry         bool
+	hardwareOwner       hardwareOwner
 	hardwareReservation *hardwareReservation
 	hardwareDecodeOnly  bool
 	// Capability probes deliberately try unsupported profiles and options.

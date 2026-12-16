@@ -858,6 +858,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	rampClock := len(s.rungs) <= 1 && s.plan != nil && s.plan.rampSegs > 0
 	spec := runSpec{
+		hardwareOwner:        hardwareOwner{s.m, s.hardwareSessionID()},
 		ArchiveInput:         s.archiveInput,
 		ArchiveTrim:          s.archiveTrim,
 		ArchiveRetuned:       s.openArchiveRange != nil,
@@ -1491,7 +1492,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		start := func() (Process, error) {
 			curSpec := spec
 			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-				hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
+				hardwareOwner: curSpec.hardwareOwner, hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
 				hardwareRejectedParameters: func() bool {
 					stderr.Flush()
 					return skipHardwareCooldown(curSpec, r.stderr.String())
@@ -1663,7 +1664,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	s.preparationLocked("encoder-start", r.track)
 	r.proc = proc
-	r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
+	r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareOwner: spec.hardwareOwner, hardwareReservation: spec.hardwareReservation})
 	if spec.AdaptiveHLS && !spec.FastStart && !s.liveInput && !s.archiveInput &&
 		!s.speculative && s.plan != nil {
 		r.openingSpeedKey = s.hdrBurnInOpeningSpeedKey(r.spec, runHW, s.plan.Dur(seg))

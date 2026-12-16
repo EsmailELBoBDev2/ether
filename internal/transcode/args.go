@@ -18,6 +18,7 @@ import (
 // runSpec is everything needed to build one ffmpeg HLS run.
 type runSpec struct {
 	hardwareSkipReason  string
+	hardwareOwner       hardwareOwner
 	hardwareReservation *hardwareReservation
 	vaapiToneDecision   *VAAPIToneDecision
 	ArchiveInput        bool

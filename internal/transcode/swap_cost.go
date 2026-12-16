@@ -51,6 +51,7 @@ func (s *Session) softwareUHDReplacementLocked(info core.MediaInfo, next core.De
 }
 
 func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
+	spec.hardwareOwner = hardwareOwner{s.m, s.hardwareSessionID()}
 	pic := spec.hardwareLoad()
 	if core.ResolutionTier(pic.width, pic.height) < 2160 {
 		return false

@@ -54,7 +54,8 @@ func (m *Manager) encodeSpeedKey(spec runSpec, cmd Command, held *hardwareReserv
 		toneMap: spec.Decision.ToneMap, burn: spec.Decision.BurnSubtitles, hardwareDecode: hasHardwareDecode(cmd.Args),
 	}
 	if runner, ok := m.runner.(hardwareRunner); ok && device != "" {
-		key.otherGPU = runner.gate.otherLoad(device, held)
+		cmd.hardwareReservation = held
+		key.otherGPU = runner.gate.otherLoad(device, cmd)
 	}
 	if m.opts.cpuLoad != nil {
 		// Round CPU load into bands so normal jitter does not invalidate samples.

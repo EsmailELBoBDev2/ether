@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/hoststat"
 )
 
 // Command describes one ffmpeg/ffprobe invocation.
@@ -113,9 +115,22 @@ func (ExecRunner) Start(c Command) (Process, error) {
 		cmd.Stderr = &synchronizedWriter{mu: writeMu, dst: c.Stderr}
 	}
 	hideWindow(cmd)
+	var releaseMemory func()
+	if hoststat.SmallMemoryHost() && softwareEncode(c) {
+		var admitted bool
+		releaseMemory, admitted = hoststat.ReserveSoftwareEncoderMemory()
+		if !admitted {
+			control.Close()
+			lifetime.Close()
+			return nil, &EncoderCapacityError{Running: 1}
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		control.Close()
 		lifetime.Close()
+		if releaseMemory != nil {
+			releaseMemory()
+		}
 		return nil, err
 	}
 	control.Close()
@@ -131,6 +146,9 @@ func (ExecRunner) Start(c Command) (Process, error) {
 	}()
 	go func() {
 		p.err = cmd.Wait()
+		if releaseMemory != nil {
+			releaseMemory()
+		}
 		lifetime.Close()
 		close(p.done)
 	}()

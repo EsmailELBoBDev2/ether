@@ -88,12 +88,9 @@ func hardwareCommand(c Command) (device string, budget, weight int) {
 		value := c.Args[i+1]
 		switch arg := c.Args[i]; {
 		case arg == "-c:v" || strings.HasPrefix(arg, "-c:v:"):
-			for _, name := range []string{AccelVAAPI, AccelQSV, AccelAMF, AccelNVENC, AccelVideoToolbox} {
-				if strings.HasSuffix(value, "_"+name) {
-					backend = name
-					streams++
-					break
-				}
+			if name := hardwareVideoBackend(value); name != "" {
+				backend = name
+				streams++
 			}
 		case arg == "-vaapi_device" || arg == "-qsv_device":
 			if absDevicePath(value) {

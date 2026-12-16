@@ -908,12 +908,14 @@ func sortTitlesForSearch(items []core.Title) {
 // (walk) a dense movie and show term is read from the popularity index.
 func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, n int, unfiltered, walk, deferFacts, partial bool, keys []core.RatingKey, bounded bool) ([]core.Title, error) {
 	defer core.MeasureSearch(ctx, "child_sql")()
-	if bounded && len(keys) == 0 {
+	if query == "" || bounded && len(keys) == 0 {
 		return nil, nil
 	}
 	dialect := store.DialectOf(c.db)
 	shortSQLite := !bounded && dialect == store.SQLite && !sqliteTrigramMatch(query)
-	if walk && year == 0 && !shortSQLite {
+	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
+	shortPostgres := !bounded && dialect == store.Postgres && !postgresTitleHasTrigrams(query, folded)
+	if walk && year == 0 && !shortSQLite && !shortPostgres {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {
 				return c.searchCandidateRows(ctx, keys, unfiltered, partial)
@@ -946,13 +948,15 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	if memoRatings {
 		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
 	}
-	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
-	if store.DialectOf(c.db) == store.Postgres && !bounded && postgresTitleHasTrigrams(query, folded) {
+	if dialect == store.Postgres && !bounded && !shortPostgres {
 		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, folded)
 	} else {
 		match, matchArgs := c.titleMatch("", query)
-		if shortSQLite {
+		switch {
+		case shortSQLite:
 			match, matchArgs = sqliteShortLiteralMatch("catalog_titles.", query)
+		case shortPostgres:
+			match, matchArgs = postgresShortLiteralMatch("catalog_titles.", query, folded)
 		}
 		if bounded {
 			match = "catalog_titles.key IN (" + placeholders(len(keys)) + ") AND " + match

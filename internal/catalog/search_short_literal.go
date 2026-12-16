@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"database/sql/driver"
+	"encoding/hex"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -31,7 +32,7 @@ func init() {
 		value, _ := args[0].(string)
 		return literalSearchKey(value), nil
 	})
-	store.RegisterAfter("catalog_short_literal", "catalog")
+	store.RegisterAfter("catalog_short_literal", "catalog", "search_unicode")
 	store.Register("catalog_short_literal", 1, "SELECT 1;")
 	store.RegisterDialect("catalog_short_literal", 1, store.SQLite, `
 CREATE VIRTUAL TABLE catalog_title_short_fts USING fts5(title, original_title, tokenize='trigram');
@@ -62,6 +63,16 @@ WHEN new.rowid<>old.rowid OR new.title<>old.title BEGIN
  DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
  INSERT INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
 END;`)
+	store.RegisterDialect("catalog_short_literal", 1, store.Postgres, `
+CREATE FUNCTION ether_literal_prefix_grams(text) RETURNS tsvector
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+ SELECT to_tsvector('simple', COALESCE(string_agg(
+  'a' || ether_search_key(substr(folded, i, 1)) || ' b' || ether_search_key(substr(folded, i, 2)), ' '), ''))
+ FROM (SELECT ether_search_lower($1) AS folded) name
+ CROSS JOIN LATERAL generate_series(1, char_length(folded)) AS n(i)
+$$;
+CREATE INDEX catalog_title_short_search ON catalog_titles USING gin(ether_literal_prefix_grams(title), ether_literal_prefix_grams(original_title));
+CREATE INDEX catalog_alt_short_search ON catalog_alt_titles USING gin(ether_literal_prefix_grams(title));`)
 }
 
 func sqliteShortLiteralMatch(alias, term string) (string, []any) {
@@ -70,4 +81,24 @@ func sqliteShortLiteralMatch(alias, term string) (string, []any) {
 		SELECT rowid FROM catalog_title_short_fts WHERE catalog_title_short_fts MATCH ?
 		UNION SELECT a.key FROM catalog_alt_short_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid WHERE catalog_alt_short_fts MATCH ?)`,
 		[]any{key, key}
+}
+
+// PostgreSQL's native GIN index supplies a one- or two-character anchor even
+// without pg_trgm. Recheck the original needle with the route's usual case
+// and substring rules, since an anchor alone can match a longer title term.
+func postgresShortLiteralMatch(alias, term string, folded bool) (string, []any) {
+	runes := []rune(strings.ToLower(term))
+	anchor, prefix := string(runes[:min(2, len(runes))]), "b"
+	if len(runes) == 1 {
+		prefix = "a"
+	}
+	key := prefix + hex.EncodeToString([]byte(anchor))
+	primary, alt, primaryArgs, altArgs := postgresTitlePredicates("", term, folded)
+	primarySQL := `SELECT key FROM catalog_titles WHERE
+		(ether_literal_prefix_grams(title) @@ to_tsquery('simple', ?) OR ether_literal_prefix_grams(original_title) @@ to_tsquery('simple', ?)) AND ` + primary
+	alternateSQL := `SELECT a.key FROM catalog_alt_titles a WHERE ether_literal_prefix_grams(a.title) @@ to_tsquery('simple', ?) AND ` + alt
+	args := append([]any{key, key}, primaryArgs...)
+	args = append(args, key)
+	args = append(args, altArgs...)
+	return alias + `key IN (` + primarySQL + ` UNION ` + alternateSQL + `)`, args
 }

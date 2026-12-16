@@ -122,11 +122,16 @@ func (p *localArrScanPaths) relative(path string) (string, bool) {
 			if scan.IsLink(info.Mode()) {
 				target, err := p.links.Resolve(path)
 				if err != nil {
+					if os.IsNotExist(err) {
+						// Keep the mapped name so the scanner can report the
+						// missing target without ever opening it.
+						return canonicalFolderRel(p.root, canonical)
+					}
 					return "", false
 				}
 				st, err := os.Stat(target)
 				if err != nil {
-					return "", false
+					return canonicalFolderRel(p.root, canonical)
 				}
 				if st.IsDir() {
 					return canonicalFolderRel(p.root, target)

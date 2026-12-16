@@ -299,6 +299,9 @@ type EpisodeRef struct {
 	Absolute int
 }
 
+// ArrManaged reports whether the last folder listing mapped this file to an Arr record.
+func (f File) ArrManaged() bool { return f.indexed.IndexRevision != "" }
+
 // TitleIdentity is a title in the catalogue's own identity terms: the
 // rating key when known, else external IDs.
 type TitleIdentity struct {

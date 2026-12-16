@@ -201,10 +201,13 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			continue
 		}
 		disk := joinRel(diskRel, path.Base(rel))
-		if old, ok := priorByKey[rel]; ok {
-			disk = entryDiskPath(old)
-		}
 		e := Entry{RootID: run.root.ID, RelPath: rel, DiskRelPath: disk, Kind: kind, Size: file.IndexedSize, Unreadable: true}
+		if old, ok := priorByKey[rel]; ok {
+			e.DiskRelPath = entryDiskPath(old)
+			if old.IndexKey == file.IndexKey && old.Size > 0 && (e.Size == 0 || e.Size == old.Size) {
+				e.Size, e.Key, e.ModTime = old.Size, old.Key, old.ModTime
+			}
+		}
 		if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 			return nil, err
 		}
@@ -273,9 +276,8 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 	if e.IndexedSize > 0 && e.IndexedSize != e.Size && e.Kind != Disc {
 		e.Unreadable = true
 	}
-	unchanged := known && !p.version().Changed(e.version()) && p.Kind == e.Kind && p.DiskRelPath == e.DiskRelPath &&
-		p.IndexRevision == e.IndexRevision && (e.IndexRevision == "" || p.Unreadable == e.Unreadable)
-	if unchanged {
+	sameListing := known && !p.version().Changed(e.version()) && p.Kind == e.Kind && p.DiskRelPath == e.DiskRelPath
+	if sameListing && p.IndexRevision == e.IndexRevision && (e.IndexRevision == "" || p.Unreadable == e.Unreadable) {
 		return nil
 	}
 	if known && run.sum.Status.SameStorage && !e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key) {
@@ -290,7 +292,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 		*changed = append(*changed, e)
 		return nil
 	}
-	*dirChanged = true
+	*dirChanged = *dirChanged || !sameListing && (e.IndexRevision == "" || !e.Unreadable)
 	if e.IndexRevision != "" || run.settled(e) {
 		// Save a baseline on local storage while the source still exists.
 		// A later copy has a different file key and may outlive this path.
@@ -454,7 +456,8 @@ func (run *scanRun) entryFor(rel, diskRel, abs string, kind Kind) (Entry, error)
 		RootID: run.root.ID, RelPath: rel, DiskRelPath: diskRel,
 		Size: size, ModTime: mod, Kind: kind,
 		Key: key, VerifiedRootVolume: run.sum.Status.SameStorage && key.Volume != 0 && key.Volume == run.sum.Status.FileKeyVolume,
-		Unreadable: run.indexedDirs[slashClean(path.Dir(rel))][rel].IndexRevision != "" && st.Mode().Perm()&0444 == 0,
+		Unreadable: run.indexedDirs[slashClean(path.Dir(rel))][rel].IndexRevision != "" &&
+			(st.Mode().Perm()&0444 == 0 || !st.Mode().IsRegular() && !(kind == Disc && st.IsDir())),
 	}, nil
 }
 

@@ -622,6 +622,49 @@ func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Ro
 	return full, root, f, nil
 }
 
+// CheckIndexedRelease validates a local release without opening its media.
+func (s *Service) CheckIndexedRelease(ctx context.Context, guid, releaseID string) error {
+	fileID, ok := ParseGUID(guid)
+	if !ok {
+		return core.ErrNotAvailable
+	}
+	full, root, file, err := s.playbackFilePath(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	stack, err := s.stackManifest(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if err := s.validateRelease(ctx, file, stack, guid, releaseID); err != nil {
+		return err
+	}
+	links := s.linkResolver(ctx, root)
+	check := func(name string, kind Kind) error {
+		target, err := links.Resolve(name)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			return err
+		}
+		if info.Mode().Perm()&0444 == 0 || !info.Mode().IsRegular() && !(kind == KindDisc && info.IsDir()) {
+			return core.ErrSourceUnavailable
+		}
+		return nil
+	}
+	if len(stack.members) == 0 {
+		return check(full, file.Kind)
+	}
+	for _, member := range stack.members {
+		if err := check(filepath.Join(root.Path, filepath.FromSlash(member.diskPath)), member.kind); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // validateRelease checks the same file observation used to resolve the path.
 func (s *Service) validateRelease(ctx context.Context, f File, stack stackManifest, guid, releaseID string) error {
 	if f.Unreadable || (f.MatchState != StateMatched && f.MatchState != StatePersonal) {

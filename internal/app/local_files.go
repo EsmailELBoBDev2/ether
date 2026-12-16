@@ -287,6 +287,19 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 	if err != nil {
 		return nil, core.ErrSourceUnavailable
 	}
+	if file.ArrManaged() {
+		if file.Kind == localmedia.KindStrm && !core.ExplicitPlay(ctx) && !core.IsPlaybackDelivery(ctx) {
+			return nil, core.ErrForegroundOnly
+		}
+		if file.Kind != localmedia.KindStrm {
+			if err := svc.CheckIndexedRelease(ctx, release.GUID, release.ID); errors.Is(err, localmedia.ErrRootOffline) {
+				return nil, core.ErrLocalRootOffline
+			} else if err != nil {
+				return nil, core.ErrSourceUnavailable
+			}
+			return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
+		}
+	}
 	if file.Kind == localmedia.KindStrm {
 		f, err := svc.OpenSTRMGUID(ctx, release.GUID)
 		if errors.Is(err, localmedia.ErrRootOffline) {

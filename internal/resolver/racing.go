@@ -614,6 +614,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			ct.HealthDuration = v.healthDuration
 			ct.stagedHealth = v.stagedHealth
 			ct.HealthChecked = v.healthChecked
+			ct.reusedVerified = v.healthCached && preparedMatchesRelease(preparedAutoSource(ctx), cands[v.index].rel)
 			ct.Healthy = v.healthy && v.err == nil
 			if ctx.Err() != nil {
 				cancel()

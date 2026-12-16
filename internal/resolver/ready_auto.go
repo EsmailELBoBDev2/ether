@@ -207,7 +207,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			if !s.preparedReadyValid(attempt, req.Title.Key, c.rel, prepared.NZB) {
 				continue
 			}
-			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(c.rel))
+			verified := s.preparedPlaybackVerified(ctx, prepared, s.allVerificationKeys(c.rel))
 			ct := &local.Candidates[c.trace]
 			ct.HealthChecked, ct.Healthy, ct.reusedVerified = verified, true, verified
 			payload = bytes.Clone(prepared.NZB)
@@ -232,6 +232,12 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		return res
 	}
 	return nil
+}
+
+// A prepared pass can bridge requests independently of the verification
+// cache. An explicit Forget of its identity requires fresh evidence.
+func (s *Service) preparedPlaybackVerified(ctx context.Context, prepared *core.Resolution, keys []string) bool {
+	return (prepared.HealthVerified && !s.playbackPassForgotten(keys, prepared.ResolvedAt)) || s.recentlyVerifiedKeys(ctx, keys)
 }
 
 func preparedMatchesRelease(prepared *core.Resolution, rel core.Release) bool {

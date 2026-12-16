@@ -2931,6 +2931,9 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 		fo.reason = *reason
 	}
 	_, err := m.failoverWith(ctx, s, g, at, fo)
+	if errors.Is(err, errRequireRemux) {
+		return nil
+	}
 	return err
 }
 
@@ -3070,6 +3073,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.mu.Lock()
 	cur, closed, failovers := s.cur, s.closed, s.failovers
 	deliveryDecision := s.deliveryDecision
+	deliveryVideoCopy := s.decisionVideoCopy
 	ctx = core.WithOnDemandPlay(ctx, s.addonPlay)
 	// A release that is provably unreadable (corrupt or missing data) can
 	// never deliver this session, wherever its selection came from.
@@ -3265,13 +3269,55 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.mu.Unlock()
 
 	oldInfo := cur.infoSnapshot()
+	var videoCost func(core.MediaInfo) transcode.SwapVideoCost
+	if !fo.encoder && !direct {
+		if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
+			if planner, ok := hls.(interface {
+				SwapVideoCost(core.MediaInfo) transcode.SwapVideoCost
+			}); ok && (deliveryDecision != nil && deliveryDecision.VideoCopy || canSwapToVideoCopy(hls)) {
+				videoCost = planner.SwapVideoCost
+			}
+		}
+	} else if direct && (deliveryDecision != nil && deliveryDecision.VideoCopy || deliveryVideoCopy) {
+		videoCost = func(info core.MediaInfo) transcode.SwapVideoCost {
+			if info.Estimated {
+				return transcode.SwapVideoUnknown
+			}
+			decision, encodes := m.probedNeedsVideoTranscode(info, s.caps)
+			if encodes {
+				return transcode.SwapVideoEncode
+			}
+			if decision.VideoCopy {
+				return transcode.SwapVideoCopy
+			}
+			return transcode.SwapVideoUnknown
+		}
+	}
+	// Rank from existing probe facts so delivery cost does not add opens.
+	orderCopyCost := func(alts []core.Release) []core.Release {
+		if videoCost == nil || len(alts) < 2 || core.SingleOnDemandAddon(alts) != "" {
+			return alts
+		}
+		ordered := slices.Clone(alts)
+		probeCtx := m.withPreloadedReleaseProbes(ctx, ordered)
+		ranks := make(map[string]int, len(ordered))
+		for _, release := range ordered {
+			rank := transcode.SwapVideoUnknown
+			if info, ok := m.cachedReleaseProbe(probeCtx, release); ok {
+				rank = videoCost(info)
+			}
+			ranks[release.ID] = int(rank)
+		}
+		sortStableByRank(ordered, func(r core.Release) int { return ranks[r.ID] })
+		return ordered
+	}
 	var wantedAudio []string
 	if fo.down {
 		wantedAudio = failoverAudioLanguages(oldInfo, deliveryDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
 	}
 	current := cur.res.Release
 	current.Size = cur.src.Size()
-	orderAlternates := func(alts []core.Release) []core.Release {
+	orderByPolicy := func(alts []core.Release) []core.Release {
 		if core.SingleOnDemandAddon(alts) != "" {
 			return alts
 		}
@@ -3308,6 +3354,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return ordered
 		}
 		return s.orderFallbackQuality(alts)
+	}
+	orderAlternates := func(alts []core.Release) []core.Release {
+		return orderCopyCost(orderByPolicy(alts))
 	}
 	alternates = orderAlternates(alternates)
 	if fo.encoder {
@@ -3515,6 +3564,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	const maxHLSSwapAttempts = 3
 	var newInfo core.MediaInfo
 	var hasHLS bool
+	var restartHeight int
+	var restartOutput interface{ RequireReplacementRestart(string) }
 	var releaseClaim func()
 	var usenetLimitErr error
 	defer func() {
@@ -3542,7 +3593,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 				return nil, ctx.Err()
 			}
-			if searchCtx.Err() != nil {
+			if attemptCtx.Err() != nil {
 				break
 			}
 			var (
@@ -3797,6 +3848,19 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if !hasHLS {
 			break
 		}
+		if planner, ok := hls.(interface{ ReplacementRestartHeight(core.MediaInfo) int }); ok {
+			restartHeight = planner.ReplacementRestartHeight(newInfo)
+			if restartHeight > 0 {
+				// Fixed headers require a fresh client decision to change size.
+				// Publish the selected source and its lower output limit together.
+				hasHLS, remuxSwitch = false, true
+				restartOutput, _ = hls.(interface{ RequireReplacementRestart(string) })
+				if position, ok := hls.(core.PlaybackPosition); ok && fo.followPlayer {
+					at = position.RequestedPosition()
+				}
+				break
+			}
+		}
 		var seekAt time.Time
 		if source, ok := hls.(core.RecoveryBufferSource); ok {
 			seekAt = source.RecoveryBuffer().SeekAt
@@ -3963,6 +4027,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if remuxSwitch {
 			s.requiresRemux = true
 			s.directRestartBitrate = 0
+			s.replacementRestartHeight = restartHeight
 			s.directRestartAt = AlignTime(at, oldInfo.Duration, newInfo.Duration)
 		}
 		if fo.down {
@@ -3991,6 +4056,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			fo.stopOnFailure = false
 		}
 		return nil, err
+	}
+	if restartOutput != nil {
+		restartOutput.RequireReplacementRestart(m.urlFor(cur))
 	}
 	m.saveResume(ctx, s, g)
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)

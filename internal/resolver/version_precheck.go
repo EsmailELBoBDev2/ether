@@ -305,12 +305,18 @@ func (s *Service) startVersionPrecheck(title *core.Title, rel core.Release) bool
 }
 
 func (s *Service) clearVersionPrechecks() {
+	s.invalidateVersionPrechecks(0)
+}
+
+func (s *Service) invalidateVersionPrechecks(title core.RatingKey) {
 	st := &s.versionPrechecks
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for k, e := range st.entries {
-		e.check.cancel()
-		delete(st.entries, k)
+		if title == 0 || k.title == title {
+			e.check.cancel()
+			delete(st.entries, k)
+		}
 	}
 }
 

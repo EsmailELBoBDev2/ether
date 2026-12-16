@@ -1073,6 +1073,9 @@ func (s *Server) resumeStartHint(ctx context.Context, pr *Request, p playRequest
 // directRestartOffset is already in the replacement file's timeline.
 // An explicit start or decision offset still controls where the player seeks.
 func directRestartOffset(ps *frontend.PlaySession, p playRequest, entry, priorEntry *transcodeEntry) time.Duration {
+	if ps.ReplacementRestartHeight > 0 && !p.offsetSet && p.offset == 0 {
+		return ps.DirectRestartAt
+	}
 	if p.offsetSet || p.offset != 0 ||
 		(entry != nil && (entry.started || entry.requested.offsetSet)) ||
 		(priorEntry != nil && !priorEntry.started && priorEntry.requested.offsetSet) {
@@ -2786,7 +2789,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		expected.sessionID = p.sessionID
 	}
 	settingsMatch := p.sameHLSStartSettings(expected, entry, startPR, reboundPrior)
-	if settingsMatch && !reboundPrior && entry != nil && entry.started && ps != nil &&
+	if settingsMatch && !reboundPrior && entry != nil && entry.started && ps != nil && ps.ReplacementRestartHeight == 0 &&
 		!entry.requested.restartEncoder && entry.offset == p.offset {
 		if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil && !frontend.OutputStopped(existing) {
 			if waited, err := frontend.WaitHLSHeaderRecovery(ctx, existing); waited {
@@ -2848,7 +2851,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			s.writeStartErr(w, r, pr, err)
 			return
 		}
-		entry.requested.restartEncoder = entry.requested.restartEncoder || dec.StartupAVC != entry.decision.StartupAVC
+		entry.requested.restartEncoder = entry.requested.restartEncoder || ps.ReplacementRestartHeight > 0 || dec.StartupAVC != entry.decision.StartupAVC
 		entry.decision = dec
 		startPR = mergeSessionProfile(pr, entry)
 	}

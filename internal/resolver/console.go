@@ -1185,6 +1185,112 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 	return s.forgetAvailability(ctx, t.Key)
 }
 
+// ForgetPlayback clears the title-level search and the evidence that could
+// immediately select a previous copy again without a new playback check.
+func (s *Service) ForgetPlayback(ctx context.Context, t *core.Title) error {
+	if t == nil {
+		return fmt.Errorf("resolver: nil title")
+	}
+	releases := make(map[string]core.Release)
+	remember := func(rel core.Release) {
+		if rel.ID != "" {
+			releases[rel.ID] = rel
+		}
+	}
+	searchKey := searchWriteKey(searchRequestFor(t))
+	s.mu.RLock()
+	for _, entry := range s.searchCache {
+		if searchWriteKey(entry.req) == searchKey {
+			for _, rel := range entry.results {
+				remember(rel)
+			}
+		}
+	}
+	for key, pick := range s.recentWarmPicks {
+		if key.title == t.Key {
+			remember(pick.release)
+		}
+	}
+	s.mu.RUnlock()
+
+	s.con.mu.Lock()
+	for _, recent := range s.con.recent {
+		if recent.titleKey == t.Key {
+			remember(recent.rel)
+		}
+	}
+	remember(s.con.pins[t.Key].Release)
+	var viewers []int64
+	for key, choice := range s.con.viewerChoices {
+		if key.key == t.Key {
+			viewers = append(viewers, key.userID)
+			remember(choice.Release)
+		}
+	}
+	for _, record := range s.con.history {
+		if record.TitleKey == t.Key && record.ReleaseID != "" && releases[record.ReleaseID].ID == "" {
+			remember(core.Release{ID: record.ReleaseID})
+		}
+	}
+	s.con.mu.Unlock()
+
+	keys := make(map[string]struct{})
+	// Stored content links identify the previous copy and its verification
+	// aliases even after the process-local search and warm caches are gone.
+	if s.db != nil {
+		cutoff := s.now().Add(-max(s.healthTTL, maxQuickRecheckRetention)).Unix()
+		rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT h.release_id, COALESCE(l.content_id, ''), COALESCE(l.prefetch_id, '')
+FROM resolver_history h LEFT JOIN resolver_content_links l ON l.release_id=h.release_id
+WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=?`, int64(t.Key), cutoff)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, content, prefetch string
+			if err := rows.Scan(&id, &content, &prefetch); err != nil {
+				rows.Close()
+				return err
+			}
+			for _, key := range []string{id, content, prefetch} {
+				if key != "" {
+					keys[key] = struct{}{}
+				}
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	for _, rel := range releases {
+		urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, nil)
+		s.usenetVerdicts.forgetAvailable(urlKey, nzbHash, contentID)
+		for _, key := range s.allVerificationKeys(rel) {
+			keys[key] = struct{}{}
+		}
+	}
+	var err error
+	forgotAt := s.now()
+	for key := range keys {
+		s.noteForgotPlayback(key, forgotAt)
+	}
+	for key := range keys {
+		s.usenetVerdicts.forgetAvailable(unscopedNZBContentID(key))
+		err = errors.Join(err, s.forgetVerified(ctx, key))
+		s.notify(fmt.Sprintf("forget-pass:%d:%s", forgotAt.UnixNano(), key))
+	}
+	_, pinErr := s.Unpin(ctx, t.Key)
+	err = errors.Join(err, pinErr)
+	for _, viewer := range viewers {
+		_, choiceErr := s.ClearViewerChoice(ctx, viewer, t, "title")
+		err = errors.Join(err, choiceErr)
+	}
+	s.invalidateVersionPrechecks(t.Key)
+	return errors.Join(err, s.Forget(ctx, t))
+}
+
 func (s *Service) forgetAvailability(ctx context.Context, key core.RatingKey) error {
 	s.availPersistMu.Lock()
 	defer s.availPersistMu.Unlock()

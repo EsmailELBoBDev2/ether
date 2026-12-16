@@ -869,6 +869,11 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Pattern {
+	case "POST /vela/v0/sessions/{id}/observations":
+		// The session generation and sequence deduplicate reports. Deliver them
+		// without competing with playback starts for durable replay capacity.
+		i.mux.ServeHTTP(w, r)
+		return
 	case "DELETE /vela/v0/downloads/{job}":
 		i.mux.ServeHTTP(w, r)
 		return

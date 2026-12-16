@@ -34,15 +34,6 @@ func homeRowsPartial(ctx context.Context) bool {
 	return budget != nil && budget.partial.Load()
 }
 
-// deferHomeRow leaves a whole-membership read to the exact background build.
-func deferHomeRow(ctx context.Context) bool {
-	if budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget); budget != nil {
-		budget.partial.Store(true)
-		return true
-	}
-	return false
-}
-
 // Home uses the same short read budget as optional episode enrichment.
 // Successful rows keep their normal projection and paging links.
 func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
@@ -58,7 +49,7 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 	defer cancel()
 	if rowCtx.Err() == nil {
 		result := read(rowCtx)
-		if rowCtx.Err() == nil {
+		if time.Now().Before(deadline) && rowCtx.Err() == nil {
 			return result
 		}
 	}

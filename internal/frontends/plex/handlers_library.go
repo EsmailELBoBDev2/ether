@@ -1798,7 +1798,11 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 	if scoped {
 		ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
 	}
-	if sub == "all" || sub == "unwatched" {
+	if sub == "all" && (t == frontend.TypeSeason || t == frontend.TypeEpisode) {
+		// Stored child listings can return an exact total below the count
+		// cap and use a lookahead when the bounded count saturates.
+		ctx = frontend.WithBoundedItemTotals(ctx)
+	} else if sub == "all" || sub == "unwatched" {
 		ctx = frontend.WithClientCatalogueCount(ctx)
 	}
 	items, total, offset, err := s.browse(ctx, pr, br)

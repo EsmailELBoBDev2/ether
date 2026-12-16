@@ -202,8 +202,13 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	tmpl, prc := detachedTemplate(r, pr)
-	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, smallHost: smallHost, scope: frontend.SectionHubScopeFrom(ctx), build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
+	entry := homeEntry{key: key, route: route, hard: hard, soft: soft,
+		generation: generation, smallHost: smallHost, scope: frontend.SectionHubScopeFrom(ctx), build: build, tmpl: tmpl, pr: prc, pluginItems: b.pluginItems}
+	if homeRowsPartial(ctx) {
+		s.schedulePendingHome(ctx, entry)
+	}
+	entry.until, entry.checks = expiry.Until(), expiry.Checks()
+	e, err = s.prepareHomeEntry(r, b, entry)
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
@@ -212,9 +217,6 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	publishHomePartial(r, e.body)
 	if b.skipCache || b.outcome == homeFailed {
 		w.Header().Set("Cache-Control", "no-store")
-		if cacheable && homeRowsPartial(ctx) {
-			s.schedulePendingHome(ctx, e)
-		}
 	}
 	s.collectHomeEntryFacts(r, b, e)
 	// Publish before the response can reach another device and before browse
@@ -493,8 +495,10 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 		e.usedAt, e.tmpl, e.pr, e.smallHost = old.usedAt, old.tmpl, old.pr, old.smallHost
 	}
 	if old != nil {
+		// A pending template can replace an older cache miss or a failed
+		// refresh. Keep any compatible refresh that is already in progress.
 		if e.pending && old.hard.matches(e.hard, old.pluginItems) &&
-			(!old.pending || time.Since(old.builtAt) < homeRefreshAfter) {
+			(old.queued || old.flight != nil) {
 			return
 		}
 		// Compare build starts so a slow build cannot undo a newer publication.
@@ -539,12 +543,11 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 
 // Only the refresh template is retained. A subsequent request must still
 // check policy and either build its own partial or serve a complete screen.
-func (s *Server) schedulePendingHome(ctx context.Context, entry *homeEntry) {
-	pending := *entry
+func (s *Server) schedulePendingHome(ctx context.Context, pending homeEntry) {
 	pending.pending = true
 	pending.outcome = homeEmpty
-	pending.body, pending.gz, pending.checks = nil, nil, nil
-	pending.until = time.Time{}
+	pending.builtAt = time.Now()
+	pending.usedAt = pending.builtAt
 	s.storeHome(ctx, &pending)
 	s.queueHomeRefresh(pending.key, &pending)
 }
@@ -608,6 +611,8 @@ func (s *Server) refreshHome(key string) {
 		}
 		c.mu.Unlock()
 	}()
+	// Start from the server context so an exact rebuild has its own deadline
+	// and can fill rows that exceeded the foreground budget.
 	ctx, cancel := context.WithTimeout(s.ctx, homeRefreshTimeout)
 	defer cancel()
 	prc.wideCardOverlays = s.wideCardOverlaysAvailable()

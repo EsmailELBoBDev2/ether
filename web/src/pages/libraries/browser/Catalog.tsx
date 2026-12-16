@@ -273,7 +273,7 @@ export function CatalogBrowser({
     }
   }, []);
   const query = params.get("q") ?? "";
-  const debouncedQuery = useDebouncedValue(query, 300);
+  const debouncedQuery = useDebouncedValue(query, 150);
   const type = libraryScope
     ? libraryScope.type
     : ["movie", "show"].includes(params.get("type") ?? "")

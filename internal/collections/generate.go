@@ -156,14 +156,16 @@ For catalogue search, return {"title":"exact title"} instead when the request de
 		if mediaType == MediaMovie || mediaType == MediaShow {
 			sp.MediaType = mediaType
 		}
+		keys := make([]core.RatingKey, 0, len(items))
 		for _, item := range items {
-			sp.Sources[0].Keys = append(sp.Sources[0].Keys, item.Key)
+			keys = append(keys, item.Key)
+			sp.Sources[0].Keys = append(sp.Sources[0].Keys, item.Key.String())
 		}
 		if scope == "" {
 			return sp, &core.CollectionPreview{Items: items}, nil
 		}
 		sp.ContentScope = []string{scope}
-		members, err := s.scopedMembers(ctx, *sp, sp.Sources[0].Keys)
+		members, err := s.scopedMembers(ctx, *sp, keys)
 		if err != nil {
 			return nil, nil, err
 		}

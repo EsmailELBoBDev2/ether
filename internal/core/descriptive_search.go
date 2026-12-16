@@ -31,6 +31,13 @@ type DescriptiveSearcher interface {
 	DescribeSearch(context.Context, *User, string, bool) (DescriptiveResult, error)
 }
 
+// ScopedDescriptiveSearcher keeps bounded candidates and cached results
+// specific to the selected library and media type.
+type ScopedDescriptiveSearcher interface {
+	DescriptiveSearcher
+	DescribeScopedSearch(ctx context.Context, user *User, query string, wait bool, mediaType, scope string) (DescriptiveResult, error)
+}
+
 // DescriptiveSearchController is an optional extension of DescriptiveSearcher
 // for warm-cache checks and cancelling jobs superseded by search-as-you-type.
 type DescriptiveSearchController interface {

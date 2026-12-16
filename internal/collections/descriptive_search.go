@@ -564,6 +564,12 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 		}
 	}
 	s.describeMu.Lock()
+	if len(result.Items) == 0 && job.result.State == "partial" && len(job.result.Items) > 0 {
+		// The agent already evaluated this draft successfully. A later empty
+		// refinement or a timed-out explanation must not discard its titles.
+		result = job.result
+		result.State, result.RetryAfterSeconds, err = "ready", 0, nil
+	}
 	job.result, job.err, job.at = result, err, s.now()
 	subscribers := job.subscribers
 	job.subscribers = nil

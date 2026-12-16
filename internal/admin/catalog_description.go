@@ -11,13 +11,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-type scopedCatalogDescriber interface {
-	DescribeScopedSearch(context.Context, *core.User, string, bool, string, string) (core.DescriptiveResult, error)
-}
-
 func (h *Handler) writeCatalogDescription(w http.ResponseWriter, r *http.Request, filter core.Filter, browser CatalogBrowser) {
 	access, _ := RequestAccess(r.Context())
-	source, ok := h.deps.CatalogHelper.(scopedCatalogDescriber)
+	source, ok := h.deps.CatalogHelper.(core.ScopedDescriptiveSearcher)
 	result := core.DescriptiveResult{State: "unavailable"}
 	query := strings.TrimSpace(filter.Query)
 	if access.Owner && ok && query != "" && len(query) <= 1000 {

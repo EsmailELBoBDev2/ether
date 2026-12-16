@@ -17,18 +17,19 @@ import (
 
 // ContentIntegration contributes a catalogue, an enrichment provider, or a playback source.
 type ContentIntegration struct {
-	Key            string   `json:"key"`
-	Role           string   `json:"role"`
-	Label          string   `json:"label"`
-	Description    string   `json:"description"`
-	Logo           string   `json:"logo,omitempty"`
-	MediaKinds     []string `json:"mediaKinds"`
-	RequiredFields []string `json:"requiredFields,omitempty"`
-	Settings       []string `json:"settings,omitempty"`
-	TestRoute      string   `json:"testRoute,omitempty"`
-	Job            string   `json:"job,omitempty"`
-	DefaultEnabled bool     `json:"defaultEnabled,omitempty"`
-	Local          bool     `json:"local,omitempty"`
+	Key             string   `json:"key"`
+	Role            string   `json:"role"`
+	Label           string   `json:"label"`
+	Description     string   `json:"description"`
+	Logo            string   `json:"logo,omitempty"`
+	MediaKinds      []string `json:"mediaKinds"`
+	RequiredFields  []string `json:"requiredFields,omitempty"`
+	Settings        []string `json:"settings,omitempty"`
+	TestRoute       string   `json:"testRoute,omitempty"`
+	Job             string   `json:"job,omitempty"`
+	JobRefreshHours int      `json:"jobRefreshHours,omitempty"`
+	DefaultEnabled  bool     `json:"defaultEnabled,omitempty"`
+	Local           bool     `json:"local,omitempty"`
 }
 
 func (d ContentIntegration) enabledKey() string { return "integration." + d.Key + ".enabled" }
@@ -76,6 +77,9 @@ func validateContentIntegrations(c Contributes, add func(string, string), label 
 			if d.Role != "catalog" || !ok || !validViewJobName(name) {
 				add(at+".job", "must be a catalogue job route in this plugin")
 			}
+		}
+		if d.JobRefreshHours < 0 || d.JobRefreshHours > 168 || d.JobRefreshHours > 0 && d.Job == "" {
+			add(at+".jobRefreshHours", "requires a catalogue job and must be between 1 and 168 hours")
 		}
 		if d.Logo != "" && unsafePath(d.Logo) {
 			add(at+".logo", "must be a package-relative file")
@@ -321,7 +325,7 @@ func (m *Manager) PrepareLibraryCatalogues(ctx context.Context, lib core.Library
 		return false, false
 	}
 	settings := runtimeContentSettings(rec, row)
-	jobs := make(map[string]bool)
+	jobs := make(map[string]time.Duration)
 	for _, d := range contentIntegrations(rec.Manifest) {
 		if d.Job == "" || !slices.Contains(d.MediaKinds, lib.KindKey) ||
 			!slices.Contains(lib.Sources, core.PluginCatalogueSourceID(rec.ID, lib.KindKey, d.Key)) {
@@ -329,13 +333,14 @@ func (m *Manager) PrepareLibraryCatalogues(ctx context.Context, lib core.Library
 		}
 		on, _ := settings[d.enabledKey()].(bool)
 		if on {
-			jobs[d.Job] = true
+			jobs[d.Job] = time.Duration(d.JobRefreshHours) * time.Hour
 		}
 	}
-	for path := range jobs {
+	for path, refresh := range jobs {
 		if current, ok := m.jobs.Load(rec.ID + "|" + path); ok {
 			state := current.(*actionJob).snapshot()
-			if state.State == "done" || state.State != "running" && time.Since(state.Finished) < time.Minute {
+			age := time.Since(state.Finished)
+			if state.State == "done" && (refresh == 0 || age < refresh) || state.State != "running" && age < time.Minute {
 				failed = failed || state.State == "error"
 				continue
 			}

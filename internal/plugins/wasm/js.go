@@ -340,7 +340,7 @@ globalThis.ether = (() => {
                stat: (root, path) => call("folders.stat", [root, path]) },
     events: { publish: (key, payload, correlation) => call("events.publish", correlation == null ? [key, payload == null ? {} : payload] : [key, payload == null ? {} : payload, correlation]) },
     ai: { complete: (req) => call("ai.complete", [req == null ? {} : req]) },
-    media: { identifyListing: (arrFolder, files) => call("media.identifyListing", [arrFolder, files]), probe: (source) => call("media.probe", [source == null ? {} : source]) },
+    media: { identifyListing: (arrFolder, files, selected) => call("media.identifyListing", [arrFolder, files, selected]), probe: (source) => call("media.probe", [source == null ? {} : source]) },
     notify: { owner: (text) => call("notify.owner", [text]) },
     calendar: { active: (when) => call("calendar.active", [when == null ? {} : when]) },
   };

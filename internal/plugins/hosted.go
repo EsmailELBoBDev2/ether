@@ -817,10 +817,11 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 	case "media.identifyListing":
 		h, ok := b.h.(*host)
 		var files []ListedMediaFile
-		if !ok || len(args) != 2 || json.Unmarshal(args[1], &files) != nil {
+		var selected []string
+		if !ok || len(args) != 3 || json.Unmarshal(args[1], &files) != nil || json.Unmarshal(args[2], &selected) != nil {
 			return nil, wasm.Forbidden("file listing identification requires a hosted background job")
 		}
-		return result(h.identifyListing(ctx, str(0), files))
+		return result(h.identifyListing(ctx, str(0), files, selected))
 	case "folders.roots":
 		v, err := b.h.FoldersRoots(ctx)
 		return result(v, err)

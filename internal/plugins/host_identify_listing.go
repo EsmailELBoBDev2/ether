@@ -16,8 +16,8 @@ type ListedMediaFile struct {
 	Modified int64  `json:"modified,omitempty"`
 }
 
-func (h *host) identifyListing(ctx context.Context, arrFolder string, files []ListedMediaFile) (any, error) {
-	if !wasm.IsBackgroundCall(ctx) || len(files) > 100 || len(arrFolder) > 4096 {
+func (h *host) identifyListing(ctx context.Context, arrFolder string, files []ListedMediaFile, selected []string) (any, error) {
+	if !(wasm.IsBackgroundCall(ctx) || strings.HasPrefix(callPathFromContext(ctx), "/ether/job/")) || len(files) > 2000 || len(selected) > 60 || len(arrFolder) > 4096 {
 		return nil, ErrPermissionDenied
 	}
 	if _, err := h.catalogCheck(ctx); err != nil {
@@ -31,5 +31,5 @@ func (h *host) identifyListing(ctx context.Context, arrFolder string, files []Li
 	if h.m.deps.Backends.IdentifyListing == nil {
 		return nil, ErrUnavailable
 	}
-	return h.m.deps.Backends.IdentifyListing(ctx, arrFolder, files)
+	return h.m.deps.Backends.IdentifyListing(ctx, arrFolder, files, selected)
 }

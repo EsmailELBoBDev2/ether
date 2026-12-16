@@ -43,7 +43,7 @@ type Backends struct {
 	CatalogSearch   func(ctx context.Context, query string, limit, offset int) (json.RawMessage, error)
 	LocalNFOMatch   func(ctx context.Context, r io.Reader, kind string, showID int64) (*LocalNFOMatch, error)
 	CatalogGet      func(ctx context.Context, id string) (json.RawMessage, error)
-	IdentifyListing func(context.Context, string, []ListedMediaFile) (any, error)
+	IdentifyListing func(context.Context, string, []ListedMediaFile, []string) (any, error)
 	ViewerHistory   func(ctx context.Context, viewerID int64, limit, offset int) (json.RawMessage, error)
 	OwnItemHistory  func(ctx context.Context, pluginID string, viewerID int64, limit, offset int) (json.RawMessage, error)
 	ViewerNames     func(ctx context.Context, ids []int64) (json.RawMessage, error)

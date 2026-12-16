@@ -622,6 +622,11 @@
                     "maxItems": 24,
                     "type": "array"
                   },
+                  "jobRefreshHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168
+                  },
                   "testRoute": {
                     "type": "string"
                   }

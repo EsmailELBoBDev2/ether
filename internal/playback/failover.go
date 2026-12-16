@@ -2481,6 +2481,8 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 	g.mu.Lock()
 	needIndex, needTrailer, needTrackProbe, needOpeningWarm := g.needIndex, g.needTrailer, g.needTrackProbe, g.needOpeningWarm
 	g.needIndex, g.needTrailer, g.needTrackProbe, g.needOpeningWarm = false, false, false, false
+	g.indexFillStarted = g.indexFillStarted || needIndex
+	indexFillStarted := g.indexFillStarted
 	g.mu.Unlock()
 	if !core.IsWarmExtras(ctx) && g.res != nil && g.res.DeferredPlaybackHealth && !g.res.HealthVerified {
 		if checker, ok := m.deps.Resolver.(deferredPlaybackHealthChecker); ok {
@@ -2491,7 +2493,7 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		// Play never waits for the container index: publish now and fill
 		// TimeMap.Points / MediaInfo.Keyframes in the background.
 		m.startIndexFill(ctx, g)
-	} else {
+	} else if !indexFillStarted {
 		g.markIndexReady()
 	}
 	if needTrackProbe {
@@ -2842,17 +2844,25 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		var source core.KeyframeIndexSource
 		var err error
 		if early != nil {
-			join := time.NewTimer(androidAdmissionIndexWait)
-			select {
-			case <-join.C:
-				early.cancel()
-			case <-early.indexDone:
+			// Debrid shares its range cache with the early opener. Let the
+			// selected generation request the same bytes at metadata
+			// priority immediately, without spending its startup window
+			// waiting for the speculative parser to finish.
+			if g.res != nil && debrid.IsPayload(g.res.NZB) {
 				points, source = early.completedIndex(g.src.Size(), g.src.Name())
-			case <-ctx.Done():
+			} else {
+				join := time.NewTimer(androidAdmissionIndexWait)
+				select {
+				case <-join.C:
+					early.cancel()
+				case <-early.indexDone:
+					points, source = early.completedIndex(g.src.Size(), g.src.Name())
+				case <-ctx.Done():
+					join.Stop()
+					return
+				}
 				join.Stop()
-				return
 			}
-			join.Stop()
 		}
 		if len(points) == 0 {
 			points, source, err = containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), warmFillSource(ctx, g), g.src.Size())

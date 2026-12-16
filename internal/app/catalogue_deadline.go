@@ -16,7 +16,7 @@ import (
 
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
-func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkAdmission, sqliteBulkRender *semaphore.Weighted, sqliteReadGate *store.CatalogueReadGate) http.Handler {
+func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkAdmission, sqliteBulkRender *semaphore.Weighted, sqliteReadGate *store.CatalogueReadGate, reserves ...*semaphore.Weighted) http.Handler {
 	budget := 15 * time.Second
 	if surface == "console" {
 		// The preview may wait for the viewer's first personalization model.
@@ -50,7 +50,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 				}
 			}
 			ctx := r.Context()
-			if sqliteReadGate != nil && surface == "jellyfin" && jellyfinReadLeaseRoute(r.URL.Path) {
+			if sqliteReadGate != nil && surface == "jellyfin" && jellyfinReadLeaseRoute(r.URL.Path) && !store.BulkCatalogueRead(ctx) {
 				ctx, finish := sqliteReadGate.LeaseContext(ctx)
 				defer finish()
 				r = r.WithContext(frontend.WithCatalogueReadsFinish(ctx, finish))
@@ -61,19 +61,59 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		return http.TimeoutHandler(run, budget, http.StatusText(http.StatusGatewayTimeout))
 	}
 	regular := withDeadline(admission, nil)
+	authenticated := withDeadline(nil, nil)
 	bulk := withDeadline(sqliteBulkAdmission, sqliteBulkRender)
+	var reserve *semaphore.Weighted
+	if len(reserves) != 0 {
+		reserve = reserves[0]
+	}
+	// Keep listing and home capacity separate for each authenticated viewer.
+	var homeViewers, listingViewers catalogueViewerSlots
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !catalogueDeadlineRoute(surface, r) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		ctx := r.Context()
+		home := catalogueHomeRoute(surface, r.URL.Path)
+		hasViewerAdmission := surface == "plex" || surface == "jellyfin" || surface == "emby"
+		if hasViewerAdmission {
+			viewers, limit := &listingViewers, int64(2)
+			if home {
+				viewers, limit = &homeViewers, 3
+			}
+			ctx = frontend.WithCatalogueViewerAdmission(ctx, func(ctx context.Context, id int64) (func(), error) {
+				releaseViewer, err := viewers.acquire(ctx, id, limit)
+				if err != nil {
+					return nil, err
+				}
+				if admission == nil {
+					return releaseViewer, nil
+				}
+				perftrace.CataloguePhase(ctx, "admission")
+				releaseDB, err := acquireCatalogueAdmission(ctx, admission, reserve, home)
+				if err != nil {
+					releaseViewer()
+					return nil, err
+				}
+				return func() {
+					releaseDB()
+					releaseViewer()
+				}, nil
+			})
+		}
 		handler, gate := regular, admission
+		if hasViewerAdmission && admission != nil {
+			handler, gate = authenticated, nil
+		}
 		admissionBudget := budget
 		if sqliteReadGate != nil {
 			ctx = sqliteReadGate.Context(ctx)
-			if (surface == "jellyfin" || surface == "emby") && mediaBrowserLatestPath(mediaBrowserCataloguePath(surface, r.URL.Path)) {
-				ctx = sqliteReadGate.ReaderContext(ctx)
+			// Read-only auxiliary queries (including policy and watch state)
+			// should not wait for the SQLite writer's sole connection.
+			ctx = sqliteReadGate.ReaderContext(ctx)
+			if !home {
+				ctx = store.WithBulkCatalogueRead(ctx)
 			}
 			if sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
 				ctx = store.WithBulkCatalogueRead(ctx)
@@ -168,4 +208,85 @@ func jellyfinReadLeaseRoute(path string) bool {
 
 func mediaBrowserLatestPath(path string) bool {
 	return path == "items/latest" || strings.HasPrefix(path, "users/") && strings.HasSuffix(path, "/items/latest")
+}
+
+// Catalogue home reads can use the capacity reserved from long listings.
+func catalogueHomeRoute(surface, path string) bool {
+	switch surface {
+	case "plex":
+		return path == "/hubs" || strings.HasPrefix(path, "/hubs/")
+	case "jellyfin", "emby":
+		path = mediaBrowserCataloguePath(surface, path)
+		return mediaBrowserLatestPath(path) || path == "userviews" ||
+			strings.HasSuffix(path, "/views") || strings.HasSuffix(path, "/resume") || path == "shows/nextup"
+	case "vela":
+		path = strings.TrimPrefix(path, "/vela/v0")
+		return path == "/bootstrap" || path == "/rows" || strings.HasPrefix(path, "/rows/")
+	case "silo":
+		return strings.HasPrefix(strings.TrimPrefix(path, "/silo"), "/api/v2/home/")
+	default:
+		return false
+	}
+}
+
+type catalogueViewerSlots struct {
+	mu   sync.Mutex
+	byID map[int64]*catalogueViewerSlot
+}
+
+type catalogueViewerSlot struct {
+	gate *semaphore.Weighted
+	refs int
+}
+
+func (s *catalogueViewerSlots) acquire(ctx context.Context, id, limit int64) (func(), error) {
+	s.mu.Lock()
+	if s.byID == nil {
+		s.byID = make(map[int64]*catalogueViewerSlot)
+	}
+	slot := s.byID[id]
+	if slot == nil {
+		slot = &catalogueViewerSlot{gate: semaphore.NewWeighted(limit)}
+		s.byID[id] = slot
+	}
+	slot.refs++
+	s.mu.Unlock()
+
+	drop := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		slot.refs--
+		if slot.refs == 0 {
+			delete(s.byID, id)
+		}
+	}
+	if err := slot.gate.Acquire(ctx, 1); err != nil {
+		drop()
+		return nil, err
+	}
+	return func() {
+		slot.gate.Release(1)
+		drop()
+	}, nil
+}
+
+func acquireCatalogueAdmission(ctx context.Context, gate, reserve *semaphore.Weighted, home bool) (func(), error) {
+	holdsReserve := reserve != nil && !home
+	if holdsReserve {
+		if err := reserve.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+	}
+	if err := gate.Acquire(ctx, 1); err != nil {
+		if holdsReserve {
+			reserve.Release(1)
+		}
+		return nil, err
+	}
+	return func() {
+		gate.Release(1)
+		if holdsReserve {
+			reserve.Release(1)
+		}
+	}, nil
 }

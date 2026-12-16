@@ -288,7 +288,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 					return
 				}
 				s.noteAuthenticatedClient(r, pr)
-				next.ServeHTTP(w, withAuthenticatedViewer(r, pr))
+				frontend.ServeCatalogueViewer(w, withAuthenticatedViewer(r, pr), u.ID, next)
 				return
 			case err == nil, errors.Is(err, frontend.ErrUnauthorized), errors.Is(err, frontend.ErrNotFound):
 				// Stale or unknown token: playlist/segment reads may still
@@ -335,7 +335,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			if !strings.HasPrefix(r.URL.Path, "/player/") {
 				s.noteAuthenticatedClient(r, pr)
 			}
-			next.ServeHTTP(w, withAuthenticatedViewer(r, pr))
+			frontend.ServeCatalogueViewer(w, withAuthenticatedViewer(r, pr), u.ID, next)
 			return
 		}
 		writeHTTPError(w, http.StatusUnauthorized)

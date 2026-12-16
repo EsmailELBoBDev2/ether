@@ -102,7 +102,6 @@ func (m *Manager) rejectRuntimeRelease(ctx context.Context, s *session, release 
 	if m.playbackWrites == nil {
 		return m.RejectRelease(ctx, key, release)
 	}
-	m.rememberOpenFailure(s, release, core.ErrReleaseRejected)
 	m.playbackWrites.Enqueue("rejection/"+key.String()+"/"+release.ID, func(ctx context.Context) error {
 		return m.RejectRelease(ctx, key, release)
 	})
@@ -319,6 +318,18 @@ func segmentStart(t *core.Title, r core.Release, src core.MediaSource, probed ti
 // whether the catalogue runtime itself is wrong.
 var errRuntimeMismatchDeferred = fmt.Errorf("runtime mismatch deferred: %w", core.ErrReleaseRejected)
 
+type runtimeMismatchError struct {
+	reason string
+	cause  error
+}
+
+func (e *runtimeMismatchError) Error() string { return e.reason }
+func (e *runtimeMismatchError) Unwrap() error { return e.cause }
+
+func runtimeMismatchReason(actual, expected time.Duration) string {
+	return fmt.Sprintf("Runtime %d min doesn’t match the expected %d min", actual.Round(time.Minute)/time.Minute, expected.Round(time.Minute)/time.Minute)
+}
+
 type runtimeDecision int
 
 const (
@@ -497,6 +508,7 @@ func (rt *runtimeTracker) observeMismatch(r core.Release, probed time.Duration, 
 		var disagree []core.Release
 		for _, p := range rt.pending {
 			if !durationsAgree(med, p.duration) {
+				p.release.RuntimeRejection = runtimeMismatchReason(p.duration, med)
 				disagree = append(disagree, p.release)
 			}
 		}
@@ -539,6 +551,7 @@ func (rt *runtimeTracker) takeFallback() (*generation, *core.Resolution, time.Du
 	var disagree []core.Release
 	for _, p := range rt.pending {
 		if !durationsAgree(med, p.duration) {
+			p.release.RuntimeRejection = runtimeMismatchReason(p.duration, med)
 			disagree = append(disagree, p.release)
 		}
 	}
@@ -565,7 +578,6 @@ func (rt *runtimeTracker) commitPendingRejections(ctx context.Context, m *Manage
 		if err := m.rejectRuntimeRelease(ctx, s, p.release); err != nil {
 			m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", p.release.ID, "err", err)
 		}
-		m.rememberOpenFailure(s, p.release, core.ErrReleaseRejected)
 		rt.rejected(p.release)
 	}
 }

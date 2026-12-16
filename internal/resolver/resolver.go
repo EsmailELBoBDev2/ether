@@ -3692,11 +3692,24 @@ func onlyUncachedOrDead(cands []candidate, tr *Trace) bool {
 	return sawUncached
 }
 
-func (s *Service) rankRejected(env rankEnv, key core.RatingKey, rel core.Release) bool {
-	if env.feedRejections != nil {
-		return s.titleReleaseBlocked(key, rel.ID) || slices.ContainsFunc(env.feedRejections[key], func(old core.Release) bool { return nearRelease(old, rel) })
+func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Release) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, blocked := s.titleBlocks[key][rel.ID]; blocked {
+		return "Blocked for this title by the owner"
 	}
-	return s.rejectedFor(key, rel)
+	rejections := s.rejections[key]
+	if env.feedRejections != nil {
+		rejections = env.feedRejections[key]
+	}
+	old := releaseRejection(rejections, rel)
+	if old.RuntimeRejection != "" {
+		return old.RuntimeRejection
+	}
+	if old.ID != "" {
+		return "Blocked for this title by the owner"
+	}
+	return ""
 }
 
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
@@ -3992,14 +4005,15 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			*env.animeIDOnly = false
 		}
 		var reason string
+		titleRejection := s.rankRejection(env, t.Key, rel)
 		if effectiveThreeD == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
 			reason = "profile requires 3D"
 		} else if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
 			reason = "excluded (already tried)"
 		} else if rcfg.HardSubtitles == "exclude" && hardSubbed {
 			reason = "blocked hardcoded subtitles"
-		} else if s.rankRejected(env, t.Key, rel) {
-			reason = "release rejected for this title"
+		} else if titleRejection != "" {
+			reason = titleRejection
 		} else if in.identityReason != "" {
 			reason = in.identityReason
 		} else if policyResult.Rejected {
@@ -4643,11 +4657,11 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if exclude[rel.ID] {
 		return "excluded (already tried)"
 	}
-	if s.rankRejected(env, t.Key, rel) {
-		return "release rejected for this title"
+	if reason := s.rankRejection(env, t.Key, rel); reason != "" {
+		return reason
 	}
-	if s.isBadRelease(rel) {
-		return "marked bad"
+	if reason, blocked := s.badReasonRelease(rel); blocked {
+		return reason
 	}
 	if s.recentlyFailedRelease(rel) {
 		return "source recently failed health check; retrying later"

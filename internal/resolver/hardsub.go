@@ -264,18 +264,24 @@ func nearRelease(a, b core.Release) bool {
 	return ag != "" && strings.EqualFold(ag, bg) && a.Size > 0 && b.Size > 0 && a.Size/(64<<20) == b.Size/(64<<20)
 }
 func (s *Service) rejectedFor(key core.RatingKey, r core.Release) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if _, ok := s.titleBlocks[key][r.ID]; ok {
-		return true
-	}
-	for _, old := range s.rejections[key] {
-		if nearRelease(old, r) {
-			return true
+	return s.rankRejection(rankEnv{}, key, r) != ""
+}
+
+// releaseRejection returns the stored record, preferring explicit rejections
+// if both an owner action and a runtime verdict match an alias.
+func releaseRejection(rejections []core.Release, rel core.Release) core.Release {
+	var match core.Release
+	for _, old := range rejections {
+		if nearRelease(old, rel) {
+			if old.RuntimeRejection == "" {
+				return old
+			}
+			match = old
 		}
 	}
-	return false
+	return match
 }
+
 func (s *Service) loadRejections(ctx context.Context) {
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,release_json FROM resolver_rejected`)
 	if err != nil {

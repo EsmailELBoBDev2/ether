@@ -473,7 +473,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	})
 	defer rt.close(m)
 	rt.onRejected = func(r core.Release) {
-		m.notePreferredOpenFailure(ctx, s, r.ID, r.ID, fmt.Errorf("probe %s: %w: runtime doesn't match this title", r.Name, core.ErrReleaseRejected))
+		m.notePreferredOpenFailure(ctx, s, r.ID, r.ID, &runtimeMismatchError{reason: r.RuntimeRejection, cause: core.ErrReleaseRejected})
 	}
 	var usenetLimitErr error
 	defer func() {
@@ -581,7 +581,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if err := m.rejectRuntimeRelease(m.ctx, s, r); err != nil {
 				m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
 			}
-			m.rememberOpenFailure(s, r, core.ErrReleaseRejected)
 			rt.rejected(r)
 		}
 		m.log.Info("probed runtime consensus overrides catalogue runtime",
@@ -2267,6 +2266,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	rt := runtimeTrackerFrom(ctx)
 	effTitle := m.titleWithEffectiveRuntime(s.title)
 	holdRuntimeFallback := false
+	var runtimeReason string
 	if !pinned && !mi.Estimated && !mi.DurationEstimated && mi.Duration > 0 && effTitle != nil && !knownDisc && !(s.ident.discNavigation && s.isKind()) {
 		mismatch := releaseRuntimeMismatch(effTitle, res.Release, src.Name(), mi.Duration) ||
 			(!res.Release.GrantedLocalFile() && m.namesakeRequest(ctx, effTitle) && effTitle.Type != core.TypeEpisode &&
@@ -2288,6 +2288,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			if !mismatch && !tentative {
 				m.observeEpisodeRuntime(effTitle, mi.Duration)
 			}
+		}
+		runtimeRelease := res.Release
+		if mismatch {
+			runtimeReason = runtimeMismatchReason(mi.Duration, expectedReleaseRuntime(effTitle, res.Release, src.Name()))
+			runtimeRelease.RuntimeRejection = runtimeReason
 		}
 		if mismatch && fileRetry < maxRuntimeFileRetries && res.Release.Protocol == core.ProtocolUsenet {
 			if selector, ok := src.(interface{ NZBWithoutStream([]byte) ([]byte, bool) }); ok {
@@ -2314,14 +2319,14 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			// This optional race already has a playable primary. A late
 			// loser cannot add a held fallback or reject the title's cut.
 			m.dropGeneration(g)
-			return nil, fmt.Errorf("probe %s: %w: alternate runtime differs from this title", res.Release.Name, errRuntimeMismatchDeferred)
+			return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
 		}
 		if !mismatch {
 			if rt != nil && !tentative {
 				rt.observeMatch(res.Release, mi.Duration)
 			}
 		} else if rt != nil {
-			decision, consensusDur, disagree := rt.observeMismatch(res.Release, mi.Duration, runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration))
+			decision, consensusDur, disagree := rt.observeMismatch(runtimeRelease, mi.Duration, runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration))
 			switch decision {
 			case runtimeAcceptLive:
 				m.recordConsensusRuntime(ctx, s.title, consensusDur)
@@ -2329,7 +2334,6 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 					if err := m.rejectRuntimeRelease(ctx, s, r); err != nil {
 						m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
 					}
-					m.rememberOpenFailure(s, r, core.ErrReleaseRejected)
 					rt.rejected(r)
 				}
 				m.log.Info("probed runtime consensus overrides catalogue runtime",
@@ -2341,26 +2345,26 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 					"file", src.Name(), "file_size", src.Size(),
 					"probed", mi.Duration, "catalogue", effTitle.Runtime)
-				return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, errRuntimeMismatchDeferred)
+				return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
 			default:
 				m.dropGeneration(g)
-				if err := m.rejectRuntimeRelease(ctx, s, res.Release); err != nil {
+				if err := m.rejectRuntimeRelease(ctx, s, runtimeRelease); err != nil {
 					return nil, fmt.Errorf("remember runtime rejection: %w", err)
 				}
 				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 					"file", src.Name(), "file_size", src.Size(),
 					"probed", mi.Duration, "catalogue", effTitle.Runtime)
-				return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, core.ErrReleaseRejected)
+				return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
 			}
 		} else {
 			m.dropGeneration(g)
-			if err := m.rejectRuntimeRelease(ctx, s, res.Release); err != nil {
+			if err := m.rejectRuntimeRelease(ctx, s, runtimeRelease); err != nil {
 				return nil, fmt.Errorf("remember runtime rejection: %w", err)
 			}
 			m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 				"file", src.Name(), "file_size", src.Size(),
 				"probed", mi.Duration, "catalogue", effTitle.Runtime)
-			return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, core.ErrReleaseRejected)
+			return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
 		}
 	}
 	if size := src.Size(); size > 0 {
@@ -2455,7 +2459,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 			"file", src.Name(), "file_size", src.Size(),
 			"probed", mi.Duration, "catalogue", effTitle.Runtime)
-		return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, errRuntimeMismatchDeferred)
+		return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
 	}
 	if !generationFillsDeferred(ctx) {
 		m.startGenerationFills(g.ctx, g)
@@ -5140,7 +5144,8 @@ func replacementBps(g *generation, duration time.Duration) float64 {
 }
 
 func (m *Manager) rememberOpenFailure(s *session, r core.Release, err error) {
-	if !permanentSourceFailure(err) || m.ownerChoiceCovers(s, r.ID) {
+	var mismatch *runtimeMismatchError
+	if !permanentSourceFailure(err) || errors.As(err, &mismatch) || m.ownerChoiceCovers(s, r.ID) {
 		return
 	}
 	m.mu.Lock()

@@ -1507,10 +1507,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if g, fRes, med, disagree, ok := rt.takeFallback(); ok {
 				m.recordConsensusRuntime(m.ctx, title, med)
 				for _, r := range disagree {
-					if err := m.RejectRelease(m.ctx, title.Key, r); err != nil {
+					if err := m.rejectRuntimeRelease(m.ctx, session, r); err != nil {
 						m.log.Debug("persist runtime rejection failed", "key", title.Key, "release", r.ID, "err", err)
 					}
-					m.rememberOpenFailure(session, r, core.ErrReleaseRejected)
 				}
 				m.log.Info("probed runtime consensus overrides catalogue runtime",
 					"key", key, "release", fRes.Release.Name, "consensus", med, "catalogue", title.Runtime, "fallback", true)

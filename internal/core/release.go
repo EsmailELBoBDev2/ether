@@ -105,6 +105,8 @@ type ReleaseInfo struct {
 
 // Release is an indexer search result for a title.
 type Release struct {
+	// RuntimeRejection is set on the resolver’s title-scoped rejection record.
+	RuntimeRejection string `json:"runtimeRejection,omitempty"`
 	// LocalEpisode is the requested coordinate on a native local release,
 	// which can cover several episodes under one file ID.
 	LocalEpisode EpisodeNumber `json:"-"`

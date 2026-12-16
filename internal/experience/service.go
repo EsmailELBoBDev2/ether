@@ -788,7 +788,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
 				responseexpiry.ReportScope(ctx)
 			}
-			if q.IndexedOnly && q.CatalogueOnly {
+			if q.CatalogueOnly && (q.IndexedOnly || q.CandidateScanLimit > 0) {
 				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 			}
 			if q.IndexedOnly && q.Filter.Group != nil {
@@ -1040,6 +1040,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if expand && wantShowChildren && s.d.Children == nil {
 		return core.Page{}, errors.New("experience: recursive library unavailable")
 	}
+	scanLimit := 0
+	if bounded && q.NoTotal {
+		scanLimit = q.CandidateScanLimit
+	}
 	for offset := 0; ; {
 		filter := q.Filter
 		if expand {
@@ -1050,6 +1054,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			filter.MaxContentRating = v.MaxContentRating
 		}
 		bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: 500}
+		if scanLimit > 0 {
+			bq.Limit = min(bq.Limit, scanLimit-offset)
+			bq.NoTotal = true
+		}
 		if q.Sort.IsLastViewed() {
 			bq.Sort = core.SortTitle
 			bq.SortLastViewed = true
@@ -1212,7 +1220,11 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{Items: permitted[:q.Limit], Total: page.Total, TotalExact: page.TotalExact}, nil
 		}
 		offset += len(page.Items)
-		if offset >= page.Total {
+		if scanLimit > 0 {
+			if offset >= scanLimit || len(page.Items) < bq.Limit || len(permitted) >= q.Limit {
+				return core.Page{Items: permitted, Total: q.Offset + len(permitted)}, nil
+			}
+		} else if offset >= page.Total {
 			break
 		}
 		if len(page.Items) == 0 {

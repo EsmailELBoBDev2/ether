@@ -275,12 +275,6 @@ func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device
 	if len(parents) == 0 {
 		return nil, nil
 	}
-	candidates := make([]core.Title, 0, len(titles))
-	for _, title := range titles {
-		if _, ok := parents[title.Key]; ok {
-			candidates = append(candidates, title)
-		}
-	}
 	parentTitles := make([]core.Title, 0, len(parents))
 	for _, parent := range parents {
 		parentTitles = append(parentTitles, parent)
@@ -289,10 +283,13 @@ func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device
 	defer cancel()
 	load := s.extras.PrepareCinemaLists(ctx, parentTitles, device.Language)
 	loaded := make(map[core.RatingKey]extras.Extra)
-	return frontend.SelectCinemaTrailers(ctx, detail.Title, candidates, limit,
-		func(int, core.Title) bool { return false },
+	return frontend.SelectCinemaTrailers(ctx, detail.Title, titles, limit,
+		func(_ int, title core.Title) bool { return status[title.Key].ViewCount > 0 },
 		func(_ int, title core.Title) []frontend.Extra {
-			parent := parents[title.Key]
+			parent, ok := parents[title.Key]
+			if !ok {
+				return nil
+			}
 			clips, _ := load(parent)
 			out := make([]frontend.Extra, 0, len(clips))
 			for _, clip := range clips {
@@ -315,7 +312,7 @@ func (s cinemaSurface) candidates(ctx context.Context, viewer *core.Viewer, devi
 	}
 	library, err := s.exp.LibraryItems(ctx, viewer, device, "1", frontend.ItemQuery{
 		Limit: cinemaCandidateLimit, Types: types, Sort: core.SortPopularity, Desc: true,
-		NoTotal: true, IndexedOnly: true, CatalogueOnly: true,
+		NoTotal: true, CatalogueOnly: true, CandidateScanLimit: 500,
 	})
 	return library.Items, err
 }

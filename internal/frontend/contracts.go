@@ -646,6 +646,9 @@ type ItemQuery struct {
 	// ChildScanLimit bounds work for a stored plugin subtree probe. If the
 	// subtree cannot be read within this window, the probe returns no items.
 	ChildScanLimit int
+	// CandidateScanLimit bounds the rows read by the fallback for a flat
+	// catalogue page when policy cannot be applied by the indexed path.
+	CandidateScanLimit int
 	// PluginScanLimit bounds the candidate window when viewer policy requires
 	// filtering a plugin library outside SQL.
 	PluginScanLimit int

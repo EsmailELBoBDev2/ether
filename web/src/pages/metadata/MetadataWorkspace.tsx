@@ -29,6 +29,7 @@ export function MetadataWorkspace({
   fitPreview = false,
   fullWidth = false,
   fullBleed = false,
+  list = false,
 }: {
   aside?: ReactNode;
   main: ReactNode;
@@ -37,6 +38,7 @@ export function MetadataWorkspace({
   fitPreview?: boolean;
   fullWidth?: boolean;
   fullBleed?: boolean;
+  list?: boolean;
 }) {
   const { tab } = useParams();
   const active = resolveMetadataTab(tab);
@@ -62,11 +64,14 @@ export function MetadataWorkspace({
       mainClassName={`metadata-canvas ${fitPreview ? "metadata-canvas-fit" : ""}`}
       aside={<div className="metadata-controls">{aside}</div>}
       main={main}
+      contentClassName={list ? "space-y-4" : undefined}
       children={
         fullBleed ? (
           <div className="metadata-studio-shell flex min-h-0 flex-1 flex-col overflow-hidden">
             {main}
           </div>
+        ) : list ? (
+          main
         ) : fullWidth ? (
           <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
             {main}

@@ -308,6 +308,8 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		phases := map[string]bool{}
 		smallSamples := s.StatementSamples
 		switch {
+		case hubCeiling && (l.Status == "SKIP" || s.Status == "SKIP"):
+			why = append(why, "required hub fixture did not supply a request: "+l.Skipped+s.Skipped)
 		case l.Status == "SKIP" || s.Status == "SKIP":
 			verdict = "skipped " + l.Skipped + s.Skipped
 		case l.Status == "ERROR" && (hubCeiling || s.Status != "ERROR"):

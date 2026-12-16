@@ -418,7 +418,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if frozen || isWatchlist {
 			ctx = withShelfMembers(ctx, page)
 		}
-		page = s.hubPageTitles(ctx, pr, page, &opts)
+		if frozen {
+			opts.listRender = len(page) > 1
+			opts.membershipChecked = true
+		} else {
+			page = s.hubPageTitles(ctx, pr, page, &opts)
+		}
 		total = len(page)
 		start, end := pr.window(total)
 		page = page[start:end]

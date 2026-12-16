@@ -400,17 +400,18 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		}
 	}
 	perftrace.CataloguePhase(ctx, "render")
-	if facts, ok := s.catalog().(frontend.RowFactsLoader); ok {
-		var candidates []frontend.Title
-		for _, spec := range specs {
-			if !spec.membershipChecked {
-				candidates = append(candidates, spec.Items...)
-			}
+	var candidates []frontend.Title
+	for _, spec := range specs {
+		if !spec.membershipChecked {
+			candidates = append(candidates, spec.Items...)
 		}
+	}
+	if facts, ok := s.catalog().(frontend.RowFactsLoader); ok {
 		// Each producer still applies its own row policy. Prime their common
 		// release and rating facts with the union of bounded source windows.
 		facts.LoadRowFacts(ctx, candidates)
 	}
+	ctx = s.withRatingBatch(ctx, pr.User, candidates)
 	pages := make([]hubRender, 0, len(specs))
 	for _, spec := range specs {
 		pages = append(pages, s.prepareHub(ctx, pr, spec, hc, vis))

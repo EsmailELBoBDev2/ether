@@ -202,7 +202,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			}
 		}
-		s.refreshSlotProbes(versions)
+		if req.Client.Protocol == "plex" {
+			s.refreshSlotProbes(versions)
+		}
 		refreshCachedAudio(req.Title, versions)
 		return versions, nil
 	}

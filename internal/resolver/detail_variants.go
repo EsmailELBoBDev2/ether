@@ -248,16 +248,22 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 			return v.Release.ID != v.ID && s.VersionSourceUnavailable(req.Title.Key, v.Release)
 		})
 		if len(available) > len(next) && available[0].Auto {
-			// Keep the published order, but replace placeholders that the
-			// new ranking has filled with a concrete release.
-			for i, prior := range available {
-				if prior.Auto || prior.Release.ID != prior.ID || !core.IsExplicitVersionSlotSelector(prior.ID) {
-					continue
-				}
-				if j := slices.IndexFunc(next, func(v core.ReleaseVariant) bool {
-					return v.ID == prior.ID && v.Release.ID != "" && v.Release.ID != v.ID
-				}); j >= 0 {
-					available[i] = next[j]
+			// A same-quality pick is relative to Auto. Fill retained Plex
+			// placeholders only when both menus rank against the same source.
+			if req.Client.Protocol == "plex" && len(next) > 0 && next[0].Auto && sameReleaseFile(available[0].Release, next[0].Release) {
+				for i, prior := range available {
+					if prior.Release.ID != prior.ID {
+						continue
+					}
+					slot, ok := parseVersionSlot(prior.ID)
+					if !ok || slot.Kind != "alternative" {
+						continue
+					}
+					if j := slices.IndexFunc(next, func(v core.ReleaseVariant) bool {
+						return v.ID == prior.ID && v.Release.ID != "" && v.Release.ID != v.ID
+					}); j >= 0 {
+						available[i] = next[j]
+					}
 				}
 			}
 			return available

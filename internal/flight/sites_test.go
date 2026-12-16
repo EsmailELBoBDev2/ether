@@ -176,6 +176,7 @@ var searchContracts = map[string]string{
 	"SearchNumbering":             "cached group cachedOnly",
 	"LookupCached":                "cached canonical lookup !fetch",
 	"ReleaseEpisodeLayout":        "cached readEpisodeLayout canonicalReleaseEpisodeLayout",
+	"rankingSession":              "lane NewResolve",
 	"verifiedReleases":            "shared verifiedAmong",
 	"verifiedAmongAt":             "shared verificationEpoch NoteKeepEvidenceGap",
 	"subtitleVerdicts":            "shared subMiss NoteKeepEvidenceGap",
@@ -188,6 +189,11 @@ var searchContracts = map[string]string{
 	"LookupCour":                  "lane load lookupCour",
 	"seaDexForRank":               "lane KeepWork enqueueSeaDexJob NoteKeepEvidenceGap",
 	"LookupSpecial":               "cached KeepWork NoteSearchIncomplete",
+	"RankBatch":                   "lane KeepWork hotFor",
+	"CondMatch":                   "lane KeepWork hotFor",
+	"CallDetailed":                "lane KeepWork keepSvc",
+	"callOnce":                    "lane KeepWork recordFailure",
+	"Call":                        "outside KeepWork ErrSourceUnavailable",
 }
 
 func checkSearchContract(t *testing.T, fn *ast.FuncDecl, treatment string) {

@@ -32,6 +32,16 @@ func splitMediaGeneration(name string) (generation, file string, ok bool) {
 	return generation, file, file != ""
 }
 
+// HLSRenditionPlaylistName binds a variant URL to this presentation.
+func (s *Session) HLSRenditionPlaylistName() string {
+	return s.scopeMediaName("index.m3u8")
+}
+
+func IsScopedRenditionPlaylistName(name string) bool {
+	_, file, ok := splitMediaGeneration(name)
+	return ok && file == "index.m3u8"
+}
+
 // IsScopedSegmentName reports whether name addresses a generated HLS resource.
 func IsScopedSegmentName(name string) bool {
 	if _, _, scoped := splitMediaGeneration(name); !scoped {

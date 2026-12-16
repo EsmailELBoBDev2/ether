@@ -1128,7 +1128,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if rung := s.rungFor(path); rung != "" {
-				url = fixedQualityURL(url, path, rung)
+				url = fixedQualityURL(url, rung)
 			}
 			path["url"] = url
 			path["timelineOriginSeconds"] = pos.Seconds()
@@ -1264,7 +1264,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		delete(path, "originalVideo")
 		delete(path, "byteLength")
 		if rung := s.rungFor(path); rung != "" {
-			url = fixedQualityURL(url, path, rung)
+			url = fixedQualityURL(url, rung)
 		}
 		path["url"], path["transport"], path["mimeType"] = url, "hls", "application/vnd.apple.mpegurl"
 		path["qualities"] = []object{}
@@ -1647,7 +1647,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		}
 	}
 	if rung := s.qualityRungs[pathID]; rung != "" {
-		url = fixedQualityURL(url, path, rung)
+		url = fixedQualityURL(url, rung)
 	}
 	path["url"], path["readiness"] = url, "ready"
 	if pathID == adaptivePathID && !slices.ContainsFunc(paths, func(candidate object) bool { return candidate["id"] == pathID }) {

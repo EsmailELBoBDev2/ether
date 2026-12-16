@@ -146,7 +146,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		claimed := make([]bool, width)
 		leadFinished := false
 		out := RunRankedWindow(workCtx, RankedWindowConfig[validation]{
-			Count: width, Width: width, WideWidth: width, StaggerHedges: true,
+			Count: width, Width: width, WideWidth: width,
 			OnLaunch:   func(j int) { claimed[j] = j == 0 || claimHealthAttempt(workCtx) },
 			SpendsGrab: func(j int) bool { return spendsGrab(members[j].rel) },
 			HedgeDelay: func(int) time.Duration { return coldPlayGrabDelay },

@@ -383,6 +383,10 @@ func (p *searchPreparation) pumpLocked() {
 		}
 	}
 	var hedgeAt time.Time
+	// Once the lead's hedge delay expires, fill both available backup slots
+	// without giving the third candidate a second serial delay.
+	hedgeOpen := playChecks && (failed || activeGrabs > 1 ||
+		!youngestGrab.IsZero() && time.Since(youngestGrab) >= coldPlayGrabDelay)
 	width := 4
 	if playChecks {
 		// Discovery and ranked validation share the foreground check slots.
@@ -427,12 +431,13 @@ func (p *searchPreparation) pumpLocked() {
 				delay, grabLimit = coldPlayGrabDelay, width
 			}
 			at := youngestGrab.Add(delay)
-			if activeGrabs >= grabLimit || (!(playChecks && failed) && time.Now().Before(at)) {
+			if activeGrabs >= grabLimit || (!hedgeOpen && time.Now().Before(at)) {
 				if activeGrabs < grabLimit && (hedgeAt.IsZero() || at.Before(hedgeAt)) {
 					hedgeAt = at
 				}
 				continue
 			}
+			hedgeOpen = playChecks
 		}
 		check := p.startDiscoveryCheckLocked(c.rel, identity, playChecks)
 		active++

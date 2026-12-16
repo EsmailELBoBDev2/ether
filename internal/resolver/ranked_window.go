@@ -102,8 +102,6 @@ type RankedWindowConfig[R any] struct {
 	// should therefore join a single healthy-so-far in-flight open only as a
 	// hedge after HedgeDelay.
 	SpendsGrab func(i int) bool
-	// StaggerHedges spaces out all hedges until the first failure.
-	StaggerHedges bool
 	// HedgeDelay returns the delay before a grab-spending candidate joins a
 	// single in-flight open (defaults to DefaultHealthHedgeDelay).
 	HedgeDelay func(i int) time.Duration
@@ -283,7 +281,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 	// hedgeAt is when a held-back candidate may start; zero when none is waiting.
 	var hedgeAt time.Time
 	hedgeDue := func(i int) bool {
-		if inflight == 0 || (inflight > 1 && !cfg.StaggerHedges) || failed > 0 || cfg.SpendsGrab == nil || !cfg.SpendsGrab(i) {
+		if inflight != 1 || failed > 0 || cfg.SpendsGrab == nil || !cfg.SpendsGrab(i) {
 			return true
 		}
 		var youngest time.Time
@@ -585,7 +583,6 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		Grace:             rankedSourceGrace,
 		OnLaunch:          func(i int) { claimed[i] = claimHealthAttempt(ctx) },
 		PreferHigherReady: cold,
-		StaggerHedges:     cold,
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
 			if !claimed[i] {
 				return validation{index: i, err: errHealthBudget, budgetExhausted: true}

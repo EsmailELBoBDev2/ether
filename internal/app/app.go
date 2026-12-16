@@ -117,6 +117,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1040,10 +1041,11 @@ func (a *App) applyConfig(c config.Config) {
 	a.debrid.UpdateConfig(c.Debrid)
 	a.resolver.UpdateConfig(sources)
 	a.catalog.UpdateConfig(c.Catalog)
+	previousCache := a.runningCacheConfig()
 	a.configureCache(c.Cache)
 	c.Cache = a.runningCacheConfig()
 	a.engine.UpdatePlaybackReadAhead(c.Cache.PlaybackReadAhead())
-	if a.cachefill != nil {
+	if a.cachefill != nil && !reflect.DeepEqual(previousCache, c.Cache) {
 		a.cachefill.Wake()
 	}
 	a.playback.SetConfig(c)

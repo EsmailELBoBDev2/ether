@@ -365,6 +365,9 @@ func (m *Manager) Wake() {
 
 // WakeIntents schedules persisted watchlist work without starting a shelf fill.
 func (m *Manager) WakeIntents() {
+	if m == nil {
+		return
+	}
 	if m.deps.Shared != nil {
 		m.deps.Shared.wake(false)
 	}
@@ -670,6 +673,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	m.status.Title, m.status.Fetched, m.status.Size = "", 0, 0
 	m.mu.Unlock()
 	cfg := m.deps.Config()
+	scheduled, _ := ctx.Value(scheduledPassKey{}).(bool)
 
 	ackErr := m.retryReceipts(ctx)
 	defer func() {
@@ -778,6 +782,9 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		m.state("disabled", "Enable a preload allocation to build a local shelf")
 		return nil
 	}
+	if scheduled && len(intents) == 0 {
+		return nil
+	}
 	if err := m.allowed(); err != nil {
 		return err
 	}
@@ -794,11 +801,18 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	// Defer the entire page so receipts with failing acknowledgments cannot
 	// keep later requests out of the next pass.
 	intents = slices.DeleteFunc(slices.Clone(intents), m.hasReceipt)
-	pageLimit := 0
-	if catalogue {
-		pageLimit = m.cataloguePageLimit(cfg, limit, shelf)
+	var plan selectionPlan
+	if scheduled {
+		// Timers and feed wakes service only persisted title requests.
+		plan.Candidates, plan.CompletionError, err = m.watchlistCandidates(ctx, cfg, intents)
+		sortCandidates(plan.Candidates)
+	} else {
+		pageLimit := 0
+		if catalogue {
+			pageLimit = m.cataloguePageLimit(cfg, limit, shelf)
+		}
+		plan, err = m.selectCandidates(ctx, cfg, pageLimit, intents...)
 	}
-	plan, err := m.selectCandidates(ctx, cfg, pageLimit, intents...)
 	ackErr = errors.Join(ackErr, plan.CompletionError)
 	if err != nil {
 		return err
@@ -807,7 +821,6 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		return err
 	}
 	candidates := plan.Candidates
-	scheduled, _ := ctx.Value(scheduledPassKey{}).(bool)
 	wantedKeys := map[core.RatingKey]bool{}
 	for _, c := range candidates {
 		wantedKeys[c.Title.Key] = true
@@ -827,7 +840,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		if plan.UnavailableShows[show] {
 			continue
 		}
-		if catalogue && it.Complete && it.CatalogueMode == cfg.PreloadSource && !plan.Shows[show] {
+		if scheduled || catalogue && it.Complete && it.CatalogueMode == cfg.PreloadSource && !plan.Shows[show] {
 			rankCandidates = append(rankCandidates, candidate{Selection: Selection{Key: it.Key, Score: it.Score}})
 		} else {
 			if err := m.forget(it.Key); err != nil {
@@ -850,7 +863,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	}
 	attempted := make(map[core.RatingKey]bool)
 	warmedByWatchlist := map[core.RatingKey]bool{}
-	pageComplete := true
+	pageComplete := !scheduled
 	for _, candidate := range candidates {
 		title := candidate.Title
 		prefix := wantsPrefix(candidate.ReasonCodes)
@@ -873,12 +886,6 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 				warmedByWatchlist[title.Key] = true
 				ackErr = errors.Join(ackErr, m.finishIntent(ctx, *candidate.intent))
 			}
-			continue
-		}
-		// A timer can finish queued watchlist work and reconcile the shelf.
-		// Starting new fills requires an owner or application wake.
-		if scheduled && candidate.intent == nil {
-			pageComplete = false
 			continue
 		}
 		m.mu.Lock()

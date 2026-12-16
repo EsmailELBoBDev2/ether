@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,36 +15,69 @@ import (
 	"github.com/braedonsaunders/ether/internal/newznab"
 )
 
-func TestKeepDefersLogin(t *testing.T) {
-	for _, warm := range []bool{false, true} {
-		t.Run(map[bool]string{false: "cold", true: "expired"}[warm], func(t *testing.T) {
+func TestKeepSharesLogin(t *testing.T) {
+	for _, mode := range []string{"cold", "expired", "stored", "Keep fails", "Play fails"} {
+		t.Run(mode, func(t *testing.T) {
 			site := newPrivateSite(t)
-			srv := httptest.NewServer(http.HandlerFunc(site.serve))
-			defer srv.Close()
-			touched := false
-			r := testRunner(t, loadDef(t, "private.yml"), srv.URL, runnerSetup{settings: aliceSettings, lock: func(ctx context.Context, key string) (func(), error) {
-				if core.KeepWork(ctx) {
-					touched = true
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/takelogin.php" {
+					attempts.Add(1)
 				}
-				return func() {}, nil
-			}})
-			r.setLoggedIn(warm)
-			ctx, coverage := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
-			q := core.SearchRequest{Type: core.TypeMovie, Title: "Private Film"}
-			rows, err := r.Search(ctx, q, nil, nil, nil)
-			if touched || site.loginCount() != 0 || !errors.Is(err, core.ErrIndexerHostBusy) || !coverage.Incomplete() || len(rows) != 0 || !r.loginFailedAt.IsZero() {
-				t.Fatalf("login lock %v, logins %d, incomplete %v, err %v", touched, site.loginCount(), coverage.Incomplete(), err)
+				site.serve(w, r)
+			}))
+			defer srv.Close()
+			now := testNow
+			sessions := &sessionStore{now: func() time.Time { return now }}
+			fresh := func() *Runner {
+				r := testRunner(t, loadDef(t, "private.yml"), srv.URL, runnerSetup{settings: aliceSettings, sessions: sessions})
+				r.now = func() time.Time { return now }
+				return r
 			}
-			if logged, _ := r.session(); logged {
-				t.Fatal("expired session still marked logged in")
+			r := fresh()
+			keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+			search := func(ctx context.Context, fail bool) {
+				t.Helper()
+				ctx, coverage := core.WithSearchCoverage(ctx)
+				rows, err := r.Search(ctx, core.SearchRequest{Type: core.TypeMovie, Title: "Private Film", Year: 2020}, nil, nil, nil)
+				if fail {
+					if len(rows) != 0 || core.KeepWork(ctx) && (err != nil || coverage.Incomplete()) || !core.KeepWork(ctx) && !errors.Is(err, ErrLogin) {
+						t.Fatalf("failure: rows=%d err=%v gap=%t", len(rows), err, coverage.Incomplete())
+					}
+				} else if err != nil || coverage.Incomplete() || len(rows) != 1 || rows[0].Name != "Private.Film.2020.1080p" {
+					t.Fatalf("search: rows=%d err=%v gap=%t", len(rows), err, coverage.Incomplete())
+				}
 			}
-			rows, err = r.Search(core.WithExplicitPlay(t.Context()), q, nil, nil, nil)
-			if err != nil || len(rows) == 0 || site.loginCount() != 1 {
-				t.Fatal("Play could not login", err)
+			switch mode {
+			case "stored":
+				search(play, false)
+				r = fresh()
+			case "expired":
+				r.setLoggedIn(true)
+			case "Keep fails", "Play fails":
+				r.settings = map[string]string{"username": "alice", "password": "wrong"}
+				first := keep
+				if mode == "Play fails" {
+					first = play
+				}
+				search(first, true)
+				if r.loginFailedAt.IsZero() || attempts.Load() != 1 {
+					t.Fatal("missing cooldown")
+				}
+				r.settings = aliceSettings
+				now = now.Add(loginFailureCooldown - time.Second)
+				search(keep, true)
+				search(play, true)
+				if attempts.Load() != 1 {
+					t.Fatal("retried before Play cooldown expired")
+				}
+				now = now.Add(time.Second)
 			}
-			rows, err = r.Search(ctx, q, nil, nil, nil)
-			if err != nil || len(rows) == 0 || touched || site.loginCount() != 1 {
-				t.Fatal("warm session", err)
+			search(keep, false)
+			search(play, false)
+			search(keep, false)
+			if site.loginCount() != 1 {
+				t.Fatalf("logins=%d", site.loginCount())
 			}
 		})
 	}

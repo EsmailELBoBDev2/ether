@@ -493,6 +493,11 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		}
 		run(fallbacks, width, 1)
 	}
+	// A rejected sign-in excludes this site for the current Keep pass.
+	// The shared login path owns the failure and its retry deadline.
+	if core.KeepWork(ctx) && ctx.Err() == nil && r.loginRefused(out.Err) {
+		return nil, nil
+	}
 	out.Releases = stampMissing(out.Releases)
 	return out.Finish(ctx)
 }
@@ -703,10 +708,14 @@ func (r *Runner) searchPath(ctx context.Context, p SearchPath, v vars, reserve R
 			if err := r.reauth(ctx, version); err != nil {
 				return nil, err
 			}
+			_, version = r.session()
 			if resp, err = r.http.do(ctx, req); err != nil {
 				return nil, err
 			}
 			if needed, hard := r.loginNeeded(resp, p.Response.Type); needed && hard {
+				if core.KeepWork(ctx) {
+					r.invalidateSession(version)
+				}
 				return nil, fmt.Errorf("%s: %w: the site did not accept the session after signing in", r.def.Name, ErrLogin)
 			}
 		}

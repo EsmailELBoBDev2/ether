@@ -73,11 +73,6 @@ func (r *Runner) ensureLogin(ctx context.Context) error {
 	if loggedIn {
 		return nil
 	}
-	// Keep may use a warm session, but must never take the cross-node login
-	// lock, replace the shared jar or start a cooldown for a viewer.
-	if core.KeepWork(ctx) {
-		return core.ErrIndexerHostBusy
-	}
 	row, ok, err := r.loadSession(ctx)
 	if err != nil {
 		return fmt.Errorf("load session: %w", err)
@@ -100,15 +95,28 @@ func (r *Runner) ensureLogin(ctx context.Context) error {
 // in again.
 func (r *Runner) reauth(ctx context.Context, stale int64) error {
 	if core.KeepWork(ctx) {
-		r.mu.Lock()
-		if r.version == stale {
-			r.loggedIn = false
-		}
-		r.mu.Unlock()
-		return core.ErrIndexerHostBusy
+		r.invalidateSession(stale)
+	} else {
+		r.setLoggedIn(false)
 	}
-	r.setLoggedIn(false)
 	return r.login(ctx, stale, false)
+}
+
+func (r *Runner) invalidateSession(stale int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.version == stale {
+		r.loggedIn = false
+	}
+}
+
+func (r *Runner) loginRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return errors.Is(err, ErrLogin) || errors.Is(err, r.loginFailed)
 }
 
 // login performs a single-flight login. Inside the lock the stored row is

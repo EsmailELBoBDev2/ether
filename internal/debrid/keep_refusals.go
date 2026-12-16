@@ -161,6 +161,10 @@ func (s *Service) keepRefusalWait(ctx context.Context, e *entry, hash string, no
 func (s *Service) noteKeepOutcome(ctx context.Context, e *entry, hash string, err error) error {
 	now := s.now()
 	if err == nil {
+		// Most successes have nothing to reset: read before writing.
+		if st, rerr := s.readKeepState(ctx, e); rerr != nil || st.Rung == 0 && st.Refusals == 0 {
+			return rerr
+		}
 		return s.updateKeepState(ctx, e, func(st *keepAdmissionState) bool {
 			changed := st.Rung != 0 || st.Refusals != 0
 			st.Rung, st.Refusals = 0, 0

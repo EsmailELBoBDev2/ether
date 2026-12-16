@@ -391,5 +391,38 @@ func TestKeepDifferentialPlay(t *testing.T) {
 // with its class switched on: the seam for tests of what happens after
 // admission (dispatch evidence, yielding, recovery).
 func keepAdmitted(ctx context.Context) context.Context {
-	return context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, &keepTicket{purpose: KeepPurposeNew, on: true})
+	sw := &keepSwitch{}
+	sw.set(true, "")
+	return context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, &keepTicket{purpose: KeepPurposeNew, sw: sw})
+}
+
+func TestKeepPrivatePayload(t *testing.T) {
+	magnet := "magnet:?xt=urn:btih:" + testHash + "&tr=https%3A%2F%2Ftracker.example%2Fannounce%2Fpasskey"
+	for _, tc := range []struct {
+		name     string
+		rel      core.Release
+		download bool
+		private  bool
+	}{
+		{"public", core.Release{InfoHash: testHash, MagnetURL: magnet}, true, false},
+		{"private release", core.Release{InfoHash: testHash, MagnetURL: magnet, Private: true}, false, true},
+	} {
+		base, download := keepPayload(tc.rel, testHash, true)
+		if base.Private != tc.private || download != tc.download || tc.private && (base.Magnet != bareMagnet(testHash) || base.torrentData != nil) {
+			t.Errorf("%s: private=%v download=%v magnet=%q", tc.name, base.Private, download, base.Magnet)
+		}
+	}
+}
+
+// Switching a class off stops an admitted add at the gate: the switch is
+// read again right before the request.
+func TestKeepSwitchReadAtGate(t *testing.T) {
+	f := newLifecycle(t, "torbox", "ready")
+	s := keepAll(f.service(nil, nil))
+	id := s.active()[0].config().ID
+	_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"},
+		Recheck: func(context.Context) error { s.keepAdds.set(false, "torbox"); return nil }})
+	if err == nil || f.adds.Load() != 0 {
+		t.Fatalf("add after the class was switched off: %v, sent %d", err, f.adds.Load())
+	}
 }

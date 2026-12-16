@@ -114,7 +114,7 @@ func (k *keepSwitch) set(on bool, classes ...string) {
 type keepTicket struct {
 	class   string
 	purpose string
-	on      bool
+	sw      *keepSwitch // read again at the gate: a class switched off stops sends at once
 	recheck func(context.Context) error
 	mu      sync.Mutex
 	vetoed  error
@@ -144,7 +144,7 @@ func keepAddGate(ctx context.Context, r *lane.Read, c lane.Class) lane.Cell {
 	if t == nil {
 		return lane.No
 	}
-	r.Granted = t.on
+	r.Granted = t.sw.enabled(t.class)
 	if r.Granted && t.recheck != nil {
 		if err := t.recheck(ctx); err != nil {
 			t.mu.Lock()
@@ -202,15 +202,11 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err := s.keepRefusalWait(ctx, e, hash, now); err != nil {
 		return nil, err
 	}
-	t := &keepTicket{class: class, purpose: req.Purpose, on: true, recheck: req.Recheck}
+	t := &keepTicket{class: class, purpose: req.Purpose, sw: &s.keepAdds, recheck: req.Recheck}
 	ctx = context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, t)
-	magnet := rel.TorrentMagnet()
-	if magnet == "" {
-		magnet = bareMagnet(hash)
-	}
-	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Target: rel.Target, Release: rel.Name}
+	base, download := keepPayload(rel, hash, req.Download)
 	choose := func(files []File) (File, error) { return chooseReleaseFile(files, rel) }
-	p, err := s.acquireOn(hintedAdd(ctx, req.Hinted), e, base, choose, req.Download, false)
+	p, err := s.acquireOn(hintedAdd(ctx, req.Hinted), e, base, choose, download, false)
 	t.mu.Lock()
 	vetoed, granted := t.vetoed, t.granted
 	t.mu.Unlock()
@@ -226,6 +222,21 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 		return nil, err
 	}
 	return p.Encode(), nil
+}
+
+// keepPayload is the release as Keep sends it. A private torrent (marked
+// so by the release or by any source this process saw it from) is sent
+// unattended only as a bare info hash and only where it is already cached:
+// no tracker data is copied and nothing is downloaded.
+func keepPayload(rel core.Release, hash string, download bool) (Payload, bool) {
+	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: rel.TorrentMagnet(), torrentData: rel.TorrentData(), Private: rel.Private || core.PrivateHashSeen(hash), Target: rel.Target, Release: rel.Name}
+	if base.Private {
+		base.Magnet, base.torrentData, download = "", nil, false
+	}
+	if base.Magnet == "" {
+		base.Magnet = bareMagnet(hash)
+	}
+	return base, download
 }
 
 // keepBackupAllowed is the backup-copy rule (owner T91): only with the

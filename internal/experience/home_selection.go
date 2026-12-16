@@ -59,6 +59,7 @@ func (s HomeSelection) Rows(ctx context.Context, viewer *core.User, hc core.HubC
 type homeVisibilityKey struct{}
 
 type homeVisibility struct {
+	viewer  *core.User
 	known   map[core.RatingKey]core.Title
 	allowed map[core.RatingKey]bool
 }
@@ -68,6 +69,7 @@ type homeVisibility struct {
 func CandidateVisibility(ctx context.Context, vis Visibility) (context.Context, func(context.Context, *core.User, *core.Title) bool) {
 	prepare := func(ctx context.Context, viewer *core.User, pool []core.Title) context.Context {
 		batch := homeVisibility{
+			viewer:  viewer,
 			known:   make(map[core.RatingKey]core.Title, len(pool)),
 			allowed: make(map[core.RatingKey]bool, len(pool)),
 		}
@@ -84,7 +86,7 @@ func CandidateVisibility(ctx context.Context, vis Visibility) (context.Context, 
 		return context.WithValue(ctx, homeVisibilityKey{}, batch)
 	}
 	allow := func(ctx context.Context, viewer *core.User, title *core.Title) bool {
-		if batch, ok := ctx.Value(homeVisibilityKey{}).(homeVisibility); ok && title != nil {
+		if batch, ok := ctx.Value(homeVisibilityKey{}).(homeVisibility); ok && batch.viewer == viewer && title != nil {
 			if known, found := batch.known[title.Key]; found && reflect.DeepEqual(known, *title) {
 				return batch.allowed[title.Key]
 			}

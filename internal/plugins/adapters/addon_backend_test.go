@@ -751,8 +751,9 @@ func TestKeepSingleSearchPolicy(t *testing.T) {
 	reserved := false
 	ctx, coverage := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
 	rows, err := b.Search(ctx, movieRequest(), func(context.Context, string) error { reserved = true; return nil })
-	if err != nil || len(rows) != 0 || reserved || coverage.Incomplete() {
-		t.Fatal("policy spent or incomplete", reserved, err)
+	// A policy refusal: nothing spent, Keep's pass complete, kind recorded.
+	if err != nil || len(rows) != 0 || reserved || !coverage.KeepPolicyOnly() || !slices.Equal(coverage.KeepCoverage(), []string{core.KeepCoverageSourceLimit}) {
+		t.Fatal("policy spent or incomplete", reserved, err, coverage.KeepCoverage())
 	}
 	if _, err = b.Search(core.WithExplicitPlay(t.Context()), movieRequest(), abNoReserve); err != nil {
 		t.Fatal(err)

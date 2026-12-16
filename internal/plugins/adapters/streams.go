@@ -1055,9 +1055,15 @@ func (s *StreamSources) spendSearch(ctx context.Context, rec plugins.Record, res
 	}
 	u.searchTimes = pruneTimes(u.searchTimes, now.Add(-24*time.Hour))
 	u.keepSearchTimes = pruneTimes(u.keepSearchTimes, now.Add(-24*time.Hour))
-	if full(u.searchTimes, u.pendingSearches, 1) || keep && full(u.keepSearchTimes, u.pendingKeep, 2) {
+	if full(u.searchTimes, u.pendingSearches, 1) {
 		s.mu.Unlock()
 		return core.ErrBudgetExhausted
+	}
+	if keep && full(u.keepSearchTimes, u.pendingKeep, 2) {
+		// Only Keep's half is spent; playback is still answered.
+		until := keepHalfFreeAt(u.keepSearchTimes, lim, now)
+		s.mu.Unlock()
+		return &core.KeepShareError{Kind: core.KeepCoverageSourceShare, Until: until, Err: core.ErrBudgetExhausted}
 	}
 	u.pendingSearches++
 	if keep {
@@ -1146,6 +1152,37 @@ func parseLimits(man plugins.Manifest) sourceLimits {
 	var lim sourceLimits
 	_ = json.Unmarshal(man.Ether.Contributes.Source.Limits, &lim)
 	return lim
+}
+
+// keepHalfFreeAt is when enough of Keep's searches leave their windows for
+// Keep's half of every declared limit to have room again; zero when that
+// cannot be told (searches still pending).
+func keepHalfFreeAt(times []time.Time, lim sourceLimits, now time.Time) time.Time {
+	var at time.Time
+	room := func(window time.Duration, limit int) {
+		half := limit / 2
+		if half <= 0 {
+			return
+		}
+		var in []time.Time
+		for _, t := range times {
+			if !t.Before(now.Add(-window)) {
+				in = append(in, t)
+			}
+		}
+		if len(in) < half {
+			return
+		}
+		slices.SortFunc(in, func(a, b time.Time) int { return a.Compare(b) })
+		// The window counts a search until strictly after it has aged out.
+		if free := in[len(in)-half].Add(window + time.Second); free.After(at) {
+			at = free
+		}
+	}
+	room(time.Hour, lim.SearchPerHour)
+	room(time.Hour, lim.Searches)
+	room(24*time.Hour, lim.DailySearches)
+	return at
 }
 
 func pruneTimes(ts []time.Time, cutoff time.Time) []time.Time {

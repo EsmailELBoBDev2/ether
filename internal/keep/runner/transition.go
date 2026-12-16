@@ -38,6 +38,9 @@ type Result struct {
 	ReleaseDate   time.Time
 	Err           error
 	Publish       Publication
+	// Coverage lists, sorted and comma-joined, the Keep refusals the
+	// search met (core.KeepCoverage kinds). A verdict records it.
+	Coverage string
 	// Release drops temporary local resources after commit, rollback or cancellation.
 	Release func()
 }
@@ -159,6 +162,11 @@ func resolve(j keep.Job, e event) keep.Job {
 	j.RetryAt, j.WaitUntil = time.Time{}, time.Time{}
 	since := j.WaitingSince
 	j.WaitingSince = time.Time{}
+	switch r.Verdict {
+	case Matched, Unreleased, Unverified, AwaitingAdd, Picked, Downloading:
+		// A verdict states what its search covered; a retry keeps the last.
+		j.Coverage = r.Coverage
+	}
 	switch r.Verdict {
 	case Matched:
 		j.Status, j.Outcome = keep.JobDone, keep.JobNone

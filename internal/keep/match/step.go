@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"math/rand/v2"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -65,10 +67,13 @@ type Resume struct {
 	Pending    bool   `json:"pending,omitempty"`
 	Uncertain  bool   `json:"uncertain,omitempty"`
 	Unverified bool   `json:"unverified,omitempty"`
+	// ShareWaits counts consecutive passes that waited for a spent Keep
+	// share; a complete search resets it.
+	ShareWaits int `json:"share_waits,omitempty"`
 }
 
 func (r Resume) encode() string {
-	if r.Release == "" {
+	if r.Release == "" && r.ShareWaits == 0 {
 		return ""
 	}
 	b, _ := json.Marshal(r)
@@ -161,7 +166,10 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 		if t.IsFutureRelease(now) {
 			return runner.Result{Verdict: runner.Unreleased, ReleaseDate: t.Released}
 		}
-		d = p.match(ctx, t, k.Profile, prior, picked, now)
+		mctx, coverage := core.WithSearchCoverage(ctx)
+		d = p.match(mctx, t, k.Profile, prior, picked, now)
+		// Keep's own refusals the search met, recorded with the verdict.
+		d.result.Coverage = strings.Join(coverage.KeepCoverage(), ",")
 		if ctx.Err() != nil {
 			return runner.Result{Err: ctx.Err()}
 		}
@@ -224,8 +232,29 @@ const (
 	maxDetails    = 16
 )
 
+// maxShareWaits bounds the passes a title waits for a spent Keep share.
+// After that many consecutive resets it settles on the sources it has.
+const maxShareWaits = 3
+
 func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior Resume, picked bool, now time.Time) decision {
 	rows, searchErr := p.Search(ctx, t, profile)
+	// A search that missed only gaps waits until the earliest one ends,
+	// at most a day, spread a little so titles do not wake together.
+	var gap *core.KeepGapError
+	shareWait := false
+	if errors.As(searchErr, &gap) {
+		if gap.Share && prior.ShareWaits >= maxShareWaits {
+			searchErr = nil
+		} else {
+			wait := min(gap.Until.Sub(now), 24*time.Hour)
+			if wait < 0 {
+				wait = 0
+			}
+			wait += rand.N(min(wait/32, 5*time.Minute) + time.Second)
+			searchErr = &core.KeepGapError{Until: now.Add(wait), Share: gap.Share, Err: gap.Err}
+			shareWait = gap.Share
+		}
+	}
 	if picked {
 		rows = slices.DeleteFunc(slices.Clone(rows), func(r core.Release) bool {
 			return prior.Version != 1 || r.ID != prior.Release || r.IndexerID != prior.Source
@@ -335,6 +364,11 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		result.Err = errors.Join(issue, searchErr)
 		if issue != nil && !errors.Is(result.Err, core.ErrWaitingForSlot) && core.SourceRetryAt(result.Err).IsZero() {
 			result.Verdict = runner.AccountUnreadable
+		}
+		if shareWait && issue == nil {
+			waited := prior
+			waited.ShareWaits++
+			result.ResumeRelease = waited.encode()
 		}
 		return decision{result: result}
 	}

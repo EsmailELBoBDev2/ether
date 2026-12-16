@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,6 +43,8 @@ func TestKeepSharesLogin(t *testing.T) {
 						if mode == "401" {
 							w.WriteHeader(http.StatusUnauthorized)
 						} else {
+							// Served as a page: sniffing a bare form says text/plain.
+							w.Header().Set("Content-Type", "text/html; charset=utf-8")
 							w.WriteString(`<form id="loginform"></form>`)
 						}
 						resp := w.Result()
@@ -64,8 +67,10 @@ func TestKeepSharesLogin(t *testing.T) {
 				ctx, cov := core.WithSearchCoverage(ctx)
 				rows, err := r.Search(ctx, core.SearchRequest{Type: core.TypeMovie, Title: "Private Film", Year: 2020}, nil, nil, nil)
 				if fail {
-					if len(rows) != 0 || core.KeepWork(ctx) && (err != nil || cov.Incomplete()) || !core.KeepWork(ctx) && !errors.Is(err, ErrLogin) {
-						t.Errorf("refusal: rows=%d err=%v gap=%t", len(rows), err, cov.Incomplete())
+					// Keep's pass is complete without the site; the refusal is
+					// recorded by kind and keeps the answer out of the caches.
+					if len(rows) != 0 || core.KeepWork(ctx) && (err != nil || !cov.KeepPolicyOnly() || !slices.Equal(cov.KeepCoverage(), []string{core.KeepCoverageSignedOut})) || !core.KeepWork(ctx) && !errors.Is(err, ErrLogin) {
+						t.Errorf("refusal: rows=%d err=%v coverage=%v", len(rows), err, cov.KeepCoverage())
 					}
 				} else if err != nil || cov.Incomplete() || len(rows) != 1 || rows[0].Name != "Private.Film.2020.1080p" {
 					t.Errorf("search: rows=%d err=%v gap=%t", len(rows), err, cov.Incomplete())

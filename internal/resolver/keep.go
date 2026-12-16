@@ -70,8 +70,20 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 	if coverage.MissingEvidence() {
 		return nil, core.ErrSourceUnavailable
 	}
-	if coverage.Incomplete() || gather.Incomplete() || s.indexer == nil {
+	switch {
+	case gather.Incomplete() || s.indexer == nil:
 		incomplete = errors.Join(incomplete, core.ErrSourceUnavailable)
+	case coverage.KeepPolicyOnly():
+		// Sources that refuse Keep by a rule that never ends for Keep
+		// leave the pass complete; the matcher records their kinds. Every
+		// answer missed was such a refusal, so a fleet error is only that.
+		incomplete = nil
+	case coverage.Incomplete():
+		incomplete = errors.Join(incomplete, core.ErrSourceUnavailable)
+		if until, gapOnly := coverage.GapOnly(); gapOnly {
+			// Every missing answer can be asked again at a known time.
+			incomplete = &core.KeepGapError{Until: until, Share: coverage.KeepShareOnly(), Err: incomplete}
+		}
 	}
 	var out []core.Release
 	for _, c := range ranked {

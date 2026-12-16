@@ -303,3 +303,27 @@ func TestKeepMissingRankWaits(t *testing.T) {
 		}
 	}
 }
+
+// A verdict records the coverage its search had; a retry keeps the last one,
+// since an incomplete search says nothing about it.
+func TestCoverageFollowsVerdicts(t *testing.T) {
+	for _, tc := range []struct {
+		result Result
+		want   string
+	}{
+		{Result{Verdict: Matched, Coverage: "signed-out"}, "signed-out"},
+		{Result{Verdict: AwaitingAdd, Coverage: "tunnel"}, "tunnel"},
+		{Result{Verdict: AwaitingAdd}, ""},
+		{Result{Verdict: Unverified}, ""},
+		{Result{Verdict: Downloading, Coverage: "source-limit"}, "source-limit"},
+		{Result{Verdict: Unreleased}, ""},
+		{Result{Verdict: Retry, Coverage: "tunnel"}, "old"},
+		{Result{Verdict: AccountUnreadable}, "old"},
+		{Result{Err: core.ErrSourceUnavailable}, "old"},
+	} {
+		got := resolve(keep.Job{Coverage: "old"}, event{result: tc.result})
+		if got.Coverage != tc.want {
+			t.Errorf("%v: coverage %q, want %q", tc.result.Verdict, got.Coverage, tc.want)
+		}
+	}
+}

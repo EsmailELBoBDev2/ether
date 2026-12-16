@@ -68,9 +68,13 @@ func (e *searchGapError) Error() string { return e.err.Error() }
 func (e *searchGapError) Unwrap() error { return e.err }
 
 // noteSearchMiss records on ctx's coverage that an indexer's answer is
-// missing because of err: a gap when Ether refused the search without a
-// request until a known time, otherwise an incomplete search.
+// missing because of err: a Keep refusal, or a gap when Ether refused
+// the search without a request until a known time, otherwise an incomplete
+// search.
 func noteSearchMiss(ctx context.Context, err error) {
+	if core.NoteKeepMiss(ctx, err) {
+		return
+	}
 	var gap *searchGapError
 	if errors.As(err, &gap) {
 		core.NoteSearchGap(ctx, gap.until)

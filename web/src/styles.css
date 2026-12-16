@@ -675,9 +675,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   .ether-approve-burst {
     display: none;
   }
-  .ether-splash {
-    transition: none;
-  }
 }
 
 /* The desktop rail is its own full-height column. AppKit draws the top bar's

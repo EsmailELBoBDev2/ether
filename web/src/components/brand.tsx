@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import art from "../lib/brand-art.json";
 import {
   ContinuumAssembly,
-  prefersReducedMotion,
   SPLASH_GLOW_END_MS,
   type ContinuumAssemblyHandle,
 } from "./ContinuumAssembly";
@@ -106,7 +105,6 @@ export function Brand() {
 /** Root-only reveal: wait for bootstrap and the entrance, then retire until reload. */
 export function BrandSplash({ ready }: { ready: boolean }) {
   const [phase, setPhase] = useState<"visible" | "fading" | "gone">("visible");
-  const [reduced] = useState(prefersReducedMotion);
   const shownAt = useRef(performance.now());
   const glowEndsAt = useRef(shownAt.current + SPLASH_GLOW_END_MS);
   const assemblyRef = useRef<ContinuumAssemblyHandle>(null);
@@ -135,24 +133,19 @@ export function BrandSplash({ ready }: { ready: boolean }) {
 
   useEffect(() => {
     if (!ready) return;
-    const fadeAt = reduced ? shownAt.current + 350 : glowEndsAt.current;
     let finish: ReturnType<typeof setTimeout> | undefined;
     const start = setTimeout(
       () => {
-        if (reduced) {
-          setPhase("gone");
-          return;
-        }
         setPhase("fading");
         finish = setTimeout(() => setPhase("gone"), SPLASH_FADE_MS);
       },
-      Math.max(0, fadeAt - performance.now()),
+      Math.max(0, glowEndsAt.current - performance.now()),
     );
     return () => {
       clearTimeout(start);
       clearTimeout(finish);
     };
-  }, [ready, reduced]);
+  }, [ready]);
 
   if (gone) return null;
   return (
@@ -162,14 +155,8 @@ export function BrandSplash({ ready }: { ready: boolean }) {
       aria-hidden
       data-brand-splash
     >
-      {reduced ? (
-        <EtherMark className="size-28 sm:size-32" />
-      ) : (
-        <>
-          <div className="ether-ready-atmosphere pointer-events-none absolute inset-0" />
-          <ContinuumAssembly ref={assemblyRef} splash />
-        </>
-      )}
+      <div className="ether-ready-atmosphere pointer-events-none absolute inset-0" />
+      <ContinuumAssembly ref={assemblyRef} splash />
     </div>
   );
 }

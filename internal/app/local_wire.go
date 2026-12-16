@@ -62,7 +62,6 @@ func (a *App) localRunner() *localmedia.Runner {
 		MaterializeCommitted:      a.materializeCommittedLocalTitles,
 		Gate:                      &localPlaybackGate{app: a},
 		ProbeFile:                 a.probeLocalFile,
-		ProbeFileHeader:           a.probeLocalFileHeader,
 		ExpectedRuntime:           search.ExpectedRuntime,
 		OnScanFinished:            a.maybeMigrateArrFileReleases,
 		OnPlayed:                  a.warmLocalMarkers,
@@ -92,14 +91,6 @@ var (
 // pass (the pinned ffmpeg's sibling ffprobe) over one file, bounded
 // by a per-file timeout. The Runner owns device concurrency.
 func (a *App) probeLocalFile(ctx context.Context, absPath string) (localmedia.Probe, error) {
-	return a.readLocalFileFacts(ctx, absPath, transcode.ProbeFile)
-}
-
-func (a *App) probeLocalFileHeader(ctx context.Context, absPath string) (localmedia.Probe, error) {
-	return a.readLocalFileFacts(ctx, absPath, transcode.ProbeFileHeader)
-}
-
-func (a *App) readLocalFileFacts(ctx context.Context, absPath string, probe func(context.Context, string, string) (*core.MediaInfo, error)) (localmedia.Probe, error) {
 	localFFprobeMu.Lock()
 	if localFFprobePath == "" && localFFprobeErr == nil {
 		var configured, ffmpeg string
@@ -116,7 +107,7 @@ func (a *App) readLocalFileFacts(ctx context.Context, absPath string, probe func
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	info, err := probe(ctx, ffprobe, absPath)
+	info, err := transcode.ProbeFile(ctx, ffprobe, absPath)
 	if err != nil {
 		return localmedia.Probe{}, err
 	}

@@ -78,8 +78,6 @@ type RunnerOptions struct {
 	// on local disks and on use for network or virtual mounts. Nil keeps
 	// file-name facts. .strm files are never passed to it.
 	ProbeFile func(ctx context.Context, absPath string) (Probe, error)
-	// ProbeFileHeader reads the container facts of an Arr file that lacks them.
-	ProbeFileHeader func(ctx context.Context, absPath string) (Probe, error)
 	// ProbeLimit bounds concurrent probes per device (default: 1
 	// for network roots, 2 otherwise). Probing also waits behind
 	// the Gate, like scanning.
@@ -576,6 +574,7 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 				facts := info.Info
 				facts.Size, facts.FileSize = entry.Size, entry.Size
 				probe := NewProbe(facts)
+				probe.Info.Estimated = facts.Estimated
 				probe.FromArr = true
 				raw, err := probe.Marshal()
 				if err != nil {
@@ -883,6 +882,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			raw, err := json.Marshal(info)
 			if err != nil {
 				return ScanSummary{}, err
+			}
+			if info.File.Info.Estimated {
+				// Reconcile older rows that stored incomplete Arr facts as a finished probe.
+				raw = append([]byte("estimated Arr media\x00"), raw...)
 			}
 			rs.indexed[rel] = scan.IndexedFile{IndexKey: info.File.Key, IndexedSize: info.File.Size, PreviousPath: info.File.PreviousPath, DiskRelPath: info.File.DiskRelPath,
 				IndexRevision: fmt.Sprintf("%x", sha256.Sum256(raw))}
@@ -1535,7 +1538,7 @@ type backgroundProbe struct {
 // probeChanged reads eligible files in batches, bounded per device and
 // behind the playback gate. The scan lock is only needed to save each result.
 func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool, pending map[string]bool, run *scanRunState) (bool, error) {
-	if r.opts.ProbeFile == nil && r.opts.ProbeFileHeader == nil {
+	if r.opts.ProbeFile == nil {
 		return false, nil
 	}
 	if err := r.claimProbePass(ctx, run); err != nil {
@@ -1547,7 +1550,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		close(run.probeDone)
 		r.mu.Unlock()
 	}()
-	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir, arrOnly: run.arrManagesRoot || run.deferMediaProbe || r.opts.ProbeFile == nil}
+	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir, arrOnly: run.arrManagesRoot || run.deferMediaProbe}
 	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
@@ -1908,16 +1911,12 @@ func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() 
 	if checkVersion && !probeVersionMatches(f, target) {
 		return Probe{}, false, nil
 	}
-	probeFile := r.opts.ProbeFile
-	if f.ArrManaged() && r.opts.ProbeFileHeader != nil {
-		probeFile = r.opts.ProbeFileHeader
-	}
-	if probeFile == nil {
-		return Probe{}, false, nil
-	}
-	probe, err := probeFile(ctx, target)
-	if f.ArrManaged() && err == nil && (probe.Info.Video() == nil || probe.Info.Duration <= 0) {
-		err = errors.New("incomplete Arr file header")
+	probe, err := r.opts.ProbeFile(ctx, target)
+	if f.ArrManaged() && err == nil {
+		video := probe.Info.Video()
+		if video == nil || video.Codec == "" || probe.Info.Duration <= 0 || probe.Info.Container == "" || probe.Info.Estimated {
+			err = errors.New("incomplete media facts for Arr file")
+		}
 	}
 	if checkVersion && !probeVersionMatches(f, target) {
 		return Probe{}, false, nil

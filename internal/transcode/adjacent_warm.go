@@ -262,10 +262,7 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 	if foreground < 0 || foreground == track {
 		return false, 0
 	}
-	var grace time.Duration
-	if at := s.adaptiveMediaFetched[foreground]; !at.IsZero() {
-		grace = max(0, adaptiveFetchGrace-s.m.now().Sub(at))
-	}
+	grace := s.adaptiveFetchGraceLocked(foreground)
 	warm := s.adjacentWarm
 	if warm != nil && warm.track == track && warm.ctx.Err() == nil {
 		next := warm.segment
@@ -279,10 +276,6 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 			}
 			if !warm.run.finished && !warm.run.stopped {
 				if s.resumeAdjacentRungLocked(warm) {
-					if !init && grace == 0 && !s.pendingStart {
-						s.promoteAdjacentRungLocked(warm, segment)
-						return false, 0
-					}
 					warm.through = max(warm.through, segment+1)
 					return true, 0
 				}
@@ -299,6 +292,27 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 		}
 	}
 	return false, grace
+}
+
+func (s *Session) adaptiveFetchGraceLocked(track int) time.Duration {
+	if at := s.adaptiveMediaFetched[track]; !at.IsZero() {
+		return max(0, adaptiveFetchGrace-s.m.now().Sub(at))
+	}
+	return 0
+}
+
+// The adaptive producer becomes foreground only when a media GET can
+// actually use its published output and the old rung has no recent GET.
+func (s *Session) adoptAdaptiveRungLocked(track, segment int) bool {
+	warm := s.adjacentWarm
+	if !s.adaptiveHLS || warm == nil || warm.track != track || warm.ctx.Err() != nil ||
+		warm.run == nil || warm.run.finished || warm.run.stopped || warm.run.produced == 0 ||
+		segment < warm.run.startSeg || segment > warm.run.maxDone || s.pendingStart ||
+		s.adaptiveFetchGraceLocked(s.adaptiveForegroundTrackLocked()) > 0 || !s.resumeAdjacentRungLocked(warm) {
+		return false
+	}
+	s.promoteAdjacentRungLocked(warm, segment)
+	return true
 }
 
 // A matching GET can wait for an overlapping launch, then take ownership of

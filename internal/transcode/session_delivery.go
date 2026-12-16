@@ -311,6 +311,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 		}
 		if availability == segmentReady {
+			if !stale && waitCtx.Err() == nil && r.Method == http.MethodGet && s.adoptAdaptiveRungLocked(t, n) && !tracked {
+				s.beginFetchLocked(t, n)
+				tracked = true
+			}
 			s.log.Debug("segment ready to send", "segment", n, "track", t,
 				"planned_duration", s.liveDurationLocked(t, n), "ready_after", time.Since(waitStart), "restarts", restarts)
 			var timing *firstSegmentTiming
@@ -383,12 +387,6 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			if grace > 0 {
 				dwell = time.NewTimer(grace)
 			}
-			if !adjacentWait && !tracked && seekSegment == n && s.tracksPlayheadLocked(t) {
-				// A warmed encoder may have just become foreground.
-				s.beginFetchLocked(t, n)
-				tracked = true
-			}
-
 		}
 		previousTrack := s.wantTrack
 		handoffFetch := s.handoff != nil && s.handoff.track == t

@@ -299,7 +299,7 @@ Open **`http://localhost:32400/ether/`** and complete the setup wizard. If Plex 
 4. **Choose a cache preset** (an SSD with 32–50 GiB is plenty to start).
 5. **Catalogue:** official builds include a TMDB key; custom builds without a bundled key need a free [TMDB API key](https://www.themoviedb.org/settings/api). Add Trakt, Simkl, OpenSubtitles, or a local language model (Ollama/LM Studio) later under **Integrations**.
 
-**Documentation:** [**Installation & Clustering Guide**](docs/install.md) · [**Owner & User Guide**](docs/user-guide.md) · [**Multi-App Architecture & Watch Party**](docs/apps.md) · [**Performance Architecture**](docs/performance.md) · [**NAS & Homelab Templates**](packaging/community/README.md) · [**Building from Source & Contributing**](CONTRIBUTING.md)
+**Documentation:** [**Installation & Clustering Guide**](docs/install.md) · [**Owner & User Guide**](docs/user-guide.md) · [**Add Local Files**](docs/local-files.md) · [**Multi-App Architecture & Watch Party**](docs/apps.md) · [**Performance Architecture**](docs/performance.md) · [**NAS & Homelab Templates**](packaging/community/README.md) · [**Building from Source & Contributing**](CONTRIBUTING.md)
 
 ---
 

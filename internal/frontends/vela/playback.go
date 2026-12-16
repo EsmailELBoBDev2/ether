@@ -18,7 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -1815,7 +1814,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		if archive {
 			ctx := r.Context()
 			if shaping != nil {
-				ctx = core.WithLiveAudioShaping(ctx, &core.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
+				ctx = frontend.WithLiveAudioShaping(ctx, &frontend.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
 			}
 			err := i.playbackKeepAlive(ctx, i.access(r, v), r.PathValue("id"), s)
 			if err == nil && save {
@@ -1863,7 +1862,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	s.sequence = b.Sequence
 	s.observedSource = s.source
 	s.position = pos
-	previousShaping, _ := s.plan["audioShaping"].(*core.AudioShapingState)
+	previousShaping, _ := s.plan["audioShaping"].(*frontend.AudioShapingState)
 	shapingChanged := shaping != nil && (previousShaping == nil || *shaping != *previousShaping)
 	if shapingChanged {
 		s.plan["audioShaping"] = shaping

@@ -607,8 +607,8 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 			if out[i].Info.Estimated {
 				m.enrichVariantEstimate(&out[i], title, probeRel)
 			}
-			if !out[i].Info.Estimated && out[i].Info.Size > 0 && out[i].Release.Size <= 0 {
-				out[i].Release.Size = out[i].Info.Size
+			if out[i].Release.Size <= 0 {
+				out[i].Release.Size = core.VersionPayloadSize(out[i].Release.Size, out[i].Info)
 			}
 		}
 		// A per-language version's streams default to its language's

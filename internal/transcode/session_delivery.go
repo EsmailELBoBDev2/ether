@@ -390,7 +390,14 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		var adjacentWait bool
 		canSelect := !waitTail && !stale && waitCtx.Err() == nil && r.Method == http.MethodGet
 		if canSelect {
+			run := s.cur
 			waiting, grace := s.adaptiveRungDemandLocked(t, seekSegment, false, &attemptedAdjacent)
+			if s.cur != run {
+				// Attach this GET to the promoted run and advance its playhead
+				// before waiting for publication.
+				s.mu.Unlock()
+				continue
+			}
 			adjacentWait = waiting || grace > 0
 			if grace > 0 {
 				dwell = time.NewTimer(grace)
@@ -1011,6 +1018,11 @@ func (s *Session) needsRestartLocked(n int) bool {
 		// Behind the run's start, or already passed by it (pruned).
 		return true
 	}
+	// Promotion already committed this encoder to catching up to the GET.
+	// Preserve the usual seek window for requests beyond that demand.
+	if n <= r.warmCatchupSegment {
+		return false
+	}
 	return n > r.next()+s.restartLimit() || s.indexedMKVSeekAheadLocked(n)
 }
 
@@ -1271,6 +1283,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			// delete) this one as soon as the lock is released, and the
 			// open handle keeps serving the bytes the lookup chose.
 			f, err := os.Open(filepath.Join(s.dir, name))
+			if warm := s.adjacentWarm; err == nil && r.Method == http.MethodGet && warm != nil &&
+				warm.run != nil && warm.track == t && s.fmp4InitVersions[clockScope{t, warm.run.seq}] == name {
+				warm.serving = true
+			}
 			if err == nil && s.emptyAliasSize() > 0 && r.Method == http.MethodGet {
 				s.reqSeq++
 				evidence := &segmentDeliveryEvidence{seq: s.reqSeq, generation: s.budgetGeneration}

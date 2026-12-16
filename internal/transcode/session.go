@@ -482,6 +482,7 @@ type run struct {
 	seq                int
 	reason             string
 	startSeg           int
+	warmCatchupSegment int // requested segment a promoted warm is producing toward
 	spec               runSpec
 	proc               Process
 	watchWork          *encoderWork

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -1237,7 +1238,12 @@ func (p *searchPreparation) attach(cs []candidate) {
 	attachOne := func(c *candidate) {
 		r := c.rel
 		if original, ok := p.releases[r.ID]; ok && original.Name == r.Name && original.Size == r.Size && original.NZBURL == r.NZBURL && original.Protocol == r.Protocol {
-			c.prepared = p.byID[r.ID]
+			check := p.byID[r.ID]
+			// Full discovery can refine the file to select from a pack.
+			if check == p.coldLead && (original.NZBRef != r.NZBRef || !reflect.DeepEqual(original.Target, r.Target)) {
+				return
+			}
+			c.prepared = check
 		}
 	}
 	for i := range cs {

@@ -166,7 +166,7 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 			}
 			if complete || timedOut || (idle && s.info.Duration > 0) {
 				body = s.renderMPDLocked()
-				if complete && s.info.Duration > 0 {
+				if complete && s.info.Duration > 0 && (!s.velaRungSwitch || len(s.rungs) <= 1) {
 					s.dash.mpd = body
 				}
 			}
@@ -233,11 +233,33 @@ func (s *Session) commonDoneLocked() int {
 
 // renderMPDLocked renders the MPD with the best codecs known.
 func (s *Session) renderMPDLocked() []byte {
-	reps := append([]dashRep(nil), s.dash.reps...)
-	for i := range reps {
-		if c := s.dash.codecs[i]; c != "" {
-			reps[i].Codecs = c
+	filter := s.velaRungSwitch && len(s.rungs) > 1 && !s.liveInput
+	var eligible map[string]bool
+	if filter {
+		eligible = make(map[string]bool)
+		rungs := s.rungsLocked()
+		candidates := rungs[:0]
+		for track, r := range rungs {
+			if !s.failedRungs[s.videoTrackForRung(track)] && s.adaptiveRungAdmittedLocked(track) && s.ladderSpeedAdmittedLocked(track) {
+				candidates = append(candidates, r)
+			}
 		}
+		for _, r := range core.OneEncodePerResolution(candidates) {
+			eligible[r.ID] = true
+		}
+	}
+	reps := make([]dashRep, 0, len(s.dash.reps))
+	for i, rep := range s.dash.reps {
+		if filter && rep.Kind == "video" {
+			track := rungForDashTrack(rep.ID)
+			if track < 0 || track >= len(s.rungs) || !eligible[s.rungs[track].id] {
+				continue
+			}
+		}
+		if c := s.dash.codecs[i]; c != "" {
+			rep.Codecs = c
+		}
+		reps = append(reps, rep)
 	}
 	dur := s.info.Duration
 	if s.plan != nil && s.plan.span > 0 {

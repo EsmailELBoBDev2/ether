@@ -9,10 +9,18 @@ import (
 )
 
 const (
-	speedSampleWindow = 2 * time.Second
-	speedSampleTTL    = 3 * time.Minute
-	slowEncodeSpeed   = 0.95
+	speedSampleWindow     = 2 * time.Second
+	speedSampleTTL        = 3 * time.Minute
+	slowEncodeSpeed       = 0.95
+	ladderAdmissionSpeed  = 1.3
+	ladderWithdrawalSpeed = 1.1
+	unknownLadderSpeed    = -1
 )
+
+type ladderSpeedSample struct {
+	admission float64
+	estimate  float64
+}
 
 // A sample belongs to a specific encoding workload and the load observed while
 // producing it. An idle device or an SDR encode cannot qualify a busy HDR run.
@@ -24,10 +32,11 @@ type encodeSpeedKey struct {
 }
 
 type encodeSpeedSampler struct {
-	key       encodeSpeedKey
-	baseline  Progress
-	slow      int
-	checkedAt time.Time
+	key        encodeSpeedKey
+	baseline   Progress
+	slow       int
+	ladderSlow int
+	checkedAt  time.Time
 }
 
 func (m *Manager) encodeSpeedKey(spec runSpec, cmd Command, held *hardwareReservation) encodeSpeedKey {
@@ -84,7 +93,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	r.progressMu.Lock()
 	p := r.progress
 	r.progressMu.Unlock()
-	if p.Ended || p.Speed <= 0 || p.Updated.Sub(r.started) < speedSampleWindow || time.Since(p.Updated) > 2*speedSampleWindow {
+	if p.Ended || p.Updated.Sub(r.started) < speedSampleWindow || time.Since(p.Updated) > 2*speedSampleWindow {
 		*sample = encodeSpeedSampler{}
 		return
 	}
@@ -110,9 +119,45 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		speed = min(speed, float64(p.Frame-sample.baseline.Frame)/elapsed.Seconds()/fps)
 	}
 	sample.baseline = p
-	if speed <= 0 || elapsed > 3*speedSampleWindow {
+	if speed < 0 || math.IsNaN(speed) || math.IsInf(speed, 0) || elapsed > 3*speedSampleWindow {
 		sample.slow = 0
+		sample.ladderSlow = 0
 		return
+	}
+
+	if speed < ladderWithdrawalSpeed {
+		sample.ladderSlow++
+	} else {
+		sample.ladderSlow = 0
+	}
+	prior, sampled := s.ladderSpeeds[r.track]
+	previous := prior.admission
+	if !sampled {
+		rung := r.track
+		if s.isDASH() {
+			rung = rungForDashTrack(r.track)
+		}
+		if rung >= 0 && rung < len(s.rungs) {
+			admission, estimate := s.ladderRungSpeedLocked(rung)
+			if admission >= ladderAdmissionSpeed {
+				previous, prior.estimate = ladderAdmissionSpeed, estimate
+			}
+		}
+	}
+	if speed >= ladderAdmissionSpeed || sample.ladderSlow >= 2 || previous >= ladderWithdrawalSpeed {
+		if s.ladderSpeeds == nil {
+			s.ladderSpeeds = make(map[int]ladderSpeedSample)
+		}
+		if speed >= ladderWithdrawalSpeed || sample.ladderSlow >= 2 {
+			s.ladderSpeeds[r.track] = ladderSpeedSample{admission: speed, estimate: speed}
+		} else if !sampled {
+			// Keep admission until a second slow sample confirms withdrawal.
+			// The policy floor has no corresponding speed measurement.
+			s.ladderSpeeds[r.track] = ladderSpeedSample{admission: previous, estimate: prior.estimate}
+		}
+		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (s.ladderSpeeds[r.track].admission >= ladderWithdrawalSpeed) {
+			s.dash.mpd = nil
+		}
 	}
 	m := s.m
 	m.encodeSpeedsMu.Lock()
@@ -193,4 +238,61 @@ func (r *run) trackEncodeSpeed(cmd Command) {
 	if process, ok := r.proc.(*hardwareProcess); ok {
 		r.speedReservation = process.reservation
 	}
+}
+
+// Evaluate the ordinary route for this particular rendition, rather than
+// inheriting the base's speed or height. Consult calibration without starting it.
+func (s *Session) ladderSpeedAdmittedLocked(track int) bool {
+	admission, _ := s.ladderRungSpeedLocked(track)
+	return admission >= ladderAdmissionSpeed
+}
+
+// ladderRungSpeedLocked returns the policy value and the actual speed evidence.
+// Admission can use a default or hysteresis even when neither is a speed estimate.
+func (s *Session) ladderRungSpeedLocked(track int) (admission, estimate float64) {
+	d := s.rungs[track].decision
+	if !d.EncodesVideo(s.info) || s.m == nil || s.liveInput {
+		return ladderAdmissionSpeed, 0
+	}
+	if sample, ok := s.ladderSpeeds[s.videoTrackForRung(track)]; ok {
+		if sample.admission >= ladderWithdrawalSpeed {
+			return max(sample.admission, ladderAdmissionSpeed), sample.estimate
+		}
+		return sample.admission, sample.estimate
+	}
+	if override, ok := s.capacityDecisions[s.videoTrackForRung(track)]; ok {
+		d = override
+	} else if track == 0 && d.ToneMap && s.toneMapRunHeight > 0 {
+		d.MaxHeight = s.toneMapRunHeight
+	}
+	return s.ladderDecisionSpeedLocked(d)
+}
+
+func (s *Session) ladderDecisionSpeedLocked(d core.Decision) (admission, estimate float64) {
+	root := s.hardware()
+	spec := runSpec{Info: s.info, Decision: d, Protocol: s.proto, AdaptiveHLS: s.adaptiveHLS}
+	for _, device := range root.devices() {
+		spec.Accel, spec.Features = device.hw, s.featuresForLocked(device)
+		if s.forceCPU || !spec.usesHW() || graphFailure(spec) != nil {
+			continue
+		}
+		if speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec)); speed > 0 {
+			return speed, speed
+		}
+		if key, ok := vaapiToneKeyForState(device, spec); ok {
+			speed := s.m.ladderToneSpeed(device, spec, key, s.id)
+			return speed, max(0, speed)
+		}
+		// Routes without calibration retain the existing graph-based estimate
+		// until progress gives a measurement.
+		return ladderAdmissionSpeed, 0
+	}
+	spec.Accel, spec.Features = core.HWAccel{Name: AccelNone}, s.featuresForLocked(root)
+	if s.m.opts.hardwareOnly || graphFailure(spec) != nil {
+		return 0, 0
+	}
+	if speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec)); speed > 0 {
+		return speed, speed
+	}
+	return ladderAdmissionSpeed, 0
 }

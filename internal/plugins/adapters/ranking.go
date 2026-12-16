@@ -31,6 +31,7 @@ type rankingRuntime struct {
 	hot           plugins.HotRuntime
 	conditionTime time.Duration
 }
+
 // rankingPresence is how a resolve finds a ranking plugin. For Keep a
 // plugin that cannot run for this resolve and will not later (absent,
 // shadow, no such hook) is not applicable; one still loading is a gap that

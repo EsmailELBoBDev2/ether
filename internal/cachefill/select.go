@@ -169,7 +169,6 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 		if err != nil {
 			return s, fmt.Errorf("read household progress: %w", err)
 		}
-		activeSince := now.Add(-7 * 24 * time.Hour)
 		active := false
 		for _, h := range history {
 			if !h.ViewedAt.Before(since) && !h.ViewedAt.After(now) {
@@ -195,7 +194,7 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 				return
 			}
 			c := cursor{key: k, at: at, resume: resume, position: p}
-			if c.preferredTo(s.cursors[p.show][u.ID], activeSince, now) {
+			if c.preferredTo(s.cursors[p.show][u.ID], since, now) {
 				if s.cursors[p.show] == nil {
 					s.cursors[p.show] = map[int64]cursor{}
 				}
@@ -232,7 +231,7 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 		}
 		for _, p := range progress {
 			at := watchTime(p)
-			if at.Before(activeSince) || at.After(now) {
+			if at.Before(since) || at.After(now) {
 				continue
 			}
 			if p.Key.Kind() != core.KindMovie && p.Key.Kind() != core.KindEpisode {
@@ -264,6 +263,18 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 	}
 	return s, nil
 }
+func (s signals) continuing(key core.RatingKey, activeSince time.Time) bool {
+	if s.resumes[key] {
+		return true
+	}
+	for _, c := range s.cursors[key] {
+		if c.resume || !c.at.Before(activeSince) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s signals) direct(t core.Title) float64 {
 	return .7*(1-math.Exp(-s.frequency[t.Key])) + .3*float64(s.viewers[t.Key])/float64(max(1, s.count))
 }
@@ -296,6 +307,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, pageLi
 		return selectionPlan{}, err
 	}
 	now := m.deps.Now()
+	activeSince := now.Add(-7 * 24 * time.Hour)
 	order := core.SortPopularity
 	if cfg.PreloadSource == "recent" {
 		order = core.SortReleased
@@ -341,7 +353,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, pageLi
 		householdKeys[k] = true
 	}
 	for k := range householdKeys {
-		if (!cfg.PreloadEnabled || cfg.SpeculativeWarming == "off") && len(s.cursors[k]) == 0 && !s.resumes[k] {
+		if (!cfg.PreloadEnabled || cfg.SpeculativeWarming == "off") && !s.continuing(k, activeSince) {
 			continue
 		}
 		if _, ok := roots[k]; ok {
@@ -409,7 +421,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, pageLi
 			reason = "Owner pin"
 			codes = []string{"owner-pin"}
 		}
-		if len(s.cursors[t.Key]) > 0 || s.resumes[t.Key] {
+		if s.continuing(t.Key, activeSince) {
 			priority = priorityContinuation
 		}
 		ranked = append(ranked, candidate{Title: t, priority: priority, genreAffinity: affinity, Selection: Selection{Key: t.Key, Title: displayTitle(t), Type: t.Type, Score: 100 * score, Catalogue: 100 * cat, Household: 100 * household, Reason: reason, ReasonCodes: codes, ReasonArgs: args}})

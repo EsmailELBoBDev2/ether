@@ -921,7 +921,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	}
 
 	if ackErr == nil {
-		m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
+		m.state("ready", "Preload check finished")
 	}
 	return nil
 }

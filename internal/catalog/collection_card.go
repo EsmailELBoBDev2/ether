@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -165,6 +166,27 @@ func (c *Catalog) SortedCollectionCardPage(ctx context.Context, filters []core.F
 	}
 	members := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + ") candidates ORDER BY member_position LIMIT ?"
 	args = append(args, cap)
+	return c.sortedCollectionMembers(ctx, query, id, releaseMode, members, args)
+}
+
+// SortedCollectionCardWindow reorders a collection whose authored membership
+// depends on a viewer's ranking or the current rotation. Its keys and
+// positions were selected under the same indexed card policy.
+func (c *Catalog) SortedCollectionCardWindow(ctx context.Context, query core.BrowseQuery, id int64, releaseMode string, window []core.CollectionCardMember) (core.Page, error) {
+	if len(window) == 0 {
+		return core.Page{TotalExact: true}, nil
+	}
+	// Membership is already validated and consists only of typed integer
+	// keys and ordinals. A VALUES relation avoids per-item bind parameters.
+	var values []string
+	for _, member := range window {
+		values = append(values, "("+strconv.FormatInt(int64(member.Key), 10)+","+strconv.FormatInt(member.Position, 10)+")")
+	}
+	members := "WITH selected(key, member_position) AS (VALUES " + strings.Join(values, ",") + ") SELECT selected.*, t.type FROM selected" + c.orderedJoin() + "catalog_titles t ON t.key=selected.key"
+	return c.sortedCollectionMembers(ctx, query, id, releaseMode, members, nil)
+}
+
+func (c *Catalog) sortedCollectionMembers(ctx context.Context, query core.BrowseQuery, id int64, releaseMode, members string, args []any) (core.Page, error) {
 	view := query.Filter
 	view.CatalogViewerID = 0
 	viewType := view.Type

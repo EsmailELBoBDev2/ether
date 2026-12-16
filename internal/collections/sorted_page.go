@@ -2,16 +2,18 @@ package collections
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type sortedCardSource interface {
+	SortedCollectionCardWindow(context.Context, core.BrowseQuery, int64, string, []core.CollectionCardMember) (core.Page, error)
 	SortedCollectionCardPage(context.Context, []core.Filter, core.BrowseQuery, int64, string, string, *core.FilterGroup, string, int, int) (core.Page, error)
 }
 
 // SortedCollectionPage handles persisted catalogue collections. Callers keep
-// the native membership reader for dynamic, plugin and rotated collections.
+// the native membership reader for dynamic and plugin collections.
 func (s *Service) SortedCollectionPage(ctx context.Context, user *core.User, key core.RatingKey, query core.BrowseQuery) (core.Collection, core.Page, bool, error) {
 	source, ok := s.cat.(sortedCardSource)
 	if !ok || s.cardFilter == nil || user == nil || key.Kind() != core.KindSmart || key.IsHomeNetwork() || key.IsEphemeral() {
@@ -25,13 +27,25 @@ func (s *Service) SortedCollectionPage(ctx context.Context, user *core.User, key
 	if !visible(row, user) || section != "" && row.spec.MediaType != MediaMixed {
 		return core.Collection{}, core.Page{}, true, core.ErrNotFound
 	}
-	if _, dynamic := etherSource(row.spec); dynamic || rowNeedsPluginServing(row.spec) || rotatingCollection(row.spec) || row.spec.Sort == "personal" {
+	if _, dynamic := etherSource(row.spec); dynamic || rowNeedsPluginServing(row.spec) {
 		return core.Collection{}, core.Page{}, false, nil
 	}
 	facet, value, local := cardFacet(row.spec)
 	if !local && !row.hasCardCandidates() {
 		return core.Collection{}, core.Page{}, false, nil
 	}
+	card := s.collectionWithArt(ctx, row, section, nil, nil)
+	card.Key, card.UpdatedAt = key, row.stamp()
+	if rotatingCollection(row.spec) || row.spec.Sort == "personal" {
+		window, revision, err := s.orderedCardWindow(ctx, user, row, section)
+		if err != nil {
+			return card, core.Page{}, true, err
+		}
+		card.MembershipRevision = revision
+		page, err := source.SortedCollectionCardWindow(ctx, query, row.id, row.spec.ReleaseMode, window)
+		return card, page, true, err
+	}
+
 	var filters []core.Filter
 	required, anyPersonal := cardPersonalRules(row.spec, user.ID)
 	for _, typ := range cardTypes(row.spec) {
@@ -57,8 +71,7 @@ func (s *Service) SortedCollectionPage(ctx context.Context, user *core.User, key
 	if query.Filter.Type == "" && len(filters) == 1 {
 		query.Filter.Type = filters[0].Type
 	}
-	card := s.collectionWithArt(ctx, row, section, nil, nil)
-	card.Key, card.UpdatedAt = key, row.stamp()
+	card.MembershipRevision = row.buildHash + ":" + strconv.FormatInt(row.stamp().UnixNano(), 10)
 	page, err := source.SortedCollectionCardPage(ctx, filters, query, row.id, facet, value, anyPersonal, row.spec.ReleaseMode, row.spec.LookaheadDays, collectionReadLimit(row.spec))
 	return card, page, true, err
 }

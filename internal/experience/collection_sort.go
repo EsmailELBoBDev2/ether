@@ -150,17 +150,20 @@ func (s *Service) OpenSortedCollectionCard(ctx context.Context, viewer *core.Vie
 	if !found {
 		return page, core.ErrNotFound
 	}
-	_, items, err := s.SortedCollectionItems(ctx, v, key, q)
+	sortedCard, items, err := s.SortedCollectionItems(ctx, v, key, q)
 	if err != nil {
 		return page, err
 	}
-	source, ok := s.d.Collections.(core.CollectionCardMembers)
-	if !ok {
-		return page, core.ErrNotAvailable
-	}
-	_, revision, err := source.CollectionCardPage(ctx, v, key, -1, 0, 1)
-	if err != nil {
-		return page, err
+	revision := sortedCard.MembershipRevision
+	if revision == "" {
+		source, ok := s.d.Collections.(core.CollectionCardMembers)
+		if !ok {
+			return page, core.ErrNotAvailable
+		}
+		_, revision, err = source.CollectionCardPage(ctx, v, key, -1, 0, 1)
+		if err != nil {
+			return page, err
+		}
 	}
 	consumed := min(q.Limit, max(0, items.Total-q.Offset))
 	return frontend.CollectionCardPage{

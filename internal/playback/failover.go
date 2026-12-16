@@ -63,18 +63,28 @@ func (m *Manager) ResumeInProgress(ctx context.Context, userID int64, key core.R
 
 // preparedResolution reuses a compatible warm or saved source. During
 // resume the saved source takes precedence over a new detail warm-up.
-func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string, continuing bool, holds *[]func()) (*core.Resolution, *probeCache, bool) {
+func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string, continuing bool, holds *[]func()) (*core.Resolution, *probeCache, bool, bool) {
 	if s.caps.BroadcastReadyRelease != "" || s.offer.SameTier {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	var res *core.Resolution
 	var cached *probeCache
-	fromResume := false
+	fromResume, recentProbe := false, false
 	takeWarm := func() {
 		if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original, holds); warm != nil {
+			if warm.playProbe && !warm.resolvedAt.IsZero() && m.now().Sub(warm.resolvedAt) < playProbeReuseWindow {
+				u := m.effectiveResolveUser(ctx, s.user)
+				w := warm.resolveViewer
+				if w.ID != u.ID || w.IsOwner != u.IsOwner || w.PreferOriginal != u.PreferOriginal ||
+					!slices.Equal(w.AudioLanguages, u.AudioLanguages) || !slices.Equal(w.SubtitleLanguages, u.SubtitleLanguages) ||
+					!slices.Equal(w.AllowedLibraries, u.AllowedLibraries) {
+					return
+				}
+				recentProbe = true
+			}
 			res, cached = warm.res, warm.probe
 			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) || m.releaseNeedsStallVerification(s.ident.key, res.Release.ID) {
-				res, cached = nil, nil
+				res, cached, recentProbe = nil, nil, false
 			}
 		}
 	}
@@ -123,7 +133,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	if res != nil {
 		allowed, remembered := m.rememberedChoiceMatch(s, res.Release.ID)
 		if !allowed {
-			return nil, nil, false
+			return nil, nil, false, false
 		}
 		if s.caps.Protocol == "vela" && (remembered || res.Release.RememberedVersion) {
 			copy := *res
@@ -134,7 +144,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	if res != nil && m.videoOff(s.caps) {
 		if cached != nil {
 			if m.sourceCopyRejection(ctx, cached.info, res, s.caps) != nil {
-				return nil, nil, false
+				return nil, nil, false, false
 			}
 		} else {
 			capKbps := s.caps.MaxBitrateKbps
@@ -146,19 +156,19 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 				dur = s.title.Runtime
 			}
 			if !rememberedCodecCurrent(res.Release, s.caps) || !sourceFitsBitrate(res.Release.Size, dur, 0, capKbps) {
-				return nil, nil, false
+				return nil, nil, false, false
 			}
 		}
 	}
 	// An eligible preferred release the session has not tried is resolved
 	// before a warm or remembered source.
 	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
 	if res != nil && ((!s.exact && m.isReleaseStale(s.ident.key, res.Release.ID)) ||
 		(core.IsExplicitVersionSlotSelector(prefer) && offer.ID != "" && offer.ID != res.Release.ID)) {
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	if res != nil && (!m.rememberedReleaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
 		// An older stored/warmed selection may predate the series identity
@@ -168,7 +178,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		if s.prefer == res.Release.ID && offer.ID == "" {
 			s.prefer, s.exact = "", false
 		}
-		return nil, nil, false
+		return nil, nil, false, false
 	}
 	if fromResume && res != nil && s.caps.Protocol == "vela" && isAutoVersionSelector(prefer) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID) {
 		copy := *res
@@ -185,7 +195,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 			res = &copy
 		}
 	}
-	return res, cached, fromResume
+	return res, cached, fromResume, recentProbe
 }
 
 type preparedAutoRechecker interface {
@@ -282,7 +292,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			"session", s.id, "candidates", len(res.Alternates)+1)
 	}
 	var cached *probeCache
-	var fromResume, resuming bool
+	var fromResume, resuming, recentProbe bool
 	var warmHolds []func()
 	defer func() {
 		for _, release := range warmHolds {
@@ -293,7 +303,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		finishPrepared := m.velaSelectionStage(ctx, s, "prepared_source")
 		resuming = auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 			m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
-		res, cached, fromResume = m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
+		res, cached, fromResume, recentProbe = m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
 		finishPrepared()
 	}
 	resumeRelease := ""
@@ -301,7 +311,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		resumeRelease = res.Release.ID
 	}
 	if res == nil && !hdrAuto && s.prefer != "" && !s.exact && !isSlot {
-		if auto, facts, remembered := m.preparedResolution(ctx, s, profile, original, "", false, &warmHolds); auto != nil && !prefersFreshQualitySource(s, auto, facts) {
+		if auto, facts, remembered, _ := m.preparedResolution(ctx, s, profile, original, "", false, &warmHolds); auto != nil && !prefersFreshQualitySource(s, auto, facts) {
 			// Resolve only the explicit pick. Resolving a fresh automatic
 			// fallback would health-check a source we then discard in favour
 			// of the already checked remembered source below.
@@ -370,8 +380,16 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			m.mu.Unlock()
 			resolveCtx := releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 			finishRecheck := m.velaSelectionStage(ctx, s, "prepared_source_recheck")
+			recheck := checker.RecheckPreparedAuto
+			if recentProbe && !profileChanged {
+				if recent, ok := checker.(interface {
+					RecheckPlayProbeAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
+				}); ok {
+					recheck = recent.RecheckPlayProbeAuto
+				}
+			}
 			next, recheckErr := resolveWithSearchEvidence(resolveCtx, func(ctx context.Context) (*core.Resolution, error) {
-				return checker.RecheckPreparedAuto(ctx, req, res)
+				return recheck(ctx, req, res)
 			})
 			finishRecheck()
 			if recheckErr == nil && next != nil {

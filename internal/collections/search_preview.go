@@ -2,6 +2,8 @@ package collections
 
 import (
 	"context"
+	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -18,39 +20,76 @@ func IsSearchPreview(ctx context.Context) bool {
 	return bounded
 }
 
-// searchCatalogueCandidates seeds the normal evaluator with bounded indexed
-// reads. Rules that can narrow the catalogue safely are also used here. The
-// evaluator still checks every rule, including exclusions and personal rules.
-func (s *Service) searchCatalogueCandidates(ctx context.Context, sp core.CollectionSpec, rules []*rule) ([]core.Title, error) {
+// searchCatalogueSnapshot gives the normal evaluator a fixed-size view of
+// the local catalogue. All title facts come from the same read as the full
+// snapshot, so the preview and collection builds apply the same rules.
+func (s *Service) searchCatalogueSnapshot(ctx context.Context, sp core.CollectionSpec, rules []*rule, now time.Time) (*snapshot, error) {
 	const perType = 500
-	filter := core.Filter{LocalOnly: true}
+	const maxGenreProbes = 4
+	var genre, year *rule
 	if sp.Match == MatchAll {
 		for _, r := range rules {
 			switch {
-			case r.field == "genre" && (r.op == "is" || r.op == "in") && len(filter.Genres) == 0:
-				filter.Genres = r.tags
-			case r.field == "year" && r.op == "between" && len(r.nums) == 2 && filter.YearFrom == 0 && filter.YearTo == 0:
-				filter.YearFrom, filter.YearTo = int(r.nums[0]), int(r.nums[1])
+			case r.field == "genre" && (r.op == "is" || r.op == "in") && genre == nil:
+				genre = r
+			case r.field == "year" && r.op == "between" && len(r.nums) == 2 && year == nil:
+				year = r
 			}
 		}
 	}
-	sort, desc := core.SortPopularity, true
-	switch sp.Sort {
-	case "title", "rating", "released", "added":
-		sort, desc = core.SortOrder(sp.Sort), sp.SortDesc
-	case "runtime":
-		sort, desc = core.SortDuration, sp.SortDesc
+	var genres []string
+	if genre != nil {
+		genres = genre.tags[:min(len(genre.tags), maxGenreProbes)]
 	}
-	var items []core.Title
+	var yearFrom, yearTo int
+	if year != nil {
+		yearFrom, yearTo = int(year.nums[0]), int(year.nums[1])
+	}
+	order, desc := core.SortPopularity, true
+	switch sp.Sort {
+	case "title", "rating", "released", "added", "popularity":
+		order, desc = core.SortOrder(sp.Sort), sp.SortDesc
+	case "runtime":
+		order, desc = core.SortDuration, sp.SortDesc
+	}
+	snap := &snapshot{entries: make(map[core.RatingKey]*entry), builtAt: now}
+	in := newInterner()
+	ec := &evalCtx{now: now}
 	for _, kind := range kindsFor(sp.MediaType) {
-		filter.Type = coreType(kind)
-		page, err := s.cat.Browse(ctx, core.BrowseQuery{
-			Filter: filter, Sort: sort, Desc: desc, Limit: perType, NoTotal: true,
-		})
+		items, err := s.idx.mirror.SnapshotCandidates(ctx, coreType(kind), order, desc, perType, now, genres, yearFrom, yearTo)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, page.Items...)
+		candidates := make([]*cand, 0, len(items))
+		for _, item := range items {
+			e := entryFromTitle(item.Title, in, now)
+			e.detail = e.detail || item.Detailed
+			if genre != nil && !genre.matchTags(e) || year != nil && !year.match(e, ec) {
+				continue
+			}
+			candidates = append(candidates, &cand{e: e})
+		}
+		mode := sp.Sort
+		if order == core.SortPopularity {
+			mode = "popularity"
+		}
+		sortCands(candidates, mode, desc, 0)
+		for _, candidate := range candidates[:min(len(candidates), perType)] {
+			e := candidate.e
+			snap.entries[e.key] = e
+			snap.order = append(snap.order, e)
+		}
 	}
-	return items, nil
+	// A catalogue source's order is popularity; named sorts are applied
+	// after all sources and rules have been evaluated.
+	slices.SortFunc(snap.order, func(a, b *entry) int {
+		if a.pop > b.pop || a.pop == b.pop && a.key < b.key {
+			return -1
+		}
+		if a.key == b.key {
+			return 0
+		}
+		return 1
+	})
+	return snap, nil
 }

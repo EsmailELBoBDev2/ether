@@ -133,13 +133,6 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			defer wg.Done()
 			defer func() { <-sem }()
 			results[i] = s.gather(ctx, &sp, src, rules, res.builtAt)
-			if bounded && results[i].all {
-				titles, err := s.searchCatalogueCandidates(ctx, sp, rules)
-				results[i].titles = append(results[i].titles, titles...)
-				if err != nil {
-					results[i].err = err
-				}
-			}
 		}(i, src)
 	}
 	wg.Wait()
@@ -181,6 +174,13 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		}
 	}
 
+	if bounded && hasCatalog {
+		snap, err = s.searchCatalogueSnapshot(ctx, sp, rules, res.builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("collections: catalogue candidates: %w", err)
+		}
+	}
+
 	// Push rules the mirror only partly knows (keywords, people, runtime…)
 	// down to TMDB discover so the whole catalogue is searched for them.
 	assured := map[core.RatingKey]map[*rule]bool{}
@@ -195,6 +195,8 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			}
 		}
 	}
+
+	catalogueOrder := snap.order
 
 	// Join external and plugin titles to the snapshot (and TMDB titles to the browsable catalogue).
 	var external []core.Title
@@ -307,6 +309,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		snap = mergeEntries(snap, entries)
 	}
 
+	if !bounded {
+		catalogueOrder = snap.order
+	}
+
 	// Union candidates in source order.
 	cands := make([]*cand, 0, 256)
 	seen := map[core.RatingKey]*cand{}
@@ -325,10 +331,8 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	for _, r := range results {
 		switch {
 		case r.all:
-			if !bounded {
-				for _, e := range snap.order {
-					addKey(e.key)
-				}
+			for _, e := range catalogueOrder {
+				addKey(e.key)
 			}
 			for _, t := range r.titles {
 				addKey(t.Key)

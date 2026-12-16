@@ -1052,9 +1052,11 @@ func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release 
 // never closes availability_gate once a title's gate has opened.
 func (s *Service) Invalidate(ctx context.Context, id string) {
 	s.invalidateConsoleEvidence(ctx, id)
-	defer s.clearVisibility()
-	if err := s.invalidateReleaseRows(ctx, id); err != nil {
+	changed, err := s.invalidateReleaseRows(ctx, id)
+	if err != nil {
 		s.log.Debug("availability invalidation failed", "error", err)
+	} else if changed {
+		s.clearVisibility()
 	}
 }
 
@@ -1062,20 +1064,30 @@ const invalidateReleaseSQL = `UPDATE availability_releases
 SET revision=revision+1,verified_at=0,check_at=0,check_result='',check_scope='',state='unknown',reason='Source health invalidated; awaiting a fresh check',next_check=0
 WHERE `
 
-func (s *Service) invalidateReleaseRows(ctx context.Context, id string) error {
+func (s *Service) invalidateReleaseRows(ctx context.Context, id string) (bool, error) {
 	// Use both indexes and revise each matching row once in the same transaction.
 	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer finish()
-	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`id=?`, id); err != nil {
-		return err
+	direct, err := tx.ExecContext(ctx, invalidateReleaseSQL+`id=?`, id)
+	if err != nil {
+		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`checked_id=? AND id<>?`, id, id); err != nil {
-		return err
+	checked, err := tx.ExecContext(ctx, invalidateReleaseSQL+`checked_id=? AND id<>?`, id, id)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	nDirect, err := direct.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	nChecked, err := checked.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return nDirect+nChecked > 0, tx.Commit()
 }
 
 // Empty digests on upgraded observations are unknown, never trusted as a

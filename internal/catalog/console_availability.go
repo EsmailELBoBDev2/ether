@@ -152,13 +152,19 @@ func (c *Catalog) InvalidateConsoleReleaseEvidence(ctx context.Context, id strin
 		return
 	}
 	defer finish()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_release_audio_langs WHERE release_id=?`, id); err != nil {
-		return
+	var removed int64
+	for _, table := range []string{"catalog_release_audio_langs", "catalog_release_evidence"} {
+		result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE release_id=?`, id)
+		if err != nil {
+			return
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return
+		}
+		removed += count
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_release_evidence WHERE release_id=?`, id); err != nil {
-		return
-	}
-	if tx.Commit() == nil {
+	if tx.Commit() == nil && removed > 0 {
 		c.evidenceGen.Add(1)
 	}
 }

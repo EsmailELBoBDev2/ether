@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/hex"
 	"strings"
+	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/store"
 	"modernc.org/sqlite"
@@ -42,7 +43,7 @@ INSERT INTO catalog_title_short_fts(rowid,title,original_title)
 INSERT INTO catalog_alt_short_fts(rowid,title)
  SELECT rowid,ether_literal_search_key(title) FROM catalog_alt_titles;
 CREATE TRIGGER catalog_title_short_insert AFTER INSERT ON catalog_titles BEGIN
- INSERT INTO catalog_title_short_fts(rowid,title,original_title) VALUES(new.key,ether_literal_search_key(new.title),ether_literal_search_key(new.original_title));
+ INSERT OR REPLACE INTO catalog_title_short_fts(rowid,title,original_title) VALUES(new.key,ether_literal_search_key(new.title),ether_literal_search_key(new.original_title));
 END;
 CREATE TRIGGER catalog_title_short_delete AFTER DELETE ON catalog_titles BEGIN
  DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
@@ -50,10 +51,10 @@ END;
 CREATE TRIGGER catalog_title_short_update AFTER UPDATE OF key,title,original_title ON catalog_titles
 WHEN new.key<>old.key OR new.title<>old.title OR new.original_title<>old.original_title BEGIN
  DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
- INSERT INTO catalog_title_short_fts(rowid,title,original_title) VALUES(new.key,ether_literal_search_key(new.title),ether_literal_search_key(new.original_title));
+ INSERT OR REPLACE INTO catalog_title_short_fts(rowid,title,original_title) VALUES(new.key,ether_literal_search_key(new.title),ether_literal_search_key(new.original_title));
 END;
 CREATE TRIGGER catalog_alt_short_insert AFTER INSERT ON catalog_alt_titles BEGIN
- INSERT INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
+ INSERT OR REPLACE INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
 END;
 CREATE TRIGGER catalog_alt_short_delete AFTER DELETE ON catalog_alt_titles BEGIN
  DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
@@ -61,7 +62,7 @@ END;
 CREATE TRIGGER catalog_alt_short_update AFTER UPDATE ON catalog_alt_titles
 WHEN new.rowid<>old.rowid OR new.title<>old.title BEGIN
  DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
- INSERT INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
+ INSERT OR REPLACE INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
 END;`)
 	store.RegisterDialect("catalog_short_literal", 1, store.Postgres, `
 CREATE FUNCTION ether_literal_prefix_grams(text) RETURNS tsvector
@@ -81,6 +82,26 @@ func sqliteShortLiteralMatch(alias, term string) (string, []any) {
 		SELECT rowid FROM catalog_title_short_fts WHERE catalog_title_short_fts MATCH ?
 		UNION SELECT a.key FROM catalog_alt_short_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid WHERE catalog_alt_short_fts MATCH ?)`,
 		[]any{key, key}
+}
+
+// An unanchored pg_trgm LIKE pattern needs three consecutive word
+// characters. A folded hex pattern can use any three encoded digits.
+func postgresLiteralTrigram(term string, folded bool) bool {
+	if folded && !store.IsASCII(term) {
+		return postgresTitleHasTrigrams(term, true)
+	}
+	run := 0
+	for _, r := range term {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			run = 0
+			continue
+		}
+		run++
+		if run >= 3 {
+			return true
+		}
+	}
+	return false
 }
 
 // PostgreSQL's native GIN index supplies a one- or two-character anchor even

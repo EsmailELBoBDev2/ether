@@ -217,6 +217,9 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 		mc.Meta = playlistMeta(r, query)
 	}
 	var rows []model.Metadata
+	durationSort := slices.ContainsFunc(query.sorts, func(sort playlistSort) bool { return sort.key == "duration" })
+	staticPlaylists := map[string]*frontend.Playlist{}
+	var pluginTitles map[frontend.RatingKey]frontend.Title
 	allowedType := func(typ string) bool {
 		return q.Get("playlistType") == "" || slices.Contains(strings.Split(q.Get("playlistType"), ","), typ)
 	}
@@ -239,13 +242,14 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 				playlistKeys = append(playlistKeys, pls[i].Key)
 			}
 		}
-		pluginTitles := s.playlistPluginTitles(ctx, keys)
-		known := s.playlistRuntimeRows(ctx, keys)
-		if known == nil {
-			known = make(map[frontend.RatingKey]frontend.Title, len(pluginTitles))
-		}
-		for key, title := range pluginTitles {
-			known[key] = title
+		pluginTitles = s.playlistPluginTitles(ctx, keys)
+		var known map[frontend.RatingKey]frontend.Title
+		if durationSort {
+			known = s.playlistRuntimeRows(ctx, keys)
+			if known == nil {
+				known = make(map[frontend.RatingKey]frontend.Title, len(pluginTitles))
+			}
+			maps.Copy(known, pluginTitles)
 		}
 		var entrySecs map[frontend.RatingKey]Section
 		if section := q.Get("sectionID"); section != "" {
@@ -278,6 +282,9 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			st, hasState := states[pl.Key]
+			if !durationSort && pl.SmartURI == "" {
+				staticPlaylists[pl.Key.String()] = pl
+			}
 			rows = append(rows, s.playlistListingMetadataWithState(ctx, pl, typ, st, hasState, known))
 		}
 	}
@@ -326,6 +333,28 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 	total := query.total(len(rows))
 	lo, hi := pr.window(total)
 	mc.Metadata = rows[lo:hi]
+	if len(staticPlaylists) > 0 {
+		var pageKeys []frontend.RatingKey
+		for _, row := range mc.Metadata {
+			if pl := staticPlaylists[row.RatingKey]; pl != nil {
+				pageKeys = append(pageKeys, pl.Items...)
+			}
+		}
+		known := s.playlistRuntimeRows(ctx, pageKeys)
+		if known == nil {
+			known = make(map[frontend.RatingKey]frontend.Title)
+		}
+		for _, key := range pageKeys {
+			if title, ok := pluginTitles[key]; ok {
+				known[key] = title
+			}
+		}
+		for n := range mc.Metadata {
+			if pl := staticPlaylists[mc.Metadata[n].RatingKey]; pl != nil {
+				mc.Metadata[n].Duration = s.playlistDurationFromRows(pl.Items, known)
+			}
+		}
+	}
 	mc.Size = len(mc.Metadata)
 	if pr.HasPage {
 		mc.SetPage(lo, total)

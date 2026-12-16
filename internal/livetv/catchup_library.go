@@ -42,16 +42,12 @@ func (s *Service) searchArchiveChannels(ctx context.Context) ([]Channel, error) 
 	return channels, err
 }
 
-func (s *Service) catchUpChannels(ctx context.Context, u *core.User, search bool) (context.Context, []Channel, error) {
+func (s *Service) catchUpChannels(ctx context.Context, u *core.User) (context.Context, []Channel, error) {
 	ctx, pol, err := s.withPolicy(ctx, u)
 	if err != nil || pol.Disabled {
 		return ctx, nil, err
 	}
-	read := s.archiveChannels
-	if search {
-		read = s.searchArchiveChannels
-	}
-	archived, err := read(ctx)
+	archived, err := s.searchArchiveChannels(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -274,7 +270,7 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 			return out, nil, nil
 		}
 	}
-	ctx, view, err := h.catchUpView(ctx, u, search != "")
+	ctx, view, err := h.catchUpViewOf(ctx, u)
 	if err != nil || view == nil {
 		return out, nil, err
 	}
@@ -362,11 +358,7 @@ type catchUpView struct {
 // catchUpViewOf reads the viewer's catch-up view; it is nil when they have no
 // archive channels.
 func (h liveTVHost) catchUpViewOf(ctx context.Context, u *core.User) (context.Context, *catchUpView, error) {
-	return h.catchUpView(ctx, u, false)
-}
-
-func (h liveTVHost) catchUpView(ctx context.Context, u *core.User, search bool) (context.Context, *catchUpView, error) {
-	ctx, channels, err := h.s.catchUpChannels(ctx, u, search)
+	ctx, channels, err := h.s.catchUpChannels(ctx, u)
 	if err != nil || len(channels) == 0 {
 		return ctx, nil, err
 	}
@@ -427,7 +419,7 @@ func (s *Service) visitCatchUpWindow(ctx context.Context, u *core.User, policy P
 		FROM archive a JOIN livetv_programmes p
 		ON p.source_id=a.source AND p.channel_id=a.guide AND p.start_ms>=a.earliest
 		WHERE p.start_ms<? AND p.end_ms<=? AND p.end_ms>p.start_ms
-		AND (p.start_ms<? OR (p.start_ms=? AND ` + identity + `>?))
+		AND p.start_ms<=? AND (p.start_ms<? OR ` + identity + `>?)
 		ORDER BY p.start_ms DESC, ` + identity + ` ASC LIMIT ?`
 	const batchSize = 256
 	at, after := until.UnixMilli(), ""

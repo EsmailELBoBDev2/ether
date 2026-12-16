@@ -914,7 +914,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	dialect := store.DialectOf(c.db)
 	shortSQLite := !bounded && dialect == store.SQLite && !sqliteTrigramMatch(query)
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
-	shortPostgres := !bounded && dialect == store.Postgres && !postgresTitleHasTrigrams(query, folded)
+	shortPostgres := !bounded && dialect == store.Postgres && !postgresLiteralTrigram(query, folded)
 	if walk && year == 0 && !shortSQLite && !shortPostgres {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {

@@ -763,6 +763,17 @@ func (b *builder) genAcclaimed() []*candRow {
 // genTopGenre: the best-rated titles in each of the viewer's favourite
 // genres of each type.
 func (b *builder) genTopGenre() []*candRow {
+	const minItems = 5
+	const minRating = 7.2
+	// The full-catalogue rating prior can eliminate most films even after
+	// their vote floor has been scaled down. Use the scaled prior to fill
+	// thin movie rows while keeping the same vote and recent release rules.
+	rankSmallMovieGenre := func(src []core.Title, fitWeight, popWeight float64) []candItem {
+		prior := b.voteFloor(core.TypeMovie)
+		return b.rankAcclaimedWhere(src, minRating, minItems, fitWeight, 0.75, popWeight, func(t *core.Title) bool {
+			return b.hasAcclaimedVotes(t, 1) && ratingWithPrior(t, prior) >= minRating
+		})
+	}
 	var rows []*candRow
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
 		var genres []string
@@ -788,7 +799,7 @@ func (b *builder) genTopGenre() []*candRow {
 		maxRows := 3
 		if len(genres) == 0 {
 			src := b.browse(core.BrowseQuery{Filter: core.Filter{Type: typ}, Sort: core.SortPopularity, Desc: true, Limit: 300})
-			for _, item := range b.rankAcclaimed(src, 1, 7.2, 5, 0, 0.75, 0.25) {
+			for _, item := range b.rankAcclaimed(src, 1, minRating, minItems, 0, 0.75, 0.25) {
 				if gs := normGenres(item.t.Genres); len(gs) > 0 {
 					genres = gs
 					break
@@ -806,7 +817,12 @@ func (b *builder) genTopGenre() []*candRow {
 			}
 			tried[key] = true
 			src := b.browse(core.BrowseQuery{Filter: core.Filter{Type: typ, Genres: []string{g}, MinRating: 7}, Sort: core.SortPopularity, Desc: true, Limit: 300})
-			items := b.rankAcclaimed(src, 1, 7.2, 5, 0.25, 0.75, 0)
+			items := b.rankAcclaimed(src, 1, minRating, minItems, 0.25, 0.75, 0)
+			if typ == core.TypeMovie && len(items) < minItems && b.voteFloor(typ) < priorVotes(typ) {
+				if filled := rankSmallMovieGenre(src, 0.25, 0); len(filled) >= minItems {
+					items = filled
+				}
+			}
 			if len(items) == 0 {
 				return
 			}
@@ -814,8 +830,8 @@ func (b *builder) genTopGenre() []*candRow {
 			r := newRow(KindTopGenre, "toprated.genre."+typeTag(typ)+genreSlug(g), "Top-Rated "+noun,
 				fmt.Sprintf("The best-rated %s you haven't watched in this genre.", strings.ToLower(noun)), items)
 			r.titleMessage = rowtext.Template("Top Rated {genre}", "genre", g)
-			r.minItems = 5
-			if len(items) < 5 {
+			r.minItems = minItems
+			if len(items) < minItems {
 				if thinFallback == nil {
 					thinFallback = r
 				}
@@ -835,7 +851,7 @@ func (b *builder) genTopGenre() []*candRow {
 			// too few eligible titles. Look for one full shelf in the
 			// rated catalogue before falling back to a short shelf.
 			src := b.browse(core.BrowseQuery{Filter: core.Filter{Type: typ, MinRating: 7}, Sort: core.SortPopularity, Desc: true, Limit: 300})
-			seeds := b.rankAcclaimed(src, 1, 7.2, 5, 0, 0.75, 0.25)
+			seeds := rankSmallMovieGenre(src, 0, 0.25)
 			for _, item := range seeds {
 				for _, g := range normGenres(item.t.Genres) {
 					tryGenre(g)

@@ -231,7 +231,11 @@ func (a *App) verifyTitleIDsWithTVmaze(ctx context.Context, kind core.MediaType,
 		case wm:
 			wrongMediaAny = true
 		case kind == core.TypeShow && (liveShowIMDb != "" || official != nil) && !unverifiedConflict && !wrongMediaAny:
-			if err := a.tvmaze.verify(ctx, tvmazeURL, reported.TVDB, liveExpected.TMDB, liveShowIMDb, official); err != nil {
+			aliases := &a.tvmaze
+			if core.KeepWork(ctx) {
+				aliases = &a.keepTVmaze
+			}
+			if err := aliases.verify(ctx, tvmazeURL, reported.TVDB, liveExpected.TMDB, liveShowIMDb, official); err != nil {
 				if core.KeepWork(ctx) && errors.Is(err, errTVmazeUnverified) {
 					return resolver.TitleIDConflict, nil
 				}

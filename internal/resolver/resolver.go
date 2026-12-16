@@ -376,7 +376,7 @@ type Service struct {
 	verifier                  vault.Verifier
 	releaseTitles             releaseTitleCache
 	releaseTitleIDs           func(context.Context, core.MediaType, string) (core.IDs, error)
-	titleIDs                  titleIDVerifications
+	titleIDs, keepTitleIDs    titleIDVerifications
 	verifyTitleIDs            func(context.Context, core.MediaType, core.IDs, core.IDs) (TitleIDVerdict, error)
 	episodeCrosswalk          func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	episodeNumbering          func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
@@ -3833,7 +3833,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	inputs := make([]rankInput, len(results))
 	corroborated := false
 	for i, rel := range results {
-		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
+		rel = s.applyVerifiedTitleIDsFor(env.keep, rel, t, sreq)
 		candReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
 		var anime *animeReleaseIdentity
 		if candReq.AnimeNames() != nil {

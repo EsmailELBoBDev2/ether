@@ -67,9 +67,12 @@ func TestKeepTVmazeVerdicts(t *testing.T) {
 			verify(keep, want, false)
 			before := hits.Load()
 			verify(keep, want, false)
-			verify(play, want, !gap)
 			if hits.Load() != before || official.lookups != 0 {
 				t.Error("repeated a completed lookup or called the official source")
+			}
+			verify(play, resolver.TitleIDVerified, false)
+			if hits.Load() == before {
+				t.Error("Play used Keep verdict")
 			}
 		})
 	}

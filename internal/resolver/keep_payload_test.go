@@ -200,12 +200,14 @@ func TestKeepSeaDexSameSecond(t *testing.T) {
 		peer      string // payload a peer stores during Keep's fetch
 		peerAt    time.Duration
 		dropMem   bool
+		playLate  bool // Play publishes in memory after Keep started, before the peer row
 		wantPeer  bool // memory holds the peer's row afterwards
 		wantClear bool // detail variants were invalidated
 	}{
 		{name: "Play earlier in the second"},
 		{name: "memory empty", dropMem: true, wantClear: true},
 		{name: "newer peer row", peer: `{"bestGroups":["peer"]}`, peerAt: 2 * time.Second, wantPeer: true, wantClear: true},
+		{name: "newer peer row after a later local Play", peer: `{"bestGroups":["peer"]}`, peerAt: 2 * time.Second, playLate: true, wantPeer: true, wantClear: true},
 		// Whole seconds cannot order these. Memory stays; the peer's own
 		// notification evicts it.
 		{name: "peer in the same second", peer: `{"bestGroups":["peer"]}`},
@@ -224,14 +226,16 @@ func TestKeepSeaDexSameSecond(t *testing.T) {
 			})}
 			s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: testAnimeMap(t, nil), SeaDexClient: client})
 			defer s.Close()
-			s.runSeaDexJob(false, seaDexJob{alID: 1}) // Play
+			if !tc.playLate {
+				s.runSeaDexJob(false, seaDexJob{alID: 1}) // Play
+			}
 			s.mu.Lock()
 			play := s.seaDexMem[1]
 			if tc.dropMem {
 				delete(s.seaDexMem, 1)
 			}
 			s.mu.Unlock()
-			if play == nil {
+			if play == nil && !tc.playLate {
 				t.Fatal("Play stored nothing")
 			}
 			clock.add(200 * time.Millisecond)
@@ -244,6 +248,10 @@ func TestKeepSeaDexSameSecond(t *testing.T) {
 			s.bgMu.Unlock()
 			if tc.peer != "" {
 				inject = func() {
+					if tc.playLate {
+						// Keep started; a local Play fetch publishes before the peer writes.
+						s.runSeaDexJob(false, seaDexJob{alID: 1})
+					}
 					at := start.Add(tc.peerAt)
 					if _, err := db.ExecContext(t.Context(), "UPDATE resolver_seadex SET payload=?, fetched_at=?, expires_at=? WHERE anilist_id=?", tc.peer, at.Unix(), at.Add(time.Hour).Unix(), 1); err != nil {
 						t.Error(err)

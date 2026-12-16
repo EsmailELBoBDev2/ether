@@ -561,6 +561,7 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 	// The database stores whole seconds. Keep yields on ties too, since
 	// an ordinary response may have arrived in the same second.
 	written := false
+	own := entry
 	if keep && s.db != nil {
 		entry, written = s.storeSeaDex(ctx, entry, payload, now)
 		if entry == nil {
@@ -568,11 +569,17 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 		}
 	}
 	s.mu.Lock()
-	// An unwritten Keep result is the stored row. Memory as new as that
-	// row already holds it at full precision: nothing changes.
-	if current := s.seaDexMem[alID]; keep && current != nil && (!current.fetchedAt.Before(now) || !written && !current.fetchedAt.Before(entry.fetchedAt)) {
-		s.mu.Unlock()
-		return
+	// Keep's own result yields to anything published since it started. A
+	// stored row it adopted instead is newer than memory or changes nothing.
+	if current := s.seaDexMem[alID]; keep && current != nil {
+		newest := now
+		if entry != own {
+			newest = entry.fetchedAt
+		}
+		if !current.fetchedAt.Before(newest) {
+			s.mu.Unlock()
+			return
+		}
 	}
 	boundMap(s.seaDexMem, maxSeaDexMem, func(e *seaDexEntry) bool { return e == nil || !fetchedAt.Before(e.expiresAt) })
 	s.seaDexMem[alID] = entry

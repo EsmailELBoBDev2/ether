@@ -649,6 +649,10 @@ func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.
 		http.Error(w, "image unavailable", 502)
 		return
 	}
+	if len(data) == 0 {
+		http.NotFound(w, r)
+		return
+	}
 	// A portrait or viewer-avatar fetch may cross I/O after its first
 	// authorization. Check current membership and fresh policy again before
 	// publishing bytes.

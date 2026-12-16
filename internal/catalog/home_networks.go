@@ -502,12 +502,18 @@ func (c *Catalog) HomeNetworkWindow(ctx context.Context, filters []core.Filter, 
 		for _, b := range buckets {
 			p := plans[b.plan]
 			query := "SELECT m.key,m.popularity,m.released_ts FROM network_index_members m" +
+				c.indexedBy("network_index_rank") +
 				" WHERE m.scope=? AND m.studio=? AND m.eligible=? AND m.rating_rank=?"
 			params := []any{b.scope, b.studio, b.eligible, b.rank}
 			if p.where != "" {
 				// Evaluate the whole viewer policy by title key while walking
 				// the popularity index. Rejected titles do not consume the limit.
-				query += " AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=m.key AND (" + p.where + "))"
+				query += " AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=m.key AND (" + p.where + ")"
+				if p.dialect == store.Postgres {
+					// Keep policy checks as key lookups inside the ordered seek.
+					query += " OFFSET 0"
+				}
+				query += ")"
 				params = append(params, p.params...)
 			} else {
 				if !p.owned {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -372,9 +373,15 @@ func (s *Service) loadPins(ctx context.Context) {
 		return
 	}
 	s.con.mu.Lock()
+	// Browse visibility depends on which titles have pins, not the pin's
+	// release or last check result. A full cluster reload can follow a burst
+	// of verification hints even when no pin was added or removed.
+	changed := !maps.EqualFunc(s.con.pins, pins, func(Pin, Pin) bool { return true })
 	s.con.pins, s.con.pinsByRelease = pins, byRelease
 	s.con.mu.Unlock()
-	s.invalidatePinVisibility()
+	if changed {
+		s.invalidatePinVisibility()
+	}
 }
 
 func (s *Service) invalidatePinVisibility() {

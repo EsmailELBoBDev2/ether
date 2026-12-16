@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/events"
 )
 
@@ -267,6 +268,29 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s ran out of its allowance", s.Name)
 		return o, true
 	}},
+	events.EventSourceThrottlePlayAffected: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		s, kind := throttleSubject(p)
+		playID := ev.Correlation.PlayID
+		until, err := time.Parse(time.RFC3339Nano, p.str("retryAt"))
+		if kind == "" || playID == "" || err != nil {
+			return Occurrence{}, false
+		}
+		o := rateLimitOccurrence(kind, s, until)
+		o.Play = true
+		o.Text = throttlePlayText
+		o.attemptID = kind + ":" + s.ID + ":" + playID
+		o.Detail = map[string]string{"playId": playID}
+		if titleID := ev.Correlation.TitleID; titleID != "" {
+			o.Title = &TitleRef{Key: titleID, Title: cmp.Or(p.str("titleName"), "A title")}
+		}
+		if id := ev.Correlation.ViewerID; id != 0 {
+			o.Viewer = &Ref{ID: strconv.FormatInt(id, 10), Name: cmp.Or(p.str("viewerName"), "A viewer")}
+		}
+		if id := ev.Correlation.DeviceID; id != "" {
+			o.Device = &Ref{ID: id, Name: cmp.Or(p.str("deviceName"), "A device")}
+		}
+		return o, true
+	}},
 	events.EventProviderPlaybackTimeout: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		playID := ev.Correlation.PlayID
 		if playID == "" {
@@ -437,6 +461,13 @@ var rules = map[string]rule{
 
 // recoveries maps recovery events to the problems they resolve.
 var recoveries = map[string]func(p payload) []Recovery{
+	events.EventSourceThrottleRecovered: func(p payload) []Recovery {
+		subject, kind := throttleSubject(p)
+		if kind == "" {
+			return nil
+		}
+		return []Recovery{{kind, subject.ID, throttleRecoveredText}}
+	},
 	events.EventIndexerServiceRecovered: func(p payload) []Recovery {
 		id := indexerSubject(p).ID
 		text := indexerSubject(p).Name + " is answering again"
@@ -531,13 +562,36 @@ func rateLimitOccurrence(kind string, subject Subject, until time.Time) Occurren
 	at := until.Local().Format("15:04")
 	return Occurrence{
 		Type: kind, Subject: subject, Text: subject.Name + " asked Ether to slow down until " + at,
-		Facts: map[string]string{"retryTime": at},
+		Facts: map[string]string{"retryTime": at, throttleRetryAt: until.UTC().Format(time.RFC3339Nano)},
 	}
 }
 
 func providerSubject(p payload) Subject {
-	name := cmp.Or(p.str("providerName"), p.str("providerId"), "A provider")
-	return Subject{Kind: "provider", ID: cmp.Or(p.str("providerId"), name), Name: name}
+	id := p.str("providerId")
+	return Subject{Kind: "provider", ID: cmp.Or(id, p.str("providerName")), Name: providerDisplayName(id, p.str("kind"), p.str("providerName"))}
+}
+
+func providerDisplayName(id, kind, name string) string {
+	if name != "" && !strings.EqualFold(name, id) && !strings.EqualFold(name, kind) {
+		return name
+	}
+	if info, ok := debrid.LookupKind(strings.ToLower(cmp.Or(kind, id))); ok {
+		return info.Label
+	}
+	return cmp.Or(name, "A provider")
+}
+
+func throttleSubject(p payload) (Subject, string) {
+	s := Subject{Kind: p.str("sourceKind"), ID: p.str("sourceId"), Name: p.str("sourceName")}
+	switch s.Kind {
+	case "provider":
+		s.Name = providerDisplayName(s.ID, "", s.Name)
+		return s, TypeProviderThrottled
+	case "indexer":
+		return s, TypeIndexerRateLimited
+	default:
+		return s, ""
+	}
 }
 
 func channelSubject(p payload) Subject {

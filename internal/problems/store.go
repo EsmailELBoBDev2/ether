@@ -178,6 +178,9 @@ func scanRecord(row scanner) (*record, error) {
 		&r.Occurrences, &first, &last, &resolved, &r.ResolvedBy, &affected, &facts, &r.LogLines); err != nil {
 		return nil, err
 	}
+	if r.Subject.Kind == "provider" {
+		r.Subject.Name = providerDisplayName(r.Subject.ID, "", r.Subject.Name)
+	}
 	r.FirstSeen, r.LastSeen = time.UnixMilli(first).UTC(), time.UnixMilli(last).UTC()
 	r.storedStatus = r.Status
 	r.storedLast = last

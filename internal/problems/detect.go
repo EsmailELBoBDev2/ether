@@ -226,10 +226,12 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 	if r == nil {
 		return // The signal is pending, stale, or already recorded.
 	}
-	if len(o.logLines) == 0 {
+	if r.ResolvedBy != "observed" && len(o.logLines) == 0 {
 		s.queueSnapshot(snapshotJob{problemID: r.ID, seq: seq, at: o.At, correlate: o.Correlate})
 	}
-	s.captureMore(r, o)
+	if r.ResolvedBy != "observed" {
+		s.captureMore(r, o)
+	}
 	s.refreshBadge(ctx)
 	s.changed()
 	if opened || reopened {
@@ -295,6 +297,9 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		pending = *state
 	}
 	decision := transition(pending, r, o, time.Time{})
+	if isThrottle(o.Type) && o.Facts != nil {
+		decision = throttleTransition(r, o)
+	}
 	if state != nil {
 		*state = decision.pending
 	}
@@ -306,7 +311,7 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	steps := []TimelineEntry{}
 	switch {
 	case decision.create:
-		opened = true
+		opened = !decision.history
 		r = &record{ID: newID(), Type: o.Type, Subject: o.Subject, Severity: sp.severity, Status: StatusOpen,
 			FirstSeen: o.At, LastSeen: o.At, Facts: map[string]string{}}
 		r.Occurrences = decision.credit
@@ -322,6 +327,9 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	default:
 		r.Occurrences += decision.credit
 	}
+	if decision.history {
+		r.Status, r.ResolvedBy, r.ResolvedAt = StatusResolved, "observed", o.At
+	}
 	if o.At.After(r.LastSeen) {
 		r.LastSeen = o.At
 	}
@@ -336,6 +344,9 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		r.Subject.Name = o.Subject.Name
 	}
 	for k, v := range o.Facts {
+		if k == throttleRetryAt && v < r.Facts[k] && o.At.Before(r.LastSeen) {
+			continue
+		}
 		if v != "" {
 			r.Facts[k] = clip(v, 300)
 		}
@@ -373,7 +384,7 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	}
 	r.LogLines += len(logs)
 	r.Headline = clip(problemHeadline(r).english, 300)
-	if opened {
+	if decision.create {
 		if err := s.insert(ctx, tx, r); err != nil {
 			return false, false, nil, 0, err
 		}
@@ -457,7 +468,10 @@ func (s *Service) recoverSubject(ctx context.Context, rc Recovery, at time.Time)
 	if err != nil {
 		return nil, err
 	}
-	return s.changeStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at, nil)
+	return s.changeStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at, func(r *record) bool {
+		retryAt, _ := time.Parse(time.RFC3339Nano, r.Facts[throttleRetryAt])
+		return !isThrottle(r.Type) || !at.Before(retryAt)
+	})
 }
 
 // Recover resolves an open problem of typ for subjectID (direct sources

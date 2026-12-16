@@ -145,11 +145,17 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 				}
 			}
 
+			type folderPaths struct {
+				Locations      []string
+				LibraryOptions struct {
+					PathInfos []struct{ Path string }
+				}
+			}
 			folders := call("GET", "/Library/MediaFolders", token, "", http.StatusOK)
 			var media struct {
 				Items []struct {
-					ID        string
-					Locations json.RawMessage
+					ID string
+					folderPaths
 				}
 			}
 			if err := json.Unmarshal(folders.Body.Bytes(), &media); err != nil {
@@ -157,8 +163,8 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			}
 			virtual := call("GET", "/Library/VirtualFolders", token, "", http.StatusOK)
 			var virtualFolders []struct {
-				ItemID    string
-				Locations []string
+				ItemID string
+				folderPaths
 			}
 			if err := json.Unmarshal(virtual.Body.Bytes(), &virtualFolders); err != nil {
 				t.Fatal(err)
@@ -166,26 +172,29 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			if len(media.Items) != 3 || len(virtualFolders) != 3 {
 				t.Fatalf("expected three media folders and three virtual folders, got %d and %d", len(media.Items), len(virtualFolders))
 			}
-			byID := make(map[string][]string, len(virtualFolders))
+			byID := make(map[string]folderPaths, len(virtualFolders))
 			for _, folder := range virtualFolders {
-				byID[folder.ItemID] = folder.Locations
+				byID[folder.ItemID] = folder.folderPaths
+			}
+			assertPaths := func(id string, folder folderPaths, want []string) {
+				t.Helper()
+				if id == "" || folder.Locations == nil || !slices.Equal(folder.Locations, want) {
+					t.Fatalf("folder %q Locations: got %v, want %v", id, folder.Locations, want)
+				}
+				infos := folder.LibraryOptions.PathInfos
+				if infos == nil || len(infos) != len(want) {
+					t.Fatalf("folder %q PathInfos: got %v, want %v", id, infos, want)
+				}
+				for idx, info := range infos {
+					if info.Path != want[idx] {
+						t.Fatalf("folder %q PathInfos[%d]: got %q, want %q", id, idx, info.Path, want[idx])
+					}
+				}
 			}
 			for idx, want := range [][]string{{"/tv"}, {"/movies"}, {}} {
 				item := media.Items[idx]
-				if protocol == "jellyfin" {
-					if item.Locations != nil {
-						t.Fatalf("Jellyfin MediaFolders item %q includes Locations: %s", item.ID, item.Locations)
-					}
-				} else {
-					var locations []string
-					if err := json.Unmarshal(item.Locations, &locations); err != nil || locations == nil || !slices.Equal(locations, want) {
-						t.Fatalf("Emby MediaFolders locations for item %q: got %s, want %v (%v)", item.ID, item.Locations, want, err)
-					}
-				}
-				got := byID[item.ID]
-				if item.ID == "" || got == nil || !slices.Equal(got, want) {
-					t.Fatalf("VirtualFolders locations for MediaFolders item %q: got %v, want %v", item.ID, got, want)
-				}
+				assertPaths(item.ID, item.folderPaths, want)
+				assertPaths(item.ID, byID[item.ID], want)
 			}
 			if protocol == "jellyfin" {
 				requireJellyfinSpec(t, "GET", "/Library/MediaFolders", folders)

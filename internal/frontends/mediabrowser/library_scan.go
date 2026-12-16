@@ -31,6 +31,19 @@ func viewLocations(locations map[frontend.LibraryID][]string, view frontend.View
 	return []string{}
 }
 
+func (i *instance) libraryPathOptions(paths []string) map[string]any {
+	pathInfos := make([]map[string]string, 0, len(paths))
+	for _, path := range paths {
+		pathInfos = append(pathInfos, map[string]string{"Path": path})
+	}
+	options := map[string]any{}
+	if i.protocol == "jellyfin" {
+		options = jellyfinLibraryOptions()
+	}
+	options["PathInfos"] = pathInfos
+	return options
+}
+
 // Sonarr and Radarr match the title by provider ID or name, then send its
 // real path back to Media/Updated. Their listing has no default page size.
 // Scope real paths to this API-key projection so playback and WebDAV paths

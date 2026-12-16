@@ -14,7 +14,8 @@ func init() {
 		favorite INTEGER NOT NULL,
         plex_favorite INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY(user_id, channel_id)
-	);`)
+	);
+ CREATE INDEX livetv_favorite_home ON livetv_channel_favorites(user_id,channel_id) WHERE favorite=1;`)
 	store.RegisterViewerTable("livetv_channel_favorites", "livetv_channel_favorites", "user_id", store.ViewerMergeMove, "channel_id")
 }
 

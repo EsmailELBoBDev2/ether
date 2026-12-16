@@ -69,6 +69,9 @@ func deviceRangeFit(rel core.Release, title *core.Title, caps core.ClientCaps, p
 	}
 	if !probed {
 		probe = estimateVariantInfo(title, sizedForEpisode(rel), nil)
+		if v := probe.Video(); v != nil && v.DolbyVision && dolbyVisionProfileFiveTag.MatchString(rel.Name) {
+			v.DolbyVisionProfile, v.DolbyVisionCompatibilityID = 5, 0
+		}
 	}
 	v := probe.Video()
 	if v == nil {

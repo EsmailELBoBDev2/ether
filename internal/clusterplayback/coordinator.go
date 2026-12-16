@@ -17,6 +17,7 @@ import (
 )
 
 type execution struct {
+	activitySourceID              string
 	epoch                         int64
 	adopted                       bool
 	replacement                   *execution
@@ -163,7 +164,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 		r.mu.Unlock()
 		return nil, ErrPending
 	}
-	x := &execution{busy: true, done: make(chan struct{})}
+	x := &execution{activitySourceID: q.ActivitySourceID, busy: true, done: make(chan struct{})}
 	r.executions[q.SessionID] = x
 	r.mu.Unlock()
 	if prior != nil {
@@ -530,6 +531,16 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 	}
 	return session, ok
 }
+
+// OwnsPlexExecution checks the local start, including pending allocation.
+// A media replica can read a durable execution without owning this source.
+func (r *Runtime) OwnsPlexExecution(id, playID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	x := r.executions[id]
+	return x != nil && playID != "" && x.activitySourceID == playID && !x.retired && !x.abandonedForLocal
+}
+
 func (r *Runtime) EncoderRetirement(id string) (core.EncoderRetirement, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

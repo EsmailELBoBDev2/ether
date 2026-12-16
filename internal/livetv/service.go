@@ -2698,10 +2698,13 @@ func (s *Service) guideNowNext(ctx context.Context, cs []Channel, now, until tim
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
 SELECT ch.source_id, ch.channel_id,
  (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
-  AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1),
+  AND p.start_ms<=? AND p.end_ms>?
+  AND p.start_ms > CAST(? AS BIGINT) - COALESCE((SELECT end_ms-start_ms FROM livetv_programmes
+   WHERE source_id=ch.source_id AND channel_id=ch.channel_id ORDER BY end_ms-start_ms DESC LIMIT 1), 0)
+  ORDER BY p.start_ms DESC LIMIT 1),
  (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
   AND p.start_ms>? AND p.start_ms<? AND p.end_ms>? ORDER BY p.start_ms LIMIT 1)
-FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), ceilMillis(until), now.UnixMilli())
+FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), ceilMillis(until), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

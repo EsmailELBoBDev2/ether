@@ -201,13 +201,13 @@
           "label": "$t:webdav",
           "description": "$t:webdavDescription",
           "mediaKinds": ["remote-movies", "remote-shows"],
-          "requiredFields": [
-            "webdavAddress",
-            "webdavUser",
-            "webdavPassword",
-            "webdavFolders"
+          "requiredFields": ["webdavAddress", "webdavUser", "webdavPassword"],
+          "settings": [
+            "webdavFolderPicks",
+            "webdavFolders",
+            "webdavConnections",
+            "webdavArrFolder"
           ],
-          "settings": ["webdavConnections", "webdavArrFolder"],
           "testRoute": "/ether/v1/setup/check-webdav",
           "job": "/ether/job/refresh-folders",
           "jobRefreshHours": 6
@@ -219,15 +219,22 @@
             "key": "webdav",
             "label": "$t:setup",
             "hint": "$t:setupHint",
+            "fields": ["webdavAddress", "webdavUser", "webdavPassword"],
+            "test": "/ether/v1/setup/check-webdav",
+            "required": true
+          },
+          {
+            "key": "folders",
+            "label": "$t:pickFolders",
+            "hint": "$t:pickHint",
             "fields": [
-              "webdavAddress",
-              "webdavUser",
-              "webdavPassword",
+              "webdavFolderPicks",
               "webdavFolders",
               "webdavConnections",
               "webdavArrFolder"
             ],
-            "test": "/ether/v1/setup/check-webdav"
+            "test": "/ether/v1/setup/check-folders",
+            "required": true
           }
         ]
       }

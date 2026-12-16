@@ -1,3 +1,23 @@
+import text_cs from "../i18n/cs.json";
+import text_da from "../i18n/da.json";
+import text_de from "../i18n/de.json";
+import text_en from "../i18n/en.json";
+import text_es from "../i18n/es.json";
+import text_fi from "../i18n/fi.json";
+import text_fr from "../i18n/fr.json";
+import text_it from "../i18n/it.json";
+import text_ja from "../i18n/ja.json";
+import text_ko from "../i18n/ko.json";
+import text_nb from "../i18n/nb.json";
+import text_nl from "../i18n/nl.json";
+import text_pl from "../i18n/pl.json";
+import text_pt_BR from "../i18n/pt-BR.json";
+import text_ru from "../i18n/ru.json";
+import text_sv from "../i18n/sv.json";
+import text_tr from "../i18n/tr.json";
+import text_uk from "../i18n/uk.json";
+import text_zh_CN from "../i18n/zh-CN.json";
+import text_zh_TW from "../i18n/zh-TW.json";
 import {
   auth,
   ListingError,
@@ -46,6 +66,7 @@ interface Request {
   path: string;
   method: string;
   locale?: string;
+  query?: Record<string, string>;
   body?: { item?: Item; partIndex?: number };
 }
 interface Host extends ListingHost {
@@ -68,6 +89,29 @@ interface Host extends ListingHost {
   };
 }
 declare const ether: Host;
+
+const messages: Record<string, typeof text_en> = {
+  cs: text_cs,
+  da: text_da,
+  de: text_de,
+  en: text_en,
+  es: text_es,
+  fi: text_fi,
+  fr: text_fr,
+  it: text_it,
+  ja: text_ja,
+  ko: text_ko,
+  nb: text_nb,
+  nl: text_nl,
+  pl: text_pl,
+  "pt-BR": text_pt_BR,
+  ru: text_ru,
+  sv: text_sv,
+  tr: text_tr,
+  uk: text_uk,
+  "zh-CN": text_zh_CN,
+  "zh-TW": text_zh_TW,
+};
 
 const KINDS: Kind[] = ["remote-movies", "remote-shows"];
 const JOB = "/ether/job/refresh-folders";
@@ -136,8 +180,12 @@ function settings() {
   const connections = Number(data.webdavConnections ?? 2);
   const paths = [
     ...new Set(
-      String(data.webdavFolders ?? "")
-        .split(/\r?\n/)
+      [
+        ...(Array.isArray(data.webdavFolderPicks)
+          ? data.webdavFolderPicks.map(String)
+          : []),
+        ...String(data.webdavFolders ?? "").split(/\r?\n/),
+      ]
         .map((entry) => entry.trim())
         .filter(Boolean)
         .map((entry) => segments(entry).join("/")),
@@ -226,7 +274,10 @@ function matchedItems(
       continue;
     }
     const coordinates = match.Coordinates?.length
-      ? match.Coordinates.map(({ Season, Episode }) => ({ season: Season, episode: Episode }))
+      ? match.Coordinates.map(({ Season, Episode }) => ({
+          season: Season,
+          episode: Episode,
+        }))
       : match.Season < 0
         ? []
         : (match.Episodes ?? []).map((episode) => ({
@@ -468,12 +519,47 @@ function resolve(req: Request, config: ReturnType<typeof settings>) {
   };
 }
 
+function folderOptions(address: string, query: string) {
+  if (!address || query.length > 4096) return [];
+  const slash = query.lastIndexOf("/");
+  const folder = segments(slash < 0 ? "" : query.slice(0, slash)).join("/");
+  const prefix = query.slice(slash + 1).toLowerCase();
+  const entries = listDirectory(ether, address, folder, 1200);
+  const options = entries
+    .filter(
+      (entry) =>
+        entry.directory &&
+        (entry.path.split("/").pop() ?? "").toLowerCase().startsWith(prefix),
+    )
+    .slice(0, 40)
+    .map(({ path }) => ({ value: path, label: "/" + path }));
+  if (!folder && query === "/") options.unshift({ value: "/", label: "/" });
+  return options;
+}
+
 export function handle(req: Request) {
   try {
     const config = settings();
+    if (
+      req.path === "/ether/options/webdavFolderPicks" &&
+      req.method === "GET"
+    ) {
+      return {
+        status: 200,
+        body: folderOptions(config.address, (req.query?.q ?? "/").trim()),
+      };
+    }
+    if (req.path === "/ether/v1/setup/check-folders" && req.method === "POST") {
+      if (!config.roots.length) throw new ListingError("folders");
+      return { status: 200, body: { ok: true } };
+    }
     if (req.path === JOB && req.method === "POST")
       return { status: 200, body: refresh(config) };
-    if (req.path === "/ether/v1/setup/check-webdav" && req.method === "POST") {
+    if (
+      (req.path === "/ether/v1/setup/check-webdav" ||
+        req.path === "/ether/test") &&
+      req.method === "POST"
+    ) {
       if (!config.address) throw new ListingError("address");
       for (const root of (config.roots.length ? config.roots : [""]).slice(
         0,
@@ -491,6 +577,17 @@ export function handle(req: Request) {
     return { status: 404, body: {} };
   } catch (err) {
     const reason = err instanceof ListingError ? err.reason : "unavailable";
+    if (req.path.startsWith("/ether/options/"))
+      return { status: 200, body: [] };
+    const locale = req.locale ?? "";
+    const copy =
+      messages[locale] ?? messages[locale.split("-")[0]] ?? messages.en;
+    if (req.path.startsWith("/ether/v1/setup/") || req.path === "/ether/test") {
+      return {
+        status: 200,
+        body: { ok: false, detail: copy[reason], message: copy[reason] },
+      };
+    }
     const code =
       reason === "signin"
         ? "auth"
@@ -499,9 +596,7 @@ export function handle(req: Request) {
           : "invalid_settings";
     return {
       status: reason === "unavailable" ? 503 : 422,
-      body: { error: { code, message: messages[reason] } },
+      body: { error: { code, message: copy[reason] } },
     };
   }
 }
-
-import messages from "../i18n/en.json";

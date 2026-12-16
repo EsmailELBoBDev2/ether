@@ -11,6 +11,7 @@ import { apiFetch, errorMessage } from "../../lib/api";
 import { formatNumber, relativeTime } from "../../lib/format";
 import { SourceIcon } from "../libraries/CatalogueSources";
 import type { CatalogueSource, ContentIntegration } from "../libraries/api";
+import { usePluginOptions } from "../plugins/options";
 import { toFieldDef, type RawField } from "../plugins/types";
 import { SchemaGroups, type FieldDef } from "./SchemaForm";
 
@@ -218,6 +219,7 @@ function ServiceFields({
   values: Record<string, unknown>;
   onChange: (values: Record<string, unknown>) => void;
 }) {
+  const searchOptions = usePluginOptions(source.pluginId ?? "");
   // Plugins describe these fields in their settings schema (title,
   // description, enum), the same shape the Plugins page reads.
   const fields = (source.service.fields ?? []).flatMap((field) => {
@@ -252,6 +254,7 @@ function ServiceFields({
       onChange={onChange}
       prefix=""
       errors={{}}
+      searchOptions={source.pluginId ? searchOptions : undefined}
       showUnknownFields={false}
     />
   );

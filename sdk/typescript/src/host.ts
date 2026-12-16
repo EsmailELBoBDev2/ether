@@ -533,6 +533,26 @@ export interface CalendarWhen {
   holidays?: string[];
 }
 
+export interface ListedMediaFile {
+  path: string;
+  size: number;
+  modified?: number;
+}
+
+/** Result from the local folder identifier, based on listing metadata only. */
+export interface ListedMediaMatch {
+  RelPath: string;
+  Kind: string;
+  Title: string;
+  Year: number;
+  Season: number;
+  Episodes: number[] | null;
+  Parts: string[] | null;
+  NeedsLook: boolean;
+  Candidates: { IDs: { TMDB: number; IMDB: string; TVDB: number; AniDB: number }; Title: string }[] | null;
+  Coordinates: { Season: number; Episode: number; Absolute: number }[] | null;
+}
+
 export interface EtherHost {
   runtime?: { limits(): MaybePromise<RuntimeLimits> };
   settings?: { get(): MaybePromise<Record<string, unknown>> };
@@ -639,6 +659,8 @@ export interface EtherHost {
    * on viewer/client request paths).
    */
   media?: {
+    /** Hosted jobs only. Requires catalog read and an optional existing Arr folder mapping. */
+    identifyListing?(arrFolder: string, files: ListedMediaFile[], selected: string[]): MaybePromise<ListedMediaMatch[]>;
     probe(source: import("./types.ts").PlayableSource): MaybePromise<MediaProbeResult>;
   };
   notify: {
@@ -782,6 +804,7 @@ interface GlobalEtherBindings {
       complete: <T = unknown>(req: AICompleteRequest) => AICompleteResponse<T>;
     };
     media?: {
+      identifyListing?: (arrFolder: string, files: ListedMediaFile[], selected: string[]) => ListedMediaMatch[];
       probe: (source: import("./types.ts").PlayableSource) => MediaProbeResult;
     };
     kinds?: {
@@ -1099,6 +1122,12 @@ export function createHostedClient(): EtherHost {
       },
     },
     media: {
+      identifyListing(arrFolder: string, files: ListedMediaFile[], selected: string[]): ListedMediaMatch[] {
+        if (g.ether?.media?.identifyListing) {
+          return g.ether.media.identifyListing(arrFolder, files, selected);
+        }
+        return callHost<ListedMediaMatch[]>("media.identifyListing", [arrFolder, files, selected]);
+      },
       probe(source: import("./types.ts").PlayableSource): MediaProbeResult {
         if (g.ether?.media?.probe) {
           return g.ether.media.probe(source);
@@ -1677,6 +1706,7 @@ function normalizeFetchRequest(req: HostFetchRequest): HostFetchRequest {
     timeoutMs: req.timeoutMs,
     method: req.method ?? "GET",
     url: req.url,
+    ...(req.httpBasicAuth !== undefined ? { httpBasicAuth: req.httpBasicAuth } : {}),
     headers: req.headers ?? {},
     ...(req.keepHeadersOnRedirect !== undefined ? { keepHeadersOnRedirect: req.keepHeadersOnRedirect } : {}),
     ...(req.bodyBase64 !== undefined ? { bodyBase64: req.bodyBase64 } : { body: req.body ?? "" }),

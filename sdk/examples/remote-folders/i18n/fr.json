@@ -28,5 +28,7 @@
   "unavailable": "Ether n’a pas pu lire le dossier. Vérifiez l’adresse du serveur et les droits d’accès.",
   "large": "Ce dossier contient trop d’éléments. Ajoutez des dossiers plus petits un à un.",
   "setup": "Connecter un serveur WebDAV",
-  "setupHint": "Saisissez l’adresse du serveur, identifiez-vous et choisissez les dossiers à ajouter."
+  "setupHint": "Saisissez l’adresse du serveur, identifiez-vous et choisissez les dossiers à ajouter.",
+  "pickFolders": "Choisir les dossiers",
+  "pickHint": "Saisissez / pour voir les premiers dossiers ou un chemin de dossier pour voir ce qu’il contient."
 }

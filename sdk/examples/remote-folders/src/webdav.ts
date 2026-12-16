@@ -180,6 +180,7 @@ export function listDirectory(
   host: ListingHost,
   address: string,
   directory: string,
+  timeoutMs = 4000,
 ): ListedEntry[] {
   const prefix = directory ? `${mediaURL(address, directory)}/` : `${address}/`;
   const { status, body } = host.http.fetch({
@@ -187,7 +188,7 @@ export function listDirectory(
     method: "PROPFIND",
     headers: { Depth: "1", "Content-Type": "application/xml; charset=utf-8" },
     body: requestBody,
-    timeoutMs: 4000,
+    timeoutMs,
     httpBasicAuth: auth,
   });
   if (status === 401 || status === 403) throw new ListingError("signin");
@@ -197,6 +198,7 @@ export function listDirectory(
   if (!named(result, "multistatus")) throw new ListingError("unavailable");
   const origin = /^https?:\/\/[^/]+/.exec(address)![0];
   const entries = new Map<string, ListedEntry>();
+  let listedCollection = false;
   for (const entry of result.children) {
     if (!named(entry, "response")) continue;
     const href = child(entry, "href")?.text.trim();
@@ -212,10 +214,10 @@ export function listDirectory(
     } catch {
       continue;
     }
-    if (canonical === prefix.replace(/\/$/, "")) continue;
-    if (!canonical.startsWith(prefix)) continue;
+    const self = canonical === prefix.replace(/\/$/, "");
+    if (!self && !canonical.startsWith(prefix)) continue;
     const encoded = canonical.slice(prefix.length);
-    if (!encoded || encoded.includes("/")) continue;
+    if (!self && (!encoded || encoded.includes("/"))) continue;
     const file = decodeURIComponent(encoded);
     const props = entry.children
       .filter(
@@ -227,6 +229,10 @@ export function listDirectory(
     const prop = (name: string) => props.find((node) => named(node, name));
     const type = prop("resourcetype");
     if (!type) throw new ListingError("unavailable");
+    if (self) {
+      listedCollection = !!child(type, "collection");
+      continue;
+    }
     const size = Number(prop("getcontentlength")?.text ?? 0);
     const modified = Date.parse(prop("getlastmodified")?.text ?? "");
     const path = directory ? `${directory}/${file}` : file;
@@ -244,6 +250,7 @@ export function listDirectory(
     });
     if (entries.size > maxDirectoryEntries) throw new ListingError("large");
   }
+  if (!listedCollection) throw new ListingError("unavailable");
   return [...entries.values()].sort((left, right) =>
     left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
   );

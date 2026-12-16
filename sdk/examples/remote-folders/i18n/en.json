@@ -28,5 +28,7 @@
   "unavailable": "Ether could not read the folder. Check the server address and access.",
   "large": "This folder has too many entries. Add smaller folders one at a time.",
   "setup": "Connect a WebDAV server",
-  "setupHint": "Enter the server address, sign in, and choose the folders to add."
+  "setupHint": "Enter the server address, sign in, and choose the folders to add.",
+  "pickFolders": "Choose folders",
+  "pickHint": "Type / to see the first folders, or a folder path to see what it contains."
 }

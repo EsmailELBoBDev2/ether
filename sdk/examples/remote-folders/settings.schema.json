@@ -17,6 +17,13 @@
       "label": "$t:passwordLabel"
     },
     {
+      "key": "webdavFolderPicks",
+      "kind": "multiSelect",
+      "search": true,
+      "label": "$t:pickFolders",
+      "hint": "$t:pickHint"
+    },
+    {
       "key": "webdavFolders",
       "kind": "textarea",
       "label": "$t:foldersLabel",

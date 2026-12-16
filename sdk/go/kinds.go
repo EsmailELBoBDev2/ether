@@ -172,9 +172,10 @@ type KindChangePage struct {
 
 // KindChangesRequest is Ether's delta-feed request.
 type KindChangesRequest struct {
-	Kind   string `json:"-"`
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Kind     string `json:"-"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	OnDemand bool   `json:"onDemand,omitempty"`
 }
 
 // SourceQuery asks Ether to find sources (Host.ResolveSources).

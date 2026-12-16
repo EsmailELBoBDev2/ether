@@ -317,7 +317,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 			}
 			continue
 		}
-		if active && k.Sync.Mode == plugins.KindSyncPull {
+		if active && k.Sync.Mode == plugins.KindSyncPull && (k.Sync.OnOpen == nil || strings.TrimSpace(k.Sync.Refresh) != "") {
 			interval := parseKindDuration(k.Sync.Refresh, defaultKindRefresh)
 			c.items.StartKindSync(c.syncCtx, r.ID, k.Key, interval)
 		}
@@ -880,6 +880,17 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 		}
 	}
 	return out, nil
+}
+
+// QueueLibraryOpen runs only after Experience authorizes an owner library visit.
+func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
+	if c == nil || c.items == nil || c.mgr == nil || lib.Source != core.LibraryPlugin {
+		return
+	}
+	c.items.QueueLibraryOpen(ctx, lib.ID, func(ctx context.Context, pluginID, job string) bool {
+		return c.IsPluginLibraryActive(ctx, lib) &&
+			(job == "" || c.mgr.PrepareOpenedKind(ctx, pluginID, job))
+	})
 }
 
 // Browse implements experience.PluginLibraries. It reads strictly from the

@@ -285,6 +285,17 @@ type CollectionPager interface {
 	ListPage(ctx context.Context, user *User, typ MediaType, offset, limit int) ([]Collection, int, error)
 }
 
+type pluginLibraryOpenKey struct{}
+
+// WithPluginLibraryOpen marks a client visit to a specific library page.
+func WithPluginLibraryOpen(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pluginLibraryOpenKey{}, true)
+}
+
+func IsPluginLibraryOpen(ctx context.Context) bool {
+	return ctx.Value(pluginLibraryOpenKey{}) == true
+}
+
 // PluginLibraryRowsReader is an optional Experience capability returning a
 // plugin library's rows tab (Recommendations page "library:<id>/<tab>";
 // tab "" is the library's first rows tab), arranged by that page.

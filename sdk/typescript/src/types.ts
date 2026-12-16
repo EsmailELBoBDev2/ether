@@ -1022,7 +1022,12 @@ export interface MediaKindMeta {
     /** On-demand background slice expansion when a viewer opens a bucket or person. */
     expand?: KindBrowseExpand;
   };
-  sync: { mode: "pull" | "push"; refresh?: string; undo?: "snapshots" | "ids" };
+  sync: {
+    mode: "pull" | "push";
+    refresh?: string;
+    onOpen?: { job?: string };
+    undo?: "snapshots" | "ids";
+  };
   cache?: { maxBytes?: number; ttl?: string };
   match?: { thresholdDefault?: number };
   /** The catalogue provider implements lyrics() (POST /ether/v1/kinds/{kind}/lyrics). */

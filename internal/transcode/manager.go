@@ -1324,7 +1324,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	if req.AdaptiveHLS {
 		for i := range rungs {
-			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
+			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat, AdaptiveHLS: true}).videoEncoder()
 			rung := &rungs[i]
 			if i == 0 && !req.QualityPinned && !d.StartupAVC && d.ToneMapCalibrationMaxHeight > d.MaxHeight &&
 				proto == core.ProtocolHLS && (d.Container == ContainerFMP4 || d.Container == ContainerMPEGTS && !req.StableTSOpening) {

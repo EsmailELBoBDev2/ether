@@ -181,6 +181,10 @@ func (s runSpec) usesHardwarePipeline() bool {
 	return s.usesHW() || s.startupAVCHybrid()
 }
 
+func (s runSpec) requiresHLSPeak() bool {
+	return s.AdaptiveHLS || s.Protocol == core.ProtocolHLS && s.Rate.MaxrateKbps > 0
+}
+
 func (s runSpec) videoEncoder() (string, bool) {
 	codec := s.Decision.VideoCodec
 	if s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.Accel.Name != AccelNVENC &&
@@ -192,6 +196,24 @@ func (s runSpec) videoEncoder() (string, bool) {
 	if s.Accel.Name == AccelVAAPI && codec == "hevc" && s.Accel.VAAPIQualityRC[vaapiMain10] == "" {
 		if v := s.Info.Video(); v != nil && planPicture(s, v, codec).tenBit {
 			return videoEncoder(codec, core.HWAccel{}, s.Features)
+		}
+	}
+	if s.requiresHLSPeak() {
+		switch s.Accel.Name {
+		case AccelVAAPI:
+			enc := codec + "_vaapi"
+			tenBit := false
+			if v := s.Info.Video(); codec == "hevc" && v != nil {
+				tenBit = planPicture(s, v, codec).tenBit
+			}
+			if mode := vaapiRateMode(s, enc, tenBit); mode == "CQP" || s.AdaptiveHLS && mode == "QVBR" {
+				return videoEncoder(codec, core.HWAccel{}, s.Features)
+			}
+		case AccelQSV:
+			// A device with only ICQ/LA-ICQ cannot enforce a VBV peak.
+			if modes := s.Accel.QSVBitrateModes[codec+"_qsv"]; len(modes) > 0 && !contains(modes, qsvVBR) {
+				return videoEncoder(codec, core.HWAccel{}, s.Features)
+			}
 		}
 	}
 	if s.Accel.Name == AccelAMF && codec == "hevc" && !s.Accel.AMFMain10 {
@@ -2258,7 +2280,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			preset, bframes, _ = nvencFramePlan(s)
 			e = append(e, "-bf", strconv.Itoa(bframes))
 		}
-		if s.Rate.Quality {
+		if s.Rate.Quality && !s.AdaptiveHLS {
 			e = append(e, "-preset", preset, "-rc", "vbr", "-cq", "21", "-maxrate", maxr, "-bufsize", buf, "-forced-idr", "1")
 		} else {
 			e = append(e, "-preset", preset, "-rc", "vbr", "-b:v", b, "-maxrate", maxr, "-bufsize", buf, "-forced-idr", "1")
@@ -2296,25 +2318,11 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			e = append(e, "-header_insertion_mode", "gop")
 		}
 	case "h264_vaapi", "hevc_vaapi":
-		rcKey := enc
-		if enc == "hevc_vaapi" && pic.tenBit {
-			rcKey = vaapiMain10
-		}
 		// The VAAPI driver requires the target bitrate to fit within maxrate.
 		if peakKbps < videoKbps {
 			videoKbps, b = peakKbps, maxr
 		}
-		rcMode := "VBR"
-		constrainedAVC := enc == "h264_vaapi" && s.Decision.StartupAVC && s.Decision.H264Level > 0
-		if s.Rate.Quality && !constrainedAVC {
-			rcMode = "QVBR"
-			if m := s.Accel.VAAPIQualityRC[rcKey]; m != "" {
-				rcMode = m
-			}
-		} else if m := s.Accel.VAAPIBitrateRC[rcKey]; m != "" {
-			rcMode = m
-		}
-		switch rcMode {
+		switch vaapiRateMode(s, enc, pic.tenBit) {
 		case "QVBR":
 			// FFmpeg VAAPI QVBR still requires a target bitrate (unlike QSV
 			// quality modes). Without -b:v, encode fails with "Bitrate must

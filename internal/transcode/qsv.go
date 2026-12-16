@@ -25,6 +25,9 @@ func isQSVSessionUnsupported(err error) bool {
 }
 
 func qsvModes(s runSpec, enc string) []string {
+	if s.requiresHLSPeak() {
+		return []string{qsvVBR}
+	}
 	if s.Rate.Quality {
 		if modes := s.Accel.QSVQualityModes[enc]; len(modes) > 0 {
 			return modes
@@ -39,6 +42,9 @@ func qsvModes(s runSpec, enc string) []string {
 }
 
 func qsvMode(s runSpec, enc string) string {
+	if s.requiresHLSPeak() {
+		return qsvVBR
+	}
 	if s.QSVMode != "" {
 		return s.QSVMode
 	}

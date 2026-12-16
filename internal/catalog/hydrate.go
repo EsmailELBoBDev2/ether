@@ -124,7 +124,7 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	if !block {
 		// Nobody waits for a refresh behind the read: it is not the
 		// read's work (statements, writes, lock waits).
-		bg = store.DetachQueryStats(bg)
+		bg = store.WithoutCatalogueRead(store.DetachQueryStats(bg))
 	}
 	bg, cancel := context.WithTimeout(bg, hydrateBudget)
 	go func() {
@@ -292,7 +292,8 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	done := make(chan struct{})
 	c.seasonLoading[showID] = done
 	c.hydrateMu.Unlock()
-	bg, cancel := context.WithTimeout(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))), hydrateBudget)
+	bg := store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))))
+	bg, cancel := context.WithTimeout(bg, hydrateBudget)
 	go func() {
 		defer c.background.Done()
 		defer cancel()

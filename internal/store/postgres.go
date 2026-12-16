@@ -32,6 +32,11 @@ func WithCatalogueRead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, catalogueReadKey{}, true)
 }
 
+// WithoutCatalogueRead returns detached work to the ordinary database pools.
+func WithoutCatalogueRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, catalogueReadKey{}, false)
+}
+
 // CatalogueRead reports whether a read is serving an interactive catalogue page.
 func CatalogueRead(ctx context.Context) bool {
 	on, _ := ctx.Value(catalogueReadKey{}).(bool)

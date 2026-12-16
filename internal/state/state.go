@@ -1236,7 +1236,7 @@ func unixTime(ns int64) time.Time {
 // Progress records a timeline update. state is Plex's timeline state
 // ("playing", "paused", "stopped", "buffering"). See the package doc for the
 // 5% start and 90% completion rules. A duration of 0 keeps the previously known duration; with no
-// known duration the offset is kept as a resume point and nothing is ever
+// known duration a positive offset can be kept as a resume point and nothing is
 // marked watched by progress alone.
 //
 // On a clustered node a Progress the database cannot take within a short
@@ -1251,7 +1251,7 @@ func (s *State) submitProgress(ctx context.Context, userID int64, key core.Ratin
 	if frontend.TimelineStored(ctx) {
 		return false, nil
 	}
-	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
+	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key)}
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
 		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchProgress, progress: w})

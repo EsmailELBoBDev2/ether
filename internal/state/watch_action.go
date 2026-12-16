@@ -30,14 +30,9 @@ type progressWrite struct {
 	before           *progressWrite
 	origin           Origin
 	skipResume       bool
-	discAuthored     bool
 	publishLocalMark bool
 	offline          *frontend.OfflineProgress
 	offlineResult    *frontend.TimelinePersistenceResult
-}
-
-func (w progressWrite) keepsEarlyResume(offset, duration, resumeAfter time.Duration) bool {
-	return w.discAuthored && (offset == 0 || notStartedWith(offset, duration, resumeAfter))
 }
 
 func (w progressWrite) explicit() bool {
@@ -55,7 +50,10 @@ func (w progressWrite) resumes(resumeAfter time.Duration) bool {
 	if w.explicit() {
 		return w.state == "explicit-resume" || w.state == "explicit-begin"
 	}
-	return w.state != "progress" && !w.completes() && !notStartedWith(w.offset, w.duration, resumeAfter)
+	if w.state == "progress" {
+		return core.ResumeEligible(w.offset, 0, resumeAfter, true)
+	}
+	return w.offset > 0 && !w.completes() && !notStartedWith(w.offset, w.duration, resumeAfter)
 }
 
 func mergeProgress(old, w progressWrite, resumeAfter time.Duration) progressWrite {
@@ -367,14 +365,8 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		applyWatchTransition(cur, completeWatch, 0, count)
 	case w.offline != nil && cur.ws.ViewCount > 0:
 		// A delayed partial viewing cannot undo a completed viewing.
-	case !w.skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, resumeAfter):
-		// Disc navigation can move the playhead into an early chapter
-		// without the viewer choosing to restart their library playback.
-	case (!explicitCompletion || offset == 0) && notStartedWith(offset, cur.ws.Duration, resumeAfter):
-		// Not really started (or rewound to the beginning): no resume
-		// point. `counted` is left alone so scrubbing back and forth
-		// over the end of one viewing cannot inflate the view count.
-		cur.ws.ViewOffset = 0
+	case offset == 0 || !explicitCompletion && notStartedWith(offset, cur.ws.Duration, resumeAfter):
+		// Early reports leave the saved position and completion latch alone.
 	default:
 		started = !w.skipResume && cur.ws.ViewOffset == 0 && !cur.counted && w.state != "stopped"
 		resume := offset

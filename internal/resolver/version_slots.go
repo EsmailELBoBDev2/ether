@@ -96,18 +96,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if len(cached) == 0 {
 			return s.versionSlots(ctx, req, limit, false)
 		}
-		for j := range cached {
-			v := &cached[j]
-			if !v.Info.Estimated || v.Release.ID == v.ID {
-				continue
-			}
-			if info, ok := s.probedMediaFor(v.Release); ok {
-				if lang := core.VersionSlotLanguage(v.ID); lang != "" {
-					info = releasepolicy.MarkDefaultAudioLanguage(info, lang)
-				}
-				v.Info = info
-			}
-		}
+		s.refreshSlotProbes(cached)
 		refreshCachedAudio(req.Title, cached)
 		if s.resolverCfg().LanguageVersions {
 			return cached, nil
@@ -124,13 +113,18 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				if slots[j].ID != version.ID || version.Release.ID == "" || version.Release.ID == version.ID {
 					continue
 				}
-				if req.Client.Protocol == "plex" && !slots[j].Auto {
-					// Preserve the ranked release's source in Plex's lightweight
-					// menu. The slot still owns selection and admission.
-					slots[j].Label = version.Label
+				plexSlot := req.Client.Protocol == "plex" && !slots[j].Auto
+				if plexSlot {
+					version.Info = version.DisplayMedia(req.Title.Runtime)
 				}
 				if version.Info.HasPlayableMedia() {
 					slots[j].Info = version.Info
+				}
+				if plexSlot {
+					// Carry the picked release's display rate without changing
+					// the lightweight slot's identity or advertised file facts.
+					slots[j].Label = version.Label
+					slots[j].Info.BitrateKbps = version.Info.BitrateKbps
 				}
 				break
 			}
@@ -208,11 +202,27 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			}
 		}
+		s.refreshSlotProbes(versions)
 		refreshCachedAudio(req.Title, versions)
 		return versions, nil
 	}
 	versions, _, err = s.evalVersionSlots(ctx, req, limit, labels, true)
 	return versions, err
+}
+
+func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
+	for j := range versions {
+		v := &versions[j]
+		if !v.Info.Estimated || v.Release.ID == "" || v.Release.ID == v.ID {
+			continue
+		}
+		if info, ok := s.probedMediaFor(v.Release); ok {
+			if lang := core.VersionSlotLanguage(v.ID); lang != "" {
+				info = releasepolicy.MarkDefaultAudioLanguage(info, lang)
+			}
+			v.Info = info
+		}
+	}
 }
 
 func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {

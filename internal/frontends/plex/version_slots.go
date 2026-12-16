@@ -308,7 +308,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if !manualOffer && v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) {
 				claim = &v.Release
 			}
+			bitrate := m.Bitrate
 			unprobedListMedia(&m, t, claim, htmlTV)
+			if !v.Auto && bitrate > 0 {
+				// The display rate can come from a selected file's size or
+				// from a cached offer behind a lightweight slot.
+				m.Bitrate = bitrate
+			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
 		if listedChoice {
@@ -318,6 +324,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		} else if manualOffer && coldWebOffer {
 			// Plex Web hides unverified offers when they carry no file facts.
 			m.Bitrate, m.Part[0].Bitrate = 0, 0
+		}
+		if len(versions) == 1 && streams && !batchDetail && pr.versionItemKey == t.Key {
+			m.Part[0].Bitrate = 0
 		}
 		if streams {
 			if issuePlayID {

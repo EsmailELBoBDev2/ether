@@ -248,6 +248,18 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 			return v.Release.ID != v.ID && s.VersionSourceUnavailable(req.Title.Key, v.Release)
 		})
 		if len(available) > len(next) && available[0].Auto {
+			// Keep the published order, but replace placeholders that the
+			// new ranking has filled with a concrete release.
+			for i, prior := range available {
+				if prior.Auto || prior.Release.ID != prior.ID || !core.IsExplicitVersionSlotSelector(prior.ID) {
+					continue
+				}
+				if j := slices.IndexFunc(next, func(v core.ReleaseVariant) bool {
+					return v.ID == prior.ID && v.Release.ID != "" && v.Release.ID != v.ID
+				}); j >= 0 {
+					available[i] = next[j]
+				}
+			}
 			return available
 		}
 	}

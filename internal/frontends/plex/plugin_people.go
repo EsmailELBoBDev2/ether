@@ -114,7 +114,7 @@ func (s *Server) readPluginSearchTitles(ctx context.Context, pr *Request, query 
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].SearchScore > out[j].SearchScore
 	})
-	catalog.RankTitleNames(query, out[aiPrefix:])
+	catalog.RankTitleNames(query, out)
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -194,6 +194,7 @@ func mergePluginSearchResults(query string, catalogItems, pluginItems []frontend
 	for _, entry := range combined {
 		out = append(out, entry.title)
 	}
+	catalog.RankTitleNames(query, out[aiPrefix:])
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

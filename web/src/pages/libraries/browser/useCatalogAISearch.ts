@@ -83,7 +83,7 @@ export function useCatalogAISearch(key: string, query: string, mediaType: string
           chunk.output?.spec
         ) {
           const draft = normalizeSpec(chunk.output.spec as CollectionSpec);
-          const spec =
+          const spec: CollectionSpec =
             mediaType === "movie" || mediaType === "show" ? { ...draft, mediaType } : draft;
           const version = ++draftNumber;
           update({ spec });

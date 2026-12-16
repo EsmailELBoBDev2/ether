@@ -1114,6 +1114,7 @@ const (
 // the title itself, independently of popularity and source score discounts.
 func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
 	q := parseSearchQuery(query)
+	correct := spellDistance(q.join) > 0
 	var scratch []int
 	return func(title core.Title) TitleNameRank {
 		if q.join == "" {
@@ -1128,10 +1129,19 @@ func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
 			if exactSearchName(q, words) {
 				return ExactTitleName
 			}
-			// A whole-title correction starts at 1.00 and costs 0.12.
-			// Prefixes and loose word matches start below 0.88.
-			if best == UnmatchedTitleName && (scoreName(q, words, &scratch) >= 1-searchCorrectionCost ||
-				(q.yearless != nil && title.Year == q.year && exactSearchName(*q.yearless, words))) {
+			if best != UnmatchedTitleName || len(words) == 0 {
+				continue
+			}
+			join := strings.Join(words, "")
+			noArticle := ""
+			if len(words) > 1 && isSearchArticle(words[0]) {
+				noArticle = strings.Join(words[1:], "")
+			}
+			last := q.words[len(q.words)-1]
+			whole := len(q.words) == 1 || len(last) >= 3
+			if (whole && (q.join == noArticle || (q.noArticle != "" && (q.noArticle == join || q.noArticle == noArticle)))) ||
+				(q.yearless != nil && title.Year == q.year && exactSearchName(*q.yearless, words)) ||
+				(correct && editDistance(q.runes, []rune(join), 1, &scratch) == 1) {
 				best = NearTitleName
 			}
 		}
@@ -1142,6 +1152,9 @@ func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
 // RankTitleNames preserves the existing order within each group and returns
 // the strongest title evidence in the candidate window.
 func RankTitleNames(query string, items []core.Title) TitleNameRank {
+	if len(items) == 0 {
+		return UnmatchedTitleName
+	}
 	match := TitleNameMatcher(query)
 	ranks := make([]TitleNameRank, len(items))
 	best := UnmatchedTitleName

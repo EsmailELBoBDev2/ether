@@ -25,9 +25,9 @@ func isQSVSessionUnsupported(err error) bool {
 }
 
 func qsvModes(s runSpec, enc string) []string {
-	// ICQ and look-ahead ICQ are quality targets. Use VBR for an HLS
-	// run whose advertised delivery peak was fitted to a VBV budget.
-	if s.Protocol == core.ProtocolHLS && !s.LiveInput && s.Rate.TargetKbps > 0 &&
+	// Vela's switched renditions share an advertised delivery budget.
+	// ICQ and look-ahead ICQ can exceed that budget, so prefer capped VBR.
+	if s.VelaRungSwitch && s.Protocol == core.ProtocolHLS && !s.LiveInput && s.Rate.TargetKbps > 0 &&
 		s.Rate.MaxrateKbps > 0 && contains(s.Accel.QSVBitrateModes[enc], qsvVBR) {
 		return []string{qsvVBR}
 	}

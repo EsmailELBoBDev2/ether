@@ -117,6 +117,7 @@ type runSpec struct {
 	// SegDur.
 	KeyTimes               []time.Duration
 	AdaptiveHLS            bool
+	VelaRungSwitch         bool
 	AdaptiveHEVCLevel      int
 	LowLatencyHEVC         bool
 	LowLatencyRung         bool // small Vela rendition, stable across runs

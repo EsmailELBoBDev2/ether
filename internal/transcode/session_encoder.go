@@ -852,6 +852,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true
+		spec.VelaRungSwitch = s.velaRungSwitch
 		spec.AdaptiveCopyAligned = s.adaptiveCopyAligned
 		spec.AdaptiveCopyDecodeLead = s.adaptiveCopyDecodeLead
 		rung := s.rungs[s.wantTrack]

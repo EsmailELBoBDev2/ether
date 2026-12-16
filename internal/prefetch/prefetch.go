@@ -388,7 +388,7 @@ func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, dur
 	})
 }
 
-// WarmNow triggers a keep-warm pass without waiting for the interval.
+// WarmNow handles the owner’s explicit request to warm resume points.
 func (p *Prefetcher) WarmNow() {
 	select {
 	case p.warmC <- struct{}{}:
@@ -732,8 +732,11 @@ func (p *Prefetcher) warmLoop() {
 				t.Reset(min(left, schedule.MaxWait))
 				continue
 			}
+			p.prune()
+			deadline = schedule.New(p.opts.Now(), p.opts.WarmInterval)
+			t.Reset(min(p.opts.WarmInterval, schedule.MaxWait))
+			continue
 		case <-p.warmC:
-			t.Stop()
 		}
 		if p.ctx.Err() != nil {
 			return
@@ -744,9 +747,6 @@ func (p *Prefetcher) warmLoop() {
 			p.log.Warn("keep-warm pass failed", "err", err)
 		}
 		cancel()
-		p.prune()
-		deadline = schedule.New(p.opts.Now(), p.opts.WarmInterval)
-		t.Reset(min(p.opts.WarmInterval, schedule.MaxWait))
 	}
 }
 

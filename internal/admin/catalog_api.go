@@ -178,6 +178,10 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if p.Get("describe") == "1" {
+		h.writeCatalogDescription(w, r, q.Filter, browser)
+		return
+	}
 	if p.Get("countOnly") == "1" {
 		if c, ok := h.deps.CatalogHelper.(interface {
 			ConsoleCount(context.Context, core.Filter) (int, bool, error)
@@ -416,6 +420,10 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		limit = 20
 	}
 	typ := mediaTypeParam(q.Get("type"))
+	if q.Get("describe") == "1" {
+		h.writeCatalogDescription(w, r, core.Filter{Type: typ, Query: q.Get("q")}, nil)
+		return
+	}
 	withOrder := typ == core.TypeShow && q.Get("episodeOrder") == "1" && h.deps.TitleManagement != nil
 	if withOrder {
 		limit = min(limit, 15)
@@ -459,8 +467,9 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, episodes...)
 		}
 	}
-	if !catalog.IsExternalTitleSearch(q.Get("q")) {
-		catalog.RankTitleNames(q.Get("q"), items)
+	titleQuery := catalog.IsExternalTitleSearch(q.Get("q"))
+	if !titleQuery {
+		titleQuery = catalog.RankTitleNames(q.Get("q"), items) != catalog.UnmatchedTitleName
 	}
 	if commandSearch {
 		items = diversifyCommandTitles(q.Get("q"), items, limit)
@@ -468,7 +477,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items = items[:min(limit, len(items))]
 	}
 	if !withOrder {
-		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items)})
+		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items), "titleQuery": titleQuery})
 		return
 	}
 	type card struct {

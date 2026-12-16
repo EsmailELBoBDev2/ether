@@ -52,6 +52,8 @@ type rankingModes interface {
 	HotTunnel(context.Context, string) bool
 }
 
+var _ rankingModes = (*plugins.Manager)(nil)
+
 type rankingSession struct {
 	ctx      context.Context
 	manager  RankingManager
@@ -105,14 +107,14 @@ func (s *rankingSession) load(id string) (*rankingRuntime, rankingPresence) {
 		return nil, rankingAbsent
 	}
 	modes, _ := s.manager.(rankingModes)
+	if modes != nil && modes.HotShadow(id) {
+		return nil, rankingAbsent // never offered, so never run
+	}
 	if modes != nil && core.KeepWork(s.ctx) && modes.HotTunnel(s.ctx, id) {
 		return nil, rankingTunnel
 	}
 	hot, ok := s.manager.HotReady(id)
 	if !ok {
-		if modes != nil && modes.HotShadow(id) {
-			return nil, rankingAbsent
-		}
 		return nil, rankingLoading
 	}
 	return &rankingRuntime{hot: hot}, rankingReady

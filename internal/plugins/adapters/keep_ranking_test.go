@@ -49,6 +49,7 @@ func TestKeepRankingPresence(t *testing.T) {
 		{name: "no hooks", step: dubStep, setup: func(m *rankingModesFake) { m.rt = noHooks{} }, match: [2]bool{false, true}},
 		{name: "no plugin host", step: dubStep, noHost: true, match: [2]bool{false, true}},
 		{name: "shadow", step: dubStep, setup: func(m *rankingModesFake) { m.notReady, m.shadow = true, true }, match: [2]bool{false, true}},
+		{name: "shadow behind a tunnel", step: dubStep, setup: func(m *rankingModesFake) { m.notReady, m.shadow, m.tunnel = true, true, true }, match: [2]bool{false, true}},
 		{name: "loading", step: dubStep, setup: func(m *rankingModesFake) { m.notReady = true }, gap: true, match: [2]bool{false, true}},
 		{name: "tunnel", step: dubStep, setup: func(m *rankingModesFake) { m.tunnel = true }, kinds: []string{core.KeepCoverageTunnelCondition, core.KeepCoverageTunnelRanking}, ranked: true, match: [2]bool{true, true}},
 	} {

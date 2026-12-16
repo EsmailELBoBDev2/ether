@@ -162,7 +162,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
 				}
-				if searchWarm || len(results) > 0 {
+				// A remembered or played source can be ranked even if the
+				// search cache is empty. Keep plugin ranking off this path.
+				if searchWarm || len(results) > 0 || req.PlayedRelease != "" ||
+					s.viewerTitleChoiceForResolve(req, nil) != nil {
 					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 					if !usesPluginRanking(dec.profile) {
 						if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {

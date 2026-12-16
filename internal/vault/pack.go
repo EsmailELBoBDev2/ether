@@ -289,9 +289,14 @@ type query interface {
 }
 
 func (v *library) loc(ctx context.Context, q query, k Key) (location, error) {
+	return v.locIn(ctx, q, k, 0)
+}
+
+// locIn locates k's payload when its dead column equals dead.
+func (v *library) locIn(ctx context.Context, q query, k Key, dead int) (location, error) {
 	var l location
 	var node string
-	e := q.QueryRowContext(ctx, `SELECT pack,off,len,crc,holders FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&l.pack, &l.off, &l.length, &l.crc, &node)
+	e := q.QueryRowContext(ctx, `SELECT pack,off,len,crc,holders FROM vault_releases WHERE key=? AND dead=?`, k, dead).Scan(&l.pack, &l.off, &l.length, &l.crc, &node)
 	if errors.Is(e, sql.ErrNoRows) {
 		return l, ErrNotFound
 	}

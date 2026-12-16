@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -127,6 +128,27 @@ func (v *library) Get(ctx context.Context, k Key) (*Record, error) {
 	}
 	return r, nil
 }
+func (v *library) RejectedRecord(ctx context.Context, k Key) (*Record, error) {
+	l, e := v.locIn(ctx, v.DB, k, rejectedDead)
+	if e != nil {
+		return nil, e
+	}
+	b, e := v.read(l)
+	if e != nil {
+		return nil, e
+	}
+	r, e := Decode(b[12:])
+	if e != nil || r.Key != k {
+		return nil, ErrPayloadMissing
+	}
+	if e = v.passwords(r, false); e != nil {
+		return nil, e
+	}
+	r.Password = r.NZB.Password()
+	r.XML, _ = r.NZB.Subset(func(*nzb.File) bool { return true })
+	return r, nil
+}
+
 func cloneRecord(r *Record) *Record {
 	c := *r
 	c.XML = slices.Clone(r.XML)
@@ -198,6 +220,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	} else {
 		d, e := nzb.ParseMedia(p.NZB)
 		if e != nil {
+			if p.KeepRejected {
+				return v.putRejected(ctx, p, e)
+			}
 			return "", e
 		}
 		r.NZB = d
@@ -427,6 +452,99 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		v.checkQuotaWarning(quotaUsed, v.capBytes(), quotaCount)
 	}
 	return k, e
+}
+
+// rejectedDead marks a rejected record in the dead column: every reader
+// that filters dead=0 skips it, and its payload is never served.
+const rejectedDead = 3
+
+// putRejected keeps an NZB that parse refused as executable or too sparse.
+// It returns cause either way, so callers act exactly as on a refused put.
+func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (Key, error) {
+	var doc *nzb.NZB
+	var reason string
+	switch {
+	case errors.Is(cause, core.ErrNotMediaFile):
+		doc, _ = nzb.Parse(p.NZB)
+		reason = RejectExecutable
+	case errors.Is(cause, nzb.ErrTooManyMissingPieces):
+		doc, _ = nzb.ParseKeepingSparse(p.NZB)
+		reason = RejectSparse
+	}
+	if doc == nil || doc.ContentID() == "" {
+		return "", cause
+	}
+	r := Record{Kind: KindUsenet, Name: p.Release.Name, NZB: doc}
+	r.Key = RejectedKeyPrefix + ContentKey(doc)
+	if r.Name == "" {
+		r.Name = doc.MetaValue("name")
+	}
+	if r.Name == "" {
+		r.Name = doc.Files[0].Name
+	}
+	size, segments := doc.TotalBytes(), 0
+	for _, f := range doc.Files {
+		segments += len(f.Segments)
+	}
+	if p.Release.Size > 0 {
+		size = p.Release.Size
+	}
+	info := releaseparse.Parse(r.Name)
+	metadata, err := json.Marshal(info)
+	if err != nil || v.passwords(&r, true) != nil {
+		return "", cause
+	}
+	ids := p.Release.TitleIDs
+	err = v.write(ctx, func(tx *sql.Tx) error {
+		if l, e := v.locIn(ctx, tx, r.Key, rejectedDead); e == nil {
+			if _, e = v.read(l); e == nil {
+				return v.rejectedAliases(ctx, tx, p, r.Key)
+			}
+		} else if !errors.Is(e, ErrNotFound) && !errors.Is(e, ErrPayloadMissing) {
+			return e
+		}
+		b, e := Encode(&r)
+		if e != nil {
+			return e
+		}
+		l, e := v.appendFrame(frame(b))
+		if e != nil {
+			return e
+		}
+		now := v.Now().Unix()
+		_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,dead,outcome_reason)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders`,
+			r.Key, r.Name, foldNameSort(r.Name), r.Kind, releaseparse.NormalizeTitle(info.Title), ids.TMDB, info.Year, first(info.Seasons), first(info.Episodes),
+			size, segments, l.pack, l.off, l.length, l.crc, v.node(), cmp.Or(p.Source, p.Release.IndexerID), now, now, flag(p.Private || p.Release.Private), "",
+			string(metadata), ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), rejectedDead, reason)
+		if e != nil {
+			return e
+		}
+		return v.rejectedAliases(ctx, tx, p, r.Key)
+	})
+	if err != nil {
+		return "", cause
+	}
+	return r.Key, &RejectedError{Key: r.Key, Reason: reason, Err: cause}
+}
+
+// rejectedAliases never repoints an alias that already names a record.
+func (v *library) rejectedAliases(ctx context.Context, tx *sql.Tx, p PutRequest, k Key) error {
+	if p.Release.ID == "" {
+		return nil
+	}
+	ids := []string{p.Release.ID}
+	if t := p.Release.Target; t != nil && t.PackID != "" && t.PackID != p.Release.ID {
+		ids = append(ids, t.PackID)
+	}
+	for _, id := range append(ids, p.Aliases...) {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?)
+			ON CONFLICT(indexer_id,release_id) DO NOTHING`, p.Release.IndexerID, id, k); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) {

@@ -198,6 +198,10 @@ CREATE INDEX vault_tvdb ON vault_releases(tvdb);
 CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
 	store.Register("vault", 9, `SELECT 1;`)
+	store.Register("vault", 18, `
+ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
+`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
 	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
 	store.Register("vault", 10, `
@@ -1526,7 +1530,7 @@ func (v *library) ListPage(ctx context.Context, q ListQuery) (ListPageResult, er
 
 func (v *library) ByAlias(ctx context.Context, i, id string) (Key, bool, error) {
 	var k Key
-	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR (r.kind='usenet' AND r.dead<>?))`, i, id, quotaEvicted).Scan(&k)
+	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR (r.kind='usenet' AND r.dead NOT IN (?,?)))`, i, id, quotaEvicted, rejectedDead).Scan(&k)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -1538,8 +1542,36 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	var key Key
 	var matches int
 	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(min(key),''),count(*) FROM
-		(SELECT key FROM vault_releases WHERE kind='usenet' AND dead<>? AND name=? AND size=? LIMIT 2) matches`, quotaEvicted, name, size).Scan(&key, &matches)
+		(SELECT key FROM vault_releases WHERE kind='usenet' AND dead NOT IN (?,?) AND name=? AND size=? LIMIT 2) matches`, quotaEvicted, rejectedDead, name, size).Scan(&key, &matches)
 	return key, err == nil && matches == 1, err
+}
+
+const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`
+
+func scanOutcome(row *sql.Row) (Outcome, error) {
+	var o Outcome
+	var dead int
+	var added int64
+	e := row.Scan(&o.Key, &dead, &o.Health, &o.Reason, &o.Scope, &added)
+	if errors.Is(e, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	// The states number like the dead column.
+	o.State, o.Added = OutcomeState(dead), time.Unix(added, 0)
+	return o, e
+}
+
+func (v *library) Outcome(ctx context.Context, k Key) (Outcome, error) {
+	return scanOutcome(v.DB.QueryRowContext(ctx, `SELECT `+outcomeColumns+` FROM vault_releases WHERE key=?`, k))
+}
+
+func (v *library) OutcomeByAlias(ctx context.Context, i, id string) (Outcome, bool, error) {
+	o, e := scanOutcome(v.DB.QueryRowContext(ctx, `SELECT `+outcomeColumns+` FROM vault_releases
+		WHERE key=(SELECT key FROM vault_aliases WHERE indexer_id=? AND release_id=?)`, i, id))
+	if errors.Is(e, ErrNotFound) {
+		return Outcome{}, false, nil
+	}
+	return o, e == nil, e
 }
 
 func (v *library) Kept(ctx context.Context, rels []core.Release) ([]bool, error) {

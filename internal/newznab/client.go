@@ -4024,7 +4024,11 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 			c.nzbStoreFailures[id] = until
 		}
 		c.nzbFlightMu.Unlock()
-		c.log.Warn("could not store indexer release in vault", "outcome", "failed")
+		if rejected := (*vault.RejectedError)(nil); errors.As(err, &rejected) {
+			c.log.Info("kept unplayable indexer release in vault", "reason", rejected.Reason)
+		} else {
+			c.log.Warn("could not store indexer release in vault", "outcome", "failed")
+		}
 		return err
 	}
 	return nil
@@ -4037,7 +4041,8 @@ func (c *Client) persistPlaybackNZB(ctx context.Context, r core.Release, body []
 func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliases []string) error {
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
-	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: c.pluginSearchNZBIdentity(r)})
+	plugin := c.pluginSearchNZBIdentity(r)
+	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: plugin, KeepRejected: plugin == ""})
 	return err
 }
 

@@ -3542,6 +3542,7 @@
   "m_075742fcbb994e": "Conecta tu base de datos",
   "m_07585a641ed71e": "URL base",
   "m_0758bc0bf0315a": "Mantén 24 horas.",
+  "m_07591440fd4447": "Se encontró una copia lista para reproducir mientras se comprobaba la primera. Ether cambió a esa copia al no poder confirmar la primera.",
   "m_0759ece0c66447": "Ether cierra una reproducción en pausa cuando pasan estos minutos desde el último aviso de la aplicación. Muchas aplicaciones siguen informando de la pausa mientras se muestra esa pantalla, de modo que la reproducción sigue abierta hasta que el espectador sale. Acepta de 2 a 1440 minutos.",
   "m_0759ee50b4085b": "Limita las descargas a esta resolución. 0 significa sin límite.",
   "m_075aa284943b00": "Películas y series originales de Apple TV+, seleccionadas por el equipo de Kometa en MDBList.",

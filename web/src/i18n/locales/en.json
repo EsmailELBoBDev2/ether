@@ -3480,6 +3480,7 @@
   "m_075742fcbb994e": "Connect your database",
   "m_07585a641ed71e": "Base URL",
   "m_0758bc0bf0315a": "Keep 24 hours.",
+  "m_07591440fd4447": "A ready copy arrived while the first copy was being checked. Ether switched when the first copy could not be confirmed.",
   "m_0759ece0c66447": "Ether closes a paused stream once this many minutes pass after the app's last report. Many apps keep reporting the pause while they stay on the pause screen, so those streams stay open until the viewer leaves. It accepts 2 to 1440 minutes.",
   "m_0759ee50b4085b": "Caps downloads at this resolution. 0 means no cap.",
   "m_075aa284943b00": "Apple TV+ original films and series, curated by the Kometa team on MDBList.",

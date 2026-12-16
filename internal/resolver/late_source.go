@@ -26,7 +26,7 @@ func (s *Service) replaceWithLateCached(ctx context.Context, req core.ResolveReq
 	lead := tried[failed]
 	rows, _, _, _ := live.snapshot()
 	extra := slices.DeleteFunc(novelReleases(seen, rows), func(rel core.Release) bool {
-		return rel.OpensOnDemand() || !s.knownCached(rel) || s.isBadRelease(rel) || s.recentlyFailedRelease(rel)
+		return !s.lateSourceKnownCached(ctx, rel) || s.isBadRelease(rel) || s.recentlyFailedRelease(rel)
 	})
 	if len(extra) == 0 {
 		return nil, false
@@ -46,7 +46,7 @@ func (s *Service) replaceWithLateCached(ctx context.Context, req core.ResolveReq
 	favorRequestedSource(ranked, req.Client)
 	prioritizeOwnerTracksAt(ranked, declaredHeight(req.Client))
 	for i, c := range ranked {
-		if !lateSourceComparable(req, lead, c) || !s.knownCached(c.rel) {
+		if !lateSourceComparable(req, lead, c) || !s.lateSourceKnownCached(ctx, c.rel) {
 			continue
 		}
 		v := s.runValidation(checkCtx, c, 0, true)
@@ -65,7 +65,6 @@ func (s *Service) replaceWithLateCached(ctx context.Context, req core.ResolveReq
 		s.rememberReleases(req.Title, extra)
 		ranked[i] = c
 		trace.Err = ""
-		trace.Candidates[c.trace].Route = lateSourceReason
 		res := s.acceptResolution(ctx, req.Title.Key, concat(ranked, tried), i, v.nzb, trace)
 		res.SelectionDetail = lateSourceReason
 		trace.PlaybackReason = lateSourceReason
@@ -73,6 +72,13 @@ func (s *Service) replaceWithLateCached(ctx context.Context, req core.ResolveReq
 	}
 	trace.Candidates, trace.Routing = trace.Candidates[:traceBase], routing
 	return nil, false
+}
+
+func (s *Service) lateSourceKnownCached(ctx context.Context, rel core.Release) bool {
+	if rel.OpensOnDemand() {
+		return core.OnDemandCached(rel) && core.OnDemandStreamsAllowed(ctx)
+	}
+	return s.knownCached(rel)
 }
 
 func lateSourceComparable(req core.ResolveRequest, lead, late candidate) bool {

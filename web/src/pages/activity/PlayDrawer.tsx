@@ -38,6 +38,7 @@ import {
 } from "../../lib/health";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
+import { releaseReasonLabel } from "../../lib/releases";
 import { useTitle } from "../../lib/titles";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
@@ -231,6 +232,9 @@ function timelineDetail(entry: TimelineEntry) {
   if (entry.kind === "vela_source_timing") {
     const [, elapsed] = entry.detail.split("|");
     return elapsed ? `${elapsed} ms` : "";
+  }
+  if (entry.kind === "source_selection") {
+    return qualityFallback(releaseReasonLabel(entry.detail));
   }
   return entry.kind === "read_ahead_gap"
     ? t("Around {position} in the video", { position: entry.detail })

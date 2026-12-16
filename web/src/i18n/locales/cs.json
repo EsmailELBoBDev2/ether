@@ -3607,6 +3607,7 @@
   "m_075742fcbb994e": "Připojte svou databázi",
   "m_07585a641ed71e": "Základní URL",
   "m_0758bc0bf0315a": "Uchovat 24 hodin.",
+  "m_07591440fd4447": "Během kontroly první kopie se našla kopie připravená k přehrání. Ether na ni přešel, když se první kopii nepodařilo ověřit.",
   "m_0759ece0c66447": "Ether ukončí pozastavený stream, když od posledního hlášení aplikace uplyne tento počet minut. Mnoho aplikací hlásí pozastavení opakovaně, dokud zůstávají na obrazovce pauzy. Takové streamy zůstanou otevřené, dokud divák tuto obrazovku neopustí. Povoleno je 2 až 1440 minut.",
   "m_0759ee50b4085b": "Omezí stahování na toto rozlišení. 0 znamená bez omezení.",
   "m_075aa284943b00": "Originální filmy a seriály Apple TV+, kurátorované týmem Kometa na MDBList.",

@@ -3542,6 +3542,7 @@
   "m_075742fcbb994e": "Connectez votre base de données",
   "m_07585a641ed71e": "URL de base",
   "m_0758bc0bf0315a": "Gardez 24 heures.",
+  "m_07591440fd4447": "Une copie prête à être lue est arrivée pendant la vérification de la première. Ether a changé de copie quand la première n’a pas pu être vérifiée.",
   "m_0759ece0c66447": "Ether ferme un flux en pause après ce nombre de minutes depuis le dernier signal de l’application. Beaucoup d’applications continuent d’envoyer l’état tant que l’écran de pause est ouvert. Les flux restent alors ouverts jusqu’au départ du spectateur. Choisissez de 2 à 1440 minutes.",
   "m_0759ee50b4085b": "Limite les téléchargements à cette résolution. 0 désactive la limite.",
   "m_075aa284943b00": "Films et séries originaux Apple TV+, sélectionnés par l'équipe Kometa sur MDBList.",

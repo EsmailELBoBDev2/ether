@@ -100,7 +100,9 @@ func (m *Manager) claimPendingWarm(s *session, profile core.QualityProfile) (ide
 	if entry == nil || !now.Before(entry.expires) {
 		id, entry = m.compatibleWarmLocked(id, profile, s.caps, now, true)
 	}
-	if entry == nil || !warmSelectionMatches(entry, profile, s.caps) {
+	// A matching play-time probe already owns foreground selection.
+	// selectInitialSource waits for it through takeWarmResolution.
+	if entry == nil || (entry.playProbe && !entry.nextEpisode) || !warmSelectionMatches(entry, profile, s.caps) {
 		return identity{}, nil, nil
 	}
 	select {

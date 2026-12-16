@@ -31,6 +31,9 @@ const (
 	maxWarmMisses = 1024
 	// Bound Play's wait for a joined opening and leave time for its own resolve.
 	takeWarmOpeningWait = 10 * time.Second
+	// Reuse the search answer across adjacent play-time requests. Older
+	// warm entries still go through ordinary discovery on admission.
+	playProbeReuseWindow = 30 * time.Second
 )
 
 // parityRetainWarm is nil in production, so warm-up eviction is unchanged.
@@ -107,7 +110,9 @@ type warmEntry struct {
 	headUpgrade     bool
 	// playProbe marks a warm-up started directly for explicit play-time
 	// metadata probing (foreground playback rules, zero prefetch).
-	playProbe bool
+	playProbe     bool
+	resolvedAt    time.Time // mu; publication time of the current resolution
+	resolveViewer core.User // mu; effective viewer preferences used to select it
 	// promoted is closed when a play-intent wait promotes an already
 	// in-flight speculative warm-up without tying its lifetime to the
 	// metadata request.
@@ -1580,6 +1585,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return
 		}
 		e.res, e.probe, e.runtime, e.detailOnly = res, facts, title.Runtime, detailOnly
+		e.resolvedAt, e.resolveViewer = m.now(), u
 		e.activeSource, _ = generation.share.(*sharedSource)
 		e.openingPrefetch = prefetchBytes > 0 && !detailOnly
 		if !usenetWarm(res) || !e.openingPrefetch {
@@ -2207,6 +2213,8 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 		slices.Equal(e.caps.VideoCodecs, caps.VideoCodecs) &&
 		reflect.DeepEqual(e.caps.OriginalPlayback, caps.OriginalPlayback) &&
 		e.caps.MaxHeight == caps.MaxHeight && e.caps.MaxBitrateKbps == caps.MaxBitrateKbps &&
+		e.caps.QualityRuleMaxHeight == caps.QualityRuleMaxHeight && e.caps.QualityRuleMaxBitrateKbps == caps.QualityRuleMaxBitrateKbps &&
+		e.caps.PreferredSourceHeight == caps.PreferredSourceHeight && e.caps.NoVideoTranscode == caps.NoVideoTranscode &&
 		e.caps.ExplicitMaxBitrate == caps.ExplicitMaxBitrate &&
 		e.caps.Screen.ReleaseCeiling() == caps.Screen.ReleaseCeiling() &&
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
@@ -2289,7 +2297,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if isWarmPlay(ctx) {
+		if isWarmPlay(ctx) && (!e.playProbe || e.nextEpisode) {
 			// Foreground selection races the warm's publication separately.
 			m.mu.Unlock()
 			return nil
@@ -2336,7 +2344,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			select {
 			case <-e.done:
 			default:
-				if m.warm[warmID] == e {
+				if ctx.Err() == nil && m.warm[warmID] == e {
 					m.removeWarmLocked(warmID)
 					e.cancelOpening()
 				}
@@ -2398,7 +2406,10 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		*holds = append(*holds, release)
 		release = nil
 	}
-	return &warmEntry{res: &res, probe: probe}
+	return &warmEntry{
+		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer,
+		playProbe: sameSelection && e.playProbe && !e.nextEpisode,
+	}
 }
 
 // InvalidateTitle drops the warm (pre-resolved) entries for a title, from

@@ -1835,6 +1835,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		req.Client.BroadcastBitrateKbps == 0 && !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx) {
 		ctx = context.WithValue(ctx, autoPlayChecksKey{}, make(chan struct{}, coldPlayCheckLimit))
 	}
+	recheckingProbe, _ := ctx.Value(playProbeRecheckKey{}).(bool)
 	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)
 	profileChanged := prepared != nil && prepared.ProfileIdentity != "" && prepared.ProfileIdentity != profileIdentity
 	if profileChanged {
@@ -1863,7 +1864,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
-			s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
+			if !recheckingProbe {
+				s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
+			}
 			return res, nil
 		}
 	}
@@ -1981,7 +1984,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	var previousResults []core.Release
-	if hdrAuto {
+	if hdrAuto && !recheckingProbe {
 		previous, refresh := s.preparedHDRRefresh(ctx, req, sreq, profile, prepared)
 		forceFresh = forceFresh || refresh
 		previousResults = previous
@@ -2025,6 +2028,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if retry || forgotten {
 			// Answers another search fetched are not what this one is for.
 			searchCtx = core.WithOwnSourceRequests(searchCtx)
+		}
+		if recheckingProbe {
+			searchCtx = core.WithCachedIndexerSearch(searchCtx)
+			forceFresh = false
+			sreq.Fresh = false
 		}
 		finishSearch := core.SourceSelectionStage(ctx, "indexer_search")
 		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
@@ -2113,7 +2121,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		trace.Err = err.Error()
 		return nil, err
 	}
-	if (len(cands) == 0 || pickedSlot) && cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
+	if (len(cands) == 0 || pickedSlot) && cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(searchCtx) {
 		// An incomplete snapshot can omit the picked slot even when it
 		// has candidates for Auto. Refresh before evaluating availability.
 		freshResults, _, freshErr := s.searchWithNumbering(searchCtx, &sreq, true)
@@ -2130,7 +2138,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 		cachedIncomplete = false
 	}
-	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
+	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(searchCtx) {
 		s.startSearchRefill(t, sreq, core.IndexerPurposePlayback)
 	}
 	// Allow a failed early slate to follow the search past the startup

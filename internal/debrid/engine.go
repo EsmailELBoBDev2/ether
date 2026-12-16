@@ -812,7 +812,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 			delete(e.files, f.id)
 		}
 		if f.pl.noCache {
-			f.pl.URL = ""
+			f.pl.URL, f.pl.ProviderLinkProof = "", ""
 		}
 		hunt = f.huntCancel
 		f.huntCancel = nil
@@ -1063,6 +1063,7 @@ func (f *remoteFile) adopt(p Payload) {
 		// torrent: take its identity with it, so refreshes and timings go
 		// to the right place.
 		f.pl.URL, f.pl.Expires, f.pl.RefreshAt, f.pl.noCache = p.URL, p.Expires, p.RefreshAt, p.noCache
+		f.pl.ProviderLinkProof = p.ProviderLinkProof
 		f.pl.Provider, f.pl.Kind, f.pl.TorrentID, f.pl.FileID, f.pl.Link, f.pl.Zip = p.Provider, p.Kind, p.TorrentID, p.FileID, p.Link, p.Zip
 		f.pl.Redirectable, f.pl.PlainAddonStream = p.Redirectable, p.PlainAddonStream
 		f.pl.MediaLink, f.pl.PluginStream, f.pl.StreamProvider = p.MediaLink, p.PluginStream, p.StreamProvider

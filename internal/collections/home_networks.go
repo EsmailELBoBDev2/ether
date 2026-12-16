@@ -152,6 +152,7 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 			return core.Collection{}, nil, err
 		}
 		if len(titles) != 0 {
+			applyNetworkArtwork(&n.card, s.NetworkCardArtwork(ctx, n.card.Title, false))
 			return n.card, titles, nil
 		}
 		break
@@ -182,4 +183,13 @@ func (s *Service) networkCardPage(ctx context.Context, u *core.User, key core.Ra
 		members = append(members, core.CollectionCardMember{Position: int64(i), Key: title.Key})
 	}
 	return members, buildHash(core.CollectionSpec{}, keys, nil), nil
+}
+
+// QueueHomeNetworkArtwork starts lookups for the visible cards selected for Home.
+func (s *Service) QueueHomeNetworkArtwork(ctx context.Context, cards []core.Collection) {
+	for _, card := range cards {
+		if card.Key.IsHomeNetwork() {
+			s.NetworkCardArtwork(ctx, card.Title, true)
+		}
+	}
 }

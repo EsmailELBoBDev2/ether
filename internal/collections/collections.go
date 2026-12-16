@@ -102,6 +102,7 @@ type Service struct {
 	pluginMemberAccess  func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	librarySections     func(context.Context) map[int]core.MediaType
 	homeNetworkNames    func() []string
+	networkArtwork      networkArtworkCache
 	homeNetworkFilters  func(context.Context, *core.User) ([]core.Filter, error)
 	cardFilter          func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error)
 	kinds               *KindRegistry
@@ -1012,6 +1013,11 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 		u := row.spec.Artwork.URL
 		c.PosterPath = u
 		c.BackdropPath = u
+	}
+	if row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto" {
+		if name := networkCollectionName(row.spec); name != "" {
+			applyNetworkArtwork(&c, s.NetworkCardArtwork(ctx, name, true))
+		}
 	}
 	if snap := s.idx.current(); snap != nil {
 		for _, k := range keys {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
@@ -58,6 +59,9 @@ func (s *Server) serveCollectionArtwork(w http.ResponseWriter, r *http.Request, 
 // collectionStamp versions collection artwork URLs so Plex clients refetch
 // a poster when the collection changes.
 func collectionStamp(c *frontend.Collection) string {
+	if c != nil && c.LogoIsWordmark {
+		return "wordmark-" + strings.TrimPrefix(c.LogoPath, "/")
+	}
 	if c != nil && c.Key.IsHomeNetwork() && c.GeneratedPoster {
 		return "2"
 	}

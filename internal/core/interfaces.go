@@ -523,6 +523,13 @@ type Hub struct {
 	CollectionEdited bool `json:"-"`
 }
 
+type NetworkCardArtwork struct {
+	LogoPath       string `json:"logoPath,omitempty"`
+	LogoURL        string `json:"logoUrl,omitempty"`
+	BrandColor     string `json:"brandColor,omitempty"`
+	LogoIsWordmark bool   `json:"logoIsWordmark,omitempty"`
+}
+
 type Collection struct {
 	Folder         string    `json:"-"` // Existing collection folder used for client grouping.
 	RankedTop10    bool      `json:"rankedTop10,omitempty"`
@@ -540,6 +547,8 @@ type Collection struct {
 	BackdropPath   string    `json:"backdropPath,omitempty"`
 	ChildCount     int       `json:"childCount"`
 	LogoPath       string    `json:"logoPath,omitempty"`
+	BrandColor     string    `json:"brandColor,omitempty"`
+	LogoIsWordmark bool      `json:"logoIsWordmark,omitempty"`
 	Upcoming       bool      `json:"upcoming,omitempty"` // admits scoped future placeholders
 	// UpdatedAt changes when the collection's members or artwork change, so
 	// Plex clients refetch artwork (additive).

@@ -340,6 +340,12 @@ func (im *Images) Get(ctx context.Context, path string, w int) ([]byte, string, 
 	return im.master(ctx, path, size)
 }
 
+// GetRaster returns cached TMDB artwork as a client-safe raster for SVG artwork.
+func (im *Images) GetRaster(ctx context.Context, path string, w int) ([]byte, string, error) {
+	data, ct, err := im.Get(ctx, path, w)
+	return im.rasterizeURLImage(ctx, data, ct, err)
+}
+
 // InvalidateTMDB removes cached sources and renditions without fetching replacements.
 func (im *Images) InvalidateTMDB(paths []string) {
 	seen := make(map[string]bool)

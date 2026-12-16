@@ -1244,7 +1244,7 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 	art := map[frontend.RatingKey][]object{}
 	if len(cols) > 0 && i.host.ImageGrants != nil {
 		kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop}
-		if slices.ContainsFunc(cols, func(c frontend.Collection) bool { return c.Key.IsHomeNetwork() }) {
+		if slices.ContainsFunc(cols, func(c frontend.Collection) bool { return c.Key.IsHomeNetwork() || c.BrandColor != "" }) {
 			kinds = append(kinds, frontend.ImageLogo)
 		}
 		if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
@@ -1334,6 +1334,10 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 		if !col.Key.IsHomeNetwork() {
 			entry["itemCount"] = col.ChildCount
 		}
+		if col.BrandColor != "" {
+			entry["brandColor"] = col.BrandColor
+			entry["logoIsWordmark"] = col.LogoIsWordmark
+		}
 		if col.SortTitle != "" {
 			entry["sortTitle"] = col.SortTitle
 		}
@@ -1376,6 +1380,18 @@ func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, tok
 			"summary":   "",
 			"itemCount": fc.ItemCount,
 			"artwork":   images,
+		}
+		if network := fc.NetworkArtwork; network.BrandColor != "" {
+			col["brandColor"] = network.BrandColor
+			col["logoIsWordmark"] = network.LogoIsWordmark
+			if network.LogoURL != "" {
+				col["artwork"] = append([]object{{
+					"id":    hash(network.LogoURL),
+					"kind":  frontend.ImageLogo,
+					"tag":   hash(network.LogoURL),
+					"sizes": []object{{"url": network.LogoURL, "width": 0, "height": 0}},
+				}}, images...)
+			}
 		}
 		if fc.CountLowerBound {
 			col["countLowerBound"] = true

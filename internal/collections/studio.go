@@ -622,7 +622,7 @@ func (s *Service) Artwork(ctx context.Context, id string, w int) ([]byte, string
 // (the thumb/poster elements). ok is false for anything else, so the
 // caller falls back to TMDB artwork.
 func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key core.RatingKey, element string, w int) ([]byte, string, bool, error) {
-	if key.Kind() != core.KindSmart || s.art == nil {
+	if key.Kind() != core.KindSmart {
 		return nil, "", false, nil
 	}
 	if key.IsHomeNetwork() {
@@ -635,8 +635,24 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 		if err != nil {
 			return nil, "", false, err
 		}
-		data, ct, err := s.networkPoster(ctx, card.Title, card.PosterPath, "", w)
+		if card.LogoIsWordmark && s.images != nil {
+			data, ct, err := s.images.GetRaster(ctx, card.LogoPath, w)
+			if err == nil {
+				return data, ct, true, nil
+			}
+		}
+		fallback := card.PosterPath
+		if card.LogoIsWordmark {
+			fallback = networkLogos[strings.ToLower(card.Title)]
+		}
+		if s.art == nil {
+			return nil, "", false, nil
+		}
+		data, ct, err := s.networkPoster(ctx, card.Title, fallback, "", w)
 		return data, ct, err == nil, err
+	}
+	if s.art == nil {
+		return nil, "", false, nil
 	}
 	base, section := s.collectionSection(ctx, key)
 	row, err := s.rowByKey(ctx, base)
@@ -651,6 +667,17 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 		}
 	default:
 		return nil, "", false, nil
+	}
+	if (element == "thumb" || element == "poster" || element == "composite") && s.images != nil &&
+		(row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto") {
+		if name := networkCollectionName(row.spec); name != "" {
+			art := s.NetworkCardArtwork(ctx, name, true)
+			if art.LogoIsWordmark {
+				if data, ct, err := s.images.GetRaster(ctx, art.LogoPath, w); err == nil {
+					return data, ct, true, nil
+				}
+			}
+		}
 	}
 	if autoNetworkPoster(row.spec) {
 		data, ct, _, err := s.artworkFor(ctx, row, nil, w)

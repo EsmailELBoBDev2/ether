@@ -218,11 +218,12 @@ type FacetBucket struct {
 
 // FacetCollection is one facet-backed collection entry with its newest item.
 type FacetCollection struct {
-	ID              string      `json:"id"`
-	Name            string      `json:"name"`
-	ItemCount       int         `json:"itemCount"`
-	NewestItem      *core.Title `json:"-"`
-	CountLowerBound bool        `json:"countLowerBound,omitempty"`
+	NetworkArtwork  core.NetworkCardArtwork `json:"-"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	ItemCount       int                     `json:"itemCount"`
+	NewestItem      *core.Title             `json:"-"`
+	CountLowerBound bool                    `json:"countLowerBound,omitempty"`
 }
 
 // FacetCollectionPage is one page of facet-backed collections.

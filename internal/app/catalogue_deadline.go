@@ -107,16 +107,15 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			handler, gate = authenticated, nil
 		}
 		admissionBudget := budget
+		if surface != "console" && !home {
+			ctx = store.WithBulkCatalogueRead(ctx)
+		}
 		if sqliteReadGate != nil {
 			ctx = sqliteReadGate.Context(ctx)
 			// Read-only auxiliary queries (including policy and watch state)
 			// should not wait for the SQLite writer's sole connection.
 			ctx = sqliteReadGate.ReaderContext(ctx)
-			if !home {
-				ctx = store.WithBulkCatalogueRead(ctx)
-			}
 			if sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
-				ctx = store.WithBulkCatalogueRead(ctx)
 				handler, gate = bulk, sqliteBulkAdmission
 				admissionBudget = 2 * budget
 			}

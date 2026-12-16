@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -144,7 +145,7 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 		scope: s.shelfScopeHash(pr, rev), viewerRevision: rev.Viewer, client: pr.ClientID, session: pr.SessionID,
 		hard: hard, soft: soft, section: section, count: count, kind: kind,
 	}
-	return s.hubCandidates.Do(ctx, key, func(ctx context.Context) ([]hubSpec, error) {
+	shared, err := s.hubCandidates.Do(ctx, key, func(ctx context.Context) ([]hubSpec, error) {
 		if pr.ClientID == "" {
 			return load(ctx)
 		}
@@ -176,6 +177,14 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 		}
 		return hubs, err
 	})
+	// Each caller gets its own slices for policy projection and painting.
+	hubs := slices.Clone(shared)
+	for i := range hubs {
+		hubs[i].Items = slices.Clone(hubs[i].Items)
+		hubs[i].Backfill = slices.Clone(hubs[i].Backfill)
+		hubs[i].Collections = slices.Clone(hubs[i].Collections)
+	}
+	return hubs, err
 }
 
 func (s *Server) sharedRecommendationCandidates(ctx context.Context, pr *Request, sec Section, count int, scoped bool) ([]hubSpec, error) {

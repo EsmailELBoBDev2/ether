@@ -1479,11 +1479,6 @@ func (s *Server) hubPageTitles(ctx context.Context, pr *Request, items []fronten
 func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	if pm4kClient(pr) {
-		// PM4K refreshes all visible rows together. Use the same local
-		// metadata policy as the initial Home request.
-		ctx = withStoredPolicy(s.exp().NoProviderWait(ctx))
-	}
 	q := r.URL.Query()
 	id := ""
 	if raw, ok := strings.CutPrefix(r.URL.EscapedPath(), "/hubs/items/"); ok {
@@ -1499,8 +1494,13 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			id = q.Get("etherHub")
 		}
 	}
+	if pm4kClient(pr) || q.Get("metadataID") == "" && !strings.HasPrefix(rowHubID(id), "plugin:") {
+		// Home fan-out uses stored titles while provider refreshes run
+		// behind the response. Keep detail and plugin request policies.
+		ctx = withStoredPolicy(s.exp().NoProviderWait(ctx))
+	}
 	if id == movedContinueHubID {
-		s.handleContinueWatchingItems(w, r, cwHome)
+		s.handleContinueWatchingItems(w, r.WithContext(ctx), cwHome)
 		return
 	}
 	count := countParam(r, 50)

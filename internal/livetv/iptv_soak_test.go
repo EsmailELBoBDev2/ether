@@ -961,20 +961,12 @@ func runSoakScenario(t *testing.T, sc soakScript) soakMetrics {
 		if srvStab == "" {
 			srvStab = stabilityBalanced
 		}
-		// Keep integral sample counts at every fixture frame rate, with enough
-		// samples to prime WSOLA from the first frame. The dedicated pacer test
-		// checks pitch and channel integrity at 48 kHz.
-		sampleRate := 12000
-		if prov.fps() > 30 {
-			sampleRate = 24000
-		}
 		s := testService(t, Options{
-			DB:                    db,
-			Logger:                slog.New(&soakLogHandler{state: logState}),
-			HTTPClient:            &http.Client{Transport: prov},
-			Transcoder:            tc,
-			Stability:             func() string { return srvStab },
-			steadyAudioSampleRate: sampleRate,
+			DB:         db,
+			Logger:     slog.New(&soakLogHandler{state: logState}),
+			HTTPClient: &http.Client{Transport: prov},
+			Transcoder: tc,
+			Stability:  func() string { return srvStab },
 		})
 		tc.svc.Store(s)
 		s.inputRelay.host = "127.0.0.1:1"

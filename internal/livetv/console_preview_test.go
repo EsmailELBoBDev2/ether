@@ -66,7 +66,7 @@ func TestConsolePreviewBroadcast(t *testing.T) {
 	dir := t.TempDir()
 	ctx := t.Context()
 	clip := filepath.Join(dir, "programme.mp4")
-	if out, err := mediaproc.CommandContext(ctx, 2*time.Minute, ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "60", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-g", "120", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", clip).CombinedOutput(); err != nil {
+	if out, err := mediaproc.CommandContext(ctx, 2*time.Minute, ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "60", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-g", "120", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", clip).CombinedOutput(); err != nil {
 		t.Fatalf("fixture: %v %s", err, out)
 	}
 	segment := filepath.Join(dir, "source.ts")
@@ -183,7 +183,9 @@ func TestConsolePreviewBroadcast(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, err = index.Wait(ctx, -1)
+					wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+					_, err = index.Wait(wait, -1)
+					cancel()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -254,7 +256,9 @@ func TestConsolePreviewBroadcast(t *testing.T) {
 					}
 					_, initial := parseOwned(t, body)
 					after := max(initial[len(initial)-1].seq, browserOpeningSegments-1)
-					_, err := index.Wait(ctx, after)
+					wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+					_, err := index.Wait(wait, after)
+					cancel()
 					if err != nil {
 						t.Fatalf("outage broadcast stopped advancing after sequence %d: %v", after, err)
 					}

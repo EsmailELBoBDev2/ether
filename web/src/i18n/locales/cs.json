@@ -11936,6 +11936,7 @@
   "m_188d14ffce47a6": "Jak často Ether čte účet Plex diváka: každých 5, 10, 30 nebo 60 minut. Každá kontrola načte část knihovny a naváže na poslední místo, takže velmi velká knihovna vyžaduje několik kontrol.",
   "m_188d8ad43ad727": "Aktualizovat nyní",
   "m_188ee6f0760dc5": "Zastavit nahrávání",
+  "m_188f9d8f7fcc48": "Tady jsem se zastavil, protože jsem pro tento dotaz dosáhl limitu. Napište „pokračuj“ a navážu tam, kde jsem skončil.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "Offline stahování je vypnuto pro celý server, takže toto nastavení nemá momentálně žádný účinek.",
   "m_189069d604e62c": "Přátelé z komunity: {count}",

@@ -11460,6 +11460,7 @@
   "m_188d14ffce47a6": "Hvor ofte Ether læser seerens Plex-konto: hvert 5., 10., 30. eller 60. minut. Hver kontrol læser en del af biblioteket og fortsætter, hvor den tidligere stoppede, så store biblioteker kræver flere kontroller.",
   "m_188d8ad43ad727": "Opdater nu",
   "m_188ee6f0760dc5": "Stop optagelserne",
+  "m_188f9d8f7fcc48": "Jeg holder en pause her, fordi jeg har nået grænsen for, hvor meget jeg kan nå i dette svar. Skriv „fortsæt“, så fortsætter jeg, hvor jeg slap.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "Offline-downloads er slået fra for hele serveren, så denne indstilling har ingen effekt lige nu.",
   "m_189069d604e62c": "Fællesskabsvenner: {count}",

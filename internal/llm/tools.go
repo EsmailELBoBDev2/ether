@@ -485,9 +485,10 @@ func (c *Client) streamOpenAI(ctx context.Context, base string, cfg config.LLM, 
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *struct {
-				PromptTokens        int `json:"prompt_tokens"`
-				CompletionTokens    int `json:"completion_tokens"`
-				PromptTokensDetails struct {
+				PromptTokens         int `json:"prompt_tokens"`
+				CompletionTokens     int `json:"completion_tokens"`
+				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+				PromptTokensDetails  struct {
 					CachedTokens int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
@@ -504,7 +505,7 @@ func (c *Client) streamOpenAI(ctx context.Context, base string, cfg config.LLM, 
 		}
 		if chunk.Usage != nil {
 			u := chunk.Usage
-			sendEvent(ctx, out, Event{Kind: EventUsage, InputTokens: u.PromptTokens, CachedInputTokens: u.PromptTokensDetails.CachedTokens, OutputTokens: u.CompletionTokens})
+			sendEvent(ctx, out, Event{Kind: EventUsage, InputTokens: u.PromptTokens, CachedInputTokens: max(u.PromptTokensDetails.CachedTokens, u.PromptCacheHitTokens), OutputTokens: u.CompletionTokens})
 		}
 		for _, ch := range chunk.Choices {
 			if ch.Delta.Content != "" {

@@ -8,6 +8,7 @@ import (
 
 const (
 	workLimitPartType  = "data-system-notice"
+	workLimitKind      = "work-limit"
 	workLimitText      = "I paused here because this turn reached its work limit. Say continue and I'll pick up where I left off."
 	oldTokenLimitText  = "I stopped because this turn used its token budget. Ask me to continue, or narrow the request."
 	oldStepLimitFormat = "I stopped after %d steps without finishing. Ask me to continue and I will pick up from here."
@@ -15,7 +16,7 @@ const (
 
 func workLimitPart(steps int) part {
 	return part{"type": workLimitPartType, "data": map[string]any{
-		"kind": "work-limit", "steps": steps, "text": workLimitText,
+		"kind": workLimitKind, "steps": steps, "text": workLimitText,
 	}}
 }
 

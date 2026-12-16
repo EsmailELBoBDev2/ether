@@ -245,6 +245,9 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 				flush()
 			case typ == workLimitPartType && m.Role == "assistant":
 				data, _ := p["data"].(map[string]any)
+				if data["kind"] != workLimitKind {
+					continue
+				}
 				count, _ := data["steps"].(json.Number)
 				steps, _ := count.Int64()
 				previousLimit = "Ether ended the previous turn at its per-turn work limit"

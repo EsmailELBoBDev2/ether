@@ -11460,6 +11460,7 @@
   "m_188d14ffce47a6": "Liest das Plex-Konto alle 5, 10, 30 oder 60 Minuten. Jeder Durchlauf prüft einen Teil der Mediathek und setzt beim letzten Punkt fort. Eine sehr große Mediathek verteilt sich auf mehrere Durchläufe.",
   "m_188d8ad43ad727": "Jetzt aktualisieren",
   "m_188ee6f0760dc5": "Aufnahmen stoppen",
+  "m_188f9d8f7fcc48": "Ich habe hier pausiert, weil ich für diese Anfrage mein Arbeitslimit erreicht habe. Schreib „Weiter“, dann mache ich dort weiter, wo ich aufgehört habe.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "Offline-Downloads sind für den gesamten Server deaktiviert, daher hat diese Einstellung derzeit keine Wirkung.",
   "m_189069d604e62c": "Community-Freunde: {count}",

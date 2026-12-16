@@ -2,7 +2,6 @@
  * The Ask Ether transcript and composer, loaded lazily by AskEther.tsx.
  */
 import {
-  AgentPanel,
   type AgentApprovalRequestLabels,
   type AgentMessage,
   type AgentPanelLabels,
@@ -14,6 +13,7 @@ import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { useRegistry } from "../../lib/extend";
 import { humanizeToolName, registrySuggestions, toolLabelsFromDescriptors } from "./agentApi";
+import EtherAgentPanel from "./EtherAgentPanel";
 import "./ask-ether-panel.css";
 
 const KNOWN_TOOLS = [
@@ -203,7 +203,7 @@ export default function AskEtherPanel({
       ref={panel}
       className="ask-ether-panel flex min-h-0 flex-1 flex-col [&>div>header]:hidden [&_section[aria-label]_dl_dd]:whitespace-pre-line"
     >
-      <AgentPanel
+      <EtherAgentPanel
         enabled
         initialMessages={messages}
         suggestions={suggestions}

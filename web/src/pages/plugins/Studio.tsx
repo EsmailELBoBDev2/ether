@@ -1,4 +1,4 @@
-import { AgentPanel, type AgentMessage } from "@braedonsaunders/appkit-ai/react";
+import type { AgentMessage } from "@braedonsaunders/appkit-ai/react";
 import { Badge, Button, Dialog, cn, toast } from "@braedonsaunders/appkit-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, LayoutTemplate, Library, Sparkles } from "lucide-react";
@@ -11,6 +11,7 @@ import {
   fetchAgentMessages,
   fetchAgentStatus,
 } from "../../components/agent/agentApi";
+import EtherAgentPanel from "../../components/agent/EtherAgentPanel";
 import { approvalRequestLabels } from "../../components/agent/approvalLabels";
 import { apiFetch, apiStream, errorMessage } from "../../lib/api";
 import { useMediaQuery } from "../../lib/hooks";
@@ -108,6 +109,7 @@ export default function Studio() {
         const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
         let said = "";
         let streamError = "";
+        let paused = false;
         const res = await apiStream("/agent/turn", {
           method: "POST",
           signal: ctl.signal,
@@ -149,6 +151,8 @@ export default function Studio() {
                   setMoments((all) => [...all, ...m]),
                 ),
               );
+          } else if (c.type === "data-system-notice") {
+            paused = true;
           } else if (c.type === "error" && c.errorText) {
             streamError = c.errorText;
             setStageError(c.errorText);
@@ -160,8 +164,13 @@ export default function Studio() {
           // Keep the failed stage and its error visible; never announce success.
           return;
         }
-        const summary = said.trim().split(/(?<=[.!?])\s/)[0];
-        setMoments((all) => [...all, { kind: "done", text: summary || t("Your draft is ready") }]);
+        if (!paused) {
+          const summary = said.trim().split(/(?<=[.!?])\s/)[0];
+          setMoments((all) => [
+            ...all,
+            { kind: "done", text: summary || t("Your draft is ready") },
+          ]);
+        }
         next = queued.current.shift();
         setQueuedCount(queued.current.length);
         const followup = next;
@@ -906,7 +915,7 @@ function LiveWorkspace({
                 <StudioClose onClick={() => setHideConversation(true)} />
               </div>
             </div>
-            <AgentPanel
+            <EtherAgentPanel
               enabled={enabled}
               initialMessages={messages}
               send={send}

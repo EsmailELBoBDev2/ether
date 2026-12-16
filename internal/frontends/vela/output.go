@@ -63,7 +63,8 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 	liveChanged := i.refreshLiveWindow(ctx, id, s)
 	hs, ok := i.host.Sessions.TranscodeFor(ctx, id)
 	paths, _ := s.plan["paths"].([]object)
-	before, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"]})
+	before, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"], "ladder": s.plan["ladder"]})
+	delete(s.plan, "ladder")
 	for _, path := range paths {
 		playURL, _ := path["url"].(string)
 		hls := path["transport"] == "hls"
@@ -149,6 +150,14 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			if len(adaptiveRungs) > 1 {
 				path["adaptive"] = true
 				delete(path, "adaptiveUnavailable")
+				if path["id"] == s.plan["selectedPathId"] {
+					if source, ok := i.host.Sessions.(frontend.VelaMasterLadder); ok {
+						rungs := source.VelaMasterRungs(id, hs, params)
+						if len(rungs) > 1 {
+							s.plan["ladder"] = velaLadder(rungs)
+						}
+					}
+				}
 			} else {
 				reason := "adaptive_not_started"
 				if diagnostics, ok := hs.(interface{ AdaptiveHLSUnavailable() string }); ok {
@@ -235,7 +244,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		events = append(events, d.Events...)
 		s.plan["preparation"] = object{"sourceGeneration": s.source, "seekGeneration": s.seek, "events": events}
 	}
-	after, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"]})
+	after, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"], "ladder": s.plan["ladder"]})
 	return liveChanged || string(before) != string(after)
 }
 
@@ -349,4 +358,24 @@ func alignUnobservedLivePosition(s *playSession) {
 		s.plan["positionSeconds"] = s.position.Seconds()
 		s.updateBehindLive()
 	}
+}
+
+type ladderVariant struct {
+	id        string
+	Height    int     `json:"height"`
+	Bandwidth int     `json:"bandwidth"`
+	Copy      bool    `json:"copy"`
+	Speed     float64 `json:"speed,omitempty"`
+}
+
+func velaLadder(rungs []frontend.HLSRung) []ladderVariant {
+	variants := make([]ladderVariant, 0, len(rungs))
+	for _, rung := range rungs {
+		v := ladderVariant{id: rung.ID, Height: rung.Height, Bandwidth: rung.Bandwidth, Copy: rung.VideoCopy}
+		if !v.Copy && rung.EncodeSpeed > 0 {
+			v.Speed = rung.EncodeSpeed
+		}
+		variants = append(variants, v)
+	}
+	return variants
 }

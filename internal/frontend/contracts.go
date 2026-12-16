@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -1909,6 +1910,11 @@ type EventScope struct {
 	// Device binds a socket before a playback session exists and remains valid
 	// when this authenticated device's current session changes.
 	Device core.Device
+}
+
+// VelaMasterLadder describes the variants published by the adaptive Vela master.
+type VelaMasterLadder interface {
+	VelaMasterRungs(id string, hs HLSSession, query url.Values) []HLSRung
 }
 
 // Sessions owns playback across protocols. Open revalidates the broker-owned

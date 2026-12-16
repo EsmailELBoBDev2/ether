@@ -96,6 +96,11 @@ func (s *playSession) applyOutput(copy *playSession) {
 			s.plan[key] = value
 		}
 	}
+	if ladder, ok := copy.plan["ladder"]; ok {
+		s.plan["ladder"] = ladder
+	} else {
+		delete(s.plan, "ladder")
+	}
 	s.unavailableSubtitleID = copy.unavailableSubtitleID
 	if copy.archive != nil {
 		s.archive = copy.archive

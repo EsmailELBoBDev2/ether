@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -1045,4 +1046,11 @@ func (s surface) CheckVersionDelivery(req frontend.PlanRequest, variant core.Rel
 		return checker.CheckVersionDelivery(req, variant)
 	}
 	return false, nil
+}
+
+func (s surface) VelaMasterRungs(id string, hs frontend.HLSSession, query url.Values) []frontend.HLSRung {
+	if ladder, ok := s.broker.(frontend.VelaMasterLadder); s.protocol == "vela" && ok {
+		return ladder.VelaMasterRungs(id, hs, query)
+	}
+	return nil
 }

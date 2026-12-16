@@ -114,7 +114,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		speed = min(speed, float64(p.Frame-sample.baseline.Frame)/elapsed.Seconds()/fps)
 	}
 	sample.baseline = p
-	if speed < 0 || elapsed > 3*speedSampleWindow {
+	if speed < 0 || math.IsNaN(speed) || math.IsInf(speed, 0) || elapsed > 3*speedSampleWindow {
 		sample.slow = 0
 		sample.ladderSlow = 0
 		return
@@ -141,8 +141,6 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		}
 		if speed >= ladderWithdrawalSpeed || sample.ladderSlow >= 2 {
 			s.ladderSpeeds[r.track] = speed
-		} else {
-			s.ladderSpeeds[r.track] = previous
 		}
 		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (s.ladderSpeeds[r.track] >= ladderWithdrawalSpeed) {
 			s.dash.mpd = nil

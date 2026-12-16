@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -30,6 +31,17 @@ type changesSource interface {
 // changesMaxPages bounds a window. Split large ranges by date, and page
 // through a single oversized day over successive scheduled runs.
 const changesMaxPages = 1000
+const changedTitlesPerPass = 250
+
+type personChangesSource interface {
+	PersonChanges(context.Context, time.Time, time.Time, int) (*tmdb.Paged[tmdb.ChangedID], error)
+}
+
+type personChangeFeed struct{ personChangesSource }
+
+func (p personChangeFeed) Changes(ctx context.Context, _ bool, start, end time.Time, page int) (*tmdb.Paged[tmdb.ChangedID], error) {
+	return p.PersonChanges(ctx, start, end, page)
+}
 
 // syncChanges refreshes stored titles TMDB changed since the last pass.
 // The first pass only records today: the mirror was just filled.
@@ -53,6 +65,10 @@ func (c *Catalog) syncChanges(ctx context.Context) error {
 			break
 		}
 	}
+	if people, ok := src.(personChangesSource); ok && demand.any() && ctx.Err() == nil {
+		syncErr = errors.Join(syncErr, c.syncChangeFeed(ctx, personChangeFeed{people}, false, today,
+			"changes_since_person", "changes_state_person", c.invalidateChangedPeople))
+	}
 	return errors.Join(syncErr, ctx.Err())
 }
 
@@ -69,11 +85,18 @@ type changesState struct {
 type manualSyncKey struct{}
 
 func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv bool, today time.Time) error {
+	return c.syncChangeFeed(ctx, src, tv, today, changesKey(tv), changesStateKey(tv),
+		func(ctx context.Context, ids []int64) (refreshResult, error) { return c.refreshChanged(ctx, tv, ids) },
+		"changes_since")
+}
+
+func (c *Catalog) syncChangeFeed(ctx context.Context, src changesSource, tv bool, today time.Time, dayKey, stateKey string,
+	refresh func(context.Context, []int64) (refreshResult, error), fallback ...string) error {
 	c.setProgress(func(p *SyncProgress) { p.Phase = "changes" })
 	var state *changesState
 	var raw string
 	var invalid error
-	err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, changesStateKey(tv)).Scan(&raw)
+	err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, stateKey).Scan(&raw)
 	hadState := err == nil
 	switch {
 	case hadState:
@@ -87,7 +110,7 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 	if state == nil {
 		state = &changesState{}
 	}
-	since, err := c.changesSince(ctx, tv)
+	since, err := c.readChangesSince(ctx, append([]string{dayKey}, fallback...)...)
 	if err != nil {
 		return err
 	}
@@ -103,7 +126,7 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 			return fmt.Errorf("catalog: read TMDB changes state: %w", invalid)
 		}
 		if hadState {
-			if err := c.setMeta(ctx, changesStateKey(tv)+"_rejected", raw); err != nil {
+			if err := c.setMeta(ctx, stateKey+"_rejected", raw); err != nil {
 				return fmt.Errorf("catalog: preserve TMDB changes state: %w", err)
 			}
 		}
@@ -143,7 +166,7 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 			}
 		}
 	}
-	result, refreshErr := c.refreshChanged(ctx, tv, work)
+	result, refreshErr := refresh(ctx, work)
 	state.Deferred = retryableIDs(result, work, func(id int64) int64 { return id })
 	rawState, err := json.Marshal(state)
 	if err != nil {
@@ -160,9 +183,9 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 			day = since
 		}
 		_, saveErr = c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES (?,?), (?,?)
-			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, changesStateKey(tv), string(rawState), changesKey(tv), day.Format(time.DateOnly))
+			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, stateKey, string(rawState), dayKey, day.Format(time.DateOnly))
 	} else {
-		saveErr = c.setMeta(ctx, changesStateKey(tv), string(rawState))
+		saveErr = c.setMeta(ctx, stateKey, string(rawState))
 	}
 	if len(state.Deferred) != 0 {
 		c.log.Warn("catalog: TMDB changes deferred", "tv", tv, "count", len(state.Deferred))
@@ -172,7 +195,11 @@ func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv boo
 
 // A type with no progress of its own inherits the day older versions shared.
 func (c *Catalog) changesSince(ctx context.Context, tv bool) (time.Time, error) {
-	for _, key := range []string{changesKey(tv), "changes_since"} {
+	return c.readChangesSince(ctx, changesKey(tv), "changes_since")
+}
+
+func (c *Catalog) readChangesSince(ctx context.Context, keys ...string) (time.Time, error) {
+	for _, key := range keys {
 		var value string
 		err := c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, key).Scan(&value)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -317,8 +344,8 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) (ref
 		return nil, ctx.Err()
 	}
 	result := make(refreshResult, len(ids))
-	var detailed []int64
-	var lean []uint64
+	stored := make(map[int64]bool)
+	digital := !tv && c.config().ReleaseMode == config.ModeDigital
 	for start := 0; start < len(ids); start += 500 {
 		chunk := ids[start:min(start+500, len(ids))]
 		args := make([]any, len(chunk))
@@ -326,28 +353,41 @@ func (c *Catalog) refreshChanged(ctx context.Context, tv bool, ids []int64) (ref
 			args[i] = int64(titleKey(tv, id))
 			result[id] = refreshRemoved
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key, detail FROM catalog_titles WHERE key IN (`+placeholders(len(chunk))+`)`, args...)
+		rows, err := c.db.QueryContext(ctx, `SELECT key, detail, released_ts FROM catalog_titles WHERE key IN (`+placeholders(len(chunk))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var key int64
 			var detail int
-			if err := rows.Scan(&key, &detail); err != nil {
+			var released int64
+			if err := rows.Scan(&key, &detail, &released); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			id := core.RatingKey(key).TMDB()
 			delete(result, id)
-			if detail != 0 {
-				detailed = append(detailed, id)
-			} else {
-				lean = append(lean, packFill(0, id))
-			}
+			stored[id] = detail != 0 || digital && released > 0
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return nil, err
+		}
+	}
+	var detailed []int64
+	var lean []uint64
+	for _, id := range ids {
+		detail, exists := stored[id]
+		if !exists {
+			continue
+		}
+		if len(detailed)+len(lean) == changedTitlesPerPass {
+			break
+		}
+		if detail {
+			detailed = append(detailed, id)
+		} else {
+			lean = append(lean, packFill(0, id))
 		}
 	}
 	c.log.Info("catalog: TMDB changes", "tv", tv, "changed", len(ids), "stored_detailed", len(detailed), "stored_summary", len(lean))

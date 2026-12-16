@@ -87,12 +87,18 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 	var pending []*cand
 	if online && s.api.configured() {
 		for _, c := range cs {
+			if c.e.typ != core.TypeShow || c.airDate != 0 {
+				continue
+			}
 			r := records[c.e.key]
 			retry := int64(airFreshness.Seconds())
+			if r.fetched != 0 && max(r.episode, r.premiere) < now.AddDate(0, 0, -90).Unix() {
+				retry = int64((30 * 24 * time.Hour).Seconds())
+			}
 			if r.failed {
 				retry = int64(time.Hour.Seconds())
 			}
-			if c.e.typ == core.TypeShow && (r.attempted == 0 || now.Unix()-r.attempted >= retry) {
+			if r.attempted == 0 || now.Unix()-r.attempted >= retry {
 				pending = append(pending, c)
 			}
 		}
@@ -151,7 +157,7 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 		}
 		// A successful show-details response describes the current show;
 		// a partial mirror cannot establish a more recent season or episode.
-		if r.fetched != 0 {
+		if r.fetched != 0 && (c.airDate == 0 || d > c.airDate) {
 			c.airDate = d
 		}
 		if c.airDate == 0 {
@@ -166,7 +172,7 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 // evalAirRules precomputes SQL match sets for latestEpisode and
 // latestSeasonPremiere rules and hydrates cold external candidates (such as
 // discover-backed sources on an unwarmed mirror) within airFetchBudget.
-func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, cands []*cand, externalKeys map[core.RatingKey]bool, rules, excludes []*rule, ec *evalCtx) error {
+func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, cands []*cand, externalKeys map[core.RatingKey]bool, rules, excludes []*rule, ec *evalCtx, online bool) error {
 	var airRules []*rule
 	needEpisode, needPremiere := false, false
 	for _, r := range rules {
@@ -206,7 +212,7 @@ func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, can
 		return nil
 	}
 
-	if s.api.configured() && len(externalKeys) > 0 {
+	if online && s.api.configured() && len(externalKeys) > 0 {
 		nowUnix := ec.now.Unix()
 		var extShows []*cand
 		var extKeys []core.RatingKey

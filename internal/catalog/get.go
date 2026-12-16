@@ -73,6 +73,9 @@ func (c *Catalog) fresh(st *storedTitle) bool {
 		return false
 	}
 	now := c.now()
+	if st.t.Released.After(now) {
+		return now.Sub(st.detailAt) < min(c.staleAfter, 6*time.Hour)
+	}
 	if now.Sub(st.detailAt) < c.staleAfter {
 		return true
 	}
@@ -146,7 +149,6 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 	if !c.visibleTitle(&stored.t) && !c.hasPinnedChild(ctx, &stored.t) && !c.ArrLibraryDownloaded(ctx, stored.t.Key) {
 		return nil, core.ErrNotFound
 	}
-	c.kickMovieYears([]core.Title{stored.t})
 	return &stored.t, nil
 }
 

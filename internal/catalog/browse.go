@@ -20,13 +20,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
-// Local-only readers use the stored catalogue without scheduling metadata work.
-func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) {
-	if !core.SearchLocalOnly(ctx) {
-		c.kickMovieYears(items)
-	}
-}
-
 func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 	if !f.LocalOnly && f.Person > 0 {
 		c.ensurePersonCredits(ctx, f.Person)
@@ -173,7 +166,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	if ent, ok := c.browseCache.Get(rkey); rank != nil && pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
@@ -186,7 +179,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if err := c.finishRankPage(ctx, cand, items, partial); err != nil {
 			return core.Page{}, err
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	cntEnt, hasCnt := c.countCache[ckey]
@@ -295,7 +288,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	if q.Sort != core.SortReleased && q.Sort != core.SortKey && q.Filter.CollectionMembers != 0 {
@@ -339,7 +332,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
-		c.kickBrowseMovieYears(ctx, items)
+
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	pageWhere, pageArgs := where, args
@@ -528,7 +521,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		c.browseCache.Add(key, cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: totalExact}, gen: gen, minute: minBucket, partial: partial})
 		c.cacheMu.Unlock()
 	}
-	c.kickBrowseMovieYears(ctx, items)
+
 	return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 }
 

@@ -296,8 +296,8 @@ func (c *Catalog) checkExactSearchMovieHomeRelease(ctx context.Context, q search
 // BackfillHomeReleases fetches at most limit details, never from a browse.
 // Missing and future dates are revisited daily; failures also cool down for a
 // day so an unavailable title cannot starve the remaining catalogue.
-// Recently reached dates are rechecked daily; settled dates are revisited
-// after 90 days to pick up later corrections.
+// Recently released movies are checked here. Older movies receive release
+// data when their details are opened or when TMDB reports an edit.
 func (c *Catalog) BackfillHomeReleases(ctx context.Context, limit int) (int, error) {
 	return c.backfillHomeReleases(ctx, limit, false)
 }
@@ -309,10 +309,10 @@ func (c *Catalog) backfillHomeReleases(ctx context.Context, limit int, legacyOnl
 	now := c.now().Unix()
 	dayAgo := now - int64((24 * time.Hour).Seconds())
 	query := `SELECT t.key,t.tmdb_id FROM catalog_titles t LEFT JOIN catalog_home_release h ON h.key=t.key
- WHERE t.type='movie' AND t.tmdb_id>0 AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?
+ WHERE t.type='movie' AND t.tmdb_id>0 AND t.adult=0 AND t.release_known=1 AND t.released_ts BETWEEN ? AND ?
  AND (h.key IS NULL OR (h.attempted_at<=? AND (h.checked=0 OR h.earliest_ts=0 OR h.earliest_ts>? OR h.attempted_at<=?)))
  ORDER BY COALESCE(h.attempted_at,0), t.browsable DESC, t.popularity DESC,t.key LIMIT ?`
-	args := []any{now, dayAgo, now - int64((30 * 24 * time.Hour).Seconds()), now - int64((90 * 24 * time.Hour).Seconds()), limit}
+	args := []any{now - int64(settledReleaseAge.Seconds()), now, dayAgo, now - int64((30 * 24 * time.Hour).Seconds()), now - int64((90 * 24 * time.Hour).Seconds()), limit}
 	if legacyOnly {
 		query = `SELECT t.key,t.tmdb_id FROM catalog_home_release h JOIN catalog_titles t ON t.key=h.key
  WHERE h.checked=1 AND h.theatrical=-1 AND h.attempted_at<=? AND t.type='movie' AND t.tmdb_id>0

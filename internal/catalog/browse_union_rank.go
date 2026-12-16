@@ -322,7 +322,7 @@ func (c *Catalog) hydrateTitleUnionPage(ctx context.Context, q core.BrowseQuery,
 			return core.Page{}, err
 		}
 	}
-	c.kickBrowseMovieYears(ctx, titles)
+
 	native := make(map[core.RatingKey]core.Title, len(titles))
 	for _, title := range titles {
 		native[title.Key] = title

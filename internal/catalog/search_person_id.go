@@ -238,7 +238,7 @@ func (c *Catalog) persistSearchedPerson(ctx context.Context, key string, person 
 				p, err := pd.PersonDetails(detailsCtx, person.ID)
 				cancel()
 				if err == nil && p != nil && p.ID == person.ID {
-					c.savePersonMetadata(person.ID, p)
+					c.savePersonMetadata(work, person.ID, p)
 					person.Name, person.ProfilePath = p.Name, p.ProfilePath
 					if imdb == "" && validPersonIMDB(p.IMDBID) {
 						imdb = p.IMDBID

@@ -110,77 +110,14 @@ func (c *Catalog) correctMovieYears(ctx context.Context) {
 			return
 		}
 	}
+	// Old rows with ambiguous premiere dates are corrected as viewers open
+	// them, or when the title changes at TMDB. The rest of the migration is
+	// local and has already run above.
 	for ctx.Err() == nil {
-		if until := c.yearPauseUntil.Load(); until > c.now().UnixNano() {
-			if !waitGap(ctx, time.Duration(until-c.now().UnixNano())) {
-				return
-			}
-			continue
-		}
-		c.drainMovieYearViews(ctx)
-		if !c.demanded(false) {
-			// No Movies library draws on TMDB: nothing is fetched until
-			// one comes back.
-			if !waitGap(ctx, 30*time.Second) {
-				return
-			}
-			continue
-		}
-		if !c.TMDBConfigured() {
-			c.noteYearError(ctx, errors.New("catalog: movie year refresh waiting for TMDB"))
-			if !waitGap(ctx, 30*time.Second) {
-				return
-			}
-			continue
-		}
-		key, ok, err := c.nextMovieYearKey(ctx)
-		if err != nil {
-			c.noteYearError(ctx, err)
-			return
-		}
-		if ok {
-			c.startYearFetch(ctx, key)
-		} else if c.yearInflightN.Load() == 0 {
-			pending, err := c.countPendingMovieYears(ctx)
-			if err != nil {
-				c.noteYearError(ctx, err)
-				return
-			}
-			c.setYearProgress(func(p *MovieYearProgress) { p.Pending = pending })
-			if pending == 0 {
-				return
-			}
-			// All remaining pending movies are in their yearRetryAfter cooldown.
-			// Wait until the earliest cooldown expires (or a viewer opens a movie)
-			// instead of polling the database at yearFetchRate.
-			wait := 30 * time.Second
-			if nextAt, hasCooldown, err := c.nextMovieYearRetryAt(ctx); err == nil && hasCooldown {
-				if rem := nextAt.Sub(c.now()); rem > 0 {
-					wait = min(rem, 5*time.Minute)
-				}
-			}
-			if !c.waitMovieYearRetry(ctx, wait) {
-				return
-			}
-			continue
-		}
-		gap := c.yearGap
-		if gap <= 0 {
-			gap = time.Second / yearFetchRate
-		}
-		if !waitGap(ctx, gap) {
+		if !c.waitMovieYearRetry(ctx, 30*time.Second) {
 			return
 		}
 	}
-}
-
-func (c *Catalog) nextMovieYearRetryAt(ctx context.Context) (time.Time, bool, error) {
-	var minChecked sql.NullInt64
-	err := c.db.QueryRowContext(ctx, `SELECT MIN(year_checked_at) FROM catalog_titles WHERE type='movie' AND year_source='' AND tmdb_id<>0 AND year_checked_at>?`, c.now().Add(-yearRetryAfter).Unix()).Scan(&minChecked)
-	if err != nil || !minChecked.Valid || minChecked.Int64 <= 0 {
-		return time.Time{}, false, err
-	}
-	return time.Unix(minChecked.Int64, 0).Add(yearRetryAfter), true, nil
 }
 
 func (c *Catalog) waitMovieYearRetry(ctx context.Context, d time.Duration) bool {
@@ -523,7 +460,7 @@ func (c *Catalog) refreshMovieYearKey(ctx context.Context, key core.RatingKey) (
 	var source string
 	var released int64
 	var detail int
-	err := c.db.QueryRowContext(ctx, `SELECT year_source, released_ts, detail FROM catalog_titles WHERE key=? AND type='movie'`, int64(key)).Scan(&source, &released, &detail)
+	err := c.db.QueryRowContext(ctx, `SELECT year_source, released_ts, detail FROM catalog_titles WHERE key=? AND type='movie' AND year_checked_at<=?`, int64(key), c.now().Add(-yearRetryAfter).Unix()).Scan(&source, &released, &detail)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

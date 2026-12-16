@@ -368,7 +368,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			externalKeys[t.Key] = true
 		}
 	}
-	if err := s.evalAirRules(ctx, &sp, cands, externalKeys, rules, excludes, ec); err != nil {
+	if err := s.evalAirRules(ctx, &sp, cands, externalKeys, rules, excludes, ec, opt.persist); err != nil {
 		return nil, fmt.Errorf("collections: air-date rules: %w", err)
 	}
 
@@ -428,7 +428,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	}
 
 	if sp.Sort == "latestEpisode" || sp.Sort == "latestSeasonPremiere" {
-		unknown, stale, err := s.hydrateAirDates(ctx, kept, sp.Sort, ec.now, !sp.LocalOnly)
+		unknown, stale, err := s.hydrateAirDates(ctx, kept, sp.Sort, ec.now, opt.persist && !sp.LocalOnly)
 		if err != nil {
 			return nil, fmt.Errorf("collections: air dates: %w", err)
 		}

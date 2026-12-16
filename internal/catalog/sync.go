@@ -170,7 +170,6 @@ func (c *Catalog) Run(ctx context.Context) {
 		workers.Wait()
 	}()
 	c.startFeatureWorkers(workerCtx, &workers)
-	workers.Go(func() { c.refreshRatingsLoop(workerCtx) })
 	workers.Go(func() { c.rankLoop(workerCtx) })
 	full := schedule.New(c.now(), c.untilDue(ctx))
 	// Preserve the existing resume behavior while the gate is off. If the
@@ -180,7 +179,7 @@ func (c *Catalog) Run(ctx context.Context) {
 			return
 		}
 	}
-	warm := schedule.New(c.now(), 90*time.Second)
+	warm := schedule.New(c.now(), 6*time.Hour)
 	recent := schedule.New(c.now(), 4*time.Hour)
 	failures := 0
 	seenDemand := c.tmdbDemand()
@@ -230,17 +229,11 @@ func (c *Catalog) Run(ctx context.Context) {
 		}
 		if warm.Remaining(c.now()) == 0 {
 			if !c.syncing.Load() {
-				// Old rows never stored TV dates. Reuse cached movie details
-				// and spread any cache misses across the normal warm cycles.
-				_, _ = c.backfillHomeReleases(ctx, 10, true)
 				if c.config().ReleaseMode == config.ModeDigital {
-					_, _ = c.BackfillHomeReleases(ctx, 140)
-					_, _ = c.WarmDetails(ctx, 10)
-				} else {
-					_, _ = c.WarmDetails(ctx, 25)
+					_, _ = c.BackfillHomeReleases(ctx, 20)
 				}
 			}
-			warm = schedule.New(c.now(), 90*time.Second)
+			warm = schedule.New(c.now(), 6*time.Hour)
 		}
 		delay := min(schedule.MaxWait, full.Remaining(c.now()), warm.Remaining(c.now()), recent.Remaining(c.now()))
 		if !schedule.Wait(ctx, c.now, delay) {
@@ -304,8 +297,8 @@ func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) erro
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if c.ratingsPending(ctx) {
-		_, err := c.RefreshRatings(ctx, ratingSweepPerTick)
+	if c.config().ReleaseMode == config.ModeDigital {
+		_, err := c.BackfillHomeReleases(ctx, 40)
 		errs = append(errs, err)
 	}
 	if c.rankDue(ctx) {
@@ -601,12 +594,21 @@ func (c *Catalog) syncLocked(ctx context.Context, full bool) error {
 		c.fill.resetMisses(tv, pass.day, full)
 		stored := map[int64]bool{}
 		note := func(t core.Title) { stored[t.IDs.TMDB] = true }
-		if cfg.MinVotes > 0 {
+		voteKey := "vote_walk_" + typ
+		// Exports omit votes. Reconcile vote-only admissions periodically and
+		// immediately after a threshold or language change or an owner sync.
+		voteSignature := fmt.Sprintf("%d/%t/%s/%s", cfg.MinVotes, cfg.IncludeAdult, cfg.Language, cfg.Region)
+		prior, date, _ := strings.Cut(c.getMeta(ctx, voteKey), "|")
+		lastVoteWalk, _ := time.Parse(time.RFC3339, date)
+		if cfg.MinVotes > 0 && (full || prior != voteSignature || c.now().Sub(lastVoteWalk) >= 7*24*time.Hour) {
 			w := newSyncWriter(c)
 			w.onStored = note
 			spec := c.voteWalk(tv)
 			spec.hasExport = true
 			if err := c.walkDiscover(ctx, spec, w); err != nil {
+				return err
+			}
+			if err := c.setMeta(ctx, voteKey, voteSignature+"|"+c.now().UTC().Format(time.RFC3339)); err != nil {
 				return err
 			}
 		}
@@ -917,7 +919,7 @@ func (c *Catalog) warmCollectionDetailsLoop(ctx context.Context) {
 				c.log.Warn("catalog: warm collection library details", "err", err)
 			}
 		}
-		if !sleepCtx(ctx, 90*time.Second) {
+		if !sleepCtx(ctx, time.Hour) {
 			return
 		}
 	}
@@ -1082,7 +1084,7 @@ func (c *Catalog) hydratePersonCredits(ctx context.Context, client TMDB, pc pers
 	if personName == "" {
 		if pd, ok := client.(personDetailsSource); ok {
 			if p, err := pd.PersonDetails(bctx, personID); err == nil && p != nil {
-				c.savePersonMetadata(personID, p)
+				c.savePersonMetadata(ctx, personID, p)
 				personName, personThumb = p.Name, p.ProfilePath
 				if p.ID == personID && validPersonIMDB(p.IMDBID) {
 					personIMDB = p.IMDBID

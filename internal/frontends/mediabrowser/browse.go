@@ -1238,7 +1238,7 @@ func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *fron
 	}
 	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, nil)
 	total := max(page.Total+len(items)-len(page.Items), len(items))
-	if count != nil && !*count {
+	if count != nil && !*count || !queryBool(r, "EnableTotalRecordCount", true) {
 		total = 0
 	}
 	result := i.queryResult(items, total, offset)
@@ -1517,7 +1517,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		parent := firstLibraryParent(r)
 		id, err := ids.ParseGUID(ids.View, parent)
 		// These routes own their pagination and have no library seek.
-		if start > math.MaxInt-maxPageSize ||
+		if start > math.MaxInt-maxPageSize-1 ||
 			(parent != "" && !unscopedLibraryRequest(r) && (err != nil || ids.PersonalView(id) || id == collectionsViewNumber || id == liveTVViewNumber || id == catchUpViewNumber)) ||
 			len(route.Query(r.URL.Query(), "Ids")) != 0 || len(parseMusicParents(r)) != 0 ||
 			requestedSpecialItems(r) != specialNone || liveChannelTypesOnly(r) {
@@ -1544,6 +1544,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	q.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
 	if deep {
 		if q.Filter.Query != "" {
 			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
@@ -1644,7 +1645,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
-	r = r.WithContext(core.WithBoundedItemTotals(r.Context()))
+	ctx := core.WithBoundedItemTotals(r.Context())
+	if v.IsOwner && isInfuseRequest(r) {
+		ctx = core.WithFirstPageItemTotal(ctx)
+	}
+	r = r.WithContext(ctx)
 	perftrace.CataloguePhase(r.Context(), "listing")
 	var page frontend.Page
 	if len(musicParents) > 0 {
@@ -1673,7 +1678,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 				// applies view membership and availability before paging them.
 				indexed := q
 				indexed.IndexedOnly = true
-				indexed.NoTotal = q.Limit > 0 && !queryBool(r, "EnableTotalRecordCount", true)
+				indexed.NoTotal = q.NoTotal
 				if q.Limit == 0 {
 					indexed.Offset, indexed.Limit = 0, 1
 				}

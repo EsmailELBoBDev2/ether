@@ -560,6 +560,27 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	}
 	show = c.viewerPaging(ctx, show)
 	if core.BoundedItemTotals(ctx) {
+		if g := show.Group; g != nil {
+			if uid, ok := episodeResumeViewer(g); ok {
+				where, args, err := c.storedEpisodesWhere(show)
+				if err != nil {
+					return 0, err
+				}
+				return countItemMatches(ctx, c.metadataReader(ctx), resumableEpisodesFrom+where, append([]any{uid}, args...))
+			}
+			if watchedOnly(*g) {
+				show.Group = nil
+				return c.CountPlayedEpisodes(ctx, show, g.UserID, 0)
+			}
+		}
+		if hasCollectionMembers(show) && show.IncludeKeys == nil {
+			from, filter, bindings := c.storedEpisodePageScope(show)
+			where, args, err := c.storedEpisodesWhere(filter)
+			if err != nil {
+				return 0, err
+			}
+			return countItemMatches(ctx, c.metadataReader(ctx), from+where, append(bindings, args...))
+		}
 		where, args, err := c.storedEpisodesProbeWhere(show)
 		if err != nil {
 			return 0, err
@@ -877,7 +898,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		limit++
 		defer func() {
 			if pageErr == nil {
-				page.Total = itemPageTotal(total, offset, pageLimit, len(page.Items))
+				page.Total = c.itemPageTotal(ctx, core.TypeEpisode, total, offset, pageLimit, len(page.Items))
 				page.TotalExact = len(page.Items) > 0 && len(page.Items) <= pageLimit
 				page.Items = page.Items[:min(pageLimit, len(page.Items))]
 			}
@@ -885,6 +906,19 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 
 	if len(q.SortTerms) != 0 {
+		if sort := indexedBrowseSort(q, "e"); sort.index != "" && !ownedLibrarySource(q.Filter) && q.Filter.IncludeKeys == nil {
+			where, args, err := c.storedEpisodesProbeWhere(q.Filter)
+			if err != nil {
+				return core.Page{}, err
+			}
+			query := "SELECT " + prefixedCols("e") + " FROM catalog_titles e" + c.indexedBy(sort.index) +
+				" WHERE " + where + " ORDER BY " + sort.order + " LIMIT ? OFFSET ?"
+			items, err := c.queryPagedTitles(ctx, query, append(args, limit, offset)...)
+			if q.NoTotal {
+				total = offset + len(items)
+			}
+			return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, err
+		}
 		where, args, err := c.storedEpisodesWhere(q.Filter)
 		if err != nil {
 			return core.Page{}, err
@@ -1007,7 +1041,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		release := q
 		release.Filter.Type = core.TypeEpisode
 		items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
-	case (!smallScoped || unplayed) && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortAdded || len(seekSpecs) != 0):
+	case (!smallScoped || unplayed) && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortContentRating || len(seekSpecs) != 0):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -1478,7 +1512,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		limit++
 		defer func() {
 			if pageErr == nil {
-				page.Total = itemPageTotal(total, offset, pageLimit, len(page.Items))
+				page.Total = c.itemPageTotal(ctx, core.TypeSeason, total, offset, pageLimit, len(page.Items))
 				page.TotalExact = len(page.Items) > 0 && len(page.Items) <= pageLimit
 				page.Items = page.Items[:min(pageLimit, len(page.Items))]
 			}

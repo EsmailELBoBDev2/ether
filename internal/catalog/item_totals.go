@@ -5,10 +5,11 @@ import (
 	"database/sql"
 	"math"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const itemTotalCap = 1024
+const itemTotalCap = core.ItemTotalMatchLimit - 1
 
 // The extra match marks saturation. Keep capped counts out of the exact
 // count caches: the same catalogue filters also serve exports and facets.
@@ -19,7 +20,7 @@ func countItemMatches(ctx context.Context, db *sql.DB, from string, args []any) 
 	return total, err
 }
 
-func itemPageTotal(total, offset, limit, returned int) int {
+func (c *Catalog) itemPageTotal(ctx context.Context, kind core.MediaType, total, offset, limit, returned int) int {
 	if returned <= limit {
 		if returned == 0 {
 			return min(total, offset)
@@ -27,5 +28,20 @@ func itemPageTotal(total, offset, limit, returned int) int {
 		return offset + returned
 	}
 	// The lookahead row proves another page exists after the returned window.
-	return max(total, min(offset, math.MaxInt-returned)+returned)
+	total = max(total, min(offset, math.MaxInt-returned)+returned)
+	if core.FirstPageItemTotal(ctx) && offset == 0 {
+		// Infuse can stop at the first response's total. Use an upper bound
+		// from the maintained kind counts when visibility prevents an exact
+		// total. The frontend enables this only for the catalogue owner.
+		where, args := "kind IN ('movie','show')", []any(nil)
+		if kind != "" {
+			where, args = "kind=?", []any{kind}
+		}
+		query := "SELECT COALESCE(SUM(n),0) FROM (" + statsSumSQL + ") tally WHERE " + where
+		var upper int
+		if err := store.ScanRead(ctx, c.metadataReader(ctx), query, args, &upper); err == nil {
+			total = max(total, upper)
+		}
+	}
+	return total
 }

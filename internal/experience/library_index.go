@@ -151,15 +151,15 @@ func (s *Service) browsePageEnd(ctx context.Context, q core.BrowseQuery, key str
 		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok {
 			seek := q
 			seek.AfterKey, seek.Offset = after, 0
-			if seekOnly && !q.NoTotal {
+			if seekOnly && !q.NoTotal && !core.BoundedItemTotals(ctx) {
 				seek.NoTotal, seek.CheapTotal, seek.TalliedTotalOnly = true, true, true
 			}
 			page, err := s.d.Browse(ctx, seek)
 			if err == nil {
-				if seekOnly && !q.NoTotal && !page.TotalExact {
+				if seekOnly && !q.NoTotal && !page.TotalExact && !core.BoundedItemTotals(ctx) {
 					return core.Page{}, core.ErrLibraryPageUnavailable
 				}
-				if q.NoTotal && !page.TotalExact {
+				if (q.NoTotal || core.BoundedItemTotals(ctx)) && !page.TotalExact {
 					page.Total += q.Offset
 				}
 				return page, nil

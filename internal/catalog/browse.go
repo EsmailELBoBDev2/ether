@@ -36,7 +36,7 @@ func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 // Browse queries the browsable mirror entirely in SQL, with generation-stamped
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
-func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (out core.Page, outErr error) {
+func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	if q.Sort == "" || q.Sort == core.SortTitle || sortNameRangeOf(q.Filter).bounded ||
 		slices.ContainsFunc(q.SecondarySorts, func(term core.SortSpec) bool { return term.Sort == core.SortTitle }) {
 		c.requestSortTitleRepair()
@@ -66,7 +66,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (out core.Page
 	return c.browse(ctx, q, 0)
 }
 
-func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int64) (core.Page, error) {
+func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int64) (out core.Page, outErr error) {
 	q.Filter.MovieFilter, q.Filter.EpisodeFilter = nil, nil
 	if core.TallyOnlyFacetReads(ctx) {
 		q.Filter = c.viewerPaging(ctx, q.Filter)
@@ -269,8 +269,12 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		limit++
 		defer func() {
 			if outErr == nil {
-				out.Total = itemPageTotal(total, offset, pageLimit, len(out.Items))
-				out.TotalExact = len(out.Items) > 0 && len(out.Items) <= pageLimit
+				pageTotal := total
+				if q.AfterKey != 0 {
+					pageTotal = 0 // The experience layer adds the cursor's ordinal.
+				}
+				out.Total = c.itemPageTotal(ctx, q.Filter.Type, pageTotal, offset, pageLimit, len(out.Items))
+				out.TotalExact = q.AfterKey == 0 && len(out.Items) > 0 && len(out.Items) <= pageLimit
 				out.Items = out.Items[:min(pageLimit, len(out.Items))]
 			}
 		}()

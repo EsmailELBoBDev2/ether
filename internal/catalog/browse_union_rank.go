@@ -318,7 +318,7 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 			return core.Page{}, err
 		}
 		if !exact {
-			total = itemPageTotal(total, q.Offset, q.Limit, len(rows))
+			total = c.itemPageTotal(ctx, "", total, q.Offset, q.Limit, len(rows))
 			exact = !q.NoTotal && len(rows) > 0 && len(rows) <= q.Limit
 			rows = rows[:min(q.Limit, len(rows))]
 		}

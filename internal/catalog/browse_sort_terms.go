@@ -229,8 +229,17 @@ func indexedBrowseSort(q core.BrowseQuery, alias string) indexedSortPage {
 	if first.Desc {
 		dir, suffix = " DESC", "_desc"
 	}
-	if len(q.SortTerms) == 1 && alias == "e" && first.Scope == core.TypeShow && first.Sort == core.SortTitle {
-		return indexedSortPage{"catalog_episode_show_title" + suffix, "e.episode_show_sort_title" + dir + ", e.key ASC"}
+	if alias == "e" && first.Scope == core.TypeShow && first.Sort == core.SortTitle {
+		order := "e.episode_show_sort_title" + dir
+		if len(q.SortTerms) == 1 {
+			return indexedSortPage{"catalog_episode_show_title" + suffix, order + ", e.key ASC"}
+		}
+		if len(q.SortTerms) == 2 {
+			second := q.SortTerms[1]
+			if second.Scope == "" && second.Sort == core.SortTitle && second.Desc == first.Desc {
+				return indexedSortPage{"catalog_episode_show_title_tie" + suffix, order + ", e.sort_title" + dir + ", e.key ASC"}
+			}
+		}
 	}
 	if first.Scope != "" {
 		return indexedSortPage{}

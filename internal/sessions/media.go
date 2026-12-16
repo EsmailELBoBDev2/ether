@@ -227,44 +227,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return "", core.ErrNotAvailable
 		}
 		if b.deps.Transcoder != nil {
-			var outgoing *transcode.Session
-			var finishHandover func()
-			if req.FinishHLSHandover != nil && req.LazyStart && req.Format == frontend.StreamHLS &&
-				s.public.Protocol == "vela" && s.format == frontend.StreamHLS && !distributed &&
-				!ownsDistributed(remote, id) {
-				if _, local := b.deps.Transcoder.(*transcode.Manager); local {
-					old, _ := b.transcodeSession(id)
-					outgoing, _ = old.(*transcode.Session)
-				}
-			}
-			if outgoing != nil {
-				request.PreviousHLS = outgoing
-				b.mu.Lock()
-				entry := b.sessions[id]
-				if entry == nil || b.closed {
-					b.mu.Unlock()
-					return "", core.ErrNotAvailable
-				}
-				handover := &hlsSeekHandover{session: s, output: outgoing}
-				entry.streamOutgoing = handover
-				b.mu.Unlock()
-				clear := func() {
-					b.mu.Lock()
-					if entry.streamOutgoing == handover {
-						entry.streamOutgoing = nil
-					}
-					b.mu.Unlock()
-				}
-				defer func() {
-					if streamErr != nil {
-						clear()
-					}
-				}()
-				finishHandover = func() {
-					clear()
-					_ = outgoing.RetireEncoder()
-				}
-			} else if err := b.stopBeforeStream(ctx, id, req); err != nil {
+			if err := b.stopBeforeStream(ctx, id, req); err != nil {
 				return "", err
 			}
 		}
@@ -817,7 +780,44 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.Format == frontend.StreamHLS && s.acceptsHLSMedia() {
 		defer b.markStreamReplacing(id)()
 	}
-	if err := b.stopBeforeStream(ctx, id, req); err != nil {
+	var outgoing *transcode.Session
+	var finishHandover func()
+	if req.FinishHLSHandover != nil && req.LazyStart && req.Format == frontend.StreamHLS &&
+		s.public.Protocol == "vela" && s.format == frontend.StreamHLS && !distributed &&
+		!ownsDistributed(remote, id) {
+		if _, local := b.deps.Transcoder.(*transcode.Manager); local {
+			old, _ := b.transcodeSession(id)
+			outgoing, _ = old.(*transcode.Session)
+		}
+	}
+	if outgoing != nil {
+		request.PreviousHLS = outgoing
+		b.mu.Lock()
+		entry := b.sessions[id]
+		if entry == nil || b.closed {
+			b.mu.Unlock()
+			return "", core.ErrNotAvailable
+		}
+		handover := &hlsSeekHandover{session: s, output: outgoing}
+		entry.streamOutgoing = handover
+		b.mu.Unlock()
+		clear := func() {
+			b.mu.Lock()
+			if entry.streamOutgoing == handover {
+				entry.streamOutgoing = nil
+			}
+			b.mu.Unlock()
+		}
+		defer func() {
+			if streamErr != nil {
+				clear()
+			}
+		}()
+		finishHandover = func() {
+			clear()
+			_ = outgoing.RetireEncoder()
+		}
+	} else if err := b.stopBeforeStream(ctx, id, req); err != nil {
 		return "", err
 	}
 	var hs core.HLSSession

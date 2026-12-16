@@ -500,7 +500,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		}
 		if handled {
 			keyword, err := s.Find(ctx, viewer, query, types, limit)
-			if err == nil && (HasTitleMatch(keyword) || namesTitle(query, keyword)) {
+			if err == nil && namesExactTitle(query, keyword) {
 				items = keyword
 			}
 			return SearchResults{Collection: collection, Items: items, CollectionSearch: true}, nil

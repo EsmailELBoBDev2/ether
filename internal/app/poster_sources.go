@@ -33,8 +33,8 @@ func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
 	}
 	for _, source := range a.catalog.MetadataSources().All() {
 		if source.Capabilities().Images {
-			name := core.MetadataSourceName(source)
-			add(string(source.ID()), name, name, source.Configured())
+			label, search := posterSourceLabel(source)
+			add(string(source.ID()), label, search, source.Configured())
 		}
 	}
 	ownerConfigured := p.AssetFolder != ""
@@ -54,6 +54,18 @@ func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
 		add(provider.id, provider.name, provider.name, accounts[provider.id].Enabled)
 	}
 	return out
+}
+
+func posterSourceLabel(source core.MetadataSource) (string, string) {
+	switch source.ID() {
+	case core.MetadataTMDB:
+		return "TMDB", "TMDB"
+	case core.MetadataTVDB:
+		return "TVDB", "TheTVDB"
+	default:
+		name := core.MetadataSourceName(source)
+		return name, name
+	}
 }
 
 func (a *App) orderedOwnerPosterVersion(t *core.Title) string {

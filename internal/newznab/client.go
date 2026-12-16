@@ -1877,6 +1877,10 @@ func budgetSkipReason(err error) string {
 	}
 }
 
+// A serial fallback reached after a failed query cannot seed the
+// playback cache, even under the individual query key.
+type failedCascadeKey struct{}
+
 // doSearch caches each exact wire query across title, rescue and plugin paths.
 func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Identity, media config.IdentityMediaType) (results []core.Release, err error) {
 	if core.SearchIsRescue(ctx) {
@@ -1921,7 +1925,7 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 		// Every copy a query returned, before any de-duplication, also
 		// from an answer that then failed.
 		core.NotePrivate(ctx, rs)
-		if err == nil {
+		if err == nil && ctx.Value(failedCascadeKey{}) == nil {
 			c.cachePut(context.WithoutCancel(ctx), key, rs)
 		}
 		return rs, err
@@ -2231,7 +2235,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			return (AttemptResult{Releases: results}).Finish(ctx)
 		}
 		// Episode rows read from a season answer only cover the drawer.
-		if !incomplete && !(seasonRow && req.Episode > 0) {
+		// Remote category plugins also receive the search purpose.
+		categoryPurpose := keepFlight(ctx) && cfg.IsAddon() && req.Category != ""
+		if !incomplete && !categoryPurpose && !(seasonRow && req.Episode > 0) {
 			c.cachePut(ctx, key, results)
 		}
 		return results, nil
@@ -2469,7 +2475,11 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				if err := searchCtx.Err(); err != nil {
 					return nil, err
 				}
-				results, err := c.doSearch(searchCtx, params, id, media)
+				attemptCtx := searchCtx
+				if keepFlight(ctx) && firstErr != nil {
+					attemptCtx = context.WithValue(searchCtx, failedCascadeKey{}, true)
+				}
+				results, err := c.doSearch(attemptCtx, params, id, media)
 				if err == nil && unfiltered {
 					results = filterVideoReleases(results)
 				}
@@ -2490,6 +2500,11 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				}
 				if len(results) > 0 {
 					confirmCatMode()
+					// A failed earlier query can change both the stopping
+					// point and the result set when playback tries again.
+					if keepFlight(ctx) && firstErr != nil {
+						return (AttemptResult{Releases: results, Err: firstErr}).Finish(ctx)
+					}
 					c.cachePut(ctx, key, results)
 					return results, nil
 				}

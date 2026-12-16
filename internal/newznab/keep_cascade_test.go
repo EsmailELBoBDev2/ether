@@ -19,8 +19,12 @@ func TestFallbackCacheParity(t *testing.T) {
 	}{
 		{"rescue", true, []string{"id", "keyword"}}, {"capped", false, []string{"id"}}, {"unlimited", true, []string{"id", "keyword"}},
 	} {
-		for _, order := range []string{"PlayOnly", "KeepFirst", "PlayFirst"} {
+		for _, order := range []string{"PlayOnly", "KeepFirst", "PlayFirst", "KeepError"} {
 			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				if order == "KeepError" && tc.name == "rescue" {
+					return
+				}
+				failing := order == "KeepError"
 				cfg := testConfig("https://index.invalid")
 				cfg.UnlimitedDailyLimit = tc.unlimited
 				if !tc.unlimited {
@@ -33,10 +37,16 @@ func TestFallbackCacheParity(t *testing.T) {
 					case q.Get("t") == "caps":
 						body = loadFixture(t, "caps.xml", cfg.URL)
 					case q.Has("imdbid"):
+						if failing {
+							body = `<error code="201" description="unsupported query"/>`
+						}
 					default:
 						guid := "keyword"
 						if q.Has("tmdbid") {
 							guid = "id"
+							if failing && !tc.unlimited {
+								guid = "partial"
+							}
 						}
 						body = `<rss><channel><item><title>Signal.1999.1080p.WEB-DL-GRP</title><guid>` + guid + `</guid><link>https://index.invalid/nzb?id=` + guid + `</link></item></channel></rss>`
 					}
@@ -63,6 +73,17 @@ func TestFallbackCacheParity(t *testing.T) {
 					if err != nil || !slices.Equal(got, tc.want) {
 						t.Errorf("play=%t rows=%v want=%v err=%v", core.ExplicitPlay(ctx), got, tc.want, err)
 					}
+				}
+				if failing {
+					ctx, coverage := core.WithSearchCoverage(keep)
+					rows, err := c.Search(ctx, req)
+					if len(rows) != 1 || err != nil {
+						t.Fatalf("fallback %v err %v", rows, err)
+					}
+					if !coverage.Incomplete() {
+						t.Error("error path marked complete")
+					}
+					failing = false
 				}
 				if order == "KeepFirst" {
 					search(keep)

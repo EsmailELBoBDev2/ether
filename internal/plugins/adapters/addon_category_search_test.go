@@ -183,6 +183,11 @@ func TestCategorySourceNZBConformance(t *testing.T) {
 
 func installCategorySource(t *testing.T, env *streamTestEnv, host string, handler func(context.Context, plugins.Request) (plugins.Response, error)) plugins.Record {
 	t.Helper()
+	return installCategoryRuntime(t, env, host, handler, map[string]any{"kind": "hosted", "entry": "dist/plugin.js"})
+}
+
+func installCategoryRuntime(t *testing.T, env *streamTestEnv, host string, handler func(context.Context, plugins.Request) (plugins.Response, error), runtime map[string]any) plugins.Record {
+	t.Helper()
 	const id = "community.example.engine"
 	env.mu.Lock()
 	env.rts[id] = &fakePluginRuntime{handler: handler}
@@ -192,7 +197,7 @@ func installCategorySource(t *testing.T, env *streamTestEnv, host string, handle
 		"ether": map[string]any{
 			"protocol": 1, "kind": "source", "summary": "Finds releases on the owner's engine",
 			"capabilities": []string{"stream_source"},
-			"runtime":      map[string]any{"kind": "hosted", "entry": "dist/plugin.js"},
+			"runtime":      runtime,
 			"permissions":  map[string]any{"network": []string{host}},
 			"contributes": map[string]any{"source": map[string]any{
 				"class": "indexer", "search": map[string]any{"categories": []int{3000}, "lookups": []string{"album"}},
@@ -349,5 +354,36 @@ func TestCategorySearchReportsMissingPluginRecord(t *testing.T) {
 	}
 	if len(res.Indexers) != 1 || res.Indexers[0].Status != core.IndexerStatusError || res.Indexers[0].Error != "search_failed" {
 		t.Fatalf("sources.resolve indexers = %+v, want error/search_failed", res.Indexers)
+	}
+}
+
+func TestKeepCategoryPurpose(t *testing.T) {
+	for _, kind := range []string{"remote", "hosted"} {
+		t.Run(kind, func(t *testing.T) {
+			env := newStreamTestEnv(t)
+			runtime := map[string]any{"kind": kind}
+			if kind == "hosted" {
+				runtime["entry"] = "dist/plugin.js"
+			}
+			rec := installCategoryRuntime(t, env, "media.example", func(_ context.Context, r plugins.Request) (plugins.Response, error) {
+				if r.Path != "/ether/search" {
+					return plugins.Response{Status: 404}, nil
+				}
+				return plugins.Response{Status: 200, Body: json.RawMessage(`{"streams":[{"ether":{"lazy":true,"id":"r1","releaseName":"` + r.Query["purpose"] + `","size":300000000}}]}`)}, nil
+			}, runtime)
+			cfg := config.Indexer{Enabled: true, ID: "ix", Name: "test", Kind: config.IndexerKindAddon, Plugin: rec.ID, DailyLimit: 100}
+			c := newznab.New(cfg, nil, newznab.Options{Backend: env.sources.Backend})
+			req := core.SearchRequest{Title: "Air", Category: "3000"}
+			for _, purpose := range []string{core.IndexerPurposeKeep, core.IndexerPurposePlayback} {
+				ctx := core.WithExplicitPlay(t.Context())
+				if purpose == core.IndexerPurposeKeep {
+					ctx = core.WithKeptBackground(t.Context())
+				}
+				rows, err := c.Search(core.WithIndexerPurpose(ctx, purpose), req)
+				if err != nil || len(rows) != 1 || rows[0].Name != purpose {
+					t.Fatalf("%s got %v err %v", purpose, rows, err)
+				}
+			}
+		})
 	}
 }

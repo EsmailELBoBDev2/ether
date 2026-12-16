@@ -43,22 +43,15 @@ func (s *Session) ObservePlaybackPosition(position time.Duration, state string) 
 }
 
 func (s *Session) maybeWarmAdjacentLocked() {
+	now := s.adjacentWarmTimeLocked()
 	r := s.cur
-	if s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
-		s.qualityPinned || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
-		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
-		r == nil || r.finished || r.stopped || r.rtx || !r.spec.Decision.EncodesVideo(s.info) ||
-		s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.inputFailed ||
-		s.failedInputDrain != nil || s.headerRecovering || s.retryRecovering || s.skipProbing ||
-		s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil || s.adjacentWarm != nil ||
+	if now.IsZero() || r.finished || !r.spec.Decision.EncodesVideo(s.info) ||
 		s.deliveredTrack != r.track || s.deliveredCount < 2 || s.deliveredSeg < s.lastReq-1 ||
 		s.playbackReportedAt.IsZero() {
 		return
 	}
-	now := s.m.now()
 	reportAge := now.Sub(s.playbackReportedAt)
-	if reportAge < 0 || reportAge > adjacentTimelineAge || now.Sub(s.lastAdjacentWarm) < adjacentWarmCooldown ||
-		s.m.opts.cpuLoad != nil && s.m.opts.cpuLoad() >= vaapiHighCPU {
+	if reportAge < 0 || reportAge > adjacentTimelineAge {
 		return
 	}
 	position := s.playbackPosition + reportAge
@@ -77,28 +70,79 @@ func (s *Session) maybeWarmAdjacentLocked() {
 	if up {
 		start++
 	}
-	if start >= s.total-1 || s.segmentPublishedLocked(track, start) && s.segmentPublishedLocked(track, start+1) {
-		return
-	}
+	s.queueRungWarmLocked(track, start, now)
+}
 
+// WarmRung queues a single rendition on the same spare slot as automatic
+// warming. A segment GET retains ownership of any foreground switch.
+func (s *Session) WarmRung(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.adaptiveHLS || s.isDASH() || s.closed {
+		return "adaptive_unavailable"
+	}
+	now := s.adjacentWarmTimeLocked()
+	if now.IsZero() {
+		return "warm_unavailable"
+	}
+	track := s.rungTrack(id)
+	if track < 0 || !s.rungWithinAdaptiveCapLocked(track) ||
+		!s.adaptiveRungAdmittedLocked(track) || !s.ladderSpeedAdmittedLocked(track) {
+		return "variant_unavailable"
+	}
+	if track == s.cur.track || !s.rungs[track].decision.EncodesVideo(s.info) {
+		return "warm_not_needed"
+	}
+	if s.videoTranscodingOff() {
+		return "warm_unavailable"
+	}
+	// The client chose the rendition after measuring startup. Use the current
+	// request clock so hints can work before two segments or a timeline report.
+	return s.queueRungWarmLocked(track, max(s.cur.startSeg, s.lastReq), now)
+}
+
+func (s *Session) adjacentWarmTimeLocked() time.Time {
+	r := s.cur
+	if s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
+		s.qualityPinned || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
+		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
+		r == nil || r.stopped || r.rtx ||
+		s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.inputFailed ||
+		s.failedInputDrain != nil || s.headerRecovering || s.retryRecovering || s.skipProbing ||
+		s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil || s.adjacentWarm != nil {
+		return time.Time{}
+	}
+	now := s.m.now()
+	if now.Sub(s.lastAdjacentWarm) < adjacentWarmCooldown ||
+		s.m.opts.cpuLoad != nil && s.m.opts.cpuLoad() >= vaapiHighCPU {
+		return time.Time{}
+	}
+	return now
+}
+
+func (s *Session) queueRungWarmLocked(track, start int, now time.Time) string {
+	if start >= s.total-1 || s.segmentPublishedLocked(track, start) && s.segmentPublishedLocked(track, start+1) {
+		return "warm_not_needed"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), adjacentWarmWindow)
 	slotCtx, release, err := s.m.acquirePrioritySlot(ctx, slotAdjacentRung, false)
 	if err != nil {
 		cancel()
-		return
+		return "warm_unavailable"
 	}
 	work, err := s.encoder.reserve(1)
 	if err != nil {
 		cancel()
 		release()
-		return
+		return "warm_unavailable"
 	}
-	warm := &adjacentRungWarm{from: r.track, track: track, segment: start, ctx: slotCtx, cancel: cancel}
+	warm := &adjacentRungWarm{from: s.cur.track, track: track, segment: start, ctx: slotCtx, cancel: cancel}
 	s.adjacentWarm, s.lastAdjacentWarm = warm, now
 	go func() {
 		defer work[0].finish()
 		s.startAdjacentWarm(slotCtx, warm, release)
 	}()
+	return ""
 }
 
 func (s *Session) adjacentTrackLocked(active int, up bool) int {

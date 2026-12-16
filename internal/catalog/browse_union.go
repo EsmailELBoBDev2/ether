@@ -79,7 +79,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if len(filters) > 0 {
 		where, args, countIndex = sharedTitleUnionBounds(where, args, filters)
 	}
-	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
+	if cache || q.NoTotal || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
 			catalogueRank = c.catalogueTitleRank(q, from+where, args)
@@ -93,6 +93,13 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		if q.Sort == core.SortAdded && catalogueRank.SQL != "" {
 			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
+		}
+		if q.NoTotal {
+			// These pages carry no exact total. Keep them out of the shared
+			// exact-count windows and do not cache a boundary we did not read.
+			responseexpiry.RequireFallback(ctx)
+			responseexpiry.ReportScope(ctx)
+			return c.readTitleUnionPage(ctx, q, plan)
 		}
 		if cache {
 			plan.clock = c.titleUnionClock(ctx, filters, cfg, now, q.Sort, catalogueRank)

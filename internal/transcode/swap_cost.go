@@ -1,6 +1,10 @@
 package transcode
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"net/http"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // SwapVideoCost orders replacements for a failed copy by the work required
 // to continue the representation the client opened.
@@ -89,8 +93,30 @@ func (s *Session) softwareReplacementDecisionLocked(info core.MediaInfo, next co
 	// Start software recovery at a conservative rung. Retain the codec for
 	// an in-place handoff and use existing workload samples to step lower.
 	spec = lowerEncodeSpec(spec, nextEncodeHeight(1080), lowerQualityForSpeed)
-	if picked, err := s.m.autoSoftwareQuality(spec, false); err == nil {
-		return picked.Decision
+	picked, _ := s.m.autoSoftwareQuality(spec, false)
+	return picked.Decision
+}
+
+// RequireReplacementRestart retires the previous producer without retiring
+// playback ownership or making the new source available under the old header.
+func (s *Session) RequireReplacementRestart(input string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.input != input {
+		return
 	}
-	return spec.Decision
+	s.replacementRestart.Store(true)
+	s.inputFailed = true
+	s.inputRecoveryPending = false
+	s.stopRunForLocked("replacement needs a new stream")
+	s.broadcastLocked()
+}
+
+func (s *Session) rejectRetiredRepresentation(w http.ResponseWriter) bool {
+	if !s.replacementRestart.Load() {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, http.StatusText(http.StatusConflict), http.StatusConflict)
+	return true
 }

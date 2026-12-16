@@ -3046,6 +3046,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.mu.Lock()
 	cur, closed, failovers := s.cur, s.closed, s.failovers
 	deliveryDecision := s.deliveryDecision
+	deliveryVideoCopy := s.decisionVideoCopy
 	ctx = core.WithOnDemandPlay(ctx, s.addonPlay)
 	// A release that is provably unreadable (corrupt or missing data) can
 	// never deliver this session, wherever its selection came from.
@@ -3250,7 +3251,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				videoCost = planner.SwapVideoCost
 			}
 		}
-	} else if direct {
+	} else if direct && (deliveryDecision != nil && deliveryDecision.VideoCopy || deliveryVideoCopy) {
 		videoCost = func(info core.MediaInfo) transcode.SwapVideoCost {
 			if info.Estimated {
 				return transcode.SwapVideoUnknown
@@ -3536,7 +3537,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	var newInfo core.MediaInfo
 	var hasHLS bool
 	var restartHeight int
-	deferred := make(map[string]bool)
+	var restartOutput interface{ RequireReplacementRestart(string) }
+	deferred := make(map[string]core.Release)
 	fallbackCost := transcode.SwapVideoSoftwareUHD
 	var releaseClaim func()
 	var usenetLimitErr error
@@ -3630,7 +3632,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					} else {
 						m.dropGeneration(g)
 					}
-					deferred[res.Release.ID] = true
+					deferred[res.Release.ID] = res.Release
 					tried = append(tried, res.Release.ID)
 					g = nil
 					if len(res.Alternates) > 0 {
@@ -3819,6 +3821,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			// A full Usenet pool only rules out this candidate. Keep
 			// searching for another delivery source.
 			usenetLimitErr = err
+			delete(deferred, g.releaseID())
 			tried = append(tried, g.releaseID())
 			if len(g.res.Alternates) > 0 {
 				alternates = orderAlternates(g.res.Alternates)
@@ -3849,6 +3852,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				// Fixed headers require a fresh client decision to change size.
 				// Publish the selected source and its lower output limit together.
 				hasHLS, remuxSwitch = false, true
+				restartOutput, _ = hls.(interface{ RequireReplacementRestart(string) })
 				if position, ok := hls.(core.PlaybackPosition); ok && fo.followPlayer {
 					at = position.RequestedPosition()
 				}
@@ -3973,11 +3977,15 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.unpinLive(failedID)
 		tried = append(tried, failedID)
 		if fo.down && !fo.repeatedStalls && !fo.startup {
-			m.noteFailedDownFailover(s, tried)
+			m.noteFailedDownFailover(s, slices.DeleteFunc(slices.Clone(tried), func(id string) bool {
+				return deferred[id].ID != ""
+			}))
 		} else if fo.encoder {
 			m.noteTriedReleases(s, []string{failedID})
 		} else {
-			m.noteTriedReleases(s, tried)
+			m.noteTriedReleases(s, slices.DeleteFunc(slices.Clone(tried), func(id string) bool {
+				return deferred[id].ID != ""
+			}))
 		}
 		if rolledBack {
 			s.resetSpeed(m.now(), m.opts.SpeedGrace)
@@ -4033,7 +4041,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			tried = []string{cur.releaseID()}
 		}
 		for _, id := range tried {
-			if !deferred[id] && !slices.Contains(s.tried, id) {
+			if deferred[id].ID == "" && !slices.Contains(s.tried, id) {
 				s.tried = append(s.tried, id)
 			}
 		}
@@ -4041,6 +4049,12 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			s.alternates = g.res.Alternates
 		} else {
 			s.alternates = withoutTried(alternates, append(slices.Clone(s.tried), g.releaseID()))
+		}
+		for _, id := range tried {
+			release := deferred[id]
+			if release.ID != "" && id != g.releaseID() && !slices.ContainsFunc(s.alternates, func(alt core.Release) bool { return alt.ID == id }) {
+				s.alternates = append(slices.Clone(s.alternates), release)
+			}
 		}
 	}, func() {
 		if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok && g.src != nil {
@@ -4051,6 +4065,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			fo.stopOnFailure = false
 		}
 		return nil, err
+	}
+	if restartOutput != nil {
+		restartOutput.RequireReplacementRestart(m.urlFor(cur))
 	}
 	m.saveResume(ctx, s, g)
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)

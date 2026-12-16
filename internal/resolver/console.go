@@ -1224,27 +1224,49 @@ func (s *Service) ForgetPlayback(ctx context.Context, t *core.Title) error {
 			remember(choice.Release)
 		}
 	}
-	s.con.mu.Unlock()
-
-	// Recent playback history also identifies the previous copy after restart.
-	history, _, err := s.History(ctx, HistoryFilter{TitleKey: t.Key, Limit: 100})
-	if err != nil {
-		return err
-	}
-	for _, record := range history {
-		if record.ReleaseID != "" {
-			if _, known := releases[record.ReleaseID]; !known {
-				remember(core.Release{ID: record.ReleaseID})
-			}
+	for _, record := range s.con.history {
+		if record.TitleKey == t.Key && record.ReleaseID != "" && releases[record.ReleaseID].ID == "" {
+			remember(core.Release{ID: record.ReleaseID})
 		}
 	}
+	s.con.mu.Unlock()
 
 	keys := make(map[string]struct{})
+	// Stored content links identify the previous copy and its verification
+	// aliases even after the process-local search and warm caches are gone.
+	if s.db != nil {
+		cutoff := s.now().Add(-max(s.healthTTL, maxQuickRecheckRetention)).Unix()
+		rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT h.release_id, COALESCE(l.content_id, ''), COALESCE(l.prefetch_id, '')
+FROM resolver_history h LEFT JOIN resolver_content_links l ON l.release_id=h.release_id
+WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=?`, int64(t.Key), cutoff)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, content, prefetch string
+			if err := rows.Scan(&id, &content, &prefetch); err != nil {
+				rows.Close()
+				return err
+			}
+			for _, key := range []string{id, content, prefetch} {
+				if key != "" {
+					keys[key] = struct{}{}
+				}
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
 	for _, rel := range releases {
 		for _, key := range s.allVerificationKeys(rel) {
 			keys[key] = struct{}{}
 		}
 	}
+	var err error
 	for key := range keys {
 		err = errors.Join(err, s.forgetVerified(ctx, key))
 	}
@@ -1254,7 +1276,7 @@ func (s *Service) ForgetPlayback(ctx context.Context, t *core.Title) error {
 		_, choiceErr := s.ClearViewerChoice(ctx, viewer, t, "title")
 		err = errors.Join(err, choiceErr)
 	}
-	s.clearVersionPrechecks()
+	s.invalidateVersionPrechecks(t.Key)
 	return errors.Join(err, s.Forget(ctx, t))
 }
 

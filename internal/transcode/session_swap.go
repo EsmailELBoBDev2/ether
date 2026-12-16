@@ -208,6 +208,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.replacementInput = true
 		s.resetClientPullLocked()
 		clear(s.capacityDecisions)
 		s.sourceLimitKbps, s.sourceLimitPicture = 0, nil

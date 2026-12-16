@@ -191,6 +191,8 @@ type sessionInput struct {
 	sourceLimitPicture   *videoContract
 	copyFallback         bool // copied video failed its packet conversion; encode this session
 	copyDiscontinuities  map[int]bool
+	replacementRestart   atomic.Bool
+	replacementInput     bool
 	inputDiscontinuities map[int]bool
 	noPause              bool // platform cannot suspend ffmpeg
 	startupFailed        bool
@@ -566,7 +568,9 @@ func (a sessionActivitySnapshot) canExpire(now time.Time) bool {
 	return !a.busy && now.UnixNano() >= a.pauseDeadline
 }
 
-func (s *Session) PlaybackStopped() bool { return s.stoppedAt.Load() != 0 }
+func (s *Session) PlaybackStopped() bool {
+	return s.stoppedAt.Load() != 0 || s.replacementRestart.Load()
+}
 
 var _ core.SessionActivity = (*Session)(nil)
 

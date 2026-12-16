@@ -679,16 +679,20 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			observer.ObserveSourceDelivery(g.res.Release, sampleBps)
 		}
 	}
-	if hasHLS && ok && ratio < 1 {
+	// A replacement can look slow while building its first buffer. Only
+	// prepare another release once the current one shows sustained trouble.
+	replacementAtRisk := eligible && slow >= 2 && bufferKnown && bufferRunway(buffer, ratio) <= 5*time.Second
+	prepareAlternate := !g.historyFailover || replacementAtRisk
+	if prepareAlternate && hasHLS && ok && ratio < 1 {
 		m.prepareSpeedAlternate(g)
 	}
-	if !eligible {
+	if !eligible || g.historyFailover && hasHLS && !replacementAtRisk {
 		return
 	}
 	// Begin bounded preparation before the buffer is empty. A source slightly
 	// faster than average still needs headroom for bursts, but never switch it
 	// solely for lacking that headroom.
-	if hasHLS && !grace && ratio < 1.2 {
+	if prepareAlternate && hasHLS && !grace && ratio < 1.2 {
 		m.prepareSpeedAlternate(g)
 	}
 	// A comfortable buffer is direct evidence that recovery can wait, even

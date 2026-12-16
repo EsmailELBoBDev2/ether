@@ -290,7 +290,12 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	encoder := json.NewEncoder(fingerprint)
 	filter := pageQuery.Filter
 	stopAtLimit := pageQuery.StopAtLimit && !pageQuery.CountOnly && pageQuery.Snapshot == ""
-	if !stopAtLimit {
+	countLimit := pageQuery.CountLimit
+	if pageQuery.Snapshot != "" {
+		countLimit = 0
+	}
+	standalone := stopAtLimit || countLimit > 0
+	if !standalone {
 		if err := encoder.Encode([]any{q.From.UTC(), q.Until.UTC(), q.Channels, filter}); err != nil {
 			return frontend.LiveGuidePage{}, err
 		}
@@ -312,7 +317,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		if !filter.MatchesGenres(item.Genres) || !filter.MatchesCategories(item) {
 			return nil
 		}
-		if !stopAtLimit {
+		if !standalone {
 			if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
 				return err
 			}
@@ -324,6 +329,9 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 			if stopAtLimit && len(selected) == limit {
 				return pageFull
 			}
+		}
+		if countLimit > 0 && total >= countLimit {
+			return pageFull
 		}
 		return nil
 	}
@@ -371,7 +379,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		return frontend.LiveGuidePage{}, err
 	}
 	var snapshot string
-	if !stopAtLimit {
+	if !standalone {
 		snapshot = hex.EncodeToString(fingerprint.Sum(nil))
 	}
 	if pageQuery.Snapshot != "" && pageQuery.Snapshot != snapshot {
@@ -390,7 +398,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages, facts))
 		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number, Favorite: c.Favorite}
 	}
-	if stopAtLimit {
+	if standalone {
 		return frontend.LiveGuidePage{Items: out, Channels: names, Total: total}, nil
 	}
 	return frontend.LiveGuidePage{Items: out, Snapshot: snapshot, Total: total, More: !pageQuery.CountOnly && len(out) < total-pageQuery.Offset, Channels: names}, nil

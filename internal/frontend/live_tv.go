@@ -97,7 +97,10 @@ type LiveGuidePageQuery struct {
 	CountOnly bool
 	// StopAtLimit allows a single page to return an observed count without a snapshot.
 	StopAtLimit bool
-	Filter      LiveGuideFilter
+	// CountLimit stops after this many authorized matches for a standalone
+	// page. The caller must leave room for its requested offset and items.
+	CountLimit int
+	Filter     LiveGuideFilter
 }
 
 // LiveGuideFilter uses inclusive date bounds. EndsAfter is exclusive, for

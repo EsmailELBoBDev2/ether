@@ -632,7 +632,8 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		av := h.deps.Config.Get().Availability
-		d.HomeReleaseAgeAdmitted = av.ModeFor(string(t.Type)) == config.ModeDigital && catalog.HomeReleaseAgeAdmitted(t, now) && (!t.HomeReleaseChecked || t.HomeReleased.IsZero() || catalog.HomeReleaseAdmission(t.HomeReleased, av.HomeReleaseOffsetDays).After(now))
+		d.HomeReleaseAgeAdmitted = av.ModeFor(string(t.Type)) == config.ModePlayable &&
+			!av.DisableMovieEvidenceGate && catalog.HomeReleaseAgeAdmitted(t, now)
 	}
 	if t.OriginalTitle != t.Title {
 		d.OriginalTitle = t.OriginalTitle

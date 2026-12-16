@@ -1161,11 +1161,10 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			args = append(args, iptvMatchArgs...)
 		}
 		conds = append(conds, c.orPlaybackPin("t", gateSQL))
-		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
+		args = append(args, homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
 	if !owned && !iptvOnly && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
-		// Digital discovery also admits movies by cinema age or a matching
-		// home release. Local, IPTV VOD, and upcoming movies can bypass it.
+		// Local, IPTV VOD, and upcoming movies can bypass digital discovery.
 		digital, digitalArgs := digitalEvidenceSQL("t", f, c.now())
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"

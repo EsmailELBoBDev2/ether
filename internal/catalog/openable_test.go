@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,8 +63,12 @@ func TestListAndDetailAdmissionInvariant(t *testing.T) {
 					got = append(got, title)
 				}
 			}
-			// The known future title is hidden; the old missing summary retains age admission.
-			if len(got) != 2 || got[0].Key != key || got[1].Key != missing.Key {
+			// A summary without a home date is eligible only in immediate mode.
+			want := []core.RatingKey{key}
+			if mode == config.ModeImmediate {
+				want = append(want, missing.Key)
+			}
+			if !slices.EqualFunc(got, want, func(title core.Title, key core.RatingKey) bool { return title.Key == key }) {
 				t.Fatalf("row admission: %+v", got)
 			}
 			opened, err := c.Get(ctx, missing.Key)

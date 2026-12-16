@@ -327,7 +327,13 @@ func (s surfaceEditions) ReleaseChoices(ctx context.Context, req core.ResolveReq
 	req.User = s.app.withEffectiveLanguages(ctx, req.User)
 	versions, err := s.app.resolver.ReleaseChoices(ctx, req, live)
 	if err == nil && s.app.playback != nil {
-		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+		enriched := s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+		for i := range enriched {
+			// The choice describes the advertised candidate. Its probe facts
+			// describe the file and may be smaller than the whole release.
+			enriched[i].Release.Size = versions[i].Release.Size
+		}
+		versions = enriched
 	}
 	return versions, err
 }

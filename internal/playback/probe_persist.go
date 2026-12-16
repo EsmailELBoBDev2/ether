@@ -607,9 +607,6 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 			if out[i].Info.Estimated {
 				m.enrichVariantEstimate(&out[i], title, probeRel)
 			}
-			if !out[i].FixedLabel {
-				out[i].Label = releaseparse.WithVersionPayloadSize(out[i].Label, out[i].Release.Size, out[i].Info)
-			}
 			if out[i].Release.Size <= 0 {
 				out[i].Release.Size = core.VersionPayloadSize(out[i].Release.Size, out[i].Info)
 			}

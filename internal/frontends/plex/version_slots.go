@@ -215,18 +215,22 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				}
 			}
 		}
-		if !v.Info.Estimated && v.Info.Video() != nil {
-			if v.Info.Size > 0 && v.Release.Size <= 0 {
-				v.Release.Size = v.Info.Size
-			}
-			bareLabel := v.Label == "" || !strings.Contains(v.Label, " · ")
-			if !v.FixedLabel && !isReleaseChoice(v.ID) && (appliedSlotProbe || bareLabel || probeDisagrees(claimed, v.Info)) {
-				v.Label = probedVariantTitle(v.Auto, v.Release, claimed, v.Info)
-			}
+		probedVideo := !v.Info.Estimated && v.Info.Video() != nil
+		if probedVideo && v.Info.Size > 0 && v.Release.Size <= 0 {
+			v.Release.Size = v.Info.Size
 		}
-		if !v.FixedLabel {
-			v.Label = quality.VariantLabel(v)
+		labelVariant := v
+		// An explicit torrent slot describes the advertised release. The
+		// Part below still describes the selected file and its probed tracks.
+		if v.Release.Protocol == frontend.ProtocolTorrent && frontend.IsExplicitVersionSlotSelector(v.ID) && v.Release.Size > 0 {
+			labelVariant.Info.Size, labelVariant.Info.FileSize = 0, 0
 		}
+		bareLabel := v.Label == "" || !strings.Contains(v.Label, " · ")
+		if probedVideo && !v.FixedLabel && !isReleaseChoice(v.ID) &&
+			(appliedSlotProbe || bareLabel || probeDisagrees(claimed, v.Info)) {
+			labelVariant.Label = probedVariantTitle(v.Auto, v.Release, claimed, labelVariant.Info)
+		}
+		label := quality.VariantLabel(labelVariant)
 		// Plex apps choose a Media on their own for the main Play action, by
 		// its file facts, and send it exactly like a Watch Version pick.
 		// Listed release choices and versions that cannot start now get the
@@ -250,9 +254,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
-			v.Label = quality.MoreVersionsLabel(pr.RowLocale)
+			label = quality.MoreVersionsLabel(pr.RowLocale)
 		}
-		m := buildMediaVariant(t, v, stamp, id, file)
+		m := buildMediaVariant(t, v, stamp, id, file, label)
 		if !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even
 			// when its dimensions and streams are withheld until admission.

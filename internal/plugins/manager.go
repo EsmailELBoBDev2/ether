@@ -147,7 +147,9 @@ type Deps struct {
 
 // Manager is the plugin host. It is safe for concurrent use.
 type Manager struct {
-	shareRequests shareRequestLimiter
+	tcpConnections map[string]int        // guarded by mu
+	tcpBudgets     map[string]*tcpBudget // guarded by mu
+	shareRequests  shareRequestLimiter
 
 	globalSearch        sync.Map     // plugin ID to globalSearchDecision
 	storageMu           sync.RWMutex // coordinates durable writes with uninstall
@@ -1017,7 +1019,10 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if sensitiveCallErr != nil {
 		// Plugins may echo input in a diagnostic. Keep only status and timing.
 		m.recordCall(ctx, CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: m.now().Sub(start).Milliseconds()})
-		if err != nil || cctx.Err() != nil {
+		m.mu.Lock()
+		current := m.runtimeEpoch[pluginID] == epoch && !m.runtimeReplacing[pluginID]
+		m.mu.Unlock()
+		if err != nil || cctx.Err() != nil || !current {
 			return Response{}, sensitiveCallErr
 		}
 		return Response{Status: resp.Status, Body: resp.Body}, nil
@@ -1611,12 +1616,14 @@ func (m *Manager) Revoke(ctx context.Context, id, reason string) (bool, error) {
 	healthReason := "Revoked: " + reason
 	h, _ := m.store.health(ctx, id)
 	if !r.Enabled && h.Status == "disabled" && h.Reason == healthReason {
+		m.closeRuntime(id)
 		return false, nil
 	}
 	r.Enabled = false
 	if err := m.store.upsert(ctx, r); err != nil {
 		return false, err
 	}
+	m.closeRuntime(id)
 	h.Status = "disabled"
 	h.Reason = healthReason
 	h.LastError = reason
@@ -1669,6 +1676,9 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 		}
 		m.failing[id] = h.Status == "error"
 		m.healthMu.Unlock()
+	}
+	if !enabled {
+		m.closeRuntime(id)
 	}
 	m.broadcast(ctx)
 	if enabled {
@@ -1737,6 +1747,9 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 	r.Shadow = shadow
 	if err := m.store.upsert(ctx, r); err != nil {
 		return err
+	}
+	if shadow {
+		m.closeHostedTCPScopes(id)
 	}
 	m.broadcast(ctx)
 	return nil

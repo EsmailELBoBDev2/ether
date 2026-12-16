@@ -239,6 +239,7 @@ export interface ViewerPermissions {
 }
 
 export interface Permissions {
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
   network?: string[];
   catalog?: "none" | "read";
   viewers?: ViewerPermissions;

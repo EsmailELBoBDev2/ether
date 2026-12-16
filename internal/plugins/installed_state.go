@@ -190,6 +190,8 @@ func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart boo
 		retry := m.stopActionJobs(r.ID, replacement)
 		m.closeDetachedRuntimes(r.ID, runtimes)
 		defer m.requeueScheduledJobs(retry)
+	} else if r.Shadow {
+		m.closeHostedTCPScopes(r.ID)
 	}
 	m.syncDescriptors(ctx, r)
 }
@@ -327,6 +329,7 @@ func (m *Manager) removeInstalledOwner(ctx context.Context, id string) {
 	m.mu.Lock()
 	delete(m.liveFeeds, id)
 	delete(m.shadow, id)
+	delete(m.tcpBudgets, id)
 	delete(m.eventPublishTimes, id)
 	delete(m.usenetCheckTimes, id)
 	delete(m.aiCompleteTimes, id)

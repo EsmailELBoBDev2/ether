@@ -1341,7 +1341,7 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 	// One lazy instance per path keeps background work out of the
 	// foreground admission queues and the prewarmed ranking pool.
 	p.keepSvc = newPool(1, makeSvc)
-	p.keepHot = newPool(1, makeHot)
+	p.keepHot = newWarmPool(1, makeHot)
 	p.svc = newPool(p.lim.PoolSize, makeSvc)
 	p.svc.onExhaustion = p.logPoolExhaustion
 	p.hot = newWarmPool(p.lim.PoolSize, makeHot)

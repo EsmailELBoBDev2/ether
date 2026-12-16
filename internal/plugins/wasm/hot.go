@@ -88,6 +88,18 @@ func (p *Plugin) hotFor(ctx context.Context) *pool {
 // hotInstance waits for an idle hot instance. Waiting is not plugin time,
 // but it is the resolve's time, so it is bounded by the given budget.
 func (p *Plugin) hotInstance(ctx context.Context, route string, wait time.Duration) (instance, uint64, error) {
+	if core.KeepWork(ctx) {
+		// A cold build cannot fit inside a candidate budget. Let the
+		// caller retry once the dedicated instance is ready.
+		q := p.keepHot
+		q.mu.Lock()
+		if !q.done && q.live == 0 && ctx.Err() == nil {
+			q.refillLocked()
+			q.mu.Unlock()
+			return nil, 0, poolBusyError()
+		}
+		q.mu.Unlock()
+	}
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	return p.hotFor(ctx).getForRoute(waitCtx, route)

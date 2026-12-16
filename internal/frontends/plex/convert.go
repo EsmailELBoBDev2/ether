@@ -2774,20 +2774,8 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
 		readCtx, cancel := episodeBrowseReadContext(ctx, pr)
 		defer cancel()
-		if len(keys) <= 256 {
-			return s.state().GetMany(readCtx, pr.User.ID, keys)
-		}
-		states := make(map[frontend.RatingKey]frontend.WatchStatus, len(keys))
-		for start := 0; start < len(keys); start += 256 {
-			part, err := s.state().GetMany(readCtx, pr.User.ID, keys[start:min(start+256, len(keys))])
-			if err != nil {
-				return nil, err
-			}
-			for key, state := range part {
-				states[key] = state
-			}
-		}
-		return states, nil
+		// GetMany reads every key in one JSON-bound statement per source.
+		return s.state().GetMany(readCtx, pr.User.ID, keys)
 	})
 	if err != nil {
 		s.warnEnrichment(ctx, pr, "load watch state", start, err)

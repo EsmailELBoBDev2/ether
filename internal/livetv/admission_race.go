@@ -324,7 +324,7 @@ func (s *Service) primeAdmissionPicture(ctx context.Context, c Channel, link *st
 		return err
 	}
 	reserve := s.stabilityReserve(c) > 0
-	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: s.steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode})
+	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: s.steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
 	if err != nil {
 		return err
 	}

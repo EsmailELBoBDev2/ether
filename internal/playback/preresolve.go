@@ -51,34 +51,35 @@ const (
 type warmEntry struct {
 	detailPreparation   bool
 	detailProbeObserved bool // guarded by Manager.mu
-	nextEpisode         bool
-	offset              time.Duration
-	windowAt            time.Time
-	windowRunning       bool
-	profileKey          string // profileKey of profileObj
-	profileObj          core.QualityProfile
-	caps                core.ClientCaps
-	done                chan struct{} // probe and resolution are published
-	finished            chan struct{} // the warm worker has exited, including optional I/O
-	ready               sync.Once
-	foreground          chan context.Context
-	play                func() // retains explicit Play across the service-owned warm context
-	started             time.Time
-	expires             time.Time
-	cancelMu            sync.Mutex
-	cancel              context.CancelFunc
-	aborted             bool
-	openingRevoked      bool
-	extrasOwner         context.Context
-	extrasCancel        context.CancelFunc
-	extrasUntil         time.Time
-	openingClaims       int
-	claimsReleased      chan struct{}
-	openingTaken        bool
-	runtime             time.Duration // title runtime, for size rules without a probe
-	res                 *core.Resolution
-	opening             *core.Resolution // mu; the current candidate, published before opening
-	sourceReady         bool             // mu; a warm source is resolved before its probe completes
+
+	nextEpisode    bool
+	offset         time.Duration
+	windowAt       time.Time
+	windowRunning  bool
+	profileKey     string // profileKey of profileObj
+	profileObj     core.QualityProfile
+	caps           core.ClientCaps
+	done           chan struct{} // probe and resolution are published
+	finished       chan struct{} // the warm worker has exited, including optional I/O
+	ready          sync.Once
+	foreground     chan context.Context
+	play           func() // retains explicit Play across the service-owned warm context
+	started        time.Time
+	expires        time.Time
+	cancelMu       sync.Mutex
+	cancel         context.CancelFunc
+	aborted        bool
+	openingRevoked bool
+	extrasOwner    context.Context
+	extrasCancel   context.CancelFunc
+	extrasUntil    time.Time
+	openingClaims  int
+	claimsReleased chan struct{}
+	openingTaken   bool
+	runtime        time.Duration // title runtime, for size rules without a probe
+	res            *core.Resolution
+	opening        *core.Resolution // mu; the current candidate, published before opening
+	sourceReady    bool             // mu; a warm source is resolved before its probe completes
 	// sourced is closed when sourceReady is first set, so a play-intent
 	// wait can tell a source search from a probe of a
 	// known source (bounded wait). nil on entries made elsewhere.

@@ -578,13 +578,20 @@ func (i *instance) mediaFolders(w http.ResponseWriter, r *http.Request) {
 		mediaBrowserProblem(w, r, http.StatusServiceUnavailable, "Libraries are unavailable.")
 		return
 	}
-	locations := i.libraryLocations(r)
+	// Jellyfin returns BaseItemDto entries here. Its folder paths and options
+	// are available through /Library/VirtualFolders.
+	var locations map[frontend.LibraryID][]string
+	if i.protocol == "emby" {
+		locations = i.libraryLocations(r)
+	}
 	items := make([]any, 0, len(views))
 	for _, view := range views {
 		if folder, ok := i.collectionFolder(r, viewer, view); ok {
-			paths := viewLocations(locations, view)
-			folder["Locations"] = paths
-			folder["LibraryOptions"] = i.libraryPathOptions(paths)
+			if i.protocol == "emby" {
+				paths := viewLocations(locations, view)
+				folder["Locations"] = paths
+				folder["LibraryOptions"] = i.libraryPathOptions(paths)
+			}
 			items = append(items, folder)
 		}
 	}

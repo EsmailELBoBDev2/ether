@@ -62,20 +62,12 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 	if len(order) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg().Plex.FileCheckTimeoutOrDefault())
+	requestCtx := r.Context()
+	pr := FromContext(requestCtx)
+	// The response projects stored verdicts. Source admission runs in the
+	// play preparation worker and may still be in flight for these parts.
+	ctx, cancel := context.WithTimeout(frontend.WithLocalResponse(requestCtx), s.cfg().Plex.FileCheckTimeoutOrDefault())
 	defer cancel()
-	pr := FromContext(ctx)
-	if len(mc.Metadata) > 1 || libraryToolClient(pr) || (pr != nil && pr.versionDiscoveryOnPlay) {
-		// Plex apps ask checkFiles for the one detail page a viewer opened.
-		// A batched lookup (/library/metadata/1,2,…?checkFiles=1), or any
-		// lookup from a monitoring or library tool, reconciles a catalogue
-		// instead (Tracearr, for instance, checks 100 rating keys per request
-		// across the whole library). A warm-up search per title would spend
-		// each indexer's background share in minutes, so these get local
-		// verdicts only: a blocked release or remembered source still
-		// answers, anything else is no verdict and the Part stays available.
-		ctx = frontend.WithLocalResponse(ctx)
-	}
 	caps := s.clientCaps(pr)
 	verdicts := make([]*bool, len(order)) // nil: no verdict
 	slots := make(chan struct{}, fileCheckParallel)
@@ -110,11 +102,11 @@ dispatch:
 			// its cached row is complete and reuses it at Play. A
 			// part rendered from the pre-probe estimate is not
 			// complete, so leave the flags unset — PMS's shape
-			// without a file check — and Plezy re-fetches at Play,
-			// where plezyFirstPlay waits on the probe (#618, #678). A
+			// without a file check. Plezy can re-fetch at Play while
+			// the shared source preparation is running (#618, #678). A
 			// missing verdict still stamps, so Play stays hidden
 			// for a Part proven gone.
-			if live && plezyClient(pr) && !s.plezyPartProbed(ctx, pr, part) {
+			if live && plezyClient(pr) && !s.plezyPartProbed(requestCtx, pr, part) {
 				anyUnprobed = true
 				continue
 			}

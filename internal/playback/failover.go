@@ -385,7 +385,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if !replaying && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && !profileChanged
+	if !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {

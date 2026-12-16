@@ -70,12 +70,12 @@ func (w *queueProbeWaits) admit(key queueProbeKey, now time.Time, wait time.Dura
 }
 
 type activePrepareObserver interface {
-	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps, string) bool
+	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps) bool
 }
 
 // playMetadataScheduler registers a shared playback warm-up before returning.
 type playMetadataScheduler interface {
-	SchedulePlexPlayMetadata(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps)
+	SchedulePlexPlayMetadata(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps, string)
 }
 
 // probePlayIntent admits preparation without spending the response's time on
@@ -93,9 +93,6 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
 	caps := s.clientCapsForKey(pr, t.Key)
-	if !s.cfg().Transcode.VideoTranscodingOff() {
-		caps = preferFireTVSource(caps)
-	}
 	var release string
 	if play != nil {
 		selector := s.resolveVariantSelection(ctx, pr, play)
@@ -113,6 +110,9 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 			}
 		}
 		caps = play.sourceSelectionCaps()
+	}
+	if !s.cfg().Transcode.VideoTranscodingOff() {
+		caps = preferFireTVSource(caps)
 	}
 	if !exact || release != "" {
 		if scheduler, ok := s.playback().(playMetadataScheduler); ok {

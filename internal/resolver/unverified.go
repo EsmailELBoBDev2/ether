@@ -285,7 +285,7 @@ func hasUnverified(ctx context.Context) bool {
 // so launching further validation waves would push cold start toward the
 // 25 s validationBudget instead of handing off to lastResort.
 func pastPlayDeadlineWithUnverified(ctx context.Context) bool {
-	return pastPlayDeadline(ctx) && hasUnverified(ctx)
+	return (core.QueuePlayProbe(ctx) || pastPlayDeadline(ctx)) && hasUnverified(ctx)
 }
 
 // noteValidation keeps a timed-out candidate's NZB for the last resort.

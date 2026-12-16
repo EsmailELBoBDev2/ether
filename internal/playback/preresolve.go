@@ -34,6 +34,7 @@ const (
 	// Reuse the search answer across adjacent play-time requests. Older
 	// warm entries still go through ordinary discovery on admission.
 	playProbeReuseWindow = 30 * time.Second
+	plexTap              bool // guarded by Manager.mu
 )
 
 // parityRetainWarm is nil in production, so warm-up eviction is unchanged.
@@ -940,6 +941,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			// Keep any finished warm facts for the stream request.
 		default:
 			if existing.sourceReady && warmSelectionMatches(existing, m.selectProfile(caps, user, key), caps) {
+				existing.plexTap = true
 				existing.markPlay(requestCtx)
 				existing.markPromoted()
 			} else {
@@ -1098,7 +1100,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	if playProbe && previous == 0 && core.ExplicitPlay(requestCtx) {
 		markPlay()
 	}
-	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
+	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
 	e.detailPreparation = reason == core.PrewarmDetail && !playProbe && !opts.DuringPlayback
 	if e.detailPreparation && caps.Protocol == "jellyfin" {
 		e.openingUpdate = make(chan struct{})
@@ -2363,7 +2365,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if isWarmPlay(ctx) && (!e.playProbe || e.nextEpisode) {
+		if isWarmPlay(ctx) && !e.plexTap && (!e.playProbe || e.nextEpisode) {
 			// Foreground selection races the warm's publication separately.
 			m.mu.Unlock()
 			return nil
@@ -2399,7 +2401,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		m.mu.Unlock()
 		started := time.Now()
 		budget := takeWarmOpeningWait
-		if e.playProbe && caps.Protocol == "plex" {
+		if e.plexTap {
 			// The play-intent worker has its own deadline. Give it ownership
 			// of this attempt until it settles or the play request ends.
 			budget = max(0, time.Until(e.extrasUntil))
@@ -2479,7 +2481,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	return &warmEntry{
 		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer,
 		detailPreparation: sameSelection && e.detailPreparation && caps.Protocol == "jellyfin",
-		playProbe:         sameSelection && e.playProbe && !e.nextEpisode,
+		playProbe:         sameSelection && (e.playProbe || e.plexTap) && !e.nextEpisode,
 	}
 }
 

@@ -21,14 +21,26 @@ func qualityResponse(body string) *http.Response {
 
 func rankAnime(t *testing.T, s *Service, title *core.Title) string {
 	t.Helper()
-	res, err := s.Resolve(core.WithExplicitPlay(t.Context()), core.ResolveRequest{Title: title, Client: core.ClientCaps{VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}})
+	// Measure ranking before the playback race can promote a faster backup.
+	ctx := core.WithExplicitPlay(t.Context())
+	req := core.ResolveRequest{Title: title, Client: core.ClientCaps{VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}}
+	search := s.searchRequest(ctx, title)
+	rows, err := s.indexer.Search(ctx, search)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.flushSeaDex(t.Context()); err != nil {
+	profile, ok := core.FindProfile(s.qualityCfg().Profiles, "1080p")
+	if !ok {
+		t.Fatal("missing profile")
+	}
+	ranked, _, err := s.rankCandidates(ctx, req, search, profile, rows, nil, "")
+	if err != nil || len(ranked) == 0 {
+		t.Fatal("no ranked releases", err)
+	}
+	if err := s.flushSeaDex(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return res.Release.ID
+	return ranked[0].rel.ID
 }
 
 func TestKeepExpiredAnimeMap(t *testing.T) {

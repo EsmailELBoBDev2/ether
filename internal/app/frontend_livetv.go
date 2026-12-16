@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -621,7 +620,10 @@ func (s surfaceLiveTV) ResolveGuideChannelGUIDs(ctx context.Context, v *core.Vie
 	if _, err := s.viewer(ctx, v); err != nil {
 		return nil, err
 	}
-	var resolved []string
+	if s.app.livetv == nil {
+		return nil, core.ErrNotAvailable
+	}
+	var normalizedGUIDs []string
 	seen := make(map[string]bool, len(guids))
 	for _, guid := range guids {
 		normalized, err := normalizeLiveGUID(guid, ids.Channel)
@@ -629,15 +631,9 @@ func (s surfaceLiveTV) ResolveGuideChannelGUIDs(ctx context.Context, v *core.Vie
 			continue
 		}
 		seen[normalized] = true
-		channels, err := s.app.livetv.ChannelsByGUID(ctx, normalized)
-		if err != nil {
-			return nil, err
-		}
-		if len(channels) == 1 {
-			resolved = append(resolved, channels[0].ID)
-		}
+		normalizedGUIDs = append(normalizedGUIDs, normalized)
 	}
-	return resolved, nil
+	return s.app.livetv.GuideChannelIDsByGUID(ctx, normalizedGUIDs)
 }
 
 func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, guid string) (frontend.LiveChannel, error) {

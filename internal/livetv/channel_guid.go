@@ -2,8 +2,10 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -30,11 +32,7 @@ func init() {
 // ChannelsByGUID reads at most two enabled channel rows per normalized GUID.
 // A two-row result lets callers reject ambiguous channel identities.
 func (s *Service) ChannelsByGUID(ctx context.Context, guid string) ([]Channel, error) {
-	enabled := "json_extract(data,'$.enabled')=1"
-	if store.DialectOf(s.o.DB) == store.Postgres {
-		enabled = "(data::jsonb->>'enabled')='true'"
-	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE ether_channel_guid(id)=? AND `+enabled+` LIMIT 2`, guid)
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE ether_channel_guid(id)=? AND `+s.channelGUIDEnabledSQL()+` LIMIT 2`, guid)
 	if err != nil {
 		return nil, err
 	}
@@ -52,4 +50,49 @@ func (s *Service) ChannelsByGUID(ctx context.Context, guid string) ([]Channel, e
 		channels = append(channels, channel)
 	}
 	return channels, rows.Err()
+}
+
+func (s *Service) channelGUIDEnabledSQL() string {
+	if store.DialectOf(s.o.DB) == store.Postgres {
+		return "(data::jsonb->>'enabled')='true'"
+	}
+	return "json_extract(data,'$.enabled')=1"
+}
+
+// GuideChannelIDsByGUID resolves requested identities in input order.
+// The correlated limit bounds each index probe and lets ambiguous IDs drop out.
+func (s *Service) GuideChannelIDsByGUID(ctx context.Context, guids []string) ([]string, error) {
+	var out []string
+	for part := range store.Chunks(guids, 200) {
+		marks := make([]string, 0, len(part))
+		args := make([]any, 0, len(part)*2)
+		for i, guid := range part {
+			marks = append(marks, "(CAST(? AS INTEGER),CAST(? AS TEXT))")
+			args = append(args, i, guid)
+		}
+		rows, err := s.o.DB.QueryContext(ctx, `WITH requested(pos,guid) AS (VALUES `+strings.Join(marks, ",")+`)
+			SELECT (SELECT CASE WHEN COUNT(*)=1 THEN MIN(id) END FROM (
+				SELECT id FROM livetv_channels WHERE ether_channel_guid(id)=r.guid AND `+s.channelGUIDEnabledSQL()+` LIMIT 2
+			) matches) FROM requested r ORDER BY r.pos`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id sql.NullString
+			if err = rows.Scan(&id); err != nil {
+				break
+			}
+			if id.Valid {
+				out = append(out, id.String)
+			}
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

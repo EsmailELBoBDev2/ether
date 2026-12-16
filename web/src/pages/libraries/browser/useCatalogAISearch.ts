@@ -47,8 +47,14 @@ export function useCatalogAISearch(key: string, query: string, path: string) {
     };
     try {
       const final = await pollDescription(path, run.signal, publish);
-      publish(final);
-      update({ error: final.state !== "ready" });
+      if (final.state === "ready") {
+        update({
+          items: final.items,
+          spec: final.items.length && final.spec ? normalizeSpec(final.spec) : undefined,
+        });
+      } else {
+        update({ error: true });
+      }
     } catch {
       update({ error: true });
     } finally {

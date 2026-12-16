@@ -135,7 +135,12 @@ For catalogue search, return {"title":"exact title"} instead when the request de
 		return nil, nil, err
 	}
 	var sp *core.CollectionSpec
+	audienceCtx := WithDescribeAudience(ctx, []string{prompt})
 	if title := strings.TrimSpace(answer.Title); len(answer.Spec) == 0 && title != "" {
+		if audienceCtx.Value(describeAudienceKey{}) != nil {
+			// Audience limits must go through the full rule evaluator.
+			return nil, nil, core.ErrNothingDescribed
+		}
 		var types []core.MediaType
 		if mediaType == MediaMovie || mediaType == MediaShow {
 			types = []core.MediaType{coreType(mediaType)}
@@ -172,7 +177,7 @@ For catalogue search, return {"title":"exact title"} instead when the request de
 		items = slices.DeleteFunc(items, func(item core.Title) bool { return !members[item.Key] })
 		return sp, &core.CollectionPreview{Items: items}, nil
 	}
-	sp, _, _, err = s.parseDraft(WithDescribeAudience(ctx, []string{prompt}), out, mediaType)
+	sp, _, _, err = s.parseDraft(audienceCtx, out, mediaType)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -695,15 +695,12 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
       let best = lexical;
       publish(result(best, true));
       const rank = (items: TitleCard[]) => {
-        if (!items.length) return;
         const seen = new Set<string>();
-        best = [...items, ...lexical]
-          .filter((title) => {
-            if (seen.has(title.key)) return false;
-            seen.add(title.key);
-            return true;
-          })
-          .slice(0, Math.max(6, lexical.length));
+        best = [...items.slice(0, 6), ...lexical].filter((title) => {
+          if (seen.has(title.key)) return false;
+          seen.add(title.key);
+          return true;
+        });
       };
       try {
         const final = await pollDescription(
@@ -714,7 +711,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             publish(result(best, true));
           },
         );
-        rank(final.items);
+        if (final.state === "ready") rank(final.items);
         return result(best, false, final.state === "failed");
       } catch {
         return result(best, false, true);

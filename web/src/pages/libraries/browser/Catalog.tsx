@@ -684,7 +684,7 @@ export function CatalogBrowser({
           {t("Filter")}
         </Button>
       ) : null}
-      {!collection && !aiActive ? (
+      {!collection ? (
         <div className="space-y-2 border-t border-border pt-2.5">
           <div className="flex items-center gap-1.5">
             <Select
@@ -877,7 +877,7 @@ export function CatalogBrowser({
           onChange={(v) => update("sort", v)}
         />
       )}
-      {!collection && !aiActive ? (
+      {!collection ? (
         <>
           {!libraryToolbar ? (
             <ToolbarPicker
@@ -918,7 +918,7 @@ export function CatalogBrowser({
           ) : null}
         </>
       ) : null}
-      {libraryToolbar && ((!collection && !aiActive) || items.length > 0) ? (
+      {libraryToolbar && (!collection || items.length > 0) ? (
         <Popover
           open={moreToolsOpen}
           onOpenChange={setMoreToolsOpen}
@@ -942,7 +942,7 @@ export function CatalogBrowser({
           }
         >
           <div className="space-y-3">
-            {!collection && !aiActive ? (
+            {!collection ? (
               <div className="space-y-2">
                 <label className="grid gap-1 text-xs font-medium text-fg-muted">
                   <span>{t("Then by…")}</span>
@@ -977,7 +977,7 @@ export function CatalogBrowser({
                 ) : null}
               </div>
             ) : null}
-            {!collection && !aiActive && items.length > 0 ? (
+            {!collection && items.length > 0 ? (
               <div role="separator" className="border-t border-border" />
             ) : null}
             {items.length > 0 ? (

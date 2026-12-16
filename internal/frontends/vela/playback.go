@@ -385,7 +385,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				"handler_to_admission_ms", now.Sub(handlerAt).Milliseconds())
 		}
 	}
-	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{VelaABROpening: b.ABR != nil, Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
+	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{VelaABROpening: b.ABR != nil, StartOver: item != 0 && b.PositionSeconds != nil && *b.PositionSeconds == 0, Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)
 		if b.VersionID != "" && errors.Is(e, frontend.ErrNotFound) {

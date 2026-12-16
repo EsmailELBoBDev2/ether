@@ -1374,6 +1374,8 @@ type TitleBatchReader interface {
 
 type PlayIntent struct {
 	VelaABROpening bool `json:",omitempty"`
+	// StartOver is an explicit request to replace the prior resume position.
+	StartOver bool `json:",omitempty"`
 	// OriginalPlayback declares an installed demux/decoder runtime independently
 	// of native media element capabilities. Originals are pinned for byte reads.
 	OriginalPlayback *OriginalPlaybackCapabilities

@@ -19,6 +19,7 @@ func TestMemoryLimit(t *testing.T) {
 		{"env wins over everything", "2GiB", 4 * gib, 8 * gib, 0, LimitSourceEnv},
 		{"env off still wins", "off", 0, 8 * gib, 0, LimitSourceEnv},
 		{"6GiB container reserves 2GiB", "", 6 * gib, 8 * gib, 4 * gib, LimitSourceCgroupV2},
+		{"12GiB container reserves a quarter", "", 12 * gib, 128 * gib, 9 * gib, LimitSourceCgroupV2},
 		{"3GiB container reserves half", "", 3 * gib, 128 * gib, 3 * gib / 2, LimitSourceCgroupV2},
 		{"1.5GiB NAS container reserves half", "", 3 * gib / 2, 128 * gib, 768 << 20, LimitSourceCgroupV2},
 		{"small container reserves at most half", "", 512 << 20, 8 * gib, 256 << 20, LimitSourceCgroupV2},
@@ -46,8 +47,42 @@ func TestMemoryCeiling(t *testing.T) {
 	if got := memoryCeiling(6*gib, 8*gib, swapAllowed); got != 7*gib/2 {
 		t.Errorf("container guard ceiling = %d, want %d", got, 7*gib/2)
 	}
+	if got := memoryCeiling(12*gib, 16*gib, swapUnknown); got != 8*gib {
+		t.Errorf("container guard ceiling with unknown swap = %d, want %d", got, 8*gib)
+	}
 	if got := memoryCeiling(0, 8*gib, swapUnknown); got != 7*gib {
 		t.Errorf("bare-metal guard ceiling = %d, want %d", got, 7*gib)
+	}
+}
+
+func TestCgroupSwap(t *testing.T) {
+	cases := []struct {
+		name, source, meminfo, leaf, ancestor string
+		want                                  swapAvailability
+	}{
+		{"host has no swap", LimitSourceCgroupV2, "SwapTotal: 0 kB", "max", "", swapDisabled},
+		{"finite allowance with host swap", LimitSourceCgroupV2, "SwapTotal: 8192 kB", "4096", "", swapAllowed},
+		{"unlimited allowance with unknown host swap", LimitSourceCgroupV2, "", "max", "", swapAllowed},
+		{"ancestor blocks swap", LimitSourceCgroupV2, "SwapTotal: 8192 kB", "max", "0", swapDisabled},
+		{"malformed limit with unknown host swap", LimitSourceCgroupV2, "", "bad", "", swapUnknown},
+		{"v1 uses host swap", LimitSourceCgroupV1, "SwapTotal: 8192 kB", "", "", swapAllowed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var groups []cacheMemoryGroup
+			for _, value := range []string{tc.leaf, tc.ancestor} {
+				dir := t.TempDir()
+				if value != "" {
+					if err := os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte(value), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				groups = append(groups, cacheMemoryGroup{dir: dir, limit: "memory.max"})
+			}
+			if got := cgroupSwap(groups, tc.source, parseHostSwap(tc.meminfo)); got != tc.want {
+				t.Errorf("cgroupSwap = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

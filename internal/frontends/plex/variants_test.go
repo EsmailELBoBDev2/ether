@@ -395,15 +395,28 @@ func TestMediaIndexSelectsVariant(t *testing.T) {
 	}
 }
 
-func TestMediaIndexWithoutIssuedListRefusesUnknownVersion(t *testing.T) {
+func TestMediaIndexWithoutIssuedListRefusesUnknownVersionAndAllowsRetry(t *testing.T) {
 	f, pb := newVariantPlaybackFixture(t)
+	const decision = "/video/:/transcode/universal/decision?path=/library/metadata/"
 	// No issued list: a stored position must not select a new candidate.
-	rec := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+fightClub.Key.String()+"&mediaIndex=2&session=v9")
+	rec := f.get(t, decision+fightClub.Key.String()+"&mediaIndex=2&session=v9")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	if len(pb.variantCalls) != 0 || pb.prepared != 0 {
 		t.Fatalf("variant calls %v", pb.variantCalls)
+	}
+	// A failed plan leaves a claim for this viewer and device. They can
+	// retry with Auto and then use the same session ID for the next title.
+	for _, key := range []core.RatingKey{fightClub.Key, alien.Key} {
+		rec = f.get(t, decision+key.String()+"&mediaIndex=0&session=v9")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("retry for %v: status %d: %s", key, rec.Code, rec.Body.String())
+		}
+		entry, ok := f.srv.transcodes.get("v9")
+		if !ok || entry.key != key || entry.playID == "" {
+			t.Fatalf("retry for %v did not open a session: %+v", key, entry)
+		}
 	}
 }
 

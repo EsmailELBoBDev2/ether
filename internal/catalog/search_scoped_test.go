@@ -50,3 +50,33 @@ func TestScopedTitleSearchTakesWindowFromLibraryMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedCatalogueWindowChecksLiteralMatches(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	member, outside := core.MovieKey(1), core.MovieKey(2)
+	released := time.Date(2012, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := c.upsertMany(ctx, []core.Title{
+		{Key: member, Type: core.TypeMovie, Title: "American Addict", Year: 2012, Released: released},
+		{Key: outside, Type: core.TypeMovie, Title: "American Addict", Year: 2012, Released: released, Popularity: 100},
+	}, upsertOpts{browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	source := core.LocalCatalogueSource(37)
+	if _, err := c.db.ExecContext(ctx, "INSERT INTO libraries_catalogue_members(source_id,key) VALUES (?,?)", source, member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, "INSERT INTO catalog_alt_titles(key,title) VALUES (?,?)", member, "'Tis the Season for Love"); err != nil {
+		t.Fatal(err)
+	}
+	scope := core.Filter{CatalogueSources: []string{source}}
+	for _, query := range []string{"American Addict", "American Addict (2012)", "'Tis the Season for Love"} {
+		t.Run(query, func(t *testing.T) {
+			keys, capped, err := c.queryScopedTitleKeys(ctx, scope, core.TypeMovie, query, 0, 1, true, nil, scopedMemberSource{}, 0)
+			if capped || err != nil || len(keys) != 1 || keys[0] != member {
+				t.Fatalf("catalogue window = %v, capped=%v, err=%v, want %v", keys, capped, err, member)
+			}
+		})
+	}
+}

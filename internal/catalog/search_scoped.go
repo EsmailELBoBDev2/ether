@@ -208,7 +208,12 @@ func scopedSearchJSONKeys(d store.Dialect) string {
 // seeks the leading key of catalog_alt_titles(key,title).
 func scopedNameMatch(d store.Dialect, alias, query string) (string, []any) {
 	if d == store.Postgres {
-		return postgresTitleMatchRow(alias, query, !store.IsASCII(query))
+		if store.IsASCII(query) {
+			return postgresTitleMatchRow(alias, query, false)
+		}
+		needle := strings.ToLower(query)
+		return "(strpos(ether_search_lower(" + alias + "title),?)>0 OR strpos(ether_search_lower(" + alias + "original_title),?)>0 OR EXISTS (" +
+			"SELECT 1 FROM catalog_alt_titles a WHERE a.key=" + alias + "key AND strpos(ether_search_lower(a.title),?)>0))", []any{needle, needle, needle}
 	}
 	if !store.IsASCII(query) {
 		needle := strings.ToLower(query)
@@ -221,9 +226,11 @@ func scopedNameMatch(d store.Dialect, alias, query string) (string, []any) {
 }
 
 type scopedMatchArm struct {
-	query string
-	args  []any
-	year  int
+	query      string
+	args       []any
+	lookup     string
+	lookupArgs []any
+	year       int
 }
 
 // Give each index stream a share of the budget before deduplication, title
@@ -248,7 +255,7 @@ func (c *Catalog) scopedCatalogueCTEs(kind core.MediaType, query, yearless strin
 	exactLimit := min(128, left/(len(exact)+len(literal)))
 	literalLimit := (left - exactLimit*len(exact)) / len(literal)
 	var ctes, matches, overflow []string
-	var args []any
+	var args, matchArgs []any
 	for i, arm := range append(exact, literal...) {
 		// One row in each window is reserved to detect truncation.
 		budget := literalLimit
@@ -261,12 +268,17 @@ func (c *Catalog) scopedCatalogueCTEs(kind core.MediaType, query, yearless strin
 		args = append(args, budget)
 		overflow = append(overflow, fmt.Sprintf("EXISTS (SELECT 1 FROM %s LIMIT 1 OFFSET %d)", name, budget-1))
 		match := "SELECT n.key FROM " + name + " n"
+		if arm.lookup != "" {
+			match = fmt.Sprintf(arm.lookup, name)
+			matchArgs = append(matchArgs, arm.lookupArgs...)
+		}
 		if arm.year != 0 {
 			// Only the bounded stream reaches this year lookup.
-			match += " WHERE EXISTS (SELECT 1 FROM catalog_titles yr WHERE yr.key=n.key AND yr.year=" + fmt.Sprint(arm.year) + " LIMIT 1 OFFSET 0)"
+			match = "SELECT y.key FROM (" + match + ") y WHERE EXISTS (SELECT 1 FROM catalog_titles yr WHERE yr.key=y.key AND yr.year=" + fmt.Sprint(arm.year) + " LIMIT 1 OFFSET 0)"
 		}
 		matches = append(matches, match)
 	}
+	args = append(args, matchArgs...)
 	if len(supplemental) != 0 {
 		match := "SELECT s.key FROM (" + scopedSearchJSONKeys(d) + ") s"
 		args = append(args, ratingKeyJSON(supplemental))
@@ -290,29 +302,40 @@ func (c *Catalog) scopedCatalogueCTEs(kind core.MediaType, query, yearless strin
 // original scoped order over the surviving members.
 func (c *Catalog) scopedLiteralArms(kind core.MediaType, query string) []scopedMatchArm {
 	d := store.DialectOf(c.db)
-	if d == store.SQLite {
-		if !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3 {
-			needle := strings.ToLower(query)
-			gram := "\"" + strings.ReplaceAll(string([]rune(needle)[:3]), "\"", "\"\"") + "\""
-			return []scopedMatchArm{
-				{query: `SELECT t.key FROM catalog_titles_fts f CROSS JOIN catalog_titles t NOT INDEXED
-					WHERE catalog_titles_fts MATCH ? AND t.key=f.rowid
-					AND (instr(unicode_lower(t.title),?)>0 OR instr(unicode_lower(t.original_title),?)>0)`,
-					args: []any{gram, needle, needle}},
-				{query: `SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
-					WHERE catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND instr(unicode_lower(a.title),?)>0`,
-					args: []any{gram, needle}},
+	if d == store.SQLite && (sqliteTrigramMatch(query) || !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3) && !strings.ContainsRune(query, 0) {
+		needle := strings.ToLower(query)
+		runes := []rune(needle)
+		// detail=column accepts individual trigrams. Intersect trigrams
+		// across the term before admitting row IDs, then verify the full
+		// substring only on those bounded rows.
+		last := len(runes) - 3
+		var grams []string
+		for _, offset := range []int{0, last / 2, last} {
+			gram := "\"" + strings.ReplaceAll(string(runes[offset:offset+3]), "\"", "\"\"") + "\""
+			if !slices.Contains(grams, gram) {
+				grams = append(grams, gram)
 			}
 		}
-		if sqliteTrigramMatch(query) {
-			like := "%" + query + "%"
-			return []scopedMatchArm{
-				{query: "SELECT rowid AS key FROM catalog_titles_fts WHERE title LIKE ?", args: []any{like}},
-				{query: "SELECT rowid AS key FROM catalog_titles_fts WHERE original_title LIKE ?", args: []any{like}},
-				{query: `SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
-					WHERE f.title LIKE ? AND a.rowid=f.rowid`, args: []any{like}},
-			}
+		trigrams := strings.Join(grams, " AND ")
+		fold := "lower"
+		if !store.IsASCII(query) {
+			fold = "unicode_lower"
 		}
+		var arms []scopedMatchArm
+		for _, col := range []string{"title", "original_title"} {
+			arms = append(arms, scopedMatchArm{
+				query:      "SELECT rowid AS key FROM catalog_titles_fts WHERE catalog_titles_fts MATCH ?",
+				args:       []any{col + " : (" + trigrams + ")"},
+				lookup:     "SELECT t.key FROM %s n CROSS JOIN catalog_titles t NOT INDEXED WHERE t.key=n.key AND instr(" + fold + "(t." + col + "),?)>0",
+				lookupArgs: []any{needle},
+			})
+		}
+		return append(arms, scopedMatchArm{
+			query:      "SELECT rowid AS key FROM catalog_alt_titles_fts WHERE catalog_alt_titles_fts MATCH ?",
+			args:       []any{trigrams},
+			lookup:     "SELECT a.key FROM %s n CROSS JOIN catalog_alt_titles a WHERE a.rowid=n.key AND instr(" + fold + "(a.title),?)>0",
+			lookupArgs: []any{needle},
+		})
 	}
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	if d == store.Postgres && (folded && postgresTitleHasTrigrams(query, true) || hasSearchTrigram(query)) {

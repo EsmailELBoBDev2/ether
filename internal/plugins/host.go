@@ -346,14 +346,23 @@ func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL
 	if err != nil {
 		return "", nil, err
 	}
+	signed := HasQuerySecret(artworkURL)
 	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
 		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil {
 			return ctx, ErrPermissionDenied
 		}
 		ctx = safefetch.WithoutMediaURLPolicy(ctx)
 		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+		if signed {
+			if _, err := h.queryWithSecret(ctx, u); err != nil {
+				return ctx, err
+			}
+		}
 		if networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u)) {
 			return safefetch.WithTrustedHosts(ctx, trusted), nil
+		}
+		if signed {
+			return ctx, ErrPermissionDenied
 		}
 		// Ungranted local/LAN/IP hosts are refused immediately; public artwork
 		// origins and public CDN redirects use the public-only transport, which
@@ -627,6 +636,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	shareLimits := configuredShareLimits(row, runtimeContentSettings(r, row))
 	if len(shareLimits) > 0 {
 		client.Transport = shareHTTPTransport{base: client.Transport, limiter: &h.m.shareRequests, plugin: h.plugin, limits: shareLimits}
+	}
+	if HasQuerySecret(req.URL) {
+		client.Transport = h.m.QuerySecretTransport(h.plugin, client.Transport)
 	}
 	if _, ok := ctx.Deadline(); ok {
 		client.Timeout = 0

@@ -101,6 +101,11 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 	// Play already starting checks for itself.
 	m.mu.Lock()
 	stopped := m.closed || m.draining || m.userPlaybackActiveLocked(user.ID)
+	var warm *warmEntry
+	if selector == "" {
+		id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
+		warm = m.warm[id]
+	}
 	if !stopped {
 		m.wg.Add(1)
 	}
@@ -121,7 +126,22 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 			delete(r.running, run)
 			r.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup), versionPrecheckTimeout)
+		parent := m.ctx
+		if warm != nil && warm.detailPreparation && warm.extrasOwner != nil {
+			// The warm's cache-only search is invisible to the resolver's
+			// live-search watcher. Let it finish before a speculative slot
+			// check can request a refill, and yield to foreground Play.
+			parent = warm.extrasOwner
+			select {
+			case <-warm.done:
+			case <-parent.Done():
+				return
+			}
+			if parent.Err() != nil {
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(parent, core.IndexerPurposeWarmup), versionPrecheckTimeout)
 		defer cancel()
 		title, err := m.deps.Catalog.Get(ctx, key)
 		if err != nil || title == nil || title.Key != key || (title.Type != core.TypeMovie && title.Type != core.TypeEpisode) || title.IsFutureRelease(m.now()) {

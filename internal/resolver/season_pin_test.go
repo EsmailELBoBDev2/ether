@@ -272,3 +272,29 @@ func TestConsoleSeasonReleasesAndBatchPin(t *testing.T) {
 		t.Fatalf("ep2 resolved %+v, want pinned pack target %s", res2.Release, wantEp2PackID)
 	}
 }
+
+func TestRetargetAddonSeasonPackDoesNotReuseEpisodeFile(t *testing.T) {
+	hash := strings.Repeat("ab", 20)
+	pack := core.Release{
+		ID:        "episode-one",
+		Indexer:   "Torrentio",
+		Protocol:  core.ProtocolTorrent,
+		GUID:      "btih:" + hash + "/4",
+		InfoHash:  hash,
+		MagnetURL: "magnet:?xt=urn:btih:" + hash,
+		FileName:  "Show.S01E01.mkv",
+		StreamURL: "https://example.invalid/episode-one.mkv",
+		Size:      230 << 20,
+		Info:      core.ReleaseInfo{FullSeason: true, Seasons: []int{1}},
+	}
+	second := retargetPack(pack, core.SearchRequest{Type: core.TypeEpisode, Season: 1, Episode: 2})
+	if second.ID == pack.ID || packIdentity(second) != packIdentity(pack) {
+		t.Fatalf("expected the same pack with a different episode identity, got %+v", second)
+	}
+	if second.GUID != "btih:"+hash || second.FileName != "" || second.StreamURL != "" || second.Size != 0 {
+		t.Fatalf("shared pack retained the first episode's file details: %+v", second)
+	}
+	if second.Target == nil || second.Target.Season != 1 || second.Target.Episode != 2 || second.Target.FileIndex != nil {
+		t.Fatalf("wrong target for the second episode: %+v", second.Target)
+	}
+}

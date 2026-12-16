@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/newznab"
@@ -508,7 +509,17 @@ func (s *Service) consoleCandidates(ctx context.Context, req core.ResolveRequest
 		results = withRelease(results, rel)
 	}
 	for _, raw := range online.packs {
-		results = withRelease(results, retargetPack(raw, *search))
+		rel := retargetPack(raw, *search)
+		if len(rel.TorrentFiles) > 0 {
+			files := make([]debrid.File, 0, len(rel.TorrentFiles))
+			for _, file := range rel.TorrentFiles {
+				files = append(files, debrid.File{Path: file.Path, Size: file.Size})
+			}
+			if _, err := debrid.ChooseFile(files, rel.Target); err != nil {
+				continue
+			}
+		}
+		results = withRelease(results, rel)
 	}
 	if len(results) == 0 {
 		return results, online, online.err
@@ -852,6 +863,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 				_ = s.forgetAvailability(ctx, ep.Key)
 			}
 		}
+		episodePackRanks := make(map[string]int)
 		for ri, ct := range trace.Candidates {
 			rel := results[ri]
 			if ct.Rejected && !ct.Pinned && ct.Reason != core.ReasonNotMediaFile {
@@ -904,7 +916,10 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 					entry.Score = cr.Score
 					entry.FormatScore = cr.FormatScore
 				}
-				entry.EpisodeReleases[ep.Key.String()] = rel.ID
+				if previous, exists := episodePackRanks[pk]; !exists || (cr.Rank > 0 && (previous == 0 || cr.Rank < previous)) {
+					entry.EpisodeReleases[ep.Key.String()] = rel.ID
+					episodePackRanks[pk] = cr.Rank
+				}
 			}
 		}
 		sort.SliceStable(epOut.Releases, func(aIdx, bIdx int) bool {

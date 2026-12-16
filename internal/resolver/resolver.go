@@ -5506,7 +5506,7 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 	if guid, _, scoped := strings.Cut(rel.GUID, "/"); scoped &&
 		strings.HasPrefix(guid, "btih:") && rel.InfoHash != "" && rel.MagnetURL != "" {
 		rel.GUID = guid
-		rel.ID = cmp.Or(rel.IndexerID, rel.Indexer) + "|" + guid
+		rel.ID = torrentPackIdentity(rel)
 		rel.ContentID = ""
 		rel.Size = 0
 		rel.StreamURL, rel.StreamOrigin, rel.StreamProvider = "", "", ""
@@ -5524,6 +5524,9 @@ func packIdentity(rel core.Release) string {
 	if !rel.Info.FullSeason {
 		return ""
 	}
+	if id := torrentPackIdentity(rel); id != "" {
+		return id
+	}
 	if rel.Target != nil && rel.Target.PackID != "" {
 		return rel.Target.PackID
 	}
@@ -5534,6 +5537,15 @@ func packIdentity(rel core.Release) string {
 		return rel.Indexer + "|" + rel.GUID
 	}
 	return rel.ID
+}
+
+// A stream add-on's per-file GUIDs still name one shared torrent.
+func torrentPackIdentity(rel core.Release) string {
+	guid, _, _ := strings.Cut(rel.GUID, "/")
+	if strings.HasPrefix(guid, "btih:") && rel.InfoHash != "" {
+		return cmp.Or(rel.IndexerID, rel.Indexer) + "|" + guid
+	}
+	return ""
 }
 
 // sizedForEpisode hides a season pack's total size from per-runtime size

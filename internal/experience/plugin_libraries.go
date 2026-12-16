@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
@@ -2151,6 +2152,7 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 	if q.Limit <= 0 {
 		q.Limit = -1
 	}
+	catalog.RankTitleNames(query, filtered)
 	page := searchWindowPage(query, filtered, q, pending.Pending(), false)
 	if q.AdjacentTo != 0 || q.StartAt != 0 {
 		page.Page, err = slicePluginTitles(filtered, q)

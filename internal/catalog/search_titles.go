@@ -1101,6 +1101,84 @@ func MultiTermTitleMatch(query string) func(core.Title) bool {
 	}
 }
 
+type TitleNameRank = core.TitleNameRank
+
+const (
+	UnmatchedTitleName = core.UnmatchedTitleName
+	NearTitleName      = core.NearTitleName
+	ExactTitleName     = core.ExactTitleName
+)
+
+// TitleNameMatcher applies the catalogue's spelling and article rules to
+// the title itself, independently of popularity and source score discounts.
+func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
+	q := parseSearchQuery(query)
+	correct := spellDistance(q.join) > 0
+	var scratch []int
+	return func(title core.Title) TitleNameRank {
+		if q.join == "" {
+			return UnmatchedTitleName
+		}
+		if title.SearchExactName != "" && exactSearchName(q, strings.Fields(title.SearchExactName)) {
+			return ExactTitleName
+		}
+		best := UnmatchedTitleName
+		for _, name := range searchNames(title.Title, title.OriginalTitle, title.EnglishTitle, title.AlternativeTitles) {
+			words := searchWords(name)
+			if exactSearchName(q, words) {
+				return ExactTitleName
+			}
+			if best != UnmatchedTitleName || len(words) == 0 {
+				continue
+			}
+			join := strings.Join(words, "")
+			noArticle := ""
+			if len(words) > 1 && isSearchArticle(words[0]) {
+				noArticle = strings.Join(words[1:], "")
+			}
+			last := q.words[len(q.words)-1]
+			whole := len(q.words) == 1 || len(last) >= 3
+			if (whole && (q.join == noArticle || (q.noArticle != "" && (q.noArticle == join || q.noArticle == noArticle)))) ||
+				(q.yearless != nil && title.Year == q.year && exactSearchName(*q.yearless, words)) ||
+				(correct && editDistance(q.runes, []rune(join), 1, &scratch) == 1) {
+				best = NearTitleName
+			}
+		}
+		return best
+	}
+}
+
+// RankTitleNames preserves the existing order within each group and returns
+// the strongest title evidence in the candidate window.
+func RankTitleNames(query string, items []core.Title) TitleNameRank {
+	if len(items) == 0 {
+		return UnmatchedTitleName
+	}
+	match := TitleNameMatcher(query)
+	ranks := make([]TitleNameRank, len(items))
+	best := UnmatchedTitleName
+	ordered := true
+	for i, item := range items {
+		ranks[i] = match(item)
+		best = max(best, ranks[i])
+		if i > 0 && ranks[i] > ranks[i-1] {
+			ordered = false
+		}
+	}
+	if !ordered {
+		ranked := make([]core.Title, 0, len(items))
+		for _, rank := range [...]TitleNameRank{ExactTitleName, NearTitleName, UnmatchedTitleName} {
+			for i, item := range items {
+				if ranks[i] == rank {
+					ranked = append(ranked, item)
+				}
+			}
+		}
+		copy(items, ranked)
+	}
+	return best
+}
+
 // ExactTitleMatcher shares the index's exact-name rule with search windows.
 // Other sources can supply display names directly when they lack provenance.
 func ExactTitleMatcher(query string) func(core.Title) bool {

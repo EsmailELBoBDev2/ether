@@ -364,9 +364,12 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 				return nil, pErr
 			}
 			filtered = mergeRankedSearchTitles(filtered, pItems)
-			if limit > 0 && len(filtered) > limit {
-				filtered = filtered[:limit]
-			}
+		}
+		if !externalID {
+			catalog.RankTitleNames(query, filtered)
+		}
+		if limit > 0 && len(filtered) > limit {
+			filtered = filtered[:limit]
 		}
 		return filtered, nil
 	}
@@ -394,6 +397,9 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 				return nil, pErr
 			}
 			filtered = mergeRankedSearchTitles(filtered, pItems)
+		}
+		if !externalID {
+			catalog.RankTitleNames(query, filtered)
 		}
 		if len(filtered) >= want {
 			return filtered[:want], nil
@@ -494,7 +500,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		}
 		if handled {
 			keyword, err := s.Find(ctx, viewer, query, types, limit)
-			if err == nil && HasTitleMatch(keyword) {
+			if err == nil && namesExactTitle(query, keyword) {
 				items = keyword
 			}
 			return SearchResults{Collection: collection, Items: items, CollectionSearch: true}, nil
@@ -548,9 +554,10 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 			return nil, pErr
 		}
 		keyword = mergeRankedSearchTitles(keyword, pItems)
-		if limit > 0 && len(keyword) > limit {
-			keyword = keyword[:limit]
-		}
+	}
+	catalog.RankTitleNames(query, keyword)
+	if limit > 0 && len(keyword) > limit {
+		keyword = keyword[:limit]
 	}
 	ds, ok := s.Vibe.Source.(core.DescriptiveSearcher)
 	if !ok {

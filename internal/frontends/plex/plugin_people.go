@@ -113,6 +113,7 @@ func (s *Server) readPluginSearchTitles(ctx context.Context, pr *Request, query 
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].SearchScore > out[j].SearchScore
 	})
+	s.getHost().TitleNames.Rank(query, out)
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -136,11 +137,13 @@ func fallbackTitleSearchScore(title, query string) float64 {
 
 // mergePluginSearchResults merges catalogue search hits with plugin library
 // search hits, preserving title-first ordering across both sources.
-func mergePluginSearchResults(catalogItems, pluginItems []frontend.Title, aiItems, limit int) []frontend.Title {
+func (s *Server) mergePluginSearchResults(query string, catalogItems, pluginItems []frontend.Title, aiItems, limit int) []frontend.Title {
 	if len(pluginItems) == 0 {
 		return catalogItems
 	}
 	if len(catalogItems) == 0 {
+		pluginItems = slices.Clone(pluginItems)
+		s.getHost().TitleNames.Rank(query, pluginItems)
 		if limit > 0 && len(pluginItems) > limit {
 			return pluginItems[:limit]
 		}
@@ -190,6 +193,7 @@ func mergePluginSearchResults(catalogItems, pluginItems []frontend.Title, aiItem
 	for _, entry := range combined {
 		out = append(out, entry.title)
 	}
+	s.getHost().TitleNames.Rank(query, out[aiPrefix:])
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

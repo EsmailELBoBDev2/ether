@@ -958,6 +958,7 @@ export const api = {
       totalExact?: boolean;
       hasMore?: boolean;
       nextCursor?: string;
+      titleQuery?: boolean;
     }>(`/catalog/browse${qs(params)}`, { method: "POST", signal }),
   searchCatalog: async (
     q: string,
@@ -965,10 +966,11 @@ export const api = {
     limit = 24,
     signal?: AbortSignal,
     all?: boolean,
+    includeEpisodes?: boolean,
   ) =>
     (
       await apiFetch<{ items: TitleCard[] | null }>(
-        `/catalog/search${qs({ q, type, limit, all: all ? 1 : undefined })}`,
+        `/catalog/search${qs({ q, type, limit, all: all ? 1 : undefined, includeEpisodes: includeEpisodes ? 1 : undefined })}`,
         { method: "POST", signal },
       )
     ).items ?? [],

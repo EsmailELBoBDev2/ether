@@ -578,7 +578,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             }>(`/livetv/search?q=${encodeURIComponent(q)}`, { signal }).catch(() => null)
           : null,
         q.trim().length >= 3
-          ? api.searchCatalog(q.trim(), undefined, 6, signal, true).catch(() => [])
+          ? api.searchCatalog(q.trim(), undefined, 6, signal, true, true).catch(() => [])
           : [],
       ]);
       if (signal.aborted) return { groups: [], total: 0 };
@@ -595,7 +595,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
                 ? t("Movie")
                 : title.type === "show"
                   ? t("TV show")
-                  : undefined,
+                  : title.showTitle,
               title.year ? String(title.year) : undefined,
             ]
               .filter(Boolean)

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -73,6 +74,22 @@ func (s *Service) SearchTitles(ctx context.Context, q string, t core.MediaType, 
 		}
 	}
 	return catItems, nil
+}
+
+// SearchEpisodeTitles provides whole episode names to the console's title
+// search without changing the media types returned by its title pickers.
+func (s *Service) SearchEpisodeTitles(ctx context.Context, query string, limit int) ([]core.Title, error) {
+	if core.IsShortSearch(query) || catalog.IsExternalTitleSearch(query) {
+		return nil, nil
+	}
+	items, err := s.cat.Search(core.WithSearchLocalOnly(ctx), query, []core.MediaType{core.TypeEpisode}, limit)
+	if err != nil {
+		return nil, err
+	}
+	match := catalog.TitleNameMatcher(query)
+	return slices.DeleteFunc(items, func(t core.Title) bool {
+		return match(t) == catalog.UnmatchedTitleName
+	}), nil
 }
 
 // Facets lists filter values over the browsable catalogue: genre, decade,

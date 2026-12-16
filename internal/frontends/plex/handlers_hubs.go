@@ -2799,6 +2799,25 @@ func (s *Server) searchTypes(ctx context.Context, u *frontend.User, sectionID in
 	return out
 }
 
+func withEpisodeSearchType(types []frontend.MediaType) []frontend.MediaType {
+	if slices.Contains(types, frontend.TypeShow) && !slices.Contains(types, frontend.TypeEpisode) {
+		return append(slices.Clone(types), frontend.TypeEpisode)
+	}
+	return types
+}
+
+func (s *Server) resolveTitleSearch(ctx context.Context, user *frontend.User, query string, types []frontend.MediaType, limit int, collections bool, pluginItems []frontend.Title) (frontend.SearchResults, error) {
+	search := s.searchExperience(ctx)
+	match := s.getHost().TitleNames.Match(query)
+	if slices.ContainsFunc(pluginItems, func(title frontend.Title) bool {
+		return match(title) != frontend.UnmatchedTitleName
+	}) {
+		items, err := search.Find(ctx, user, query, types, limit)
+		return frontend.SearchResults{Items: items}, err
+	}
+	return search.Resolve(ctx, user, query, types, limit, collections)
+}
+
 func (s *Server) searchExperience(ctx context.Context) frontend.Search {
 	unrestricted := func(u *frontend.User) bool { return !s.viewerRestricted(u) }
 	src := s.searchSources()
@@ -2886,12 +2905,12 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 			}
 		}
 	}
-	result, err := s.searchExperience(ctx).Resolve(ctx, pr.User, query, s.searchTypes(ctx, pr.User, sectionID), fetch, false)
+	result, err := s.resolveTitleSearch(ctx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, false, pluginItems)
 	if scoped {
 		result.Items = s.filterSectionMembers(ctx, scopedSec, result.Items)
 	}
 	result.Items = s.takeVisible(ctx, pr.User, result.Items, limit)
-	result.Items = mergePluginSearchResults(result.Items, pluginItems, 0, limit)
+	result.Items = s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, limit)
 	if err == nil && len(result.Items) == 0 && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		result.Items = s.searchPluginTitles(ctx, pr, query, sectionID, limit)
 	}
@@ -3033,20 +3052,15 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		plugPeople := s.searchPluginPeople(peopleCtx, pr, query, sectionID, limit, true)
 		peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 	}()
-	pluginDone := make(chan []frontend.Title, 1)
-	pluginCtx := ctx
-	go func() {
-		pluginDone <- s.searchPluginTitles(pluginCtx, pr, query, sectionID, fetch)
-	}()
+	pluginItems := s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	// Hub items render as list items (three cast members, directors,
 	// genres): the catalogue reads those facts for the titles a hub shows,
 	// not every credit, keyword and alternative title, and returns the rest
 	// of its window as rows (frontend.SearchCandidates).
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	searchCtx, listDetails := s.hubSearchCandidates(frontend.WithSearchListFacts(ctx), pr.User)
-	result, err := s.searchExperience(ctx).Resolve(searchCtx, pr.User, query, s.searchTypes(ctx, pr.User, sectionID), fetch, true)
+	result, err := s.resolveTitleSearch(searchCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, true, pluginItems)
 	people := <-peopleDone
-	pluginItems := <-pluginDone
 	if err != nil {
 		s.writeSearchErr(w, r, err, emptyHubSearch())
 		return
@@ -3099,7 +3113,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		!(result.CollectionSearch && result.Collection != nil) && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	}
-	vibe, res, isVibe := result.Collection, mergePluginSearchResults(result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
+	vibe, res, isVibe := result.Collection, s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiRank := map[frontend.RatingKey]int{}
 	for i := 0; i < min(result.AIItems, len(res)); i++ {
 		aiRank[res[i].Key] = i
@@ -3166,6 +3180,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					items = append(items, rt.title)
 					reasons[rt.title.Key.String()] = rt
 				}
+			}
+			if mediaType == frontend.TypeEpisode && result.AIItems == 0 {
+				s.getHost().TitleNames.Rank(query, items)
 			}
 			more := false
 			if len(items) > limit {
@@ -3501,7 +3518,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	baseTypes := s.searchTypes(ctx, pr.User, 0)
-	queryTypes := baseTypes
+	queryTypes := withEpisodeSearchType(baseTypes)
 	if sf.filtered {
 		queryTypes = nil
 		hasShow := false
@@ -3517,7 +3534,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			if sf.wantSeasons && !slices.Contains(queryTypes, frontend.TypeSeason) {
 				queryTypes = append(queryTypes, frontend.TypeSeason)
 			}
-			if sf.wantEpisodes && !slices.Contains(queryTypes, frontend.TypeEpisode) {
+			if sf.allow[frontend.TypeEpisode] && !slices.Contains(queryTypes, frontend.TypeEpisode) {
 				queryTypes = append(queryTypes, frontend.TypeEpisode)
 			}
 		}
@@ -3527,6 +3544,11 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	wantPluginTitles := !sf.filtered || len(sf.allow) > 0
 	if wantPluginTitles {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
+		if sf.filtered {
+			pluginItems = slices.DeleteFunc(slices.Clone(pluginItems), func(t frontend.Title) bool {
+				return !sf.allow[t.Type] && !sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))]
+			})
+		}
 	}
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	// /library/search renders titles as list items (no trailers, keywords,
@@ -3536,7 +3558,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	var result frontend.SearchResults
 	var err error
 	if len(queryTypes) > 0 {
-		result, err = s.searchExperience(ctx).Resolve(searchCtx, pr.User, query, queryTypes, fetch, true)
+		result, err = s.resolveTitleSearch(searchCtx, pr.User, query, queryTypes, fetch, true, pluginItems)
 	} else if sf.wantCollections && len(baseTypes) > 0 {
 		result, err = s.searchExperience(ctx).Resolve(searchCtx, pr.User, query, baseTypes, fetch, true)
 	}
@@ -3575,7 +3597,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
 	}
-	vibe, res, isVibe := result.Collection, mergePluginSearchResults(result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
+	vibe, res, isVibe := result.Collection, s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiKeys := map[frontend.RatingKey]bool{}
 	for i := 0; i < min(result.AIItems, len(res)); i++ {
 		aiKeys[res[i].Key] = true
@@ -3608,6 +3630,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	type librarySearchEntry struct {
 		sr       model.SearchResult
 		raw      float64
+		nameRank frontend.TitleNameRank
 		titleKey frontend.RatingKey
 	}
 	var leading []librarySearchEntry
@@ -3662,6 +3685,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	kwByKey := make(map[frontend.RatingKey]frontend.Title, len(res))
 	totalRanked := len(res) + len(peopleDirs)
 	entries := make([]librarySearchEntry, 0, totalRanked)
+	matchName := s.getHost().TitleNames.Match(query)
 	for i := range res {
 		kwByKey[res[i].Key] = res[i]
 		score, ok := scores[res[i].Key.String()]
@@ -3671,6 +3695,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, librarySearchEntry{
 			sr:       model.SearchResult{Score: math.Round(reportedScore(score)*10000) / 10000},
 			raw:      score,
+			nameRank: matchName(res[i]),
 			titleKey: res[i].Key,
 		})
 	}
@@ -3711,18 +3736,31 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			raw: score,
 		})
 	}
+	var matchedChannels []librarySearchEntry
 	for i := range live.results {
-		entries = append(entries, librarySearchEntry{
+		entry := librarySearchEntry{
 			sr:  live.results[i],
 			raw: live.scores[i],
-		})
+		}
+		if entry.raw >= liveChannelMatchRawFloor {
+			matchedChannels = append(matchedChannels, entry)
+		} else {
+			entries = append(entries, entry)
+		}
 	}
+	// Keep matched channels and their on-now airings ahead of the library.
+	sort.SliceStable(matchedChannels, func(i, j int) bool { return matchedChannels[i].raw > matchedChannels[j].raw })
 	// PMS lists every result best match first.
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].raw > entries[j].raw })
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].nameRank != entries[j].nameRank {
+			return entries[i].nameRank > entries[j].nameRank
+		}
+		return entries[i].raw > entries[j].raw
+	})
 	for i := range entries {
 		if len(leading) > 0 && entries[i].sr.Score > 0.95 {
 			entries[i].sr.Score = 0.95
-		} else if live.hasChannelMatches && entries[i].raw < liveChannelMatchRawFloor && entries[i].sr.Score > 0.98 {
+		} else if live.hasChannelMatches && entries[i].sr.Score > 0.98 {
 			entries[i].sr.Score = 0.98
 		}
 	}
@@ -3739,6 +3777,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	combined = append(matchedChannels, combined...)
 	// A flat search has one window across every result family.
 	if len(combined) > limit {
 		combined = combined[:limit]

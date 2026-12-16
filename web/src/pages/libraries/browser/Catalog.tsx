@@ -495,6 +495,8 @@ export function CatalogBrowser({
   };
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
+  const currentBrowse = browsed.data?.requestKey === browseRequestKey ? browsed.data : undefined;
+  const titleQuery = currentBrowse?.titleQuery === true;
   useEffect(() => {
     if (requestedAIQuery.current === query) {
       requestedAIQuery.current = null;
@@ -509,8 +511,9 @@ export function CatalogBrowser({
       !regularBusy &&
       !regularResults.error &&
       page === 1 &&
-      browsed.data?.requestKey === browseRequestKey &&
-      browsed.data.items.length === 0
+      currentBrowse &&
+      !titleQuery &&
+      (currentBrowse.items.length === 0 || query.trim().split(/\s+/).length >= 2)
     )
       void ai.start();
   }, [
@@ -521,28 +524,44 @@ export function CatalogBrowser({
     regularBusy,
     regularResults.error,
     page,
-    browsed.data,
-    browseRequestKey,
+    currentBrowse,
+    titleQuery,
     ai.start,
   ]);
+  const mergedItems = useMemo(() => {
+    const titleItems = currentBrowse?.items ?? [];
+    const describedItems = (page === 1 ? (aiResult?.preview?.items ?? []) : []).filter(
+      (item) => (type !== "movie" && type !== "show") || item.type === type,
+    );
+    const rankedItems = titleQuery
+      ? [...titleItems, ...describedItems]
+      : [...describedItems, ...titleItems];
+    const seen = new Set<string>();
+    return rankedItems.filter((item) => {
+      if (seen.has(item.key)) return false;
+      seen.add(item.key);
+      return true;
+    });
+  }, [aiResult?.preview, currentBrowse, page, titleQuery, type]);
   const results = aiResult
     ? {
-        data: aiResult.preview,
+        data: { items: mergedItems, total: mergedItems.length },
         loading: aiResult.busy,
-        error: aiResult.error
-          ? new Error(
-              t(
-                "AI search is unavailable or could not interpret this request. Try again or use filters.",
-              ),
-            )
-          : null,
+        error:
+          aiResult.error && mergedItems.length === 0
+            ? new Error(
+                t(
+                  "AI search is unavailable or could not interpret this request. Try again or use filters.",
+                ),
+              )
+            : null,
         reload: ai.start,
       }
     : regularResults;
   const busy = aiResult ? aiResult.busy : regularBusy;
   const currentCount = count.data?.key === countKey ? count.data : null;
   const total = aiResult
-    ? (aiResult.preview?.total ?? 0)
+    ? mergedItems.length
     : (currentCount?.total ??
       (results.data?.total ?? 0) + (collection ? 0 : (page - 1) * PAGE_SIZE));
   const totalExact =
@@ -1190,15 +1209,13 @@ export function CatalogBrowser({
               queryKey={
                 aiActive ? `${resultQueryKey}|ai|${JSON.stringify(aiResult.spec)}` : resultQueryKey
               }
-              page={aiActive ? 1 : page}
+              page={page}
               hasMore={
-                aiActive
-                  ? false
-                  : collection
-                    ? page * PAGE_SIZE < total
-                    : (browsed.data?.hasMore ?? page * PAGE_SIZE < total)
+                collection
+                  ? page * PAGE_SIZE < total
+                  : (browsed.data?.hasMore ?? page * PAGE_SIZE < total)
               }
-              loading={aiActive ? false : busy}
+              loading={aiActive ? regularBusy && page > 1 : busy}
               onLoadMore={() => {
                 if (collection) update("page", String(page + 1));
                 else if (browsed.data?.nextCursor)

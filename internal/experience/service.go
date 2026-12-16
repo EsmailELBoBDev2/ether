@@ -2917,6 +2917,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
+	items = mergeKeywordSearch(query, items, pluginHits)
 	confident := pluginBest >= pluginNamedScore || namesTitle(query, items)
 	var aiItems []core.Title
 	if externalID {
@@ -2949,7 +2950,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 				}
 			}
 		}
-	} else if !unified && s.d.Protocol != "vela" && len(items) == 0 && len(pluginHits) == 0 && len(types) > 0 && !core.IsShortSearch(query) {
+	} else if !unified && s.d.Protocol != "vela" && len(items) == 0 && len(types) > 0 && !core.IsShortSearch(query) {
 		// Vela asks for description matches itself (mode "descriptive", or
 		// one list with mode "auto"): its title search never returns them.
 		items, err = s.vibeMembers(ctx, v, query, q)
@@ -2971,27 +2972,19 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
-	items = mergeKeywordSearch(query, items, pluginHits)
-	aiItems = s.GlobalSearchTitles(ctx, aiItems)
-	items = mergeAIAndKeyword(aiItems, items)
 	if err = s.sortTitles(ctx, items, q); err != nil {
 		return frontend.SearchPage{}, false, err
 	}
-	if q.Sort != "" && len(aiItems) > 0 {
-		// Keep titles in the requested order within each source, with AI
-		// matches leading even when the client supplies a sort.
-		aiKeys := make(map[core.RatingKey]bool, len(aiItems))
-		for _, title := range aiItems {
-			aiKeys[title.Key] = true
-		}
-		aiItems = aiItems[:0]
-		for _, title := range items {
-			if aiKeys[title.Key] {
-				aiItems = append(aiItems, title)
-			}
-		}
-		items = mergeAIAndKeyword(aiItems, items)
+	if !externalID {
+		catalog.RankTitleNames(query, items)
 	}
+	aiItems = s.GlobalSearchTitles(ctx, aiItems)
+	if len(aiItems) > 0 {
+		if err = s.sortTitles(ctx, aiItems, q); err != nil {
+			return frontend.SearchPage{}, false, err
+		}
+	}
+	items = mergeAIAndKeyword(aiItems, items)
 	if personID {
 		window = min(window, catalog.PersonSearchLimit)
 	}

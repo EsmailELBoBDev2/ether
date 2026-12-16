@@ -1,13 +1,10 @@
 package livetv
 
 import (
-	"cmp"
 	"container/heap"
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -24,7 +21,7 @@ func init() {
 const (
 	guideScanFirstPage    = 16
 	guideScanNextPage     = 128
-	guideScanChannelBatch = 32
+	guideScanChannelBatch = 2048
 )
 
 type guideScanRow struct {
@@ -128,83 +125,115 @@ func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, key
 	if !minStart.IsZero() {
 		startFloor = minStart.UnixMilli()
 	}
-	load := func(positions []int, after *int64) error {
-		limit := guideScanFirstPage
-		if after != nil {
-			limit = guideScanNextPage
+	push := func(pos int, page []guideScanRow, limit int) {
+		if len(page) == 0 {
+			return
 		}
-		queries := make([]string, 0, len(positions))
-		var args []any
-		for _, pos := range positions {
-			source, guide := keys[pos][0], keys[pos][1]
-			query := `SELECT * FROM (
-				SELECT CAST(? AS INTEGER), start_ms, data
-				FROM livetv_programmes WHERE source_id=? AND channel_id=?
-				AND start_ms>=? AND start_ms<? AND end_ms>?`
-			args = append(args, pos, source, guide, startFloor, startCeiling, from.UnixMilli())
-			if after == nil {
-				query += ` AND start_ms > CAST(? AS BIGINT) - COALESCE((
+		pages[pos] = page
+		full[pos] = len(page) == limit
+		heap.Push(heads, virtualGuideHead{guideScanRow: page[0]})
+	}
+	decode := func(pos int, startMS int64, raw []byte) (guideScanRow, error) {
+		row := guideScanRow{order: pos, startMS: startMS}
+		if err := json.Unmarshal(raw, &row.Programme); err != nil {
+			return row, err
+		}
+		row.ChannelID = channels[pos].ID
+		row.guideArtworkSource = keys[pos][0]
+		row.ID = fmt.Sprintf("%s-%d", row.ChannelID, row.Start.UnixMilli())
+		return row, nil
+	}
+
+	dialect := store.DialectOf(s.o.DB)
+	set := `SELECT CAST(key AS INTEGER), json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`
+	aggregate := `json_group_array(json_array(start_ms,json(data)) ORDER BY start_ms)`
+	if dialect == store.Postgres {
+		set = `SELECT ordinality-1, value->>0, value->>1 FROM json_array_elements(CAST(? AS json)) WITH ORDINALITY`
+		aggregate = `json_agg(json_build_array(start_ms,CAST(data AS json)) ORDER BY start_ms)`
+	}
+	firstQuery := `WITH selected(pos,source,guide) AS (` + set + `)
+		SELECT pos, (SELECT ` + aggregate + ` FROM (
+			SELECT start_ms,data FROM livetv_programmes
+			WHERE source_id=s.source AND channel_id=s.guide
+				AND start_ms>=? AND start_ms<? AND end_ms>?
+				AND start_ms > CAST(? AS BIGINT) - COALESCE((
 					SELECT end_ms-start_ms FROM livetv_programmes
-					WHERE source_id=? AND channel_id=?
-					ORDER BY end_ms-start_ms DESC LIMIT 1),0)`
-				args = append(args, from.UnixMilli(), source, guide)
-			} else {
-				query += ` AND start_ms>?`
-				args = append(args, *after)
-			}
-			queries = append(queries, query+` ORDER BY start_ms LIMIT ?) AS channel_page`)
-			args = append(args, limit)
+					WHERE source_id=s.source AND channel_id=s.guide
+					ORDER BY end_ms-start_ms DESC LIMIT 1),0)
+			ORDER BY start_ms LIMIT ?
+		) AS channel_page) FROM selected s WHERE s.guide<>''`
+	loadFirst := func(chunk [][2]string, offset int) error {
+		payload, err := json.Marshal(chunk)
+		if err != nil {
+			return err
 		}
-		rows, err := s.o.DB.QueryContext(ctx, strings.Join(queries, " UNION ALL "), args...)
+		rows, err := s.o.DB.QueryContext(ctx, firstQuery, string(payload), startFloor, startCeiling, from.UnixMilli(), from.UnixMilli(), guideScanFirstPage)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
+			var pos int
 			var raw []byte
-			var row guideScanRow
-			if err = rows.Scan(&row.order, &row.startMS, &raw); err == nil {
-				err = json.Unmarshal(raw, &row.Programme)
+			if err := rows.Scan(&pos, &raw); err != nil {
+				return err
 			}
+			if len(raw) == 0 {
+				continue
+			}
+			var records [][2]json.RawMessage
+			if err := json.Unmarshal(raw, &records); err != nil {
+				return err
+			}
+			pos += offset
+			page := make([]guideScanRow, 0, len(records))
+			for _, record := range records {
+				var startMS int64
+				if err := json.Unmarshal(record[0], &startMS); err != nil {
+					return err
+				}
+				row, err := decode(pos, startMS, record[1])
+				if err != nil {
+					return err
+				}
+				page = append(page, row)
+			}
+			push(pos, page, guideScanFirstPage)
+		}
+		return rows.Err()
+	}
+	for offset := 0; offset < len(keys); offset += guideScanChannelBatch {
+		end := min(offset+guideScanChannelBatch, len(keys))
+		if err := loadFirst(keys[offset:end], offset); err != nil {
+			return err
+		}
+	}
+	loadNext := func(pos int, after int64) error {
+		rows, err := s.o.DB.QueryContext(ctx, `SELECT start_ms,data FROM livetv_programmes
+			WHERE source_id=? AND channel_id=? AND start_ms>? AND start_ms<? AND end_ms>?
+			ORDER BY start_ms LIMIT ?`, keys[pos][0], keys[pos][1], after, startCeiling, from.UnixMilli(), guideScanNextPage)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var page []guideScanRow
+		for rows.Next() {
+			var startMS int64
+			var raw []byte
+			if err := rows.Scan(&startMS, &raw); err != nil {
+				return err
+			}
+			row, err := decode(pos, startMS, raw)
 			if err != nil {
 				return err
 			}
-			row.ChannelID = channels[row.order].ID
-			row.guideArtworkSource = keys[row.order][0]
-			row.ID = fmt.Sprintf("%s-%d", row.ChannelID, row.Start.UnixMilli())
-			pages[row.order] = append(pages[row.order], row)
+			page = append(page, row)
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		for _, pos := range positions {
-			page := pages[pos]
-			full[pos] = len(page) == limit
-			if len(page) != 0 {
-				// UNION ALL does not promise an order for the compound result.
-				slices.SortFunc(page, func(a, b guideScanRow) int { return cmp.Compare(a.startMS, b.startMS) })
-				heap.Push(heads, virtualGuideHead{guideScanRow: page[0]})
-			}
-		}
+		push(pos, page, guideScanNextPage)
 		return nil
-	}
-	positions := make([]int, 0, guideScanChannelBatch)
-	for pos, key := range keys {
-		if key[1] == "" {
-			continue
-		}
-		positions = append(positions, pos)
-		if len(positions) == guideScanChannelBatch {
-			if err := load(positions, nil); err != nil {
-				return err
-			}
-			positions = positions[:0]
-		}
-	}
-	if len(positions) != 0 {
-		if err := load(positions, nil); err != nil {
-			return err
-		}
 	}
 	for heads.Len() > 0 {
 		head := heap.Pop(heads).(virtualGuideHead).guideScanRow
@@ -218,7 +247,7 @@ func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, key
 		} else {
 			pages[head.order] = nil
 			if full[head.order] {
-				if err := load([]int{head.order}, &head.startMS); err != nil {
+				if err := loadNext(head.order, head.startMS); err != nil {
 					return err
 				}
 			}

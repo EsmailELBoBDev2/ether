@@ -1,21 +1,36 @@
 package livetv
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const guideScanBatch = 512
+func init() {
+	// The maximum duration lets the start-time index seek directly to the
+	// earliest possible overlap, including long airings crossing the window.
+	store.Register("livetv", 41, `CREATE INDEX livetv_programmes_duration
+		ON livetv_programmes(source_id, channel_id, (end_ms - start_ms) DESC);`)
+}
+
+const (
+	guideScanFirstPage    = 16
+	guideScanNextPage     = 128
+	guideScanChannelBatch = 32
+)
 
 type guideScanRow struct {
 	Programme
-	order int
+	order   int
+	startMS int64
 }
 
 // ScanGuide visits authorized programmes in start-time and lineup order.
@@ -46,7 +61,7 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 				return err
 			}
 			if p, ok := next(); ok {
-				heap.Push(virtual, virtualGuideHead{guideScanRow{p, n}, next})
+				heap.Push(virtual, virtualGuideHead{guideScanRow{Programme: p, order: n}, next})
 			}
 		} else if c.GuideID != "" {
 			keys[n] = [2]string{guideSource(c), c.GuideID}
@@ -97,65 +112,111 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 }
 
 func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, keys [][2]string, from, until, minStart time.Time, emit func(guideScanRow) error) error {
-	payload, err := json.Marshal(keys)
-	if err != nil {
-		return err
-	}
-	set := `SELECT CAST(key AS INTEGER), json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`
-	if store.DialectOf(s.o.DB) == store.Postgres {
-		set = `SELECT ordinality-1, value->>0, value->>1 FROM json_array_elements(CAST(? AS json)) WITH ORDINALITY`
-	}
-	query := `WITH selected(pos, source, guide) AS (` + set + `)
-		SELECT p.start_ms, s.pos, p.data FROM selected s
-		JOIN livetv_programmes p ON p.source_id=s.source AND p.channel_id=s.guide
-		WHERE s.guide<>'' AND p.end_ms>? AND p.start_ms<? AND p.start_ms>=?
-		AND (p.start_ms, s.pos)>(?,?)
-		ORDER BY p.start_ms, s.pos LIMIT ?`
-
+	heads := &virtualGuideHeads{}
+	pages := make([][]guideScanRow, len(keys))
+	full := make([]bool, len(keys))
 	startCeiling := ceilMillis(until)
 	startFloor := int64(-1 << 63)
 	if !minStart.IsZero() {
 		startFloor = minStart.UnixMilli()
 	}
-	cursorTime, cursorOrder := int64(-1<<63), -1
-	batch := make([]guideScanRow, 0, guideScanBatch)
-	for {
-		batch = batch[:0]
-		rows, err := s.o.DB.QueryContext(ctx, query, string(payload), from.UnixMilli(), startCeiling, max(startFloor, cursorTime), cursorTime, cursorOrder, guideScanBatch)
+	load := func(positions []int, after *int64) error {
+		limit := guideScanFirstPage
+		if after != nil {
+			limit = guideScanNextPage
+		}
+		queries := make([]string, 0, len(positions))
+		var args []any
+		for _, pos := range positions {
+			source, guide := keys[pos][0], keys[pos][1]
+			query := `SELECT * FROM (
+				SELECT CAST(? AS INTEGER), start_ms, data
+				FROM livetv_programmes WHERE source_id=? AND channel_id=?
+				AND start_ms>=? AND start_ms<? AND end_ms>?`
+			args = append(args, pos, source, guide, startFloor, startCeiling, from.UnixMilli())
+			if after == nil {
+				query += ` AND start_ms > CAST(? AS BIGINT) - COALESCE((
+					SELECT end_ms-start_ms FROM livetv_programmes
+					WHERE source_id=? AND channel_id=?
+					ORDER BY end_ms-start_ms DESC LIMIT 1),0)`
+				args = append(args, from.UnixMilli(), source, guide)
+			} else {
+				query += ` AND start_ms>?`
+				args = append(args, *after)
+			}
+			queries = append(queries, query+` ORDER BY start_ms LIMIT ?) AS channel_page`)
+			args = append(args, limit)
+		}
+		rows, err := s.o.DB.QueryContext(ctx, strings.Join(queries, " UNION ALL "), args...)
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var raw []byte
 			var row guideScanRow
-			if err = rows.Scan(&cursorTime, &row.order, &raw); err == nil {
+			if err = rows.Scan(&row.order, &row.startMS, &raw); err == nil {
 				err = json.Unmarshal(raw, &row.Programme)
 			}
 			if err != nil {
-				rows.Close()
 				return err
 			}
-			cursorOrder = row.order
 			row.ChannelID = channels[row.order].ID
 			row.guideArtworkSource = keys[row.order][0]
 			row.ID = fmt.Sprintf("%s-%d", row.ChannelID, row.Start.UnixMilli())
-			batch = append(batch, row)
+			pages[row.order] = append(pages[row.order], row)
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		// Policy checks may query the same database. Release the read cursor first.
-		for _, row := range batch {
-			if err := emit(row); err != nil {
-				return err
+		for _, pos := range positions {
+			page := pages[pos]
+			full[pos] = len(page) == limit
+			if len(page) != 0 {
+				// UNION ALL does not promise an order for the compound result.
+				slices.SortFunc(page, func(a, b guideScanRow) int { return cmp.Compare(a.startMS, b.startMS) })
+				heap.Push(heads, virtualGuideHead{guideScanRow: page[0]})
 			}
 		}
-		if len(batch) < guideScanBatch {
-			return nil
+		return nil
+	}
+	positions := make([]int, 0, guideScanChannelBatch)
+	for pos, key := range keys {
+		if key[1] == "" {
+			continue
+		}
+		positions = append(positions, pos)
+		if len(positions) == guideScanChannelBatch {
+			if err := load(positions, nil); err != nil {
+				return err
+			}
+			positions = positions[:0]
 		}
 	}
+	if len(positions) != 0 {
+		if err := load(positions, nil); err != nil {
+			return err
+		}
+	}
+	for heads.Len() > 0 {
+		head := heap.Pop(heads).(virtualGuideHead).guideScanRow
+		if err := emit(head); err != nil {
+			return err
+		}
+		page := pages[head.order]
+		if len(page) > 1 {
+			pages[head.order] = page[1:]
+			heap.Push(heads, virtualGuideHead{guideScanRow: page[1]})
+		} else {
+			pages[head.order] = nil
+			if full[head.order] {
+				if err := load([]int{head.order}, &head.startMS); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) virtualGuideScan(ctx context.Context, c Channel, u *core.User, from, until time.Time, partial bool) (func() (Programme, bool), error) {

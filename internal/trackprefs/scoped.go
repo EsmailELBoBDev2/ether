@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -265,47 +266,27 @@ func LimitBitrate(existing, preference int) int {
 }
 
 type scopedRow struct{ field, raw string }
-type scopedLookupKey struct{ kind, id string }
 
-// scopedRows reads one scope's overrides. Within a request memo, all of the
-// viewer's scoped overrides are read once per generation so a hub or shelf of 20+ items never
-// issues one trackprefs_scoped query per item.
+// The primary key serves one exact scope. Memoize repeated scopes within a
+// request without loading unrelated rules saved for this viewer.
 func (s *Service) scopedRows(ctx context.Context, generation uint64, user int64, kind, id string) ([]scopedRow, error) {
-	if reqmemo.Active(ctx) {
-		all, err := reqmemo.Do(ctx, s.rulesMemoKey("scoped-all", generation, user), func() (map[scopedLookupKey][]scopedRow, error) {
-			rows, err := s.db.QueryContext(ctx, `SELECT scope,scope_id,field,value FROM trackprefs_scoped WHERE user_id=?`, user)
-			if err != nil {
-				return nil, err
-			}
-			defer rows.Close()
-			out := map[scopedLookupKey][]scopedRow{}
-			for rows.Next() {
-				var k scopedLookupKey
-				var row scopedRow
-				if err := rows.Scan(&k.kind, &k.id, &row.field, &row.raw); err != nil {
-					return nil, err
-				}
-				out[k] = append(out[k], row)
-			}
-			return out, rows.Err()
-		})
+	key := s.rulesMemoKey("scoped", generation, user) + ":" + kind + ":" + strconv.Quote(id)
+	return reqmemo.Do(ctx, key, func() ([]scopedRow, error) {
+		rows, err := s.db.QueryContext(ctx, `SELECT field,value FROM trackprefs_scoped
+			WHERE user_id=? AND scope=? AND scope_id=?
+			AND field IN ('audio','subtitle','subtitle_mode','appearance','bitrate','height')`, user, kind, id)
 		if err != nil {
 			return nil, err
 		}
-		return all[scopedLookupKey{kind: kind, id: id}], nil
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT field,value FROM trackprefs_scoped WHERE user_id=? AND scope=? AND scope_id=?`, user, kind, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []scopedRow
-	for rows.Next() {
-		var row scopedRow
-		if err := rows.Scan(&row.field, &row.raw); err != nil {
-			return nil, err
+		defer rows.Close()
+		var out []scopedRow
+		for rows.Next() {
+			var row scopedRow
+			if err := rows.Scan(&row.field, &row.raw); err != nil {
+				return nil, err
+			}
+			out = append(out, row)
 		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
+		return out, rows.Err()
+	})
 }

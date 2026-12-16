@@ -648,6 +648,12 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	v.written = true
 
 	row := p
+	if row.DeliveredOutput == nil {
+		row.DeliveredOutput = v.latest.p.DeliveredOutput
+	}
+	if output := row.DeliveredOutput; output != nil {
+		row.Decision, row.DecisionAudioCopy = output.Decision, output.AudioCopy
+	}
 	row.ID, row.UserID, row.Key, row.ClientID = v.row, v.k.user, v.k.key, v.k.client
 	row.StartedAt = v.started
 	row.BytesServed, row.Failovers, row.DownFailovers = t.bytes, t.failovers, t.downFailovers
@@ -725,8 +731,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	r.p = core.PlaySession{
 		ID: row.ID, UserID: row.UserID, Key: row.Key, ClientID: row.ClientID,
 		Username: row.Username, TitleName: row.TitleName, StartedAt: row.StartedAt,
-		AttemptOutcome: row.AttemptOutcome,
-		Screen:         row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
+		AttemptOutcome:  row.AttemptOutcome,
+		DeliveredOutput: row.DeliveredOutput,
+		Screen:          row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
 		TranscodeNodeID: cmp.Or(row.TranscodeNodeID, v.latest.p.TranscodeNodeID),
 		BytesServed:     row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
 		Info: core.MediaInfo{Duration: row.Info.Duration}, Origin: row.Origin, SourceIndexer: row.SourceIndexer,

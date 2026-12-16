@@ -319,6 +319,8 @@ type session struct {
 	timelineHeight        int
 	encoderRecoveryReason string
 	inputFailureReason    string
+	deliveredOutput       *core.PlayDelivery // immutable after publication
+	deliveredOutputAt     time.Time
 	encoderRunway         *time.Duration
 	warm                  warmState // the encoder input range being prefetched
 	playbackGroup         string
@@ -731,6 +733,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionVideoCopy: s.decisionVideoCopy,
 		DecisionAudioCopy: s.decisionAudioCopy,
 		InputFailure:      s.inputFailureReason,
+		DeliveredOutput:   s.deliveredOutput,
 		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),

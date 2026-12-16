@@ -456,6 +456,14 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			g.retryPending = false
 			g.mu.Unlock()
 			s.recordMediaBytes(n, now)
+			s.mu.Lock()
+			if s.cur == g && s.decision == core.DecisionDirectPlay &&
+				(s.deliveredOutput == nil || s.deliveredOutput.Decision != core.DecisionDirectPlay) &&
+				!now.Before(s.deliveredOutputAt) {
+				s.deliveredOutput = &core.PlayDelivery{Decision: core.DecisionDirectPlay, AudioCopy: true}
+				s.deliveredOutputAt = now
+			}
+			s.mu.Unlock()
 			m.recordDeliveredRelease(s, g)
 		}
 	}
@@ -1125,9 +1133,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("session")
 		m.log.Error("playback loopback panicked", "session", sessionID, "panic", recovered, "stack", string(debug.Stack()))
 		if playbackRead {
-			reason := errors.New("Internal error reading the video source")
+			reason := errors.New("Ether could not read the video file")
 			if preparingCopy {
-				reason = errors.New("Internal error preparing the video for copying")
+				reason = errors.New("Ether could not prepare the video for copying")
 			}
 			m.recordLoopbackFailure(g, reason)
 		}
@@ -1305,7 +1313,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			m.log.Debug("HEVC copy configuration unavailable", "session", s.id, "err", err)
 			if playbackRead && readCtx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errRetired) {
-				m.recordLoopbackFailure(g, fmt.Errorf("Could not prepare the video for copying: %w", err))
+				m.recordLoopbackFailure(g, fmt.Errorf("Ether could not prepare the video for copying: %w", err))
 			}
 			http.Error(w, "HEVC configuration unavailable", http.StatusUnprocessableEntity)
 			return
@@ -1340,8 +1348,12 @@ func (w *loopbackResponse) Write(p []byte) (int, error) {
 func (w *loopbackResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *loopbackResponse) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *loopbackResponse) FlushError() error {
 	w.committed = true
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (m *Manager) recordLoopbackFailure(g *generation, err error) {

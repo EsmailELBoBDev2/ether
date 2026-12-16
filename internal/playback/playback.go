@@ -2237,10 +2237,49 @@ func (m *Manager) TrackEncodedDelivery(id string) (record func(int), finish func
 			}
 		}, func() {
 			if active {
-				s.touchMedia(m.now())
+				now := m.now()
+				m.recordEncodedOutput(s, now)
+				s.touchMedia(now)
 				s.activeReads.Add(-1)
 			}
 		}
+}
+
+// Record output at the shared media response boundary. A new decision or a
+// newly spawned encoder alone does not prove that its output reached a viewer.
+func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
+	hls, ok := m.deps.HLSLookup(s.id)
+	if !ok || hls == nil {
+		return
+	}
+	source, ok := hls.(interface{ EncoderStatus() *core.EncoderStatus })
+	if !ok {
+		return
+	}
+	encoder := source.EncoderStatus()
+	if encoder == nil || encoder.Decision.Kind == "" || encoder.Phase == "released" || encoder.Phase == "starting" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || at.Before(s.deliveredOutputAt) || s.cur == nil {
+		s.mu.Unlock()
+		return
+	}
+	info := s.cur.infoSnapshot()
+	output := projectOutput(info, encoder.Decision, true, encoder, 0)
+	delivery := core.PlayDelivery{
+		Decision: encoder.Decision.Kind, AudioCopy: encoder.Decision.AudioCopy,
+		Processor: encoder.Processor, Height: output.VideoHeight,
+	}
+	changed := s.deliveredOutput == nil || *s.deliveredOutput != delivery
+	s.deliveredOutputAt = at
+	if changed {
+		s.deliveredOutput = &delivery
+	}
+	s.mu.Unlock()
+	if changed {
+		m.emitEvent("delivery", s, nil)
+	}
 }
 
 // Session returns a snapshot of a live session.
@@ -2660,7 +2699,7 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
 		(s.exp.reported || neverDelivered || s.caps.Protocol == "jellyfin") && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
-		s.exp.failure = AppStoppedWaiting
+		s.exp.failure = cmp.Or(s.inputFailureReason, AppStoppedWaiting)
 	}
 	s.mu.Unlock()
 	s.reserve.stop()

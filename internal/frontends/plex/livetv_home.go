@@ -34,7 +34,9 @@ func (s *Server) liveHomeRows(r *http.Request, limit int) []model.Hub {
 				if len(row.Channels) == 0 {
 					continue
 				}
-				out = append(out, s.liveHomeShelf(r, kind, row))
+				if shelf := s.liveHomeShelf(r, kind, row); shelf.Size > 0 {
+					out = append(out, shelf)
+				}
 			}
 		}
 	}

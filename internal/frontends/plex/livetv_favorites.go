@@ -17,7 +17,7 @@ import (
 func (s *Server) refreshLiveFavorites(r *http.Request) {
 	pr := FromContext(r.Context())
 	receipt, ok := acceptanceFrom(r.Context())
-	if !ok || !receipt.PlexCredential() || pr.User == nil || pr.User.PlexID <= 0 || pr.Token == "" || !s.liveTVEnabled() {
+	if !ok || !receipt.PlexCredential() || pr == nil || pr.User == nil || pr.User.PlexID <= 0 || pr.Token == "" || !s.liveTVEnabled() {
 		return
 	}
 	service, ok := s.svc().liveTV.(frontend.PlexChannelFavorites)

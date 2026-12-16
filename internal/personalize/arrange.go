@@ -920,6 +920,21 @@ func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.Hu
 	return p.active(viewer, hc)
 }
 
+// LiveDiscoveryEnabled retains the provider's On Now shelf when the legacy
+// Home source is absent. An explicit rule for the legacy source still applies.
+func (e *Engine) LiveDiscoveryEnabled(ctx context.Context, user *core.User, hc core.HubContext) bool {
+	ctx = core.WithCatalogViewer(ctx, user)
+	hc.SectionID = 0
+	if hc.Now.IsZero() {
+		hc.Now = e.now()
+	}
+	hc.Now = hc.Now.In(e.loc)
+	viewer := userID(user)
+	row := core.HomeRow{HubID: KindLive, Kind: KindLive}
+	rule := e.homeGatePlan(ctx, viewer, row).match(row)
+	return rule == nil || rule.active(viewer, hc)
+}
+
 // HomeRowPinnedPosition returns a saved, active slot for the requesting viewer.
 func (e *Engine) HomeRowPinnedPosition(ctx context.Context, user *core.User, hc core.HubContext, id string) int {
 	ctx = core.WithCatalogViewer(ctx, user)

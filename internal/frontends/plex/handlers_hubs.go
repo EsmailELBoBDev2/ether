@@ -980,7 +980,6 @@ func (s *Server) hubInSections(ctx context.Context, h frontend.Hub, ids []int) b
 
 func (s *Server) homeHubs(w http.ResponseWriter, r *http.Request, promotedOnly bool) {
 	perftrace.CataloguePhase(r.Context(), "home_hubs")
-	s.refreshLiveFavorites(r)
 	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
 	route := "hubs"
 	if promotedOnly {

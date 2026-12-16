@@ -928,7 +928,17 @@ const liveHomeHubID = "live"
 
 // liveTVHub is the Live TV provider's On Now hub.
 func (s *Server) liveTVHub(r *http.Request) *model.Hub {
-	h, _ := s.liveTVHubProjection(r)
+	var h *model.Hub
+	if gate, ok := s.recommender().(interface {
+		LiveDiscoveryEnabled(context.Context, *frontend.User, frontend.HubContext) bool
+	}); ok {
+		pr := FromContext(r.Context())
+		if gate.LiveDiscoveryEnabled(withStoredPolicy(r.Context()), pr.User, s.hubContext(pr, 0)) {
+			h, _ = s.liveOnNowProjection(r)
+		}
+	} else {
+		h, _ = s.liveTVHubProjection(r)
+	}
 	if h != nil {
 		h.HubIdentifier = "livetv.onnow"
 	}
@@ -943,6 +953,10 @@ func (s *Server) liveTVHubProjection(r *http.Request) (*model.Hub, frontend.Row)
 		!layout.HomeRowEnabled(ctx, pr.User, s.hubContext(pr, 0), liveHomeHubID) {
 		return nil, frontend.Row{}
 	}
+	return s.liveOnNowProjection(r)
+}
+
+func (s *Server) liveOnNowProjection(r *http.Request) (*model.Hub, frontend.Row) {
 	items, channels, err := s.liveDiscoveryItems(r, "all", 96)
 	if err != nil || len(items) == 0 {
 		return nil, frontend.Row{}

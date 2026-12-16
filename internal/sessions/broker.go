@@ -1437,7 +1437,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
-	clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution)
+	b.applyRememberedSDRViewport(&req.Intent.Options, ps, title, v.ID, existed)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	var pinErr error
 	if ps.Resolution != nil && offered.Release.ID != "" && offered.Release.ID != ps.Resolution.Release.ID {

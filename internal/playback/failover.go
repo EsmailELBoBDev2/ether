@@ -125,9 +125,9 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		if !allowed {
 			return nil, nil, false
 		}
-		if remembered && s.caps.Protocol == "vela" {
+		if s.caps.Protocol == "vela" && (remembered || res.Release.RememberedVersion) {
 			copy := *res
-			copy.Release.RememberedVersion = true
+			copy.Release.RememberedVersion = remembered || m.RememberedVersionMatches(s.user.ID, s.title, res.Release)
 			res = &copy
 		}
 	}

@@ -160,6 +160,17 @@ func (m *Manager) rememberedChoiceMatch(s *session, releaseID string) (allowed, 
 	return true, false
 }
 
+// RememberedVersionMatches rechecks the choice when a prepared source is reused.
+func (m *Manager) RememberedVersionMatches(userID int64, title *core.Title, release core.Release) bool {
+	if reader, ok := m.deps.Resolver.(interface {
+		MatchViewerChoice(int64, *core.Title, []core.Release) (int, string)
+	}); ok {
+		idx, _ := reader.MatchViewerChoice(userID, title, []core.Release{release})
+		return idx >= 0
+	}
+	return release.RememberedVersion
+}
+
 func (m *Manager) hasLiveOrCachedRelease(userID int64, key core.RatingKey, releaseID string) bool {
 	if m == nil || releaseID == "" {
 		return false

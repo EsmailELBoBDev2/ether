@@ -222,6 +222,7 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 	if src == nil {
 		return nil, nil, errors.New("playback: kind source returned no media")
 	}
+	noteStartupAdvance(ctx)
 	if src.Size() <= 0 {
 		_ = src.Close()
 		return nil, nil, errors.New("playback: kind source is empty")
@@ -313,18 +314,22 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 	)
 	for attempt := 0; attempt < core.MaxVariants && ctx.Err() == nil; attempt++ {
 		attempt, cancel := ctx, func() {}
-		var phase *startupAttempt
+		var progress *startupAttempt
 		if boundedStartup(ctx, s.caps) {
-			attempt, phase, cancel = startupAttemptContext(ctx)
+			attempt, progress, cancel = startupAttemptContext(ctx)
 		}
 		g, res, err = m.openKindCandidate(attempt, s, excluded, fallback)
-		timedOut := phase != nil && startupAttemptTimedOut(ctx, attempt, err)
+		var timeout startupTimeout
+		var timedOut bool
+		if progress != nil {
+			timeout, timedOut = progress.timeout(attempt)
+		}
 		cancel()
 		if timedOut {
 			if g != nil {
 				m.dropGeneration(g)
 			}
-			m.noteSlowStartupSource(s, res, phase.phase)
+			m.noteSlowStartupSource(s, res, timeout)
 			err = core.ErrPlaybackSourceTimeout
 		}
 		if err == nil {

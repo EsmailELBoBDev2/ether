@@ -1988,6 +1988,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			}
 			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
 		}
+		noteStartupAdvance(ctx)
 		verified := *res
 		verified.HealthVerified = true
 		res = &verified
@@ -2002,6 +2003,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		defer cancel()
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
+	if err == nil {
+		noteStartupAdvance(ctx)
+	}
 	confirmWarm := len(cached) > 0 && cached[0] != nil && cached[0].confirmOpening &&
 		cached[0].releaseID == res.Release.ID && cached[0].nzbHash == nzbHash(res.NZB)
 	requireOpening := deferHealth || res.StagedHealth != nil
@@ -2014,6 +2018,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		readErr := confirmPlaybackOpening(ctx, src)
 		switch {
 		case readErr == nil:
+			noteStartupAdvance(ctx)
 			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
 		case !requireOpening && errors.Is(readErr, core.ErrNotAvailable) && ctx.Err() == nil:
 			// Play already owns an open source and a matching probe. A
@@ -2133,8 +2138,11 @@ func confirmPlaybackOpening(ctx context.Context, src core.MediaSource) error {
 	if !ok {
 		return core.ErrNotAvailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
+	if core.SourceProgressFrom(ctx) == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+	}
 	var first [1]byte
 	n, err := reader.ReadAtContext(core.WithPlaybackProbe(ctx), first[:], 0)
 	if err == nil && n != len(first) {
@@ -2270,6 +2278,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	}
 	cancel()
 	probeDuration := time.Since(probeStarted)
+	if perr == nil && info != nil {
+		noteStartupAdvance(ctx)
+	}
 	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
 	switch {
@@ -2736,6 +2747,10 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		case "mkv", "webm", "":
 			tracks = m.startMatroskaTrackRead(trackCtx, g, src)
 		}
+	}
+	if progress := core.SourceProgressFrom(ctx); progress != nil {
+		g.startupProbeProgress.Store(progress)
+		defer g.startupProbeProgress.Store(nil)
 	}
 	info, err := m.deps.Transcoder.Probe(ctx, input)
 	info = applyAuthoredDuration(info)

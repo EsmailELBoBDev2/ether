@@ -1477,9 +1477,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			e.sourceReady = true
 			m.mu.Unlock()
 			e.markSourced()
-			if tapHooks.Choose != nil && !res.Release.OpensOnDemand() && !res.Release.GrantedLocalFile() {
-				tapHooks.Choose(res.Release)
-				tapHooks.Payload(res.Release, res.NZB)
+			if tapHooks.Choose != nil {
+				if res.Release.OpensOnDemand() || res.Release.GrantedLocalFile() || len(res.NZB) == 0 {
+					e.tapHeaders.skip(res.Release.ID)
+				} else {
+					tapHooks.Choose(res.Release)
+					tapHooks.Payload(res.Release, res.NZB)
+				}
 			}
 			if len(res.NZB) > 0 {
 				res.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))

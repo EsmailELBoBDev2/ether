@@ -44,7 +44,10 @@ func (p *plexTapHeaders) hooks(ctx context.Context, m *Manager, key core.RatingK
 		m.mu.Unlock()
 		go func() {
 			defer m.wg.Done()
-			facts := m.readPlexTapHeaders(ctx, payload)
+			facts, release := m.readPlexTapHeaders(ctx, payload)
+			if release != nil {
+				defer release()
+			}
 			if facts != nil && ctx.Err() == nil {
 				m.noteSelectionProbe(key, &core.Resolution{Release: payload.release, NZB: payload.data}, facts.info)
 			}
@@ -91,6 +94,14 @@ func (p *plexTapHeaders) hooks(ctx context.Context, m *Manager, key core.RatingK
 	}
 }
 
+func (p *plexTapHeaders) skip(releaseID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lead, p.completed, p.facts = releaseID, releaseID, nil
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
 func (p *plexTapHeaders) stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -123,7 +134,7 @@ func (p *plexTapHeaders) wait(ctx context.Context, published <-chan struct{}) er
 	}
 }
 
-func (m *Manager) readPlexTapHeaders(ctx context.Context, payload tapHeaderPayload) *probeCache {
+func (m *Manager) readPlexTapHeaders(ctx context.Context, payload tapHeaderPayload) (*probeCache, func()) {
 	ctx, cancel := context.WithTimeout(core.WithPlaybackProbe(ctx), maxPlayProbeMetadataWait)
 	defer cancel()
 	var src core.MediaSource
@@ -135,10 +146,13 @@ func (m *Manager) readPlexTapHeaders(ctx context.Context, payload tapHeaderPaylo
 		// bounded reader, with no playback session or source admission.
 		src, err = m.deps.Engine.Open(ctx, payload.release.ID, payload.data)
 	}
-	if err != nil || src == nil {
-		return nil
+	if src == nil {
+		return nil, nil
 	}
-	defer src.Close()
+	release := func() { _ = src.Close() }
+	if err != nil {
+		return nil, release
+	}
 	var info *core.MediaInfo
 	if cached, ok := m.cachedReleaseProbeForPayload(ctx, payload.release, payload.data, src.Size(), "plex"); ok {
 		info, err = &cached, nil
@@ -149,10 +163,10 @@ func (m *Manager) readPlexTapHeaders(ctx context.Context, payload tapHeaderPaylo
 		}
 	}
 	if err != nil || info == nil || info.Estimated || info.StreamListIncomplete || !info.HasPlayableMedia() {
-		return nil
+		return nil, release
 	}
 	return &probeCache{
 		releaseID: payload.release.ID, info: *info, needsAugment: true,
 		nzbHash: nzbHash(payload.data), fileScope: encodeFileScope(payload.release.SelectedFileScope()),
-	}
+	}, release
 }

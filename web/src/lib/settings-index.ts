@@ -368,6 +368,7 @@ function builtInIndex(): SettingHit[] {
         ["normalize-loudness", t("Normalize loudness")],
         ["night-mode-compression", t("Night mode compression")],
         ["boost-centre-channel-dialogue", t("Boost centre-channel dialogue")],
+        ["plex-boost-dialog", t('Plex "Boost Dialog" switch turns on')],
       ],
       "audio-processing",
     ),

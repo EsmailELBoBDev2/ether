@@ -205,10 +205,10 @@ GET /flows/hooks/abc
   body "{\"error\":{\"code\":\"invalid_webhook\",\"message\":\"invalid webhook token\"}}\n"
 GET /stream-preferences/1
   200 Content-Type="application/json" Cache-Control="no-store"
-  body "{\"audioLanguages\":[],\"subtitleLanguages\":[],\"preferOriginal\":false,\"subtitleMode\":\"off\",\"subtitleStyle\":\"normal\",\"loudness\":false,\"nightMode\":false,\"dialogueBoost\":false}\n"
+  body "{\"audioLanguages\":[],\"subtitleLanguages\":[],\"preferOriginal\":false,\"subtitleMode\":\"off\",\"subtitleStyle\":\"normal\",\"loudness\":false,\"nightMode\":false,\"dialogueBoost\":false,\"plexBoostDialog\":\"dialogue\"}\n"
 GET /stream-preferences/1/
   200 Content-Type="application/json" Cache-Control="no-store"
-  body "{\"audioLanguages\":[],\"subtitleLanguages\":[],\"preferOriginal\":false,\"subtitleMode\":\"off\",\"subtitleStyle\":\"normal\",\"loudness\":false,\"nightMode\":false,\"dialogueBoost\":false}\n"
+  body "{\"audioLanguages\":[],\"subtitleLanguages\":[],\"preferOriginal\":false,\"subtitleMode\":\"off\",\"subtitleStyle\":\"normal\",\"loudness\":false,\"nightMode\":false,\"dialogueBoost\":false,\"plexBoostDialog\":\"dialogue\"}\n"
 GET /stream-preferences
   400 Content-Type="text/plain; charset=utf-8" Cache-Control="no-store"
   body "invalid user\n"

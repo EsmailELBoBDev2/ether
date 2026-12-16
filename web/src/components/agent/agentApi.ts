@@ -113,6 +113,19 @@ const curationDetailLabels = new Set<string>([
   msg("Languages"),
 ]);
 
+const plexBoostDialogApprovalLabels = new Set<string>([
+  msg("Viewer ID"),
+  msg("Viewer"),
+  msg("Effect"),
+]);
+const plexBoostDialogApprovalValues = new Set<string>([
+  msg("For everyone"),
+  msg("Dialogue boost"),
+  msg("Night mode"),
+  msg("Both"),
+  msg("Use default"),
+]);
+
 function translateApprovalPart(raw: AgentMessage["parts"][number]): AgentMessage["parts"][number] {
   const approval = record(raw);
   if (approval.type !== "approval-request") return raw;
@@ -120,6 +133,24 @@ function translateApprovalPart(raw: AgentMessage["parts"][number]): AgentMessage
     return { ...approval, failureReason: t("Review this plugin again before installing it.") };
   }
   const category = approval.categoryLabel;
+  if (category === "Change Plex Boost Dialog setting") {
+    return {
+      ...approval,
+      categoryLabel: t("Change Plex Boost Dialog setting"),
+      description: t('Plex "Boost Dialog" switch turns on'),
+      details: listOf<Record_>(approval.details, "details").map((detail) => ({
+        ...detail,
+        label:
+          typeof detail.label === "string" && plexBoostDialogApprovalLabels.has(detail.label)
+            ? t(detail.label)
+            : detail.label,
+        value:
+          typeof detail.value === "string" && plexBoostDialogApprovalValues.has(detail.value)
+            ? t(detail.value)
+            : detail.value,
+      })),
+    };
+  }
   if (category === "Start fresh") {
     return {
       ...approval,

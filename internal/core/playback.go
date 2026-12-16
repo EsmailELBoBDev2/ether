@@ -267,16 +267,20 @@ type SubtitleExtractor interface {
 
 // AudioProcessing carries playback-only overrides. Nil toggles use the stored rules.
 type AudioProcessing struct {
-	NightMode     *bool
-	Dialogue      *bool
-	Loudness      *bool
-	VolumePercent int
-	Measurement   *Loudness
+	NightMode *bool
+	Dialogue  *bool
+	// PlexBoostDialog is Plex's Boost Dialog switch; the owner maps it to
+	// dialogue, night mode or both.
+	PlexBoostDialog *bool
+	Loudness        *bool
+	VolumePercent   int
+	Measurement     *Loudness
 }
 
 // RequestsFilters reports an explicit request to process the audio.
 func (p AudioProcessing) RequestsFilters() bool {
-	return (p.NightMode != nil && *p.NightMode) || (p.Dialogue != nil && *p.Dialogue) || (p.Loudness != nil && *p.Loudness) ||
+	return (p.NightMode != nil && *p.NightMode) || (p.Dialogue != nil && *p.Dialogue) ||
+		(p.PlexBoostDialog != nil && *p.PlexBoostDialog) || (p.Loudness != nil && *p.Loudness) ||
 		(p.VolumePercent > 0 && p.VolumePercent != 100)
 }
 

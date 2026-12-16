@@ -290,7 +290,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	checkpoint := ""
 	seekOffset, after := offset, q.AfterKey
-	if pageCacheable && rank == nil && core.ClientCatalogueCount(ctx) && seekableBrowse(q) {
+	if pageCacheable && rank == nil && q.AfterKey == 0 && q.Sort != core.SortPopularity && core.ClientCatalogueCount(ctx) && seekableBrowse(q) {
 		checkpoint = fmt.Sprintf("client-page|%s|%s|%v|", ckey, q.Sort, q.Desc)
 		if offset > 0 && after == 0 {
 			c.cacheMu.Lock()

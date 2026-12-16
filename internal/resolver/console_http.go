@@ -622,13 +622,19 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.Pins) > 500 {
-		consoleError(w, http.StatusBadRequest, "invalid", "too many pins in one request")
+		consoleError(w, http.StatusBadRequest, "too_many_pins", "too many pins in one request")
 		return
 	}
 	if len(in.Note) > 500 {
-		consoleError(w, http.StatusBadRequest, "invalid", "note is too long")
+		consoleError(w, http.StatusBadRequest, "note_too_long", "note is too long")
 		return
 	}
+	type failure struct {
+		Key    string `json:"key"`
+		Reason string `json:"reason"`
+	}
+	var failures []failure
+	status := http.StatusNotFound
 	type prepared struct {
 		key  core.RatingKey
 		name string
@@ -642,19 +648,23 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	ready := make([]prepared, 0, len(in.Pins))
 	for _, item := range in.Pins {
-		key, ok := parseKey(w, item.Key, true)
-		if !ok {
-			return
+		key, err := core.ParseRatingKey(strings.TrimSpace(item.Key))
+		if err != nil || !pinnableKey(key) {
+			failures = append(failures, failure{item.Key, "invalid_episode"})
+			status = http.StatusBadRequest
+			continue
 		}
 		hasID := strings.TrimSpace(item.ReleaseID) != ""
 		hasHash := strings.TrimSpace(item.InfoHash) != ""
 		if hasID == hasHash {
-			consoleError(w, http.StatusBadRequest, "invalid", "provide releaseId or infoHash")
-			return
+			failures = append(failures, failure{item.Key, "invalid_choice"})
+			status = http.StatusBadRequest
+			continue
 		}
 		if len(item.Name) > 500 {
-			consoleError(w, http.StatusBadRequest, "invalid", "name is too long")
-			return
+			failures = append(failures, failure{item.Key, "name_too_long"})
+			status = http.StatusBadRequest
+			continue
 		}
 		var t *core.Title
 		name := ""
@@ -673,24 +683,41 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 				rel, found = h.s.LookupRelease(item.ReleaseID)
 			}
 			if !found {
-				h.fail(w, ErrUnknownRelease)
-				return
+				failures = append(failures, failure{item.Key, "unknown_release"})
+				continue
 			}
 		} else {
 			var valid bool
 			rel, valid = h.s.infoHashRelease(r.Context(), key, t, item.InfoHash, item.Name)
 			if !valid {
-				consoleError(w, http.StatusBadRequest, "invalid", "infoHash must be a 40-character hex or 32-character base32 info hash")
-				return
+				failures = append(failures, failure{item.Key, "invalid_hash"})
+				status = http.StatusBadRequest
+				continue
 			}
 		}
 		ready = append(ready, prepared{key: key, name: name, rel: rel})
+	}
+	if len(failures) > 0 {
+		consoleJSON(w, status, map[string]any{
+			"error":    map[string]string{"code": "invalid_pins", "message": "Some releases could not be pinned."},
+			"failures": failures,
+		})
+		return
 	}
 	out := make([]Pin, 0, len(ready))
 	for _, item := range ready {
 		p, err := h.s.PinWithFallback(r.Context(), item.key, item.name, item.rel, in.Note, in.Fallback)
 		if err != nil {
-			h.fail(w, err)
+			reason := "save_failed"
+			if errors.Is(err, core.ErrNotMediaFile) {
+				reason = "not_media"
+			}
+			h.deps.Logger.Warn("episode pin failed", "key", item.key, "err", err)
+			consoleJSON(w, http.StatusBadGateway, map[string]any{
+				"error":    map[string]string{"code": "pin_write_failed", "message": "Some releases could not be pinned."},
+				"pins":     out,
+				"failures": []failure{{item.key.String(), reason}},
+			})
 			return
 		}
 		h.invalidate(item.key)

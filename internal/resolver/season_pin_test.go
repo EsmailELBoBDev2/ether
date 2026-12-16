@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -208,9 +209,21 @@ func TestConsoleSeasonReleasesAndBatchPin(t *testing.T) {
 		t.Fatalf("failed batch wrote partial pins: %+v", svc.Pins())
 	}
 
+	// A large search can push any of these releases out of the general
+	// recent cache. Saving from this drawer still has its original choices.
+	churn := make([]core.Release, maxRememberedReleases)
+	for i := range churn {
+		churn[i].ID = fmt.Sprintf("unrelated-%d", i)
+	}
+	svc.rememberReleases(nil, churn)
+	if _, ok := svc.LookupRelease(wantEp1PackID); ok {
+		t.Fatal("expected the general recent cache to evict the selected pack")
+	}
+
 	// Pin the chosen season pack across every episode in one batch request.
 	goodBatch, _ := json.Marshal(map[string]any{
-		"note": "BluRay pack for all of S1",
+		"note":      "BluRay pack for all of S1",
+		"pinSearch": seasonRes.PinSearch,
 		"pins": []map[string]string{
 			{"key": ep1Key.String(), "releaseId": pack.EpisodeReleases[ep1Key.String()]},
 			{"key": ep2Key.String(), "releaseId": pack.EpisodeReleases[ep2Key.String()]},

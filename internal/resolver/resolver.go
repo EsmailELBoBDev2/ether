@@ -5500,8 +5500,20 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 	if rel.Target != nil && rel.Target.PackID != "" {
 		rel.ID = rel.Target.PackID
 	}
-	// A matched file belongs to the original episode query, not every
-	// episode covered by this pack. Retarget using the file selector.
+	// An add-on can return a season torrent with a GUID and URL pointing
+	// at just the episode it was asked for. Keep the direct episode result
+	// intact and make the shared copy select from the torrent by episode.
+	if guid, _, scoped := strings.Cut(rel.GUID, "/"); scoped &&
+		strings.HasPrefix(guid, "btih:") && rel.InfoHash != "" && rel.MagnetURL != "" {
+		rel.GUID = guid
+		rel.ID = cmp.Or(rel.IndexerID, rel.Indexer) + "|" + guid
+		rel.ContentID = ""
+		rel.Size = 0
+		rel.StreamURL, rel.StreamOrigin, rel.StreamProvider = "", "", ""
+		rel.StreamHeaders, rel.AddonStream, rel.AddonSubtitles = nil, nil, nil
+		rel.PlainAddonStream, rel.StreamOnDemand, rel.StreamUncached = false, false, false
+	}
+	// The new target selects files for the requested episode.
 	rel.FileName = ""
 	rel.Target = nil
 	return withTarget(rel, sreq)

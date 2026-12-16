@@ -667,9 +667,7 @@ func browseOrder(q core.BrowseQuery) string {
 	return col + " " + dir + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
 }
 
-// CountBrowsable is the library size behind a view list. The (type, browsable,
-// adult) prefix of catalog_titles_type_browse_sort answers it without reading
-// title rows.
+// CountBrowsable reads the maintained library size behind a view list.
 func (c *Catalog) CountBrowsable(ctx context.Context, typ core.MediaType) (int, error) {
 	if c == nil || c.db == nil {
 		return 0, fmt.Errorf("catalog: count unavailable")
@@ -677,28 +675,9 @@ func (c *Catalog) CountBrowsable(ctx context.Context, typ core.MediaType) (int, 
 	if typ != core.TypeMovie && typ != core.TypeShow {
 		return 0, fmt.Errorf("catalog: count: unsupported type %q", typ)
 	}
-	gen := c.writeGen.Load()
-	minute := c.minuteBucket()
-	key := "count-browsable:" + string(typ)
-	c.cacheMu.RLock()
-	if ent, ok := c.countCache[key]; ok && ent.gen == gen && ent.minute == minute {
-		c.cacheMu.RUnlock()
-		return ent.total, nil
-	}
-	c.cacheMu.RUnlock()
 	var total int
-	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles WHERE type=? AND browsable=1 AND adult=0`, string(typ)).Scan(&total); err != nil {
-		return 0, err
-	}
-	if c.writeGen.Load() == gen {
-		c.cacheMu.Lock()
-		if c.countCache == nil {
-			c.countCache = map[string]cachedCount{}
-		}
-		c.countCache[key] = cachedCount{total: total, gen: gen, minute: minute}
-		c.cacheMu.Unlock()
-	}
-	return total, nil
+	err := store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COALESCE(SUM(n),0) FROM catalog_browsable_counts WHERE type=?`, []any{string(typ)}, &total)
+	return total, err
 }
 
 // Collage poster reads. Today's order is current popularity on

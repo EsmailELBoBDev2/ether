@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,21 +103,18 @@ func (s *Service) groups(ctx context.Context, key core.RatingKey) ([]tmdb.Episod
 	return groups, err
 }
 
-func (s *Service) preferenceMemoKey(user int64, show core.RatingKey, gen uint64) string {
-	return fmt.Sprintf("episodeorder:pref:%p:%d:%d:%d", s, gen, user, show)
-}
-
-func (s *Service) preferenceGeneration() uint64 {
+func (s *Service) preferenceMemoPrefix(user int64) string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.generation
+	gen := s.generation
+	s.mu.Unlock()
+	return fmt.Sprintf("episodeorder:prefs:%p:%d:%d:", s, gen, user)
 }
 
 func (s *Service) Preference(ctx context.Context, user int64, show core.RatingKey) (Preference, error) {
-	return reqmemo.Do(ctx, s.preferenceMemoKey(user, show, s.preferenceGeneration()), func() (Preference, error) {
+	return reqmemo.Do(ctx, s.preferenceMemoPrefix(user)+show.String(), func() (Preference, error) {
 		p := Preference{Specials: "last"}
 		var id int64
-		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT user_id,group_id,specials FROM episodeorder_preferences WHERE user_id IN (0,?) AND show_key=? ORDER BY user_id DESC LIMIT 1`, []any{user, int64(show)}, &id, &p.GroupID, &p.Specials)
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT user_id,group_id,specials FROM episodeorder_preferences WHERE show_key=? AND user_id IN (0,?) ORDER BY user_id DESC LIMIT 1`, []any{int64(show), user}, &id, &p.GroupID, &p.Specials)
 		if errors.Is(err, sql.ErrNoRows) {
 			return p, nil
 		}
@@ -213,47 +211,67 @@ func (s *Service) Grouped(ctx context.Context, u *core.User, shows []core.Rating
 	if len(shows) == 0 || !s.groupsConfigured() {
 		return grouped, nil
 	}
-	user, gen := userID(u), s.preferenceGeneration()
-	keys := make([]int64, len(shows))
-	for i, key := range shows {
-		keys[i] = int64(showKey(key))
+	user := userID(u)
+	prefix := s.preferenceMemoPrefix(user)
+	unique := make(map[core.RatingKey]bool, len(shows))
+	keys := make([]core.RatingKey, 0, len(shows))
+	for _, key := range shows {
+		show := showKey(key)
+		if unique[show] {
+			continue
+		}
+		unique[show] = true
+		if p, ok := reqmemo.Lookup[Preference](ctx, prefix+show.String()); ok {
+			if p.GroupID != "" {
+				grouped[show] = true
+			}
+			continue
+		}
+		keys = append(keys, show)
 	}
-	encoded, _ := json.Marshal(keys)
-	ids := "SELECT value FROM json_each(?)"
+	// One indexed point read per requested show and preference owner. The
+	// viewer's row overrides the owner's row even if its group is empty.
+	join := ` LEFT JOIN episodeorder_preferences own ON own.show_key=k.show_key AND own.user_id=?
+ LEFT JOIN episodeorder_preferences def ON def.show_key=k.show_key AND def.user_id=0`
 	if store.DialectOf(s.db) == store.Postgres {
-		ids = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+		join = ` LEFT JOIN LATERAL (SELECT * FROM episodeorder_preferences WHERE show_key=k.show_key AND user_id=? LIMIT 1) own ON true
+ LEFT JOIN LATERAL (SELECT * FROM episodeorder_preferences WHERE show_key=k.show_key AND user_id=0 LIMIT 1) def ON true`
 	}
-	// Ascending, so the viewer's own row replaces the owner's default.
-	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db),
-		`SELECT user_id,show_key,group_id,specials FROM episodeorder_preferences WHERE user_id IN (0,?) AND show_key IN (`+ids+`) ORDER BY user_id ASC`,
-		user, string(encoded))
-	if err != nil {
-		return s.cachedGrouped(user, shows), err
-	}
-	defer rows.Close()
-	prefs := make(map[core.RatingKey]Preference, len(shows))
-	for rows.Next() {
-		var uid, show int64
-		var pref Preference
-		if err := rows.Scan(&uid, &show, &pref.GroupID, &pref.Specials); err != nil {
+	for batch := range store.Chunks(keys, 128) {
+		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(batch)), ",")
+		args := make([]any, 0, len(batch)+1)
+		for _, show := range batch {
+			args = append(args, int64(show))
+		}
+		args = append(args, user)
+		query := `WITH requested(show_key) AS (VALUES ` + values + `)
+ SELECT k.show_key,COALESCE(own.group_id,def.group_id,''),COALESCE(own.specials,def.specials,'last'),
+ own.show_key IS NULL AND def.show_key IS NOT NULL
+ FROM requested k` + join
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, args...)
+		if err != nil {
 			return s.cachedGrouped(user, shows), err
 		}
-		pref.Inherited = user != 0 && uid == 0
-		prefs[core.RatingKey(show)] = pref
-	}
-	if err := rows.Err(); err != nil {
-		return s.cachedGrouped(user, shows), err
-	}
-	for _, key := range keys {
-		show := core.RatingKey(key)
-		pref, ok := prefs[show]
-		if !ok {
-			pref = Preference{Specials: "last"}
+		prefs := make(map[core.RatingKey]Preference, len(batch))
+		for rows.Next() {
+			var show core.RatingKey
+			var p Preference
+			if err := rows.Scan(&show, &p.GroupID, &p.Specials, &p.Inherited); err != nil {
+				rows.Close()
+				return s.cachedGrouped(user, shows), err
+			}
+			prefs[show] = p
 		}
-		// Layout rendering can reuse the batch, including known absences.
-		pref, _ = reqmemo.Do(ctx, s.preferenceMemoKey(user, show, gen), func() (Preference, error) { return pref, nil })
-		if pref.GroupID != "" {
-			grouped[show] = true
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return s.cachedGrouped(user, shows), err
+		}
+		for show, p := range prefs {
+			saved, _ := reqmemo.Do(ctx, prefix+show.String(), func() (Preference, error) { return p, nil })
+			if saved.GroupID != "" {
+				grouped[show] = true
+			}
 		}
 	}
 	effective, err := s.effectiveViewerGroups(ctx, grouped)

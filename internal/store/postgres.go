@@ -26,6 +26,13 @@ const PostgresCatalogueCapacity = 4
 var postgresCatalogueReaders sync.Map // primary *sql.DB -> catalogue *sql.DB
 
 type catalogueReadKey struct{}
+type catalogueReaderPoolKey struct{}
+
+// WithCatalogueReaderPool routes independent reads to the interactive pool
+// without applying catalogue browse policies to the request.
+func WithCatalogueReaderPool(ctx context.Context) context.Context {
+	return context.WithValue(ctx, catalogueReaderPoolKey{}, true)
+}
 
 // WithCatalogueRead puts eligible independent reads on the bounded catalogue pool.
 func WithCatalogueRead(ctx context.Context) context.Context {
@@ -39,7 +46,8 @@ func CatalogueRead(ctx context.Context) bool {
 }
 
 func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
-	if CatalogueRead(ctx) {
+	poolOnly, _ := ctx.Value(catalogueReaderPoolKey{}).(bool)
+	if poolOnly || CatalogueRead(ctx) {
 		if gate, ok := ctx.Value(sqliteCatalogueReaderKey{}).(*CatalogueReadGate); ok && gate.primary == db {
 			return gate.db
 		}

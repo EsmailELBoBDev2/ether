@@ -592,7 +592,18 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
 		}
-		if scoped, progressive := playbackDiscoveryRoute(id, r); scoped {
+		scoped, progressive := playbackDiscoveryRoute(id, r)
+		if id == "plex" && (scoped || strings.HasPrefix(r.URL.Path, "/library/metadata/") ||
+			r.URL.Path == "/playQueues" || strings.HasPrefix(r.URL.Path, "/playQueues/")) {
+			// Use the interactive reader for independent playback and
+			// metadata queries, including requests outside catalogue admission.
+			ctx := store.WithCatalogueReaderPool(r.Context())
+			if m.sqliteReadGate != nil {
+				ctx = m.sqliteReadGate.ReaderContext(m.sqliteReadGate.Context(ctx))
+			}
+			r = r.WithContext(ctx)
+		}
+		if scoped {
 			ctx, finish := debrid.DeferVerdictWrites(catalog.WithEpisodeTitleReads(r.Context()))
 			defer finish()
 			r = r.WithContext(ctx)

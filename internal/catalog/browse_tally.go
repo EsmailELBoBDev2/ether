@@ -147,6 +147,12 @@ func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		return err
 	}
+	if err := rebuildBrowsableCount(ctx, tx); err != nil {
+		return err
+	}
+	if err := rebuildOwnerTagCounts(ctx, tx); err != nil {
+		return err
+	}
 	if err := rebuildStatsTally(ctx, tx); err != nil {
 		return err
 	}

@@ -42,6 +42,21 @@ func Active(ctx context.Context) bool {
 	return m != nil
 }
 
+// Lookup returns a fresh value without loading a missing entry.
+func Lookup[T any](ctx context.Context, key string) (T, bool) {
+	var zero T
+	m, _ := ctx.Value(memoKey{}).(*memo)
+	if m == nil {
+		return zero, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.m[key]; ok && time.Since(e.at) < ttl {
+		return e.v.(T), true
+	}
+	return zero, false
+}
+
 // Do returns the memoized value for key, or loads, remembers and returns it.
 // A failed load is not remembered. Callers must not change a returned value
 // that other callers share (copy slices and maps before changing them).

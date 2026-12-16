@@ -186,7 +186,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			}
 		}
 	}
-	bq := core.BrowseQuery{Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit, NoTotal: q.NoTotal}
+	bq := core.BrowseQuery{Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit, NoTotal: q.NoTotal && !q.CountOnly && !q.CheapTotal}
 	if q.Sort.IsLastViewed() {
 		bq.SortLastViewed, bq.SortViewerID = true, v.ID
 	}
@@ -215,7 +215,11 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		}
 		start, end := paging.Bounds(len(items), q.Offset, q.Limit)
 		page.Items = items[start:end]
-		page.Total += len(pluginKeys)
+		if bq.NoTotal {
+			page.Total = q.Offset + len(page.Items)
+		} else {
+			page.Total += len(pluginKeys)
+		}
 	}
 	if availableInSQL && len(fallbackPlugins) == 0 {
 		responseexpiry.ReportAvailabilityScope(ctx)

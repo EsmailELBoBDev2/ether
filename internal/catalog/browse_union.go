@@ -100,6 +100,13 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		if q.Sort == core.SortAdded && catalogueRank.SQL != "" {
 			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
 		}
+		if q.NoTotal {
+			// These pages carry no exact total. Keep them out of the shared
+			// exact-count windows and do not cache a boundary we did not read.
+			responseexpiry.RequireFallback(ctx)
+			responseexpiry.ReportScope(ctx)
+			return c.readTitleUnionPage(ctx, q, plan)
+		}
 		if cache {
 			plan.clock = c.titleUnionClock(ctx, filters, cfg, now, q.Sort, catalogueRank)
 			if stamp, ok := c.titleUnionRevision(ctx, plan); ok {

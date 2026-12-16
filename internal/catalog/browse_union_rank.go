@@ -327,19 +327,32 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 		return page, err
 	}
 	for range 2 {
-		total, err := c.countTitleUnion(ctx, plan)
-		if err != nil {
-			return core.Page{}, err
+		total := math.MaxInt
+		if !q.NoTotal {
+			var err error
+			total, err = c.countTitleUnion(ctx, plan)
+			if err != nil {
+				return core.Page{}, err
+			}
 		}
-		if q.Limit <= 0 || q.Offset >= total {
-			return core.Page{Items: []core.Title{}, Total: total, TotalExact: true}, nil
+		if q.Limit <= 0 || q.Offset >= total || len(plan.sources) == 0 {
+			if q.NoTotal {
+				total = 0
+			}
+			return core.Page{Items: []core.Title{}, Total: total, TotalExact: !q.NoTotal}, nil
 		}
 		rows, err := c.rankTitleUnion(ctx, plan, q, total, nil)
 		if err != nil {
 			return core.Page{}, err
 		}
+		expected := min(q.Limit, total-q.Offset)
+		if q.NoTotal {
+			total = q.Offset + len(rows)
+			expected = len(rows)
+		}
 		page, err := c.hydrateTitleUnionPage(ctx, q, total, rows)
-		if err != nil || len(page.Items) == min(q.Limit, total-q.Offset) {
+		page.TotalExact = !q.NoTotal
+		if err != nil || len(page.Items) == expected {
 			return page, err
 		}
 		// A concurrent change or an incomplete source prefix can invalidate

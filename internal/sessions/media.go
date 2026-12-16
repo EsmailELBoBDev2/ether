@@ -604,6 +604,12 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if req.AdaptiveMaxBitrate > 0 {
 			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
 		}
+		// A missing copy index is a reason to keep the master fixed until
+		// a client needs recovery, not a reason to start encoding UHD.
+		if uhdVideoCopy(ps.Info, dec) && (request.AdaptiveMaxKbps == 0 ||
+			transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) <= request.AdaptiveMaxKbps) {
+			request.AdaptiveEncodeTop = false
+		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
 		base, variants, limits, unavailable := b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
 		switch {
@@ -631,6 +637,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			}
 			if len(variants) == 0 {
 				request.Decision = dec
+				b.addSDRFallback(&request, ps.Info, dec, s, request.AdaptiveMaxKbps)
 				request.AdaptiveUnavailable = noAdaptiveRungs(limits)
 				break
 			}

@@ -146,6 +146,11 @@ func (b *Broker) addVelaQualityRungs(ctx context.Context, request *core.HLSReque
 	return nil
 }
 
+func uhdVideoCopy(info core.MediaInfo, d core.Decision) bool {
+	v := info.Video()
+	return d.VideoCopy && v != nil && (v.Width >= 3800 || v.Height >= 2000)
+}
+
 // Media3's cold bandwidth estimate can select an SD encode even when the
 // copy leads the master. Keep the source video for uncapped local Android
 // TV playback (Android, Google and Fire TV all use Media3), with separate
@@ -170,10 +175,13 @@ func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.De
 	switch {
 	case s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps):
 		return dec, nil, nil, "transcoding_disabled"
-	case prefersVelaLocalCopy(s, dec, maxKbps):
+	case prefersVelaLocalCopy(s, dec, maxKbps) && !uhdVideoCopy(ps.Info, dec):
 		return dec, nil, nil, "local_video_copy"
 	}
-	base := b.adaptiveVideoDecision(ps, s, dec)
+	base := dec
+	if !uhdVideoCopy(ps.Info, dec) || maxKbps > 0 && transcode.HLSCopyPeakKbps(ps.Info, 0) > maxKbps {
+		base = b.adaptiveVideoDecision(ps, s, dec)
+	}
 	var shared bool
 	if s.public.Protocol == "vela" {
 		base, shared = transcode.VelaAdaptiveBaseAudio(ps.Info, base, s.caps, maxKbps)

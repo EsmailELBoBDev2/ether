@@ -65,7 +65,13 @@ func (s *Service) breakLoop() {
 				delete(retry, key)
 			}
 		}
-		s.analyzeUpcomingBreaks(retry)
+		viewed := s.broadcasts.watchedChannelIDs()
+		s.mu.Lock()
+		for _, session := range s.sessions {
+			viewed[session.info.Channel.ID] = true
+		}
+		s.mu.Unlock()
+		s.analyzeUpcomingBreaks(retry, viewed)
 		timer.Reset(time.Minute)
 		select {
 		case <-s.serviceContext().Done():
@@ -107,7 +113,7 @@ func channelHasNaturalBreakPolicy(c Channel) bool {
 	return false
 }
 
-func (s *Service) analyzeUpcomingBreaks(retry map[core.RatingKey]time.Time) {
+func (s *Service) analyzeUpcomingBreaks(retry map[core.RatingKey]time.Time, viewed ...map[string]bool) {
 	cs, err := s.virtualChannels(s.serviceContext())
 	if err != nil {
 		return
@@ -138,7 +144,9 @@ func (s *Service) analyzeUpcomingBreaks(retry map[core.RatingKey]time.Time) {
 				s.publishBreaks(p.Item.Key, observed.points, observed.input.Info.Duration.Milliseconds(), observed.input.ReleaseID, observed.input.Revision)
 				// Retain bounded observations until all channels can publish safely.
 			}
-			if now.Before(retry[p.Item.Key]) {
+			// A guide request can publish saved observations. Opening a
+			// source for analysis needs a viewer on this channel.
+			if len(viewed) > 0 && !viewed[0][c.ID] || now.Before(retry[p.Item.Key]) {
 				continue
 			}
 			pending = append(pending, breakTask{programme: p, ownerID: ownerID})

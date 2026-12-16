@@ -24,6 +24,7 @@ type SharedStore struct {
 	node         string
 	epoch        atomic.Int64
 	wakeRevision atomic.Int64 // revision seen by the active pass at acquisition
+	explicitWake atomic.Bool  // the active pass consumed an explicit wake
 }
 
 func NewSharedStore(db *sql.DB, node string) *SharedStore { return &SharedStore{db: db, node: node} }
@@ -59,6 +60,7 @@ func (s *SharedStore) tx(ctx context.Context, fn func(*sql.Tx, int64) error) err
 }
 func (s *SharedStore) acquire(ctx context.Context) error {
 	var epoch, revision int64
+	var explicitWake bool
 	err := s.tx(ctx, func(tx *sql.Tx, now int64) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cachefill_shared(id) VALUES(1) ON CONFLICT(id) DO NOTHING`); err != nil {
 			return err
@@ -71,12 +73,19 @@ func (s *SharedStore) acquire(ctx context.Context) error {
 		if (owner != "" && expires > now) || (owner == "" && next > now) {
 			return errLease
 		}
+		explicitWake = next == 0 && revision > 0
+		if explicitWake {
+			// Consume this wake in the lease transaction so another node
+			// cannot turn the same wake into a second full pass.
+			next = now + 900
+		}
 		epoch++
-		_, err := tx.ExecContext(ctx, `UPDATE cachefill_shared SET epoch=?,owner=?,expires=? WHERE id=1`, epoch, s.node, now+60)
+		_, err := tx.ExecContext(ctx, `UPDATE cachefill_shared SET epoch=?,owner=?,expires=?,next_run=? WHERE id=1`, epoch, s.node, now+60, next)
 		return err
 	})
 	if err == nil {
 		s.wakeRevision.Store(revision)
+		s.explicitWake.Store(explicitWake)
 		s.epoch.Store(epoch)
 	}
 	return err
@@ -189,6 +198,9 @@ func (m *Manager) runPass(ctx context.Context) (err error) {
 	}()
 	if shared == nil {
 		return m.pass(ctx)
+	}
+	if _, fromLoop := ctx.Value(scheduledPassKey{}).(bool); fromLoop {
+		ctx = context.WithValue(ctx, scheduledPassKey{}, !shared.explicitWake.Load())
 	}
 	b, st, err := shared.load(ctx)
 	if err != nil {

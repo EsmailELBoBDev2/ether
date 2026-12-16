@@ -392,6 +392,9 @@ func (m *Manager) publishStatus() {
 		}
 	}
 }
+
+type scheduledPassKey struct{}
+
 func (m *Manager) Run(ctx context.Context) {
 	every := 15 * time.Minute
 	if m.deps.Shared != nil {
@@ -399,8 +402,9 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
+	scheduled := true
 	for {
-		run, cancel := context.WithCancel(ctx)
+		run, cancel := context.WithCancel(context.WithValue(ctx, scheduledPassKey{}, scheduled))
 		m.mu.Lock()
 		m.cancel = cancel
 		m.mu.Unlock()
@@ -420,7 +424,9 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			scheduled = true
 		case <-m.wake:
+			scheduled = false
 		}
 	}
 }
@@ -786,6 +792,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		return err
 	}
 	candidates := plan.Candidates
+	scheduled, _ := ctx.Value(scheduledPassKey{}).(bool)
 	wantedKeys := map[core.RatingKey]bool{}
 	for _, c := range candidates {
 		wantedKeys[c.Title.Key] = true
@@ -853,6 +860,12 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 			}
 			continue
 		}
+		// A timer can finish queued watchlist work and reconcile the shelf.
+		// Starting new fills requires an owner or application wake.
+		if scheduled && candidate.intent == nil {
+			pageComplete = false
+			continue
+		}
 		m.mu.Lock()
 		failures := m.failuresFor(prefix)
 		f, waiting := failures[title.Key]
@@ -903,6 +916,9 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		cancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, core.ErrDebridThrottled) {
+			return err
 		}
 		var pause pauseError
 		if errors.As(err, &pause) {
@@ -1046,7 +1062,8 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 		n := min(chunkBytes, size-off)
 		started := time.Now()
 		reported := false
-		fetch := core.ObserveDurableSlots(core.WithUnattendedSearch(ctx), func(slot core.DurableSlot) {
+		fetchCtx := core.WithReadOrigin(core.WithUnattendedSearch(ctx), "cachefill", "shelf fill")
+		fetch := core.ObserveDurableSlots(fetchCtx, func(slot core.DurableSlot) {
 			reported = true
 			slots[slot.Index] = slot
 		})

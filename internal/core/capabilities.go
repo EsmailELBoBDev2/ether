@@ -382,6 +382,13 @@ type SourceDeliveryObserver interface {
 	ObserveSourceStall(Release, float64)
 }
 
+// PlaybackSourceSpeedObserver tracks delivery evidence for a release during
+// a real play, scoped to the selected title so episode rates stay separate.
+type PlaybackSourceSpeedObserver interface {
+	ObserveSlowPlaybackSource(RatingKey, Release)
+	ObserveRecoveredPlaybackSource(RatingKey, Release)
+}
+
 // ConcurrentRangeReaderAt keeps active demuxer range requests independent.
 // A container reader can overlap header, cue and media ranges while a prior
 // HTTP response unwinds. Request cancellation still retires its urgent work;

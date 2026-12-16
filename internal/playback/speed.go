@@ -483,6 +483,8 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	s.mu.Lock()
 	decision, downs, misses, viewerState := s.decision, s.downFailovers, s.downMisses, s.viewerState
+	realPlay := !s.caps.Download && (viewerState == "playing" || !s.exp.pictureAt.IsZero() ||
+		s.caps.NoPlaybackTelemetry && s.mediaBytes.Load() > 0)
 	s.mu.Unlock()
 	if viewerState == "paused" || viewerState == "stopped" {
 		s.mu.Lock()
@@ -576,16 +578,10 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	// The retrier handles slow source delivery without changing the file.
 	// A measured client bottleneck can still lower output on the same source.
-	if retryableDirect {
-		return
-	}
-	if downs+misses >= m.opts.MaxDownFailovers {
-		return
-	}
-	if !hasHLS && decision == core.DecisionDirectPlay && !s.canRestartDirectPlay() {
-		// A fixed file URL cannot follow a remux switch.
-		return
-	}
+	// A fixed file URL cannot follow a remux switch. Continue sampling
+	// playback delivery even when the client cannot use a replacement.
+	canAdapt := !retryableDirect && downs+misses < m.opts.MaxDownFailovers &&
+		(hasHLS || s.canRestartDirectPlay())
 	// HLS/DASH can swap inputs at the mapped media position. Direct play
 	// can recover through a new playback decision on restartable clients.
 	if !hasHLS && decision != core.DecisionDirectPlay {
@@ -678,11 +674,16 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			observer.ObserveSourceDelivery(g.res.Release, sampleBps)
 		}
 	}
+	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
+	if learnsPlaybackSpeed && realPlay && !grace && blocked < time.Second &&
+		sourceRate >= media*1.15 && (!hasDelivery || sampleOK) {
+		observer.ObserveRecoveredPlaybackSource(s.ident.key, g.res.Release)
+	}
 	// A replacement can look slow while building its first buffer. Only
 	// prepare another release once the current one shows sustained trouble.
 	replacementAtRisk := eligible && slow >= 2 && bufferKnown && bufferRunway(buffer, ratio) <= 5*time.Second
 	prepareAlternate := !g.historyFailover || replacementAtRisk
-	if prepareAlternate && hasHLS && ok && ratio < 1 {
+	if canAdapt && prepareAlternate && hasHLS && ok && ratio < 1 {
 		m.prepareSpeedAlternate(g)
 	}
 	if !eligible || g.historyFailover && hasHLS && !replacementAtRisk {
@@ -691,7 +692,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	// Begin bounded preparation before the buffer is empty. A source slightly
 	// faster than average still needs headroom for bursts, but never switch it
 	// solely for lacking that headroom.
-	if prepareAlternate && hasHLS && !grace && ratio < 1.2 {
+	if canAdapt && prepareAlternate && hasHLS && !grace && ratio < 1.2 {
 		m.prepareSpeedAlternate(g)
 	}
 	// A comfortable buffer is direct evidence that recovery can wait, even
@@ -721,6 +722,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	s.slowChecks = 0
 	s.speedMu.Unlock()
+	if learnsPlaybackSpeed && realPlay {
+		observer.ObserveSlowPlaybackSource(s.ident.key, g.res.Release)
+	}
+	if !canAdapt {
+		return
+	}
 	if observer, yes := m.deps.Resolver.(core.SourceDeliveryObserver); yes {
 		if stallBps := evidence.stallBps(media); stallBps > 0 {
 			observer.ObserveSourceStall(g.res.Release, stallBps)

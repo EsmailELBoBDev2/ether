@@ -106,6 +106,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	s.preferCachedUsenetPeers(attempt, req, ranked)
 	rankAutoVideoCopy(ranked)
 	preferScreenFit(ranked, req)
+	keepAudioFallbacksLast(ranked)
 	var baseline candidate
 	if prepared != nil {
 		baseline.rel = prepared.Release
@@ -317,7 +318,10 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
 			continue
 		}
-		if i < index && lead.autoVideo < pick.autoVideo {
+		if i > index && lead.playbackSlowness > pick.playbackSlowness {
+			continue
+		}
+		if i < index && (lead.playbackSlowness < pick.playbackSlowness || lead.autoVideo < pick.autoVideo) {
 			return false
 		}
 		if cachedUsenetPrecedes(pick, lead) && i > index {

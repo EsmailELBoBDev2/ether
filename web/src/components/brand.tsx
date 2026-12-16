@@ -1,9 +1,15 @@
 import { cn } from "@braedonsaunders/appkit-ui";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import art from "../lib/brand-art.json";
+import {
+  ContinuumAssembly,
+  prefersReducedMotion,
+  SPLASH_GLOW_END_MS,
+  type ContinuumAssemblyHandle,
+} from "./ContinuumAssembly";
 
-type Motion = "static" | "intro" | "loop";
-const delay = (seconds: number) => ({ "--ether-delay": `${seconds}s` }) as CSSProperties;
+type Motion = "static" | "loop";
+const SPLASH_FADE_MS = 300;
 
 function MarkArt() {
   return (
@@ -19,7 +25,6 @@ function MarkArt() {
             p.color === "accent" ? "ether-accent" : "ether-ink",
             p.pulse && "ether-signal",
           )}
-          style={delay(p.delay)}
         />
       ))}
     </g>
@@ -82,7 +87,6 @@ export function EtherLogo({
             d={p.d}
             pathLength={1}
             className="ether-trace ether-ink"
-            style={delay(p.delay)}
           />
         ))}
       </g>
@@ -101,35 +105,62 @@ export function Brand() {
 /** Root-only reveal: wait for bootstrap and the entrance, then retire until reload. */
 export function BrandSplash({ ready }: { ready: boolean }) {
   const [phase, setPhase] = useState<"visible" | "fading" | "gone">("visible");
+  const [reduced] = useState(prefersReducedMotion);
   const shownAt = useRef(performance.now());
+  const assemblyRef = useRef<ContinuumAssemblyHandle>(null);
+
+  const gone = phase === "gone";
+  useEffect(() => {
+    if (gone) return;
+    const assembly = assemblyRef.current;
+    if (!assembly) return;
+    if (typeof Element.prototype.animate !== "function") {
+      assembly.settle();
+      return;
+    }
+
+    const animations = assembly.play();
+    return () => {
+      for (const animation of animations) animation.cancel();
+    };
+  }, [gone]);
+
   useEffect(() => {
     if (!ready) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const dwell = reduced ? 350 : SPLASH_GLOW_END_MS;
     let finish: ReturnType<typeof setTimeout> | undefined;
     const start = setTimeout(
       () => {
+        if (reduced) {
+          setPhase("gone");
+          return;
+        }
         setPhase("fading");
-        finish = setTimeout(() => setPhase("gone"), reduced ? 0 : 400);
+        finish = setTimeout(() => setPhase("gone"), SPLASH_FADE_MS);
       },
-      Math.max(0, (reduced ? 350 : 2000) - (performance.now() - shownAt.current)),
+      Math.max(0, dwell - (performance.now() - shownAt.current)),
     );
     return () => {
       clearTimeout(start);
       clearTimeout(finish);
     };
-  }, [ready]);
-  if (phase === "gone") return null;
+  }, [ready, reduced]);
+
+  if (gone) return null;
   return (
     <div
       className={cn("ether-splash", phase === "fading" && "ether-splash-fading")}
+      style={{ transitionDuration: `${SPLASH_FADE_MS}ms` }}
       aria-hidden
       data-brand-splash
     >
-      {phase === "visible" && (
-        <div className="ether-splash-center">
-          <EtherLogo motion="intro" className="w-full" />
-          <div className="ether-splash-progress" />
-        </div>
+      {reduced ? (
+        <EtherMark className="size-28 sm:size-32" />
+      ) : (
+        <>
+          <div className="ether-ready-atmosphere pointer-events-none absolute inset-0" />
+          <ContinuumAssembly ref={assemblyRef} splash />
+        </>
       )}
     </div>
   );

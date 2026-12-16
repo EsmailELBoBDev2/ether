@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, type Ref } from "react";
+import { useId, useImperativeHandle, useRef, type Ref } from "react";
 
 /**
  * Ribbon specification for the full-viewport Continuum assembly.
@@ -195,12 +195,30 @@ export function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+const SPLASH_TIME_SCALE = 0.7;
+export const SPLASH_GLOW_END_MS = Math.round(2650 * SPLASH_TIME_SCALE);
+
+interface RibbonStop {
+  offset: number;
+  tail: number;
+  head: number;
+  opacity: number;
+  stroke?: string;
+}
+
 export interface ContinuumAssemblyHandle {
   play: () => Animation[];
   settle: () => void;
 }
 
-export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }) {
+export function ContinuumAssembly({
+  ref,
+  splash = false,
+}: {
+  ref: Ref<ContinuumAssemblyHandle>;
+  splash?: boolean;
+}) {
+  const maskPrefix = useId();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const pulseRef = useRef<HTMLDivElement | null>(null);
   const markBloomRef = useRef<HTMLDivElement | null>(null);
@@ -245,7 +263,71 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
     const svg = svgRef.current;
     const palette = currentPalette();
     const createdAnimations: Animation[] = [];
-    const ribbonEasing = "cubic-bezier(0.25, 0.1, 0.2, 1)";
+    const time = (ms: number) => (splash ? Math.round(ms * SPLASH_TIME_SCALE) : ms);
+
+    function animateRibbon(
+      el: SVGPathElement,
+      spec: ContinuumRibbonSpec,
+      stops: RibbonStop[],
+      total: number,
+    ) {
+      const timing: KeyframeAnimationOptions = {
+        duration: time(spec.durationMs),
+        delay: time(spec.delayMs),
+        easing: "cubic-bezier(0.25, 0.1, 0.2, 1)",
+        fill: "both",
+      };
+
+      if (splash) {
+        // Keep the dash lengths and stroke colors fixed on the console.
+        // The foreground traces the head and the mask erases the tail.
+        const tail = svg?.querySelector<SVGPathElement>(`path[data-ribbon-tail="${spec.id}"]`);
+        if (!tail) return;
+
+        el.setAttribute("mask", `url(#${maskPrefix}-${spec.id})`);
+        const settledDash = el.style.strokeDasharray;
+        tail.style.strokeDasharray = `${total} ${total}`;
+        el.style.strokeDasharray = `${total} ${total}`;
+        const tailAnimation = tail.animate(
+          stops.map(({ tail, offset }) => ({
+            strokeDashoffset: total - tail,
+            opacity: 1,
+            offset,
+          })),
+          timing,
+        );
+        const headAnimation = el.animate(
+          stops.map(({ head, opacity, offset }) => ({
+            strokeDashoffset: total - head,
+            opacity,
+            offset,
+          })),
+          timing,
+        );
+        // Drop the mask and restore the round caps once each ribbon has landed.
+        headAnimation.onfinish = () => {
+          el.style.strokeDasharray = settledDash;
+          el.removeAttribute("mask");
+          headAnimation.cancel();
+          tailAnimation.cancel();
+        };
+        createdAnimations.push(tailAnimation, headAnimation);
+        return;
+      }
+
+      createdAnimations.push(
+        el.animate(
+          stops.map(({ head, tail, opacity, stroke, offset }) => ({
+            strokeDasharray: `${Math.max(spec.role === "primary" ? 1 : 0.5, head - tail).toFixed(2)} ${total.toFixed(2)}`,
+            strokeDashoffset: `${(-tail).toFixed(2)}`,
+            opacity,
+            ...(stroke && { stroke }),
+            offset,
+          })),
+          timing,
+        ),
+      );
+    }
 
     if (svg) {
       for (const spec of ETHER_READY_RIBBONS) {
@@ -313,23 +395,7 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
           el.style.opacity = "1";
           el.style.stroke = settledColor;
 
-          createdAnimations.push(
-            el.animate(
-              stops.map((s) => ({
-                strokeDasharray: `${Math.max(1, s.head - s.tail).toFixed(2)} ${total.toFixed(2)}`,
-                strokeDashoffset: `${(-s.tail).toFixed(2)}`,
-                opacity: s.opacity,
-                stroke: s.stroke,
-                offset: s.offset,
-              })),
-              {
-                duration: spec.durationMs,
-                delay: spec.delayMs,
-                easing: ribbonEasing,
-                fill: "both",
-              },
-            ),
-          );
+          animateRibbon(el, spec, stops, total);
         } else {
           const lA = safePathLength(mA, 1050);
           const total = lA + 60;
@@ -348,22 +414,7 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
           el.style.opacity = "0";
           el.style.stroke = sweepColor;
 
-          createdAnimations.push(
-            el.animate(
-              secondaryStops.map((s) => ({
-                strokeDasharray: `${Math.max(0.5, s.head - s.tail).toFixed(2)} ${total.toFixed(2)}`,
-                strokeDashoffset: `${(-s.tail).toFixed(2)}`,
-                opacity: s.opacity,
-                offset: s.offset,
-              })),
-              {
-                duration: spec.durationMs,
-                delay: spec.delayMs,
-                easing: ribbonEasing,
-                fill: "both",
-              },
-            ),
-          );
+          animateRibbon(el, spec, secondaryStops, total);
         }
       }
     }
@@ -384,8 +435,8 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
             { opacity: 0.48, transform: "scale3d(1, 1, 1)", offset: 1 },
           ],
           {
-            delay: 1350,
-            duration: 1300,
+            delay: time(1350),
+            duration: time(1300),
             easing: "cubic-bezier(0.22, 1, 0.36, 1)",
             fill: "both",
           },
@@ -408,12 +459,23 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
             { opacity: 0.34, transform: "scale3d(1, 1, 1)", offset: 1 },
           ],
           {
-            delay: 1400,
-            duration: 1250,
+            delay: time(1400),
+            duration: time(1250),
             easing: "cubic-bezier(0.22, 1, 0.36, 1)",
             fill: "both",
           },
         ),
+      );
+    }
+
+    if (splash && pulseRef.current) {
+      createdAnimations.push(
+        pulseRef.current.animate([{ opacity: 0.48 }, { opacity: 0.36 }, { opacity: 0.48 }], {
+          delay: SPLASH_GLOW_END_MS,
+          duration: 2200,
+          iterations: Infinity,
+          easing: "ease-in-out",
+        }),
       );
     }
 
@@ -478,6 +540,18 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
         <defs>
           {ETHER_READY_RIBBONS.map((spec) => (
             <g key={`measure-${spec.id}`}>
+              {splash && (
+                <mask id={`${maskPrefix}-${spec.id}`}>
+                  <rect x="-1000" y="-400" width="2000" height="900" fill="white" />
+                  <path
+                    data-ribbon-tail={spec.id}
+                    d={`${spec.approachD} ${spec.markD ?? ""}`}
+                    stroke="black"
+                    strokeWidth={spec.strokeWidth + 2}
+                    opacity="0"
+                  />
+                </mask>
+              )}
               <path data-measure-approach={spec.id} d={spec.approachD} />
               {spec.markD && (
                 <path
@@ -498,6 +572,7 @@ export function ContinuumAssembly({ ref }: { ref: Ref<ContinuumAssemblyHandle> }
               data-ribbon-id={spec.id}
               data-ribbon-role={spec.role}
               d={fullD}
+              opacity={splash ? 0 : undefined}
               stroke={resolveRibbonColor(spec.color, palette, "settled")}
               strokeWidth={spec.strokeWidth}
               strokeLinecap="round"

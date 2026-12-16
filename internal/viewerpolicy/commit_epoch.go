@@ -17,6 +17,14 @@ func init() {
 		_, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_update;
 CREATE TRIGGER viewer_policy_auth_membership_epoch_update AFTER UPDATE ON auth_membership_epoch
 WHEN OLD.id IS NOT NEW.id OR OLD.epoch IS NOT NEW.epoch BEGIN `+sqliteBump+` END;`)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auth_users'`).Scan(&present); err != nil || present == 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update; `+
+			effectiveUpdate("auth_users", authPolicyColumns+", stream_limit", store.SQLite))
 		return err
 	})
 
@@ -56,5 +64,6 @@ BEGIN
  END IF;
  RETURN NULL;
 END $f$;
-`)
+`+pgGuard("auth_users", `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update ON auth_users; `+
+		effectiveUpdate("auth_users", authPolicyColumns+", stream_limit", store.Postgres)))
 }

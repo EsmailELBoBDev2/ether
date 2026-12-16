@@ -589,29 +589,20 @@ func scanEpoch(ctx context.Context) int64 {
 // Arr webhook entry point, where an import names the folder that
 // changed and nothing else may be walked.
 func (r *Runner) KickDir(rootID, dirRel string) {
-	ctx, ok := r.beginWork()
-	if !ok {
-		return
-	}
-	go func() {
-		defer r.wg.Done()
-		if _, err := r.run(ctx, rootID, dirRel, modeTargeted, false); err != nil && ctx.Err() == nil {
-			r.log.Warn("local folders targeted rescan failed", "root", rootID, "dir", dirRel, "err", err)
-		}
-	}()
+	r.kick(rootID, dirRel, modeTargeted, false)
 }
 
 // Kick runs an owner-requested rescan in the background.
 func (r *Runner) Kick(rootID string) {
-	r.kick(rootID, true)
+	r.kick(rootID, "", modeFull, true)
 }
 
 // KickScan scans a root after a source or its mappings are added.
 func (r *Runner) KickScan(rootID string) {
-	r.kick(rootID, false)
+	r.kick(rootID, "", modeFull, false)
 }
 
-func (r *Runner) kick(rootID string, retryFailed bool) {
+func (r *Runner) kick(rootID, dirRel string, mode scanMode, retryFailed bool) {
 	id, err := parseRootID(rootID)
 	if err != nil {
 		return
@@ -623,6 +614,11 @@ func (r *Runner) kick(rootID string, retryFailed bool) {
 	}
 	life := r.lifecycleLocked(id)
 	ctx := r.baseCtx
+	if !r.started {
+		// Without a Start context, Close drains accepted scans. Other
+		// background work still uses baseCtx so it can stop on Close.
+		ctx = context.WithoutCancel(ctx)
+	}
 	life.queued++
 	r.wg.Add(1)
 	r.mu.Unlock()
@@ -633,8 +629,8 @@ func (r *Runner) kick(rootID string, retryFailed bool) {
 			life.queued--
 			r.mu.Unlock()
 		}()
-		if _, err := r.run(ctx, rootID, "", modeFull, retryFailed); err != nil && ctx.Err() == nil {
-			r.log.Warn("local folders scan failed", "root", rootID, "err", err)
+		if _, err := r.run(ctx, rootID, dirRel, mode, retryFailed); err != nil && ctx.Err() == nil {
+			r.log.Warn("local folders scan failed", "root", rootID, "dir", dirRel, "err", err)
 		}
 	}()
 }
@@ -1675,7 +1671,7 @@ func (r *Runner) Start(ctx context.Context) error {
 		return context.Canceled
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	// Kicks can already be using the context from before Start.
+	// Other background work can already be using the context from before Start.
 	previousCancel := r.cancel
 	r.cancel = func() {
 		cancel()
@@ -1721,8 +1717,9 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close stops watching and polling and waits for in-flight scans the
-// runner itself started. Safe without Start.
+// Close refuses new work, stops watching and polling, and waits for accepted
+// work. Scans kicked without Start drain; scans using Start's context can
+// stop on cancellation.
 func (r *Runner) Close() {
 	r.mu.Lock()
 	r.closed = true

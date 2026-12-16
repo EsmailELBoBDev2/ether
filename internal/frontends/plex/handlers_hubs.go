@@ -1242,36 +1242,48 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 	if pr.User == nil || s.playlists() == nil {
 		return model.Hub{}, frontend.Row{}, false
 	}
-	pls, err := s.playlists().List(ctx, pr.User.ID)
+	type playlistHeaderReader interface {
+		ListHeaders(context.Context, int64) ([]frontend.Playlist, error)
+		LoadPlaylistMembers(context.Context, int64, []frontend.Playlist) ([]frontend.Playlist, error)
+	}
+	reader, pageFirst := s.playlists().(playlistHeaderReader)
+	var pls []frontend.Playlist
+	var err error
+	if pageFirst {
+		pls, err = reader.ListHeaders(ctx, pr.User.ID)
+	} else {
+		pls, err = s.playlists().List(ctx, pr.User.ID)
+	}
 	if err != nil {
 		return model.Hub{}, frontend.Row{}, false
 	}
 	owned := pls[:0:0]
-	var memberKeys []frontend.RatingKey
 	plKeys := make([]frontend.RatingKey, 0, len(pls))
 	for _, pl := range pls {
-		if pl.UserID != pr.User.ID {
-			continue
+		if pl.UserID == pr.User.ID {
+			owned = append(owned, pl)
+			plKeys = append(plKeys, pl.Key)
 		}
-		owned = append(owned, pl)
-		plKeys = append(plKeys, pl.Key)
-		memberKeys = append(memberKeys, pl.Items...)
 	}
 	var states map[frontend.RatingKey]frontend.WatchStatus
 	if s.state() != nil && len(plKeys) > 0 {
 		states, _ = s.state().GetMany(ctx, pr.User.ID, plKeys)
 	}
-	known := s.playlistRuntimeRows(ctx, memberKeys)
-	meta := make(map[frontend.RatingKey]model.Metadata, len(owned))
-	for i := range owned {
-		st, hasState := states[owned[i].Key]
-		meta[owned[i].Key] = s.playlistListingMetadataWithState(ctx, &owned[i], s.playlistType(ctx, &owned[i]), st, hasState, known)
-	}
 	pls = owned
-	sort.SliceStable(pls, func(i, j int) bool { return meta[pls[i].Key].LastViewedAt > meta[pls[j].Key].LastViewedAt })
+	sort.SliceStable(pls, func(i, j int) bool {
+		iv, iok := states[pls[i].Key]
+		jv, jok := states[pls[j].Key]
+		return playlistLastViewed(pls[i], iv, iok) > playlistLastViewed(pls[j], jv, jok)
+	})
 	more := len(pls) > count
 	if more {
 		pls = pls[:count]
+	}
+	if pageFirst && len(pls) > 0 {
+		pls, err = reader.LoadPlaylistMembers(ctx, pr.User.ID, pls)
+		if err != nil {
+			return model.Hub{}, frontend.Row{}, false
+		}
 	}
 	if len(pls) == 0 {
 		return model.Hub{}, frontend.Row{}, false
@@ -1287,9 +1299,16 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 		Promoted:      model.Ptr(true),
 	}
 	row := frontend.Row{ID: "home.playlists", Title: "Recent Playlists", Purpose: frontend.RowPurpose("playlist"), Style: "shelf", Promoted: true, More: more}
+	var memberKeys []frontend.RatingKey
+	for _, pl := range pls {
+		memberKeys = append(memberKeys, pl.Items...)
+	}
+	known := s.playlistRuntimeRows(ctx, memberKeys)
 	keys := make([]string, 0, len(pls))
 	for i := range pls {
-		h.Metadata = append(h.Metadata, meta[pls[i].Key])
+		pl := &pls[i]
+		st, hasState := states[pl.Key]
+		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, pl, s.playlistType(ctx, pl), st, hasState, known))
 		if pls[i].UserID == pr.User.ID {
 			p := pls[i]
 			p.Items = nil

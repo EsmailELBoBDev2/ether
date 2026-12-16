@@ -83,13 +83,26 @@ func (s *Server) playlistListingMetadata(ctx context.Context, pl *frontend.Playl
 	return s.playlistListingMetadataWithState(ctx, pl, s.playlistType(ctx, pl), st, hasState, s.playlistRuntimeRows(ctx, pl.Items))
 }
 
+func playlistHasWatchState(st frontend.WatchStatus, present bool) bool {
+	return present && (!st.UpdatedAt.IsZero() || st.ViewCount > 0 || !st.LastViewedAt.IsZero())
+}
+
+func playlistLastViewed(pl frontend.Playlist, st frontend.WatchStatus, present bool) int64 {
+	if playlistHasWatchState(st, present) {
+		return unixOrZero(st.LastViewedAt)
+	}
+	if added := unixOrZero(pl.AddedAt); added != 0 {
+		return added
+	}
+	return unixOrZero(pl.UpdatedAt)
+}
+
 func (s *Server) playlistListingMetadataWithState(ctx context.Context, pl *frontend.Playlist, playlistType string, st frontend.WatchStatus, hasState bool, known map[frontend.RatingKey]frontend.Title) model.Metadata {
 	md := s.playlistMetadataOfType(ctx, pl, playlistType, known)
 	md.ViewCount = 1
-	md.LastViewedAt = md.AddedAt
-	if hasState && (!st.UpdatedAt.IsZero() || st.ViewCount > 0 || !st.LastViewedAt.IsZero()) {
+	md.LastViewedAt = playlistLastViewed(*pl, st, hasState)
+	if playlistHasWatchState(st, hasState) {
 		md.ViewCount = st.ViewCount
-		md.LastViewedAt = unixOrZero(st.LastViewedAt)
 		md.ViewOffset = st.ViewOffset.Milliseconds()
 		md.UserRating = st.UserRating
 		md.LastRatedAt = unixOrZero(st.LastRatedAt)

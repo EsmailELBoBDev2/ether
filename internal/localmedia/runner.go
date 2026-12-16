@@ -114,16 +114,17 @@ type Runner struct {
 	log     *slog.Logger
 	scanner *scan.Scanner
 
-	mu      sync.Mutex
-	roots   map[int64]*rootLifecycle
-	probes  map[int64]*scanRunState
-	probeMu sync.Mutex
-	probeCh map[string]chan struct{} // per-device probe bounds
-	baseCtx context.Context
-	cancel  context.CancelFunc
-	started bool
-	closed  bool
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	roots        map[int64]*rootLifecycle
+	probes       map[int64]*scanRunState
+	probeMu      sync.Mutex
+	probeCh      map[string]chan struct{} // per-device probe bounds
+	detailProbes sync.Map                 // file ID to in-flight detail job
+	baseCtx      context.Context
+	cancel       context.CancelFunc
+	started      bool
+	closed       bool
+	wg           sync.WaitGroup
 }
 
 var (
@@ -1498,6 +1499,37 @@ func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber
 	}()
 }
 
+// ScheduleDetailProbe starts at most one detail probe per file. The runner
+// owns cancellation, and the job keeps the viewer's library permissions.
+func (r *Runner) ScheduleDetailProbe(viewer *core.User, rel core.Release, onReady func()) {
+	fileID, ok := ParseGUID(rel.GUID)
+	if !ok || viewer == nil || !rel.GrantedLocalFile() || r.opts.ProbeFile == nil {
+		return
+	}
+	if _, active := r.detailProbes.LoadOrStore(fileID, struct{}{}); active {
+		return
+	}
+	base, ok := r.beginWork()
+	if !ok {
+		r.detailProbes.Delete(fileID)
+		return
+	}
+	viewCtx := core.WithCatalogViewer(base, viewer)
+	go func() {
+		defer r.wg.Done()
+		defer r.detailProbes.Delete(fileID)
+		ctx, cancel := context.WithTimeout(viewCtx, 20*time.Second)
+		defer cancel()
+		_, ready, err := r.ProbeDeferredRelease(ctx, rel, false)
+		if err != nil && ctx.Err() == nil {
+			r.log.DebugContext(ctx, "local file media facts unavailable", "file", fileID, "err", err)
+		}
+		if ready && onReady != nil {
+			onReady()
+		}
+	}()
+}
+
 // ProbeDeferredRelease fills in the media facts of the selected release.
 // Stacked releases need a probe for each part to expose their full timeline.
 func (r *Runner) ProbeDeferredRelease(ctx context.Context, rel core.Release, played bool) (core.MediaInfo, bool, error) {
@@ -1563,7 +1595,9 @@ func (r *Runner) ensureProbed(ctx context.Context, fileID int64, onDemand bool) 
 		return nil
 	}
 	lock := r.svc.rootLock(f.RootID)
-	lock.Lock()
+	if err := lockForProbe(ctx, lock); err != nil {
+		return err
+	}
 	defer lock.Unlock()
 	f, err = r.svc.GetFile(ctx, fileID)
 	if err != nil {
@@ -1590,6 +1624,27 @@ func (r *Runner) ensureProbed(ctx context.Context, fileID int64, onDemand bool) 
 		err = errors.Join(err, r.svc.refreshCounts(ctx, root.ID))
 	}
 	return err
+}
+
+func lockForProbe(ctx context.Context, lock *sync.Mutex) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if lock.TryLock() {
+		return nil
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if lock.TryLock() {
+				return nil
+			}
+		}
+	}
 }
 
 // A background probe takes the root lock only to commit. The device slot

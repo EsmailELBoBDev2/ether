@@ -590,11 +590,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if len(versions) > 0 && u != nil && !req.IntroOnly && !hasResumed &&
 				!core.UnattendedIndexerSearch(ctx) && versions[0].Release.GrantedLocalFile() &&
 				(versions[0].Info.Estimated || len(versions[0].Info.Streams) == 0) {
-				probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-				if info, ok := a.probeDeferredLocal(probeCtx, versions[0].Release, false); ok {
-					versions[0].Info = info
+				if runner := a.localRunner(); runner != nil {
+					runner.ScheduleDetailProbe(u, versions[0].Release, a.resolver.RefreshDetailVariants)
 				}
-				cancel()
 			}
 			for _, version := range versions {
 				if hasResumed {

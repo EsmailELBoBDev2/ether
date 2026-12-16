@@ -188,7 +188,7 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 	caps := s.clientCapsForKey(pr, t.Key)
 	if !exact {
 		if scheduler, ok := s.playback().(playMetadataScheduler); ok {
-			scheduler.SchedulePlexPlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps)
+			scheduler.SchedulePlexPlayMetadata(frontend.WithExplicitPlay(reqCtx), pr.User, t.Key, caps, "")
 		}
 	} else {
 		s.plezyReasks.forget(k)

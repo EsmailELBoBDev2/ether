@@ -70,7 +70,7 @@ func (w *queueProbeWaits) admit(key queueProbeKey, now time.Time, wait time.Dura
 }
 
 type activePrepareObserver interface {
-	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps) bool
+	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps, string) bool
 }
 
 // playMetadataScheduler registers a shared playback warm-up before returning.
@@ -80,7 +80,7 @@ type playMetadataScheduler interface {
 
 // probePlayIntent admits preparation without spending the response's time on
 // source discovery, health checks, or track probes.
-func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.Title, itemID int64) bool {
+func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.Title, itemID int64, play *playRequest) bool {
 	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
 		return false
 	}
@@ -88,7 +88,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	if isRokuClient(pr.Platform, pr.Product) {
 		return true
 	}
-	if googleTVStreamer(pr) {
+	if googleTVStreamer(pr) && (play == nil || pr.ProfileExtra == "") {
 		return false
 	}
 	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
@@ -96,9 +96,27 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	if !s.cfg().Transcode.VideoTranscodingOff() {
 		caps = preferFireTVSource(caps)
 	}
-	if !exact {
+	var release string
+	if play != nil {
+		selector := s.resolveVariantSelection(ctx, pr, play)
+		if isReleaseChoice(selector) || (play.mediaIndex > 0 && selector == "" && play.requestedPart == 0) {
+			return true // Let the decision resolve a release handle or an ambiguous index.
+		}
+		if !frontend.IsAutoVersionSelector(selector) {
+			offer, _ := s.issuedVersion(s.playIdentityFor(pr, t.Key), selector)
+			release = frontend.ExactVersionRelease(selector, offer)
+			if release == "" {
+				release = selector
+			}
+			if offer.Release.ID == release {
+				ctx = frontend.WithExactReleaseChoice(ctx, offer.Release)
+			}
+		}
+		caps = play.sourceSelectionCaps()
+	}
+	if !exact || release != "" {
 		if scheduler, ok := s.playback().(playMetadataScheduler); ok {
-			scheduler.SchedulePlexPlayMetadata(ctx, pr.User, t.Key, caps)
+			scheduler.SchedulePlexPlayMetadata(ctx, pr.User, t.Key, caps, release)
 		} else {
 			return false
 		}
@@ -161,5 +179,5 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	default:
 		return s.hasActivePrepare(pr, t)
 	}
-	return s.probePlayIntent(reqCtx, pr, t, itemID)
+	return s.probePlayIntent(reqCtx, pr, t, itemID, nil)
 }

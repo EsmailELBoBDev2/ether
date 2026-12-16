@@ -293,7 +293,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 
 // The queue can carry a stable Part/Media ID or the position from the
 // viewer's issued version list. With no selection the feature prepares as Auto.
-func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature frontend.RatingKey, uri string) func() bool {
+func queueFeatureQuery(r *http.Request, feature frontend.RatingKey, uri string) url.Values {
 	q := r.URL.Query()
 	path, _ := uriPath(uri)
 	if target, err := url.Parse(path); err == nil && (keyFromPath(target.Path) == feature || strings.HasPrefix(target.Path, "/library/parts/")) {
@@ -313,8 +313,13 @@ func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature front
 	if !q.Has("directPlay") {
 		q.Set("directPlay", "1")
 	}
+	return q
+}
+
+func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature frontend.RatingKey, uri string) func() bool {
+	q := queueFeatureQuery(r, feature, uri)
 	request := *pr
-	return frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
+	return frontend.PreparePrerollAsync(s.ctx, func(ctx context.Context) error {
 		play := r.Clone(withRequest(ctx, &request))
 		play.URL.RawQuery = q.Encode()
 		p, err := s.parsePlayRequest(play)
@@ -878,7 +883,15 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 		if r.Method == http.MethodPost || q.Get("own") == "1" {
 			probeCtx = frontend.WithExplicitPlay(ctx)
 		}
-		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID)) {
+		var play *playRequest
+		if playIntent {
+			queuePlay := r.Clone(probeCtx)
+			queuePlay.URL.RawQuery = queueFeatureQuery(r, targetItem.Key, pq.SourceURI).Encode()
+			if p, err := s.parsePlayRequest(queuePlay); err == nil && p.key == targetItem.Key {
+				play = &p
+			}
+		}
+		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID, play)) {
 			s.scheduleSingleDetailWarm(ctx, pr, targetTitle)
 		}
 		if ctx.Err() != nil {

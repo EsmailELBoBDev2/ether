@@ -59,6 +59,8 @@ type PrewarmOptions struct {
 	// MetadataOnly prepares tracks for an opened detail page without
 	// prefetching the playback window.
 	MetadataOnly bool `json:"-"`
+	// ExactVersion is a version explicitly selected for tap-time preparation.
+	ExactVersion string `json:"-"`
 }
 
 // Prewarmer is implemented by playback managers that can resolve, open,

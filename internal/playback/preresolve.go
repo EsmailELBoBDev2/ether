@@ -406,12 +406,12 @@ func isTVDetailKey(key core.RatingKey) bool {
 
 // SchedulePlexPlayMetadata registers the shared opening before the Plex
 // response is written. The manager owns the worker and its deadline.
-func (m *Manager) SchedulePlexPlayMetadata(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps) {
+func (m *Manager) SchedulePlexPlayMetadata(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, exactVersion string) {
 	if ctx.Err() != nil {
 		return
 	}
 	m.prewarm(core.WithQueuePlayProbe(ctx), user, key, caps, core.PrewarmOptions{
-		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
+		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true, ExactVersion: exactVersion,
 	}, true, true, nil)
 }
 
@@ -862,6 +862,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		timeout = 15 * time.Second
 	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
+	if tap {
+		id.variant, id.exact = opts.ExactVersion, opts.ExactVersion != ""
+	}
+	offer := core.PlaybackVersionOfferDetails(requestCtx, id.variant)
 	now := m.now()
 	m.mu.Lock()
 	if m.closed {
@@ -1152,6 +1156,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if tap {
 			ctx = core.WithQueuePlayProbe(ctx)
+			ctx = core.WithPlaybackVersionOffer(ctx, id.variant, offer)
 		}
 		if e.nextEpisode {
 			if !playProbe || !core.QueuePlayProbe(requestCtx) {
@@ -1222,7 +1227,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return
 		}
 		profile := e.profileObj
-		res := m.resumeResolution(ctx, u.ID, key, profile, caps, strings.TrimSpace(title.Language))
+		var res *core.Resolution
+		if !id.exact {
+			res = m.resumeResolution(ctx, u.ID, key, profile, caps, strings.TrimSpace(title.Language))
+		}
 		if releasepolicy.UsesOriginalAudio(profile.ReleaseRules) {
 			e.originalAudio = true
 			e.originalLanguage = strings.TrimSpace(title.Language)
@@ -1232,6 +1240,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		e.resolveViewer = u
 		m.mu.Unlock()
 		session := newSession(randomID(16), id, &u, caps, title, e.profileKey, m.now())
+		session.prefer, session.exact, session.offer = id.variant, id.exact, offer
 		session.profileAudioLanguage = m.profileAudioLanguage(profile, title)
 		session.threeDMode = profile.ThreeDMode
 		defer session.stopCancel()
@@ -1259,7 +1268,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if maxAttempts <= 0 {
 			maxAttempts = 4
 		}
-		if cachedMetadata {
+		if cachedMetadata || id.exact {
 			maxAttempts = 1
 		}
 		var (
@@ -1331,8 +1340,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if res == nil {
 				fromResume = false
 				if len(tried) == 0 {
-					res, err = m.deps.Resolver.Resolve(resolveCtx, core.ResolveRequest{Title: title, Client: caps, User: &u})
-					if (err != nil || res == nil) && reason == core.PrewarmDetail && caps.BroadcastBitrateKbps == 0 {
+					res, err = m.deps.Resolver.Resolve(resolveCtx, core.ResolveRequest{Title: title, Client: caps, User: &u, Prefer: id.variant, PreferredOnly: id.exact})
+					if (err != nil || res == nil) && !id.exact && reason == core.PrewarmDetail && caps.BroadcastBitrateKbps == 0 {
 						// A detail page for a title the viewer played keeps that
 						// file's stored tracks while no search can answer. The
 						// entry serves the page only; Play selects its own source.
@@ -1345,7 +1354,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				} else {
 					res, err = m.nextWarmResolution(ctx, session, &tried, audioRejected, alternates)
 				}
-				if err != nil || res == nil {
+				if err != nil || res == nil || id.exact && !res.AcceptsVersion(id.variant) {
 					// Keep lastErr paired with lastRel so replacement can reject
 					// the failed source when no cached alternate is available.
 					break
@@ -2279,7 +2288,7 @@ func (m *Manager) compatibleWarmLocked(id identity, profile core.QualityProfile,
 	var matchSelection bool
 	for owner, e := range m.warm {
 		if (!e.playProbe && !e.isPromoted()) || owner == id || owner.userID != id.userID ||
-			owner.key != id.key || owner.surface != id.surface || !now.Before(e.expires) {
+			owner.key != id.key || owner.surface != id.surface || owner.variant != id.variant || !now.Before(e.expires) {
 			continue
 		}
 		same := warmSelectionMatches(e, profile, caps)
@@ -2304,15 +2313,22 @@ func (m *Manager) compatibleWarmLocked(id identity, profile core.QualityProfile,
 // acceptable for the Play-time profile and caps (and, for a variant,
 // is the picked release); an unacceptable entry is discarded.
 func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile core.QualityProfile, caps core.ClientCaps, prefer, originalLanguage string, holds *[]func()) *warmEntry {
-	// Warm facts are keyed by viewer/device/title, then checked against the
-	// selected release below; a plan's variant identity is not a warm key.
+	// A tap with an explicit selection gets its own entry. Older warm-ups
+	// are keyed by title and can still supply a matching completed release.
 	id = identity{userID: id.userID, clientID: id.clientID, key: id.key, surface: id.surface}
 	now := m.now()
 	m.mu.Lock()
 	warmID := id
-	e := m.warm[id]
+	var e *warmEntry
+	if !isAutoVersionSelector(prefer) && caps.Protocol == "plex" {
+		warmID.variant, warmID.exact = prefer, true
+		e = m.warm[warmID]
+	}
+	if e == nil {
+		warmID, e = id, m.warm[id]
+	}
 	if e != nil && !now.Before(e.expires) {
-		m.removeWarmLocked(id)
+		m.removeWarmLocked(warmID)
 		e = nil
 	}
 	if e == nil {
@@ -2342,7 +2358,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	case <-e.done:
 	default:
 		joining = true
-		if ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection || !isAutoVersionSelector(prefer) || core.CachedIndexerSearch(ctx) ||
+		if ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection || (!isAutoVersionSelector(prefer) && !warmID.exact) || core.CachedIndexerSearch(ctx) ||
 			core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
 			m.mu.Unlock()
 			return nil
@@ -2383,12 +2399,12 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		m.mu.Unlock()
 		started := time.Now()
 		budget := takeWarmOpeningWait
-		if deadline, ok := ctx.Deadline(); ok {
-			remaining := deadline.Sub(started)
-			if !e.playProbe || caps.Protocol != "plex" {
-				remaining /= 2
-			}
-			budget = min(budget, remaining)
+		if e.playProbe && caps.Protocol == "plex" {
+			// The play-intent worker has its own deadline. Give it ownership
+			// of this attempt until it settles or the play request ends.
+			budget = max(0, time.Until(e.extrasUntil))
+		} else if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, deadline.Sub(started)/2)
 		}
 		waitErr := waitFlightDone(ctx, e.done, started.Add(budget))
 		m.mu.Lock()
@@ -2430,7 +2446,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		}
 		return nil
 	}
-	if !isAutoVersionSelector(prefer) && (e.res == nil || !e.res.MatchesVersion(prefer)) {
+	if !isAutoVersionSelector(prefer) && (e.res == nil || !e.res.AcceptsVersion(prefer)) {
 		return nil // keep it: a plain Prepare may still use it
 	}
 	blocked := e.res != nil && m.releaseBlocked(ctx, e.res.Release.ID)

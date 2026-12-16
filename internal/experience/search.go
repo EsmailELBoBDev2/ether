@@ -236,6 +236,7 @@ func mergeRankedSearchTitles(groups ...[]core.Title) []core.Title {
 		}
 	}
 	slices.SortFunc(out, compareRankedSearchTitles)
+	out, _ = frontend.MergeSearchTitleIdentities(nil, out)
 	return out
 }
 
@@ -364,6 +365,8 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 				return nil, pErr
 			}
 			filtered = mergeRankedSearchTitles(filtered, pItems)
+		} else {
+			filtered, _ = frontend.MergeSearchTitleIdentities(nil, filtered)
 		}
 		if !externalID {
 			catalog.RankTitleNames(query, filtered)
@@ -397,6 +400,8 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 				return nil, pErr
 			}
 			filtered = mergeRankedSearchTitles(filtered, pItems)
+		} else {
+			filtered, _ = frontend.MergeSearchTitleIdentities(nil, filtered)
 		}
 		if !externalID {
 			catalog.RankTitleNames(query, filtered)
@@ -483,12 +488,12 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		if !handled {
 			return SearchResults{Items: keyword}, nil
 		}
-		items := mergeAIAndKeyword(aiItems, keyword)
+		items, aiCount := frontend.MergeSearchTitleIdentities(aiItems, keyword)
 		return SearchResults{
 			Collection:       collection,
 			Items:            items,
 			CollectionSearch: true,
-			AIItems:          len(aiItems),
+			AIItems:          aiCount,
 		}, nil
 	}
 
@@ -503,6 +508,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			if err == nil && namesExactTitle(query, keyword) {
 				items = keyword
 			}
+			items, _ = frontend.MergeSearchTitleIdentities(nil, items)
 			return SearchResults{Collection: collection, Items: items, CollectionSearch: true}, nil
 		}
 	}
@@ -513,6 +519,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			return SearchResults{}, vibeErr
 		}
 		if handled {
+			members, _ = frontend.MergeSearchTitleIdentities(nil, members)
 			return SearchResults{Collection: collection, Items: members, CollectionSearch: true}, nil
 		}
 	}
@@ -533,6 +540,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 		return nil, err
 	}
 	keyword := s.filterCandidates(viewer, items, nil, false)
+	keyword, _ = frontend.MergeSearchTitleIdentities(nil, keyword)
 	if catalog.IsExternalTitleSearch(query) {
 		s.flightGate().supersede(ctx, viewer, query)
 		return keyword, nil
@@ -712,26 +720,7 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 }
 
 func mergeAIAndKeyword(ai, keyword []core.Title) []core.Title {
-	if len(ai) == 0 {
-		return keyword
-	}
-	if len(keyword) == 0 {
-		return ai
-	}
-	seen := make(map[core.RatingKey]bool, len(ai))
-	out := make([]core.Title, 0, len(ai)+len(keyword))
-	for _, t := range ai {
-		if !seen[t.Key] {
-			seen[t.Key] = true
-			out = append(out, t)
-		}
-	}
-	for _, t := range keyword {
-		if !seen[t.Key] {
-			seen[t.Key] = true
-			out = append(out, t)
-		}
-	}
+	out, _ := frontend.MergeSearchTitleIdentities(ai, keyword)
 	return out
 }
 

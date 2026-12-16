@@ -566,11 +566,69 @@ func loadGateRegressions(t testing.TB) map[string]string {
 	return out
 }
 
+// The race shard uses the same library, tail and TMDB recordings as the full
+// gate. Keep cases for each query class and media filter, including cases
+// that drive different paths within a class (such as a year fallback versus
+// a literal title ending in a year).
+func searchGateRaceCorpus(t *testing.T, corpus []gateQuery) []gateQuery {
+	t.Helper()
+	groups := []struct {
+		class string
+		ids   []string
+	}{
+		// Short literals, standalone numbers and crowded keyword results.
+		{"common", []string{"it", "x", "9", "1917", "home", "office", "money heist"}},
+		// Exact titles, article stripping, punctuation and release filtering.
+		{"famous", []string{"the godfather", "godfather", "breaking bad", "spider-man", "spiderman", "project hail mary"}},
+		// Accent folding, alternate names, unspaced scripts and a repeated
+		// query ("money heist") that can use the remote result cache.
+		{"foreign", []string{"amelie", "amélie", "le fabuleux destin d'amélie poulain", "千と千尋の神隠し", "霸王别姬", "기생충", "москва слезам не верит", "money heist"}},
+		{"kids", []string{"bluey", "finding nemo", "nemo"}},
+		// Token prefixes and non-leading matches.
+		{"partial", []string{"blade run", "the shawsh", "game of", "return of the king", "endgame", "no way home"}},
+		{"people", []string{"elvis", "napoleon", "ray"}},
+		// Same-name remakes and alternate acceptable winners.
+		{"remake", []string{"the lion king [m]", "suspiria"}},
+		{"sequel", []string{"alien 1979", "dune 1984", "blade runner 2049", "toy story 3", "frozen 2", "frozen ii"}},
+		// Mixed media, movie-only and show-only searches.
+		{"showmovie", []string{"fargo", "fargo [m]", "fargo [tv]", "hannibal [m]", "hannibal [tv]"}},
+		// Tail-only titles and tail results with competing TMDB summaries.
+		{"tail", []string{"...and then it happened", "beat mx", "chom và sa", "gangster project", "lady dynamite"}},
+		// Transpositions, deletions and substitutions, with both empty and
+		// populated TMDB responses.
+		{"typo", []string{"godfahter", "interstellr", "forrest gum", "the dark night", "the guilded age"}},
+	}
+	var sample []gateQuery
+	for _, group := range groups {
+		for _, id := range group.ids {
+			i := slices.IndexFunc(corpus, func(q gateQuery) bool {
+				return q.Class == group.class && q.id() == id
+			})
+			if i == -1 {
+				t.Fatalf("search gate: race query %q missing from class %q", id, group.class)
+			}
+			sample = append(sample, corpus[i])
+		}
+	}
+	return sample
+}
+
 func TestSearchQualityGate(t *testing.T) {
 	if testing.Short() {
 		t.Skip("search quality gate builds a 38k-title library")
 	}
 	corpus := loadGateCorpus(t)
+	// Windows and macOS CI run the full quality gate without -race. Keep
+	// explicit gate modes on the full selection path so reports and baseline
+	// writes use the same input whether or not the detector is enabled.
+	raceSample := raceEnabled && os.Getenv("ETHER_SEARCH_GATE_ONLY") == "" &&
+		os.Getenv("ETHER_SEARCH_GATE_EXPORT") == "" && os.Getenv("ETHER_SEARCH_GATE_NOTAIL") == "" &&
+		os.Getenv("ETHER_SEARCH_GATE_REPORT") == "" && os.Getenv("ETHER_SEARCH_GATE_WRITE") == "" &&
+		os.Getenv("ETHER_SEARCH_GATE_LATENCY") == "" && os.Getenv("ETHER_SEARCH_GATE_BAR") == ""
+	if raceSample {
+		corpus = searchGateRaceCorpus(t, corpus)
+		t.Logf("search gate: running %d representative queries under the race detector", len(corpus))
+	}
 	g := newSearchGate(t)
 	only := os.Getenv("ETHER_SEARCH_GATE_ONLY")
 	var results []gateResult
@@ -607,7 +665,7 @@ func TestSearchQualityGate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if only != "" || os.Getenv("ETHER_SEARCH_GATE_BAR") != "" {
+	if raceSample || only != "" || os.Getenv("ETHER_SEARCH_GATE_BAR") != "" {
 		return
 	}
 	ranks := map[string]int{}

@@ -14,7 +14,7 @@ import (
 func init() {
 	// The maximum duration lets the start-time index seek directly to the
 	// earliest possible overlap, including long airings crossing the window.
-	store.Register("livetv", 41, `CREATE INDEX livetv_programmes_duration
+	store.Register("livetv", 42, `CREATE INDEX livetv_programmes_duration
 		ON livetv_programmes(source_id, channel_id, (end_ms - start_ms) DESC);`)
 }
 

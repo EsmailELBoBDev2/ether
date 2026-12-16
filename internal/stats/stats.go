@@ -1105,10 +1105,14 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 	defer rows.Close()
 	out := []Play{}
 	skipped := 0
+	var scanErr error
 	for rows.Next() {
 		var p Play
 		var outcome string
 		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback, &outcome, &p.TranscodeNodeID, &p.DeliveryProcessor, &p.DeliveryHeight, &p.AudioEffects); err != nil {
+			if scanErr == nil {
+				scanErr = err
+			}
 			skipped++
 			continue
 		}
@@ -1119,6 +1123,10 @@ func (s *Service) historyRows(ctx context.Context, db historyReader, where strin
 	}
 	if skipped > 0 {
 		s.opts.Logger.WarnContext(ctx, "skip unreadable playback history rows", "count", skipped)
+	}
+	// Keep readable entries on a mixed page and fail a wholly unreadable page.
+	if len(out) == 0 && scanErr != nil {
+		return nil, scanErr
 	}
 	return out, rows.Err()
 }

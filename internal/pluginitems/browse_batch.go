@@ -132,8 +132,6 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			for start := 0; start < len(active); start += maxUnionArms {
 				chunk := active[start:min(start+maxUnionArms, len(active))]
 				arms := make([]string, len(chunk))
-				var cteDefs []string
-				var cteArgs []any
 				var armArgs []any
 				for armIdx, ei := range chunk {
 					e := &eligible[ei]
@@ -160,50 +158,22 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 						armArgs = append(armArgs, e.limit+1)
 						continue
 					}
-					var subSQL string
-					if e.plan.matchSort != "" {
-						subSQL = e.plan.matchFirstPageSQL("WITH ", "i.item_ref, i."+e.col+" AS sort_col", e.plan.baseWhere,
-							browseOrderBy(e.col, e.desc))
-					} else if e.plan.driver == nil {
-						subSQL = fmt.Sprintf(
-							`SELECT i.item_ref, i.%s AS sort_col FROM plugin_items i WHERE %s ORDER BY i.%s %s, i.item_ref %s LIMIT ?`,
-							e.col, e.plan.baseWhere, e.col, dir, tie,
-						)
-					} else {
-						drvName := fmt.Sprintf("_drv_%d", armIdx)
-						if isPG {
-							cteDefs = append(cteDefs, fmt.Sprintf("%s AS MATERIALIZED (\n\t%s\n)", drvName, e.plan.driver.cteSQL))
-							subSQL = fmt.Sprintf(
-								`SELECT i.item_ref, i.%s AS sort_col FROM %s _d CROSS JOIN LATERAL (SELECT i.item_ref, i.%s FROM plugin_items i WHERE i.item_ref = _d.item_ref AND %s LIMIT 1) i ORDER BY i.%s %s, i.item_ref %s LIMIT ?`,
-								e.col, drvName, e.col, e.plan.baseWhere, e.col, dir, tie,
-							)
-						} else {
-							cteDefs = append(cteDefs, fmt.Sprintf("%s(item_ref) AS (\n\t%s\n)", drvName, e.plan.driver.cteSQL))
-							subSQL = fmt.Sprintf(
-								`SELECT i.item_ref, i.%s AS sort_col FROM %s _d CROSS JOIN plugin_items i WHERE i.item_ref = _d.item_ref AND %s ORDER BY i.%s %s, i.item_ref %s LIMIT ?`,
-								e.col, drvName, e.plan.baseWhere, e.col, dir, tie,
-							)
-						}
-						cteArgs = append(cteArgs, e.plan.driver.cteArgs...)
-					}
+					subSQL, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref, i."+e.col+" AS sort_col", e.plan.baseWhere,
+						e.plan.baseArgs, browseOrderBy(e.col, e.desc), e.limit+1)
 					arms[armIdx] = fmt.Sprintf(
 						`SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY sub.sort_col %s, sub.item_ref %s) AS pos FROM (%s) sub) arm%d`,
 						dir, tie, subSQL, armIdx,
 					)
 					armArgs = append(armArgs, ei)
-					armArgs = append(armArgs, e.plan.baseArgs...)
-					armArgs = append(armArgs, e.limit+1)
+					armArgs = append(armArgs, args...)
 				}
-				cteDefs = append(cteDefs, "batch AS (\n\t"+strings.Join(arms, "\n\tUNION ALL\n\t")+"\n)")
-				querySQL := "WITH " + strings.Join(cteDefs, ",\n") + `
+				querySQL := "WITH batch AS (\n\t" + strings.Join(arms, "\n\tUNION ALL\n\t") + `
+)
 SELECT shelf_idx, item_ref, pos
 FROM batch
 ORDER BY shelf_idx ASC, pos ASC`
-				args := make([]any, 0, len(cteArgs)+len(armArgs))
-				args = append(args, cteArgs...)
-				args = append(args, armArgs...)
 
-				rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, querySQL, args...)
+				rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, querySQL, armArgs...)
 				if err != nil {
 					return nil, err
 				}

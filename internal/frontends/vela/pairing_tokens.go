@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // tokenResult binds every complete token result, including refresh responses,
@@ -49,7 +50,13 @@ func (i *instance) tokenResult(w http.ResponseWriter, r *http.Request, access, r
 	retainUntil := expires.Add(24 * time.Hour)
 	saved, conflict, err := i.claim(pctx, key, digest)
 	if err == nil && saved != nil {
-		_, err = i.db.ExecContext(pctx, `UPDATE vela_replays SET expires=CASE WHEN expires<? THEN ? ELSE expires END WHERE key=? AND response IS NOT NULL`, retainUntil.UnixMilli(), retainUntil.UnixMilli(), key)
+		query := `UPDATE vela_replays SET expires=? WHERE key=? AND expires<? AND response IS NOT NULL`
+		if store.DialectOf(i.db) == store.Postgres {
+			query = `UPDATE vela_replays SET expires=? WHERE key=(
+  SELECT key FROM vela_replays WHERE key=? AND expires<? AND response IS NOT NULL FOR UPDATE NOWAIT
+)`
+		}
+		_, err = i.db.ExecContext(pctx, query, retainUntil.UnixMilli(), key, retainUntil.UnixMilli())
 	}
 	switch {
 	case errors.Is(err, errPending):

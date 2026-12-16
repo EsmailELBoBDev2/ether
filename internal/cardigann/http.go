@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -630,10 +631,6 @@ func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSo
 	}
 	var cookies []*http.Cookie
 	for _, c := range out.Solution.Cookies {
-		// The solver's browser may have its own anonymous login.
-		if !clearanceCookie(c.Name) {
-			continue
-		}
 		ck := &http.Cookie{Name: c.Name, Value: c.Value, Domain: strings.TrimPrefix(c.Domain, "."), Path: c.Path, HttpOnly: c.HTTPOnly, Secure: c.Secure}
 		if ck.Path == "" {
 			ck.Path = "/"
@@ -643,7 +640,7 @@ func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSo
 		}
 		cookies = append(cookies, ck)
 	}
-	s.jar.SetCookies(u, cookies)
+	s.jar.mergeSolution(u, cookies)
 	if ua := strings.TrimSpace(out.Solution.UserAgent); ua != "" {
 		s.mu.Lock()
 		s.ua = ua
@@ -719,19 +716,70 @@ func (s *httpSession) clearCookies(site *url.URL) {
 
 // resettableJar is a cookie jar that can be emptied while requests run.
 type resettableJar struct {
-	mu  sync.RWMutex
-	jar *cookiejar.Jar
+	mu      sync.RWMutex
+	jar     *cookiejar.Jar
+	session func() (bool, int64)
+	// Cookies returns only names and values. Keep the scopes, without
+	// cookie values, so a solve can distinguish same-name cookies.
+	scopes *cookiejar.Jar
 }
 
 func newResettableJar() *resettableJar {
-	j, _ := cookiejar.New(nil)
-	return &resettableJar{jar: j}
+	j := &resettableJar{}
+	j.reset()
+	return j
+}
+
+func cookieScope(u *url.URL, c *http.Cookie) string {
+	domain := strings.TrimPrefix(c.Domain, ".")
+	if domain == "" {
+		domain = u.Hostname()
+	}
+	path := c.Path
+	if !strings.HasPrefix(path, "/") {
+		path = "/"
+		if end := strings.LastIndexByte(u.Path, '/'); end > 0 {
+			path = u.Path[:end]
+		}
+	}
+	return strings.ToLower(domain) + path
 }
 
 func (j *resettableJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
-	j.mu.RLock()
-	defer j.mu.RUnlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.setLocked(u, cookies)
+}
+
+func (j *resettableJar) setLocked(u *url.URL, cookies []*http.Cookie) {
 	j.jar.SetCookies(u, cookies)
+	for _, c := range cookies {
+		scope := &http.Cookie{Name: c.Name, Value: cookieScope(u, c), Path: c.Path, Domain: c.Domain, Expires: c.Expires, MaxAge: c.MaxAge}
+		j.scopes.SetCookies(u, []*http.Cookie{scope})
+	}
+}
+
+func (j *resettableJar) mergeSolution(u *url.URL, cookies []*http.Cookie) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.session != nil {
+		if logged, _ := j.session(); logged {
+			// Use each cookie's destination path, including cookies outside
+			// the challenge URL. The solver may have an anonymous session.
+			cookies = slices.DeleteFunc(cookies, func(c *http.Cookie) bool {
+				target := *u
+				target.Path = c.Path
+				scope := cookieScope(u, c)
+				for _, prior := range j.scopes.Cookies(&target) {
+					if prior.Name == c.Name && prior.Value == scope {
+						return true
+					}
+				}
+				return false
+			})
+		}
+	}
+	j.setLocked(u, cookies)
 }
 
 func (j *resettableJar) Cookies(u *url.URL) []*http.Cookie {
@@ -744,5 +792,6 @@ func (j *resettableJar) reset() {
 	fresh, _ := cookiejar.New(nil)
 	j.mu.Lock()
 	j.jar = fresh
+	j.scopes, _ = cookiejar.New(nil)
 	j.mu.Unlock()
 }

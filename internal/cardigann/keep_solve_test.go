@@ -55,6 +55,7 @@ func TestKeepSolvePreservesSession(t *testing.T) {
 	defer flare.Close()
 	r := testRunner(t, loadDef(t, "cf.yml"), site.URL, runnerSetup{flare: flare.URL})
 	r.http.importCookies(r.site, []savedCookie{{Name: "session", Value: "signed-in"}})
+	r.setLoggedIn(true)
 
 	keep := core.WithIndexerPurpose(core.WithKeptBackground(t.Context()), core.IndexerPurposeKeep)
 	rows, err := r.Search(keep, core.SearchRequest{Type: core.TypeMovie, Title: "Film"}, nil, nil, nil)
@@ -66,5 +67,46 @@ func TestKeepSolvePreservesSession(t *testing.T) {
 	defer mu.Unlock()
 	if err != nil || len(rows) != 1 || flareCalls != 1 || len(seenSessions) != 3 || seenSessions[1] != "signed-in ua=SolverBrowser/1.0" || seenSessions[2] != seenSessions[1] {
 		t.Fatalf("Play rows %d, err %v, solves %d, sessions %v", len(rows), err, flareCalls, seenSessions)
+	}
+}
+
+func TestSolverCookieMerge(t *testing.T) {
+	for _, who := range []string{"Play", "Keep"} {
+		for _, logged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/logged=%t", who, logged), func(t *testing.T) {
+				r := testRunner(t, loadDef(t, "cf.yml"), "https://site.invalid/", runnerSetup{})
+				r.http.importCookies(r.site, []savedCookie{{Name: "session", Value: "existing"}, {Name: "cf_old", Value: "existing"}})
+				r.setLoggedIn(logged)
+				r.http.flareHC = &http.Client{Transport: keepTransport(func(*http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					w.WriteString(`{"status":"ok","solution":{"cookies":[
+ {"name":"session","value":"anonymous","path":"/"},
+ {"name":"session","value":"scoped","path":"/catalog"},
+ {"name":"cf_old","value":"replacement","path":"/"},
+ {"name":"new_cookie","value":"new","path":"/"}
+ ]}}`)
+					return w.Result(), nil
+				})}
+				ctx := core.WithExplicitPlay(t.Context())
+				if who == "Keep" {
+					ctx = core.WithKeptBackground(t.Context())
+				}
+				if _, err := r.http.solve(ctx, "https://solver.invalid", r.site.String()); err != nil {
+					t.Fatal(err)
+				}
+				req, _ := http.NewRequest(http.MethodGet, "https://site.invalid/catalog", nil)
+				got := map[string]string{}
+				for _, c := range r.http.jar.Cookies(req.URL) {
+					got[c.Name] += c.Value
+				}
+				session, prior := "anonymous", "replacement"
+				if logged {
+					session, prior = "existing", "existing"
+				}
+				if got["session"] != "scoped"+session || got["cf_old"] != prior || got["new_cookie"] != "new" {
+					t.Errorf("cookies %v", got)
+				}
+			})
+		}
 	}
 }

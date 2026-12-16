@@ -17,7 +17,6 @@ type ladderCapacity struct {
 	request  core.HLSRequest
 	protocol string
 	session  string
-	start    time.Duration
 }
 
 func (c ladderCapacity) rejection(d core.Decision) string {
@@ -26,7 +25,10 @@ func (c ladderCapacity) rejection(d core.Decision) string {
 	if v == nil || !d.EncodesVideo(info) || enhancementSelected(d) {
 		return ""
 	}
-	spec := runSpec{Info: info, Decision: d, Protocol: c.protocol, Start: c.start, AdaptiveHLS: c.request.AdaptiveHLS}
+	// A rendition can first be requested after the opening segment. Include
+	// decode guards that apply to a restart inside a transport-stream GOP.
+	start := max(c.request.StartOffset, c.request.FirstSegmentAt, time.Nanosecond)
+	spec := runSpec{Info: info, Decision: d, Protocol: c.protocol, Start: start, AdaptiveHLS: c.request.AdaptiveHLS}
 	for i, device := range c.hardware.devices() {
 		candidate := spec
 		candidate.Accel, candidate.Features = device.hw, device.feat
@@ -81,11 +83,12 @@ func (c ladderCapacity) route(spec runSpec, st *hardwareState, alternate bool) (
 	// for the route that was actually measured, with the same decode mode
 	// and no extra subtitle or deinterlace work.
 	if speed == 0 && calibrates && NormalizeCodec(v.Codec) == "hevc" && v.BitDepth == 10 &&
-		!spec.Decision.BurnSubtitles && !v.Interlaced {
+		v.Width <= key.input*16/9 && v.Height <= key.input && pic.w <= key.output*16/9+2 && pic.h <= key.output &&
+		!spec.Decision.BurnSubtitles && !v.Interlaced && !v.VariableFrameRate {
 		switch {
 		case hardwareTone && hardwareDecode && spec.vaapiToneDecision.Route == "gpu":
 			speed = gpu
-		case !hardwareTone && hardwareDecode != result.softwareDecode && spec.vaapiToneDecision.Route == "cpu":
+		case !hardwareTone && hardwareDecode == !result.softwareDecode && spec.vaapiToneDecision.Route == "cpu":
 			speed = cpu
 		}
 	}
@@ -95,8 +98,13 @@ func (c ladderCapacity) route(spec runSpec, st *hardwareState, alternate bool) (
 		}
 		return "", true
 	}
-	if (pic.w > 1920 || pic.h > 1080) && (!hardwareEncode || !hardwareDecode && pic.tonemap && !hardwareTone) {
-		return fmt.Sprintf("%s route above 1080p has no speed measurement with sufficient headroom", encoder), true
+	if pic.w > 1920 || pic.h > 1080 {
+		switch {
+		case !hardwareDecode && pic.tonemap && !hardwareTone:
+			return fmt.Sprintf("%s with software decode and CPU tone mapping needs a speed measurement above 1080p", encoder), true
+		case !hardwareEncode:
+			return fmt.Sprintf("%s software encode needs a speed measurement above 1080p", encoder), true
+		}
 	}
 	return "", true
 }

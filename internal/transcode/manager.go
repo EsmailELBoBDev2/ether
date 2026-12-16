@@ -1275,17 +1275,29 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.QualityRungs && !videoOff {
 		adapt.Ladder, adapt.LadderUnderCopy = true, true
 	}
-	capacity := ladderCapacity{manager: m, hardware: hw, request: req, protocol: proto, session: id, start: max(req.StartOffset, req.FirstSegmentAt)}
+	capacity := ladderCapacity{manager: m, hardware: hw, request: req, protocol: proto, session: id}
 	automaticLadder := req.AdaptiveHLS || adapt.Ladder && !req.QualityRungs
-	checkLadderSpeed := !req.LiveInput && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
+	checkLadderSpeed := !req.LiveInput && !req.ArchiveInput
 	var ladderCapReason string
 	fixedSlowBase := false
 	if automaticLadder && checkLadderSpeed {
-		if req.QualityPinned && !req.AdaptiveHLS {
+		if req.Resume != nil || req.RecoveryStart != nil || req.QualityPinned && !req.AdaptiveHLS {
 			ladderCapReason = capacity.rejection(d)
 			fixedSlowBase = ladderCapReason != ""
 		} else {
 			d, ladderCapReason = capacity.capBase(d)
+			if d.ToneMapCalibrationMaxHeight > d.MaxHeight {
+				upper := d
+				upper.MaxHeight = d.ToneMapCalibrationMaxHeight
+				if reason := capacity.rejection(upper); reason != "" {
+					// A later calibration may qualify this size for a new
+					// session. Keep the current base at its admitted size.
+					d.ToneMapCalibrationMaxHeight = 0
+					if ladderCapReason == "" {
+						ladderCapReason = reason
+					}
+				}
+			}
 		}
 	}
 	var basePeak int

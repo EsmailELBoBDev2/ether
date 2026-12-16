@@ -104,6 +104,21 @@ func TestKeepEmptyCascade(t *testing.T) {
 	}
 }
 
+// A virtual timer can wake the worker after synctest.Wait. Read each
+// admission counter under the same lock used by the request.
+func hasKeepAdmission(c *Client) bool {
+	c.hosts.mu.Lock()
+	hosts := len(c.hosts.hosts)
+	c.hosts.mu.Unlock()
+	c.backgroundBR.mu.Lock()
+	flights := c.backgroundBR.inFlight
+	c.backgroundBR.mu.Unlock()
+	c.budgetMu.Lock()
+	pending := c.mem.pendingHits
+	c.budgetMu.Unlock()
+	return hosts != 0 || flights != 0 || pending != 0
+}
+
 func TestKeepWaitsWithoutReservation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig("https://proxy.invalid/1")
@@ -126,7 +141,7 @@ func TestKeepWaitsWithoutReservation(t *testing.T) {
 			done <- err
 		}()
 		synctest.Wait()
-		if sent.Load() || len(c.hosts.hosts) > 0 || c.backgroundBR.inFlight != 0 || c.mem.pendingHits != 0 {
+		if sent.Load() || hasKeepAdmission(c) {
 			t.Error("held host, breaker or lease during pacing")
 		}
 		play, err := c.hosts.Acquire(core.WithExplicitPlay(t.Context()), cfg.URL, "play")
@@ -165,7 +180,7 @@ func TestKeepBackendDeparture(t *testing.T) {
 			done <- err
 		}()
 		synctest.Wait()
-		if len(c.hosts.hosts) > 0 || c.backgroundBR.inFlight != 0 || c.mem.pendingHits != 0 {
+		if hasKeepAdmission(c) {
 			t.Error("backend held admission between departures")
 		}
 		if err := <-done; err != nil {

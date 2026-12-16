@@ -37,7 +37,7 @@ type debridge struct {
 func newDebridge(key string, opts ProviderOptions) *debridge {
 	streamClient := opts.HTTPClient
 	if streamClient == nil {
-		streamClient = newDebridClient(debridgeStreamTimeout)
+		streamClient = newProviderAPIClient(opts.BaseURL, debridgeStreamTimeout)
 	}
 	return &debridge{api: opts.paces.forAccount("debridge", key, opts.Now), key: key, opts: opts.withDefaults(""), streamClient: streamClient}
 }

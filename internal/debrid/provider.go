@@ -33,6 +33,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -359,13 +360,13 @@ func newDebridClient(timeout time.Duration) *http.Client {
 
 func (o ProviderOptions) withDefaults(base string) ProviderOptions {
 	o.customAPIClient = o.HTTPClient != nil
-	if o.HTTPClient == nil {
-		o.HTTPClient = newDebridClient(20 * time.Second)
-	}
 	if o.BaseURL == "" {
 		o.BaseURL = base
 	}
 	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
+	if o.HTTPClient == nil {
+		o.HTTPClient = newProviderAPIClient(o.BaseURL, 20*time.Second)
+	}
 	if o.PollInterval <= 0 {
 		o.PollInterval = 500 * time.Millisecond
 	}
@@ -674,6 +675,7 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	case r.body != nil:
 		body = r.body
 	}
+	ctx = safefetch.WithTrustedOriginFor(ctx, base, u)
 	req, err := http.NewRequestWithContext(ctx, r.method, u, body)
 	if err != nil {
 		return 0, nil, errors.New("debrid: invalid request")

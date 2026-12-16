@@ -6,33 +6,44 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
-// builtInAPIHost is the allowlist for fixed provider API endpoints. Debridge
-// has no fixed endpoint: its address is configured by the owner or operator.
-func builtInAPIHost(kind string) string {
-	switch kind {
-	case "premiumize":
-		return "www.premiumize.me"
-	case "realdebrid":
-		return "api.real-debrid.com"
-	case "alldebrid":
-		return "api.alldebrid.com"
-	case "torbox":
-		return "api.torbox.app"
-	case "debridlink":
-		return "debrid-link.com"
-	case "offcloud":
-		return "offcloud.com"
-	case "torrin":
-		return "api.torrin.app"
-	default:
+// Debridge has no fixed endpoint: its address is configured by the owner
+// or operator. Only these fixed HTTPS endpoints use the API transport
+// without the destination guard.
+var builtInAPIHosts = map[string]string{
+	"premiumize": "www.premiumize.me",
+	"realdebrid": "api.real-debrid.com",
+	"alldebrid":  "api.alldebrid.com",
+	"torbox":     "api.torbox.app",
+	"debridlink": "debrid-link.com",
+	"offcloud":   "offcloud.com",
+	"torrin":     "api.torrin.app",
+}
+
+func newProviderAPIClient(base string, timeout time.Duration) *http.Client {
+	client := newDebridClient(timeout)
+	host := fixedAPIHost(base)
+	for _, allowed := range builtInAPIHosts {
+		if host == allowed {
+			return client
+		}
+	}
+	return (&safefetch.Guard{}).Client(client)
+}
+
+func fixedAPIHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
 		return ""
 	}
+	return strings.ToLower(u.Hostname())
 }
 
 // providerIssuedURL is called only with a URL returned by Acquire or Link.
@@ -68,8 +79,7 @@ func providerIssuedURL(provider Provider, rawURL string) string {
 		return ""
 	}
 	kind := provider.Kind()
-	if kind == "debridge" || ((base.Port() == "" || base.Port() == "443") &&
-		strings.EqualFold(base.Hostname(), builtInAPIHost(kind))) {
+	if kind == "debridge" || fixedAPIHost(opts.BaseURL) == builtInAPIHosts[kind] {
 		return rawURL
 	}
 	return ""

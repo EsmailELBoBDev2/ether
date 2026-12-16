@@ -12668,6 +12668,14 @@ func (m *Manager) permissionDiff(cur, next Manifest) []string {
 	if tcpPermissionIncreased(a.TCP, b.TCP) {
 		added = append(added, tcpPermissionLines(b.TCP)...)
 	}
+	oldCA, oldInsecure := tcpTrustSettings(a.TCP)
+	nextCA, nextInsecure := tcpTrustSettings(b.TCP)
+	if oldCA != "" && nextCA == "" {
+		added = append(added, "Stops using a certificate you provide")
+	}
+	if oldInsecure != "" && nextInsecure == "" {
+		added = append(added, "Stops letting you skip checking a server’s identity")
+	}
 	have := map[string]bool{}
 	for _, h := range a.Network {
 		have[h] = true
@@ -24551,11 +24559,26 @@ type tcpScopeKey struct{}
 ``````
 type tcpScope struct {
 	ctx     context.Context
+	cancel  context.CancelFunc
 	mu      sync.Mutex
 	next    int
 	dials   int
 	bytes   int
 	sockets map[int]*tcpSocket
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#*tcpScope.closeAll
+
+``````
+func (s *tcpScope) closeAll() {
+	s.cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, socket := range s.sockets {
+		socket.close()
+		delete(s.sockets, id)
+	}
 }
 ``````
 
@@ -24598,6 +24621,23 @@ func tcpAddress(raw string) string {
 }
 ``````
 
+## Source: internal/plugins/host_tcp.go#manifestTCPAddress
+
+``````
+// Public names may be declared by a bundle. Local names and all IP literals
+// belong in the owner's address list instead.
+func manifestTCPAddress(raw string) string {
+	address := tcpAddress(raw)
+	host, _, _ := net.SplitHostPort(address)
+	if IsLocalNetworkHost(host) || strings.HasSuffix(host, ".ts.net") ||
+		strings.HasSuffix(host, ".tailscale.net") || strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".localdomain") {
+		return ""
+	}
+	return address
+}
+``````
+
 ## Source: internal/plugins/host_tcp.go#declaresOperatorTCP
 
 ``````
@@ -24625,12 +24665,46 @@ func tcpPermissionLines(p *TCPPermission) []string {
 	var lines []string
 	for _, target := range p.Destinations {
 		if target == OperatorNetworkEntry {
-			lines = append(lines, tcpPermissionLabel)
+			lines = append(lines, tcpPermissionLabel, "May reach your network when you enter a server IP address and port")
+		} else if manifestTCPAddress(target) == "" {
+			lines = append(lines, "May reach on your network: "+target)
 		} else {
 			lines = append(lines, "Connects to "+target)
 		}
 	}
+	if p.CASetting != "" {
+		lines = append(lines, "Can use a certificate you provide in "+p.CASetting)
+	}
+	if p.InsecureSetting != "" {
+		lines = append(lines, "Can skip checking a server’s identity if you turn on "+p.InsecureSetting)
+	}
 	return lines
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#tcpTrustSettings
+
+``````
+func tcpTrustSettings(p *TCPPermission) (ca, insecure string) {
+	if p != nil {
+		return p.CASetting, p.InsecureSetting
+	}
+	return "", ""
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#resetReboundTCPSettings
+
+``````
+func resetReboundTCPSettings(row settingsRow, old, next Manifest) {
+	oldCA, oldInsecure := tcpTrustSettings(old.EffectiveEther().Permissions.TCP)
+	nextCA, nextInsecure := tcpTrustSettings(next.EffectiveEther().Permissions.TCP)
+	for _, pair := range [][2]string{{oldCA, nextCA}, {oldInsecure, nextInsecure}} {
+		if previous, key := pair[0], pair[1]; key != "" && key != previous {
+			delete(row.Settings, key)
+			delete(row.Secrets, key)
+		}
+	}
 }
 ``````
 
@@ -24672,12 +24746,13 @@ type tcpAccess struct {
 
 ``````
 func (a tcpAccess) allowsIP(address string, ip netip.Addr) bool {
+	ip = ip.Unmap()
 	host, port, _ := net.SplitHostPort(address)
 	literal, _ := netip.ParseAddr(host)
 	listedIP := slices.ContainsFunc(a.operatorHosts, func(raw string) bool {
 		return tcpAddress(raw) == net.JoinHostPort(ip.String(), port)
 	})
-	return safefetch.PluginTCPIPAllowed(ip, listedIP && literal.Unmap() == ip, IsLocalNetworkHost(host) || listedIP)
+	return safefetch.PluginTCPIPAllowed(ip, listedIP, literal.Unmap() == ip)
 }
 ``````
 
@@ -24705,7 +24780,7 @@ func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error)
 	if declaresOperatorTCP(r.Manifest) {
 		access.operatorHosts = g.OperatorHosts
 	}
-	if operatorTCPApproved(access.operatorHosts, address) || slices.ContainsFunc(p.Destinations, func(raw string) bool { return tcpAddress(raw) == address }) {
+	if operatorTCPApproved(access.operatorHosts, address) || slices.ContainsFunc(p.Destinations, func(raw string) bool { return manifestTCPAddress(raw) == address }) {
 		return access, nil
 	}
 	if declaresOperatorTCP(r.Manifest) {
@@ -24718,13 +24793,20 @@ func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error)
 ## Source: internal/plugins/host_tcp.go#*host.reserveTCPSocket
 
 ``````
-func (h *host) reserveTCPSocket() (func(), bool) {
+func (h *host) reserveTCPSocket(ctx context.Context) (func(), bool) {
 	m := h.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.tcpConnections[h.plugin] >= maxTCPSockets {
+	if ctx.Err() != nil || m.tcpConnections[h.plugin] >= maxTCPSockets {
 		return nil, false
 	}
+	budget := m.tcpBudgetLocked(h.plugin)
+	now := budget.second()
+	dials, _ := budget.usage(now)
+	if dials >= maxPluginTCPDials {
+		return nil, false
+	}
+	budget.bucket(now).dials++
 	if m.tcpConnections == nil {
 		m.tcpConnections = make(map[string]int)
 	}
@@ -24748,7 +24830,7 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	if err != nil {
 		return nil, err
 	}
-	release, ok := h.reserveTCPSocket()
+	release, ok := h.reserveTCPSocket(scope.ctx)
 	if !ok {
 		return nil, errTCPLimit
 	}
@@ -24789,12 +24871,12 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 
 ``````
 func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (net.Conn, netip.Addr, *tls.Config, error) {
-	host, port, _ := net.SplitHostPort(address)
+	host, _, _ := net.SplitHostPort(address)
 	p := access.permission
 	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if p.CASetting != "" || p.InsecureSetting != "" {
 		row, err := h.m.store.requestSettings(ctx, h.plugin)
-		if err != nil {
+		if err != nil || validateTCPSettings(p, row.Schema) != nil {
 			return nil, netip.Addr{}, nil, errTCPConnection
 		}
 		if p.InsecureSetting != "" {
@@ -24826,14 +24908,26 @@ func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (n
 	}
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		pinned := net.JoinHostPort(ip.String(), port)
-		conn, err := egress.DialPluginTCP(ctx, address, pinned)
+		conn, err := dialPinnedTCP(ctx, address, ip)
 		if err == nil {
 			h.m.store.addLog(ctx, h.plugin, "info: Connected to "+address)
 			return conn, ip, cfg, nil
 		}
 	}
 	return nil, netip.Addr{}, nil, errTCPConnection
+}
+``````
+
+## Source: internal/plugins/host_tcp.go#dialPinnedTCP
+
+``````
+func dialPinnedTCP(ctx context.Context, address string, ip netip.Addr) (net.Conn, error) {
+	_, port, _ := net.SplitHostPort(address)
+	pinned := net.JoinHostPort(ip.String(), port)
+	if !safefetch.IsPublicIP(ip) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", pinned)
+	}
+	return egress.DialPluginTCP(ctx, address, pinned)
 }
 ``````
 
@@ -24912,7 +25006,11 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 	_ = s.conn.SetWriteDeadline(earliestTCPDeadline(now.Add(s.writeTimeout), s.expires, deadline))
 	switch name {
 	case "tcp.startTLS":
-		return nil, s.startTLS(ctx)
+		err := s.startTLS(ctx)
+		if err != nil {
+			drop()
+		}
+		return nil, err
 	case "tcp.deadlines":
 		readMs, readOK := tcpArg[int](args, 1)
 		writeMs, writeOK := tcpArg[int](args, 2)
@@ -24931,8 +25029,14 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 			drop()
 			return nil, errTCPLimit
 		}
-		buf := make([]byte, min(size, s.remaining, 4*maxTCPBytes-scope.bytes))
+		size, settle := h.reserveTCPBytes(scope.ctx, min(size, s.remaining, 4*maxTCPBytes-scope.bytes), 1)
+		if settle == nil {
+			drop()
+			return nil, errTCPLimit
+		}
+		buf := make([]byte, size)
 		n, err := s.conn.Read(buf)
+		settle(n)
 		s.remaining -= n
 		scope.bytes += n
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -24953,7 +25057,13 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 			drop()
 			return nil, errTCPLimit
 		}
+		_, settle := h.reserveTCPBytes(scope.ctx, len(buf), len(buf))
+		if settle == nil {
+			drop()
+			return nil, errTCPLimit
+		}
 		n, err := s.conn.Write(buf)
+		settle(n)
 		s.remaining -= n
 		scope.bytes += n
 		if err != nil || n != len(buf) {
@@ -24990,23 +25100,28 @@ func validateTCPSettings(p *TCPPermission, schema json.RawMessage) error {
 	}
 	var doc map[string]any
 	_ = json.Unmarshal(schema, &doc)
-	var caOK, insecureOK bool
+	var caFound, insecureFound bool
+	caOK, insecureOK := true, true
 	visitSettingsFields(doc, func(key string, field map[string]any) {
 		kind, _ := field["kind"].(string)
 		if key == p.CASetting {
-			caOK = kind == "text" || kind == "textarea" ||
+			caFound = true
+			text := kind == "text" || kind == "textarea" ||
 				(kind == "" && field["type"] == "string" && field["format"] != "password")
+			_, hasDefault := field["default"]
+			caOK = caOK && text && !hasDefault
 		}
 		if key == p.InsecureSetting {
 			boolean := kind == "bool" || (kind == "" && field["type"] == "boolean")
-			insecureOK = boolean && (field["default"] == nil || field["default"] == false)
+			insecureFound = true
+			insecureOK = insecureOK && boolean && (field["default"] == nil || field["default"] == false)
 		}
 	})
 	var problems []FieldError
-	if p.CASetting != "" && !caOK {
-		problems = append(problems, FieldError{"ether.permissions.tcp.caSetting", "must name a text setting for the trusted certificate"})
+	if p.CASetting != "" && (!caFound || !caOK) {
+		problems = append(problems, FieldError{"ether.permissions.tcp.caSetting", "must name a text setting with no starting value for the certificate"})
 	}
-	if p.InsecureSetting != "" && !insecureOK {
+	if p.InsecureSetting != "" && (!insecureFound || !insecureOK) {
 		problems = append(problems, FieldError{"ether.permissions.tcp.insecureSetting", "must name a switch that starts off"})
 	}
 	if len(problems) != 0 {
@@ -25249,6 +25364,8 @@ type hostedRuntime struct {
 	p        *wasm.Plugin
 	lifetime context.Context
 	stop     context.CancelFunc
+	tcpMu    sync.Mutex
+	scopes   map[*tcpScope]struct{}
 }
 ``````
 
@@ -25298,14 +25415,27 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 ``````
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
 	if r.lifetime != nil {
+		r.tcpMu.Lock()
 		if r.lifetime.Err() != nil {
+			r.tcpMu.Unlock()
 			return Response{}, ErrDisabled
 		}
 		callCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
 		stop := context.AfterFunc(r.lifetime, cancel)
-		defer stop()
-		ctx = context.WithValue(callCtx, tcpScopeKey{}, &tcpScope{ctx: callCtx, sockets: make(map[int]*tcpSocket)})
+		scope := &tcpScope{ctx: callCtx, cancel: cancel, sockets: make(map[int]*tcpSocket)}
+		if r.scopes == nil {
+			r.scopes = make(map[*tcpScope]struct{})
+		}
+		r.scopes[scope] = struct{}{}
+		r.tcpMu.Unlock()
+		defer func() {
+			stop()
+			scope.closeAll()
+			r.tcpMu.Lock()
+			delete(r.scopes, scope)
+			r.tcpMu.Unlock()
+		}()
+		ctx = context.WithValue(callCtx, tcpScopeKey{}, scope)
 	}
 	q := make(map[string][]string, len(req.Query))
 	for k, v := range req.Query {
@@ -25352,7 +25482,12 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 ``````
 func (r *hostedRuntime) Close() error {
 	if r.stop != nil {
+		r.tcpMu.Lock()
 		r.stop()
+		for scope := range r.scopes {
+			scope.closeAll()
+		}
+		r.tcpMu.Unlock()
 	}
 	return r.p.Close()
 }
@@ -31207,8 +31342,8 @@ func validatePermissions(p Permissions, add func(string, string)) {
 			add("ether.permissions.tcp.destinations", "list between 1 and 32 addresses")
 		}
 		for _, address := range p.TCP.Destinations {
-			if address != OperatorNetworkEntry && tcpAddress(address) == "" {
-				add("ether.permissions.tcp.destinations", "enter a specific host name or IP address with a port")
+			if address != OperatorNetworkEntry && manifestTCPAddress(address) == "" {
+				add("ether.permissions.tcp.destinations", "list a public server name with a port, or let the owner enter addresses")
 			}
 		}
 	}
@@ -34162,13 +34297,14 @@ func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schem
 		if excludeLoopback && isExplicitLoopbackEntry(norm) {
 			continue
 		}
-		if declaresOperatorTCP(man) {
-			h, _, _ := net.SplitHostPort(norm)
-			ip, _ := netip.ParseAddr(h)
-			// Sensitive literals can only be approved by typing them.
-			if safefetch.PluginTCPRequiresExactIP(ip) {
-				continue
-			}
+		host := norm
+		if h, _, err := net.SplitHostPort(norm); err == nil {
+			host = h
+		}
+		ip, _ := netip.ParseAddr(strings.Trim(host, "[]"))
+		// Local and sensitive literals can only be approved by typing them.
+		if safefetch.PluginTCPRequiresExactIP(ip) {
+			continue
 		}
 		if declaresOperatorTCP(man) && !DeclaresOperatorHosts(man) {
 			if tcpAddress(norm) == "" || operatorTCPApproved(g.OperatorHosts, norm) {
@@ -56844,8 +56980,8 @@ function uint32(value: string): number {
   return Number(value);
 }
 
-function adGroups(
-  s: Settings,
+export function adGroups(
+  s: Pick<Settings, "groupBase" | "groupFilter">,
   d: Directory,
   user: Entry,
   attrs: string[],
@@ -56867,16 +57003,22 @@ function adGroups(
     "(&(objectClass=group)" + primary + ")",
     ["1.1"],
   )[0];
+  const base = parseDN(s.groupBase);
+  if (group && !withinBase(parseDN(group.dn), base)) invalid();
   const membership = group
     ? "(|" + chain(user.dn) + primary + chain(group.dn) + ")"
     : chain(user.dn);
-  return d.search(
+  const groups = d.search(
     s.groupBase,
     2,
     maxGroups,
     "(&" + s.groupFilter + membership + ")",
     attrs,
   );
+  for (const entry of groups) {
+    if (!withinBase(parseDN(entry.dn), base)) invalid();
+  }
+  return groups;
 }
 
 export function openLDAPGroups(
@@ -56887,6 +57029,15 @@ export function openLDAPGroups(
 ): Entry[] {
   const base = parseDN(s.groupBase);
   const seen = new Set<string>();
+  const checked = new Set<string>();
+  // Leave room for one membership search and one memberOf lookup per group.
+  const maxSearches = 2 * (maxGroups + 1);
+  let searches = 0;
+  const search: Directory["search"] = (...args) => {
+    if (searches >= maxSearches) invalid();
+    searches++;
+    return d.search(...args);
+  };
   const groups: Entry[] = [];
   let queue = [user];
   for (let depth = 0; queue.length; depth++) {
@@ -56894,7 +57045,7 @@ export function openLDAPGroups(
     const add = (entry: Entry) => {
       const dn = parseDN(entry.dn);
       if (!withinBase(dn, base)) invalid();
-      const key = dnKey(dn);
+      const key = dnKey(dn, true);
       if (seen.has(key)) return;
       if (depth >= 12 || groups.length >= maxGroups) invalid();
       seen.add(key);
@@ -56905,13 +57056,16 @@ export function openLDAPGroups(
       const v = escapeFilter(member.dn);
       const filter =
         "(&" + s.groupFilter + "(|(member=" + v + ")(uniqueMember=" + v + ")))";
-      for (const parent of d.search(s.groupBase, 2, maxGroups, filter, attrs))
+      for (const parent of search(s.groupBase, 2, maxGroups, filter, attrs))
         add(parent);
       for (const entry of values(member, "memberOf")) {
         const rawDN = decode(entry);
         const dn = parseDN(rawDN);
-        if (seen.has(dnKey(dn)) || !withinBase(dn, base)) continue;
-        const found = d.search(rawDN, 0, 1, s.groupFilter, attrs)[0];
+        const key = dnKey(dn, true);
+        if (seen.has(key) || checked.has(key) || !withinBase(dn, base))
+          continue;
+        checked.add(key);
+        const found = search(rawDN, 0, 1, s.groupFilter, attrs)[0];
         if (found) add(found);
       }
     }

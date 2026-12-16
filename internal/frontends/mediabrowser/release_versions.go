@@ -173,7 +173,7 @@ func (i *instance) releaseVariants(r *http.Request, scope frontend.VersionScope,
 }
 
 func (i *instance) versionMediaSourceDTO(handle string, v frontend.ReleaseVariant) map[string]any {
-	source := i.mediaSourceDTO(handle, v.Info)
+	source := i.mediaSourceDTO(handle, v.DisplayMedia(0))
 	if frontend.IsExplicitVersionSlotSelector(v.ID) &&
 		(v.Release.ID == "" || strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix)) {
 		delete(source, "Bitrate")
@@ -262,6 +262,7 @@ func (i *instance) releaseVersionSources(r *http.Request, scope frontend.Version
 		if size := mediaSourceSize(info); size > 0 && auto["Size"] == nil {
 			auto["Size"] = size
 		}
+		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), variants[0].DisplayMedia(title.Runtime))
 		if _, hasChapters := auto["Chapters"]; !hasChapters && !info.Estimated {
 			addChapters(auto, info)
 		}
@@ -283,6 +284,7 @@ func (i *instance) applyVersionMediaFacts(source map[string]any, itemID string, 
 	}
 	id, _ := source["Id"].(string)
 	dto := i.mediaSourceDTO(id, info)
+	delete(source, "Bitrate")
 	for _, field := range []string{"MediaStreams", "Container", "RunTimeTicks", "Bitrate", "Chapters", "SupportsProbing"} {
 		if val, ok := dto[field]; ok {
 			source[field] = val
@@ -328,7 +330,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 		hadProbedStreams := auto["SupportsProbing"] == true
 		for n, v := range variants {
 			if v.Auto {
-				i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), v.Info)
+				i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), v.DisplayMedia(title.Runtime))
 				if !hadProbedStreams && auto["SupportsProbing"] == true {
 					if c := choice(n); c == nil {
 						i.viewerStreamDefaults(r, scope.Viewer, key, title.Language, auto, v.Info)

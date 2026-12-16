@@ -764,7 +764,7 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 
 	res := versionResolution(v, placeholder, probed)
 	dr := versionDynamicRange(v, placeholder, probed)
-	vcodec := versionVideoCodec(v, placeholder, probed)
+	vcodec := versionVideoCodec(v, placeholder)
 	audio := versionAudio(v, placeholder, probed)
 	source := versionSource(v, placeholder)
 	edition := quality.VersionEditionLabel(v.Edition)
@@ -936,13 +936,13 @@ func versionDynamicRange(v frontend.ReleaseVariant, placeholder, probed bool) st
 	}
 }
 
-func versionVideoCodec(v frontend.ReleaseVariant, placeholder, probed bool) string {
+func versionVideoCodec(v frontend.ReleaseVariant, placeholder bool) string {
 	if placeholder {
 		return ""
 	}
 	raw := ""
-	if probed {
-		if vid := v.Info.Video(); vid != nil && vid.Codec != "" {
+	if !v.Info.SyntheticVideoCodec {
+		if vid := v.Info.Video(); vid != nil {
 			raw = vid.Codec
 		}
 	}

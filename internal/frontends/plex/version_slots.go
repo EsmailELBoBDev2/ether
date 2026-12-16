@@ -220,6 +220,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// Auto its real tracks when that release was probed through the
 		// explicit slot. A different Auto pick keeps its own facts.
 		sameRelease := probedRelease != "" && v.Release.ID == probedRelease
+		if sameRelease && ps != nil && ps.Resolution != nil {
+			sameRelease = v.Release.SelectedFileScope() == ps.Resolution.Release.SelectedFileScope()
+		} else if sameRelease && hasResumed {
+			sameRelease = v.Release.SelectedFileScope() == resumedRel.SelectedFileScope()
+		}
 		playedSlot := id == infoTarget && (probed || (ps != nil && (!sameRelease || v.Info.Estimated)))
 		probedAuto := v.Auto && sameRelease && probed
 		if playedSlot || probedAuto {

@@ -124,7 +124,7 @@ type OwnerTagCount struct {
 
 // OwnerTagCounts lists every owner tag in use, most used first.
 func (c *Catalog) OwnerTagCounts(ctx context.Context) ([]OwnerTagCount, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT ot.tag, COUNT(*) FROM catalog_owner_tags ot JOIN catalog_titles t ON t.key=ot.key GROUP BY ot.tag ORDER BY COUNT(*) DESC, ot.tag ASC`)
+	rows, err := c.db.QueryContext(ctx, `SELECT tag,n FROM catalog_owner_tag_counts WHERE n>0 ORDER BY n DESC,tag ASC`)
 	if err != nil {
 		return nil, err
 	}

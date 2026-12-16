@@ -186,6 +186,7 @@ type sessionInput struct {
 	gpuFailover          hardwareFailover
 	managedContinuation  bool
 	continuation         *hardwareReservation
+	hardwareSession      string // shared with speculative children of this playback
 	capacityDecisions    map[int]core.Decision
 	toneMapRunHeight     int
 	sourceLimitKbps      int // capped encode on the existing input after a source downshift
@@ -247,6 +248,13 @@ type sessionInput struct {
 
 // videoTranscodingOff reports whether video re-encoding is forbidden for this
 // session by the operator policy, or by the user and server playback settings.
+func (s *Session) hardwareSessionID() string {
+	if s.hardwareSession != "" {
+		return s.hardwareSession
+	}
+	return s.id
+}
+
 func (s *Session) hardware() *hardwareState {
 	if s != nil && s.hw != nil {
 		return s.hw

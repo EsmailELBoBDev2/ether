@@ -1022,10 +1022,10 @@ func (m *Manager) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSe
 	if err != nil {
 		return nil, err
 	}
-	return m.startHLS(ctx, req, life)
+	return m.startHLS(ctx, req, life, req.SessionID)
 }
 
-func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, warmAt ...int) (result core.HLSSession, resultErr error) {
+func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, hardwareSession string, warmAt ...int) (result core.HLSSession, resultErr error) {
 	setupStarted := time.Now()
 	defer life.finishWork()
 	defer func() {
@@ -1112,7 +1112,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !hw.feat.hasFilter("tonemapx") {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
 	}
-	if err := m.admitReplacementDecisionFor(hw, req.Info, d, ""); err != nil {
+	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil {
 		var graphErr *GraphError
 		if errors.As(err, &graphErr) {
 			m.noteGraphError(err)
@@ -1194,6 +1194,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	id := req.SessionID
 	if id == "" {
 		id = randomHex(12)
+	}
+
+	if hardwareSession == "" {
+		hardwareSession = id
 	}
 
 	if req.InputLease != nil {
@@ -1484,7 +1488,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 	}
 
-	continuationSpec := runSpec{Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
+	continuationSpec := runSpec{hardwareOwner: hardwareOwner{m, hardwareSession}, Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
 	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
 	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
@@ -1945,6 +1949,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		healTimestamps:          healTimestamps,
 		encoder:                 life,
 		id:                      id,
+		hardwareSession:         hardwareSession,
 		shortMedia:              req.ShortMedia,
 		activitySourceID:        req.ActivitySourceID,
 		shortMediaActivity:      req.ShortMediaActivity,

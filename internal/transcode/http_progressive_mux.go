@@ -434,7 +434,7 @@ func (s *httpSession) runProgressiveMuxAttempt(p *progressiveMux, spec runSpec) 
 	ctx, cancel := context.WithCancel(p.ctx)
 	defer cancel()
 	proc, err := startHardwareCommand(ctx, s.m.runner, Command{
-		Path: s.hardware().ffmpeg, Args: buildArgs(spec), hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, Stdout: progressiveMuxWriter{p, ctx}, Background: true,
+		Path: s.hardware().ffmpeg, Args: buildArgs(spec), hardwareLoad: spec.hardwareLoad(), hardwareOwner: hardwareOwner{s.m, s.id}, hardwareDevice: spec.Accel.Device, Stdout: progressiveMuxWriter{p, ctx}, Background: true,
 	})
 	if err != nil {
 		work[2].finish()

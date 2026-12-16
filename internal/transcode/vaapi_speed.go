@@ -700,7 +700,7 @@ func (s *Session) refreshToneMapHeightLocked(st *hardwareState, rp *runPlan, seg
 		}
 		// A seek into a published clock must retain its existing geometry.
 		spec.Decision.MaxHeight = init.height
-		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.id) == nil {
+		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.hardwareSessionID()) == nil {
 			rp.decision.MaxHeight = init.height
 			return true
 		}
@@ -708,7 +708,7 @@ func (s *Session) refreshToneMapHeightLocked(st *hardwareState, rp *runPlan, seg
 	}
 	for height := maxHeight; height > d.MaxHeight; {
 		spec.Decision.MaxHeight = height
-		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.id) == nil {
+		if measuredRealTimeToneMap(st, spec) && s.m.checkVAAPIToneFor(st, spec, s.hardwareSessionID()) == nil {
 			rp.decision.MaxHeight = height
 			return true
 		}
@@ -763,7 +763,10 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
 	admission.Lock()
-	cpu, gpu := admission.otherLoadLocked(vaapiToneOwner{m, replacing}, device)
+	if s.hardwareOwner.session != "" {
+		replacing = s.hardwareOwner.session
+	}
+	cpu, gpu := admission.otherLoadLocked(hardwareOwner{m, replacing}, device)
 	choice := result.choose(key.output, hostBusy, cpu, gpu)
 	admission.Unlock()
 	if choice.Route != "unavailable" {
@@ -833,11 +836,6 @@ func (m *Manager) admitReplacementDecisionFor(st *hardwareState, info core.Media
 	return err
 }
 
-type vaapiToneOwner struct {
-	manager *Manager
-	session string
-}
-
 type vaapiToneUse struct {
 	route  string
 	device string
@@ -850,10 +848,10 @@ type toneAdmission struct {
 	sync.Mutex
 	cpu      int
 	gpu      map[string]int
-	sessions map[vaapiToneOwner]map[vaapiToneUse]int
+	sessions map[hardwareOwner]map[vaapiToneUse]int
 }
 
-func (a *toneAdmission) otherLoadLocked(owner vaapiToneOwner, device string) (cpu, gpu int) {
+func (a *toneAdmission) otherLoadLocked(owner hardwareOwner, device string) (cpu, gpu int) {
 	cpu, gpu = a.cpu, a.gpu[device]
 	if owner.session == "" {
 		return cpu, gpu
@@ -893,7 +891,10 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
 	admission.Lock()
-	owner := vaapiToneOwner{m, sessionID}
+	if s.hardwareOwner.session != "" {
+		sessionID = s.hardwareOwner.session
+	}
+	owner := hardwareOwner{m, sessionID}
 	otherCPU, otherGPU := admission.otherLoadLocked(owner, device)
 	choice := result.choose(key.output, hostBusy, otherCPU, otherGPU)
 	choice.key = key
@@ -912,7 +913,7 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 		use.device = ""
 	}
 	if admission.sessions == nil {
-		admission.sessions = make(map[vaapiToneOwner]map[vaapiToneUse]int)
+		admission.sessions = make(map[hardwareOwner]map[vaapiToneUse]int)
 	}
 	uses := admission.sessions[owner]
 	if uses == nil {

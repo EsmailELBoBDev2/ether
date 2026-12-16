@@ -47,7 +47,7 @@ func (s *Session) startResumeWarm(ctx context.Context, req core.HLSRequest) {
 			}
 		}
 	}
-	hs, err := s.m.startHLS(ctx, req, life, at)
+	hs, err := s.m.startHLS(ctx, req, life, s.hardwareSessionID(), at)
 	if err != nil {
 		if req.InputLease != nil {
 			req.InputLease.SealInput()

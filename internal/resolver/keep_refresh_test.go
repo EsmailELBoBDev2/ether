@@ -52,7 +52,7 @@ func TestKeepExpiredAnimeMap(t *testing.T) {
 			db := store.OpenTest(t)
 			const oldMap = `[{"type":"TV","anilist_id":7,"anidb_id":70,"themoviedb_id":{"tv":777},"season":{"tmdb":1}}]`
 			const newMap = `[{"type":"TV","anilist_id":1,"anidb_id":23,"themoviedb_id":{"tv":30991},"season":{"tmdb":1}}]`
-			const bestGroup = `{"items":[{"alID":1,"expand":{"trs":[{"releaseGroup":"JySzE","isBest":true}]}}]}`
+			const bestGroup = `{"items":[{"alID":1,"trs":["best"],"expand":{"trs":[{"id":"best","releaseGroup":"JySzE","isBest":true}]}}]}`
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path != "/map" {
 					return qualityResponse(bestGroup), nil
@@ -84,6 +84,16 @@ func TestKeepExpiredAnimeMap(t *testing.T) {
 				}
 				if err := s.flushSeaDex(keep); err != nil {
 					t.Fatal(err)
+				}
+				if mode == "current miss" {
+					// The first lookup ran on a map Keep had not checked yet and
+					// stores nothing; the next pass confirms the miss.
+					if rows, err := s.SearchForKeep(keep, title, "1080p"); len(rows) != 0 || !errors.Is(err, core.ErrSourceUnavailable) {
+						t.Fatal(rows, err)
+					}
+					if err := s.flushSeaDex(keep); err != nil {
+						t.Fatal(err)
+					}
 				}
 				var absent bool
 				if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resolver_seadex_keys WHERE anilist_id=0)").Scan(&absent); err != nil {
@@ -131,7 +141,7 @@ func TestKeepSeaDexWriteOrder(t *testing.T) {
 					close(arrived)
 					<-release
 				}
-				return qualityResponse(`{"items":[{"alID":1,"expand":{"trs":[{"releaseGroup":"` + group + `","isBest":true}]}}]}`), nil
+				return qualityResponse(`{"items":[{"alID":1,"trs":["best"],"expand":{"trs":[{"id":"best","releaseGroup":"` + group + `","isBest":true}]}}]}`), nil
 			})}
 			title := testAnimeEpisode()
 			old := makeAnimeRelease("old", "[JySzE] Cowboy Bebop - S01E01 [1080p BluRay x264].mkv", strings.Repeat("1", 40), 1500<<20)

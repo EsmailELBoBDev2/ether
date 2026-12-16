@@ -19,7 +19,7 @@ func TestKeepSeaDex(t *testing.T) {
 	for _, mode := range []string{"blocked", "full queue", "failure", "unopened", "stale", "empty", "unmapped", "partial", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				const best = `{"items":[{"alID":1,"expand":{"trs":[{"releaseGroup":"JySzE","isBest":true}]}}]}`
+				const best = `{"items":[{"alID":1,"trs":["best"],"expand":{"trs":[{"id":"best","releaseGroup":"JySzE","isBest":true}]}}]}`
 				release := make(chan struct{})
 				var keepHits, playHits atomic.Int64
 				client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -122,6 +122,14 @@ func TestKeepSeaDex(t *testing.T) {
 						t.Error("Play inherited Keep backoff")
 					}
 				default:
+					if mode == "unmapped" {
+						// The cold lookup ran before Keep had checked the map, so
+						// it confirmed nothing; the next pass confirms the miss.
+						if rows, err := search(); len(rows) > 0 || !errors.Is(err, core.ErrSourceUnavailable) {
+							t.Fatal("unchecked miss", idsForKeep(rows), err)
+						}
+						synctest.Wait()
+					}
 					rows, err := search()
 					if err != nil || len(rows) == 0 || mode == "unopened" && rows[0].ID != "best" || mode == "unmapped" && keepHits.Load() != 0 {
 						t.Fatal(mode, idsForKeep(rows), err)

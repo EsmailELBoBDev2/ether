@@ -1463,7 +1463,7 @@ func mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
 }
 
 func mediaSourceSize(media frontend.MediaInfo) int64 {
-	return quality.VersionPayloadSize(media.FileSize, media)
+	return quality.VersionPayloadSize(0, media)
 }
 
 func (i *instance) mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {

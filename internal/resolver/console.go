@@ -945,6 +945,9 @@ func (s *Service) annotateReleaseHealth(ctx context.Context, row *ConsoleRelease
 		return
 	}
 	row.Health = s.consoleHealth(ctx, row.Release, row.BlockReason, row.Blocked)
+	if info, ok := s.probedMediaFor(row.Release); ok {
+		row.Release.Size = core.VersionPayloadSize(row.Release.Size, info)
+	}
 }
 
 // consoleHealth reports the latest owner check first, then the current block,
@@ -1182,6 +1185,11 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 	for k := range s.recentWarmPicks {
 		if k.title == t.Key {
 			delete(s.recentWarmPicks, k)
+		}
+	}
+	for k := range s.recentAutoSelections {
+		if k.title == t.Key {
+			delete(s.recentAutoSelections, k)
 		}
 	}
 	delete(s.avail, int64(t.Key))

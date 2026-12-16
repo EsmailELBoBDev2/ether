@@ -185,7 +185,7 @@ func VersionLabelFromMedia(release core.Release, media core.MediaInfo) string {
 		}
 	}
 	size := core.VersionPayloadSize(release.Size, media)
-	if media.Estimated && media.Size > 0 {
+	if size <= 0 && media.Estimated {
 		size = media.Size
 	}
 	// A probe knows the real audio tracks; its languages replace what

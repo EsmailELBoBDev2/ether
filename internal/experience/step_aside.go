@@ -15,6 +15,9 @@ type StepAsideHeld = core.StepAsideHeld
 //
 // Each surface uses the snapshot from connected servers of its own protocol.
 type StepAsideOptions struct {
+	// HideMoviesOnLookup applies Plex movie step-aside to explicit searches
+	// and direct title lookups as well as ordinary browsing.
+	HideMoviesOnLookup bool
 	// IndexedShows supplies the last published TV decisions for this protocol.
 	IndexedShows func() (map[core.RatingKey]struct{}, uint64)
 	// Held returns the current in-memory matched-title snapshot.
@@ -27,7 +30,7 @@ type StepAsideOptions struct {
 }
 
 // StepAside keeps held movies and complete shows out of browsing while
-// protecting playback and deliberate title lookups.
+// protecting the current viewer’s playback.
 type StepAside struct {
 	opts StepAsideOptions
 }
@@ -113,6 +116,15 @@ func (s *StepAside) FilterAvailable(ctx context.Context, ts []core.Title) []core
 	return s.filter(ctx, ts, s.snapshot())
 }
 
+// FilterPlexMovies applies the Plex movie policy to list and detail paths
+// that can bypass discovery availability, such as exact provider-ID lookups.
+func (s *StepAside) FilterPlexMovies(ctx context.Context, ts []core.Title) []core.Title {
+	if s == nil || !s.opts.HideMoviesOnLookup || s.opts.Held == nil {
+		return ts
+	}
+	return s.filter(ctx, ts, &stepAsideSnapshot{movies: s.opts.Held().Movies})
+}
+
 // FilterTV applies whole-show visibility on catalogue paths which already
 // handle movie visibility elsewhere.
 func (s *StepAside) FilterTV(ctx context.Context, ts []core.Title) []core.Title {
@@ -124,8 +136,14 @@ func (s *StepAside) FilterTV(ctx context.Context, ts []core.Title) []core.Title 
 }
 
 func (s *StepAside) filter(ctx context.Context, ts []core.Title, c *stepAsideSnapshot) []core.Title {
-	if c == nil || len(ts) == 0 || core.DiscoveryRulesWaived(ctx) {
+	if c == nil || len(ts) == 0 {
 		return ts
+	}
+	if core.DiscoveryRulesWaived(ctx) {
+		if !s.opts.HideMoviesOnLookup {
+			return ts
+		}
+		c = &stepAsideSnapshot{movies: c.movies}
 	}
 	anyCandidate := false
 	for i := range ts {

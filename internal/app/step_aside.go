@@ -14,7 +14,8 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 		return nil
 	}
 	return experience.NewStepAside(experience.StepAsideOptions{
-		IndexedShows: func() (map[core.RatingKey]struct{}, uint64) { return a.mediaServers.IndexedShows(protocol) },
+		HideMoviesOnLookup: protocol == "plex",
+		IndexedShows:       func() (map[core.RatingKey]struct{}, uint64) { return a.mediaServers.IndexedShows(protocol) },
 		Held: func() experience.StepAsideHeld {
 			if protocol == "plex" {
 				return a.plexStepAsideHeld()
@@ -32,6 +33,9 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 }
 
 func (a *App) plexStepAsideHeld() core.StepAsideHeld {
+	if a.plexServers == nil {
+		return core.StepAsideHeld{}
+	}
 	snap := a.plexServers.Held()
 	if snap.Empty() {
 		return core.StepAsideHeld{}
@@ -43,7 +47,7 @@ func (a *App) plexStepAsideHeld() core.StepAsideHeld {
 // mediaServerFilter uses indexed membership with only the viewer's in-progress
 // titles as arguments, regardless of the connected servers' library sizes.
 func (a *App) mediaServerFilter(ctx context.Context, f core.Filter, stepAside *experience.StepAside, protocol core.Protocol) core.Filter {
-	if core.DiscoveryRulesWaived(ctx) {
+	if core.DiscoveryRulesWaived(ctx) && (protocol != "plex" || f.Type != core.TypeMovie) {
 		return f
 	}
 	if rev := a.mediaServers.IndexRevision(); rev != 0 && stepAside.Active() {

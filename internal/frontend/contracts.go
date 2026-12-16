@@ -1508,6 +1508,10 @@ type VelaOpeningVariant struct {
 }
 
 type StreamRequest struct {
+	// FinishHLSHandover receives a callback that releases the outgoing seek
+	// generation after the replacement plan has been published.
+	FinishHLSHandover *func() `json:"-"`
+
 	VelaABR           *VelaABRHint        `json:",omitempty"`
 	VelaOpening       *VelaOpeningVariant `json:"-"`
 	VelaOpeningReason func(string) string `json:"-"`

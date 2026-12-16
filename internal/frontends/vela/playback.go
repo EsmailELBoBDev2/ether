@@ -1028,6 +1028,12 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var finishHLSHandover func()
+	defer func() {
+		if finishHLSHandover != nil {
+			finishHLSHandover()
+		}
+	}()
 	switch b.Kind {
 	case "stop":
 		s.stopping = true
@@ -1192,7 +1198,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			cap := s.restartAdaptiveCap(path)
 			if !s.port(w, func() {
 				copyVideo := path["id"] == openingCopyPathID
-				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, KeepAdaptiveRendition: true, RestoreVideoCopy: copyVideo})
+				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, KeepAdaptiveRendition: true, RestoreVideoCopy: copyVideo, FinishHLSHandover: &finishHLSHandover})
 			}) {
 				return
 			}
@@ -1638,6 +1644,10 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		logBitmapSubtitleDelivery(r.Context(), id, s.source, s.media, s.client, selectedPlaybackPath(s.plan, s.plan["paths"].([]object)), s.plan)
 	}
 	s.publish(kind)
+	if finishHLSHandover != nil {
+		finishHLSHandover()
+		finishHLSHandover = nil
+	}
 	send(w, 200, s.plan)
 }
 

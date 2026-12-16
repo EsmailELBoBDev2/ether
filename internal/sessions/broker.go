@@ -240,6 +240,7 @@ type brokerSession struct {
 	allowTranscoding      *bool
 	format                frontend.StreamFormat
 	streamReplacing       chan struct{}
+	streamOutgoing        *hlsSeekHandover
 	httpExt               string
 	streamPosition        time.Duration
 	adaptiveHLS           bool

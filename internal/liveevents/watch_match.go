@@ -1244,6 +1244,11 @@ func channelNamesOtherSpecificEvent(rawName string, rawToks, normToks []string) 
 // scoreGuideCandidate evaluates a single Live TV or Stremio event channel
 // candidate against an event profile. Returns (confidence in [0, 1], tier, ok).
 func scoreGuideCandidate(prof eventMatchProfile, cand GuideCandidate) (float64, watchMatchTier, bool) {
+	// A per-game channel can carry generic guide data or match its network's
+	// callsign. Its explicit matchup still has to agree with both teams.
+	if namesDifferentMatchup(prof, cand.ChannelName) || namesDifferentMatchup(prof, cand.TvgName) {
+		return 0, 0, false
+	}
 	// Guide-free IPTV channel (no overlapping EPG programme): check dynamic
 	// event channel first (higher confidence & tier), then broadcaster callsign.
 	if cand.ChannelOnly {
@@ -1271,7 +1276,7 @@ func scoreGuideCandidate(prof eventMatchProfile, cand GuideCandidate) (float64, 
 		return 0.52, watchTierBroadcaster, true
 	}
 
-	if programmeNamesDifferentMatchup(prof, cand) {
+	if namesDifferentMatchup(prof, cand.Title) || namesDifferentMatchup(prof, cand.EpisodeTitle) {
 		return 0, 0, false
 	}
 	if conf, ok := scoreGuideProgramme(prof, cand); ok {
@@ -1287,23 +1292,15 @@ func scoreGuideCandidate(prof eventMatchProfile, cand GuideCandidate) (float64, 
 	return 0, 0, false
 }
 
-// A channel label or network cannot override an explicit matchup in the guide.
-func programmeNamesDifferentMatchup(prof eventMatchProfile, cand GuideCandidate) bool {
-	if len(prof.competitors) != 2 || prof.hasCardTitle {
+// An explicit matchup must name both competitors before broader evidence can count.
+func namesDifferentMatchup(prof eventMatchProfile, name string) bool {
+	if len(prof.competitors) != 2 || prof.hasCardTitle || !hasMatchupSeparator(name, normalizeTokensRaw(name)) {
 		return false
 	}
-	for _, name := range []string{cand.Title, cand.EpisodeTitle} {
-		if !hasMatchupSeparator(name, normalizeTokensRaw(name)) {
-			continue
-		}
-		tokens := normalizeTokens(name)
-		a, _ := phraseMatched(tokens, prof.competitors[0].phrases)
-		b, _ := phraseMatched(tokens, prof.competitors[1].phrases)
-		if !a || !b {
-			return true
-		}
-	}
-	return false
+	tokens := normalizeTokens(name)
+	a, _ := phraseMatched(tokens, prof.competitors[0].phrases)
+	b, _ := phraseMatched(tokens, prof.competitors[1].phrases)
+	return !a || !b
 }
 
 func scoreGuideProgramme(prof eventMatchProfile, cand GuideCandidate) (float64, bool) {
@@ -1682,7 +1679,7 @@ func matchEventToCandidatesAt(ev core.LiveEvent, candidates []GuideCandidate, no
 	if eventLive {
 		for _, cand := range candidates {
 			if !cand.ChannelOnly && !cand.Start.IsZero() && !cand.Start.After(now) && cand.End.After(now) &&
-				programmeNamesDifferentMatchup(prof, cand) {
+				(namesDifferentMatchup(prof, cand.Title) || namesDifferentMatchup(prof, cand.EpisodeTitle)) {
 				blockedLiveChannels[cand.ChannelID] = true
 			}
 		}

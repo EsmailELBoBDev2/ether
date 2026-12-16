@@ -1,12 +1,11 @@
 import { WarmingControls } from "../../cache/WarmingControls";
 import { PanelSlots, PluginActionMenu } from "../../../viewspec/slots/Slots";
-import { Badge, Button, Popover, Spinner, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Spinner, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowUpRight,
   Bookmark,
-  Ellipsis,
   Film,
   Pencil,
   Puzzle,
@@ -34,6 +33,7 @@ import { EditTitleDetails } from "./EditTitleDetails";
 import type { ManualTitleSeed } from "./CreateTitleDrawer";
 import { ArrTitleFacts, useArrTitle, type ArrTitle } from "./arrTitle";
 import { LibraryPicks, pickableLibraries } from "./LibraryPicks";
+import { TitleActionsPopover } from "./TitleActionsPopover";
 import { TitleMetadataActions } from "./TitleMetadataActions";
 import { TitleCalendar } from "./TitleCalendar";
 import { NextEpisodeCard, TitleEpisodes } from "./TitleEpisodes";
@@ -328,54 +328,37 @@ export function TitleInspector({
         ) : title && !editing ? (
           <>
             {pluginActions}
-            <Popover
-              open={episodeMenuOpen}
-              onOpenChange={setEpisodeMenuOpen}
-              align="end"
-              trigger={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-expanded={episodeMenuOpen}
-                  aria-label={t("Metadata")}
-                  onClick={() => setEpisodeMenuOpen(!episodeMenuOpen)}
-                >
-                  <Ellipsis size={16} />
-                </Button>
-              }
-            >
-              <div className="catalog-title-actions grid min-w-44 gap-0.5 p-1">
-                {title.type === "episode" ? (
-                  <>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="justify-start"
-                      onClick={() => {
-                        setEpisodeMenuOpen(false);
-                        setEditing({ key: title.key, title: title.title });
-                      }}
-                    >
-                      <Pencil size={15} />
-                      {t("Edit details")}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="justify-start"
-                      onClick={() => {
-                        setEpisodeMenuOpen(false);
-                        setAddingNzb({ target: { key: title.key, label: title.title } });
-                      }}
-                    >
-                      <Upload size={15} />
-                      {t("Add NZB")}
-                    </Button>
-                  </>
-                ) : null}
-                {extraActions(() => setEpisodeMenuOpen(false))}
-              </div>
-            </Popover>
+            <TitleActionsPopover open={episodeMenuOpen} onOpenChange={setEpisodeMenuOpen}>
+              {title.type === "episode" ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start"
+                    onClick={() => {
+                      setEpisodeMenuOpen(false);
+                      setEditing({ key: title.key, title: title.title });
+                    }}
+                  >
+                    <Pencil size={15} />
+                    {t("Edit details")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start"
+                    onClick={() => {
+                      setEpisodeMenuOpen(false);
+                      setAddingNzb({ target: { key: title.key, label: title.title } });
+                    }}
+                  >
+                    <Upload size={15} />
+                    {t("Add NZB")}
+                  </Button>
+                </>
+              ) : null}
+              {extraActions(() => setEpisodeMenuOpen(false))}
+            </TitleActionsPopover>
           </>
         ) : null
       }

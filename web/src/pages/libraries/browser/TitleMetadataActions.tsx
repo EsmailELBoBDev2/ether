@@ -1,7 +1,6 @@
-import { Badge, Button, Input, Popover, Select, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Select, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowUpRight,
-  Ellipsis,
   Film,
   ListOrdered,
   Pencil,
@@ -21,6 +20,7 @@ import type { TitleCard, TitleDetail } from "../../../lib/contract";
 
 import type { ArrTitle } from "./arrTitle";
 import { CreateTitleDrawer, type AttachedSource, type ManualTitleSeed } from "./CreateTitleDrawer";
+import { TitleActionsPopover } from "./TitleActionsPopover";
 
 type MatchCandidate = TitleCard & { source: string; providerId: string };
 
@@ -65,114 +65,95 @@ export function TitleMetadataActions({
   }
   return (
     <>
-      <Popover
-        open={menuOpen}
-        onOpenChange={setMenuOpen}
-        align="end"
-        trigger={
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={menuOpen}
-            aria-busy={refreshing}
-            aria-label={refreshing ? t("Refreshing metadata") : t("Metadata")}
-            disabled={refreshing}
-            onClick={() => setMenuOpen(!menuOpen)}
-          >
-            {refreshing ? <RefreshCw size={16} className="animate-spin" /> : <Ellipsis size={16} />}
-          </Button>
-        }
-      >
-        <div className="catalog-title-actions grid min-w-44 gap-0.5 p-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="justify-start"
-            onClick={() => {
-              setMenuOpen(false);
-              onEdit();
-            }}
-          >
-            <Pencil size={15} />
-            {t("Edit details")}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="justify-start"
-            disabled={!!title.manualType}
-            onClick={() => void refresh()}
-          >
-            <RefreshCw size={15} />
-            {t("Refresh metadata")}
-          </Button>
+      <TitleActionsPopover open={menuOpen} onOpenChange={setMenuOpen} refreshing={refreshing}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          onClick={() => {
+            setMenuOpen(false);
+            onEdit();
+          }}
+        >
+          <Pencil size={15} />
+          {t("Edit details")}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          disabled={!!title.manualType}
+          onClick={() => void refresh()}
+        >
+          <RefreshCw size={15} />
+          {t("Refresh metadata")}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          onClick={() => {
+            setMenuOpen(false);
+            setOpen(true);
+          }}
+        >
+          <Search size={15} />
+          {t("Fix match")}
+        </Button>
+        {onAddNzb ? (
           <Button
             variant="ghost"
             size="sm"
             className="justify-start"
             onClick={() => {
               setMenuOpen(false);
-              setOpen(true);
+              onAddNzb();
             }}
           >
-            <Search size={15} />
-            {t("Fix match")}
+            <Upload size={15} />
+            {t("Add NZB")}
           </Button>
-          {onAddNzb ? (
+        ) : null}
+        {arr?.facts
+          .filter(
+            (fact) =>
+              fact.canAdd &&
+              (fact.kind === "radarr"
+                ? title.type === "movie" && title.manualType !== "other"
+                : title.type === "show"),
+          )
+          .map((fact) => (
             <Button
+              key={fact.connection}
               variant="ghost"
               size="sm"
               className="justify-start"
-              onClick={() => {
+              disabled={arr.busy}
+              onClick={async () => {
                 setMenuOpen(false);
-                onAddNzb();
+                if (await arr.apply(fact.connection)) await onRefresh();
               }}
             >
-              <Upload size={15} />
-              {t("Add NZB")}
+              {fact.kind === "radarr" ? <Film size={15} /> : <Tv size={15} />}
+              {fact.kind === "radarr" ? t("Add to Radarr") : t("Add to Sonarr")} · {fact.name}
             </Button>
-          ) : null}
-          {arr?.facts
-            .filter(
-              (fact) =>
-                fact.canAdd &&
-                (fact.kind === "radarr"
-                  ? title.type === "movie" && title.manualType !== "other"
-                  : title.type === "show"),
-            )
-            .map((fact) => (
-              <Button
-                key={fact.connection}
-                variant="ghost"
-                size="sm"
-                className="justify-start"
-                disabled={arr.busy}
-                onClick={async () => {
-                  setMenuOpen(false);
-                  if (await arr.apply(fact.connection)) await onRefresh();
-                }}
-              >
-                {fact.kind === "radarr" ? <Film size={15} /> : <Tv size={15} />}
-                {fact.kind === "radarr" ? t("Add to Radarr") : t("Add to Sonarr")} · {fact.name}
-              </Button>
-            ))}
-          {onEpisodeOrder ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="justify-start"
-              onClick={() => {
-                setMenuOpen(false);
-                onEpisodeOrder();
-              }}
-            >
-              <ListOrdered size={15} />
-              {t("Episode order")}
-            </Button>
-          ) : null}
-          {extraActions(() => setMenuOpen(false))}
-        </div>
-      </Popover>
+          ))}
+        {onEpisodeOrder ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="justify-start"
+            onClick={() => {
+              setMenuOpen(false);
+              onEpisodeOrder();
+            }}
+          >
+            <ListOrdered size={15} />
+            {t("Episode order")}
+          </Button>
+        ) : null}
+        {extraActions(() => setMenuOpen(false))}
+      </TitleActionsPopover>
       {open ? (
         <FixMatchDrawer
           title={title}

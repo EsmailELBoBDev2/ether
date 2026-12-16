@@ -118,3 +118,35 @@ func (s *Service) sortCollectionTitles(ctx context.Context, v *core.User, items 
 	}
 	return nil
 }
+
+func (s *Service) OpenSortedCollectionCard(ctx context.Context, viewer *core.Viewer, key core.RatingKey, q frontend.ItemQuery) (frontend.CollectionCardPage, error) {
+	var page frontend.CollectionCardPage
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return page, err
+	}
+	ctx = core.WithCatalogViewer(s.NoProviderWait(ctx), v)
+	cards, err := s.PageArtworkSmartCollections(frontend.WithCollectionCardArtwork(ctx), v, []core.RatingKey{key})
+	if err != nil {
+		return page, err
+	}
+	card, found := cards[key]
+	if !found {
+		return page, core.ErrNotFound
+	}
+	_, items, err := s.SortedCollectionItems(ctx, v, key, q)
+	if err != nil {
+		return page, err
+	}
+	source, ok := s.d.Collections.(core.CollectionCardMembers)
+	if !ok {
+		return page, core.ErrNotAvailable
+	}
+	_, revision, err := source.CollectionCardPage(ctx, v, key, -1, 0, 1)
+	if err != nil {
+		return page, err
+	}
+	return frontend.CollectionCardPage{
+		Collection: card, Titles: items.Items, Revision: revision, Consumed: len(items.Items), More: q.Offset+len(items.Items) < items.Total,
+	}, nil
+}

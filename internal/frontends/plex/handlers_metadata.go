@@ -1729,6 +1729,14 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		AddedAt:   s.now().Unix(),
 		UpdatedAt: s.now().Unix(),
 	}
+	m.CollectionSort = "2"
+	switch c.Sort {
+	case frontend.SortReleased:
+		m.CollectionSort = "0"
+	case frontend.SortTitle:
+		m.CollectionSort = "1"
+	}
+
 	// PMS omits childCount for an empty collection on detail and listing
 	// responses, while retaining the collection itself.
 	if c.ChildCount > 0 {
@@ -2035,6 +2043,32 @@ func (s *Server) handleCollectionItems(w http.ResponseWriter, r *http.Request) {
 func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k frontend.RatingKey) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	if raw := r.URL.Query().Get("sort"); strings.TrimSpace(raw) != "" {
+		if reader, ok := s.exp().(frontend.SortedCollectionReader); ok {
+			var browse browseRequest
+			browse.applySortParam(raw, "", false)
+			if browse.invalidSort || len(browse.q.SortTerms) == 0 {
+				writeHTTPError(w, http.StatusBadRequest)
+				return
+			}
+			offset, size := pr.pageOf(0)
+			first := browse.q.SortTerms[0]
+			ctx = frontend.WithBrowseScope(withStoredPolicy(ctx), "plex-collection:"+k.String()+":"+raw)
+			c, page, err := reader.SortedCollectionItems(ctx, pr.User, k, frontend.ItemQuery{
+				Sort: first.Sort, Desc: first.Desc, CollectionSortTerms: browse.q.SortTerms, Offset: offset, Limit: max(size, 1),
+			})
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			if size == 0 {
+				page.Items = nil
+			}
+			s.writeOrderedCollectionPage(w, r.WithContext(ctx), &c, k, page, offset)
+			return
+		}
+	}
+
 	c, err := s.collectionRaw(ctx, pr.User, k)
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -2101,10 +2135,21 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		s.writeErr(w, r, err)
 		return
 	}
+	s.writeOrderedCollectionPage(w, r, c, k, page, offset)
+}
+
+func (s *Server) writeOrderedCollectionPage(w http.ResponseWriter, r *http.Request, c *frontend.Collection, k frontend.RatingKey, page frontend.Page, offset int) {
+	ctx := r.Context()
+	pr := FromContext(ctx)
+	mc := s.collectionItemsContainer(c, k)
+	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
+		mc.SetSyncProjection(true)
+	}
+
 	now := s.now()
 	var released []frontend.Title
 	for i := range page.Items {
-		if !page.Items[i].IsFutureRelease(now) {
+		if !c.Upcoming || !page.Items[i].IsFutureRelease(now) {
 			released = append(released, page.Items[i])
 		}
 	}
@@ -2119,7 +2164,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 	mc.Metadata = make([]model.Metadata, 0, len(page.Items))
 	for i := range page.Items {
 		t := &page.Items[i]
-		if t.IsFutureRelease(now) {
+		if c.Upcoming && t.IsFutureRelease(now) {
 			mc.Metadata = append(mc.Metadata, s.placeholderMetadata(ctx, pr, t, k))
 		} else if md, ok := renderedByKey[t.Key.String()]; ok {
 			mc.Metadata = append(mc.Metadata, md)

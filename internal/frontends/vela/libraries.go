@@ -337,6 +337,31 @@ func offeredFacet(filters object, field string) bool {
 	return false
 }
 
+// Use the same sort IDs and directions as the library grid, with the
+// authored collection order as the default.
+func collectionBrowseOptions(library object) object {
+	sorts := append([]object(nil), library["sorts"].([]object)...)
+	sorts[0] = object{"id": "server", "directions": []string{"asc", "desc"}}
+	return object{"sorts": sorts, "defaultSort": "server", "defaultDirection": "asc"}
+}
+
+func requestedBrowseSort(values url.Values, sorts []object, defaultSort, defaultDirection string) (string, string, bool) {
+	sort, direction := values.Get("sort"), values.Get("direction")
+	if sort == "" {
+		sort = defaultSort
+	} else if frontend.IsLastViewedSort(sort) {
+		sort = string(frontend.SortLastViewed)
+	}
+	if direction == "" {
+		if sort == defaultSort {
+			direction = defaultDirection
+		} else {
+			direction = defaultDirectionForSort(sorts, sort, "")
+		}
+	}
+	return sort, direction, allowedSortDirection(sorts, sort, direction)
+}
+
 func libraryQuery(r *http.Request, view frontend.View, library object) (frontend.ItemQuery, string, string, int) {
 	q := frontend.ItemQuery{Limit: limit(r), NoTotal: true, CheapTotal: true}
 	options := library["browse"].(object)
@@ -410,30 +435,13 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 		defDir = activeTab.Direction
 	}
 
-	if !isPlugin && values.Get("collectionId") != "" && values.Get("direction") != "desc" {
+	if !isPlugin && values.Get("collectionId") != "" {
+		options = collectionBrowseOptions(options)
+		sorts = options["sorts"].([]object)
 		defSort, defDir = "server", "asc"
 	}
-	sort, direction := values.Get("sort"), values.Get("direction")
-	if sort == "" {
-		sort = defSort
-	} else if frontend.IsLastViewedSort(sort) {
-		sort = string(frontend.SortLastViewed)
-	}
-	if direction == "" {
-		if values.Get("sort") != "" {
-			if sort == defSort {
-				direction = defDir
-			} else {
-				// The library's default direction belongs to its default
-				// sort: a newest-first library asked for title without a
-				// direction lists A to Z, not Z to A.
-				direction = defaultDirectionForSort(sorts, sort, "")
-			}
-		} else {
-			direction = defDir
-		}
-	}
-	if !allowedSortDirection(sorts, sort, direction) {
+	sort, direction, ok := requestedBrowseSort(values, sorts, defSort, defDir)
+	if !ok {
 		return q, sort, direction, 400
 	}
 	if sort != "server" {

@@ -350,6 +350,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
+	if keysetHint == "" && q.Filter.IncludeKeys == nil && core.ClientCatalogueCount(ctx) {
+		if index := clientSortIndex(q); index != "" {
+			keysetHint = c.indexedBy(index)
+		}
+	}
 	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
 		index := "catalog_titles_rating_order"
 		if q.Filter.Type == "" {

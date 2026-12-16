@@ -315,7 +315,7 @@ func BrowseSeekable(q BrowseQuery) bool {
 		return false
 	}
 	switch q.Sort {
-	case SortTitle, SortPopularity, SortRating, SortYear, SortReleased, SortDuration, SortAdded:
+	case SortTitle, SortPopularity, SortRating, SortYear, SortReleased, SortDuration, SortAdded, SortUpdated:
 		return true
 	}
 	return false

@@ -66,12 +66,21 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		}
 		return items, err
 	}
+	indexHint := c.browseIndexHint(q.Filter)
+	if indexHint == "" && q.Filter.IncludeKeys == nil {
+		if index := clientSortIndex(q); index != "" {
+			indexHint = c.indexedBy(index)
+		}
+	}
+	if q.Sort == core.SortUpdated && q.Filter.UpdatedAfter == 0 {
+		where += " AND t.fetched_at>=0"
+	}
 	var items []core.Title
 	for _, r := range ranges {
 		if len(items) >= want {
 			break
 		}
-		page, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+r.pred+` ORDER BY `+order+` LIMIT ?`, append(append(append([]any{}, args...), r.args...), want-len(items))...)
+		page, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+indexHint+` WHERE `+where+r.pred+` ORDER BY `+order+` LIMIT ?`, append(append(append([]any{}, args...), r.args...), want-len(items))...)
 		if err != nil {
 			return nil, err
 		}

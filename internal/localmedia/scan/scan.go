@@ -397,23 +397,24 @@ type cachedIgnore struct {
 }
 
 type scanRun struct {
-	s            *Scanner
-	root         Root
-	rec          RootRecord
-	haveRec      bool
-	sum          Summary
-	class        DeviceClass
-	device       string
-	force        bool // full walk
-	forceDir     bool // targeted rescan: always list forceRel
-	forceRel     string
-	batch        []Change
-	pendingInDir int
-	moves        *moveBuffer
-	now          time.Time
-	offline      bool
-	ignoreStack  []cachedIgnore
-	links        LinkResolver
+	s             *Scanner
+	root          Root
+	rec           RootRecord
+	haveRec       bool
+	sum           Summary
+	class         DeviceClass
+	device        string
+	force         bool // full walk
+	forceDir      bool // targeted rescan: always list forceRel
+	forceRel      string
+	batch         []Change
+	pendingInDir  int
+	moves         *moveBuffer
+	now           time.Time
+	offline       bool
+	ignoreStack   []cachedIgnore
+	links         LinkResolver
+	sampleVolumes map[uint64]bool
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {

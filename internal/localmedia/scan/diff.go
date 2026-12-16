@@ -266,6 +266,11 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 	}
 	*dirChanged = true
 	if run.settled(e) {
+		// Save a baseline on local storage while the source still exists.
+		// A later copy has a different file key and may outlive this path.
+		if _, ok := run.s.State.(contentIdentityState); ok && !run.sum.Status.DeferMediaProbe && e.canSample() {
+			run.sampleEntry(&e, false)
+		}
 		*changed = append(*changed, e)
 	} else {
 		run.pendingInDir++
@@ -276,8 +281,8 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 
 // sampleEntry gathers optional evidence for a move. An unreadable sample
 // leaves reconciliation free to use the listing and file key.
-func (run *scanRun) sampleEntry(e *Entry) {
-	abs := filepath.Join(run.root.Path, filepath.FromSlash(e.DiskRelPath))
+func (run *scanRun) sampleEntry(e *Entry, plausibleMove bool) {
+	abs := filepath.Join(run.root.Path, filepath.FromSlash(entryDiskPath(*e)))
 	release := run.s.acquire(run.device, run.class)
 	defer release()
 	f, err := run.links.Open(abs)
@@ -285,11 +290,36 @@ func (run *scanRun) sampleEntry(e *Entry) {
 		return
 	}
 	defer f.Close()
+	if !plausibleMove {
+		// A local root can contain a nested mount or link to deferred storage.
+		info, err := f.Stat()
+		if err != nil || !run.localSampleVolume(f, fileKeyOf(abs, info).Volume) {
+			return
+		}
+	}
 	sample, err := sampleContent(f, abs, *e)
 	if err != nil {
 		return
 	}
 	e.ContentSample = sample
+}
+
+func (e Entry) canSample() bool {
+	return e.Size > 0 && (e.Kind == Video || e.Kind == Strm || e.Kind == Disc)
+}
+
+func (run *scanRun) localSampleVolume(f *os.File, volume uint64) bool {
+	if local, ok := run.sampleVolumes[volume]; ok {
+		return local
+	}
+	local := !storageFor(f).volatile
+	if volume != 0 {
+		if run.sampleVolumes == nil {
+			run.sampleVolumes = make(map[uint64]bool)
+		}
+		run.sampleVolumes[volume] = local
+	}
+	return local
 }
 
 // Sample the start, middle and end. Including size in the lookup keeps

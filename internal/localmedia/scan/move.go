@@ -322,7 +322,7 @@ type contentCandidateState interface {
 }
 
 func (run *scanRun) sampleMoveCandidate(state contentCandidateState, entry *Entry, displaced map[string]bool) error {
-	if entry.Size <= 0 || (entry.Kind != Video && entry.Kind != Strm && entry.Kind != Disc) {
+	if entry.ContentSample != "" || !entry.canSample() {
 		return nil
 	}
 	oldEntries, err := state.SampledFilesBySize(*entry)
@@ -335,7 +335,7 @@ func (run *scanRun) sampleMoveCandidate(state contentCandidateState, entry *Entr
 		}
 		gone, _ := run.contentPathGone(old, *entry)
 		if gone || displaced[old.RelPath] || run.occupiedMoveSource(old, *entry) {
-			run.sampleEntry(entry)
+			run.sampleEntry(entry, true)
 			break
 		}
 	}

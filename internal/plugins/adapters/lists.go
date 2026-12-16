@@ -70,7 +70,7 @@ func Attach(mgr *plugins.Manager, cols *collections.Service, pers *personalize.E
 }
 
 // Sync updates all adapter registrations for one plugin record.
-func (b *Bridge) Sync(_ context.Context, r plugins.Record) {
+func (b *Bridge) Sync(ctx context.Context, r plugins.Record) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -109,6 +109,16 @@ func (b *Bridge) Sync(_ context.Context, r plugins.Record) {
 			fields:     plugins.ParseListParamFields(ls.Params),
 		}
 		kind.catalog, kind.declared = plugins.ListCatalog(r.Manifest.Stremio(), ls)
+		var resolve func(string) (string, bool)
+		if strings.HasPrefix(strings.TrimSpace(ls.Label), "$t:") {
+			resolve = b.mgr.ResolveTextFunc(ctx, r.ID, "en")
+		}
+		kind.title = core.ResolvePluginRowTitle(kind.ID(), ls.Label, resolve)
+		// Generated Stremio labels append the wire media type to distinguish
+		// catalogues in pickers. The row itself uses the catalogue name.
+		if kind.declared {
+			kind.title = strings.TrimSuffix(kind.title, " · "+kind.catalog.Type)
+		}
 		if b.cols != nil {
 			_ = b.cols.RegisterSourceKind(kind)
 		}
@@ -167,6 +177,7 @@ type listSourceKind struct {
 	mgr        *plugins.Manager
 	pluginID   string
 	pluginName string
+	title      string
 	meta       plugins.ListSourceMeta
 	fields     []plugins.ListParamField
 	// catalog is the catalog the list reads. Its Type is empty for a
@@ -191,7 +202,7 @@ func (k *listSourceKind) ID() string {
 }
 
 func (k *listSourceKind) label() string {
-	return resolvePlainText(k.mgr, k.pluginID, k.meta.Label, firstNonEmpty(k.pluginName, k.meta.Key))
+	return k.title
 }
 
 func (k *listSourceKind) mediaTypes() []string {
@@ -210,8 +221,10 @@ func (k *listSourceKind) Describe() collections.KindDescribe {
 	if defaults != "{}" {
 		defaults = `{"params":` + defaults + `}`
 	}
+	label := pluginText(k.pluginID, strings.TrimSpace(k.meta.Label))
+	label.Resolved = k.label()
 	return collections.KindDescribe{
-		Label:      pluginText(k.pluginID, firstNonEmpty(k.meta.Label, k.meta.Key)),
+		Label:      label,
 		Hint:       pluginText(k.pluginID, k.meta.Hint),
 		Icon:       "list-video",
 		Order:      500,
@@ -542,15 +555,9 @@ type rowSourceKind struct {
 // collections.LayoutRow.
 func (r *rowSourceKind) Info() core.RowSourceInfo {
 	k := r.list
-	title := k.label()
-	// Stremio's generated labels append the wire media type to disambiguate
-	// catalogues. Keep the human title in Recommendations and Collections.
-	if suffix := " · " + k.catalog.Type; k.declared && strings.HasSuffix(title, suffix) {
-		title = strings.TrimSuffix(title, suffix)
-	}
 	info := core.RowSourceInfo{
 		Kind:        k.ID(),
-		Title:       title,
+		Title:       k.label(),
 		Description: resolvePlainText(k.mgr, k.pluginID, k.meta.Hint, ""),
 		Group:       "plugins",
 		Plugin:      firstNonEmpty(k.pluginName, k.pluginID),

@@ -3,7 +3,6 @@ package collections
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -47,10 +46,7 @@ func (s *Service) listRowCache() *listRows {
 // pluginListSpec is the ephemeral spec a plugin list row reads through.
 func (s *Service) pluginListSpec(kind SourceKind, kindID string, params map[string]string) core.CollectionSpec {
 	desc := kind.Describe()
-	name := strings.TrimSpace(desc.Label.Resolved)
-	if name == "" {
-		name = kindID
-	}
+	name := core.ResolvePluginRowTitle(kindID, desc.Label.Resolved, nil)
 	mediaType := MediaMixed
 	if len(desc.MediaTypes) == 1 {
 		switch desc.MediaTypes[0] {
@@ -125,10 +121,7 @@ func (s *Service) pluginListRow(ctx context.Context, user *core.User, id string)
 	if err != nil {
 		return nil, err
 	}
-	title := strings.TrimSpace(kind.Describe().Label.Resolved)
-	if title == "" {
-		title = kindID
-	}
+	title := core.ResolvePluginRowTitle(kindID, kind.Describe().Label.Resolved, nil)
 	hub := core.Hub{ID: sig, Title: title, Style: "shelf", Promoted: true, Items: items, More: more, Context: "hub.home.collection"}
 	switch media {
 	case MediaMovie:

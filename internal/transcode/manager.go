@@ -1554,6 +1554,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		d.VideoCodec == "h264" && d.H264Level > 0
 	var continuation *hardwareReservation
 	var qualityReason string
+	var guardedHDRDownscale bool
 	if encodeVOD {
 		picked := continuationSpec
 		var err error
@@ -1604,6 +1605,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		if qualityReason != "" {
 			m.log.Info(qualityReason, "session", id, "height", picked.hardwareLoad().height, "device", picked.Accel.Name, "measuredSpeed", picked.qualityRejectedSpeed)
+		}
+		if picked.SoftwareDecode && amdVCN3UHDMain10VOD(picked, v) {
+			pic := planPicture(picked, v, d.VideoCodec)
+			guardedHDRDownscale = pic.tonemap && pic.scaling && !pic.tenBit &&
+				pic.w <= 1920 && pic.h <= 1080
 		}
 	}
 
@@ -1804,6 +1810,21 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		if fastStart {
 			opened.plan = openingRamp
+		}
+		const guardedHDRFirstCut = 500 * time.Millisecond
+		if guardedHDRDownscale && !fastStart && !req.AdaptiveHLS && req.Ramp.Version == 0 &&
+			req.Resume == nil && req.SegmentDuration <= 0 && offset == 0 && req.FirstSegmentAt == 0 &&
+			!req.ArchiveInput && d.Container == ContainerFMP4 && span > segDur && segDur >= 2*guardedHDRFirstCut {
+			// Split only the first cut. The existing chunk muxer forces the
+			// extra keyframe on the same encoder run and keeps every later
+			// boundary at its original media time.
+			if len(opening) == 0 {
+				opening = []time.Duration{segDur}
+			}
+			if opening[0] >= 2*guardedHDRFirstCut {
+				opening = append([]time.Duration{guardedHDRFirstCut, opening[0] - guardedHDRFirstCut}, opening[1:]...)
+				opened.plan = openingContinuous
+			}
 		}
 		plan = buildTimeline(span, segDur, timelineOptions{
 			steadyMode:      steadyMode,

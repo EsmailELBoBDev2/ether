@@ -19,6 +19,13 @@ type TrackPreferences = frontend.PlaybackTrackPreferences
 type MarkerProvider = frontend.MarkerRanges
 
 func (s *Server) trackScope(ctx context.Context, key frontend.RatingKey) frontend.TrackScope {
+	scope, _ := reqmemo.Do(ctx, "plex:track-scope:"+key.String()+":"+FromContext(ctx).ClientID, func() (frontend.TrackScope, error) {
+		return s.readTrackScope(ctx, key), nil
+	})
+	return scope
+}
+
+func (s *Server) readTrackScope(ctx context.Context, key frontend.RatingKey) frontend.TrackScope {
 	scope := frontend.TrackScope{Device: FromContext(ctx).ClientID}
 	wanted := frontend.TypeMovie
 	switch key.Kind() {
@@ -514,6 +521,24 @@ func (s *Server) preloadTrackChoices(ctx context.Context, pr *Request, ts []fron
 		return
 	}
 	start := time.Now()
+	if scopes, ok := s.svc().trackPrefs.(interface {
+		PreloadScopes(context.Context, int64, []frontend.PlaybackPreferenceScope) error
+	}); ok {
+		page := make([]frontend.PlaybackPreferenceScope, 0, len(keys))
+		selected := make(map[frontend.RatingKey]bool, len(keys))
+		for _, key := range keys {
+			selected[key] = true
+		}
+		for _, title := range ts {
+			if selected[title.Key] && isPlayable(title.Type) {
+				page = append(page, frontend.PlaybackPreferenceScope(s.trackScope(ctx, title.Key)))
+			}
+		}
+		if err := scopes.PreloadScopes(ctx, pr.User.ID, page); err != nil {
+			s.warnEnrichment(ctx, pr, "preload scoped stream preferences", start, err)
+		}
+	}
+	start = time.Now()
 	if err := s.svc().trackPrefs.PreloadChoices(ctx, pr.User.ID, keys); err != nil {
 		s.warnEnrichment(ctx, pr, "preload stream preferences", start, err)
 	}

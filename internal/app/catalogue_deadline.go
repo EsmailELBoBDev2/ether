@@ -78,10 +78,9 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		floorHome := smallHome != nil && smallHostHomeRoute(surface, r)
 		if !floorHome && !catalogueDeadlineRoute(surface, r) {
-			// Plex puts its own deadline around direct metadata reads.
-			// They still need the same reader routing as catalogue listings.
-			if surface == "plex" && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-				(strings.HasPrefix(r.URL.Path, "/library/metadata/") || strings.HasPrefix(r.URL.Path, "/playQueues/")) {
+			// Direct metadata and queue responses render viewer state outside
+			// the catalogue listing middleware's deadline and admission.
+			if surface == "plex" && plexEnrichmentReadRoute(r) {
 				ctx := store.WithCatalogueRead(r.Context())
 				if sqliteReadGate != nil {
 					ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
@@ -174,6 +173,14 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			}
 		}
 	})
+}
+
+func plexEnrichmentReadRoute(r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return r.URL.Path == "/playQueues"
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(strings.HasPrefix(r.URL.Path, "/library/metadata/") || strings.HasPrefix(r.URL.Path, "/playQueues/"))
 }
 
 func catalogueDeadlineRoute(surface string, r *http.Request) bool {

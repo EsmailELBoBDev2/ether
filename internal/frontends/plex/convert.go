@@ -746,7 +746,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 		}
 		var media []model.Media
-		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, deferSlots, &selectedChapterMedia)
+		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, o.searchIdentity, deferSlots, &selectedChapterMedia)
 		if !deferred {
 			finish(media)
 		}
@@ -1036,11 +1036,11 @@ func (s *Server) resumedVersion(ctx context.Context, pr *Request, t *frontend.Ti
 // the admitted source. withVariants permits cached labels on detail/queue.
 func (s *Server) mediaFor(ctx context.Context, pr *Request, t *frontend.Title, withStreams, withVariants, sessionMedia bool) ([]model.Media, string) {
 	sec, _ := s.sectionForTitle(ctx, t)
-	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, nil, nil)
+	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, false, nil, nil)
 	return media, edition
 }
 
-func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo) ([]model.Media, string, frontend.MediaInfo) {
+func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail, searchSummary bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo) ([]model.Media, string, frontend.MediaInfo) {
 	info, ps, resumed, probedSource := s.mediaInfoWithResumed(ctx, pr, t)
 	singleDetail := !batchDetail && withStreams && pr != nil && pr.versionItemKey == t.Key
 	identityKey := s.playIdentityFor(pr, t.Key)
@@ -1146,6 +1146,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			if singleDetail && versions[0].Auto && !versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
 				pr.detailTracksKnown = true
 			}
+			// Plex mobile can list each Media in a search hit as a
+			// separate server choice. Search advertises the default
+			// source; item detail still serves the full version menu.
+			if searchSummary {
+				versions = versions[:1]
+			}
 			refs := s.variantRefs(t, versions)
 			render := func(ids map[frontend.VariantRef]int64) []model.Media {
 				return s.slotMedia(ctx, pr, t, library, versions, ids, info, ps, resumed, stamp, withStreams, batchDetail, selectedChapterMedia)
@@ -1193,6 +1199,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		}
 		var cachedAuto frontend.MediaInfo
 		if media, edition := s.mediaForVariants(ctx, pr, t, library, stamp, probed, probedRelease, playedSelector, playedRec, ps, &cachedAuto); len(media) > 0 {
+			if searchSummary {
+				media = media[:1]
+			}
 			return media, edition, info
 		}
 		if cachedAuto.HasPlayableMedia() {

@@ -531,11 +531,20 @@ type LiveChannelFavorites interface {
 	SetChannelFavorite(context.Context, *Viewer, string, bool) error
 }
 
-// PlexChannelFavorites imports the account's stars for this server's guide.
-type PlexChannelFavorites interface {
-	SyncPlexChannelFavorites(context.Context, *Viewer, []string) error
+// ChannelFavorites reads local guide stars and applies a snapshot from the mounted client service.
+type ChannelFavorites interface {
+	SyncChannelFavorites(context.Context, *Viewer, []string) error
 	ChannelFavorites(context.Context, *Viewer) (map[string]bool, error)
 }
+
+const (
+	LiveHomeFavourites = core.LiveHomeFavourites
+	LiveHomeForYou     = core.LiveHomeForYou
+	LiveHomeTrending   = core.LiveHomeTrending
+)
+
+// IsLiveHomeSource reports whether kind identifies a themed Live now row.
+func IsLiveHomeSource(kind string) bool { return core.IsLiveHomeSource(kind) }
 
 // LiveHomeShelves supplies ranked current airings to protocol-specific Home renderers.
 type LiveHomeShelves interface {

@@ -1332,7 +1332,7 @@ func (s surfaceLiveTV) ChannelFavorites(ctx context.Context, v *frontend.Viewer)
 	return s.app.livetv.ChannelFavorites(ctx, v)
 }
 
-func (s surfaceLiveTV) SyncPlexChannelFavorites(ctx context.Context, v *frontend.Viewer, channels []string) error {
+func (s surfaceLiveTV) SyncChannelFavorites(ctx context.Context, v *frontend.Viewer, channels []string) error {
 	viewer, err := s.viewer(ctx, v)
 	if err != nil {
 		return err

@@ -20,7 +20,7 @@ func (s *Server) refreshLiveFavorites(r *http.Request) {
 	if !ok || !receipt.PlexCredential() || pr == nil || pr.User == nil || pr.User.PlexID <= 0 || pr.Token == "" || !s.liveTVEnabled() {
 		return
 	}
-	service, ok := s.svc().liveTV.(frontend.PlexChannelFavorites)
+	service, ok := s.svc().liveTV.(frontend.ChannelFavorites)
 	if !ok {
 		return
 	}
@@ -84,7 +84,7 @@ func (s *Server) refreshLiveFavorites(r *http.Request) {
 		if identity := s.getHost().Identity; identity == nil || identity.ReceiptCurrent(ctx, receipt) != nil {
 			return
 		}
-		if err := service.SyncPlexChannelFavorites(ctx, &u, ids); err != nil && ctx.Err() == nil {
+		if err := service.SyncChannelFavorites(ctx, &u, ids); err != nil && ctx.Err() == nil {
 			s.log.Warn("sync Plex guide favourites", "error", err)
 		}
 	})

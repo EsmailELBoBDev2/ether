@@ -3,7 +3,6 @@ package plex
 import (
 	"net/http"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -52,7 +51,7 @@ func (s *Server) liveHomeRowEnabled(r *http.Request, id string) bool {
 	if gate, ok := s.recommender().(frontend.HomeRowLayoutGate); ok {
 		return gate.HomeRowEnabled(withStoredPolicy(r.Context()), pr.User, s.hubContext(pr, 0), id)
 	}
-	return id == core.LiveHomeFavourites || id == core.LiveHomeForYou
+	return id == frontend.LiveHomeFavourites || id == frontend.LiveHomeForYou
 }
 
 func (s *Server) liveHomeShelf(r *http.Request, id string, row frontend.LiveHomeShelf) model.Hub {
@@ -69,7 +68,7 @@ func (s *Server) liveHomeShelf(r *http.Request, id string, row frontend.LiveHome
 	}
 	titleKind := id
 	if row.TrendingFallback {
-		titleKind = core.LiveHomeTrending
+		titleKind = frontend.LiveHomeTrending
 	}
 	title := rowtext.LiveHomeTitle(titleKind)
 	metadata := s.liveDiscoveryToMetadata(r, items, channels)
@@ -81,7 +80,7 @@ func (s *Server) liveHomeShelf(r *http.Request, id string, row frontend.LiveHome
 func (s *Server) handleLiveHomeRow(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "row")
 	source, ok := s.svc().liveTV.(frontend.LiveHomeShelves)
-	if !ok || !core.IsLiveHomeSource(id) || !s.liveHomeRowEnabled(r, id) {
+	if !ok || !frontend.IsLiveHomeSource(id) || !s.liveHomeRowEnabled(r, id) {
 		http.NotFound(w, r)
 		return
 	}

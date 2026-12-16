@@ -479,7 +479,7 @@ func (s *Server) handleLiveChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	s.refreshLiveFavorites(r)
 	var favorites map[string]bool
-	if service, ok := s.svc().liveTV.(frontend.PlexChannelFavorites); ok {
+	if service, ok := s.svc().liveTV.(frontend.ChannelFavorites); ok {
 		favorites, _ = service.ChannelFavorites(r.Context(), FromContext(r.Context()).User)
 	}
 	w.Header().Set("Cache-Control", "private, no-cache")
@@ -929,9 +929,7 @@ const liveHomeHubID = "live"
 // liveTVHub is the Live TV provider's On Now hub.
 func (s *Server) liveTVHub(r *http.Request) *model.Hub {
 	var h *model.Hub
-	if gate, ok := s.recommender().(interface {
-		LiveDiscoveryEnabled(context.Context, *frontend.User, frontend.HubContext) bool
-	}); ok {
+	if gate, ok := s.recommender().(frontend.LiveDiscoveryGate); ok {
 		pr := FromContext(r.Context())
 		if gate.LiveDiscoveryEnabled(withStoredPolicy(r.Context()), pr.User, s.hubContext(pr, 0)) {
 			h, _ = s.liveOnNowProjection(r)
@@ -949,9 +947,15 @@ func (s *Server) liveTVHub(r *http.Request) *model.Hub {
 func (s *Server) liveTVHubProjection(r *http.Request) (*model.Hub, frontend.Row) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
-	if layout, ok := s.recommender().(frontend.HomeRowLayoutGate); ok &&
-		!layout.HomeRowEnabled(ctx, pr.User, s.hubContext(pr, 0), liveHomeHubID) {
-		return nil, frontend.Row{}
+	switch layout := s.recommender().(type) {
+	case frontend.LegacyLiveHomeGate:
+		if !layout.LegacyLiveHomeEnabled(ctx, pr.User, s.hubContext(pr, 0)) {
+			return nil, frontend.Row{}
+		}
+	case frontend.HomeRowLayoutGate:
+		if !layout.HomeRowEnabled(ctx, pr.User, s.hubContext(pr, 0), liveHomeHubID) {
+			return nil, frontend.Row{}
+		}
 	}
 	return s.liveOnNowProjection(r)
 }

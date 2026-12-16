@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/homefilter"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -504,7 +503,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 const defaultHomeRowBudget = 20
 
 func isCrossLibraryHub(id string) bool {
-	if core.IsLiveHomeSource(id) {
+	if frontend.IsLiveHomeSource(id) {
 		return true
 	}
 	switch id {

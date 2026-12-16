@@ -904,6 +904,15 @@ func stableRowID(key core.PageKey, s string) string {
 // HomeRowEnabled checks whether Home shows an app-built row (Continue
 // Watching) for the viewer now.
 func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {
+	return e.homeRowEnabled(ctx, user, hc, id, true)
+}
+
+// LegacyLiveHomeEnabled gates the original On Now shelf independently of the default Live now rows.
+func (e *Engine) LegacyLiveHomeEnabled(ctx context.Context, user *core.User, hc core.HubContext) bool {
+	return e.homeRowEnabled(ctx, user, hc, KindLive, false)
+}
+
+func (e *Engine) homeRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string, defaultLive bool) bool {
 	ctx = core.WithCatalogViewer(ctx, user)
 	hc.SectionID = 0
 	if hc.Now.IsZero() {
@@ -915,7 +924,8 @@ func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.Hu
 	pl := e.homeGatePlan(ctx, viewer, row)
 	p := pl.match(row)
 	if p == nil {
-		return false
+		// The default layout serves Live now through its themed rows.
+		return defaultLive && id == KindLive && !pl.saved
 	}
 	return p.active(viewer, hc)
 }

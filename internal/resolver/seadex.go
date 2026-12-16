@@ -612,12 +612,17 @@ func (s *Service) saveSeaDexKey(ctx context.Context, job seaDexJob, alID int64, 
 	if reqKey == "" {
 		return
 	}
+	// Play reads these keys without a confirmation mark, including after
+	// restart. Never publish a result from an obsolete or unchecked map.
+	if core.KeepWork(ctx) && (job.generation == 0 || job.generation != s.keepMapGeneration()) {
+		return
+	}
 	s.mu.Lock()
 	boundMap(s.seaDexKeys, maxSeaDexKeys, func(v seaDexKeyCache) bool { return now.Sub(v.updatedAt) >= seaDexRetention })
 	kc := seaDexKeyCache{alID: alID, updatedAt: now}
 	if core.KeepWork(ctx) {
 		kc.generation = job.generation
-		kc.confirmed = kc.generation != 0 && kc.generation == s.keepMapGeneration()
+		kc.confirmed = true
 		kc.order = job.sreq.EffectiveEpisodeOrder()
 		kc.implicit = job.sreq.EpisodeSource == "" && job.sreq.EpisodeOrder.Source == ""
 	}

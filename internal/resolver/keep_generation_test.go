@@ -47,7 +47,8 @@ func TestKeepMappingGeneration(t *testing.T) {
 	sdClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"totalPages":1,"items":[{"alID":1,"trs":[]}]}`))}, nil
 	})}
-	s := New(&fakeIndexer{}, fakeHealth{}, store.OpenTest(t), testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: sdClient})
+	db := store.OpenTest(t)
+	s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: sdClient})
 	t.Cleanup(func() { s.Close() })
 	req := searchRequestFor(testAnimeEpisode())
 	movie := core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 112233}}
@@ -73,6 +74,17 @@ func TestKeepMappingGeneration(t *testing.T) {
 	m.inject.Store(&inject)
 	s.runSeaDexJob(true, seaDexJob{reqKey: seaDexLookupKey(req), sreq: req})
 
+	// Play sees the refreshed map miss in memory and after restart.
+	for _, restart := range []bool{false, true} {
+		reader := s
+		if restart {
+			reader = New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: sdClient})
+			defer reader.Close()
+		}
+		if id, known := reader.cachedSeaDexAniListID(play, seaDexLookupKey(req), req, clock.now()); known || id != 0 {
+			t.Errorf("restart=%v: Play got obsolete ID %d, known %v", restart, id, known)
+		}
+	}
 	keep, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
 	_, _, curOK, curErr := m.Service.Lookup(keep, req, animemap.AniList)
 	id, known := s.cachedSeaDexAniListID(keep, seaDexLookupKey(req), req, clock.now())

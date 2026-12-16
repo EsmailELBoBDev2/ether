@@ -148,21 +148,29 @@ func (m *Manager) rememberAudioFallback(key core.RatingKey, profile string, scop
 	exp := now.Add(audioFallbackTTL)
 	k := audioFallbackKey{key: key, profile: profile, releaseID: releaseID, scope: scope}
 	m.cacheAudioFallback(k, now, exp)
-	if m.playbackWrites != nil {
-		m.playbackWrites.Enqueue(fmt.Sprintf("audio/%#v", k), func(ctx context.Context) error {
-			return m.persistAudioFallback(ctx, k, now, exp)
-		})
+	if !m.hasAudioFallbackDB() {
 		return
 	}
-	if m.hasAudioFallbackDB() {
-		ctx, cancel := context.WithTimeout(context.Background(), audioFallbackDBTimeout)
+
+	// Commit before returning when storage is available. The outbox retries
+	// transient failures and drains pending writes during manager shutdown.
+	ctx := context.Background()
+	var err error
+	if m.playbackWrites != nil {
+		_, err = m.playbackWrites.Write(ctx, fmt.Sprintf("audio/%#v", k), func(ctx context.Context) error {
+			return m.persistAudioFallback(ctx, k, now, exp)
+		})
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, store.DefaultOutboxTimeout)
 		defer cancel()
-		// The in-memory result is still usable when persistence fails.
-		_ = m.persistAudioFallback(ctx, k, now, exp)
+		err = m.persistAudioFallback(ctx, k, now, exp)
+	}
+	if err != nil && m.log != nil {
+		m.log.Debug("persist audio fallback failed", "key", key, "release", releaseID, "err", err)
 	}
 }
 
-const audioFallbackDBTimeout = 250 * time.Millisecond
+const audioFallbackReadTimeout = 250 * time.Millisecond
 
 func (m *Manager) hasAudioFallbackDB() bool {
 	return m.resume != nil && m.resume.db != nil && (m.deps.Cluster == nil || m.deps.Cluster.NodeID() != "")
@@ -259,7 +267,7 @@ func (m *Manager) audioFallbackCached(ctx context.Context, key core.RatingKey, p
 		return ok
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, audioFallbackDBTimeout)
+	ctx, cancel := context.WithTimeout(ctx, audioFallbackReadTimeout)
 	defer cancel()
 	var expUnix int64
 	err := m.resume.db.QueryRowContext(ctx, `

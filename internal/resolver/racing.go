@@ -22,6 +22,7 @@ type candidate struct {
 	audioWithinQuality bool
 	media              core.MediaInfo
 	rangeFit           int
+	hybridDV           bool
 	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
 	knownCachedHint    bool     // caller already knows this torrent candidate is cached on debrid
 	seasonEvidence     bool     // release names the requested season or episode of a named season

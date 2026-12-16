@@ -601,6 +601,8 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 		if a.verdict != answerCached || a.torrentID != got.TorrentID || !slices.Equal(a.files, files) || a.expires.Sub(at) <= time.Hour {
 			p.writeAnswer(ctx, key, learnedAnswer{verdict: answerCached, torrentID: got.TorrentID, files: files}, at)
 		}
+	case keepSent(ctx) && keepRefused(err):
+		// A Keep refusal is remembered by Keep alone (keep_refusals.go).
 	case errors.Is(err, ErrBlockedFile) && chosen.ID != "":
 		file := fileAnswerKey(req.InfoHash, chosen.Path, chosen.Size, chosen.ID)
 		if p.answer(ctx, file, now()).verdict != answerBlockedFile {
@@ -696,6 +698,8 @@ func (p *accountPacer) linkRemembered(ctx context.Context, h Handle, now func() 
 	}
 	result, err := link(ctx, h)
 	switch {
+	case keepSent(ctx) && keepRefused(err):
+		// Remembered by Keep alone.
 	case errors.Is(err, ErrBlockedHash):
 		p.writeAnswer(ctx, answerKey{hash: h.InfoHash}, learnedAnswer{verdict: answerBlockedHash}, now())
 	case errors.Is(err, ErrBlocked):

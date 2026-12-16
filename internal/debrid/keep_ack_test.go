@@ -30,6 +30,15 @@ type lifecycleAccount struct {
 	state         atomic.Value
 	listed        atomic.Bool
 	adds, removes atomic.Int32
+	requests      atomic.Int32 // every provider request
+	hash          atomic.Value // the release's info hash; testHash when unset
+}
+
+func (f *lifecycleAccount) cur() string {
+	if h, ok := f.hash.Load().(string); ok && h != "" {
+		return h
+	}
+	return testHash
 }
 
 func newLifecycle(t *testing.T, kind, state string) *lifecycleAccount {
@@ -65,11 +74,12 @@ func (f *lifecycleAccount) service(db *sql.DB, node clusterbus.Node) *Service {
 }
 
 func (f *lifecycleAccount) run(ctx context.Context, s *Service) error {
-	_, err := s.acquireOn(ctx, s.active()[0], Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), Private: f.state.Load() == "private"}, acquireReq(false).Choose, f.state.Load() != "cleanup", false)
+	_, err := s.acquireOn(ctx, s.active()[0], Payload{InfoHash: f.cur(), Magnet: bareMagnet(f.cur()), Private: f.state.Load() == "private"}, acquireReq(false).Choose, f.state.Load() != "cleanup", false)
 	return err
 }
 
 func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.requests.Add(1)
 	state := f.state.Load().(string)
 	ready := state == "ready"
 	q := r.URL.Query()
@@ -95,6 +105,9 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "unknown", http.StatusServiceUnavailable)
 			return
+		case "refuse":
+			f.refuse(w)
+			return
 		}
 	}
 	if class == "delete" {
@@ -117,7 +130,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(`{"id":"77"}`)
 	case "/torrents":
 		if f.listed.Load() {
-			send(`[{"id":"77","hash":"%s","status":"downloaded"}]`, testHash)
+			send(`[{"id":"77","hash":"%s","status":"downloaded"}]`, f.cur())
 		} else {
 			send("[]")
 		}
@@ -132,7 +145,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if state == "terminal" {
 			status = "dead"
 		}
-		send(`{"id":"77","hash":"%s","status":"%s","files":[{"id":1,"path":"/Film.mkv","bytes":2000000000,"selected":1}],"links":["https://rd.example/film"]}`, testHash, status)
+		send(`{"id":"77","hash":"%s","status":"%s","files":[{"id":1,"path":"/Film.mkv","bytes":2000000000,"selected":1}],"links":["https://rd.example/film"]}`, f.cur(), status)
 	case "/unrestrict/link":
 		send(`{"download":"https://cdn.example/film","filesize":2000000000}`)
 	case "/v4/magnet/upload":
@@ -148,7 +161,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			send(`{"status":"success","data":{"magnets":[]}}`)
 			return
 		}
-		send(`{"status":"success","data":{"magnets":[{"id":77,"hash":"%s","statusCode":%d}]}}`, testHash, code)
+		send(`{"status":"success","data":{"magnets":[{"id":77,"hash":"%s","statusCode":%d}]}}`, f.cur(), code)
 	case "/v4/magnet/files":
 		send(`{"status":"success","data":{"magnets":[{"id":"77","files":[{"n":"Film.mkv","s":2000000000,"l":"https://alldebrid.com/f/film"}]}]}}`)
 	case "/v4/link/unlock":
@@ -159,7 +172,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/torrents/mylist":
 		if q.Get("id") == "" {
 			if f.listed.Load() {
-				tbOK(w, fmt.Sprintf(`[{"id":77,"hash":"%s","download_present":true}]`, testHash))
+				tbOK(w, fmt.Sprintf(`[{"id":77,"hash":"%s","download_present":true}]`, f.cur()))
 			} else {
 				tbOK(w, "[]")
 			}
@@ -173,7 +186,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if state == "terminal" {
 			status = "removed"
 		}
-		tbOK(w, fmt.Sprintf(`{"id":77,"hash":"%s","created_at":"%s","download_state":"%s","download_present":%t,"files":[{"id":1,"name":"Film.mkv","size":2000000000}]}`, testHash, f.clock.now().UTC().Format(time.RFC3339), status, ready))
+		tbOK(w, fmt.Sprintf(`{"id":77,"hash":"%s","created_at":"%s","download_state":"%s","download_present":%t,"files":[{"id":1,"name":"Film.mkv","size":2000000000}]}`, f.cur(), f.clock.now().UTC().Format(time.RFC3339), status, ready))
 	case "/torrents/requestdl":
 		tbOK(w, `"https://cdn.example/film"`)
 	case "/seedbox/add":
@@ -187,7 +200,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ready || state == "terminal" {
 			pct = 100
 		}
-		send(`{"success":true,"value":[{"id":"77","hashString":"%s","downloadPercent":%d,"isZip":%t,"files":[{"id":"1","name":"Film.mkv","size":2000000000,"downloadPercent":%d,"downloadUrl":"https://cdn.example/film"}]}]}`, testHash, pct, state == "terminal", pct)
+		send(`{"success":true,"value":[{"id":"77","hashString":"%s","downloadPercent":%d,"isZip":%t,"files":[{"id":"1","name":"Film.mkv","size":2000000000,"downloadPercent":%d,"downloadUrl":"https://cdn.example/film"}]}]}`, f.cur(), pct, state == "terminal", pct)
 	case "/cloud":
 		send(`{"requestId":"77"}`)
 	case "/cloud/status":
@@ -204,7 +217,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(`{"status":"%s"}`, status)
 	case "/cloud/history":
 		if f.listed.Load() {
-			send(`[{"requestId":"77","status":"downloaded","originalLink":"%s"}]`, bareMagnet(testHash))
+			send(`[{"requestId":"77","status":"downloaded","originalLink":"%s"}]`, bareMagnet(f.cur()))
 		} else {
 			send("[]")
 		}
@@ -227,11 +240,11 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/transfer/directdl":
 		send(`{"status":"success","content":[{"path":"Film.mkv","size":2000000000,"link":"https://cdn.example/film"}]}`)
 	case "/api/availability":
-		send(`{"%s":{"available":true}}`, testHash)
+		send(`{"%s":{"available":true}}`, f.cur())
 	case "/api/jobs", "/api/jobs/77":
 		if class == "list" {
 			if f.listed.Load() {
-				send(`[{"id":"77","info_hash":"%s","status":"complete"}]`, testHash)
+				send(`[{"id":"77","info_hash":"%s","status":"complete"}]`, f.cur())
 			} else {
 				send("[]")
 			}
@@ -284,12 +297,14 @@ type lifecyclePlugin struct {
 }
 
 func (p *lifecyclePlugin) Find(context.Context, string) (string, error) {
+	p.f.requests.Add(1)
 	if p.f.listed.Load() {
 		return "77", nil
 	}
 	return "", nil
 }
 func (p *lifecyclePlugin) Acquire(ctx context.Context, r AcquireRequest) (*Acquired, error) {
+	p.f.requests.Add(1)
 	if p.entered != nil {
 		p.entered <- r.TorrentID
 		<-p.gate
@@ -307,6 +322,9 @@ func (p *lifecyclePlugin) Acquire(ctx context.Context, r AcquireRequest) (*Acqui
 			r.ClaimAnswered(ctx, claim, "", false, ErrTransport)
 			return nil, ErrTransport
 		}
+		if state == "refuse" {
+			r.ClaimAnswered(ctx, claim, "", false, ErrAddRefused)
+		}
 		claim = r.ClaimAnswered(ctx, claim, "77", true, nil)
 		if state == "cleanup" {
 			r.RemoveAdded(ctx, claim, "77", func(context.Context, string) error { p.f.removes.Add(1); return nil })
@@ -314,6 +332,8 @@ func (p *lifecyclePlugin) Acquire(ctx context.Context, r AcquireRequest) (*Acqui
 		}
 	}
 	switch state {
+	case "refuse":
+		return nil, ErrAddRefused
 	case "pending":
 		return nil, pending("77", core.ErrNotCached)
 	case "terminal":

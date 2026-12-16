@@ -1,0 +1,278 @@
+package debrid
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lane"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+)
+
+// Keep add admission.
+//
+// AcquireForKeep is the one way a Keep add reaches a provider account: a
+// title kept at keep time (keep-new) and a kept item put back after it was
+// lost (restore). Nothing calls it yet, and every provider class is
+// switched off, so it adds nothing.
+//
+// The rules it holds:
+//   - A Keep refusal is Keep's alone. It never pauses Play's adds on the
+//     account, never marks a release for Play and never moves Play's
+//     Real-Debrid refusal ladder; Keep keeps its own marks and its own
+//     waits (keepRefusals).
+//   - A Keep add waits while anyone plays on the account: it makes no
+//     request while a Play waits there.
+//   - The add gate itself refuses a Keep add that did not come through
+//     here, or whose provider class is switched off.
+//   - A Keep caller may re-check its job right before the add request
+//     goes out; a refusal there sends nothing.
+
+// Keep add purposes.
+const (
+	KeepPurposeNew     = "keep-new"
+	KeepPurposeRestore = "restore"
+)
+
+// keepSendCap is the most adds one Keep job may send, backup copies
+// included.
+const keepSendCap = 10
+
+var (
+	// ErrKeepAddsOff is a Keep add on a provider class whose Keep adds are
+	// switched off. Nothing was sent.
+	ErrKeepAddsOff = fmt.Errorf("debrid: Keep adds are off for this provider: %w", core.ErrNotAvailable)
+	// ErrKeepSendCap is a Keep job that already sent keepSendCap adds.
+	ErrKeepSendCap = fmt.Errorf("debrid: this Keep job sent its %d adds: %w", keepSendCap, core.ErrNotAvailable)
+	// ErrKeepBackupRefused is a backup copy the backup rule does not allow.
+	ErrKeepBackupRefused = fmt.Errorf("debrid: a backup copy is not allowed here: %w", core.ErrNotAvailable)
+	// errKeepVetoed is a Keep add its job withdrew right before sending.
+	errKeepVetoed = errors.New("debrid: Keep add withdrawn before sending")
+)
+
+// KeepAdd is one Keep add request.
+type KeepAdd struct {
+	Purpose string
+	Release core.Release
+	// Download allows an uncached add (the server's uncached setting,
+	// decided by the caller).
+	Download bool
+	// Hinted is a release a cache-hint source listed as cached here.
+	Hinted bool
+	// Backup is a second copy of a title already held on another account.
+	Backup bool
+	// Sends is how many adds the job already sent, backups included.
+	Sends int
+	// Recheck runs right before the add request goes out (and again
+	// before each request of a multi-step add). An error sends nothing
+	// and is returned.
+	Recheck func(context.Context) error
+}
+
+// keepClass is the Keep class of a provider kind: one per provider, the
+// plugins together.
+func keepClass(kind string) string {
+	if strings.HasPrefix(kind, "plugin:") {
+		return "plugin"
+	}
+	return kind
+}
+
+// keepSwitch holds which Keep classes may add. All are off; turning one
+// on is its own change.
+type keepSwitch struct {
+	mu     sync.RWMutex
+	on     map[string]bool
+	backup bool // the backup-copy setting
+}
+
+func (k *keepSwitch) enabled(class string) bool {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return k.on[class]
+}
+
+func (k *keepSwitch) set(on bool, classes ...string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.on == nil {
+		k.on = map[string]bool{}
+	}
+	for _, c := range classes {
+		k.on[c] = on
+	}
+}
+
+// keepTicket travels with an admitted Keep add. It is the only thing that
+// lets a Keep add pass the add gate, and it tells the refusal sites that
+// the request is Keep's.
+type keepTicket struct {
+	class   string
+	purpose string
+	on      bool
+	recheck func(context.Context) error
+	mu      sync.Mutex
+	vetoed  error
+	granted bool // the gate let a request of this add go out
+}
+
+type keepTicketKey struct{}
+
+func keepTicketOf(ctx context.Context) *keepTicket {
+	t, _ := ctx.Value(keepTicketKey{}).(*keepTicket)
+	return t
+}
+
+// keepSent reports a request sent for an admitted Keep add: its refusals
+// are Keep's alone.
+func keepSent(ctx context.Context) bool {
+	return core.KeepWork(ctx) && keepTicketOf(ctx) != nil
+}
+
+// keepAddGate is the add gate's answer for a Keep add (core.KeepAdd
+// without explicit Play): the lane table's keep-add or kept-put-back cell,
+// granted only to an admitted add of a class switched on whose job still
+// wants it (its re-check runs here, right before the request). A Keep add
+// that did not come through AcquireForKeep is in the ask lane and refused.
+func keepAddGate(ctx context.Context, r *lane.Read, c lane.Class) lane.Cell {
+	t := keepTicketOf(ctx)
+	if t == nil {
+		return lane.No
+	}
+	r.Granted = t.on
+	if r.Granted && t.recheck != nil {
+		if err := t.recheck(ctx); err != nil {
+			t.mu.Lock()
+			t.vetoed = err
+			t.mu.Unlock()
+			r.Granted = false
+		}
+	}
+	cell := lane.Decide(*r, lane.Add, c)
+	if cell == lane.Yes {
+		t.mu.Lock()
+		t.granted = true
+		t.mu.Unlock()
+	}
+	return cell
+}
+
+// AcquireForKeep admits one Keep add on the provider account providerID
+// and runs it. It returns the payload Play would serve, or why nothing
+// was added: switched off, over the job's cap, a Play waiting, Keep's own
+// wait or mark, the job's re-check, or the provider's answer.
+func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req KeepAdd) ([]byte, error) {
+	if req.Purpose != KeepPurposeNew && req.Purpose != KeepPurposeRestore {
+		return nil, fmt.Errorf("debrid: unknown Keep purpose %q", req.Purpose)
+	}
+	if req.Sends >= keepSendCap {
+		return nil, ErrKeepSendCap
+	}
+	e := s.entryByID(providerID)
+	if e == nil {
+		return nil, ErrNoProvider
+	}
+	rel := req.Release
+	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
+	if hash == "" || rel.Protocol != core.ProtocolTorrent || releaseparse.HasExecutableName(rel) {
+		return nil, fmt.Errorf("debrid: not a torrent release: %w", core.ErrReleaseRejected)
+	}
+	kind := e.config().Kind
+	class := keepClass(kind)
+	if !s.keepAdds.enabled(class) {
+		return nil, ErrKeepAddsOff
+	}
+	if req.Backup {
+		s.keepAdds.mu.RLock()
+		on := s.keepAdds.backup
+		s.keepAdds.mu.RUnlock()
+		if !keepBackupAllowed(on, kind, req.Hinted, req.Download) {
+			return nil, ErrKeepBackupRefused
+		}
+	}
+	if e.playWaiting() {
+		return nil, core.ErrWaitingForSlot
+	}
+	now := s.now()
+	if err := s.keepRefusalWait(ctx, e, hash, now); err != nil {
+		return nil, err
+	}
+	t := &keepTicket{class: class, purpose: req.Purpose, on: true, recheck: req.Recheck}
+	ctx = context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, t)
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
+		magnet = bareMagnet(hash)
+	}
+	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Target: rel.Target, Release: rel.Name}
+	choose := func(files []File) (File, error) { return chooseReleaseFile(files, rel) }
+	p, err := s.acquireOn(hintedAdd(ctx, req.Hinted), e, base, choose, req.Download, false)
+	t.mu.Lock()
+	vetoed, granted := t.vetoed, t.granted
+	t.mu.Unlock()
+	if vetoed != nil {
+		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
+	}
+	if err == nil || granted {
+		if rerr := s.noteKeepOutcome(ctx, e, hash, err); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p.Encode(), nil
+}
+
+// keepBackupAllowed is the backup-copy rule (owner T91): only with the
+// setting on, and only a copy that downloads nothing: a TorBox cached-only
+// add or a Real-Debrid add with a cached hint. Never AllDebrid, never any
+// other provider, never Usenet.
+func keepBackupAllowed(setting bool, kind string, hinted, download bool) bool {
+	if !setting || download {
+		return false
+	}
+	switch kind {
+	case config.DebridTorBox:
+		return true
+	case config.DebridRealDebrid:
+		return hinted
+	}
+	return false
+}
+
+// playWaiting reports a Play queued at the account: at its request slots
+// or its pacer. A Keep add then sends nothing.
+func (e *entry) playWaiting() bool {
+	e.sem.mu.Lock()
+	waiting := e.sem.waiting > 0
+	e.sem.mu.Unlock()
+	if waiting || e.api == nil {
+		return waiting
+	}
+	e.api.mu.Lock()
+	defer e.api.mu.Unlock()
+	return e.api.waiting > 0 || e.api.foreground > 0
+}
+
+// keepWaitError is Keep's own wait on an account: retryable at until.
+func keepWaitError(kind string, until time.Time) error {
+	return &core.SourceCooldownError{Account: kind, Until: until, Cause: errKeepRefusalWait}
+}
+
+var errKeepRefusalWait = fmt.Errorf("debrid: Keep waits after refused adds: %w", core.ErrWaitingForSlot)
+
+// errKeepRDDeclined is Real-Debrid's add decline (451 or code 35) of a
+// Keep add. It is a refusal of the add, not evidence about the torrent.
+var errKeepRDDeclined = fmt.Errorf("real-debrid: add declined: %w", ErrAddRefused)
+
+// keepRefused is an answer to a Keep add that Keep remembers on its own
+// and Play's marks never see: the provider refused the add or blocked
+// the torrent or its file, or the torrent is too large there.
+func keepRefused(err error) bool {
+	return errors.Is(err, ErrAddRefused) || errors.Is(err, ErrBlocked) || errors.Is(err, ErrTooLarge)
+}

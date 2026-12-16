@@ -122,6 +122,10 @@ type Service struct {
 	claims *claimWriter
 	// claimsStart is when this run started, for the stale-row sweep.
 	claimsStart time.Time
+	// keepAdds switches Keep adds per provider class (keep_admission.go).
+	keepAdds keepSwitch
+	// keepMemory is Keep's own refusal state without a database.
+	keepMemory keepMemory
 
 	cdnEdges knownCDNEdges
 
@@ -2837,6 +2841,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {
+		case keepSent(ctx):
+			// Keep's refusals and successes are Keep's alone (keep_refusals.go).
 		case errors.Is(err, ErrAddRefused):
 			if duration := e.addRefused(s.now()); duration > 0 {
 				s.log.Warn("debrid provider adds paused", "provider", cleanDiagnostic(displayName(e.config()), e.config().APIKey), "reason", "repeated add refusals", "duration", duration, "release", cleanDiagnostic(base.Release, e.config().APIKey), "infohash", cleanDiagnostic(base.InfoHash, e.config().APIKey))
@@ -2876,6 +2882,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		return Payload{}, fmt.Errorf("%s: %w", displayName(e.config()), err)
 	}
 	observe(err)
+	if keepSent(ctx) && keepRefused(err) {
+		// Remembered by Keep alone: Play's marks stay as they were.
+		return Payload{}, err
+	}
 	if errors.Is(err, ErrAddRefused) {
 		// Not evidence about the torrent (it may be the account's add
 		// throttle): skip it briefly, in memory only, and do not queue it

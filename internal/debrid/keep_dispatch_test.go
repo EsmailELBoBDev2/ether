@@ -85,7 +85,7 @@ func TestKeepDispatchWindow(t *testing.T) {
 					if state == "private" {
 						a.active()[0].api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerCached}, start)
 					}
-					if err := f.run(core.WithKeepAdd(t.Context()), a); err == nil || f.adds.Load() != 1 {
+					if err := f.run(keepAdmitted(t.Context()), a); err == nil || f.adds.Load() != 1 {
 						t.Fatalf("first add: %v, sent %d", err, f.adds.Load())
 					}
 					answer := lifecycleAnswer(a)
@@ -148,7 +148,7 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				f := newLifecycle(t, kind, first)
 				a, b := f.nodes(state != "local adoption")
 				start := f.clock.now()
-				err := f.run(core.WithKeepAdd(t.Context()), a)
+				err := f.run(keepAdmitted(t.Context()), a)
 				if (err == nil) != (state == "ready") || f.adds.Load() != 1 {
 					t.Fatalf("first result %v, sent %d", err, f.adds.Load())
 				}
@@ -200,7 +200,7 @@ func TestKeepDebridgeRelink(t *testing.T) {
 			a.setKnown(t.Context(), "account", testHash, testHash, true)
 			p := Payload{InfoHash: testHash, TorrentID: testHash, Path: "Film.mkv", Size: 2000000000, Kind: "debridge", Provider: "account"}
 			relink := func(ctx context.Context, s *Service) error { _, err := s.relink(ctx, s.active()[0], p); return err }
-			if err := relink(core.WithKeepAdd(t.Context()), a); err == nil {
+			if err := relink(keepAdmitted(t.Context()), a); err == nil {
 				t.Fatal("unexpected link")
 			}
 			play := core.WithExplicitPlay(t.Context())

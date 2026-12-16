@@ -1360,6 +1360,12 @@ func (p *Plugin) SetKeepSettings(read func(context.Context) (Request, error)) {
 	p.settingsVersion.Store(1)
 }
 
+// SettingsCommitted invalidates the private instance only once its
+// reader can see the accepted edit.
+func (p *Plugin) SettingsCommitted() {
+	p.settingsVersion.Add(1)
+}
+
 func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
 	version := p.settingsVersion.Load()
 	if p.keepSettings == nil || version == p.keepVersion {
@@ -1707,9 +1713,6 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 	}
 	if resp.Status == 0 {
 		resp.Status = 200
-	}
-	if !keep && req.Path == "/ether/configure" && resp.Status >= 200 && resp.Status < 300 {
-		p.settingsVersion.Add(1)
 	}
 	return resp, out, nil
 }

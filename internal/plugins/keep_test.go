@@ -76,6 +76,32 @@ func TestKeepFirstSettings(t *testing.T) {
 					t.Fatalf("keep=%t: %s %v", core.KeepWork(ctx), resp.Body, err)
 				}
 			}
+			if first == "Keep" {
+				var observed bool
+				read := func(ctx context.Context, want string) {
+					t.Helper()
+					resp, err := e.m.Call(ctx, r.ID, Request{Method: "GET", Path: "/ether/health"})
+					if err != nil || string(resp.Body) != want {
+						t.Fatalf("settings %s, want %s, err %v", resp.Body, want, err)
+					}
+				}
+				e.m.mu.Lock()
+				rt := e.m.runtimes[r.ID]
+				e.m.runtimes[r.ID] = &acceptedEdit{Runtime: rt, beforeCommit: func() {
+					e.m.mu.Lock()
+					e.m.runtimes[r.ID] = rt
+					e.m.mu.Unlock()
+					observed = true
+					read(keep, `"ready"`)
+				}}
+				e.m.mu.Unlock()
+				if fields, err := e.m.Configure(t.Context(), r.ID, map[string]any{"greeting": "updated"}); err != nil || len(fields) > 0 || !observed {
+					t.Fatal(fields, err, observed)
+				}
+				read(play, `"updated"`)
+				read(keep, `"updated"`)
+			}
+
 		})
 	}
 }
@@ -178,4 +204,19 @@ func TestKeepDeniedHealth(t *testing.T) {
 			t.Fatal(health.Status, err)
 		}
 	}
+}
+
+// Interleave a Keep call after the runtime accepts an edit and before it
+// returns control to the manager to commit the new settings.
+type acceptedEdit struct {
+	Runtime
+	beforeCommit func()
+}
+
+func (e *acceptedEdit) Call(ctx context.Context, req Request) (Response, error) {
+	resp, err := e.Runtime.Call(ctx, req)
+	if err == nil && req.Path == "/ether/configure" {
+		e.beforeCommit()
+	}
+	return resp, err
 }

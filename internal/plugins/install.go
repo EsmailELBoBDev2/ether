@@ -1536,6 +1536,11 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 		m.closeRuntime(id)
 		return nil, err
 	}
+	m.mu.Lock()
+	if rt, ok := m.runtimes[id].(*hostedRuntime); ok {
+		rt.p.SettingsCommitted()
+	}
+	m.mu.Unlock()
 	m.forgetSeasons(id)
 	quarantined := m.settingsQuarantined(id)
 	if quarantined {

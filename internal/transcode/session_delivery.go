@@ -388,18 +388,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				s.beginFetchLocked(t, n)
 				tracked = true
 			}
-			if adjacentWait {
-				reason := "adjacent encoder output"
-				if grace > 0 {
-					reason = "recent foreground fetch and no adjacent encoder"
-				}
-				if waitingReason != reason {
-					s.log.Debug("adaptive segment waiting", "track", t, "segment", n, "reason", reason)
-					waitingReason = reason
-				}
-			} else {
-				waitingReason = ""
-			}
+
 		}
 		previousTrack := s.wantTrack
 		handoffFetch := s.handoff != nil && s.handoff.track == t
@@ -422,7 +411,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// not a seek, and must not abandon the segment the client is on.
 		restart := canSelect && !s.measuredArchive && !handoffFetch && !adjacentWait && s.needsRestartLocked(seekSegment)
 
-		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
+		otherFetch := restart && !s.mayMoveEncoderLocked(t, n, tracked)
+		if otherFetch {
 			if s.isDASH() || len(s.rungs) < 2 {
 				s.throttleLocked()
 				s.mu.Unlock()
@@ -491,6 +481,30 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		waitingRun = 0
 		if s.pendingStart && (!s.adaptiveHLS || s.pendingRunCoversLocked(t, dependency)) {
 			waitingRun = s.runSeq
+		}
+		if s.adaptiveHLS {
+			reason := "segment publication"
+			switch {
+			case adjacentWait && dwell != nil:
+				reason = "recent foreground fetch and no adjacent encoder"
+			case adjacentWait:
+				reason = "adjacent encoder output"
+			case s.retryRecovering:
+				reason = "encoder retry backoff"
+			case s.failedInputDrain != nil:
+				reason = "failed input readers"
+			case waitingRun != 0:
+				reason = "encoder launch"
+			case otherFetch:
+				reason = "earlier segment request"
+			case waitTail:
+				reason = "segment finalization"
+			}
+			if waitingReason != reason {
+				s.log.Debug("adaptive segment waiting", "track", t, "segment", n,
+					"dependency", dependency, "run", s.runSeq, "reason", reason)
+				waitingReason = reason
+			}
 		}
 		ch := s.changed
 		s.mu.Unlock()
@@ -1170,6 +1184,16 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
+		if !s.adaptiveHLS && !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
+			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
+			changed := s.changed
+			s.mu.Unlock()
+			select {
+			case <-changed:
+			case <-waitCtx.Done():
+			}
+			continue
+		}
 		name := s.initFileLocked(t)
 		if version > 0 {
 			name = s.fmp4InitVersions[clockScope{t, version}]
@@ -1211,16 +1235,6 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			}
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
-		}
-		if !s.adaptiveHLS && !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
-			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
-			changed := s.changed
-			s.mu.Unlock()
-			select {
-			case <-changed:
-			case <-waitCtx.Done():
-			}
-			continue
 		}
 		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
 			err := s.failErr

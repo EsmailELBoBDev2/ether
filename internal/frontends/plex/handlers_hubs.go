@@ -3178,6 +3178,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					reasons[rt.title.Key.String()] = rt
 				}
 			}
+			if mediaType == frontend.TypeEpisode && result.AIItems == 0 {
+				catalog.RankTitleNames(query, items)
+			}
 			more := false
 			if len(items) > limit {
 				items, more = items[:limit], true
@@ -3202,8 +3205,6 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			h := frontend.Hub{ID: hd.id, Title: hd.title, Type: mediaType, Items: items, More: more, Style: "shelf"}
 			scores := make(map[string]float64, len(items))
-			matchName := catalog.TitleNameMatcher(query)
-			nameRanks := make(map[string]catalog.TitleNameRank, len(items))
 			relevant := make(map[string]bool, len(items))
 			hubHasAI := false
 			bestAIRank := result.AIItems
@@ -3216,7 +3217,6 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					relevant[items[i].Key.String()] = true
 				} else {
 					sc := titleSearchScore(&items[i], i, len(items))
-					nameRanks[items[i].Key.String()] = matchName(items[i])
 					if hubHasAI {
 						sc = min(sc, rankPos)
 					}
@@ -3247,9 +3247,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 						score = searchReasonedScore
 					}
 					mh.Metadata[i].Score = strconv.FormatFloat(reportedScore(score), 'f', 5, 64)
-					if rank := nameRanks[mh.Metadata[i].RatingKey]; rank != catalog.UnmatchedTitleName && result.AIItems == 0 {
-						top = max(top, 2+float64(rank))
-					} else if relevant[mh.Metadata[i].RatingKey] {
+					if relevant[mh.Metadata[i].RatingKey] {
 						top = max(top, score)
 					}
 				}
@@ -3735,12 +3733,20 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			raw: score,
 		})
 	}
+	var matchedChannels []librarySearchEntry
 	for i := range live.results {
-		entries = append(entries, librarySearchEntry{
+		entry := librarySearchEntry{
 			sr:  live.results[i],
 			raw: live.scores[i],
-		})
+		}
+		if entry.raw >= liveChannelMatchRawFloor {
+			matchedChannels = append(matchedChannels, entry)
+		} else {
+			entries = append(entries, entry)
+		}
 	}
+	// Keep matched channels and their on-now airings ahead of the library.
+	sort.SliceStable(matchedChannels, func(i, j int) bool { return matchedChannels[i].raw > matchedChannels[j].raw })
 	// PMS lists every result best match first.
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].nameRank != entries[j].nameRank {
@@ -3751,7 +3757,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	for i := range entries {
 		if len(leading) > 0 && entries[i].sr.Score > 0.95 {
 			entries[i].sr.Score = 0.95
-		} else if live.hasChannelMatches && entries[i].raw < liveChannelMatchRawFloor && entries[i].sr.Score > 0.98 {
+		} else if live.hasChannelMatches && entries[i].sr.Score > 0.98 {
 			entries[i].sr.Score = 0.98
 		}
 	}
@@ -3768,6 +3774,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	combined = append(matchedChannels, combined...)
 	// A flat search has one window across every result family.
 	if len(combined) > limit {
 		combined = combined[:limit]

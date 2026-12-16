@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -25,6 +26,7 @@ const (
 	AwaitingAdd
 	AccountUnreadable
 	Picked
+	Unverified
 )
 
 // Result carries only new verdicts. ResumeRelease is opaque to the runner.
@@ -36,6 +38,8 @@ type Result struct {
 	ReleaseDate   time.Time
 	Err           error
 	Publish       Publication
+	// Release drops temporary local resources after commit, rollback or cancellation.
+	Release func()
 }
 
 type action uint8
@@ -101,22 +105,45 @@ func transition(j keep.Job, e event) (keep.Job, bool) {
 	return j, true
 }
 
+// A retry may move an exact pick's probe cursor, never its identity.
+func samePick(old, next string) bool {
+	type identity struct {
+		Version         int `json:"v"`
+		Source, Release string
+	}
+	var a, b identity
+	return json.Unmarshal([]byte(old), &a) == nil && json.Unmarshal([]byte(next), &b) == nil && a.Version == 1 && a.Source != "" && a.Release != "" && a == b
+}
+
 func resolve(j keep.Job, e event) keep.Job {
 	r := e.result
 	if len(r.Attempts) > 0 {
-		seen := map[string]bool{}
+		last := map[string]string{}
 		for _, a := range j.Attempts {
-			seen[a.ReleaseID] = true
+			last[a.ReleaseID] = a.Outcome
 		}
+		j.Attempts = slices.Clone(j.Attempts)
+		// Keep the immutable prefix, including any add receipts. Saturating
+		// bounds the diagnostic log without pruning evidence of ownership.
+		const historyLimit = 256
 		for _, a := range r.Attempts {
-			if !seen[a.ReleaseID] {
-				j.Tried++
-				seen[a.ReleaseID] = true
+			if len(j.Attempts) >= historyLimit {
+				break
 			}
+			if last[a.ReleaseID] == a.Outcome {
+				continue
+			}
+			if _, ok := last[a.ReleaseID]; !ok {
+				j.Tried++
+			}
+			last[a.ReleaseID] = a.Outcome
+			j.Attempts = append(j.Attempts, a)
 		}
-		j.Attempts = append(slices.Clone(j.Attempts), r.Attempts...)
 	}
 	picked := j.Reason == keep.ReasonPicked
+	if picked && r.ResumeRelease != "" && samePick(j.ResumeRelease, r.ResumeRelease) {
+		j.ResumeRelease = r.ResumeRelease
+	}
 	if !picked {
 		// A definitive search supersedes the previous automatic choice.
 		// A transient wait can resume where the last search stopped.
@@ -142,6 +169,10 @@ func resolve(j keep.Job, e event) keep.Job {
 			delay = 24 * time.Hour
 		}
 		j.WaitUntil = e.now.Add(delay)
+	case Unverified:
+		// Passive wait. A successor or fresh evidence must wake this job.
+		j.Reason = keep.ReasonUnverified
+		j.WaitUntil = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 	case AwaitingAdd, Picked:
 		j.Reason = keep.ReasonAwaitingAdd
 		if r.Verdict == Picked {

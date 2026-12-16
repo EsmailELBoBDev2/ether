@@ -34,7 +34,7 @@ func TestTransitionSweep(t *testing.T) {
 	events[len(events)-1].result.Err = core.ErrWaitingForSlot
 	empty := finishEvent(AwaitingAdd)
 	empty.result.ResumeRelease = ""
-	events = append(events, empty)
+	events = append(events, empty, finishEvent(Unverified))
 	for _, status := range []keep.JobStatus{keep.JobQueued, keep.JobParked, keep.JobRunning, keep.JobDone, keep.JobFailed, keep.JobCancelled} {
 		leases, deadlines := []string{"-"}, []string{"-"}
 		switch status {
@@ -156,7 +156,7 @@ func symbol(j keep.Job, ok bool) string {
 		case keep.JobUnreleased:
 			return "U"
 		case keep.JobWaiting:
-			return map[string]string{"": "W", keep.ReasonAwaitingAdd: "A", keep.ReasonPicked: "P", keep.ReasonAccountUnreadable: "I", keep.ReasonWaitingForSlot: "S"}[j.Reason]
+			return map[string]string{"": "W", keep.ReasonUnverified: "V", keep.ReasonAwaitingAdd: "A", keep.ReasonPicked: "P", keep.ReasonAccountUnreadable: "I", keep.ReasonWaitingForSlot: "S"}[j.Reason]
 		}
 	}
 	return "?"
@@ -220,5 +220,86 @@ func TestResumeAfterRematch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResumePickedProgress(t *testing.T) {
+	j := keep.Job{Reason: keep.ReasonPicked, ResumeRelease: `{"v":1,"source":"a","release":"pick"}`}
+	for _, resume := range []string{`{"v":1,"source":"a","release":"pick","next":16,"prefix":"x"}`, `{"v":1,"source":"b","release":"pick"}`, `{"v":1,"source":"a","release":"other"}`} {
+		got := resolve(j, event{result: Result{Verdict: Retry, ResumeRelease: resume}})
+		want := j.ResumeRelease
+		if strings.Contains(resume, "next") {
+			want = resume
+		}
+		if got.ResumeRelease != want || got.Reason != keep.ReasonPicked {
+			t.Errorf("got %s, want %s", got.ResumeRelease, want)
+		}
+	}
+}
+
+func TestKeepPassiveWait(t *testing.T) {
+	now := time.Unix(10000, 0)
+	for _, picked := range []bool{false, true} {
+		for _, v := range []Verdict{Retry, Downloading, AccountUnreadable, AwaitingAdd, Unverified} {
+			j := keep.Job{Status: keep.JobRunning}
+			if picked {
+				j.Reason = keep.ReasonPicked
+				j.ResumeRelease = "choice"
+			}
+			a := keep.Attempt{ReleaseID: "id", Outcome: "health-unverified"}
+			b := keep.Attempt{ReleaseID: "id", Outcome: "changed"}
+			e := event{now: now, result: Result{Verdict: v, Attempts: []keep.Attempt{a, a, b, b}}}
+			j = resolve(j, e)
+			e.result.Attempts = []keep.Attempt{b}
+			j = resolve(j, e)
+			if !slices.Equal(j.Attempts, []keep.Attempt{a, b}) || j.Tried != 1 {
+				t.Errorf("verdict %v history %v", v, j.Attempts)
+			}
+			if v == Unverified {
+				_, due := transition(j, event{action: claim, current: true, node: "n", now: now.AddDate(100, 0, 0)})
+				if due || j.Status != keep.JobParked || picked && j.Reason != keep.ReasonPicked {
+					t.Errorf("passive job became due %+v", j)
+				}
+			}
+		}
+	}
+}
+
+func TestKeepObservationLimit(t *testing.T) {
+	for _, mode := range []string{"alternating", "new releases"} {
+		t.Run(mode, func(t *testing.T) {
+			receipt := keep.Attempt{ReleaseID: "receipt", Outcome: "added"}
+			j := keep.Job{Attempts: []keep.Attempt{receipt}, Adds: 1, Tried: 1}
+			for i := range 260 {
+				id := "item"
+				if mode == "new releases" {
+					id = fmt.Sprint(i)
+				}
+				j = resolve(j, event{result: Result{Verdict: Retry, Attempts: []keep.Attempt{{ReleaseID: id, Outcome: fmt.Sprint(i % 2)}}}})
+			}
+			if len(j.Attempts) != 256 || j.Attempts[0] != receipt || j.Tried > 256 {
+				t.Fatal(len(j.Attempts), j.Tried)
+			}
+		})
+	}
+}
+
+func TestKeepMissingRankWaits(t *testing.T) {
+	// A missing ranking input is retryable for as long as the source
+	// stays down. It consumes no add attempt and needs no owner action.
+	for _, picked := range []bool{false, true} {
+		j := keep.Job{}
+		if picked {
+			j.Reason = keep.ReasonPicked
+			j.ResumeRelease = "choice"
+		}
+		for day := range 31 {
+			now := time.Unix(1800000000, 0).AddDate(0, 0, day)
+			j = resolve(j, event{now: now, result: Result{Verdict: Retry, Err: core.ErrSourceUnavailable}})
+			state := keep.StateOf(keep.Input{Job: j.Outcome})
+			if j.Adds != 0 || j.Status != keep.JobParked || state.Kind != keep.NotHeld || state.Detail != keep.Waiting {
+				t.Fatal(day, j, state)
+			}
+		}
 	}
 }

@@ -112,7 +112,8 @@ func (m *Manager) startContinuousCommand(ctx context.Context, cmd Command, drain
 		}
 	}}
 	cmd.Stderr = stderrLines
-	if rejected := cmd.hardwareRejectedParameters; rejected != nil {
+	rejected := cmd.hardwareRejectedParameters
+	if rejected != nil {
 		cmd.hardwareRejectedParameters = func() bool {
 			stderrLines.Flush()
 			return rejected()
@@ -129,8 +130,7 @@ func (m *Manager) startContinuousCommand(ctx context.Context, cmd Command, drain
 		defer m.continuousWG.Done()
 		select {
 		case <-ctx.Done():
-			if ctx.Err() == context.DeadlineExceeded &&
-				(cmd.hardwareRejectedParameters == nil || !cmd.hardwareRejectedParameters()) {
+			if ctx.Err() == context.DeadlineExceeded && (rejected == nil || !rejected()) {
 				coolDownHardwareProcess(p)
 			}
 		case <-m.stop:

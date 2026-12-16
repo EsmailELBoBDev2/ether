@@ -1,5 +1,5 @@
 import { Button, Input } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, ArrowUp, ChevronRight, Folder } from "lucide-react";
+import { ArrowLeft, ArrowUp, ChevronRight, ExternalLink, Folder } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { MutationError } from "../../components/feedback";
 import { t, tn } from "../../i18n";
@@ -75,6 +75,15 @@ function ServerFolderBrowser({
           {t("Go")}
         </Button>
       </form>
+
+      <a
+        href="https://github.com/braedonsaunders/ether/blob/main/docs/local-files.md"
+        target="_blank"
+        rel="noreferrer noopener"
+        className="inline-flex items-center gap-1 text-xs text-primary hover:underline max-md:min-h-10"
+      >
+        {t("How to add local files")} <ExternalLink size={12} aria-hidden />
+      </a>
 
       {error ? <MutationError error={error} /> : null}
 

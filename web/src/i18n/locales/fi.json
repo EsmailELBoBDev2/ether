@@ -9751,6 +9751,7 @@
   "m_14ce6328c3c772": "Näytä katselijoidesi luotetuin arvosana ensimmäisenä.",
   "m_14ceb1918df932": "Heti",
   "m_14d0589d0bcfb5": "Laite ei pysty toistamaan ääntä, joten Ether muuntaa sen.",
+  "m_14d079aaf91156": "Paikallisten tiedostojen lisääminen",
   "m_14d100d6150e75": {
     "one": "{count} toisto ei koskaan näyttänyt kuvaa. Yleisin syy: {reason}",
     "other": "{count} toistoa ei koskaan näyttänyt kuvaa. Yleisin syy: {reason}"

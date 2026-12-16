@@ -404,7 +404,11 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		var cinema frontend.CinemaIntros
 		if a.extras != nil {
 			extraPlay = extraSurface{extras: a.extras, broker: r.broker}
-			cinema = cinemaSurface{exp: experience, extras: a.extras}
+			cinemaExp := cinemaExperience(experience)
+			if scoped, ok := experience.(*surfaceExperience); ok {
+				cinemaExp = scoped.Service
+			}
+			cinema = cinemaSurface{exp: cinemaExp, extras: a.extras, titles: a.catalog.CachedGetMany}
 		}
 		var prerollIntros frontend.Prerolls
 		if a.prerolls != nil {

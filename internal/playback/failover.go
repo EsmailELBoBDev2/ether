@@ -364,6 +364,13 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	profileChanged := res != nil && res.ProfileIdentity != "" && res.ProfileIdentity != profileKey(profile)
 	if res != nil && !s.exact && !profileChanged {
 		preparedTried = slices.Clone(res.FailedReleases)
+		if ctx.Value(localSourceRecheckKey{}) != nil && !fromResume && !res.Release.GrantedLocalFile() {
+			// A short speculative file check can time out while a disk wakes.
+			// Give native files their foreground admission budget.
+			preparedTried = slices.DeleteFunc(preparedTried, func(id string) bool {
+				return strings.HasPrefix(id, "local:")
+			})
+		}
 		if id := res.PreferenceFailed; id != "" && !slices.Contains(preparedTried, id) {
 			preparedTried = append(preparedTried, id)
 		}

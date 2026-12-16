@@ -2310,7 +2310,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	case <-e.done:
 	default:
 		joining = true
-		if !sameSelection || !isAutoVersionSelector(prefer) || core.CachedIndexerSearch(ctx) ||
+		if ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection || !isAutoVersionSelector(prefer) || core.CachedIndexerSearch(ctx) ||
 			core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
 			m.mu.Unlock()
 			return nil

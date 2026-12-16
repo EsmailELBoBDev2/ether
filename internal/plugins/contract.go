@@ -207,11 +207,11 @@ func (m Manifest) RuntimeKind() string {
 // RuntimeDecl declares how a plugin runs: hosted (Entry JS or Module WASM)
 // or remote (the manifest URL or a tunnel is the endpoint).
 type RuntimeDecl struct {
-	Kind         string         `json:"kind"` // "hosted" or "remote"
-	Entry        string         `json:"entry,omitempty"`
-	Module       string         `json:"module,omitempty"`
-	SignInDriver string         `json:"signInDriver,omitempty"`
-	Limits       *RuntimeLimits `json:"limits,omitempty"`
+	Kind   string `json:"kind"` // "hosted" or "remote"
+	Entry  string `json:"entry,omitempty"`
+	Module string `json:"module,omitempty"`
+
+	Limits *RuntimeLimits `json:"limits,omitempty"`
 }
 
 // DefaultMaxPluginItems is the default per-plugin stored item ceiling across

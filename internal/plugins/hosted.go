@@ -402,6 +402,9 @@ func DecodeKVValue(raw json.RawMessage) string {
 type hostBridge struct{ h Host }
 
 func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessage) (json.RawMessage, error) {
+	if ctx.Value(signInCallKey{}) == true && name == "log" {
+		return json.RawMessage("null"), nil
+	}
 	if isFrontendPublic(ctx) {
 		return nil, wasm.Forbidden("public adapter paths cannot call host services")
 	}

@@ -1014,16 +1014,14 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	defer cancel()
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)
 	defer releaseClient()
-	var resp Response
-	if privateSignIn && r.Manifest.RuntimeKind() == "hosted" {
-		resp, err = m.callLDAPSignIn(cctx, pluginID, epoch, req)
-	} else {
-		resp, err = rt.Call(cctx, req)
-	}
+	resp, err := rt.Call(cctx, req)
 	if sensitiveCallErr != nil {
 		// Plugins may echo input in a diagnostic. Keep only status and timing.
 		m.recordCall(ctx, CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: m.now().Sub(start).Milliseconds()})
-		if err != nil || cctx.Err() != nil {
+		m.mu.Lock()
+		current := m.runtimeEpoch[pluginID] == epoch && !m.runtimeReplacing[pluginID]
+		m.mu.Unlock()
+		if err != nil || cctx.Err() != nil || !current {
 			return Response{}, sensitiveCallErr
 		}
 		return Response{Status: resp.Status, Body: resp.Body}, nil

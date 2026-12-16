@@ -8,11 +8,12 @@
       "wantFields": { "status": "ok" }
     },
     {
-      "name": "The hosted script does not handle private sign-in calls",
+      "name": "Empty passwords are rejected without opening a connection",
       "method": "POST",
       "path": "/ether/sign-in/verify",
-      "body": { "username": "fixture", "password": "fixture" },
-      "wantStatus": 404
+      "body": { "username": "fixture", "password": "" },
+      "wantStatus": 200,
+      "wantFields": { "active": false }
     }
   ]
 }

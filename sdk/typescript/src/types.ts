@@ -218,7 +218,6 @@ export interface RuntimeDecl {
   kind: "hosted" | "remote";
   entry?: string;
   module?: string;
-  signInDriver?: "ldap";
   limits?: RuntimeLimits;
 }
 
@@ -240,6 +239,7 @@ export interface ViewerPermissions {
 }
 
 export interface Permissions {
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
   network?: string[];
   catalog?: "none" | "read";
   viewers?: ViewerPermissions;

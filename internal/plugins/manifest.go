@@ -254,12 +254,8 @@ func (m Manifest) Validate() error {
 	if e.Permissions.TCP != nil && e.Runtime.Kind != "hosted" {
 		add("ether.permissions.tcp", "requires a hosted runtime")
 	}
-	ldapSignIn := e.Runtime.Kind == "hosted" && e.Runtime.SignInDriver == "ldap"
-	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" && !ldapSignIn {
-		add("ether.runtime.kind", "sign-in providers require a remote runtime or the LDAP driver")
-	}
-	if e.Runtime.SignInDriver != "" && (!ldapSignIn || !m.HasCapability(CapSignIn) || !DeclaresOperatorHosts(m)) {
-		add("ether.runtime.signInDriver", "the LDAP driver requires hosted sign-in and operator network permission")
+	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" && e.Runtime.Kind != "hosted" {
+		add("ether.runtime.kind", "sign-in providers require a hosted or remote runtime")
 	}
 	if len(e.Contributes.Looks) > 0 && !m.HasCapability(CapLiveTVPack) {
 		add("ether.capabilities", "livetv_pack is required for style contributions")

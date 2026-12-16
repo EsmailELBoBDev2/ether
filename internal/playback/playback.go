@@ -2118,6 +2118,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		MediaBytes:       s.mediaBytes.Load(),
 		LastMediaAt:      s.lastMediaAt,
 		LastActive:       s.lastActive,
+		LastPreroll:      s.lastPreroll,
 		StartupGrace:     m.opts.StreamActivityTimeout,
 		IdleTimeout:      m.opts.IdleTimeout,
 		PauseRetention:   m.pauseRetention(),
@@ -2671,6 +2672,25 @@ func (m *Manager) KeepAlive(id string) bool {
 	return true
 }
 
+// KeepPrerollAlive renews the startup deadline for an existing feature.
+// It does not start playback, resume a stopped source, or record feature progress.
+func (m *Manager) KeepPrerollAlive(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[id]
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState == "paused" ||
+		s.viewerState == "stopped" || !s.lastMediaAt.IsZero() || s.viewerPosition != 0 || s.mediaBytes.Load() != 0 {
+		return false
+	}
+	s.lastPreroll = m.now()
+	return true
+}
+
 // Stop ends a session: its source is closed once reads finish, its live
 // pin is dropped and its HLS session, if any, is stopped.
 func (m *Manager) Stop(id string) {
@@ -3019,7 +3039,18 @@ func (m *Manager) expire() {
 		l := m.sessionLiveness(s, now)
 		if l.Expired {
 			m.log.Debug("session expired", "session", s.id, "liveness", l.State)
-			m.Stop(s.id)
+			m.mu.Lock()
+			s.mu.Lock()
+			renewed := !s.lastPreroll.IsZero() && !s.lastPreroll.Before(now) &&
+				!s.stoppedBySurface && s.stopAt.IsZero() && s.viewerState != "stopped"
+			s.mu.Unlock()
+			if m.sessions[s.id] != s || renewed {
+				m.mu.Unlock()
+				continue
+			}
+			g := m.detachSessionLocked(s)
+			m.mu.Unlock()
+			m.finishSessionStop(s, g)
 		}
 	}
 }

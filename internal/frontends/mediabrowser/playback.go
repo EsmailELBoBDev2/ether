@@ -416,10 +416,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		// even when the profile still contains the previous preset bitrate.
 		body.DeviceProfile.MaxStreamingBitrate = body.RequestedMaxBitrate
 	}
-	infuseQuality := infusePlayback && body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
+	requestMaxWidth, requestMaxHeight := caps.VideoMaxDimensions(r.URL.Query())
+	requestMaxWidth = caps.TighterVideoSize(requestMaxWidth, body.MaxWidth)
+	requestMaxHeight = caps.TighterVideoSize(requestMaxHeight, body.MaxHeight)
+	bitrate := body.DeviceProfile.MaxStreamingBitrate
+	infuseBitrateCapped := bitrate > 0 && bitrate < infuseOriginalBitrate
+	infuseQuality := infusePlayback && (infuseBitrateCapped || requestMaxWidth > 0 || requestMaxHeight > 0)
 	var presetWidth, presetHeight int
-	if infuseQuality && width == 0 && height == 0 {
-		presetWidth, presetHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
+	if infuseQuality && infuseBitrateCapped {
+		presetWidth, presetHeight = infusePresetSize(bitrate)
 	}
 	width = caps.TighterVideoSize(width, body.DeviceProfile.MaxWidth)
 	height = caps.TighterVideoSize(height, body.DeviceProfile.MaxHeight)
@@ -582,9 +587,20 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
 	}
 	if infuseCapped {
-		opts.MaxWidth, opts.MaxHeight = caps.TighterVideoSize(width, presetWidth), caps.TighterVideoSize(height, presetHeight)
+		// A per-play maximum overrides the preset on its own axis. Generic
+		// Width/Height and device dimensions may tighten it, but cannot replace it.
+		if requestMaxWidth == 0 {
+			requestMaxWidth = presetWidth
+		}
+		if requestMaxHeight == 0 {
+			requestMaxHeight = presetHeight
+		}
+		opts.MaxWidth = caps.TighterVideoSize(width, requestMaxWidth)
+		opts.MaxHeight = caps.TighterVideoSize(height, requestMaxHeight)
 		opts.AllowStreamSizeLimit = true
-		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
+		if infuseBitrateCapped {
+			opts.MaxBitrateKbps = max(1, bitrate/1000)
+		}
 		// Request a segmented delivery path. DirectStream here permits video
 		// copy inside HLS, independently of the response's direct-stream flag.
 		opts.DirectPlay, opts.DirectStream, opts.Protocol = false, true, "hls"

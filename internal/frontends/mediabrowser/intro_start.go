@@ -44,8 +44,10 @@ func (i *instance) rememberIntroStart(plan frontend.PlanRequest, stream frontend
 	if plan.Viewer == nil || !i.introsPlaying.Feature(plan.Viewer.ID, plan.Device.ID, plan.Item, time.Now()) {
 		return
 	}
-	session, grant, _, ok := splitVideoMedia(strings.TrimPrefix(path, "/sessions/media/"))
-	if !ok || session != id {
+	scope, ok := strings.CutPrefix(path, "/sessions/media/")
+	session, rest, _ := strings.Cut(scope, "/")
+	grant, _, _ := strings.Cut(rest, "/")
+	if !ok || session != id || grant == "" {
 		return
 	}
 	viewer := *plan.Viewer

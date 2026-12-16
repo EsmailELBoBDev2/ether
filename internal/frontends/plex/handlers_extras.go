@@ -435,6 +435,9 @@ func (s *Server) serveExtraPlayback(w http.ResponseWriter, r *http.Request, pr *
 	if feature != 0 {
 		s.armDecision(pr, feature)
 	}
+	if !strings.HasSuffix(r.URL.Path, "/decision") {
+		s.rememberPlayingExtra(pr, feature, key)
+	}
 	s.prewarmFeature(ctx, pr, feature, p.caps)
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/decision"):
@@ -818,7 +821,9 @@ func (s *Server) handleExtraPart(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	caps := s.clientCaps(pr)
-	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), caps)
+	feature := s.featureForExtra(pr, e)
+	s.rememberPlayingExtra(pr, feature, e.Key)
+	s.prewarmFeature(ctx, pr, feature, caps)
 	w, r, finish := frontend.TrackExtraResponse(s.extrasSource(), w, r, frontend.PlaySession{
 		UserID: pr.User.ID, Username: pr.User.Username, ClientID: caps.ClientID, Client: caps, Key: key, TitleName: e.Title,
 	})
@@ -913,7 +918,7 @@ func (s *Server) handleExtraPart(w http.ResponseWriter, r *http.Request) bool {
 // Trailer's feature), else the extra's own parent when playable.
 func (s *Server) featureForExtra(pr *Request, e frontend.ExtraClip) frontend.RatingKey {
 	if pr.User != nil && s.queues != nil {
-		if key := s.queues.FollowingPlayable(pr.User.ID, e.Key, isPlayableKey); key != 0 {
+		if key := s.queues.FollowingPlayable(pr.User.ID, pr.ClientID, e.Key, isPlayableKey); key != 0 {
 			return key
 		}
 	}
@@ -995,4 +1000,39 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 		out = append(out, clip.Key)
 	}
 	return out
+}
+
+func (s *Server) rememberPlayingExtra(pr *Request, feature, clip frontend.RatingKey) {
+	if pr.User != nil && !s.introSequences.Feature(pr.User.ID, pr.ClientID, feature, s.now()) {
+		s.introSequences.Remember(pr.User.ID, pr.ClientID, feature, []frontend.RatingKey{clip}, s.now())
+	}
+}
+
+func (s *Server) keepIntroFeatureAlive(pr *Request, clip frontend.RatingKey) {
+	sequence, ok := s.introSequences.Report(pr.User.ID, pr.ClientID, clip, s.now())
+	if !ok {
+		return
+	}
+	playback := s.playback()
+	keeper, ok := playback.(interface{ KeepPrerollAlive(string) bool })
+	if !ok {
+		return
+	}
+	if sequence.Source != "" {
+		keeper.KeepPrerollAlive(sequence.Source)
+	}
+	if ps, ok := playback.SessionFor(pr.User.ID, pr.ClientID, sequence.Feature); ok && ps != nil && ps.ID != sequence.Source {
+		keeper.KeepPrerollAlive(ps.ID)
+	}
+	for _, id := range s.transcodes.forClient(pr.User.ID, pr.ClientID, sequence.Feature) {
+		entry, ok := s.transcodes.get(id)
+		if !ok || entry == nil || !keeper.KeepPrerollAlive(entry.playID) {
+			continue
+		}
+		if hs, ok := s.plexHLSSession(id); ok {
+			if activity, ok := hs.(interface{ Touch() }); ok {
+				activity.Touch()
+			}
+		}
+	}
 }

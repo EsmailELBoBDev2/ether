@@ -123,8 +123,14 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if !offline && state != "stopped" {
+			s.keepIntroFeatureAlive(pr, key)
+		}
 		s.writeEmpty(w, r)
 		return
+	}
+	if !offline && state == "stopped" {
+		s.introSequences.Forget(pr.User.ID, pr.ClientID, key)
 	}
 	var title *frontend.Title
 	if key.Kind() == frontend.KindPlaylist {

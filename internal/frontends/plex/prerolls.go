@@ -140,7 +140,9 @@ func (s *Server) prerollPart(w http.ResponseWriter, r *http.Request, key fronten
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), s.clientCaps(pr))
+	feature := s.featureForExtra(pr, e)
+	s.rememberPlayingExtra(pr, feature, e.Key)
+	s.prewarmFeature(ctx, pr, feature, s.clientCaps(pr))
 	w = rangefile.OnMediaBytes(w, r, func() { s.prerollStarted(ctx, pr, e) })
 	w.Header().Set("Content-Type", "video/mp4")
 	rangefile.Serve(w, r, "", filepath.Base(clip.Path), st.Size(), st.ModTime(), f)

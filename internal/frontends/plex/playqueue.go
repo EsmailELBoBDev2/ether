@@ -215,12 +215,8 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		if cinema && feature.Kind() == frontend.KindMovie {
 			prefix = s.cinemaTrailerKeys(ctx, pr, feature, n)
 		}
+		stageSource := len(prefix) > 0
 		var allowPreroll func() bool
-		_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
-		if len(prefix) > 0 && stagesSource && !s.isExpKindKey(feature) && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
-			(cinema && s.extrasEnabled() || s.prerollsActive(ctx)) && !libraryToolClient(pr) {
-			allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
-		}
 		if preroll, order := s.prerollKey(ctx, pr, feature, cinema); preroll != 0 {
 			if order == frontend.PrerollAfterTrailers {
 				prefix = append(prefix, preroll)
@@ -228,7 +224,17 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 				prefix = append([]frontend.RatingKey{preroll}, prefix...)
 			}
 		}
+		if len(prefix) > 0 {
+			s.introSequences.Remember(pr.User.ID, pr.ClientID, feature, prefix, s.now())
+			_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
+			if stageSource && stagesSource && !s.isExpKindKey(feature) && !libraryToolClient(pr) {
+				allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
+			}
+		}
 		pr.queueSourceFailed = len(prefix) > 0 && allowPreroll != nil && !allowPreroll()
+		if pr.queueSourceFailed {
+			s.introSequences.Forget(pr.User.ID, pr.ClientID, feature)
+		}
 		if len(prefix) > 0 && !pr.queueSourceFailed {
 			merged := append([]frontend.RatingKey(nil), keys[:featureIdx]...)
 			merged = append(append(merged, prefix...), keys[featureIdx:]...)
@@ -327,7 +333,10 @@ func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature front
 			caps = s.releaseChoiceCaps(&request, feature)
 		}
 		ctx = frontend.WithExplicitPlay(p.sourceDecisionContext(withRequest(ctx, &request)))
-		_, err = s.prepareIssuedVersion(ctx, &request, feature, caps, selector, true, false)
+		prepared, err := s.prepareIssuedVersion(ctx, &request, feature, caps, selector, true, false)
+		if err == nil && prepared != nil {
+			s.introSequences.BindSource(request.User.ID, request.ClientID, feature, prepared.ID, s.now())
+		}
 		return err
 	})
 }

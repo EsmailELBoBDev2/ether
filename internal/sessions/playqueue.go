@@ -687,11 +687,11 @@ func (s *PlayQueues) Len() int         { s.mu.Lock(); defer s.mu.Unlock(); retur
 
 // FollowingPlayable returns the first playable item after the given extra in
 // the viewer's cached queues. It does not perform catalogue or database reads.
-func (s *PlayQueues) FollowingPlayable(userID int64, key core.RatingKey, playable func(core.RatingKey) bool) core.RatingKey {
+func (s *PlayQueues) FollowingPlayable(userID int64, client string, key core.RatingKey, playable func(core.RatingKey) bool) core.RatingKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, q := range s.queues {
-		if q.UserID != userID {
+		if q.UserID != userID || q.ClientID != client {
 			continue
 		}
 		for i, it := range q.Items {

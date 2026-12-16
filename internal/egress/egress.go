@@ -111,6 +111,7 @@ func Current() Policy {
 // HTTP_PROXY and HTTPS_PROXY for clients that use this package. ALL_PROXY
 // is never read.
 func Use(o config.Outbound, log *slog.Logger) {
+	proxyDNSLogger.Store(log)
 	Set(PolicyFrom(o))
 	noteEnv(o.Enabled, log)
 }
@@ -291,6 +292,9 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 		return operatorProxy(req.URL)
 	}
 	if proxy, rule, err := p.selectRule(requestHost(req)); rule != "" {
+		if proxy != nil || err != nil {
+			reportProxyDNS(req, proxy, cap)
+		}
 		return proxy, err
 	}
 	if !p.Enabled {
@@ -302,7 +306,9 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 	routed := p.routes(cap)
 	if cap == CapPlugins && req != nil {
 		source, _ := req.Context().Value(pluginSourceRouteKey{}).(Capability)
-		routed = routed || p.routes(source)
+		if p.routes(source) {
+			cap, routed = source, true
+		}
 	}
 	if !routed {
 		return nil, nil
@@ -311,8 +317,10 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 		return nil, nil
 	}
 	if p.Proxy == nil || p.Proxy.Hostname() == "" {
+		reportProxyDNS(req, nil, cap)
 		return nil, ErrNotConfigured
 	}
+	reportProxyDNS(req, p.Proxy, cap)
 	return p.Proxy, nil
 }
 

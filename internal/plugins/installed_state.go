@@ -181,7 +181,7 @@ func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart boo
 		}
 	}
 	var runtimes [2]Runtime
-	close := stale || !r.Enabled || r.Shadow || restart
+	close := stale || !r.Enabled || restart
 	if close {
 		runtimes = m.detachRuntimesLocked(r.ID)
 	}
@@ -190,6 +190,8 @@ func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart boo
 		retry := m.stopActionJobs(r.ID, replacement)
 		m.closeDetachedRuntimes(r.ID, runtimes)
 		defer m.requeueScheduledJobs(retry)
+	} else if r.Shadow {
+		m.closeHostedTCPScopes(r.ID)
 	}
 	m.syncDescriptors(ctx, r)
 }

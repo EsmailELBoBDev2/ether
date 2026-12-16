@@ -1749,7 +1749,7 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 		return err
 	}
 	if shadow {
-		m.closeRuntime(id)
+		m.closeHostedTCPScopes(id)
 	}
 	m.broadcast(ctx)
 	return nil

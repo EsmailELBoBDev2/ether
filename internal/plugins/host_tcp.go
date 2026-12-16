@@ -357,6 +357,10 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 	if ctx.Err() != nil || scope.ctx.Err() != nil {
 		return nil, errTCPConnection
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(scope.ctx, cancel)
+	defer cancel()
+	defer stop()
 	if name == "tcp.dial" {
 		if scope.dials >= 16 {
 			return nil, errTCPLimit

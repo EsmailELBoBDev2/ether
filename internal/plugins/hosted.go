@@ -221,7 +221,9 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 		}
 		callCtx, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(r.lifetime, cancel)
-		scope := &tcpScope{ctx: callCtx, cancel: cancel, sockets: make(map[int]*tcpSocket)}
+		// Shadow mode cancels TCP work without interrupting the guest.
+		tcpCtx, cancelTCP := context.WithCancel(callCtx)
+		scope := &tcpScope{ctx: tcpCtx, cancel: cancelTCP, sockets: make(map[int]*tcpSocket)}
 		if r.scopes == nil {
 			r.scopes = make(map[*tcpScope]struct{})
 		}
@@ -229,6 +231,7 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 		r.tcpMu.Unlock()
 		defer func() {
 			stop()
+			cancel()
 			scope.closeAll()
 			r.tcpMu.Lock()
 			delete(r.scopes, scope)
@@ -277,15 +280,29 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 
 func (r *hostedRuntime) Close() error {
 	if r.stop != nil {
-		r.tcpMu.Lock()
 		r.stop()
-		for scope := range r.scopes {
-			scope.closeAll()
-		}
-		r.tcpMu.Unlock()
+		r.closeTCPScopes()
 	}
 	return r.p.Close()
 }
+
+func (r *hostedRuntime) closeTCPScopes() {
+	r.tcpMu.Lock()
+	defer r.tcpMu.Unlock()
+	for scope := range r.scopes {
+		scope.closeAll()
+	}
+}
+
+func (m *Manager) closeHostedTCPScopes(id string) {
+	m.mu.Lock()
+	r, _ := m.runtimes[id].(*hostedRuntime)
+	m.mu.Unlock()
+	if r != nil && r.lifetime != nil {
+		r.closeTCPScopes()
+	}
+}
+
 func (r *hostedRuntime) HasRankKey() bool          { return r.p.HasRankKey() }
 func (r *hostedRuntime) HasCondMatch() bool        { return r.p.HasCondMatch() }
 func (r *hostedRuntime) PoolStats() wasm.PoolStats { return r.p.PoolStats() }

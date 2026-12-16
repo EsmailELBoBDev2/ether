@@ -15,36 +15,55 @@ type seasonReleaseKey struct {
 }
 
 type seasonReleaseNumbers struct {
-	highest int
-	expires time.Time
+	lowest     int
+	highest    int
+	seasonWide bool
+	expires    time.Time
 }
 
-// rememberSeasonReleaseNumbers keeps just the highest number from already
-// returned search rows. Do this before ranking drops other episodes.
+func (n *seasonReleaseNumbers) merge(other seasonReleaseNumbers) {
+	if other.highest == 0 {
+		return
+	}
+	if n.lowest == 0 || other.lowest < n.lowest {
+		n.lowest = other.lowest
+	}
+	n.highest = max(n.highest, other.highest)
+	n.seasonWide = n.seasonWide || other.seasonWide
+}
+
+// rememberSeasonReleaseNumbers summarizes already returned search rows before
+// ranking drops other episodes.
 func (s *Service) rememberSeasonReleaseNumbers(req core.SearchRequest, rows []core.Release) {
 	if req.Type != core.TypeEpisode || req.ArrTitleKey == 0 || req.ManualQuery != "" || req.ReleaseAliasesOnly {
 		return
 	}
-	highest := highestSeasonReleaseEpisode(req, rows)
-	if highest <= 0 {
+	numbers := observedSeasonReleaseNumbers(req, rows)
+	if numbers.highest == 0 {
 		return
 	}
+	numbers.seasonWide = req.Episode == 0
 	key := seasonReleaseKey{req.ArrTitleKey, req.EffectiveEpisodeOrder(), req.Season}
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old := s.seasonReleaseNumbers[key]; now.Before(old.expires) && old.highest >= highest {
-		return
+	old := s.seasonReleaseNumbers[key]
+	if now.Before(old.expires) {
+		numbers.merge(old)
+		if numbers.lowest == old.lowest && numbers.highest == old.highest && numbers.seasonWide == old.seasonWide {
+			return
+		}
 	}
 	if s.seasonReleaseNumbers == nil {
 		s.seasonReleaseNumbers = make(map[seasonReleaseKey]seasonReleaseNumbers)
 	}
 	boundMap(s.seasonReleaseNumbers, maxSearchCache, func(entry seasonReleaseNumbers) bool { return !now.Before(entry.expires) })
-	s.seasonReleaseNumbers[key] = seasonReleaseNumbers{highest, now.Add(s.searchTTL())}
+	numbers.expires = now.Add(s.searchTTL())
+	s.seasonReleaseNumbers[key] = numbers
 }
 
-func highestSeasonReleaseEpisode(req core.SearchRequest, rows []core.Release) int {
-	var highest int
+func observedSeasonReleaseNumbers(req core.SearchRequest, rows []core.Release) seasonReleaseNumbers {
+	var numbers seasonReleaseNumbers
 	for _, r := range rows {
 		info := r.Info
 		if len(info.Seasons) == 0 {
@@ -61,9 +80,12 @@ func highestSeasonReleaseEpisode(req core.SearchRequest, rows []core.Release) in
 		if !numberingTitleMatches(r, req) {
 			continue
 		}
-		highest = max(highest, slices.Max(info.Episodes))
+		lo, hi := slices.Min(info.Episodes), slices.Max(info.Episodes)
+		if lo > 0 {
+			numbers.merge(seasonReleaseNumbers{lowest: lo, highest: hi})
+		}
 	}
-	return highest
+	return numbers
 }
 
 // HighestKnownSeasonReleaseEpisode reads only the search summary and the
@@ -77,12 +99,15 @@ func (s *Service) HighestKnownSeasonReleaseEpisode(t *core.Title, res *core.Reso
 	s.mu.RLock()
 	entry := s.seasonReleaseNumbers[key]
 	s.mu.RUnlock()
-	highest := highestSeasonReleaseEpisode(req, res.Alternates)
+	numbers := observedSeasonReleaseNumbers(req, res.Alternates)
+	numbers.merge(observedSeasonReleaseNumbers(req, []core.Release{res.Release}))
 	if s.now().Before(entry.expires) {
-		highest = max(highest, entry.highest)
+		numbers.merge(entry)
 	}
-	if highest == 0 {
+	// An episode-specific search may only return the requested number,
+	// regardless of how the rest of the season is released.
+	if !numbers.seasonWide && numbers.lowest == numbers.highest {
 		return 0
 	}
-	return max(highest, highestSeasonReleaseEpisode(req, []core.Release{res.Release}))
+	return numbers.highest
 }

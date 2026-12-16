@@ -1760,7 +1760,12 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		m.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
 		m.LibrarySectionTitle = sec.Title
 	}
-	m.Image = []model.Image{{Alt: c.Title, Type: "coverPoster", URL: m.Thumb}}
+	if c.Key.IsHomeNetwork() && !c.GeneratedPoster && c.PosterPath == "" {
+		m.Thumb = ""
+	}
+	if m.Thumb != "" {
+		m.Image = []model.Image{{Alt: c.Title, Type: "coverPoster", URL: m.Thumb}}
+	}
 	if m.Art != "" {
 		m.Image = append(m.Image, model.Image{Alt: c.Title, Type: "background", URL: m.Art})
 	}

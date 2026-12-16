@@ -1059,7 +1059,7 @@ func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, dev
 			return nil, err
 		}
 		listed = append(listed, listedCollection{req: req, ctx: listCtx, entries: entries})
-		if withMetadata && a.meta != nil {
+		if withMetadata && a.meta != nil && !c.Key.IsHomeNetwork() {
 			for _, e := range entries {
 				lookups = append(lookups, artworkMetadataLookup{request: req, image: e.image})
 			}
@@ -1073,7 +1073,7 @@ func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, dev
 		images := make([]frontend.Image, 0, len(item.entries))
 		for _, e := range item.entries {
 			img := e.image
-			if withMetadata {
+			if withMetadata && !item.req.Item.IsHomeNetwork() {
 				metadataCtx := ctx
 				if col, ok := frontend.ArtworkCollection(item.ctx, item.req.Item); ok {
 					metadataCtx = frontend.WithArtworkCollection(ctx, col)
@@ -1153,7 +1153,7 @@ func (a Source) List(ctx context.Context, req frontend.ArtworkRequest) ([]fronte
 	if err != nil {
 		return nil, false, err
 	}
-	withMetadata := !frontend.CollectionCardArtwork(ctx) && a.Metadata != nil && frontend.ArtworkMetadataWanted(ctx)
+	withMetadata := !req.Item.IsHomeNetwork() && !frontend.CollectionCardArtwork(ctx) && a.Metadata != nil && frontend.ArtworkMetadataWanted(ctx)
 	if withMetadata && a.meta != nil && len(entries) > 1 {
 		lookups := make([]artworkMetadataLookup, len(entries))
 		for i, e := range entries {

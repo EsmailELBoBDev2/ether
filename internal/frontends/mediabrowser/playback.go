@@ -852,7 +852,6 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if playback {
-		i.introStarts.supersede(v.ID, dev.ID, key)
 		timings.decision = string(plan.Decision.Kind)
 		openStarted := time.Now()
 		session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
@@ -880,6 +879,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				i.host.Log.Warn("jellyfin static PlaybackInfo open", "err", err)
 			}
 		} else {
+			i.introStarts.supersede(v.ID, dev.ID, session.ID)
 			timings.session = session.ID
 			i.rememberAnonymousSession(r, v, session.ID, key, channel, dev, version, detailSource, sourceID, planBase)
 			if channel == "" {
@@ -1714,7 +1714,7 @@ type timelineRequest struct {
 }
 
 func (i *instance) playingPing(w http.ResponseWriter, r *http.Request) {
-	v, _, err := i.viewer(r)
+	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -1744,6 +1744,11 @@ func (i *instance) playingPing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	if clip := i.introExtraKey(timelineRequest{ItemId: id, MediaSourceId: id}, credential); clip != 0 {
+		i.introProgress(r, v, clip)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
 	// A late ping is harmless. The playback manager owns the timeout.
 	_ = i.host.Sessions.KeepAlive(r.Context(), access, id)
@@ -1770,7 +1775,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		body.PlaySessionId = body.LiveStreamId
 	}
 	if clip := i.introExtraKey(body, credential); clip != 0 {
-		if !stopped {
+		if !stopped && !body.IsPaused {
 			i.introProgress(r, v, clip)
 		}
 		w.WriteHeader(http.StatusNoContent)

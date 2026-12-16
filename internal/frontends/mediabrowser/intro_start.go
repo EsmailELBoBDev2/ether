@@ -229,12 +229,12 @@ func (i *instance) introExtraKey(body timelineRequest, credential string) fronte
 	return 0
 }
 
-func (x *introStarts) supersede(viewer int64, device string, item frontend.RatingKey) {
+func (x *introStarts) supersede(viewer int64, device, sessionID string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	key := introPlayer{viewer, device}
 	if x.byPlayer != nil {
-		if entry, ok := x.byPlayer.Peek(key); ok && entry.plan.Item != item {
+		if entry, ok := x.byPlayer.Peek(key); ok && entry.originalID != sessionID {
 			x.byPlayer.Remove(key)
 		}
 	}

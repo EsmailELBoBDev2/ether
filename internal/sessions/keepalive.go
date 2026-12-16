@@ -97,7 +97,11 @@ func (b *Broker) PrerollSessionReady(a frontend.SessionAccess, item frontend.Rat
 	}
 	if format == frontend.StreamHLS || format == frontend.StreamHTTP {
 		hs, ok := b.transcodeSession(id)
-		return ok && hs != nil
+		if !ok || hs == nil || core.OutputStopped(hs) {
+			return false
+		}
+		closed, ok := hs.(interface{ Closed() bool })
+		return !ok || !closed.Closed()
 	}
 	return format == frontend.StreamDirect
 }

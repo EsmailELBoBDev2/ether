@@ -123,14 +123,11 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if !offline && state != "stopped" {
+		if !offline && (state == "playing" || state == "buffering") {
 			s.keepIntroFeatureAlive(pr, key)
 		}
 		s.writeEmpty(w, r)
 		return
-	}
-	if !offline && state == "stopped" {
-		s.introSequences.Forget(pr.User.ID, pr.ClientID, key)
 	}
 	var title *frontend.Title
 	if key.Kind() == frontend.KindPlaylist {
@@ -186,6 +183,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		s.sessions.remove(trackID(pr.User.ID, pr.ClientID, pr.SessionID))
 		s.writeEmpty(w, r)
 		return
+	}
+	if state == "stopped" {
+		s.introSequences.Forget(pr.User.ID, pr.ClientID, key)
 	}
 	offset := msParam(q.Get("time"))
 	duration := msParam(q.Get("duration"))

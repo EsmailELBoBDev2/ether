@@ -227,7 +227,8 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		if len(prefix) > 0 {
 			s.introSequences.Remember(pr.User.ID, pr.ClientID, feature, prefix, s.now())
 			_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
-			if stageSource && stagesSource && !s.isExpKindKey(feature) && !libraryToolClient(pr) {
+			if stageSource && stagesSource && !s.isExpKindKey(feature) && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
+				(cinema && s.extrasEnabled() || s.prerollsActive(ctx)) && !libraryToolClient(pr) {
 				allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
 			}
 		}

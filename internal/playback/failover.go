@@ -2241,6 +2241,17 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 	}
+	if rel := res.Release; rel.GrantedLocalFile() && m.deps.ProbeDeferredLocal != nil &&
+		!core.IsBackgroundFileProbe(ctx) && !core.IsWarmExtras(ctx) &&
+		(!core.PrerollPreparation(ctx) || core.ExplicitPlay(ctx)) {
+		if media, ok := m.deps.ProbeDeferredLocal(pctx, rel); ok && info == nil {
+			if clean, valid := validCachedPlaybackProbe(media, src.Size(), s.caps.Protocol); valid {
+				facts = &probeCache{info: clean, needsAugment: true}
+				info = &facts.info
+				prober = "local-store"
+			}
+		}
+	}
 	fullKindProbe, _ := ctx.Value(fullKindProbeKey{}).(bool)
 	if info == nil && !fullKindProbe && s.isKind() && s.caps.Protocol == "vela" &&
 		s.offlineOriginal == nil && !s.caps.Download && !knownDisc {

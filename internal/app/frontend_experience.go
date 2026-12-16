@@ -587,6 +587,15 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if err != nil {
 				return frontend.ItemDetail{}, err
 			}
+			if len(versions) > 0 && u != nil && !req.IntroOnly && !hasResumed &&
+				!core.UnattendedIndexerSearch(ctx) && versions[0].Release.GrantedLocalFile() &&
+				(versions[0].Info.Estimated || len(versions[0].Info.Streams) == 0) {
+				probeCtx, cancel := context.WithTimeout(ctx, core.LocalFileProbeTimeout(context.Background()))
+				if info, ok := a.probeDeferredLocal(probeCtx, versions[0].Release, false); ok {
+					versions[0].Info = info
+				}
+				cancel()
+			}
 			for _, version := range versions {
 				if hasResumed {
 					matched := resumedRel.ID != "" && version.Release.ID == resumedRel.ID

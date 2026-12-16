@@ -118,6 +118,8 @@ type Deps struct {
 	// for (RemuxDB), from memory. It fills only versions Ether has not
 	// probed, and the facts stay Estimated.
 	ExternalMediaInfo func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool)
+	// ProbeDeferredLocal reads media facts for a local release on first use.
+	ProbeDeferredLocal func(context.Context, core.Release) (core.MediaInfo, bool)
 	// ContentIDOf maps a release ID to its known W116 content ID in memory.
 	ContentIDOf func(releaseID string) string
 	// OnVersionProbed notifies listeners when probe facts are recorded for a release.

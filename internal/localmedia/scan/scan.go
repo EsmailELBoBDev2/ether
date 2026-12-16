@@ -142,6 +142,8 @@ type RootStatus struct {
 	Reason  string
 	Device  string
 	Network bool
+	// DeferMediaProbe describes network and virtual mounts.
+	DeferMediaProbe bool
 	// PreviousDevice is the legacy identity this check verified for replacement.
 	PreviousDevice string
 	// FileKeyVolume is the current OS volume number for a stable mount or UUID.
@@ -579,6 +581,7 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		return st, false
 	}
 	observed := storageFor(f)
+	st.DeferMediaProbe = observed.volatile
 	if reason := s.checkStorage(root, f, info, len(names), rec, observed, &st); reason != "" {
 		st.Reason = reason
 		return st, false

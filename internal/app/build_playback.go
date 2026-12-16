@@ -122,6 +122,9 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			}
 			return meta.Path, meta.Size, true
 		},
+		ProbeDeferredLocal: func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
+			return a.probeDeferredLocal(ctx, rel, true)
+		},
 		ExternalMediaInfo: func() func(*core.Title, core.Release, string) (core.MediaInfo, bool) {
 			remuxLookup := a.newRemuxDB().Lookup
 			return func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool) {

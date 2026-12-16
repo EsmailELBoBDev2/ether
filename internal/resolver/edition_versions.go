@@ -50,14 +50,31 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 	for i := 1; i < len(versions); i++ {
 		versions[i].MenuEdition = menuEdition(versions[i].Release)
 	}
+	var missing []core.Release
 	for _, rel := range picks {
 		// An already-listed copy serves as this edition's choice. Keep its
 		// configured selector and any selected language or probe facts.
-		if i := slices.IndexFunc(versions[1:], func(v core.ReleaseVariant) bool {
-			return v.Release.ID == rel.ID
+		if i := slices.IndexFunc(versions, func(v core.ReleaseVariant) bool {
+			return sameReleaseFile(v.Release, rel)
 		}); i >= 0 {
-			versions[i+1].EditionSlot = true
+			versions[i].EditionSlot = true
 			continue
+		}
+		missing = append(missing, rel)
+	}
+	replace := len(versions) - 1
+	for _, rel := range missing {
+		if limit > 0 && len(versions) >= min(limit, core.MaxVariants) {
+			// Reserve a choice for each cut within the requested limit,
+			// keeping Auto and the highest-priority ordinary choices.
+			for replace > 0 && versions[replace].EditionSlot {
+				replace--
+			}
+			if replace == 0 {
+				break
+			}
+			versions = slices.Delete(versions, replace, replace+1)
+			replace--
 		}
 		info, ok := s.probedMediaFor(rel)
 		if !ok {
@@ -65,28 +82,45 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 		}
 		availability, note := s.classifyVariantAvailability(ctx, req.Title.Key, rel, false, searchWarm)
 		versions = append(versions, core.ReleaseVariant{
-			ID: rel.ID, Release: rel, Info: info, Label: variantLabel(rel, "alt"),
+			ID: rel.ID, Release: rel, Info: info, Label: variantLabel(rel, "edition"),
 			Edition: rel.Info.Edition, MenuEdition: menuEdition(rel), EditionSlot: true,
 			Availability: availability, AvailabilityNote: note,
 			AboveProfileLimit: profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight,
 		})
 	}
-	labelEditionAuto(versions)
-	return versions
+	return labelEditionAuto(versions)
 }
 
 // Auto's advertised source may change after the ranked menu was built,
 // for example on resume or when the last playback decision is known.
-func labelEditionAuto(versions []core.ReleaseVariant) {
+func labelEditionAuto(versions []core.ReleaseVariant) []core.ReleaseVariant {
 	if len(versions) == 0 || !versions[0].Auto {
-		return
+		return versions
 	}
 	auto := &versions[0]
+	// An overlay may have moved Auto onto a reserved edition source.
+	// Carry its edition onto Auto and keep just one row for that file.
+	choices := slices.DeleteFunc(versions[1:], func(v core.ReleaseVariant) bool {
+		if v.EditionSlot && sameReleaseFile(auto.Release, v.Release) {
+			auto.EditionSlot = true
+			return true
+		}
+		return false
+	})
+	versions = versions[:1+len(choices)]
 	auto.MenuEdition = ""
-	if edition := menuEdition(auto.Release); edition != "" && edition != defaultEdition &&
-		slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool { return v.MenuEdition != "" }) {
+	if edition := menuEdition(auto.Release); auto.EditionSlot || (edition != defaultEdition &&
+		slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool { return v.MenuEdition != "" })) {
 		auto.MenuEdition = edition
 	}
+	return versions
+}
+
+func limitVersions(versions []core.ReleaseVariant, limit int) []core.ReleaseVariant {
+	if limit > 0 && len(versions) > limit {
+		return versions[:limit]
+	}
+	return versions
 }
 
 // List responses project already-ranked edition choices from the detail
@@ -96,7 +130,10 @@ func appendCachedEditionVersions(slots, cached []core.ReleaseVariant) []core.Rel
 		if version.MenuEdition == "" {
 			continue
 		}
-		i := slices.IndexFunc(slots, func(v core.ReleaseVariant) bool { return v.ID == version.ID })
+		i := slices.IndexFunc(slots, func(v core.ReleaseVariant) bool {
+			return v.Auto && version.Auto || v.ID == version.ID ||
+				(version.EditionSlot && sameReleaseFile(v.Release, version.Release))
+		})
 		switch {
 		case i >= 0:
 			slots[i].MenuEdition = version.MenuEdition
@@ -104,7 +141,7 @@ func appendCachedEditionVersions(slots, cached []core.ReleaseVariant) []core.Rel
 			if version.Auto {
 				slots[i].Label = version.Label
 			}
-		case version.EditionSlot:
+		case version.EditionSlot && !version.Auto:
 			slots = append(slots, version)
 		}
 	}

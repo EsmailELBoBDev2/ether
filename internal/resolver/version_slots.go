@@ -86,7 +86,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		if labels {
 			versions = s.presentResolvedAuto(ctx, req, versions)
-			labelEditionAuto(versions)
+			versions = labelEditionAuto(versions)
+		} else {
+			versions = limitVersions(versions, limit)
 		}
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
@@ -250,6 +252,7 @@ func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.Rel
 	}
 	if auto.Release.ID != rel.ID {
 		auto.Release = rel
+		auto.EditionSlot = false
 		auto.Edition = rel.Info.Edition
 		auto.AboveProfileLimit = false
 		if info, ok := s.probedMediaFor(rel); ok {
@@ -983,6 +986,7 @@ func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveReque
 
 	auto := &versions[0]
 	if auto.Release.ID != rel.ID || auto.Release.SelectedFileScope() != rel.SelectedFileScope() {
+		auto.EditionSlot = false
 		if !core.IsAutoVersionSelector(auto.ID) {
 			auto.ID = core.KindAutoVersionID
 		}

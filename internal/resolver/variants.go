@@ -39,11 +39,13 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 		// Detail responses expose stable logical choices immediately. Only
 		// the background snapshot may attach policy-checked concrete sources;
 		// a cold snapshot must never make the client's version menu disappear.
-		return s.VersionSlots(ctx, req, max, true)
+		versions, err := s.VersionSlots(ctx, req, max, true)
+		return limitVersions(versions, max), err
 	}
 	versions, err := s.variants(ctx, req, max)
 	if err == nil && len(versions) == 0 && req.StepAside {
-		return s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+		versions, err := s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+		return limitVersions(versions, max), err
 	}
 	if err == nil {
 		versions = s.cacheDetailVariants(req, max, false, versions)
@@ -54,7 +56,7 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 	if err == nil {
 		versions = s.withMoreVersions(ctx, req, versions)
 		versions = s.presentResolvedAuto(ctx, req, versions)
-		labelEditionAuto(versions)
+		versions = limitVersions(labelEditionAuto(versions), max)
 	}
 	return versions, err
 }
@@ -64,6 +66,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if req.Title == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
+	limit := max
 	if max <= 0 || max > maxVariants {
 		max = maxVariants
 	}
@@ -232,7 +235,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		}
 	}
 	vs = s.includeVideoCopyVersion(ctx, req, pool, vs, wanted, max)
-	vs = s.withEditionVersions(ctx, req, vs, strict, pool, profile, wanted, ok, max)
+	vs = s.withEditionVersions(ctx, req, vs, strict, pool, profile, wanted, ok, limit)
 	return s.appendStereoVersions(ctx, req, vs, stereo, wanted, ok), nil
 }
 

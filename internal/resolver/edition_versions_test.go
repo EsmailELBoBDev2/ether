@@ -32,32 +32,37 @@ func TestEditionVersionsKeepOrdinarySlotsAndUseBestCopy(t *testing.T) {
 	wantOrdinary := slices.Clone(ordinary)
 
 	strict := []candidate{{rel: extended}, {rel: extendedHD}, {rel: theatrical}, {rel: taggedTheatrical}, {rel: director}}
-	got := svc.withEditionVersions(t.Context(), req, ordinary, strict, nil, profile, nil, true, core.MaxVariants)
-	if len(got) != core.MaxVariants+2 {
-		t.Fatalf("menu has %d rows, want %d", len(got), core.MaxVariants+2)
+	got := svc.withEditionVersions(t.Context(), req, ordinary, strict, nil, profile, nil, true, 0)
+	if len(got) != core.MaxVariants+1 {
+		t.Fatalf("menu has %d rows, want %d", len(got), core.MaxVariants+1)
 	}
 	for i, row := range wantOrdinary {
 		if got[i].ID != row.ID || got[i].Release.ID != row.Release.ID {
 			t.Fatalf("ordinary row %d changed selection", i)
 		}
 	}
-	if got[0].MenuEdition != "Extended" || got[1].MenuEdition != "Extended" || got[1].EditionSlot ||
+	if got[0].MenuEdition != "Extended" || !got[0].EditionSlot || got[1].MenuEdition != "Extended" || got[1].EditionSlot ||
 		got[2].MenuEdition != "Director's Cut" || !got[2].EditionSlot {
 		t.Fatalf("unexpected Auto, alternative, or Director's Cut edition labels")
 	}
-	for i, want := range []struct{ id, edition string }{
-		{extended.ID, "Extended"},
-		{theatrical.ID, "Theatrical"},
-	} {
-		row := got[core.MaxVariants+i]
-		if row.ID != want.id || row.Release.ID != want.id || row.MenuEdition != want.edition || !row.EditionSlot {
-			t.Errorf("edition row %d = %s (%s), want %s (%s)", i, row.ID, row.MenuEdition, want.id, want.edition)
+	for _, limit := range []int{0, core.MaxVariants} {
+		menu := got
+		if limit > 0 {
+			menu = svc.withEditionVersions(t.Context(), req, slices.Clone(wantOrdinary), strict, nil, profile, nil, true, limit)
+			if len(menu) != limit {
+				t.Fatalf("menu has %d rows, want %d", len(menu), limit)
+			}
+		}
+		row := menu[len(menu)-1]
+		if row.ID != theatrical.ID || row.Release.ID != theatrical.ID || row.MenuEdition != "Theatrical" || !row.EditionSlot {
+			t.Errorf("last edition row = %+v, want theatrical", row)
 		}
 	}
 	got[0].Release = theatrical
-	labelEditionAuto(got)
-	if got[0].MenuEdition != "" {
-		t.Errorf("default Auto edition label = %q", got[0].MenuEdition)
+	got[0].EditionSlot = false
+	got = labelEditionAuto(got)
+	if got[0].MenuEdition != "Theatrical" || !got[0].EditionSlot || len(got) != core.MaxVariants {
+		t.Errorf("Auto did not absorb the duplicate theatrical row: %+v", got)
 	}
 
 	for _, tc := range []struct {

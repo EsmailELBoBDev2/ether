@@ -70,9 +70,15 @@ func TestKeepSeaDex(t *testing.T) {
 					synctest.Wait()
 					time.Sleep(25 * time.Hour)
 					rows, err := search()
+					if len(rows) != 0 || !errors.Is(err, core.ErrSourceUnavailable) {
+						t.Fatal("unconfirmed Play result", idsForKeep(rows), err)
+					}
 					synctest.Wait()
-					if err != nil || len(rows) == 0 || rows[0].ID != "best" || resolve() != "best" || keepHits.Load() == 0 {
-						t.Fatal("stale parity", idsForKeep(rows), err)
+					before := keepHits.Load()
+					rows, err = search()
+					synctest.Wait()
+					if err != nil || len(rows) == 0 || rows[0].ID != "best" || before == 0 || keepHits.Load() != before || rankAnime(t, s, title) != "best" {
+						t.Fatal("confirmed retry", idsForKeep(rows), err)
 					}
 					return
 				}

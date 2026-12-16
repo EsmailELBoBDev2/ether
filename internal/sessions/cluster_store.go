@@ -13,6 +13,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const externalSessionIdle = 2 * time.Minute
+
 // clusterStore uses historical table names with protocol-neutral content.
 // Broker rows store protocol-neutral facts; native Plex rows are separate.
 type clusterStore struct {
@@ -110,7 +112,8 @@ func (c clusterStore) putOnce(ctx context.Context, s frontend.Session, sourceID 
 	active := 1
 	// Raw range bindings are local to each broker. Each broker retires its
 	// own replaced or idle files without interrupting reads on another node.
-	if s.Protocol != "webdav" && !s.StaticRead && (c.policy == nil || !c.policy(s.Protocol).ExternalAdmission) {
+	external := c.policy != nil && c.policy(s.Protocol).ExternalAdmission
+	if s.Protocol != "webdav" && !s.StaticRead && !external {
 		if queued {
 			active = 2
 			if _, err = tx.ExecContext(ctx, `UPDATE plex_sessions SET active=0 WHERE active=2 AND user_id=? AND surface=? AND device_id=? AND protocol=?`, s.ViewerID, s.Protocol, d.ID, s.Protocol); err != nil {
@@ -126,41 +129,42 @@ func (c clusterStore) putOnce(ctx context.Context, s frontend.Session, sourceID 
 			}
 		}
 	}
-	if c.policy != nil && c.policy(s.Protocol).ExternalAdmission {
-		// Decision and start may use different brokers. Adopt only the exact
-		// authenticated public identity; keep its original session key/time.
-		var oldData, oldProtocol, oldDevice, oldNode string
-		var oldViewer int64
-		err := tx.QueryRowContext(ctx, `SELECT node_id,user_id,COALESCE(protocol,''),COALESCE(device_id,''),data FROM plex_sessions WHERE id=?`, s.ID).Scan(&oldNode, &oldViewer, &oldProtocol, &oldDevice, &oldData)
+	managed := 1
+	if external {
+		managed = 0
+		// Serialize with retirement before inspecting the previous incarnation.
+		if _, err := tx.ExecContext(ctx, `UPDATE plex_sessions SET active=active WHERE id=?`, s.ID); err != nil {
+			return err
+		}
+		var oldData, oldProtocol, oldDevice string
+		var oldViewer, oldKey, updatedAt int64
+		var oldActive, oldManaged int
+		err := tx.QueryRowContext(ctx, `SELECT user_id,COALESCE(protocol,''),COALESCE(device_id,''),data,session_key,updated_at,active,broker_managed FROM plex_sessions WHERE id=?`, s.ID).Scan(&oldViewer, &oldProtocol, &oldDevice, &oldData, &oldKey, &updatedAt, &oldActive, &oldManaged)
 		if err == nil {
-			var old clusterEntry
-			if oldViewer != s.ViewerID || oldProtocol != string(s.Protocol) || oldDevice != d.ID || json.Unmarshal([]byte(oldData), &old) != nil || old.ID != s.ID || old.ViewerID != s.ViewerID || old.Item != s.Item {
+			if oldManaged != 0 || oldViewer != s.ViewerID || oldProtocol != string(s.Protocol) || oldDevice != d.ID {
 				return core.ErrUnauthorized
 			}
-			data, err = json.Marshal(clusterEntry{ID: s.ID, ViewerID: viewer.ID, Item: s.Item, StartedAt: old.StartedAt, SourceID: sourceID, Channel: s.Channel, ClientSessionID: s.ClientSessionID})
-			if err != nil {
-				return err
+			// Decision and start may arrive on different brokers. Keep the key
+			// and start time only when adopting a still-current matching item.
+			var old clusterEntry
+			if oldActive == 1 && updatedAt >= now.Add(-externalSessionIdle).UnixMilli() &&
+				json.Unmarshal([]byte(oldData), &old) == nil && old.ID == s.ID &&
+				old.ViewerID == s.ViewerID && old.Item == s.Item && old.Channel == s.Channel {
+				key = oldKey
+				entry.StartedAt = old.StartedAt
+				data, err = json.Marshal(entry)
+				if err != nil {
+					return err
+				}
 			}
-			result, err := tx.ExecContext(ctx, `UPDATE plex_sessions SET node_id=?,data=?,device_data=?,updated_at=?,active=1 WHERE id=? AND node_id=? AND user_id=? AND protocol=? AND device_id=? AND data=?`, c.node, string(data), string(device), now.UnixMilli(), s.ID, oldNode, s.ViewerID, s.Protocol, d.ID, oldData)
-			if err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE plex_sessions SET node_id=?,session_key=?,data=?,device_data=?,updated_at=?,active=1,report_sequence=NULL WHERE id=?`, c.node, key, string(data), string(device), now.UnixMilli(), s.ID); err != nil {
 				return err
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n != 1 {
-				return core.ErrNotAvailable
 			}
 			return tx.Commit()
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-	}
-	managed := 1
-	if c.policy != nil && c.policy(s.Protocol).ExternalAdmission {
-		managed = 0
 	}
 	staticRead := 0
 	if s.StaticRead {

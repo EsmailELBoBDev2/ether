@@ -30,7 +30,7 @@ type browseBatchEntry struct {
 // probes, batched UNION ALL item_ref selection, deduplicated plugin_items row
 // fetches, and a single batched plugin_item_art hydration. Queries that do not
 // qualify for batching (cursor pagination, total counts, last_viewed, hidden,
-// or mixed libraries) fall back transparently to Browse.
+// collections, or mixed libraries) fall back transparently to Browse.
 func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]BrowsePage, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("pluginitems: nil service")
@@ -62,7 +62,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			continue
 		}
 		col, kind, desc, defaultDesc := parseBrowseSort(q)
-		if col == "seq" || col == "rating_key" || (col == "released" && q.CollectionID > 0) || !q.NoTotal || q.CheapTotal || strings.TrimSpace(q.Cursor) != "" || q.Hidden || (kind == "last_viewed" || kind == "field") {
+		if col == "seq" || col == "rating_key" || q.CollectionID > 0 || !q.NoTotal || q.CheapTotal || strings.TrimSpace(q.Cursor) != "" || q.Hidden || (kind == "last_viewed" || kind == "field") {
 			fallbacks = append(fallbacks, i)
 			continue
 		}
@@ -132,8 +132,6 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			for start := 0; start < len(active); start += maxUnionArms {
 				chunk := active[start:min(start+maxUnionArms, len(active))]
 				arms := make([]string, len(chunk))
-				var cteDefs []string
-				var cteArgs []any
 				var armArgs []any
 				for armIdx, ei := range chunk {
 					e := &eligible[ei]
@@ -146,64 +144,27 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 						tie = dir
 					}
 					if e.col == "released" {
-						var segments []string
-						armArgs = append(armArgs, ei)
-						for _, span := range releaseBrowseRanges(e.plan, browseCursor{}, e.desc) {
-							query, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, browseOrderBy(e.col, e.desc), e.limit+1)
-							segments = append(segments, "SELECT * FROM ("+query+") release_segment")
-							armArgs = append(armArgs, args...)
-						}
-						// Only the three bounded index pages reach the window.
-						arms[armIdx] = "SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
-							core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" +
-							strings.Join(segments, " UNION ALL ") + ") sub ORDER BY pos LIMIT ?) release_arm"
-						armArgs = append(armArgs, e.limit+1)
+						query, args := e.releaseBatchArm(isPG, ei)
+						arms[armIdx] = query
+						armArgs = append(armArgs, args...)
 						continue
 					}
-					var subSQL string
-					if e.plan.matchSort != "" {
-						subSQL = e.plan.matchFirstPageSQL("WITH ", "i.item_ref, i."+e.col+" AS sort_col", e.plan.baseWhere,
-							browseOrderBy(e.col, e.desc))
-					} else if e.plan.driver == nil {
-						subSQL = fmt.Sprintf(
-							`SELECT i.item_ref, i.%s AS sort_col FROM plugin_items i WHERE %s ORDER BY i.%s %s, i.item_ref %s LIMIT ?`,
-							e.col, e.plan.baseWhere, e.col, dir, tie,
-						)
-					} else {
-						drvName := fmt.Sprintf("_drv_%d", armIdx)
-						if isPG {
-							cteDefs = append(cteDefs, fmt.Sprintf("%s AS MATERIALIZED (\n\t%s\n)", drvName, e.plan.driver.cteSQL))
-							subSQL = fmt.Sprintf(
-								`SELECT i.item_ref, i.%s AS sort_col FROM %s _d CROSS JOIN LATERAL (SELECT i.item_ref, i.%s FROM plugin_items i WHERE i.item_ref = _d.item_ref AND %s LIMIT 1) i ORDER BY i.%s %s, i.item_ref %s LIMIT ?`,
-								e.col, drvName, e.col, e.plan.baseWhere, e.col, dir, tie,
-							)
-						} else {
-							cteDefs = append(cteDefs, fmt.Sprintf("%s(item_ref) AS (\n\t%s\n)", drvName, e.plan.driver.cteSQL))
-							subSQL = fmt.Sprintf(
-								`SELECT i.item_ref, i.%s AS sort_col FROM %s _d CROSS JOIN plugin_items i WHERE i.item_ref = _d.item_ref AND %s ORDER BY i.%s %s, i.item_ref %s LIMIT ?`,
-								e.col, drvName, e.plan.baseWhere, e.col, dir, tie,
-							)
-						}
-						cteArgs = append(cteArgs, e.plan.driver.cteArgs...)
-					}
+					subSQL, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref, i."+e.col, e.plan.baseWhere,
+						e.plan.baseArgs, browseOrderBy(e.col, e.desc), e.limit+1)
 					arms[armIdx] = fmt.Sprintf(
-						`SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY sub.sort_col %s, sub.item_ref %s) AS pos FROM (%s) sub) arm%d`,
-						dir, tie, subSQL, armIdx,
+						`SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY sub.%s %s, sub.item_ref %s) AS pos FROM (%s) sub) arm%d`,
+						e.col, dir, tie, subSQL, armIdx,
 					)
 					armArgs = append(armArgs, ei)
-					armArgs = append(armArgs, e.plan.baseArgs...)
-					armArgs = append(armArgs, e.limit+1)
+					armArgs = append(armArgs, args...)
 				}
-				cteDefs = append(cteDefs, "batch AS (\n\t"+strings.Join(arms, "\n\tUNION ALL\n\t")+"\n)")
-				querySQL := "WITH " + strings.Join(cteDefs, ",\n") + `
+				querySQL := "WITH batch AS (\n\t" + strings.Join(arms, "\n\tUNION ALL\n\t") + `
+)
 SELECT shelf_idx, item_ref, pos
 FROM batch
 ORDER BY shelf_idx ASC, pos ASC`
-				args := make([]any, 0, len(cteArgs)+len(armArgs))
-				args = append(args, cteArgs...)
-				args = append(args, armArgs...)
 
-				rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, querySQL, args...)
+				rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, querySQL, armArgs...)
 				if err != nil {
 					return nil, err
 				}
@@ -294,6 +255,46 @@ ORDER BY shelf_idx ASC, pos ASC`
 		out[i] = p
 	}
 	return out, nil
+}
+
+// Release dates are read in three index ranges so undated items sort last.
+func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx int) (string, []any) {
+	limit := e.limit + 1
+	order := browseOrderBy(e.col, e.desc)
+	var ctes, segments []string
+	var args []any
+	if !isPG {
+		args = append(args, shelfIdx)
+	}
+	for idx, span := range releaseBrowseRanges(e.plan, browseCursor{}, e.desc) {
+		query, pageArgs := e.plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, order, limit)
+		args = append(args, pageArgs...)
+		if !isPG {
+			segments = append(segments, "SELECT * FROM ("+query+") release_segment")
+			continue
+		}
+		// Skip later ranges entirely when earlier ones supplied the page. A
+		// zero outer LIMIT prevents execution of the underlying facet search.
+		if idx > 0 {
+			query = "SELECT * FROM (" + query + ") i ORDER BY " + order +
+				" LIMIT (? - (SELECT COUNT(*) FROM (" + strings.Join(segments, " UNION ALL ") + ") earlier))"
+			args = append(args, limit)
+		}
+		name := fmt.Sprintf("release_segment_%d", idx)
+		ctes = append(ctes, name+" AS MATERIALIZED ("+query+")")
+		segments = append(segments, "SELECT * FROM "+name)
+	}
+	prefix := ""
+	if len(ctes) > 0 {
+		prefix = "WITH " + strings.Join(ctes, ", ") + " "
+	}
+	query := "SELECT * FROM (" + prefix + "SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
+		core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" +
+		strings.Join(segments, " UNION ALL ") + ") sub ORDER BY pos LIMIT ?) release_arm"
+	if isPG {
+		args = append(args, shelfIdx)
+	}
+	return query, append(args, limit)
 }
 
 // resolveBrowseBatchTallies computes browseTallyInfo for every eligible batch

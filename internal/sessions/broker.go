@@ -695,8 +695,8 @@ func publicMedia(info core.MediaInfo) core.MediaInfo {
 	return info
 }
 
-// prepareSurface honors a caller's wait budget. WebDAV reads and Vela starts
-// can return ErrPrepareSlow while the shared flight continues.
+// prepareSurface honors a caller's shorter wait budget when set. Otherwise
+// the caller joins the flight under playback's preparation deadline.
 func (b *Broker) prepareSurface(ctx context.Context, playback core.SurfaceScopedPlayback, v *core.User, key core.RatingKey, caps core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
 	if deadline, ok := ctx.Value(prepareDeadlineKey{}).(time.Time); ok {
 		wait := time.Until(deadline)
@@ -1258,9 +1258,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	} else {
 		waitForPreparation, _ := ctx.Value(waitForPreparationKey{}).(bool)
-		if req.Protocol == "vela" && play && !discStart && !waitForPreparation {
-			// Return the existing preparation retry while the source flight
-			// continues. A retry can claim its completed result.
+		foregroundPlay := req.Intent.ViewerPlay && !req.Intent.Queued
+		if req.Protocol == "vela" && play && !discStart && !foregroundPlay && !waitForPreparation {
+			// Let queued preparation yield while the source flight continues.
+			// Foreground Play waits for the result under the service deadline.
 			ctx = withPrepareWait(ctx, 750*time.Millisecond)
 		}
 		prepareCtx := ctx

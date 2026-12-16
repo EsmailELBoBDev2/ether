@@ -247,6 +247,9 @@ func (it Item) covers(prefix bool) bool {
 }
 
 func (m *Manager) Status() Status {
+	if m == nil {
+		return Status{State: "idle"}
+	}
 	if m.deps.Shared == nil {
 		return m.localStatus()
 	}
@@ -342,6 +345,9 @@ func (it Item) fillState(complete bool) string {
 
 // Wake cancels an old-policy job before scheduling a pass with current settings.
 func (m *Manager) Wake() {
+	if m == nil {
+		return
+	}
 	if m.deps.Shared != nil {
 		m.deps.Shared.wake()
 	}

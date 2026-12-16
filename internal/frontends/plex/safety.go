@@ -45,6 +45,11 @@ func (s *Server) visibleTitles(ctx context.Context, u *frontend.User, ts []front
 }
 
 func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibility, u *frontend.User, ts []frontend.Title) []frontend.Title {
+	_, allowed := s.admitVisibleTitles(ctx, vis, u, ts)
+	return allowed
+}
+
+func (s *Server) admitVisibleTitles(ctx context.Context, vis frontend.Visibility, u *frontend.User, ts []frontend.Title) (context.Context, []frontend.Title) {
 	ctx = s.withRatingBatch(ctx, u, ts)
 	hasPlugin := false
 	for i := range ts {
@@ -60,7 +65,7 @@ func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibili
 				catalog = append(catalog, ts[i])
 			}
 		}
-		allowedCat := s.visibleTitlesWithCtx(ctx, vis, u, catalog)
+		ctx, allowedCat := s.admitVisibleTitles(ctx, vis, u, catalog)
 		catOK := make(map[frontend.RatingKey]bool, len(allowedCat))
 		for i := range allowedCat {
 			catOK[allowedCat[i].Key] = true
@@ -75,19 +80,16 @@ func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibili
 				out = append(out, ts[i])
 			}
 		}
-		return out
+		return ctx, out
 	}
-	if vis.TitleScope != nil && u != nil && !u.IsOwner && len(u.AllowedLibraries) > 0 {
-		s.playbackSections(ctx, u, ts)
-	}
-	out := vis.TitlesAllowedContext(ctx, u, ts)
+	ctx, out := vis.AdmitTitles(ctx, u, ts)
 	kept := out[:0]
 	for i := range out {
 		if s.plexMetaRatingAllowed(ctx, u, &out[i]) {
 			kept = append(kept, out[i])
 		}
 	}
-	return kept
+	return ctx, kept
 }
 
 func (s *Server) titleAllowed(ctx context.Context, u *frontend.User, t *frontend.Title) bool {
@@ -163,6 +165,7 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 	}
 	vis := s.visibilityWithSectionFor(sectionFor)
 	if _, ok := s.exp().(frontend.LibraryScopeReader); ok {
+		vis.PrepareTitleChecks = s.preparePlaybackTitleScopes
 		vis.TitleScope = func(ctx context.Context, u *frontend.User, t *frontend.Title) (context.Context, bool) {
 			id, ok := sectionFor(t.Type)
 			video := titleInSectionType(t.Type, frontend.TypeMovie) || titleInSectionType(t.Type, frontend.TypeShow)
@@ -171,6 +174,14 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 			}
 			if u == nil || u.IsOwner || len(u.AllowedLibraries) == 0 {
 				return ctx, ok
+			}
+			if batch, ok := ctx.Value(playbackTitleScopesKey{}).(playbackTitleScopes); ok && batch.viewer == u {
+				if proof, found := batch.titles[t.Key]; found {
+					if proof.scoped {
+						ctx = frontend.WithLibraryVisibilityScope(ctx, proof.filter)
+					}
+					return ctx, proof.allowed
+				}
 			}
 			a, libs := s.playbackSections(ctx, u, []frontend.Title{*t})
 			sec, allowed := a.byLib[libs[t.Key]]
@@ -234,9 +245,9 @@ func (s *Server) prepareOpenableTitles(ctx context.Context, vis frontend.Visibil
 			catalog = append(catalog, ts[i])
 		}
 	}
-	// visibleTitlesWithCtx also applies the Plex metadata rating, in one batch.
+	// Keep the prepared proof for inherited checks after availability filtering.
 	if len(catalog) > 0 {
-		catalog = s.visibleTitlesWithCtx(ctx, vis, u, catalog)
+		ctx, catalog = s.admitVisibleTitles(ctx, vis, u, catalog)
 		ctx = s.withSeriesRows(ctx, u, catalog)
 	}
 	return ctx, catalog, func(available []frontend.Title) []frontend.Title {

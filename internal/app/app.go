@@ -593,18 +593,6 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if a.cfg, err = openConfig(opts.DataDir); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("config: %w", err))
 	}
-	if declarations := a.cfg.DeclaredSources(); len(declarations.Usenet.Providers)+len(declarations.Debrid.Providers)+len(declarations.Indexers) > 0 {
-		if problems := admin.ValidateConfigSections(declarations, []string{"usenet", "debrid", "indexers"}); len(problems) > 0 {
-			p := problems[0]
-			return nil, startFail(startup.FailConfig, fmt.Errorf("declared sources: %s %s", p.Field, p.Message))
-		}
-		for i, p := range declarations.Debrid.Providers {
-			if !a.cfg.OperatorPolicy().AllowsDebridKind(p.Kind) {
-				err := &config.DebridKindPolicyError{Index: i, Kind: p.Kind}
-				return nil, startFail(startup.FailConfig, fmt.Errorf("declared sources: %w", err))
-			}
-		}
-	}
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
 	a.startTelemetry(ctx)
 	// Subscribe independently of playback/source wiring: specialist roles also
@@ -649,12 +637,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.dbConfig = dbCfg
 	a.prepareAutoSpecialistRuntime(cfg, dbCfg)
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
-		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
-	}
-	if dir := cfg.Transcode.TempDir; dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
+		return nil, a.runtimeSettingsError(cfg.Server, dbCfg, err)
 	}
 	a.tracker.SetDatabase(trackedDatabase(dbCfg))
 	var dialect store.Dialect
@@ -844,10 +827,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// Recheck after the shared settings overlay and override migration, before
 	// constructing services. Role/address settings remain node-local.
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
-		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
+		return nil, a.runtimeSettingsError(cfg.Server, dbCfg, err)
 	}
 	phase("database setup and credential blobs")
 	a.tracker.Set(startup.PhaseStartingServices)
+	a.reportSourceStartupIssues(ctx, cfg)
 	for _, problem := range append(admin.ValidateConfig(cfg), validatePlaybackConfig(cfg)...) {
 		a.log.Warn("saved configuration needs attention", "field", problem.Field, "reason", problem.Message)
 	}
@@ -989,7 +973,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	names := []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}
 	for phase, build := range []func(context.Context, config.Config) error{
 		a.buildCatalogue, func(context.Context, config.Config) error {
-			a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+			a.safety.SetContextCatalogPolicy(a.catalog.VisibleForViewerContext, a.catalog.DiscoveryVisibleForViewerContext)
 			a.safety.SetOwnerTags(a.catalog)
 			return a.rebuildPolicyInputs(ctx)
 		}, a.buildIdentity, a.buildSessionEvents, a.buildPersonalization,
@@ -999,7 +983,10 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 			}
 			cfg.Cache = a.runningCacheConfig()
 			return nil
-		}, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
+		}, a.buildPlayback, a.buildClusterPlayback, func(ctx context.Context, cfg config.Config) error {
+			a.optionalStartup(ctx, "prefetch", "Playback warming", a.buildPrefetch(ctx, cfg))
+			return nil
+		}, a.buildIntegrations,
 	} {
 		done := a.startupStep(names[phase])
 		err := build(ctx, cfg)
@@ -1059,7 +1046,9 @@ func (a *App) applyConfig(c config.Config) {
 		a.cachefill.Wake()
 	}
 	a.playback.SetConfig(c)
-	a.prefetch.SetConfig(c.Cache)
+	if a.prefetch != nil {
+		a.prefetch.SetConfig(c.Cache)
+	}
 	if a.transcoder != nil {
 		a.transcoder.UpdateConfig(c.Transcode)
 		a.transcoder.SetPauseRetention(c.Server.PausedStreamRetention())
@@ -1209,7 +1198,11 @@ func (a *App) Run(ctx context.Context) error {
 	a.frontends.start(ctx, addr)
 	defer a.frontends.stop()
 	cfg = a.cfg.Read() // the port may have moved off a busy default
-	front.setTLS(a.certs.TLSConfig)
+	if a.certs != nil {
+		front.setTLS(a.certs.TLSConfig)
+	} else {
+		front.setTLS(nil)
+	}
 	front.setProxies(a.cfg.TrustedProxyCIDRs)
 	front.setRemote(a.cfg.AllowRemoteConsole)
 	var consoleLiveMu sync.Mutex
@@ -1270,7 +1263,7 @@ func (a *App) Run(ctx context.Context) error {
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
-		"version", a.opts.Version, "spike", cfg.Spike.Enabled)
+		"version", a.opts.Version, "spike", a.spikeLibrary != nil)
 	if a.dbAvail != nil && !a.clustered() {
 		background.start(func() { a.monitorStandalonePostgres(ctx) })
 	}
@@ -1339,7 +1332,7 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	background.start(func() { a.load.Run(ctx) })
 	background.start(func() { a.cache.RunAccounting(ctx) })
-	if a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+	if a.cachefill != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
 		background.start(func() { a.cachefill.Run(ctx) })
 	}
 

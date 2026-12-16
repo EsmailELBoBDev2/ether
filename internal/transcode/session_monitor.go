@@ -238,6 +238,9 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 			s.mu.Lock()
 			s.advanceHandoffLocked(r)
 			s.observeEncodeSpeedLocked(r)
+			if warm := s.adjacentWarm; warm != nil && warm.run == r && r.maxDone >= warm.through && !r.paused && r.proc.Pause() == nil {
+				r.paused = true
+			}
 			if s.cur == r && !s.retireIdleAdaptiveRunLocked(s.m.now()) {
 				s.throttleLocked()
 			}
@@ -271,7 +274,7 @@ const openingPollWindow = 2 * time.Second
 // session's current, running run has not published a segment and the window
 // has not ended, else slow.
 func (s *Session) openingPollLocked(r *run, end time.Time, fast, slow time.Duration) time.Duration {
-	if r.produced == 0 && !r.paused && s.cur == r && time.Now().Before(end) {
+	if r.produced == 0 && !r.paused && (s.cur == r || s.adjacentWarm != nil && s.adjacentWarm.run == r) && time.Now().Before(end) {
 		return fast
 	}
 	return slow
@@ -617,7 +620,7 @@ func (s *Session) progressedLocked(r *run) {
 	s.maybeGovernLocked()
 	s.chainOrHoldLocked(r)
 	s.throttleLocked()
-	if s.adaptiveHLS && s.cur == r && s.deliveredCount > 0 && s.deliveredTrack == r.track {
+	if !s.velaRungSwitch && s.adaptiveHLS && s.cur == r && s.deliveredCount > 0 && s.deliveredTrack == r.track {
 		s.warmAdaptiveOpeningLocked(r.track, s.deliveredSeg)
 	}
 
@@ -754,16 +757,15 @@ func (s *Session) clientNearLocked(seg int) bool {
 // removeFailedRungLocked keeps serving the other advertised variants. A
 // session with only one viable variant still uses normal source recovery.
 func (s *Session) removeFailedRungLocked(track int) bool {
-	rungs, _ := s.adaptiveRungsLocked()
-	for _, candidate := range rungs {
-		if candidate.ID != s.rungs[track].id {
-			if s.failedRungs == nil {
-				s.failedRungs = make(map[int]bool)
-			}
-			s.failedRungs[track] = true
-			return true
-		}
+	if s.failedRungs == nil {
+		s.failedRungs = make(map[int]bool)
 	}
+	s.failedRungs[track] = true
+	rungs, _ := s.adaptiveRungsLocked()
+	if len(rungs) > 0 {
+		return true
+	}
+	delete(s.failedRungs, track)
 	return false
 }
 
@@ -868,7 +870,7 @@ func (s *Session) finish(r *run) {
 		argumentError = s.recordRelayExitLocked(r, err)
 	}
 	defer s.broadcastLocked()
-	if s.closed || r.stopped {
+	if s.closed || r.stopped || s.adjacentWarm != nil && s.adjacentWarm.run == r {
 		return
 	}
 	if err != nil && s.cur == r && s.handoff == nil {

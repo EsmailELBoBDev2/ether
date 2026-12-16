@@ -480,8 +480,6 @@ func (s *Server) resolveVariantSelection(ctx context.Context, pr *Request, p *pl
 			}
 			return selector
 		}
-		s.log.Info("variant mediaIndex out of range; playing auto version",
-			"key", p.key, "mediaIndex", p.mediaIndex, "rendered", len(ids))
 		return ""
 	}
 	// A position without its issued list is ambiguous (restart, idle expiry
@@ -744,8 +742,14 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 		s.playIDs.installVersionFlow(ik, snap.variants, snap.until, s.now())
 	}
 	if p.requestedPart == 0 && p.mediaIndex > 0 {
-		if releases, issued := s.playIDs.releases(s.playIdentityFor(pr, p.key), s.now()); !issued || p.mediaIndex >= len(releases) {
+		releases, issued := s.playIDs.releases(s.playIdentityFor(pr, p.key), s.now())
+		if !issued {
 			return nil, errDecisionMediaIndex
+		}
+		if p.mediaIndex >= len(releases) {
+			s.log.Info("variant mediaIndex out of range; playing auto version",
+				"key", p.key, "mediaIndex", p.mediaIndex, "rendered", len(releases))
+			p.mediaIndex = 0
 		}
 	}
 	p.variantRelease = s.resolveVariantSelection(ctx, pr, p)

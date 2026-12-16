@@ -83,6 +83,7 @@ type VAAPIToneDecision struct {
 	method         vaapiToneMethod
 	key            vaapiSpeedKey
 	contended      bool
+	speed          float64
 	softwareDecode bool
 	cpuScale       bool
 }
@@ -562,10 +563,13 @@ func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU
 	offload := !r.liveSDR && cpuBusy && gpu >= 1
 	switch {
 	case fasterGPU || offload:
+		d.speed = gpu
 		d.Route, d.method = "gpu", r.method
 	case !r.incomplete && cpu < minimum && (r.cpu > 0 || r.gpu > 0):
 		d.Route = "unavailable"
 		d.contended = r.cpu >= vaapiMinimumFactor || r.gpu >= vaapiMinimumFactor
+	default:
+		d.speed = cpu
 	}
 	return d
 }
@@ -759,9 +763,49 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 		}
 		return nil
 	}
+	choice := m.chooseLoadedToneRoute(s.Accel, key, result, replacing)
+	if choice.Route != "unavailable" {
+		return nil
+	}
+	if choice.contended {
+		return ErrVAAPIToneCapacity
+	}
+	return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+}
+
+func (m *Manager) ladderToneSpeed(st *hardwareState, spec runSpec, key vaapiSpeedKey, replacing string) float64 {
+	result, measured := st.vaapiSpeed.measured(key)
+	vulkanOff := st.feat.vaapiVulkan.unavailable()
+	if !measured {
+		if _, unavailable := st.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff); unavailable {
+			return 0
+		}
+		// A demonstrated larger output can qualify a smaller picture on
+		// the same pipeline without assuming a gain from scaling it down.
+		for _, output := range []int{720, 1080, 2160} {
+			if output <= key.output {
+				continue
+			}
+			larger := key
+			larger.output = output
+			if result, measured = st.vaapiSpeed.measured(larger); measured {
+				break
+			}
+		}
+		if !measured {
+			return unknownLadderSpeed
+		}
+	}
+	if vulkanOff && result.method.usesVulkan() {
+		result.gpu, result.method = 0, ""
+	}
+	return m.chooseLoadedToneRoute(spec.Accel, key, result, replacing).speed
+}
+
+func (m *Manager) chooseLoadedToneRoute(accel core.HWAccel, key vaapiSpeedKey, result vaapiSpeedResult, replacing string) VAAPIToneDecision {
 	hostBusy := m.opts.cpuLoad != nil && m.opts.cpuLoad() >= vaapiHighCPU
 	admission := &vaapiToneAdmission
-	device := vaapiDevice(s.Accel)
+	device := vaapiDevice(accel)
 	admission.Lock()
 	cpu, gpu := admission.cpu, admission.gpu[device]
 	if replacing != "" {
@@ -774,15 +818,8 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 			}
 		}
 	}
-	choice := result.choose(key.output, hostBusy, cpu, gpu)
 	admission.Unlock()
-	if choice.Route != "unavailable" {
-		return nil
-	}
-	if choice.contended {
-		return ErrVAAPIToneCapacity
-	}
-	return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+	return result.choose(key.output, hostBusy, cpu, gpu)
 }
 
 func slowVAAPIToneMapMessage() string {

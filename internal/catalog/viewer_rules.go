@@ -341,7 +341,7 @@ func userRestricted(u *core.User) bool {
 // undecided reports a title f cannot judge that the catalogue holds no
 // details for: a remote summary, or a stored row whose details were never
 // fetched. One indexed point read, only for titles that are undecidable.
-func (c *Catalog) undecided(f *libraryfilter.Filter, t *core.Title) bool {
+func (c *Catalog) undecided(ctx context.Context, f *libraryfilter.Filter, t *core.Title) bool {
 	if f.Passive() || f.Decidable(t) {
 		return false
 	}
@@ -351,24 +351,27 @@ func (c *Catalog) undecided(f *libraryfilter.Filter, t *core.Title) bool {
 	if t != nil && (t.Key.IsPluginKey() || t.Key.Kind() == core.KindLocal) {
 		return false
 	}
+	if fact, ok := c.visibilityEvidence(ctx, t.Key); ok && fact.detailChecked {
+		return !fact.detailed
+	}
 	var detail int
-	err := c.db.QueryRowContext(context.Background(), `SELECT detail FROM catalog_titles WHERE key=?`, int64(t.Key)).Scan(&detail)
+	err := c.db.QueryRowContext(ctx, `SELECT detail FROM catalog_titles WHERE key=?`, int64(t.Key)).Scan(&detail)
 	return err != nil || detail == 0
 }
 
 // strictVisible is visibleWith plus the fail-closed rule for strict viewers.
-func (c *Catalog) strictVisible(f *libraryfilter.Filter, strict bool, t *core.Title) bool {
-	if strict && c.undecided(f, t) {
+func (c *Catalog) strictVisible(ctx context.Context, f *libraryfilter.Filter, strict bool, t *core.Title) bool {
+	if strict && c.undecided(ctx, f, t) {
 		return false
 	}
-	return c.visibleWith(f, t)
+	return c.visibleWithContext(ctx, f, t)
 }
 
-func (c *Catalog) strictOwnedVisible(f *libraryfilter.Filter, strict bool, t *core.Title) bool {
+func (c *Catalog) strictOwnedVisible(ctx context.Context, f *libraryfilter.Filter, strict bool, t *core.Title) bool {
 	if t == nil || t.Adult {
 		return false
 	}
-	if strict && c.undecided(f, t) {
+	if strict && c.undecided(ctx, f, t) {
 		return false
 	}
 	return !f.Hidden(t)
@@ -387,19 +390,19 @@ func (c *Catalog) VisibleForViewerContext(ctx context.Context, u *core.User, t *
 		id = u.ID
 	}
 	if t != nil && !c.hasCustomViewerRules(id) && c.isTitleOrShowOwnerIncluded(t) {
-		return c.visibleWith(nil, t)
+		return c.visibleWithContext(ctx, nil, t)
 	}
 	// Direct lookup and playback retain browsing-only titles.
 	policy := c.viewerFilter(id, true)
 	strict := c.strictViewer(id, userRestricted(u))
-	if c.strictVisible(policy, strict, t) {
+	if c.strictVisible(ctx, policy, strict, t) {
 		return true
 	}
 	// Detail and playback requests can arrive with just a title key.
 	// Recover titles that can be opened from the viewer's Arr or Local libraries.
 	arrPolicy, _ := policy.ForArrLibrary()
 	return t != nil && (arrPolicy != policy || c.config().ReleaseMode == config.ModeDigital) &&
-		c.strictOwnedVisible(arrPolicy, strict, t) &&
+		c.strictOwnedVisible(ctx, arrPolicy, strict, t) &&
 		c.arrLibraryDownloadedForViewer(ctx, t.Key, u)
 }
 
@@ -407,6 +410,10 @@ func (c *Catalog) VisibleForViewerContext(ctx context.Context, u *core.User, t *
 // to library filter f, avoiding per-item Arr membership probes during scoped
 // list, export, and row rendering.
 func (c *Catalog) VisibleForLibrary(f core.Filter, u *core.User, t *core.Title) bool {
+	return c.VisibleForLibraryContext(context.Background(), f, u, t)
+}
+
+func (c *Catalog) VisibleForLibraryContext(ctx context.Context, f core.Filter, u *core.User, t *core.Title) bool {
 	var id int64
 	if u != nil {
 		id = u.ID
@@ -415,14 +422,14 @@ func (c *Catalog) VisibleForLibrary(f core.Filter, u *core.User, t *core.Title) 
 		if localLibrarySource(f) != "" {
 			return !t.Adult
 		}
-		return c.visibleWith(nil, t)
+		return c.visibleWithContext(ctx, nil, t)
 	}
 	p := c.libraryViewerPolicy(f, id, true)
 	strict := c.strictViewer(id, userRestricted(u))
 	if ownedLibrarySource(f) {
-		return c.strictOwnedVisible(p, strict, t)
+		return c.strictOwnedVisible(ctx, p, strict, t)
 	}
-	return c.strictVisible(p, strict, t)
+	return c.strictVisible(ctx, p, strict, t)
 }
 func (c *Catalog) viewerPaging(ctx context.Context, f core.Filter) core.Filter {
 	f.CatalogCandidates = core.CatalogCandidates(ctx)
@@ -462,11 +469,19 @@ func ReadViewerRulesRevision(ctx context.Context, db *sql.DB, id int64) (int64, 
 }
 
 func (c *Catalog) DiscoveryVisibleForViewer(u *core.User, t *core.Title) bool {
-	return c.DiscoveryVisibleForLibrary(core.Filter{}, u, t)
+	return c.DiscoveryVisibleForViewerContext(context.Background(), u, t)
+}
+
+func (c *Catalog) DiscoveryVisibleForViewerContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	return c.DiscoveryVisibleForLibraryContext(ctx, core.Filter{}, u, t)
 }
 
 // DiscoveryVisibleForLibrary applies the browse policy for an already scoped row.
 func (c *Catalog) DiscoveryVisibleForLibrary(f core.Filter, u *core.User, t *core.Title) bool {
+	return c.DiscoveryVisibleForLibraryContext(context.Background(), f, u, t)
+}
+
+func (c *Catalog) DiscoveryVisibleForLibraryContext(ctx context.Context, f core.Filter, u *core.User, t *core.Title) bool {
 	var id int64
 	if u != nil {
 		id = u.ID
@@ -475,14 +490,14 @@ func (c *Catalog) DiscoveryVisibleForLibrary(f core.Filter, u *core.User, t *cor
 		if localLibrarySource(f) != "" {
 			return !t.Adult
 		}
-		return c.visibleWith(nil, t)
+		return c.visibleWithContext(ctx, nil, t)
 	}
 	p := c.libraryViewerPolicy(f, id, false)
 	strict := c.strictViewer(id, userRestricted(u))
 	if ownedLibrarySource(f) {
-		return c.strictOwnedVisible(p, strict, t)
+		return c.strictOwnedVisible(ctx, p, strict, t)
 	}
-	return c.strictVisible(p, strict, t)
+	return c.strictVisible(ctx, p, strict, t)
 }
 
 // RefreshViewerRules follows viewer removal or merge after the lifecycle transaction.

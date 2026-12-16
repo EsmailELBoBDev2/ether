@@ -39,15 +39,15 @@ func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User,
 		return t != nil && !t.Adult
 	}
 	if t != nil && s.app.isPersonalLocalKey(t.Key) {
-		return t.LibraryID > 0 && experience.SectionAllowed(u, int(t.LibraryID)) && s.app.safety.PolicyAllowed(u, t)
+		return t.LibraryID > 0 && experience.SectionAllowed(u, int(t.LibraryID)) && s.app.safety.PolicyAllowedContext(ctx, u, t)
 	}
 	if s.app.catalog != nil {
 		if scope, scoped := core.LibraryVisibilityScope(ctx); scoped &&
 			len(scope.CatalogueSources) == 1 &&
 			(core.IsArrCatalogueSource(scope.CatalogueSources[0]) || core.IsLocalCatalogueSource(scope.CatalogueSources[0])) {
-			return s.app.catalog.VisibleForLibrary(scope, u, t) && s.app.safety.PolicyAllowed(u, t)
+			return s.app.catalog.VisibleForLibraryContext(ctx, scope, u, t) && s.app.safety.PolicyAllowedContext(ctx, u, t)
 		}
-		return s.app.catalog.VisibleForViewerContext(ctx, u, t) && s.app.safety.PolicyAllowed(u, t)
+		return s.app.catalog.VisibleForViewerContext(ctx, u, t) && s.app.safety.PolicyAllowedContext(ctx, u, t)
 	}
 	return s.app.safety.Allowed(u, t)
 }
@@ -111,26 +111,47 @@ func (s surfaceViewerPolicy) FilterListed(ctx context.Context, titles []core.Tit
 	return s.app.withoutHiddenSeasons(ctx, titles)
 }
 
+func (s surfaceViewerPolicy) PrepareVisibilityEvidence(ctx context.Context, u *core.User, titles []core.Title) context.Context {
+	if s.app == nil {
+		return ctx
+	}
+	if s.app.safety != nil {
+		ctx = s.app.safety.PrepareTitlePolicy(ctx, u, titles)
+	}
+	if s.app.catalog != nil {
+		ctx = s.app.catalog.PrepareVisibilityEvidence(ctx, u, titles)
+	}
+	return ctx
+}
+
 func (s surfaceViewerPolicy) DiscoveryAllowed(u *core.User, t *core.Title) bool {
+	return s.DiscoveryAllowedContext(context.Background(), u, t)
+}
+
+func (s surfaceViewerPolicy) DiscoveryAllowedContext(ctx context.Context, u *core.User, t *core.Title) bool {
 	if s.app == nil || s.app.safety == nil {
 		return t != nil && !t.Adult
 	}
 	if t != nil && s.app.isPersonalLocalKey(t.Key) {
-		return t.LibraryID > 0 && experience.SectionAllowed(u, int(t.LibraryID)) && s.app.safety.PolicyAllowed(u, t)
+		return t.LibraryID > 0 && experience.SectionAllowed(u, int(t.LibraryID)) && s.app.safety.PolicyAllowedContext(ctx, u, t)
 	}
-	return s.app.safety.DiscoveryAllowed(u, t)
+	return s.app.safety.DiscoveryAllowedContext(ctx, u, t)
 }
 
 func (s surfaceViewerPolicy) DiscoveryAllowedInLibrary(f core.Filter, u *core.User, t *core.Title) bool {
+	return s.DiscoveryAllowedInLibraryContext(context.Background(), f, u, t)
+}
+
+func (s surfaceViewerPolicy) DiscoveryAllowedInLibraryContext(ctx context.Context, f core.Filter, u *core.User, t *core.Title) bool {
 	if t != nil && s.app != nil && s.app.isPersonalLocalKey(t.Key) {
-		return s.DiscoveryAllowed(u, t)
+		return s.DiscoveryAllowedContext(ctx, u, t)
 	}
 	if s.app == nil || s.app.safety == nil || s.app.catalog == nil ||
 		len(f.CatalogueSources) != 1 ||
 		(!core.IsArrCatalogueSource(f.CatalogueSources[0]) && !core.IsLocalCatalogueSource(f.CatalogueSources[0])) {
-		return s.DiscoveryAllowed(u, t)
+		return s.DiscoveryAllowedContext(ctx, u, t)
 	}
-	return s.app.catalog.DiscoveryVisibleForLibrary(f, u, t) && s.app.safety.PolicyAllowed(u, t)
+	return s.app.catalog.DiscoveryVisibleForLibraryContext(ctx, f, u, t) && s.app.safety.PolicyAllowedContext(ctx, u, t)
 }
 
 func (s surfaceViewerPolicy) TitleFacts(u *core.User) core.TitleFacts {

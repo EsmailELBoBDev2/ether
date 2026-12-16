@@ -11744,6 +11744,7 @@
   "m_188d14ffce47a6": "Ether revisa la cuenta Plex cada 5, 10, 30 o 60 minutos. En cada revisión lee una parte de la biblioteca y sigue desde donde terminó antes. Una biblioteca grande requiere varias revisiones.",
   "m_188d8ad43ad727": "Actualizar ahora",
   "m_188ee6f0760dc5": "Detener las grabaciones",
+  "m_188f9d8f7fcc48": "He hecho una pausa porque he llegado al límite de trabajo para esta respuesta. Escribe «continúa» y retomaré lo que estaba haciendo.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "Las descargas sin conexión están desactivadas en todo el servidor, por lo que este ajuste no tiene efecto ahora mismo.",
   "m_189069d604e62c": "Amigos de la comunidad: {count}",

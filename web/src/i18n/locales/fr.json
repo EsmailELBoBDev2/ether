@@ -11744,6 +11744,7 @@
   "m_188d14ffce47a6": "Fréquence de lecture du compte Plex du spectateur : toutes les 5, 10, 30 ou 60 minutes. Chaque vérification lit une partie de la bibliothèque et reprend là où la précédente s’est arrêtée. Une grande bibliothèque demande donc plusieurs vérifications.",
   "m_188d8ad43ad727": "Mettre à jour maintenant",
   "m_188ee6f0760dc5": "Arrêter les enregistrements",
+  "m_188f9d8f7fcc48": "J’ai fait une pause parce que j’ai atteint la limite de travail pour cette réponse. Écrivez « continue » et je reprendrai là où je me suis arrêté.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "Les téléchargements hors ligne sont désactivés pour tout le serveur ; ce réglage n'a donc aucun effet pour le moment.",
   "m_189069d604e62c": "Amis de la communauté : {count}",

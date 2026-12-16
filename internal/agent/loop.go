@@ -69,10 +69,11 @@ var errMissingToolCall = errors.New("model did not complete its promised tool ca
 const missingToolNote = "The model could not finish the requested step. Try again."
 
 type turnOutcome struct {
-	reason string
-	note   string
-	err    error
-	parts  []part
+	reason         string
+	workLimitSteps int
+	note           string
+	err            error
+	parts          []part
 }
 
 // loop runs the bounded tool-calling loop for one turn.
@@ -87,7 +88,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	persistProgress := func() error {
 		return s.saveTurnParts(ctx, turnID, append(parts, part{"type": "step-start", "turnStatus": "pending"}))
 	}
-	tokensUsed := 0
+	tokensUsed, previousInput := 0, 0
 	textSeq := 0
 
 	p.Route = tc.Route
@@ -226,7 +227,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 		var text strings.Builder
 		textID := ""
-		stepInput, stepOutput := 0, 0
+		stepInput, stepCachedInput, stepOutput := 0, 0, 0
 		var calls []llm.ToolCall
 		var streamErr error
 		for ev := range ch {
@@ -258,6 +259,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			case llm.EventUsage:
 				if ev.InputTokens > 0 {
 					stepInput = ev.InputTokens
+					stepCachedInput = ev.CachedInputTokens
 				}
 				if ev.OutputTokens > 0 {
 					stepOutput = ev.OutputTokens
@@ -288,7 +290,17 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			}
 			stepOutput = (outputBytes + 3) / 4
 		}
-		tokensUsed += stepInput + stepOutput
+		if stepInput > 0 {
+			inputAdded := max(0, stepInput-previousInput)
+			if stepCachedInput > 0 {
+				// Uncached work includes any new input that missed the cache.
+				// Charge the larger amount so that overlap is counted once.
+				inputAdded = max(inputAdded, stepInput-stepCachedInput)
+			}
+			tokensUsed += inputAdded
+			previousInput = stepInput
+		}
+		tokensUsed += stepOutput
 		budgetExhausted := tokensUsed >= budget
 		if text.Len() > 0 || (streamErr == nil && len(calls) > 0) {
 			parts = append(parts, part{"type": "step-start"})
@@ -480,7 +492,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			if s.headlessDescribe {
 				return turnOutcome{reason: "tool-calls"}
 			}
-			return turnOutcome{reason: "other", note: "I stopped because this turn used its token budget. Ask me to continue, or narrow the request."}
+			return turnOutcome{reason: "other", workLimitSteps: iterations}
 		}
 	}
 	if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {
@@ -490,8 +502,8 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		return turnOutcome{reason: "tool-calls"}
 	}
 	return turnOutcome{
-		reason: "tool-calls",
-		note:   fmt.Sprintf("I stopped after %d steps without finishing. Ask me to continue and I will pick up from here.", maxSteps),
+		reason:         "tool-calls",
+		workLimitSteps: iterations,
 	}
 }
 

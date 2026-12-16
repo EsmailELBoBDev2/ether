@@ -1,4 +1,4 @@
-import { AgentPanel, type AgentMessage } from "@braedonsaunders/appkit-ai/react";
+import type { AgentMessage } from "@braedonsaunders/appkit-ai/react";
 import { Alert, AlertDescription, AlertTitle, Button, toast } from "@braedonsaunders/appkit-ui";
 import { Sparkles } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import {
   fetchAgentMessages,
   fetchAgentStatus,
 } from "../../components/agent/agentApi";
+import EtherAgentPanel from "../../components/agent/EtherAgentPanel";
 import { localized, t, tx } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, ApiError, apiStream, errorMessage } from "../../lib/api";
@@ -457,7 +458,7 @@ export function DescribeDialog({
       roomyChat
     >
       <div ref={prefillComposer} className="describe-collection-chat contents">
-        <AgentPanel
+        <EtherAgentPanel
           enabled={enabled !== false}
           initialMessages={messages}
           labels={labels}

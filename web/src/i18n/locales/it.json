@@ -11744,6 +11744,7 @@
   "m_188d14ffce47a6": "Ether può leggere l’account Plex dello spettatore ogni 5, 10, 30 o 60 minuti. Ogni controllo legge una parte della libreria e riprende dal punto in cui si era fermato. Una libreria molto grande richiede più controlli.",
   "m_188d8ad43ad727": "Aggiorna ora",
   "m_188ee6f0760dc5": "Interrompi le registrazioni",
+  "m_188f9d8f7fcc48": "Mi sono fermato qui perché ho raggiunto il limite di lavoro per questa risposta. Scrivi «continua» e riprenderò da dove mi sono fermato.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "I download offline sono disattivati per l'intero server, quindi questa impostazione al momento non ha effetto.",
   "m_189069d604e62c": "Amici della community: {count}",

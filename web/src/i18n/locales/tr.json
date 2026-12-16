@@ -11498,6 +11498,7 @@
   "m_188d14ffce47a6": "Ether’in Plex hesabını ne sıklıkta okuyacağını belirler: 5, 10, 30 veya 60 dakikada bir. Her kontrol kitaplığın bir kısmını okur ve önceki kontrolün kaldığı yerden devam eder. Bu nedenle büyük kitaplıklar birkaç kontrol sürebilir.",
   "m_188d8ad43ad727": "Şimdi güncelle",
   "m_188ee6f0760dc5": "Kayıtları durdur",
+  "m_188f9d8f7fcc48": "Bu yanıt için çalışma sınırına ulaştığım için burada durakladım. “Devam et” yazarsan kaldığım yerden sürdürürüm.",
   "m_188feaf8579019": "Illumination",
   "m_18902e3535d2df": "Çevrimdışı indirmeler tüm sunucu için kapalı olduğundan bu ayarın şu an etkisi yoktur.",
   "m_189069d604e62c": "Topluluk arkadaşları: {count}",

@@ -22,7 +22,7 @@ const velaDeliveryLifetime = 90 * time.Second
 
 func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint *frontend.VelaABRHint) *core.VelaOpeningPolicy {
 	key := velaDeliveryKey{s.public.ViewerID, s.clientID, s.caps.ClientIP, hint.NetworkClass}
-	policy := &core.VelaOpeningPolicy{}
+	policy := &core.VelaOpeningPolicy{EpisodeOffset: ps.SegmentStart}
 	now := b.deps.Now()
 	if !s.caps.NoPlaybackTelemetry && key.device != "" && key.address != "" {
 		b.mu.Lock()
@@ -33,18 +33,18 @@ func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint 
 		}
 		policy.ObserveDelivery = func(kbps int) { b.noteVelaDelivery(key, kbps) }
 	}
-	if hint.EstimateSource == "history" {
-		policy.SustainableKbps = hint.SustainableBitrateKbps
-	}
-	policy.Uncertain = policy.SustainableKbps <= 0 || policy.RouteKbps <= 0
-	if policy.SustainableKbps <= 0 && policy.RouteKbps <= 0 {
+	policy.SustainableKbps = hint.SustainableBitrateKbps
+	clientHistory := hint.EstimateSource == "history" && hint.SustainableBitrateKbps > 0
+	policy.Uncertain = !clientHistory || policy.RouteKbps <= 0
+	if !clientHistory && policy.RouteKbps <= 0 {
 		policy.SeedHeight = 1080
 		if hint.NetworkClass == "metered" {
 			policy.SeedHeight = 720
 		}
 	}
 	if meter, ok := b.deps.Playback.(interface{ RecentSourceRouteKbps(*core.PlaySession) int }); ok {
-		policy.RouteKbps = stricterLimit(policy.RouteKbps, meter.RecentSourceRouteKbps(ps))
+		policy.SourceRouteKbps = meter.RecentSourceRouteKbps(ps)
+		policy.RouteKbps = stricterLimit(policy.RouteKbps, policy.SourceRouteKbps)
 	}
 	return policy
 }

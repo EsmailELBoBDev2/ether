@@ -32,7 +32,7 @@ func (s *Session) noteVelaReadLocked(req pullRequest, end time.Time, t, n int, d
 	if !core.ValidClientThroughput(float64(kbps) * 1000) {
 		return 0
 	}
-	position := s.playbackPosition
+	position := s.playbackPosition + s.velaOpening.EpisodeOffset
 	reportAge := s.m.now().Sub(s.playbackReportedAt)
 	if !s.playbackBuffering {
 		position += reportAge
@@ -61,6 +61,9 @@ func (s *Session) noteVelaReadLocked(req pullRequest, end time.Time, t, n int, d
 }
 
 func (s *Session) prepareVelaBoundaryLocked(track, segment, kbps int, lead time.Duration, down bool) {
+	if source := s.velaOpening.SourceRouteKbps; source > 0 {
+		kbps = min(kbps, source)
+	}
 	rungs, _ := s.adaptiveRungsLocked()
 	current := s.rungPeakKbpsLocked(track)
 	target := -1

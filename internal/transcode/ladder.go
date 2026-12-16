@@ -930,6 +930,9 @@ func setAdaptiveHEVCLevel(r *rung, v *core.StreamInfo, constraint string) {
 
 // hlsPeakWindowLocked is the shortest RFC8216 peak measurement window.
 func (s *Session) hlsPeakWindowLocked() time.Duration {
+	if s.velaOpening != nil && s.plan != nil && s.plan.shortOpening && !s.decision.VideoCopy {
+		return min(500*time.Millisecond, s.plan.Dur(0))
+	}
 	target := s.segDur
 	if s.plan != nil {
 		target = s.plan.TargetDuration()

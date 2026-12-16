@@ -39,6 +39,8 @@ type ArchiveRangeInput struct {
 type VelaOpeningPolicy struct {
 	SustainableKbps     int
 	RouteKbps           int
+	SourceRouteKbps     int
+	EpisodeOffset       time.Duration
 	SeedHeight          int
 	MaxWidth, MaxHeight int
 	Uncertain           bool

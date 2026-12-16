@@ -244,7 +244,7 @@ func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Con
 	if p == nil || p.playDeadline.IsZero() {
 		return ctx, func() {}
 	}
-	if core.QueuePlayProbe(ctx) {
+	if core.PlexTapPreparation(ctx) {
 		// A tap-time health check is an early signal. An inconclusive result
 		// follows the normal opening/failover path without the foreground floor.
 		const tapHealthBudget = 1250 * time.Millisecond
@@ -285,7 +285,7 @@ func hasUnverified(ctx context.Context) bool {
 // so launching further validation waves would push cold start toward the
 // 25 s validationBudget instead of handing off to lastResort.
 func pastPlayDeadlineWithUnverified(ctx context.Context) bool {
-	return (core.QueuePlayProbe(ctx) || pastPlayDeadline(ctx)) && hasUnverified(ctx)
+	return (core.PlexTapPreparation(ctx) || pastPlayDeadline(ctx)) && hasUnverified(ctx)
 }
 
 // noteValidation keeps a timed-out candidate's NZB for the last resort.

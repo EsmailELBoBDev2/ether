@@ -165,6 +165,18 @@ type PlayMetadataProber interface {
 	ProbePlayMetadata(context.Context, *User, RatingKey, ClientCaps) error
 }
 
+type plexTapPreparationKey struct{}
+
+// WithPlexTapPreparation marks a detached source resolve for a Plex Play tap.
+func WithPlexTapPreparation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, plexTapPreparationKey{}, true)
+}
+
+func PlexTapPreparation(ctx context.Context) bool {
+	tap, _ := ctx.Value(plexTapPreparationKey{}).(bool)
+	return tap
+}
+
 type queuePlayProbeKey struct{}
 
 // WithQueuePlayProbe marks a play probe whose caller supplies the shared

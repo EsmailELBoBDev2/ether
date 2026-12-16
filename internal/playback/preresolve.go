@@ -34,7 +34,6 @@ const (
 	// Reuse the search answer across adjacent play-time requests. Older
 	// warm entries still go through ordinary discovery on admission.
 	playProbeReuseWindow = 30 * time.Second
-	plexTap              bool // guarded by Manager.mu
 )
 
 // parityRetainWarm is nil in production, so warm-up eviction is unchanged.
@@ -55,6 +54,7 @@ const (
 type warmEntry struct {
 	detailPreparation   bool
 	detailProbeObserved bool // guarded by Manager.mu
+	plexTap             bool // guarded by Manager.mu
 
 	nextEpisode    bool
 	offset         time.Duration
@@ -411,7 +411,7 @@ func (m *Manager) SchedulePlexPlayMetadata(ctx context.Context, user *core.User,
 	if ctx.Err() != nil {
 		return
 	}
-	m.prewarm(core.WithQueuePlayProbe(ctx), user, key, caps, core.PrewarmOptions{
+	m.prewarm(ctx, user, key, caps, core.PrewarmOptions{
 		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true, ExactVersion: exactVersion,
 	}, true, true, nil)
 }
@@ -858,7 +858,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		prefetchBytes = maxWarmPrefetchBytes
 	}
 	timeout := 45 * time.Second
-	tap := playProbe && opts.MetadataOnly && core.QueuePlayProbe(requestCtx)
+	tap := playProbe && opts.MetadataOnly && caps.Protocol == "plex"
 	if tap {
 		timeout = 15 * time.Second
 	}
@@ -1157,11 +1157,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		if tap {
-			ctx = core.WithQueuePlayProbe(ctx)
+			ctx = core.WithPlexTapPreparation(ctx)
 			ctx = core.WithPlaybackVersionOffer(ctx, id.variant, offer)
 		}
 		if e.nextEpisode {
-			if !playProbe || !core.QueuePlayProbe(requestCtx) {
+			if !playProbe || (!tap && !core.QueuePlayProbe(requestCtx)) {
 				ctx = core.WithUnattendedSearch(ctx)
 			}
 			probeCtx := ctx
@@ -2398,10 +2398,11 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		}
 	}
 	if joining {
+		tap := e.plexTap
 		m.mu.Unlock()
 		started := time.Now()
 		budget := takeWarmOpeningWait
-		if e.plexTap {
+		if tap {
 			// The play-intent worker has its own deadline. Give it ownership
 			// of this attempt until it settles or the play request ends.
 			budget = max(0, time.Until(e.extrasUntil))

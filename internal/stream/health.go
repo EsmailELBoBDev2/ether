@@ -371,7 +371,11 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 					defer close(done)
 					started := time.Now()
 					var first [1]byte
-					n, err := readPlan(planCtx, e, rel, p, first[:], 0, healthPriority(planCtx), fo)
+					openingFetch := fo
+					// A vault-backed open can use a different in-memory
+					// release key, but shares this release's disk slots.
+					openingFetch.drain = true
+					n, err := readPlan(planCtx, e, rel, p, first[:], 0, healthPriority(planCtx), openingFetch)
 					e.log.DebugContext(planCtx, "Usenet health opening read", "release_ref", logredact.Fingerprint(releaseID),
 						"bytes", n, "elapsed_ms", time.Since(started).Milliseconds(), "outcome", logredact.ErrorKind(err))
 				}(ready.p)

@@ -2701,16 +2701,28 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			cancel()
 			<-answer
 		}()
-		go func(search core.SearchRequest) {
+		go func(search core.SearchRequest, seen []core.Release) {
 			defer close(answer)
+			defer early.recoverSearchPanic("cold rescue search", func(error) {
+				answer <- rescueAnswer{path: "live-partial"}
+			})
 			timer := time.NewTimer(coldPlayGrabDelay)
 			defer timer.Stop()
 			select {
 			case <-rescueCtx.Done():
 			case <-timer.C:
-				answer <- s.discoverRescue(rescueCtx, search)
+				found := s.discoverRescue(rescueCtx, search)
+				if rescueCtx.Err() == nil && !pastPlayDeadlineWithUnverified(rescueCtx) {
+					// Discovery checks occupy the same slots as the initial slate.
+					// The rescue path will adopt checks for matching file targets.
+					if extra := novelReleases(seen, found.releases); len(extra) > 0 {
+						early.arrived(extra)
+						early.startFeed()
+					}
+				}
+				answer <- found
 			}
-		}(sreq)
+		}(sreq, slices.Clone(results))
 	}
 	primaryUncached := false
 	for batch := cands; ; {
@@ -2816,6 +2828,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			var rescueChecks candidateChecks
 			defer rescueChecks.close()
 			at := time.Now()
+			early.attach(rescueCands)
 			rescueCands = s.prepareSources(ctx, rescueCands, req.Title, &trace, &rescueChecks)
 			rankAutoVideoCopy(rescueCands)
 			preferScreenFit(rescueCands, early.req)

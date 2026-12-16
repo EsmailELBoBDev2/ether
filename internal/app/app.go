@@ -287,7 +287,9 @@ type App struct {
 	tvmaze               tvmazeVerification
 	libraries            *libraries.Service
 	localMedia           *localmedia.Service
+	localRunnerMu        sync.Mutex
 	localFilesRunner     *localmedia.Runner
+	localRunnerClosed    bool
 	localRootMu          sync.Mutex
 	arrFileMigrationDone atomic.Bool
 	manualFileBrowser    manualFileBrowser
@@ -1584,6 +1586,7 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		backgroundIdle := a.background.Stop()
 		workersIdle := a.workers.Stop()
+		a.closeLocalRunner()
 		if backgroundIdle != nil {
 			<-backgroundIdle
 		}

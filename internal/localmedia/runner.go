@@ -123,6 +123,7 @@ type Runner struct {
 	baseCtx context.Context
 	cancel  context.CancelFunc
 	started bool
+	closed  bool
 	wg      sync.WaitGroup
 }
 
@@ -187,9 +188,10 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runner{
 		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
-		roots: map[int64]*rootLifecycle{}, probes: map[int64]*scanRunState{}, baseCtx: context.Background(),
+		roots: map[int64]*rootLifecycle{}, probes: map[int64]*scanRunState{}, baseCtx: ctx, cancel: cancel,
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
@@ -533,12 +535,28 @@ func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 func (r *Runner) lifecycle(id int64) *rootLifecycle {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.lifecycleLocked(id)
+}
+
+func (r *Runner) lifecycleLocked(id int64) *rootLifecycle {
 	life := r.roots[id]
 	if life == nil {
 		life = &rootLifecycle{}
 		r.roots[id] = life
 	}
 	return life
+}
+
+// beginWork registers background work before Close can begin waiting.
+// The caller must call wg.Done when the work finishes.
+func (r *Runner) beginWork() (context.Context, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, false
+	}
+	r.wg.Add(1)
+	return r.baseCtx, true
 }
 
 // AddRoot registers a saved root's path for link resolution. The next
@@ -571,8 +589,10 @@ func scanEpoch(ctx context.Context) int64 {
 // Arr webhook entry point, where an import names the folder that
 // changed and nothing else may be walked.
 func (r *Runner) KickDir(rootID, dirRel string) {
-	ctx := r.baseCtx
-	r.wg.Add(1)
+	ctx, ok := r.beginWork()
+	if !ok {
+		return
+	}
 	go func() {
 		defer r.wg.Done()
 		if _, err := r.run(ctx, rootID, dirRel, modeTargeted, false); err != nil && ctx.Err() == nil {
@@ -596,12 +616,16 @@ func (r *Runner) kick(rootID string, retryFailed bool) {
 	if err != nil {
 		return
 	}
-	life := r.lifecycle(id)
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	life := r.lifecycleLocked(id)
 	ctx := r.baseCtx
 	life.queued++
-	r.mu.Unlock()
 	r.wg.Add(1)
+	r.mu.Unlock()
 	go func() {
 		defer r.wg.Done()
 		defer func() {
@@ -827,17 +851,25 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 	if r.opts.SettleAge <= 0 {
 		delay = 35 * time.Second
 	}
-	ctx := r.baseCtx
-	time.AfterFunc(delay, func() {
-		if ctx.Err() != nil {
+	ctx, ok := r.beginWork()
+	if !ok {
+		return
+	}
+	go func() {
+		defer r.wg.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
 			return
+		case <-timer.C:
 		}
 		for dir := range dirs {
 			if _, err := r.run(ctx, rootID, dir, modeTargeted, false); err != nil && ctx.Err() == nil {
 				r.log.Debug("settle recheck failed", "root", rootID, "dir", dir, "err", err)
 			}
 		}
-	})
+	}()
 }
 
 // --- matching ---
@@ -1413,8 +1445,10 @@ func (r *Runner) NotifyPlayed(fileID int64) {
 
 // NotifyPlayedForEpisode keeps the requested catalogue coordinate with the file.
 func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber) {
-	ctx := r.baseCtx
-	r.wg.Add(1)
+	ctx, ok := r.beginWork()
+	if !ok {
+		return
+	}
 	go func() {
 		defer r.wg.Done()
 		if err := r.EnsureProbed(ctx, fileID); err != nil && ctx.Err() == nil {
@@ -1635,10 +1669,22 @@ func (r *Runner) Propose(ctx context.Context, rootPath, _ string, entries []Entr
 // changes made while Ether was down. It returns at once; work runs in
 // the background until Close or ctx ends.
 func (r *Runner) Start(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
 	r.mu.Lock()
-	r.baseCtx, r.cancel, r.started = ctx, cancel, true
+	if r.closed {
+		r.mu.Unlock()
+		return context.Canceled
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	// Kicks can already be using the context from before Start.
+	previousCancel := r.cancel
+	r.cancel = func() {
+		cancel()
+		previousCancel()
+	}
+	r.baseCtx, r.started = ctx, true
+	r.wg.Add(1)
 	r.mu.Unlock()
+	defer r.wg.Done()
 
 	roots, err := r.svc.ListRoots(ctx, 0)
 	if err != nil {
@@ -1649,7 +1695,13 @@ func (r *Runner) Start(ctx context.Context) error {
 		r.AddRoot(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path})
 	}
 
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return context.Canceled
+	}
 	r.wg.Add(2)
+	r.mu.Unlock()
 	go func() {
 		defer r.wg.Done()
 		r.pollLoop(ctx)
@@ -1673,16 +1725,14 @@ func (r *Runner) Start(ctx context.Context) error {
 // runner itself started. Safe without Start.
 func (r *Runner) Close() {
 	r.mu.Lock()
-	cancel := r.cancel
+	r.closed = true
 	r.started = false
+	r.cancel()
 	lives := make([]*rootLifecycle, 0, len(r.roots))
 	for _, life := range r.roots {
 		lives = append(lives, life)
 	}
 	r.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
 	for _, life := range lives {
 		life.mu.Lock()
 		life.stopObserver()
@@ -1723,7 +1773,9 @@ func (r *Runner) ensureObserver(life *rootLifecycle, id string, root Root) {
 			if !w.Status(rootID).Watching {
 				mode = modeFull
 			}
-			r.wg.Add(1)
+			if _, ok := r.beginWork(); !ok {
+				return nil
+			}
 			go func() {
 				defer r.wg.Done()
 				if _, err := r.run(runCtx, rootID, dirRel, mode, false); err != nil && runCtx.Err() == nil {

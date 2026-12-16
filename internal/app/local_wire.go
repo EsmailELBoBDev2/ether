@@ -31,19 +31,23 @@ import (
 // extend_sources.go); scanning pauses behind playback through the
 // gate below.
 
-var localRunnerMu sync.Mutex
-
 // localRunner builds the shared Runner on first use, like the
 // service beside it, so partial Apps in tests simply have no scans.
 func (a *App) localRunner() *localmedia.Runner {
+	if a == nil || a.db == nil {
+		return nil
+	}
+	a.localRunnerMu.Lock()
+	defer a.localRunnerMu.Unlock()
+	if a.localRunnerClosed {
+		return nil
+	}
+	if a.localFilesRunner != nil {
+		return a.localFilesRunner
+	}
 	svc := a.localMediaService()
 	if svc == nil {
 		return nil
-	}
-	localRunnerMu.Lock()
-	defer localRunnerMu.Unlock()
-	if a.localFilesRunner != nil {
-		return a.localFilesRunner
 	}
 	search := newLocalTMDBSearch(a.tmdb)
 	r := localmedia.NewRunner(svc, localmedia.RunnerOptions{
@@ -64,6 +68,16 @@ func (a *App) localRunner() *localmedia.Runner {
 	})
 	a.localFilesRunner = r
 	return r
+}
+
+func (a *App) closeLocalRunner() {
+	a.localRunnerMu.Lock()
+	a.localRunnerClosed = true
+	runner := a.localFilesRunner
+	a.localRunnerMu.Unlock()
+	if runner != nil {
+		runner.Close()
+	}
 }
 
 var (

@@ -20,11 +20,12 @@ func TestKeepTVmaze(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old := tvmazeHTTP
 		defer func() { tvmazeHTTP = old }()
+		offline := errors.New("offline")
 		release := make(chan struct{})
 		tvmazeHTTP = &http.Client{Transport: keepTransport(func(r *http.Request) (*http.Response, error) {
 			if core.KeepWork(r.Context()) {
 				<-release
-				return nil, errors.New("offline")
+				return nil, offline
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raisingDionTVmaze))}, nil
 		})}
@@ -34,7 +35,8 @@ func TestKeepTVmaze(t *testing.T) {
 		}
 		keep := core.WithKeptBackground(t.Context())
 		play := core.WithExplicitPlay(t.Context())
-		go func() { _ = verify(keep) }()
+		keepResult := make(chan error, 1)
+		go func() { keepResult <- verify(keep) }()
 		synctest.Wait()
 		done := false
 		go func() { done = verify(play) == nil }()
@@ -44,6 +46,9 @@ func TestKeepTVmaze(t *testing.T) {
 		}
 		close(release)
 		synctest.Wait()
+		if err := <-keepResult; !errors.Is(err, offline) {
+			t.Fatalf("Keep failure = %v", err)
+		}
 		if err := verify(play); err != nil {
 			t.Errorf("inherited Keep failure: %v", err)
 		}

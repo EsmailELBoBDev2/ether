@@ -131,15 +131,27 @@ func TestKeepMapLifetime(t *testing.T) {
 						t.Fatal(err)
 					}
 					before := hits.Load()
-					if _, ok, err := New(opts).LookupCour(keep, req); !ok || err != nil || hits.Load() != before {
+					s := New(opts)
+					if _, ok, err := s.LookupCour(keep, req); !ok || err != nil || hits.Load() != before {
 						t.Fatal("ignored disk snapshot", err)
+					}
+					published := s.idx.Load()
+					if id, n, ok, err := s.Lookup(keep, ep(2000, 21, 180, 1071), Kitsu); err != nil || !ok || id != 12 || n != 1071 || published == nil || published != s.idx.Load() || hits.Load() != before {
+						t.Fatal("second title did not reuse map", id, n, ok, err)
 					}
 					return
 				}
 				s := New(opts)
 				ctx, cancel := context.WithTimeout(keep, 30*time.Second)
 				defer cancel()
-				go func() { _, _, _ = s.LookupCour(ctx, req) }()
+				result := make(chan error, 1)
+				go func() {
+					m, ok, err := s.LookupCour(ctx, req)
+					if ok || m != (core.CourMapping{}) {
+						t.Error("cancelled caller received mapping", m)
+					}
+					result <- err
+				}()
 				synctest.Wait()
 				if hits.Load() == 0 {
 					t.Fatal("refresh never started")
@@ -150,12 +162,15 @@ func TestKeepMapLifetime(t *testing.T) {
 					time.Sleep(40 * time.Second)
 				}
 				synctest.Wait()
+				if err := <-result; err != ctx.Err() || err == nil {
+					t.Fatal("caller error", err, ctx.Err())
+				}
 				if mode == "fetch timeout" {
 					time.Sleep(opts.Timeout)
 					synctest.Wait()
 					before := hits.Load()
 					close(release)
-					if _, ok, _ := s.LookupCour(keep, req); ok || hits.Load() != before {
+					if _, ok, err := s.LookupCour(keep, req); ok || !errors.Is(err, ErrUnavailable) || hits.Load() != before {
 						t.Fatal("own timeout must consume the interval")
 					}
 					return

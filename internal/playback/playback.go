@@ -1897,6 +1897,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	s.checkedLocalFiles = !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
 	s.clientCap = core.ClientQualityCapFrom(ctx)
+	if selection, ok := core.PlaybackSourceDecision(ctx); ok && selection.Options.AllowStreamSizeLimit {
+		s.sourceMaxWidth, s.sourceMaxHeight = selection.Options.MaxWidth, selection.Options.MaxHeight
+	}
 	s.offer = core.PlaybackVersionOfferDetails(ctx, prefer)
 	s.notePickedSlot(ctx, prefer)
 	s.exact = exact

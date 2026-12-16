@@ -54,6 +54,9 @@ func (m *Manager) sessionFitsSelection(ctx context.Context, s *session, caps cor
 			return false
 		}
 	}
+	if !exact && isAutoVersionSelector(prefer) && exceedsNewSourceSize(ctx, s, g) {
+		return false
+	}
 	if m.sessionNeedsVideoTranscode(ctx, s, g, caps) {
 		return false
 	}
@@ -84,6 +87,29 @@ func (m *Manager) sessionFitsSelection(ctx context.Context, s *session, caps cor
 		}
 	}
 	return true
+}
+
+// Give Auto a fresh source choice if an existing session exceeds a newly
+// tightened dimension. A repeated request can reuse a source already picked
+// at that size, including when it needs to be scaled.
+func exceedsNewSourceSize(ctx context.Context, s *session, g *generation) bool {
+	selection, ok := core.PlaybackSourceDecision(ctx)
+	if !ok || !selection.Options.AllowStreamSizeLimit || g.res == nil {
+		return false
+	}
+	width, height := selection.Options.MaxWidth, selection.Options.MaxHeight
+	tighterWidth := width > 0 && (s.sourceMaxWidth == 0 || width < s.sourceMaxWidth)
+	tighterHeight := height > 0 && (s.sourceMaxHeight == 0 || height < s.sourceMaxHeight)
+	if !tighterWidth && !tighterHeight {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if v := g.info.Video(); v != nil {
+		displayWidth, _ := core.DisplayVideoSize(v)
+		return tighterWidth && max(v.Width, displayWidth) > width || tighterHeight && v.Height > height
+	}
+	return tighterHeight && g.res.Release.Info.Height > height
 }
 
 func prefersFreshQualitySource(s *session, res *core.Resolution, cached *probeCache) bool {

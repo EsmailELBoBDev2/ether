@@ -106,20 +106,18 @@ func favorSourceSize(cands []candidate) {
 	if !slices.ContainsFunc(cands, func(c candidate) bool { return c.sizeFit > 0 }) {
 		return
 	}
-	for _, fallback := range []bool{false, true} {
-		var slots []int
-		var ranked []candidate
-		for i, c := range cands {
-			if c.sizeFit == 0 || c.fallback != fallback || c.localFirst || c.identityWeak || c.identityConflict ||
-				c.audioUnverified || c.audioKnownWrong || c.starved || c.belowScore || !c.langOK {
-				continue
-			}
-			slots = append(slots, i)
-			ranked = append(ranked, c)
+	var slots []int
+	var ranked []candidate
+	for i, c := range cands {
+		if c.sizeFit == 0 || c.localFirst || c.identityWeak || c.identityConflict ||
+			c.audioUnverified || c.audioKnownWrong || c.starved || c.belowScore || !c.langOK {
+			continue
 		}
-		sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].sizeFit > ranked[j].sizeFit })
-		for i, slot := range slots {
-			cands[slot] = ranked[i]
-		}
+		slots = append(slots, i)
+		ranked = append(ranked, c)
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].sizeFit > ranked[j].sizeFit })
+	for i, slot := range slots {
+		cands[slot] = ranked[i]
 	}
 }

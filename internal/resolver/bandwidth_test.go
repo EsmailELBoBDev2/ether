@@ -32,7 +32,7 @@ func TestRequestedSourceSizeBeatsBitrateFit(t *testing.T) {
 	cands := []candidate{
 		{rel: oversize, sizeFit: sourceSizeFit(oversize, core.MediaInfo{}, 1280, 720), bandwidth: 1, langOK: true},
 		{rel: wide, sizeFit: sourceSizeFit(wide, probe, 1280, 720), bandwidth: 1, langOK: true},
-		{rel: fitting, sizeFit: sourceSizeFit(fitting, core.MediaInfo{}, 1280, 720), bandwidth: -1, langOK: true},
+		{rel: fitting, sizeFit: sourceSizeFit(fitting, core.MediaInfo{}, 1280, 720), bandwidth: -1, langOK: true, fallback: true},
 	}
 	favorSourceSize(cands)
 	if cands[0].rel.ID != fitting.ID || cands[1].rel.ID != oversize.ID || cands[2].rel.ID != wide.ID {

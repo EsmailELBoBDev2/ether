@@ -110,7 +110,6 @@ type Entry struct {
 	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
 	VerifiedRootVolume bool
 	ContentSample      string
-	SampleUnreadable   bool
 }
 
 // Op is what happened to an entry.
@@ -131,8 +130,6 @@ type Change struct {
 	FromRelPath string
 	// VolumeOnly changes the stored key without scheduling identification.
 	VolumeOnly bool
-	// SampleOnly backfills identity evidence for an unchanged file.
-	SampleOnly bool
 }
 
 // RootStatus reports a root's health at scan start and finish.
@@ -142,6 +139,8 @@ type RootStatus struct {
 	Reason  string
 	Device  string
 	Network bool
+	// DeferMediaProbe describes network and virtual mounts.
+	DeferMediaProbe bool
 	// PreviousDevice is the legacy identity this check verified for replacement.
 	PreviousDevice string
 	// FileKeyVolume is the current OS volume number for a stable mount or UUID.
@@ -151,7 +150,7 @@ type RootStatus struct {
 	// DirTimesUnreliable is set when a full walk found changes inside a
 	// directory whose fingerprint had not moved (some FUSE, mergerfs,
 	// rclone and SMB mounts). The caller should persist it; that root is
-	// then always full-walked (stats only, files are never read).
+	// then always full-walked, even for directories with matching times.
 	DirTimesUnreliable bool
 	// Watching is true when filesystem events drive rescans. Polling is
 	// true when the caller must drive PollOnce (network share, or the OS
@@ -162,10 +161,9 @@ type RootStatus struct {
 
 // DirFingerprint is what the scanner remembers about a directory.
 type DirFingerprint struct {
-	ModTime             time.Time
-	EntryCount          int
-	NamesHash           string // case-sensitive directory listing fingerprint on Windows
-	NeedsSampleBackfill bool
+	ModTime    time.Time
+	EntryCount int
+	NamesHash  string // case-sensitive directory listing fingerprint on Windows
 	// DiskRel is the on-disk (un-normalised) rel path when it differs from
 	// the NFC rel key (e.g. NFD folder names on Linux/NAS filesystems).
 	DiskRel string
@@ -399,23 +397,24 @@ type cachedIgnore struct {
 }
 
 type scanRun struct {
-	s            *Scanner
-	root         Root
-	rec          RootRecord
-	haveRec      bool
-	sum          Summary
-	class        DeviceClass
-	device       string
-	force        bool // full walk
-	forceDir     bool // targeted rescan: always list forceRel
-	forceRel     string
-	batch        []Change
-	pendingInDir int
-	moves        *moveBuffer
-	now          time.Time
-	offline      bool
-	ignoreStack  []cachedIgnore
-	links        LinkResolver
+	s             *Scanner
+	root          Root
+	rec           RootRecord
+	haveRec       bool
+	sum           Summary
+	class         DeviceClass
+	device        string
+	force         bool // full walk
+	forceDir      bool // targeted rescan: always list forceRel
+	forceRel      string
+	batch         []Change
+	pendingInDir  int
+	moves         *moveBuffer
+	now           time.Time
+	offline       bool
+	ignoreStack   []cachedIgnore
+	links         LinkResolver
+	sampleVolumes map[uint64]bool
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {
@@ -579,6 +578,7 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		return st, false
 	}
 	observed := storageFor(f)
+	st.DeferMediaProbe = observed.volatile
 	if reason := s.checkStorage(root, f, info, len(names), rec, observed, &st); reason != "" {
 		st.Reason = reason
 		return st, false
@@ -655,7 +655,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	canSkip := haveFP && !priorFP.NeedsSampleBackfill && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	canSkip := haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {
 		return run.skipDirectory(knownSubs, childAncestors), nil
 	}
@@ -714,7 +714,7 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 		}
 	}
 	for _, c := range run.moves.drain() {
-		if err := run.emit(ctx, c); err != nil {
+		if err := run.emitUnpaired(ctx, c); err != nil {
 			return run.sum, err
 		}
 	}
@@ -781,7 +781,7 @@ func (run *scanRun) emitMissingTree(ctx context.Context, rel string) error {
 // movesMissing routes a missing entry through move pairing.
 func (run *scanRun) movesMissing(ctx context.Context, e Entry) error {
 	for _, c := range run.moves.addMissing(e) {
-		if err := run.emit(ctx, c); err != nil {
+		if err := run.emitUnpaired(ctx, c); err != nil {
 			return err
 		}
 	}

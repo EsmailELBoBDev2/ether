@@ -617,9 +617,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e) // move from unknown = add
 			}
 		}
-		if e.sampleUnreadable && f.Version().Changed(scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}) {
-			return nil
-		}
 		// Keep the displaced identity recoverable even when a later observation
 		// has yet to discover its new path. The synthetic path is outside the
 		// normalized path namespace; disk_relpath retains the real location.
@@ -655,13 +652,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err != nil {
 			return err
 		}
-		if ch.sampleOnly {
-			_, err := tx.ExecContext(ctx, `UPDATE local_files SET content_sample=?
-				WHERE root_id=? AND relpath=? AND disk_relpath=? AND kind=? AND size=? AND mtime=?
-				AND key_volume=? AND key_index=? AND content_sample='' AND missing_since=0`,
-				e.contentSample, root.ID, rel, diskRel, e.Kind, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index))
-			return err
-		}
 		if ch.volumeOnly {
 			// Another node may have reconciled this path since the walk. A
 			// volume refresh only writes to the file version we observed.
@@ -685,9 +675,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath}, laterMoveFrom, parked, touched)
 			}
 			return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e)
-		}
-		if e.sampleUnreadable {
-			return nil // the existing recording can be observed again once readable
 		}
 		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
 			return err
@@ -741,11 +728,11 @@ func unchangedRecording(ctx context.Context, f File, e Entry) bool {
 	if f.Kind != e.Kind || f.Size != e.Size {
 		return false
 	}
-	if f.contentSample != "" {
+	if f.contentSample != "" && e.contentSample != "" {
 		return f.contentSample == e.contentSample
 	}
-	// During hash backfill, keep a version still at the same path with
-	// its previously recorded size and timestamp after root validation.
+	// Keep a same-path version with the recorded size and timestamp
+	// after root validation when a content comparison is unavailable.
 	return scanEpoch(ctx) != 0 && f.RelPath == e.RelPath && f.ModTime.Equal(e.ModTime)
 }
 

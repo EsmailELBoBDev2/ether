@@ -72,10 +72,9 @@ type RunnerOptions struct {
 	ExpectedRuntime func(context.Context, Proposal) time.Duration
 	// Gate pauses scanning while a device is busy (playback).
 	Gate scan.Gate
-	// ProbeFile does the one cheap import read of a file (ffprobe)
-	// and returns the probe to store. Nil keeps file-name facts.
-	// It runs in the scan job under a per-device concurrency bound,
-	// never on a client path. .strm files are never passed to it.
+	// ProbeFile runs ffprobe under a per-device concurrency bound at import
+	// on local disks and on use for network or virtual mounts. Nil keeps
+	// file-name facts. .strm files are never passed to it.
 	ProbeFile func(ctx context.Context, absPath string) (Probe, error)
 	// ProbeLimit bounds concurrent probes per device (default: 1
 	// for network roots, 2 otherwise). Probing also waits behind
@@ -115,16 +114,17 @@ type Runner struct {
 	log     *slog.Logger
 	scanner *scan.Scanner
 
-	mu      sync.Mutex
-	roots   map[int64]*rootLifecycle
-	probes  map[int64]*scanRunState
-	probeMu sync.Mutex
-	probeCh map[string]chan struct{} // per-device probe bounds
-	baseCtx context.Context
-	cancel  context.CancelFunc
-	started bool
-	closed  bool
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	roots        map[int64]*rootLifecycle
+	probes       map[int64]*scanRunState
+	probeMu      sync.Mutex
+	probeCh      map[string]chan struct{} // per-device probe bounds
+	detailProbes sync.Map                 // file ID to in-flight detail job
+	baseCtx      context.Context
+	cancel       context.CancelFunc
+	started      bool
+	closed       bool
+	wg           sync.WaitGroup
 }
 
 var (
@@ -145,6 +145,7 @@ type scanRunState struct {
 	epoch            int64
 	verifiedDevice   string
 	verifiedNetwork  bool
+	deferMediaProbe  bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
@@ -228,7 +229,7 @@ func scanEntryToLocal(e scan.Entry) Entry {
 	return Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample, sampleUnreadable: e.SampleUnreadable,
+		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample,
 	}
 }
 
@@ -297,7 +298,7 @@ func (a scanStateAdapter) Dir(rootID, rel string) (scan.DirFingerprint, bool, er
 	if err != nil || !ok {
 		return scan.DirFingerprint{}, ok, err
 	}
-	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath, NeedsSampleBackfill: fp.needsSampleBackfill}, true, nil
+	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath}, true, nil
 }
 
 func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
@@ -338,6 +339,32 @@ func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry
 	return e, !rows.Next(), rows.Err()
 }
 
+// SampledFilesBySize uses the content index to find candidate old paths
+// without opening any of the files in the new listing.
+func (a scanStateAdapter) SampledFilesBySize(entry scan.Entry) ([]scan.Entry, error) {
+	ctx, id, err := a.ctx(entry.RootID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume, key_index FROM local_files
+		WHERE root_id=? AND kind=? AND size=? AND content_sample<>''`, id, entry.Kind, entry.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var files []scan.Entry
+	for rows.Next() {
+		var old scan.Entry
+		var volume, index int64
+		if err := rows.Scan(&old.RelPath, &old.DiskRelPath, &volume, &index); err != nil {
+			return nil, err
+		}
+		old.Key = scan.FileKey{Volume: uint64(volume), Index: uint64(index)} //nolint:gosec // stored bit pattern
+		files = append(files, old)
+	}
+	return files, rows.Err()
+}
+
 // FileByContent considers only a unique prior recording in the same root.
 func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, error) {
 	ctx, id, err := a.ctx(entry.RootID)
@@ -361,6 +388,42 @@ func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, err
 	}
 	old.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
 	return old, !rows.Next(), rows.Err()
+}
+
+// RecentCopy finds a unique indexed copy from the preceding scan. An older
+// duplicate or a separately matched-by-owner copy keeps its own identity.
+func (a scanStateAdapter) RecentCopy(source scan.Entry) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(source.RootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+	if run == nil || run.binding.LastScanStarted.IsZero() {
+		return scan.Entry{}, false, nil
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT dest.relpath, dest.disk_relpath, dest.mtime,
+		dest.key_volume, dest.key_index, dest.created_at, dest.manual, dest.id, src.id
+		FROM local_files src JOIN local_files dest ON dest.root_id=src.root_id AND dest.kind=src.kind
+			AND dest.size=src.size AND dest.id<>src.id
+		WHERE src.root_id=? AND src.relpath=? AND src.content_sample=? AND dest.missing_since=0
+			AND (dest.content_sample=src.content_sample OR (dest.content_sample='' AND dest.created_at>=?)) LIMIT 2`,
+		id, source.RelPath, source.ContentSample, run.binding.LastScanStarted.Unix())
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	dest := source
+	var mtime, volume, index, created, manual, destID, srcID int64
+	if err := rows.Scan(&dest.RelPath, &dest.DiskRelPath, &mtime, &volume, &index, &created, &manual, &destID, &srcID); err != nil {
+		return scan.Entry{}, false, err
+	}
+	dest.ModTime = nanoOrZero(mtime)
+	dest.Key = scan.FileKey{Volume: uint64(volume), Index: uint64(index)} //nolint:gosec // stored bit pattern
+	dest.VerifiedRootVolume = false
+	return dest, !rows.Next() && manual == 0 && destID > srcID && created >= run.binding.LastScanStarted.Unix(), rows.Err()
 }
 
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
@@ -429,9 +492,9 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		}
 		byRoot[id] = append(byRoot[id], Change{
 			Op: Op(c.Op), Entry: scanEntryToLocal(c.Entry), FromRelPath: c.FromRelPath,
-			volumeOnly: c.VolumeOnly, sampleOnly: c.SampleOnly,
+			volumeOnly: c.VolumeOnly,
 		})
-		if !c.VolumeOnly && !c.SampleOnly {
+		if !c.VolumeOnly {
 			a.r.noteChange(id, c)
 		}
 	}
@@ -476,6 +539,7 @@ func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
 	if err == nil && firstOnline {
 		rs.epoch = epoch
 		rs.verifiedDevice, rs.verifiedNetwork = st.Device, st.Network
+		rs.deferMediaProbe = st.DeferMediaProbe
 		observed := rs.binding
 		observed.Network = st.Network
 		a.r.ensureObserver(life, st.RootID, observed)
@@ -1134,7 +1198,8 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 		return
 	}
 	probe, ok := ParseProbe(f.Probe)
-	if !ok && r.opts.ProbeFile != nil {
+	run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+	if !ok && r.opts.ProbeFile != nil && (run == nil || !run.deferMediaProbe) {
 		// Identification carries only review facts. Resolve the complete
 		// file for the probe target and callback when a new probe is needed.
 		if f.RootID == 0 {
@@ -1147,7 +1212,7 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 		if f.probeFailed {
 			return
 		}
-		completion, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) }, nil)
+		completion, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) }, nil, false)
 		if err == nil && completion.storedID != 0 {
 			probe, ok, _ = r.svc.FileProbe(ctx, f.ID)
 		}
@@ -1350,7 +1415,7 @@ type backgroundProbe struct {
 // probeChanged reads eligible files in batches, bounded per device and
 // behind the playback gate. The scan lock is only needed to save each result.
 func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool, pending map[string]bool, run *scanRunState) (bool, error) {
-	if r.opts.ProbeFile == nil {
+	if r.opts.ProbeFile == nil || run.deferMediaProbe {
 		return false, nil
 	}
 	if err := r.claimProbePass(ctx, run); err != nil {
@@ -1394,7 +1459,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 				r.setScanProgress(run, "probing", done, total)
 				continue
 			}
-			out, err := r.probeOne(ctx, root, f, links, &pass)
+			out, err := r.probeOne(ctx, root, f, links, &pass, false)
 			if err != nil {
 				return changed, err
 			}
@@ -1454,6 +1519,11 @@ func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber
 		if err != nil {
 			return
 		}
+		if root, err := r.svc.GetRoot(ctx, f.RootID); err != nil {
+			return
+		} else if deferred, err := scan.DeferMediaProbe(root.Path); err != nil || deferred {
+			return
+		}
 		if r.opts.OnPlayed != nil {
 			r.opts.OnPlayed(ctx, f, episode)
 		}
@@ -1465,10 +1535,91 @@ func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber
 	}()
 }
 
-// EnsureProbed probes one file now if it has no usable probe. It is
-// the lazy playback preparation entry point for the played file and
-// the next episode.
+// ScheduleDetailProbe starts at most one detail probe per file. The runner
+// owns cancellation, and the job keeps the viewer's library permissions.
+func (r *Runner) ScheduleDetailProbe(viewer *core.User, rel core.Release, onReady func()) {
+	fileID, ok := ParseGUID(rel.GUID)
+	if !ok || viewer == nil || !rel.GrantedLocalFile() || r.opts.ProbeFile == nil {
+		return
+	}
+	if _, active := r.detailProbes.LoadOrStore(fileID, struct{}{}); active {
+		return
+	}
+	base, ok := r.beginWork()
+	if !ok {
+		r.detailProbes.Delete(fileID)
+		return
+	}
+	viewCtx := core.WithCatalogViewer(base, viewer)
+	go func() {
+		defer r.wg.Done()
+		defer r.detailProbes.Delete(fileID)
+		ctx, cancel := context.WithTimeout(viewCtx, 20*time.Second)
+		defer cancel()
+		_, ready, err := r.ProbeDeferredRelease(ctx, rel, false)
+		if err != nil && ctx.Err() == nil {
+			r.log.DebugContext(ctx, "local file media facts unavailable", "file", fileID, "err", err)
+		}
+		if ready && onReady != nil {
+			onReady()
+		}
+	}()
+}
+
+// ProbeDeferredRelease fills in the media facts of the selected release.
+// Stacked releases need a probe for each part to expose their full timeline.
+func (r *Runner) ProbeDeferredRelease(ctx context.Context, rel core.Release, played bool) (core.MediaInfo, bool, error) {
+	fileID, ok := ParseGUID(rel.GUID)
+	if !ok || !rel.GrantedLocalFile() || r.opts.ProbeFile == nil {
+		return core.MediaInfo{}, false, nil
+	}
+	_, root, f, err := r.svc.playbackFilePath(ctx, fileID)
+	if err != nil || !probeKindEligible(f.Kind) {
+		return core.MediaInfo{}, false, err
+	}
+	deferred, err := scan.DeferMediaProbe(root.Path)
+	if err != nil || !deferred {
+		return core.MediaInfo{}, false, err
+	}
+	stack, err := r.svc.stackManifest(ctx, fileID)
+	if err != nil {
+		return core.MediaInfo{}, false, err
+	}
+	if err := r.svc.validateRelease(ctx, f, stack, rel.GUID, rel.ID); err != nil {
+		return core.MediaInfo{}, false, err
+	}
+	if len(stack.members) == 0 {
+		err = r.ensureProbed(ctx, fileID, true)
+	} else {
+		for _, member := range stack.members {
+			if err = r.ensureProbed(ctx, member.id, true); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return core.MediaInfo{}, false, err
+	}
+	if played && r.opts.OnPlayed != nil {
+		if bg, ok := r.beginWork(); ok {
+			go func() {
+				defer r.wg.Done()
+				if f, err := r.svc.GetFile(bg, fileID); err == nil {
+					r.opts.OnPlayed(bg, f, rel.LocalEpisode)
+				}
+			}()
+		}
+	}
+	info, ok := r.svc.ReleaseMediaInfo(ctx, rel)
+	return info, ok, nil
+}
+
+// EnsureProbed prepares a file during ordinary local-disk playback warming.
 func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
+	return r.ensureProbed(ctx, fileID, false)
+}
+
+func (r *Runner) ensureProbed(ctx context.Context, fileID int64, onDemand bool) error {
 	if r.opts.ProbeFile == nil {
 		return nil
 	}
@@ -1476,24 +1627,31 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && f.MatchSource != "arr") {
+	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && (onDemand || f.MatchSource != "arr")) {
 		return nil
 	}
 	lock := r.svc.rootLock(f.RootID)
-	lock.Lock()
+	if err := lockForProbe(ctx, lock); err != nil {
+		return err
+	}
 	defer lock.Unlock()
 	f, err = r.svc.GetFile(ctx, fileID)
 	if err != nil {
 		return err
 	}
-	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && f.MatchSource != "arr") {
+	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && (onDemand || f.MatchSource != "arr")) {
 		return nil
 	}
 	root, err := r.svc.GetRoot(ctx, f.RootID)
 	if err != nil {
 		return err
 	}
-	out, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) }, nil)
+	if !onDemand {
+		if deferred, err := scan.DeferMediaProbe(root.Path); err != nil || deferred {
+			return err
+		}
+	}
+	out, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) }, nil, onDemand)
 	if err != nil {
 		return err
 	}
@@ -1504,10 +1662,31 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	return err
 }
 
+func lockForProbe(ctx context.Context, lock *sync.Mutex) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if lock.TryLock() {
+		return nil
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if lock.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
 // A background probe takes the root lock only to commit. The device slot
 // must already be released, since matching can probe while holding the lock.
-func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver, pass *backgroundProbe) (probeCompletion, error) {
-	probe, tried, probeErr := r.readProbe(ctx, root, f, links, pass)
+func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver, pass *backgroundProbe, onDemand bool) (probeCompletion, error) {
+	probe, tried, probeErr := r.readProbe(ctx, root, f, links, pass, onDemand)
 	if !tried {
 		return probeCompletion{}, probeErr
 	}
@@ -1546,7 +1725,7 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 	return out, err
 }
 
-func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() scan.LinkResolver, pass *backgroundProbe) (Probe, bool, error) {
+func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() scan.LinkResolver, pass *backgroundProbe, onDemand bool) (Probe, bool, error) {
 	if !probeKindEligible(f.Kind) || !f.MissingSince.IsZero() || f.Unreadable {
 		return Probe{}, false, nil
 	}
@@ -1557,7 +1736,7 @@ func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() 
 	case sem <- struct{}{}:
 	}
 	defer func() { <-sem }()
-	if r.opts.Gate != nil {
+	if !onDemand && r.opts.Gate != nil {
 		for r.opts.Gate.Busy(root.DeviceID) {
 			t := time.NewTimer(250 * time.Millisecond)
 			select {
@@ -1580,11 +1759,24 @@ func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() 
 	if !ok {
 		return Probe{}, false, nil
 	}
+	// On-demand work may see a path replaced since the last scan.
+	checkVersion := onDemand && f.Kind == KindVideo
+	if checkVersion && !probeVersionMatches(f, target) {
+		return Probe{}, false, nil
+	}
 	probe, err := r.opts.ProbeFile(ctx, target)
+	if checkVersion && !probeVersionMatches(f, target) {
+		return Probe{}, false, nil
+	}
 	if featureSize > 0 {
 		probe.Info.Size = featureSize
 	}
 	return probe, true, err
+}
+
+func probeVersionMatches(f File, path string) bool {
+	version, err := scan.ObserveFileVersion(path)
+	return err == nil && !f.Version().Changed(version)
 }
 
 // probeTarget resolves the path to hand the prober. For stacked

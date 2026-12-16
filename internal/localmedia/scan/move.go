@@ -316,43 +316,117 @@ type contentIdentityState interface {
 	FileByContent(entry Entry) (Entry, bool, error)
 }
 
+type recentCopyState interface {
+	RecentCopy(source Entry) (Entry, bool, error)
+}
+
+func (run *scanRun) emitUnpaired(ctx context.Context, change Change) error {
+	if change.Op == Missing && change.Entry.ContentSample != "" {
+		if state, ok := run.s.State.(recentCopyState); ok {
+			source := change.Entry
+			dest, found, err := state.RecentCopy(source)
+			if err != nil {
+				return err
+			}
+			if found && (dest.Key.IsZero() || dest.Key != source.Key) {
+				gone, _ := run.contentPathGone(source, dest)
+				if gone {
+					dest.ContentSample = ""
+					run.sampleEntry(&dest, true)
+					if sameContent(source, dest) {
+						change = Change{Op: Moved, Entry: dest, FromRelPath: source.RelPath}
+					}
+				}
+			}
+		}
+	}
+	return run.emit(ctx, change)
+}
+
+// contentCandidateState finds recorded samples before opening a new file.
+type contentCandidateState interface {
+	SampledFilesBySize(entry Entry) ([]Entry, error)
+}
+
+func (run *scanRun) sampleMoveCandidate(state contentCandidateState, entry *Entry, displaced map[string]bool) error {
+	if entry.ContentSample != "" || !entry.canSample() {
+		return nil
+	}
+	oldEntries, err := state.SampledFilesBySize(*entry)
+	if err != nil {
+		return err
+	}
+	for _, old := range oldEntries {
+		if old.RelPath == entry.RelPath {
+			continue
+		}
+		gone, _ := run.contentPathGone(old, *entry)
+		if gone || displaced[old.RelPath] || run.occupiedMoveSource(old, *entry) {
+			run.sampleEntry(entry, true)
+			break
+		}
+	}
+	return nil
+}
+
+// A recorded key can also move out of a path occupied by its replacement.
+func (run *scanRun) occupiedMoveSource(old, entry Entry) bool {
+	if old.Key.IsZero() || old.Key != entry.Key {
+		return false
+	}
+	full := filepath.Join(run.root.Path, filepath.FromSlash(entryDiskPath(old)))
+	info, err := os.Stat(full)
+	if err != nil {
+		return false
+	}
+	key := fileKeyOf(full, info)
+	return old.Key.Volume == key.Volume && old.Key.ReplacedBy(key)
+}
+
+func entryDiskPath(entry Entry) string {
+	if entry.DiskRelPath != "" {
+		return entry.DiskRelPath
+	}
+	return entry.RelPath
+}
+
 // A unique sample is useful only after the old path has disappeared. A
 // still-present original means this is a copy. A case-only rename may still
-// resolve under its old spelling, so use the exact names in this listing.
-func (run *scanRun) contentMove(state contentIdentityState, entry Entry, missing, used map[string]bool) (Change, bool, error) {
+// resolve under its old spelling, so check the exact names.
+func (run *scanRun) contentMove(state contentIdentityState, entry Entry, used map[string]bool) (Change, bool, error) {
 	old, ok, err := state.FileByContent(entry)
 	if err != nil || !ok || old.RelPath == entry.RelPath || used[old.RelPath] {
 		return Change{}, false, err
 	}
-	oldDisk := old.DiskRelPath
-	if oldDisk == "" {
-		oldDisk = old.RelPath
-	}
-	full := filepath.Join(run.root.Path, filepath.FromSlash(oldDisk))
-	gone, err := ConfirmPathAbsent(run.root.Path, oldDisk, old.Key.Volume)
+	gone, err := run.contentPathGone(old, entry)
 	if err != nil {
 		run.sum.Incomplete = true
+	}
+	if !gone {
 		return Change{}, false, nil
 	}
-	if !strings.HasPrefix(old.RelPath, "/parked/") && !gone {
-		if !strings.EqualFold(oldDisk, entry.DiskRelPath) {
-			return Change{}, false, nil
-		}
-		if !missing[old.RelPath] {
-			names, err := readDirOS(filepath.Dir(full))
-			if err != nil || slices.ContainsFunc(names, func(de os.DirEntry) bool { return de.Name() == filepath.Base(full) }) {
-				return Change{}, false, nil
-			}
-		}
-		// On case-sensitive storage, differently cased copies can coexist.
-		// Only a stat of the same file can support the case-only exception.
-		oldInfo, oldErr := os.Stat(full)
-		newInfo, newErr := os.Stat(filepath.Join(run.root.Path, filepath.FromSlash(entry.DiskRelPath)))
-		if oldErr != nil || newErr != nil || !os.SameFile(oldInfo, newInfo) {
-			return Change{}, false, nil
-		}
-	}
 	return Change{Op: Moved, Entry: entry, FromRelPath: old.RelPath}, true, nil
+}
+
+func (run *scanRun) contentPathGone(old, entry Entry) (bool, error) {
+	oldDisk := entryDiskPath(old)
+	full := filepath.Join(run.root.Path, filepath.FromSlash(oldDisk))
+	gone, err := ConfirmPathAbsent(run.root.Path, oldDisk, old.Key.Volume)
+	if err != nil || gone || strings.HasPrefix(old.RelPath, "/parked/") {
+		return err == nil, err
+	}
+	if oldDisk == entry.DiskRelPath || !strings.EqualFold(oldDisk, entry.DiskRelPath) {
+		return false, nil
+	}
+	names, err := readDirOS(filepath.Dir(full))
+	if err != nil || slices.ContainsFunc(names, func(de os.DirEntry) bool { return de.Name() == filepath.Base(full) }) {
+		return false, nil
+	}
+	// On case-sensitive storage, differently cased copies can coexist.
+	// Only a stat of the same file can support the case-only exception.
+	oldInfo, oldErr := os.Stat(full)
+	newInfo, newErr := os.Stat(filepath.Join(run.root.Path, filepath.FromSlash(entry.DiskRelPath)))
+	return oldErr == nil && newErr == nil && os.SameFile(oldInfo, newInfo), nil
 }
 
 // reconcileDirectory pairs the old and new identities, including both sides
@@ -360,6 +434,24 @@ func (run *scanRun) contentMove(state contentIdentityState, entry Entry, missing
 func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []Entry, prior map[string]Entry) error {
 	var candidates []Entry
 	displaced := make(map[string]bool)
+	// An occupied path can lose its old identity in a swap or overwrite.
+	// Identify those paths before looking up candidate samples.
+	for _, e := range changed {
+		if p, exists := prior[e.RelPath]; exists && p.Key.ReplacedBy(e.Key) && !e.rekeys(p) {
+			displaced[p.RelPath] = true
+		}
+	}
+	if state, ok := run.s.State.(contentCandidateState); ok {
+		for i := range changed {
+			entry := &changed[i]
+			if _, exists := prior[entry.RelPath]; !exists || displaced[entry.RelPath] {
+				if err := run.sampleMoveCandidate(state, entry, displaced); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	clear(displaced)
 	for _, e := range changed {
 		p, exists := prior[e.RelPath]
 		replaced := exists && p.Key.ReplacedBy(e.Key) && !e.rekeys(p) && !sameContent(p, e)
@@ -383,15 +475,11 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 		used[move.FromRelPath] = true
 	}
 	if state, ok := run.s.State.(contentIdentityState); ok {
-		missingPaths := make(map[string]bool, len(missing))
-		for _, entry := range missing {
-			missingPaths[entry.RelPath] = !displaced[entry.RelPath]
-		}
 		for _, entry := range left {
 			if entry.ContentSample == "" || movedTo[entry.RelPath] {
 				continue
 			}
-			move, found, err := run.contentMove(state, entry, missingPaths, used)
+			move, found, err := run.contentMove(state, entry, used)
 			if err != nil {
 				return err
 			}
@@ -436,7 +524,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 			continue
 		}
 		for _, c := range run.moves.addAdded(e) {
-			if err := run.emit(ctx, c); err != nil {
+			if err := run.emitUnpaired(ctx, c); err != nil {
 				return err
 			}
 		}
@@ -475,10 +563,7 @@ func (run *scanRun) indexedMoves(state moveIdentityState, first Entry, used, mov
 		}
 		visited[old.RelPath] = true
 
-		diskRel := old.DiskRelPath
-		if diskRel == "" {
-			diskRel = old.RelPath
-		}
+		diskRel := entryDiskPath(old)
 		full := filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 		resolved, err := run.links.Resolve(full)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrLinkOutside) && absentPath(full) {

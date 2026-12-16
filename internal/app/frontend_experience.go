@@ -589,6 +589,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if err != nil {
 				return frontend.ItemDetail{}, err
 			}
+			if len(versions) > 0 && u != nil && !req.IntroOnly && !hasResumed &&
+				!core.UnattendedIndexerSearch(ctx) && versions[0].Release.GrantedLocalFile() &&
+				(versions[0].Info.Estimated || len(versions[0].Info.Streams) == 0) {
+				if runner := a.localRunner(); runner != nil {
+					runner.ScheduleDetailProbe(u, versions[0].Release, a.resolver.RefreshDetailVariants)
+				}
+			}
 			for _, version := range versions {
 				if hasResumed {
 					matched := resumedRel.ID != "" && version.Release.ID == resumedRel.ID

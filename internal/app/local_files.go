@@ -320,6 +320,17 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 	return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
 }
 
+func (a *App) probeDeferredLocal(ctx context.Context, rel core.Release, played bool) (core.MediaInfo, bool) {
+	if runner := a.localRunner(); runner != nil {
+		info, ok, err := runner.ProbeDeferredRelease(ctx, rel, played)
+		if err != nil && ctx.Err() == nil && a.log != nil {
+			a.log.DebugContext(ctx, "local file media facts unavailable", "release", rel.ID, "err", err)
+		}
+		return info, ok
+	}
+	return core.MediaInfo{}, false
+}
+
 // warmLocalMarkers is the Runner's OnPlayed hook: the only
 // analysis a played local file starts beyond the session's own
 // trickplay and loudness (spec item 6). It warms intro and credits

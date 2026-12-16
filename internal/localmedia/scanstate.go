@@ -43,17 +43,16 @@ func (s *Service) ScanStateDir(ctx context.Context, rootID int64, rel string) (D
 		return DirFingerprint{}, false, err
 	}
 	var mt, count int64
-	var sampleBackfill int
 	var namesHash, diskRel string
-	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count, names_hash, disk_relpath, sample_backfill FROM local_dirs WHERE root_id=? AND relpath=?`,
-		rootID, normRel).Scan(&mt, &count, &namesHash, &diskRel, &sampleBackfill)
+	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count, names_hash, disk_relpath FROM local_dirs WHERE root_id=? AND relpath=?`,
+		rootID, normRel).Scan(&mt, &count, &namesHash, &diskRel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirFingerprint{}, false, nil
 	}
 	if err != nil {
 		return DirFingerprint{}, false, err
 	}
-	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count, NamesHash: namesHash, DiskRelPath: diskRel, needsSampleBackfill: sampleBackfill != 0}, true, nil
+	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count, NamesHash: namesHash, DiskRelPath: diskRel}, true, nil
 }
 
 // ScanStateFiles returns the entries recorded directly inside dirRel,

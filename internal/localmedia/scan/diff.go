@@ -138,7 +138,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 					seen[childRel] = true
 					continue
 				}
-				if err := run.noteSeen(ctx, e, statAbs, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+				if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 					return nil, err
 				}
 				currentFiles++
@@ -184,7 +184,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			continue
 		}
 		currentFiles++
-		if err := run.noteSeen(ctx, e, childAbs, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+		if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 			return nil, err
 		}
 	}
@@ -245,20 +245,11 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 }
 
 // noteSeen compares a current entry with its prior record.
-func (run *scanRun) noteSeen(ctx context.Context, e Entry, abs string, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
+func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
 	seen[e.RelPath] = true
 	p, known := priorByKey[e.RelPath]
 	unchanged := known && !p.version().Changed(e.version()) && p.Kind == e.Kind && p.DiskRelPath == e.DiskRelPath
-	canSample := e.Size > 0 && (e.Kind == Video || e.Kind == Strm || e.Kind == Disc)
-	_, storesSamples := run.s.State.(contentIdentityState)
 	if unchanged {
-		if storesSamples && canSample && p.ContentSample == "" {
-			run.sampleEntry(abs, &e)
-			if e.ContentSample != "" {
-				return run.emit(ctx, Change{Op: Modified, Entry: e, SampleOnly: true})
-			}
-			run.pendingInDir++ // retry backfill even if directory times match
-		}
 		return nil
 	}
 	if known && run.sum.Status.SameStorage && !e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key) {
@@ -269,20 +260,16 @@ func (run *scanRun) noteSeen(ctx context.Context, e Entry, abs string, priorByKe
 		}
 		e.VerifiedRootVolume = e.Key.Volume == run.sum.Status.FileKeyVolume
 	}
-	if known && e.volumeOnlyChangeFrom(p) && (!storesSamples || p.ContentSample != "" || !canSample) {
+	if known && e.volumeOnlyChangeFrom(p) {
 		*changed = append(*changed, e)
 		return nil
 	}
 	*dirChanged = true
 	if run.settled(e) {
-		if storesSamples && canSample {
-			run.sampleEntry(abs, &e)
-			if e.ContentSample == "" {
-				run.pendingInDir++ // preserve the fingerprint until the sample can be read
-				if known {
-					return nil
-				}
-			}
+		// Save a baseline on local storage while the source still exists.
+		// A later copy has a different file key and may outlive this path.
+		if _, ok := run.s.State.(contentIdentityState); ok && !run.sum.Status.DeferMediaProbe && e.canSample() {
+			run.sampleEntry(&e, false)
 		}
 		*changed = append(*changed, e)
 	} else {
@@ -292,23 +279,47 @@ func (run *scanRun) noteSeen(ctx context.Context, e Entry, abs string, priorByKe
 	return nil
 }
 
-func (run *scanRun) sampleEntry(abs string, e *Entry) {
+// sampleEntry gathers optional evidence for a move. An unreadable sample
+// leaves reconciliation free to use the listing and file key.
+func (run *scanRun) sampleEntry(e *Entry, plausibleMove bool) {
+	abs := filepath.Join(run.root.Path, filepath.FromSlash(entryDiskPath(*e)))
 	release := run.s.acquire(run.device, run.class)
 	defer release()
 	f, err := run.links.Open(abs)
 	if err != nil {
-		run.sum.Incomplete = true
-		e.SampleUnreadable = true
 		return
 	}
 	defer f.Close()
+	if !plausibleMove {
+		// A local root can contain a nested mount or link to deferred storage.
+		info, err := f.Stat()
+		if err != nil || !run.localSampleVolume(f, fileKeyOf(abs, info).Volume) {
+			return
+		}
+	}
 	sample, err := sampleContent(f, abs, *e)
 	if err != nil {
-		run.sum.Incomplete = true
-		e.SampleUnreadable = true
 		return
 	}
 	e.ContentSample = sample
+}
+
+func (e Entry) canSample() bool {
+	return e.Size > 0 && (e.Kind == Video || e.Kind == Strm || e.Kind == Disc)
+}
+
+func (run *scanRun) localSampleVolume(f *os.File, volume uint64) bool {
+	if local, ok := run.sampleVolumes[volume]; ok {
+		return local
+	}
+	local := !storageFor(f).volatile
+	if volume != 0 {
+		if run.sampleVolumes == nil {
+			run.sampleVolumes = make(map[uint64]bool)
+		}
+		run.sampleVolumes[volume] = local
+	}
+	return local
 }
 
 // Sample the start, middle and end. Including size in the lookup keeps

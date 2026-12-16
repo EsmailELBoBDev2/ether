@@ -1884,6 +1884,8 @@ type SessionAccess struct {
 	Device   core.Device
 	Protocol Protocol
 	Owner    bool
+	// Item scopes playback control when a client can reuse its session ID.
+	Item RatingKey
 	// VisibleOnly restricts Sessions() to actively playing or explicitly
 	// paused sessions (for activity/device lists), hiding freshly opened
 	// Starting sessions before their first media byte.

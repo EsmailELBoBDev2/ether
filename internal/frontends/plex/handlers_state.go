@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -180,7 +181,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		if ownerLocked {
 			s.cleanSupersededEncoders(ctx, pr.User.ID, pr.ClientID, key, pr.SessionID)
 		}
-		s.sessions.remove(trackID(pr.User.ID, pr.ClientID, pr.SessionID))
+		s.sessions.removeItem(trackID(pr.User.ID, pr.ClientID, pr.SessionID), key)
 		s.writeEmpty(w, r)
 		return
 	}
@@ -290,6 +291,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, watchResult, watchErr := s.timelineWatch(ctx, pr, key, offset, duration, state, queueItem, title, r)
 	if watchErr != nil {
+		if state == "stopped" && !foreign {
+			s.reportBrokerTimeline(ctx, pr, key, offset, duration, state, sanitizeSessionID(q.Get("session")))
+		}
 		s.writeErr(w, r, watchErr)
 		return
 	}
@@ -356,13 +360,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			s.decisionArms.Disarm(owner, key)
 		}
 		s.endVersionFlow(ctx, s.playIdentityFor(pr, key))
-		if e, ok := s.sessions.remove(tid); ok {
+		if e, ok := s.sessions.removeItem(tid, key); ok {
 			e.offset = offset
 			s.notifyPlaying(e, "stopped")
 			s.cl.poke()
 		} else if s.cl != nil && ps == nil && len(tids) == 0 {
 			// The client switched nodes mid-play: the node serving it ends it.
-			s.cl.forwardStop(r.Context(), tid, offset)
+			s.cl.forwardStop(r.Context(), tid, offset, key)
 		}
 		if ps != nil {
 			s.cancelTrickplayIfIdle(ps)
@@ -892,13 +896,26 @@ func (s *Server) terminateLocal(sid, reason string) bool {
 				}
 				unlockEnc()
 			}
-			if pb := s.playback(); pb != nil {
-				if ps, ok := pb.SessionFor(e.user.ID, e.client.ClientID, e.key); ok && ps != nil {
-					if stop := s.brokerRuntime(); stop != nil {
-						if !stop.StopPlayback(s.ctx, ps.ID) {
-							s.adoptBrokerTimeline(s.ctx, &Request{User: &e.user, ClientID: e.client.ClientID, SessionID: e.client.SessionID}, e.key)
-							stop.StopPlayback(s.ctx, ps.ID)
-						}
+			pr := &Request{User: &e.user, ClientID: e.client.ClientID, SessionID: e.client.SessionID}
+			if rt, b := s.brokerRuntime(), s.broker(); rt != nil && b != nil {
+				stopped := false
+				if pb := s.playback(); pb != nil {
+					if ps, ok := pb.SessionFor(e.user.ID, e.client.ClientID, e.key); ok && ps != nil {
+						stopped = rt.StopPlayback(s.ctx, ps.ID)
+					}
+				}
+				if !stopped {
+					access := s.plexAccess(pr)
+					access.Item = e.key
+					id, err := rt.PlexSessionForPlayback(s.ctx, access, e.key, pr.SessionID, e.transcodeID)
+					if id == "" {
+						id = s.adoptBrokerTimeline(s.ctx, pr, e.key)
+					}
+					if id != "" {
+						err = b.Stop(s.ctx, access, id)
+					}
+					if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+						s.log.Warn("stop Plex playback", "err", err)
 					}
 				}
 			}

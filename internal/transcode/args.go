@@ -2177,6 +2177,16 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			bufferKbits = min(bufferKbits, maxBuffer)
 		}
 	}
+	if codec == "hevc" && s.AdaptiveHEVCLevel > 0 {
+		for _, level := range adaptiveHEVCLevels {
+			if level.id == s.AdaptiveHEVCLevel {
+				videoKbps = min(videoKbps, level.kbps)
+				peakKbps = min(peakKbps, level.kbps)
+				bufferKbits = min(bufferKbits, level.kbps)
+				break
+			}
+		}
+	}
 	b := fmt.Sprintf("%dk", videoKbps)
 	maxr := fmt.Sprintf("%dk", peakKbps)
 	buf := fmt.Sprintf("%dk", bufferKbits)
@@ -2205,7 +2215,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		// throughput improvements must not rely on lowering image quality.
 		crf := "18"
 		threads := strconv.Itoa(softwareThreadBudget(pic.w, pic.h, runtime.GOMAXPROCS(0)))
-		if s.Rate.Quality {
+		if s.Rate.Quality || s.AdaptiveHLS {
 			e = append(e, "-preset", xPreset, "-crf", crf, "-maxrate", maxr, "-bufsize", buf, "-profile:v", "high", "-threads", threads)
 		} else {
 			e = append(e, "-preset", xPreset, "-crf", crf, "-maxrate", b, "-bufsize", buf, "-profile:v", "high", "-threads", threads)
@@ -2250,7 +2260,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			params += hdrX265Params(pic.outRange)
 		}
 		peak := b
-		if s.Rate.Quality {
+		if s.Rate.Quality || s.AdaptiveHLS {
 			peak = maxr
 		}
 		e = append(e, "-preset", xPreset, "-crf", "23", "-maxrate", peak, "-bufsize", buf, "-x265-params", params)

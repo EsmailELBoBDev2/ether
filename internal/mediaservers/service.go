@@ -45,12 +45,8 @@ CREATE TABLE media_server_index (id INTEGER PRIMARY KEY, revision INTEGER NOT NU
 INSERT INTO media_server_index(id,revision) VALUES(1,0);`)
 	store.Register("media_servers", 2, `DELETE FROM media_server_hidden; UPDATE media_server_index SET revision=0; CREATE INDEX media_server_hidden_key ON media_server_hidden(key);`)
 	store.Register("media_servers", 3, `ALTER TABLE media_servers ADD COLUMN force_rematch INTEGER NOT NULL DEFAULT 0;`)
-	// A negative value preserves the last confirmed contact for a legacy
-	// failure. The next transport failure can use it to date the outage.
 	store.Register("media_servers", 4, `
 ALTER TABLE media_servers ADD COLUMN unreachable_since INTEGER NOT NULL DEFAULT 0;
-UPDATE media_servers SET unreachable_since=-checked_at
-WHERE protocol IN ('jellyfin','emby') AND problem='sync_failed' AND checked_at>0;
 `)
 }
 
@@ -476,11 +472,9 @@ func (s *Service) sync(ctx context.Context, id int64) error {
 		offline := v.Protocol != "silo" && (errors.Is(err, errUnreachable) || (errors.As(err, &rejection) && rejection.Status >= 500))
 		_, saveErr := s.db.ExecContext(ctx, `UPDATE media_servers SET problem='sync_failed',next_run=?,
 			unreachable_since=CASE
-				WHEN ? AND unreachable_since<0 THEN -unreachable_since
 				WHEN ? AND unreachable_since=0 THEN ?
-				WHEN unreachable_since<0 THEN 0
 				ELSE unreachable_since END
-			WHERE id=? AND settings_rev=?`, now.Add(5*time.Minute).Unix(), offline, offline, now.Unix(), id, rev)
+			WHERE id=? AND settings_rev=?`, now.Add(5*time.Minute).Unix(), offline, now.Unix(), id, rev)
 		return errors.Join(err, saveErr)
 	}
 	encoded, err := json.Marshal(next)

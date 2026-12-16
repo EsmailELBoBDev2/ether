@@ -1753,13 +1753,6 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 	if !ok && tallyOnly {
 		return 0, false, nil
 	}
-	if !ok && core.ClientCatalogueCount(ctx) {
-		const matchLimit = 1025
-		query := `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles t` +
-			c.browseIndexHint(f) + ` WHERE ` + where + ` LIMIT ?) matches`
-		err := store.ScanRead(ctx, c.metadataReader(ctx), query, append(args[:len(args):len(args)], matchLimit), &total)
-		return total, total < matchLimit, err
-	}
 	if !ok && localLibrarySource(f) != "" {
 		// A local library can contain any number of files. Reuse the console's
 		// background count for a filter with no maintained tally.
@@ -1768,6 +1761,13 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 		}
 		total, pending, err := c.ConsoleCount(ctx, f)
 		return total, !pending, err
+	}
+	if !ok && core.ClientCatalogueCount(ctx) {
+		const matchLimit = 1025
+		query := `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles t` +
+			c.browseIndexHint(f) + ` WHERE ` + where + ` LIMIT ?) matches`
+		err := store.ScanRead(ctx, c.metadataReader(ctx), query, append(args[:len(args):len(args)], matchLimit), &total)
+		return total, total < matchLimit, err
 	}
 	if !ok {
 		if !ownedLibrarySource(f) && f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {

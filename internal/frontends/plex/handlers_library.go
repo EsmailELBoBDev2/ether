@@ -1474,11 +1474,11 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			items = items[:min(len(items), size)]
 		}
 		total := page.Total
-		if core.ClientCatalogueCount(ctx) && !page.TotalExact && size > 0 && len(page.Items) == size && offset+size >= total {
+		if core.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
 			// The catalogue can clamp a large requested window, including
 			// its lookahead. Check the following row before ending the list.
 			next := q
-			next.Offset, next.Limit, next.CheapTotal = offset+size, 1, false
+			next.Offset, next.Limit, next.CheapTotal = offset+len(items), 1, false
 			lookahead, err := s.catalog().Browse(ctx, next)
 			if err != nil {
 				return nil, 0, offset, err

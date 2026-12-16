@@ -165,7 +165,7 @@ func (s runSpec) startupAVCHybrid() bool {
 		return false
 	}
 	switch s.Accel.Name {
-	case AccelQSV, AccelVAAPI, AccelVideoToolbox:
+	case AccelQSV, AccelVideoToolbox:
 		return true
 	default:
 		return false
@@ -178,9 +178,10 @@ func (s runSpec) usesHardwarePipeline() bool {
 
 func (s runSpec) videoEncoder() (string, bool) {
 	codec := s.Decision.VideoCodec
-	if s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.Accel.Name != AccelNVENC {
-		// The software encoder enforces the negotiated High profile,
-		// reference budget and level when hardware cannot verify them.
+	if s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.Accel.Name != AccelNVENC &&
+		!(s.Accel.Name == AccelVAAPI && s.Accel.VAAPIBitrateRC["h264_vaapi"] != "CQP") {
+		// A constant-QP encoder cannot enforce the negotiated peak bitrate.
+		// Other backends without a constrained mode retain the software route.
 		return videoEncoder(codec, core.HWAccel{}, s.Features)
 	}
 	if s.Accel.Name == AccelVAAPI && codec == "hevc" && s.Accel.VAAPIQualityRC[vaapiMain10] == "" {
@@ -2307,7 +2308,8 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			videoKbps, b = peakKbps, maxr
 		}
 		rcMode := "VBR"
-		if s.Rate.Quality {
+		constrainedAVC := enc == "h264_vaapi" && s.Decision.StartupAVC && s.Decision.H264Level > 0
+		if s.Rate.Quality && !constrainedAVC {
 			rcMode = "QVBR"
 			if m := s.Accel.VAAPIQualityRC[rcKey]; m != "" {
 				rcMode = m
@@ -2342,6 +2344,10 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			// NVENC adds references internally; refs=3,bf=2 requires level
 			// 6.0 at 4K even when the generic four-picture budget fits 5.1.
 			e = append(e, "-refs", "1")
+		} else if enc == "h264_vaapi" && s.Decision.StartupAVC {
+			// VAAPI can keep an encoded B-picture hierarchy in the DPB.
+			// Use one reference and disable reordering for the capped stream.
+			e = append(e, "-refs", "1", "-bf", "0")
 		} else if enc == "libx264" {
 			// x264FramePlan already emitted the B-frame limit. A level limits
 			// the reference budget; it must not re-enable ramp reordering.

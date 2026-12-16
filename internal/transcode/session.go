@@ -60,6 +60,7 @@ type Session struct {
 	adaptiveOpeningWarm     bool
 	adaptiveOpeningWarmSeq  int
 	failedRungRoutes        map[int]map[hardwareRoute]bool
+	vaapiRungRetry          map[int]map[hardwareRoute]time.Time
 	failedRungs             map[int]bool
 	coldSourceOpening       bool
 	adaptiveUnavailable     string

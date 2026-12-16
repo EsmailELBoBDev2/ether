@@ -767,12 +767,41 @@ func (s *Session) removeFailedRungLocked(track int) bool {
 	return false
 }
 
+func (s *Session) rejectRungRouteLocked(track int, route hardwareRoute) {
+	if s.failedRungRoutes == nil {
+		s.failedRungRoutes = make(map[int]map[hardwareRoute]bool)
+	}
+	failed := s.failedRungRoutes[track]
+	if failed == nil {
+		failed = make(map[hardwareRoute]bool)
+		s.failedRungRoutes[track] = failed
+	}
+	failed[route] = true
+}
+
+func (s *Session) deferVAAPIRungLocked(r *run, encoder, stderr string, err error) {
+	if s.vaapiRungRetry == nil {
+		s.vaapiRungRetry = make(map[int]map[hardwareRoute]time.Time)
+	}
+	retries := s.vaapiRungRetry[r.track]
+	if retries == nil {
+		retries = make(map[hardwareRoute]time.Time)
+		s.vaapiRungRetry[r.track] = retries
+	}
+	route := routeFor(r.spec.Accel)
+	now := s.m.now()
+	if now.Before(retries[route]) {
+		return
+	}
+	retries[route] = now.Add(30 * time.Second)
+	s.log.Warn("VAAPI produced no video segments; temporarily using another encoder",
+		"err", logredact.SourceError(err), "stderr", tail(stderr, 1500), "encoder", encoder,
+		"device", r.spec.Accel.Device, "track", r.track, "segment", r.startSeg, "run", r.seq)
+}
+
 func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 	stderr := logredact.Source(r.stderr.String())
 	enc, hw := r.spec.videoEncoder()
-	// The session logger also writes this warning to the viewing history.
-	s.log.Warn("Video quality produced no segments", "err", logredact.SourceError(err),
-		"stderr", tail(stderr, 1500), "encoder", enc, "track", r.track, "segment", r.startSeg, "run", r.seq)
 	var targetErr *liveTargetError
 	if r.decodeFallback != "" || errors.As(err, &targetErr) || outputWriteFailure(stderr) || r.rtx ||
 		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) {
@@ -782,16 +811,17 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 	if r.reason == "prime opening" && len(s.inflight) == 0 && s.adaptiveInitRequests == 0 {
 		ownsDemand = false
 	}
+	if !hw || r.spec.Accel.Name != AccelVAAPI {
+		// The session logger also writes this warning to the viewing history.
+		s.log.Warn("Video quality produced no segments", "err", logredact.SourceError(err),
+			"stderr", tail(stderr, 1500), "encoder", enc, "track", r.track, "segment", r.startSeg, "run", r.seq)
+	}
 	if hw && !s.forceCPU {
-		if s.failedRungRoutes == nil {
-			s.failedRungRoutes = make(map[int]map[hardwareRoute]bool)
+		if r.spec.Accel.Name == AccelVAAPI {
+			s.deferVAAPIRungLocked(r, enc, stderr, err)
+		} else {
+			s.rejectRungRouteLocked(r.track, routeFor(r.spec.Accel))
 		}
-		failed := s.failedRungRoutes[r.track]
-		if failed == nil {
-			failed = make(map[hardwareRoute]bool)
-			s.failedRungRoutes[r.track] = failed
-		}
-		failed[routeFor(r.spec.Accel)] = true
 		if !ownsDemand {
 			// The next media request for this quality can pick the
 			// fallback without displacing another rendition.

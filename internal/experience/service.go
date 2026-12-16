@@ -445,7 +445,7 @@ func (s *Service) visibleCandidates(ctx context.Context, v *core.User, titles []
 			return s.d.VisibilityRows(ctx, keys, s.d.Visibility.TitleFacts(v))
 		}
 	}
-	if memo == nil {
+	if _, scoped := core.LibraryVisibilityScope(ctx); memo == nil || scoped {
 		return s.allowTitlesWithParents(ctx, v, titles, readParents)
 	}
 	decisions := make(map[core.RatingKey]bool, len(titles))
@@ -1322,7 +1322,11 @@ func (s *Service) withArrLibraryScope(ctx context.Context, viewer *core.User, vi
 	if err != nil || lib.Hidden || (!lib.ArrBacked() && !lib.FolderOnly()) {
 		return ctx
 	}
-	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, core.Filter{}))
+	var filter core.Filter
+	if viewer != nil {
+		filter.MaxContentRating = viewer.MaxContentRating
+	}
+	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, filter))
 }
 
 func (s *Service) Rows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
@@ -1876,7 +1880,7 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 		if title.Key.IsPluginKey() || s.IsLocalPersonalKey(title.Key) {
 			continue
 		}
-		if !sectionAllowed[title.Key] || !TitleAllowed(s.d.Visibility.Policy, v, &title) {
+		if !sectionAllowed[title.Key] || !frontend.TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &title) {
 			continue
 		}
 		candidates = append(candidates, title)
@@ -1923,7 +1927,7 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			continue
 		}
 		show, ok := shows[title.ShowKey]
-		if ok && TitleAllowed(s.d.Visibility.Policy, v, &show) {
+		if ok && frontend.TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &show) {
 			tmdbOut[title.Key] = title
 		}
 	}

@@ -268,6 +268,10 @@ func searchTitleYear(query string) (string, int) {
 }
 
 func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, types []core.MediaType, limit, year int, unfiltered, skipTMDB bool) ([]core.Title, error) {
+	scope, localLibrary := localSearchScope(ctx)
+	// Stored local files use the library's browse predicate before the
+	// result cut. Streamed release checks would discard them before then.
+	skipRelease := unfiltered || localLibrary
 	providerCtx := ctx
 	if core.ColdSearch(ctx) && c.TMDBConfigured() {
 		providerCtx = coldCtx
@@ -309,7 +313,13 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	finish := func(items []core.Title) ([]core.Title, error) {
 		defer core.MeasureSearch(ctx, "catalog_finish")()
 		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
-		if !unfiltered {
+		if localLibrary {
+			var err error
+			items, err = c.filterLocalSearchTitles(ctx, scope, items)
+			if err != nil {
+				return nil, err
+			}
+		} else if !unfiltered {
 			if !tmdbLookupStarted && !externalID {
 				c.checkExactSearchMovieHomeRelease(providerCtx, sq, items)
 			}
@@ -474,7 +484,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	var out []core.Title
 	add := func(ts []core.Title) {
 		for _, t := range ts {
-			if t.Adult || (!unfiltered && !t.IsReleased(c.now())) || t.Key == 0 || seen[t.Key] {
+			if t.Adult || (!skipRelease && !t.IsReleased(c.now())) || t.Key == 0 || seen[t.Key] {
 				continue
 			}
 			seen[t.Key] = true
@@ -538,9 +548,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if ix != nil {
 			doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
 			var keys []core.RatingKey
-			keys, scores, exact = c.searchKeys(sq, wantMovie, wantTV, max(limit*3, 30), core.ScopedSearch(ctx))
+			keys, scores, exact = c.searchKeys(sq, wantMovie, wantTV, max(limit*3, 30), localLibrary || core.ScopedSearch(ctx))
 			doneLexicon()
-			local, err = c.searchCandidateRows(ctx, keys, unfiltered, cand != nil)
+			local, err = c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
 		} else {
 			var roots []string
 			if wantMovie {
@@ -549,7 +559,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			if wantTV {
 				roots = append(roots, "'show'")
 			}
-			local, err = c.searchLiteral(ctx, query, strings.Join(roots, ","), year, limit*2, unfiltered, false, true, !unfiltered, nil, false)
+			local, err = c.searchLiteral(ctx, query, strings.Join(roots, ","), year, limit*2, skipRelease, false, true, !unfiltered, nil, false)
 		}
 		if err == nil {
 			err = c.hydrateFacts(ctx, local, windowFacts)
@@ -591,7 +601,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			if ix != nil && year == 0 {
 				keys, bounded = ix.childShort.candidates(query, wantSeason, wantEpisode)
 			}
-			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil && !mixed && !deferEpisodes, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
+			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, skipRelease, ix == nil && !mixed && !deferEpisodes, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
 			if err == nil && !bounded && year == 0 && len(children) > 0 {
 				anchors := childSearchAnchors(sq.words)
 				named := func(t core.Title) bool { return matchName(t) != UnmatchedTitleName }
@@ -604,7 +614,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 						seenChild[t.Key] = true
 					}
 					for _, anchor := range anchors {
-						hits, fuzzyErr := c.searchLiteral(fuzzyCtx, anchor, strings.Join(children, ","), 0, 32, unfiltered, false, deferredLocal || deferEpisodes, cand != nil && !unfiltered, nil, false)
+						hits, fuzzyErr := c.searchLiteral(fuzzyCtx, anchor, strings.Join(children, ","), 0, 32, skipRelease, false, deferredLocal || deferEpisodes, cand != nil && !unfiltered, nil, false)
 						if fuzzyErr != nil {
 							break
 						}

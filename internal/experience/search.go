@@ -266,7 +266,7 @@ func (s Search) peopleTitlesFor(ctx context.Context, viewer *core.User, query st
 		return nil, err
 	}
 	if !restricted {
-		return s.filterCandidates(viewer, raw, allowed, len(allowed) > 0), nil
+		return s.filterCandidates(ctx, viewer, raw, allowed, len(allowed) > 0), nil
 	}
 	return s.visibleCandidates(ctx, viewer, raw, allowed), nil
 }
@@ -357,7 +357,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 				return nil, err
 			}
 		}
-		filtered := s.filterCandidates(viewer, items, allowed, natural)
+		filtered := s.filterCandidates(ctx, viewer, items, allowed, natural)
 		if !externalID && !natural && s.PeopleTitles != nil {
 			pItems, pErr := s.peopleTitlesFor(ctx, viewer, query, types, want, filtered, false, allowed)
 			if pErr != nil && len(filtered) == 0 {
@@ -532,7 +532,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 	if err != nil {
 		return nil, err
 	}
-	keyword := s.filterCandidates(viewer, items, nil, false)
+	keyword := s.filterCandidates(ctx, viewer, items, nil, false)
 	if catalog.IsExternalTitleSearch(query) {
 		s.flightGate().supersede(ctx, viewer, query)
 		return keyword, nil
@@ -735,10 +735,10 @@ func mergeAIAndKeyword(ai, keyword []core.Title) []core.Title {
 	return out
 }
 
-func (s Search) filterCandidates(viewer *core.User, items []core.Title, allowed map[core.MediaType]bool, filterTypes bool) []core.Title {
+func (s Search) filterCandidates(ctx context.Context, viewer *core.User, items []core.Title, allowed map[core.MediaType]bool, filterTypes bool) []core.Title {
 	filtered := make([]core.Title, 0, len(items))
 	for i := range items {
-		if s.Visibility.TitleAllowed(viewer, &items[i]) && (!filterTypes || allowed[items[i].Type]) {
+		if (!filterTypes || allowed[items[i].Type]) && s.Visibility.TitleAllowedContext(ctx, viewer, &items[i]) {
 			filtered = append(filtered, items[i])
 		}
 	}

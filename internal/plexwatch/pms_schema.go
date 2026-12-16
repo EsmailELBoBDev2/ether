@@ -130,4 +130,8 @@ CREATE INDEX plexwatch_pms_sent_retry ON plexwatch_pms_sent(server_id,user_id,re
 	store.Register("plexwatch_pms", 10, `
 ALTER TABLE plexwatch_pms_held_item ADD COLUMN identity BLOB;
 `)
+	store.Register("plexwatch_pms", 11, `
+ALTER TABLE plexwatch_pms ADD COLUMN unreachable_since INTEGER NOT NULL DEFAULT 0;
+UPDATE plexwatch_pms SET unreachable_since=checked_at WHERE problem IN ('unreachable','server');
+`)
 }

@@ -270,10 +270,13 @@ func (s *Service) signal() {
 
 // Poll keeps read snapshots current on every node. Library data is only read
 // when the active server set or a snapshot revision changes.
-func (s *Service) Poll(ctx context.Context) {
+func (s *Service) Poll(ctx context.Context, refreshPlex func(context.Context)) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
+		if refreshPlex != nil {
+			refreshPlex(ctx)
+		}
 		if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 			s.log.Warn("read media server snapshot", "error", err)
 		}

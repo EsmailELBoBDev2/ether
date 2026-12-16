@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -42,13 +43,14 @@ type HeldShow struct {
 // Media Servers with "Step aside for titles on this server" enabled. Request
 // paths consult this snapshot in O(1) without touching the database or PMS.
 type HeldSnapshot struct {
-	Rev          uint64
-	Movies       map[core.RatingKey]struct{}
-	Episodes     map[core.RatingKey]struct{}
-	Shows        map[core.RatingKey]HeldShow
-	EpisodeShows map[core.RatingKey]core.RatingKey
-	ShowCopies   map[core.RatingKey]map[int64]core.StepAsideShowCopy
-	ShowKeys     []core.RatingKey
+	Rev            uint64
+	Movies         map[core.RatingKey]struct{}
+	Episodes       map[core.RatingKey]struct{}
+	Shows          map[core.RatingKey]HeldShow
+	EpisodeShows   map[core.RatingKey]core.RatingKey
+	ShowCopies     map[core.RatingKey]map[int64]core.StepAsideShowCopy
+	ShowKeys       []core.RatingKey
+	offlineServers map[int64]struct{}
 }
 
 // Empty reports whether no step-aside server currently holds any matched title.
@@ -255,6 +257,14 @@ func (s *Servers) runHeldPassWithCap(ctx context.Context, serverID int64, limit 
 	}
 	sections, err := client.sections(ctx, token)
 	if err != nil {
+		return false, err
+	}
+	// A successful library request restores the kept inventory even if
+	// matching takes several more passes.
+	now := s.now().Unix()
+	if _, err := s.db.ExecContext(ctx, `UPDATE plexwatch_pms
+		SET unreachable_since=0, checked_at=?, problem=''
+		WHERE id=? AND token=? AND base_url=? AND unreachable_since<>0`, now, serverID, srv.token, srv.baseURL); err != nil {
 		return false, err
 	}
 	held := make(map[core.RatingKey]pmsHeldRow)
@@ -750,17 +760,44 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 			return e
 		}
 	}
-	if err == nil || serverProblem != "" {
-		if _, e := s.db.ExecContext(ctx, `UPDATE plexwatch_pms SET problem=?,checked_at=CASE WHEN ?='' THEN ? ELSE checked_at END WHERE id=?`,
-			serverProblem, serverProblem, now.Unix(), serverID); e != nil {
-			return e
-		}
+	if err == nil || errors.Is(err, errHeldInventoryLimit) || serverProblem != "" {
+		return s.recordPMSContact(ctx, serverID, serverProblem, now.Unix())
 	}
 	return nil
 }
 
+func (s *Servers) recordPMSContact(ctx context.Context, id int64, problem string, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE plexwatch_pms SET problem=?,
+		checked_at=CASE WHEN ?='' THEN ? ELSE checked_at END,
+		unreachable_since=CASE
+			WHEN ?='' THEN 0
+			WHEN ? IN ('unreachable','server') AND unreachable_since=0 THEN ?
+			ELSE unreachable_since END
+		WHERE id=?`, problem, problem, now, problem, problem, now, id)
+	return err
+}
+
+// RefreshHeldReachability is called on the existing local index poll. It
+// reads only server rows unless a server crosses the cutoff or recovers.
+func (s *Servers) RefreshHeldReachability(ctx context.Context) {
+	if err := s.loadHeldSnapshot(ctx, false); err != nil && ctx.Err() == nil {
+		s.log.Warn("read Plex step-aside reachability", "error", err)
+	}
+}
+
 func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
+	return s.loadHeldSnapshot(ctx, true)
+}
+
+func (s *Servers) loadHeldSnapshot(ctx context.Context, force bool) error {
 	rev := s.heldRev.Add(1)
+	offline, err := s.stepAsideOfflineServers(ctx)
+	if err != nil {
+		return err
+	}
+	if current := s.held.Load(); !force && current != nil && maps.Equal(current.offlineServers, offline) {
+		return nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT h.server_id,h.rating_key,COALESCE(a.show_key,h.show_key),COALESCE(a.season,h.season),COALESCE(a.episode,h.episode)
 		FROM plexwatch_pms_held h
 		LEFT JOIN catalog_allocated_child a ON a.key=h.rating_key
@@ -784,6 +821,9 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 		var season, episode int
 		if err := rows.Scan(&server, &rk, &sk, &season, &episode); err != nil {
 			return err
+		}
+		if _, expired := offline[server]; expired {
+			continue
 		}
 		key := core.RatingKey(rk)
 		switch key.Kind() {
@@ -848,7 +888,7 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 		return nil
 	}
 	if len(movies) == 0 && len(episodes) == 0 && len(shows) == 0 {
-		s.held.Store(&HeldSnapshot{Rev: rev})
+		s.held.Store(&HeldSnapshot{Rev: rev, offlineServers: offline})
 		return nil
 	}
 	showKeys := make([]core.RatingKey, 0, len(copies))
@@ -856,15 +896,34 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 		showKeys = append(showKeys, show)
 	}
 	s.held.Store(&HeldSnapshot{
-		ShowKeys:     showKeys,
-		Rev:          rev,
-		Movies:       movies,
-		Episodes:     episodes,
-		Shows:        shows,
-		EpisodeShows: episodeShows,
-		ShowCopies:   copies,
+		ShowKeys:       showKeys,
+		offlineServers: offline,
+		Rev:            rev,
+		Movies:         movies,
+		Episodes:       episodes,
+		Shows:          shows,
+		EpisodeShows:   episodeShows,
+		ShowCopies:     copies,
 	})
 	return nil
+}
+
+func (s *Servers) stepAsideOfflineServers(ctx context.Context) (map[int64]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM plexwatch_pms
+		WHERE step_aside<>0 AND unreachable_since>0 AND unreachable_since<=?`, core.StepAsideOfflineCutoff(s.now()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	offline := make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		offline[id] = struct{}{}
+	}
+	return offline, rows.Err()
 }
 
 var (

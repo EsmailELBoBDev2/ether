@@ -2673,6 +2673,37 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		budgetErr = optimisticErr
 		optimisticErr = nil
 	}
+	// Give outstanding indexers their late-result budget while the initial
+	// slate is checked. The completed rows remain available after the wait.
+	if coldPlay(ctx) && tailEligible && tailCtx == nil {
+		tailCtx, cancelTail = context.WithTimeout(ctx, lateSearchWait)
+	}
+
+	// A short slate can run out of independent sources while the indexers
+	// are still answering alternative queries. Start one rescue after the
+	// hedge delay. Rank its rows only if the primary slate cannot play.
+	var rescueReady <-chan rescueAnswer
+	if coldPlay(ctx) && rcfg.HealthRace != 1 && !rescueTried && searchErr == nil &&
+		!core.CachedIndexerSearch(ctx) && len(cands) > 0 && len(cands) <= 2 && !cands[0].verified &&
+		protocolOf(cands[0].rel) == core.ProtocolUsenet {
+		rescueCtx, cancel := context.WithCancel(ctx)
+		answer := make(chan rescueAnswer, 1)
+		rescueReady = answer
+		defer func() {
+			cancel()
+			<-answer
+		}()
+		go func(search core.SearchRequest) {
+			defer close(answer)
+			timer := time.NewTimer(coldPlayGrabDelay)
+			defer timer.Stop()
+			select {
+			case <-rescueCtx.Done():
+			case <-timer.C:
+				answer <- s.discoverRescue(rescueCtx, search)
+			}
+		}(sreq)
+	}
 	primaryUncached := false
 	for batch := cands; ; {
 		check, lower := splitDowngrades(batch, reference)
@@ -2757,7 +2788,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NoteSearchIncomplete(ctx)
 	} else if !rescueTried && searchErr == nil && ctx.Err() == nil {
 		rescueTried = true
-		rescueCands, updatedResults, rejected, rerr := s.rescueCandidates(ctx, req, sreq, profile, results, &trace, pinID, "no-accepted-primary")
+		var answer rescueAnswer
+		if rescueReady == nil {
+			answer = s.discoverRescue(ctx, sreq)
+		} else {
+			select {
+			case answer = <-rescueReady:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		rescueCands, updatedResults, rejected, rerr := s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-accepted-primary", answer)
 		results = updatedResults
 		clientRejected = clientRejected || rejected
 		if rerr != nil {

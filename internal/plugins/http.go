@@ -496,7 +496,7 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 			if name, _, err := net.SplitHostPort(entry); err == nil {
 				host = name
 			}
-			if !slices.Contains(d.Privacy.DeclaredHosts, host) {
+			if !strings.EqualFold(host, OperatorNetworkEntry) && !slices.Contains(d.Privacy.DeclaredHosts, host) {
 				d.Privacy.DeclaredHosts = append(d.Privacy.DeclaredHosts, host)
 			}
 		}

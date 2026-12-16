@@ -804,7 +804,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
-	if len(variants) == 1 && variants[0].Auto {
+	if len(variants) == 1 && variants[0].Auto && variants[0].Info.Estimated {
 		i.applyVersionMediaFacts(source, wireID, variants[0].Info)
 	}
 	if versionRequested || autoSwitchedRelease != "" {
@@ -1160,6 +1160,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if !media.Estimated && channel == "" {
 		applyPlannedStreamIndexes(source, media, plan.Decision, plan.SubtitleStream())
+	}
+	if len(variants) == 1 && variants[0].Auto {
+		i.applyProbedAutoSource(r, v, playbackItem, source, variants[0])
 	}
 	sources := []any{source}
 	if listVersions && !versionRequested && autoSwitchedRelease == "" {

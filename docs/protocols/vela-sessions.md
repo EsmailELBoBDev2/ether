@@ -71,12 +71,24 @@ trailer and teaser file delivery has no server audio filter path.
 The playback plan includes the stored viewer defaults, inherited from the
 owner and then overridden by the viewer. Ether maps enabled dialogue boost
 to `"low"`. These values stay independent of per-play overrides and retain
-the same meaning on direct, remuxed and transcoded delivery. Existing
-`media.loudness` and plan `loudness` metadata keep their current meaning.
+the same meaning on direct, remuxed and transcoded delivery.
 
 ```json
 {"audioDefaults":{"nightMode":false,"dialogueBoost":"low","loudness":true}}
 ```
+
+For video titles, plan `loudness` describes Ether's measurement for the
+selected audio track of the opened source. If that track has no measurement,
+Ether uses the source's default audio track (the first embedded audio track
+when the container has no default flag). Ether omits the field when neither
+track has been measured. Track and version changes refresh this metadata.
+
+Catalogue cards can include `media.loudness` for a measured video title.
+A card has no selected track or version, so it prefers a measured default
+track when known and otherwise uses a measured track for the title. Use the
+plan value for playback. Video measurements use the same shape as measured
+audio titles, including integrated `lufs`, `trackGainDb`, linear `trackPeak`,
+`reference: -18`, and `source: "measured"`.
 
 For an effect delegated to the client, update it locally during playback.
 To change a server-side override during title playback, restart with a new

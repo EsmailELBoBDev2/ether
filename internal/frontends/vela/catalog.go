@@ -366,9 +366,16 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 			i.projectCachedDisc(r, item, v, t)
 		}
 		if l, ok := loud[t.Key]; ok {
-			if media, ok := item["media"].(object); ok {
-				media["loudness"] = loudnessWire(l)
+			media, _ := item["media"].(object)
+			if media == nil {
+				role := frontend.MediaRoleItem
+				if item["kind"] == "episode" {
+					role = frontend.MediaRoleEpisode
+				}
+				media = object{"class": string(frontend.MediaClassVideo), "role": string(role)}
+				item["media"] = media
 			}
+			media["loudness"] = loudnessWire(l)
 		}
 		scores := append([]frontend.RatingScore(nil), pageScores[t.Key]...)
 		hasTMDB := false

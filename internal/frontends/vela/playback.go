@@ -113,6 +113,7 @@ type playSession struct {
 
 	unavailableSubtitleID string
 
+	warmRefusals     atomic.Uint64
 	mediaReads       atomic.Int32
 	lastActivityNano atomic.Int64
 

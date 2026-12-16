@@ -1358,6 +1358,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}
 	if warm != nil {
+		warm.starting = starting
 		s.wantTrack = warm.from
 		warm.planning = false
 	}

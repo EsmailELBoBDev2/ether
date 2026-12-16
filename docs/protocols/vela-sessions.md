@@ -299,15 +299,48 @@ other session endpoints. The variant index is zero-based in the latest plan's
 exactly one selector. An idempotency key is optional.
 
 A `202` with `{"warming": true}` means Ether accepted the hint and queued
-the warm. Use the rendition's regular media requests to switch. The hint
-shares the cooldown, spare encoder slot, and resource limits of automatic
-warming. It targets a single rendition and leaves the current encoder
-playing until the client switches. A `202` with
-`{"warming": false, "reason": "..."}` means Ether skipped the hint.
-Reason codes are `adaptive_unavailable`, `variant_unavailable`,
-`warm_unavailable` for conditions including cooldown or a busy encoder,
-and `warm_not_needed` for a copy, the active rendition, or a range that
-needs no warm.
+the warm. Use the rendition's regular media requests to switch. An explicit
+hint can skip the automatic cooldown and replace an automatic warm for a
+different rendition. Ether first checks that the requested warm is needed and
+allowed, then waits for the old warm to release its encoder slot and checks
+again before starting the replacement. Foreground media requests still control
+which rendition plays.
+
+A `202` with `{"warming": false, "reason": "..."}` means Ether skipped the hint.
+The reason can be `adaptive_unavailable`, `variant_unavailable`,
+`warm_not_needed` (for a copy, the active rendition, or a range that needs no
+warm), or `warm_unavailable`. With `warm_unavailable`, Ether also returns a
+`detail` token identifying the guard that refused the warm.
+
+| Detail | What blocked the warm |
+| --- | --- |
+| `command_busy` | Another session command is running. |
+| `adaptive_inactive` | Adaptive warming is unavailable in the transcode session. |
+| `live_input`, `archive_input`, `speculative` | This input or session type cannot warm another rendition. |
+| `quality_pinned` | Playback quality is fixed. |
+| `short_media` | The media is too short for adjacent warming. |
+| `source_limited` | Playback is constrained by a source bitrate limit. |
+| `plan_not_ready` | The transcode plan or segment count is unavailable. |
+| `unsupported_container` | The output format does not support adjacent warming. |
+| `paused`, `stopped` | The session is paused or the session or encoder has stopped. |
+| `input_failed`, `recovering` | The input failed or playback is recovering. |
+| `skip_probing` | Ether is looking for a playable segment past a gap. |
+| `rung_switch_pending` | A foreground rendition change or pending start owns the encoder. |
+| `starting` | An encoder launch is in progress. |
+| `no_current_run` | There is no active encoder run to warm alongside. |
+| `rtx_active` | RTX processing is active. |
+| `drain_not_ready` | Encoder cleanup is still pending, or the wait for a replaced warm ended before cleanup completed. |
+| `handoff` | A playback handoff is in progress. |
+| `warm_in_flight` | Another warm is in progress and this request cannot replace it. |
+| `cpu_high` | CPU usage exceeds the limit for warming. |
+| `transcoding_off` | Video transcoding is disabled. |
+| `no_slot` | Ether could not acquire a spare transcode slot. |
+| `encoder_busy` | The session encoder could not reserve work. |
+
+The automatic warm guard also uses `cooldown` when a warm was queued too
+recently. Explicit hints bypass that guard. Ether logs each refused hint
+at DEBUG and logs a WARN when a session reaches five consecutive refusals.
+An accepted hint resets the session's count.
 
 Jellyfin and Emby clients can request this master with
 `EnableAdaptiveBitrateStreaming=true` on PlaybackInfo or their session's

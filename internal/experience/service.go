@@ -2203,7 +2203,7 @@ func (s *Service) authorizeArtwork(ctx context.Context, v *core.Viewer, device c
 		}
 		return nil
 	}
-	if key.Kind() == core.KindSmart && frontend.CollectionCardArtwork(ctx) {
+	if key.IsHomeNetwork() || key.Kind() == core.KindSmart && frontend.CollectionCardArtwork(ctx) {
 		checker, ok := s.d.Collections.(collectionCardHeaders)
 		if !ok {
 			return core.ErrNotFound

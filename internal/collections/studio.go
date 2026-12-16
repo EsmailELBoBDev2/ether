@@ -595,7 +595,7 @@ func (s *Service) Templates() []core.CollectionTemplate { return Templates() }
 // Artwork
 
 // ErrNoArtwork means no poster could be produced (no renderer, no members).
-var ErrNoArtwork = errors.New("no artwork for this collection")
+var ErrNoArtwork = fmt.Errorf("no artwork for this collection: %w", core.ErrNotFound)
 
 // Artwork renders (or fetches, for tmdb/custom modes) a collection's
 // poster at width w. It returns the image, its content type and when it
@@ -604,6 +604,9 @@ func (s *Service) Artwork(ctx context.Context, id string, w int) ([]byte, string
 	row, err := s.rowByID(ctx, id)
 	if err != nil {
 		return nil, "", time.Time{}, err
+	}
+	if autoNetworkPoster(row.spec) {
+		return s.artworkFor(ctx, row, nil, w)
 	}
 	if src, dynamic := etherSource(row.spec); dynamic && row.spec.Artwork.Mode != "custom" {
 		return s.etherRowArtwork(ctx, row, src, w)
@@ -622,6 +625,19 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 	if key.Kind() != core.KindSmart || s.art == nil {
 		return nil, "", false, nil
 	}
+	if key.IsHomeNetwork() {
+		switch element {
+		case "thumb", "poster", "composite":
+		default:
+			return nil, "", false, nil
+		}
+		card, err := s.Get(ctx, user, key)
+		if err != nil {
+			return nil, "", false, err
+		}
+		data, ct, err := s.networkPoster(ctx, card.Title, card.PosterPath, "", w)
+		return data, ct, err == nil, err
+	}
 	base, section := s.collectionSection(ctx, key)
 	row, err := s.rowByKey(ctx, base)
 	if err != nil || !visible(row, user) || section != "" && row.spec.MediaType != MediaMixed {
@@ -635,6 +651,10 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 		}
 	default:
 		return nil, "", false, nil
+	}
+	if autoNetworkPoster(row.spec) {
+		data, ct, _, err := s.artworkFor(ctx, row, nil, w)
+		return data, ct, err == nil, err
 	}
 	keys, err := s.serve(ctx, row, user, true)
 	if err != nil {
@@ -670,6 +690,10 @@ func (s *Service) artworkFor(ctx context.Context, row *specRow, keys []core.Rati
 	w = posterWidth(w)
 	stamp := row.stamp()
 	art := row.spec.Artwork
+	if autoNetworkPoster(row.spec) {
+		data, ct, err := s.networkPoster(ctx, row.spec.Name, networkLogos[strings.ToLower(row.spec.Name)], art.Accent, w)
+		return data, ct, stamp, err
+	}
 	if s.images != nil {
 		switch art.Mode {
 		case "custom":
@@ -777,4 +801,19 @@ func (s *Service) tmdbCollectionPoster(ctx context.Context, sp core.CollectionSp
 		}
 	}
 	return ""
+}
+
+func autoNetworkPoster(spec core.CollectionSpec) bool {
+	return strings.HasPrefix(spec.TemplateID, "network-") && (spec.Artwork.Mode == "" || spec.Artwork.Mode == "auto")
+}
+
+func (s *Service) networkPoster(ctx context.Context, name, logo, accent string, width int) ([]byte, string, error) {
+	if s.art == nil {
+		return nil, "", ErrNoArtwork
+	}
+	req := artwork.PosterRequest{Title: name, Mode: "auto", Accent: accent, Width: posterWidth(width)}
+	if logo != "" {
+		req.Posters = []string{logo}
+	}
+	return s.art.Poster(ctx, req)
 }

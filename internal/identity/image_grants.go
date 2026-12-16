@@ -641,11 +641,16 @@ func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.
 		// A missing image is a 404, never a gateway error: clients treat
 		// 502 as a server fault and retry in a loop (#614). Only a
 		// failure that is not "the image does not exist" stays 502.
-		if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, artwork.ErrNotFound) {
+		if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, artwork.ErrNotFound) ||
+			mediaBrowser && errors.Is(err, core.ErrUnauthorized) {
 			http.NotFound(w, r)
 			return
 		}
 		http.Error(w, "image unavailable", 502)
+		return
+	}
+	if len(data) == 0 {
+		http.NotFound(w, r)
 		return
 	}
 	// A portrait or viewer-avatar fetch may cross I/O after its first

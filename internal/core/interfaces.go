@@ -550,6 +550,7 @@ type Collection struct {
 	// within one timestamp tick. Internal only; wire protocols choose their token.
 	MembershipRevision string    `json:"-"`
 	CreatedAt          time.Time `json:"-"`
+	GeneratedPoster    bool      `json:"-"`
 }
 
 // OwnedCollectionLister lists the collections the owner made or can browse,

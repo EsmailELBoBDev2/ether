@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
@@ -170,13 +171,22 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 				width = 185
 			}
 			data, ct, err := a.remote(ctx, string(thumb), width)
-			if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
+			if err != nil {
+				return nil, "", artworkReadError(err)
+			}
+			if len(data) == 0 {
+				return nil, "", core.ErrNotFound
+			}
+			if len(data) > MaxImageBytes {
 				return nil, "", core.ErrNotAvailable
 			}
 			return a.transform(ctx, img.Path, data, ct, transform)
 		}
 		data, ct, err := a.readEntry(ctx, req, entry, artworkSourceWidth(transform))
-		if err != nil || len(data) > MaxImageBytes {
+		if err != nil {
+			return nil, "", artworkReadError(err)
+		}
+		if len(data) > MaxImageBytes {
 			return nil, "", core.ErrNotAvailable
 		}
 		if len(data) == 0 {
@@ -190,6 +200,14 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		}
 	}
 	return nil, "", core.ErrUnauthorized
+}
+
+func artworkReadError(err error) error {
+	if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) ||
+		errors.Is(err, artwork.ErrNotFound) || errors.Is(err, ErrRemoteImageNotFound) {
+		return core.ErrNotFound
+	}
+	return core.ErrNotAvailable
 }
 
 // Resolve the guide icon on image reads so listing channel cards stays cheap.
@@ -253,7 +271,10 @@ func (a Source) readFreshPortrait(ctx context.Context, req frontend.ArtworkReque
 			continue
 		}
 		data, ct, err := a.remote(ctx, portrait.thumb, 185)
-		if err != nil || len(data) > MaxImageBytes {
+		if err != nil {
+			return nil, "", artworkReadError(err)
+		}
+		if len(data) > MaxImageBytes {
 			return nil, "", core.ErrNotAvailable
 		}
 		if len(data) == 0 {
@@ -412,8 +433,14 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 					if err == nil && ok && len(data) > 0 {
 						return data, ct, nil
 					}
+					if req.Item.IsHomeNetwork() && err != nil {
+						return nil, "", err
+					}
 				}
 			}
+		}
+		if req.Item.IsHomeNetwork() {
+			return nil, "", core.ErrNotFound
 		}
 		path, defaultWidth, err := a.ArtPath(ctx, req, entry.element)
 		if err != nil || path == "" {

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -13,7 +14,9 @@ func TestHomeNetworkCollectionSettingPrecedence(t *testing.T) {
 	}
 	p := Personalize{}
 	want := []string{"HBO Max", "Netflix", "Disney+", "Hulu", "Prime Video", "Apple TV+", "Paramount+", "Peacock", "Starz", "AMC+"}
-	if got := p.EffectiveHomeNetworkCollections(); !slices.Equal(got, want) {
+	if got := p.EffectiveHomeNetworkCollections(); len(got) != 35 || !slices.Equal(got[:len(want)], want) || !slices.IsSortedFunc(got[len(want):], func(a, b string) int {
+		return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+	}) {
 		t.Fatalf("starter order = %v, want %v", got, want)
 	}
 	p.HomeNetworkCollections = []string{}

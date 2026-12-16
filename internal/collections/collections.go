@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -1618,16 +1619,28 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 	seenKey := make(map[core.RatingKey]bool, len(keys))
 	uniqueKeys := make([]core.RatingKey, 0, len(keys))
 	var smartIDs []int64
+	var networkKeys []core.RatingKey
 	for _, k := range keys {
 		if k == 0 || seenKey[k] {
 			continue
 		}
 		seenKey[k] = true
+		if k.IsHomeNetwork() && (len(want[k]) == 0 || scanLimit <= 0) {
+			networkKeys = append(networkKeys, k)
+			continue
+		}
 		uniqueKeys = append(uniqueKeys, k)
 		base, _ := k.CollectionSection()
 		if !k.IsEphemeral() && base.Kind() == core.KindSmart {
 			smartIDs = append(smartIDs, base.TMDB())
 		}
+	}
+	if len(networkKeys) > 0 {
+		cards, err := s.CollectionCardHeaders(ctx, user, networkKeys)
+		if err != nil {
+			return nil, nil, err
+		}
+		maps.Copy(cols, cards)
 	}
 	rowsByID, err := s.rowsByIDs(ctx, smartIDs)
 	if err != nil {

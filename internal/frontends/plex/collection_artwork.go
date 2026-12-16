@@ -58,6 +58,9 @@ func (s *Server) serveCollectionArtwork(w http.ResponseWriter, r *http.Request, 
 // collectionStamp versions collection artwork URLs so Plex clients refetch
 // a poster when the collection changes.
 func collectionStamp(c *frontend.Collection) string {
+	if c != nil && c.Key.IsHomeNetwork() && c.GeneratedPoster {
+		return "2"
+	}
 	if c == nil || c.UpdatedAt.IsZero() {
 		return "1"
 	}

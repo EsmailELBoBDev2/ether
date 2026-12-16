@@ -1547,6 +1547,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
 	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
+	// The opening must honor the negotiated H.264 format. Without a speed
+	// sample, let the ordinary software route encode it immediately.
+	allowUnmeasuredH264Opening := encodeVOD && !managedContinuation && proto == core.ProtocolHLS &&
+		!req.AdaptiveHLS && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil &&
+		d.VideoCodec == "h264" && d.H264Level > 0
 	var continuation *hardwareReservation
 	var qualityReason string
 	if encodeVOD {
@@ -1561,12 +1566,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		if _, hardware := picked.videoEncoder(); err == nil && !hardware {
 			speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
-			shortOpening := !managedContinuation && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil &&
-				shortUnmeasuredSoftwareOpening(picked, speed)
-			if autoQuality && !shortOpening && (!managedContinuation || !softwareEncodeFits(picked, speed)) {
-				picked, err = m.autoSoftwareQuality(picked, false)
-			} else if !shortOpening && !softwareEncodeFits(picked, speed) {
-				err = errEncodeTooSlow
+			if !allowUnmeasuredH264Opening || speed != 0 {
+				fits := softwareEncodeFits(picked, speed)
+				if autoQuality && (!managedContinuation || !fits) {
+					picked, err = m.autoSoftwareQuality(picked, false)
+				} else if !fits {
+					err = errEncodeTooSlow
+				}
 			}
 		}
 		if err != nil {
@@ -2107,6 +2113,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s.mu.Lock()
 	s.qualityPinned = req.QualityPinned
 	s.autoEncodeQuality = autoQuality
+	s.allowUnmeasuredH264Opening = allowUnmeasuredH264Opening
 	s.encoderQualityReason = qualityReason
 	s.staticTSQuality = req.StableTSOpening && s.container == ContainerMPEGTS
 	s.managedContinuation = managedContinuation

@@ -1066,10 +1066,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		// so a failed request can retry or select a smaller variant.
 		speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec))
 		contended := len(busy) > 0 || len(capacityBusy) > 0
-		shortOpening := seg == 0 && !s.playbackDelivered && !s.decision.VideoCopy && !s.archiveInput &&
-			!s.replacementInput && !hardwareRecovery && !contended && shortUnmeasuredSoftwareOpening(spec, speed) &&
-			!s.m.managesContinuation(preferredHW, spec)
-		if !shortOpening && !softwareEncodeFits(spec, speed) {
+		unmeasuredOpening := speed == 0 && s.allowUnmeasuredH264Opening && s.wantTrack == 0 && seg == s.startupSegment &&
+			!s.playbackDelivered && !s.replacementInput && !hardwareRecovery && !contended && warm == nil
+		if !unmeasuredOpening && !softwareEncodeFits(spec, speed) {
 			if !autoQuality {
 				return s.continuationErrorLocked(seg, errEncodeTooSlow)
 			}

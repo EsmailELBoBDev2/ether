@@ -138,9 +138,10 @@ func (w *watchdog) run(ctx context.Context) error {
 			failures = 0
 			continue
 		}
-		if progressing {
+		var timeout net.Error
+		if progressing && errors.As(err, &timeout) && timeout.Timeout() {
 			failures = 0
-			w.log.Debug("watchdog: local health probe failed while media delivery was progressing under memory pressure", "err", err)
+			w.log.Debug("watchdog: local health probe timed out while media delivery was progressing under memory pressure", "err", err)
 			continue
 		}
 		failures++

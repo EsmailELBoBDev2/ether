@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -419,6 +420,11 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 	if withOrder {
 		limit = min(limit, 15)
 	}
+	commandSearch := typ == "" && q.Get("includeEpisodes") == "1"
+	window := limit
+	if commandSearch {
+		window = min(100, max(24, 4*limit))
+	}
 	ctx := core.WithLocalResponse(core.WithExplicitSearch(r.Context()))
 	var (
 		items []core.Title
@@ -432,31 +438,35 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items, err = page.Items, browseErr
 	} else if (q.Get("all") == "1" || q.Get("all") == "true") && h.deps.CatalogHelper != nil {
 		if all, ok := h.deps.CatalogHelper.(CatalogUnfilteredSearch); ok {
-			items, err = all.SearchAllTitles(ctx, q.Get("q"), typ, limit)
+			items, err = all.SearchAllTitles(ctx, q.Get("q"), typ, window)
 		} else {
-			items, err = h.deps.CatalogHelper.SearchTitles(ctx, q.Get("q"), typ, limit)
+			items, err = h.deps.CatalogHelper.SearchTitles(ctx, q.Get("q"), typ, window)
 		}
 	} else {
 		// The console search finds titles hidden from browsing only.
-		items, err = h.deps.CatalogHelper.SearchTitles(ctx, q.Get("q"), typ, limit)
+		items, err = h.deps.CatalogHelper.SearchTitles(ctx, q.Get("q"), typ, window)
 	}
 	if err != nil {
 		h.writeServiceError(w, err)
 		return
 	}
-	if typ == "" && q.Get("includeEpisodes") == "1" {
+	if commandSearch {
 		if search, ok := h.deps.CatalogHelper.(interface {
 			SearchEpisodeTitles(context.Context, string, int) ([]core.Title, error)
 		}); ok {
 			// Episode matches supplement the owner's global title search.
-			episodes, _ := search.SearchEpisodeTitles(ctx, q.Get("q"), limit)
+			episodes, _ := search.SearchEpisodeTitles(ctx, q.Get("q"), window)
 			items = append(items, episodes...)
 		}
 	}
 	if !catalog.IsExternalTitleSearch(q.Get("q")) {
 		catalog.RankTitleNames(q.Get("q"), items)
 	}
-	items = items[:min(limit, len(items))]
+	if commandSearch {
+		items = diversifyCommandTitles(items, limit)
+	} else {
+		items = items[:min(limit, len(items))]
+	}
 	if !withOrder {
 		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items)})
 		return
@@ -474,6 +484,23 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// Preserve name ranking within the selected cards. Reserve room for another
+// kind when one kind would otherwise fill the window, and fill spare slots
+// from the original ranking whenever there are no other matches.
+func diversifyCommandTitles(items []core.Title, limit int) []core.Title {
+	if len(items) <= limit || limit < 2 {
+		return items[:min(limit, len(items))]
+	}
+	leading := items[0].Type
+	otherKind := func(t core.Title) bool { return t.Type != leading }
+	if !slices.ContainsFunc(items[:limit], otherKind) {
+		if other := slices.IndexFunc(items[limit:], otherKind); other >= 0 {
+			items[limit-1] = items[limit+other]
+		}
+	}
+	return items[:limit]
 }
 
 func (h *Handler) handleCatalogFacets(w http.ResponseWriter, r *http.Request) {

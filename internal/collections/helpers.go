@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
@@ -82,14 +83,69 @@ func (s *Service) SearchEpisodeTitles(ctx context.Context, query string, limit i
 	if core.IsShortSearch(query) || catalog.IsExternalTitleSearch(query) {
 		return nil, nil
 	}
-	items, err := s.cat.Search(core.WithSearchLocalOnly(ctx), query, []core.MediaType{core.TypeEpisode}, limit)
+	ctx = core.WithSearchLocalOnly(ctx)
+	items, err := s.cat.Search(ctx, query, []core.MediaType{core.TypeEpisode}, limit)
 	if err != nil {
 		return nil, err
 	}
 	match := catalog.TitleNameMatcher(query)
-	return slices.DeleteFunc(items, func(t core.Title) bool {
+	items = slices.DeleteFunc(items, func(t core.Title) bool {
 		return match(t) == catalog.UnmatchedTitleName
-	}), nil
+	})
+	// Probe only bounded episode-name prefixes. The remaining words must
+	// name that episode's own show before the combined match can rank.
+	words := core.FoldSearchWords(query)
+	if !slices.ContainsFunc(items, catalog.ExactTitleMatcher(query)) && len(words) > 1 {
+		probe, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer cancel()
+		at := make(map[core.RatingKey]int, len(items))
+		for i, item := range items {
+			at[item.Key] = i
+		}
+		for split := min(len(words)-1, 12); split > 0 && probe.Err() == nil; split-- {
+			episodeName, showName := strings.Join(words[:split], " "), strings.Join(words[split:], " ")
+			episodes, err := s.cat.Search(probe, episodeName, []core.MediaType{core.TypeEpisode}, max(limit, 24))
+			if err != nil {
+				break
+			}
+			episodeMatch, showMatch := catalog.ExactTitleMatcher(episodeName), catalog.ExactTitleMatcher(showName)
+			for _, episode := range episodes {
+				show := core.Title{Title: episode.ShowTitle, AlternativeTitles: episode.ShowAlternativeTitles}
+				if !episodeMatch(episode) || !showMatch(show) {
+					continue
+				}
+				episode.SearchExactName = strings.Join(words, " ")
+				if i, exists := at[episode.Key]; exists {
+					items[i].SearchExactName = episode.SearchExactName
+				} else {
+					at[episode.Key] = len(items)
+					items = append(items, episode)
+				}
+			}
+		}
+	}
+	catalog.RankTitleNames(query, items)
+	items = items[:min(len(items), limit)]
+	if cache, ok := s.cat.(interface {
+		CachedGetMany(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	}); ok {
+		var keys []core.RatingKey
+		for _, episode := range items {
+			if episode.StillPath == "" && episode.PosterPath == "" && episode.ShowKey != 0 && !slices.Contains(keys, episode.ShowKey) {
+				keys = append(keys, episode.ShowKey)
+			}
+		}
+		if len(keys) > 0 {
+			if parents, err := cache.CachedGetMany(ctx, keys); err == nil {
+				for i := range items {
+					if items[i].StillPath == "" && items[i].PosterPath == "" {
+						items[i].PosterPath = parents[items[i].ShowKey].PosterPath
+					}
+				}
+			}
+		}
+	}
+	return items, nil
 }
 
 // Facets lists filter values over the browsable catalogue: genre, decade,

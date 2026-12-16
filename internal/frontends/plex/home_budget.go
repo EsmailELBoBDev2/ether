@@ -49,7 +49,7 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 	defer cancel()
 	if rowCtx.Err() == nil {
 		result := read(rowCtx)
-		if rowCtx.Err() == nil {
+		if time.Now().Before(deadline) && rowCtx.Err() == nil {
 			return result
 		}
 	}

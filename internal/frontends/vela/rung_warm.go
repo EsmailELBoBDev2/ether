@@ -63,7 +63,7 @@ func (i *instance) warmRung(w http.ResponseWriter, r *http.Request) {
 		ignored("adaptive_unavailable", "")
 		return
 	}
-	index := -1
+	var index int
 	if request.Variant != nil {
 		index = *request.Variant
 	} else {

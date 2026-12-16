@@ -647,6 +647,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	if hc.Timeout == 0 {
 		hc.Timeout = defaultHTTPTimeout
 	}
+	began := c.now()
 	resp, sent, err := c.budgetedDo(&hc, req, "grab")
 	if resp != nil && resp.StatusCode/100 == 3 && strings.HasPrefix(strings.ToLower(resp.Header.Get("Location")), "magnet:") {
 		redirected = true
@@ -667,6 +668,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		if h := InfoHashFromMagnet(loc); h != "" {
 			r.InfoHash = h
 			r.SetTorrentSource(loc, nil)
+			c.throttleRecovered(hctx, began)
 			return r, true, nil
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q redirected to a magnet without an info hash: %w", r.Name, core.ErrReleaseRejected)
@@ -695,6 +697,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 			applyHint()
 			r.InfoHash = h
 			r.SetTorrentSource(string(trimmed), nil)
+			c.throttleRecovered(hctx, began)
 			return r, true, nil
 		}
 	}

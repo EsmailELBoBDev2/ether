@@ -386,6 +386,7 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		if until, err := c.rateLimitUntil(ctx); err != nil {
 			return nil, err
 		} else if blocked := c.cooldownError(until); blocked != nil {
+			c.reportThrottleImpact(ctx, until)
 			return nil, blocked
 		}
 	}

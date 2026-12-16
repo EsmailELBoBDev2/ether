@@ -667,7 +667,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			// Wait for the encoder slot to clear, then let its remaining
 			// file cleanup finish in the background.
 			if s.adaptiveHLS && demand && !s.isDASH() && s.reaping == nil &&
-				s.cur != nil && !s.cur.finished && s.cur.track != s.wantTrack &&
+				s.cur != nil && s.cur.proc != nil && !s.cur.finished && s.cur.track != s.wantTrack &&
 				s.cur.spec.Dir != s.runDirLocked() && s.cur.releaseArchiveInput == nil {
 				rungExit = s.cur.proc.Done()
 			}
@@ -769,6 +769,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		accel = core.HWAccel{Name: AccelNone}
 	}
 	rp := s.runPlanLocked(seg)
+	if warm != nil && (!rp.decision.EncodesVideo(s.info) || enhancementSelected(rp.decision)) {
+		return errStartSuperseded
+	}
 	if d, ok := s.capacityDecisions[s.wantTrack]; ok && rp.decision.EncodesVideo(s.info) {
 		rp.decision.MaxHeight = minPositive(rp.decision.MaxHeight, d.MaxHeight)
 		rp.decision.BitrateKbps = minPositive(rp.decision.BitrateKbps, d.BitrateKbps)

@@ -115,8 +115,15 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	if r.Method == http.MethodGet {
 		s.noteStartupRequestLocked("segment", t, n, &s.firstMediaRequested)
 	}
-	if s.adaptiveHLS && r.Method == http.MethodGet && s.cur != nil && s.cur.track == t {
-		s.adaptiveLastRequest = s.m.now()
+	if s.adaptiveHLS && r.Method == http.MethodGet {
+		now := s.m.now()
+		if s.adaptiveMediaFetched == nil {
+			s.adaptiveMediaFetched = make(map[int]time.Time)
+		}
+		s.adaptiveMediaFetched[t] = now
+		if s.cur != nil && s.cur.track == t {
+			s.adaptiveLastRequest = now
+		}
 	}
 	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
@@ -185,6 +192,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 	}
 	superseded := false
+	attemptedAdjacent := false
+	waitingReason := ""
 	waitingRun := 0
 	defer func() {
 		if !tracked && delivery == nil {
@@ -237,7 +246,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.endFetchLocked(t, n)
 			tracked = false
 		}
-		if !stale && r.Method == http.MethodGet && r.Context().Err() == nil && s.claimAdjacentWarmLocked(t, n) {
+		if !s.adaptiveHLS && !stale && r.Method == http.MethodGet && r.Context().Err() == nil && s.claimAdjacentWarmLocked(t, n) {
 			changed := s.changed
 			s.mu.Unlock()
 			select {
@@ -365,9 +374,31 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Cached media requires no encoder work. A delayed request for an
 		// old representation must not switch the current video encoder.
 		// Audio shares the active video run and never chooses its rung.
+		var dwell *time.Timer
+		var adjacentWait bool
+		canSelect := !waitTail && !stale && waitCtx.Err() == nil && r.Method == http.MethodGet
+		if canSelect {
+			waiting, grace := s.adaptiveRungDemandLocked(t, seekSegment, false, &attemptedAdjacent)
+			adjacentWait = waiting || grace > 0
+			if grace > 0 {
+				dwell = time.NewTimer(grace)
+			}
+			if adjacentWait {
+				reason := "adjacent encoder output"
+				if grace > 0 {
+					reason = "recent foreground fetch and no adjacent encoder"
+				}
+				if waitingReason != reason {
+					s.log.Debug("adaptive segment waiting", "track", t, "segment", n, "reason", reason)
+					waitingReason = reason
+				}
+			} else {
+				waitingReason = ""
+			}
+		}
 		previousTrack := s.wantTrack
 		handoffFetch := s.handoff != nil && s.handoff.track == t
-		if !handoffFetch && !waitTail && !stale && r.Context().Err() == nil && r.Method == http.MethodGet {
+		if !handoffFetch && !adjacentWait && canSelect {
 			if !s.isDASH() || t != s.audioTrackLocked() {
 				s.wantTrack = t
 				if s.isDASH() {
@@ -381,11 +412,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			http.Error(w, "rendition not active", http.StatusServiceUnavailable)
 			return
 		}
-		var dwell *time.Timer
 		// Only the oldest outstanding fetch may move the encoder. A request
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
-		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
+		restart := canSelect && !s.measuredArchive && !handoffFetch && !adjacentWait && s.needsRestartLocked(seekSegment)
 
 		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
 			if s.isDASH() || len(s.rungs) < 2 {
@@ -1082,6 +1112,8 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 	s.mu.Unlock()
 	restarted := false
 	superseded := false
+	attemptedAdjacent := false
+	waitingReason := ""
 	waitingRun := 0
 	for {
 		if err := waitCtx.Err(); err != nil {
@@ -1169,7 +1201,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
 		}
-		if !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
+		if !s.adaptiveHLS && !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
 			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
 			changed := s.changed
 			s.mu.Unlock()
@@ -1222,11 +1254,38 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		}
 		previousTrack := s.wantTrack
 		var dwell *time.Timer
-		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing && s.failedInputDrain == nil {
+		var adjacentWait bool
+		if !probe && !stale && waitCtx.Err() == nil {
+			start := max(0, s.lastReq)
+			if s.total > 0 {
+				start = min(start, s.total-1)
+			}
+			waiting, grace := s.adaptiveRungDemandLocked(t, start, true, &attemptedAdjacent)
+			adjacentWait = waiting || grace > 0
+			if grace > 0 {
+				dwell = time.NewTimer(grace)
+			}
+			if adjacentWait {
+				reason := "adjacent encoder output"
+				if grace > 0 {
+					reason = "recent foreground fetch and no adjacent encoder"
+				}
+				if waitingReason != reason {
+					s.log.Debug("adaptive init waiting", "track", t, "segment", start, "reason", reason)
+					waitingReason = reason
+				}
+			} else {
+				waitingReason = ""
+			}
+		}
+		if !adjacentWait && (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing && s.failedInputDrain == nil {
 			if selectTrack {
 				s.wantTrack = t
 			}
-			left := s.rungDwellLocked(false, s.lastReq)
+			left := time.Duration(0)
+			if !s.adaptiveHLS {
+				left = s.rungDwellLocked(false, s.lastReq)
+			}
 			if s.isDASH() && selectTrack && !s.videoRequested && s.runSeq <= 1 {
 				// No video was requested yet: the initial quality choice
 				// has no active rendition to protect with a dwell.
@@ -1273,7 +1332,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			}
 		}
 		waitingRun = 0
-		if s.pendingStart {
+		if s.pendingStart && (!s.adaptiveHLS || s.pendingTrack == t) {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed

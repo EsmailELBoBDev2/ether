@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -74,6 +75,7 @@ type Session struct {
 	adaptiveCopyDecodeLead  time.Duration
 	adaptiveMaxKbps         int
 	adaptiveLastRequest     time.Time
+	adaptiveMediaFetched    map[int]time.Time
 	adaptiveInitRequests    int
 	copyOrigin              bool // continuous copy uses a measured presentation origin
 	copyOriginLead          time.Duration

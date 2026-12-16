@@ -933,6 +933,7 @@ export const api = {
       libraryId?: number;
       noTotal?: string;
       cursor?: string;
+      lexical?: string;
       after?: string;
       filter?: string;
       secondarySort?: string;

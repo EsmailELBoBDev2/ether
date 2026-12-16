@@ -2213,6 +2213,18 @@ func (v stepAsideVibe) DescribeSearch(ctx context.Context, user *core.User, quer
 	return result, err
 }
 
+func (v stepAsideVibe) DescribeScopedSearch(ctx context.Context, user *core.User, query string, wait bool, mediaType, scope string) (core.DescriptiveResult, error) {
+	source, ok := v.VibeSearcher.(core.ScopedDescriptiveSearcher)
+	if !ok {
+		return v.DescribeSearch(ctx, user, query, wait)
+	}
+	result, err := source.DescribeScopedSearch(ctx, user, query, wait, mediaType, scope)
+	if err == nil {
+		result.Items = v.stepAside.FilterAvailable(core.WithDiscoverabilityRules(core.WithCatalogViewer(ctx, user)), result.Items)
+	}
+	return result, err
+}
+
 func (v stepAsideVibe) DescribeCached(user *core.User, query string) bool {
 	ctrl, ok := v.VibeSearcher.(core.DescriptiveSearchController)
 	return ok && ctrl.DescribeCached(user, query)

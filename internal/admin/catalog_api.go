@@ -178,6 +178,10 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if p.Get("describe") == "1" {
+		h.writeCatalogDescription(w, r, q.Filter, browser)
+		return
+	}
 	if p.Get("countOnly") == "1" {
 		if c, ok := h.deps.CatalogHelper.(interface {
 			ConsoleCount(context.Context, core.Filter) (int, bool, error)
@@ -235,6 +239,31 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 		// Keep the cursor in the original browse order. The response can
 		// promote whole-title matches within the fetched page.
 		titleQuery = catalog.RankTitleNames(q.Filter.Query, page.Items) != catalog.UnmatchedTitleName
+		if p.Get("lexical") == "1" && !titleQuery && q.AfterKey == 0 && !core.IsShortSearch(q.Filter.Query) {
+			// Preserve the browse cursor and supplement the first page with
+			// local fuzzy results, projected through the same filters.
+			searchCtx, stop := context.WithTimeout(core.WithSearchLocalOnly(core.WithLocalResponse(ctx)), 220*time.Millisecond)
+			defer stop()
+			matches, searchErr := h.deps.CatalogHelper.SearchTitles(searchCtx, q.Filter.Query, q.Filter.Type, requestedLimit)
+			if searchErr == nil {
+				rank := catalog.TitleNameMatcher(q.Filter.Query)
+				visible, filterErr := projectCatalogCandidates(searchCtx, browser, q.Filter, matches)
+				if filterErr == nil {
+					seen := make(map[core.RatingKey]bool, len(visible))
+					for _, title := range visible {
+						titleQuery = titleQuery || rank(title) != catalog.UnmatchedTitleName
+						seen[title.Key] = true
+					}
+					for _, title := range page.Items {
+						if !seen[title.Key] {
+							visible = append(visible, title)
+						}
+					}
+					page.Items = visible[:min(requestedLimit, len(visible))]
+					page.Total = max(page.Total, len(page.Items))
+				}
+			}
+		}
 	}
 	cards := cardsFor(page.Items)
 	if h.deps.CatalogPoster != nil {
@@ -416,6 +445,10 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		limit = 20
 	}
 	typ := mediaTypeParam(q.Get("type"))
+	if q.Get("describe") == "1" {
+		h.writeCatalogDescription(w, r, core.Filter{Type: typ, Query: q.Get("q")}, nil)
+		return
+	}
 	withOrder := typ == core.TypeShow && q.Get("episodeOrder") == "1" && h.deps.TitleManagement != nil
 	if withOrder {
 		limit = min(limit, 15)
@@ -459,8 +492,9 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, episodes...)
 		}
 	}
-	if !catalog.IsExternalTitleSearch(q.Get("q")) {
-		catalog.RankTitleNames(q.Get("q"), items)
+	titleQuery := catalog.IsExternalTitleSearch(q.Get("q"))
+	if !titleQuery {
+		titleQuery = catalog.RankTitleNames(q.Get("q"), items) != catalog.UnmatchedTitleName
 	}
 	if commandSearch {
 		items = distinctCommandTitles(items)
@@ -469,7 +503,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items = items[:min(limit, len(items))]
 	}
 	if !withOrder {
-		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items)})
+		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items), "titleQuery": titleQuery})
 		return
 	}
 	type card struct {

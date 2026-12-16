@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -88,7 +89,21 @@ func (s *Service) describeSearch(ctx context.Context, v *core.Viewer, d core.Dev
 			return frontend.SearchPage{}, ctx.Err()
 		}
 	}
-	result, err := source.DescribeSearch(readCtx, viewer, query, wait)
+	describe := source.DescribeSearch
+	if scoped, ok := source.(core.ScopedDescriptiveSearcher); ok && q.SearchView != "" {
+		lib, mediaType, scopeErr := s.browseLibraryScope(ctx, viewer, q.SearchView)
+		if scopeErr != nil {
+			release("failed")
+			return frontend.SearchPage{}, scopeErr
+		}
+		if mediaType == core.TypeMovie || mediaType == core.TypeShow {
+			scope := fmt.Sprintf("library:%d", lib.ID)
+			describe = func(ctx context.Context, user *core.User, query string, wait bool) (core.DescriptiveResult, error) {
+				return scoped.DescribeScopedSearch(ctx, user, query, wait, string(mediaType), scope)
+			}
+		}
+	}
+	result, err := describe(readCtx, viewer, query, wait)
 	release(result.State)
 	if result.State == "unavailable" {
 		return frontend.SearchPage{}, frontend.ErrNotAvailable

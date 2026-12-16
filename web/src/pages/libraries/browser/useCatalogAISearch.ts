@@ -1,101 +1,71 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAgentStatus, cancelAgentTurn } from "../../../components/agent/agentApi";
-import { apiStream } from "../../../lib/api";
+import { fetchAgentStatus } from "../../../components/agent/agentApi";
 import type { CollectionSpec, TitleCard } from "../../../lib/contract";
+import { pollDescription } from "../../../lib/descriptive-search";
 import { normalizeSpec } from "../../../lib/rules";
 import { useAsync } from "../../../lib/hooks";
-import { readAgentStream } from "../../plugins/LiveStage";
 
 export interface AISearchResult {
   key: string;
   query: string;
   busy: boolean;
-  text: string;
   spec?: CollectionSpec;
   items?: TitleCard[];
   error: boolean;
 }
 
-const SEARCH_WAIT_MS = 16_000;
-
-/** The collection builder's draft/evaluate/refine loop, as a temporary search.
- * No spec is saved and no catalogue filter chips are created. */
-export function useCatalogAISearch(key: string, query: string, mediaType: string) {
+export function useCatalogAISearch(key: string, query: string, path: string) {
   const capability = useAsync(() => fetchAgentStatus(), []);
   const [result, setResult] = useState<AISearchResult | null>(null);
-  const current = useRef<{ controller: AbortController; turn?: string } | null>(null);
+  const current = useRef<AbortController | null>(null);
   const stop = useCallback(() => {
-    const run = current.current;
-    if (!run) return;
-    run.controller.abort();
-    if (run.turn) void cancelAgentTurn(run.turn).catch(() => {});
+    current.current?.abort();
     current.current = null;
     setResult((previous) => (previous ? { ...previous, busy: false } : null));
   }, []);
   useEffect(() => {
-    stop();
     setResult(null);
-    return stop;
-  }, [key, stop]);
+    return () => {
+      current.current?.abort();
+      current.current = null;
+    };
+  }, [key, query, path]);
 
   const start = useCallback(async () => {
     if (!capability.data?.enabled || !query.trim()) return;
-    stop();
-    const run: { controller: AbortController; turn?: string } = {
-      controller: new AbortController(),
-    };
+    current.current?.abort();
+    const run = new AbortController();
     current.current = run;
-    const signal = run.controller.signal;
-    const live = () => current.current === run && !signal.aborted;
+    const live = () => current.current === run && !run.signal.aborted;
     const update = (patch: Partial<AISearchResult>) => {
       if (live())
         setResult((previous) => (previous?.key === key ? { ...previous, ...patch } : previous));
     };
-    setResult({ key, query, busy: true, text: "", error: false });
-    let hasDraft = false;
-    let streamError = false;
-    let text = "";
-    const deadline = window.setTimeout(() => {
-      if (live()) stop();
-    }, SEARCH_WAIT_MS);
+    setResult({ key, query, busy: true, error: false });
+    const publish = ({ items, spec }: { items: TitleCard[]; spec?: CollectionSpec | null }) => {
+      if (items.length) update({ items, spec: spec ? normalizeSpec(spec) : undefined });
+    };
     try {
-      const response = await apiStream("/agent/turn", {
-        method: "POST",
-        signal,
-        body: JSON.stringify({
-          prompt: query,
-          context: { route: "/catalog/search", mediaType: mediaType || "movie" },
-        }),
-      });
-      if (!response.ok || !response.body) throw new Error("AI search unavailable");
-      await readAgentStream(response, (chunk) => {
-        if (!live()) return;
-        if (chunk.type === "start") run.turn = chunk.messageId;
-        if (chunk.type === "text-start") text = "";
-        if (chunk.type === "text-delta") {
-          text = (text + (chunk.delta || "")).slice(-4000);
-          update({ text });
-        }
-        if (chunk.type === "error") streamError = true;
-        if (chunk.type === "data-catalog-search-preview") {
-          const { spec, items } = chunk.data as { spec: CollectionSpec; items: TitleCard[] };
-          hasDraft = true;
-          update({ spec: items.length ? normalizeSpec(spec) : undefined, items, error: false });
-        }
-      });
-      if (streamError || !hasDraft) update({ error: true });
+      const final = await pollDescription(path, run.signal, publish);
+      if (final.state === "ready") {
+        update({
+          items: final.items,
+          spec: final.items.length && final.spec ? normalizeSpec(final.spec) : undefined,
+        });
+      } else {
+        update({ error: true });
+      }
     } catch {
-      if (!signal.aborted) update({ error: true });
+      update({ error: true });
     } finally {
-      window.clearTimeout(deadline);
       update({ busy: false });
       if (current.current === run) current.current = null;
     }
-  }, [key, query, mediaType, capability.data?.enabled, stop]);
+  }, [key, query, path, capability.data?.enabled]);
   return {
     enabled: capability.data?.enabled === true,
     checking: capability.loading,
-    result: result?.key === key ? result : null,
+    result: result?.key === key && result.query === query ? result : null,
     start,
     stop,
   };

@@ -1,11 +1,76 @@
 package newznab
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
 )
+
+// originKey hashes each component independently before combining them so
+// arbitrary feed text cannot change the boundary between identity fields.
+func originKey(scope, value string) string {
+	a, b := sha256.Sum256([]byte(scope)), sha256.Sum256([]byte(value))
+	key := sha256.Sum256(append(a[:], b[:]...))
+	return hex.EncodeToString(key[:])
+}
+
+func originLabel(raw string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r) || r == '<' || r == '>':
+			return -1
+		default:
+			return r
+		}
+	}, raw)
+	label := []rune(strings.Join(strings.Fields(clean), " "))
+	return strings.TrimSpace(string(label[:min(len(label), 80)]))
+}
+
+func validOriginID(id string) bool {
+	return id != "" && len(id) <= 128 && strings.IndexFunc(id, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '-' || r == '_' || r == '.' || r == ':')
+	}) == -1
+}
+
+func (r rawItem) releaseOrigin() *core.ReleaseOrigin {
+	pairs := []struct{ kind, label, id string }{
+		{"prowlarr", r.prowlarrLabel, r.prowlarrID},
+		{"hydra", r.hydraLabel, ""},
+		{"newznab", r.originLabel, r.originID},
+	}
+	for _, pair := range pairs {
+		label := originLabel(pair.label)
+		if label == "" {
+			continue
+		}
+		id := strings.TrimSpace(pair.id)
+		if pair.kind == "hydra" {
+			// Hydra sends a name and host, but no indexer ID. The host
+			// is ignored. Use the name as its feed-local identity.
+			id = strings.TrimSpace(pair.label)
+		} else if !validOriginID(id) {
+			continue
+		}
+		return &core.ReleaseOrigin{ID: originKey(pair.kind, id), Label: label}
+	}
+	return nil
+}
+
+func feedReleaseID(parent string, origin *core.ReleaseOrigin, guid, fallback string) string {
+	if origin != nil {
+		parent = "\x00origin:" + origin.ID
+	}
+	return releaseID(parent, guid, fallback)
+}
 
 // bindReleases records the client that produced these results. Feed/backend
 // fields and display names cannot select a different configured trust context.
@@ -65,7 +130,11 @@ func (c *Client) markOnDemand(results []core.Release) {
 func (c *Client) feedReleases(results []core.Release) []core.Release {
 	out := c.bindReleases(results)
 	for i := range out {
-		out[i].ID = releaseID(out[i].IndexerID, out[i].GUID, out[i].NZBURL+out[i].Name)
+		r := &out[i]
+		if r.Origin != nil && results[i].IndexerID == "" {
+			r.Origin = &core.ReleaseOrigin{ID: originKey(r.IndexerID, r.Origin.ID), Label: r.Origin.Label}
+		}
+		r.ID = feedReleaseID(r.IndexerID, r.Origin, r.GUID, r.NZBURL+r.Name)
 	}
 	return out
 }

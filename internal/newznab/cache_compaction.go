@@ -75,12 +75,13 @@ func marshalSearchCache(doc cachedResults) ([]byte, error) {
 		}
 	}
 	return json.Marshal(struct {
-		Format        int               `json:"format"`
-		Identity      string            `json:"identity,omitempty"`
-		Releases      []json.RawMessage `json:"releases"`
-		PrivateHashes []string          `json:"privateHashes,omitempty"`
-		Count         int               `json:"count,omitempty"`
-	}{doc.Format, doc.Identity, releases, doc.PrivateHashes, len(doc.Releases)})
+		Format        int                            `json:"format"`
+		Identity      string                         `json:"identity,omitempty"`
+		Releases      []json.RawMessage              `json:"releases"`
+		PrivateHashes []string                       `json:"privateHashes,omitempty"`
+		Count         int                            `json:"count,omitempty"`
+		Origins       map[string]*core.ReleaseOrigin `json:"origins,omitempty"`
+	}{doc.Format, doc.Identity, releases, doc.PrivateHashes, len(doc.Releases), doc.Origins})
 }
 
 func packSearchCache(raw []byte) string {

@@ -103,8 +103,16 @@ type ReleaseInfo struct {
 	CourRelative bool `json:"courRelative,omitempty"`
 }
 
+// ReleaseOrigin describes the feed item's indexer for owner-facing display.
+type ReleaseOrigin struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
 // Release is an indexer search result for a title.
 type Release struct {
+	Origin *ReleaseOrigin `json:"-"`
+
 	// RememberedVersion marks a playback pick made by a saved viewer choice.
 	RememberedVersion bool `json:"-"`
 	// RuntimeRejection is set on the resolver’s title-scoped rejection record.

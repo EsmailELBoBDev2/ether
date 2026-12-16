@@ -64,6 +64,8 @@ type feedEnclosure struct {
 }
 
 type rawItem struct {
+	prowlarrLabel, prowlarrID, hydraLabel, originLabel, originID string
+
 	title, guid, guidAttr, link, pubDate string
 	enclosure                            feedEnclosure
 	size                                 int64
@@ -142,7 +144,8 @@ func (r rawItem) toRelease(indexer string) core.Release {
 	if idURL == "" {
 		idURL = r.enclosure.url
 	}
-	rel.ID = releaseID(indexer, r.guid, idURL+name)
+	rel.Origin = r.releaseOrigin()
+	rel.ID = feedReleaseID(indexer, rel.Origin, r.guid, idURL+name)
 	if name != "" {
 		rel.Info = releaseparse.Parse(name)
 	}
@@ -255,6 +258,9 @@ func parseXMLStream(reader io.Reader, indexer string, arrived func([]core.Releas
 					val = xmlAttr(t, "number")
 				}
 				applyAttr(cur, strings.ToLower(xmlAttr(t, "name")), val)
+			case "prowlarrindexer":
+				cur.prowlarrID = xmlAttr(t, "id")
+				field = name
 			case "title", "guid", "link", "pubDate", "poster", "usenetDate", "usenetdate", "size", "category":
 				field = name
 			}
@@ -309,6 +315,8 @@ func xmlAttr(element xml.StartElement, name string) string {
 
 func (r *rawItem) applyElement(name, value string) {
 	switch name {
+	case "prowlarrindexer":
+		r.prowlarrLabel = value
 	case "title":
 		r.title += value
 	case "guid":
@@ -358,6 +366,12 @@ func subtitleLanguages(val string) []string {
 func applyAttr(r *rawItem, name, val string) {
 	// Some indexers pad attribute names ("subs ").
 	switch name = strings.TrimSpace(name); name {
+	case "hydraindexername":
+		r.hydraLabel = val
+	case "indexer":
+		r.originLabel = val
+	case "indexerid":
+		r.originID = val
 	case "subs", "subtitles":
 		for _, l := range subtitleLanguages(val) {
 			dup := false
@@ -474,9 +488,19 @@ func decodeJSONItem(it map[string]any, indexer string) core.Release {
 		if asString(value) == "" {
 			value = a["number"]
 		}
-		if name == "category" {
+		switch name {
+		case "category":
 			r.addJSONCategory(value)
-		} else {
+		case "hydraindexername", "indexer":
+			if label, ok := value.(string); ok {
+				applyAttr(&r, name, label)
+			}
+		case "indexerid":
+			switch value.(type) {
+			case string, json.Number:
+				applyAttr(&r, name, asString(value))
+			}
+		default:
 			applyAttr(&r, name, asString(value))
 		}
 	}

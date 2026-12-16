@@ -108,6 +108,13 @@ func (k *keepSwitch) set(on bool, classes ...string) {
 	}
 }
 
+// SetKeepAdds switches Keep adds on or off for provider kinds (a plugin
+// provider's kind is "plugin"). Nothing calls it yet: every kind stays
+// off until the step that turns Keep on.
+func (s *Service) SetKeepAdds(on bool, kinds ...string) {
+	s.keepAdds.set(on, kinds...)
+}
+
 // keepTicket travels with an admitted Keep add. It is the only thing that
 // lets a Keep add pass the add gate, and it tells the refusal sites that
 // the request is Keep's.
@@ -136,23 +143,31 @@ func keepSent(ctx context.Context) bool {
 
 // keepAddGate is the add gate's answer for a Keep add (core.KeepAdd
 // without explicit Play): the lane table's keep-add or kept-put-back cell,
-// granted only to an admitted add of a class switched on whose job still
-// wants it (its re-check runs here, right before the request). A Keep add
-// that did not come through AcquireForKeep is in the ask lane and refused.
+// granted only to an admitted add whose job still wants it and whose class
+// is switched on. The job's re-check runs once, at the first gate the add
+// reaches, before any add request; the switch is read at every gate, after
+// the re-check. A Keep add that did not come through AcquireForKeep is in
+// the ask lane and refused.
 func keepAddGate(ctx context.Context, r *lane.Read, c lane.Class) lane.Cell {
 	t := keepTicketOf(ctx)
 	if t == nil {
 		return lane.No
 	}
-	r.Granted = t.sw.enabled(t.class)
-	if r.Granted && t.recheck != nil {
-		if err := t.recheck(ctx); err != nil {
+	t.mu.Lock()
+	recheck := t.recheck
+	t.recheck = nil
+	t.mu.Unlock()
+	if recheck != nil {
+		if err := recheck(ctx); err != nil {
 			t.mu.Lock()
 			t.vetoed = err
 			t.mu.Unlock()
-			r.Granted = false
 		}
 	}
+	t.mu.Lock()
+	vetoed := t.vetoed != nil
+	t.mu.Unlock()
+	r.Granted = !vetoed && t.sw.enabled(t.class)
 	cell := lane.Decide(*r, lane.Add, c)
 	if cell == lane.Yes {
 		t.mu.Lock()

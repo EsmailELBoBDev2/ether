@@ -2,8 +2,11 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -128,10 +131,11 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 						t.Fatalf("Keep add %d was not refused", i)
 					}
 					sent += f.adds.Load() - adds
-					f.clock.add(3 * time.Minute)
+					f.clock.add(16 * time.Minute)
+					clearWallWindows(t, s)
 				}
-				if sent == 0 {
-					t.Fatal("no Keep add reached the provider: the table tests nothing")
+				if sent != 10 {
+					t.Fatalf("%d of ten Keep refusals reached the provider", sent)
 				}
 				if after := playState(t, s, f.clock.now(), append(hashes, other)...); after != before {
 					t.Errorf("Keep refusals changed Play's state:\n before %s\n after  %s", before, after)
@@ -345,6 +349,12 @@ func TestKeepDifferentialPlay(t *testing.T) {
 							hashes = append(hashes, st.hash)
 						}
 					}
+					kept := map[string]bool{}
+					for _, st := range steps {
+						if st.keep {
+							kept[st.hash] = true
+						}
+					}
 					run := func(withKeep bool) []string {
 						f := newLifecycle(t, kind, "ready")
 						f.clock.t = time.Unix(1_800_000_000, 0)
@@ -369,7 +379,7 @@ func TestKeepDifferentialPlay(t *testing.T) {
 							} else {
 								adds := f.adds.Load()
 								err := f.run(core.WithExplicitPlay(t.Context()), s)
-								out = append(out, fmt.Sprintf("play %s %s: err=%v sent=%d | %s", st.hash[:4], st.state, err, f.adds.Load()-adds, playState(t, s, f.clock.now(), hashes...)))
+								out = append(out, fmt.Sprintf("play %s %s: err=%v sent=%d | %s | %s", st.hash[:4], st.state, err, f.adds.Load()-adds, playState(t, s, f.clock.now(), hashes...), sharedRows(t, s, kept)))
 							}
 							f.clock.add(st.after)
 						}
@@ -378,7 +388,10 @@ func TestKeepDifferentialPlay(t *testing.T) {
 					alone, with := run(false), run(true)
 					for i := range alone {
 						if alone[i] != with[i] {
-							t.Fatalf("Play step %d differs with Keep running:\n alone %s\n with  %s", i, alone[i], with[i])
+							a, w := strings.Split(alone[i], "; "), strings.Split(with[i], "; ")
+							t.Fatalf("Play step %d differs with Keep running:\n only alone %q\n only with  %q", i,
+								slices.DeleteFunc(slices.Clone(a), func(x string) bool { return slices.Contains(w, x) }),
+								slices.DeleteFunc(slices.Clone(w), func(x string) bool { return slices.Contains(a, x) }))
 						}
 					}
 				})
@@ -406,7 +419,12 @@ func TestKeepPrivatePayload(t *testing.T) {
 	}{
 		{"public", core.Release{InfoHash: testHash, MagnetURL: magnet}, true, false},
 		{"private release", core.Release{InfoHash: testHash, MagnetURL: magnet, Private: true}, false, true},
+		{"private copy seen", core.Release{InfoHash: testHash, MagnetURL: magnet}, false, true},
 	} {
+		if tc.name == "private copy seen" {
+			core.NotePrivateHashes(t.Context(), []string{strings.ToUpper(testHash)})
+			t.Cleanup(core.ForgetPrivateHashes)
+		}
 		base, download := keepPayload(tc.rel, testHash, true)
 		if base.Private != tc.private || download != tc.download || tc.private && (base.Magnet != bareMagnet(testHash) || base.torrentData != nil) {
 			t.Errorf("%s: private=%v download=%v magnet=%q", tc.name, base.Private, download, base.Magnet)
@@ -415,14 +433,177 @@ func TestKeepPrivatePayload(t *testing.T) {
 }
 
 // Switching a class off stops an admitted add at the gate: the switch is
-// read again right before the request.
+// read after the job's re-check, right before the request, on every kind.
+// The re-check runs once per add.
 func TestKeepSwitchReadAtGate(t *testing.T) {
+	for _, kind := range lifecycleKinds {
+		t.Run(kind, func(t *testing.T) {
+			f := newLifecycle(t, kind, "ready")
+			s := keepAll(f.service(nil, nil))
+			id := s.active()[0].config().ID
+			rechecks := 0
+			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"},
+				Recheck: func(context.Context) error { rechecks++; s.keepAdds.set(false, keepClass(kind)); return nil }})
+			if err == nil && kind != "premiumize" || f.adds.Load() != 0 || rechecks > 1 {
+				t.Fatalf("add after the class was switched off: %v, sent %d, re-checks %d", err, f.adds.Load(), rechecks)
+			}
+		})
+	}
+}
+
+// clearWallWindows empties the account's per-minute request windows,
+// which run on the wall clock: the test steps a fake clock 16 minutes
+// between adds, and the windows would otherwise still hold the last
+// milliseconds' sends.
+func clearWallWindows(t *testing.T, s *Service) {
+	p := s.active()[0].api
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.adds, p.other = nil, nil
+	p.mu.Unlock()
+	if !p.pacesRDAdds() {
+		return
+	}
+	// Only the minute windows; waits, rungs and marks stay for playState.
+	if err := p.updateRDAdds(t.Context(), 0, func(_ context.Context, _ *sql.Tx, st *rdAddState) (bool, error) {
+		for _, w := range st.windows() {
+			*w = nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sharedTables are the debrid tables Play reads. debrid_keep_admission is
+// Keep's own and not among them.
+var sharedTables = []string{"debrid_answers", "debrid_claims", "debrid_payloads", "debrid_torrents", "debrid_leases", "debrid_cdn_edges", "debrid_rd_add_pacing"}
+
+// keepAllowed is R9's allowlist: the rows a Keep add may change because
+// they are shared with Play on purpose. Everything else in sharedTables
+// must be identical with Keep running or not.
+//   - Rows about a hash only Keep sent (its own answer, claim, payload or
+//     torrent record): Play never asked for that hash in the sequence.
+//   - Provider answer cache: cached, pending and cold answers are facts
+//     about the provider's cache whoever asked (accepted by main).
+//   - Real-Debrid's minute windows (Admissions lists) and the row's expiry
+//     that follows them: Keep's sends count in the provider's per-minute
+//     add budget. Waits, rungs and marks are compared.
+func keepAllowed(table string, row map[string]string, keeps map[string]bool) (string, bool) {
+	hash := row["info_hash"]
+	switch table {
+	case "debrid_answers":
+		if keeps[hash] {
+			switch row["verdict"] {
+			case string(answerCached), string(answerCold), string(answerPending):
+				return "", false
+			}
+		}
+	case "debrid_claims", "debrid_torrents":
+		if keeps[hash] {
+			return "", false
+		}
+		// Random ids and the wall-clock evidence date are not state.
+		delete(row, "claim_id")
+		delete(row, "evidence")
+	case "debrid_payloads":
+		for h := range keeps {
+			if strings.Contains(row["payload"], h) {
+				return "", false
+			}
+		}
+	case "debrid_rd_add_pacing":
+		var st rdAddState
+		if err := json.Unmarshal([]byte(row["state"]), &st); err == nil {
+			for _, w := range st.windows() {
+				*w = nil
+			}
+			b, _ := json.Marshal(st)
+			row["state"] = string(b)
+		}
+		delete(row, "expires_at")
+	}
+	keys := slices.Sorted(maps.Keys(row))
+	var b strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s=%s ", k, row[k])
+	}
+	return b.String(), true
+}
+
+// sharedRows is every row of sharedTables, less keepAllowed's, in a
+// stable order.
+func sharedRows(t *testing.T, s *Service, keeps map[string]bool) string {
+	db := s.db
+	flushClaims(t, s.claims)
+	if db == nil {
+		return ""
+	}
+	var out []string
+	for _, table := range sharedTables {
+		rows, err := db.QueryContext(t.Context(), "SELECT * FROM "+table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			row := map[string]string{}
+			for i, c := range cols {
+				if b, ok := vals[i].([]byte); ok {
+					row[c] = string(b)
+				} else {
+					row[c] = fmt.Sprint(vals[i])
+				}
+			}
+			if line, ok := keepAllowed(table, row, keeps); ok {
+				out = append(out, table+": "+line)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, "; ")
+}
+
+func TestKeepAdmissionPrune(t *testing.T) {
+	db := store.OpenTest(t)
 	f := newLifecycle(t, "torbox", "ready")
-	s := keepAll(f.service(nil, nil))
-	id := s.active()[0].config().ID
-	_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"},
-		Recheck: func(context.Context) error { s.keepAdds.set(false, "torbox"); return nil }})
-	if err == nil || f.adds.Load() != 0 {
-		t.Fatalf("add after the class was switched off: %v, sent %d", err, f.adds.Load())
+	s := f.service(db, nil)
+	now := f.clock.now()
+	for account, expires := range map[string]time.Time{"old": now.Add(-pruneMargin - time.Minute), "live": now.Add(time.Hour)} {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO debrid_keep_admission(account,state,expires_at) VALUES(?,?,?)`, account, "{}", expires.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	rows, err := db.QueryContext(t.Context(), `SELECT account FROM debrid_keep_admission`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, a)
+	}
+	if !slices.Equal(left, []string{"live"}) {
+		t.Fatalf("rows after prune: %v", left)
 	}
 }

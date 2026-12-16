@@ -2910,7 +2910,7 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 		result.Items = s.filterSectionMembers(ctx, scopedSec, result.Items)
 	}
 	result.Items = s.takeVisible(ctx, pr.User, result.Items, limit)
-	result.Items = s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, limit)
+	result.Items, _ = s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, limit)
 	if err == nil && len(result.Items) == 0 && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		result.Items = s.searchPluginTitles(ctx, pr, query, sectionID, limit)
 	}
@@ -3066,7 +3066,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if scopedSection {
-		result.Items = s.filterSectionMembers(ctx, scopedSec, result.Items)
+		ai := s.filterSectionMembers(ctx, scopedSec, result.Items[:result.AIItems])
+		keyword := s.filterSectionMembers(ctx, scopedSec, result.Items[result.AIItems:])
+		result.Items, result.AIItems = frontend.MergeSearchTitleIdentities(ai, keyword)
 		for mt, rts := range people.titles {
 			people.titles[mt] = s.filterSectionReasoned(ctx, scopedSec, rts)
 		}
@@ -3113,9 +3115,10 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		!(result.CollectionSearch && result.Collection != nil) && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	}
-	vibe, res, isVibe := result.Collection, s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
+	vibe, isVibe := result.Collection, result.CollectionSearch
+	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)
 	aiRank := map[frontend.RatingKey]int{}
-	for i := 0; i < min(result.AIItems, len(res)); i++ {
+	for i := 0; i < aiCount; i++ {
 		aiRank[res[i].Key] = i
 	}
 	byType := map[frontend.MediaType][]frontend.Title{}
@@ -3175,13 +3178,14 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
+				var reasoned []frontend.Title
 				for _, rt := range s.hubReasoned(ctx, people, mediaType, seen, limit-len(items)) {
-					seen[rt.title.Key] = true
-					items = append(items, rt.title)
+					reasoned = append(reasoned, rt.title)
 					reasons[rt.title.Key.String()] = rt
 				}
+				items, _ = frontend.MergeSearchTitleIdentities(items, reasoned)
 			}
-			if mediaType == frontend.TypeEpisode && result.AIItems == 0 {
+			if mediaType == frontend.TypeEpisode && aiCount == 0 {
 				s.getHost().TitleNames.Rank(query, items)
 			}
 			more := false
@@ -3210,7 +3214,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			scores := make(map[string]float64, len(items))
 			relevant := make(map[string]bool, len(items))
 			hubHasAI := false
-			bestAIRank := result.AIItems
+			bestAIRank := aiCount
 			for i := range items {
 				rankPos := searchScore(i, len(items))
 				if rnk, isAI := aiRank[items[i].Key]; isAI {
@@ -3273,7 +3277,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			if isVibe && vibe != nil {
 				mh.Directory = []model.Directory{s.collectionDirectory(ctx, vibe)}
 				mh.Size = len(mh.Directory)
-				if result.AIItems > 0 {
+				if aiCount > 0 {
 					top = 2.0
 				} else {
 					top = searchPersonExactScore
@@ -3345,7 +3349,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	if sectionID <= 0 {
 		s.appendLiveSearchHubs(r, mc, query, limit)
 	}
-	uniqueHubSearchMovies(mc.Hub)
+	uniqueHubSearchTitles(mc.Hub)
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)
 }
@@ -3399,7 +3403,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := libraryContainer()
-	mc.Metadata = s.renderTitles(ctx, pr, res, renderOpts{media: true, searchIdentity: true})
+	mc.Metadata = uniqueSearchRows(s.renderTitles(ctx, pr, res, renderOpts{media: true, searchIdentity: true}), func(i int, row *model.Metadata) wireSearchTitle {
+		return wireSearchTitle{metadata: row, score: searchScore(i, len(res))}
+	})
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }
@@ -3597,9 +3603,10 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
 	}
-	vibe, res, isVibe := result.Collection, s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
+	vibe, isVibe := result.Collection, result.CollectionSearch
+	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)
 	aiKeys := map[frontend.RatingKey]bool{}
-	for i := 0; i < min(result.AIItems, len(res)); i++ {
+	for i := 0; i < aiCount; i++ {
 		aiKeys[res[i].Key] = true
 	}
 	if sf.filtered {
@@ -3635,7 +3642,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var leading []librarySearchEntry
 	var leadingTitles []frontend.Title
-	if result.AIItems > 0 {
+	if aiCount > 0 {
 		var aiTitles, kwTitles []frontend.Title
 		for _, t := range res {
 			if aiKeys[t.Key] {
@@ -3837,8 +3844,8 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		}
 		mc.SearchResult = append(mc.SearchResult, e.sr)
 	}
-	mc.SearchResult = uniqueSearchMovies(mc.SearchResult, make(map[string]*model.Metadata), func(row *model.SearchResult) *model.Metadata {
-		return row.Metadata
+	mc.SearchResult = uniqueSearchRows(mc.SearchResult, func(_ int, row *model.SearchResult) wireSearchTitle {
+		return wireSearchTitle{metadata: row.Metadata, score: row.Score}
 	})
 	mc.Size = len(mc.SearchResult)
 	s.write(w, r, mc)

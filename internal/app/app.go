@@ -681,10 +681,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if opts.clusterSetup != nil && opts.clusterSetup.move.opening() {
 		dbCtx, dbCancel = context.WithTimeout(ctx, 45*time.Second)
 	}
+	databaseOpened := a.startupStep("open database and apply schema updates")
 	a.db, dialect, err = store.OpenWithRetry(dbCtx, store.Options{
 		DataDir: opts.DataDir, Driver: dbCfg.Driver, URL: dbCfg.URL,
 		Logger: a.log.With("component", "store"), MigrationGate: gate,
-		SnapshotFiles: snapshotFiles, Progress: a.storeProgress,
+		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true,
 	}, store.RetryOptions{
 		MinBackoff: a.opts.DBRetryMin, MaxBackoff: a.opts.DBRetryMax,
 		OnRetry: func(attempt int, wait time.Duration, err error) {
@@ -705,6 +706,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		},
 	})
 	dbCancel()
+	databaseOpened()
 	if err != nil {
 		a.Close() // libera o instance lock (o db não foi aberto)
 		return nil, startFail(openFailure(err, dbCfg.IsPostgres()), fmt.Errorf("database: %w", err))
@@ -745,9 +747,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		defer endHold()
 	}
 	a.cfg.SetPolicyEpoch(a.publishPolicyConfig)
+	restoreChecked := a.startupStep("check restored database")
 	if err := a.checkRestoredIntegrity(ctx); err != nil {
 		return nil, err
 	}
+	restoreChecked()
 	if dialect == store.Postgres {
 		a.log.Info("database: using PostgreSQL", "url", dbCfg.Redacted().URL)
 		a.warnNewerSchema(ctx)
@@ -758,6 +762,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	a.initEventBus()
 	// A restored PostgreSQL-style bundle leaves a logical dump to import.
+	restoreImported := a.startupStep("import restored data")
 	if err := a.importRestoredDump(ctx); err != nil {
 		a.Close()
 		return nil, err
@@ -766,6 +771,8 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.Close()
 		return nil, err
 	}
+	restoreImported()
+	librariesOpened := a.startupStep("open library settings")
 	// Libraries (v0.3.8 §1): seed Movies/TV Shows and move the retired
 	// config library names onto libraries 1/2 exactly once.
 	if a.libraries, err = libraries.New(ctx, a.db, libraries.Options{Logger: a.log.With("component", "libraries"), CompileCataloguePolicy: func(specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
@@ -802,10 +809,14 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			a.log.Warn("libraries: could not clear migrated library names", "err", err)
 		}
 	}
+	librariesOpened()
+	keyChecked := a.startupStep("check credential key")
 	if err := a.checkCredentialKey(ctx); err != nil {
 		a.Close()
 		return nil, startFail(startup.FailCredentialKey, err)
 	}
+	keyChecked()
+	upgradesDone := a.startupStep("upgrade stored credential blobs and settings")
 	if err := a.withStartupMigrationLock(ctx, func() error {
 		if err := a.migrateCredentialBlobs(ctx); err != nil {
 			return fmt.Errorf("convert credential blobs: %w", err)
@@ -828,6 +839,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.Close()
 		return nil, err
 	}
+	upgradesDone()
 	// Recheck after the shared settings overlay and override migration, before
 	// constructing services. Role/address settings remain node-local.
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
@@ -921,6 +933,16 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	return a, nil
 }
 
+// startupStep logs the name before work starts so an interrupted startup
+// still identifies the step in progress.
+func (a *App) startupStep(name string) func() {
+	started := time.Now()
+	a.log.Info("starting startup phase", "phase", name)
+	return func() {
+		a.log.Info("startup phase", "phase", name, "duration", time.Since(started))
+	}
+}
+
 func (a *App) build(ctx context.Context, cfg config.Config) error {
 	a.prepareAutoPrivateRuntime(ctx)
 	if err := a.buildPrivateCredentials(); err != nil {
@@ -957,6 +979,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	// Identity precedes model construction: background builders receive a fully
 	// initialized auth service. Scorer consumers are built inside the model's
 	// dependency phase before its workers start.
+	names := []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}
 	for phase, build := range []func(context.Context, config.Config) error{
 		a.buildCatalogue, func(context.Context, config.Config) error {
 			a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
@@ -971,11 +994,12 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 			return nil
 		}, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
 	} {
-		phaseStart := time.Now()
-		if err := build(ctx, cfg); err != nil {
+		done := a.startupStep(names[phase])
+		err := build(ctx, cfg)
+		done()
+		if err != nil {
 			return err
 		}
-		a.log.Info("startup phase", "phase", []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}[phase], "duration", time.Since(phaseStart))
 	}
 
 	return nil
@@ -1109,7 +1133,6 @@ func (a *App) Run(ctx context.Context) error {
 			<-workerDone
 		}()
 	}
-	runStart := time.Now()
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
 	if a.deployment != nil && !a.cfg.Get().Server.NodeRoles.FullServer() {
 		if roles := a.cfg.Get().Server.NodeRoles; roles.Has(config.RoleServer) || roles.Has(config.RoleDelivery) {
@@ -1127,6 +1150,7 @@ func (a *App) Run(ctx context.Context) error {
 	cfg := a.cfg.Read()
 
 	// Leave the cluster last, after background work has stopped.
+	clusterStarted := a.startupStep("cluster and private listener")
 	defer a.cluster.Close()
 	if err := a.startCluster(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -1141,9 +1165,9 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	defer stopPrivate()
-	a.log.Info("startup phase", "phase", "cluster and private listener", "duration", time.Since(runStart))
-	runStart = time.Now()
+	clusterStarted()
 	// Seal credentials before consumers begin serving requests.
+	credentialsDone := a.startupStep("stored credentials")
 	endHold, holdErr := store.MaintenanceHold(ctx, a.db)
 	if holdErr != nil {
 		a.log.Warn("startup maintenance hold", "err", holdErr)
@@ -1156,16 +1180,12 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("convert stored credentials: %w", err)
 	}
 	endHold()
-	a.log.Info("startup phase", "phase", "stored credentials", "duration", time.Since(runStart))
-	if err := a.catalog.PrepareSearch(ctx); err != nil {
-		return fmt.Errorf("prepare search: %w", err)
-	}
-	a.log.Info("startup phase", "phase", "search snapshots", "duration", time.Since(runStart))
-	runStart = time.Now()
+	credentialsDone()
 	var background backgroundGroup
 	defer background.Wait()
 	defer cancel()
 
+	listenersOpened := a.startupStep("bind public and client listeners")
 	front := a.opts.front
 	if front == nil {
 		ln, err := a.listen(cfg)
@@ -1217,6 +1237,8 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	a.cfg.Subscribe(func(config.Config) { refreshConsole() })
 	refreshConsole()
+	listenersOpened()
+	recoveryConfirmed := a.startupStep("confirm recovery and database move")
 	// A restore applied at this start counts from here: the server is
 	// about to serve on it. If it cannot be recorded, nothing is served
 	// and Serve puts the original data back.
@@ -1233,11 +1255,12 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	recoveryConfirmed()
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
+	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
-	a.log.Info("startup phase", "phase", "public listener", "duration", time.Since(runStart))
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
 		"version", a.opts.Version, "spike", cfg.Spike.Enabled)
@@ -1247,7 +1270,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
-	background.start(func() { a.catalog.FinishStartup(ctx) })
+	background.start(func() { a.catalog.RunSortTitleRepair(ctx) })
 	background.start(func() { a.repairSourceAliases(ctx) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState) })
 	background.start(func() { a.playback.FinishStartup(ctx) })

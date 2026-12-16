@@ -225,11 +225,13 @@ type dailyKey struct {
 // rankerState is the engine's ranker: the current model, recent feature
 // snapshots, exposure statistics and the serve-log writer.
 type rankerState struct {
-	opts   RankerOptions
-	db     *sql.DB
-	writer *serveWriter
-	model  atomic.Pointer[rankModel]
-	nextID atomic.Int64
+	opts        RankerOptions
+	db          *sql.DB
+	writer      *serveWriter
+	model       atomic.Pointer[rankModel]
+	nextID      atomic.Int64
+	statsOnce   sync.Once
+	statsDemand chan struct{}
 
 	mu             sync.Mutex
 	passes         map[passKey]*passEntry
@@ -243,8 +245,8 @@ type rankerState struct {
 	unfitRevision *int64 // unchanged evidence that could not produce a model
 }
 
-// startRanker loads the persisted model and statistics and starts the
-// serve-log writer and the training loop (when enabled). Failures are
+// startRanker loads the persisted model and starts the serve-log writer.
+// Statistics and scheduled ranker work wait for the first ranking pass. Failures are
 // logged: ranking simply stays hand-tuned.
 func (e *Engine) startRanker() {
 	o := e.opts.Ranker
@@ -252,7 +254,7 @@ func (e *Engine) startRanker() {
 	if o.Disabled {
 		return
 	}
-	rs := &rankerState{opts: o, db: e.opts.DB, passes: map[passKey]*passEntry{}, lastSig: map[sigKey]lastServe{},
+	rs := &rankerState{opts: o, db: e.opts.DB, statsDemand: make(chan struct{}), passes: map[passKey]*passEntry{}, lastSig: map[sigKey]lastServe{},
 		daily: map[dailyKey]int{}, expo: map[int64]*userExpo{}, serverRate: map[core.RatingKey]float64{}}
 	rs.writer = newServeWriter(e.opts.DB, e.log, e.opts.ImpressionBuffer, e.opts.FlushEvery, e.ctx.Done())
 	ctx := context.Background()
@@ -269,13 +271,9 @@ func (e *Engine) startRanker() {
 		rs.model.Store(m)
 	}
 	e.rk = rs
-	e.refreshRankerStats(ctx)
-	e.wg.Add(1)
+	e.wg.Add(2)
 	go func() { defer e.wg.Done(); rs.writer.run(e.ctx) }()
-	if o.TrainEvery > 0 {
-		e.wg.Add(1)
-		go e.rankerLoop(e.ctx)
-	}
+	go e.rankerLoop(e.ctx)
 }
 
 // rankerLoop finalises labels, refreshes statistics, applies retention and
@@ -283,6 +281,15 @@ func (e *Engine) startRanker() {
 func (e *Engine) rankerLoop(ctx context.Context) {
 	defer e.wg.Done()
 	rs := e.rk
+	select {
+	case <-ctx.Done():
+		return
+	case <-rs.statsDemand:
+	}
+	if rs.opts.TrainEvery <= 0 {
+		e.refreshRankerStats(ctx)
+		return
+	}
 	every := min(rs.opts.TrainEvery, time.Hour)
 	var lastPurge time.Time
 	for {
@@ -404,6 +411,7 @@ func (e *Engine) newRankPass(u core.User, hc core.HubContext, section core.Media
 	if rs == nil {
 		return nil
 	}
+	rs.statsOnce.Do(func() { close(rs.statsDemand) })
 	p := &rankPass{rs: rs, key: passKey{u.ID, sectionName(section), hc.Bucket()}, publish: !draft, now: hc.Now,
 		snaps: map[featKey]*itemSnap{}, hubs: map[*candRow]string{}}
 	if p.now.IsZero() {

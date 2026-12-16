@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -22,6 +21,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.bindRestart(ctx, cancel)
+	clusterStarted := a.startupStep("cluster and private listener")
 	if err := a.startCluster(ctx); err != nil {
 		return err
 	}
@@ -33,6 +33,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 		return err
 	}
 	defer stopPrivate()
+	clusterStarted()
 	var background backgroundGroup
 	defer background.Wait()
 	defer cancel()
@@ -51,11 +52,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 			return errors.New("public delivery certificate is not ready")
 		}
 	}
-	if cfg.Server.NodeRoles.Has(config.RoleServer) {
-		if err := a.catalog.PrepareSearch(ctx); err != nil {
-			return fmt.Errorf("prepare search: %w", err)
-		}
-	}
+	listenersOpened := a.startupStep("bind public and client listeners")
 	front := a.opts.front
 	if front == nil {
 		front = newFrontDoorWithProxyAuth(a.tracker, a.log.With("component", "frontdoor"), a.proxyAuth)
@@ -84,7 +81,9 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.publicRoleHandler(), a.consoleHandler)
 	a.markPublicReady()
+	listenersOpened()
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleServer) {
+		a.catalog.WarmSearch(ctx)
 		a.startServerWorkers(ctx, &background)
 	}
 
@@ -146,7 +145,7 @@ func (a *App) publicRoleHandler() http.Handler {
 	})
 }
 func (a *App) startServerWorkers(ctx context.Context, g *backgroundGroup) {
-	g.start(func() { a.catalog.FinishStartup(ctx) })
+	g.start(func() { a.catalog.RunSortTitleRepair(ctx) })
 	g.start(func() { a.repairSourceAliases(ctx) })
 	g.start(func() { a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState) })
 	// Every node that serves search keeps its own long-tail index.

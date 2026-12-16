@@ -100,6 +100,15 @@ func (c *Catalog) SetLibraryMembershipBus(bus clusterbus.Bus) {
 func (c *Catalog) reloadLibraryMembership(ctx context.Context, changedSource string) error {
 	c.libraryMembership.mu.Lock()
 	defer c.libraryMembership.mu.Unlock()
+	return c.loadLibraryMembership(ctx, changedSource)
+}
+
+// loadLibraryMembership requires the membership mutex. A first refresh
+// establishes the base generation before later source-scoped updates.
+func (c *Catalog) loadLibraryMembership(ctx context.Context, changedSource string) error {
+	if c.libraryMembership.snapshot.Load() == nil {
+		changedSource = ""
+	}
 	sets := make(map[core.LibraryID]libraryMembers)
 	if changedSource == "" || !core.IsLocalCatalogueSource(changedSource) {
 		source, library := c.arrLibrarySQL()
@@ -199,9 +208,23 @@ func (c *Catalog) bindLibraryMembership(id core.LibraryID, op string) (string, [
 	}
 	sqlCond := "EXISTS (SELECT 1 FROM libraries l WHERE l.id=? AND ((" + library + " AND " + arrMember + ") OR (l.deleted=0 AND EXISTS(SELECT 1 FROM local_roots lr WHERE lr.library_id=l.id) AND " + localMember + ")))"
 	return sqlCond, []any{id, localSourceKey}, func(t *core.Title) bool {
-		sets := c.libraryMembership.snapshot.Load()
-		if sets == nil || t == nil {
+		if t == nil {
 			return false
+		}
+		sets := c.libraryMembership.snapshot.Load()
+		if sets == nil {
+			cache := &c.libraryMembership
+			cache.mu.Lock()
+			if cache.snapshot.Load() == nil {
+				if err := c.loadLibraryMembership(context.Background(), ""); err != nil {
+					c.log.Error("load library membership", "err", err)
+				}
+			}
+			sets = cache.snapshot.Load()
+			cache.mu.Unlock()
+			if sets == nil {
+				return false
+			}
 		}
 		set, exists := (*sets)[id]
 		kind, member := set.keys[t.Key]

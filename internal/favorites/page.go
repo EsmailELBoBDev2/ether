@@ -117,17 +117,26 @@ func (s *Service) repairRoles(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// BackfillRoles assigns roles to title favorites written before roles were
-// recorded. It runs during startup, after stored media kinds are available.
+// BackfillRoles assigns roles to title favorites written before roles were recorded.
 func (s *Service) BackfillRoles(ctx context.Context) error {
+	return s.backfillRoles(ctx, 0)
+}
+
+func (s *Service) backfillRoles(ctx context.Context, viewerID int64) error {
 	if s.o.TitleRole == nil {
 		return nil
 	}
 	const batch = 200
 	after := ""
 	for {
-		rows, err := s.o.DB.QueryContext(ctx, `SELECT DISTINCT subject_id FROM favorites_items
-			WHERE kind='title' AND role='' AND subject_id>? ORDER BY subject_id LIMIT ?`, after, batch)
+		query := `SELECT DISTINCT subject_id FROM favorites_items
+			WHERE kind='title' AND role='' AND subject_id>?`
+		args := []any{after}
+		if viewerID > 0 {
+			query += " AND viewer_id=?"
+			args = append(args, viewerID)
+		}
+		rows, err := s.o.DB.QueryContext(ctx, query+" ORDER BY subject_id LIMIT ?", append(args, batch)...)
 		if err != nil {
 			return err
 		}
@@ -205,6 +214,11 @@ func (s *Service) Page(ctx context.Context, viewer *core.User, q PageQuery) (Pag
 	}
 	at, has, err := parseCursor(q.Cursor)
 	if err != nil {
+		return Page{}, err
+	}
+	// Older favorites may have no saved role. Resolve this viewer's
+	// untyped titles when a role list is requested so they appear on page one.
+	if err := s.backfillRoles(ctx, viewer.ID); err != nil {
 		return Page{}, err
 	}
 	var out Page

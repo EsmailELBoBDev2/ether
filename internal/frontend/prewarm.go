@@ -38,6 +38,13 @@ type WarmProbeWaiter interface {
 	WaitWarmProbe(ctx context.Context, user *User, caps ClientCaps, key RatingKey, budget time.Duration) (MediaInfo, bool)
 }
 
+// DetailProbeObserver claims the completion of an existing detail warm-up once.
+// The returned wait reports whether that preparation published usable facts.
+// A nil wait means there is no unclaimed preparation. This starts no source I/O.
+type DetailProbeObserver interface {
+	ObserveDetailProbe(*User, ClientCaps, RatingKey) func(context.Context) bool
+}
+
 // MetadataProber obtains exact pre-play source facts without admitting a
 // live session. An error means facts are not ready.
 type MetadataProber interface {

@@ -49,34 +49,36 @@ const (
 )
 
 type warmEntry struct {
-	nextEpisode    bool
-	offset         time.Duration
-	windowAt       time.Time
-	windowRunning  bool
-	profileKey     string // profileKey of profileObj
-	profileObj     core.QualityProfile
-	caps           core.ClientCaps
-	done           chan struct{} // probe and resolution are published
-	finished       chan struct{} // the warm worker has exited, including optional I/O
-	ready          sync.Once
-	foreground     chan context.Context
-	play           func() // retains explicit Play across the service-owned warm context
-	started        time.Time
-	expires        time.Time
-	cancelMu       sync.Mutex
-	cancel         context.CancelFunc
-	aborted        bool
-	openingRevoked bool
-	extrasOwner    context.Context
-	extrasCancel   context.CancelFunc
-	extrasUntil    time.Time
-	openingClaims  int
-	claimsReleased chan struct{}
-	openingTaken   bool
-	runtime        time.Duration // title runtime, for size rules without a probe
-	res            *core.Resolution
-	opening        *core.Resolution // mu; the current candidate, published before opening
-	sourceReady    bool             // mu; a warm source is resolved before its probe completes
+	detailPreparation   bool
+	detailProbeObserved bool // guarded by Manager.mu
+	nextEpisode         bool
+	offset              time.Duration
+	windowAt            time.Time
+	windowRunning       bool
+	profileKey          string // profileKey of profileObj
+	profileObj          core.QualityProfile
+	caps                core.ClientCaps
+	done                chan struct{} // probe and resolution are published
+	finished            chan struct{} // the warm worker has exited, including optional I/O
+	ready               sync.Once
+	foreground          chan context.Context
+	play                func() // retains explicit Play across the service-owned warm context
+	started             time.Time
+	expires             time.Time
+	cancelMu            sync.Mutex
+	cancel              context.CancelFunc
+	aborted             bool
+	openingRevoked      bool
+	extrasOwner         context.Context
+	extrasCancel        context.CancelFunc
+	extrasUntil         time.Time
+	openingClaims       int
+	claimsReleased      chan struct{}
+	openingTaken        bool
+	runtime             time.Duration // title runtime, for size rules without a probe
+	res                 *core.Resolution
+	opening             *core.Resolution // mu; the current candidate, published before opening
+	sourceReady         bool             // mu; a warm source is resolved before its probe completes
 	// sourced is closed when sourceReady is first set, so a play-intent
 	// wait can tell a source search from a probe of a
 	// known source (bounded wait). nil on entries made elsewhere.
@@ -1055,6 +1057,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		markPlay()
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
+	e.detailPreparation = reason == core.PrewarmDetail && !playProbe && !opts.DuringPlayback
 	wallStarted := time.Now()
 	e.extrasOwner, e.extrasCancel = context.WithCancel(core.WithWarmExtras(core.WithUnattendedSearch(m.ctx)))
 	e.extrasUntil = wallStarted.Add(timeout)
@@ -2135,6 +2138,36 @@ func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key co
 		return core.MediaInfo{}, "", false
 	}
 	return probe.info, probe.releaseID, true
+}
+
+// ObserveDetailProbe observes only the detail preparation for this exact
+// account, device, surface and item. It also handles a probe that finished
+// between rendering the placeholders and claiming the completion.
+func (m *Manager) ObserveDetailProbe(user *core.User, caps core.ClientCaps, key core.RatingKey) func(context.Context) bool {
+	if user == nil || caps.ClientID == "" {
+		return nil
+	}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
+	m.mu.Lock()
+	e := m.warm[id]
+	if e == nil || !e.detailPreparation || e.detailProbeObserved || !m.now().Before(e.expires) {
+		m.mu.Unlock()
+		return nil
+	}
+	e.detailProbeObserved = true
+	m.mu.Unlock()
+
+	return func(ctx context.Context) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-e.done:
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return ctx.Err() == nil && m.warm[id] == e && m.now().Before(e.expires) &&
+			e.probe != nil && !e.probe.info.Estimated && e.probe.info.HasPlayableMedia()
+	}
 }
 
 // WaitWarmProbe waits up to budget for an already-scheduled warm-up for this

@@ -1111,7 +1111,7 @@ func (p *playRequest) sourceDecisionContext(ctx context.Context) context.Context
 		rule := extendDeviceProfile(devicePlaybackRules[resolvedPlayerProfile(pr)], p.client.profileExtra)
 		opts := p.opts
 		audio, subtitle, audioPos, subtitlePos, mde := p.audioStream, p.subStream, p.audioSel, p.subSel, p.mde
-		selection.DirectPlayCheck = func(info frontend.MediaInfo, caps frontend.ClientCaps) (string, bool) {
+		selection.DirectPlayCheck = func(info frontend.MediaInfo, _ frontend.Release, caps frontend.ClientCaps) (string, bool) {
 			candidateOpts := opts
 			if pos := resolveAudio(audio, audioPos, info); pos >= 0 {
 				candidateOpts.AudioStream = info.Streams[pos].Index

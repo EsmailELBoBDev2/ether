@@ -134,6 +134,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		}
 	}
 
+	viewportWidth, viewportHeight := req.Intent.Options.SDRViewportMaxWidth, req.Intent.Options.SDRViewportMaxHeight
 	if req.Intent.ExactVersion && !core.IsAutoVersionSelector(req.Version) {
 		clearSDRViewport(&req.Intent.Options)
 		offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
@@ -236,6 +237,9 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	}
 	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, in.Title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
+	// A later switch to Auto uses the viewport declared on the original request.
+	admission.opts.SDRViewportMaxWidth = viewportWidth
+	admission.opts.SDRViewportMaxHeight = viewportHeight
 	ps, pinned, err = b.pinRequestedTracks(ctx, &req, ps)
 	if err != nil {
 		return frontend.PlayPlan{}, err

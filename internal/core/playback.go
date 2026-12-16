@@ -796,7 +796,7 @@ type SourceDecision struct {
 	// DirectPlayCheck evaluates a frontend's original-file path. An unchecked
 	// result leaves normal delivery negotiation in charge. A checked result
 	// either admits the file as-is or gives the reason the app cannot play it.
-	DirectPlayCheck func(MediaInfo, ClientCaps) (reason string, checked bool)
+	DirectPlayCheck func(MediaInfo, Release, ClientCaps) (reason string, checked bool)
 }
 
 // WithSourceDecision carries the playback request's output permissions

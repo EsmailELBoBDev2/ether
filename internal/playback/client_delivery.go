@@ -100,10 +100,17 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 			return false
 		}
 	}
+	choice := ""
+	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok {
+		choice = reader.ActiveViewerChoiceRelease(req)
+	}
+	if caps.Protocol == "vela" && choice != "" {
+		return choice == releaseID
+	}
 	if !core.DiscNavigation(ctx) && m.mayHaveLocalFile(ctx, req) {
 		return false
 	}
-	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && releaseID != "" && reader.ActiveViewerChoiceRelease(req) == releaseID {
+	if choice != "" && choice == releaseID {
 		return true
 	}
 	return title == nil || !m.rememberedSourceSlow(ctx, title.Key, release)

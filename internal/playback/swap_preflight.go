@@ -82,14 +82,18 @@ func (m *Manager) sourceCopyRejection(ctx context.Context, info core.MediaInfo, 
 		// track preferences. Those failures do not reject a release.
 		return nil
 	}
-	return m.sourceCopyHint(ctx, info, caps)
+	return m.sourceCopyHint(ctx, info, res, caps)
 }
 
 // sourceCopyHint is safe during reuse checks under the playback manager lock.
-func (m *Manager) sourceCopyHint(ctx context.Context, info core.MediaInfo, caps core.ClientCaps) error {
+func (m *Manager) sourceCopyHint(ctx context.Context, info core.MediaInfo, res *core.Resolution, caps core.ClientCaps) error {
 	selection, _ := core.PlaybackSourceDecision(ctx)
 	if !info.Estimated && selection.DirectPlayCheck != nil {
-		if reason, checked := selection.DirectPlayCheck(info, caps); checked {
+		var release core.Release
+		if res != nil {
+			release = res.Release
+		}
+		if reason, checked := selection.DirectPlayCheck(info, release, caps); checked {
 			if reason == "" {
 				return nil
 			}
@@ -110,7 +114,7 @@ func (m *Manager) sessionNeedsVideoTranscode(ctx context.Context, s *session, g 
 		return false
 	}
 	info := g.infoSnapshot()
-	if m.sourceCopyHint(ctx, info, caps) != nil {
+	if m.sourceCopyHint(ctx, info, g.res, caps) != nil {
 		return true
 	}
 	if info.Estimated || info.BitrateKbps <= 0 {

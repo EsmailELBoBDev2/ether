@@ -41,6 +41,15 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 		return nil
 	}
 
+	// The viewport is an Auto output preference. Preserve the saved source
+	// even when SDR delivery of that source still requires tone mapping.
+	if s.caps.Protocol == "vela" && opts.SDRViewportMaxWidth >= 2 && opts.SDRViewportMaxHeight >= 2 {
+		_, remembered := m.rememberedChoiceMatch(s, primary.releaseID())
+		if remembered || m.RememberedVersionMatches(s.user.ID, s.title, primary.res.Release) {
+			return nil
+		}
+	}
+
 	decide := selection.Decide
 	if decide == nil {
 		decide = func(info core.MediaInfo, _ *core.Resolution) core.Decision {

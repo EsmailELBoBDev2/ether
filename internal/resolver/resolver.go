@@ -1698,6 +1698,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool { return exclude[rel.ID] })
 		}
 	}
+
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
 	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
@@ -1713,7 +1714,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if route != nil && !route.only {
 				vCtx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
 			}
-			if cands, _, rankErr := s.rankCandidatesLocal(vCtx, req, sreq, profile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
+			// Keep the Auto profile and its eligibility checks. Vela's
+			// playback decisions already clear the SDR viewport for this
+			// release, so skip only the soft Auto copy ranking here.
+			env := rankEnv{skipAutoCopyPreference: req.Client.Protocol == "vela"}
+			if cands, _, rankErr := s.rankCandidatesWith(vCtx, req, sreq, profile, vResults, &trace, "", env); rankErr == nil && len(cands) > 0 {
 				if out, vErr := s.resolvePreferred(vCtx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
 					if out.optimistic {
 						optimisticPick = true
@@ -3620,22 +3625,23 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
-	consolePin            *core.Release
-	animeIDOnly           *bool // records admission without title evidence for this ranking pass
-	policy                *releasepolicy.Policy
-	hot                   RankingSession
-	seaDex                *seaDexEntry
-	exclude               map[string]bool
-	excludeReleases       []core.Release
-	skipPreference        string // a preferred release this resolve already tried
-	feedRejections        map[core.RatingKey][]core.Release
-	rcfg                  config.Resolver
-	lang                  string
-	wanted, accepted      []string
-	wantedSubs            []string
-	allowReleaseTitleSync bool
-	allowReleaseTitleWarm bool
-	movieNameConflict     func(core.Release) bool
+	consolePin             *core.Release
+	animeIDOnly            *bool // records admission without title evidence for this ranking pass
+	policy                 *releasepolicy.Policy
+	hot                    RankingSession
+	seaDex                 *seaDexEntry
+	exclude                map[string]bool
+	excludeReleases        []core.Release
+	skipPreference         string // a preferred release this resolve already tried
+	feedRejections         map[core.RatingKey][]core.Release
+	rcfg                   config.Resolver
+	lang                   string
+	wanted, accepted       []string
+	wantedSubs             []string
+	skipAutoCopyPreference bool
+	allowReleaseTitleSync  bool
+	allowReleaseTitleWarm  bool
+	movieNameConflict      func(core.Release) bool
 }
 
 // audio fills the request's wanted and accepted audio languages.
@@ -3756,9 +3762,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 	}
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
-	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
+	copyFirst := !env.skipAutoCopyPreference && !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
-	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
+	captureRanking := reuseRanking && !menu && !env.skipAutoCopyPreference && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
 		!core.PlaybackAudioSearch(ctx).HasEvidence()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
@@ -4065,7 +4071,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				var directRejection string
 				var checked bool
 				if directCheck {
-					directRejection, checked = sourceDecision.DirectPlayCheck(facts, deviceCaps)
+					directRejection, checked = sourceDecision.DirectPlayCheck(facts, rel, deviceCaps)
 				}
 				if checked && directRejection != "" && !probed && rel.Info.Container == "" {
 					// An estimated container defaults to MKV. Probe the source

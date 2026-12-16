@@ -1499,6 +1499,17 @@ func nvencFramePlan(s runSpec) (preset string, bframes, reorder int) {
 	return preset, bframes, bframes
 }
 
+// nvencBFrames reads the B-frame count already planned for an NVENC encode.
+func nvencBFrames(args []string) int {
+	for i := len(args) - 2; i >= 0; i-- {
+		if args[i] == "-bf" {
+			n, _ := strconv.Atoi(args[i+1])
+			return n
+		}
+	}
+	return 0
+}
+
 func h264ReorderFrames(s runSpec) int {
 	enc, _ := s.videoEncoder()
 	if enc == "h264_nvenc" {
@@ -2381,6 +2392,11 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			// Cap the picture buffer, not -refs: FFmpeg refuses any -refs value
 			// on a device without multiple reference frames (Quadro P2000).
 			e = append(e, "-dpb_size", "1")
+			// A one-picture buffer cannot hold a B-frame used as a reference.
+			// Level plans pin -bf 0 today; keep any future B-frame plan valid.
+			if nvencBFrames(e) > 0 {
+				e = append(e, "-b_ref_mode", "disabled")
+			}
 		} else if enc == "h264_vaapi" && s.Decision.StartupAVC {
 			// VAAPI can keep an encoded B-picture hierarchy in the DPB.
 			// Use one reference and disable reordering for the capped stream.

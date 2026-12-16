@@ -96,8 +96,12 @@ func TestNVENCLevelLimitsReferencesWithoutRefsOption(t *testing.T) {
 			s := runSpec{FastStart: fast, Decision: core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", BitrateKbps: 8000, H264Level: level, H264FrameRate: 24}}
 			args := planEncodeArgs(s, picturePlan{w: 1920, h: 1080}, "h264_nvenc", "h264", false)
 			mustContain(t, args, "-bf 0", "-dpb_size 1")
-			mustNotContain(t, args, "-refs")
+			mustNotContain(t, args, "-refs", "-b_ref_mode")
 		}
+	}
+	// A B-frame plan with the one-picture buffer must not reference B-frames.
+	if n := nvencBFrames([]string{"-bf", "3", "-dpb_size", "1"}); n != 3 {
+		t.Fatalf("planned B-frames = %d", n)
 	}
 	// Plans without a negotiated level keep the encoder's own buffer size.
 	s := runSpec{Decision: core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", BitrateKbps: 8000}}

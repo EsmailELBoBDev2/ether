@@ -287,9 +287,10 @@ type selectionPlan struct {
 	Shows            map[core.RatingKey]bool
 	UnavailableShows map[core.RatingKey]bool
 	CompletionError  error
+	CatalogueAfter   map[core.MediaType]core.RatingKey
 }
 
-func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTitles int, intents ...WarmIntent) (selectionPlan, error) {
+func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, pageLimit int, intents ...WarmIntent) (selectionPlan, error) {
 	s, err := m.learn(ctx, cfg)
 	if err != nil {
 		return selectionPlan{}, err
@@ -307,26 +308,29 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 		types = []core.MediaType{core.TypeShow}
 	}
 	roots := map[core.RatingKey]core.Title{}
-	catalogueRanks := map[core.RatingKey]int{}
-	pool := min(15000, max(60, maxTitles*3))
+	var catalogueAfter map[core.MediaType]core.RatingKey
 	if cfg.CataloguePreload() && cfg.SpeculativeWarming != "off" && cfg.PreloadEnabled {
+		pageLimit = max(1, pageLimit)
+		catalogueAfter = make(map[core.MediaType]core.RatingKey, len(types))
+		m.mu.Lock()
+		after := maps.Clone(m.catalogueAfter)
+		m.mu.Unlock()
 		for _, typ := range types {
-			for offset := 0; offset < pool; offset += 50 {
-				if err := ctx.Err(); err != nil {
-					return selectionPlan{}, err
-				}
-				page, err := m.deps.Catalog.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: typ}, Sort: order, Desc: true, Offset: offset, Limit: min(50, pool-offset)})
-				if err != nil {
-					return selectionPlan{}, fmt.Errorf("browse preload catalogue: %w", err)
-				}
-				for i, t := range page.Items {
-					if t.Type == typ && !t.Adult && t.IsReleased(now) {
-						roots[t.Key] = t
-						catalogueRanks[t.Key] = offset + i
-					}
-				}
-				if len(page.Items) == 0 || offset+len(page.Items) >= page.Total {
-					break
+			q := core.BrowseQuery{Filter: core.Filter{Type: typ}, Sort: order, Desc: true, AfterKey: after[typ], Limit: pageLimit, NoTotal: true}
+			page, err := m.deps.Catalog.Browse(ctx, q)
+			if errors.Is(err, core.ErrSeekUnavailable) && q.AfterKey != 0 {
+				q.AfterKey = 0
+				page, err = m.deps.Catalog.Browse(ctx, q)
+			}
+			if err != nil {
+				return selectionPlan{}, fmt.Errorf("browse preload catalogue: %w", err)
+			}
+			if n := len(page.Items); n >= pageLimit {
+				catalogueAfter[typ] = page.Items[n-1].Key
+			}
+			for _, t := range page.Items {
+				if t.Type == typ && !t.Adult && t.IsReleased(now) {
+					roots[t.Key] = t
 				}
 			}
 		}
@@ -366,21 +370,17 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 			delete(roots, k)
 		}
 	}
-	peak := map[core.MediaType]float64{}
-	for _, t := range roots {
-		peak[t.Type] = max(peak[t.Type], t.Popularity)
-	}
 	weight := .65
 	if cfg.PreloadHouseholdWeight != nil {
 		weight = float64(*cfg.PreloadHouseholdWeight) / 100
 	}
 	var ranked []candidate
 	for _, t := range roots {
-		cat := 0.0
-		if peak[t.Type] > 0 && cfg.PreloadSource != "recent" {
-			cat = math.Log1p(max(0, t.Popularity)) / math.Log1p(peak[t.Type])
-		} else if rank, ok := catalogueRanks[t.Key]; ok {
-			cat = 1 / (1 + float64(rank)/20)
+		// Scores must be comparable across pages and passes.
+		popularity := math.Log1p(max(0, t.Popularity))
+		cat := popularity / (1 + popularity)
+		if cfg.PreloadSource == "recent" {
+			cat = 1 / (1 + math.Exp(-float64(t.Released.Unix())/float64(10*365*24*60*60)+5))
 		}
 		household := s.direct(t)
 		affinity := s.affinity(t)
@@ -416,19 +416,21 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	}
 	sortCandidates(ranked)
 	var out []candidate
+	householdShows := 0
 	plannedShows := map[core.RatingKey]bool{}
-	// Bounded metadata expansion: never enumerate every season of every show.
-	showLimit := min(500, max(20, maxTitles*2))
-	shows := 0
 	for _, c := range ranked {
 		if c.Title.Type == core.TypeMovie || c.Title.Type == core.TypeEpisode {
 			out = append(out, c)
 			continue
 		}
-		if shows >= showLimit {
-			continue
+		// Household history has its own work bound. Catalogue shows are
+		// already bounded by their page and continue on later passes.
+		if c.priority != priorityCatalogue {
+			if householdShows >= 500 {
+				continue
+			}
+			householdShows++
 		}
-		shows++
 		eps, err := m.episodeWindow(ctx, c.Title, s.cursors[c.Title.Key], cfg)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -509,7 +511,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	m.status.Selection = preview
 	m.status.Viewers = s.count
 	m.mu.Unlock()
-	return selectionPlan{Candidates: out, Shows: plannedShows, UnavailableShows: unavailableShows, CompletionError: completionErr}, nil
+	return selectionPlan{Candidates: out, Shows: plannedShows, UnavailableShows: unavailableShows, CompletionError: completionErr, CatalogueAfter: catalogueAfter}, nil
 }
 func sortCandidates(v []candidate) {
 	sort.SliceStable(v, func(i, j int) bool {

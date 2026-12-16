@@ -75,6 +75,7 @@ type Item struct {
 	Size           int64              `json:"size"`
 	Complete       bool               `json:"complete"`
 	Reason         string             `json:"reason,omitempty"`
+	CatalogueMode  string             `json:"catalogueMode,omitempty"`
 	Score          float64            `json:"score,omitempty"`
 	StoredBytes    int64              `json:"storedBytes"`
 	RequestedBytes int64              `json:"requestedBytes,omitempty"`
@@ -130,8 +131,9 @@ type Manager struct {
 	wake   chan struct{}
 	// settings is the preload configuration of the last pass: a change
 	// gives failed titles another try at once.
-	settings   string
-	intentPass bool
+	settings       string
+	catalogueAfter map[core.MediaType]core.RatingKey
+	intentPass     bool
 	// failed holds titles waiting out failureBackoff (guarded by mu).
 	failed         map[core.RatingKey]failure
 	prefixFailures map[core.RatingKey]failure
@@ -193,17 +195,18 @@ func New(dir string, d Deps) (*Manager, error) {
 }
 
 type manifest struct {
-	Selection            []Selection                   `json:"selection,omitempty"`
-	Viewers              int                           `json:"viewers,omitempty"`
-	LastSelectedAt       *time.Time                    `json:"lastSelectedAt,omitempty"`
-	EmptySelectionReason string                        `json:"emptySelectionReason,omitempty"`
-	DeferredReason       string                        `json:"deferredReason,omitempty"`
-	Items                []Item                        `json:"items"`
-	Paused               bool                          `json:"paused"`
-	Settings             string                        `json:"retrySettings,omitempty"`
-	Failures             map[core.RatingKey]retryState `json:"failures,omitempty"`
-	PrefixFailures       map[core.RatingKey]retryState `json:"prefixFailures,omitempty"`
-	Receipts             []warmReceipt                 `json:"watchlistReceipts,omitempty"`
+	CatalogueAfter       map[core.MediaType]core.RatingKey `json:"catalogueAfter,omitempty"`
+	Selection            []Selection                       `json:"selection,omitempty"`
+	Viewers              int                               `json:"viewers,omitempty"`
+	LastSelectedAt       *time.Time                        `json:"lastSelectedAt,omitempty"`
+	EmptySelectionReason string                            `json:"emptySelectionReason,omitempty"`
+	DeferredReason       string                            `json:"deferredReason,omitempty"`
+	Items                []Item                            `json:"items"`
+	Paused               bool                              `json:"paused"`
+	Settings             string                            `json:"retrySettings,omitempty"`
+	Failures             map[core.RatingKey]retryState     `json:"failures,omitempty"`
+	PrefixFailures       map[core.RatingKey]retryState     `json:"prefixFailures,omitempty"`
+	Receipts             []warmReceipt                     `json:"watchlistReceipts,omitempty"`
 }
 
 type retryState struct {
@@ -458,15 +461,34 @@ func (m *Manager) allowed() error {
 	if err != nil {
 		return preloadGate{"disk-unknown", "Could not measure free disk space"}
 	}
-	reserve := c.PreloadMinFreeBytes
-	if reserve <= 0 {
-		reserve = 5 << 30
-	}
-	if free < reserve+chunkBytes*2 {
+	if free < preloadReserve(c)+chunkBytes*2 {
 		return preloadGate{"disk-reserve", "Waiting for free space above the disk reserve"}
 	}
 	return nil
 }
+func preloadReserve(c config.Cache) int64 {
+	if c.PreloadMinFreeBytes > 0 {
+		return c.PreloadMinFreeBytes
+	}
+	return 5 << 30
+}
+
+// Plan at most one page per media type. Sample reservations from the shelf,
+// including shared releases, so the estimate reflects the bytes actually charged.
+func (m *Manager) cataloguePageLimit(cfg config.Cache, limit int64, shelf shelfSnapshot) int {
+	allocated, titles := shelf.usage()
+	average := int64(1 << 30)
+	if titles > 0 {
+		average = max(1, allocated/int64(titles))
+	}
+	free, err := m.deps.FreeBytes()
+	if err != nil {
+		return 12 // allowed will recheck before any fill
+	}
+	budget := min(limit-allocated, max(0, free-preloadReserve(cfg)))
+	return int(min(int64(50), max(12, budget/average+1)))
+}
+
 func (m *Manager) save() error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
@@ -478,7 +500,7 @@ func (m *Manager) save() error {
 		EmptySelectionReason: st.EmptySelectionReason, DeferredReason: st.DeferredReason,
 		Items: items, Paused: st.Paused, Settings: m.settings,
 		Failures: retryStates(m.failed), PrefixFailures: retryStates(m.prefixFailures),
-		Receipts: slices.Clone(m.receipts),
+		Receipts: slices.Clone(m.receipts), CatalogueAfter: maps.Clone(m.catalogueAfter),
 	}
 	m.mu.Unlock()
 	b, err := json.Marshal(doc)
@@ -665,9 +687,15 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	if cfg.BudgetBytes > 0 {
 		limit = min(limit, cfg.BudgetBytes)
 	}
-	maxTitles := cfg.PreloadMaxTitles
-	if maxTitles <= 0 {
-		maxTitles = 200
+	maxAttempts := cfg.PreloadMaxTitles
+	if maxAttempts <= 0 {
+		maxAttempts = 200
+	}
+	maxTitles := maxAttempts
+	catalogue := cfg.CataloguePreload() && cfg.PreloadEnabled && cfg.SpeculativeWarming != "off"
+	if catalogue {
+		// The byte budget limits shelf size. The title setting bounds work per pass.
+		maxTitles = int(^uint(0) >> 1)
 	}
 	raw, _ := json.Marshal(cfg) // values, not pointer addresses
 	settings := fmt.Sprintf("%x", sha256.Sum256(raw))
@@ -675,6 +703,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	retryChanged := m.settings != settings && (len(m.failed) > 0 || len(m.prefixFailures) > 0)
 	if m.settings != settings {
 		m.failed, m.prefixFailures = nil, nil
+		m.catalogueAfter = nil
 	}
 	for _, failures := range []map[core.RatingKey]failure{m.failed, m.prefixFailures} {
 		for k, f := range failures {
@@ -699,17 +728,18 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	_, items := m.localSnapshot()
 	shelf := m.shelfSnapshot(items)
 	sort.Slice(items, func(i, j int) bool { return items[i].Updated.Before(items[j].Updated) })
+	allocated, count := shelf.usage()
 	for _, it := range items {
 		r := shelf[it.ReleaseID]
 		if r == nil {
 			continue
 		}
-		allocated, count := shelf.usage()
 		if !m.enabled(cfg) || (!contentAllowed(cfg, it.Key) && !keptWarm(cfg, it.Key)) || allocated > limit || count > maxTitles {
 			if err := m.forget(it.Key); err != nil {
 				return err
 			}
 			shelf.remove(it)
+			allocated, count = shelf.usage()
 		}
 	}
 	if err := m.reconcilePins(); err != nil {
@@ -726,7 +756,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	if err != nil || owner == nil {
 		return preloadGate{"owner", "Waiting for a signed-in server owner"}
 	}
-	m.state("selecting", "Blending catalogue demand with household viewing")
+	m.state("selecting", "Choosing titles to preload")
 	if len(intents) > 0 && m.deps.WatchlistDefer != nil {
 		if err := m.deps.WatchlistDefer(ctx, intents); err != nil {
 			return err
@@ -735,7 +765,11 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	// Defer the entire page so receipts with failing acknowledgments cannot
 	// keep later requests out of the next pass.
 	intents = slices.DeleteFunc(slices.Clone(intents), m.hasReceipt)
-	plan, err := m.selectCandidates(ctx, cfg, maxTitles, intents...)
+	pageLimit := 0
+	if catalogue {
+		pageLimit = m.cataloguePageLimit(cfg, limit, shelf)
+	}
+	plan, err := m.selectCandidates(ctx, cfg, pageLimit, intents...)
 	ackErr = errors.Join(ackErr, plan.CompletionError)
 	if err != nil {
 		return err
@@ -751,27 +785,38 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	// Slide each successfully planned show's shelf forward. Old episodes
 	// return to ordinary retention; transient metadata failures preserve pins.
 	_, items = m.localSnapshot()
+	rankCandidates := slices.Clone(candidates)
 	for _, it := range items {
-		if !wantedKeys[it.Key] && !plan.UnavailableShows[rootKey(it.Key)] {
+		if wantedKeys[it.Key] {
+			continue
+		}
+		if len(plan.UnavailableShows) > 0 && plan.UnavailableShows[m.episodePosition(ctx, it.Key).show] {
+			continue
+		}
+		if catalogue && it.Complete && it.CatalogueMode == cfg.PreloadSource {
+			rankCandidates = append(rankCandidates, candidate{Selection: Selection{Key: it.Key, Score: it.Score}})
+		} else {
 			if err := m.forget(it.Key); err != nil {
 				return err
 			}
 		}
 	}
+	sortCandidates(rankCandidates)
 	ranks := map[core.RatingKey]int{}
-	for i, title := range candidates {
-		if _, exists := ranks[title.Title.Key]; !exists {
-			ranks[title.Title.Key] = i
+	for i, title := range rankCandidates {
+		if _, exists := ranks[title.Key]; !exists {
+			ranks[title.Key] = i
 		}
 	}
 	_, items = m.localSnapshot()
 	for _, it := range items {
-		if plan.UnavailableShows[rootKey(it.Key)] {
+		if len(plan.UnavailableShows) > 0 && plan.UnavailableShows[m.episodePosition(ctx, it.Key).show] {
 			ranks[it.Key] = -1
 		}
 	}
 	attempted := make(map[core.RatingKey]bool)
 	warmedByWatchlist := map[core.RatingKey]bool{}
+	pageComplete := true
 	for _, candidate := range candidates {
 		title := candidate.Title
 		prefix := wantsPrefix(candidate.ReasonCodes)
@@ -780,13 +825,16 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		}
 		// A watchlist fill takes priority over speculation for this pass.
 		// Keep warm and active continuations are planned ahead of watchlist.
-		if candidate.priority == 0 && warmedByWatchlist[title.Key] {
+		if candidate.priority == priorityCatalogue && warmedByWatchlist[title.Key] {
 			continue
 		}
 		m.mu.Lock()
 		existing, ok := m.items[title.Key]
 		m.mu.Unlock()
 		if ok && existing.covers(prefix) && m.retained(existing, nil) {
+			if candidate.intent == nil {
+				m.recordSelection(cfg, candidate)
+			}
 			if candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
 				ackErr = errors.Join(ackErr, m.finishIntent(ctx, *candidate.intent))
@@ -818,8 +866,9 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		if err := m.allowed(); err != nil {
 			return err
 		}
-		if !attempted[title.Key] && len(attempted) >= maxTitles {
-			continue
+		if !attempted[title.Key] && len(attempted) >= maxAttempts {
+			pageComplete = false
+			break
 		}
 		attempted[title.Key] = true
 		job, cancel := context.WithTimeout(ctx, 6*time.Hour)
@@ -831,11 +880,8 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		if err == nil {
 			m.mu.Lock()
 			delete(failures, title.Key)
-			it := m.items[title.Key]
-			it.Reason = candidate.Reason
-			it.Score = candidate.Score
-			m.items[title.Key] = it
 			m.mu.Unlock()
+			m.recordSelection(cfg, candidate)
 			err = m.save()
 			if err == nil && candidate.intent != nil {
 				warmedByWatchlist[title.Key] = true
@@ -865,11 +911,31 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 			}
 		}
 	}
+	if pageComplete {
+		m.mu.Lock()
+		m.catalogueAfter = plan.CatalogueAfter
+		m.mu.Unlock()
+	}
+	if err := m.save(); err != nil {
+		return err
+	}
+
 	if ackErr == nil {
 		m.state("ready", "Catalogue pass finished; checking again in 15 minutes")
 	}
 	return nil
 }
+func (m *Manager) recordSelection(cfg config.Cache, c candidate) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it := m.items[c.Key]
+	it.Reason, it.Score, it.CatalogueMode = c.Reason, c.Score, ""
+	if c.priority == priorityCatalogue {
+		it.CatalogueMode = cfg.PreloadSource
+	}
+	m.items[c.Key] = it
+}
+
 func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title, limit int64, maxTitles int, ranks map[core.RatingKey]int, shelf core.CacheShelfDetail) error {
 	m.mu.Lock()
 	previous := m.items[title.Key]
@@ -1049,6 +1115,7 @@ func (m *Manager) initialize(b []byte, st Status) error {
 		}
 	}
 	m.settings = doc.Settings
+	m.catalogueAfter = doc.CatalogueAfter
 	// Older shelf manifests stored the config JSON directly.
 	if strings.HasPrefix(doc.Settings, "{") {
 		m.settings = fmt.Sprintf("%x", sha256.Sum256([]byte(doc.Settings)))

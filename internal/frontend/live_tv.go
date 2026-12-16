@@ -253,6 +253,7 @@ type LiveTVItem struct {
 
 // LiveTVChannel is the frontend boundary representation of a Live TV channel.
 type LiveTVChannel struct {
+	Favorite      bool
 	Health        string
 	ID            string
 	Number        string
@@ -524,4 +525,9 @@ type LiveDVR interface {
 	CreateLiveSubscription(context.Context, *Viewer, string, bool, LiveRecordingOptions) (LiveRecording, LiveRecordingRule, bool, error)
 	UpdateLiveSubscription(context.Context, *Viewer, string, bool, LiveRecordingOptions) error
 	ReplanLiveSubscriptions(context.Context, *Viewer) error
+}
+
+// LiveChannelFavorites stores the signed-in viewer's guide stars.
+type LiveChannelFavorites interface {
+	SetChannelFavorite(context.Context, *Viewer, string, bool) error
 }

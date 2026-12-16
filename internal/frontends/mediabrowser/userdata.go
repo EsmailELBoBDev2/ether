@@ -21,6 +21,9 @@ func (i *instance) mutate(w http.ResponseWriter, r *http.Request, kind string) {
 		i.catchUpPlayed(w, r, v, r.PathValue("itemId"))
 		return
 	}
+	if kind == "favorite" && i.mutateChannelFavorite(w, r, v) {
+		return
+	}
 	if i.host.Experience == nil {
 		http.Error(w, "Unavailable", 503)
 		return
@@ -210,4 +213,30 @@ func writeUserDataError(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 	}
+}
+
+func (i *instance) mutateChannelFavorite(w http.ResponseWriter, r *http.Request, v *frontend.Viewer) bool {
+	wireID := r.PathValue("itemId")
+	if _, err := ids.ParseGUID(ids.Channel, wireID); err != nil {
+		return false
+	}
+	favorites, ok := i.host.LiveTV.(frontend.LiveChannelFavorites)
+	if !ok {
+		http.NotFound(w, r)
+		return true
+	}
+	ch, err := i.host.LiveTV.ResolveChannelGUID(r.Context(), v, wireID)
+	favorite := r.Method == http.MethodPost
+	if err == nil {
+		err = favorites.SetChannelFavorite(r.Context(), v, ch.ID, favorite)
+	}
+	switch {
+	case errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrUnauthorized):
+		http.NotFound(w, r)
+	case err != nil:
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+	default:
+		jsonReply(w, map[string]any{"Key": dashedGUID(wireID), "ItemId": wireID, "IsFavorite": favorite, "Played": false, "PlayCount": 0, "PlaybackPositionTicks": 0})
+	}
+	return true
 }

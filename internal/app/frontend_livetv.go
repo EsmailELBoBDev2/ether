@@ -140,6 +140,14 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 	if err != nil {
 		return nil, err
 	}
+	var favorites map[string]bool
+	switch s.surface {
+	case "jellyfin", "emby", "vela":
+		favorites, err = s.app.livetv.ChannelFavorites(ctx, viewer)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var lastPlayed map[string]time.Time
 	if s.surface == "jellyfin" || s.surface == "emby" {
 		lastPlayed = s.app.livetv.ChannelLastPlayed(viewer)
@@ -149,6 +157,9 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 		row, err := s.liveChannel(ctx, viewer, c)
 		if err != nil {
 			return nil, err
+		}
+		if favorite, ok := favorites[row.ID]; ok && !row.PINRequired {
+			row.Favorite = favorite
 		}
 		row.LastPlayed = lastPlayed[row.ID]
 		out = append(out, row)
@@ -676,6 +687,13 @@ func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, g
 		if err != nil {
 			return frontend.LiveChannel{}, err
 		}
+		favorites, err := s.app.livetv.ChannelFavorites(ctx, viewer)
+		if err != nil {
+			return frontend.LiveChannel{}, err
+		}
+		if favorite, ok := favorites[c.ID]; ok && !row.PINRequired {
+			row.Favorite = favorite
+		}
 		found = &row
 	}
 	if found == nil {
@@ -781,12 +799,31 @@ func (s surfaceLiveTV) ServeResource(w http.ResponseWriter, r *http.Request, id,
 		h.ServeResource(w, r, id, resource, u)
 	}
 }
+func (s surfaceLiveTV) SetChannelFavorite(ctx context.Context, v *core.Viewer, id string, favorite bool) error {
+	viewer, err := s.viewer(ctx, v)
+	if err != nil {
+		return err
+	}
+	return s.app.livetv.SetChannelFavorite(s.withApp(ctx), viewer, id, favorite)
+}
+
 func (s surfaceLiveTV) AllowedChannels(ctx context.Context, u *frontend.User) ([]frontend.LiveTVChannel, error) {
 	h := s.host()
 	if h == nil {
 		return nil, core.ErrNotAvailable
 	}
-	return h.AllowedChannels(s.withApp(ctx), u)
+	channels, err := h.AllowedChannels(s.withApp(ctx), u)
+	if err != nil || s.surface != "plex" || len(channels) == 0 {
+		return channels, err
+	}
+	favorites, err := s.app.livetv.ChannelFavorites(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	for i := range channels {
+		channels[i].Favorite = favorites[channels[i].ID]
+	}
+	return channels, nil
 }
 func (s surfaceLiveTV) AllowedChannel(ctx context.Context, u *frontend.User, id string) (frontend.LiveTVChannel, error) {
 	h := s.host()

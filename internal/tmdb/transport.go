@@ -91,10 +91,10 @@ func Background(ctx context.Context) context.Context {
 
 type backgroundKey struct{}
 
-// IsBackground reports whether ctx carries Background.
+// IsBackground reports whether the request must preserve the viewer reserve.
 func IsBackground(ctx context.Context) bool {
 	b, _ := ctx.Value(backgroundKey{}).(bool)
-	return b
+	return b || core.KeepWork(ctx)
 }
 
 // reserveLocked is the tokens background requests leave for viewer-facing
@@ -445,13 +445,18 @@ func (c *Client) doWithRetry(ctx context.Context, path, full, etag string, cfg c
 }
 
 func (c *Client) requestWithRetry(ctx context.Context, path, full, etag string, cfg clientSettings) (body []byte, newETag string, notModified bool, err error) {
-	if c.brk.open(time.Now()) {
+	// Keep observes a viewer outage but only updates its own failure state.
+	brk := &c.brk
+	if core.KeepWork(ctx) {
+		brk = &c.keepBrk
+	}
+	if c.brk.open(time.Now()) || (brk == &c.keepBrk && brk.open(time.Now())) {
 		if debuggate.Enabled(ctx, c.log) {
 			c.log.DebugContext(ctx, "tmdb: circuit open", "endpoint", endpointGroup(path))
 		}
 		return nil, "", false, ErrUnavailable
 	}
-	body, newETag, notModified, err = c.doAttempts(ctx, path, full, etag, cfg)
+	body, newETag, notModified, err = c.doAttempts(ctx, path, full, etag, cfg, brk)
 	switch {
 	case err != nil && ctx.Err() != nil:
 		// The caller gave up; that says nothing about TMDB.
@@ -460,11 +465,11 @@ func (c *Client) requestWithRetry(ctx context.Context, path, full, etag string, 
 		if errors.As(err, &he) {
 			// Transport failures were counted per attempt; an exhausted
 			// 429/5xx ladder counts once.
-			c.brk.failure(time.Now())
+			brk.failure(time.Now())
 		}
 	default:
 		// A definite answer (data, 304, 404, 401) proves TMDB is reachable.
-		c.brk.success()
+		brk.success()
 	}
 	return body, newETag, notModified, err
 }
@@ -478,7 +483,7 @@ func retryableFailure(err error) bool {
 	return true
 }
 
-func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg clientSettings) (body []byte, newETag string, notModified bool, err error) {
+func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg clientSettings, brk *breaker) (body []byte, newETag string, notModified bool, err error) {
 	if cfg.operator {
 		ctx = egress.WithOperatorCredential(ctx)
 	}
@@ -492,6 +497,9 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 	for attempt := 0; attempt <= c.opts.maxRetries; attempt++ {
 		if err := c.lim.wait(ctx); err != nil {
 			return nil, "", false, err
+		}
+		if brk == &c.keepBrk && c.brk.open(time.Now()) {
+			return nil, "", false, ErrUnavailable
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, full, nil)
 		if err != nil {
@@ -516,7 +524,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 			}
 			// Every unreachable attempt counts, so an outage opens the
 			// breaker within the first request's retries.
-			c.brk.failure(time.Now())
+			brk.failure(time.Now())
 		} else {
 			b, rerr := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
 			resp.Body.Close()
@@ -548,7 +556,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 					if ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), 0); ra > 0 {
 						wait = ra
 					}
-					if attempt < c.opts.maxRetries && !c.brk.open(time.Now()) {
+					if attempt < c.opts.maxRetries && !brk.open(time.Now()) {
 						c.logAttempt(ctx, start, "tmdb: rate-limit backoff", path, attempt+1, resp.StatusCode, wait, he)
 						if err := sleepCtx(ctx, wait); err != nil {
 							return nil, "", false, err
@@ -563,7 +571,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 				return nil, "", false, he
 			}
 		}
-		if attempt < c.opts.maxRetries && !c.brk.open(time.Now()) {
+		if attempt < c.opts.maxRetries && !brk.open(time.Now()) {
 			if err := sleepCtx(ctx, backoff); err != nil {
 				return nil, "", false, err
 			}

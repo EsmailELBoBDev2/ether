@@ -378,6 +378,7 @@ type session struct {
 	preparedOnly       bool
 	switchFrom         string // staged source, awaiting the active session handover
 	preparedForPreroll bool
+	lastPreroll        time.Time
 	checkedLocalFiles  bool
 	backgroundHold     *backgroundSourceHold
 	analysisSource     bool

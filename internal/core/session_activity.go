@@ -135,6 +135,7 @@ type SessionLivenessInput struct {
 	MediaBytes  int64
 	LastMediaAt time.Time
 	LastActive  time.Time
+	LastPreroll time.Time
 
 	PlayingWindow  time.Duration
 	StartupGrace   time.Duration
@@ -223,7 +224,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	// Prepared-only sources (detail plans before Open) hold a brief startup
 	// reservation and expire after abandonedAfter unless background-held.
 	if in.PreparedOnly {
-		ref := latestTime(in.LastMediaAt, in.LastProgressAt, in.OpenedAt, in.StartedAt)
+		ref := latestTime(in.LastMediaAt, in.LastProgressAt, in.OpenedAt, in.StartedAt, in.LastPreroll)
 		expired := !in.BackgroundHeld && in.ActiveReads <= 0 && !ref.IsZero() && now.Sub(ref) > abandonedAfter
 		if !expired && !ref.IsZero() && now.Sub(ref) <= startupGrace {
 			return SessionLiveness{State: SessionLivenessStarting, PlayingWindow: playingWindow}
@@ -251,7 +252,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	// Prepared/opened without ever serving media bytes or receiving a position:
 	// never shown as playing, expires after abandonedAfter (~2m).
 	if !hasStarted {
-		ref := in.StartedAt
+		ref := latestTime(in.StartedAt, in.LastPreroll)
 		expired := !in.BackgroundHeld && !ref.IsZero() && now.Sub(ref) > abandonedAfter
 		if !expired {
 			startRef := latestTime(in.OpenedAt, in.StartedAt)

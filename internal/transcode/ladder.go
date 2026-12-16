@@ -32,15 +32,16 @@ import (
 
 // rung is one ladder variant.
 type rung struct {
-	id            string
-	decision      core.Decision
-	width         int
-	height        int
-	avgKbps       int // average total bitrate
-	peakKbps      int
-	codecs        string // RFC 6381, video,audio
-	hevcLevel     int    // HEVC level_idc set in the adaptive encoder output
-	adaptiveAudio bool
+	id                    string
+	decision              core.Decision
+	width                 int
+	height                int
+	avgKbps               int // average total bitrate
+	peakKbps              int
+	codecs                string // RFC 6381, video,audio
+	hevcLevel             int    // HEVC level_idc set in the adaptive encoder output
+	adaptiveAudio         bool
+	outsideRealtimeLadder bool
 }
 
 // ladderSteps are the candidate rungs below the source (id, height,
@@ -544,7 +545,7 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 	_, _, codec, dr := qualityMetadata(info, base)
 	for n, r := range rungs[1:] {
 		_, _, family, videoRange := qualityMetadata(info, r)
-		if r.decision.VideoCopy || family != codec || videoRange != dr || !adaptiveTracksMatch(r, base) ||
+		if r.outsideRealtimeLadder || r.decision.VideoCopy || family != codec || videoRange != dr || !adaptiveTracksMatch(r, base) ||
 			(cap > 0 && r.peakKbps > cap) {
 			continue
 		}
@@ -580,6 +581,9 @@ func (s *Session) adaptiveBaseSizeLocked() (width, height int) {
 // rendition's graph can produce.
 func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
 	r := s.rungs[t]
+	if r.outsideRealtimeLadder {
+		return false
+	}
 	if t == 0 || r.decision.VideoCopy {
 		return true
 	}

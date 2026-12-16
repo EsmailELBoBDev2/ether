@@ -759,6 +759,19 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 		}
 		return nil
 	}
+	choice, _, _ := m.previewVAAPITone(s, key, result, replacing)
+	if choice.Route != "unavailable" {
+		return nil
+	}
+	if choice.contended {
+		return ErrVAAPIToneCapacity
+	}
+	return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+}
+
+// Preview the choice without taking a slot. The current session's run can be
+// replaced by a rendition switch.
+func (m *Manager) previewVAAPITone(s runSpec, key vaapiSpeedKey, result vaapiSpeedResult, replacing string) (VAAPIToneDecision, float64, float64) {
 	hostBusy := m.opts.cpuLoad != nil && m.opts.cpuLoad() >= vaapiHighCPU
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
@@ -776,13 +789,8 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 	}
 	choice := result.choose(key.output, hostBusy, cpu, gpu)
 	admission.Unlock()
-	if choice.Route != "unavailable" {
-		return nil
-	}
-	if choice.contended {
-		return ErrVAAPIToneCapacity
-	}
-	return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+	return choice, result.cpu / (1 + 0.18*float64(cpu) + 0.55*float64(gpu)),
+		result.gpu / (1 + 0.40*float64(gpu) + 0.20*float64(cpu))
 }
 
 func slowVAAPIToneMapMessage() string {

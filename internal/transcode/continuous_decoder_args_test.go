@@ -60,6 +60,43 @@ func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
 	}
 }
 
+func TestLiveSlowHardwareDecoderRemembersInputWithUnknownScan(t *testing.T) {
+	manager := &Manager{}
+	hw := &hardwareState{hw: core.HWAccel{Name: AccelVAAPI, Device: "gpu0"}}
+	video := core.StreamInfo{Codec: "h264", Width: 1920, Height: 1080}
+	request := DecoderRequest{SessionID: "broadcast-channel-admit-first", InputVideo: &video, LiveInputKey: "station-input", LiveDecode: &LiveDecodeState{}}
+	d := &liveHardwareDecoder{manager: manager, request: request}
+	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request)})
+	if requested, trial := d.RetrySlowLiveVideo(); !requested || trial {
+		t.Fatal("slow hardware should request CPU decoding")
+	}
+	retune := request
+	retune.SessionID = "broadcast-channel-admit-second"
+	retune.LiveDecode = &LiveDecodeState{}
+	key := liveSpeedKey(hw, retune)
+	if !manager.liveDecodeSpeeds.wasSlow(key) {
+		t.Fatal("a new grant for the same input lost the decision")
+	}
+	smaller, interlaced := video, video
+	smaller.Height = 720
+	interlaced.FieldOrder = "tt"
+	for _, tc := range []struct {
+		name, input string
+		video       *core.StreamInfo
+	}{
+		{"backup input", "backup-input", &video},
+		{"missing input key", "", &video},
+		{"changed dimensions", retune.LiveInputKey, &smaller},
+		{"known scan type", retune.LiveInputKey, &interlaced},
+	} {
+		different := retune
+		different.LiveInputKey, different.InputVideo = tc.input, tc.video
+		if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, different)) {
+			t.Errorf("%s reused the decision", tc.name)
+		}
+	}
+}
+
 func TestLiveFramePTSUsesExactTicks(t *testing.T) {
 	const log = "[Parsed_showinfo_4 @ 0x1] n:  10 pts: 2500001 pts_time:100000"
 	got, ok := liveFramePTS(log, 1, 25)

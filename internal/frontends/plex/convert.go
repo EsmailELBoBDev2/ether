@@ -1096,12 +1096,16 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		// Queue and batch requests can follow a detail picker. Preserve
 		// the issued order when those requests refer to the same item.
 		keepMenu := pin.frozen || pr.versionFlowKey == t.Key || batchDetail
-		// A new file-check request after Stop must see the resume source.
-		// A still-frozen Play flow continues to use its admitted menu.
-		reuseMenu := withStreams && keepMenu && (!req.ResumePlayback || pin.frozen) && pin.configured && len(pin.variants) > 0
+		// Android detail keeps the issued order after Stop and projects the
+		// resumed probe onto the admitted Media in slotMedia.
+		stoppedMenu := singleDetail && pr.catalogueDetailKey == t.Key && clientcaps.AndroidMobile(caps) &&
+			ps == nil && !pin.frozen && resumed.ok && pin.lastMedia != 0 && pin.lastMedia != int64(t.Key) &&
+			pin.lastRelease == resumed.rel.ID
+		reuseMenu := withStreams && pin.configured && len(pin.variants) > 0 &&
+			(stoppedMenu || keepMenu && (!req.ResumePlayback || pin.frozen))
 		if reuseMenu {
 			versions = pin.variants
-			if singleDetail && withVariants && !pin.frozen && clientcaps.AndroidMobile(caps) &&
+			if singleDetail && withVariants && !pin.frozen && !stoppedMenu && clientcaps.AndroidMobile(caps) &&
 				slices.ContainsFunc(versions, placeholderSlot) {
 				// File-check detail requests can hold earlier Media indices.
 				// Refresh the source behind each unfilled selector in place.
@@ -1119,12 +1123,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 					}
 				}
 			}
-			// Release choices follow the configured slots. Trim only their
-			// suffix if the owner revoked access during a pinned menu flow.
-			if first := slices.IndexFunc(versions, func(v frontend.ReleaseVariant) bool {
-				return isReleaseChoice(v.ID)
-			}); first >= 0 && !s.canChooseRelease(pr.User) {
-				versions = versions[:first]
+			// Providers with the release-choice API can have permission-gated
+			// picks in the pinned menu. Revocation removes only those rows.
+			if _, ok := source.(frontend.ReleaseChoiceSource); ok && !s.canChooseRelease(pr.User) {
+				versions = slices.DeleteFunc(versions, func(v frontend.ReleaseVariant) bool {
+					return isReleaseChoice(v.ID)
+				})
 			}
 		} else {
 			versions, err = source.VersionSlots(vctx, req, frontend.MaxVariants, withVariants && withStreams)
@@ -1149,7 +1153,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		}
 		if len(versions) > 0 {
 			pr.configuredSlots = true
-			if singleDetail && reuseMenu && versions[0].Auto && versions[0].Info.Estimated {
+			if singleDetail && reuseMenu && !stoppedMenu && versions[0].Auto && versions[0].Info.Estimated {
 				// The pinned menu preserves Media IDs and order. Its Auto
 				// source can gain probe facts while the menu is still pinned.
 				if cache, ok := s.playback().(frontend.CachedVariantPlayback); ok {

@@ -151,6 +151,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if mobileDetail && hasResumed {
 		savedMedia = lastPlayed(resumedRel.ID)
 	}
+	// After an explicit mobile choice stops, the resumed probe belongs
+	// to its admitted row even if Auto also points at the same file.
+	stoppedExplicit := ps == nil && savedMedia != 0 && savedMedia != int64(t.Key)
 	// Keep a stopped Auto session's tracks from overriding a different,
 	// concrete Auto pick the resolver has now probed.
 	if ps == nil && hasResumed && !pin.frozen && frontend.IsAutoVersionSelector(resumedSelector) &&
@@ -272,7 +275,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		playedSlot = playedSlot && (ps != nil || !hasResumed || sameRelease || resumedSlot || playedDetail)
 		resumedAuto := resumedSlot && streams && !batchDetail && pr.versionItemKey == t.Key &&
 			frontend.IsAutoVersionSelector(resumedSelector)
-		probedAuto := v.Auto && probed && (sameRelease || resumedAuto)
+		probedAuto := v.Auto && probed && !stoppedExplicit && (sameRelease || resumedAuto)
 		if playedSlot || probedAuto {
 			v.Info = slotInfo
 			appliedSlotProbe = probed && slotInfo.Video() != nil

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -2762,21 +2761,48 @@ func (s *Server) stateFor(ctx context.Context, pr *Request, ts []frontend.Title)
 	return copy
 }
 
+type watchFallbackKey struct {
+	viewer int64
+	title  frontend.RatingKey
+}
+
 func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.RatingKey) map[frontend.RatingKey]frontend.WatchStatus {
 	if s.state() == nil || pr.User == nil {
 		return nil
 	}
+	start := time.Now()
 	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
 		readCtx, cancel := episodeBrowseReadContext(ctx, pr)
 		defer cancel()
 		return s.state().GetMany(readCtx, pr.User.ID, keys)
 	})
 	if err != nil {
-		if pr.episodeBrowse && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
-			pr.episodeBrowsePartial = true
+		s.warnEnrichment(ctx, pr, "load watch state", start, err)
+		if s.watchFallback == nil {
+			return st
 		}
-		s.log.Warn("load watch state", "err", err)
-		return nil
+		out := make(map[frontend.RatingKey]frontend.WatchStatus, len(keys))
+		for _, key := range keys {
+			status, fresh := st[key]
+			cached, known := s.watchFallback.Get(watchFallbackKey{pr.User.ID, key})
+			switch {
+			case fresh:
+				if status.LastViewedAt.IsZero() && known && (key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason) {
+					status.LastViewedAt = cached.LastViewedAt
+				}
+				out[key] = status
+			case known:
+				out[key] = cached
+			default:
+				pr.requireEnrichment(key)
+			}
+		}
+		return out
+	}
+	if s.watchFallback != nil {
+		for key, status := range st {
+			s.watchFallback.Add(watchFallbackKey{pr.User.ID, key}, status)
+		}
 	}
 	return st
 }

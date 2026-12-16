@@ -151,6 +151,13 @@ func (s surfaceTrackPreferences) PreloadChoices(ctx context.Context, user int64,
 	return s.app.trackprefs.PreloadChoices(ctx, user, keys)
 }
 
+func (s surfaceTrackPreferences) PreloadScopes(ctx context.Context, user int64, scopes []frontend.PlaybackPreferenceScope) error {
+	if s.app == nil || s.app.trackprefs == nil {
+		return nil
+	}
+	return s.app.trackprefs.PreloadScopes(ctx, user, scopes)
+}
+
 func (s surfaceTrackPreferences) PrepareTrackEdit(ctx context.Context, v *frontend.Viewer, scope, id string, edit frontend.TrackPreferenceEdit) (func(*sql.Tx) (func(), error), error) {
 	if err := s.active(ctx, v); err != nil {
 		return nil, err

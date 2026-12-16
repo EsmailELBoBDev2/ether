@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -92,6 +93,9 @@ type Request struct {
 	versionErr           error
 	episodeBrowse        bool
 	episodeBrowsePartial bool
+	path                 string
+	enrichment           *enrichmentReadStatus
+	enrichmentOptional   bool
 	supportSession       string // diagnostics-only transcode session correlation
 	supportAttempt       string // diagnostics-only request correlation; never sent to clients
 
@@ -101,6 +105,11 @@ type Request struct {
 	// clientless native player's read as its viewer's (unattributed) traffic,
 	// rather than dropping it under a synthetic device the capture never saw.
 	diag *diagIdentity
+}
+
+type enrichmentReadStatus struct {
+	partial     atomic.Bool
+	unavailable atomic.Bool
 }
 
 type diagIdentity struct {
@@ -139,6 +148,7 @@ func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *
 	copy := *pr
 	copy.versionErr = nil
 	copy.episodeBrowsePartial = false
+	copy.enrichmentOptional = true
 	return withRequest(ctx, &copy), &copy, cancel
 }
 
@@ -187,6 +197,8 @@ func ParseRequest(r *http.Request, trusted ...netip.Prefix) *Request {
 
 func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Request {
 	pr := &Request{
+		path:             r.URL.Path,
+		enrichment:       new(enrichmentReadStatus),
 		Token:            plexParam(r, "X-Plex-Token"),
 		ClientID:         plexParam(r, "X-Plex-Client-Identifier"),
 		Product:          plexParam(r, "X-Plex-Product"),

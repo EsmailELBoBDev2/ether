@@ -885,10 +885,8 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 		cur.ws = out[k]
 		out[k] = overlayWatchActions(cur, w, s.ResumeAfter())
 	}
-	if err := s.fillParentViewed(ctx, userID, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	// A failed parent timestamp lookup leaves the primary watch rows intact.
+	return out, s.fillParentViewed(ctx, userID, out)
 }
 
 // PageUserData reads watch progress and the page's favorite, not-interested

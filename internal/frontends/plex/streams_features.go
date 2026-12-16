@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -18,6 +19,17 @@ type TrackPreferences = frontend.PlaybackTrackPreferences
 type MarkerProvider = frontend.MarkerRanges
 
 func (s *Server) trackScope(ctx context.Context, key frontend.RatingKey) frontend.TrackScope {
+	return s.trackScopeWithShow(ctx, key, 0)
+}
+
+func (s *Server) trackScopeWithShow(ctx context.Context, key, showHint frontend.RatingKey) frontend.TrackScope {
+	scope, _ := reqmemo.Do(ctx, "plex:track-scope:"+key.String()+":"+FromContext(ctx).ClientID, func() (frontend.TrackScope, error) {
+		return s.readTrackScope(ctx, key, showHint), nil
+	})
+	return scope
+}
+
+func (s *Server) readTrackScope(ctx context.Context, key, showHint frontend.RatingKey) frontend.TrackScope {
 	scope := frontend.TrackScope{Device: FromContext(ctx).ClientID}
 	wanted := frontend.TypeMovie
 	switch key.Kind() {
@@ -29,6 +41,9 @@ func (s *Server) trackScope(ctx context.Context, key frontend.RatingKey) fronten
 		show := key.Parent()
 		if key.Kind() == frontend.KindEpisode {
 			show = show.Parent()
+		}
+		if show == 0 {
+			show = showHint
 		}
 		if show == 0 {
 			if local, ok := s.catalog().(frontend.StoredTitleLookup); ok {
@@ -65,12 +80,18 @@ func (s *Server) trackPreferences() frontend.TrackPreferenceSelector {
 	}})
 }
 func (s *Server) preferredSelection(ctx context.Context, u *frontend.Viewer, key frontend.RatingKey, info frontend.MediaInfo, original string, sel selection) selection {
-	if s.svc().trackPrefs == nil || u == nil {
+	if s.svc().trackPrefs == nil || u == nil || (sel.audioSet && sel.subtitleSet) {
 		return sel
 	}
-	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) { s.log.Warn("scoped stream preferences unavailable", "error", err) })
+	start := time.Now()
+	pr := FromContext(ctx)
+	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) {
+		s.warnEnrichment(ctx, pr, "scoped stream preferences unavailable", start, err)
+		pr.requireEnrichment(key)
+	})
 	if err != nil {
-		s.log.Warn("stream preferences unavailable", "error", err)
+		s.warnEnrichment(ctx, pr, "stream preferences unavailable", start, err)
+		pr.requireEnrichment(key)
 		return sel
 	}
 	sel.audio, sel.audioSet = selected.Audio, selected.AudioSet
@@ -510,7 +531,27 @@ func (s *Server) preloadTrackChoices(ctx context.Context, pr *Request, ts []fron
 	if len(keys) == 0 {
 		return
 	}
+	start := time.Now()
+	if scopes, ok := s.svc().trackPrefs.(interface {
+		PreloadScopes(context.Context, int64, []frontend.PlaybackPreferenceScope) error
+	}); ok {
+		page := make([]frontend.PlaybackPreferenceScope, 0, len(keys))
+		selected := make(map[frontend.RatingKey]bool, len(keys))
+		for _, key := range keys {
+			selected[key] = true
+		}
+		for _, title := range ts {
+			if selected[title.Key] && isPlayable(title.Type) {
+				scope := s.trackScopeWithShow(ctx, title.Key, titleShow(&title))
+				page = append(page, frontend.PlaybackPreferenceScope(scope))
+			}
+		}
+		if err := scopes.PreloadScopes(ctx, pr.User.ID, page); err != nil {
+			s.warnEnrichment(ctx, pr, "preload scoped stream preferences", start, err)
+		}
+	}
+	start = time.Now()
 	if err := s.svc().trackPrefs.PreloadChoices(ctx, pr.User.ID, keys); err != nil {
-		s.log.Warn("preload stream preferences", "err", err)
+		s.warnEnrichment(ctx, pr, "preload stream preferences", start, err)
 	}
 }

@@ -53,6 +53,9 @@ var (
 	// payload (pack lost, restored without packs, or held only by an
 	// unreachable peer). Callers re-grab as if the vault had nothing.
 	ErrPayloadMissing = errors.New("vault: payload missing")
+	// ErrDead: a kept background write found the release marked dead. Only
+	// an explicit playback write may restore a dead release.
+	ErrDead = errors.New("vault: release is dead")
 )
 
 // Health of a stored release's articles.

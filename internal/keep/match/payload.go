@@ -80,20 +80,34 @@ func covers(rec *vault.Record, key vault.Key, b keep.Binding) bool {
 
 // A missing payload is recoverable from the item itself. Preserve richer
 // metadata whenever the existing record already describes the chosen file.
-func (p *pass) descriptor(ctx context.Context, r core.Release, files []debrid.KeepFile, b keep.Binding) (vault.Key, error) {
+// The vault entry is read first: a dead copy is never bound or revived. The
+// record is private when the release, the entry or the hash record says so,
+// one step stricter than Play's per-copy rule, because an unattended job
+// must not bind a public twin of a private torrent as public. A private
+// record is written with a bare hash; tracker data is never carried over.
+func (p *pass) descriptor(ctx context.Context, r core.Release, files []debrid.KeepFile, b keep.Binding) (vault.Key, bool, error) {
 	key := vault.TorrentKey(r.InfoHash)
+	entry, err := p.Vault.Entry(ctx, key)
+	switch {
+	case errors.Is(err, vault.ErrNotFound):
+	case err != nil:
+		return "", false, err
+	case entry.Health == vault.HealthDead:
+		return "", false, vault.ErrDead
+	}
+	private := r.Private || err == nil && entry.Private || core.PrivateHashSeen(r.InfoHash)
 	old, err := p.Vault.Get(ctx, key)
-	if err == nil && covers(old, key, b) {
-		return key, nil
+	if err == nil && covers(old, key, b) && (!private || entry.Private) {
+		return key, private, nil
 	}
 	if err != nil && !errors.Is(err, vault.ErrNotFound) && !errors.Is(err, vault.ErrPayloadMissing) {
-		return "", err
+		return "", false, err
 	}
 	var vs []vault.TorrentFile
 	known := map[string]int{}
 	if old != nil && old.Torrent != nil {
 		if old.Torrent.InfoHash != r.InfoHash {
-			return "", vault.ErrPayloadMissing
+			return "", false, vault.ErrPayloadMissing
 		}
 		vs = slices.Clone(old.Torrent.Files)
 		for i, f := range vs {
@@ -103,27 +117,29 @@ func (p *pass) descriptor(ctx context.Context, r core.Release, files []debrid.Ke
 	for _, f := range files {
 		if i, ok := known[f.Path]; ok {
 			if vs[i].Size > 0 && vs[i].Size != f.Size {
-				return "", vault.ErrPayloadMissing
+				return "", false, vault.ErrPayloadMissing
 			}
 			vs[i].Size = f.Size
 			continue
 		}
 		vs = append(vs, vault.TorrentFile{Path: f.Path, Size: f.Size})
 	}
+	r.Private = private
+	r.SetTorrentSource("", nil)
 	r.MagnetURL = ""
 	req := vault.TorrentRecord(r, vs, nil)
-	if old != nil && old.Torrent != nil {
+	if !private && old != nil && old.Torrent != nil {
 		req.Torrent.Magnet = old.Torrent.Magnet
 	}
 	stored, err := p.Vault.Put(ctx, req)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	rec, err := p.Vault.Get(ctx, key)
 	if err != nil || stored != key || !covers(rec, key, b) {
-		return "", vault.ErrPayloadMissing
+		return "", false, vault.ErrPayloadMissing
 	}
-	return key, nil
+	return key, private, nil
 }
 
 // Match the resolver vault freshness window, but require member evidence.

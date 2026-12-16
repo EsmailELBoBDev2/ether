@@ -85,7 +85,9 @@ func TestKeepSearchEpisode(t *testing.T) {
 	s := New(debrid.NewIndexer(idx, nil), nil, nil, testCfg(), Options{SeriesNamesake: func(context.Context, core.RatingKey, string, int) (bool, error) { return false, nil }})
 	defer s.Close()
 	rows, err := s.SearchForKeep(t.Context(), episodeTitle(), "1080p")
-	if err != nil || len(rows) != 1 || rows[0].Target == nil || rows[0].Target.Episode != 3 || rows[0].Target.PackID != "pack" {
+	// A private torrent ranks as it does for Play; its privacy is recorded.
+	if err != nil || len(rows) != 2 || !rows[0].Private || rows[0].Target == nil || rows[0].Target.Episode != 3 || rows[0].Target.PackID != "private" ||
+		rows[1].Target == nil || rows[1].Target.Episode != 3 || rows[1].Target.PackID != "pack" || !core.PrivateHashSeen(hidden.InfoHash) {
 		t.Fatal(err, idsForKeep(rows))
 	}
 }

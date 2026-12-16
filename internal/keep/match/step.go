@@ -80,6 +80,9 @@ type decision struct {
 	hold    keep.Hold
 	binding keep.Binding
 	routes  []keep.Route
+	// private records how the durable torrent record was written. A
+	// decision made as public is stale once the hash is seen private.
+	private bool
 }
 
 func (d decision) publish(ctx context.Context, tx *keep.Store, j keep.Job) error {
@@ -188,20 +191,32 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 		// decision can outlive its first binding, for example after Unkeep.
 		r.Release = vault.Hold(p.Vault, d.hold.VaultKey)
 		rec, err := p.Vault.Get(ctx, vault.Key(d.hold.VaultKey))
-		if err != nil || rec.Key != vault.Key(d.hold.VaultKey) || d.hold.Protocol == core.ProtocolTorrent && !covers(rec, rec.Key, d.binding) {
+		if err != nil || rec.Key != vault.Key(d.hold.VaultKey) || d.hold.Protocol == core.ProtocolTorrent && (!covers(rec, rec.Key, d.binding) || !p.privacyHolds(ctx, d)) {
 			r.Release()
 			delete(p.results, key)
 			return runner.Result{Err: vault.ErrPayloadMissing}
 		}
 		accounts := p.accounts
 		r.Publish = func(ctx context.Context, tx *keep.Store, j keep.Job) error {
-			if !current(accounts) {
+			if !current(accounts) || d.hold.Protocol == core.ProtocolTorrent && !d.private && core.PrivateHashSeen(d.hold.ContentKey) {
 				return keep.ErrStale
 			}
 			return d.publish(ctx, tx, j)
 		}
 	}
 	return r
+}
+
+// privacyHolds rechecks a torrent decision, cached ones included, against
+// the current vault entry and hash record before it is offered for
+// publication: a dead copy is never bound, and a copy decided as public is
+// redecided once anything marks it private.
+func (p *pass) privacyHolds(ctx context.Context, d decision) bool {
+	entry, err := p.Vault.Entry(ctx, vault.Key(d.hold.VaultKey))
+	if err != nil || entry.Health == vault.HealthDead {
+		return false
+	}
+	return d.private || !entry.Private && !core.PrivateHashSeen(d.hold.ContentKey)
 }
 
 const (
@@ -217,7 +232,8 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		})
 	}
 	rows = slices.DeleteFunc(slices.Clone(rows), func(r core.Release) bool {
-		return r.ID == "" || r.Private || r.Protocol != core.ProtocolTorrent && r.Protocol != core.ProtocolUsenet
+		// Private torrents match as Play would use them; Usenet is unchanged.
+		return r.ID == "" || r.Protocol == core.ProtocolUsenet && r.Private || r.Protocol != core.ProtocolTorrent && r.Protocol != core.ProtocolUsenet
 	})
 	var best Resume
 	if len(rows) != 0 {
@@ -422,7 +438,7 @@ func (p *pass) files(ctx context.Context, a debrid.KeepInventory, hash, id strin
 
 func (p *pass) torrent(ctx context.Context, t *core.Title, r core.Release, b *probes, now time.Time) (decision, string, error) {
 	hash := r.TorrentInfoHash()
-	if len(hash) != 40 || core.PrivateHashSeen(hash) {
+	if len(hash) != 40 {
 		return decision{}, "no-hash", nil
 	}
 	if _, err := hex.DecodeString(hash); err != nil {
@@ -482,10 +498,19 @@ func (p *pass) torrent(ctx context.Context, t *core.Title, r core.Release, b *pr
 	}
 	if len(d.routes) > 0 {
 		r.InfoHash = hash
-		key, err := p.descriptor(ctx, r, payload, d.binding)
-		if err != nil {
+		key, private, err := p.descriptor(ctx, r, payload, d.binding)
+		if errors.Is(err, vault.ErrDead) {
+			return decision{}, "not-held", nil
+		}
+		if errors.Is(err, vault.ErrPayloadMissing) {
 			return decision{}, "missing", nil
 		}
+		if err != nil {
+			// A failed vault read is retryable and must not let a lower
+			// ranked candidate bind in its place.
+			return decision{}, "missing", err
+		}
+		d.private = private
 		d.hold = keep.Hold{ReleaseID: r.ID, Protocol: core.ProtocolTorrent, ContentKey: hash, Name: r.Name, Size: r.Size, VaultKey: string(key), VerifiedAt: now}
 		return d, "matched", nil
 	}

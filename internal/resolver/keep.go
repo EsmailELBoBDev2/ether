@@ -9,9 +9,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// SearchForKeep returns ranked public torrents under the stored profile.
+// SearchForKeep returns ranked torrents under the stored profile.
 // An incomplete result can prove a match, never a definitive miss. Run only
 // the primary search, without Play's live search, rescue or health checks.
+// Private torrents are ranked as Play ranks them: privacy is recorded
+// through Play's own marking and governs acquisition, not ranking.
 func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile string) ([]core.Release, error) {
 	if t == nil || core.ExplicitPlay(ctx) {
 		return nil, core.ErrNotFound
@@ -48,6 +50,9 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 	}
 	pin, hasPin := s.PinFor(t.Key)
 	strict := hasPin && !pin.Fallback
+	if hasPin {
+		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
+	}
 	if strict {
 		rows = []core.Release{pin.Release}
 	}
@@ -71,14 +76,16 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 	var out []core.Release
 	for _, c := range ranked {
 		r := c.rel
-		if c.identityWeak || c.identityConflict || c.fallback || c.belowScore || c.audioUnverified || !c.langOK || r.Private || r.GrantedLocalFile() || r.ID == "" || s.isBadRelease(r) || s.titleReleaseBlocked(t.Key, r.ID) {
+		if c.identityWeak || c.identityConflict || c.fallback || c.belowScore || c.audioUnverified || !c.langOK || r.GrantedLocalFile() || r.ID == "" || s.isBadRelease(r) || s.titleReleaseBlocked(t.Key, r.ID) {
 			continue
 		}
 		if r.Target != nil && r.Target.PackID != "" && s.titleReleaseBlocked(t.Key, r.Target.PackID) {
 			continue
 		}
 		r.InfoHash = r.TorrentInfoHash()
-		if r.InfoHash == "" || core.PrivateHashSeen(r.InfoHash) {
+		// Keep never fetches a .torrent from a tracker, so a hashless row
+		// cannot be matched against account inventory.
+		if r.InfoHash == "" {
 			continue
 		}
 		out = append(out, r)

@@ -717,6 +717,9 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		return err
 	}
+	if err := rebuildBrowsableCount(ctx, tx); err != nil {
+		return err
+	}
 	if err := rebuildStatsTally(ctx, tx); err != nil {
 		return err
 	}

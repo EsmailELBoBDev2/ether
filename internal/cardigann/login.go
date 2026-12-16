@@ -100,6 +100,11 @@ func (r *Runner) ensureLogin(ctx context.Context) error {
 // in again.
 func (r *Runner) reauth(ctx context.Context, stale int64) error {
 	if core.KeepWork(ctx) {
+		r.mu.Lock()
+		if r.version == stale {
+			r.loggedIn = false
+		}
+		r.mu.Unlock()
 		return core.ErrIndexerHostBusy
 	}
 	r.setLoggedIn(false)

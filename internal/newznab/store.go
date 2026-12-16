@@ -376,7 +376,9 @@ func (h *PendingHit) Settle() error {
 	if h.finish == nil {
 		return nil
 	}
-	return h.finish(h.Sent)
+	finish := h.finish
+	h.finish = nil
+	return finish(h.Sent)
 }
 
 // reserve spends a request for a backend that owns its transport.

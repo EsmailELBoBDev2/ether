@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/newznab"
 )
 
 func TestKeepDefersLogin(t *testing.T) {
@@ -33,8 +34,8 @@ func TestKeepDefersLogin(t *testing.T) {
 			if touched || site.loginCount() != 0 || !errors.Is(err, core.ErrIndexerHostBusy) || !coverage.Incomplete() || len(rows) != 0 || !r.loginFailedAt.IsZero() {
 				t.Fatalf("login lock %v, logins %d, incomplete %v, err %v", touched, site.loginCount(), coverage.Incomplete(), err)
 			}
-			if logged, _ := r.session(); logged != warm {
-				t.Fatal("Keep changed session state")
+			if logged, _ := r.session(); logged {
+				t.Fatal("expired session still marked logged in")
 			}
 			rows, err = r.Search(core.WithExplicitPlay(t.Context()), q, nil, nil, nil)
 			if err != nil || len(rows) == 0 || site.loginCount() != 1 {
@@ -229,6 +230,81 @@ func TestRefusedKeepChargeDoesNotDelayPlay(t *testing.T) {
 		waited := <-playDone
 		if waited != 0 {
 			t.Fatalf("Play was delayed %v by a Keep departure that was refused", waited)
+		}
+	})
+}
+
+func TestKeepSolveAdmission(t *testing.T) {
+	for _, playFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Keep", true: "Play"}[playFirst], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+				first := keep
+				if playFirst {
+					first = play
+				}
+				block := make(chan struct{})
+				solver := func(ctx context.Context, site string) error {
+					s := testRunner(t, loadDef(t, "cf.yml"), site, runnerSetup{}).http
+					s.flareHC = &http.Client{Transport: keepTransport(func(*http.Request) (*http.Response, error) {
+						if site == "https://one.invalid" {
+							<-block
+						}
+						w := httptest.NewRecorder()
+						w.WriteString(`{"status":"ok","solution":{"status":200}}`)
+						return w.Result(), nil
+					})}
+					_, err := s.solve(ctx, "https://solver.invalid", site)
+					return err
+				}
+				done := make(chan error, 1)
+				go func() { done <- solver(first, "https://one.invalid") }()
+				synctest.Wait()
+				if err := solver(keep, "https://two.invalid"); !errors.Is(err, core.ErrIndexerHostBusy) {
+					t.Errorf("second solve: %v", err)
+				}
+				if err := solver(play, "https://three.invalid"); err != nil {
+					t.Error(err)
+				}
+				close(block)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if err := solver(keep, "https://two.invalid"); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestKeepSiteDeparture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keep := core.WithKeptBackground(t.Context())
+		const target = "https://site.invalid/"
+		for _, delay := range []time.Duration{0, time.Minute} {
+			s := &httpSession{delay: delay, hosts: newznab.NewHostLimiter(2), site: "first"}
+			charged := false
+			release, err := s.acquireHost(keep, target, func() error {
+				charged = true
+				free, err := s.hosts.Acquire(keep, target, "other")
+				if err != nil {
+					t.Errorf("host held during reservation: %v", err)
+				} else {
+					free()
+				}
+				s.last = time.Now()
+				if delay == 0 {
+					s.playing++
+				}
+				return nil
+			})
+			if release != nil {
+				release()
+			}
+			if !charged || !errors.Is(err, core.ErrIndexerHostBusy) {
+				t.Errorf("delay %v, charged %t, departure after Play overtook Keep: %v", delay, charged, err)
+			}
 		}
 	})
 }

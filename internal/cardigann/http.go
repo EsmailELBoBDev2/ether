@@ -73,7 +73,7 @@ type httpSession struct {
 	mu      sync.Mutex
 	ua      string
 	last    time.Time
-	playing int // active Play searches on a delayed site
+	playing int // active Play searches
 }
 
 func newHTTPSession(def *Definition, origin *url.URL, hc *http.Client, flare func() string, log *slog.Logger) *httpSession {
@@ -182,7 +182,7 @@ func (s *httpSession) userAgent() string {
 
 // pace returns the departure it claimed after waiting out the site delay.
 func (s *httpSession) pace(ctx context.Context) (time.Time, error) {
-	if s.delay <= 0 {
+	if s.delay <= 0 && !core.KeepWork(ctx) {
 		return time.Time{}, nil
 	}
 	s.mu.Lock()
@@ -198,6 +198,10 @@ func (s *httpSession) pace(ctx context.Context) (time.Time, error) {
 			s.mu.Unlock()
 			return time.Time{}, core.ErrIndexerHostBusy
 		}
+	}
+	if s.delay <= 0 {
+		s.mu.Unlock()
+		return time.Time{}, nil
 	}
 	if wait < 0 {
 		wait = 0
@@ -221,7 +225,7 @@ func (s *httpSession) pace(ctx context.Context) (time.Time, error) {
 // Keep waits out the site delay without holding a host slot or reserving
 // a departure. Play can overtake a waiting fallback at any time.
 func (s *httpSession) acquireHost(ctx context.Context, target string, chargeHit func() error) (func(), error) {
-	if s.delay <= 0 || !core.KeepWork(ctx) {
+	if !core.KeepWork(ctx) {
 		return s.hosts.Acquire(ctx, target, s.site)
 	}
 	for {
@@ -240,24 +244,22 @@ func (s *httpSession) acquireHost(ctx context.Context, target string, chargeHit 
 				continue
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if chargeHit != nil {
+			if err := chargeHit(); err != nil {
+				return nil, err
+			}
+		}
 		release, err := s.hosts.Acquire(ctx, target, s.site)
 		if err != nil {
 			return nil, err
 		}
-		// Budget I/O can block or refuse. Play must be free to depart
-		// meanwhile. Recheck the site after admission, before sending.
-		if chargeHit != nil {
-			if err := chargeHit(); err != nil {
-				release()
-				return nil, err
-			}
-			chargeHit = nil
-		}
+		// Play may have overtaken us during budget I/O. Return the
+		// reservation now instead of carrying it into another wait.
 		if _, err := s.pace(ctx); err != nil {
 			release()
-			if err == core.ErrIndexerHostBusy {
-				continue
-			}
 			return nil, err
 		}
 		return release, nil
@@ -442,6 +444,12 @@ func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, er
 		}
 		hresp.Body.Close()
 		releaseHost()
+		if req.hit != nil {
+			// Settle before another hop or a challenge retry can wait.
+			if settleErr := req.hit.Settle(); settleErr != nil {
+				return nil, settleErr
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: read response: %w", s.site, err)
 		}
@@ -528,6 +536,34 @@ type flareSolution struct {
 	} `json:"cookies"`
 }
 
+// Ordinary solves register before waiting for a host slot. Keep yields
+// to them across all sites using the same solver.
+var solverActivity = struct {
+	sync.Mutex
+	active map[string]int
+}{active: make(map[string]int)}
+
+func enterSolver(u *url.URL, keep bool) (func(), error) {
+	key := siteOrigin(u)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		key = strings.TrimSuffix(key, ":"+u.Port())
+	}
+	solverActivity.Lock()
+	defer solverActivity.Unlock()
+	if keep && solverActivity.active[key] != 0 {
+		return nil, core.ErrIndexerHostBusy
+	}
+	solverActivity.active[key]++
+	return func() {
+		solverActivity.Lock()
+		defer solverActivity.Unlock()
+		solverActivity.active[key]--
+		if solverActivity.active[key] == 0 {
+			delete(solverActivity.active, key)
+		}
+	}, nil
+}
+
 // solve asks FlareSolverr to load target in its browser, then adopts the
 // clearance cookies and user agent so direct requests pass.
 func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSolution, error) {
@@ -544,11 +580,22 @@ func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSo
 	if s.log != nil {
 		s.log.Info("cardigann: solving browser challenge through FlareSolverr", "site", s.site)
 	}
+	if !core.KeepWork(ctx) {
+		leave, _ := enterSolver(req.URL, false)
+		defer leave()
+	}
 	releaseHost, err := s.hosts.Acquire(ctx, endpoint, s.site)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseHost()
+	if core.KeepWork(ctx) {
+		leave, err := enterSolver(req.URL, true)
+		if err != nil {
+			return nil, err
+		}
+		defer leave()
+	}
 	resp, err := s.flareHC.Do(req)
 	if err != nil {
 		var ue *url.Error
@@ -583,6 +630,10 @@ func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSo
 	}
 	var cookies []*http.Cookie
 	for _, c := range out.Solution.Cookies {
+		// The solver's browser may have its own anonymous login.
+		if !clearanceCookie(c.Name) {
+			continue
+		}
 		ck := &http.Cookie{Name: c.Name, Value: c.Value, Domain: strings.TrimPrefix(c.Domain, "."), Path: c.Path, HttpOnly: c.HTTPOnly, Secure: c.Secure}
 		if ck.Path == "" {
 			ck.Path = "/"
@@ -646,13 +697,17 @@ func (s *httpSession) setCookieString(site *url.URL, raw string) int {
 	return len(list)
 }
 
+func clearanceCookie(name string) bool {
+	n := strings.ToLower(name)
+	return strings.HasPrefix(n, "cf_") || strings.HasPrefix(n, "__cf") || strings.HasPrefix(n, "__ddg")
+}
+
 // clearCookies drops the session's cookies before a fresh login, keeping
 // browser-challenge clearance cookies (cf_*, __cf*, __ddg*) for the site.
 func (s *httpSession) clearCookies(site *url.URL) {
 	var keep []*http.Cookie
 	for _, c := range s.jar.Cookies(site) {
-		n := strings.ToLower(c.Name)
-		if strings.HasPrefix(n, "cf_") || strings.HasPrefix(n, "__cf") || strings.HasPrefix(n, "__ddg") {
+		if clearanceCookie(c.Name) {
 			keep = append(keep, &http.Cookie{Name: c.Name, Value: c.Value, Path: "/"})
 		}
 	}

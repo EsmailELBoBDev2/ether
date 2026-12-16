@@ -399,7 +399,7 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 // Search runs a request's attempts in order and returns the first
 // non-empty result set.
 func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, tvCats []int, reserve Reserver) ([]core.Release, error) {
-	if s := r.http; s != nil && s.delay > 0 && lane.Of(ctx).Lane == lane.Play {
+	if s := r.http; s != nil && lane.Of(ctx).Lane == lane.Play {
 		s.mu.Lock()
 		s.playing++
 		s.mu.Unlock()
@@ -673,7 +673,7 @@ func (r *Runner) searchPath(ctx context.Context, p SearchPath, v vars, reserve R
 		return nil, fmt.Errorf("%s: search method %q is not supported", r.def.Name, m)
 	}
 	req := request{method: method, url: target.String(), form: form, raw: raw, headers: r.headers(r.def.Search.Headers, v), follow: r.def.FollowRedirect || p.FollowRedirect}
-	if r.http.delay > 0 && core.KeepWork(ctx) {
+	if core.KeepWork(ctx) {
 		// Charge only at departure, once across redirects and challenge retries.
 		req.hit = &newznab.PendingHit{}
 		req.chargeHit = sync.OnceValue(func() error { return reserve(req.hit.Context(ctx), "hit") })

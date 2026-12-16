@@ -303,6 +303,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		windowFacts |= core.FactKeywords
 	}
 	sq := parseSearchQuery(query)
+	matchName := TitleNameMatcher(query)
 	tmdbLookupStarted := false
 	externalID, personID := false, false
 	finish := func(items []core.Title) ([]core.Title, error) {
@@ -476,7 +477,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			seen[t.Key] = true
 			if t.SearchScore == 0 {
 				t.SearchScore = scoreSearchText(sq, &t)
-				if t.Type == core.TypeSeason || t.Type == core.TypeEpisode {
+				if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && matchName(t) == UnmatchedTitleName {
 					t.SearchScore *= searchChildDiscount
 				}
 			}

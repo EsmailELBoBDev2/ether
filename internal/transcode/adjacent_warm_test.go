@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -60,7 +61,8 @@ func TestWarmRungPromotesBeforeTargetIsPublished(t *testing.T) {
 	warmed := &run{track: 1, seq: 7, startSeg: 3, maxDone: 4, produced: 2, proc: proc, paused: true}
 	warm := &adjacentRungWarm{track: 1, origin: clientRungWarm, segment: 3, through: 4, ctx: ctx, cancel: cancel}
 	s := &Session{
-		m: &Manager{}, log: slog.Default(), velaRungSwitch: true, adaptiveHLS: true,
+		m:   &Manager{opts: options{restartAhead: 4 * time.Second}},
+		log: slog.Default(), velaRungSwitch: true, adaptiveHLS: true, segDur: 2 * time.Second,
 		sessionDelivery: sessionDelivery{changed: make(chan struct{})},
 		sessionEncoding: sessionEncoding{cur: &run{track: 0, finished: true}, runSeq: 6},
 	}
@@ -71,10 +73,11 @@ func TestWarmRungPromotesBeforeTargetIsPublished(t *testing.T) {
 		t.Fatal("segment demand waited without a warm or live foreground run")
 	}
 	s.adjacentWarm = warm
-	if waiting, _ := s.adaptiveRungDemandLocked(1, target, false, &attempted); !waiting || s.cur == warmed {
+	if waiting, _ := s.adaptiveRungDemandLocked(1, warm.segment+s.restartLimit(), false, &attempted); !waiting || s.cur == warmed {
 		t.Fatal("segment GET fell through while the matching warm was launching")
 	}
 	warm.run = warmed
+	warm.segmentsPerSecond = 1
 	if waiting, _ := s.adaptiveRungDemandLocked(1, target, false, &attempted); !waiting || s.cur != warmed ||
 		s.adjacentWarm != nil || s.runSeq != warmed.seq || warmed.paused {
 		t.Fatal("segment GET did not take over and resume the existing warm encoder")
@@ -84,5 +87,52 @@ func TestWarmRungPromotesBeforeTargetIsPublished(t *testing.T) {
 	}
 	if !s.needsRestartLocked(target + 1) {
 		t.Fatal("a separate forward seek lost its normal restart behavior")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		origin rungWarmOrigin
+		rate   float64
+		target int
+	}{
+		{name: "far client seek", origin: clientRungWarm, rate: 1, target: 400},
+		{name: "far automatic seek", origin: automaticRungWarm, rate: 1, target: 400},
+		{name: "far media seek", origin: mediaRungWarm, rate: 1, target: 400},
+		{name: "past the base limit without a sample", origin: clientRungWarm, target: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			close(done)
+			proc := &fakeProc{done: done, kill: make(chan struct{})}
+			warmed := &run{track: 1, seq: 7, startSeg: 3, maxDone: 4, produced: 2, proc: proc}
+			warm := &adjacentRungWarm{
+				track: 1, origin: tc.origin, segment: 3, through: 4,
+				ctx: ctx, cancel: cancel, run: warmed, segmentsPerSecond: tc.rate,
+			}
+			foreground := &run{
+				track: 0, startSeg: 3, maxDone: tc.target - 1, produced: tc.target - 3,
+				proc: &fakeProc{done: done, kill: make(chan struct{})},
+			}
+			s := &Session{
+				m:   &Manager{opts: options{restartAhead: 4 * time.Second}},
+				log: slog.Default(), velaRungSwitch: true, adaptiveHLS: true, segDur: 2 * time.Second,
+				sessionDelivery: sessionDelivery{changed: make(chan struct{})},
+				sessionEncoding: sessionEncoding{cur: foreground, runSeq: 6},
+				adjacentWarm:    warm,
+			}
+			defer s.watchers.Wait()
+
+			attempted := false
+			waiting, grace := s.adaptiveRungDemandLocked(1, tc.target, false, &attempted)
+			if waiting || grace != 0 || !attempted || s.cur != foreground || s.adjacentWarm != nil || ctx.Err() == nil {
+				t.Fatal("seek did not cancel the warm and fall through to foreground demand")
+			}
+			s.wantTrack = 1 // The segment handler selects the requested rung after warm demand falls through.
+			if !s.needsRestartLocked(tc.target) {
+				t.Fatalf("foreground demand did not restart at segment %d", tc.target)
+			}
+		})
 	}
 }

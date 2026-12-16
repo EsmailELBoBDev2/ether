@@ -94,7 +94,8 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	// Screen variants differ in paging and metadata. They can share the same
 	// complete plugin rows under the screen's viewer and publication stamp.
-	if len(candidates) == 0 && s.getHost().PageFreshness != nil && !s.liveSessionOnClient(pr) && valid() {
+	stable := !s.liveSessionOnClient(pr)
+	if len(candidates) == 0 && s.getHost().PageFreshness != nil && stable && valid() {
 		return useSnapshot(), false, nil
 	}
 	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
@@ -108,12 +109,14 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		read.until, read.checks = expiry.Until(), expiry.Checks()
 		if known {
 			switch {
-			case err == nil && !result.ScanTruncated && !s.liveSessionOnClient(pr):
+			case err == nil && !result.ScanTruncated && stable && !s.liveSessionOnClient(pr):
 				retained := retainPluginShelfRows(result.Rows)
 				if retained != nil {
 					s.pluginShelfLastGood.store(key, pluginShelfSnapshot{
 						rows: retained, expires: s.now().Add(pluginShelfLastGoodTTL), until: read.until, checks: read.checks,
 					})
+				} else {
+					s.pluginShelfLastGood.store(key, pluginShelfSnapshot{})
 				}
 			case err != nil && pluginShelfErrorStatus(err) != http.StatusServiceUnavailable:
 				s.pluginShelfLastGood.store(key, pluginShelfSnapshot{})

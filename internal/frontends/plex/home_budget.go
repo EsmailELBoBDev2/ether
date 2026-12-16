@@ -96,7 +96,6 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 	// short deadline and independent variant error handling for each painter.
 	ctx, cancel := context.WithDeadline(ctx, budget.until)
 	defer cancel()
-	pages = append([]hubRender(nil), pages...)
 	ctx, batch := s.prepareHubPages(ctx, pr, pages)
 	rows := make([]model.Hub, len(pages))
 	for i := range pages {

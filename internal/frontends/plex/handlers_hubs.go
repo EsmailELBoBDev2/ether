@@ -539,13 +539,14 @@ func stampIncluded(md []model.Metadata) {
 type hubTitlePageKey struct{}
 
 type hubTitlePage struct {
-	guids    map[frontend.RatingKey]string
-	plexMeta plexMetaBatch
-	state    map[frontend.RatingKey]frontend.WatchStatus
-	slots    *slotMediaPage
-	resumes  map[frontend.RatingKey]bool
-	overlays bool
-	leaves   *hubLeafCounts
+	guids           map[frontend.RatingKey]string
+	plexMeta        plexMetaBatch
+	state           map[frontend.RatingKey]frontend.WatchStatus
+	slots           *slotMediaPage
+	resumes         map[frontend.RatingKey]bool
+	overlays        bool
+	leaves          *hubLeafCounts
+	projectedLeaves map[frontend.RatingKey]frontend.AiredEpisodeTally
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -592,6 +593,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
+		batch.projectedLeaves = s.projectedLeafCounts(ctx, pr, all)
 		ctx = s.withHubVersionPage(ctx, pr, all)
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		s.preloadUltraBlur(ctx, all)
@@ -1045,31 +1047,38 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		discovery = append(discovery, spec.Hub)
 	}
 
-	pages := make([]hubRender, 0, len(progress)+len(hubs)+len(discovery))
-	ids := make([]string, 0, len(hubs)+len(discovery))
+	var candidates []frontend.Title
+	specs := make([]hubSpec, 0, len(hubs)+len(discovery))
+	filterPromoted := promotedOnly && !composed
+	for _, hub := range hubs {
+		if hub.ID != "home.ondeck" && frontend.HomePurpose(hub) != "continue" && (!filterPromoted || hub.Promoted) {
+			specs = append(specs, hubSpec{Hub: hub})
+			candidates = append(candidates, hub.Items...)
+		}
+	}
+	for _, hub := range discovery {
+		specs = append(specs, hubSpec{Hub: hub})
+		candidates = append(candidates, hub.Items...)
+	}
+	if facts, ok := s.catalog().(frontend.RowFactsLoader); ok && len(candidates) > 0 {
+		// Seed the common request facts before selecting any row's membership.
+		readHomeRow(ctx, func(ctx context.Context) []frontend.Title { return facts.LoadRowFacts(ctx, candidates) })
+	}
+	pages := make([]hubRender, 0, len(progress)+len(specs))
+	ids := make([]string, 0, len(specs))
 	vis := s.visibilityCtx(ctx)
 	for _, spec := range progress {
 		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, vis))
 	}
-	add := func(hub frontend.Hub) {
-		// Retain the full collection membership for continuation, but
-		// hydrate and paint only the cards Home can show. The Designer
-		// can still use its larger candidate window for suggestion slots.
+	for _, spec := range specs {
+		// Retain collection membership for continuation and render the
+		// candidate window that Home or the Designer needs.
 		window := hubCtx{}
-		if hub.Key != 0 {
+		if spec.Key != 0 {
 			window.visible = candidateCount
 		}
-		pages = append(pages, s.prepareHomeHub(ctx, pr, hubSpec{Hub: hub}, window, vis))
-		ids = append(ids, hub.ID)
-	}
-	filterPromoted := promotedOnly && !composed
-	for _, hub := range hubs {
-		if hub.ID != "home.ondeck" && frontend.HomePurpose(hub) != "continue" && (!filterPromoted || hub.Promoted) {
-			add(hub)
-		}
-	}
-	for _, hub := range discovery {
-		add(hub)
+		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, window, vis))
+		ids = append(ids, spec.ID)
 	}
 	perftrace.CataloguePhase(ctx, "home_render")
 	paintedRows := s.paintHomePages(ctx, pr, pages)

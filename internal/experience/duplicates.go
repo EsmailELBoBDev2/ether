@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 func (s *Service) duplicateSource() (PluginDuplicates, bool) {
@@ -153,13 +154,16 @@ func (s *Service) hiddenCopyKeys(ctx context.Context, v *core.User) map[core.Rat
 	if show, _ := ctx.Value(showHiddenCopiesKey{}).(bool); show {
 		return nil
 	}
-	hidden, err := s.d.HiddenRecordingCopies(ctx, v.ID)
-	if err != nil || len(hidden) == 0 {
-		return nil
-	}
-	set := make(map[core.RatingKey]bool, len(hidden))
-	for _, k := range hidden {
-		set[k] = true
-	}
+	set, _ := reqmemo.Do(ctx, "experience:hidden-recording-copies:"+strconv.FormatInt(v.ID, 10), func() (map[core.RatingKey]bool, error) {
+		hidden, err := s.d.HiddenRecordingCopies(ctx, v.ID)
+		if err != nil || len(hidden) == 0 {
+			return nil, err
+		}
+		set := make(map[core.RatingKey]bool, len(hidden))
+		for _, k := range hidden {
+			set[k] = true
+		}
+		return set, nil
+	})
 	return set
 }

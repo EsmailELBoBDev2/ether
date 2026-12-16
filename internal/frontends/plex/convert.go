@@ -2505,11 +2505,9 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 		if t.Type != frontend.TypeShow && t.Type != frontend.TypeSeason {
 			continue
 		}
-		if t.Key.Allocated() || !viewerEpisodeOrder(&t) {
-			if !s.isExpKindKey(t.Key) {
-				projected = append(projected, t)
-			}
-		} else {
+		if s.projectedLeafCountTitle(t) {
+			projected = append(projected, t)
+		} else if !t.Key.Allocated() && viewerEpisodeOrder(&t) {
 			canonical = append(canonical, t)
 		}
 	}
@@ -2679,19 +2677,30 @@ func (s *Server) listWatchedEpisodes(ctx context.Context, pr *Request, ts []fron
 	return watchedByShow
 }
 
-// applyProjectedListLeafCounts uses stored counts for the page's alternate
-// orders. It does not load the shows' layouts or visit metadata providers.
-func (s *Server) applyProjectedListLeafCounts(ctx context.Context, pr *Request, items []model.Metadata, titles []frontend.Title) {
+func (s *Server) projectedLeafCountTitle(t frontend.Title) bool {
+	return (t.Type == frontend.TypeShow || t.Type == frontend.TypeSeason) &&
+		(t.Key.Allocated() || !viewerEpisodeOrder(&t)) && !s.isExpKindKey(t.Key)
+}
+
+// projectedLeafCounts uses stored counts for the page's alternate orders.
+// It does not load shows' layouts or visit metadata providers.
+func (s *Server) projectedLeafCounts(ctx context.Context, pr *Request, titles []frontend.Title) map[frontend.RatingKey]frontend.AiredEpisodeTally {
 	catalogue, ok := s.catalog().(frontend.AiredEpisodeTallyReader)
-	if !ok || len(titles) == 0 {
-		return
+	if !ok || pr.User == nil || s.state() == nil || len(titles) == 0 {
+		return nil
 	}
 	seen := make(map[frontend.RatingKey]bool, len(titles))
 	var shows []frontend.RatingKey
 	for _, t := range titles {
+		if !s.projectedLeafCountTitle(t) {
+			continue
+		}
 		if show := titleShow(&t); show != 0 && !seen[show] {
 			shows, seen[show] = append(shows, show), true
 		}
+	}
+	if len(shows) == 0 {
+		return nil
 	}
 	var pending []frontend.RatingKey
 	if reader, ok := s.state().(frontend.PendingWatchKeys); ok {
@@ -2699,7 +2708,7 @@ func (s *Server) applyProjectedListLeafCounts(ctx context.Context, pr *Request, 
 	}
 	tallies, err := catalogue.AiredEpisodeTallies(ctx, pr.User.ID, shows, s.now(), pending)
 	if err != nil {
-		return
+		return nil
 	}
 	var judged []frontend.RatingKey
 	for _, tally := range tallies {
@@ -2724,6 +2733,18 @@ func (s *Server) applyProjectedListLeafCounts(ctx context.Context, pr *Request, 
 				}
 			}
 		}
+	}
+	return tallies
+}
+
+func (s *Server) applyProjectedListLeafCounts(ctx context.Context, pr *Request, items []model.Metadata, titles []frontend.Title) {
+	if len(titles) == 0 {
+		return
+	}
+	page, _ := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	tallies := page.projectedLeaves
+	if tallies == nil {
+		tallies = s.projectedLeafCounts(ctx, pr, titles)
 	}
 	byKey := make(map[string]*model.Metadata, len(items))
 	for i := range items {

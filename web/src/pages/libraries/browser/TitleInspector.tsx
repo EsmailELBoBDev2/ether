@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowUpRight,
+  Bookmark,
   Ellipsis,
   Film,
   Pencil,
@@ -76,7 +77,12 @@ export function TitleInspector({
   arrSource?: string;
   manualSeed?: ManualTitleSeed;
   onClose: () => void;
-  watchlistAction?: ReactNode;
+  watchlistAction?: {
+    saved: boolean;
+    label: string;
+    disabled: boolean;
+    toggle: () => void;
+  };
   watchlistViewers?: ReactNode;
   memberAction?: ReactNode;
   onLibraryChange?: () => void;
@@ -179,6 +185,21 @@ export function TitleInspector({
         <Tags size={15} />
         {t("Edit tags")}
       </Button>
+      {watchlistAction ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          disabled={watchlistAction.disabled}
+          onClick={() => {
+            close();
+            watchlistAction.toggle();
+          }}
+        >
+          <Bookmark size={15} fill={watchlistAction.saved ? "currentColor" : "none"} />
+          {watchlistAction.label}
+        </Button>
+      ) : null}
       {watchlistViewers ? (
         <Button
           variant="ghost"
@@ -231,7 +252,6 @@ export function TitleInspector({
       headerActions={
         title && !editing && (isShow || isMovie) ? (
           <>
-            {watchlistAction}
             {matchingLibraries?.length || library.data?.canInclude ? (
               <Button
                 size="sm"
@@ -303,7 +323,6 @@ export function TitleInspector({
           </>
         ) : title && !editing ? (
           <>
-            {watchlistAction}
             {pluginActions}
             <Popover
               open={episodeMenuOpen}

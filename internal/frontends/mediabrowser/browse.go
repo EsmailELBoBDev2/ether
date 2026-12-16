@@ -209,7 +209,9 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 	if t.Rating > 0 {
 		m["CommunityRating"] = t.Rating
 	}
-	if date := cmp.Or(future, t.EpisodeAirDate, t.Released); !date.IsZero() {
+	// PremiereDate is metadata. Playback gating can use a different date
+	// when release evidence changes when the episode can be played.
+	if date := cmp.Or(t.EpisodeAirDate, t.Released); !date.IsZero() {
 		m["PremiereDate"] = wireTime(date)
 	}
 	if len(t.Genres) > 0 {

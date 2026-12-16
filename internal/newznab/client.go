@@ -2236,8 +2236,35 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	var results []core.Release
 	seen := make(map[string]bool)
 	primaryCount = min(primaryCount, len(attempts))
+	// Daily playback can need a date keyword, a numbered lookup, and a
+	// date-parameter lookup. On uncapped direct indexers these independent
+	// queries can share one round-trip window. Keep paced sources serial.
+	type primaryResult struct {
+		rows []core.Release
+		err  error
+	}
+	var dailyResults []primaryResult
+	if req.Daily && core.IndexerPurpose(ctx) == core.IndexerPurposePlayback &&
+		!speculative && !backgroundFlight(ctx) && !c.isProwlarr() && c.DailyAPILimit() == 0 &&
+		primaryCount > 1 && primaryCount <= br.burstLimit(3) {
+		dailyResults = make([]primaryResult, primaryCount)
+		var wg sync.WaitGroup
+		for i, attempt := range attempts[:primaryCount] {
+			wg.Go(func() {
+				dailyResults[i].rows, dailyResults[i].err = c.doSearch(searchCtx, attempt, id, media)
+			})
+		}
+		wg.Wait()
+	}
+	var dailyTerminalErr error
 	for i, attempt := range attempts[:primaryCount] {
-		rows, err := c.doSearch(searchCtx, attempt, id, media)
+		var rows []core.Release
+		var err error
+		if dailyResults == nil {
+			rows, err = c.doSearch(searchCtx, attempt, id, media)
+		} else {
+			rows, err = dailyResults[i].rows, dailyResults[i].err
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -2246,6 +2273,14 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				c.log.Debug("newznab search attempt failed", "outcome", logredact.ErrorKind(err))
 			}
 			if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || transientFailure(err) {
+				if dailyResults != nil {
+					// Read the other completed queries before returning a
+					// partial answer. A failed query still precludes fallbacks.
+					if dailyTerminalErr == nil {
+						dailyTerminalErr = err
+					}
+					continue
+				}
 				if len(results) == 0 {
 					return nil, err
 				}
@@ -2273,6 +2308,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			c.cachePut(ctx, key, results)
 		}
 		return (AttemptResult{Releases: results, Err: firstErr}).Finish(ctx)
+	}
+	if dailyTerminalErr != nil {
+		return nil, dailyTerminalErr
 	}
 	if speculative {
 		// Speculative work (warm-ups, detail discovery, watchlist, cache

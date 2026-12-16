@@ -182,7 +182,7 @@ func numberingTitleMatches(rel core.Release, req core.SearchRequest) bool {
 // and season-less absolute releases ("Show - 750") leave season numbering
 // undecided so XEM/TVDB aliases can still be discovered and matched.
 func canonicalNumberingMatch(rel core.Release, req core.SearchRequest) bool {
-	if !numberingTitleMatches(rel, req) || len(rel.Info.Seasons) == 0 {
+	if len(rel.Info.Seasons) == 0 || !numberingTitleMatches(rel, req) {
 		return false
 	}
 	if rel.Info.FullSeason {
@@ -192,7 +192,7 @@ func canonicalNumberingMatch(rel core.Release, req core.SearchRequest) bool {
 }
 
 func aliasNumberingMatch(rel core.Release, req core.SearchRequest) bool {
-	if !numberingTitleMatches(rel, req) || len(rel.Info.Seasons) == 0 {
+	if len(rel.Info.Seasons) == 0 || !numberingTitleMatches(rel, req) {
 		return false
 	}
 	if rel.Info.FullSeason {

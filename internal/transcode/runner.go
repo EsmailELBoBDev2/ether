@@ -31,6 +31,8 @@ type Command struct {
 	hardwareTry         bool
 	hardwareReservation *hardwareReservation
 	hardwareDecodeOnly  bool
+	// The RTX video encoder is a separate process from its audio muxer.
+	audioForHardwareVideo bool
 	// Capability probes deliberately try unsupported profiles and options.
 	hardwareProbe              bool
 	hardwareBackend            string
@@ -122,7 +124,7 @@ func (ExecRunner) Start(c Command) (Process, error) {
 		if !admitted {
 			control.Close()
 			lifetime.Close()
-			return nil, &EncoderCapacityError{Running: 1}
+			return nil, errSoftwareEncoderBusy
 		}
 	}
 	if err := cmd.Start(); err != nil {

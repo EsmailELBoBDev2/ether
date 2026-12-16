@@ -157,9 +157,13 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 			idle := (s.cur == nil || s.cur.finished) && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing
 			if idle && !restarted && !complete && (len(s.rungs) <= 1 || s.info.Duration <= 0 || s.liveInput) {
 				restarted = true
-				if err := s.startRunForContextLocked(r.Context(), s.lastReq, s.failures > 0, "dash manifest"); err == nil {
-					idle = false
+				err := s.startRunForContextLocked(r.Context(), s.lastReq, s.failures > 0, "dash manifest")
+				if errors.Is(err, errSoftwareEncoderBusy) {
+					s.mu.Unlock()
+					s.writeMediaStartError(w, "dash manifest", 0, -1, err)
+					return
 				}
+				idle = err != nil
 			}
 			if s.info.Duration <= 0 {
 				complete = complete && s.commonDoneLocked() >= 0

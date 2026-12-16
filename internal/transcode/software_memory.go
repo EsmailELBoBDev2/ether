@@ -1,13 +1,18 @@
 package transcode
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
+
+var errSoftwareEncoderBusy = fmt.Errorf("software encoder memory in use: %w", &EncoderCapacityError{Running: 1})
 
 // Inspect the actual output codecs after input selection. The selected device
 // can differ from the encoder (for example, hardware decode with libx264).
-// Raw frame pipes are stages of the same conversion, so the output encoder
-// owns its reservation.
+// Raw frame pipes and JPEG previews are auxiliary outputs. The playback
+// encoder owns the reservation.
 func softwareEncode(c Command) bool {
-	if c.hardwareProbe || c.hardwareBackend != "" {
+	if c.hardwareProbe || c.hardwareBackend != "" || c.audioForHardwareVideo {
 		return false
 	}
 	var audio, video, rawFrames bool
@@ -25,7 +30,7 @@ func softwareEncode(c Command) bool {
 		switch {
 		case arg == "-c:v" || strings.HasPrefix(arg, "-c:v:"):
 			switch value {
-			case "copy":
+			case "copy", "mjpeg":
 			case "rawvideo":
 				rawFrames = true
 			default:
@@ -36,7 +41,7 @@ func softwareEncode(c Command) bool {
 			}
 			i++
 		case arg == "-c:a" || strings.HasPrefix(arg, "-c:a:"):
-			audio = audio || value != "copy" && !strings.HasPrefix(value, "pcm_")
+			audio = audio || value != "copy"
 			i++
 		}
 	}

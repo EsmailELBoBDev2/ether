@@ -30,6 +30,7 @@ type progressWrite struct {
 	before           *progressWrite
 	origin           Origin
 	skipResume       bool
+	discAuthored     bool
 	publishLocalMark bool
 	offline          *frontend.OfflineProgress
 	offlineResult    *frontend.TimelinePersistenceResult
@@ -366,7 +367,16 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 	case w.offline != nil && cur.ws.ViewCount > 0:
 		// A delayed partial viewing cannot undo a completed viewing.
 	case offset == 0 || !explicitCompletion && notStartedWith(offset, cur.ws.Duration, resumeAfter):
-		// Early reports leave the saved position and completion latch alone.
+		live := w.offline == nil && (w.discAuthored || w.origin.Surface != "" || w.timelineState != "")
+		if live && !w.skipResume && cur.ws.ViewOffset > 0 {
+			// A short restart keeps the saved position and its recency. A
+			// late stop for an older episode must not move it ahead of the
+			// episode the viewer has progressed to.
+			cur.watchAt = now
+			return watchEffect{applied: true, offset: offset, fraction: frac}
+		}
+		// A standalone update can still clear the saved position.
+		cur.ws.ViewOffset = 0
 	default:
 		started = !w.skipResume && cur.ws.ViewOffset == 0 && !cur.counted && w.state != "stopped"
 		resume := offset

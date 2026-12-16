@@ -94,9 +94,10 @@ func TestResumePositionsSyncBothWays(t *testing.T) {
 	h.guid.add(m, hexA)
 	h.guid.add(e, hexB)
 	dur := 100 * time.Minute
+	live := state.WithOrigin(ctx, state.Origin{Surface: "vela", ClientID: "player"})
 	progress := func(key core.RatingKey, off time.Duration, state string) {
 		t.Helper()
-		if err := h.st.Progress(ctx, 2, key, off, dur, state); err != nil {
+		if err := h.st.Progress(live, 2, key, off, dur, state); err != nil {
 			t.Fatal(err)
 		}
 	}

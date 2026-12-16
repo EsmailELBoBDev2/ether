@@ -1251,7 +1251,7 @@ func (s *State) submitProgress(ctx context.Context, userID int64, key core.Ratin
 	if frontend.TimelineStored(ctx) {
 		return false, nil
 	}
-	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key)}
+	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
 		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchProgress, progress: w})

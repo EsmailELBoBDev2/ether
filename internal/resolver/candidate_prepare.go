@@ -415,7 +415,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	} else {
 		if s.beginNZBOpening != nil && protocolOf(rel) == core.ProtocolUsenet && vault.KeyOf(rel) == "" &&
 			!core.IsBackgroundCheck(ctx) && ctx.Err() == nil {
-			if budget, _ := ctx.Value(nzbOpeningBudgetKey{}).(*atomic.Bool); budget != nil && budget.CompareAndSwap(false, true) {
+			if budget, _ := ctx.Value(nzbOpeningBudgetKey{}).(*atomic.Bool); budget != nil && (playSlots != nil || budget.CompareAndSwap(false, true)) {
 				var stop func()
 				ctx, stop = s.beginNZBOpening(ctx, rel.ID)
 				defer stop()

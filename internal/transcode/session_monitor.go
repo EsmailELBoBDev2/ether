@@ -931,7 +931,11 @@ func (s *Session) finish(r *run) {
 		}
 		if r.spec.usesHardwarePipeline() {
 			if !s.deferVAAPIRungLocked(r, "VAAPI device failed", err) {
-				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				if r.hardwareInit.failed(stderr) {
+					s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				} else {
+					s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup timed out")
+				}
 				s.gpuFailover.softwareToneOnly = true
 			}
 		} else {

@@ -430,9 +430,6 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 	if res == nil {
 		return p, err
 	}
-	if err != nil || p == nil {
-		res.coolDown()
-	}
 	if p == nil {
 		release()
 		return nil, err

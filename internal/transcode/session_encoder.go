@@ -1147,7 +1147,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		leadDone:    -1,
 		dashDiskSeg: -1,
 		stderr:      newTailBuffer(40),
-		started:     time.Now(),
 		dash:        dr,
 		mode:        rp.mode,
 		planEnd:     rp.planEnd,
@@ -1376,9 +1375,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		hintWork.finish()
 	}
 	launchStarted := time.Now()
-	if spec.TextBurnPath != "" {
-		r.started = launchStarted
-	}
 	launchAttempted := false
 	var hardwareWait time.Duration
 	if err == nil && enhancementSelected(spec.Decision) {
@@ -1439,7 +1435,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			proc, err = start()
 		}
 	}
-	launchTime := time.Since(launchStarted)
+	// Run age excludes source preparation, admission and the process start call.
+	r.started = time.Now()
+	launchTime := r.started.Sub(launchStarted)
 	r.hardwareInit = hardwareInitCheckFor(args)
 	r.hardwareInit.device = r.hardwareInit.device || spec.usesHardwarePipeline() && !r.rtx
 	if hasHardwareDecode(args) {
@@ -1513,7 +1511,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				}
 			case launchAttempted:
 				if !s.deferVAAPIRungLocked(r, "VAAPI encoder could not start", err) {
-					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+					s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
 				}
 			default:
 				s.noteEncoder(false, spec, args)

@@ -451,7 +451,8 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 			// The base anchors the segment clock. An encoded base can be
 			// cheaper than another admitted encode that shares that clock.
 			copyCeiling := base.VideoCopy && r.Bandwidth >= base.Bandwidth
-			duplicate := r.Bandwidth == base.Bandwidth && r.Width == base.Width && r.Height == base.Height
+			duplicate := r.Bandwidth == base.Bandwidth && r.AverageBandwidth == base.AverageBandwidth &&
+				r.Width == base.Width && r.Height == base.Height
 			if copyCeiling || duplicate || r.Codec != base.Codec || r.DynamicRange != base.DynamicRange ||
 				r.FrameRate != base.FrameRate || !adaptiveTracksMatch(s.rungs[t], s.rungs[0]) {
 				continue

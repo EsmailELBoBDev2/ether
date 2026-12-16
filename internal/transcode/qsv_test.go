@@ -106,7 +106,7 @@ func TestQSVDeinterlaceRequiresExecutionProbe(t *testing.T) {
 	}
 }
 
-func TestSessionQSVRuntimeRetry(t *testing.T) {
+func TestLiveSessionQSVRuntimeRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name, first, next string
 		failAll           bool
@@ -115,7 +115,6 @@ func TestSessionQSVRuntimeRetry(t *testing.T) {
 		{"lookahead to ICQ", qsvLA, qsvICQ, false, 2},
 		{"ICQ to VBR", qsvICQ, qsvVBR, false, 2},
 		{"only cached lookahead", qsvLA, qsvICQ, false, 2},
-		{"live lookahead to ICQ", qsvLA, qsvICQ, false, 2},
 		{"bounded retry then CPU", qsvLA, qsvICQ, true, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,7 +149,8 @@ func TestSessionQSVRuntimeRetry(t *testing.T) {
 			req := transcodeRequest(t, "qsv-retry")
 			// Uncalibrated 4K HDR tone-mapping on QSV admits up to 720p.
 			req.Decision.MaxHeight = 720
-			req.LiveInput = strings.HasPrefix(tc.name, "live")
+			// Live sessions without a rung peak can still retry quality modes.
+			req.LiveInput = true
 			s := startSession(t, m, req)
 			if r := get(t, s, 0); r.Code != 200 {
 				t.Fatalf("%d %s", r.Code, r.Body.String())

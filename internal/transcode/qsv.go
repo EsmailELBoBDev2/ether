@@ -42,10 +42,7 @@ func qsvModes(s runSpec, enc string) []string {
 }
 
 func qsvMode(s runSpec, enc string) string {
-	if s.requiresHLSPeak() {
-		return qsvVBR
-	}
-	if s.QSVMode != "" {
+	if s.QSVMode != "" && !s.requiresHLSPeak() {
 		return s.QSVMode
 	}
 	return qsvModes(s, enc)[0]

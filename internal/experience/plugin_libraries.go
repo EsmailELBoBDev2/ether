@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
@@ -3145,10 +3146,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			if sortOrder.IsLastViewed() {
 				q.Filter.TabRules, q.Filter.TabFallback = requireViewerHistoryPolicy(q.Filter.TabRules, q.Filter.TabFallback)
 			}
-			title := sh.Label
-			if strings.TrimSpace(title) == "" {
-				title = sh.Key
-			}
+			title := extend.ResolvePluginRowTitle(sh.Key, sh.Label, nil)
 			purpose := sh.Purpose
 			if purpose == "" {
 				purpose = frontend.RowRecommendation

@@ -3,37 +3,7 @@ package core
 import (
 	"net/url"
 	"strings"
-	"unicode"
-
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 )
-
-// ResolvePluginRowTitle names a plugin list or shelf from its declared label.
-// Labels may refer to the plugin's translations with "$t:key".
-func ResolvePluginRowTitle(id, label string, resolve func(string) (string, bool)) string {
-	label = strings.TrimSpace(label)
-	if key, localized := strings.CutPrefix(label, "$t:"); localized {
-		label = ""
-		if resolve != nil && key != "" {
-			if value, ok := resolve(key); ok {
-				label = strings.TrimSpace(value)
-			}
-		}
-	}
-	if label != "" && !strings.HasPrefix(label, "$t:") && !strings.HasPrefix(label, "plugin:") {
-		return label
-	}
-
-	key, _, _ := strings.Cut(strings.TrimSpace(id), "?")
-	if last := strings.LastIndexAny(key, "/:"); last >= 0 {
-		key = key[last+1:]
-	}
-	words := strings.FieldsFunc(key, func(r rune) bool {
-		return r == '-' || r == '_' || unicode.IsSpace(r)
-	})
-	return cases.Title(language.Und, cases.NoLower).String(strings.Join(words, " "))
-}
 
 // PluginListRowID names a plugin list row (a plugin list source or a
 // Stremio add-on catalogue placed directly on a Recommendations page) for

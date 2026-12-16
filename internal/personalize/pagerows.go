@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
@@ -514,10 +515,22 @@ func genreMatches(t *core.Title, genre string) bool {
 }
 
 func (e *Engine) sourceTitle(kind string) string {
+	if strings.HasPrefix(kind, "plugin:") {
+		return e.pluginListTitle(kind, "")
+	}
 	if s, ok := e.sourceInfo(kind); ok {
 		return s.Title
 	}
 	return kind
+}
+
+// pluginListTitle prefers the live declaration over a cached collection hub.
+func (e *Engine) pluginListTitle(id, cachedTitle string) string {
+	kind, _, _ := strings.Cut(id, "?")
+	if s, ok := e.sourceInfo(kind); ok {
+		return extend.ResolvePluginRowTitle(kind, s.Title, nil)
+	}
+	return extend.ResolvePluginRowTitle(kind, cachedTitle, nil)
 }
 
 func (e *Engine) sourceNeeds(kind string) []string {

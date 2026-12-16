@@ -122,14 +122,15 @@ type Status struct {
 	Items                []Item         `json:"items"`
 }
 type Manager struct {
-	deps   Deps
-	path   string
-	mu     sync.Mutex
-	saveMu sync.Mutex
-	status Status
-	items  map[core.RatingKey]Item
-	cancel context.CancelFunc
-	wake   chan struct{}
+	deps        Deps
+	path        string
+	mu          sync.Mutex
+	saveMu      sync.Mutex
+	status      Status
+	items       map[core.RatingKey]Item
+	cancel      context.CancelFunc
+	wake        chan struct{}
+	intentsWake chan struct{}
 	// settings is the preload configuration of the last pass: a change
 	// gives failed titles another try at once.
 	settings       string
@@ -168,7 +169,7 @@ func New(dir string, d Deps) (*Manager, error) {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	m := &Manager{deps: d, path: filepath.Join(dir, "preload.json"), wake: make(chan struct{}, 1)}
+	m := &Manager{deps: d, path: filepath.Join(dir, "preload.json"), wake: make(chan struct{}, 1), intentsWake: make(chan struct{}, 1)}
 	st := Status{State: "idle"}
 	var b []byte
 	var err error
@@ -349,7 +350,7 @@ func (m *Manager) Wake() {
 		return
 	}
 	if m.deps.Shared != nil {
-		m.deps.Shared.wake()
+		m.deps.Shared.wake(true)
 	}
 	m.mu.Lock()
 	if m.cancel != nil {
@@ -361,6 +362,18 @@ func (m *Manager) Wake() {
 	default:
 	}
 }
+
+// WakeIntents schedules persisted watchlist work without starting a shelf fill.
+func (m *Manager) WakeIntents() {
+	if m.deps.Shared != nil {
+		m.deps.Shared.wake(false)
+	}
+	select {
+	case m.intentsWake <- struct{}{}:
+	default:
+	}
+}
+
 func (m *Manager) Pause(v bool) error {
 	if m.deps.Shared != nil {
 		err := m.deps.Shared.pause(v)
@@ -424,6 +437,8 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			scheduled = true
+		case <-m.intentsWake:
 			scheduled = true
 		case <-m.wake:
 			scheduled = false

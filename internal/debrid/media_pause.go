@@ -179,8 +179,14 @@ func (e *Engine) recordMediaPause(provider, raw string, status int, after time.D
 // A subtitle scan respects shared cooldowns even on an established link.
 // Video reads may keep using that link unless it has its own media pause.
 func (f *remoteFile) checkRangePause(ctx context.Context, provider, raw string) error {
+	mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
 	if core.IsSubtitleRead(ctx) {
 		return f.e.checkMediaPause(provider, raw)
+	}
+	if mode == fetchPrefetch && paceBackgroundRange(ctx) {
+		if err := f.e.checkMediaPause(provider, raw); err != nil {
+			return err
+		}
 	}
 	err := f.checkMediaPause(provider, raw)
 	if err != nil && gateUrgent(ctx) {

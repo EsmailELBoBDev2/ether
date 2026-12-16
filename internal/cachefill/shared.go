@@ -31,6 +31,10 @@ func NewSharedStore(db *sql.DB, node string) *SharedStore { return &SharedStore{
 
 var errLease = errors.New("another cluster node coordinates shared preloading")
 
+// A negative next_run requests a full pass. Zero wakes maintenance and
+// watchlist intents; positive values are the existing lease schedule.
+const fullPassWake int64 = -1
+
 func (s *SharedStore) now(tx *sql.Tx, ctx context.Context) (int64, error) {
 	q := `SELECT CAST(strftime('%s','now') AS INTEGER)`
 	if store.DialectOf(s.db) == store.Postgres {
@@ -73,7 +77,7 @@ func (s *SharedStore) acquire(ctx context.Context) error {
 		if (owner != "" && expires > now) || (owner == "" && next > now) {
 			return errLease
 		}
-		explicitWake = next == 0 && revision > 0
+		explicitWake = next == fullPassWake
 		if explicitWake {
 			// Consume this wake in the lease transaction so another node
 			// cannot turn the same wake into a second full pass.
@@ -251,11 +255,17 @@ func (m *Manager) pin(id string, add bool) error {
 	return m.deps.Cache.Unpin(id, pinReason)
 }
 
-func (s *SharedStore) wake() {
+func (s *SharedStore) wake(full bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO cachefill_shared(id,wake_revision) VALUES(1,1)
-		ON CONFLICT(id) DO UPDATE SET next_run=0, wake_revision=cachefill_shared.wake_revision+1`)
+	next := int64(0)
+	if full {
+		next = fullPassWake
+	}
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO cachefill_shared(id,wake_revision,next_run) VALUES(1,1,?)
+		ON CONFLICT(id) DO UPDATE SET next_run=CASE
+			WHEN cachefill_shared.next_run = -1 THEN cachefill_shared.next_run
+			ELSE excluded.next_run END, wake_revision=cachefill_shared.wake_revision+1`, next)
 }
 func (s *SharedStore) delayNext() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

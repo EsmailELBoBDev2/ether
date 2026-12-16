@@ -699,7 +699,7 @@ func (e *Engine) startTailPrefetch(f *remoteFile) {
 	go func() {
 		defer e.wg.Done()
 		defer e.releaseFile(f)
-		pctx, cancel := context.WithTimeout(context.WithValue(f.ctx, tailPrefetchKey{}, true), tailPrefetchTimeout)
+		pctx, cancel := context.WithTimeout(context.WithValue(core.WithReadOrigin(f.ctx, "debrid.tail", "container index"), tailPrefetchKey{}, true), tailPrefetchTimeout)
 		defer cancel()
 		_ = f.prefetch(pctx, [][2]int64{{start, end}})
 	}()
@@ -2423,7 +2423,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 	}
 	maxRun, _, _ := f.e.tuning()
 	if paceBackgroundRange(ctx) {
-		return f.prefetchSerial(ctx, ranges, maxRun)
+		return f.prefetchSerial(ctx, ranges, min(maxRun, max(1, int64(defaultMaxRunBytes)/f.e.block)))
 	}
 	// An overlapping startup run may straddle the first media Range. Bound
 	// the retained prefix even when the owner configured very large chunks.
@@ -2574,9 +2574,6 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			if err := f.e.checkMediaPause(payload.Provider, payload.URL); err != nil {
 				return nil, timing{}, servedBy{}, err
 			}
-			// Charge the requested blocks even when the host answers quickly.
-			blocks := (end-start)/f.e.block + 1
-			f.e.backgroundNext = time.Now().Add(time.Duration(blocks) * 100 * time.Millisecond)
 		}
 		if isAnalysisRead(ctx) {
 			payload, _ := f.payload()
@@ -2655,6 +2652,11 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			}
 			e := f.e.svc.entryByID(payload.Provider)
 			return e != nil && e.config().Kind == config.DebridAllDebrid
+		}
+		if background {
+			// Charge the requested blocks even when the host answers quickly.
+			blocks := (end-start)/f.e.block + 1
+			f.e.backgroundNext = time.Now().Add(time.Duration(blocks) * 100 * time.Millisecond)
 		}
 		began := f.e.now()
 		resp, tm, err := f.e.get(rctx, u, wireStart, wireEnd, wireSize, urgent, f.conns, func() (admittedRequest, error) {

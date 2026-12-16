@@ -1,0 +1,263 @@
+package catalog
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+var scopedTitleNames = [...]string{"title", "original_title"}
+
+func init() {
+	var ddl strings.Builder
+	for _, name := range scopedTitleNames {
+		for length := 0; length <= 3; length++ {
+			fmt.Fprintf(&ddl, "CREATE INDEX IF NOT EXISTS %s ON catalog_titles(type, %s, popularity DESC, key) WHERE adult=0;\n",
+				scopedNameRankIndex(name, length), scopedNameRankExpr("", name, length))
+		}
+	}
+	store.Register("catalog_scoped_search", 1, ddl.String())
+	store.RegisterAfter("catalog_scoped_search", "catalog")
+}
+
+func scopedNameRankIndex(name string, length int) string {
+	return fmt.Sprintf("catalog_scoped_%s_rank_%d", name, length)
+}
+
+func scopedNameRankExpr(alias, name string, length int) string {
+	fold := "lower(" + alias + name + ")"
+	if length == 0 {
+		return fold
+	}
+	return fmt.Sprintf("substr(%s,1,%d)", fold, length)
+}
+
+type scopedCatalogueArm struct {
+	from, where string
+	args        []any
+	distinct    bool
+}
+
+// queryScopedCatalogue takes the scoped top N of each stream before merging.
+// Keeping N distinct keys per stream suffices for the top N of their union.
+func (c *Catalog) queryScopedCatalogue(ctx context.Context, kind core.MediaType, alias, query, yearless string, titleYear, year, limit int, eligible string, eligibleArgs []any, supplemental []core.RatingKey) ([]core.RatingKey, error) {
+	d := store.DialectOf(c.db)
+	rank, rankArgs := scopedRank(d, alias, query, year)
+	table := "catalog_titles AS " + alias
+
+	var leading []core.RatingKey
+	if store.IsASCII(query) && !strings.ContainsRune(query, 0) {
+		var err error
+		leading, err = c.queryScopedLeading(ctx, alias, query, year, limit, eligible, eligibleArgs)
+		if err != nil || (year == 0 && len(leading) == limit) {
+			return leading, err
+		}
+	}
+
+	arms := c.scopedSubstringArms(kind, alias, query)
+	if titleYear != 0 {
+		for _, arm := range c.scopedSubstringArms(kind, alias, yearless) {
+			arm.where = "(" + arm.where + ") AND " + alias + ".year=?"
+			arm.args = append(arm.args, titleYear)
+			arms = append(arms, arm)
+		}
+	}
+	if len(supplemental) != 0 {
+		from := "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN " + table
+		if d == store.Postgres {
+			from = "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=k.key OFFSET 0) " + alias
+		}
+		arm := scopedCatalogueArm{from: from, where: alias + ".key=k.key", args: []any{ratingKeyJSON(supplemental)}, distinct: true}
+		if alias == "child" {
+			literal, args := scopedNameMatch(d, alias+".", query)
+			arm.where += " AND " + literal
+			arm.args = append(arm.args, args...)
+		}
+		arms = append(arms, arm)
+	}
+	if len(leading) != 0 {
+		arms = append(arms, scopedCatalogueArm{
+			from: "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN " + table, where: alias + ".key=k.key",
+			args: []any{ratingKeyJSON(leading)},
+		})
+	}
+
+	var streams []string
+	var args []any
+	for _, arm := range arms {
+		selectSQL := "SELECT "
+		if arm.distinct {
+			selectSQL += "DISTINCT "
+		}
+		streams = append(streams, "SELECT * FROM ("+selectSQL+rank+" FROM "+arm.from+
+			" WHERE ("+arm.where+") AND "+eligible+" ORDER BY "+scopedRankColumns+" LIMIT ?) AS candidates")
+		args = append(args, rankArgs...)
+		args = append(args, arm.args...)
+		args = append(args, eligibleArgs...)
+		args = append(args, limit)
+	}
+	return c.readScopedCatalogueKeys(ctx, streams, args, limit)
+}
+
+// Exact and prefix streams seek one equality bucket and read it in popularity
+// order. Longer prefixes recheck the full name inside the three-character
+// bucket. Membership and year predicates run before the limit.
+func (c *Catalog) queryScopedLeading(ctx context.Context, alias, query string, year, limit int, eligible string, eligibleArgs []any) ([]core.RatingKey, error) {
+	needle := strings.ToLower(query)
+	length := min(3, len(needle))
+	var streams []string
+	var args []any
+	for _, name := range scopedTitleNames {
+		fold := scopedNameRankExpr(alias+".", name, 0)
+		for exactOrder := 0; exactOrder <= 1; exactOrder++ {
+			bucket, value := 0, needle
+			match := ""
+			var matchArgs []any
+			if exactOrder == 1 {
+				bucket, value = length, needle[:length]
+				match = " AND " + fold + ` LIKE ? ESCAPE '\'`
+				matchArgs = append(matchArgs, escapeLike(needle)+"%")
+				for _, col := range scopedTitleNames {
+					match += " AND " + scopedNameRankExpr(alias+".", col, 0) + "<>?"
+					matchArgs = append(matchArgs, needle)
+				}
+			}
+			firstYearOrder := 1
+			if year > 0 {
+				firstYearOrder = 0
+			}
+			for yearOrder := firstYearOrder; yearOrder <= 1; yearOrder++ {
+				yearMatch := ""
+				if year > 0 {
+					yearMatch = " AND " + alias + ".year<>?"
+					if yearOrder == 0 {
+						yearMatch = " AND " + alias + ".year=?"
+					}
+				}
+				index := scopedNameRankIndex(name, bucket)
+				from := "catalog_titles AS " + alias + c.indexedBy(index)
+				streams = append(streams, fmt.Sprintf(
+					"SELECT * FROM (SELECT %[1]s.key AS key,%[1]s.popularity AS popularity,%[2]d AS exact_order,%[3]d AS year_order,1 AS prefix_order FROM %[4]s WHERE %[5]s=?%[6]s%[7]s AND %[8]s ORDER BY %[1]s.popularity DESC,%[1]s.key LIMIT ?) AS candidates",
+					alias, exactOrder, yearOrder, from, scopedNameRankExpr(alias+".", name, bucket), match, yearMatch, eligible))
+				args = append(args, value)
+				args = append(args, matchArgs...)
+				if year > 0 {
+					args = append(args, year)
+				}
+				args = append(args, eligibleArgs...)
+				args = append(args, limit)
+			}
+		}
+	}
+	return c.readScopedCatalogueKeys(ctx, streams, args, limit)
+}
+
+func (c *Catalog) readScopedCatalogueKeys(ctx context.Context, streams []string, args []any, limit int) ([]core.RatingKey, error) {
+	query := "SELECT ranked.key FROM (" + strings.Join(streams, " UNION ") + ") AS ranked ORDER BY " + scopedRankColumns + " LIMIT ?"
+	rows, err := c.db.QueryContext(ctx, query, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+func (c *Catalog) scopedSubstringArms(kind core.MediaType, alias, query string) []scopedCatalogueArm {
+	d := store.DialectOf(c.db)
+	table := "catalog_titles AS " + alias
+	if d == store.SQLite && (sqliteTrigramMatch(query) || !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3) && !strings.ContainsRune(query, 0) {
+		needle := strings.ToLower(query)
+		runes := []rune(needle)
+		// detail=column supports single trigram terms. Verify the whole
+		// substring before ranking so false positives cannot use the window.
+		last := len(runes) - 3
+		var grams []string
+		for _, offset := range []int{0, last / 2, last} {
+			gram := "\"" + strings.ReplaceAll(string(runes[offset:offset+3]), "\"", "\"\"") + "\""
+			if !slices.Contains(grams, gram) {
+				grams = append(grams, gram)
+			}
+		}
+		trigrams := strings.Join(grams, " AND ")
+		fold := "lower"
+		if !store.IsASCII(query) {
+			fold = "unicode_lower"
+		}
+		var arms []scopedCatalogueArm
+		for _, col := range scopedTitleNames {
+			arms = append(arms, scopedCatalogueArm{
+				from:  "catalog_titles_fts f CROSS JOIN " + table + " NOT INDEXED",
+				where: "catalog_titles_fts MATCH ? AND " + alias + ".key=f.rowid AND instr(" + fold + "(" + alias + "." + col + "),?)>0",
+				args:  []any{col + " : (" + trigrams + ")", needle},
+			})
+		}
+		return append(arms, scopedCatalogueArm{
+			from:  "catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a CROSS JOIN " + table + " NOT INDEXED",
+			where: "catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND " + alias + ".key=a.key AND instr(" + fold + "(a.title),?)>0",
+			args:  []any{trigrams, needle}, distinct: true,
+		})
+	}
+	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
+	if d == store.Postgres && (folded && postgresTitleHasTrigrams(query, true) || hasSearchTrigram(query)) {
+		primary, alternate, primaryArgs, alternateArgs := postgresTitlePredicates(alias+".", query, folded)
+		return []scopedCatalogueArm{
+			{from: table, where: primary, args: primaryArgs},
+			{from: "catalog_alt_titles a CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=a.key OFFSET 0) " + alias,
+				where: alternate, args: alternateArgs, distinct: true},
+		}
+	}
+	return c.scopedShortNameArms(kind, alias, query)
+}
+
+// Keep the existing short-query and punctuation fallback for terms without
+// usable trigrams. These name ranges are ranked before taking their window.
+func (c *Catalog) scopedShortNameArms(kind core.MediaType, alias, query string) []scopedCatalogueArm {
+	needle := strings.ToLower(query)
+	needles := []string{needle}
+	if store.DialectOf(c.db) == store.SQLite && !store.IsASCII(query) && utf8.RuneCountInString(query) < 3 {
+		needles = []string{""}
+		for _, r := range needle {
+			var next []string
+			for _, prefix := range needles {
+				next = append(next, prefix+string(r))
+				for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+					if folded > unicode.MaxASCII {
+						next = append(next, prefix+string(folded))
+					}
+				}
+			}
+			needles = next
+		}
+	}
+	var arms []scopedCatalogueArm
+	for _, needle := range needles {
+		for i, col := range scopedTitleNames {
+			index := [...]string{"catalog_titles_type_lower_title", "catalog_titles_type_lower_original"}[i]
+			expr := scopedNameRankExpr(alias+".", col, 0)
+			where := alias + ".type=? AND " + expr + ">=?"
+			args := []any{string(kind), needle}
+			if upper := searchPrefixUpperBound(needle); upper != "" {
+				where += " AND " + expr + "<?"
+				args = append(args, upper)
+			}
+			where += " AND " + expr + ` LIKE ? ESCAPE '\'`
+			args = append(args, escapeLike(needle)+"%")
+			arms = append(arms, scopedCatalogueArm{from: "catalog_titles AS " + alias + c.indexedBy(index), where: where, args: args})
+		}
+	}
+	return arms
+}

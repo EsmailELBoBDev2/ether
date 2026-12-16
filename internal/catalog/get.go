@@ -151,7 +151,11 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 }
 
 func (c *Catalog) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	t, err := c.storedTitle(ctx, key)
+	return c.projectStoredTitle(ctx, key, false)
+}
+
+func (c *Catalog) projectStoredTitle(ctx context.Context, key core.RatingKey, refresh bool) (*core.Title, error) {
+	t, err := c.storedTitleRead(ctx, key, refresh)
 	if err != nil {
 		return nil, err
 	}
@@ -162,11 +166,15 @@ func (c *Catalog) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 }
 
 func (c *Catalog) storedTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	return c.storedTitleRead(ctx, key, false)
+}
+
+func (c *Catalog) storedTitleRead(ctx context.Context, key core.RatingKey, refresh bool) (*core.Title, error) {
 	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	st, err := c.loadByKey(ctx, key)
+	st, err := c.readStoredTitle(ctx, key, false, refresh)
 	if err != nil {
 		if errors.Is(err, core.ErrNotFound) {
 			if summary, ok := c.summaryTitle(key); ok {
@@ -178,13 +186,11 @@ func (c *Catalog) storedTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 	return &st.t, nil
 }
 
-// RefreshStoredTitle drops the minute cache and reads the stored row again.
+// RefreshStoredTitle reads the stored row again and replaces the cached title
+// after a successful read.
 // Portrait bytes use it when a credit changed inside the current cache minute.
 func (c *Catalog) RefreshStoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	c.cacheMu.Lock()
-	delete(c.titleCache, key)
-	c.cacheMu.Unlock()
-	return c.StoredTitle(ctx, key)
+	return c.projectStoredTitle(ctx, key, true)
 }
 
 func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, error) {

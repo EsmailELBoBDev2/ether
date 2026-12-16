@@ -207,13 +207,15 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	if b.skipCache || b.outcome == homeFailed {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
 	s.collectHomeEntryFacts(r, b, e)
-	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
-	s.warmKey(ctx, pr, e.warm)
+	// Publish before the response can reach another device and before browse
+	// prewarming or impression recording schedules follow-up work.
 	if !b.skipCache && cacheable {
 		s.storeHome(ctx, e)
 	}
+	s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
+	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
+	s.warmKey(ctx, pr, e.warm)
 }
 
 // prepareHomeEntry encodes and stamps a screen for either publication path.

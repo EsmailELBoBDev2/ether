@@ -1277,6 +1277,9 @@ func (s *Server) homeContinueEnabled(ctx context.Context, pr *Request) bool {
 }
 
 func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) {
+	// Keep the stored titles selected by the resume and On Deck batches
+	// available to admission and rendering even if the shared cache advances.
+	r = r.WithContext(frontend.WithSearchMemo(r.Context()))
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
 	if !s.homeContinueEnabled(ctx, pr) {
@@ -1372,6 +1375,7 @@ func (s *Server) continueWatchingItems(v cwVariant) http.HandlerFunc {
 // handleContinueWatchingItems is the flat item list used to refresh
 // Continue Watching shelves.
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request, v cwVariant) {
+	r = r.WithContext(frontend.WithSearchMemo(r.Context()))
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
 	if pm4kClient(pr) {

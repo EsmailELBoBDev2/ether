@@ -76,7 +76,7 @@ func (a *App) searchSourcesFor(stepAside *experience.StepAside) experience.Searc
 		PeopleTitles: a.catalog.PeopleTitles,
 		Details:      a.catalog.SearchDetails,
 	}
-	if a.availability != nil && !a.cfg.Read().Spike.Enabled {
+	if a.availability != nil && a.spikeLibrary == nil {
 		availCat := &availabilityCatalog{Catalog: a.catalog, availability: a.availability}
 		src.Catalog = availCat.Search
 		src.PeopleTitles = availCat.PeopleTitles

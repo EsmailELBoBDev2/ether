@@ -212,7 +212,7 @@ func TestPeopleSnapshotPinsAlreadyRestrictedDurableViewer(t *testing.T) {
 	}
 }
 
-func TestPeopleSnapshotUsesLeasedSectionsAfterSpikeTransition(t *testing.T) {
+func TestPeopleSnapshotKeepsRunningSectionsAfterEmptyTestFilesEdit(t *testing.T) {
 	a := setupTestApp(t, true)
 	ctx := context.Background()
 	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "owner-token"); err != nil {
@@ -239,8 +239,8 @@ func TestPeopleSnapshotUsesLeasedSectionsAfterSpikeTransition(t *testing.T) {
 	}
 	defer after.Close()
 	for _, kind := range []core.MediaType{core.TypeShow, core.TypeSeason, core.TypeEpisode} {
-		if _, ok := after.SectionFor(kind); ok {
-			t.Fatalf("stale TV classifier for %s", kind)
+		if id, ok := after.SectionFor(kind); !ok || id != 2 {
+			t.Fatalf("running TV section missing for %s", kind)
 		}
 	}
 	if id, ok := after.SectionFor(core.MediaType("virtual-other")); !ok || id != 1 {

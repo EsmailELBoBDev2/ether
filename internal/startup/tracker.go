@@ -60,7 +60,8 @@ type Failure struct {
 	Code string `json:"code"`
 	// Detail is the error, with credentials scrubbed. Only the owner,
 	// signed in on the startup page, reads it (see Public).
-	Detail string `json:"detail,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Setting string `json:"setting,omitempty"` // allowlisted setting for owner recovery
 	// Recoverable is set when the start page may restore a backup (a
 	// standalone server, whose database is a file it can replace).
 	Recoverable bool `json:"recoverable,omitempty"`
@@ -292,7 +293,7 @@ const MigrationTask = "migration"
 func (s Status) Public() Status {
 	if s.Failure != nil {
 		f := *s.Failure
-		f.Detail = ""
+		f.Detail, f.Setting = "", ""
 		s.Failure = &f
 	}
 	if s.Database != nil {

@@ -237,9 +237,25 @@ NVENC: use the NVIDIA container toolkit flags shown in
 `docker-compose.example.yml`.
 
 The image's built-in Docker `HEALTHCHECK` runs `ether healthcheck` against the
-configured console port and falls back to the main port. The probe uses
-`/ether/api/health`, or `/ether/api/bootstrap` when reverse proxy authentication
-is configured.
+configured console port and falls back to the main port. When startup fails
+and Ether keeps listening, `GET /ether/api/health` returns HTTP 503 with
+`{"status":"failed","phase":"failed","retryInSeconds":N}` without credentials.
+Open the console at `/ether/` for recovery. The default Docker healthcheck
+marks this state unhealthy. If another service restarts unhealthy containers,
+use `ether healthcheck --liveness` for that restart decision so the recovery
+page stays available.
+
+For Kubernetes, use a TCP probe against the Ether listener for liveness and,
+if used, for the startup probe. Use an HTTP readiness probe against
+`/ether/api/ready` on the console port. This removes an unready pod from
+service traffic while leaving it alive for recovery. Reach the console
+directly on the affected pod while its readiness probe is failing.
+
+Ether keeps a settings-only backup, `config.previous.json`, in its data
+directory. It contains the settings from before the last edit. On a standalone
+server, stop Ether before putting that copy back as `config.json`. Keep the
+existing credential key alongside it. On a cluster node, PostgreSQL remains
+the source of shared settings.
 
 ### Environment overrides
 
@@ -254,6 +270,7 @@ from support bundles.
 
 | Variable | Setting |
 | --- | --- |
+| `ETHER_SPIKE_LOCAL_FILES` | JSON list of local video paths for the test library. Use `[]` to keep the normal library. The file list in **Problems › Server checks** shows the override. |
 | `ETHER_SOURCES_FILE` | Optional path to a read-only JSON file declaring Usenet providers, debrid accounts, and Newznab/Torznab indexers by stable ID. See [Mounted sources](hosting.md#mounted-sources). |
 | `ETHER_USENET_PROVIDERS` | Optional JSON array of Usenet providers by stable ID. See [Provider declarations in the environment](hosting.md#provider-declarations-in-the-environment). |
 | `ETHER_DEBRID_PROVIDERS` | Optional JSON array of debrid accounts by stable ID. See [Provider declarations in the environment](hosting.md#provider-declarations-in-the-environment). |

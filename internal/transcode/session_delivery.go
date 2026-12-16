@@ -408,7 +408,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				writeStartError(errInputExhausted)
 				return
 			}
-			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); left > 0 {
+			if left := s.rungDwellLocked(r.Header.Get("Range") == "", n); !s.adaptiveHLS && left > 0 {
 				// Another rung's run is inside its dwell: wait it out
 				// instead of restarting the encoder now.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining

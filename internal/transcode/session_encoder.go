@@ -633,7 +633,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// Software renditions can briefly overlap while the replacement publishes.
 	// Hardware handoffs drain first, even when there is spare device capacity.
 	hw := s.hardware()
+	var rungExit, rungCleanup <-chan struct{}
 	if warm == nil {
+		if s.adaptiveHLS && demand && s.cancelStarting != nil {
+			s.cancelStarting()
+		}
 		s.stopHandoffLocked()
 		if s.cur != nil && s.cur.proc != nil {
 			// Demand may reach this transition before watch has recorded exit.
@@ -659,7 +663,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				}
 			}
 		} else {
+			// Adaptive HLS writes each rung into a separate directory.
+			// Wait for the encoder slot to clear, then let its remaining
+			// file cleanup finish in the background.
+			if s.adaptiveHLS && demand && !s.isDASH() && s.reaping == nil &&
+				s.cur != nil && !s.cur.finished && s.cur.track != s.wantTrack &&
+				s.cur.spec.Dir != s.runDirLocked() && s.cur.releaseArchiveInput == nil {
+				rungExit = s.cur.proc.Done()
+			}
 			s.stopRunLocked()
+			rungCleanup = s.reaping
 		}
 	}
 	started := false
@@ -693,12 +706,17 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}()
 	for s.reaping != nil || s.starting != nil || s.failedInputDrain != nil {
-		barrier := s.reaping
-		if s.starting != nil {
-			barrier = s.starting
+		barrier, reason := s.reaping, "encoder cleanup"
+		switch {
+		case s.starting != nil:
+			barrier, reason = s.starting, "previous encoder launch"
+		case s.failedInputDrain != nil:
+			barrier, reason = s.failedInputDrain, "failed input readers"
+		case rungExit != nil && barrier == rungCleanup:
+			barrier, reason = rungExit, "previous rung process exit"
 		}
-		if barrier == nil {
-			barrier = s.failedInputDrain
+		if s.adaptiveHLS {
+			s.log.Debug("encoder start waiting", "track", s.wantTrack, "segment", seg, "run", sequence, "reason", reason)
 		}
 		var canceled <-chan struct{}
 		if s.encoder != nil {
@@ -724,6 +742,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.starting = nil
 		}
 		s.resumeFailedInputLocked(barrier)
+		if barrier == rungExit && s.reaping == rungCleanup && s.starting == nil && s.failedInputDrain == nil {
+			break
+		}
 	}
 	// Only a restart at the very start that just published nothing is
 	// moved past it. An earlier start (a seek back, another rung) has
@@ -1250,6 +1271,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	starting := make(chan struct{})
 	s.starting = starting
+	if s.adaptiveHLS && warm == nil {
+		startCtx, cancelStart := context.WithCancel(ctx)
+		ctx, s.cancelStarting = startCtx, cancelStart
+		defer cancelStart()
+	}
 	rtxConfig, runDir, inputLease := s.rtxConfig, s.dir, s.inputLease
 	var stopping <-chan struct{}
 	if s.encoder != nil {
@@ -1444,6 +1470,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	s.mu.Lock()
 	if s.starting == starting {
 		s.starting = nil
+		s.cancelStarting = nil
 	}
 	close(starting)
 	ownershipErr := s.startOwnershipLocked(sequence, seg)

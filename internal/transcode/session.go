@@ -274,6 +274,7 @@ func (s *Session) videoTranscodingOff() bool {
 // sessionEncoding owns one aspect of the session. Fields are guarded by Session.mu.
 type sessionEncoding struct {
 	starting         <-chan struct{}
+	cancelStarting   context.CancelFunc
 	pendingStart     bool
 	pendingSegment   int
 	pendingTrack     int

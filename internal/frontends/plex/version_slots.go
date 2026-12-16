@@ -280,10 +280,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if catalogueDetail {
 			v.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, v.Info, v.Release.Info)
 		}
+		v.Info = v.DisplayMedia(t.Runtime)
 		if manualOffer {
-			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.DisplayBitrateKbps(t.Runtime)}
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
 		} else if htmlTV {
-			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
+			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, !v.Auto)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
@@ -308,20 +309,15 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				claim = &v.Release
 			}
 			unprobedListMedia(&m, t, claim, htmlTV)
+			m.Part[0].Bitrate = m.Bitrate
 		}
 		if listedChoice {
-			// The release label carries the picture quality and size for
-			// the picker. Media attributes also feed automatic selection.
-			m.Bitrate = 0
+			// Withhold the container to keep the row a manual offer.
 			m.Container = ""
 			m.Part[0].Container = ""
 		} else if manualOffer && coldWebOffer {
 			// Plex Web hides unverified offers when they carry no file facts.
-			m.Bitrate = 0
-		} else if streams {
-			// Only the version picker needs a rate; list rows claim nothing
-			// for a cold slot.
-			s.fillVersionBitrate(ctx, t, v, &m)
+			m.Bitrate, m.Part[0].Bitrate = 0, 0
 		}
 		if streams {
 			if issuePlayID {

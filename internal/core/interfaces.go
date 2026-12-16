@@ -1369,6 +1369,8 @@ type MediaInfo struct {
 	Size                   int64          `json:"size"`
 	FileSize               int64          `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
 	BitrateKbps            int            `json:"bitrateKbps"`
+	SyntheticBitrate       bool           `json:"syntheticBitrate,omitempty"`    // a planning rate, superseded by known bytes and runtime
+	SyntheticVideoCodec    bool           `json:"syntheticVideoCodec,omitempty"` // a planning codec, without release or probe evidence
 	Streams                []StreamInfo   `json:"streams"`
 	Estimated              bool           `json:"estimated"`                      // derived from release name, not probed
 	StreamListIncomplete   bool           `json:"streamListIncomplete,omitempty"` // best-effort probe, unsafe for rejecting missing tracks

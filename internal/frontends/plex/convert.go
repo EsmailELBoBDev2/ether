@@ -1187,10 +1187,15 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			info, probedSource = cachedAuto, true
 		}
 	}
-	file := displayPartFile(t, library, sessionFileVersion(info, ps, resumed.rel))
+	version := sessionFileVersion(info, ps, resumed.rel)
+	if singleDetail && !sessionMedia {
+		info = version.DisplayMedia(t.Runtime)
+		version.Info = info
+	}
+	file := displayPartFile(t, library, version)
 	htmlTV := !sessionMedia && plexSmartTVClient(pr)
 	if htmlTV {
-		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info)
+		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info, !singleDetail)
 	}
 	catalogueDetail := singleDetail && !sessionMedia && pr.catalogueDetailKey == t.Key
 	firstPlaceholderIndex := -1

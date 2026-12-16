@@ -247,13 +247,6 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		}
 	}
 	matchedNonAuto := playedIdx > 0
-	autoDuplicatesRow := false
-	for _, v := range vs[1:] {
-		if sameVariantRelease(v.Release, vs[0].Release) {
-			autoDuplicatesRow = true
-			break
-		}
-	}
 	stored := s.selections.get(pr.User.ID, int64(t.Key))
 	out := make([]model.Media, 0, len(vs))
 	usedLabels := make(map[string]bool, len(vs))
@@ -268,10 +261,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		warmAuto := playedIdx < 0 && probedReady && v.Auto && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		variant := v
 		if played || warmAuto {
-			keepReleaseBitrate := probed.Video() != nil && !probeDisagrees(v.Info, probed) && v.Info.BitrateKbps > 0 && (probedRelease != "" || autoDuplicatesRow || probed.BitrateKbps <= 0)
-			variant.Info = mergeProbedVariantInfo(v.Info, probed, keepReleaseBitrate)
+			variant.Info = probed
 		} else if !v.Auto && sameVariantRelease(v.Release, vs[0].Release) && probedReady && !matchedNonAuto && !probeDisagrees(v.Info, probed) {
-			variant.Info = mergeProbedVariantInfo(v.Info, probed, probed.Video() != nil && v.Info.BitrateKbps > 0)
+			variant.Info = probed
 		}
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, variant), usedFiles)
 		catalogueDetail := pr.catalogueDetailKey == t.Key && v.Auto
@@ -285,13 +277,13 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// Listed release choices and versions that cannot start now keep
 		// their picker label and rate. Withhold dimensions and codecs so the
 		// app's own choice stays on Auto while a viewer can still pick them.
+		variant.Info = variant.DisplayMedia(t.Runtime)
 		if htmlTV {
-			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info)
+			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, !v.Auto)
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
-			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
+			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.Info.BitrateKbps}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file, quality.VariantLabel(variant))
-		s.fillVersionBitrate(ctx, t, variant, &m)
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 		var previewSession *frontend.PlaySession
 		if ps != nil && ps.Resolution != nil && (i == playedIdx || v.Release.ID == ps.Resolution.Release.ID) {
@@ -396,8 +388,8 @@ func variantInfoForClient(info frontend.MediaInfo, caps frontend.ClientCaps) fro
 
 // buildMediaVariant attaches the issued Part ID and the label for Play Version.
 func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id int64, file, label string) model.Media {
-	v.Info.BitrateKbps = v.DisplayBitrateKbps(t.Runtime)
 	m := buildFileMedia(t, v.Info, stamp, file)
+	m.Part[0].Bitrate = m.Bitrate
 	if id != int64(t.Key) {
 		m.ID = id
 		m.Part[0].ID = id
@@ -407,24 +399,6 @@ func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id i
 		m.Extra = []model.Attr{model.A("title", label)}
 	}
 	return m
-}
-
-// fillVersionBitrate supplies only the picker rate. A cold slot's release
-// describes its search target, with no size or verified file facts.
-func (s *Server) fillVersionBitrate(ctx context.Context, t *frontend.Title, v frontend.ReleaseVariant, m *model.Media) {
-	if m.Bitrate > 0 || len(m.Part) == 0 {
-		return
-	}
-	rate := v.DisplayBitrateKbps(t.Runtime)
-	if rate <= 0 {
-		if estimator, ok := s.svc().variants.(frontend.ReleaseMediaEstimator); ok {
-			rate = estimator.EstimateReleaseMedia(t, v.Release, nil).BitrateKbps
-		} else if playback := s.playback(); playback != nil {
-			rate = playback.Estimate(ctx, t, frontend.ClientCaps{MaxHeight: v.Release.Info.Height}).BitrateKbps
-		}
-	}
-	// Plex renders an omitted rate as zero, even when the estimate rounds below 1 Kbps.
-	m.Bitrate = max(1, rate)
 }
 
 // applyEditionTitle sets the item's editionTitle (PMS's edition label for
@@ -527,20 +501,6 @@ func sameVariantRelease(a, b frontend.Release) bool {
 	na := strings.TrimSpace(a.Name)
 	nb := strings.TrimSpace(b.Name)
 	return na != "" && strings.EqualFold(na, nb)
-}
-
-func mergeProbedVariantInfo(claimed, probed frontend.MediaInfo, keepReleaseBitrate bool) frontend.MediaInfo {
-	out := probed
-	if keepReleaseBitrate && claimed.BitrateKbps > 0 {
-		out.BitrateKbps = claimed.BitrateKbps
-	}
-	if out.Size <= 0 && claimed.Size > 0 {
-		out.Size = claimed.Size
-	}
-	if out.Duration <= 0 && claimed.Duration > 0 {
-		out.Duration = claimed.Duration
-	}
-	return out
 }
 
 func hasDolbyVision(info frontend.MediaInfo) bool {
@@ -1120,7 +1080,7 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 // height. Use the low end of the usual playback estimate for missing
 // fields so an unknown source doesn't advertise a higher quality tier.
 // Keep the result local to the response.
-func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, info frontend.MediaInfo) frontend.MediaInfo {
+func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, info frontend.MediaInfo, allowCodecFallback bool) frontend.MediaInfo {
 	if !info.Estimated || (t.Type != frontend.TypeMovie && t.Type != frontend.TypeEpisode) || s.playback() == nil {
 		return info
 	}
@@ -1139,12 +1099,15 @@ func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps fron
 		if video.Height <= 0 {
 			video.Height, video.Width = fallback.Height, fallback.Width
 		}
-		if video.Codec == "" {
+		if video.Codec == "" && allowCodecFallback {
 			video.Codec = fallback.Codec
 		}
 		return info
 	}
-	videoOnly := frontend.StreamInfo{Type: "video", Codec: fallback.Codec, Width: fallback.Width, Height: fallback.Height}
+	videoOnly := frontend.StreamInfo{Type: "video", Width: fallback.Width, Height: fallback.Height}
+	if allowCodecFallback {
+		videoOnly.Codec = fallback.Codec
+	}
 	for _, stream := range info.Streams {
 		videoOnly.Index = max(videoOnly.Index, stream.Index+1)
 	}

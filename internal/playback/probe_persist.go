@@ -682,9 +682,11 @@ func (m *Manager) enrichVariantEstimate(v *core.ReleaseVariant, title *core.Titl
 	}
 	if info.BitrateKbps > 0 {
 		v.Info.BitrateKbps = info.BitrateKbps
+		v.Info.SyntheticBitrate = info.SyntheticBitrate
 	}
 	if len(info.Streams) > 0 {
 		v.Info.Streams = info.Streams
+		v.Info.SyntheticVideoCodec = info.SyntheticVideoCodec
 		v.Info.StreamListIncomplete = info.StreamListIncomplete
 	}
 }

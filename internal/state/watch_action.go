@@ -366,7 +366,10 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		applyWatchTransition(cur, completeWatch, 0, count)
 	case w.offline != nil && cur.ws.ViewCount > 0:
 		// A delayed partial viewing cannot undo a completed viewing.
-	case offset == 0 || !explicitCompletion && notStartedWith(offset, cur.ws.Duration, resumeAfter):
+	case (!explicitCompletion || offset == 0) && notStartedWith(offset, cur.ws.Duration, resumeAfter),
+		offset == 0 && cur.ws.ViewOffset > 0:
+		// Not really started, or back at zero over a saved position. A first
+		// start at zero with an unknown duration still begins a viewing.
 		live := w.offline == nil && (w.discAuthored || w.origin.Surface != "" || w.timelineState != "")
 		if live && !w.skipResume && cur.ws.ViewOffset > 0 {
 			// A short restart keeps the saved position and its recency. A

@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
@@ -4045,7 +4046,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		}
 		out := make([]experience.PluginShelf, 0, len(raw))
 		for _, sh := range raw {
-			lbl := plugins.ResolveTextValue(sh.Label, sh.Key, resolveText)
+			lbl := extend.ResolvePluginRowTitle(sh.Key, sh.Label, resolveText)
 			out = append(out, experience.PluginShelf{
 				Key:       sh.Key,
 				Label:     lbl,

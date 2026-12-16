@@ -194,11 +194,7 @@ func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, s
 	}
 	switch {
 	case strings.HasPrefix(r.Source, "plugin:"):
-		kind, hubID, source, title = r.Source, r.Source, core.RowSourceOwner, e.sourceTitle(r.Source)
-		if cr, ok := e.cachedOwnerCollection(user, hc, pl, core.PluginListRowID(r.Source, r.row.Source.Params)); ok && cr.Hub.Title != "" {
-			title = cr.Hub.Title
-		}
-		return hubID, kind, title, source
+		return r.Source, r.Source, e.pickedSourceTitle(r, user, hc, pl, spec), core.RowSourceOwner
 	case r.Source == SourceCollection:
 		collID := r.row.Source.Param("collection", "")
 		kind, hubID, source, title = KindCollectionPrefix+collID, "collection."+collID, core.RowSourceOwner, collID
@@ -239,9 +235,11 @@ func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, s
 func (e *Engine) pickedSourceTitle(r *rule, user *core.User, hc core.HubContext, pl *pagePlan, spec *core.CollectionSpec) string {
 	switch {
 	case strings.HasPrefix(r.Source, "plugin:"):
+		var cachedTitle string
 		if cr, ok := e.cachedOwnerCollection(user, hc, pl, core.PluginListRowID(r.Source, r.row.Source.Params)); ok {
-			return cr.Hub.Title
+			cachedTitle = cr.Hub.Title
 		}
+		return e.pluginListTitle(r.Source, cachedTitle)
 	case r.Source == SourceCollection:
 		collID := r.row.Source.Param("collection", "")
 		if cr, ok := e.cachedOwnerCollection(user, hc, pl, collID); ok && cr.Hub.Title != "" {

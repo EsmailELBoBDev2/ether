@@ -112,8 +112,10 @@ func DescriptorsFor(man Manifest) []extend.Descriptor {
 			"collectionSource": pid,
 			"sections":         []string{"home", "movies", "shows"},
 		}
-		dCol := extend.Descriptor{Kind: extend.KindCollectionSource, ID: pid, Owner: id, Label: textOf(id, ls.Label), Group: man.Name}
-		dRow := extend.Descriptor{Kind: extend.KindRowSource, ID: pid, Owner: id, Label: textOf(id, ls.Label), Group: man.Name}
+		label := textOf(id, strings.TrimSpace(ls.Label))
+		label.Resolved = extend.ResolvePluginRowTitle(pid, ls.Label, nil)
+		dCol := extend.Descriptor{Kind: extend.KindCollectionSource, ID: pid, Owner: id, Label: label, Group: man.Name}
+		dRow := extend.Descriptor{Kind: extend.KindRowSource, ID: pid, Owner: id, Label: label, Group: man.Name}
 		if ls.Hint != "" {
 			h := textOf(id, ls.Hint)
 			dCol.Hint, dRow.Hint = h, h

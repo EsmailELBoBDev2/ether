@@ -3266,6 +3266,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return transcode.SwapVideoUnknown
 		}
 	}
+	// Rank from existing probe facts so delivery cost does not add opens.
 	orderCopyCost := func(alts []core.Release) []core.Release {
 		if videoCost == nil || len(alts) < 2 || core.SingleOnDemandAddon(alts) != "" {
 			return alts
@@ -3453,7 +3454,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil
 	}
-	if fo.down && !fo.repeatedStalls && videoCost == nil {
+	if fo.down && !fo.repeatedStalls {
 		g = m.joinSpeedAlternate(ctx, cur, tried)
 		if g != nil {
 			err := acceptDown(ctx, g)
@@ -3469,7 +3470,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 	}
 	var preferCopy func(*generation) bool
-	if !direct && !fo.encoder && videoCost == nil {
+	if !direct && !fo.encoder {
 		if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
 			if p, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool }); ok {
 				preferCopy = func(next *generation) bool { return p.SwapWouldCopyVideo(next.infoSnapshot()) }
@@ -3488,7 +3489,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		defer stopSearch()
 	}
 	const maxStartupCandidates = 6
-	if g == nil && !direct && prepared == nil && !s.isKind() && videoCost == nil {
+	if g == nil && !direct && prepared == nil && !s.isKind() {
 		// Any healthy alternate continues an encoder session, so open
 		// several at once instead of stalling through each broken one.
 		var failed []string
@@ -3538,8 +3539,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	var hasHLS bool
 	var restartHeight int
 	var restartOutput interface{ RequireReplacementRestart(string) }
-	deferred := make(map[string]core.Release)
-	fallbackCost := transcode.SwapVideoSoftwareUHD
 	var releaseClaim func()
 	var usenetLimitErr error
 	defer func() {
@@ -3618,29 +3617,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				m.dropGeneration(g)
 				g, err = nil, errReplacementNeedsEncoding
 			}
-			if err == nil && videoCost != nil && !fo.encoder {
-				cost := videoCost(g.infoSnapshot())
-				if cost != transcode.SwapVideoCopy {
-					if fallbackGen == nil || cost < fallbackCost {
-						if fallbackGen != nil {
-							m.dropGeneration(fallbackGen)
-						}
-						fallbackGen, fallbackCost = g, cost
-						if copySearchCtx == nil {
-							copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, 8*time.Second)
-						}
-					} else {
-						m.dropGeneration(g)
-					}
-					deferred[res.Release.ID] = res.Release
-					tried = append(tried, res.Release.ID)
-					g = nil
-					if len(res.Alternates) > 0 {
-						alternates = orderAlternates(res.Alternates)
-					}
-					continue
-				}
-			}
 			// Every newly opened file needs a fresh representation. Keep it
 			// available for a remux restart while applying the stall grace.
 			if err == nil && direct {
@@ -3659,7 +3635,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					break
 				}
 			}
-			if err == nil && !direct && videoCost == nil && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
+			if err == nil && !direct && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
 				m.dropGeneration(g)
 				g = nil
 				break
@@ -3821,7 +3797,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			// A full Usenet pool only rules out this candidate. Keep
 			// searching for another delivery source.
 			usenetLimitErr = err
-			delete(deferred, g.releaseID())
 			tried = append(tried, g.releaseID())
 			if len(g.res.Alternates) > 0 {
 				alternates = orderAlternates(g.res.Alternates)
@@ -3962,7 +3937,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		releaseClaim()
 		releaseClaim = nil
 		failedID := g.releaseID()
-		delete(deferred, failedID)
 		if isPlaybackFileFailure(err) {
 			m.rememberFileFailure(g, err)
 			m.recordTimeline(s, TimelineEvent{
@@ -3977,15 +3951,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.unpinLive(failedID)
 		tried = append(tried, failedID)
 		if fo.down && !fo.repeatedStalls && !fo.startup {
-			m.noteFailedDownFailover(s, slices.DeleteFunc(slices.Clone(tried), func(id string) bool {
-				return deferred[id].ID != ""
-			}))
+			m.noteFailedDownFailover(s, tried)
 		} else if fo.encoder {
 			m.noteTriedReleases(s, []string{failedID})
 		} else {
-			m.noteTriedReleases(s, slices.DeleteFunc(slices.Clone(tried), func(id string) bool {
-				return deferred[id].ID != ""
-			}))
+			m.noteTriedReleases(s, tried)
 		}
 		if rolledBack {
 			s.resetSpeed(m.now(), m.opts.SpeedGrace)
@@ -4041,7 +4011,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			tried = []string{cur.releaseID()}
 		}
 		for _, id := range tried {
-			if deferred[id].ID == "" && !slices.Contains(s.tried, id) {
+			if !slices.Contains(s.tried, id) {
 				s.tried = append(s.tried, id)
 			}
 		}
@@ -4049,12 +4019,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			s.alternates = g.res.Alternates
 		} else {
 			s.alternates = withoutTried(alternates, append(slices.Clone(s.tried), g.releaseID()))
-		}
-		for _, id := range tried {
-			release := deferred[id]
-			if release.ID != "" && id != g.releaseID() && !slices.ContainsFunc(s.alternates, func(alt core.Release) bool { return alt.ID == id }) {
-				s.alternates = append(slices.Clone(s.alternates), release)
-			}
 		}
 	}, func() {
 		if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok && g.src != nil {

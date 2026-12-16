@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -35,6 +36,17 @@ type cachedResults struct {
 	Format        int                            `json:"format"`
 	Releases      []core.Release                 `json:"releases"`
 	PrivateHashes []string                       `json:"privateHashes,omitempty"`
+}
+
+func cacheOriginKey(row int) string {
+	return "row:" + strconv.Itoa(row)
+}
+
+func (doc cachedResults) releaseOrigin(row int) *core.ReleaseOrigin {
+	if origin := doc.Origins[cacheOriginKey(row)]; origin != nil {
+		return origin
+	}
+	return doc.Origins[doc.Releases[row].ID]
 }
 
 // minAddonSecret is the shortest addon path segment treated as a secret:
@@ -180,7 +192,6 @@ func mapHeaders(r *core.Release, fn func(string) (string, bool)) bool {
 func encodeCached(cfg config.Indexer, results []core.Release, private []string) ([]byte, bool) {
 	secrets := cacheSecretsFor(cfg)
 	out := make([]core.Release, 0, len(results))
-	var origins map[string]*core.ReleaseOrigin
 	for _, r := range results {
 		// Private magnet credentials may come from an indexer we cannot
 		// rehydrate from configured secrets. Keep those results live.
@@ -197,15 +208,9 @@ func encodeCached(cfg config.Indexer, results []core.Release, private []string) 
 		if !mapHeaders(&r, func(v string) (string, bool) { return redactLink(v, secrets) }) {
 			return nil, false
 		}
-		if r.Origin != nil {
-			if origins == nil {
-				origins = make(map[string]*core.ReleaseOrigin)
-			}
-			origins[r.ID] = r.Origin
-		}
 		out = append(out, r)
 	}
-	raw, err := marshalSearchCache(cachedResults{Format: cacheFormat, Origins: origins, Releases: out, Identity: searchIdentity(cfg), PrivateHashes: private})
+	raw, err := marshalSearchCache(cachedResults{Format: cacheFormat, Releases: out, Identity: searchIdentity(cfg), PrivateHashes: private})
 	return raw, err == nil
 }
 
@@ -246,8 +251,10 @@ func (c *Client) decodeCachedPrivate(raw string) ([]core.Release, []string, bool
 			doc.Releases[i].ID = releaseID(indexerIDFor(cfg), doc.Releases[i].GUID, doc.Releases[i].NZBURL+doc.Releases[i].Name)
 		}
 	}
-	for i := range doc.Releases {
-		doc.Releases[i].Origin = doc.Origins[doc.Releases[i].ID]
+	if len(doc.Origins) != 0 {
+		for i := range doc.Releases {
+			doc.Releases[i].Origin = doc.releaseOrigin(i)
+		}
 	}
 	return c.bindReleases(doc.Releases), doc.PrivateHashes, true
 }

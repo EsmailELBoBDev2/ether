@@ -455,6 +455,7 @@ type Service struct {
 	reps                 map[string]reputation
 	avail                map[int64]availEntry
 	searchCache          map[string]searchCacheEntry
+	seasonReleaseNumbers map[seasonReleaseKey]seasonReleaseNumbers
 	searchWrites         map[string]*searchWrite
 	poolRevisions        map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
 	recentWarmPicks      map[warmPickKey]recentWarmPick
@@ -733,6 +734,7 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 		}
 	}
 	clear(s.searchCache)
+	clear(s.seasonReleaseNumbers)
 	clear(s.poolRevisions)
 	clear(s.recentWarmPicks)
 	clear(s.failedHealth)
@@ -767,6 +769,7 @@ func (s *Service) VODCatalogChanged(ctx context.Context) {
 		}
 	}
 	clear(s.searchCache)
+	clear(s.seasonReleaseNumbers)
 	clear(s.poolRevisions)
 	s.mu.Unlock()
 	if s.db != nil {
@@ -3460,6 +3463,7 @@ func (s *Service) normalizeSearchResults(req core.SearchRequest, results []core.
 		// sees the same per-episode release ID.
 		results[i] = withTarget(results[i], req)
 	}
+	s.rememberSeasonReleaseNumbers(req, results)
 	return results
 }
 

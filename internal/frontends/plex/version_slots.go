@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -31,9 +32,8 @@ func (s *Server) finishSlotPage(ctx context.Context, pr *Request, page *slotMedi
 	if page == nil || len(page.refs) == 0 || pr.versionErr != nil {
 		return
 	}
-	ids, err := s.variantIDsFor(ctx, page.refs)
+	ids, err := s.renderVariantIDs(ctx, pr, page.refs)
 	if err != nil {
-		pr.versionErr = err
 		return
 	}
 	for _, finish := range page.finish {
@@ -69,6 +69,34 @@ func (s *Server) variantIDsFor(ctx context.Context, refs []frontend.VariantRef) 
 		return nil, nil
 	}
 	return s.variantIDs.shared.IDsFor(ctx, refs)
+}
+
+// Bound optional episode reads separately so a slow database read leaves
+// the main metadata response time to finish.
+func episodeBrowseReadContext(ctx context.Context, pr *Request) (context.Context, context.CancelFunc) {
+	if !pr.episodeBrowse {
+		return ctx, func() {}
+	}
+	budget := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
+func (s *Server) renderVariantIDs(ctx context.Context, pr *Request, refs []frontend.VariantRef) (map[frontend.VariantRef]int64, error) {
+	readCtx, cancel := episodeBrowseReadContext(ctx, pr)
+	defer cancel()
+	ids, err := s.variantIDsFor(readCtx, refs)
+	if err != nil {
+		if pr.episodeBrowse && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			pr.episodeBrowsePartial = true
+			s.log.WarnContext(ctx, "episode versions unavailable for metadata", "err", err)
+		} else {
+			pr.versionErr = err
+		}
+	}
+	return ids, err
 }
 
 // slotMedia is the single projection for configured menus, including hubs.

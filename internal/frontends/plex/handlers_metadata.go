@@ -356,6 +356,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, err)
 				return
 			}
+			pr.episodeBrowse = t.Type == frontend.TypeEpisode
 			var warmDetail bool
 			if isPlayable(t.Type) {
 				s.recentClients.recordTitle(r, pr, t.Key, s.now())
@@ -1121,6 +1122,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writeKindChildren(w, r, pr, parent, kids)
 		return
 	}
+	pr.episodeBrowse = parent.Type == frontend.TypeSeason
 	// Fill the episode mirror before reading the season rows. A provider's
 	// summary may disagree with its episode payload, including on which
 	// seasons have aired episodes at all.

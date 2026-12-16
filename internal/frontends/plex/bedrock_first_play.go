@@ -12,11 +12,7 @@ import (
 )
 
 const (
-	// playIntentProbeWait caps non-queue play probes and the version work
-	// associated with a queue probe.
-	playIntentProbeWait = 4 * time.Second
-	// playIntentVersionWait bounds the extra wait for header probes on other
-	// versions after Auto's probe, on queue and pre-play metadata reads.
+	// playIntentVersionWait bounds background header probes for other versions.
 	playIntentVersionWait = 1500 * time.Millisecond
 	// playIntentActiveQueueWindow bounds how long a client's active PlayQueue
 	// classifies a lean pre-play /library/metadata/<id> fetch as play intent
@@ -29,10 +25,7 @@ const (
 	playIntentSelectedJoinWindow = 30 * time.Second
 )
 
-const (
-	queuePlayProbeWait          = 8 * time.Second
-	androidTVQueuePlayProbeWait = time.Second
-)
+const queuePlayProbeWait = 8 * time.Second
 
 func plexFireTV(pr *Request) bool {
 	return pr != nil && (frontend.IsFireTV(pr.Product, pr.Device) || frontend.IsFireTV("", pr.Model))
@@ -57,90 +50,62 @@ type queueProbeKey struct {
 	itemID   int64
 }
 
-// queueProbeWaits keeps the first play-intent deadline for each item and client.
+// queueProbeWaits limits repeated background version header work for a queue item.
 type queueProbeWaits struct {
 	mu    sync.Mutex
 	items *lru.Cache[queueProbeKey, time.Time]
 }
 
-func (w *queueProbeWaits) deadline(key queueProbeKey, now time.Time, wait time.Duration) time.Time {
+func (w *queueProbeWaits) admit(key queueProbeKey, now time.Time, wait time.Duration) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.items == nil {
 		w.items = lru.New(lru.Options[queueProbeKey, time.Time]{MaxEntries: 4 * frontend.MaxPlayQueues})
 	}
-	if deadline, ok := w.items.Get(key); ok {
-		return deadline
+	if until, ok := w.items.Get(key); ok && now.Before(until) {
+		return false
 	}
-	deadline := now.Add(wait)
-	w.items.Add(key, deadline)
-	return deadline
+	w.items.Add(key, now.Add(wait))
+	return true
 }
 
 type activePrepareObserver interface {
 	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps) bool
 }
 
-// probePlayIntent runs or joins the shared foreground resolve+probe flight
-// (and concurrent free-source non-Auto version header probes) for an explicit
-// play-intent request (POST /playQueues, play-queue re-centering/takeover, or
-// a pre-play /library/metadata fetch for an item in the client's active queue).
-// It serves direct-play clients that keep pre-play PlayQueue/metadata tracks (desktop,
-// HTPC, Web, Apple TV, mobile, smart TVs, etc.) receive real probed
-// streams and the viewer's rule-selected audio/subtitle tracks on first play
-// (#618, #670, #715, #728, #758).
-//
-// It returns true when handled via PlayMetadataProber (or exact probed tracks
-// are already available), and false when the playback backend does not
-// implement PlayMetadataProber so callers can fall back to warmDetail.
+// playMetadataScheduler registers a shared playback warm-up before returning.
+type playMetadataScheduler interface {
+	SchedulePlexPlayMetadata(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps)
+}
+
+// probePlayIntent admits preparation without spending the response's time on
+// source discovery, health checks, or track probes.
 func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.Title, itemID int64) bool {
 	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
 		return false
 	}
-	// Roku sends its HLS limits on /decision. Probing a queue item first
-	// can wait a full source search with a different capability profile.
+	// These devices disclose their source-selection limits on /decision.
 	if isRokuClient(pr.Platform, pr.Product) {
 		return true
 	}
-	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
-	if !exact && googleTVStreamer(pr) {
-		// The Streamer negotiates its source and tracks on /decision.
-		// Queue headers omit the playback profile, so a foreground queue
-		// probe can pick under different caps and race the real decision.
-		// Let the normal detail warm-up run speculatively until Play joins it.
-		return s.joinActivePrepare(ctx, pr, t)
-	}
-	prober, ok := s.playback().(frontend.PlayMetadataProber)
-	if !exact && !ok {
+	if googleTVStreamer(pr) {
 		return false
 	}
-	started := time.Now()
-	wait := queuePlayProbeWait
-	if !exact && (plexFireTV(pr) || strings.EqualFold(pr.Product, "Plex for Android (TV)")) {
-		// /decision joins the same foreground flight and publishes its
-		// actual tracks. Leave it the wait for a slow source instead of
-		// holding both the queue and the subsequent metadata fetch.
-		wait = androidTVQueuePlayProbeWait
+	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
+	caps := s.clientCapsForKey(pr, t.Key)
+	if !s.cfg().Transcode.VideoTranscodingOff() {
+		caps = preferFireTVSource(caps)
 	}
-	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, started, wait)
-	probeCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	if probeCtx.Err() != nil {
-		return true
-	}
-	var autoProbe func(context.Context) error
 	if !exact {
-		caps := s.clientCapsForKey(pr, t.Key)
-		if !s.cfg().Transcode.VideoTranscodingOff() {
-			caps = preferFireTVSource(caps)
-		}
-		// Auto gets the shared item deadline. The version probes retain their
-		// shorter budget inside runPlayIntentProbes.
-		autoProbe = func(c context.Context) error {
-			return prober.ProbePlayMetadata(frontend.WithQueuePlayProbe(c), pr.User, t.Key, caps)
+		if scheduler, ok := s.playback().(playMetadataScheduler); ok {
+			scheduler.SchedulePlexPlayMetadata(ctx, pr.User, t.Key, caps)
+		} else {
+			return false
 		}
 	}
-	s.runPlayIntentProbes(probeCtx, pr, t, exact, playIntentProbeWait, playIntentVersionWait, autoProbe)
+	if s.queueProbeWaits.admit(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), queuePlayProbeWait) {
+		s.schedulePlayVersionHeaders(pr.User, t.Key, caps, playIntentVersionWait)
+	}
 	return true
 }
 
@@ -157,40 +122,16 @@ func googleTVStreamer(pr *Request) bool {
 	return false
 }
 
-// joinActivePrepare waits bounded on an already-running foreground Prepare
-// flight for this client and title so a metadata read arriving during playback
-// startup receives the probed streams rather than an estimate (#758). It never
-// starts a probe or runs version discovery.
-func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend.Title) bool {
-	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
-		return false
+// An active Prepare already owns the source. Metadata reads use the stored
+// tracks until that flight publishes its result.
+func (s *Server) hasActivePrepare(pr *Request, t *frontend.Title) bool {
+	if obs, ok := s.playback().(activePrepareObserver); ok {
+		return obs.HasActivePrepare(pr.User, t.Key, s.clientCapsForKey(pr, t.Key))
 	}
-	obs, ok := s.playback().(activePrepareObserver)
-	if !ok {
-		return false
-	}
-	prober, ok := s.playback().(frontend.PlayMetadataProber)
-	if !ok {
-		return false
-	}
-	caps := s.clientCapsForKey(pr, t.Key)
-	if !obs.HasActivePrepare(pr.User, t.Key, caps) {
-		return false
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, playIntentProbeWait)
-	defer cancel()
-	_ = prober.ProbePlayMetadata(probeCtx, pr.User, t.Key, caps)
-	return true
+	return false
 }
 
-// playIntentFirstPlay handles a player's pre-play or startup-time
-// /library/metadata/<id> fetch:
-//   - for non-Plezy clients, uses the queue item's shared probe deadline for
-//     the selected item or its immediate next episode on lean requests;
-//   - outside those queue requests, waits briefly for any active Prepare.
-//
-// Ordinary detail browsing returns false immediately without starting a
-// foreground probe.
+// playIntentFirstPlay recognizes a pre-play fetch for an active queue item.
 func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t *frontend.Title, q url.Values) bool {
 	if pr == nil || pr.User == nil || t == nil || libraryToolClient(pr) || s.isExpKindKey(t.Key) {
 		return false
@@ -202,7 +143,7 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 		reqCtx = ctx
 	}
 	if plezyClient(pr) || s.queues == nil {
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return s.hasActivePrepare(pr, t)
 	}
 	detailPage := metadataOptionOn(q.Get("includeRelated")) || metadataOptionOn(q.Get("includeExtras"))
 	maxAge := playIntentActiveQueueWindow
@@ -214,11 +155,11 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	case 1:
 	case 2:
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
-			return s.joinActivePrepare(reqCtx, pr, t)
+			return s.hasActivePrepare(pr, t)
 		}
 		reqCtx = frontend.WithNextEpisodePreparation(reqCtx, previous)
 	default:
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return s.hasActivePrepare(pr, t)
 	}
 	return s.probePlayIntent(reqCtx, pr, t, itemID)
 }

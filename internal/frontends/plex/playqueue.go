@@ -879,10 +879,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			probeCtx = frontend.WithExplicitPlay(ctx)
 		}
 		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID)) {
-			if pr != nil && pr.detailWaitUntil.IsZero() {
-				startDetailPageWait(pr)
-			}
-			s.warmDetail(ctx, pr, targetTitle)
+			s.scheduleSingleDetailWarm(ctx, pr, targetTitle)
 		}
 		if ctx.Err() != nil {
 			return
@@ -974,7 +971,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	if len(rows) > 0 {
 		mc.Metadata = make([]model.Metadata, len(rows))
 	}
-	catalogCtx := s.exp().NoProviderWait(ctx)
+	catalogCtx := frontend.WithLocalResponse(s.exp().NoProviderWait(ctx))
 	for i, row := range rows {
 		md := &mc.Metadata[i]
 		if row.extra != nil {

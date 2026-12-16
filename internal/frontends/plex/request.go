@@ -71,8 +71,7 @@ type Request struct {
 	// Set on play-intent metadata/playQueue reads (Plezy and Bedrock) so
 	// VersionSlots for that title reads concrete search/probe state instead of
 	// falling back to cold placeholders.
-	playIntentVersionKey frontend.RatingKey
-	queueSourceFailed    bool // pre-roll preparation already found a source failure
+	queueSourceFailed bool // pre-roll preparation already found a source failure
 
 	// Capability is set when authentication used a stream grant or other
 	// session-scoped credential, not a user token. Only transcode

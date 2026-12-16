@@ -179,7 +179,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	// Serve stored catalogue details while bounded enrichment fills the mirror.
 	reqCtx := r.Context()
-	ctx := s.exp().NoProviderWait(reqCtx)
+	ctx := frontend.WithLocalResponse(s.exp().NoProviderWait(reqCtx))
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -190,7 +190,6 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		s.handleHubItems(w, r)
 		return
 	}
-	startDetailPageWait(pr)
 	// Validate before any catalogue lookup or playback warm-up: these flags
 	// have a boolean integer grammar even when their work is asynchronous.
 	for _, name := range []string{"checkFiles", "skipRefresh", "asyncCheckFiles", "checkFileAvailability", "asyncAugmentMetadata", "asyncRefreshLocalMediaAgent", "asyncRefreshAnalysis"} {

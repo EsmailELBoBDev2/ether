@@ -404,6 +404,17 @@ func isTVDetailKey(key core.RatingKey) bool {
 	}
 }
 
+// SchedulePlexPlayMetadata registers the shared opening before the Plex
+// response is written. The manager owns the worker and its deadline.
+func (m *Manager) SchedulePlexPlayMetadata(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.prewarm(core.WithQueuePlayProbe(ctx), user, key, caps, core.PrewarmOptions{
+		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
+	}, true, true, nil)
+}
+
 // ProbeMetadata resolves and probes the detail page's source without creating a
 // playback session or prefetching video. Owner cache/warm-up settings and
 // admission limits apply. Slow probes finish in the background; the caller
@@ -846,6 +857,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		prefetchBytes = maxWarmPrefetchBytes
 	}
 	timeout := 45 * time.Second
+	tap := playProbe && opts.MetadataOnly && core.QueuePlayProbe(requestCtx)
+	if tap {
+		timeout = 15 * time.Second
+	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	now := m.now()
 	m.mu.Lock()
@@ -915,6 +930,20 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	existing := m.warm[id]
 	upgrade := existing != nil && reason == core.PrewarmNextEpisode && !metadata && !playProbe &&
 		!existing.openingPrefetch && !existing.headUpgrade
+	if tap && existing != nil && !existing.playProbe && previous == 0 {
+		select {
+		case <-existing.done:
+			// Keep any finished warm facts for the stream request.
+		default:
+			if existing.sourceReady && warmSelectionMatches(existing, m.selectProfile(caps, user, key), caps) {
+				existing.markPlay(requestCtx)
+				existing.markPromoted()
+			} else {
+				m.removeWarmLocked(id)
+				existing = nil
+			}
+		}
+	}
 	if existing != nil && !upgrade {
 		accepted := report == nil && !existing.headUpgrade && m.scheduleChannelWindowLocked(existing, opts.StartOffset)
 		ready := false
@@ -924,7 +953,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		default:
 		}
 		m.mu.Unlock()
-		if reason == core.PrewarmDetail && !opts.DuringPlayback {
+		if !tap && reason == core.PrewarmDetail && !opts.DuringPlayback {
 			m.scheduleVersionProbes(user, key, caps)
 			if !playProbe && !cachedMetadata {
 				m.scheduleVersionPrechecks(user, key, caps, "", core.Release{}, detailVersionPrechecks)
@@ -1120,6 +1149,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if reason == core.PrewarmNextEpisode && cfg.PrefetchNextEpisode {
 				ctx = core.WithSpeculativeGrabs(ctx)
 			}
+		}
+		if tap {
+			ctx = core.WithQueuePlayProbe(ctx)
 		}
 		if e.nextEpisode {
 			if !playProbe || !core.QueuePlayProbe(requestCtx) {
@@ -2320,7 +2352,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if !e.sourceReady && !e.playProbe {
+		if !e.sourceReady && !e.playProbe && !e.isPromoted() {
 			// A passive decision can bypass a speculative lookup that has
 			// yet to find a source.
 			if warmID == id && !e.isPromoted() {
@@ -2352,7 +2384,11 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		started := time.Now()
 		budget := takeWarmOpeningWait
 		if deadline, ok := ctx.Deadline(); ok {
-			budget = min(budget, deadline.Sub(started)/2)
+			remaining := deadline.Sub(started)
+			if !e.playProbe || caps.Protocol != "plex" {
+				remaining /= 2
+			}
+			budget = min(budget, remaining)
 		}
 		waitErr := waitFlightDone(ctx, e.done, started.Add(budget))
 		m.mu.Lock()

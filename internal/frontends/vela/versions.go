@@ -546,6 +546,9 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 			label = listed[autoIdx].Label
 		}
 		auto["label"] = label
+		if activeReleaseID == "" {
+			addVersionTracks(auto, listed[autoIdx])
+		}
 	}
 
 	autoPlaying := autoID != "" && selectedID == autoID && activeReleaseID != ""

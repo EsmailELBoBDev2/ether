@@ -642,6 +642,7 @@
   "m_0155f0c27d9806": "Altre opzioni: Scaffale locale gestito",
   "m_0155f79a38d2df": "Inserisci una stagione e uno o più numeri di episodio.",
   "m_015928a3774ca6": "Stagionale",
+  "m_015933711a996a": "Nessuna replica",
   "m_015ab35e457cd4": "Carica un backup scaricato",
   "m_015b4853228a04": "Con più pause e spot, il server prepara più clip e in ogni ora c’è meno tempo per i programmi.",
   "m_015be708de9332": "Disattiva il profilo per bambini",
@@ -1737,6 +1738,11 @@
   "m_0392375cc6fa7e": "Il dispositivo grafico {detail} non è stato trovato. La CPU converte il video.",
   "m_03928a7b11b584": "Serie con un episodio in onda oggi o questa settimana.",
   "m_03931b29f864f2": "epg palinsesto",
+  "m_039341d41ec77a": {
+    "one": "Repliche per {count} giorno",
+    "many": "Repliche per {count} giorni",
+    "other": "Repliche per {count} giorni"
+  },
   "m_0393fbf1c42a91": "Controlla i torrent in cache e fornisce file riproducibili tramite la pipeline debrid nativa.",
   "m_039498adf10445": "Cancellare ciò che {name} ha guardato e i punti di ripresa?",
   "m_0395d8cd5ec2f6": "Cerca campi",

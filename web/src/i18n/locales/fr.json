@@ -642,6 +642,7 @@
   "m_0155f0c27d9806": "Plus d’options : Étagère locale gérée",
   "m_0155f79a38d2df": "Saisissez une saison et un ou plusieurs numéros d’épisode.",
   "m_015928a3774ca6": "Saisonnier",
+  "m_015933711a996a": "Pas de replay",
   "m_015ab35e457cd4": "Téléverser une sauvegarde téléchargée",
   "m_015b4853228a04": "Plus il y a de coupures et de spots, plus le serveur prépare de clips et moins il reste de temps d’émission dans chaque heure.",
   "m_015be708de9332": "Désactiver le profil enfant",
@@ -1737,6 +1738,11 @@
   "m_0392375cc6fa7e": "Le périphérique graphique {detail} est introuvable. Le processeur convertit les vidéos.",
   "m_03928a7b11b584": "Séries dont un épisode est diffusé aujourd’hui ou cette semaine.",
   "m_03931b29f864f2": "epg programme horaire",
+  "m_039341d41ec77a": {
+    "one": "Replay pendant {count} jour",
+    "many": "Replay pendant {count} jours",
+    "other": "Replay pendant {count} jours"
+  },
   "m_0393fbf1c42a91": "Vérifie les torrents en cache et fournit des fichiers lisibles via le pipeline debrid natif.",
   "m_039498adf10445": "Effacer les contenus regardés par {name} et ses points de reprise ?",
   "m_0395d8cd5ec2f6": "Rechercher des champs",

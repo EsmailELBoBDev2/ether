@@ -652,6 +652,7 @@
   "m_0155f0c27d9806": "Další možnosti: Spravovaná místní police",
   "m_0155f79a38d2df": "Zadejte řadu a alespoň jedno číslo dílu.",
   "m_015928a3774ca6": "Sezónní",
+  "m_015933711a996a": "Bez zpětného přehrávání",
   "m_015ab35e457cd4": "Nahrát staženou zálohu",
   "m_015b4853228a04": "Více přestávek a spotů znamená více klipů k přípravě na serveru a méně času na pořady v každé hodině.",
   "m_015be708de9332": "Vypnout dětský profil",
@@ -1773,6 +1774,12 @@
   "m_0392375cc6fa7e": "Grafické zařízení {detail} nebylo nalezeno. Video převádí procesor.",
   "m_03928a7b11b584": "Seriály s epizodou vysílanou dnes nebo tento týden.",
   "m_03931b29f864f2": "epg program rozvrh",
+  "m_039341d41ec77a": {
+    "one": "Zpětné přehrávání {count} den",
+    "few": "Zpětné přehrávání {count} dny",
+    "many": "Zpětné přehrávání {count} dní",
+    "other": "Zpětné přehrávání {count} dní"
+  },
   "m_0393fbf1c42a91": "Kontroluje torrenty v mezipaměti a dodává přehratelné soubory přes nativní debrid kanál.",
   "m_039498adf10445": "Vymazat, co {name} sledoval a kde přestal?",
   "m_0395d8cd5ec2f6": "Hledat pole",

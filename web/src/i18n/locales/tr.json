@@ -632,6 +632,7 @@
   "m_0155f0c27d9806": "Diğer seçenekler: Yönetilen yerel raf",
   "m_0155f79a38d2df": "Sezonu ve en az bir bölüm numarasını girin.",
   "m_015928a3774ca6": "Mevsimsel",
+  "m_015933711a996a": "Yayın arşivi yok",
   "m_015ab35e457cd4": "İndirilmiş bir yedeği yükle",
   "m_015b4853228a04": "Ara ve spot sayısı arttıkça sunucu daha fazla klip hazırlar ve her saatte programa daha az süre kalır.",
   "m_015be708de9332": "Çocuk profilini kapat",
@@ -1701,6 +1702,10 @@
   "m_0392375cc6fa7e": "{detail} grafik aygıtı bulunamadı. Videoyu işlemci dönüştürür.",
   "m_03928a7b11b584": "Bugün veya bu hafta bir bölümü yayınlanan diziler.",
   "m_03931b29f864f2": "epg program",
+  "m_039341d41ec77a": {
+    "one": "{count} günlük yayın arşivi",
+    "other": "{count} günlük yayın arşivi"
+  },
   "m_0393fbf1c42a91": "Önbellekteki torrentleri denetler ve oynatılabilir dosyaları yerleşik debrid hattı üzerinden sağlar.",
   "m_039498adf10445": "{name} adlı izleyicinin izledikleri ve kaldığı yerler silinsin mi?",
   "m_0395d8cd5ec2f6": "Alan ara",

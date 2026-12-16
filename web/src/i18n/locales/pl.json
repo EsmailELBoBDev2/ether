@@ -652,6 +652,7 @@
   "m_0155f0c27d9806": "Więcej opcji: Zarządzana półka lokalna",
   "m_0155f79a38d2df": "Wpisz numer sezonu oraz co najmniej jeden numer odcinka.",
   "m_015928a3774ca6": "Sezonowe",
+  "m_015933711a996a": "Brak powtórek",
   "m_015ab35e457cd4": "Prześlij pobraną kopię zapasową",
   "m_015b4853228a04": "Im więcej przerw i spotów, tym więcej klipów musi przygotować serwer i tym mniej czasu w każdej godzinie pozostaje na program.",
   "m_015be708de9332": "Wyłącz profil dziecka",
@@ -1773,6 +1774,12 @@
   "m_0392375cc6fa7e": "Nie znaleziono urządzenia graficznego {detail}. Procesor konwertuje wideo.",
   "m_03928a7b11b584": "Seriale z odcinkiem emitowanym dziś lub w tym tygodniu.",
   "m_03931b29f864f2": "epg schedule program ramówka",
+  "m_039341d41ec77a": {
+    "one": "Powtórki z {count} dnia",
+    "few": "Powtórki z {count} dni",
+    "many": "Powtórki z {count} dni",
+    "other": "Powtórki z {count} dni"
+  },
   "m_0393fbf1c42a91": "Sprawdza torrenty w pamięci podręcznej i dostarcza pliki do odtworzenia przez natywny potok debrid.",
   "m_039498adf10445": "Wyczyścić historię oglądania i miejsca wznowienia profilu {name}?",
   "m_0395d8cd5ec2f6": "Szukaj pól",

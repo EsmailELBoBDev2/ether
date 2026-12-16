@@ -642,6 +642,7 @@
   "m_0155f0c27d9806": "Más opciones: Estantería local gestionada",
   "m_0155f79a38d2df": "Introduce una temporada y uno o más números de episodio.",
   "m_015928a3774ca6": "estacional",
+  "m_015933711a996a": "Sin TV a la carta",
   "m_015ab35e457cd4": "Subir una copia de seguridad descargada",
   "m_015b4853228a04": "A más pausas y anuncios, más clips debe preparar el servidor y menos tiempo queda para programas.",
   "m_015be708de9332": "Desactivar perfil infantil",
@@ -1737,6 +1738,11 @@
   "m_0392375cc6fa7e": "No se encontró el dispositivo gráfico {detail}. La CPU convierte el vídeo.",
   "m_03928a7b11b584": "Series con un episodio que se emite hoy o esta semana.",
   "m_03931b29f864f2": "epg programación horario",
+  "m_039341d41ec77a": {
+    "one": "TV a la carta durante {count} día",
+    "many": "TV a la carta durante {count} días",
+    "other": "TV a la carta durante {count} días"
+  },
   "m_0393fbf1c42a91": "Comprueba los torrents en caché y proporciona archivos reproducibles mediante el flujo debrid nativo.",
   "m_039498adf10445": "¿Borrar lo que {name} ha visto y el punto donde dejó de verlo?",
   "m_0395d8cd5ec2f6": "Buscar campos",

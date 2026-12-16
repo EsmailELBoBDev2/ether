@@ -632,6 +632,7 @@
   "m_0155f0c27d9806": "Fler alternativ: Hanterad lokal hylla",
   "m_0155f79a38d2df": "Ange en säsong och minst ett avsnittsnummer.",
   "m_015928a3774ca6": "Säsongsbetonad",
+  "m_015933711a996a": "Inget tv-arkiv",
   "m_015ab35e457cd4": "Ladda upp en nedladdad säkerhetskopia",
   "m_015b4853228a04": "Fler pauser och inslag ger servern fler klipp att förbereda och minskar programtiden per timme.",
   "m_015be708de9332": "Stäng av barnprofilen",
@@ -1701,6 +1702,10 @@
   "m_0392375cc6fa7e": "Grafikenheten {detail} hittades inte. Processorn konverterar videon.",
   "m_03928a7b11b584": "Serier med ett avsnitt som sänds i dag eller den här veckan.",
   "m_03931b29f864f2": "epg tablå schema",
+  "m_039341d41ec77a": {
+    "one": "Tv-arkiv i {count} dag",
+    "other": "Tv-arkiv i {count} dagar"
+  },
   "m_0393fbf1c42a91": "Kontrollerar cachade torrenter och levererar spelbara filer via den inbyggda debrid-kedjan.",
   "m_039498adf10445": "Vill du rensa vad {name} har sett och var uppspelningen stoppades?",
   "m_0395d8cd5ec2f6": "Sök fält",

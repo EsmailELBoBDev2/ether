@@ -161,6 +161,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
+            shard: app-p-section-budget
+          - os: ubuntu-latest
             shard: app-prism
           - os: ubuntu-latest
             shard: app-migrations
@@ -403,7 +405,12 @@ jobs:
               run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[G-O]'
               ;;
             app-p)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism|^TestPlexSectionAllQueryBudget$'
+              ;;
+            app-p-section-budget)
+              # About 1100 of the P shard's 1800 local race seconds (run
+              # 49731431347 hit the 20m cap): the section query budget runs alone.
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPlexSectionAllQueryBudget$'
               ;;
             app-prism)
               # The P shard had already used 19m30s when the delivered SQLite

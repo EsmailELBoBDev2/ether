@@ -456,6 +456,7 @@ type Service struct {
 	searchWrites         map[string]*searchWrite
 	poolRevisions        map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
 	recentWarmPicks      map[warmPickKey]recentWarmPick
+	forgotPlaybackAt     map[string]time.Time
 	recentAutoSelections map[autoSelectionKey]recentAutoSelection
 	retentionDays        int
 	verified             map[string]verificationEntry
@@ -1760,7 +1761,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		(playPick.verified && playPick.profile != profileIdentity ||
 			playPick.optimistic && s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(playPick.release))) {
 		prepared = &core.Resolution{Title: t.Key, Release: playPick.release, NZB: playPick.nzb,
-			HealthVerified: true, ProfileIdentity: playPick.profile}
+			HealthVerified: true, ProfileIdentity: playPick.profile, ResolvedAt: playPick.resolvedAt}
 		ctx = context.WithValue(ctx, preparedAutoKey{}, prepared)
 	}
 	var preparedAlternates []core.Release
@@ -1774,7 +1775,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NotePrivate(ctx, prepared.Alternates)
 		defer func() {
 			if resolved != nil && resolved.HealthVerified && preparedMatchesRelease(prepared, resolved.Release) &&
-				bytes.Equal(resolved.NZB, prepared.NZB) {
+				bytes.Equal(resolved.NZB, prepared.NZB) && slices.ContainsFunc(trace.Candidates, func(c CandidateTrace) bool {
+				return c.ReleaseID == resolved.Release.ID && c.reusedVerified
+			}) {
 				trace.PlaybackReason = verifiedReuseReason
 				copy := *resolved
 				copy.SelectionDetail = verifiedReuseReason
@@ -2562,7 +2565,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 			var nzb []byte
 			var err error
-			verified := preparedMatchesRelease(prepared, m.rel) && prepared.HealthVerified &&
+			verified := preparedMatchesRelease(prepared, m.rel) &&
+				s.preparedPlaybackVerified(ctx, prepared, s.allVerificationKeys(m.rel)) &&
 				s.preparedReadyValid(ctx, t.Key, m.rel, prepared.NZB)
 			if verified {
 				nzb = bytes.Clone(prepared.NZB)

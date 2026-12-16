@@ -52,6 +52,9 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 	if requiresRemux {
 		r.Options.DirectPlay = false
 	}
+	if requiresRemux && ps.ReplacementRestartHeight > 0 {
+		r.Options.EncodeMaxHeight = stricterLimit(r.Options.EncodeMaxHeight, ps.ReplacementRestartHeight)
+	}
 	if requiresRemux && ps.RestartAudioStream != nil {
 		r.Options.AudioStream = *ps.RestartAudioStream
 	}

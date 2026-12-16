@@ -66,6 +66,9 @@ func (s *Session) ServeArchiveEventPlaylist(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing bool) error {
+	if s.rejectRetiredRepresentation(w) {
+		return core.ErrSourceChanged
+	}
 	if s.isDASH() {
 		s.ServeManifest(w, r)
 		return nil

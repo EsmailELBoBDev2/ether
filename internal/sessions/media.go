@@ -386,7 +386,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 
 	dec := s.decision
-	if tracksChanged || reencode || explicitAdaptiveCap || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
+	if ps.ReplacementRestartHeight > 0 || tracksChanged || reencode || explicitAdaptiveCap || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
 		options := s.opts
 		if sizeChanged {
 			options.MaxWidth, options.MaxHeight = streamOptions.MaxWidth, streamOptions.MaxHeight
@@ -561,6 +561,13 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if proto != core.ProtocolDASH && !s.live {
 		startAt = ps.SourcePosition(startAt)
+		if ps.ReplacementRestartHeight > 0 && req.Position == 0 {
+			if req.FullTimeline {
+				firstSegmentAt = ps.DirectRestartAt
+			} else {
+				startAt = ps.DirectRestartAt
+			}
+		}
 	}
 	if proto == core.ProtocolHLS && s.public.Protocol == "stremio" && s.caps.Platform == "Web" && !s.live && ps.Info.Duration <= startAt {
 		// A growing playlist would present this on-demand title as live.

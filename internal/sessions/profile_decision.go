@@ -1253,6 +1253,9 @@ func directFileDecision(info core.MediaInfo, opts core.DecideOptions) core.Decis
 }
 
 func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
+	if ps != nil && ps.RequiresRemux && ps.ReplacementRestartHeight > 0 {
+		req.Intent.Options.EncodeMaxHeight = stricterLimit(req.Intent.Options.EncodeMaxHeight, ps.ReplacementRestartHeight)
+	}
 	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {
 		req.Intent.Options.PreserveLosslessAudio = true
 	}

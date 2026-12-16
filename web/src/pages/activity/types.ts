@@ -74,6 +74,8 @@ export type Play = {
   platform: string;
   decision: string;
   deliveryKind?: string;
+  deliveryProcessor?: string;
+  deliveryHeight?: number;
   transcodeNodeId?: string;
   transcodeNodeName?: string;
   started: number;

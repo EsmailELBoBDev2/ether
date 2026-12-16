@@ -96,6 +96,13 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 			s.mu.Lock()
 			s.dropVerificationScopeLocked(arg)
 			s.mu.Unlock()
+		case "forget-pass":
+			stamp, scope, _ := strings.Cut(arg, ":")
+			if ns, err := strconv.ParseInt(stamp, 10, 64); err == nil && scope != "" {
+				s.noteForgotPlayback(scope, time.Unix(0, ns))
+				urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(scope, []string{scope})
+				s.usenetVerdicts.forgetAvailable(urlKey, nzbHash, contentID)
+			}
 		case "bad":
 			s.reloadBad(ctx, arg)
 		case "grabfail":

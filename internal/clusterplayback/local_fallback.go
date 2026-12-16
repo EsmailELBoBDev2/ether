@@ -1026,6 +1026,25 @@ func (s *recoverySession) localFallbackSession() core.HLSSession {
 	return local
 }
 
+func localFallbackEncoderStatus(local core.HLSSession) *core.EncoderStatus {
+	switch source := local.(type) {
+	case interface{ DeliveredEncoderStatus() *core.EncoderStatus }:
+		return source.DeliveredEncoderStatus()
+	case interface{ EncoderStatus() *core.EncoderStatus }:
+		return source.EncoderStatus()
+	default:
+		return nil
+	}
+}
+
+func (s *recoverySession) DeliveredEncoderStatus() *core.EncoderStatus {
+	return localFallbackEncoderStatus(s.localFallbackSession())
+}
+
+func (s *controlledSession) DeliveredEncoderStatus() *core.EncoderStatus {
+	return localFallbackEncoderStatus(s.localFallbackSession())
+}
+
 func (s *recoverySession) serveLocalFallbackSegment(w http.ResponseWriter, q *http.Request, rung string, n int) bool {
 	if s == nil || s.r == nil {
 		return false

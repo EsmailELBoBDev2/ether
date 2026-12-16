@@ -338,6 +338,10 @@ type PlaybackArchive struct {
 }
 
 type PlaySession struct {
+	// InputFailure is the last source or encoder failure that interrupted this play.
+	InputFailure string `json:"-"`
+	// DeliveredOutput describes the most recent output that served media.
+	DeliveredOutput *PlayDelivery `json:"-"`
 	// Archive identifies a finite Live TV airing or an explicit archive range.
 	Archive        *PlaybackArchive `json:"-"`
 	AttemptOutcome AttemptOutcome   `json:"attemptOutcome,omitzero"`
@@ -357,6 +361,8 @@ type PlaySession struct {
 
 	// RestartBitrateKbps bounds a new delivery decision after a direct-play stall.
 	RestartBitrateKbps int `json:"-"`
+	// ReplacementRestartHeight bounds a newly negotiated software encode.
+	ReplacementRestartHeight int `json:"-"`
 	// RestartAudioStream identifies the matching track in a replacement file.
 	RestartAudioStream *int `json:"-"`
 
@@ -452,6 +458,13 @@ type PlaySession struct {
 	// recomputed on every snapshot so a failover to another release
 	// re-derives it (additive).
 	SegmentStart time.Duration `json:"segmentStart,omitempty"`
+}
+
+type PlayDelivery struct {
+	Decision  DecisionKind
+	AudioCopy bool
+	Processor string
+	Height    int
 }
 
 // ProbedChapterCount identifies source chapter facts, including a probed
@@ -577,6 +590,7 @@ type EncoderStatus struct {
 	Decision       Decision       `json:"decision"`
 	// OutputBitrateKbps includes the active encoder's video target and audio.
 	OutputBitrateKbps int `json:"-"`
+	OutputHeight      int `json:"-"`
 	// Rung is the ABR rung the active run encodes ("" or "base" for the
 	// session's primary decision).
 	Rung               string        `json:"rung,omitempty"`

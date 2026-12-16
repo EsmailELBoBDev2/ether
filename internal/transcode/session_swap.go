@@ -86,7 +86,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	previousInput := s.input
 	stageDecision := s.decision
 	if inputURL != previousInput {
-		stageDecision = adaptToContract(s.audioMatchBaseDecision(), s.info, info, s.container, s.contract)
+		stageDecision = s.replacementDecisionLocked(info)
 	}
 	s.mu.Unlock()
 	if delay := time.Until(retryAt); !retryAt.IsZero() && delay > 0 {
@@ -163,17 +163,20 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		s.inputFailed = true
 		return errSegmentExhausted
 	}
-	next := adaptToContract(s.audioMatchBaseDecision(), s.info, info, s.container, s.contract)
+	next := s.decision
+	if inputURL != previousInput {
+		next = s.replacementDecisionLocked(info)
+		if !s.liveInput && s.canResizeReplacementLocked() && s.softwareUHDReplacementLocked(info, next) {
+			next = s.softwareReplacementDecisionLocked(info, next)
+		}
+	}
 	next = s.applyAudioMatchLocked(inputURL, next)
-	if inputURL == s.input {
+	if inputURL == previousInput {
 		next.AudioStream = s.decision.AudioStream
 		next.SubtitleStream = s.decision.SubtitleStream
 	}
 	if next.Enhancement.Backend == rtxBackend && next.Enhancement.State == "stopped" && next.Enhancement.Width > 0 {
 		next.Enhancement.State = "selected"
-	}
-	if s.isDASH() {
-		next = dashDecision(info, next)
 	}
 	if s.videoTranscodingOff() && info.Video() != nil && !next.VideoCopy {
 		return ErrVideoTranscodingDisabled
@@ -205,7 +208,9 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.replacementInput = true
 		s.resetClientPullLocked()
+		clear(s.capacityDecisions)
 		s.sourceLimitKbps, s.sourceLimitPicture = 0, nil
 		s.textSubtitleStreams = nil // The durable source identity belongs to the original input.
 		s.textSubtitleSource = ""
@@ -761,10 +766,7 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 func (s *Session) CheckSwap(info core.MediaInfo) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := adaptToContract(s.audioMatchBaseDecision(), s.info, info, s.container, s.contract)
-	if s.isDASH() {
-		next = dashDecision(info, next)
-	}
+	next := s.replacementDecisionLocked(info)
 	if s.videoTranscodingOff() && !info.Estimated && info.Video() != nil &&
 		(!s.canSwapToVideoCopyLocked() || !next.VideoCopy || next.BurnSubtitles) {
 		return ErrVideoTranscodingDisabled
@@ -775,7 +777,8 @@ func (s *Session) CheckSwap(info core.MediaInfo) error {
 			return err
 		}
 	}
-	if !s.copyHeaderRecovery || info.Estimated {
+	if !s.copyHeaderRecovery || info.Estimated ||
+		(!s.liveInput && !s.videoTranscodingOff() && s.m != nil && !s.m.opts.hardwareOnly && s.softwareUHDReplacementLocked(info, next)) {
 		return nil
 	}
 	spec := runSpec{Info: info, Decision: next, Target: s.contract}

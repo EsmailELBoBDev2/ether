@@ -46,6 +46,7 @@ type recentWarmPick struct {
 	nzb        []byte
 	verified   bool
 	optimistic bool
+	resolvedAt time.Time
 	expires    time.Time
 }
 
@@ -55,7 +56,7 @@ func (s *Service) rememberWarmPick(key warmPickKey, res *core.Resolution, unveri
 		return
 	}
 	now := s.now()
-	pick := recentWarmPick{release: res.Release, profile: res.ProfileIdentity, nzb: bytes.Clone(res.NZB), verified: res.HealthVerified, optimistic: optimistic, expires: now.Add(recentWarmPickTTL)}
+	pick := recentWarmPick{release: res.Release, profile: res.ProfileIdentity, nzb: bytes.Clone(res.NZB), verified: res.HealthVerified, optimistic: optimistic, resolvedAt: res.ResolvedAt, expires: now.Add(recentWarmPickTTL)}
 	pick.release.Fallbacks = nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,7 +71,7 @@ func (s *Service) peekWarmPick(key warmPickKey) recentWarmPick {
 	s.mu.RLock()
 	pick := s.recentWarmPicks[key]
 	s.mu.RUnlock()
-	if !s.now().Before(pick.expires) {
+	if !s.now().Before(pick.expires) || s.playbackPassForgotten(s.allVerificationKeys(pick.release), pick.resolvedAt) {
 		return recentWarmPick{}
 	}
 	return pick
@@ -81,7 +82,7 @@ func (s *Service) takeWarmPick(key warmPickKey) recentWarmPick {
 	pick := s.recentWarmPicks[key]
 	delete(s.recentWarmPicks, key)
 	s.mu.Unlock()
-	if !s.now().Before(pick.expires) {
+	if !s.now().Before(pick.expires) || s.playbackPassForgotten(s.allVerificationKeys(pick.release), pick.resolvedAt) {
 		return recentWarmPick{}
 	}
 	return pick

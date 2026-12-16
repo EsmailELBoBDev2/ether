@@ -32,6 +32,7 @@ func (m *Manager) replaceGeneration(ctx context.Context, s *session, old, next *
 		s.requiresRemux = false
 		s.directRestartAt = 0
 		s.directRestartBitrate = 0
+		s.replacementRestartHeight = 0
 		s.directRestartReason = ""
 		s.directBitrateRestart.Store(false)
 	}

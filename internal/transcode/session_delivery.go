@@ -203,6 +203,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			return
 		}
 		s.mu.Lock()
+		if s.rejectRetiredRepresentation(w) {
+			s.mu.Unlock()
+			return
+		}
 		if s.startupFailed {
 			s.mu.Unlock()
 			writeStartError(errPlaybackStart)
@@ -1096,6 +1100,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			waitingRun, restarted, superseded = 0, false, false
 		}
 
+		if s.rejectRetiredRepresentation(w) {
+			s.mu.Unlock()
+			return
+		}
 		if s.startupFailed {
 			s.mu.Unlock()
 			s.writeMediaStartError(w, "init", t, InitSegment, errPlaybackStart)
@@ -1521,6 +1529,17 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 			}()
 		}
 		timing = evidence.timing
+	}
+	// Bind History to media from this run. An init request, an older cached
+	// segment or an outstanding response from a retired run cannot announce
+	// that the new encoder has delivered output.
+	if n != InitSegment {
+		run := s.cur
+		if run != nil && run.seq != s.deliveredEncoderRun && run.seq == d.revision && run.track == t &&
+			run.produced > 0 && n >= run.startSeg && n <= run.maxDone {
+			s.deliveredEncoder = deliveredEncoderStatus(run.spec.Decision, run.spec.Info, run.hw)
+			s.deliveredEncoderRun = run.seq
+		}
 	}
 	if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok && full {
 		s.recordClientPullLocked(req, time.Now(), t, n, d.accepted)

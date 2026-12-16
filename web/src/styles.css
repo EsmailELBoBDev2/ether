@@ -433,7 +433,7 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   }
 }
 
-/* Continuum identity: static in the shell, drawn once for a document cold start. */
+/* Continuum identity in the shell and loading states. */
 .ether-logo {
   --ether-ink: #1c2927;
   --ether-accent: #087f76;
@@ -452,14 +452,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   stroke-dasharray: 1;
   stroke-dashoffset: 0;
 }
-.ether-logo[data-motion="intro"] .ether-trace {
-  animation: ether-draw 0.8s cubic-bezier(0.22, 0.68, 0.16, 1) var(--ether-delay, 0s) backwards;
-}
-.ether-logo[data-motion="intro"] .ether-signal {
-  animation:
-    ether-draw 0.8s cubic-bezier(0.22, 0.68, 0.16, 1) var(--ether-delay, 0s) backwards,
-    ether-breathe 5s ease-in-out 2s infinite;
-}
 .ether-logo[data-motion="loop"] .ether-signal {
   animation: ether-breathe 3s ease-in-out infinite;
 }
@@ -471,47 +463,13 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   place-items: center;
   background: var(--color-bg);
   opacity: 1;
-  transition: opacity 0.4s ease;
+  overflow: hidden;
+  transition-property: opacity;
+  transition-timing-function: ease;
 }
 .ether-splash-fading {
   opacity: 0;
   pointer-events: none;
-}
-.ether-splash-center {
-  width: min(420px, 76vw);
-  text-align: center;
-}
-.ether-splash-center p {
-  margin-top: 28px;
-  color: var(--color-fg-muted);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.16em;
-  animation: ether-caption 0.6s ease 1.15s backwards;
-}
-.ether-splash-progress {
-  height: 2px;
-  width: 90px;
-  background: var(--color-border);
-  border-radius: 3px;
-  overflow: hidden;
-  margin: 32px auto 0;
-}
-.ether-splash-progress::after {
-  content: "";
-  display: block;
-  height: 100%;
-  background: #087f76;
-  transform-origin: left;
-  animation: ether-progress 2s ease-out both;
-}
-.dark .ether-splash-progress::after {
-  background: #52dfc5;
-}
-@keyframes ether-draw {
-  from {
-    stroke-dashoffset: 1;
-  }
 }
 @keyframes ether-breathe {
   0%,
@@ -522,20 +480,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   }
   45% {
     opacity: 0.5;
-  }
-}
-@keyframes ether-caption {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-@keyframes ether-progress {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
   }
 }
 .ether-approve {
@@ -705,8 +649,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
 @media (prefers-reduced-motion: reduce) {
   .ether-logo .ether-trace,
   .ether-logo .ether-signal,
-  .ether-splash-center p,
-  .ether-splash-progress::after,
   .ether-approve-pop,
   .ether-approve-check,
   .ether-approve-glow,
@@ -732,9 +674,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   .ether-approve-ring,
   .ether-approve-burst {
     display: none;
-  }
-  .ether-splash {
-    transition: none;
   }
 }
 

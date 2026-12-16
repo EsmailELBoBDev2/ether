@@ -127,7 +127,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 // A timeout can come from the input, muxer or host. Keep the watchdog's
 // playback recovery, but share a cooldown only with explicit device evidence.
 func coolDownWatchdogDevice(r *run) {
-	if r.hardwareInit.failed(r.stderr.String()) {
+	if r.stderr != nil && r.hardwareInit.failed(r.stderr.String()) {
 		coolDownHardwareProcess(r.proc)
 	}
 }

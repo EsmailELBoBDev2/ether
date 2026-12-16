@@ -802,6 +802,12 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			}
 			row := rowFromPage(view, page)
 			expiry := earlierRowExpiry(view.ExpiresAt, page.ExpiresAt)
+			if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok && !view.ExpiresAt.IsZero() {
+				if lease.visits == nil {
+					lease.visits = make(map[string]time.Time, len(vv))
+				}
+				lease.visits[row.ID] = view.ExpiresAt
+			}
 			wireID := row.ID
 			if row.Layout.Present.Surface != nil {
 				wireID = surfaceRowWire(row)["id"].(string)
@@ -1172,7 +1178,15 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		wire["previewOnFocus"] = true
 	}
 	if row.More && (hasViews || row.ID == clientResumeRow) {
-		cursor := rowCursor{Row: row.ID, Scope: i.cursorScope(r, v), Key: row.Key, Offset: sourceOffset + sourceEntries, Exclude: excludedHeroes, Expires: cursorExpiry(time.Now())}
+		expires := cursorExpiry(time.Now())
+		if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+			if until := lease.visits[row.ID]; !until.IsZero() {
+				// The same live visit can survive multiple bootstrap builds.
+				// Give its cursor the visit's deadline on every rebuild.
+				expires = until.Unix()
+			}
+		}
+		cursor := rowCursor{Row: row.ID, Scope: i.cursorScope(r, v), Key: row.Key, Offset: sourceOffset + sourceEntries, Exclude: excludedHeroes, Expires: expires}
 		if row.ID == clientResumeRow {
 			snapshot, _ := r.Context().Value(resumeSnapshotKey{}).(*resumeSnapshot)
 			cursor.Offset += len(row.Items)

@@ -802,7 +802,8 @@ type soakTSDecoder struct {
 	frameBytes int
 	videoArena []byte
 	tick       int64
-	phase      float64
+	pcmPeriod  []byte
+	pcmOffset  int
 	once       sync.Once
 }
 
@@ -815,6 +816,18 @@ func newSoakTSDecoder(ctx context.Context, rc io.ReadCloser, format transcode.Ra
 	for i := range arena {
 		arena[i] = soakVideoBlack
 	}
+	// The 440 Hz tone repeats after 11 cycles (25 ms) at the soak sample
+	// rates. Generate it once and keep the sample phase across frames.
+	periodSamples := format.SampleRate / 40
+	pcmPeriod := make([]byte, periodSamples*format.Channels*2)
+	step := 2 * math.Pi * 440.0 / float64(format.SampleRate)
+	for i := range periodSamples {
+		value := int16(math.Round(12000 * math.Sin(float64(i)*step)))
+		for ch := range format.Channels {
+			offset := (i*format.Channels + ch) * 2
+			binary.LittleEndian.PutUint16(pcmPeriod[offset:], uint16(value))
+		}
+	}
 	d := &soakTSDecoder{
 		rc:         rc,
 		br:         bufio.NewReaderSize(rc, 32<<10),
@@ -822,6 +835,7 @@ func newSoakTSDecoder(ctx context.Context, rc io.ReadCloser, format transcode.Ra
 		tc:         tc,
 		frameBytes: frameBytes,
 		videoArena: arena,
+		pcmPeriod:  pcmPeriod,
 	}
 	context.AfterFunc(ctx, func() { _ = d.Close() })
 	return d
@@ -905,14 +919,10 @@ func (d *soakTSDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
 				binary.BigEndian.PutUint64(vid[9:17], seq)
 			}
 			pcm := make([]byte, samples*d.format.Channels*2)
-			step := 2 * math.Pi * 440.0 / float64(d.format.SampleRate)
-			for i := range samples {
-				v := int16(math.Round(12000 * math.Sin(d.phase)))
-				d.phase += step
-				for ch := range d.format.Channels {
-					off := (i*d.format.Channels + ch) * 2
-					binary.LittleEndian.PutUint16(pcm[off:], uint16(v))
-				}
+			for remaining := pcm; len(remaining) > 0; {
+				n := copy(remaining, d.pcmPeriod[d.pcmOffset:])
+				remaining = remaining[n:]
+				d.pcmOffset = (d.pcmOffset + n) % len(d.pcmPeriod)
 			}
 			d.tick++
 			return transcode.RawFrame{
@@ -1216,6 +1226,7 @@ func runSoakScenario(t *testing.T, sc soakScript) soakMetrics {
 }
 
 func TestIPTVSoakSuite(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		sc    soakScript
 		check func(t *testing.T, m soakMetrics)
@@ -1632,6 +1643,7 @@ func TestSteadyParallelReplacementKeepsOldInputUntilPicture(t *testing.T) {
 }
 
 func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
+	t.Parallel()
 	t.Run("rock-solid-builds-30s-reserve", func(t *testing.T) {
 		t.Parallel()
 		m := runSoakScenario(t, soakScript{
@@ -1684,6 +1696,7 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 }
 
 func TestIPTVSoakParallelRaceRespectsLimitsAndTuneGap(t *testing.T) {
+	t.Parallel()
 	m := runSoakScenario(t, soakScript{
 		name:           "parallel-race-respects-tunegap",
 		stability:      stabilityFastest,

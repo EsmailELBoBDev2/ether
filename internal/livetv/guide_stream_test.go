@@ -167,14 +167,12 @@ func TestGuideURLStreamsAndFilters(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	gen := &guideStream{now: now, bulk: 300 << 20}
-	guideWritten := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/list.m3u":
 			io.WriteString(w, "#EXTM3U\n#EXTINF:-1 tvg-id=\"keep\",Keep\nhttps://owner.invalid/keep.m3u8\n")
 		case "/guide.xml":
 			io.Copy(w, gen)
-			close(guideWritten)
 		default:
 			http.NotFound(w, r)
 		}
@@ -185,7 +183,8 @@ func TestGuideURLStreamsAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-guideWritten
+	// Join the server handler before reading the generator counter.
+	srv.Close()
 	if gen.written < 300<<20 {
 		t.Fatalf("guide URL wrote %d bytes", gen.written)
 	}

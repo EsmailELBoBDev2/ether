@@ -431,13 +431,16 @@ func (s *httpSession) ensureAudioSpoolLocked() (*audioSpool, error) {
 	}
 	proc, err := s.m.runner.Start(cmd)
 	if err != nil {
-		for _, item := range work {
-			item.finish()
-		}
 		_ = f.Close()
 		_ = os.Remove(f.Name())
 		_ = pw.Close()
 		_ = pr.Close()
+		if proc != nil {
+			proc.Stop()
+		}
+		for _, item := range work {
+			item.finish()
+		}
 		return nil, err
 	}
 	s.life.fenceProcess(proc, work[2])

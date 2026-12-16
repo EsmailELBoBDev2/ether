@@ -538,6 +538,9 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 	// Plugin and add-on list sources are remote lists: they are
 	// refreshed in the background and never fetched on a viewer request,
 	// even when a viewer requests a synchronous live evaluation.
+	if needsAirDateHydration(row.spec) {
+		wait = false
+	}
 	for _, src := range row.spec.Sources {
 		if backgroundOnlySource(src) {
 			wait = false

@@ -230,7 +230,7 @@ func (i *instance) fileMetadata(r *http.Request, viewer *frontend.Viewer, device
 	if !ok {
 		return nil, ""
 	}
-	ctx := frontend.WithClientIP(r.Context(), ip)
+	ctx := frontend.WithExportTitlesOnly(frontend.WithClientIP(r.Context(), ip))
 	profile, err := i.host.Capabilities.Build(ctx, frontend.CapabilityRequest{Viewer: viewer, Device: caps.DeviceInfo{Protocol: "webdav", ClientID: device.ID, Product: device.Product}, UserAgent: r.UserAgent()})
 	if err != nil {
 		return nil, ""

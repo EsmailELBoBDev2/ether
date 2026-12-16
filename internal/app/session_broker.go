@@ -168,7 +168,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 			return selectBrokerTracks(ctx, prefs, viewer, title, info, opts, audioSet, subtitleSet, func(err error) { a.log.Warn("track preferences unavailable", "err", err) })
 		},
 		Lookup: func(ctx context.Context, v *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
-			return a.admissionSessionTitle(ctx, v, key, visibility, false)
+			return a.admissionSessionTitle(ctx, v, key, visibility, frontend.ExportTitlesOnly(ctx))
 		},
 		StoredTitle: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 			if a.isPersonalLocalKey(key) {

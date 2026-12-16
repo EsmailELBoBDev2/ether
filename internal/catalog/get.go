@@ -19,9 +19,10 @@ import (
 
 // settledReleaseAge is how long after theatrical/series release a movie or an
 // ended TV show's detailed metadata (credits, keywords, runtime, certification)
-// is treated as immutable and kept forever without re-querying TMDB.
+// is mostly stable. A detail read checks it infrequently between change feeds.
 const (
 	settledReleaseAge  = 90 * 24 * time.Hour
+	settledDetailTTL   = 180 * 24 * time.Hour
 	activeSeasonTTL    = time.Hour
 	caughtUpRefreshTTL = 15 * time.Minute
 	// refreshMissTTL is how long a failed metadata read is not retried.
@@ -82,12 +83,12 @@ func (c *Catalog) fresh(st *storedTitle) bool {
 	switch st.t.Type {
 	case core.TypeMovie:
 		if !st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge {
-			return true
+			return now.Sub(st.detailAt) < settledDetailTTL
 		}
 	case core.TypeShow:
 		if (strings.EqualFold(st.t.Status, "Ended") || strings.EqualFold(st.t.Status, "Canceled")) &&
 			!st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge {
-			return true
+			return now.Sub(st.detailAt) < settledDetailTTL
 		}
 	}
 	return false

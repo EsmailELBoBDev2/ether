@@ -19,6 +19,26 @@ import (
 const airFetchBudget = 100
 const airFreshness = 24 * time.Hour
 
+func needsAirDateHydration(sp core.CollectionSpec) bool {
+	if sp.LocalOnly {
+		return false
+	}
+	isAirDate := func(field string) bool {
+		return field == "latestEpisode" || field == "latestSeasonPremiere"
+	}
+	if isAirDate(sp.Sort) {
+		return true
+	}
+	for _, rules := range [][]core.CollectionRule{sp.Rules, sp.Exclude} {
+		for _, rule := range rules {
+			if isAirDate(rule.Field) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type airRecord struct {
 	episode, premiere, fetched, attempted int64
 	failed                                bool

@@ -1214,7 +1214,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if core.SourceRetryAt(err).IsZero() {
 			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
-		if core.SourceRetryAt(err).IsZero() && isSlot && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		var mismatch *runtimeMismatchError
+		if core.SourceRetryAt(err).IsZero() && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		if !pinned && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
@@ -2278,8 +2279,8 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		if singleEpisode {
 			// The show's observed episode lengths can corroborate a longer
 			// cut, but cannot excuse a sample or other severe shortfall.
-			if mi.Duration >= effTitle.Runtime/2 && mi.Duration >= 5*time.Minute &&
-				m.siblingEpisodeRuntime(effTitle, mi.Duration) {
+			if !durationsAgree(effTitle.Runtime, mi.Duration) && mi.Duration >= effTitle.Runtime/2 &&
+				mi.Duration >= 5*time.Minute && m.siblingEpisodeRuntime(effTitle, mi.Duration) {
 				mismatch = false
 				if !tentative && effTitle.Runtime != mi.Duration.Round(time.Second) {
 					m.recordConsensusRuntime(ctx, s.title, mi.Duration)
@@ -2358,6 +2359,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		} else {
 			m.dropGeneration(g)
+			if effTitle.Type == core.TypeEpisode && runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration) {
+				return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
+			}
 			if err := m.rejectRuntimeRelease(ctx, s, runtimeRelease); err != nil {
 				return nil, fmt.Errorf("remember runtime rejection: %w", err)
 			}

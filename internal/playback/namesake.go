@@ -423,6 +423,9 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 		return false
 	}
 	minDur := max(5*time.Minute, time.Duration(0.40*float64(t.Runtime)))
+	if t.Type == core.TypeEpisode {
+		minDur = max(minDur, t.Runtime/2)
+	}
 	if t.Type == core.TypeMovie && t.Runtime >= 30*time.Minute && minDur < 15*time.Minute {
 		minDur = 15 * time.Minute
 	}
@@ -575,8 +578,15 @@ func (rt *runtimeTracker) commitPendingRejections(ctx context.Context, m *Manage
 	pending := rt.pending
 	consensus := rt.consensus
 	consensusDur := rt.consensusDur
+	matched := rt.matchedCount > 0
 	rt.pending = nil
 	rt.mu.Unlock()
+	// An uncorroborated catalogue hint can defer an episode candidate for
+	// this attempt. A matching release or probe consensus is needed before
+	// that deferral becomes a durable rejection.
+	if s.title.Type == core.TypeEpisode && !matched && !consensus {
+		return
+	}
 	for _, p := range pending {
 		if consensus && durationsAgree(consensusDur, p.duration) {
 			continue

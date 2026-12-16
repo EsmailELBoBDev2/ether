@@ -388,7 +388,7 @@ func (s *Server) sessionEntries(ctx context.Context) []playEntry {
 
 // endLocalSession applies a "stopped" timeline another node received for a
 // session this node serves, as handleTimeline does for a local one.
-func (s *Server) endLocalSession(tid string, offset time.Duration) {
+func (s *Server) endLocalSession(tid string, offset time.Duration, item frontend.RatingKey) {
 	var snapshot *playEntry
 	for _, e := range s.sessions.list() {
 		if e.id == tid {
@@ -404,7 +404,7 @@ func (s *Server) endLocalSession(tid string, offset time.Duration) {
 		return
 	}
 	defer unlockOwner()
-	e, ok := s.sessions.remove(tid)
+	e, ok := s.sessions.removeItem(tid, item)
 	if !ok {
 		return
 	}
@@ -505,15 +505,16 @@ type terminateEvent struct {
 	Reason string `json:"reason"`
 	Node   string `json:"node,omitempty"` // the node believed to serve it (informational)
 	// OffsetMS is the final position of a "stopped" forward.
-	OffsetMS int64 `json:"offset,omitempty"`
+	OffsetMS int64              `json:"offset,omitempty"`
+	Item     frontend.RatingKey `json:"item,omitempty"`
 }
 
 // forwardStop hands a client's "stopped" timeline to the node that serves
 // its session (the client reached this node instead).
-func (c *clusterState) forwardStop(ctx context.Context, tid string, offset time.Duration) {
+func (c *clusterState) forwardStop(ctx context.Context, tid string, offset time.Duration, item frontend.RatingKey) {
 	for _, e := range c.remoteEntries(ctx) {
-		if e.id == tid {
-			c.publish(topicTerminate, terminateEvent{Scope: "stopped", ID: tid, Node: e.node, OffsetMS: offset.Milliseconds()})
+		if e.id == tid && e.key == item {
+			c.publish(topicTerminate, terminateEvent{Scope: "stopped", ID: tid, Node: e.node, OffsetMS: offset.Milliseconds(), Item: item})
 			return
 		}
 	}
@@ -536,7 +537,7 @@ func (c *clusterState) onTerminate(msg []byte) {
 				c.s.log.Info("ended stream at another node's request", "session", ev.ID)
 			}
 		case "stopped":
-			c.s.endLocalSession(ev.ID, time.Duration(ev.OffsetMS)*time.Millisecond)
+			c.s.endLocalSession(ev.ID, time.Duration(ev.OffsetMS)*time.Millisecond, ev.Item)
 		}
 	}()
 }

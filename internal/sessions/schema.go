@@ -144,7 +144,7 @@ CREATE UNIQUE INDEX sessions_active_device ON plex_sessions(user_id,surface,devi
 	const retire = `UPDATE plex_sessions SET active=0
  WHERE broker_managed=0 AND surface IS NOT NULL AND active=1 AND updated_at < `
 	idleMillis := strconv.FormatInt(externalSessionIdle.Milliseconds(), 10)
-	store.Register("sessions", 14, index+retire+store.ClockMillisSQL(store.SQLite)+" - "+idleMillis+";")
-	store.RegisterDialect("sessions", 14, store.Postgres, index+retire+
+	store.Register("sessions", 15, index+retire+store.ClockMillisSQL(store.SQLite)+" - "+idleMillis+";")
+	store.RegisterDialect("sessions", 15, store.Postgres, index+retire+
 		"CAST(EXTRACT(EPOCH FROM statement_timestamp()) * 1000 AS BIGINT) - "+idleMillis+";")
 }

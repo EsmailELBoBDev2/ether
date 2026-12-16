@@ -99,6 +99,35 @@ func TestClusterCleanupPreservesPlexRows(t *testing.T) {
 	if err := json.Unmarshal([]byte(data), &next); err != nil || nextKey == originalKey || next.Item != s.Item || !next.StartedAt.Equal(s.StartedAt) {
 		t.Fatalf("replacement kept stale playback identity: %+v, key %d, err %v", next, nextKey, err)
 	}
+	if err := c.remove(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if owned, err := other.ownsExternal(ctx, s.ID); err != nil || !owned {
+		t.Fatalf("previous node retired the replacement: owned %t, err %v", owned, err)
+	}
+	if err := other.remove(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	var active int
+	if err := db.QueryRowContext(ctx, `SELECT active FROM plex_sessions WHERE id=?`, s.ID).Scan(&active); err != nil || active != 0 {
+		t.Fatalf("stop did not mark row inactive: %d, %v", active, err)
+	}
+
+	idleAt := s.StartedAt.Add(-5 * 24 * time.Hour)
+	s.ID = "orphan"
+	s.StartedAt = idleAt
+	if err := c.put(ctx, s, "lost-source", core.Viewer{ID: 1}, idleAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.expireExternal(ctx, time.Now().Add(-externalSessionIdle)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT active FROM plex_sessions WHERE id=?`, s.ID).Scan(&active); err != nil || active != 0 {
+		t.Fatalf("idle broker row was not retired: %d, %v", active, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT active FROM plex_sessions WHERE id='plex'`).Scan(&active); err != nil || active != 1 {
+		t.Fatalf("idle cleanup modified the native tracker: %d, %v", active, err)
+	}
 
 }
 

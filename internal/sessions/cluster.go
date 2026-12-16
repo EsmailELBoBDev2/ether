@@ -137,6 +137,13 @@ func (c *brokerCluster) reconcileExternal(ctx context.Context, s *brokerSession)
 	b := c.broker
 	unlock, ok := b.gates.TryAcquire(ownerGateKey(s.public.ViewerID, s.clientID))
 	if !ok {
+		// A long source transition can hold the owner gate across several
+		// heartbeats. Refresh only an existing local row for a live source.
+		if ps, exists := b.deps.Playback.Session(s.playID); exists && ps != nil && ps.Liveness != core.SessionLivenessStopped {
+			if _, err := c.store.touchExternal(ctx, s.public.ID, b.deps.Now()); err != nil && b.deps.OnEventError != nil {
+				b.deps.OnEventError(err)
+			}
+		}
 		return
 	}
 	defer unlock()
@@ -149,7 +156,7 @@ func (c *brokerCluster) reconcileExternal(ctx context.Context, s *brokerSession)
 	}
 	var owned bool
 	var err error
-	if _, exists := b.deps.Playback.Session(s.playID); exists {
+	if ps, exists := b.deps.Playback.Session(s.playID); exists && ps != nil && ps.Liveness != core.SessionLivenessStopped {
 		owned, err = c.store.touchExternal(ctx, s.public.ID, b.deps.Now())
 	}
 	if err == nil && !owned {

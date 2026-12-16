@@ -178,7 +178,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		if ownerLocked {
 			s.cleanSupersededEncoders(ctx, pr.User.ID, pr.ClientID, key, pr.SessionID)
 		}
-		s.sessions.remove(trackID(pr.User.ID, pr.ClientID, pr.SessionID))
+		s.sessions.removeItem(trackID(pr.User.ID, pr.ClientID, pr.SessionID), key)
 		s.writeEmpty(w, r)
 		return
 	}
@@ -354,13 +354,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			s.decisionArms.Disarm(owner, key)
 		}
 		s.endVersionFlow(ctx, s.playIdentityFor(pr, key))
-		if e, ok := s.sessions.remove(tid); ok {
+		if e, ok := s.sessions.removeItem(tid, key); ok {
 			e.offset = offset
 			s.notifyPlaying(e, "stopped")
 			s.cl.poke()
 		} else if s.cl != nil && ps == nil && len(tids) == 0 {
 			// The client switched nodes mid-play: the node serving it ends it.
-			s.cl.forwardStop(r.Context(), tid, offset)
+			s.cl.forwardStop(r.Context(), tid, offset, key)
 		}
 		if ps != nil {
 			s.cancelTrickplayIfIdle(ps)

@@ -299,6 +299,7 @@ type Manager struct {
 	deliveryMu        sync.Mutex
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
+	identityFailures  playbackIdentityFailures
 	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
 	stalledMu         sync.Mutex

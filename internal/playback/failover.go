@@ -1710,6 +1710,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		req.ExcludeReleases = append(req.ExcludeReleases, s.slowSourceExclusions(slowCurrent)...)
 	}
 	res, err := resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
+		if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && core.ExplicitPlay(ctx) {
+			ctx = core.WithPlaybackIdentityCheck(ctx, m.checkCandidateIdentity)
+		}
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
 	if err != nil {
@@ -1859,14 +1862,14 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	// cached alternates. A mismatch is request-specific, not a bad release.
 	if !pinned {
 		reason := m.releaseMatchRejection(ctx, res.Release, s.title)
-		if reason == releaseparse.ReasonAirDateMismatch {
-			return nil, fmt.Errorf("%w: %s", core.ErrReleaseIdentity, reason)
+		if reason == "" && !payloadMatchesTitle(res.NZB, s.title) {
+			reason = "episode_file"
 		}
-		if reason != "" || !payloadMatchesTitle(res.NZB, s.title) {
-			if s.title != nil && s.title.Type == core.TypeMovie {
-				return nil, core.ErrReleaseIdentity
+		if err := playbackIdentityError(s.title, reason); err != nil {
+			if s.title != nil && ctx.Err() == nil && reason != "torrent_target_identity" {
+				m.rememberPlaybackIdentityFailure(identityFailureKey(s.title, res.Release), err)
 			}
-			return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
+			return nil, err
 		}
 	}
 	if sourced, ok := ctx.Value(prepareSourceReadyKey{}).(func()); ok {

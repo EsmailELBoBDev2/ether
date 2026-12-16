@@ -95,6 +95,9 @@ type RankedWindowConfig[R any] struct {
 	ImmediateOvertake func(lead, other int) bool
 	// FirstReady ends the window as soon as a designated candidate succeeds.
 	FirstReady func(i int) bool
+	// PreferHigherReady keeps the highest-ranked healthy backup ahead of
+	// other backups while the lead's grace is still being settled.
+	PreferHigherReady bool
 	// SpendsGrab reports whether candidate i consumes an indexer grab and
 	// should therefore join a single healthy-so-far in-flight open only as a
 	// hedge after HedgeDelay.
@@ -271,7 +274,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 		case confirmed >= 2:
 			return wideWidth
 		case stalled(lead):
-			return width + 1
+			return min(width+1, max(width, wideWidth))
 		}
 		return width
 	}
@@ -433,7 +436,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 			readyCap = cfg.ReadyCap(lead)
 		}
 		var wait time.Duration = -1
-		for k := lead + 1; k < limit; k++ {
+		for k := lead + 1; k < next; k++ {
 			r := done[k]
 			if r == nil || !cfg.Succeeded(*r) {
 				continue
@@ -467,6 +470,9 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 			if cfg.OnReadyWaiting != nil && !readyNoted[k] {
 				readyNoted[k] = true
 				cfg.OnReadyWaiting(lead, k, *r)
+			}
+			if cfg.PreferHigherReady {
+				break
 			}
 		}
 		// Wake when the lead's grace ends if an equivalent backup could then
@@ -515,36 +521,6 @@ func coldPlay(ctx context.Context) bool {
 		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx)
 }
 
-// coldPlayPeer finds a source that can race the lead without bypassing any
-// higher-ranked release with materially different playback characteristics.
-func coldPlayPeer(ctx context.Context, cands []candidate, margin float64) int {
-	if !coldPlay(ctx) || len(cands) < 2 {
-		return -1
-	}
-	lead := cands[0]
-	leadProtocol := protocolOf(lead.rel)
-	if leadProtocol != core.ProtocolUsenet && leadProtocol != core.ProtocolTorrent {
-		return -1
-	}
-	torrentPeer := -1
-	for i := 1; i < min(len(cands), maxHealthAttempts); i++ {
-		peer := cands[i]
-		if lead.fallback || peer.fallback || peer.verified || lead.rel.OpensOnDemand() || peer.rel.OpensOnDemand() ||
-			lead.keys.addonOrder != 0 || peer.keys.addonOrder != 0 ||
-			!equivalentHedge(lead, peer, margin) || !earlyEquivalent(lead, peer) {
-			break
-		}
-		protocol := protocolOf(peer.rel)
-		if protocol != leadProtocol && (protocol == core.ProtocolUsenet || protocol == core.ProtocolTorrent) {
-			return i
-		}
-		if protocol == core.ProtocolTorrent && torrentPeer < 0 {
-			torrentPeer = i
-		}
-	}
-	return torrentPeer
-}
-
 // validateRanked validates candidates in rank order with a sliding window
 // powered by RunRankedWindow.
 func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Trace) (int, []byte, error) {
@@ -559,10 +535,11 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin
 	}
-	const width = 2
-	wideWidth := 4
-	if coldPlay(ctx) {
-		wideWidth = 3
+	width, wideWidth := 2, 4
+	cold := coldPlay(ctx)
+	if cold {
+		width = coldPlayCheckWidth(s.resolverCfg().HealthRace)
+		wideWidth = width
 	}
 	limit := len(cands)
 	if core.IsSpeculative(ctx) {
@@ -585,16 +562,13 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	var readyCap func(int) time.Duration
 	var early func(lead, other int) bool
 	if shortGrace {
-		graceStart = func(int) time.Time { return graceOrigin }
+		if !cold {
+			graceStart = func(int) time.Time { return graceOrigin }
+		}
 		readyCap = func(lead int) time.Duration { return s.healthHedgeDelay(cands[lead].rel) }
 		early = func(lead, other int) bool { return earlyEquivalent(cands[lead], cands[other]) }
 	}
 	windowStart := time.Now()
-	pair := coldPlayPeer(ctx, cands, margin) == 1
-	if pair {
-		s.logger().DebugContext(ctx, "cold play source race", "lead_protocol", protocolOf(cands[0].rel), "peer_protocol", protocolOf(cands[1].rel))
-	}
-
 	isBudgetSkip := func(v validation) bool {
 		return errors.Is(v.err, errHealthBudget) && !v.healthChecked && len(v.nzb) == 0 && v.promoted == nil && len(v.fallbacks) == 0
 	}
@@ -602,17 +576,17 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	// Reserve lead checks in rank order before their goroutines begin.
 	claimed := make([]bool, limit)
 	outcome := RunRankedWindow(ctx, RankedWindowConfig[validation]{
-		Count:      limit,
-		Width:      width,
-		WideWidth:  wideWidth,
-		Grace:      rankedSourceGrace,
-		OnLaunch:   func(i int) { claimed[i] = claimHealthAttempt(ctx) },
-		FirstReady: func(i int) bool { return pair && i < 2 },
+		Count:             limit,
+		Width:             width,
+		WideWidth:         wideWidth,
+		Grace:             rankedSourceGrace,
+		OnLaunch:          func(i int) { claimed[i] = claimHealthAttempt(ctx) },
+		PreferHigherReady: cold,
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
 			if !claimed[i] {
 				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
 			}
-			if pair && i < 2 {
+			if cold {
 				workCtx = context.WithValue(workCtx, verifyPreparedAutoKey{}, true)
 			}
 			return s.runValidation(workCtx, cands[i], i, finalWave)
@@ -622,18 +596,21 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		},
 		IgnoreFailure: isBudgetSkip,
 		ConfirmedFailure: func(v validation) bool {
-			return v.err == nil || permanentFailure(v.err) || errors.Is(v.err, core.ErrBudgetExhausted)
+			return v.err == nil || permanentFailure(v.err) || errors.Is(v.err, core.ErrReleaseIdentity) || errors.Is(v.err, core.ErrBudgetExhausted)
 		},
 		Equivalent: func(lead, other int) bool {
 			return equivalentHedge(cands[lead], cands[other], margin)
 		},
 		ImmediateOvertake: func(lead, other int) bool {
-			return s.immediateCachedHedge(cands[lead], cands[other], margin)
+			return !cold && s.immediateCachedHedge(cands[lead], cands[other], margin)
 		},
 		SpendsGrab: func(i int) bool {
-			return !(pair && i < 2) && spendsGrab(cands[i].rel)
+			return (!cold || cands[i].prepared == nil) && spendsGrab(cands[i].rel)
 		},
 		HedgeDelay: func(i int) time.Duration {
+			if cold {
+				return coldPlayGrabDelay
+			}
 			return s.healthHedgeDelay(cands[i].rel)
 		},
 		AdjustStart: func(i int, now time.Time) time.Time {
@@ -653,10 +630,6 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		ReadyCap:        readyCap,
 		EarlyEquivalent: early,
 		BeforeLaunch: func(lead, next, inflight int, leadStarted time.Time, leadDone bool) (LaunchAction, time.Time) {
-			// Let the opening pair settle before trying lower-ranked sources.
-			if pair && next >= 2 && lead < 2 && inflight > 0 {
-				return LaunchHold, time.Time{}
-			}
 			// A verified or on-demand lead runs alone: reusing a known working
 			// release must not start speculative downloads, and each on-demand
 			// open makes an add-on fetch a release.
@@ -736,6 +709,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			} else {
 				ct.Reason = "health: unhealthy"
 			}
+			if errors.Is(v.err, core.ErrReleaseIdentity) {
+				return
+			}
 			if v.err != nil && !permanentFailure(v.err) {
 				if !errors.Is(v.err, errHealthBudget) {
 					transient = errors.Join(transient, v.err)
@@ -768,17 +744,13 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		}
 	}
 	s.logRankedDecision(ctx, cands, outcome, shortGrace, time.Since(windowStart))
-	if pair {
-		s.logger().DebugContext(ctx, "cold play source race finished", "winner_rank", outcome.Winner,
-			"elapsed_ms", time.Since(windowStart).Milliseconds())
-	}
 
 	if outcome.Err != nil {
 		return -1, nil, outcome.Err
 	}
 	if outcome.Winner >= 0 {
 		v := outcome.Result
-		if v.index != outcome.Lead && !(pair && v.index < 2 && outcome.Lead < 2) {
+		if v.index != outcome.Lead {
 			ct := &tr.Candidates[cands[v.index].trace]
 			ct.Route = strings.TrimPrefix(strings.TrimSpace(ct.Route+"; healthy equivalent after preferred source exceeded grace"), "; ")
 			tr.Candidates[cands[outcome.Lead].trace].Attempted = true

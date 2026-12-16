@@ -431,3 +431,14 @@ const (
 func EstimateDownloadBytes(info MediaInfo, mode DownloadSizeMode, outputKbps int) int64 {
 	return core.EstimateDownloadBytes(info, mode, outputKbps)
 }
+
+// WithHomeWorkPending observes deferred work that can change a home page.
+func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
+	return core.WithHomeWorkPending(ctx, pending)
+}
+
+// ReportHomeWorkPending marks the home page being built as incomplete, so it
+// is served uncached and rebuilt rather than stored.
+func ReportHomeWorkPending(ctx context.Context) {
+	core.ReportHomeWorkPending(ctx)
+}

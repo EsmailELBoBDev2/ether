@@ -71,13 +71,15 @@ func (s *Server) variantIDsFor(ctx context.Context, refs []frontend.VariantRef) 
 	return s.variantIDs.shared.IDsFor(ctx, refs)
 }
 
+const optionalPlexReadBudget = 250 * time.Millisecond
+
 // Bound optional episode reads separately so a slow database read leaves
 // the main metadata response time to finish.
 func episodeBrowseReadContext(ctx context.Context, pr *Request) (context.Context, context.CancelFunc) {
 	if !pr.episodeBrowse {
 		return ctx, func() {}
 	}
-	budget := 250 * time.Millisecond
+	budget := optionalPlexReadBudget
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(deadline)/2)
 	}

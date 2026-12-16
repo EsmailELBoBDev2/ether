@@ -65,9 +65,12 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	regular := withDeadline(admission, nil)
 	authenticated := withDeadline(nil, nil)
 	bulk := withDeadline(sqliteBulkAdmission, sqliteBulkRender)
-	var smallHome http.Handler
+	var smallHome, plexHome http.Handler
 	if (surface == "plex" || surface == "jellyfin" || surface == "emby") && smallCatalogueHost() {
-		smallHome = smallHostHomeHandler(surface, serve(nil, nil))
+		smallHome = homeResponseHandler(surface, serve(nil, nil), true, false)
+	}
+	if surface == "plex" {
+		plexHome = homeResponseHandler(surface, serve(nil, nil), smallHome != nil, true)
 	}
 	var reserve *semaphore.Weighted
 	if len(reserves) != 0 {
@@ -96,8 +99,9 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+		hubOverview := plexHome != nil && plexHubOverview(surface, r)
 		floorHome := smallHome != nil && smallHostHomeRoute(surface, r)
-		if !floorHome && !catalogueDeadlineRoute(surface, r) {
+		if !hubOverview && !floorHome && !catalogueDeadlineRoute(surface, r) {
 			// Direct metadata and queue responses render viewer state outside
 			// the catalogue listing middleware's deadline and admission.
 			if surface == "plex" && plexEnrichmentReadRoute(r) {
@@ -111,7 +115,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			return
 		}
 		ctx := r.Context()
-		home := floorHome || catalogueHomeRoute(surface, r.URL.Path)
+		home := hubOverview || floorHome || catalogueHomeRoute(surface, r.URL.Path)
 		hasViewerAdmission := surface == "plex" || surface == "jellyfin" || surface == "emby"
 		if hasViewerAdmission {
 			viewers, limit := &listingViewers, int64(2)
@@ -154,6 +158,10 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			ctx = withReader(ctx)
 		} else if sqliteReadGate != nil {
 			ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
+		}
+		if hubOverview {
+			plexHome.ServeHTTP(w, r.WithContext(ctx))
+			return
 		}
 		if floorHome {
 			smallHome.ServeHTTP(w, r.WithContext(ctx))

@@ -1,0 +1,124 @@
+package plex
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+)
+
+type homeRowBudgetKey struct{}
+
+type homeRowBudget struct {
+	until   time.Time
+	partial atomic.Bool
+}
+
+func withHomeRowBudget(ctx context.Context) context.Context {
+	// Leave time for layout and encoding once the row reads stop.
+	until := time.Now().Add(1400 * time.Millisecond)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-300*time.Millisecond).Before(until) {
+		until = deadline.Add(-300 * time.Millisecond)
+	}
+	budget := &homeRowBudget{until: until}
+	return frontend.WithHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
+		budget.partial.Store(true)
+	})
+}
+
+func homeRowsPartial(ctx context.Context) bool {
+	budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget)
+	return budget != nil && budget.partial.Load()
+}
+
+// deferHomeRow leaves a whole-membership read to the exact background build.
+func deferHomeRow(ctx context.Context) bool {
+	if budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget); budget != nil {
+		budget.partial.Store(true)
+		return true
+	}
+	return false
+}
+
+// Home uses the same short read budget as optional episode enrichment.
+// Successful rows keep their normal projection and paging links.
+func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
+	budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget)
+	if budget == nil {
+		return read(ctx)
+	}
+	deadline := time.Now().Add(optionalPlexReadBudget)
+	if budget.until.Before(deadline) {
+		deadline = budget.until
+	}
+	rowCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if rowCtx.Err() == nil {
+		result := read(rowCtx)
+		if rowCtx.Err() == nil {
+			return result
+		}
+	}
+	budget.partial.Store(true)
+	var empty T
+	return empty
+}
+
+func (s *Server) prepareHomeHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
+	page := readHomeRow(ctx, func(ctx context.Context) hubRender {
+		return s.prepareHub(ctx, pr, hs, hc, vis)
+	})
+	if page.paint == nil {
+		page.paint = func(context.Context) model.Hub { return model.Hub{} }
+	}
+	return page
+}
+
+// Variant rendering records errors on the request for ordinary metadata
+// pages. A failed shelf must leave its siblings' request state usable.
+func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Context) model.Hub) model.Hub {
+	budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget)
+	if budget == nil {
+		return paint(ctx)
+	}
+	previous := pr.versionErr
+	defer func() { pr.versionErr = previous }()
+	return readHomeRow(ctx, func(ctx context.Context) model.Hub {
+		row := paint(ctx)
+		if pr.versionErr != nil {
+			budget.partial.Store(true)
+			return model.Hub{}
+		}
+		return row
+	})
+}
+
+func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
+	if ctx.Value(homeRowBudgetKey{}) == nil {
+		return s.paintHubPages(ctx, pr, pages)
+	}
+	rows := make([]model.Hub, len(pages))
+	for i := range pages {
+		rows[i] = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
+			return s.paintHubPages(ctx, pr, pages[i:i+1])[0]
+		})
+	}
+	return rows
+}
+
+func (s *Server) budgetedHomeLiveHub(ctx context.Context, r *http.Request) *model.Hub {
+	row := readPaintedHomeHub(ctx, FromContext(ctx), func(ctx context.Context) model.Hub {
+		hub, _ := s.liveTVHubProjection(r.WithContext(ctx))
+		if hub != nil {
+			return *hub
+		}
+		return model.Hub{}
+	})
+	if row.HubIdentifier == "" {
+		return nil
+	}
+	return &row
+}

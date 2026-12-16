@@ -38,6 +38,9 @@ func (s *Server) sharedDiscovery(ctx context.Context, pr *Request, hc frontend.H
 		for _, spec := range s.discoveryHubsFor(ctx, pr, discoveryCount, false, vis) {
 			discovery = append(discovery, spec.Hub)
 		}
+		if homeRowsPartial(ctx) {
+			return discovery, context.DeadlineExceeded
+		}
 		return discovery, nil
 	}
 	if pr.User == nil || hc.ClientID == "" {

@@ -68,6 +68,9 @@ func (s *Server) warnEnrichment(ctx context.Context, pr *Request, stage string, 
 	if pr.enrichment != nil {
 		pr.enrichment.partial.Store(true)
 	}
+	// One partial signal: a home row rendered without viewer state must not
+	// be cached as a complete Home page either.
+	frontend.ReportHomeWorkPending(ctx)
 	s.log.WarnContext(ctx, stage, "path", pr.path, "elapsed_ms", time.Since(start).Milliseconds(), "err", err)
 }
 

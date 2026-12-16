@@ -44,24 +44,50 @@ func smallHostHomeRoute(surface string, r *http.Request) bool {
 	return false
 }
 
+func plexHubOverview(surface string, r *http.Request) bool {
+	if surface != "plex" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		return false
+	}
+	if r.URL.Path == "/hubs" || r.URL.Path == "/hubs/promoted" {
+		return true
+	}
+	section, ok := strings.CutPrefix(r.URL.Path, "/hubs/sections/")
+	section = strings.TrimSuffix(section, "/promoted")
+	return ok && section != "" && !strings.Contains(section, "/")
+}
+
+var plexHubWorkers = make(chan struct{}, 32)
+
 // Give an exact response a short chance to complete. A single admitted
 // request can continue long enough to publish to the protocol's existing
 // caches, even if its client has already received a partial page. Slots
 // follow actual handler exit, including any uninterruptible SQLite call.
-func smallHostHomeHandler(surface string, next http.Handler) http.Handler {
-	const responseBudget = 3 * time.Second
-	const refreshBudget = 30 * time.Second
+func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool) http.Handler {
+	responseBudget, refreshBudget := 3*time.Second, 30*time.Second
+	workers := smallHostHomeWorkers
+	if hub {
+		responseBudget, refreshBudget = 1900*time.Millisecond, 1900*time.Millisecond
+		if !smallHost {
+			workers = plexHubWorkers
+		}
+	}
 	timed := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case smallHostHomeWorkers <- struct{}{}:
-			defer func() { <-smallHostHomeWorkers }()
+		case workers <- struct{}{}:
+			defer func() { <-workers }()
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refreshBudget)
+		parent := r.Context()
+		if !hub {
+			parent = context.WithoutCancel(parent)
+		}
+		ctx, cancel := context.WithTimeout(parent, refreshBudget)
 		defer cancel()
-		ctx = frontend.WithSmallHostHomeRead(ctx)
+		if smallHost {
+			ctx = frontend.WithSmallHostHomeRead(ctx)
+		}
 		// The response observer can finish while the refresh still renders.
 		ctx = perftrace.WithRequest(ctx, nil)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -94,7 +120,11 @@ func (w *homeFallbackWriter) WriteHeader(code int) {
 	}
 	h.Set("Cache-Control", "no-store")
 	if w.surface == "plex" {
-		plex.WritePartialHome(w.ResponseWriter, w.request)
+		var body []byte
+		if partial := w.partial.Load(); partial != nil {
+			body = *partial
+		}
+		plex.WritePartialHome(w.ResponseWriter, w.request, body)
 		return
 	}
 	body := []byte(`{"Items":[],"TotalRecordCount":0}`)

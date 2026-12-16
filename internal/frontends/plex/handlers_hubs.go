@@ -353,6 +353,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	}
 	related := hc.related != 0
 	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
+	// A canonical collection cut can load its entire membership. The Home
+	// refresher builds it and retains its exact continuation for a refetch.
+	if pinned && h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil && deferHomeRow(ctx) {
+		return hubRender{paint: func(context.Context) model.Hub { return model.Hub{} }}
+	}
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
@@ -757,6 +762,12 @@ const (
 
 // continueHub builds a Continue Watching hub.
 func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec Section, count int) hubSpec {
+	return readHomeRow(ctx, func(ctx context.Context) hubSpec {
+		return s.readContinueHub(ctx, pr, v, sec, count)
+	})
+}
+
+func (s *Server) readContinueHub(ctx context.Context, pr *Request, v cwVariant, sec Section, count int) hubSpec {
 	// Continue Watching is PMS's OnDeck, bounded by its OnDeckLimit: a
 	// row or page asking for more answers the whole bounded deck.
 	bounded := count >= plexOnDeckLimit
@@ -790,7 +801,7 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 			selector = selector.WithoutFilter()
 		}
 		items, state, more := selector.Shelf(ctx, pr.User, t, fetch)
-		return selection{items, state, more}, nil
+		return selection{items, state, more}, ctx.Err()
 	})
 	items, state, more := append([]frontend.Title(nil), picked.items...), maps.Clone(picked.state), picked.more
 	if scope.ID != 0 {
@@ -860,6 +871,18 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 }
 
 func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int) (hubSpec, error) {
+	type result struct {
+		spec hubSpec
+		err  error
+	}
+	row := readHomeRow(ctx, func(ctx context.Context) result {
+		spec, err := s.readRecentlyAddedHub(ctx, pr, sec, count)
+		return result{spec, err}
+	})
+	return row.spec, row.err
+}
+
+func (s *Server) readRecentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int) (hubSpec, error) {
 	var (
 		items []frontend.Title
 		more  bool
@@ -1002,7 +1025,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
 	if source, ok := s.recommender().(collectionCardHubSource); ok {
-		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
+		hubs = append(hubs, readHomeRow(ctx, func(ctx context.Context) []frontend.Hub {
+			return source.CollectionCardHubs(ctx, pr.User, hc, count)
+		})...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
 	promoteContinue := composed && s.movedHomeContinue(ctx, pr)
@@ -1022,7 +1047,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	ids := make([]string, 0, len(hubs)+len(discovery))
 	vis := s.visibilityCtx(ctx)
 	for _, spec := range progress {
-		pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, vis))
+		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, vis))
 	}
 	add := func(hub frontend.Hub) {
 		// Retain the full collection membership for continuation, but
@@ -1032,7 +1057,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		if hub.Key != 0 {
 			window.visible = candidateCount
 		}
-		pages = append(pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, window, vis))
+		pages = append(pages, s.prepareHomeHub(ctx, pr, hubSpec{Hub: hub}, window, vis))
 		ids = append(ids, hub.ID)
 	}
 	filterPromoted := promotedOnly && !composed
@@ -1045,7 +1070,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		add(hub)
 	}
 	perftrace.CataloguePhase(ctx, "home_render")
-	paintedRows := s.paintHubPages(ctx, pr, pages)
+	paintedRows := s.paintHomePages(ctx, pr, pages)
 	painted := make(map[string][]model.Hub, len(ids))
 	layoutTitles := make(map[string][]frontend.Title, len(pages))
 	for i, page := range pages {
@@ -1090,7 +1115,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		},
 		Discovery: func() []frontend.Hub { return discovery },
 		Live: func() (model.Hub, bool) {
-			hub, _ := s.liveTVHubProjection(r)
+			hub := s.budgetedHomeLiveHub(ctx, r)
 			if hub == nil {
 				return model.Hub{}, false
 			}
@@ -1160,7 +1185,15 @@ func (s *Server) hubContext(pr *Request, section int) frontend.HubContext {
 // recommendHome asks for Home rows, with the request context when the
 // recommender adapts to it.
 func (s *Server) recommendHome(ctx context.Context, pr *Request, hc frontend.HubContext, count int) ([]frontend.Hub, error) {
-	return (s.exp().NewHomeSelection(frontend.HomeSelectionOptions{Source: s.recommender(), Visibility: s.visibilityCtx(ctx), Restricted: s.viewerRestricted(pr.User)})).Rows(ctx, pr.User, hc, "", count)
+	type result struct {
+		hubs []frontend.Hub
+		err  error
+	}
+	row := readHomeRow(ctx, func(ctx context.Context) result {
+		hubs, err := (s.exp().NewHomeSelection(frontend.HomeSelectionOptions{Source: s.recommender(), Visibility: s.visibilityCtx(ctx), Restricted: s.viewerRestricted(pr.User)})).Rows(ctx, pr.User, hc, "", count)
+		return result{hubs, err}
+	})
+	return row.hubs, row.err
 }
 
 func (s *Server) recommendSection(ctx context.Context, pr *Request, t frontend.MediaType, hc frontend.HubContext, count int) ([]frontend.Hub, error) {
@@ -1168,7 +1201,15 @@ func (s *Server) recommendSection(ctx context.Context, pr *Request, t frontend.M
 }
 
 func (s *Server) recommendSectionFor(ctx context.Context, pr *Request, sec Section, hc frontend.HubContext, count int) ([]frontend.Hub, error) {
-	return (s.exp().NewHomeSelection(frontend.HomeSelectionOptions{Source: s.recommender(), Visibility: s.sectionVisibility(ctx, sec), Restricted: s.viewerRestricted(pr.User)})).Rows(ctx, pr.User, hc, sec.Type, count)
+	type result struct {
+		hubs []frontend.Hub
+		err  error
+	}
+	row := readHomeRow(ctx, func(ctx context.Context) result {
+		hubs, err := (s.exp().NewHomeSelection(frontend.HomeSelectionOptions{Source: s.recommender(), Visibility: s.sectionVisibility(ctx, sec), Restricted: s.viewerRestricted(pr.User)})).Rows(ctx, pr.User, hc, sec.Type, count)
+		return result{hubs, err}
+	})
+	return row.hubs, row.err
 }
 
 // warmBrowseLink opens at most one already-visible playable after the hub
@@ -1239,6 +1280,19 @@ func (s *Server) recordImpressions(ctx context.Context, pr *Request, hc frontend
 }
 
 func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count int) (model.Hub, frontend.Row, bool) {
+	type result struct {
+		hub model.Hub
+		row frontend.Row
+		ok  bool
+	}
+	projected := readHomeRow(ctx, func(ctx context.Context) result {
+		h, row, ok := s.readPlaylistsHubProjection(ctx, pr, count)
+		return result{h, row, ok}
+	})
+	return projected.hub, projected.row, projected.ok
+}
+
+func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, count int) (model.Hub, frontend.Row, bool) {
 	if pr.User == nil || s.playlists() == nil {
 		return model.Hub{}, frontend.Row{}, false
 	}
@@ -1247,7 +1301,6 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 		return model.Hub{}, frontend.Row{}, false
 	}
 	owned := pls[:0:0]
-	var memberKeys []frontend.RatingKey
 	plKeys := make([]frontend.RatingKey, 0, len(pls))
 	for _, pl := range pls {
 		if pl.UserID != pr.User.ID {
@@ -1255,20 +1308,23 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 		}
 		owned = append(owned, pl)
 		plKeys = append(plKeys, pl.Key)
-		memberKeys = append(memberKeys, pl.Items...)
 	}
 	var states map[frontend.RatingKey]frontend.WatchStatus
 	if s.state() != nil && len(plKeys) > 0 {
 		states, _ = s.state().GetMany(ctx, pr.User.ID, plKeys)
 	}
-	known := s.playlistRuntimeRows(ctx, memberKeys)
-	meta := make(map[frontend.RatingKey]model.Metadata, len(owned))
-	for i := range owned {
-		st, hasState := states[owned[i].Key]
-		meta[owned[i].Key] = s.playlistListingMetadataWithState(ctx, &owned[i], s.playlistType(ctx, &owned[i]), st, hasState, known)
+	recency := func(pl frontend.Playlist) int64 {
+		st := states[pl.Key]
+		if !st.UpdatedAt.IsZero() || st.ViewCount > 0 || !st.LastViewedAt.IsZero() {
+			return unixOrZero(st.LastViewedAt)
+		}
+		if pl.AddedAt.IsZero() {
+			return unixOrZero(pl.UpdatedAt)
+		}
+		return unixOrZero(pl.AddedAt)
 	}
 	pls = owned
-	sort.SliceStable(pls, func(i, j int) bool { return meta[pls[i].Key].LastViewedAt > meta[pls[j].Key].LastViewedAt })
+	sort.SliceStable(pls, func(i, j int) bool { return recency(pls[i]) > recency(pls[j]) })
 	more := len(pls) > count
 	if more {
 		pls = pls[:count]
@@ -1287,9 +1343,18 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 		Promoted:      model.Ptr(true),
 	}
 	row := frontend.Row{ID: "home.playlists", Title: "Recent Playlists", Purpose: frontend.RowPurpose("playlist"), Style: "shelf", Promoted: true, More: more}
+	var memberKeys []frontend.RatingKey
+	for _, pl := range pls {
+		if pl.SmartURI != "" && deferHomeRow(ctx) {
+			return model.Hub{}, frontend.Row{}, false
+		}
+		memberKeys = append(memberKeys, pl.Items...)
+	}
+	known := s.playlistRuntimeRows(ctx, memberKeys)
 	keys := make([]string, 0, len(pls))
 	for i := range pls {
-		h.Metadata = append(h.Metadata, meta[pls[i].Key])
+		st, hasState := states[pls[i].Key]
+		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, &pls[i], s.playlistType(ctx, &pls[i]), st, hasState, known))
 		if pls[i].UserID == pr.User.ID {
 			p := pls[i]
 			p.Items = nil

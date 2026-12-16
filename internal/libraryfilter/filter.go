@@ -635,14 +635,40 @@ func (f *Filter) ForSearch() *Filter {
 // If any rule was removed or rewritten, a new Filter is returned and indices
 // maps each retained rule to its original position for per-rule preview counts.
 func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
+	return f.forOwnedLibrary(false)
+}
+
+// ForLocalLibrary waives saved country, language and release admission
+// rules for files already in the library, preserving explicit exclusions
+// and rating rules.
+func (f *Filter) ForLocalLibrary() (*Filter, []int) {
+	return f.forOwnedLibrary(true)
+}
+
+func (f *Filter) forOwnedLibrary(local bool) (*Filter, []int) {
 	if f == nil {
 		return nil, nil
 	}
+	out := *f
 	changed := false
 	outRules := make([]rule, 0, len(f.rules))
-	indices = make([]int, 0, len(f.rules))
+	indices := make([]int, 0, len(f.rules))
 	for i, r := range f.rules {
-		next, keep, ruleChanged := forArrRule(r)
+		// A positive discovery-only show rule with a hide default
+		// is another way to express an allow-list.
+		if local && r.action == "show" && discoveryAllowRule(r.rules) &&
+			(r.typ == "show" || f.movieFallback == "hide" && onlyDiscoveryAdmission(f.rules, "movie")) &&
+			(r.typ == "movie" || f.showFallback == "hide" && onlyDiscoveryAdmission(f.rules, "show")) {
+			changed = true
+			if r.typ != "show" {
+				out.movieFallback = "show"
+			}
+			if r.typ != "movie" {
+				out.showFallback = "show"
+			}
+			continue
+		}
+		next, keep, ruleChanged := forOwnedRule(r, local && (r.match == "any" || !hasContentRatingCondition(r.rules)))
 		if ruleChanged {
 			changed = true
 		}
@@ -654,18 +680,50 @@ func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
 	if !changed {
 		return f, nil
 	}
-	out := *f
 	out.rules = outRules
 	return &out, indices
 }
 
-func forArrRule(r rule) (next rule, keep, changed bool) {
+func hasContentRatingCondition(conditions []condition) bool {
+	return slices.ContainsFunc(conditions, func(c condition) bool {
+		switch c.field {
+		case "contentRating", "browse:contentRatings", "browse:excludeContentRatings", "browse:maxContentRating":
+			return true
+		}
+		return hasContentRatingCondition(c.children)
+	})
+}
+
+func onlyDiscoveryAdmission(rules []rule, typ string) bool {
+	return !slices.ContainsFunc(rules, func(r rule) bool {
+		return r.action == "show" && (r.typ == typ || r.typ == "mixed") && !discoveryAllowRule(r.rules)
+	})
+}
+
+func discoveryAllowRule(conditions []condition) bool {
+	return len(conditions) > 0 && !slices.ContainsFunc(conditions, func(c condition) bool {
+		if c.field == "group" {
+			return c.op == "isNot" || !discoveryAllowRule(c.children)
+		}
+		return !isDiscoveryAdmissionField(c) || (c.op != "is" && c.op != "in")
+	})
+}
+
+func isDiscoveryAdmissionField(c condition) bool {
+	switch c.field {
+	case "country", "language", "browse:countries", "browse:languages", "browse:statuses", "browse:releasedFilters", "browse:releaseGate":
+		return true
+	}
+	return false
+}
+
+func forOwnedRule(r rule, local bool) (next rule, keep, changed bool) {
 	if r.action != "hide" {
 		return r, true, false
 	}
 	conds := make([]condition, 0, len(r.rules))
 	for _, c := range r.rules {
-		nc, cKeep, cChanged := forArrCondition(c)
+		nc, cKeep, cChanged := forOwnedCondition(c, local, r.discovery)
 		if cChanged {
 			changed = true
 		}
@@ -687,22 +745,26 @@ func forArrRule(r rule) (next rule, keep, changed bool) {
 	return r, true, true
 }
 
-func forArrCondition(c condition) (next condition, keep, changed bool) {
-	if c.libraryID != 0 {
+func forOwnedCondition(c condition, local, discovery bool) (next condition, keep, changed bool) {
+	if ownedDiscoveryCondition(c, local, discovery) {
 		return condition{}, false, true
 	}
 	if c.field != "group" {
 		return c, true, false
 	}
+	// A nested conjunction or negation can qualify a rating restriction.
+	if c.op != "in" && hasContentRatingCondition(c.children) {
+		local = false
+	}
 	if c.op == "isNot" {
-		if usesLibraryMembership(c) {
+		if containsOwnedDiscoveryCondition(c, local, discovery) {
 			return condition{}, false, true
 		}
 		return c, true, false
 	}
 	children := make([]condition, 0, len(c.children))
 	for _, child := range c.children {
-		nc, cKeep, cChanged := forArrCondition(child)
+		nc, cKeep, cChanged := forOwnedCondition(child, local, discovery)
 		if cChanged {
 			changed = true
 		}
@@ -727,8 +789,24 @@ func forArrCondition(c condition) (next condition, keep, changed bool) {
 	return c, true, true
 }
 
-func usesLibraryMembership(c condition) bool {
-	return c.libraryID != 0 || slices.ContainsFunc(c.children, usesLibraryMembership)
+func ownedDiscoveryCondition(c condition, local, discovery bool) bool {
+	if c.libraryID != 0 {
+		return true
+	}
+	if !local || !isDiscoveryAdmissionField(c) {
+		return false
+	}
+	switch c.field {
+	case "browse:statuses", "browse:releasedFilters", "browse:releaseGate":
+		return true
+	}
+	return discovery || c.op == "notIn" || c.op == "isNot" || c.op == "unknown" || c.op == "known"
+}
+
+func containsOwnedDiscoveryCondition(c condition, local, discovery bool) bool {
+	return ownedDiscoveryCondition(c, local, discovery) || slices.ContainsFunc(c.children, func(child condition) bool {
+		return containsOwnedDiscoveryCondition(child, local, discovery)
+	})
 }
 
 // Facts reports the facts outside a title's row that the rules read
@@ -1466,7 +1544,7 @@ func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error),
 	out.rules = append([]rule(nil), f.rules...)
 	var bind func(condition) (condition, error)
 	bind = func(c condition) (condition, error) {
-		if c.libraryID != 0 {
+		if c.libraryID != 0 && bindLibrary != nil {
 			c.predicateSQL, c.predicateArgs, c.predicateMatch = bindLibrary(c.libraryID, c.op)
 			// The binder handles both operators so a removed library
 			// never matches, even for a negative comparison.

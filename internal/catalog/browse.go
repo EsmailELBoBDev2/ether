@@ -1112,7 +1112,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			if err != nil {
 				return nil, nil, err
 			}
-			clause, values := libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db)).SQLHidden()
+			clause, values := c.libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db)).SQLHidden()
 			if f.RuleVisibility == "shown" {
 				clause = "NOT (" + clause + ")"
 			}
@@ -1129,7 +1129,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		if err != nil {
 			return nil, nil, err
 		}
-		extra = libraryBrowsePolicy(f, extra)
+		extra = c.libraryBrowsePolicy(f, extra)
 		if !extra.Passive() {
 			clause, values := extra.ForDialect(store.DialectOf(c.db)).SQLShown()
 			conds = append(conds, "("+clause+")")
@@ -1141,7 +1141,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		if err != nil {
 			return nil, nil, err
 		}
-		tabPolicy = libraryBrowsePolicy(f, tabPolicy)
+		tabPolicy = c.libraryBrowsePolicy(f, tabPolicy)
 		if !tabPolicy.Passive() {
 			clause, values := tabPolicy.ForDialect(store.DialectOf(c.db)).SQLShown()
 			conds = append(conds, "("+clause+")")
@@ -1837,11 +1837,25 @@ func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter)
 	if len(f.IncludeKeys) == 0 {
 		return matched, nil
 	}
-	where, args, err := c.browseWhere(c.viewerPaging(ctx, f))
+	f = c.viewerPaging(ctx, f)
+	query := "SELECT t.key FROM catalog_titles t WHERE "
+	var where string
+	var args []any
+	var err error
+	switch {
+	case localLibrarySource(f) != "" && f.Type == core.TypeEpisode:
+		query = "SELECT e.key FROM catalog_titles e JOIN catalog_titles t ON t.key=e.show_key WHERE "
+		where, args, err = c.storedEpisodesWhere(f)
+	case localLibrarySource(f) != "" && f.Type == core.TypeSeason:
+		query = "SELECT s.key FROM catalog_titles s WHERE "
+		where, args, err = c.storedSeasonsWhere(f, true)
+	default:
+		where, args, err = c.browseWhere(f)
+	}
 	if err != nil {
 		return nil, err
 	}
-	rows, err := store.QueryRead(ctx, db, `SELECT t.key FROM catalog_titles t WHERE `+where, args...)
+	rows, err := store.QueryRead(ctx, db, query+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2338,7 +2352,7 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 			` ORDER BY t.rk ` + dir + `, t.key ASC LIMIT ? OFFSET ?`, dir, true
 	}
 	driver := " AND r.browsable=1"
-	if upcoming {
+	if upcoming || localLibrarySource(q.Filter) != "" {
 		driver = ""
 	}
 	return `SELECT r.key AS page_key, r.rk AS page_rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +

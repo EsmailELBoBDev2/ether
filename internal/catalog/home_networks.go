@@ -303,7 +303,7 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 		if err != nil {
 			return nil, err
 		}
-		covered := libraryBrowsePolicy(f, policy).ForDialect(dialect).NetworkFacetSeeks()
+		covered := c.libraryBrowsePolicy(f, policy).ForDialect(dialect).NetworkFacetSeeks()
 		switch {
 		case covered == nil || len(covered) > 64:
 			continue

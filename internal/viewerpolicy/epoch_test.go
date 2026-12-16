@@ -30,6 +30,19 @@ func TestEpochWritersAndRollback(t *testing.T) {
 		}
 		before = after
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) VALUES(7,'title','same',0)`); err != nil {
+		t.Fatal(err)
+	}
+	before, err = Read(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE favorites_items SET added_at=added_at WHERE viewer_id=7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckReadSnapshot(ctx, db, before, 0, false); err != nil {
+		t.Fatalf("unchanged favorite invalidated a read: %v", err)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)

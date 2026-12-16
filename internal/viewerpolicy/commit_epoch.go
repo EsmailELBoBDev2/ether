@@ -3,6 +3,8 @@ package viewerpolicy
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -13,6 +15,9 @@ func init() {
 		// This counter also coordinates sign-in with a Plex friend sync.
 		// The auth_users and identity triggers track actual access changes.
 		if _, err := tx.ExecContext(ctx, sqliteDropAll("auth_membership_epoch")); err != nil {
+			return err
+		}
+		if err := sqliteGuardUnchangedUpdates(ctx, tx); err != nil {
 			return err
 		}
 		var present int
@@ -67,4 +72,44 @@ DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_update ON auth_member
 DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_delete ON auth_membership_epoch;
 `)+pgGuard("auth_users", `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update ON auth_users; `+
 		effectiveUpdate("auth_users", authPolicyColumns+", stream_limit", store.Postgres)))
+}
+
+// Only replace the remaining unconditional SQLite UPDATE triggers. The
+// existing fact-specific guards and removed collection cache triggers keep
+// their own semantics. Column discovery runs once during migration.
+func sqliteGuardUnchangedUpdates(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT tbl_name, name FROM sqlite_master WHERE type='trigger'
+		AND name='viewer_policy_' || tbl_name || '_update'
+		AND lower(sql) LIKE lower('% AFTER UPDATE ON ' || tbl_name || ' BEGIN UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1; END%')`)
+	if err != nil {
+		return err
+	}
+	type updateTrigger struct{ table, name string }
+	var triggers []updateTrigger
+	for rows.Next() {
+		var trigger updateTrigger
+		if err := rows.Scan(&trigger.table, &trigger.name); err != nil {
+			rows.Close()
+			return err
+		}
+		triggers = append(triggers, trigger)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, trigger := range triggers {
+		var changed string
+		if err := tx.QueryRowContext(ctx, `SELECT group_concat('OLD."' || replace(name,'"','""') ||
+			'" IS NOT NEW."' || replace(name,'"','""') || '"',' OR ') FROM pragma_table_info(?)`, trigger.table).Scan(&changed); err != nil {
+			return err
+		}
+		name := `"` + strings.ReplaceAll(trigger.name, `"`, `""`) + `"`
+		table := `"` + strings.ReplaceAll(trigger.table, `"`, `""`) + `"`
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DROP TRIGGER %s; CREATE TRIGGER %s AFTER UPDATE ON %s WHEN %s BEGIN %s END;",
+			name, name, table, changed, sqliteBump)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

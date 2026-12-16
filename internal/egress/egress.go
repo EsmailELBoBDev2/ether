@@ -153,15 +153,7 @@ func PolicyFrom(o config.Outbound) Policy {
 // policy on every request.
 func ProxyFunc(cap Capability) func(*http.Request) (*url.URL, error) {
 	return func(req *http.Request) (*url.URL, error) {
-		proxy, err := Current().selectProxy(req, cap)
-		// Leave the destination hostname in the SOCKS request. Only the
-		// proxy endpoint itself needs to be reachable from this host.
-		if proxy != nil && proxy.Scheme == "socks5" {
-			remoteDNS := *proxy
-			remoteDNS.Scheme = "socks5h"
-			proxy = &remoteDNS
-		}
-		return proxy, err
+		return Current().selectProxy(req, cap)
 	}
 }
 
@@ -226,6 +218,8 @@ func ScrubProxy(s string, proxy *url.URL) string {
 }
 
 // Transport is a default-like transport whose proxy selector follows cap.
+// Both SOCKS5 spellings pass destination hostnames to the proxy. Keep
+// destination names intact so HTTP CONNECT can also resolve them remotely.
 func Transport(cap Capability) *http.Transport {
 	tr := baseTransport()
 	tr.Proxy = ProxyFunc(cap)
@@ -257,6 +251,13 @@ func baseTransport() *http.Transport {
 }
 
 type operatorRouteKey struct{}
+type pluginSourceRouteKey struct{}
+
+// WithPluginSourceRoute lets a source operation also use its own proxy switch.
+// The plugin/Stremio switch still covers the same calls it covered before.
+func WithPluginSourceRoute(ctx context.Context, cap Capability) context.Context {
+	return context.WithValue(ctx, pluginSourceRouteKey{}, cap)
+}
 
 // WithOperatorCredential routes requests carrying an operator credential
 // independently of settings the instance owner can change.
@@ -298,7 +299,12 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 		}
 		return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
 	}
-	if !p.routes(cap) {
+	routed := p.routes(cap)
+	if cap == CapPlugins && req != nil {
+		source, _ := req.Context().Value(pluginSourceRouteKey{}).(Capability)
+		routed = routed || p.routes(source)
+	}
+	if !routed {
 		return nil, nil
 	}
 	if req != nil && (bypass(requestHost(req), p.Bypass) || envNoProxyMatches(req.URL)) {

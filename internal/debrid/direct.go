@@ -73,7 +73,9 @@ func (d *directClients) init() {
 			g = &safefetch.Guard{}
 		}
 		mk := func(acquisition bool) *http.Client {
-			tr := streamingTransport(nil, egress.CapStremio)
+			base := egress.Client(egress.CapStremio, 0)
+			tr := base.Transport.(*http.Transport)
+			configureStreamingTransport(tr, nil)
 			if acquisition {
 				// The request deadline bounds the add-on's preparation.
 				// A fresh connection also avoids HTTP retries on stale pooled connections.
@@ -88,7 +90,8 @@ func (d *directClients) init() {
 				}
 				return egress.ProxyFunc(cap)(req)
 			}
-			return g.Client(&http.Client{Transport: tr, CheckRedirect: dropHeadersAcrossOrigins})
+			base.CheckRedirect = dropHeadersAcrossOrigins
+			return g.Client(base)
 		}
 		d.primary, d.hedge, d.open = mk(false), mk(false), mk(true)
 	})

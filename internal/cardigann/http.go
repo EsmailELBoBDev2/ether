@@ -81,20 +81,17 @@ func newHTTPSession(def *Definition, origin *url.URL, hc *http.Client, flare fun
 	if base == nil {
 		base = egress.Client(egress.CapIndexers, defaultHTTPTimeout)
 	}
-	c := &http.Client{
-		Transport: base.Transport,
-		Timeout:   base.Timeout,
-		Jar:       jar,
-		// Redirects are followed by hand so magnet redirects, login
-		// detection and POST→GET semantics are under our control.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	c := *base
+	c.Jar = jar
+	// Redirects are followed by hand so magnet redirects, login
+	// detection and POST→GET semantics are under our control.
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if c.Timeout == 0 {
 		c.Timeout = defaultHTTPTimeout
 	}
-	public := (&safefetch.Guard{}).Client(c)
+	public := (&safefetch.Guard{}).Client(&c)
 	public.Jar = nil
-	s := &httpSession{client: c, publicClient: public, origin: origin, jar: jar, flare: flare, log: log, ua: defaultUserAgent, site: def.Name, flareHC: egress.Client(egress.CapDirect, flareMaxTimeout+30*time.Second)}
+	s := &httpSession{client: &c, publicClient: public, origin: origin, jar: jar, flare: flare, log: log, ua: defaultUserAgent, site: def.Name, flareHC: egress.Client(egress.CapDirect, flareMaxTimeout+30*time.Second)}
 	if def.RequestDelay > 0 {
 		// Bounded before converting: an absurd value (1e30, .inf) would
 		// overflow the Duration and stall or skip pacing.

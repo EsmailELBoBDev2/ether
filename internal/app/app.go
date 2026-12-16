@@ -35,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/disc/bdj"
 	"github.com/braedonsaunders/ether/internal/discovery"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -945,7 +946,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	a.guides = resolver.NewTrashGuides(resolver.TrashOptions{UserAgent: ua})
 	a.dictionarry = resolver.NewDictionarry(resolver.DictionarryOptions{
 		UserAgent: ua,
-		Client:    (&safefetch.Guard{}).Client(&http.Client{Timeout: 30 * time.Second}),
+		Client:    (&safefetch.Guard{}).Client(egress.Client(egress.CapMetadata, 30*time.Second)),
 	})
 	a.qualitySync = resolver.NewQualitySyncer(resolver.QualitySyncDeps{
 		Guides:      a.guides,

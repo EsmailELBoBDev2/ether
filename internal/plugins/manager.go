@@ -994,6 +994,21 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if _, hosted := rt.(*hostedRuntime); hosted && wasm.ResolvePoolPath(req.Path) {
 		callTimeout = 2 * deadline
 	}
+	path, _, _ := strings.Cut(req.Path, "?")
+	if strings.HasPrefix(path, "/ether/debrid/") {
+		vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
+	} else if (strings.HasPrefix(path, "/stream/") || strings.HasPrefix(path, "/ether/open/") ||
+		strings.HasPrefix(path, "/ether/nzb/") || wasm.IsSourceSearchPath(path)) &&
+		r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Source != nil {
+		switch r.Manifest.Ether.Contributes.Source.Class {
+		case "debrid":
+			vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
+		case "usenet":
+			vctx = egress.WithPluginSourceRoute(vctx, egress.CapUsenet)
+		case "indexer":
+			vctx = egress.WithPluginSourceRoute(vctx, egress.CapIndexers)
+		}
+	}
 	cctx, cancel := context.WithTimeout(withCallSearchQuery(withCallPath(vctx, req.Path), searchQuery), callTimeout)
 	defer cancel()
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)

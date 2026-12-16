@@ -148,7 +148,7 @@ func (c *decodeProbeCache) supports(hw core.HWAccel, v *core.StreamInfo) bool {
 // A validated verdict remains available while a controlled confirmation runs.
 func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), budget time.Duration) (bool, string) {
 	c.mu.Lock()
-	if c.now().Before(c.unsupported[k]) {
+	if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
 		c.mu.Unlock()
 		return false, unsupportedDecodeReason
 	}
@@ -170,7 +170,7 @@ func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), bud
 	case <-done:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.now().Before(c.unsupported[k]) {
+		if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
 			return false, unsupportedDecodeReason
 		}
 		return c.results[k], c.reasons[k]

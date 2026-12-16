@@ -183,7 +183,7 @@ func (c *Client) keepDispatch(ctx context.Context, rawURL string) (func(bool) er
 	return finish, nil
 }
 
-func (c *Client) keepBackendDeparture(ctx context.Context, rawURL string) (func(error) error, error) {
+func (c *Client) keepBackendDeparture(ctx context.Context, rawURL string) (func(error, bool) error, error) {
 	if err := c.searchPaused(ctx); err != nil {
 		return nil, err
 	}
@@ -204,9 +204,9 @@ func (c *Client) keepBackendDeparture(ctx context.Context, rawURL string) (func(
 		return nil, err
 	}
 	start := time.Now()
-	return func(err error) error {
+	return func(err error, answered bool) error {
 		release()
-		if ctx.Err() != nil {
+		if !answered || ctx.Err() != nil {
 			br.neutral(tk)
 		} else {
 			c.settleBreaker(ctx, br, tk, err, time.Since(start), false)

@@ -3654,6 +3654,17 @@ func (c *Client) backendRecent(ctx context.Context) ([]core.Release, error) {
 	})
 }
 
+type backendLookupKey struct{}
+
+// FinishBackendLookup settles one serial request before the backend
+// combines it with other results or asks for another departure.
+func FinishBackendLookup(ctx context.Context, err error) error {
+	if finish, ok := ctx.Value(backendLookupKey{}).(func(error) error); ok {
+		return finish(err)
+	}
+	return nil
+}
+
 // stampBackend runs a backend request behind the search guard and stamps
 // its results the way Newznab results are stamped. A seasonRow search reads
 // a season lookup's answer: only the season request it may make itself
@@ -3667,12 +3678,20 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	// Stremio may make several serial lookups. Each reservation marks
 	// the boundary between requests, before the next pacing wait.
 	stremio := keepFlight(ctx) && c.Config().IsStremio()
-	var endLookup func(error) error
+	var endLookup func(error, bool) error
+	finishLookup := func(err error) error {
+		if endLookup == nil {
+			return nil
+		}
+		finish := endLookup
+		endLookup = nil
+		return finish(err, true)
+	}
 	reserve := func(rctx context.Context, rkind string) error {
 		var err error
 		if stremio && rkind == "hit" {
 			if endLookup != nil {
-				err = endLookup(nil)
+				err = endLookup(nil, false)
 				endLookup = nil
 				if err != nil {
 					return err
@@ -3709,12 +3728,9 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	runCtx := context.WithValue(ctx, partialRateLimitKey{}, prl)
 	guard := func(ctx context.Context, do func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 		if stremio {
-			rows, err := do(ctx)
-			if endLookup != nil {
-				if settle := endLookup(err); err == nil {
-					err = settle
-				}
-				endLookup = nil
+			rows, err := do(context.WithValue(ctx, backendLookupKey{}, finishLookup))
+			if settle := finishLookup(err); err == nil {
+				err = settle
 			}
 			return rows, err
 		}

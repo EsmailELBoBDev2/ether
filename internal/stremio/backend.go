@@ -216,7 +216,18 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 			return nil, err
 		}
 		var answer StreamAnswer
-		if err := getJSON(ctx, b.client, b.base, "/stream/"+look.kind+"/"+url.PathEscape(look.id)+".json", maxStreams, &answer); err != nil {
+		err := getJSON(ctx, b.client, b.base, "/stream/"+look.kind+"/"+url.PathEscape(look.id)+".json", maxStreams, &answer)
+		if core.KeepWork(ctx) {
+			outcome := err
+			var he *httpError
+			if errors.As(err, &he) && he.status >= 500 && !(he.status == http.StatusServiceUnavailable && he.retry != "") {
+				outcome = errors.Join(core.ErrSourceUnavailable, err)
+			}
+			if settle := newznab.FinishBackendLookup(ctx, outcome); settle != nil {
+				return nil, errors.Join(err, settle)
+			}
+		}
+		if err != nil {
 			var he *httpError
 			if errors.As(err, &he) && (he.status == http.StatusTooManyRequests || he.status == http.StatusServiceUnavailable && he.retry != "") {
 				rl := &newznab.RateLimitError{RetryAfter: he.retry, Err: err}

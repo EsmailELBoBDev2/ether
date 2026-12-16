@@ -1464,12 +1464,18 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
+		if req.IntroOnly {
+			return s.localPersonalStoredDetail(ctx, v, req.Key)
+		}
 		return s.localPersonalDetail(ctx, v, req.Key)
 	}
 	if req.Key.IsPluginKey() {
 		piv, err := s.pluginItem(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
+		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Title: piv.Title}, nil
 		}
 		canPlay, canRead := pluginPlayRead(piv)
 		d := frontend.ItemDetail{
@@ -1524,6 +1530,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Collection: c}, nil
+		}
 		items, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
 		if err != nil {
 			return frontend.ItemDetail{}, err
@@ -1546,6 +1555,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		p, err := s.ownedPlaylist(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
+		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Playlist: p}, nil
 		}
 		contents, err := s.playlistContents(ctx, v, p)
 		if err != nil {
@@ -1585,6 +1597,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		}
 	}
 	d := frontend.ItemDetail{Title: *title}
+	if req.IntroOnly {
+		return d, nil
+	}
 	if s.d.Enrich != nil {
 		d, err = s.d.Enrich(ctx, v, req, title)
 		if err != nil {

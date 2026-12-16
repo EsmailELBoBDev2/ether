@@ -467,6 +467,8 @@ type ItemRequest struct {
 	Key    core.RatingKey
 	// IncludeClientYouTube opts into YouTube trailers that can play on the device.
 	IncludeClientYouTube bool
+	// IntroOnly requests the authorized feature without detail enrichment.
+	IntroOnly bool
 }
 
 // DateFilter is the date predicate accepted by the shared catalogue boundary.

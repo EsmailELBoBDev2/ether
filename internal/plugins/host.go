@@ -683,8 +683,8 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		lastURL = next.URL
 		initial := via[0]
-		if req.HTTPBasicAuth != nil && !withinShare(parseShareURL(initial.URL.String()), next.URL) {
-			return fmt.Errorf("%w: the file address changed to another share", safefetch.ErrBlocked)
+		if req.HTTPBasicAuth != nil {
+			return safefetch.ErrBlocked
 		}
 		if shareLimits[fetchHostKey(initial.URL.String())] > 0 &&
 			strings.HasPrefix(strings.ToLower(initial.Header.Get("Authorization")), "basic ") &&

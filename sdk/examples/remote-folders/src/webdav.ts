@@ -108,7 +108,7 @@ interface Element {
 
 function decodeXML(text: string): string {
   return text.replace(
-    /&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,
+    /&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
     (_, entity: string) => {
       if (entity.startsWith("#")) {
         const point =
@@ -133,7 +133,7 @@ function xmlTree(xml: string): Element {
   const root: Element = { name: "", children: [], text: "" };
   const stack = [root];
   const tokens =
-    /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\?[\s\S]*?\?>|<\/?([\w.:-]+)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*\/?>|[^<]+/gy;
+    /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\?[\s\S]*?\?>|<\/?([\w.:-]+)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>|[^<]+/gy;
   let nodes = 0;
   let offset = 0;
   while (offset < xml.length) {

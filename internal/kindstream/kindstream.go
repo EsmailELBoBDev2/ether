@@ -930,9 +930,16 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, digests expec
 	if connections > 1 {
 		client, closeIdleConnections = safefetch.CloneRangeHTTPClient(client, connections)
 	}
-	if wrapTransport != nil {
+	if wrapTransport != nil || src.HTTPBasicAuth != nil {
 		limited := *client
-		limited.Transport = wrapTransport(client.Transport)
+		if wrapTransport != nil {
+			limited.Transport = wrapTransport(client.Transport)
+		}
+		if src.HTTPBasicAuth != nil {
+			limited.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return safefetch.ErrBlocked
+			}
+		}
 		client = &limited
 	}
 	if deps.RangeQuerySecret != nil {

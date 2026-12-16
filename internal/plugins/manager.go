@@ -1044,7 +1044,8 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	}
 	ms := m.now().Sub(start).Milliseconds()
 	rec := CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: ms}
-	private := req.Path == "/ether/source/file-coverage" || req.Path == "/ether/notify" || req.Path == "/ether/configure" || strings.HasPrefix(req.Path, "/subtitles/") || strings.HasPrefix(req.Path, "/ether/nzb/")
+	byteRead := req.Path == byteSourceReadPath
+	private := byteRead || req.Path == "/ether/source/file-coverage" || req.Path == "/ether/notify" || req.Path == "/ether/configure" || strings.HasPrefix(req.Path, "/subtitles/") || strings.HasPrefix(req.Path, "/ether/nzb/")
 	if !private {
 		rec.Request = redact(redactJSON(req.Body))
 		if len(rec.Request) > diagnosticBodyLimit {
@@ -1142,7 +1143,13 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		resp.Status = http.StatusOK
 		rec.Status = resp.Status
 	}
-	rec.Failure = DiagnoseRouteResponse(req.Path, resp, m.now(), redact)
+	if byteRead {
+		diagnostic := resp
+		diagnostic.Body = nil
+		rec.Failure = DiagnoseRouteResponse(req.Path, diagnostic, m.now(), nil)
+	} else {
+		rec.Failure = DiagnoseRouteResponse(req.Path, resp, m.now(), redact)
+	}
 	if private && rec.Failure != nil {
 		rec.Failure.Body = ""
 		rec.Failure.Message = ""

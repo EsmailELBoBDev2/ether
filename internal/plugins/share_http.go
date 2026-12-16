@@ -124,6 +124,9 @@ func (m *Manager) RangeBasicAuth(ctx context.Context, pluginID, rawURL string, a
 	if err != nil {
 		return nil, 0, err
 	}
+	if record.Shadow {
+		return nil, 0, ErrPermissionDenied
+	}
 	row, err := m.store.requestSettings(ctx, pluginID)
 	if err != nil {
 		return nil, 0, err
@@ -173,11 +176,23 @@ func (m *Manager) RangeBasicAuth(ctx context.Context, pluginID, rawURL string, a
 				if !withinShare(address, target) {
 					return 0, fmt.Errorf("%w: %s", safefetch.ErrBlocked, denied)
 				}
+				currentRecord, err := h.checkSecretAccess(ctx, auth.PasswordSecret)
+				if err != nil {
+					return 0, fmt.Errorf("%w: %w", safefetch.ErrBlocked, err)
+				}
+				if currentRecord.Shadow {
+					return 0, fmt.Errorf("%w: %w", safefetch.ErrBlocked, ErrPermissionDenied)
+				}
+				if auth.UsernameSecret != "" {
+					if _, err := h.checkSecretAccess(ctx, auth.UsernameSecret); err != nil {
+						return 0, fmt.Errorf("%w: %w", safefetch.ErrBlocked, err)
+					}
+				}
 				row, err := m.store.requestSettings(ctx, pluginID)
 				if err != nil {
 					return 0, err
 				}
-				settings := runtimeContentSettings(record, row)
+				settings := runtimeContentSettings(currentRecord, row)
 				current, _ := settings[auth.AddressSetting].(string)
 				if !withinShare(parseShareURL(current), target) {
 					return 0, fmt.Errorf("%w: %s", safefetch.ErrBlocked, denied)

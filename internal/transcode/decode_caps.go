@@ -43,8 +43,28 @@ func (s runSpec) canGPUDecode() bool {
 	default:
 		return false
 	}
-	v := s.Info.Video()
-	return !s.SoftwareDecode && v != nil && s.Features.decode != nil && s.Features.decode.supports(s.Accel, v)
+	return !s.SoftwareDecode && s.Features.decodeAllowed(s.Accel, s.Info.Video(), 0, false)
+}
+
+// decodeAllowed applies the same device and source-format verdict to live
+// ingest and VOD. Live ingest can still negotiate formats that the synthetic
+// probe cannot reproduce, including inputs without stream metadata.
+func (f features) decodeAllowed(hw core.HWAccel, v *core.StreamInfo, budget time.Duration, live bool) bool {
+	if v == nil || f.decode == nil {
+		return live
+	}
+	if c, ok := f.decode.(*decodeProbeCache); ok {
+		k := sourceDecodeKey(hw, v)
+		supported, reason := c.request(k, nil, budget)
+		if supported || !live || strings.HasPrefix(reason, decodeFailurePrefix) {
+			return supported
+		}
+		encoder, _, _ := decodeSample(k)
+		// When MPEG-4 metadata is incomplete, keep this tune on software
+		// until we have a profile and a positive device verdict.
+		return k.codec != "mpeg4" && (encoder == "" || reason != "")
+	}
+	return f.decode.supports(hw, v)
 }
 
 // gpuDecodeRoute returns the API proven by the per-source decode probe. Older

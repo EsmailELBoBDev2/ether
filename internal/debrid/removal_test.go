@@ -583,7 +583,7 @@ func TestRemovalSharingSample(t *testing.T) {
 		{"failed trial", reasonFailedTrial, config.DebridRealDebrid, claimTestInstall, created, "T1", 0},
 		{"ready loser", reasonReadyLoser, config.DebridRealDebrid, claimTestInstall, created, "T1", 0},
 		{"other installation", reasonUncachedTrial, config.DebridRealDebrid, "", created, "T1", 0},
-		{"queued", reasonUncachedTrial, config.DebridTorBox, claimTestInstall, claimAnswer{altID: "T1", itemKind: itemQueued, origin: originCreated}, "T1", 0},
+		{"queued", reasonUncachedTrial, config.DebridTorBox, claimTestInstall, claimAnswer{itemID: "T1", altID: "T1", itemKind: itemQueued, origin: originCreated}, "T1", 0},
 		{"not created", reasonUncachedTrial, config.DebridDebridLink, claimTestInstall, claimAnswer{itemID: "T1", itemKind: itemTorrent}, "T1", 0},
 		{"different item", reasonUncachedTrial, config.DebridRealDebrid, claimTestInstall, created, "T2", 0},
 	} {

@@ -13,11 +13,18 @@ import (
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
-// Each evaluation performs at most this many show-detail requests. Cached
-// results are shared by previews and builds; oldest entries are refreshed
-// first, so repeated builds make progress through larger catalogues.
+// A batch fetches at most 100 shows, each costing up to two TMDB lookups.
+// Request-time evaluations share one batch across filtering and sorting.
 const airFetchBudget = 100
 const airFreshness = 24 * time.Hour
+const requestAirTimeout = 10 * time.Second
+
+type requestAirBudgetKey struct{}
+
+type requestAirBudget struct {
+	ctx       context.Context
+	remaining int
+}
 
 func needsAirDateHydration(sp core.CollectionSpec) bool {
 	if sp.LocalOnly {
@@ -45,13 +52,18 @@ type airRecord struct {
 }
 
 func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, now time.Time, online bool) (int, int, error) {
+	budget, _ := ctx.Value(requestAirBudgetKey{}).(*requestAirBudget)
+	fetchCtx := ctx
+	if budget != nil {
+		fetchCtx = budget.ctx
+	}
 	select {
 	case s.airGate <- struct{}{}:
-	case <-ctx.Done():
-		return 0, 0, ctx.Err()
+	case <-fetchCtx.Done():
+		return 0, 0, fetchCtx.Err()
 	}
 	defer func() { <-s.airGate }()
-	if err := ctx.Err(); err != nil {
+	if err := fetchCtx.Err(); err != nil {
 		return 0, 0, err
 	}
 	if err := s.loadAirDates(ctx, cs, mode, now); err != nil {
@@ -111,6 +123,11 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 				continue
 			}
 			r := records[c.e.key]
+			if budget != nil && (c.e.key.IsPluginKey() ||
+				(mode == "latestSeasonPremiere" && r.premiere != 0) ||
+				(mode == "latestEpisode" && r.episode != 0)) {
+				continue
+			}
 			retry := int64(airFreshness.Seconds())
 			if r.fetched != 0 && max(r.episode, r.premiere) < now.AddDate(0, 0, -90).Unix() {
 				retry = int64((30 * 24 * time.Hour).Seconds())
@@ -124,8 +141,13 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 		}
 	}
 	sort.SliceStable(pending, func(i, j int) bool { return records[pending[i].e.key].attempted < records[pending[j].e.key].attempted })
-	if len(pending) > airFetchBudget {
-		pending = pending[:airFetchBudget]
+	limit := airFetchBudget
+	if budget != nil {
+		limit = budget.remaining
+	}
+	pending = pending[:min(len(pending), limit)]
+	if budget != nil {
+		budget.remaining -= len(pending)
 	}
 	type result struct {
 		key core.RatingKey
@@ -141,16 +163,23 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
+			case <-fetchCtx.Done():
 				return
 			}
 			defer func() { <-sem }()
-			r, err := s.fetchAirRecord(ctx, k, now)
+			if fetchCtx.Err() != nil {
+				return
+			}
+			r, err := s.fetchAirRecord(fetchCtx, k, now)
+			if err != nil && budget != nil && fetchCtx.Err() != nil {
+				return
+			}
 			results <- result{k, r, err}
 		}(c.e.key)
 	}
 	wg.Wait()
 	close(results)
+	// Keep completed lookups even if the request's fetch window elapsed.
 	for x := range results {
 		if x.err != nil {
 			x.r = records[x.key]
@@ -162,7 +191,7 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 		}
 		records[x.key] = x.r
 	}
-	if err := ctx.Err(); err != nil {
+	if err := fetchCtx.Err(); err != nil {
 		return 0, 0, err
 	}
 	unknown, stale := 0, 0
@@ -192,7 +221,7 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 // evalAirRules precomputes SQL match sets for latestEpisode and
 // latestSeasonPremiere rules and hydrates cold external candidates (such as
 // discover-backed sources on an unwarmed mirror) within airFetchBudget.
-func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, cands []*cand, externalKeys map[core.RatingKey]bool, rules, excludes []*rule, ec *evalCtx, online bool) error {
+func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, cands []*cand, externalKeys map[core.RatingKey]bool, rules, excludes []*rule, ec *evalCtx) error {
 	var airRules []*rule
 	needEpisode, needPremiere := false, false
 	for _, r := range rules {
@@ -232,7 +261,7 @@ func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, can
 		return nil
 	}
 
-	if online && s.api.configured() && len(externalKeys) > 0 {
+	if s.api.configured() && len(externalKeys) > 0 {
 		nowUnix := ec.now.Unix()
 		var extShows []*cand
 		var extKeys []core.RatingKey
@@ -269,8 +298,12 @@ func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, can
 			extShows = append(extShows, c)
 			extKeys = append(extKeys, c.e.key)
 		}
-		if len(extShows) > 0 {
-			stored, err := mirror.ShowsWithStoredAirDates(ctx, extKeys, needPremiere)
+		modes := []bool{needPremiere}
+		if budget, _ := ctx.Value(requestAirBudgetKey{}).(*requestAirBudget); budget != nil && needPremiere && needEpisode {
+			modes = append(modes, false)
+		}
+		for _, premiere := range modes {
+			stored, err := mirror.ShowsWithStoredAirDates(ctx, extKeys, premiere)
 			if err != nil {
 				return err
 			}
@@ -282,7 +315,7 @@ func (s *Service) evalAirRules(ctx context.Context, sp *core.CollectionSpec, can
 			}
 			if len(cold) > 0 {
 				mode := "latestEpisode"
-				if needPremiere {
+				if premiere {
 					mode = "latestSeasonPremiere"
 				}
 				if _, _, err := s.hydrateAirDates(ctx, cold, mode, ec.now, true); err != nil {

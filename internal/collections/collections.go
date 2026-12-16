@@ -535,14 +535,13 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		}
 		return nil, errNotBuilt
 	}
-	// Plugin and add-on list sources are remote lists: they are
-	// refreshed in the background and never fetched on a viewer request,
-	// even when a viewer requests a synchronous live evaluation.
-	if needsAirDateHydration(row.spec) {
-		wait = false
+	viewerAirBuild := needsAirDateHydration(row.spec)
+	if viewerAirBuild && ms != nil {
+		wait = false // serve existing membership while air dates refresh
 	}
 	for _, src := range row.spec.Sources {
-		// External lists can require an identity or detail lookup per item.
+		// Remote lists can require an identity or detail lookup per item, so
+		// refresh them in the background even if the viewer asked to wait.
 		switch src.Kind {
 		case "tmdbUserList", "traktList", "letterboxdList", "mdblist", "anilistList", "stevenlu":
 			wait = false
@@ -564,7 +563,12 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		}
 		return nil, errNotBuilt
 	}
-	built, err := s.build(ctx, row)
+	if viewerAirBuild {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, requestAirTimeout)
+		defer cancel()
+	}
+	built, err := s.buildWithViewerAirBudget(ctx, row, viewerAirBuild)
 	if err != nil && ms != nil {
 		s.log.Debug("collections: refresh failed; serving the previous build", "id", row.id, "err", err)
 		return ms, nil
@@ -601,18 +605,22 @@ type buildFlightResult struct {
 // same row share one evaluation. A fresh rebuild waits for an older cached
 // evaluation to finish before fetching, so the two cannot race to publish.
 func (s *Service) build(ctx context.Context, row *specRow) (*memberSet, error) {
+	return s.buildWithViewerAirBudget(ctx, row, false)
+}
+
+func (s *Service) buildWithViewerAirBudget(ctx context.Context, row *specRow, viewerAirBuild bool) (*memberSet, error) {
 	bk := buildKey{row.id, row.rawSpec}
 	fresh := freshLists(ctx)
 	for {
 		result, err := s.flights.DoDetached(ctx, bk, func(ctx context.Context) (*buildFlightResult, error) {
 			ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
-			ms, err := s.buildNow(ctx, row)
+			ms, err := s.buildNow(ctx, row, viewerAirBuild)
 			s.mu.Lock()
 			if err == nil {
 				s.members[row.id] = ms
 				delete(s.failed, bk)
-			} else if !errors.Is(err, context.Canceled) {
+			} else if !errors.Is(err, context.Canceled) && !(viewerAirBuild && errors.Is(err, context.DeadlineExceeded)) {
 				s.failed[bk] = s.now()
 			}
 			s.mu.Unlock()
@@ -636,7 +644,7 @@ func (s *Service) build(ctx context.Context, row *specRow) (*memberSet, error) {
 	}
 }
 
-func (s *Service) buildNow(ctx context.Context, row *specRow) (*memberSet, error) {
+func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild bool) (*memberSet, error) {
 	started := time.Now()
 	var prior []core.RatingKey
 	if row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed" {
@@ -658,7 +666,7 @@ func (s *Service) buildNow(ctx context.Context, row *specRow) (*memberSet, error
 			}
 		}
 	}
-	res, err := s.evaluate(ctx, row.spec, evalOptions{seed: row.spec.Name, persist: true, prior: prior})
+	res, err := s.evaluate(ctx, row.spec, evalOptions{seed: row.spec.Name, persist: true, prior: prior, boundAirFetch: viewerAirBuild})
 	if err != nil {
 		return nil, err
 	}

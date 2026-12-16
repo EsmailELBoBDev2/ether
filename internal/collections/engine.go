@@ -63,8 +63,9 @@ type evalOptions struct {
 	seed string // stable id for random sort
 	// persist joins external titles to the catalogue (builds); previews
 	// only overlay them.
-	persist bool
-	prior   []core.RatingKey
+	persist       bool
+	prior         []core.RatingKey
+	boundAirFetch bool
 }
 
 // cand is a candidate title with the rules a source already guarantees.
@@ -368,7 +369,13 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			externalKeys[t.Key] = true
 		}
 	}
-	if err := s.evalAirRules(ctx, &sp, cands, externalKeys, rules, excludes, ec, opt.persist); err != nil {
+	airCtx := ctx
+	if (!opt.persist || opt.boundAirFetch) && needsAirDateHydration(sp) && s.api.configured() {
+		fetchCtx, cancel := context.WithTimeout(ctx, requestAirTimeout)
+		defer cancel()
+		airCtx = context.WithValue(ctx, requestAirBudgetKey{}, &requestAirBudget{ctx: fetchCtx, remaining: airFetchBudget})
+	}
+	if err := s.evalAirRules(airCtx, &sp, cands, externalKeys, rules, excludes, ec); err != nil {
 		return nil, fmt.Errorf("collections: air-date rules: %w", err)
 	}
 
@@ -428,7 +435,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	}
 
 	if sp.Sort == "latestEpisode" || sp.Sort == "latestSeasonPremiere" {
-		unknown, stale, err := s.hydrateAirDates(ctx, kept, sp.Sort, ec.now, opt.persist && !sp.LocalOnly)
+		unknown, stale, err := s.hydrateAirDates(airCtx, kept, sp.Sort, ec.now, !sp.LocalOnly)
 		if err != nil {
 			return nil, fmt.Errorf("collections: air dates: %w", err)
 		}

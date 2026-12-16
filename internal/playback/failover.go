@@ -2274,11 +2274,15 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		mismatch := releaseRuntimeMismatch(effTitle, res.Release, src.Name(), mi.Duration, slotMismatch) ||
 			(!res.Release.GrantedLocalFile() && m.namesakeRequest(ctx, effTitle) && effTitle.Type != core.TypeEpisode &&
 				namesakeDurationMismatch(effTitle.Runtime, mi.Duration))
+		runtimeAllowed := mismatch && m.runtimeReleaseAllowed(ctx, s.title.Key, res.Release.ID)
+		if runtimeAllowed {
+			mismatch, slotMismatch = false, false
+		}
 		tentative, _ := ctx.Value(tentativeStartupProbeKey{}).(bool)
 		singleEpisode := effTitle.Type == core.TypeEpisode && effTitle.KindLevel == "" &&
 			!res.Release.GrantedLocalFile() && !namesakeTitleConflict(effTitle, res.Release) &&
 			len(fileEpisodes(src.Name(), res.Release.Name)) <= 1 && !res.Release.Info.FullSeason
-		if singleEpisode && !slotMismatch {
+		if singleEpisode && !slotMismatch && !runtimeAllowed {
 			// The show's observed episode lengths can corroborate a longer
 			// cut, but cannot excuse a sample or other severe shortfall.
 			if !durationsAgree(effTitle.Runtime, mi.Duration) && mi.Duration >= effTitle.Runtime/2 &&
@@ -2338,7 +2342,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
 		}
 		if !mismatch {
-			if rt != nil && !tentative {
+			if rt != nil && !tentative && !runtimeAllowed {
 				rt.observeMatch(res.Release, mi.Duration)
 			}
 		} else if rt != nil {

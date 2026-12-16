@@ -456,6 +456,7 @@ type Service struct {
 	avail                map[int64]availEntry
 	searchCache          map[string]searchCacheEntry
 	seasonReleaseNumbers map[seasonReleaseKey]seasonReleaseNumbers
+	runtimeAllowances    map[runtimeAllowanceKey]bool
 	searchWrites         map[string]*searchWrite
 	poolRevisions        map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
 	recentWarmPicks      map[warmPickKey]recentWarmPick

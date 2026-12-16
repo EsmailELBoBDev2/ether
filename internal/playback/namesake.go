@@ -212,6 +212,13 @@ func implicitDoubleEpisode(t *core.Title, r core.Release, filename string, probe
 		math.Abs(float64(probed-2*t.Runtime)) <= math.Max(float64(2*time.Minute), float64(t.Runtime)*0.10)
 }
 
+func (m *Manager) runtimeReleaseAllowed(ctx context.Context, key core.RatingKey, releaseID string) bool {
+	resolver, ok := m.deps.Resolver.(interface {
+		RuntimeReleaseAllowed(context.Context, core.RatingKey, string) bool
+	})
+	return ok && resolver.RuntimeReleaseAllowed(ctx, key, releaseID)
+}
+
 func (m *Manager) broadcastSlotMismatch(ctx context.Context, t *core.Title, res *core.Resolution, filename string) bool {
 	for _, title := range []string{t.Title, t.OriginalTitle, t.EnglishTitle} {
 		if title != "" && (releaseparse.EpisodeTitleEvidence(res.Release.Name, title) ||

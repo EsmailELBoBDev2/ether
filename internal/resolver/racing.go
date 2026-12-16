@@ -465,21 +465,12 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			}
 		}
 	}()
-	margin := s.resolverCfg().SourceScoreMargin
-	if margin <= 0 {
-		margin = defaultSourceScoreMargin
-	}
-	peer := coldPlayPeer(ctx, cands, margin)
-	if race != 1 && peer >= 0 {
-		// Pull forward only an interchangeable source. All
-		// candidates keep their own trace and retain their fallback order.
-		other := cands[peer]
-		copy(cands[2:peer+1], cands[1:peer])
-		cands[1] = other
+	if coldPlay(ctx) && race != 1 {
+		return s.validateRanked(ctx, cands, tr)
 	}
 	if core.PlaybackAudioSearch(ctx) != nil {
 		race = 1
-	} else if (peer < 0 || race == 1) && !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
+	} else if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
 		if peer := s.readyPeer(cands); peer >= 0 {
 			return s.validateReady(ctx, cands, tr, peer)
 		}
@@ -546,15 +537,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			}
 			count = same
 		}
-		pair := base == 0 && count >= 2 && peer >= 0
-		waveStarted := time.Now()
-		waveCtx := ctx
-		if pair {
-			count = 2
-			waveCtx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
-			s.logger().DebugContext(ctx, "cold play source race", "lead_protocol", protocolOf(cands[0].rel), "peer_protocol", protocolOf(cands[1].rel))
-		}
-		workCtx, cancel := context.WithCancel(waveCtx)
+		workCtx, cancel := context.WithCancel(ctx)
 		results := make(chan validation, count)
 		var wg sync.WaitGroup
 		var tierStarts [4]int
@@ -573,7 +556,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		var settled [4]bool
 		settledPrefix := 0
 		for j := 0; j < count; j++ {
-			if winner >= 0 && (pair || settledPrefix >= tierStarts[winner-base]) {
+			if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
 				break
 			}
 			v := <-results
@@ -629,9 +612,6 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				return -1, nil, v.err
 			}
 			if ct.Healthy {
-				if pair {
-					cancel()
-				}
 				if v.healthChecked && !v.healthCached && v.stagedHealth == nil {
 					// A real check always counts, even when a coarse clock
 					// (Windows) measured it as taking no time.
@@ -663,14 +643,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		}
 		cancel()
 		wg.Wait()
-		if pair {
-			s.logger().DebugContext(ctx, "cold play source race finished", "winner_rank", winner,
-				"elapsed_ms", time.Since(waveStarted).Milliseconds())
-		}
-		if winner >= 0 && (pair || settledPrefix >= tierStarts[winner-base]) {
-			if pair {
-				drainValidations(ctx, cands, results)
-			}
+		if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
 			return winner, nzb, nil
 		}
 		base += count

@@ -30,6 +30,18 @@ const (
 	MinHealthHedgeDelay     = minHealthHedgeDelay
 )
 
+const (
+	coldPlayCheckLimit = 3
+	coldPlayGrabDelay  = 350 * time.Millisecond
+)
+
+func coldPlayCheckWidth(race int) int {
+	if race > 0 {
+		return min(race, coldPlayCheckLimit)
+	}
+	return coldPlayCheckLimit
+}
+
 // SpendsGrab reports whether opening rel downloads from its indexer (a Usenet
 // NZB, or a torrent known only by its download link). Torrents with an info
 // hash or magnet and direct HTTP sources do not spend an indexer grab.

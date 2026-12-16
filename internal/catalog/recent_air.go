@@ -95,7 +95,7 @@ func (c *Catalog) recentMovieKeys(ctx context.Context, now int64, exclude []core
 		args = append(args, f.HiddenMovieSeq, f.HiddenMovieSeq)
 	}
 	if f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
-		digital := cinemaAgeAdmittedSQL("catalog_titles")
+		digital := cinemaAgeAdmittedSQL("catalog_titles") + " OR " + observedHomeReleaseSQL("catalog_titles.key")
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, homeReleaseCutoff(time.Unix(now, 0).UTC()))
 		if f.DigitalDateEvidence {
 			digital += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=catalog_titles.key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=?)"

@@ -1167,10 +1167,9 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
 	if !owned && !iptvOnly && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
-		// FilterDiscovery admits digital-mode movies only when a passed
-		// home date is known. Local, IPTV VOD, and explicitly upcoming movies bypass
-		// that evidence window, as they do in the availability service.
-		digital := cinemaAgeAdmittedSQL("t")
+		// Digital discovery also admits movies by cinema age or a matching
+		// home release. Local, IPTV VOD, and upcoming movies can bypass it.
+		digital := cinemaAgeAdmittedSQL("t") + " OR " + observedHomeReleaseSQL("t.key")
 		if f.DigitalDateEvidence {
 			digital += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=t.key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=?)"
 		}

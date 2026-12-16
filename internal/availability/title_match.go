@@ -20,6 +20,13 @@ CREATE INDEX IF NOT EXISTS availability_gate_title_match ON availability_gate(ra
 // the service is active it also rewrites sealed release payloads for the new title.
 func (s *Service) RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.TitleKeyRange, title *core.Title) error {
 	for _, r := range ranges {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_home_release_sources(key)
+			SELECT key+? FROM catalog_home_release_sources WHERE key BETWEEN ? AND ? ON CONFLICT(key) DO NOTHING`, r.Delta, r.First, r.Last); err != nil {
+			return fmt.Errorf("title match: home release evidence: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_home_release_sources WHERE key BETWEEN ? AND ?`, r.First, r.Last); err != nil {
+			return fmt.Errorf("title match: old home release evidence: %w", err)
+		}
 		if s != nil {
 			if err := s.rekeyReleasePayloads(ctx, tx, r.First, r.Last, title); err != nil {
 				return err

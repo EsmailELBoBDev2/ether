@@ -28,6 +28,28 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	if !input.evidenceEligible(*t) || !t.IsReleased(input.now) {
 		return nil
 	}
+	if t.Type == core.TypeMovie && t.Key.Kind() == core.KindMovie && !t.Adult {
+		for _, r := range rs {
+			info := r.Info
+			if info.Title == "" || info.Source == core.SourceUnknown {
+				info = releaseparse.Parse(r.Name)
+			}
+			if !isHomeRelease(info.Source) || len(info.Seasons) > 0 || len(info.Episodes) > 0 ||
+				!releaseparse.YearMatches(info.Year, t.Year) ||
+				!(releaseparse.TitleMatchesAny(info, t.Title, t.AlternativeTitles) ||
+					releaseparse.TitleMatches(info, t.OriginalTitle) || releaseparse.TitleMatches(info, t.EnglishTitle)) {
+				continue
+			}
+			added, err := insertHomeReleaseSources(ctx, s.db, []core.RatingKey{t.Key})
+			if err != nil {
+				return err
+			}
+			if added > 0 {
+				s.gateChanged()
+			}
+			break
+		}
+	}
 	kind := hiddenShows
 	if t.Type == core.TypeMovie {
 		kind = hiddenMovies

@@ -119,6 +119,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 		playableKeys = append(playableKeys, k)
 	}
 
+	s.acceptObservedHomeReleases(ctx, digitalMovies, acceptable)
 	if len(digitalMovies) > 0 && input.availability.DigitalDateEvidence {
 		s.acceptDigitalReleases(ctx, digitalMovies, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 	}
@@ -187,6 +188,9 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.Title, titles map[core.RatingKey]*core.Title, keys []core.RatingKey, input discoverySnapshot) []core.Title {
 	feeds := input.sources.byID
 	acceptable := map[core.RatingKey]bool{}
+	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
+		s.acceptObservedHomeReleases(ctx, keys, acceptable)
+	}
 	if input.availability.DigitalDateEvidence || input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
 		s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 	}

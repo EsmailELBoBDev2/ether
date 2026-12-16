@@ -28,6 +28,7 @@ func TestKeepSearchAllowance(t *testing.T) {
 	for _, name := range []string{"searchPerHour", "dailySearches", "searches"} {
 		t.Run(name, func(t *testing.T) {
 			s := NewStreamSources(nil)
+			reserve := func(context.Context, string) error { return nil }
 			clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 			s.now = clock.now
 			r := plugins.Record{ID: "plugin"}
@@ -40,7 +41,7 @@ func TestKeepSearchAllowance(t *testing.T) {
 				ctx     context.Context
 				allowed bool
 			}{{keep, true}, {keep, false}, {play, true}, {play, true}, {play, false}} {
-				err := s.spendSearch(tc.ctx, r)
+				err := s.spendSearch(tc.ctx, r, reserve)
 				if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, core.ErrBudgetExhausted) {
 					t.Fatalf("keep=%t allowed=%t err=%v", core.KeepWork(tc.ctx), tc.allowed, err)
 				}
@@ -48,11 +49,11 @@ func TestKeepSearchAllowance(t *testing.T) {
 			}
 			clock.add(24 * time.Hour)
 			for range 3 {
-				if err := s.spendSearch(play, r); err != nil {
+				if err := s.spendSearch(play, r, reserve); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := s.spendSearch(keep, r); !errors.Is(err, core.ErrBudgetExhausted) {
+			if err := s.spendSearch(keep, r, reserve); !errors.Is(err, core.ErrBudgetExhausted) {
 				t.Fatal("combined limit", err)
 			}
 		})

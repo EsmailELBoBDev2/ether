@@ -106,12 +106,13 @@ type SourceStats struct {
 }
 
 type pluginUsage struct {
-	searchTimes     []time.Time
-	keepSearchTimes []time.Time
-	grabTimes       []time.Time
-	searches        int64
-	grabs           int64
-	failures        int64
+	pendingSearches, pendingKeep int
+	searchTimes                  []time.Time
+	keepSearchTimes              []time.Time
+	grabTimes                    []time.Time
+	searches                     int64
+	grabs                        int64
+	failures                     int64
 }
 
 // StreamSources adapts enabled `stream_source` plugins into a core.Indexer
@@ -1032,36 +1033,54 @@ func (s *StreamSources) enabledPlugins(ctx context.Context) []plugins.Record {
 	return out
 }
 
-func (s *StreamSources) spendSearch(ctx context.Context, rec plugins.Record) error {
-	if err := core.SpendBackground(ctx, "search", rec.ID, 1); err != nil {
+// Hold allowance while reserving the indexer hit. No mutex is held
+// across budget I/O and neither refusal consumes the other budget.
+func (s *StreamSources) spendSearch(ctx context.Context, rec plugins.Record, reserve func(context.Context, string) error) error {
+	settle, err := core.ReserveBackground(ctx, "search", rec.ID, 1)
+	if err != nil {
 		return err
 	}
+	var sent int64
+	defer func() { settle(sent) }()
 	lim := parseLimits(rec.Manifest)
+	keep := core.KeepWork(ctx)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
 	u := s.usageForLocked(rec.ID)
-	// All searches count toward the declared limits. Keep also has its
-	// own half-window ceiling, rounded down.
-	full := func(times []time.Time, share int) bool {
-		hourly := countSince(times, now.Add(-time.Hour))
+	full := func(times []time.Time, pending, share int) bool {
+		hourly := countSince(times, now.Add(-time.Hour)) + pending
 		return lim.SearchPerHour > 0 && hourly >= lim.SearchPerHour/share ||
 			lim.Searches > 0 && hourly >= lim.Searches/share ||
-			lim.DailySearches > 0 && len(times) >= lim.DailySearches/share
+			lim.DailySearches > 0 && len(times)+pending >= lim.DailySearches/share
 	}
 	u.searchTimes = pruneTimes(u.searchTimes, now.Add(-24*time.Hour))
-	if full(u.searchTimes, 1) {
+	u.keepSearchTimes = pruneTimes(u.keepSearchTimes, now.Add(-24*time.Hour))
+	if full(u.searchTimes, u.pendingSearches, 1) || keep && full(u.keepSearchTimes, u.pendingKeep, 2) {
+		s.mu.Unlock()
 		return core.ErrBudgetExhausted
 	}
-	if core.KeepWork(ctx) {
-		u.keepSearchTimes = pruneTimes(u.keepSearchTimes, now.Add(-24*time.Hour))
-		if full(u.keepSearchTimes, 2) {
-			return core.ErrBudgetExhausted
-		}
+	u.pendingSearches++
+	if keep {
+		u.pendingKeep++
+	}
+	s.mu.Unlock()
+	err = reserve(ctx, "hit")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u.pendingSearches--
+	if keep {
+		u.pendingKeep--
+	}
+	if err != nil {
+		return err
+	}
+	now = s.now()
+	if keep {
 		u.keepSearchTimes = append(u.keepSearchTimes, now)
 	}
 	u.searchTimes = append(u.searchTimes, now)
 	u.searches++
+	sent = 1
 	return nil
 }
 

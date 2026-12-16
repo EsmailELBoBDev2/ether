@@ -758,3 +758,57 @@ func TestKeepSingleSearchPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRefusedSearchKeepsIndexerBudget(t *testing.T) {
+	for _, order := range []string{"Keep first", "Play first", "indexer refusal"} {
+		t.Run(order, func(t *testing.T) {
+			e := newStreamTestEnv(t)
+			rec := e.installSourcePlugin("community.example.allowance", "Allowance", "indexer", "", map[string]any{"searchPerHour": 3}, func(context.Context, plugins.Request) (plugins.Response, error) {
+				return plugins.Response{Status: 200, Body: json.RawMessage(`{"streams":[]}`)}, nil
+			})
+			b := e.addonBackend(rec, "limited")
+			cfg := config.Indexer{Enabled: true, ID: "limited", Name: "limited", Kind: config.IndexerKindAddon, Plugin: rec.ID, DailyLimit: 100}
+			c := newznab.New(cfg, nil, newznab.Options{Backend: func(config.Indexer) (newznab.Backend, error) { return b, nil }})
+			play, keep := core.WithExplicitPlay(t.Context()), core.WithKeptBackground(t.Context())
+			req := movieRequest()
+			req.Fresh = true
+			ask := func(ctx context.Context) {
+				t.Helper()
+				if _, err := c.Search(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if order == "indexer refusal" {
+				if _, err := b.Search(keep, req, func(context.Context, string) error { return core.ErrBudgetExhausted }); !errors.Is(err, core.ErrBudgetExhausted) {
+					t.Fatal(err)
+				}
+				ask(keep)
+				return
+			}
+			if order == "Keep first" {
+				ask(keep)
+				ask(play)
+			} else {
+				for range 3 {
+					ask(play)
+				}
+			}
+			before, err := c.Remaining(t.Context())
+			if err != nil || before.HitsUsed == 0 {
+				t.Fatal(before, err)
+			}
+			for range 2 {
+				if _, err := c.Search(keep, req); !errors.Is(err, core.ErrBudgetExhausted) {
+					t.Fatal("expected allowance refusal", err)
+				}
+			}
+			after, err := c.Remaining(t.Context())
+			if err != nil || after.HitsUsed != before.HitsUsed || after.HitsRemaining != before.HitsRemaining {
+				t.Fatalf("refused hits: before %v after %v err %v", before, after, err)
+			}
+			if order == "Keep first" {
+				ask(play)
+			}
+		})
+	}
+}

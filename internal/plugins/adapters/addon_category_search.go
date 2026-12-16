@@ -53,10 +53,7 @@ func (b *addonBackend) categorySearch(ctx context.Context, mgr *plugins.Manager,
 	if len(cats) == 0 {
 		return nil, fmt.Errorf("indexer %q: %w", rec.Name, newznab.ErrCategoryUnsupported)
 	}
-	if err := reserve(ctx, "hit"); err != nil {
-		return nil, err
-	}
-	if err := b.s.spendSearch(ctx, rec); err != nil {
+	if err := b.s.spendSearch(ctx, rec, reserve); err != nil {
 		return nil, err
 	}
 	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: sourceSearchRoute, Query: sourceSearchQuery(ctx, req, cats, decl), SearchPurpose: hostedSearchPurpose(ctx, rec)})

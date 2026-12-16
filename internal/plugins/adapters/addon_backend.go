@@ -190,18 +190,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 		if len(merged) >= maxAddonResults {
 			break
 		}
-		if err := reserve(ctx, "hit"); err != nil {
-			if succeeded > 0 {
-				incomplete = true
-				if firstErr == nil {
-					firstErr = err
-				}
-				slog.Default().Warn("add-on stream lookup skipped", "addon", b.plugin, "kind", look.Type, "id", look.ID, "err", err)
-				break
-			}
-			return nil, err
-		}
-		if err := b.s.spendSearch(ctx, rec); err != nil {
+		if err := b.s.spendSearch(ctx, rec, reserve); err != nil {
 			if succeeded > 0 {
 				incomplete = true
 				if firstErr == nil {
@@ -490,10 +479,7 @@ func seasonTitleMatches(info core.ReleaseInfo, req core.SearchRequest) bool {
 
 // seasonStreams asks the plugin for a season once.
 func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, req core.SearchRequest, look stremio.Lookup, reserve func(context.Context, string) error) (stremio.StreamAnswer, error) {
-	if err := reserve(ctx, "hit"); err != nil {
-		return stremio.StreamAnswer{}, err
-	}
-	if err := b.s.spendSearch(ctx, rec); err != nil {
+	if err := b.s.spendSearch(ctx, rec, reserve); err != nil {
 		return stremio.StreamAnswer{}, err
 	}
 	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: look.Route(), Query: searchHintsForLookup(req, look), SearchPurpose: hostedSearchPurpose(ctx, rec)})

@@ -553,6 +553,27 @@ export function translatePermissionLine(line: string): string {
       screen: line.slice(ADDS_SCREEN_PREFIX.length),
     });
   }
+  if (line === "May reach your network when you enter a server IP address and port") {
+    return t("May reach your network when you enter a server IP address and port");
+  }
+  const certificatePrefix = "Can use a certificate you provide in ";
+  if (line.startsWith(certificatePrefix)) {
+    return t("Can use a certificate you provide in {setting}", {
+      setting: line.slice(certificatePrefix.length),
+    });
+  }
+  const skipCheckPrefix = "Can skip checking a server’s identity if you turn on ";
+  if (line.startsWith(skipCheckPrefix)) {
+    return t("Can skip checking a server’s identity if you turn on {setting}", {
+      setting: line.slice(skipCheckPrefix.length),
+    });
+  }
+  if (line === "Stops using a certificate you provide") {
+    return t("Stops using a certificate you provide");
+  }
+  if (line === "Stops letting you skip checking a server’s identity") {
+    return t("Stops letting you skip checking a server’s identity");
+  }
   if (line === TCP_OWNER_PERMISSION) {
     return t("This plugin can connect to servers you list");
   }

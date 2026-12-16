@@ -46,6 +46,14 @@ func (m *Manager) sessionFitsSelection(ctx context.Context, s *session, caps cor
 			return false
 		}
 	}
+	if caps.Protocol == "vela" && !exact && isAutoVersionSelector(prefer) {
+		if selection, _ := core.PlaybackSourceDecision(ctx); selection.Options.SDRViewportMaxWidth >= 2 &&
+			selection.Options.SDRViewportMaxHeight >= 2 && !m.ownerChoiceCovers(s, g.releaseID()) &&
+			!m.rememberedChoiceAllows(s, g.releaseID()) {
+			return false
+		}
+	}
+
 	if caps.QualityRuleMaxHeight > 0 && g.res != nil {
 		g.mu.Lock()
 		exceeds := exceedsRuleHeight(caps.QualityRuleMaxHeight, g.res.Release, g.info)

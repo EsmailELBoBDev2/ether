@@ -18,8 +18,9 @@ type playbackAttemptKey struct {
 }
 
 type playbackAttempt struct {
-	id string
-	at time.Time
+	id                 string
+	at                 time.Time
+	reasonCode, reason string
 }
 
 type playbackAttempts struct {
@@ -30,27 +31,33 @@ type playbackAttempts struct {
 // markPlaybackAttempt gives Activity and Problems the same identity for a
 // burst of failed requests. The window starts at the first failure and never
 // extends, so ongoing requests cannot indefinitely hide later attempts.
-func (b *Bus) markPlaybackAttempt(ev *Envelope) {
+// It returns true when the same refusal has already been emitted for the
+// explicitly identified client attempt.
+func (b *Bus) markPlaybackAttempt(ev *Envelope) bool {
 	if ev.Meta.DryRun || ev.Node != b.opts.NodeID || ev.Source != SourceBuiltin {
-		return
+		return false
 	}
 
 	var play PlaybackSessionContext
+	var reasonCode, reason string
+	var sessionless bool
 	switch ev.Type {
 	case EventPlaybackSessionFailed:
 		p, err := DecodePayload[PlaybackSessionFailedPayload](*ev)
 		if err != nil || p.Pictured || ev.Meta.PlaybackAttemptID != "" {
-			return
+			return false
 		}
 		play = p.PlaybackSessionContext
+		reasonCode, reason = p.ReasonCode, p.Reason
+		sessionless = p.SessionID == "" && p.PlayID == ""
 	case EventPlaybackSessionStarted:
 		p, err := DecodePayload[PlaybackSessionStartedPayload](*ev)
 		if err != nil {
-			return
+			return false
 		}
 		play = p.PlaybackSessionContext
 	default:
-		return
+		return false
 	}
 	key := playbackAttemptKey{
 		viewer:        cmp.Or(play.Viewer.ID, ev.Correlation.ViewerID),
@@ -60,7 +67,7 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 		clientAttempt: play.Client.AttemptID,
 	}
 	if key.viewer == 0 || key.device == "" && key.clientAttempt == "" || key.title == "" {
-		return
+		return false
 	}
 
 	attempts := &b.playbackAttempts
@@ -73,17 +80,22 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 		if ev.Type == EventPlaybackSessionFailed {
 			ev.Meta.PlaybackAttemptID = ev.ID
 		}
-		return
+		return false
 	}
 	if ev.Type == EventPlaybackSessionStarted {
 		delete(attempts.recent, key)
 		key.clientAttempt = ""
 		delete(attempts.recent, key)
-		return
+		return false
 	}
 	if hasAttempt && ev.OccurredAt.Sub(prev.at) < playbackRetryWindow {
 		ev.Meta.PlaybackAttemptID = prev.id
-		return
+		if sessionless && key.clientAttempt != "" && reasonCode != "" && prev.reasonCode == reasonCode && prev.reason == reason {
+			return true
+		}
+		prev.reasonCode, prev.reason = reasonCode, reason
+		attempts.recent[key] = prev
+		return false
 	}
 	if attempts.recent == nil {
 		attempts.recent = make(map[playbackAttemptKey]playbackAttempt)
@@ -98,6 +110,7 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 		}
 		delete(attempts.recent, oldestKey)
 	}
-	attempts.recent[key] = playbackAttempt{id: ev.ID, at: ev.OccurredAt}
+	attempts.recent[key] = playbackAttempt{id: ev.ID, at: ev.OccurredAt, reasonCode: reasonCode, reason: reason}
 	ev.Meta.PlaybackAttemptID = ev.ID
+	return false
 }

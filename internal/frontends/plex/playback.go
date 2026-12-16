@@ -1261,27 +1261,20 @@ func applySelections(p *playRequest, info frontend.MediaInfo, langs []string) {
 	p.audioSel = audio
 }
 
-func (s *Server) notePlaybackRefusal(ctx context.Context, pr *Request, title *frontend.Title, caps frontend.ClientCaps, started time.Time) {
-	if frontend.IsPlaybackProbe(ctx) {
-		return
-	}
-	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
-		observer.NotePlaybackAttempt(pr.User, title, caps, started, fmt.Errorf("%s: %w", http.StatusText(http.StatusForbidden), frontend.ErrUnauthorized))
-	}
-}
-
-// notePartRefusal resolves telemetry identity without changing how the part
+// partRefusalCaps resolves telemetry identity without changing how the part
 // request is matched to an existing source.
-func (s *Server) notePartRefusal(r *http.Request, pr *Request, title *frontend.Title, key frontend.RatingKey, started time.Time) {
-	if frontend.IsPlaybackProbe(r.Context()) {
-		return
-	}
+func (s *Server) partRefusalCaps(r *http.Request, pr *Request, key frontend.RatingKey, started time.Time) frontend.ClientCaps {
 	client := *pr
 	s.recentClients.apply(r, &client, key, started)
 	if client.ClientID == "" {
 		client.adoptNativeDevice(r)
 	}
-	s.notePlaybackRefusal(r.Context(), &client, title, client.ClientCaps(0), started)
+	caps := client.ClientCaps(0)
+	caps.ClientAttemptID = sanitizeSessionID(client.SessionID)
+	if caps.ClientAttemptID == "" && caps.ClientID != "" {
+		caps.ClientAttemptID = sanitizeSessionID(caps.ClientID + "-" + key.String())
+	}
+	return caps
 }
 
 func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *playRequest, title *frontend.Title, err error) {
@@ -4140,10 +4133,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusForbidden)
 		return
 	}
-	partRequest := playRequest{key: key, caps: pr.ClientCaps(0)}
-	partRequest.caps.ClientAttemptID = sanitizeSessionID(pr.SessionID)
 	reportFailure := func(err error, title *frontend.Title) {
 		if !download && r.Method == http.MethodGet {
+			partRequest := playRequest{key: key, caps: s.partRefusalCaps(r, pr, key, started)}
 			s.reportPlaybackFailure(ctx, pr, &partRequest, title, err)
 		}
 	}
@@ -4158,7 +4150,13 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok {
 		if err := frontend.PlaybackAccessError(policy, pr.User, pr.ClientCaps(0).Remote, s.now()); err != nil {
-			reportFailure(err, title)
+			if download && !frontend.IsPlaybackProbe(ctx) {
+				if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+					observer.NotePlaybackAttempt(pr.User, title, s.partRefusalCaps(r, pr, key, started), started, err)
+				}
+			} else {
+				reportFailure(err, title)
+			}
 			writeHTTPError(w, http.StatusForbidden)
 			return
 		}
@@ -4174,7 +4172,12 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// policy (an owner override or plex.tv allowSync=0) refuses it. The
 		// download queue being off is a different feature.
 		if p, ok := s.policy().(frontend.DownloadAccessPolicy); ok && !p.AllowDownloads(pr.User) {
-			s.notePartRefusal(r, pr, title, key, started)
+			if !frontend.IsPlaybackProbe(ctx) {
+				if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+					err := fmt.Errorf("%s: %w", http.StatusText(http.StatusForbidden), frontend.ErrUnauthorized)
+					observer.NotePlaybackAttempt(pr.User, title, s.partRefusalCaps(r, pr, key, started), started, err)
+				}
+			}
 			writeHTTPError(w, http.StatusForbidden)
 			return
 		}

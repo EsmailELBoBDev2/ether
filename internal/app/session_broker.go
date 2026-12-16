@@ -212,6 +212,11 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		ArrLibraryDownloaded: a.catalog.ArrLibraryDownloaded,
 		ActiveViewer: func(ctx context.Context, id int64) (*core.Viewer, error) {
 			v, err := a.users.ActiveUser(ctx, id)
+			if errors.Is(err, core.ErrUnauthorized) {
+				if _, lookupErr := a.users.User(ctx, id); errors.Is(lookupErr, core.ErrNotFound) {
+					return nil, core.PlaybackViewerMissing
+				}
+			}
 			if err != nil || v == nil {
 				return v, err
 			}

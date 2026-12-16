@@ -507,6 +507,10 @@ func (b *Broker) viewer(ctx context.Context, v *core.Viewer) (*core.Viewer, erro
 		return nil, core.PlaybackViewerMissing
 	}
 	active, err := b.deps.ActiveViewer(ctx, v.ID)
+	var refusal core.PlaybackRefusal
+	if errors.As(err, &refusal) {
+		return nil, err
+	}
 	if err != nil && !errors.Is(err, core.ErrUnauthorized) {
 		return nil, core.PlaybackPolicyUnavailable
 	}
@@ -736,6 +740,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	planReqStarted := time.Now()
 	requested := b.deps.Now()
 	req = copyRequest(req)
+	req.Caps.ClientAttemptID = cmp.Or(req.Caps.ClientAttemptID, req.Intent.PlaybackID)
 	var failureTitle *core.Title
 	v := req.Viewer
 	if play {
@@ -1566,6 +1571,16 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	opened := b.deps.Now()
 	v, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
+		// Attribute an inactive viewer's Open only if the plan matches the
+		// requesting viewer, device and protocol.
+		if req.Viewer != nil && req.Device.ID != "" {
+			b.mu.Lock()
+			p, ok := b.plans[req.PlanID]
+			b.mu.Unlock()
+			if ok && p.request.Viewer.ID == req.Viewer.ID && p.request.Device.ID == req.Device.ID && p.request.Protocol == req.Protocol {
+				b.reportPlaybackFailure(ctx, "open", p.request, nil, err, opened)
+			}
+		}
 		return frontend.Session{}, err
 	}
 	b.mu.Lock()
@@ -1573,18 +1588,34 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if b.closed {
 		ok = false
 	}
-	if ok && (p.opening || p.request.Viewer.ID != v.ID || p.request.Protocol != req.Protocol || req.Device.ID == "" || p.request.Device.ID != req.Device.ID) {
-		ok = false
+	var refusal error
+	switch {
+	case !ok || p.opening:
+		refusal = core.ErrUnauthorized
+	case p.request.Viewer.ID != v.ID:
+		refusal = core.PlaybackSessionViewerClash
+	case req.Device.ID == "":
+		refusal = core.PlaybackClientMissing
+	case p.request.Device.ID != req.Device.ID:
+		refusal = core.PlaybackSessionClientClash
+	case p.request.Protocol != req.Protocol:
+		refusal = core.PlaybackSessionProtocolClash
 	}
 	var openEpoch uint64
-	if ok {
+	if refusal == nil {
 		p.opening = true
 		b.plans[req.PlanID] = p
 		openEpoch = b.nonGroupEpoch[ownerGateKey(v.ID, p.request.Caps.ClientID)]
 	}
 	b.mu.Unlock()
-	if !ok {
-		return frontend.Session{}, core.ErrUnauthorized
+	if refusal != nil {
+		if refusal == core.PlaybackClientMissing && p.request.Protocol == req.Protocol {
+			failureReq := p.request
+			failureReq.Caps.ClientID = ""
+			failureReq.Device = req.Device
+			b.reportPlaybackFailure(ctx, "open", failureReq, nil, refusal, opened)
+		}
+		return frontend.Session{}, refusal
 	}
 	if p.request.Intent.AllowTranscoding != nil && !*p.request.Intent.AllowTranscoding {
 		defer func() { openErr = frontend.WithoutPlaybackConversion(openErr) }()

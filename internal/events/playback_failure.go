@@ -67,7 +67,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	case errors.Is(err, core.ErrSourceAuth):
 		name := ""
 		if errors.As(err, &sourceAuth) {
-			name = core.IndexerDisplayLabel(sourceAuth.Indexer)
+			name = logredact.Source(core.IndexerDisplayLabel(sourceAuth.Indexer))
 		}
 		p.Indexer = name
 		p.ReasonSubject = name

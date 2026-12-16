@@ -215,7 +215,10 @@ func (b *Bus) Publish(ev Envelope) {
 		b.mu.RUnlock()
 		return
 	}
-	b.markPlaybackAttempt(&ev)
+	if b.markPlaybackAttempt(&ev) {
+		b.mu.RUnlock()
+		return
+	}
 	b.published.Add(1)
 	targets := make([]*Subscription, 0, len(b.subs))
 	for _, sub := range b.subs {

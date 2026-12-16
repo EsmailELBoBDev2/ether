@@ -140,9 +140,8 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 	// interval.
 	slow := s.m.opts.pollInterval
 	fast := min(slow, openingPollInterval)
-	// Anchor the window to watch start rather than r.started: pre-start work
-	// (archive range open, remote keyframe probe, process start) happens before
-	// ffmpeg runs and must not consume the watcher's opening poll budget.
+	// Give the watcher a full opening poll window even if publishing the
+	// launched run took time to regain the session lock.
 	boostEnd := time.Now().Add(openingPollWindow)
 	s.mu.Lock()
 	interval := s.openingPollLocked(r, boostEnd, fast, slow)

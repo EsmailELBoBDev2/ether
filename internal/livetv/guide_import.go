@@ -206,22 +206,6 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 			return w, err
 		}
 	}
-	for start := 0; start < len(gone); start += batch {
-		end := min(start+batch, len(gone))
-		marks := make([]string, 0, end-start)
-		args := []any{sourceID}
-		for _, k := range gone[start:end] {
-			marks = append(marks, "(?,?)")
-			args = append(args, k.channel, k.start)
-		}
-		if err := writeBatch(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+strings.Join(marks, ",")+`)`, args...)
-			return err
-		}); err != nil {
-			return w, err
-		}
-		w.ProgrammesDeleted += end - start
-	}
 	var write []programmeKey
 	for _, k := range order {
 		if !in[k].seen {
@@ -249,6 +233,25 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 			saved(w.ProgrammesKept + w.ProgrammesWritten)
 		}
 	}
+	// Publish replacements before removing omitted airings so an
+	// interrupted PostgreSQL import retains the old coverage where possible.
+	for start := 0; start < len(gone); start += batch {
+		end := min(start+batch, len(gone))
+		marks := make([]string, 0, end-start)
+		args := []any{sourceID}
+		for _, k := range gone[start:end] {
+			marks = append(marks, "(?,?)")
+			args = append(args, k.channel, k.start)
+		}
+		if err := writeBatch(func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+strings.Join(marks, ",")+`)`, args...)
+			return err
+		}); err != nil {
+			return w, err
+		}
+		w.ProgrammesDeleted += end - start
+	}
+
 	return w, nil
 }
 
@@ -381,20 +384,6 @@ func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImpor
 	if err := rows.Err(); err != nil {
 		return w, err
 	}
-	for ids := range slices.Chunk(gone, batch) {
-		args := []any{sourceID}
-		for _, id := range ids {
-			args = append(args, id)
-		}
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-		if err := writeBatch(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `DELETE FROM livetv_guide_channels WHERE source_id=? AND guide_id IN (`+marks+`)`, args...)
-			return err
-		}); err != nil {
-			return w, err
-		}
-		w.GuideChannelsDeleted += len(ids)
-	}
 	var changed []string
 	for id := range want {
 		if !same[id] {
@@ -417,6 +406,21 @@ func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImpor
 		}
 		w.GuideChannelsWritten += len(ids)
 	}
+	for ids := range slices.Chunk(gone, batch) {
+		args := []any{sourceID}
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		if err := writeBatch(func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `DELETE FROM livetv_guide_channels WHERE source_id=? AND guide_id IN (`+marks+`)`, args...)
+			return err
+		}); err != nil {
+			return w, err
+		}
+		w.GuideChannelsDeleted += len(ids)
+	}
+
 	return w, nil
 }
 
@@ -560,7 +564,7 @@ func (s *Service) finishPostgresGuideImport(ctx context.Context, write guideImpo
 				return err
 			}
 			if guideChanged || len(updates) > 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE livetv_channel_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+				if err := bumpImportedGuideEpoch(ctx, tx); err != nil {
 					return err
 				}
 			}
@@ -574,6 +578,22 @@ func (s *Service) finishPostgresGuideImport(ctx context.Context, write guideImpo
 			return len(updates) > 0, invalidated, nil
 		}
 	}
+}
+
+func (s *Service) publishPartialGuideImport(ctx context.Context, sourceID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	err := s.postgresGuideWriter(ctx, sourceID)(func(tx *sql.Tx) error {
+		return bumpImportedGuideEpoch(ctx, tx)
+	})
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		s.logger().Warn("Could not refresh the Live TV guide after an interrupted import", "source", sourceID, "error", err)
+	}
+}
+
+func bumpImportedGuideEpoch(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `UPDATE livetv_channel_epoch SET generation=generation+1 WHERE id=1`)
+	return err
 }
 
 // beginImportLineup checks the snapshot under the channel writer lock. On

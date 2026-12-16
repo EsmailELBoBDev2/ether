@@ -3163,6 +3163,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	}
 	readGuide, writeGuide, guidePage := queryer(tx), inGuideImportTx(tx), 0
 	lineupChanged := sourceWritten || writes.changed() || crossChanged
+	var guideCommitted, guideFinished bool
 	if dialect == store.Postgres {
 		// Publish the coherent lineup before applying the guide delta. Release
 		// the shared policy epoch row, channel writer and owner group lock
@@ -3190,34 +3191,44 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		// A canceled import can leave committed batches. The next refresh
 		// diffs against them, and readers can refresh their demanded views.
 		defer func() {
-			if lineupChanged || writes.changed() {
+			if guideCommitted && !guideFinished {
+				s.publishPartialGuideImport(ctx, src.ID)
+			}
+			if lineupChanged || guideCommitted {
 				s.RequestGuideRefresh()
 				s.wakeHealthSweep()
 				s.bumpLineup()
 			}
 		}()
 	}
-	pw, err := applyProgrammes(ctx, readGuide, writeGuide, batch, guidePage, src.ID, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
+	var pw importWrites
+	if dialect == store.Postgres {
+		pw, err = applyProgrammes(ctx, readGuide, writeGuide, batch, guidePage, src.ID, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
+	} else {
+		pw, err = writeProgrammes(ctx, tx, batch, src.ID, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
+	}
+	guideCommitted = pw.changed()
 	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
 	if err != nil {
 		return src, err
 	}
 	gw, err := writeGuideChannels(ctx, readGuide, writeGuide, batch, src.ID, g)
 	writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gw.GuideChannelsWritten, gw.GuideChannelsDeleted
+	guideCommitted = guideCommitted || gw.changed()
 	if err != nil {
 		return src, err
 	}
 	var autoChanged bool
 	var autoInvalidated []string
-	guideChanged := pw.changed() || gw.changed()
 	if dialect == store.Postgres {
 		if err := pruneImportedCatchUpWatch(ctx, writeGuide, src.ID, src.UpdatedAt, batch); err != nil {
 			return src, err
 		}
-		autoChanged, autoInvalidated, err = s.finishPostgresGuideImport(ctx, writeGuide, src, stored, batch, guideChanged)
+		autoChanged, autoInvalidated, err = s.finishPostgresGuideImport(ctx, writeGuide, src, stored, batch, guideCommitted)
 		if err != nil {
 			return src, err
 		}
+		guideFinished = true
 		lineupChanged = lineupChanged || autoChanged
 		for _, id := range autoInvalidated {
 			s.invalidate(id, "")
@@ -3302,7 +3313,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				_, _ = s.MatchGuides(ctx, GuideMatchRequest{ChannelIDs: newChannels})
 			}
 		}
-
 	}
 	if err == nil && src.Auth != nil && src.Auth.Type == "xtream" {
 		// The VOD loop refreshes this provider's catalogue now and announces

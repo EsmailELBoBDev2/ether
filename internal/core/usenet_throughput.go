@@ -1,6 +1,9 @@
 package core
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // UsenetThroughputRoute describes how a playback fetch may borrow capacity.
 // The provider router still chooses a pool and admits the request normally.
@@ -44,4 +47,18 @@ func WithUsenetPlaybackDemand(ctx context.Context, demand UsenetPlaybackDemand) 
 func UsenetPlaybackDemandFrom(ctx context.Context) UsenetPlaybackDemand {
 	demand, _ := ctx.Value(usenetPlaybackDemandKey{}).(UsenetPlaybackDemand)
 	return demand
+}
+
+// ErrUnmeteredArticleUnavailable leaves release health undecided when a cache
+// fill checked only providers that do not use a block account.
+var ErrUnmeteredArticleUnavailable = errors.New("article unavailable from regular Usenet providers")
+
+type usenetCacheFillKey struct{}
+
+func WithUsenetCacheFill(ctx context.Context) context.Context {
+	return context.WithValue(ctx, usenetCacheFillKey{}, true)
+}
+
+func IsUsenetCacheFill(ctx context.Context) bool {
+	return ctx.Value(usenetCacheFillKey{}) == true
 }

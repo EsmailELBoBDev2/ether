@@ -1100,7 +1100,7 @@ type rangeOpts struct {
 
 // prefetchRangeN is prefetchRange as o says.
 func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, releaseID string, offset, length int64, o rangeOpts) error {
-	ctx = core.WithInterruptiblePrefetch(ctx)
+	ctx = core.WithUsenetCacheFill(core.WithInterruptiblePrefetch(ctx))
 	if offset < 0 {
 		offset = 0
 	}

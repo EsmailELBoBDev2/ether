@@ -270,6 +270,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		// The owner's stream key lets the fetcher tell this stream's stalls
 		// from other viewers' variance.
 		parent := core.WithStreamKey(core.InheritBackground(e.ctx, ctx), core.StreamKey(ctx))
+		if core.IsUsenetCacheFill(ctx) {
+			parent = core.WithUsenetCacheFill(parent)
+		}
 		if prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx) {
 			parent = core.WithInterruptiblePrefetch(parent)
 		}
@@ -907,12 +910,14 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 		if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errRepairAllowance) {
 			return nil, false, err
 		}
-		if errors.Is(err, core.ErrArticleMissing) {
+		if errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrUnmeteredArticleUnavailable) {
 			// A repost of the part is tried before PAR2 repair or failover.
 			if seg, aerr := e.loadAlternate(ctx, pf, i, prio, fo); seg != nil || aerr != nil {
 				return seg, false, aerr
 			}
-			e.noteMissing(pf, fo)
+			if errors.Is(err, core.ErrArticleMissing) {
+				e.noteMissing(pf, fo)
+			}
 			return nil, false, fmt.Errorf("stream: %s part %d <%s>: %w", pf.Name(), i+1, id, err)
 		}
 		if ctx.Err() != nil {

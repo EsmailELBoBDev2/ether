@@ -54,8 +54,9 @@ func lowerEncodeSpec(spec runSpec, height int, reason string) runSpec {
 
 func continuationCommand(spec runSpec) Command {
 	encoder, _ := spec.videoEncoder()
+	plan := planVideo(spec, spec.Info.Video())
 	return Command{
-		Args:           append(planVideo(spec, spec.Info.Video()).inputArgs, "-c:v", encoder),
+		Args:           append(plan.inputArgs, "-filter_complex", plan.graph, "-c:v", encoder),
 		hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareTry: true,
 		hardwareOwner: spec.hardwareOwner, hardwareReservation: spec.hardwareReservation,
 	}

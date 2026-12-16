@@ -231,7 +231,7 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			skip(st, "hardware tone mapping unavailable")
 			continue
 		}
-		cmd.Args = append(plan.inputArgs, cmd.Args...)
+		cmd.Args = append(plan.inputArgs, "-filter_complex", plan.graph, "-c:v", encoder)
 		if err := m.checkVAAPIToneFor(st, spec, session); err != nil {
 			skip(st, err.Error())
 			if contended != nil && errors.Is(err, ErrVAAPIToneCapacity) {

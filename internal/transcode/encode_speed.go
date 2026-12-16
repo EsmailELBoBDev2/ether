@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -25,10 +26,11 @@ type ladderSpeedSample struct {
 // A sample belongs to a specific encoding workload and the load observed while
 // producing it. An idle device or an SDR encode cannot qualify a busy HDR run.
 type encodeSpeedKey struct {
-	device, encoder, inputCodec, inputFormat string
-	inputWidth, inputHeight, width, height   int
-	fps, cpuLoad, otherGPU                   int
-	tenBit, toneMap, burn, hardwareDecode    bool
+	device, encoder, inputCodec, inputFormat      string
+	inputWidth, inputHeight, width, height        int
+	fps, outputFPS, inputDepth, cpuLoad, otherGPU int
+	inputRange, toneRoute                         string
+	tenBit, toneMap, burn, hardwareDecode         bool
 }
 
 type encodeSpeedSampler struct {
@@ -51,6 +53,8 @@ func (m *Manager) encodeSpeedKey(spec runSpec, cmd Command, held *hardwareReserv
 		device: device, encoder: encoder, inputCodec: video.Codec, inputFormat: video.PixelFormat,
 		inputWidth: video.Width, inputHeight: video.Height, width: pic.width, height: pic.height,
 		fps: int(math.Round(video.FrameRate * 10)), tenBit: pic.tenBit,
+		outputFPS: int(math.Round(spec.Decision.H264FrameRate * 10)), inputDepth: video.BitDepth,
+		inputRange: encodedRange(video), toneRoute: encodeToneRoute(spec, cmd.Args),
 		toneMap: spec.Decision.ToneMap, burn: spec.Decision.BurnSubtitles, hardwareDecode: hasHardwareDecode(cmd.Args),
 	}
 	if runner, ok := m.runner.(hardwareRunner); ok && device != "" {
@@ -62,6 +66,27 @@ func (m *Manager) encodeSpeedKey(spec runSpec, cmd Command, held *hardwareReserv
 		key.cpuLoad = int(m.opts.cpuLoad() / 25)
 	}
 	return key
+}
+
+func encodeToneRoute(spec runSpec, args []string) string {
+	if !spec.Decision.ToneMap {
+		return ""
+	}
+	graph := filterGraph(args)
+	if hardwareToneGraph(videoPlan{graph: graph, inputArgs: args}) {
+		if choice := spec.vaapiToneDecision; choice != nil && choice.method != "" {
+			return string(choice.method)
+		}
+		return "gpu"
+	}
+	switch {
+	case strings.Contains(graph, "scale_vaapi="):
+		return "cpu-with-vaapi-scale"
+	case strings.Contains(graph, "tonemapx="):
+		return "tonemapx"
+	default:
+		return "cpu"
+	}
 }
 
 func (m *Manager) measuredEncodeSpeed(spec runSpec, cmd Command) float64 {

@@ -96,6 +96,7 @@ func EditionMenuLabel(label, edition string) string {
 		return label + " · " + edition
 	}
 	label, auto := strings.CutPrefix(label, "Auto · ")
+	label = strings.TrimPrefix(label, edition+" — ")
 	parts := slices.DeleteFunc(strings.Split(label, " · "), func(part string) bool {
 		return part == "" || part == edition
 	})

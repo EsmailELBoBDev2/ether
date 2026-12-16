@@ -81,6 +81,7 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 		return false
 	}
 	run := versionPrecheckRun{userID: user.ID, key: key, selector: selector}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	now := m.now()
 	r := &m.versionPrechecks
 	r.mu.Lock()
@@ -103,7 +104,6 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 	stopped := m.closed || m.draining || m.userPlaybackActiveLocked(user.ID)
 	var warm *warmEntry
 	if selector == "" {
-		id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 		warm = m.warm[id]
 	}
 	if !stopped {
@@ -126,22 +126,35 @@ func (m *Manager) scheduleVersionPrechecks(user *core.User, key core.RatingKey, 
 			delete(r.running, run)
 			r.mu.Unlock()
 		}()
-		parent := m.ctx
+		ctx, cancel := context.WithCancel(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup))
+		defer cancel()
 		if warm != nil && warm.detailPreparation && warm.extrasOwner != nil {
 			// The warm's cache-only search is invisible to the resolver's
 			// live-search watcher. Let it finish before a speculative slot
 			// check can request a refill, and yield to foreground Play.
-			parent = warm.extrasOwner
 			select {
 			case <-warm.done:
-			case <-parent.Done():
+			case <-m.ctx.Done():
 				return
 			}
-			if parent.Err() != nil {
+			m.mu.Lock()
+			foreground := m.hasFlightLocked(id) || m.userPlaybackActiveLocked(user.ID)
+			failed := warm.res == nil
+			m.mu.Unlock()
+			if foreground {
 				return
+			}
+			// A miss can still leave the picker eligible for a cache refill.
+			// A successful warm's optional work remains revocable by Play.
+			if !failed {
+				if warm.extrasOwner.Err() != nil {
+					return
+				}
+				stop := context.AfterFunc(warm.extrasOwner, cancel)
+				defer stop()
 			}
 		}
-		ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(parent, core.IndexerPurposeWarmup), versionPrecheckTimeout)
+		ctx, cancel := context.WithTimeout(ctx, versionPrecheckTimeout)
 		defer cancel()
 		title, err := m.deps.Catalog.Get(ctx, key)
 		if err != nil || title == nil || title.Key != key || (title.Type != core.TypeMovie && title.Type != core.TypeEpisode) || title.IsFutureRelease(m.now()) {

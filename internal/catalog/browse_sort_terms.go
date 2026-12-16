@@ -113,9 +113,9 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 		switch term.Sort {
 		case core.SortPlaylistMediaCount:
 			value = target + ".leaf_count"
-		case core.SortPlaylistViewCount:
+		case core.SortPlaylistViewCount, core.SortPlayCount:
 			value = fmt.Sprintf("COALESCE((SELECT w.view_count FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key), 0)", viewer, target)
-		case core.SortLastViewed:
+		case core.SortLastViewed, core.SortPlayed:
 			value = fmt.Sprintf("(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0)", viewer, target)
 		case core.SortIndex:
 			if typ == core.TypeSeason {
@@ -155,6 +155,12 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 				value = "COALESCE(" + c.seasonDates(target, now).added + ",0)"
 			case core.TypeShow:
 				value = target + ".show_added_ts"
+			case "":
+				if alias == "t" {
+					value = "CASE WHEN " + target + ".type='show' THEN " + target + ".show_added_ts ELSE " + target + ".released_ts END"
+					break
+				}
+				fallthrough
 			default:
 				value = fmt.Sprintf("CASE WHEN %[1]s.release_known=1 AND %[1]s.released_ts<=%[2]d THEN %[1]s.released_ts ELSE 0 END", target, now)
 			}

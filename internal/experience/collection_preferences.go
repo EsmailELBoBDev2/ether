@@ -1701,6 +1701,15 @@ func (s *Service) OpenCollectionCard(ctx context.Context, viewer *core.Viewer, k
 }
 
 func (s *Service) libraryCollectionItems(ctx context.Context, v *core.User, library *Library, stored *core.Library, q frontend.ItemQuery) (core.Page, error) {
+	if stored == nil || stored.ID == core.LibraryMovies || stored.ID == core.LibraryShows {
+		indexed := q
+		if len(q.Types) == 0 {
+			indexed.Types = []core.MediaType{library.Type}
+		}
+		if _, page, handled, err := s.indexedCollectionSort(ctx, v, q.CollectionKey, indexed); handled {
+			return page, err
+		}
+	}
 	collection, err := s.visibleCollection(ctx, v, q.CollectionKey)
 	if err != nil {
 		return core.Page{}, err
@@ -1746,7 +1755,7 @@ func (s *Service) libraryCollectionItems(ctx context.Context, v *core.User, libr
 			filtered = append(filtered, title)
 		}
 	}
-	if err := s.sortTitles(ctx, filtered, q); err != nil {
+	if err := s.sortCollectionTitles(ctx, v, filtered, q); err != nil {
 		return core.Page{}, err
 	}
 	if q.AdjacentTo != 0 {

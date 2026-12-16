@@ -144,3 +144,41 @@ func (c *Catalog) CollectionCardCount(ctx context.Context, f core.Filter, id int
 	err = c.db.QueryRowContext(ctx, query+") visible_members", args...).Scan(&count)
 	return count, err
 }
+
+// SortedCollectionCardPage applies browse ordering to the authorized member
+// keys and hydrates only the requested page. The authored cap selects members
+// in the original order before the client changes their display order.
+func (c *Catalog) SortedCollectionCardPage(ctx context.Context, filters []core.Filter, query core.BrowseQuery, id int64, facet, value string, anyPersonal *core.FilterGroup, releaseMode string, lookahead, cap int) (core.Page, error) {
+	if len(filters) == 0 {
+		return core.Page{TotalExact: true}, nil
+	}
+	var parts []string
+	var args []any
+	for _, filter := range filters {
+		from, where, pos, bind, err := c.collectionCardQuery(ctx, filter, id, facet, value, anyPersonal, releaseMode, lookahead, 0)
+		if err != nil {
+			return core.Page{}, err
+		}
+		parts = append(parts, "SELECT DISTINCT t.key, "+pos+" AS member_position FROM "+from+" WHERE "+where)
+		args = append(args, bind...)
+	}
+	members := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + ") candidates ORDER BY member_position LIMIT ?"
+	args = append(args, cap)
+	var total int
+	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+members+") admitted", args...).Scan(&total); err != nil {
+		return core.Page{}, err
+	}
+	page := core.Page{Total: total, TotalExact: true}
+	if query.Offset >= total || query.Limit <= 0 {
+		return page, nil
+	}
+	from := "(" + members + ") admitted" + c.orderedJoin() + "catalog_titles t ON t.key=admitted.key"
+	order := "admitted.member_position DESC"
+	if len(query.SortTerms) > 0 {
+		sort := c.compileBrowseSort(ctx, query, "t", from)
+		from, order = sort.from, strings.Join(sort.expressions, ", ")
+	}
+	items, err := c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+" FROM "+from+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, query.Limit, query.Offset)...)
+	page.Items = items
+	return page, err
+}

@@ -2313,6 +2313,11 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		return s.localPersonalChildren(ctx, v, key, q)
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
+		if key.Kind() != core.KindPlaylist {
+			if _, page, handled, err := s.indexedCollectionSort(ctx, v, key, q); handled {
+				return page, err
+			}
+		}
 		var items []core.Title
 		var entries []frontend.PlaylistEntry
 		if key.Kind() == core.KindPlaylist {
@@ -2372,7 +2377,12 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			}
 		}
 		items = filtered
-		if err = s.sortTitles(ctx, items, q); err != nil {
+		if entries != nil {
+			err = s.sortTitles(ctx, items, q)
+		} else {
+			err = s.sortCollectionTitles(ctx, v, items, q)
+		}
+		if err != nil {
 			return core.Page{}, err
 		}
 		start, end, total, err := titlePageBounds(items, q)

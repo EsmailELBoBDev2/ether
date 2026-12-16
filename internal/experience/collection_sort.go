@@ -1,0 +1,120 @@
+package experience
+
+import (
+	"cmp"
+	"context"
+	"reflect"
+	"slices"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+)
+
+type sortedCollectionSource interface {
+	SortedCollectionPage(context.Context, *core.User, core.RatingKey, core.BrowseQuery) (core.Collection, core.Page, bool, error)
+}
+
+func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery) (core.Collection, core.Page, bool, error) {
+	source, ok := s.d.Collections.(sortedCollectionSource)
+	if !ok || q.Sort == "" && !q.Desc || q.StartAt != 0 || q.AdjacentTo != 0 || q.Limit <= 0 ||
+		q.FilterByProviderIDs || q.Watched != nil || q.Favorite != nil || q.Resumable || q.Level != "" || q.Role != "" || q.Season != nil ||
+		len(q.ExcludedTypes) != 0 || len(q.UnservedTypes) != 0 || q.RegularEpisodesOnly || !reflect.ValueOf(q.Filter).IsZero() {
+		return core.Collection{}, core.Page{}, false, nil
+	}
+	var typ core.MediaType
+	switch len(q.Types) {
+	case 0:
+	case 1:
+		typ = q.Types[0]
+	default:
+		if len(q.Types) != 2 || !slices.Contains(q.Types, core.TypeMovie) || !slices.Contains(q.Types, core.TypeShow) {
+			return core.Collection{}, core.Page{}, false, nil
+		}
+	}
+	terms := q.CollectionSortTerms
+	if len(terms) == 0 && q.Sort != "" {
+		terms = []core.BrowseSortTerm{{Sort: q.Sort, Desc: q.Desc, MissingLast: q.Sort.IsLastViewed() || q.Sort == core.SortReleased}}
+	}
+	col, page, handled, err := source.SortedCollectionPage(ctx, v, key, core.BrowseQuery{
+		Filter: core.Filter{Type: typ, CatalogViewerID: v.ID}, SortViewerID: v.ID, SortTerms: terms, Offset: max(q.Offset, 0), Limit: q.Limit,
+	})
+	if !handled || err != nil {
+		return col, page, handled, err
+	}
+	if !s.d.Visibility.CollectionAllowed(v, &col) {
+		return col, core.Page{}, true, core.ErrNotFound
+	}
+	if col.Upcoming {
+		page.Items = s.d.Visibility.UpcomingItems(ctx, v, page.Items, s.d.Now)
+	} else {
+		page.Items, err = s.allowTitles(ctx, v, page.Items)
+	}
+	return col, page, true, err
+}
+
+// SortedCollectionItems is used by Plex, which also needs the collection
+// header to render the response container.
+func (s *Service) SortedCollectionItems(ctx context.Context, viewer *core.Viewer, key core.RatingKey, q frontend.ItemQuery) (core.Collection, core.Page, error) {
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return core.Collection{}, core.Page{}, err
+	}
+	ctx = core.WithCatalogViewer(s.NoProviderWait(ctx), v)
+	if col, page, handled, err := s.indexedCollectionSort(ctx, v, key, q); handled {
+		return col, page, err
+	}
+	col, err := s.visibleCollection(ctx, v, key)
+	if err != nil {
+		return core.Collection{}, core.Page{}, err
+	}
+	page, err := s.Children(ctx, v, core.Device{}, key, q)
+	return *col, page, err
+}
+
+func (s *Service) sortCollectionTitles(ctx context.Context, v *core.User, items []core.Title, q frontend.ItemQuery) error {
+	if q.Sort == "" && q.Desc {
+		slices.Reverse(items)
+		return nil
+	}
+	if !q.Sort.IsLastViewed() && q.Sort != core.SortPlayCount {
+		return s.sortTitles(ctx, items, q)
+	}
+	if len(items) == 0 || s.d.State == nil {
+		return nil
+	}
+	// Persistent collections sort against indexed watch rows in SQL. For
+	// bounded sources, fetch only the watch rows of the selected candidates.
+	states := make(map[core.RatingKey]core.WatchStatus, len(items))
+	for start := 0; start < len(items); start += 200 {
+		end := min(start+200, len(items))
+		keys := make([]core.RatingKey, 0, end-start)
+		for _, item := range items[start:end] {
+			keys = append(keys, item.Key)
+		}
+		batch, err := s.d.State.GetMany(ctx, v.ID, keys)
+		if err != nil {
+			return err
+		}
+		for key, state := range batch {
+			states[key] = state
+		}
+	}
+	if q.Sort == core.SortPlayCount {
+		slices.SortStableFunc(items, func(a, b core.Title) int {
+			order := cmp.Compare(states[a.Key].ViewCount, states[b.Key].ViewCount)
+			if q.Desc {
+				return -order
+			}
+			return order
+		})
+	} else {
+		for i := range items {
+			items[i].LastViewedSortAt = 0
+			if viewed := states[items[i].Key].LastViewedAt; !viewed.IsZero() {
+				items[i].LastViewedSortAt = viewed.UnixNano()
+			}
+		}
+		SortBrowseTimes(items, q)
+	}
+	return nil
+}

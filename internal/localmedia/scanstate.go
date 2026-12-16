@@ -4,9 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,16 +43,17 @@ func (s *Service) ScanStateDir(ctx context.Context, rootID int64, rel string) (D
 		return DirFingerprint{}, false, err
 	}
 	var mt, count int64
+	var sampleBackfill int
 	var namesHash, diskRel string
-	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count, names_hash, disk_relpath FROM local_dirs WHERE root_id=? AND relpath=?`,
-		rootID, normRel).Scan(&mt, &count, &namesHash, &diskRel)
+	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count, names_hash, disk_relpath, sample_backfill FROM local_dirs WHERE root_id=? AND relpath=?`,
+		rootID, normRel).Scan(&mt, &count, &namesHash, &diskRel, &sampleBackfill)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirFingerprint{}, false, nil
 	}
 	if err != nil {
 		return DirFingerprint{}, false, err
 	}
-	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count, NamesHash: namesHash, DiskRelPath: diskRel}, true, nil
+	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count, NamesHash: namesHash, DiskRelPath: diskRel, needsSampleBackfill: sampleBackfill != 0}, true, nil
 }
 
 // ScanStateFiles returns the entries recorded directly inside dirRel,
@@ -205,7 +203,7 @@ func (s *Service) hasExpiredMissing(ctx context.Context, rootID int64) (bool, er
 	var due bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_files
 		WHERE root_id=? AND missing_since>0 AND missing_since<=?
-		AND manual=0 AND match_source NOT IN ('manual','owner'))`,
+		AND manual=0 AND match_source NOT IN ('manual','owner') AND relpath NOT LIKE '/parked/%')`,
 		rootID, s.now().Add(-missingGrace).Unix()).Scan(&due)
 	return due, err
 }
@@ -282,11 +280,12 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			if err != nil {
 				return 0, err
 			}
-			_, err = os.Lstat(filepath.Join(run.binding.Path, filepath.FromSlash(diskRel)))
-			if errors.Is(err, fs.ErrNotExist) {
-				absent = append(absent, f)
-			} else if err != nil {
+			gone, err := scan.ConfirmPathAbsent(run.binding.Path, diskRel, f.Key.Volume)
+			if err != nil {
 				return 0, nil
+			}
+			if gone {
+				absent = append(absent, f)
 			}
 		}
 		struck = absent
@@ -337,6 +336,7 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			aborted = true
 			return nil
 		}
+		batchRemoved := 0
 		var personal personalSearchBatch
 		if store.DialectOf(s.db) == store.Postgres {
 			ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
@@ -351,21 +351,25 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			if err != nil {
 				return err
 			}
-			if !found || current.Manual || current.MatchSource == "owner" || current.MatchSource == "manual" || current.RelPath != f.RelPath || current.DiskRelPath != f.DiskRelPath ||
+			if !found || current.Manual || current.RelPath != f.RelPath || current.DiskRelPath != f.DiskRelPath ||
 				current.MissingSince.IsZero() || current.MissingSince.Unix() > cutoff {
 				continue
 			}
 			if err := s.deleteFileTx(ctx, tx, current, libraryID); err != nil {
 				return err
 			}
-			removed++
+			batchRemoved++
 		}
 		if personal != nil {
 			if err := personal.finishPostgres(ctx, tx); err != nil {
 				return err
 			}
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		removed += batchRemoved
+		return nil
 	})
 	if err != nil {
 		if removed > 0 {

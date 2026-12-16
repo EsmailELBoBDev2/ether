@@ -211,7 +211,7 @@ CREATE INDEX local_files_root_match_kind ON local_files(root_id, match_kind) WHE
 ALTER TABLE local_files ADD COLUMN content_sample TEXT NOT NULL DEFAULT '';
 CREATE INDEX local_files_content_sample ON local_files(root_id, kind, size, content_sample)
 	WHERE content_sample<>'';
-UPDATE local_dirs SET mtime=0;
+ALTER TABLE local_dirs ADD COLUMN sample_backfill INTEGER NOT NULL DEFAULT 1;
 UPDATE local_files SET manual=1 WHERE manual=0 AND match_source IN ('owner','manual');
 `
 	store.Register("localmedia", 30, contentIdentity)

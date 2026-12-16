@@ -135,10 +135,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 				e, serr := run.entryFor(childRel, childDiskRel, statAbs, Disc)
 				if serr != nil {
 					dirIncomplete = true
-					if !errors.Is(serr, fs.ErrNotExist) {
-						seen[childRel] = true
-						dirIncomplete = true
-					}
+					seen[childRel] = true
 					continue
 				}
 				if err := run.noteSeen(ctx, e, statAbs, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
@@ -176,9 +173,8 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		e, serr := run.entryFor(childRel, childDiskRel, childAbs, kind)
 		if serr != nil {
 			dirIncomplete = true
+			seen[childRel] = true
 			if !errors.Is(serr, fs.ErrNotExist) {
-				seen[childRel] = true
-				dirIncomplete = true
 				if !errors.Is(serr, fs.ErrPermission) {
 					if offline, oerr := run.checkOffline(); oerr != nil || offline {
 						return nil, oerr

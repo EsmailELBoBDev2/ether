@@ -329,9 +329,20 @@ func (run *scanRun) contentMove(state contentIdentityState, entry Entry, missing
 		oldDisk = old.RelPath
 	}
 	full := filepath.Join(run.root.Path, filepath.FromSlash(oldDisk))
-	if !strings.HasPrefix(old.RelPath, "/parked/") && !absentPath(full) {
-		if !missing[old.RelPath] || !strings.EqualFold(oldDisk, entry.DiskRelPath) {
+	gone, err := ConfirmPathAbsent(run.root.Path, oldDisk, old.Key.Volume)
+	if err != nil {
+		run.sum.Incomplete = true
+		return Change{}, false, nil
+	}
+	if !strings.HasPrefix(old.RelPath, "/parked/") && !gone {
+		if !strings.EqualFold(oldDisk, entry.DiskRelPath) {
 			return Change{}, false, nil
+		}
+		if !missing[old.RelPath] {
+			names, err := readDirOS(filepath.Dir(full))
+			if err != nil || slices.ContainsFunc(names, func(de os.DirEntry) bool { return de.Name() == filepath.Base(full) }) {
+				return Change{}, false, nil
+			}
 		}
 		// On case-sensitive storage, differently cased copies can coexist.
 		// Only a stat of the same file can support the case-only exception.
@@ -495,4 +506,39 @@ func (run *scanRun) indexedMoves(state moveIdentityState, first Entry, used, mov
 func absentPath(full string) bool {
 	_, err := os.Lstat(full)
 	return errors.Is(err, fs.ErrNotExist)
+}
+
+// ConfirmPathAbsent checks that the recorded path is absent on the observed
+// volume. An unmounted nested share can otherwise make every path look absent
+// even though the registered root itself remains online.
+func ConfirmPathAbsent(root, diskRel string, volume uint64) (bool, error) {
+	rel := filepath.FromSlash(diskRel)
+	if !filepath.IsLocal(rel) {
+		return false, ErrLinkOutside
+	}
+	full := filepath.Join(root, rel)
+	_, err := os.Lstat(full)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	root = filepath.Clean(root)
+	for parent := filepath.Dir(full); ; parent = filepath.Dir(parent) {
+		info, err := os.Lstat(parent)
+		if err == nil {
+			// An unresolved link is not evidence about its target.
+			if IsLink(info.Mode()) {
+				info, err = os.Stat(parent)
+				if err != nil {
+					return false, err
+				}
+			}
+			if volume != 0 && fileKeyOf(parent, info).Volume != volume {
+				return false, errors.New("file volume is not available at its recorded path")
+			}
+			return info.IsDir(), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || parent == root || parent == filepath.Dir(parent) {
+			return false, err
+		}
+	}
 }

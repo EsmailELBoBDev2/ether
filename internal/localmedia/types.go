@@ -119,11 +119,12 @@ type ScanSummary struct {
 
 // DirFingerprint records the last observed shape of one directory for incremental scans.
 type DirFingerprint struct {
-	RelPath     string
-	DiskRelPath string
-	ModTime     time.Time
-	EntryCount  int64
-	NamesHash   string
+	RelPath             string
+	DiskRelPath         string
+	ModTime             time.Time
+	EntryCount          int64
+	NamesHash           string
+	needsSampleBackfill bool
 }
 
 // Candidate is one possible title for a file.

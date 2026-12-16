@@ -172,8 +172,8 @@ func TestOfflineInterruptBlocksConfirmMissingUntilFreshOnlineScan(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// Scan 2 starts at T+1h, then drops offline mid-walk.
-	now = now.Add(time.Hour)
+	// Scan 2 starts after the grace period, then drops offline mid-walk.
+	now = now.Add(25 * time.Hour)
 	if err := svc.MarkScanStarted(ctx, root.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestConfirmMissingDirPrefixNormalizationAndMidBatchOffline(t *testing.T) {
 		}
 	}
 
-	now = now.Add(time.Hour)
+	now = now.Add(25 * time.Hour)
 	if err := svc.MarkScanStarted(ctx, root.ID); err != nil {
 		t.Fatal(err)
 	}

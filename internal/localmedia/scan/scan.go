@@ -161,9 +161,10 @@ type RootStatus struct {
 
 // DirFingerprint is what the scanner remembers about a directory.
 type DirFingerprint struct {
-	ModTime    time.Time
-	EntryCount int
-	NamesHash  string // case-sensitive directory listing fingerprint on Windows
+	ModTime             time.Time
+	EntryCount          int
+	NamesHash           string // case-sensitive directory listing fingerprint on Windows
+	NeedsSampleBackfill bool
 	// DiskRel is the on-disk (un-normalised) rel path when it differs from
 	// the NFC rel key (e.g. NFD folder names on Linux/NAS filesystems).
 	DiskRel string
@@ -652,7 +653,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	canSkip := haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	canSkip := haveFP && !priorFP.NeedsSampleBackfill && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {
 		return run.skipDirectory(knownSubs, childAncestors), nil
 	}

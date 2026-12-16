@@ -290,7 +290,7 @@ func (a scanStateAdapter) Dir(rootID, rel string) (scan.DirFingerprint, bool, er
 	if err != nil || !ok {
 		return scan.DirFingerprint{}, ok, err
 	}
-	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath}, true, nil
+	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath, NeedsSampleBackfill: fp.needsSampleBackfill}, true, nil
 }
 
 func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
@@ -337,7 +337,7 @@ func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, err
 	if err != nil {
 		return scan.Entry{}, false, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath FROM local_files
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume FROM local_files
 		WHERE root_id=? AND kind=? AND size=? AND content_sample=? AND content_sample<>'' LIMIT 2`,
 		id, entry.Kind, entry.Size, entry.ContentSample)
 	if err != nil {
@@ -348,9 +348,11 @@ func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, err
 		return scan.Entry{}, false, rows.Err()
 	}
 	old := entry
-	if err := rows.Scan(&old.RelPath, &old.DiskRelPath); err != nil {
+	var volume int64
+	if err := rows.Scan(&old.RelPath, &old.DiskRelPath, &volume); err != nil {
 		return scan.Entry{}, false, err
 	}
+	old.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
 	return old, !rows.Next(), rows.Err()
 }
 

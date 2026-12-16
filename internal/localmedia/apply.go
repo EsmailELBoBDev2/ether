@@ -679,7 +679,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			return err
 		}
 		replaced := scannedComparisonKey(f.Key, e).ReplacedBy(scan.FileKey(e.Key))
-		if replaced && !sameScannedContent(f, e) && !(f.contentSample == "" && f.Size == e.Size && f.ModTime.Equal(e.ModTime) && scanEpoch(ctx) != 0) && !f.Manual && f.MatchState != StatePersonal {
+		if replaced && !unchangedRecording(ctx, f, e) && !f.Manual && f.MatchState != StatePersonal {
 			if f.MatchState != StateUnmatched {
 				if f.TitleKey != 0 {
 					*touched = true
@@ -723,8 +723,16 @@ func scannedComparisonKey(recorded FileKey, observed Entry) scan.FileKey {
 	return key
 }
 
-func sameScannedContent(f File, e Entry) bool {
-	return f.Kind == e.Kind && f.Size == e.Size && f.contentSample != "" && f.contentSample == e.contentSample
+func unchangedRecording(ctx context.Context, f File, e Entry) bool {
+	if f.Kind != e.Kind || f.Size != e.Size {
+		return false
+	}
+	if f.contentSample != "" {
+		return f.contentSample == e.contentSample
+	}
+	// During hash backfill, keep a version still at the same path with
+	// its previously recorded size and timestamp after root validation.
+	return scanEpoch(ctx) != 0 && f.RelPath == e.RelPath && f.ModTime.Equal(e.ModTime)
 }
 
 func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry) error {
@@ -732,7 +740,7 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 	before.Key = scannedComparisonKey(f.Key, e)
 	after := scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}
 	q := `UPDATE local_files SET `
-	sameContent := sameScannedContent(f, e)
+	sameContent := unchangedRecording(ctx, f, e)
 	if before.Changed(after) && !sameContent {
 		q += resetFileVersion
 	} else {
@@ -904,7 +912,8 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	weak := p.Source != "arr" && p.Source != "tag" && p.Source != "nfo"
 	moved := strings.HasPrefix(previous, "moved:")
 	inconclusive := len(p.Candidates) == 0 || p.NeedsLook || p.Confidence < MatchThreshold
-	if weak && ((f.MatchState == StateMatched && f.TitleKey != 0 && (inconclusive || moved)) ||
+	movedToDifferentTitle := moved && len(p.Candidates) > 0 && titleKeyFor(p.Candidates[0], p.Kind) != f.TitleKey
+	if weak && ((f.MatchState == StateMatched && f.TitleKey != 0 && (inconclusive || movedToDifferentTitle)) ||
 		(f.MatchState == StatePersonal && moved)) {
 		p.companionsOnly = true
 	}
@@ -1011,15 +1020,11 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?, arr_evidence=?,
 			confidence=?, catalogue_pending=CASE WHEN match_state='matched' AND tmdb=? AND match_kind=? AND season=?
 				THEN catalogue_pending ELSE 1 END, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?,
-			edition='', version_group=?, extra_type=?, extra_of=?, runtime_reviewed=?, updated_at=? WHERE id=?`,
+			edition=CASE WHEN ?<>'' THEN ? WHEN ?=1 THEN edition ELSE '' END,
+			version_group=?, extra_type=?, extra_of=?, runtime_reviewed=?, updated_at=? WHERE id=?`,
 			p.Source, p.arrEvidence, conf, c.TMDB, p.Kind, season, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
-			p.VersionGroup, p.ExtraType, p.ExtraOf, b2i(p.runtimeReviewed), now, f.ID); err != nil {
+			p.Edition, p.Edition, b2i(moved && previousKey == key && key != 0), p.VersionGroup, p.ExtraType, p.ExtraOf, b2i(p.runtimeReviewed), now, f.ID); err != nil {
 			return err
-		}
-		if p.Edition != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET edition=? WHERE id=?`, p.Edition, f.ID); err != nil {
-				return err
-			}
 		}
 		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, f.ID); err != nil {
 			return err

@@ -861,11 +861,11 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 				d := fingerprints[rel]
 				args = append(args, rootID, rel, dirOf(rel), timeNano(d.ModTime), d.EntryCount, d.NamesHash, d.DiskRelPath)
 			}
-			values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?),", len(chunk)), ",")
-			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count, names_hash, disk_relpath) VALUES`+values+`
-				ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count, names_hash=excluded.names_hash, disk_relpath=excluded.disk_relpath
+			values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,0),", len(chunk)), ",")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count, names_hash, disk_relpath, sample_backfill) VALUES`+values+`
+				ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count, names_hash=excluded.names_hash, disk_relpath=excluded.disk_relpath, sample_backfill=0
 				WHERE local_dirs.parent<>excluded.parent OR local_dirs.mtime<>excluded.mtime OR local_dirs.entry_count<>excluded.entry_count
-					OR local_dirs.names_hash<>excluded.names_hash OR local_dirs.disk_relpath<>excluded.disk_relpath`, args...); err != nil {
+					OR local_dirs.names_hash<>excluded.names_hash OR local_dirs.disk_relpath<>excluded.disk_relpath OR local_dirs.sample_backfill<>0`, args...); err != nil {
 				return err
 			}
 		}

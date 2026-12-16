@@ -50,22 +50,34 @@ func (s runSpec) canGPUDecode() bool {
 // ingest and VOD. Live ingest can still negotiate formats that the synthetic
 // probe cannot reproduce, including inputs without stream metadata.
 func (f features) decodeAllowed(hw core.HWAccel, v *core.StreamInfo, budget time.Duration, live bool) bool {
-	if v == nil || f.decode == nil {
-		return live
+	allowed, _ := f.decodeAdmission(hw, v, budget, live)
+	return allowed
+}
+
+// decodeAdmission also reports when software is selected by source format
+// before attempting hardware, so live playback can report a normal CPU tune.
+func (f features) decodeAdmission(hw core.HWAccel, v *core.StreamInfo, budget time.Duration, live bool) (allowed, softwareFormat bool) {
+	if v == nil {
+		return live, false
+	}
+	if f.decode == nil {
+		softwareFormat := live && sourceDecodeKey(hw, v).codec == "mpeg4"
+		return live && !softwareFormat, softwareFormat
 	}
 	if c, ok := f.decode.(*decodeProbeCache); ok {
 		k := sourceDecodeKey(hw, v)
 		supported, reason := c.request(k, nil, budget)
-		if supported || !live || reason == unsupportedDecodeReason ||
-			strings.HasPrefix(strings.TrimPrefix(reason, "stored: "), decodeFailurePrefix) {
-			return supported
+		if supported || !live {
+			return supported, false
 		}
-		// Without a verdict, live ingest tries the device as before: the first
-		// real decode verifies it and a rejection falls back to software. MPEG-4
-		// Part 2 stays on software until the device has a positive verdict.
-		return k.codec != "mpeg4"
+		detail := strings.TrimPrefix(reason, "stored: ")
+		if reason == unsupportedDecodeReason || k.codec == "mpeg4" || unsupportedHardwareDecode(detail) {
+			return false, true
+		}
+		// An unknown verdict may still negotiate hardware on the real input.
+		return !strings.HasPrefix(detail, decodeFailurePrefix), false
 	}
-	return f.decode.supports(hw, v)
+	return f.decode.supports(hw, v), false
 }
 
 // gpuDecodeRoute returns the API proven by the per-source decode probe. Older

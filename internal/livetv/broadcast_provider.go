@@ -418,6 +418,9 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		failover = failover || h.Failed
 	}
 	failover = failover || tapped && steadyFailover(err) || errors.Is(err, errSteadyChangeStorm)
+	if changed && a.decoder.decodedPairs.Load() != 0 {
+		p.ladder.changed(a.src.ID, true, now)
+	}
 	at := p.ladder.failed(a.src.ID, err, aired, failover, sourceIDs(candidates), now)
 	if p.ladder.state(a.src.ID).parked.After(now) && changed {
 		err, changed, failover = errSteadyChangeStorm, false, true
@@ -991,7 +994,7 @@ type providerBroadcastDecoder struct {
 	cur, cand      *decoderPump
 	nextMu         sync.Mutex // protects splice state during Next and Close
 	lastCandidate  time.Time
-	changeAired    int64         // aired ticks at the previous distinct change
+	changePictures int64         // accepted pictures at the previous distinct change
 	slowVideo      atomic.Uint64 // decode epoch + 1, or zero when idle
 	slowPending    bool
 	hardwareTrial  bool

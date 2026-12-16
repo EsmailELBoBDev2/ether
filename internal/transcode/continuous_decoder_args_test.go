@@ -138,7 +138,7 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 		name, route, surface, scale, deinterlace, pad string
 	}{
 		{AccelQSV, "qsv", "qsv", "vpp_qsv=w=", ":deinterlace=advanced:rate=field", ",pad="},
-		{AccelVAAPI, "vaapi", "vaapi", "scale_vaapi=w=", "deinterlace_vaapi=mode=motion_adaptive:rate=field:auto=1", ",pad_vaapi="},
+		{AccelVAAPI, "vaapi", "vaapi", "scale_vaapi=w=", "deinterlace_vaapi=mode=motion_adaptive:rate=field:auto=1", ",pad="},
 		{AccelNVENC, "cuda", "cuda", "scale_cuda=w=", "bwdif_cuda=mode=send_field:deint=interlaced", ",pad_cuda="},
 		{AccelVideoToolbox, "videotoolbox", "videotoolbox_vld", "scale_vt=w=", "bwdif_videotoolbox=mode=send_field:deint=interlaced", ",pad="},
 		{AccelAMF, "d3d11va", "d3d11", "scale_d3d11=width=", "bwdif_d3d11=mode=send_field:deint=interlaced", ",pad="},
@@ -186,6 +186,10 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 						if !strings.Contains(vf, arg) {
 							t.Errorf("filter graph missing %q: %s", arg, vf)
 						}
+					}
+					if tc.route == AccelVAAPI && (!strings.Contains(vf, ":out_range=tv") || !strings.Contains(vf, "hwdownload,format=nv12,setsar=1,pad=") ||
+						!strings.Contains(vf, ":(ow-iw)/2:(oh-ih)/2:color=black") || strings.Contains(vf, "pad_vaapi=")) {
+						t.Errorf("VAAPI should pad with black after downloading: %s", vf)
 					}
 					if strings.Count(vf, "hwdownload") != 1 || strings.Contains(vf, tc.deinterlace) != scan.interlaced {
 						t.Errorf("wrong field processing or transfers for interlaced=%t: %s", scan.interlaced, vf)

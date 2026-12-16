@@ -144,14 +144,20 @@ func (m *Manager) observeViewerVersionChoice(s *session, position time.Duration,
 // rememberedChoiceAllows prevents warm/resume reuse from shadowing a viewer's
 // newer remembered title choice (while leaving failover alternates allowed).
 func (m *Manager) rememberedChoiceAllows(s *session, releaseID string) bool {
+	allowed, _ := m.rememberedChoiceMatch(s, releaseID)
+	return allowed
+}
+
+func (m *Manager) rememberedChoiceMatch(s *session, releaseID string) (allowed, remembered bool) {
 	if id, eligible := m.preferredRelease(s); eligible && id == releaseID {
-		return true
+		return true, false
 	}
 	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && s != nil && s.title != nil {
 		id := reader.ActiveViewerChoiceRelease(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.prefer})
-		return id == "" || id == releaseID
+		matched := id != "" && id == releaseID
+		return id == "" || matched, matched
 	}
-	return true
+	return true, false
 }
 
 func (m *Manager) hasLiveOrCachedRelease(userID int64, key core.RatingKey, releaseID string) bool {

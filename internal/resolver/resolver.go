@@ -1408,6 +1408,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	screenHeight := screenCeiling(req)
 	var choiceReason string
+	var rememberedVersion bool
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
 	if s.resolverCfg().SameQualityAlternatives > 0 && core.IsAutoVersionSelector(requestedPreference) &&
@@ -1470,6 +1471,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				choiceReason = "the version you picked"
 			}
 			copy.SelectionDetail = sourceSelectionDetail(&trace, req, resolved, choiceReason)
+			copy.Release.RememberedVersion = rememberedVersion
 			if !preferredOnly && choiceReason == "" && copy.AutoSelectionReason == "" &&
 				trace.Pinned != copy.Release.ID && selectedBelow4K(&trace, copy.Release, requestedPreference) {
 				copy.AutoSelectionReason = core.AutoSourceBelow4K
@@ -1708,6 +1710,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 						selector, slotRelease = req.Prefer, titleVC.Release.ID
 					}
 					choiceReason = "your saved version choice"
+					rememberedVersion = true
 					return out.resolution, nil
 				}
 			}
@@ -1796,6 +1799,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		return nil, libErr
 	}
 	if hit != nil && (showVC == nil || s.profileMatchesRelease(showVC.Profile, hit.Release)) {
+		rememberedVersion = showVC != nil
 		return hit, nil
 	}
 	if core.ExplicitPlay(ctx) && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly &&
@@ -2159,6 +2163,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 					selector, slotRelease = req.Prefer, cands[i].rel.ID
 				}
 				choiceReason = "your saved version choice"
+				rememberedVersion = true
 				return s.resolution(t.Key, cands[i:i+1], 0, payload, &trace), nil
 			}
 			break
@@ -2178,6 +2183,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 					selector, slotRelease = req.Prefer, matched[idx].rel.ID
 				}
 				choiceReason = "your saved series version preference"
+				rememberedVersion = true
 				return s.resolution(t.Key, matched, idx, payload, &trace), nil
 			}
 		}

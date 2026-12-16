@@ -1375,6 +1375,7 @@ func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewe
 						if idx, _ := r.resolver.MatchViewerChoice(viewer.ID, title, rels); idx >= 0 {
 							explicit := kindResolveResult{sources: sources, skipReason: result.skipReason}
 							if media, oerr := r.openSingleSource(ctx, rec, lib, item, partIdx, live[idx], false, explicit); oerr == nil {
+								media.Release.RememberedVersion = true
 								return media, nil
 							}
 						}

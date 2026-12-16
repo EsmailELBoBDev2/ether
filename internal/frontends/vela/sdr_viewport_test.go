@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
@@ -42,6 +43,35 @@ func TestVelaAdvertisesSDRViewport(t *testing.T) {
 			}
 			if feature := caps.Features["sdrViewport"]; string(feature) != `{"available":true}` {
 				t.Fatalf("sdrViewport = %s, want {\"available\":true}", feature)
+			}
+		})
+	}
+}
+
+func TestPlaybackSDRViewportFollowsResolvedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		remembered bool
+		wantHeight int
+	}{
+		{name: "auto without a choice", wantHeight: 1080},
+		{name: "active remembered choice", remembered: true, wantHeight: 2160},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDVHarness()
+			w, _ := h.post("/playback", object{
+				"titleId":         ids.RatingKeyGUID(core.MovieKey(1)),
+				"positionSeconds": 0,
+				"client":          dvClient([]string{}, nil),
+				"sdrViewport":     object{"maxWidth": 1920, "maxHeight": 1080},
+			})
+			if w.Code != http.StatusOK || len(h.plans) != 1 {
+				t.Fatalf("playback status = %d, plans = %d, body = %s", w.Code, len(h.plans), w.Body.String())
+			}
+			release := core.Release{ID: "usenet:dv", RememberedVersion: tc.remembered}
+			plan := brokerPlanForRelease(t, h.plans[0], dvSource("5"), release)
+			if d := plan.Decision; !d.ToneMap || d.MaxHeight != tc.wantHeight {
+				t.Fatalf("expected SDR tone mapping at %dp, got %+v", tc.wantHeight, d)
 			}
 		})
 	}

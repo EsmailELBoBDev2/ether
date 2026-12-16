@@ -171,6 +171,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	}
 
 	release := ""
+	rememberedRelease := ""
 	prepareExact := req.Intent.ExactVersion
 	if chosen != nil {
 		if req.Version == core.KindAutoVersionID || (chosen.Auto && chosen.ID == req.Version) {
@@ -183,7 +184,8 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	if release == "" && req.Version == "" && b.deps.KindRememberedRelease != nil {
 		// Play/resume without a version: the viewer's remembered version,
 		// as a preference (an unavailable source still falls back).
-		release = b.deps.KindRememberedRelease(v.ID, req.Item)
+		rememberedRelease = b.deps.KindRememberedRelease(v.ID, req.Item)
+		release = rememberedRelease
 	}
 	if release != "" {
 		in.PreferSourceID = release
@@ -229,6 +231,10 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		}
 	}()
 
+	if rememberedRelease != "" && ps.SourceReleaseID() == rememberedRelease {
+		clearSDRViewport(&req.Intent.Options)
+	}
+	clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	ps, pinned, err = b.pinRequestedTracks(ctx, &req, ps)
 	if err != nil {

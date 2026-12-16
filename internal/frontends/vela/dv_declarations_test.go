@@ -183,14 +183,15 @@ func (dvDecider) HWAccel() core.HWAccel { return core.HWAccel{} }
 // dvBrokerPlayback prepares an on-demand source with the given media.
 type dvBrokerPlayback struct {
 	*mvBrokerPlaybackFake
-	info core.MediaInfo
+	info    core.MediaInfo
+	release core.Release
 }
 
 func (p dvBrokerPlayback) Prepare(ctx context.Context, u *core.User, key core.RatingKey, c core.ClientCaps) (*core.PlaySession, error) {
 	ps, err := p.mvBrokerPlaybackFake.Prepare(ctx, u, key, c)
 	if ps != nil {
 		ps.Info = p.info
-		ps.Resolution = &core.Resolution{Release: core.Release{ID: "usenet:dv"}, HealthVerified: true}
+		ps.Resolution = &core.Resolution{Release: p.release, HealthVerified: true}
 		ps.Source = dvRevisionSource{}
 	}
 	return ps, err
@@ -215,13 +216,18 @@ func (dvRevisionSource) SourceRevision() string { return "dv-revision" }
 // session broker, which applies its own capability steps before the decision.
 func brokerPlan(t *testing.T, req frontend.PlanRequest, info core.MediaInfo) frontend.PlayPlan {
 	t.Helper()
+	return brokerPlanForRelease(t, req, info, core.Release{ID: "usenet:dv"})
+}
+
+func brokerPlanForRelease(t *testing.T, req frontend.PlanRequest, info core.MediaInfo, release core.Release) frontend.PlayPlan {
+	t.Helper()
 	ctx := context.Background()
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 	events := sessions.NewEventBus(nil, active)
 	t.Cleanup(events.Close)
 	broker, err := sessions.NewBroker(sessions.BrokerDeps{
 		Events:       events,
-		Playback:     dvBrokerPlayback{&mvBrokerPlaybackFake{}, info},
+		Playback:     dvBrokerPlayback{mvBrokerPlaybackFake: &mvBrokerPlaybackFake{}, info: info, release: release},
 		Transcoder:   dvDecider{},
 		Progress:     mvBrokerProgressFake{},
 		ActiveViewer: active,

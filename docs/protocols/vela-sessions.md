@@ -62,6 +62,7 @@ declares none of `hdr10`, `hlg` or `dv`. Output fits the box while keeping the
 source aspect ratio and avoiding upscaling. The box also limits the highest
 quality in the playback ladder. SDR sources and clients declaring HDR output
 ignore the box. The existing client size and bitrate limits still apply.
+Ether ignores sdrViewport when the version comes from an explicit or remembered choice.
 
 ## Audio shaping
 

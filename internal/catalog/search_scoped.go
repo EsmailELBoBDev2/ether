@@ -165,13 +165,13 @@ func (c *Catalog) queryScopedTitleKeys(ctx context.Context, scope core.Filter, k
 		title = fold + "(" + alias + ".title)"
 		original = fold + "(" + alias + ".original_title)"
 	}
-	order := "exact_order,year_order,prefix_order,popularity DESC,key"
+	order := "ranked.exact_order,ranked.year_order,ranked.prefix_order,ranked.popularity DESC,ranked.key"
 	q := "WITH " + ctes + `, ranked AS (
-		SELECT ` + alias + `.key, ` + alias + `.popularity,
+		SELECT ` + alias + `.key AS key, ` + alias + `.popularity AS popularity,
 		 CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0 ELSE 1 END AS exact_order,
 		 CASE WHEN ?>0 AND ` + alias + `.year=? THEN 0 ELSE 1 END AS year_order,
 		 CASE WHEN (` + title + ` LIKE ? ESCAPE '\' OR ` + original + ` LIKE ? ESCAPE '\') THEN 1 ELSE 2 END AS prefix_order
-		 FROM ` + from + " ORDER BY " + order + " LIMIT ?) " +
+		 FROM ` + from + " ORDER BY exact_order,year_order,prefix_order,popularity DESC,key LIMIT ?) " +
 		"SELECT ranked.key, status.capped FROM (SELECT " + capped + " AS capped) status LEFT JOIN ranked ON TRUE ORDER BY " + order
 	needle := strings.ToLower(query)
 	prefix := escapeLike(needle) + "%"

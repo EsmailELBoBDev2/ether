@@ -1580,7 +1580,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	s.deliveredCount = 0
 	if s.firstFFmpegAt.IsZero() {
 		s.firstFFmpegAt = time.Now()
+	} else if r.track != s.lastStartedTrack {
+		s.lastRungSwitch = s.m.now()
 	}
+	s.lastStartedTrack = r.track
 	if s.info.Video() != nil {
 		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
 			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "accel", spec.Accel.Name, "encoder", encoder,

@@ -687,7 +687,7 @@ func (s *Session) awaitLiveTarget(ctx context.Context, track int) error {
 		}
 		// Live lazy/ladder sessions cannot wait for a segment GET: there is no
 		// media URL to request until this first playlist can be published.
-		if s.cur == nil && (!s.measuredArchive || !s.pendingStart) {
+		if s.cur == nil && !s.pendingStart {
 			s.wantTrack = track
 			if err := s.startRunForLocked(0, false, "live playlist startup"); err != nil {
 				return err

@@ -378,13 +378,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
 		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
-		if restart && s.pendingStart && s.runSeq == 1 && s.adaptiveFloorOpeningLocked(s.pendingTrack, t, n) {
-			// A simultaneous media GET must give the prime the same short
-			// publication window as a GET arriving after the process starts.
-			if left := time.Second - time.Since(waitStart); left > 0 {
-				dwell = time.NewTimer(left)
-				restart = false
-			}
+		if restart && s.pendingStart && s.pendingTrack != s.wantTrack {
+			// Let the selected rendition finish starting. A concurrent
+			// variant GET can reconsider once that run is visible.
+			restart = false
 		}
 		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
 			if s.isDASH() || len(s.rungs) < 2 {
@@ -453,7 +450,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 		}
 		waitingRun = 0
-		if s.pendingStart && (!s.adaptiveHLS || s.pendingRunCoversLocked(t, dependency)) {
+		if s.pendingRunCoversLocked(t, dependency) ||
+			(s.pendingStart && s.isDASH() && t == s.audioTrackLocked()) {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed
@@ -946,7 +944,7 @@ func (s *Session) pendingRunCoversLocked(track, n int) bool {
 	}
 	// An HLS map can start a rendition at the last confirmed segment.
 	// A concurrent request just ahead can use that same launch.
-	return n == s.pendingSegment || !s.isDASH() && len(s.rungs) > 1 &&
+	return n == s.pendingSegment || len(s.rungs) > 1 &&
 		n > s.pendingSegment && n-s.pendingSegment <= s.restartLimit()
 }
 
@@ -1000,7 +998,17 @@ func (s *Session) adaptiveFloorOpeningLocked(primed, requested, n int) bool {
 // of video starves the player just as surely as holding a downshift.
 func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	r := s.cur
-	if r == nil || r.finished || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
+	if r == nil || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
+		return 0
+	}
+	// Legitimate switches can bypass the full probe dwell. Keep a short
+	// minimum interval even when alternate rungs request the same sequence.
+	if !s.lastRungSwitch.IsZero() {
+		if left := min(time.Second, s.m.opts.rungDwell) - s.m.now().Sub(s.lastRungSwitch); left > 0 {
+			return left
+		}
+	}
+	if r.finished {
 		return 0
 	}
 	// Give the opening prime a bounded chance to publish its first cut
@@ -1274,7 +1282,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			}
 		}
 		waitingRun = 0
-		if s.pendingStart {
+		if s.pendingStart && (!selectTrack || t == s.pendingTrack) {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed

@@ -389,7 +389,9 @@ type sessionAdaptation struct {
 	rungs             []rung
 	initFiles         []string // per HLS track: init path relative to dir
 	wantTrack         int      // track the encoder should be producing (rung/rep)
-	videoRequested    bool     // a client has requested video media, not just initialization
+	lastStartedTrack  int
+	lastRungSwitch    time.Time
+	videoRequested    bool // a client has requested video media, not just initialization
 	deliveredTrack    int
 	deliveredSeg      int
 	playbackDelivered bool // at least one complete media segment reached the client

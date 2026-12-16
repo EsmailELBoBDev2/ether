@@ -2271,6 +2271,24 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		mismatch := releaseRuntimeMismatch(effTitle, res.Release, src.Name(), mi.Duration) ||
 			(!res.Release.GrantedLocalFile() && m.namesakeRequest(ctx, effTitle) && effTitle.Type != core.TypeEpisode &&
 				namesakeDurationMismatch(effTitle.Runtime, mi.Duration))
+		tentative, _ := ctx.Value(tentativeStartupProbeKey{}).(bool)
+		singleEpisode := effTitle.Type == core.TypeEpisode && effTitle.KindLevel == "" &&
+			!res.Release.GrantedLocalFile() && !namesakeTitleConflict(effTitle, res.Release) &&
+			len(fileEpisodes(src.Name(), res.Release.Name)) <= 1 && !res.Release.Info.FullSeason
+		if singleEpisode {
+			// The show's observed episode lengths can corroborate a longer
+			// cut, but cannot excuse a sample or other severe shortfall.
+			if mi.Duration >= effTitle.Runtime/2 && mi.Duration >= 5*time.Minute &&
+				m.siblingEpisodeRuntime(effTitle, mi.Duration) {
+				mismatch = false
+				if !tentative && effTitle.Runtime != mi.Duration.Round(time.Second) {
+					m.recordConsensusRuntime(ctx, s.title, mi.Duration)
+				}
+			}
+			if !mismatch && !tentative {
+				m.observeEpisodeRuntime(effTitle, mi.Duration)
+			}
+		}
 		if mismatch && fileRetry < maxRuntimeFileRetries && res.Release.Protocol == core.ProtocolUsenet {
 			if selector, ok := src.(interface{ NZBWithoutStream([]byte) ([]byte, bool) }); ok {
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
@@ -2292,7 +2310,6 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 
-		tentative, _ := ctx.Value(tentativeStartupProbeKey{}).(bool)
 		if tentative && mismatch {
 			// This optional race already has a playable primary. A late
 			// loser cannot add a held fallback or reject the title's cut.

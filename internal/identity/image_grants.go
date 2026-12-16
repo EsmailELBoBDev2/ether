@@ -463,7 +463,14 @@ func (s *ImageGrantService) Serve(w http.ResponseWriter, r *http.Request, secret
 	device := core.Device{Language: claims.Language}
 	path := claims.Path
 	if original, calendar := strings.CutPrefix(path, calendarImageGrantPrefix); calendar {
-		if s.surface != "vela" || !core.RatingKey(claims.Item).IsTitleKey() || claims.Channel != "" || original == "" {
+		kind := core.RatingKey(claims.Item).Kind()
+		switch kind {
+		case core.KindMovie, core.KindShow, core.KindSeason, core.KindEpisode:
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if s.surface != "vela" || claims.Channel != "" || original == "" {
 			http.NotFound(w, r)
 			return
 		}

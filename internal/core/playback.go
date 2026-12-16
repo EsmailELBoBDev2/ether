@@ -588,6 +588,7 @@ type EncoderStatus struct {
 	Decision       Decision       `json:"decision"`
 	// OutputBitrateKbps includes the active encoder's video target and audio.
 	OutputBitrateKbps int `json:"-"`
+	OutputHeight      int `json:"-"`
 	// Rung is the ABR rung the active run encodes ("" or "base" for the
 	// session's primary decision).
 	Rung               string        `json:"rung,omitempty"`

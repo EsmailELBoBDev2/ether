@@ -423,7 +423,7 @@ func (s *Service) QueueRecord(ctx context.Context, p *core.PlaySession, ended bo
 // which is written once media was delivered or the attempt failed. On a
 // clustered node, observations can wait for the database to return.
 func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
-	if p == nil || p.ID == "" || (problem == "" && unreportedInfuseRead(p)) {
+	if p == nil || p.ID == "" || (problem == "" && p.InputFailure == "" && unreportedInfuseRead(p)) {
 		return nil
 	}
 	// Internal virtual-channel programme feeders belong to the channel's live

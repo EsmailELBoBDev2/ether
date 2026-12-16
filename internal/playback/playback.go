@@ -10,6 +10,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -2270,11 +2271,14 @@ func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
 		s.mu.Unlock()
 		return
 	}
-	info := s.cur.infoSnapshot()
-	output := projectOutput(info, encoder.Decision, true, encoder, 0)
+	height := encoder.OutputHeight
+	if height == 0 {
+		info := s.cur.infoSnapshot()
+		height = projectOutput(info, encoder.Decision, true, encoder, 0).VideoHeight
+	}
 	delivery := core.PlayDelivery{
 		Decision: encoder.Decision.Kind, AudioCopy: encoder.Decision.AudioCopy,
-		Processor: encoder.Processor, Height: output.VideoHeight,
+		Processor: encoder.Processor, Height: height,
 	}
 	changed := s.deliveredOutput == nil || *s.deliveredOutput != delivery
 	s.deliveredOutputAt = at

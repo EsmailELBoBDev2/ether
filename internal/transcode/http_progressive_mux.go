@@ -360,7 +360,7 @@ func (s *httpSession) startProgressiveMuxLocked() (*progressiveMux, error) {
 	p := &progressiveMux{
 		etag: `"mkv-` + randomHex(16) + `"`, ctx: ctx, cancel: cancel,
 		changed: make(chan struct{}), readers: make(map[*int64]struct{}),
-		encoder: &core.EncoderStatus{Decision: req.Decision, Phase: "running", Processor: "none"},
+		encoder: deliveredEncoderStatus(req.Decision, req.Info, false),
 	}
 	work, err := s.life.reserve(1)
 	if err != nil {

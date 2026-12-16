@@ -865,13 +865,8 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		clientWriteFailed := false
 		if n > 0 {
 			writeHTTPHeaders(w, httpContentType(spec.Info, spec.Decision))
-			status := &core.EncoderStatus{Decision: spec.Decision, Phase: "running", Processor: "none"}
-			if spec.Decision.EncodesVideo(spec.Info) {
-				status.Processor = "cpu"
-				if _, hardware := spec.videoEncoder(); hardware {
-					status.Processor = "gpu"
-				}
-			}
+			_, hardware := spec.videoEncoder()
+			status := deliveredEncoderStatus(spec.Decision, spec.Info, hardware)
 			fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: http.StatusOK, encoder: status}}
 			if spec.usesHW() {
 				copyErr = copyHTTPMatroska(fw, io.MultiReader(bytes.NewReader(buf[:n]), input))

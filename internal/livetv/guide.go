@@ -971,7 +971,7 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 	}
 	skippedIDs := map[string]bool{}
 	for _, c := range changed {
-		b, err := json.Marshal(c)
+		b, err := marshalStoredChannel(c)
 		if err != nil {
 			return res, err
 		}
@@ -1022,7 +1022,7 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 		if c.Logo != "" && current.Logo == "" {
 			current.Logo = c.Logo
 		}
-		b, err = json.Marshal(current)
+		b, err = marshalStoredChannel(current)
 		if err != nil {
 			return res, err
 		}

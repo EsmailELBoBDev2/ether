@@ -3252,7 +3252,7 @@ func encodeImportedChannels(channels []Channel) ([]string, [][]byte, error) {
 	ids := make([]string, 0, len(channels))
 	encoded := make([][]byte, 0, len(channels))
 	for _, c := range channels {
-		b, err := json.Marshal(c)
+		b, err := marshalStoredChannel(c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -3280,6 +3280,12 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			c.ProviderGuideID = c.GuideID
 			if err := s.sealArchive(&c, oldByID[c.ID]); err != nil {
 				return nil, err
+			}
+			c.StreamSources = slices.Clone(c.StreamSources)
+			for i := range c.StreamSources {
+				if c.StreamSources[i].ID == stableID(c.ID, "playlist") {
+					c.StreamSources[i].setArchive(c.nativeArchive(src.ArchiveTimezone))
+				}
 			}
 		}
 		if previous, ok := oldByID[c.ID]; ok {
@@ -3435,6 +3441,7 @@ func (s *Service) sourceGuideFilter(ctx context.Context, src Source, playlist []
 			continue
 		}
 		if next, ok := inPlaylist[c.ID]; c.SourceID == src.ID && ok {
+			add(c, c.GuideID) // The stored channel includes attached archive inputs.
 			if guidePinned(c) {
 				add(next, c.GuideID)
 			}

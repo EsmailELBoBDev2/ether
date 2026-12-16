@@ -231,7 +231,7 @@ export function StudioLayers({
               e.preventDefault();
               setMenu(node.id);
             }}
-            className={`group relative flex min-h-10 items-center gap-1.5 rounded-lg border px-1.5 py-1 text-fg-muted transition-colors ${
+            className={`group relative flex min-h-10 items-center gap-1 rounded-lg border px-1.5 py-1.5 text-fg-muted transition-colors ${
               isDropTarget
                 ? "border-primary bg-primary/10"
                 : isSelected
@@ -270,14 +270,14 @@ export function StudioLayers({
             ) : null}
 
             <div
-              className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-md border ${
+              className={`flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-md border ${
                 isSelected
                   ? "border-primary/40 bg-primary/10 text-primary"
                   : "border-border/80 bg-bg-subtle text-fg-muted"
               } ${node.hidden ? "opacity-45" : ""}`}
               aria-hidden="true"
             >
-              {node.thumbnail ?? <Icon size={14} />}
+              {node.thumbnail ?? <Icon size={13} />}
             </div>
 
             {rename?.id === node.id && allowRename ? (
@@ -298,7 +298,7 @@ export function StudioLayers({
             ) : (
               <button
                 type="button"
-                className="flex min-w-0 flex-1 flex-col items-start justify-center text-left focus-visible:outline-none"
+                className="flex min-w-0 flex-1 flex-col items-start justify-center px-0.5 text-left focus-visible:outline-none"
                 onDoubleClick={() => {
                   if (allowRename) setRename({ id: node.id, value: node.label });
                 }}
@@ -307,25 +307,29 @@ export function StudioLayers({
                 }
               >
                 <span
-                  className={`w-full truncate text-xs font-medium leading-tight ${
+                  title={node.label}
+                  className={`line-clamp-2 w-full break-words text-xs font-medium leading-tight ${
                     node.hidden ? "text-fg-muted line-through" : "text-fg"
                   }`}
                 >
                   {node.label}
                 </span>
                 {node.subtitle && (
-                  <span className="w-full truncate text-[10px] leading-tight text-fg-muted">
+                  <span
+                    title={node.subtitle}
+                    className="w-full truncate text-[10px] leading-tight text-fg-muted"
+                  >
                     {node.subtitle}
                   </span>
                 )}
               </button>
             )}
 
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0">
               {onToggleHidden && (
                 <button
                   type="button"
-                  className={`flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
+                  className={`flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
                     node.hidden
                       ? "bg-primary/10 text-primary"
                       : "text-fg-muted/70 hover:text-fg"
@@ -341,7 +345,7 @@ export function StudioLayers({
               {onToggleLocked && (
                 <button
                   type="button"
-                  className={`flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
+                  className={`flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
                     node.locked
                       ? "bg-primary/10 text-primary"
                       : "text-fg-muted/60 hover:text-fg"
@@ -362,7 +366,7 @@ export function StudioLayers({
                   trigger={
                     <button
                       type="button"
-                      className="flex h-6 w-6 items-center justify-center rounded text-fg-muted/60 transition-colors hover:bg-surface-hover hover:text-fg"
+                      className="flex h-5 w-5 items-center justify-center rounded text-fg-muted/60 transition-colors hover:bg-surface-hover hover:text-fg"
                       aria-label={t("Layer actions")}
                       onClick={() => setMenu(menu === node.id ? "" : node.id)}
                     >

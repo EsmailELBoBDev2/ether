@@ -48,6 +48,9 @@ const SCORE_CHOICES = localized(() => [
   { value: "popcorn", label: t("Rotten Tomatoes audience (MDBList)") },
 ]);
 
+const RATINGS_SELECT_TRIGGER_CLASS =
+  "h-auto min-h-10 py-2 [&>span]:overflow-visible [&>span]:whitespace-normal [&>span]:break-words [&>span]:text-clip";
+
 /**
  * Field-level draft. A saved document adopts only fields the user has not
  * changed, so a card toggle can update `enabled` without wiping an unsaved
@@ -372,6 +375,12 @@ export function RatingSources({
   ];
   const persistedRatings = controlled ? saved : doc.data;
   const ratingsConnected = Boolean(persistedRatings?.enabled);
+  const missingOptions = [
+    { value: "tmdb", label: t("Use catalogue rating") },
+    { value: "none", label: t("Show no rating") },
+  ];
+  const missingValue = draft.missing || "tmdb";
+  const missingSelectedLabel = missingOptions.find((o) => o.value === missingValue)?.label;
 
   return (
     <>
@@ -399,46 +408,49 @@ export function RatingSources({
                   ["critic", t("Plex rating"), t("The main score on a title's page.")],
                   ["audience", t("Plex audience rating"), t("The second score beside it.")],
                 ] as const
-              ).map(([key, label, hint]) => (
-                <SettingsRow
-                  forceVisible={!keysOnly}
-                  key={key}
-                  setting={
-                    key === "critic" ? "ratings-plex-rating" : "ratings-plex-audience-rating"
-                  }
-                  title={<label htmlFor={`ratings-${key}`}>{label}</label>}
-                  description={hint}
-                  control={
-                    <div className="w-full sm:w-72">
-                      <SearchSelect
-                        id={`ratings-${key}`}
-                        ariaLabel={label}
-                        value={draft[key]}
-                        options={[
-                          ...(key === "audience" ? [{ value: "none", label: t("None") }] : []),
-                          ...SCORE_CHOICES,
-                        ]}
-                        onChange={(value) => set({ [key]: value })}
-                        {...searchSelectLabels()}
-                      />
-                    </div>
-                  }
-                />
-              ))}
+              ).map(([key, label, hint]) => {
+                const options = [
+                  ...(key === "audience" ? [{ value: "none", label: t("None") }] : []),
+                  ...SCORE_CHOICES,
+                ];
+                const selectedLabel = options.find((o) => o.value === draft[key])?.label;
+                return (
+                  <SettingsRow
+                    forceVisible={!keysOnly}
+                    key={key}
+                    setting={
+                      key === "critic" ? "ratings-plex-rating" : "ratings-plex-audience-rating"
+                    }
+                    title={<label htmlFor={`ratings-${key}`}>{label}</label>}
+                    description={hint}
+                    control={
+                      <div className="w-full sm:w-[22rem]" title={selectedLabel}>
+                        <SearchSelect
+                          id={`ratings-${key}`}
+                          ariaLabel={label}
+                          value={draft[key]}
+                          options={options}
+                          triggerClassName={RATINGS_SELECT_TRIGGER_CLASS}
+                          onChange={(value) => set({ [key]: value })}
+                          {...searchSelectLabels()}
+                        />
+                      </div>
+                    }
+                  />
+                );
+              })}
               <SettingsRow
                 forceVisible={!keysOnly}
                 setting="ratings-when-missing"
                 title={<label htmlFor="ratings-missing">{t("When a rating is missing")}</label>}
                 control={
-                  <div className="w-full sm:w-72">
+                  <div className="w-full sm:w-[22rem]" title={missingSelectedLabel}>
                     <SearchSelect
                       id="ratings-missing"
                       ariaLabel={t("When a rating is missing")}
-                      value={draft.missing || "tmdb"}
-                      options={[
-                        { value: "tmdb", label: t("Use catalogue rating") },
-                        { value: "none", label: t("Show no rating") },
-                      ]}
+                      value={missingValue}
+                      options={missingOptions}
+                      triggerClassName={RATINGS_SELECT_TRIGGER_CLASS}
                       onChange={(missing) => set({ missing })}
                       {...searchSelectLabels()}
                     />
@@ -451,7 +463,7 @@ export function RatingSources({
                 title={<label htmlFor="ratings-cache">{t("Keep scores for")}</label>}
                 description={t("Hours before a title's scores are looked up again.")}
                 control={
-                  <span className="flex w-full items-center gap-2 sm:w-72">
+                  <span className="flex w-full items-center gap-2 sm:w-[22rem]">
                     <NumberInput
                       id="ratings-cache"
                       className="w-24"

@@ -50,10 +50,10 @@ export function ScrubNumber(p: {
 
   return (
     <div
-      className={`flex h-8 min-w-0 items-center gap-1 rounded-md border border-border bg-bg-subtle px-2 focus-within:border-primary ${p.disabled ? "opacity-50" : ""}`}
+      className={`flex h-8 min-w-0 items-center gap-1 rounded-md border border-border bg-bg-subtle px-1.5 focus-within:border-primary ${p.disabled ? "opacity-50" : ""}`}
     >
       <span
-        className={`shrink-0 select-none text-[10px] text-fg-muted ${p.disabled ? "cursor-not-allowed" : "cursor-ew-resize"}`}
+        className={`shrink-0 select-none whitespace-nowrap text-[10px] text-fg-muted ${p.disabled ? "cursor-not-allowed" : "cursor-ew-resize"}`}
         title={t("Drag to adjust")}
         onPointerDown={(e) => {
           if (p.disabled) return;
@@ -77,7 +77,7 @@ export function ScrubNumber(p: {
         {p.label}
       </span>
       <Input
-        className="h-6 min-w-0 border-0 bg-transparent px-1 text-right text-xs shadow-none focus:ring-0"
+        className="h-6 w-full min-w-[3.2ch] flex-1 border-0 bg-transparent px-0.5 text-right text-xs tabular-nums shadow-none [appearance:textfield] focus:ring-0 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         type="number"
         min={p.min}
         max={p.max}
@@ -90,7 +90,7 @@ export function ScrubNumber(p: {
           if (Number.isFinite(parsed)) p.onChange(clamp(parsed));
         }}
       />
-      {p.unit ? <span className="text-[9px] text-fg-muted">{p.unit}</span> : null}
+      {p.unit ? <span className="shrink-0 text-[10px] text-fg-muted">{p.unit}</span> : null}
     </div>
   );
 }

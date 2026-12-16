@@ -40,7 +40,7 @@ import {
   updateCustomElement,
   updateObjectPlacement,
 } from "./elements";
-import type { PosterEditorCanvasProps } from "./types";
+import type { LiveLayerTransform, PosterEditorCanvasProps } from "./types";
 
 type LiveLayerItem = {
   layer: CanvasLayer;
@@ -53,15 +53,6 @@ type LiveLayerItem = {
 type SiblingSnapTarget = {
   rect: StudioRect;
   name: string;
-};
-
-type DragOverride = {
-  id: string;
-  x: number;
-  y: number;
-  width?: number;
-  height?: number;
-  scale?: number;
 };
 
 type GestureState =
@@ -209,6 +200,7 @@ export function PosterEditorCanvas({
   onChange,
   onBeginGesture,
   onEndGesture,
+  onLiveTransformChange,
   user,
   lang,
   nonce,
@@ -224,6 +216,8 @@ export function PosterEditorCanvas({
   const gestureRef = useRef<GestureState | null>(null);
   const onLayersMeasuredRef = useRef(onLayersMeasured);
   onLayersMeasuredRef.current = onLayersMeasured;
+  const onLiveTransformChangeRef = useRef(onLiveTransformChange);
+  onLiveTransformChangeRef.current = onLiveTransformChange;
 
   const [fitWidth, setFitWidth] = useState(340);
   const [canvas, setCanvas] = useState<CanvasPreviewResponse | null>(null);
@@ -233,9 +227,20 @@ export function PosterEditorCanvas({
 
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [guides, setGuides] = useState<StudioSnapGuides>({});
-  const [dragOverride, setDragOverride] = useState<DragOverride | null>(null);
+  const [dragOverride, setDragOverride] = useState<LiveLayerTransform | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
+
+  const updateLiveTransform = useCallback((next: LiveLayerTransform | null) => {
+    setDragOverride(next);
+    onLiveTransformChangeRef.current?.(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      onLiveTransformChangeRef.current?.(null);
+    };
+  }, []);
 
   const fetchSettings = useMemo(
     () => stripGeometryForFetch(effectiveSettings),
@@ -454,12 +459,12 @@ export function PosterEditorCanvas({
     if (!g) return;
     gestureRef.current = null;
     setGuides({});
-    setDragOverride(null);
+    updateLiveTransform(null);
     if (g.pendingNext) {
       onChange(g.pendingNext);
     }
     onEndGesture?.();
-  }, [onChange, onEndGesture]);
+  }, [onChange, onEndGesture, updateLiveTransform]);
 
   const commitInlineText = useCallback(() => {
     if (!editingId) return;
@@ -638,7 +643,7 @@ export function PosterEditorCanvas({
       const x = round4(clamp(snapped.x, -0.1, 0.98));
       const y = round4(clamp(snapped.y, -0.1, 0.98));
       g.pendingNext = updateObjectPlacement(g.initialSettings, g.id, { x, y });
-      setDragOverride({ id: g.id, x, y });
+      updateLiveTransform({ id: g.id, x, y });
       return;
     }
 
@@ -685,7 +690,7 @@ export function PosterEditorCanvas({
         height: fh,
         scale: 1,
       });
-      setDragOverride({ id: g.id, x: fx, y: fy, width: fw, height: fh, scale: 1 });
+      updateLiveTransform({ id: g.id, x: fx, y: fy, width: fw, height: fh, scale: 1 });
       return;
     }
 
@@ -735,7 +740,7 @@ export function PosterEditorCanvas({
       x: fx,
       y: fy,
     });
-    setDragOverride({ id: g.id, x: fx, y: fy, scale: nextScale });
+    updateLiveTransform({ id: g.id, x: fx, y: fy, scale: nextScale });
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {

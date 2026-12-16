@@ -26,7 +26,7 @@ import {
   Type,
   Undo2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
@@ -87,7 +87,11 @@ import { LooksStrip } from "./studio/LooksStrip";
 import { PosterEditorCanvas } from "./studio/PosterEditorCanvas";
 import { PosterInspector } from "./studio/PosterInspector";
 import { PosterSubjectPicker } from "./studio/PosterSubjectPicker";
-import type { AddElementOptions, PluginBadgeSetItem } from "./studio/types";
+import type {
+  AddElementOptions,
+  LiveLayerTransform,
+  PluginBadgeSetItem,
+} from "./studio/types";
 
 type MobilePanel = "elements" | "canvas" | "inspector";
 type LeftRailTab = "add" | "layers";
@@ -252,9 +256,11 @@ export function ArtworkSettings() {
   const [leftTab, setLeftTab] = useState<LeftRailTab>("add");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [measuredLayers, setMeasuredLayers] = useState<CanvasLayer[]>([]);
+  const [liveTransform, setLiveTransform] = useState<LiveLayerTransform | null>(null);
   const [zoom, setZoom] = useState(1);
   const [safeGuides, setSafeGuides] = useState(false);
   const [previewContextOpen, setPreviewContextOpen] = useState(false);
+  const lastActiveDraftRef = useRef<Overlays | null>(null);
 
   // Drawers (records & rare actions)
   const [pinDrawerOpen, setPinDrawerOpen] = useState(false);
@@ -326,6 +332,7 @@ export function ArtworkSettings() {
 
   const selectSubject = (card: TitleCard) => {
     setPickedTitle(card);
+    setLiveTransform(null);
     writeStoredSubject(ownerStorageKey, card);
   };
 
@@ -444,7 +451,18 @@ export function ArtworkSettings() {
 
   const commitDraft = (next: Overlays) => history.commit(withInferredEnabled(next));
   const overlaysActive = inferOverlaysEnabled(draft);
+  const draftPresetId = detectPresetId(draft);
+  const draftLookName =
+    draftPresetId && draftPresetId !== "clean_posters"
+      ? STUDIO_PRESETS.find((p) => p.id === draftPresetId)?.name
+      : undefined;
   const effectiveDraft = resolveRuleSettings(draft, activeScope.library, activeScope.client);
+  const effectiveDraftActive = inferOverlaysEnabled(effectiveDraft);
+  const effectiveDraftPresetId = detectPresetId(effectiveDraft);
+  const effectiveDraftLookName =
+    effectiveDraftPresetId && effectiveDraftPresetId !== "clean_posters"
+      ? STUDIO_PRESETS.find((p) => p.id === effectiveDraftPresetId)?.name
+      : undefined;
   const effectivePreview = resolveRuleSettings(preview, activeScope.library, activeScope.client);
   const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
   const shelfCount = Math.min(6, title ? 1 + alternatives.length : (samples.data ?? []).length || 1);
@@ -572,6 +590,7 @@ export function ArtworkSettings() {
         body: JSON.stringify(payload),
       });
       doc.setData(normalizeOverlays(next));
+      lastActiveDraftRef.current = null;
       history.clear();
       setNonce((n) => n + 1);
       toast.success(t("Artwork settings saved"), {
@@ -644,14 +663,41 @@ export function ArtworkSettings() {
       </div>
       <Button
         size="sm"
-        variant="outline"
-        disabled={saving || !overlaysActive}
+        variant={overlaysActive ? "secondary" : "outline"}
+        aria-pressed={overlaysActive}
+        disabled={saving}
+        title={overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays")}
         onClick={() => {
-          commitDraft(clearAllOverlays(draft));
-          setSelectedId(null);
+          if (overlaysActive) {
+            lastActiveDraftRef.current = draft;
+            commitDraft(clearAllOverlays(draft));
+            setSelectedId(null);
+          } else {
+            const restored = lastActiveDraftRef.current;
+            const next =
+              restored && inferOverlaysEnabled(restored)
+                ? {
+                    ...restored,
+                    rules: draft.rules,
+                    disabledBadgeSets: draft.disabledBadgeSets,
+                  }
+                : applyPresetById(draft, "frosted_notch");
+            commitDraft(next);
+          }
         }}
       >
-        {t("No overlays")}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            overlaysActive ? "bg-emerald-500" : "bg-fg-muted/50",
+          )}
+        />
+        {overlaysActive
+          ? draftLookName
+            ? t("Overlays: {look}", { look: draftLookName })
+            : t("Overlays: Custom")
+          : t("Overlays off")}
       </Button>
       <ActionMenu
         items={menuItems}
@@ -675,8 +721,10 @@ export function ArtworkSettings() {
             onSave={save}
             onDiscard={() => {
               reset();
+              lastActiveDraftRef.current = null;
               history.clear();
               setSelectedId(null);
+              setLiveTransform(null);
               setError(null);
             }}
           />
@@ -862,7 +910,10 @@ export function ArtworkSettings() {
                           type="button"
                           aria-pressed={mode === key}
                           key={key}
-                          onClick={() => setMode(key)}
+                          onClick={() => {
+                            setMode(key);
+                            setLiveTransform(null);
+                          }}
                         >
                           {label}
                         </button>
@@ -977,6 +1028,7 @@ export function ArtworkSettings() {
                         onChange={commitDraft}
                         onBeginGesture={history.beginGesture}
                         onEndGesture={history.endGesture}
+                        onLiveTransformChange={setLiveTransform}
                         user={previewUser}
                         lang={lang}
                         nonce={nonce}
@@ -989,7 +1041,7 @@ export function ArtworkSettings() {
                         onLayersMeasured={setMeasuredLayers}
                       />
                     ) : (
-                      <div className="metadata-studio-stage-wrap app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-3 sm:p-4">
+                      <div className="metadata-studio-stage-wrap app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
                         <PosterCanvas
                           title={title}
                           neighbours={alternatives}
@@ -1065,9 +1117,8 @@ export function ArtworkSettings() {
                   <Badge variant="outline" className="ml-auto shrink-0">
                     {activeScope.value !== "default"
                       ? activeScope.label
-                      : effectivePreviewActive
-                        ? (STUDIO_PRESETS.find((p) => p.id === detectPresetId(effectivePreview))
-                            ?.name ?? t("Ether design"))
+                      : effectiveDraftActive
+                        ? (effectiveDraftLookName ?? t("Ether design"))
                         : t("Original artwork")}
                   </Badge>
                 </div>
@@ -1085,6 +1136,7 @@ export function ArtworkSettings() {
                   settings={draft}
                   selectedId={effectiveSelectedId}
                   measuredLayers={measuredLayers}
+                  liveTransform={liveTransform}
                   explanation={explanationData}
                   explanationLoading={explanation.loading}
                   pluginBadgeSets={pluginBadgeSets}

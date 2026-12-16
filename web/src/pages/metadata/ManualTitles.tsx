@@ -1,6 +1,14 @@
-import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { ChevronRight, Film, LockKeyhole, Plus } from "lucide-react";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Spinner,
+  toast,
+  type ContextMenuEntry,
+} from "@braedonsaunders/appkit-ui";
+import { Check, Film, LockKeyhole, Pencil, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -26,6 +34,17 @@ const FILTERS = localized(() => [
   { key: "edited" as const, label: t("Edited") },
   { key: "suggestions" as const, label: t("Suggestions") },
 ]);
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        "a, button, input, select, textarea, [role='menu'], [role='menuitem'], [data-ui-overlay]",
+      ),
+    )
+  );
+}
 
 export function ManualTitles() {
   const [filter, setFilter] = useState<Filter>("all");
@@ -68,16 +87,17 @@ export function ManualTitles() {
 
   const labels = fieldLabels();
 
-  async function reset() {
+  async function reset(keys: string[] = selected) {
+    if (!keys.length) return;
     setBusy(true);
     try {
-      for (const key of selected) await editTitleDetails(key, { resetAll: true });
+      for (const key of keys) await editTitleDetails(key, { resetAll: true });
       toast.success(t("Changes saved"));
     } catch {
       toast.error(t("Could not save changes"));
     } finally {
       setBusy(false);
-      setSelected([]);
+      setSelected((prev) => prev.filter((k) => !keys.includes(k)));
       void titles.reload();
     }
   }
@@ -102,6 +122,52 @@ export function ManualTitles() {
       setBusy(false);
     }
   }
+
+  const openTitle = (title: Title) => {
+    if (title.match) setReviewingMatch(title);
+    else setOpen(title.key);
+  };
+
+  const rowMenuItems = (title: Title): ContextMenuEntry[] => {
+    if (title.match) {
+      return [
+        {
+          key: "apply",
+          label: t("Apply match"),
+          icon: Check,
+          disabled: busy,
+          onSelect: () => void applyMatch(title),
+        },
+        {
+          key: "inspect",
+          label: t("Inspect title"),
+          icon: Pencil,
+          onSelect: () => setOpen(title.key),
+        },
+      ];
+    }
+    const items: ContextMenuEntry[] = [
+      {
+        key: "edit",
+        label: t("Edit"),
+        icon: Pencil,
+        onSelect: () => setOpen(title.key),
+      },
+    ];
+    if (title._kind === "edited" || Boolean(title.locked?.length)) {
+      items.push(
+        { key: "sep", separator: true },
+        {
+          key: "reset",
+          label: t("Reset to source"),
+          icon: RotateCcw,
+          disabled: busy,
+          onSelect: () => void reset([title.key]),
+        },
+      );
+    }
+    return items;
+  };
 
   const kindLabel = (kind?: TitleKind) => {
     if (kind === "suggestions") return t("Suggestion");
@@ -154,13 +220,21 @@ export function ManualTitles() {
             ) : titles.data?.items.length ? (
               <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
                 {titles.data.items.map((title) => (
-                  <li key={title.key} className="flex items-center gap-3 px-3 py-2.5">
+                  <li
+                    key={title.key}
+                    className="flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-surface-hover/50"
+                    onClick={(e) => {
+                      if (isInteractiveTarget(e.target)) return;
+                      openTitle(title);
+                    }}
+                  >
                     {filter === "edited" ? (
                       <input
                         type="checkbox"
                         aria-label={title.title}
                         checked={selected.includes(title.key)}
                         disabled={busy}
+                        onClick={(e) => e.stopPropagation()}
                         onChange={(event) =>
                           setSelected(
                             event.target.checked
@@ -172,11 +246,8 @@ export function ManualTitles() {
                     ) : null}
                     <button
                       type="button"
-                      className="flex min-w-0 flex-1 items-center gap-3 text-left transition-colors hover:opacity-90"
-                      onClick={() => {
-                        if (title.match) setReviewingMatch(title);
-                        else setOpen(title.key);
-                      }}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none focus-visible:underline"
+                      onClick={() => openTitle(title)}
                     >
                       <Artwork
                         src={title.poster}
@@ -220,8 +291,12 @@ export function ManualTitles() {
                       >
                         {kindLabel(title._kind)}
                       </Badge>
-                      <ChevronRight size={15} className="shrink-0 text-fg-subtle" aria-hidden />
                     </button>
+                    <ActionMenu
+                      label={t("More actions for {name}", { name: title.title })}
+                      disabled={busy}
+                      items={rowMenuItems(title)}
+                    />
                   </li>
                 ))}
               </ul>

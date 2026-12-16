@@ -25,6 +25,16 @@ function guideColor(kind: StudioSnapGuides["xKind"]): string {
   return "#ff77d4";
 }
 
+function formatGuideLabel(label: string): string {
+  const trimmed = label.trim();
+  if (trimmed.length <= 16) return trimmed;
+  return `${trimmed.slice(0, 15)}…`;
+}
+
+function estimatePillWidth(label: string, screenUnit: number): number {
+  return (Math.max(26, label.length * 6.2) + 12) * screenUnit;
+}
+
 export type StudioViewportProps = {
   /** Target aspect ratio (width / height), e.g. `16 / 9` or `2 / 3`. */
   aspectRatio: number;
@@ -77,7 +87,7 @@ export function StudioViewport({
       className={
         className ??
         (fit
-          ? "relative flex h-full min-h-0 items-center justify-center overflow-auto p-6"
+          ? "relative flex h-full min-h-0 items-center justify-center overflow-auto p-7"
           : "overflow-auto p-4")
       }
       style={{
@@ -131,8 +141,30 @@ export function StudioSelectionOverlay({
   const safeDash = `${6 * screenUnit} ${4 * screenUnit}`;
   const xGuideColor = guideColor(guides?.xKind);
   const yGuideColor = guideColor(guides?.yKind);
-  const xLabelRightSide = guides?.x !== undefined && guides.x > width * 0.78;
-  const yLabelBelow = guides?.y !== undefined && guides.y < height * 0.08;
+
+  const guideTick = 5 * screenUnit;
+  const pillH = 17 * screenUnit;
+  const pillRadius = 4 * screenUnit;
+  const pillFontSize = 10 * screenUnit;
+
+  const xLabelText = guides?.xLabel ? formatGuideLabel(guides.xLabel) : undefined;
+  const xPillW = xLabelText ? estimatePillWidth(xLabelText, screenUnit) : 0;
+  const xPillCenter =
+    guides?.x !== undefined
+      ? Math.max(
+          xPillW / 2 - 4 * screenUnit,
+          Math.min(width - xPillW / 2 + 4 * screenUnit, guides.x),
+        )
+      : 0;
+  const xPillY = -guideTick - pillH;
+
+  const yLabelText = guides?.yLabel ? formatGuideLabel(guides.yLabel) : undefined;
+  const yPillW = yLabelText ? estimatePillWidth(yLabelText, screenUnit) : 0;
+  const yPillX = -guideTick - yPillW;
+  const yPillCenter =
+    guides?.y !== undefined
+      ? Math.max(pillH / 2, Math.min(height - pillH / 2, guides.y))
+      : 0;
 
   return (
     <svg
@@ -244,26 +276,38 @@ export function StudioSelectionOverlay({
           <line
             x1={guides.x}
             x2={guides.x}
-            y1={0}
+            y1={-guideTick}
             y2={height}
             stroke={xGuideColor}
             strokeWidth={1.5 * screenUnit}
             strokeDasharray={guides.xKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined}
           />
-          {guides.xLabel && (
-            <text
-              x={xLabelRightSide ? guides.x - 6 * screenUnit : guides.x + 6 * screenUnit}
-              y={16 * screenUnit}
-              textAnchor={xLabelRightSide ? "end" : "start"}
-              fill={xGuideColor}
-              stroke="#05080f"
-              strokeWidth={3 * screenUnit}
-              paintOrder="stroke"
-              fontSize={11 * screenUnit}
-              fontWeight={700}
-            >
-              {guides.xLabel}
-            </text>
+          {xLabelText && (
+            <g>
+              <rect
+                x={xPillCenter - xPillW / 2}
+                y={xPillY}
+                width={xPillW}
+                height={pillH}
+                rx={pillRadius}
+                fill="#090d16"
+                fillOpacity={0.94}
+                stroke={xGuideColor}
+                strokeOpacity={0.75}
+                strokeWidth={screenUnit}
+              />
+              <text
+                x={xPillCenter}
+                y={xPillY + pillH / 2}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={xGuideColor}
+                fontSize={pillFontSize}
+                fontWeight={600}
+              >
+                {xLabelText}
+              </text>
+            </g>
           )}
         </g>
       )}
@@ -272,25 +316,38 @@ export function StudioSelectionOverlay({
           <line
             y1={guides.y}
             y2={guides.y}
-            x1={0}
+            x1={-guideTick}
             x2={width}
             stroke={yGuideColor}
             strokeWidth={1.5 * screenUnit}
             strokeDasharray={guides.yKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined}
           />
-          {guides.yLabel && (
-            <text
-              x={8 * screenUnit}
-              y={yLabelBelow ? guides.y + 15 * screenUnit : guides.y - 6 * screenUnit}
-              fill={yGuideColor}
-              stroke="#05080f"
-              strokeWidth={3 * screenUnit}
-              paintOrder="stroke"
-              fontSize={11 * screenUnit}
-              fontWeight={700}
-            >
-              {guides.yLabel}
-            </text>
+          {yLabelText && (
+            <g>
+              <rect
+                x={yPillX}
+                y={yPillCenter - pillH / 2}
+                width={yPillW}
+                height={pillH}
+                rx={pillRadius}
+                fill="#090d16"
+                fillOpacity={0.94}
+                stroke={yGuideColor}
+                strokeOpacity={0.75}
+                strokeWidth={screenUnit}
+              />
+              <text
+                x={yPillX + yPillW / 2}
+                y={yPillCenter}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={yGuideColor}
+                fontSize={pillFontSize}
+                fontWeight={600}
+              >
+                {yLabelText}
+              </text>
+            </g>
           )}
         </g>
       )}

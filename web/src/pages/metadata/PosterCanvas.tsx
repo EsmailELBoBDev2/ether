@@ -48,8 +48,12 @@ export function PosterCanvas({
       { ...scopeOpts, aspect: opts.landscape ? "landscape" : "portrait" },
     );
     const imgClass = opts.landscape
-      ? "metadata-landscape-image rounded-lg"
-      : `metadata-poster-image rounded-md${opts.selected ? " ring-2 ring-primary ring-offset-2 ring-offset-bg-subtle" : ""}`;
+      ? "metadata-landscape-image rounded-lg bg-black shadow-2xl ring-1 ring-white/10"
+      : `metadata-poster-image rounded-lg bg-black shadow-2xl ${
+          opts.selected
+            ? "ring-2 ring-primary ring-offset-2 ring-offset-bg"
+            : "ring-1 ring-white/10"
+        }`;
     const body = (
       <>
         <Artwork

@@ -16,10 +16,12 @@ export function RatingBadgeSources({
   order,
   onChange,
   disabled,
+  hideHeading = false,
 }: {
   order: string[] | null;
   onChange: (order: string[] | null) => void;
   disabled?: boolean;
+  hideHeading?: boolean;
 }) {
   const registry = useAsync(
     () => apiFetch<RatingSourceRegistry>("/discovery/overlays/rating-sources"),
@@ -27,7 +29,7 @@ export function RatingBadgeSources({
   );
   return (
     <div className="space-y-2">
-      <h4 className="text-sm font-medium">{t("Rating sources")}</h4>
+      {!hideHeading ? <h4 className="text-sm font-medium">{t("Rating sources")}</h4> : null}
       {registry.loading && !registry.data ? <Spinner /> : null}
       {registry.error ? (
         <>

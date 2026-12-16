@@ -36,7 +36,57 @@ func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Tit
 	if err != nil {
 		return Presentation{}, err
 	}
-	return s.presentation(ctx, u, t, cfg, lang), nil
+	return s.inspectWithAspect(ctx, u, t, cfg, lang, cfg.Landscape), nil
+}
+
+func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) Presentation {
+	out := s.presentation(ctx, u, t, cfg, lang)
+	if cfg.ArtworkMode == ArtworkModeTextless {
+		out.Layers = append(out.Layers, s.logoLayerReport(ctx, u, t, cfg, lang, landscape))
+	}
+	return out
+}
+
+func (s *Service) logoLayerReport(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) LayerReport {
+	l := LayerReport{Key: "logo", State: "off", Labels: []string{}, Reason: "Layer switched off"}
+	if !cfg.Enabled {
+		l.Reason = "Ether posters switched off"
+		return l
+	}
+	if cfg.Canvas != nil && cfg.Canvas.isHidden("logo") {
+		l.Reason = "Clearlogo layer is hidden"
+		return l
+	}
+	if t == nil || t.Type == core.TypeEpisode {
+		l.State = "unavailable"
+		l.Reason = "Clearlogo is not added to episode stills"
+		return l
+	}
+	if t.LogoPath == "" {
+		l.State = "unavailable"
+		l.Reason = "No clearlogo available for this title"
+		return l
+	}
+	var isTextless bool
+	if landscape {
+		art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetLandscape)
+		if art.Backdrop != "" {
+			isTextless = art.BackdropTextless
+		} else {
+			isTextless = art.PosterTextless
+		}
+	} else if !s.usesExternalPosterOverride(ctx, t) {
+		art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
+		isTextless = art.PosterTextless
+	}
+	if !isTextless {
+		l.State = "unavailable"
+		l.Reason = "Skipped clearlogo because selected artwork already carries a title"
+		return l
+	}
+	l.State = "ready"
+	l.Reason = "Textless artwork paired with clearlogo"
+	return l
 }
 
 const maxPosterLabels = 6

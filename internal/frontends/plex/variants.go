@@ -214,9 +214,8 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	if !(pin.frozen && pin.selected != 0 && pin.selected != int64(t.Key)) && frontend.IsAutoVersionSelector(playedSelector) {
 		alignPlayedAutoVariant(vs, alignRelease)
 	}
-	ids, err := s.variantIDsFor(ctx, s.variantRefs(t, vs))
+	ids, err := s.renderVariantIDs(ctx, pr, s.variantRefs(t, vs))
 	if err != nil {
-		pr.versionErr = err
 		return nil, ""
 	}
 	probedReady := !probed.Estimated && probed.HasPlayableMedia()

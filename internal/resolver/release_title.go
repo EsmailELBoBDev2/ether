@@ -173,14 +173,14 @@ func canLookupReleaseTitle(parsed string, t *core.Title, sreq core.SearchRequest
 	return !releaseparse.IsObfuscated(parsed) && titleMismatchRecoverable(parsed, t, sreq)
 }
 
-func (s *Service) titleMismatchIdentityOnly(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string) bool {
+func (s *Service) titleMismatchIdentityOnly(keep bool, rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string) bool {
 	if sreq.AnimeEpisode() && sreq.AnimeNames() != nil {
 		return false
 	}
 	if !canLookupReleaseTitle(rel.Info.Title, t, sreq) {
 		return false
 	}
-	acceptYear := func(y int) bool { return t != nil && s.seriesYearAccepted(t.ShowKey, y) }
+	acceptYear := func(y int) bool { return t != nil && s.seriesYearAcceptedFor(keep, t.ShowKey, y) }
 	return rejectIdentityMetadata(rel, t, sreq, catalogLang, acceptYear, true) == ""
 }
 
@@ -547,7 +547,8 @@ func (s *Service) warmReleaseTitlesForSearch(t *core.Title, req core.SearchReque
 		if !strings.HasPrefix(rejectIdentity(rel, t, req, lang), "title mismatch") {
 			continue
 		}
-		if s.titleMismatchIdentityOnly(rel, t, req, lang) {
+		// Refill searches run on the service context, never under Keep.
+		if s.titleMismatchIdentityOnly(false, rel, t, req, lang) {
 			unmatched = append(unmatched, rel)
 		}
 	}

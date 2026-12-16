@@ -29,33 +29,34 @@ type speculativeHealthKey struct{}
 // finish discovery without waiting for an unrelated slow indexer.
 // All workers are cancelled and joined by the Resolve that owns them.
 type searchPreparation struct {
-	mu              sync.Mutex
-	ctx             context.Context
-	svc             *Service
-	req             core.ResolveRequest
-	search          core.SearchRequest
-	profile         core.QualityProfile
-	preferredID     string
-	disabled        bool
-	shareSearch     bool
-	shareKey        string
-	deferValidation bool
-	checks          candidateChecks
-	coldLead        *candidateCheck
-	byID            map[string]*candidateCheck
-	byIdentity      map[string]*candidateCheck
-	identities      map[string]bool
-	releases        map[string]core.Release
-	all             []core.Release
-	seen            map[string]bool
-	ranked          []candidate
-	first           time.Time
-	closed          bool        // set by close; no check starts after it
-	partial         atomic.Bool // set before returning an early Play start
-	live            *liveSearch // retained by Resolve even after the search completes
-	hedge           *time.Timer // pumps again when a held-back grab may start
-	offerReady      func([]core.Release) bool
-	offerCount      int
+	mu                       sync.Mutex
+	ctx                      context.Context
+	svc                      *Service
+	req                      core.ResolveRequest
+	search                   core.SearchRequest
+	profile                  core.QualityProfile
+	preferredID              string
+	disabled                 bool
+	shareSearch              bool
+	shareKey                 string
+	deferValidation          bool
+	checks                   candidateChecks
+	coldLead                 *candidateCheck
+	byID                     map[string]*candidateCheck
+	byIdentity               map[string]*candidateCheck
+	identities               map[string]bool
+	releases                 map[string]core.Release
+	all                      []core.Release
+	seen                     map[string]bool
+	ranked                   []candidate
+	first                    time.Time
+	waitedForPreferredDebrid bool        // guarded by mu, set only when the normal window was extended
+	closed                   bool        // set by close; no check starts after it
+	partial                  atomic.Bool // set before returning an early Play start
+	live                     *liveSearch // retained by Resolve even after the search completes
+	hedge                    *time.Timer // pumps again when a held-back grab may start
+	offerReady               func([]core.Release) bool
+	offerCount               int
 
 	// A prepared source from another profile needs a fresh ranking slate.
 	// Give discovery the full Play startup budget before using partial rows.
@@ -837,10 +838,10 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			return nil
 		}
 		if first == "" {
-			if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
-				return nil
-			}
 			if c.verified {
+				if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
+					return nil
+				}
 				return append([]core.Release(nil), p.all...)
 			}
 			lead, first = c, id
@@ -850,6 +851,9 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			return nil
 		}
 		if first != id {
+			if !p.discoveryHandoffReady(round, lead, time.Since(p.first), p.discoveryHandoffWindow()) {
+				return nil
+			}
 			return append([]core.Release(nil), p.all...)
 		}
 	}

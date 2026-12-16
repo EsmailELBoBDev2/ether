@@ -167,6 +167,7 @@ func (m *Manager) EnabledIndexers() []core.IndexerSearchStatus {
 			Indexer:        cl.Name(),
 			ConfiguredName: cfg.Name,
 			Kind:           indexerKind(cfg),
+			TorrentSource:  cfg.IsTorrent(),
 		}
 		if h := m.timingHistory[id]; h != nil && h.hasSample {
 			med := medianInt64(h.samples)

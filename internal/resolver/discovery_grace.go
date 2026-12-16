@@ -13,6 +13,7 @@ import (
 const (
 	discoveryHistoryTTL   = 24 * time.Hour
 	maxDiscoveryHistories = 1024
+	preferredDebridGrace  = 3 * time.Second
 )
 
 // Comparable searches share evidence across titles without mixing movies,
@@ -154,6 +155,14 @@ func (p *searchPreparation) atDiscoveryQualityCeiling(lead candidate) bool {
 // still apply at their normal handoff sites.
 func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candidate, elapsed, window time.Duration) bool {
 	if elapsed >= window {
+		if round != nil && window == rankedSourceGrace && elapsed < preferredDebridGrace &&
+			lead.rel.Protocol == core.ProtocolUsenet && !core.IsSpeculative(p.ctx) &&
+			!core.SpeculativeIndexerWork(p.ctx) && !core.IsBackgroundCheck(p.ctx) &&
+			p.svc.resolverCfg().SourcePreference == PreferDebrid &&
+			round.preferredDebridNeedsWindow(time.Now()) {
+			p.waitedForPreferredDebrid = true
+			return false
+		}
 		return true
 	}
 	if elapsed < discoveryWindow || window != rankedSourceGrace || lead.identityWeak || lead.audioUnverified ||
@@ -166,6 +175,18 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 		return round == nil || !round.otherClassNeedsWindow(lead.rel, time.Now())
 	}
 	return round != nil && !round.pendingMayImprove(lead, time.Now())
+}
+
+func (r *sourceRound) preferredDebridNeedsWindow(now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, src := range r.sources {
+		// A positive status can arrive just before the source publishes its batch.
+		if src.torrent && (src.status == "" || src.results > 0 && now.Sub(src.at) < sourceWaitSettle) {
+			return true
+		}
+	}
+	return false
 }
 
 // A class's short window starts when its first rows are published, since

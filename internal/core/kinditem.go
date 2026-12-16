@@ -660,6 +660,9 @@ type IndexerSearchStatus struct {
 	// SourcePartial is set on an answered entry whose source said its answer
 	// is partial ("incomplete": true). Host-side only, never sent to plugins.
 	SourcePartial bool `json:"-"`
+	// TorrentSource marks a source capable of returning torrent or debrid releases.
+	// Host-side only, populated in the enabled source directory.
+	TorrentSource bool `json:"-"`
 	// Kind, MedianMS, LastMS and LastError are populated on kind:"indexers"
 	// responses (never carrying API keys, URLs with secrets, or cookies).
 	Kind      string `json:"kind,omitempty"` // newznab|torznab|builtin|stremio|zilean|addon

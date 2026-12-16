@@ -199,6 +199,7 @@ type sourceRound struct {
 
 type roundSource struct {
 	name, kind string
+	torrent    bool
 	status     string
 	results    int
 	partial    bool
@@ -228,7 +229,12 @@ func (p *searchPreparation) watchSources(ctx context.Context, req core.SearchReq
 		if e.IndexerID == "" {
 			continue
 		}
-		round.sources[e.IndexerID] = roundSource{name: e.Indexer, kind: e.Kind}
+		torrent := e.TorrentSource
+		switch e.Kind {
+		case "torznab", "stremio", "zilean", "addon":
+			torrent = true
+		}
+		round.sources[e.IndexerID] = roundSource{name: e.Indexer, kind: e.Kind, torrent: torrent}
 		if notWaited[e.IndexerID] {
 			round.notWaited[e.IndexerID] = true
 		}

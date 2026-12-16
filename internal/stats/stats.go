@@ -195,6 +195,7 @@ type Service struct {
 	playObservations *store.Outbox[string, queuedPlay]
 	observations     *store.Outbox[uint64, func(context.Context) error]
 	observationID    atomic.Uint64
+	indexerWrites    *store.Outbox[indexerDay, *indexerBatch]
 	dash             *Dashboard
 
 	timelineMu      sync.Mutex
@@ -356,9 +357,17 @@ func New(db *sql.DB, opts Options) *Service {
 		})
 		svc.observations = store.NewOutbox(store.OutboxOptions[uint64, func(context.Context) error]{
 			SQLiteDB: db,
-			Name:     "playback and indexer stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
+			Name:     "playback timeline stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, _ uint64, write func(context.Context) error) error { return write(ctx) },
+		})
+		svc.indexerWrites = store.NewOutbox(store.OutboxOptions[indexerDay, *indexerBatch]{
+			SQLiteDB: db,
+			Name:     "indexer stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+			FlushInterval: 3 * time.Second,
+			Merge:         mergeIndexerBatches,
+			Apply:         svc.writeIndexerBatch,
 		})
 	}
 	if opts.Availability != nil {
@@ -577,6 +586,9 @@ func (s *Service) Close(ctx context.Context) error {
 	var err error
 	if s.observations != nil {
 		err = s.observations.Close(ctx)
+	}
+	if s.indexerWrites != nil {
+		err = errors.Join(err, s.indexerWrites.Close(ctx))
 	}
 	if s.playObservations != nil {
 		err = errors.Join(err, s.playObservations.Close(ctx))

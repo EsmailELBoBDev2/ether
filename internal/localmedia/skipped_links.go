@@ -106,6 +106,7 @@ func (s *Service) summarizeSkippedLinks(sum scan.Summary) SkippedLinks {
 	for _, group := range groups {
 		if (group.count > best || group.count == best && group.path < summary.Target) && s.linkMountAllowed(group.path) {
 			summary.Target = group.path
+			summary.TargetCount = group.count
 			best = group.count
 		}
 	}
@@ -125,8 +126,8 @@ func (s *Service) saveSkippedLinks(ctx context.Context, root Root, sum scan.Summ
 	if err := s.fenceScan(ctx, tx, root.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE local_roots SET skipped_link_count=?, skipped_link_target=?
-		WHERE id=? AND link_mount=?`, summary.Count, summary.Target, root.ID, root.LinkMount); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE local_roots SET skipped_link_count=?, skipped_link_target=?, skipped_link_target_count=?
+		WHERE id=? AND link_mount=?`, summary.Count, summary.Target, summary.TargetCount, root.ID, root.LinkMount); err != nil {
 		return err
 	}
 	return tx.Commit()

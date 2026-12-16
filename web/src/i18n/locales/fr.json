@@ -2452,6 +2452,11 @@
   "m_050d3f062a95f8": "0 (calcul automatique).",
   "m_050d56a0be1f18": "Décrivez l’époque, la palette, la typographie et l’ambiance. Ether compose votre kit de marque et vos scènes en direct à droite.",
   "m_050d9a177ec3ed": "{percent} des lectures",
+  "m_050e2544370913": {
+    "one": "Liens vers {path} ({count})",
+    "many": "Liens vers {path} ({count})",
+    "other": "Liens vers {path} ({count})"
+  },
   "m_050e4839781204": "Limite d’âge réservée à la TV en direct, distincte de la limite générale de ce spectateur.",
   "m_050ff84258b4b4": "S’actualise uniquement lorsque vous appuyez sur Actualiser maintenant.",
   "m_0510cf62a36458": "{provider} a demandé à Ether de ralentir. Ether réessaiera plus tard.",
@@ -6961,6 +6966,11 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Envoyer maintenant",
   "m_0ec8a765324466": "Installation de l’environnement d’exécution",
+  "m_0ec9060f73280f": {
+    "one": "Liens ignorés : {count}",
+    "many": "Liens ignorés : {count}",
+    "other": "Liens ignorés : {count}"
+  },
   "m_0ec95e68d5d7ae": "Affiché à la place de Vela dans l’application, l’onglet du navigateur et l’application web installée. Jusqu’à 40 caractères.",
   "m_0ec97074401d0f": "Durée",
   "m_0ec976edd2459e": "{total} au total · {perConnection} par connexion",
@@ -13272,6 +13282,7 @@
   "m_1be5819e8a91bc": "juil.",
   "m_1be63786835063": "Les clips de la bibliothèque ne peuvent pas dépasser 30 secondes.",
   "m_1be63fcbb328f3": "Une chaîne pour chaque spectateur",
+  "m_1be7b11f5345d2": "Choisissez un dossier en dehors du dossier de données d’Ether. La racine du disque ne peut pas être sélectionnée.",
   "m_1be820e4729ad8": "Supprimer ({count})",
   "m_1be833dab0d9b6": "Utilise les vérifications de cache et la lecture natives",
   "m_1bea448d445c4b": "Importe un fichier de définition de site.",
@@ -13284,6 +13295,11 @@
   "m_1bee25720e9b75": "Adresse de votre service d’indexation hébergé par vos soins.",
   "m_1bee7129e354ac": "Comment les applications Plex chiffrent la connexion à ce serveur.",
   "m_1bf01ee12b4081": "Créez un webhook entrant pour le canal Slack de destination et collez son URL complète.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Liens vers {path}, en dehors du dossier autorisé ({count})",
+    "many": "Liens vers {path}, en dehors du dossier autorisé ({count})",
+    "other": "Liens vers {path}, en dehors du dossier autorisé ({count})"
+  },
   "m_1bf0aff4e2aaef": "La recherche en direct est activée : les recherches dans les applications interrogent aussi ce plugin, et Ether conserve ce qu'il trouve.",
   "m_1bf30eed4b9423": "Tout le reste, à la maison et hors de chez soi",
   "m_1bf3f03527961c": "La version {version} a été restaurée et sera ignorée",
@@ -13925,6 +13941,7 @@
   "m_1d518e314a884b": "Copier l’adresse de {app}",
   "m_1d51b4a31ec42f": "qualité profils résolution 4k 1080p distance éloigné débit cam notation trash formats personnalisés classement ordre des sources usenet debrid versions",
   "m_1d53214bb2df6d": "Masqué aux spectateurs : des versions existent, mais aucune ne respecte encore votre profil de qualité.",
+  "m_1d535d196fa553": "Autoriser les liens vers ce dossier",
   "m_1d5372a806f407": "Mise à jour progressive",
   "m_1d53a2c1ed04ad": "Affiche un écran lorsque rien n’est prévu sur la chaîne.",
   "m_1d53e55257404c": "Comptes spectateurs",

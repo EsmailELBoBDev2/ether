@@ -2408,6 +2408,10 @@
   "m_050d3f062a95f8": "0 (automatic).",
   "m_050d56a0be1f18": "Describe the era, palette, typography, and mood. Ether drafts your brand kit and scenes live on the right.",
   "m_050d9a177ec3ed": "{percent} of plays",
+  "m_050e2544370913": {
+    "one": "{count} file is a link to {path}",
+    "other": "{count} files are links to {path}"
+  },
   "m_050e4839781204": "A content rating limit for Live TV that differs from this viewer's general limit.",
   "m_050ff84258b4b4": "Only refreshes when you press Refresh now.",
   "m_0510cf62a36458": "{provider} asked Ether to slow down. Ether will try again later.",
@@ -6831,6 +6835,10 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Send now",
   "m_0ec8a765324466": "Installing runtime",
+  "m_0ec9060f73280f": {
+    "one": "{count} link was skipped",
+    "other": "{count} links were skipped"
+  },
   "m_0ec95e68d5d7ae": "Shown instead of Vela in the app, browser tab, and installed web app. Up to 40 characters.",
   "m_0ec97074401d0f": "Duration",
   "m_0ec976edd2459e": "{total} total · {perConnection} per connection",
@@ -13026,6 +13034,7 @@
   "m_1be5819e8a91bc": "Jul",
   "m_1be63786835063": "Library clips can be at most 30 seconds long.",
   "m_1be63fcbb328f3": "A channel made for each viewer",
+  "m_1be7b11f5345d2": "Choose a folder that leaves out Ether’s data folder and the drive’s top level.",
   "m_1be820e4729ad8": "Remove {count}",
   "m_1be833dab0d9b6": "Uses native cache checks and playback",
   "m_1bea448d445c4b": "Uploads a site definition file.",
@@ -13038,6 +13047,10 @@
   "m_1bee25720e9b75": "The address of your self-hosted indexer service.",
   "m_1bee7129e354ac": "How Plex apps encrypt the connection to this server.",
   "m_1bf01ee12b4081": "Create an incoming webhook for the destination Slack channel and paste its full URL.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "{count} linked file points to {path}, outside the allowed folder.",
+    "other": "{count} linked files point to {path}, outside the allowed folder."
+  },
   "m_1bf0aff4e2aaef": "Live search is on: searches in apps also ask this plugin, and Ether keeps what it finds.",
   "m_1bf30eed4b9423": "Everyone else, at home and away",
   "m_1bf3f03527961c": "Version {version} was rolled back and will be skipped",
@@ -13674,6 +13687,7 @@
   "m_1d518e314a884b": "Copy {app} address",
   "m_1d51b4a31ec42f": "quality profiles resolution 4k 1080p remote away bitrate cam scoring trash custom formats ranking source order usenet debrid versions",
   "m_1d53214bb2df6d": "Hidden from viewers: releases exist, but none meets your quality profile yet.",
+  "m_1d535d196fa553": "Allow links there",
   "m_1d5372a806f407": "Rolling update",
   "m_1d53a2c1ed04ad": "Shows a screen when the channel has nothing scheduled.",
   "m_1d53e55257404c": "Viewer accounts",

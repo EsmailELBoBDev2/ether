@@ -2452,6 +2452,11 @@
   "m_050d3f062a95f8": "0 (limite automatico).",
   "m_050d56a0be1f18": "Descrivi epoca, palette, tipografia e atmosfera. Ether prepara in tempo reale a destra il kit del brand e le scene.",
   "m_050d9a177ec3ed": "{percent} delle riproduzioni",
+  "m_050e2544370913": {
+    "one": "Collegamenti a {path} ({count})",
+    "many": "Collegamenti a {path} ({count})",
+    "other": "Collegamenti a {path} ({count})"
+  },
   "m_050e4839781204": "Limite di classificazione per età della TV in diretta, diverso da quello generale dello spettatore.",
   "m_050ff84258b4b4": "Si aggiorna solo quando premi Aggiorna ora.",
   "m_0510cf62a36458": "{provider} ha chiesto a Ether di rallentare. Ether riproverà più tardi.",
@@ -6961,6 +6966,11 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Invia ora",
   "m_0ec8a765324466": "Installazione del runtime",
+  "m_0ec9060f73280f": {
+    "one": "Collegamenti ignorati: {count}",
+    "many": "Collegamenti ignorati: {count}",
+    "other": "Collegamenti ignorati: {count}"
+  },
   "m_0ec95e68d5d7ae": "Mostrato al posto di Vela nell’app, nella scheda del browser e nella web app installata. Fino a 40 caratteri.",
   "m_0ec97074401d0f": "Durata",
   "m_0ec976edd2459e": "{total} in totale · {perConnection} per connessione",
@@ -13276,6 +13286,7 @@
   "m_1be5819e8a91bc": "lug",
   "m_1be63786835063": "Le clip della libreria possono durare al massimo 30 secondi.",
   "m_1be63fcbb328f3": "Un canale per ogni spettatore",
+  "m_1be7b11f5345d2": "Scegli una cartella al di fuori della cartella dati di Ether. Non puoi scegliere la radice dell’unità.",
   "m_1be820e4729ad8": "Rimuovi {count}",
   "m_1be833dab0d9b6": "Usa i controlli della cache e la riproduzione nativi",
   "m_1bea448d445c4b": "Carica un file di definizione di un sito.",
@@ -13288,6 +13299,11 @@
   "m_1bee25720e9b75": "Indirizzo del servizio di indicizzazione che ospiti tu.",
   "m_1bee7129e354ac": "Come le app Plex cifrano la connessione a questo server.",
   "m_1bf01ee12b4081": "Crea un webhook in entrata per il canale Slack di destinazione e incolla il suo URL completo.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Collegamenti a {path} fuori dalla cartella consentita ({count})",
+    "many": "Collegamenti a {path} fuori dalla cartella consentita ({count})",
+    "other": "Collegamenti a {path} fuori dalla cartella consentita ({count})"
+  },
   "m_1bf0aff4e2aaef": "La ricerca in tempo reale è attiva: le ricerche nelle app chiedono anche a questo plugin ed Ether conserva ciò che trova.",
   "m_1bf30eed4b9423": "Tutti gli altri, a casa e fuori casa",
   "m_1bf3f03527961c": "La versione {version} è stata ripristinata alla precedente e verrà saltata",
@@ -13929,6 +13945,7 @@
   "m_1d518e314a884b": "Copia indirizzo di {app}",
   "m_1d51b4a31ec42f": "qualità profili risoluzione 4k 1080p remoto fuori casa bitrate cam punteggio trash formati personalizzati classifica ordine delle fonti usenet debrid versioni",
   "m_1d53214bb2df6d": "Nascosto agli spettatori: esistono release, ma nessuna rispetta ancora il tuo profilo qualità.",
+  "m_1d535d196fa553": "Consenti i collegamenti a questa cartella",
   "m_1d5372a806f407": "Aggiornamento progressivo",
   "m_1d53a2c1ed04ad": "Mostra una schermata quando il canale non ha programmi in palinsesto.",
   "m_1d53e55257404c": "Account spettatore",

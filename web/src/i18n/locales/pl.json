@@ -2499,6 +2499,12 @@
   "m_050d3f062a95f8": "0 (automatycznie).",
   "m_050d56a0be1f18": "Opisz epokę, paletę barw, typografię i nastrój. Ether na żywo przygotuje po prawej stronie zestaw marki i sceny.",
   "m_050d9a177ec3ed": "{percent} odtworzeń",
+  "m_050e2544370913": {
+    "one": "Linki do {path} ({count})",
+    "few": "Linki do {path} ({count})",
+    "many": "Linki do {path} ({count})",
+    "other": "Linki do {path} ({count})"
+  },
   "m_050e4839781204": "Ograniczenie kategorii wiekowej dla telewizji na żywo, inne niż ogólny limit widza.",
   "m_050ff84258b4b4": "Odświeża się tylko po naciśnięciu „Odśwież teraz”.",
   "m_0510cf62a36458": "{provider} poprosił Ether o mniej zapytań. Ether spróbuje ponownie później.",
@@ -7100,6 +7106,12 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Wyślij teraz",
   "m_0ec8a765324466": "Instalowanie środowiska uruchomieniowego",
+  "m_0ec9060f73280f": {
+    "one": "Pominięte linki: {count}",
+    "few": "Pominięte linki: {count}",
+    "many": "Pominięte linki: {count}",
+    "other": "Pominięte linki: {count}"
+  },
   "m_0ec95e68d5d7ae": "Wyświetlana zamiast nazwy Vela w aplikacji, na karcie przeglądarki i w zainstalowanej aplikacji webowej. Maksymalnie 40 znaków.",
   "m_0ec97074401d0f": "Czas trwania",
   "m_0ec976edd2459e": "Łącznie {total} · {perConnection} na połączenie",
@@ -13544,6 +13556,7 @@
   "m_1be5819e8a91bc": "lip",
   "m_1be63786835063": "Klipy w bibliotece mogą trwać maksymalnie 30 sekund.",
   "m_1be63fcbb328f3": "Kanał dopasowany do każdego widza",
+  "m_1be7b11f5345d2": "Wybierz folder poza folderem danych Ethera. Nie można wybrać katalogu głównego dysku.",
   "m_1be820e4729ad8": "Usuń ({count})",
   "m_1be833dab0d9b6": "Korzysta z natywnego sprawdzania pamięci podręcznej i odtwarzania",
   "m_1bea448d445c4b": "Przesyła plik definicji witryny.",
@@ -13556,6 +13569,12 @@
   "m_1bee25720e9b75": "Adres samodzielnie uruchomionej usługi indeksatora.",
   "m_1bee7129e354ac": "Jak aplikacje Plex szyfrują połączenie z tym serwerem.",
   "m_1bf01ee12b4081": "Utwórz przychodzący webhook dla docelowego kanału Slack i wklej jego pełny adres URL.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Linki do {path} poza dozwolonym folderem ({count})",
+    "few": "Linki do {path} poza dozwolonym folderem ({count})",
+    "many": "Linki do {path} poza dozwolonym folderem ({count})",
+    "other": "Linki do {path} poza dozwolonym folderem ({count})"
+  },
   "m_1bf0aff4e2aaef": "Wyszukiwanie na żywo jest włączone: wyszukiwania w aplikacjach pytają też tę wtyczkę, a Ether zachowuje to, co znajdzie.",
   "m_1bf30eed4b9423": "Wszyscy pozostali, w domu i poza domem",
   "m_1bf3f03527961c": "Wersja {version} została wycofana i zostanie pominięta",
@@ -14205,6 +14224,7 @@
   "m_1d518e314a884b": "Kopiuj adres {app}",
   "m_1d51b4a31ec42f": "quality profiles resolution 4k 1080p remote away bitrate cam scoring trash custom formats ranking source order usenet debrid versions jakość profile rozdzielczość zdalnie poza domem przepływność ocenianie formaty niestandardowe ranking kolejność źródeł wersje",
   "m_1d53214bb2df6d": "Ukryty przed widzami: wydania istnieją, ale żadne nie spełnia jeszcze Twojego profilu jakości.",
+  "m_1d535d196fa553": "Zezwól na linki do tego folderu",
   "m_1d5372a806f407": "Aktualizacja stopniowa",
   "m_1d53a2c1ed04ad": "Pokazuje planszę, gdy kanał nie ma nic w ramówce.",
   "m_1d53e55257404c": "Konta widzów",

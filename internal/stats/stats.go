@@ -856,47 +856,11 @@ func (s *Service) Sample(ctx context.Context) {
 	s.vmu.Lock()
 	s.viewings.prune(s.opts.Now().UTC())
 	s.vmu.Unlock()
-	if s.playObservations != nil && s.dash.registry.localWrites != nil {
-		// Take the cheap write when available so explicit samples remain
-		// visible immediately. A held writer must not discard the sampled
-		// bytes or delay sampling every device in turn.
-		bounded, cancel := context.WithTimeout(store.WithoutSQLiteWriterWait(ctx), 250*time.Millisecond)
-		defer cancel()
-		ctx = context.WithValue(bounded, samplePlayObservation{}, true)
-	}
-	if s.opts.Availability.Down() {
-		// Plays are held by Record; cumulative provider counters and
-		// snapshots simply wait for the next sample after the outage.
-		if s.opts.Playback != nil {
-			for _, p := range s.opts.Playback.Sessions() {
-				_ = s.Record(ctx, p, false, "")
-			}
-		}
-		if s.opts.LiveSessions != nil {
-			for _, p := range s.opts.LiveSessions() {
-				if p.ViewerState == "playing" && core.SessionActiveStream(p) {
-					_ = s.Record(ctx, p, false, "")
-				}
-			}
-		}
+	databaseDown := s.opts.Availability.Down()
+	s.samplePlays(ctx, databaseDown)
+	if databaseDown {
+		// Cumulative provider counters and snapshots wait for the next tick.
 		return
-	}
-	if s.opts.Playback != nil {
-		for _, p := range s.opts.Playback.Sessions() {
-			if err := s.Record(ctx, p, false, ""); err != nil {
-				s.opts.Logger.Warn("sample play stats", "err", err)
-			}
-		}
-	}
-	if s.opts.LiveSessions != nil {
-		for _, p := range s.opts.LiveSessions() {
-			if p.ViewerState != "playing" || !core.SessionActiveStream(p) {
-				continue
-			}
-			if err := s.Record(ctx, p, false, ""); err != nil {
-				s.opts.Logger.Warn("sample live play stats", "err", err)
-			}
-		}
 	}
 	if err := s.MaybeNewsletter(ctx); err != nil {
 		s.opts.Logger.Warn("weekly newsletter queue failed")
@@ -924,6 +888,34 @@ func (s *Service) Sample(ctx context.Context) {
 		}
 	}
 }
+func (s *Service) samplePlays(ctx context.Context, databaseDown bool) {
+	if s.playObservations != nil && s.dash.registry.localWrites != nil {
+		// Take the cheap write when available so explicit samples remain
+		// visible immediately. A held writer must not discard the sampled
+		// bytes or delay sampling every device in turn.
+		bounded, cancel := context.WithTimeout(store.WithoutSQLiteWriterWait(ctx), 250*time.Millisecond)
+		defer cancel()
+		ctx = context.WithValue(bounded, samplePlayObservation{}, true)
+	}
+	if s.opts.Playback != nil {
+		for _, p := range s.opts.Playback.Sessions() {
+			if err := s.Record(ctx, p, false, ""); err != nil && !databaseDown {
+				s.opts.Logger.Warn("sample play stats", "err", err)
+			}
+		}
+	}
+	if s.opts.LiveSessions != nil {
+		for _, p := range s.opts.LiveSessions() {
+			if p.ViewerState != "playing" || !core.SessionActiveStream(p) {
+				continue
+			}
+			if err := s.Record(ctx, p, false, ""); err != nil && !databaseDown {
+				s.opts.Logger.Warn("sample live play stats", "err", err)
+			}
+		}
+	}
+}
+
 func (s *Service) snapshot(ctx context.Context, kind string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {

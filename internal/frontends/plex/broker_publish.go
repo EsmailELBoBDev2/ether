@@ -174,6 +174,7 @@ func (s *Server) reportBrokerTimeline(ctx context.Context, pr *Request, key fron
 		return false
 	}
 	access := s.plexAccess(pr)
+	access.Item = key
 	timeline := frontend.Timeline{PlaybackID: pr.SessionID, Position: offset, Duration: duration, State: state, StartupStalled: len(startupStall) > 0 && startupStall[0]}
 	id, err := rt.PlexSessionForPlayback(ctx, access, key, pr.SessionID, transcodeID)
 	if (err != nil || id == "") && s.playback() != nil {
@@ -183,7 +184,7 @@ func (s *Server) reportBrokerTimeline(ctx context.Context, pr *Request, key fron
 			}
 		}
 	}
-	if id == "" && state != "buffering" {
+	if id == "" && state != "buffering" && state != "stopped" {
 		id = s.adoptBrokerTimeline(ctx, pr, key)
 	}
 	if id != "" {

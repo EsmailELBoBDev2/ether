@@ -1771,6 +1771,8 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	session := frontend.Session{StaticRead: p.request.Caps.StaticRead, ID: id, MediaPath: "/sessions/media/" + id + "/" + grant + "/file", Protocol: req.Protocol, ViewerID: v.ID, Device: p.request.Device, Item: p.request.Item, StartedAt: b.deps.Now(), PlayMethod: playMethod(p.decision.Kind)}
 	if req.Protocol == "silo" {
 		session.ClientSessionID = p.request.Intent.ClientSessionID
+	} else if b.policy(req.Protocol).ExternalAdmission {
+		session.ClientSessionID = playbackID
 	}
 	if err := b.enrichCapabilities(ctx, &session); err != nil {
 		return frontend.Session{}, err
@@ -2074,6 +2076,7 @@ func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]fron
 		}
 	}
 	b.mu.Unlock()
+	localCount := len(out)
 	if b.cluster != nil {
 		remote, err := b.cluster.remote(ctx)
 		if err != nil {
@@ -2087,8 +2090,16 @@ func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]fron
 	}
 	visible := out[:0]
 	for i := range out {
-		if !isolated[out[i].ID] && out[i].Purpose != "preview" && b.cluster != nil && !b.policy(out[i].Protocol).ExternalAdmission {
-			active, err := b.cluster.store.current(ctx, out[i].ID)
+		if !isolated[out[i].ID] && out[i].Purpose != "preview" && b.cluster != nil {
+			var active bool
+			var err error
+			if !b.policy(out[i].Protocol).ExternalAdmission {
+				active, err = b.cluster.store.current(ctx, out[i].ID)
+			} else if i < localCount {
+				active, err = b.cluster.store.ownsExternal(ctx, out[i].ID)
+			} else {
+				active = true // Remote entries were filtered by the cluster query.
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -2113,7 +2124,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	// Resolve ownership first. Reconfirm playback policy under the owner
 	// gate only if this report will actually apply session effects.
 	s, _, err := b.accessSession(ctx, a, id, false)
-	if errors.Is(err, core.ErrNotFound) {
+	if errors.Is(err, core.ErrNotFound) && (b.cluster == nil || !b.policy(a.Protocol).ExternalAdmission) {
 		item, retired, retiredErr := b.retiredAccess(ctx, a, id)
 		if retiredErr != nil {
 			return retiredErr
@@ -2168,6 +2179,18 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	s, v, err := b.accessSession(ctx, a, id, t.State != "stopped")
 	if err != nil {
 		return err
+	}
+	if b.cluster != nil && b.policy(s.public.Protocol).ExternalAdmission {
+		owned, err := b.cluster.store.ownsExternal(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return b.cluster.forwardReport(ctx, a, id, t)
+		}
+	}
+	if a.Item != 0 && a.Item != s.public.Item {
+		return nil
 	}
 	if v.ID != s.public.ViewerID {
 		v, err = b.deps.ActiveViewer(ctx, s.public.ViewerID)
@@ -2372,6 +2395,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if err != nil {
 		rollbackSequence()
+		if b.policy(s.public.Protocol).ExternalAdmission && t.State == "stopped" {
+			return errors.Join(err, b.stopLocked(ctx, s))
+		}
 		if sequenced && errors.Is(err, errSampleNotApplied) && report.outcome == frontend.ReportReplayed && report.sample.Stop {
 			return b.stopLocked(ctx, s)
 		}
@@ -2663,35 +2689,7 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	}
 	s, _, err := b.accessSession(ctx, a, id, false)
 	if errors.Is(err, core.ErrNotFound) {
-		if b.cluster == nil {
-			return nil
-		}
-		v, err := b.viewer(ctx, a.Viewer)
-		if err != nil {
-			return err
-		}
-		owner := a.Owner && v.IsOwner && !v.Delegated
-		if a.Owner && !owner {
-			return core.ErrUnauthorized
-		}
-		remote, err := b.cluster.remote(ctx)
-		if err != nil {
-			return err
-		}
-		for _, r := range remote {
-			if r.session.ID != id {
-				continue
-			}
-			if !owner && (r.session.ViewerID != v.ID || r.session.Protocol != a.Protocol || a.Device.ID == "" || r.session.Device.ID != a.Device.ID) {
-				return core.ErrUnauthorized
-			}
-			payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner})
-			if err != nil {
-				return err
-			}
-			return b.cluster.node.Publish(ctx, brokerStopTopic, payload)
-		}
-		return nil
+		return b.forwardStop(ctx, a, id)
 	}
 	if err != nil {
 		return err
@@ -2704,6 +2702,18 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	s, viewer, err := b.accessSession(ctx, a, id, false)
 	if err != nil {
 		return err
+	}
+	if b.cluster != nil && b.policy(s.public.Protocol).ExternalAdmission {
+		owned, err := b.cluster.store.ownsExternal(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return b.forwardStop(ctx, a, id)
+		}
+	}
+	if a.Item != 0 && a.Item != s.public.Item {
+		return nil
 	}
 	if !s.outgoing && b.cluster != nil && !b.policy(s.public.Protocol).ExternalAdmission {
 		active, updated, err := b.cluster.store.brokerRowState(ctx, s.public.ID)
@@ -2728,6 +2738,42 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	}
 	return b.stopLocked(ctx, s)
 }
+
+func (b *Broker) forwardStop(ctx context.Context, a frontend.SessionAccess, id string) error {
+	if b.cluster == nil || ctx.Value(forwardedBrokerControl{}) != nil {
+		return nil
+	}
+	v, err := b.viewer(ctx, a.Viewer)
+	if err != nil {
+		return err
+	}
+	owner := a.Owner && v.IsOwner && !v.Delegated
+	if a.Owner && !owner {
+		return core.ErrUnauthorized
+	}
+	remote, err := b.cluster.remote(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range remote {
+		if r.session.ID != id {
+			continue
+		}
+		if !owner && (r.session.ViewerID != v.ID || r.session.Protocol != a.Protocol || a.Device.ID == "" || r.session.Device.ID != a.Device.ID) {
+			return core.ErrUnauthorized
+		}
+		if a.Item != 0 && a.Item != r.session.Item {
+			return nil
+		}
+		payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Item: a.Item})
+		if err != nil {
+			return err
+		}
+		return b.cluster.node.Publish(ctx, brokerStopTopic, payload)
+	}
+	return nil
+}
+
 func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	if err := b.retireAudio(ctx, s); err != nil {
 		return err
@@ -2865,7 +2911,7 @@ func (b *Broker) stopSourceSession(ctx context.Context, s *brokerSession, comman
 	// reusing the same public ID. Retire only the source that ended.
 	b.mu.Lock()
 	current := b.sessions[s.public.ID]
-	matches := current != nil && current.live == s.live && current.playID == s.playID
+	matches := current != nil && current.live == s.live && current.playID == s.playID && current.public.StartedAt.Equal(s.public.StartedAt)
 	b.mu.Unlock()
 	if !matches {
 		return true

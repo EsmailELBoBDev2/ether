@@ -31,12 +31,17 @@ type brokerCluster struct {
 	kick                 chan struct{}
 }
 
+// A bus delivery is already targeted. It must not bounce between owner gates
+// if the row moves again before the recipient processes it.
+type forwardedBrokerControl struct{}
+
 type remoteStop struct {
 	Node, ID, DeviceID string
 	SourceID           string
 	ActorID            int64
 	Protocol           frontend.Protocol
 	Owner              bool
+	Item               core.RatingKey
 }
 
 type remoteReport struct {
@@ -45,6 +50,7 @@ type remoteReport struct {
 	Protocol           frontend.Protocol
 	Owner              bool
 	Timeline           frontend.Timeline
+	Item               core.RatingKey
 }
 type remoteRetired struct {
 	ID       string
@@ -269,6 +275,9 @@ func (c *brokerCluster) receiveRetired(data []byte) {
 }
 
 func (c *brokerCluster) forwardReport(ctx context.Context, a frontend.SessionAccess, id string, timeline frontend.Timeline) error {
+	if ctx.Value(forwardedBrokerControl{}) != nil {
+		return nil
+	}
 	v, err := c.broker.viewer(ctx, a.Viewer)
 	if err != nil {
 		return err
@@ -288,7 +297,10 @@ func (c *brokerCluster) forwardReport(ctx context.Context, a frontend.SessionAcc
 		if !owner && (r.session.ViewerID != v.ID || r.session.Protocol != a.Protocol || a.Device.ID == "" || r.session.Device.ID != a.Device.ID) {
 			return core.ErrUnauthorized
 		}
-		payload, err := json.Marshal(remoteReport{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Timeline: timeline})
+		if a.Item != 0 && a.Item != r.session.Item {
+			return nil
+		}
+		payload, err := json.Marshal(remoteReport{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Timeline: timeline, Item: a.Item})
 		if err != nil {
 			return err
 		}
@@ -311,7 +323,7 @@ func (c *brokerCluster) receiveReport(payload []byte) {
 	if err != nil || actor == nil {
 		return
 	}
-	err = c.broker.Report(ctx, frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner}, msg.ID, msg.Timeline)
+	err = c.broker.Report(context.WithValue(ctx, forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item}, msg.ID, msg.Timeline)
 	if err != nil && c.broker.deps.OnEventError != nil {
 		c.broker.deps.OnEventError(err)
 	}
@@ -344,7 +356,7 @@ func (c *brokerCluster) receiveStop(payload []byte) {
 	if err != nil || actor == nil {
 		return
 	}
-	if err := c.broker.Stop(ctx, frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner}, msg.ID); err != nil && c.broker.deps.OnEventError != nil {
+	if err := c.broker.Stop(context.WithValue(ctx, forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item}, msg.ID); err != nil && c.broker.deps.OnEventError != nil {
 		c.broker.deps.OnEventError(err)
 	}
 }

@@ -3330,7 +3330,20 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	}
 	id := sanitizeSessionID(r.URL.Query().Get("session"))
 	pr := FromContext(r.Context())
-	if e, ok := s.transcodes.get(id); !ok || e.userID != pr.User.ID {
+	if e, ok := s.transcodes.get(id); !ok || pr.User == nil || e.userID != pr.User.ID || e.clientID != pr.ClientID {
+		// The encoder binding may already be gone, or the request may land
+		// on another cluster node. Resolve the authenticated broker session.
+		if rt, b := s.brokerRuntime(), s.broker(); rt != nil && b != nil && pr.User != nil && id != "" {
+			access := s.plexAccess(pr)
+			if sid, err := rt.PlexSessionForPlayback(r.Context(), access, 0, pr.SessionID, id); err == nil && sid == id {
+				if err := b.Stop(r.Context(), access, sid); err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
 		if pr.User != nil && s.transcodes.wasStoppedBy(id, pr.User.ID, s.now()) {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -3405,7 +3418,12 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 					playID, known := lookup.PlexSessionSource(sid)
 					if sid == id || (known && playID == e.playID) {
 						if b := s.broker(); b != nil {
-							_ = b.Stop(r.Context(), s.plexAccess(pr), sid)
+							access := s.plexAccess(pr)
+							access.Item = e.key
+							if err := b.Stop(r.Context(), access, sid); err != nil {
+								s.writeErr(w, r, err)
+								return
+							}
 						}
 					}
 				}

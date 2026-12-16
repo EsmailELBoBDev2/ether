@@ -232,6 +232,7 @@ func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req front
 			return frontend.Session{}, false, core.ErrNotAvailable
 		}
 	}
+	old.public.ClientSessionID = p.request.Intent.PlaybackID
 	if b.cluster != nil {
 		if err := b.cluster.store.putPlayback(ctx, old.public, ps.ID, *v, b.deps.Now(), old.queued); err != nil {
 			return frontend.Session{}, false, err
@@ -258,6 +259,7 @@ func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req front
 		current.confirmedPlayback = false
 	}
 	current.playbackID = p.request.Intent.PlaybackID
+	current.public.ClientSessionID = current.playbackID
 	current.decision = p.decision
 	current.versionAdmission = p.versionAdmission
 	current.caps = p.request.Caps
@@ -285,40 +287,75 @@ func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req front
 // newest match. An empty header matches only when exactly one session exists.
 func (b *Broker) PlexSessionForPlayback(ctx context.Context, a frontend.SessionAccess, item frontend.RatingKey, playbackID, transcodeID string) (string, error) {
 	viewer, err := b.viewer(ctx, a.Viewer)
-	if err != nil || !b.policy(a.Protocol).ExternalAdmission || a.Device.ID == "" || a.Owner || item == 0 {
+	if err != nil || !b.policy(a.Protocol).ExternalAdmission || a.Device.ID == "" || a.Owner || (item == 0 && transcodeID == "") {
 		return "", core.ErrUnauthorized
 	}
+
+	var exact, newest string
+	var newestAt time.Time
+	var count int
+	consider := func(s frontend.Session) {
+		if s.Protocol != a.Protocol || s.ViewerID != viewer.ID || s.Device.ID != a.Device.ID || (item != 0 && s.Item != item) {
+			return
+		}
+		if transcodeID != "" && s.ID == transcodeID {
+			if item != 0 || playbackID == "" || s.ClientSessionID == "" || s.ClientSessionID == playbackID {
+				exact = s.ID
+			}
+			return
+		}
+		if item == 0 || (playbackID != "" && s.ClientSessionID != playbackID) {
+			return
+		}
+		count++
+		if newest == "" || s.StartedAt.After(newestAt) {
+			newest, newestAt = s.ID, s.StartedAt
+		}
+	}
+	match := func() string {
+		if exact != "" {
+			return exact
+		}
+		if playbackID != "" || count == 1 {
+			return newest
+		}
+		return ""
+	}
+
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.closed {
+		b.mu.Unlock()
 		return "", core.ErrNotAvailable
 	}
-	if transcodeID != "" {
-		if s := b.sessions[transcodeID]; s != nil && b.viewerSession(s, viewer.ID, a.Device.ID, item) {
-			return transcodeID, nil
+	for _, s := range b.sessions {
+		pub := s.public
+		pub.ClientSessionID = s.playbackID
+		consider(pub)
+	}
+	b.mu.Unlock()
+	if id := match(); id != "" {
+		if b.cluster == nil {
+			return id, nil
+		}
+		owned, err := b.cluster.store.ownsExternal(ctx, id)
+		if err != nil || owned {
+			return id, err
 		}
 	}
-	var ids []string
-	newest, newestAt := "", time.Time{}
-	for id, s := range b.sessions {
-		if !b.viewerSession(s, viewer.ID, a.Device.ID, item) {
-			continue
+	if b.cluster != nil {
+		exact, newest, count = "", "", 0
+		remote, err := b.cluster.remote(ctx)
+		if err != nil {
+			return "", err
 		}
-		if playbackID != "" && s.playbackID != playbackID {
-			continue
+		for _, r := range remote {
+			consider(r.session)
 		}
-		ids = append(ids, id)
-		if newest == "" || s.public.StartedAt.After(newestAt) {
-			newest, newestAt = id, s.public.StartedAt
+		if id := match(); id != "" {
+			return id, nil
 		}
 	}
-	if playbackID == "" && len(ids) != 1 {
-		return "", core.ErrNotFound
-	}
-	if newest == "" {
-		return "", core.ErrNotFound
-	}
-	return newest, nil
+	return "", core.ErrNotFound
 }
 
 // PlexSessionForSource is the broker session that owns a prepared source for

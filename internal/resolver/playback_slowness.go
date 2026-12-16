@@ -158,7 +158,7 @@ func configuredPlaybackPaths(cfg config.Config) playbackSourcePaths {
 
 func (paths playbackSourcePaths) forRelease(r core.Release) playbackPaths {
 	switch r.Protocol {
-	case core.ProtocolUsenet, "":
+	case core.ProtocolUsenet:
 		return playbackPaths{paths.usenet}
 	case core.ProtocolTorrent:
 		if r.PlaybackProvider != "" {

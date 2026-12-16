@@ -852,6 +852,10 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 }
+
+// Allow the normal SQLite writer wait, with time left to finish the operation.
+const statsSampleTimeout = 15 * time.Second
+
 func (s *Service) Sample(ctx context.Context) {
 	s.vmu.Lock()
 	s.viewings.prune(s.opts.Now().UTC())
@@ -862,11 +866,22 @@ func (s *Service) Sample(ctx context.Context) {
 		// Cumulative provider counters and snapshots wait for the next tick.
 		return
 	}
-	if err := s.MaybeNewsletter(ctx); err != nil {
-		s.opts.Logger.Warn("weekly newsletter queue failed")
+	newsletterCtx, cancelNewsletter := context.WithTimeout(ctx, statsSampleTimeout)
+	err := s.MaybeNewsletter(newsletterCtx)
+	cancelNewsletter()
+	if store.IsDatabaseWriteContention(err) {
+		s.opts.Logger.Debug("weekly newsletter check delayed by a busy database", "err", err)
+	} else if err != nil && (ctx.Err() == nil || !errors.Is(err, context.Canceled)) {
+		s.opts.Logger.Warn("weekly newsletter queue failed", "err", err)
 	}
 	if s.opts.Providers != nil {
-		if err := s.SnapshotProviders(ctx, s.opts.Providers()); err != nil {
+		providers := s.opts.Providers()
+		providerCtx, cancelProviders := context.WithTimeout(ctx, statsSampleTimeout)
+		err := s.SnapshotProviders(providerCtx, providers)
+		cancelProviders()
+		if store.IsWriteContention(err) {
+			s.opts.Logger.Debug("provider stats update delayed", "err", err)
+		} else if err != nil && (ctx.Err() == nil || !errors.Is(err, context.Canceled)) {
 			s.opts.Logger.Warn("sample provider stats", "err", err)
 		}
 	}

@@ -1065,12 +1065,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		// FFmpeg starts. Published VOD variants keep their advertised size,
 		// so a failed request can retry or select a smaller variant.
 		speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec))
-		if !softwareEncodeFits(spec, speed) {
+		contended := len(busy) > 0 || len(capacityBusy) > 0
+		shortOpening := seg == 0 && !s.playbackDelivered && !s.decision.VideoCopy && !s.archiveInput &&
+			!s.replacementInput && !hardwareRecovery && !contended && shortUnmeasuredSoftwareOpening(spec, speed) &&
+			!s.m.managesContinuation(preferredHW, spec)
+		if !shortOpening && !softwareEncodeFits(spec, speed) {
 			if !autoQuality {
 				return s.continuationErrorLocked(seg, errEncodeTooSlow)
 			}
 			var err error
-			spec, err = s.m.autoSoftwareQuality(spec, len(busy) > 0 || len(capacityBusy) > 0)
+			spec, err = s.m.autoSoftwareQuality(spec, contended)
 			if err != nil {
 				return s.continuationErrorLocked(seg, err)
 			}

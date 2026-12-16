@@ -1561,9 +1561,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		if _, hardware := picked.videoEncoder(); err == nil && !hardware {
 			speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
-			if autoQuality && (!managedContinuation || !softwareEncodeFits(picked, speed)) {
+			shortOpening := !managedContinuation && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil &&
+				shortUnmeasuredSoftwareOpening(picked, speed)
+			if autoQuality && !shortOpening && (!managedContinuation || !softwareEncodeFits(picked, speed)) {
 				picked, err = m.autoSoftwareQuality(picked, false)
-			} else if !softwareEncodeFits(picked, speed) {
+			} else if !shortOpening && !softwareEncodeFits(picked, speed) {
 				err = errEncodeTooSlow
 			}
 		}

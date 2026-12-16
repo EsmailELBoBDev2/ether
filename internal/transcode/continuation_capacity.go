@@ -81,6 +81,14 @@ func softwareEncodeFits(spec runSpec, speed float64) bool {
 	return speed >= 1 || speed == 0 && pic.width <= 1920 && pic.height <= 1080
 }
 
+// A short standalone VOD can finish before the speed sampler has enough
+// media for one observation. Keep its source-size opening on an unmeasured
+// software route when there is no recovery or GPU contention.
+func shortUnmeasuredSoftwareOpening(spec runSpec, speed float64) bool {
+	return speed == 0 && spec.Protocol == core.ProtocolHLS && !spec.AdaptiveHLS &&
+		spec.Info.Duration > 0 && spec.Info.Duration <= speedSampleWindow
+}
+
 // Source replacement checks whether an existing UHD contract can still
 // run in real time if its hardware route is no longer available.
 func (m *Manager) softwareUHDNeedsDownshift(spec runSpec) bool {

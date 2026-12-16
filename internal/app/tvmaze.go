@@ -88,7 +88,12 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb, t
 	if official != nil {
 		key.tmdb = tmdb
 	}
-	if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) {
+	// Play also remembers upstream failures. Keep retries those, but a
+	// definitive conflict is reusable in either direction.
+	reusable := func(err error) bool {
+		return !core.KeepWork(ctx) || err == nil || errors.Is(err, errTVmazeUnverified)
+	}
+	if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) && reusable(entry.err) {
 		return entry.err
 	}
 	if err := ctx.Err(); err != nil {
@@ -98,7 +103,7 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb, t
 		return errTVmazeLookupBudget
 	}
 	_, err := v.flight.DoDetached(ctx, key, func(ctx context.Context) (struct{}, error) {
-		if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) {
+		if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) && reusable(entry.err) {
 			return struct{}{}, entry.err
 		}
 		// Each waiter may leave independently. The shared lookup still has
@@ -113,7 +118,10 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb, t
 		}
 		if errors.Is(err, core.ErrNotFound) {
 			err = errTVmazeUnverified
-			if official != nil && !core.KeepWork(ctx) {
+			if official != nil {
+				if core.KeepWork(ctx) {
+					return struct{}{}, core.ErrSourceUnavailable
+				}
 				err = verifyOfficialTVDB(lookupCtx, official, key)
 			}
 		}
@@ -121,7 +129,7 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb, t
 		if err != nil {
 			ttl = tvmazeUnverifiedTTL
 		}
-		if err == nil || !core.KeepWork(ctx) {
+		if reusable(err) {
 			v.store(key, tvmazeVerdict{err: err, expires: time.Now().Add(ttl)})
 		}
 		return struct{}{}, err

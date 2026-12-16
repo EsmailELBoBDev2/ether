@@ -232,7 +232,10 @@ func (a *App) verifyTitleIDsWithTVmaze(ctx context.Context, kind core.MediaType,
 			wrongMediaAny = true
 		case kind == core.TypeShow && (liveShowIMDb != "" || official != nil) && !unverifiedConflict && !wrongMediaAny:
 			if err := a.tvmaze.verify(ctx, tvmazeURL, reported.TVDB, liveExpected.TMDB, liveShowIMDb, official); err != nil {
-				// The alias cache owns the shorter retry window for negative verdicts.
+				if core.KeepWork(ctx) && errors.Is(err, errTVmazeUnverified) {
+					return resolver.TitleIDConflict, nil
+				}
+				// Play keeps the alias cache's shorter retry window.
 				return resolver.TitleIDConflict, err
 			}
 			verifiedAny = true

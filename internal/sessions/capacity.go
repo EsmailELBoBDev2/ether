@@ -78,6 +78,7 @@ func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanReques
 		},
 		Compatibility: func(info core.MediaInfo, res *core.Resolution, caps core.ClientCaps) core.Decision {
 			request := candidate
+			clearRememberedSDRViewport(&request.Intent.Options, res)
 			request.Caps = caps
 			request.Intent.Options.MaxWidth = 0
 			request.Intent.Options.MaxHeight = 0
@@ -87,11 +88,12 @@ func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanReques
 		},
 		Decide: func(info core.MediaInfo, res *core.Resolution) core.Decision {
 			probe := &core.PlaySession{Info: info, Resolution: res}
+			request := candidate
+			clearRememberedSDRViewport(&request.Intent.Options, res)
 			if info.Estimated {
-				d, _ := b.decideProfile(probe, candidate)
+				d, _ := b.decideProfile(probe, request)
 				return d
 			}
-			request := candidate
 			d, err := b.admitPlanDecision(probe, &request)
 			if err != nil {
 				// A forbidden video encode still qualifies the source for
@@ -110,6 +112,7 @@ func (b *Broker) withVideoCopyAdmission(ctx context.Context, req frontend.PlanRe
 	candidate := copyRequest(req)
 	selection.CheckVideoCopy = func(ctx context.Context, ps *core.PlaySession) error {
 		request := copyRequest(candidate)
+		clearRememberedSDRViewport(&request.Intent.Options, ps.Resolution)
 		request.Caps.NoVideoTranscode = true
 		if err := b.selectPlanTracks(ctx, &request, title, ps); err != nil {
 			return err

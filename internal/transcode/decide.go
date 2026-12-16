@@ -477,6 +477,23 @@ func minPositive(xs ...int) int {
 	return m
 }
 
+// SDROutputHeightLimit combines the SDR display viewport with the existing
+// tone-map height budget used by disc playback and encoder policy.
+func SDROutputHeightLimit(v *core.StreamInfo, opts core.DecideOptions, toneMap bool) int {
+	height := 0
+	if toneMap {
+		height = opts.ToneMapMaxHeight
+	}
+	if opts.SDRViewportMaxWidth < 2 || opts.SDRViewportMaxHeight < 2 || !isHDR(v) {
+		return height
+	}
+	viewportHeight := even(opts.SDRViewportMaxHeight)
+	if w, h := displaySize(v); w > opts.SDRViewportMaxWidth && h > 0 {
+		viewportHeight = min(viewportHeight, even(h*even(opts.SDRViewportMaxWidth)/w))
+	}
+	return minPositive(height, viewportHeight)
+}
+
 func clientName(caps core.ClientCaps) string {
 	if caps.Product != "" {
 		return caps.Product
@@ -888,7 +905,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if remoteCap > 0 && remoteCap == bitrateCap {
 		caps.QualityRuleMaxBitrateKbps = remoteCap
 	}
-	heightCap := minPositive(caps.MaxHeight, opts.MaxHeight)
+	heightCap := minPositive(caps.MaxHeight, opts.MaxHeight, SDROutputHeightLimit(v, opts, false))
 	if w, h := displaySize(v); opts.MaxWidth > 0 && even(w) > opts.MaxWidth && h > 0 {
 		heightCap = minPositive(heightCap, even(h*even(opts.MaxWidth)/w))
 	}
@@ -1221,7 +1238,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	codecHeight := minPositive(heightCap, srcH)
 	if d.ToneMap {
-		heightCap = minPositive(heightCap, opts.ToneMapMaxHeight)
+		heightCap = minPositive(heightCap, SDROutputHeightLimit(v, opts, true))
 		bitrateCap = minPositive(bitrateCap, opts.ToneMapMaxBitrateKbps)
 	}
 	// A re-encode drops DV RPUs and enhancement layers: kept HDR is the base

@@ -302,6 +302,10 @@ type DecideOptions struct {
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct
 	// playback or copy-only remux. Zero preserves the existing output budget.
 	ToneMapMaxHeight, ToneMapMaxBitrateKbps int
+	// SDRViewport bounds HDR sources for a client that declared SDR output.
+	// The frontend leaves these zero for HDR output.
+	SDRViewportMaxWidth  int `json:",omitempty"`
+	SDRViewportMaxHeight int `json:",omitempty"`
 	// DisableVideoTranscode prevents optional enhancement from promoting direct playback.
 	DisableVideoTranscode bool
 	// DisableDolbyVisionConversion retries an output profile that rejected an 8.1 remux.

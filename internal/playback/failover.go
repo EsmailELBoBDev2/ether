@@ -120,6 +120,17 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	if res == nil && continuing {
 		takeWarm()
 	}
+	if res != nil {
+		allowed, remembered := m.rememberedChoiceMatch(s, res.Release.ID)
+		if !allowed {
+			return nil, nil, false
+		}
+		if s.caps.Protocol == "vela" && (remembered || res.Release.RememberedVersion) {
+			copy := *res
+			copy.Release.RememberedVersion = remembered || m.RememberedVersionMatches(s.user.ID, s.title, res.Release)
+			res = &copy
+		}
+	}
 	if res != nil && m.videoOff(s.caps) {
 		if cached != nil {
 			if m.sourceCopyRejection(ctx, cached.info, res, s.caps) != nil {
@@ -141,7 +152,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	// An eligible preferred release the session has not tried is resolved
 	// before a warm or remembered source.
-	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || !m.rememberedChoiceAllows(s, res.Release.ID) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
+	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
 		return nil, nil, false
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)

@@ -1011,12 +1011,23 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		if isVideoSection(sec) {
+			var discoveryViews []frontend.Hub
+			var discoveryTitles []frontend.Title
 			for _, dh := range sharedDisc {
 				view, ok := frontend.SectionView(dh, sec.Type)
 				if !ok {
 					continue
 				}
-				view.Items = s.filterSectionMembers(ctx, sec, view.Items)
+				discoveryViews = append(discoveryViews, view)
+				discoveryTitles = append(discoveryTitles, view.Items...)
+			}
+			keep := s.sectionMemberFilter(ctx, sec, discoveryTitles)
+			for _, view := range discoveryViews {
+				if keep != nil {
+					view.Items = slices.DeleteFunc(slices.Clone(view.Items), func(title frontend.Title) bool {
+						return !keep(title)
+					})
+				}
 				if len(view.Items) == 0 {
 					continue
 				}

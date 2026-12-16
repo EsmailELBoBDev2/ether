@@ -633,6 +633,7 @@
   "m_0155f0c27d9806": "Meer opties: Beheerde lokale plank",
   "m_0155f79a38d2df": "Voer een seizoen en een of meer afleveringsnummers in.",
   "m_015928a3774ca6": "Seizoensgebonden",
+  "m_015933711a996a": "Geen terugkijken",
   "m_015ab35e457cd4": "Een gedownloade back-up uploaden",
   "m_015b4853228a04": "Meer pauzes en spots betekenen meer clips die de server moet voorbereiden en minder programmatijd per uur.",
   "m_015be708de9332": "Kinderprofiel uitzetten",
@@ -1705,6 +1706,10 @@
   "m_0392375cc6fa7e": "Grafisch apparaat {detail} is niet gevonden. De processor zet de video om.",
   "m_03928a7b11b584": "Series waarvan vandaag of deze week een aflevering wordt uitgezonden.",
   "m_03931b29f864f2": "epg programmering schema",
+  "m_039341d41ec77a": {
+    "one": "{count} dag terugkijken",
+    "other": "{count} dagen terugkijken"
+  },
   "m_0393fbf1c42a91": "Controleert gecachte torrents en levert afspeelbare bestanden via de ingebouwde debrid-pijplijn.",
   "m_039498adf10445": "Wissen wat {name} heeft gekeken en waar het afspelen is gestopt?",
   "m_0395d8cd5ec2f6": "Velden zoeken",

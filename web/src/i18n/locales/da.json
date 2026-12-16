@@ -633,6 +633,7 @@
   "m_0155f0c27d9806": "Flere valg: Administreret lokal hylde",
   "m_0155f79a38d2df": "Indtast en sæson og mindst ét afsnitsnummer.",
   "m_015928a3774ca6": "Sæsonbestemt",
+  "m_015933711a996a": "Intet tv-arkiv",
   "m_015ab35e457cd4": "Upload en downloadet backup",
   "m_015b4853228a04": "Flere pauser og reklameindslag kræver, at serveren klargør flere klip, og giver mindre tid til programmer i hver time.",
   "m_015be708de9332": "Slå børneprofil fra",
@@ -1705,6 +1706,10 @@
   "m_0392375cc6fa7e": "Grafikenheden {detail} blev ikke fundet. Processoren konverterer videoen.",
   "m_03928a7b11b584": "Serier med et afsnit, der sendes i dag eller i denne uge.",
   "m_03931b29f864f2": "epg program tidsplan",
+  "m_039341d41ec77a": {
+    "one": "Tv-arkiv i {count} dag",
+    "other": "Tv-arkiv i {count} dage"
+  },
   "m_0393fbf1c42a91": "Tjekker cachelagrede torrents og leverer afspillelige filer via den indbyggede debrid-pipeline.",
   "m_039498adf10445": "Vil du rydde, hvad {name} har set, og hvor afspilningen blev stoppet?",
   "m_0395d8cd5ec2f6": "Søg felter",

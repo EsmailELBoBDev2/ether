@@ -633,6 +633,7 @@
   "m_0155f0c27d9806": "Weitere Optionen: Verwaltetes lokales Regal",
   "m_0155f79a38d2df": "Gib eine Staffel und mindestens eine Folgennummer ein.",
   "m_015928a3774ca6": "Saisonal",
+  "m_015933711a996a": "Kein TV-Archiv",
   "m_015ab35e457cd4": "Heruntergeladenes Backup hochladen",
   "m_015b4853228a04": "Mehr Pausen und Spots bedeuten mehr Clips für den Server und weniger Sendezeit für Sendungen.",
   "m_015be708de9332": "Kinderprofil ausschalten",
@@ -1705,6 +1706,10 @@
   "m_0392375cc6fa7e": "Das Grafikgerät {detail} wurde nicht gefunden. Der Prozessor konvertiert das Video.",
   "m_03928a7b11b584": "Serien mit einer Folge, die heute oder diese Woche ausgestrahlt wird.",
   "m_03931b29f864f2": "epg Programmübersicht Zeitplan",
+  "m_039341d41ec77a": {
+    "one": "TV-Archiv für {count} Tag",
+    "other": "TV-Archiv für {count} Tage"
+  },
   "m_0393fbf1c42a91": "Prüft zwischengespeicherte Torrents und liefert abspielbare Dateien über die native Debrid-Pipeline.",
   "m_039498adf10445": "Löschen, was {name} angesehen hat und wo die Wiedergabe unterbrochen wurde?",
   "m_0395d8cd5ec2f6": "Felder suchen",

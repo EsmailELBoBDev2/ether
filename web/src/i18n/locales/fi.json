@@ -633,6 +633,7 @@
   "m_0155f0c27d9806": "Lisäasetukset: Hallittu paikallinen hylly",
   "m_0155f79a38d2df": "Anna kausi ja vähintään yksi jakson numero.",
   "m_015928a3774ca6": "Kausiluonteinen",
+  "m_015933711a996a": "Ei ohjelma-arkistoa",
   "m_015ab35e457cd4": "Lähetä ladattu varmuuskopio",
   "m_015b4853228a04": "Mitä enemmän taukoja ja mainoksia, sitä enemmän leikkeitä palvelin valmistelee ja sitä vähemmän ohjelma-aikaa tuntiin mahtuu.",
   "m_015be708de9332": "Poista lapsiprofiili käytöstä",
@@ -1705,6 +1706,10 @@
   "m_0392375cc6fa7e": "Grafiikkalaitetta {detail} ei löytynyt. Suoritin muuntaa videon.",
   "m_03928a7b11b584": "Sarjat, joista esitetään jakso tänään tai tällä viikolla.",
   "m_03931b29f864f2": "epg ohjelmaopas aikataulu",
+  "m_039341d41ec77a": {
+    "one": "Ohjelma-arkisto {count} päivä",
+    "other": "Ohjelma-arkisto {count} päivää"
+  },
   "m_0393fbf1c42a91": "Tarkistaa välimuistissa olevat torrentit ja toimittaa toistettavat tiedostot Etherin oman debrid-ketjun kautta.",
   "m_039498adf10445": "Poistetaanko henkilön {name} katseluhistoria ja kesken jääneiden ohjelmien kohdat?",
   "m_0395d8cd5ec2f6": "Hae kenttiä",

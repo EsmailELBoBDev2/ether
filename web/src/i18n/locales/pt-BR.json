@@ -643,6 +643,7 @@
   "m_0155f0c27d9806": "Mais opções: Estante local gerenciada",
   "m_0155f79a38d2df": "Informe uma temporada e um ou mais números de episódio.",
   "m_015928a3774ca6": "Sazonal",
+  "m_015933711a996a": "Sem reprises",
   "m_015ab35e457cd4": "Enviar um backup baixado",
   "m_015b4853228a04": "Quanto mais intervalos e anúncios, mais clipes o servidor prepara e menos tempo sobra para programas em cada hora.",
   "m_015be708de9332": "Desativar perfil infantil",
@@ -1741,6 +1742,11 @@
   "m_0392375cc6fa7e": "O dispositivo gráfico {detail} não foi encontrado. A CPU converte o vídeo.",
   "m_03928a7b11b584": "Séries com um episódio que vai ao ar hoje ou nesta semana.",
   "m_03931b29f864f2": "epg programação",
+  "m_039341d41ec77a": {
+    "one": "Reprises por {count} dia",
+    "many": "Reprises por {count} dias",
+    "other": "Reprises por {count} dias"
+  },
   "m_0393fbf1c42a91": "Verifica torrents em cache e fornece arquivos reproduzíveis pelo fluxo debrid nativo.",
   "m_039498adf10445": "Limpar o que {name} assistiu e de onde pode continuar?",
   "m_0395d8cd5ec2f6": "Buscar campos",

@@ -633,6 +633,7 @@
   "m_0155f0c27d9806": "Flere valg: Administrert lokal hylle",
   "m_0155f79a38d2df": "Skriv inn en sesong og minst ett episodenummer.",
   "m_015928a3774ca6": "Sesongbestemt",
+  "m_015933711a996a": "Intet tv-arkiv",
   "m_015ab35e457cd4": "Last opp en nedlastet sikkerhetskopi",
   "m_015b4853228a04": "Jo flere pauser og innslag, desto flere klipp må serveren klargjøre, og desto mindre programtid er det i timen.",
   "m_015be708de9332": "Slå av barneprofil",
@@ -1705,6 +1706,10 @@
   "m_0392375cc6fa7e": "Grafikkenheten {detail} ble ikke funnet. Prosessoren konverterer videoen.",
   "m_03928a7b11b584": "Serier med en episode som sendes i dag eller denne uka.",
   "m_03931b29f864f2": "epg program",
+  "m_039341d41ec77a": {
+    "one": "Tv-arkiv i {count} dag",
+    "other": "Tv-arkiv i {count} dager"
+  },
   "m_0393fbf1c42a91": "Sjekker hurtigbufrede torrenter og leverer avspillbare filer gjennom den innebygde debrid-flyten.",
   "m_039498adf10445": "Vil du slette hva {name} har sett og hvor avspillingen ble stoppet?",
   "m_0395d8cd5ec2f6": "Søk i felt",

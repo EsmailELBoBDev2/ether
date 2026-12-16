@@ -80,6 +80,21 @@ func (b *Broker) qualityPlan(ctx context.Context, s *brokerSession, viewer *core
 		return nil, nil, nil
 	}
 	variants, limits := b.qualityVariants(ps.Info, dec, s, s.caps, b.qualityBitrateCap(ctx, s, viewer, ps.Info.BitrateKbps), fixedQuality)
+	if hs, ok := b.transcodeSession(s.public.ID); ok {
+		if output, ok := hs.(interface{ Decision() core.Decision }); ok {
+			actual := output.Decision()
+			if actual.ReasonCode == transcode.ReasonEncoderBusy && actual.MaxHeight > 0 {
+				dr := transcode.OutputDynamicRange(ps.Info, actual)
+				seen := map[int]bool{}
+				for _, v := range variants {
+					if v.Decision.MaxHeight > actual.MaxHeight && v.Rung.DynamicRange == dr && !seen[v.StepHeight] {
+						limits = append(limits, core.QualityLimitation{Height: v.StepHeight, Reason: transcode.ReasonEncoderBusy})
+						seen[v.StepHeight] = true
+					}
+				}
+			}
+		}
+	}
 	return variants, limits, nil
 }
 
@@ -333,7 +348,7 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 					reason = "encoder_tonemap_unavailable"
 				}
 				if errors.Is(err, transcode.ErrVAAPIToneCapacity) {
-					reason = transcode.ReasonEncoderToneMapCapacity
+					reason = transcode.ReasonEncoderBusy
 				}
 				var graph *transcode.GraphError
 				if errors.As(err, &graph) && graph.Code != "" {
@@ -341,7 +356,7 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 				}
 				// A tone-map speed estimate or temporary load can change
 				// by the time the player requests the variant.
-				if !adaptive || reason != transcode.ReasonEncoderToneMapCapacity {
+				if !adaptive || (reason != transcode.ReasonEncoderToneMapCapacity && reason != transcode.ReasonEncoderBusy) {
 					limits = append(limits, core.QualityLimitation{Height: limitHeight, Reason: reason})
 					continue
 				}

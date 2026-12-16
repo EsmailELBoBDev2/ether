@@ -284,11 +284,12 @@ type sessionEncoding struct {
 	// alias). emptyAt is the startSeg of the last run that published
 	// nothing. emptyRuns counts those in a row so a seek that lands on
 	// the previous keyframe cannot restart at the same n (lab: 143× at 695).
-	lastReal  int
-	emptyAt   int
-	emptyRuns int
-	failures  int // consecutive runs that failed without output
-	failErr   error
+	lastReal   int
+	emptyAt    int
+	emptyRuns  int
+	emptyTrack int // rendition whose encoder history these counters describe
+	failures   int // consecutive runs that failed without output
+	failErr    error
 	// deniedFilters are names ffmpeg reported missing. The next graph is
 	// built without them. Unknown filters are never assumed present.
 	deniedFilters       map[string]bool

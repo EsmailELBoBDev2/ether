@@ -73,7 +73,7 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 }
 
 func (s *Session) canResizeReplacementLocked() bool {
-	return s.contract == nil && !s.isDASH() && !s.staticTSQuality &&
+	return s.contract == nil && !s.fixedHLSEncodeQualityLocked() && !s.isDASH() && !s.staticTSQuality &&
 		(s.container == ContainerMPEGTS || s.container == ContainerFMP4)
 }
 

@@ -697,8 +697,6 @@ func unsupportedHardwareDecode(stderr string) bool {
 			"no support for codec",
 			"no support for this codec",
 			"failed to find a usable hardware profile",
-			"hardware does not support image parameters",
-			"hardware is lacking required capabilities",
 			"unsupported codec or profile",
 		} {
 			if strings.Contains(line, marker) {

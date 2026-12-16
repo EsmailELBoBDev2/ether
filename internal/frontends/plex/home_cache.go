@@ -123,7 +123,8 @@ func newHomeCache() *homeCache {
 // serveHome answers a Home route from the viewer's cached screen, or builds,
 // writes and stores it.
 func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string, build homeBuildFunc) {
-	ctx := r.Context()
+	ctx := withHomeRowBudget(r.Context())
+	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	w.Header().Add("Vary", "X-Plex-Language, X-Plex-Accept-Language, Accept-Language")
 	head := r.Method == http.MethodHead
@@ -133,7 +134,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 			s.writeHomeHead(w, r)
 			return
 		}
-		s.writeHomeBuild(w, r, build(ctx, r))
+		s.writeHomeBuild(w, r, s.buildHomeScreen(r, build))
 	}
 	if s.homeCache() == nil || pr == nil || pr.User == nil || s.liveSessionOnClient(pr) {
 		uncached()
@@ -288,6 +289,7 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	ctx := context.WithValue(s.exp().NoProviderWait(r.Context()), homePluginReadKey{}, &read)
 	b := build(ctx, r.WithContext(ctx))
 	b.pluginItems = read.Load()
+	b.skipCache = b.skipCache || homeRowsPartial(ctx)
 	if b.err != nil {
 		return b
 	}

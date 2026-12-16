@@ -206,6 +206,12 @@ func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
 // already arranged by that page (order, length, Look), with their own row
 // ids, drawn the way each row's Present asks.
 func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec Section, visibleCount int) pluginSectionPaint {
+	return readHomeRow(ctx, func(ctx context.Context) pluginSectionPaint {
+		return s.readPluginSectionHubs(ctx, pr, sec, visibleCount)
+	})
+}
+
+func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Section, visibleCount int) pluginSectionPaint {
 	markHomePluginRead(ctx)
 	exp := s.exp()
 	reader, ok := exp.(frontend.PluginLibraryRowsReader)
@@ -313,7 +319,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	mc.LibrarySectionUUID = sec.UUID
 	if isPluginKindSection(sec) {
 		plan := s.preparePluginSectionHubs(ctx, pr, sec, visibleCount)
-		hubs := plan.rows(s.paintHubPages(ctx, pr, plan.pages))
+		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages))
 		if hub := s.sectionMusicVideoHub(ctx, pr, sec, visibleCount); hub.Size > 0 {
 			hubs = append(hubs, hub)
 		}
@@ -357,7 +363,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	}
 	incomplete := false
 	if ra, err := s.recentlyAddedHub(ctx, pr, sec, visibleCount); err == nil {
-		specs = append(specs, ra)
+		if ra.ID != "" {
+			specs = append(specs, ra)
+		}
 	} else {
 		s.log.Warn("recently added hub", "section", sec.ID, "err", err)
 		incomplete = true
@@ -409,14 +417,16 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	if facts, ok := s.catalog().(frontend.RowFactsLoader); ok {
 		// Each producer still applies its own row policy. Prime their common
 		// release and rating facts with the union of bounded source windows.
-		facts.LoadRowFacts(ctx, candidates)
+		readHomeRow(ctx, func(ctx context.Context) []frontend.Title { return facts.LoadRowFacts(ctx, candidates) })
 	}
-	ctx = s.withRatingBatch(ctx, pr.User, candidates)
+	if ctx.Value(homeRowBudgetKey{}) == nil {
+		ctx = s.withRatingBatch(ctx, pr.User, candidates)
+	}
 	pages := make([]hubRender, 0, len(specs))
 	for _, spec := range specs {
-		pages = append(pages, s.prepareHub(ctx, pr, spec, hc, vis))
+		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hc, vis))
 	}
-	painted := s.paintHubPages(ctx, pr, pages)
+	painted := s.paintHomePages(ctx, pr, pages)
 	rows := painted[:0]
 	for i, row := range painted {
 		// Only rows with cards or directories can claim a library layout slot.
@@ -827,7 +837,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var live *model.Hub
 	if !shelves && (candidateSelection == nil || candidateSelection[liveHomeHubID]) &&
 		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) {
-		live, _ = s.liveTVHubProjection(r)
+		live = s.budgetedHomeLiveHub(ctx, r)
 	}
 	type finishSection func([]model.Hub) ([]model.Hub, map[string]frontend.Hub)
 	var pages []hubRender
@@ -842,7 +852,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	collectionCards := func(sec Section, pc frontend.HubContext) []frontend.Hub {
 		if sec.ID == firstSec && !shelves {
 			if source, ok := s.recommender().(collectionCardHubSource); ok {
-				return source.CollectionCardHubs(ctx, pr.User, pc, count)
+				return readHomeRow(ctx, func(ctx context.Context) []frontend.Hub {
+					return source.CollectionCardHubs(ctx, pr.User, pc, count)
+				})
 			}
 		}
 		return nil
@@ -855,7 +867,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		if isPluginKindSection(sec) {
 			progressStart := len(pages)
 			for _, spec := range progress {
-				pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
+				pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 			}
 			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
 			pluginScanTruncated = pluginScanTruncated || plan.scanTruncated
@@ -880,7 +892,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 						plan.served = map[string]frontend.Hub{}
 					}
 					plan.served[hub.ID] = hub
-					plan.pages = append(plan.pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{visible: count, section: sec.ID, renderSec: &secCopy}, s.sectionVisibility(ctx, sec)))
+					plan.pages = append(plan.pages, s.prepareHomeHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{visible: count, section: sec.ID, renderSec: &secCopy}, s.sectionVisibility(ctx, sec)))
 					plan.layout = append(plan.layout, frontend.NeutralHomeRow{})
 				}
 			}
@@ -953,7 +965,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		// Designer Home uses shared recommendation candidates. The library's
 		// native Recently Added shelf belongs to its Recommended tab.
 		if !composed && isVideoSection(sec) {
-			if ra, err := s.recentlyAddedHub(secCtx, pr, sec, count); err == nil {
+			if ra, err := s.recentlyAddedHub(secCtx, pr, sec, count); err == nil && ra.ID != "" {
 				specs = append(specs, ra)
 			}
 		}
@@ -1006,13 +1018,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 			// Subsequent shelf selection reuses these facts through the
 			// request memo while retaining its own membership and ranking.
-			loader.LoadRowFacts(ctx, candidates)
+			readHomeRow(ctx, func(ctx context.Context) []frontend.Title { return loader.LoadRowFacts(ctx, candidates) })
 		}
 		for _, spec := range progress {
-			pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
+			pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 		}
 		for _, spec := range specs {
-			pages = append(pages, s.prepareHub(secCtx, pr, spec, renderHC, vis))
+			pages = append(pages, s.prepareHomeHub(secCtx, pr, spec, renderHC, vis))
 		}
 		pageEnd := len(pages)
 		return func(rows []model.Hub) ([]model.Hub, map[string]frontend.Hub) {
@@ -1127,7 +1139,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 	perftrace.CataloguePhase(ctx, "home_render")
-	painted := s.paintHubPages(ctx, pr, pages)
+	painted := s.paintHomePages(ctx, pr, pages)
 
 	served := map[string]frontend.Hub{}
 	secBuilt := make(map[int][]model.Hub, len(allowedSecs))

@@ -1581,6 +1581,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		} else {
 			picked.Accel, picked.Features = core.HWAccel{Name: AccelNone}, hw.feat
 		}
+		if err == nil {
+			_, hardware := picked.videoEncoder()
+			if canUseCopy && hardware {
+				speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
+				if speed > 0 && speed < 1 {
+					picked.hardwareReservation.release()
+					err = errEncodeTooSlow
+				}
+			} else if canUseCopy && (!exactSoftwareCodec(picked) || graphFailure(picked) != nil) {
+				err = errNoContinuation
+			}
+		}
 		if _, hardware := picked.videoEncoder(); err == nil && !hardware {
 			speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
 			if !allowUnmeasuredH264Opening || speed != 0 {

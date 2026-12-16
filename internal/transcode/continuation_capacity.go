@@ -330,13 +330,14 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		}
 		break
 	}
-	if !pinned && !m.opts.hardwareOnly {
+	cpuHasRoom := !pinned && !m.opts.hardwareOnly && m.hasHardwareFallbackCPU()
+	if !pinned && !m.opts.hardwareOnly && (cpuHasRoom || m.opts.cpuLoad == nil) {
 		software := original
 		software.Accel, software.Features = core.HWAccel{Name: AccelNone}, root.feat
 		software.hardwareReservation = nil
 		if exactSoftwareCodec(software) && graphFailure(software) == nil {
 			speed := m.measuredEncodeSpeed(software, continuationCommand(software))
-			if speed >= 1 || m.hasHardwareFallbackCPU() && softwareEncodeFits(software, speed) {
+			if speed >= 1 || cpuHasRoom && softwareEncodeFits(software, speed) {
 				software.hardwareSkipReason = fasterEncoderSelected
 				if reason == lowerQualityForCapacity {
 					software.hardwareSkipReason = keepSelectedQuality
@@ -345,7 +346,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				return root, software, ctx.Err()
 			}
 			if smaller {
-				if picked, err := m.autoSoftwareQuality(software, !m.hasHardwareFallbackCPU()); err == nil {
+				if picked, err := m.autoSoftwareQuality(software, !cpuHasRoom); err == nil {
 					if picked.Decision.Reason == lowerQualityForCapacity {
 						setContinuationQualityReason(&picked.Decision, reason)
 					}

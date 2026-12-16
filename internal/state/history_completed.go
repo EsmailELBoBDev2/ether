@@ -11,6 +11,7 @@ import (
 )
 
 func init() {
+	store.RegisterAfter("state_completed_home_window", "state")
 	store.Register("state_completed_home_window", 1, `CREATE INDEX state_history_completed_home_window
 		ON state_history(user_id, viewed_at DESC, rating_key) WHERE completed=1;`)
 }

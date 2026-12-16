@@ -106,6 +106,7 @@ type BrokerDeps struct {
 	SourceHistory        SourceHistoryWriter
 	ActiveViewer         func(context.Context, int64) (*core.Viewer, error)
 	CanPlay              func(*core.Viewer, bool, time.Time) bool
+	PlaybackAccessError  func(*core.Viewer, bool, time.Time) error
 	// CurrentPlay rechecks a running item without imposing bedtime.
 	CurrentPlay func(context.Context, *core.Viewer, bool, time.Time) (*core.Viewer, error)
 	// FreshPlay re-reads fenced policy before admission. ErrPolicyUnconfirmed
@@ -503,16 +504,20 @@ func (b *Broker) isKindKey(key core.RatingKey) bool {
 }
 func (b *Broker) viewer(ctx context.Context, v *core.Viewer) (*core.Viewer, error) {
 	if v == nil || v.ID <= 0 {
-		return nil, core.ErrUnauthorized
+		return nil, core.PlaybackViewerMissing
 	}
 	active, err := b.deps.ActiveViewer(ctx, v.ID)
+	var refusal core.PlaybackRefusal
+	if errors.As(err, &refusal) {
+		return nil, err
+	}
+	if err != nil && !errors.Is(err, core.ErrUnauthorized) {
+		return nil, core.PlaybackPolicyUnavailable
+	}
 	if err != nil || active == nil || active.ID != v.ID {
-		return nil, core.ErrUnauthorized
+		return nil, core.PlaybackViewerInactive
 	}
 	return active, nil
-}
-func (b *Broker) permitted(v *core.Viewer, caps core.ClientCaps) bool {
-	return b.deps.CanPlay == nil || b.deps.CanPlay(v, caps.Remote, b.deps.Now())
 }
 
 // confirm applies a fenced playback policy when one is installed. The returned
@@ -543,7 +548,7 @@ func (b *Broker) confirmCurrent(ctx context.Context, v *core.Viewer, caps core.C
 }
 func (b *Broker) confirmPolicy(ctx context.Context, v *core.Viewer, caps core.ClientCaps, freshPlay func(context.Context, *core.Viewer, bool, time.Time) (*core.Viewer, error)) (*core.Viewer, error) {
 	if v == nil || v.ID <= 0 {
-		return nil, core.ErrUnauthorized
+		return nil, core.PlaybackViewerMissing
 	}
 	at := time.Now()
 	if b.deps.Now != nil {
@@ -555,14 +560,20 @@ func (b *Broker) confirmPolicy(ctx context.Context, v *core.Viewer, caps core.Cl
 			return fresh, nil
 		}
 		if err != nil && !errors.Is(err, core.ErrPolicyUnconfirmed) {
-			if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			var refusal core.PlaybackRefusal
+			if errors.As(err, &refusal) || (errors.Is(err, core.ErrUnauthorized) && err != core.ErrUnauthorized) ||
+				errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
-			return nil, core.ErrUnauthorized
+			return nil, core.PlaybackPolicyDenied
 		}
 	}
-	if !b.permitted(v, caps) {
-		return nil, core.ErrUnauthorized
+	if b.deps.PlaybackAccessError != nil {
+		if err := b.deps.PlaybackAccessError(v, caps.Remote, at); err != nil {
+			return nil, err
+		}
+	} else if b.deps.CanPlay != nil && !b.deps.CanPlay(v, caps.Remote, at) {
+		return nil, core.PlaybackPolicyDenied
 	}
 	return v, nil
 }
@@ -729,10 +740,21 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	planReqStarted := time.Now()
 	requested := b.deps.Now()
 	req = copyRequest(req)
-	v, err := b.viewer(ctx, req.Viewer)
+	req.Caps.ClientAttemptID = cmp.Or(req.Caps.ClientAttemptID, req.Intent.PlaybackID)
+	var failureTitle *core.Title
+	v := req.Viewer
+	if play {
+		defer func() {
+			failureReq := req
+			failureReq.Viewer = v
+			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr, requested)
+		}()
+	}
+	confirmedViewer, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
 		return frontend.PlayPlan{}, err
 	}
+	v = confirmedViewer
 	targets := 0
 	if req.Item != 0 {
 		targets++
@@ -743,11 +765,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.DirectLive != nil {
 		targets++
 	}
-	if req.Protocol == "" || req.Device.ID == "" || targets != 1 {
-		return frontend.PlayPlan{}, core.ErrUnauthorized
+	if req.Device.ID == "" {
+		return frontend.PlayPlan{}, core.PlaybackClientMissing
+	}
+	if req.Protocol == "" || targets != 1 {
+		return frontend.PlayPlan{}, core.PlaybackRequestInvalid
 	}
 	if req.Protocol == "silo" && req.Intent.ClientSessionID != "" && !canonicalUUID(req.Intent.ClientSessionID) {
-		return frontend.PlayPlan{}, core.ErrUnauthorized
+		return frontend.PlayPlan{}, core.PlaybackSessionIDInvalid
 	}
 	if req.Protocol == "vela" {
 		req.Caps.OriginalPlayback = nil
@@ -768,18 +793,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			ctx = core.WithoutPlayCacheHints(ctx)
 		}
 	}
-	var failureTitle *core.Title
 	conversionForbidden := req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding
 	if conversionForbidden {
 		ctx = core.WithClientConversionDisabled(ctx)
 		defer func() { planErr = frontend.WithoutPlaybackConversion(planErr) }()
-	}
-	if play {
-		defer func() {
-			failureReq := req
-			failureReq.Viewer = v
-			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr, requested)
-		}()
 	}
 
 	// Plex-specific version and stream identifiers remain on the existing Plex
@@ -1554,6 +1571,16 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	opened := b.deps.Now()
 	v, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
+		// Attribute an inactive viewer's Open only if the plan matches the
+		// requesting viewer, device and protocol.
+		if req.Viewer != nil && req.Device.ID != "" {
+			b.mu.Lock()
+			p, ok := b.plans[req.PlanID]
+			b.mu.Unlock()
+			if ok && p.request.Viewer.ID == req.Viewer.ID && p.request.Device.ID == req.Device.ID && p.request.Protocol == req.Protocol {
+				b.reportPlaybackFailure(ctx, "open", p.request, nil, err, opened)
+			}
+		}
 		return frontend.Session{}, err
 	}
 	b.mu.Lock()
@@ -1561,18 +1588,34 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if b.closed {
 		ok = false
 	}
-	if ok && (p.opening || p.request.Viewer.ID != v.ID || p.request.Protocol != req.Protocol || req.Device.ID == "" || p.request.Device.ID != req.Device.ID) {
-		ok = false
+	var refusal error
+	switch {
+	case !ok || p.opening:
+		refusal = core.ErrUnauthorized
+	case p.request.Viewer.ID != v.ID:
+		refusal = core.PlaybackSessionViewerClash
+	case req.Device.ID == "":
+		refusal = core.PlaybackClientMissing
+	case p.request.Device.ID != req.Device.ID:
+		refusal = core.PlaybackSessionClientClash
+	case p.request.Protocol != req.Protocol:
+		refusal = core.PlaybackSessionProtocolClash
 	}
 	var openEpoch uint64
-	if ok {
+	if refusal == nil {
 		p.opening = true
 		b.plans[req.PlanID] = p
 		openEpoch = b.nonGroupEpoch[ownerGateKey(v.ID, p.request.Caps.ClientID)]
 	}
 	b.mu.Unlock()
-	if !ok {
-		return frontend.Session{}, core.ErrUnauthorized
+	if refusal != nil {
+		if refusal == core.PlaybackClientMissing && p.request.Protocol == req.Protocol {
+			failureReq := p.request
+			failureReq.Caps.ClientID = ""
+			failureReq.Device = req.Device
+			b.reportPlaybackFailure(ctx, "open", failureReq, nil, refusal, opened)
+		}
+		return frontend.Session{}, refusal
 	}
 	if p.request.Intent.AllowTranscoding != nil && !*p.request.Intent.AllowTranscoding {
 		defer func() { openErr = frontend.WithoutPlaybackConversion(openErr) }()
@@ -1635,29 +1678,29 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		}
 	}()
 	if b.deps.Now().Sub(p.created) > planLifetime {
-		return frontend.Session{}, core.ErrUnauthorized
+		return frontend.Session{}, core.PlaybackPlanExpired
 	}
 	v, err = b.viewer(ctx, req.Viewer)
 	if err != nil {
-		return frontend.Session{}, core.ErrUnauthorized
+		return frontend.Session{}, err
 	}
 	v, err = b.confirm(ctx, v, p.request.Caps)
 	if err != nil {
 		return frontend.Session{}, err
 	}
 	if limit := b.deps.BitrateLimit(v); limit > 0 && (p.request.Caps.MaxBitrateKbps == 0 || p.request.Caps.MaxBitrateKbps > limit) {
-		return frontend.Session{}, core.ErrUnauthorized
+		return frontend.Session{}, core.PlaybackBitrateChanged
 	}
 	if p.request.Caps.Remote && b.deps.RemoteBitrateLimit != nil {
 		if limit := b.deps.RemoteBitrateLimit(); limit > 0 && (p.request.Caps.MaxBitrateKbps == 0 || p.request.Caps.MaxBitrateKbps > limit) {
-			return frontend.Session{}, core.ErrUnauthorized
+			return frontend.Session{}, core.PlaybackBitrateChanged
 		}
 	}
 	if b.deps.ApplyRuleLimits != nil {
 		probe := p.request.Caps
 		probe.MaxBitrateKbps = 0
 		if limit := b.deps.ApplyRuleLimits(ctx, probe, v, nil).MaxBitrateKbps; limit > 0 && (p.request.Caps.MaxBitrateKbps == 0 || p.request.Caps.MaxBitrateKbps > limit) {
-			return frontend.Session{}, core.ErrUnauthorized
+			return frontend.Session{}, core.PlaybackBitrateChanged
 		}
 	}
 	if p.live {

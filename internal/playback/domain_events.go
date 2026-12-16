@@ -138,6 +138,7 @@ func BaseSessionContext(ps *core.PlaySession, title *core.Title, user *core.User
 		ctx.Client.Product = ps.Client.Product
 		ctx.Client.Version = ps.Client.Version
 		ctx.Client.Protocol = string(ps.Client.Protocol)
+		ctx.Client.AttemptID = ps.Client.ClientAttemptID
 
 		ctx.Network.RemoteIP = ps.Client.ClientIP
 		if ps.Client.Remote {

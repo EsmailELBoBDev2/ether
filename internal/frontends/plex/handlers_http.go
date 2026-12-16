@@ -91,7 +91,8 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
+	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
+		s.reportPlaybackFailure(ctx, pr, &p, nil, err)
 		writePlaybackStatus(w, http.StatusForbidden)
 		return
 	}

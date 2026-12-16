@@ -214,9 +214,17 @@ func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req front
 		b.mu.Unlock()
 		return frontend.Session{}, false, nil
 	}
-	if current.public.Protocol != req.Protocol || current.public.ViewerID != v.ID || current.public.Device.ID != p.request.Device.ID {
+	if current.public.Protocol != req.Protocol {
 		b.mu.Unlock()
-		return frontend.Session{}, false, core.ErrUnauthorized
+		return frontend.Session{}, false, core.PlaybackSessionProtocolClash
+	}
+	if current.public.ViewerID != v.ID {
+		b.mu.Unlock()
+		return frontend.Session{}, false, core.PlaybackSessionViewerClash
+	}
+	if current.public.Device.ID != p.request.Device.ID {
+		b.mu.Unlock()
+		return frontend.Session{}, false, core.PlaybackSessionClientClash
 	}
 	old := *current
 	b.mu.Unlock()

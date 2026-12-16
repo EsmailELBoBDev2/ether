@@ -54,6 +54,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var providerLimit *core.ProviderConnectionCapError
 	var audio *core.RequiredAudioLanguageError
 	var indexers *core.IndexersPausedError
+	var sourceAuth *core.SourceAuthError
+	var refusal core.PlaybackRefusal
 	var throttled *core.DebridThrottleError
 	var profile *core.NoProfileReleaseError
 	var copies interface{ OtherCopiesTried() bool }
@@ -62,6 +64,15 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
+	case errors.Is(err, core.ErrSourceAuth):
+		name := ""
+		if errors.As(err, &sourceAuth) {
+			name = logredact.Source(core.IndexerDisplayLabel(sourceAuth.Indexer))
+		}
+		p.Indexer = name
+		p.ReasonSubject = name
+		p.ReasonCode = "indexer_login_rejected"
+		p.Reason = cmp.Or(p.Indexer, "An indexer") + " rejected Ether's login — check its API key in Sources > Indexers"
 	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow), errors.Is(err, core.ErrJobsBusy), store.IsDatabaseWriteContention(err):
 		p.ReasonCode, p.Reason = "preparing", "The source is still getting ready"
 	case errors.Is(err, core.ErrDownloadQueued):
@@ -112,6 +123,40 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 			p.ReasonCode, p.Reason = bedtime.Code(), "this viewer reached their episodes-in-a-row limit"
 		default:
 			p.ReasonCode, p.Reason = "bedtime", "playback is blocked by this viewer's bedtime settings"
+		}
+	case errors.As(err, &refusal):
+		p.ReasonCode = string(refusal)
+		p.ReasonSubject = logredact.Source(cmp.Or(p.Viewer.DisplayName, p.Viewer.Username))
+		viewer := cmp.Or(p.ReasonSubject, "this viewer")
+		switch refusal {
+		case core.PlaybackViewerMissing:
+			p.Reason = "Ether could not find the viewer for this request"
+		case core.PlaybackViewerInactive:
+			p.Reason = viewer + " is inactive"
+		case core.PlaybackRemoteDisabled:
+			p.Reason = "Remote streaming is off for " + viewer
+		case core.PlaybackPolicyUnavailable:
+			p.Reason = "Ether could not read the playback rules for " + viewer
+		case core.PlaybackPolicyDenied:
+			p.Reason = "The playback rules for " + viewer + " refused this request"
+		case core.PlaybackClientMissing:
+			p.Reason = "The device sent no client ID"
+		case core.PlaybackSessionViewerClash:
+			p.Reason = "Another viewer's session is using this ID"
+		case core.PlaybackSessionClientClash:
+			p.Reason = "Another device's session is using this ID"
+		case core.PlaybackSessionProtocolClash:
+			p.Reason = "Another app's session is using this ID"
+		case core.PlaybackSessionIDInvalid:
+			p.Reason = "The app sent an invalid session ID"
+		case core.PlaybackRequestInvalid:
+			p.Reason = "The app sent an invalid playback request"
+		case core.PlaybackPlanExpired:
+			p.Reason = "The app waited too long to start playback"
+		case core.PlaybackBitrateChanged:
+			p.Reason = "The stream would exceed the current quality limit"
+		default:
+			p.Reason = "This viewer isn't allowed to play here"
 		}
 	case errors.Is(err, core.ErrUnauthorized):
 		p.ReasonCode, p.Reason = "access_denied", "this viewer isn't allowed to play here"
@@ -223,7 +268,7 @@ func (b *Bus) PublishPlaybackAttemptFailure(ctx context.Context, stage string, u
 	}
 	p.Viewer = PlaybackViewerContext{ID: user.ID, Username: user.Username, DisplayName: user.Title}
 	p.Client = PlaybackClientContext{
-		ID: caps.ClientID, Name: cmp.Or(caps.DeviceName, caps.Device), Product: caps.Product,
+		AttemptID: caps.ClientAttemptID, ID: caps.ClientID, Name: cmp.Or(caps.DeviceName, caps.Device), Product: caps.Product,
 		Platform: caps.Platform, Protocol: string(caps.Protocol), Version: caps.Version,
 	}
 	if key != 0 {
@@ -252,16 +297,36 @@ func (p PlaybackSessionFailedPayload) AttemptOutcome() core.AttemptOutcome {
 		state = core.AttemptCanceled
 	case "source_cooldown", "indexer_budget_exhausted", "source_budget_exhausted", "search_paused", "download_service_busy", "preparing", "download_queued", "more_candidates":
 		state = core.AttemptDeferred
-	case "content_rating", "content_policy", "bedtime", "access_denied", "release_identity_rejected", "wrong_content", "release_rejected":
+	case "content_rating", "content_policy", "bedtime", "access_denied",
+		string(core.PlaybackViewerMissing), string(core.PlaybackViewerInactive), string(core.PlaybackRemoteDisabled),
+		string(core.PlaybackPolicyUnavailable), string(core.PlaybackPolicyDenied), string(core.PlaybackClientMissing),
+		string(core.PlaybackSessionViewerClash), string(core.PlaybackSessionClientClash), string(core.PlaybackSessionProtocolClash),
+		string(core.PlaybackSessionIDInvalid), string(core.PlaybackRequestInvalid), string(core.PlaybackPlanExpired), string(core.PlaybackBitrateChanged),
+		"release_identity_rejected", "wrong_content", "release_rejected":
 		state = core.AttemptRejected
 	case "no_release", "no_matching_version":
 		state = core.AttemptEmpty
 	}
 	return core.AttemptOutcome{
 		State: state, Code: p.ReasonCode, Stage: p.Stage,
-		Detail: logredact.Source(cmp.Or(p.Reason, p.Error)), ReleaseDate: p.ReleaseDate,
+		Detail: logredact.Source(cmp.Or(p.Reason, p.Error)), Subject: p.ReasonSubject, ReleaseDate: p.ReleaseDate,
 		Profile: p.QualityProfile, OtherCopies: p.OtherCopiesTried,
 	}
+}
+
+// DetailedPlaybackFailure identifies start failures with an owner-only reason.
+func DetailedPlaybackFailure(err error) bool {
+	var refusal core.PlaybackRefusal
+	return errors.As(err, &refusal) || errors.Is(err, core.ErrSourceAuth)
+}
+
+func PlaybackStartOutcome(stage string, err error, title *core.Title, detail string, user *core.User) core.AttemptOutcome {
+	p := PlaybackSessionFailedPayload{Stage: stage, Error: detail}
+	if user != nil {
+		p.Viewer = PlaybackViewerContext{DisplayName: user.Title, Username: user.Username}
+	}
+	p.SetPlaybackFailureReason(err, title)
+	return p.AttemptOutcome()
 }
 
 // ClassifyAttempt uses the playback failure vocabulary for resolver searches

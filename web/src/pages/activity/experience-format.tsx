@@ -207,6 +207,42 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
     return t("The folder or drive holding this file is offline");
   }
   switch (outcome?.code) {
+    case "indexer_login_rejected":
+      return t("{indexer} rejected Ether's login — check its API key in Sources > Indexers", {
+        indexer: outcome.subject || t("An indexer"),
+      });
+    case "viewer_missing":
+      return t("Ether could not find the viewer for this request");
+    case "viewer_inactive":
+      return t("{viewer} is inactive", { viewer: outcome.subject || t("This viewer") });
+    case "remote_streaming_off":
+      return t("Remote streaming is off for {viewer}", {
+        viewer: outcome.subject || t("This viewer"),
+      });
+    case "playback_policy_unavailable":
+      return t("Ether could not read the playback rules for {viewer}", {
+        viewer: outcome.subject || t("This viewer"),
+      });
+    case "playback_policy_denied":
+      return t("The playback rules for {viewer} refused this request", {
+        viewer: outcome.subject || t("This viewer"),
+      });
+    case "client_id_missing":
+      return t("The device sent no client ID");
+    case "session_viewer_mismatch":
+      return t("Another viewer's session is using this ID");
+    case "session_client_mismatch":
+      return t("Another device's session is using this ID");
+    case "session_protocol_mismatch":
+      return t("Another app's session is using this ID");
+    case "session_id_invalid":
+      return t("The app sent an invalid session ID");
+    case "playback_request_invalid":
+      return t("The app sent an invalid playback request");
+    case "playback_plan_expired":
+      return t("The app waited too long to start playback");
+    case "playback_bitrate_changed":
+      return t("The stream would exceed the current quality limit");
     case "plugin_source_open_failed":
       return outcome.detail || reason;
     case "canceled":

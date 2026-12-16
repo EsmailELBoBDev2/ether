@@ -217,7 +217,8 @@ func omitIndexerTiming(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, ErrIndexerPaused) || errors.Is(err, ErrCategoryUnsupported)
 }
 
-func (m *Manager) recordIndexerTimingLocked(id string, ms int64, errCode string) {
+// indexerHealthLocked returns or creates the health entry while searchTimingMu is held.
+func (m *Manager) indexerHealthLocked(id string) *indexerTimingHistory {
 	if m.timingHistory == nil {
 		m.timingHistory = map[string]*indexerTimingHistory{}
 	}
@@ -226,6 +227,11 @@ func (m *Manager) recordIndexerTimingLocked(id string, ms int64, errCode string)
 		h = &indexerTimingHistory{}
 		m.timingHistory[id] = h
 	}
+	return h
+}
+
+func (m *Manager) recordIndexerTimingLocked(id string, ms int64, errCode string) {
+	h := m.indexerHealthLocked(id)
 	h.samples = append(h.samples, ms)
 	if len(h.samples) > maxIndexerTimingSamples {
 		h.samples = append(h.samples[:0], h.samples[len(h.samples)-maxIndexerTimingSamples:]...)
@@ -938,7 +944,7 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 			ConfiguredName: s.configuredName,
 		}
 		if !s.skipped && s.finished {
-			failures.add(s.err, s.configuredName)
+			failures.add(s.err, s.name)
 		}
 		switch {
 		case s.skipped:
@@ -1067,13 +1073,14 @@ func classifyIndexerError(err error) string {
 	case errors.Is(err, ErrCategoryUnsupported):
 		return "category_unsupported"
 	}
+	if errors.Is(err, core.ErrSourceAuth) {
+		return "auth_failed"
+	}
 	var ae *APIError
 	if errors.As(err, &ae) {
 		switch {
 		case ae.Budget:
 			return "budget_exhausted"
-		case ae.Code == http.StatusUnauthorized || ae.Code == http.StatusForbidden || ae.Code == 100 || ae.Code == 101 || ae.Code == 102:
-			return "auth_failed"
 		case ae.Code == http.StatusTooManyRequests:
 			return "rate_limited"
 		case ae.Code >= 500 && ae.Code < 600:

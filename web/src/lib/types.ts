@@ -1244,6 +1244,7 @@ export interface IndexerStatus {
   retryAt?: number;
   pausedUntil?: number;
   missingDefinition?: boolean;
+  lastError?: string;
   enabled: boolean;
   torrent: boolean;
 }

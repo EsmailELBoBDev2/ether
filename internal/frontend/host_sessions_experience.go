@@ -1079,13 +1079,24 @@ func (t *BindingTable[R]) Put(e *Binding[R]) {
 // Claim reserves a client-chosen ID before any playback/transcoder work. A
 // different viewer or device cannot replace, reuse, stop, or probe that binding.
 func (t *BindingTable[R]) Claim(ID string, UserID int64, ClientID string, now time.Time) bool {
+	return t.ClaimPlayback(ID, UserID, ClientID, now) == nil
+}
+
+// ClaimPlayback checks ownership under the same lock as the reservation.
+func (t *BindingTable[R]) ClaimPlayback(ID string, UserID int64, ClientID string, now time.Time) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e, ok := t.m[ID]; ok {
-		return e.UserID == UserID && e.ClientID == ClientID
+		if e.UserID != UserID {
+			return core.PlaybackSessionViewerClash
+		}
+		if e.ClientID != ClientID {
+			return core.PlaybackSessionClientClash
+		}
+		return nil
 	}
 	t.m[ID] = &Binding[R]{ID: ID, UserID: UserID, ClientID: ClientID, StreamToken: crand.Text(), UpdatedAt: now}
-	return true
+	return nil
 }
 
 func (t *BindingTable[R]) Get(ID string) (*Binding[R], bool) {

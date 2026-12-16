@@ -294,6 +294,11 @@ func (m *Manager) Remaining(ctx context.Context) ([]Remaining, error) {
 		if err != nil {
 			return out, err
 		}
+		m.searchTimingMu.RLock()
+		if health := m.timingHistory[cl.indexerID()]; health != nil {
+			r.LastError = health.lastError
+		}
+		m.searchTimingMu.RUnlock()
 		out = append(out, r)
 	}
 	return out, nil
@@ -348,9 +353,13 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 				slots[i].err = ctx.Err()
 				return
 			}
+			started := time.Now()
 			res, err := cl.SearchRescue(ctx, req)
 			if !cl.Config().Enabled {
 				return
+			}
+			if errors.Is(err, core.ErrSourceAuth) {
+				m.recordIndexerTiming(cl.indexerID(), time.Since(started), err)
 			}
 			slots[i].results, slots[i].err = res, err
 			if arrived != nil && err == nil && len(res) > 0 {
@@ -361,12 +370,16 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 	wg.Wait()
 	seen := map[string]int{}
 	var merged []core.Release
+	var failures fleetSearchFailures
 	for i, s := range slots {
 		if !clients[i].Config().Enabled {
 			continue
 		}
 		if s.err != nil {
 			noteSearchMiss(ctx, s.err)
+			if errors.Is(s.err, core.ErrSourceAuth) {
+				failures.add(s.err, clients[i].Name())
+			}
 		}
 		for _, r := range s.results {
 			key := mergeDedupeKey(r)
@@ -377,6 +390,9 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 			seen[key] = len(merged)
 			merged = append(merged, r)
 		}
+	}
+	if len(merged) == 0 {
+		return nil, failures.err()
 	}
 	return merged, nil
 }
@@ -392,6 +408,7 @@ type searchOutcome struct {
 type fleetSearchFailures struct {
 	eligible, budgetErrors int
 	firstNonBudgetErr      error
+	sourceAuth             *core.SourceAuthError
 	budgetCauses           []error
 }
 
@@ -405,6 +422,10 @@ func (f *fleetSearchFailures) add(err error, name string) {
 	if errors.Is(err, core.ErrBudgetExhausted) {
 		f.budgetErrors++
 		f.budgetCauses = append(f.budgetCauses, namedBudgetError(err, name))
+	} else if errors.Is(err, core.ErrSourceAuth) {
+		if f.sourceAuth == nil {
+			f.sourceAuth = &core.SourceAuthError{Indexer: name}
+		}
 	} else if err != nil && f.firstNonBudgetErr == nil {
 		f.firstNonBudgetErr = err
 	}
@@ -429,6 +450,8 @@ func (f fleetSearchFailures) err() error {
 			return &core.PlaybackCooldownError{SourceCooldownError: &core.SourceCooldownError{Account: earliest.Account, Until: earliest.Until, Cause: budget}}
 		}
 		return budget
+	case f.sourceAuth != nil:
+		return f.sourceAuth
 	case f.firstNonBudgetErr != nil:
 		return f.firstNonBudgetErr
 	case f.budgetErrors > 0:
@@ -605,7 +628,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	day := time.Now().UTC().Format("2006-01-02")
 	for i, s := range slots {
 		shareKey := clients[i].Name() + "|" + purpose
-		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped || !clients[i].Config().Enabled, name: clients[i].Config().Name}
+		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped || !clients[i].Config().Enabled, name: clients[i].Name()}
 		if s.err != nil {
 			if !errors.Is(s.err, errSpeculativeShare) || m.shouldLogSpeculativeShare(shareKey, day) {
 				m.logSearchFailure(ctx, clients[i], req, s.err)
@@ -729,6 +752,12 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		}
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
+	if errors.Is(err, core.ErrSourceAuth) {
+		m.searchTimingMu.Lock()
+		m.indexerHealthLocked(cl.indexerID()).lastError = "auth_failed"
+		m.searchTimingMu.Unlock()
+		return nil, &core.SourceAuthError{Indexer: cl.Name()}
+	}
 	return b, namedBudgetError(err, cl.Config().Name)
 }
 

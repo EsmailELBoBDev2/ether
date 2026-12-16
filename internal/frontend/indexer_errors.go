@@ -117,6 +117,8 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	var limit *core.ServerStreamLimitError
 	var uncached *core.UncachedError
 	switch {
+	case errors.Is(err, core.ErrSourceAuth):
+		return "playback_unavailable", http.StatusServiceUnavailable, text.unavailable
 	case errors.Is(err, core.ErrUnreleased):
 		return "title_unreleased", http.StatusConflict, unreleasedMessage(err, locale)
 	case errors.As(err, &pin):

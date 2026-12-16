@@ -2159,10 +2159,7 @@ func originalChoicePath(plan frontend.PlayPlan, audioOnly bool, c client) object
 	if plan.Media.Size > 0 {
 		path["byteLength"] = plan.Media.Size
 	}
-	sourceKbps := plan.Media.BitrateKbps
-	if sourceKbps <= 0 && plan.Media.Size > 0 && plan.Media.Duration > 0 {
-		sourceKbps = int(float64(plan.Media.Size*8) / plan.Media.Duration.Seconds() / 1000)
-	}
+	sourceKbps := (frontend.ReleaseVariant{Info: plan.Media}).DisplayBitrateKbps(0)
 	if sourceKbps > 0 {
 		path["bitrate"] = sourceKbps * 1000
 		if capKbps := clientBitrateKbps(c.MaxBitrate); capKbps > 0 && sourceKbps > capKbps {

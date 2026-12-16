@@ -814,13 +814,15 @@ func estimateVariantInfo(t *core.Title, rel core.Release, wanted []string) core.
 	}
 
 	return core.MediaInfo{
-		Container:   container,
-		Duration:    dur,
-		Size:        size,
-		FileSize:    fileSize,
-		BitrateKbps: bitrate,
-		Streams:     streams,
-		Estimated:   true,
+		Container:           container,
+		Duration:            dur,
+		Size:                size,
+		FileSize:            fileSize,
+		BitrateKbps:         bitrate,
+		SyntheticBitrate:    true,
+		SyntheticVideoCodec: info.VideoCodec == "" || strings.HasPrefix(rel.ID, core.VersionSelectorPrefix),
+		Streams:             streams,
+		Estimated:           true,
 	}
 }
 

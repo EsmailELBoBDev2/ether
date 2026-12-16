@@ -1199,10 +1199,15 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			info, probedSource = cachedAuto, true
 		}
 	}
-	file := displayPartFile(t, library, sessionFileVersion(info, ps, resumed.rel))
+	version := sessionFileVersion(info, ps, resumed.rel)
+	if singleDetail && !sessionMedia {
+		info = version.DisplayMedia(t.Runtime)
+		version.Info = info
+	}
+	file := displayPartFile(t, library, version)
 	htmlTV := !sessionMedia && plexSmartTVClient(pr)
 	if htmlTV {
-		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info)
+		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info, !singleDetail)
 	}
 	catalogueDetail := singleDetail && !sessionMedia && pr.catalogueDetailKey == t.Key
 	firstPlaceholderIndex := -1
@@ -1210,6 +1215,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		info, firstPlaceholderIndex = catalogueDetailEstimate(t, info, frontend.ReleaseInfo{})
 	}
 	m := buildFileMedia(t, info, stamp, file)
+	if singleDetail && !sessionMedia {
+		m.Part[0].Bitrate = m.Bitrate
+	}
 	if !withStreams && !sessionMedia && info.Estimated {
 		var claim *frontend.Release
 		if ps != nil && ps.Resolution != nil && ps.Resolution.Release.ID != "" && !strings.HasPrefix(ps.Resolution.Release.ID, frontend.VersionSelectorPrefix) {
@@ -1409,8 +1417,8 @@ func unprobedListMedia(m *model.Media, t *frontend.Title, claim *frontend.Releas
 	dur := ms(t.Runtime)
 	m.Duration = dur
 	m.Bitrate = 0
-	if size > 0 && t.Runtime > 0 {
-		m.Bitrate = int(float64(size) * 8 / t.Runtime.Seconds() / 1000)
+	if claim != nil {
+		m.Bitrate = (frontend.ReleaseVariant{Release: *claim}).DisplayBitrateKbps(t.Runtime)
 	}
 	// The HTML TV apps can see the list row before the detail or queue.
 	// Keep the same video dimensions and codec on those surfaces.

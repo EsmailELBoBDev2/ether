@@ -149,7 +149,7 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	usedLabels := map[string]bool{versions[0].Label: true}
 	primary := versions[0]
 	if primary.Auto {
-		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.Info)
+		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.DisplayMedia(title.Runtime))
 	}
 	usedFiles := versionDisplayFiles(title, auto)
 	for _, v := range versions {

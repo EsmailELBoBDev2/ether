@@ -146,8 +146,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			selected = int64(t.Key)
 			if ps.Resolution != nil && !frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) {
 				for _, v := range versions {
-					if (ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
-						v.ID == ps.Resolution.VersionSelector {
+					if !v.Auto && ((ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
+						v.ID == ps.Resolution.VersionSelector) {
 						selected = s.variantMediaID(t, v, ids)
 						break
 					}
@@ -226,10 +226,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			sameRelease = v.Release.SelectedFileScope() == resumedRel.SelectedFileScope()
 		}
 		playedSlot := id == infoTarget && (probed || (ps != nil && (!sameRelease || v.Info.Estimated)))
-		// A saved Auto session can fill an unresolved Auto row even when
-		// the same release also has a named offer in the menu.
-		resumedAuto := streams && !batchDetail && pr.versionItemKey == t.Key && ps == nil && hasResumed && frontend.IsAutoVersionSelector(resumedSelector) && placeholderSlot(v)
-		probedAuto := v.Auto && (sameRelease || resumedAuto) && probed
+		// A saved Auto probe can fill the unresolved Auto row. A cold
+		// explicit slot can show its own saved probe until it has a pick.
+		resumedSlot := ps == nil && hasResumed && placeholderSlot(v)
+		playedSlot = playedSlot && (ps != nil || !hasResumed || sameRelease || resumedSlot)
+		resumedAuto := resumedSlot && streams && !batchDetail && pr.versionItemKey == t.Key &&
+			frontend.IsAutoVersionSelector(resumedSelector)
+		probedAuto := v.Auto && probed && (sameRelease || resumedAuto)
 		if playedSlot || probedAuto {
 			v.Info = slotInfo
 			appliedSlotProbe = probed && slotInfo.Video() != nil
@@ -277,10 +280,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if catalogueDetail {
 			v.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, v.Info, v.Release.Info)
 		}
+		v.Info = v.DisplayMedia(t.Runtime)
 		if manualOffer {
-			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.DisplayBitrateKbps(t.Runtime)}
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
 		} else if htmlTV {
-			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
+			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, !v.Auto)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
@@ -305,20 +309,15 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				claim = &v.Release
 			}
 			unprobedListMedia(&m, t, claim, htmlTV)
+			m.Part[0].Bitrate = m.Bitrate
 		}
 		if listedChoice {
-			// The release label carries the picture quality and size for
-			// the picker. Media attributes also feed automatic selection.
-			m.Bitrate = 0
+			// Withhold the container to keep the row a manual offer.
 			m.Container = ""
 			m.Part[0].Container = ""
 		} else if manualOffer && coldWebOffer {
 			// Plex Web hides unverified offers when they carry no file facts.
-			m.Bitrate = 0
-		} else if streams {
-			// Only the version picker needs a rate; list rows claim nothing
-			// for a cold slot.
-			s.fillVersionBitrate(ctx, t, v, &m)
+			m.Bitrate, m.Part[0].Bitrate = 0, 0
 		}
 		if streams {
 			if issuePlayID {

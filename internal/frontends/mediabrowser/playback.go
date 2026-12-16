@@ -806,7 +806,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
 	if !versionRequested && len(variants) == 1 && variants[0].Auto && variants[0].Info.Estimated {
-		i.applyVersionMediaFacts(source, wireID, variants[0].Info)
+		i.applyVersionMediaFacts(source, wireID, variants[0].DisplayMedia(0))
 	}
 	if versionRequested || autoSwitchedRelease != "" {
 		source["Name"] = plannedMediaSourceName(plan)
@@ -1461,13 +1461,16 @@ func (i *instance) mediaSourceDialect(source map[string]any) {
 // upstream URL. Compatibility is filled in only from the broker's plan.
 func mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
 	source := map[string]any{
-		"Id": id, "Container": media.Container, "RunTimeTicks": media.Duration.Nanoseconds() / 100, "Bitrate": media.BitrateKbps * 1000,
+		"Id": id, "Container": media.Container, "RunTimeTicks": media.Duration.Nanoseconds() / 100,
 		"Protocol": "Http", "Type": "Default", "IsRemote": true, "ReadAtNativeFramerate": false, "IgnoreDts": false, "IgnoreIndex": false, "GenPtsInput": false,
 		"SupportsDirectPlay": false, "SupportsDirectStream": false, "SupportsTranscoding": false, "IsInfiniteStream": false,
 		// Jellyfin's strict SDK requires a boolean. Until the broker exposes
 		// version-scoped marker status, use the conservative false fallback.
 		"RequiresOpening": false, "RequiresClosing": false, "RequiresLooping": false, "SupportsProbing": !media.Estimated && len(media.Streams) > 0, "TranscodingSubProtocol": "http", "HasSegments": false,
 		"Formats": []string{}, "MediaAttachments": []any{}, "RequiredHttpHeaders": map[string]string{}, "MediaStreams": mediaStreams(publishedMediaStreams(media)),
+	}
+	if rate := (frontend.ReleaseVariant{Info: media}).DisplayBitrateKbps(0); rate > 0 {
+		source["Bitrate"] = rate * 1000
 	}
 	if size := mediaSourceSize(media); size > 0 {
 		source["Size"] = size
@@ -1489,6 +1492,9 @@ func (i *instance) mediaSourceDTO(id string, media frontend.MediaInfo) map[strin
 }
 
 func publishedMediaStreams(media frontend.MediaInfo) []frontend.StreamInfo {
+	if media.SyntheticBitrate || media.SyntheticVideoCodec {
+		media = (frontend.ReleaseVariant{Info: media}).DisplayMedia(0)
+	}
 	if !frontend.HideEstimatedAudioTracks(media) {
 		return media.Streams
 	}
@@ -1536,7 +1542,10 @@ func mediaStreams(streams []frontend.StreamInfo) []any {
 			// Data/attachment streams have no MediaBrowser kind.
 			continue
 		}
-		m := map[string]any{"Index": s.Index, "Type": kind, "Codec": s.Codec, "Language": s.Language, "IsDefault": s.Default, "IsForced": s.Forced, "IsExternal": s.External, "Width": s.Width, "Height": s.Height, "Channels": s.Channels, "IsInterlaced": s.Interlaced, "IsHearingImpaired": false, "IsOriginal": false, "IsTextSubtitleStream": false, "SupportsExternalStream": false}
+		m := map[string]any{"Index": s.Index, "Type": kind, "Language": s.Language, "IsDefault": s.Default, "IsForced": s.Forced, "IsExternal": s.External, "Width": s.Width, "Height": s.Height, "Channels": s.Channels, "IsInterlaced": s.Interlaced, "IsHearingImpaired": false, "IsOriginal": false, "IsTextSubtitleStream": false, "SupportsExternalStream": false}
+		if s.Codec != "" {
+			m["Codec"] = s.Codec
+		}
 		if s.DefaultDisposition != nil {
 			m["IsDefault"] = *s.DefaultDisposition
 		}

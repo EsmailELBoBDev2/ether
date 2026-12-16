@@ -613,37 +613,20 @@ func (s surfaceLiveTV) ResolveGuideChannelGUIDs(ctx context.Context, v *core.Vie
 	if _, err := s.viewer(ctx, v); err != nil {
 		return nil, err
 	}
-	// Resolve identities in one lineup pass. GuidePage checks viewer access
-	// for the guide window. Tune authorization checks the current airing,
-	// which can lack cached title facts even when the guide has allowed rows.
-	channels, err := s.app.livetv.Channels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	byGUID := make(map[string]string, len(channels))
-	for _, ch := range channels {
-		if !ch.Enabled {
-			continue
-		}
-		guid, err := ids.StringGUID(ids.Channel, ch.ID)
-		if err != nil {
-			continue
-		}
-		if _, exists := byGUID[guid]; exists {
-			byGUID[guid] = "" // An ambiguous GUID cannot select a channel.
-		} else {
-			byGUID[guid] = ch.ID
-		}
-	}
 	var resolved []string
+	seen := make(map[string]bool, len(guids))
 	for _, guid := range guids {
 		normalized, err := normalizeLiveGUID(guid, ids.Channel)
-		if err != nil {
+		if err != nil || seen[normalized] {
 			continue
 		}
-		if id := byGUID[normalized]; id != "" {
-			resolved = append(resolved, id)
-			delete(byGUID, normalized)
+		seen[normalized] = true
+		channels, err := s.app.livetv.ChannelsByGUID(ctx, normalized)
+		if err != nil {
+			return nil, err
+		}
+		if len(channels) == 1 {
+			resolved = append(resolved, channels[0].ID)
 		}
 	}
 	return resolved, nil
@@ -663,19 +646,12 @@ func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, g
 		return frontend.LiveChannel{}, core.ErrNotAvailable
 	}
 	ctx = s.app.livetv.WithOwnerGroupIndex(ctx)
-	channels, err := s.app.livetv.Channels(ctx)
+	matched, err := s.app.livetv.ChannelsByGUID(ctx, normalized)
 	if err != nil {
 		return frontend.LiveChannel{}, err
 	}
-	var matched []livetv.Channel
-	for _, c := range channels {
-		if !c.Enabled {
-			continue
-		}
-		id, _ := ids.StringGUID(ids.Channel, c.ID)
-		if strings.EqualFold(id, normalized) {
-			matched = append(matched, c)
-		}
+	if len(matched) > 1 {
+		return frontend.LiveChannel{}, core.ErrUnauthorized
 	}
 	var cached func(context.Context, core.RatingKey) (*core.Title, error)
 	if s.app.catalog != nil {

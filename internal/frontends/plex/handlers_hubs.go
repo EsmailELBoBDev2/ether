@@ -1689,7 +1689,17 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		// A Home availability shelf also opens from a pinned library block.
 		// Discover it again if the original emitted snapshot has expired.
 		libraryPage := section != 0 && !strings.HasPrefix(native, "availability.")
-		for _, h := range s.discoveryHubsFor(ctx, pr, count, libraryPage, s.sectionVisibility(ctx, discoverySection)) {
+		kind := "discovery"
+		if libraryPage {
+			kind = "section-discovery"
+		}
+		hubs, err := s.sharedHubCandidates(ctx, pr, discoverySection.ID, count, kind, func(ctx context.Context) ([]hubSpec, error) {
+			return s.discoveryHubsFor(ctx, pr, count, libraryPage, s.sectionVisibility(ctx, discoverySection)), ctx.Err()
+		})
+		if err != nil {
+			return hubSpec{}, false, err
+		}
+		for _, h := range hubs {
 			if !matchHubID(h.ID, candidates) || !s.hubInSections(ctx, h.Hub, sections) {
 				continue
 			}
@@ -1722,10 +1732,13 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		}
 		return hubSpec{}, false, nil
 	}
-	if hubs, err := s.recommendHome(ctx, pr, s.hubContext(pr, 0), count); len(sections) == 0 && err == nil {
-		for _, h := range hubs {
-			if h.ID == id {
-				return hubSpec{Hub: h}, true, nil
+	if len(sections) == 0 {
+		hubs, err := s.sharedRecommendationCandidates(ctx, pr, Section{}, count, false)
+		if err == nil {
+			for _, h := range hubs {
+				if h.ID == id {
+					return h, true, nil
+				}
 			}
 		}
 	}
@@ -1743,10 +1756,10 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		if !isVideoSection(sec) {
 			continue
 		}
-		if hubs, err := s.recommendSectionFor(ctx, pr, sec, s.hubContext(pr, sec.ID), count); err == nil {
+		if hubs, err := s.sharedRecommendationCandidates(ctx, pr, sec, count, false); err == nil {
 			for _, h := range hubs {
 				if matchHubID(h.ID, candidates) {
-					if view, ok := frontend.SectionView(h, sec.Type); ok {
+					if view, ok := frontend.SectionView(h.Hub, sec.Type); ok {
 						view.ID = id
 						return hubSpec{Hub: view}, true, nil
 					}
@@ -1760,14 +1773,12 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if _, designID, _ := strings.Cut(native, "."); section != 0 && (native != id || frontend.ValidRowID(designID)) {
 		homeScoped = true
 		if sec, ok := s.sectionByIDCtx(ctx, section); ok {
-			hc := s.hubContext(pr, sec.ID)
-			hc.HomeScoped = true
-			if hubs, err := s.recommendSectionFor(ctx, pr, sec, hc, count); err == nil {
+			if hubs, err := s.sharedRecommendationCandidates(ctx, pr, sec, count, true); err == nil {
 				for _, h := range hubs {
 					if !matchHubID(h.ID, candidates) {
 						continue
 					}
-					if view, ok := frontend.SectionView(h, sec.Type); ok {
+					if view, ok := frontend.SectionView(h.Hub, sec.Type); ok {
 						view.ID = id
 						return hubSpec{Hub: view, renderSec: &sec}, true, nil
 					}

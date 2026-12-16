@@ -21,6 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 
+	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -144,6 +145,7 @@ type Server struct {
 
 	activityMu      sync.Mutex
 	activities      map[string]recordedActivity
+	hubCandidates   flight.Group[hubCandidateKey, []hubSpec]
 	emittedHubMu    sync.Mutex
 	emittedHubs     map[string]emittedHub
 	emittedHubBytes int

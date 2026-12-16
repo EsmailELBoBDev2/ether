@@ -72,7 +72,6 @@ func (e *Engine) assemblePage(a *assembly, key memoKey, draft bool) []core.HomeR
 		return a.run()
 	}
 	e.presentationMu.Lock()
-	defer e.presentationMu.Unlock()
 	now := e.now()
 	if e.presentations == nil {
 		e.presentations = map[memoKey]presentation{}
@@ -87,6 +86,10 @@ func (e *Engine) assemblePage(a *assembly, key memoKey, draft bool) []core.HomeR
 			a.previous = coldOld.rows
 		}
 	}
+	e.presentationMu.Unlock()
+
+	// Ranking can consult catalogue sources. Keep it outside the lock so
+	// other viewers and libraries can read and publish their presentations.
 	rows := a.run()
 	if key.page == core.PageHome && a.plan != nil && a.plan.page.ListOrder {
 		// The draft can recover a row into the reserve pool. Keep the
@@ -110,6 +113,11 @@ func (e *Engine) assemblePage(a *assembly, key memoKey, draft bool) []core.HomeR
 			r.keys = append(r.keys, t.Key)
 		}
 		p.rows = append(p.rows, r)
+	}
+	e.presentationMu.Lock()
+	defer e.presentationMu.Unlock()
+	if current, ok := e.presentations[key]; ok && current.at.After(now) {
+		return rows
 	}
 	if len(e.presentations) >= maxPresentations {
 		var oldest memoKey

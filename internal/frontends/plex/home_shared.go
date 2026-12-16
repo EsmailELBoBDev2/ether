@@ -113,3 +113,58 @@ func (s *Server) sharedDiscovery(ctx context.Context, pr *Request, hc frontend.H
 	s.homeSharedMu.Unlock()
 	return discovery, filter, err
 }
+
+// A hub page still needs the complete candidate selection for cross-row
+// deduplication. Concurrent pages can share that selection, then each applies
+// current visibility and produces its own wire response.
+type hubCandidateKey struct {
+	scope, viewerRevision, client, session, kind string
+	hard                                         homeStamp
+	soft                                         string
+	section, count                               int
+}
+
+func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, count int, kind string, load func(context.Context) ([]hubSpec, error)) ([]hubSpec, error) {
+	if pr.User == nil {
+		return load(ctx)
+	}
+	rev, supported, err := s.homeRevision(ctx, pr.User)
+	if err != nil || !supported {
+		return load(ctx)
+	}
+	hard, soft := s.homeStamps(ctx, pr, rev, "hubs")
+	key := hubCandidateKey{
+		scope: s.shelfScopeHash(pr, rev), viewerRevision: rev.Viewer, client: pr.ClientID, session: pr.SessionID,
+		hard: hard, soft: soft, section: section, count: count, kind: kind,
+	}
+	return s.hubCandidates.Do(ctx, key, load)
+}
+
+func (s *Server) sharedRecommendationCandidates(ctx context.Context, pr *Request, sec Section, count int, scoped bool) ([]hubSpec, error) {
+	kind := "recommendations"
+	if scoped {
+		kind = "scoped-recommendations"
+	}
+	return s.sharedHubCandidates(ctx, pr, sec.ID, count, kind, func(ctx context.Context) ([]hubSpec, error) {
+		hc := s.hubContext(pr, sec.ID)
+		hc.HomeScoped = scoped
+		var hubs []frontend.Hub
+		var err error
+		if sec.ID == 0 {
+			hubs, err = s.recommendHome(ctx, pr, hc, count)
+		} else {
+			hubs, err = s.recommendSectionFor(ctx, pr, sec, hc, count)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out := make([]hubSpec, len(hubs))
+		for j, hub := range hubs {
+			out[j] = hubSpec{Hub: hub}
+		}
+		return out, nil
+	})
+}

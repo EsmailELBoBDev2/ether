@@ -242,10 +242,12 @@ func (s *Server) renderHubWithVisibility(ctx context.Context, pr *Request, hs hu
 // hubRender holds the selected page and its wire projection. Keeping these
 // separate lets a screen load the facts for its pages before painting them.
 type hubRender struct {
-	titles []frontend.Title
-	total  int
-	paint  func(context.Context) model.Hub
-	admit  func(context.Context) hubAdmission
+	titles           []frontend.Title
+	total            int
+	paint            func(context.Context) model.Hub
+	admit            func(context.Context) hubAdmission
+	attributeSection bool
+	sharedOrder      bool
 }
 
 type hubAdmission struct {
@@ -451,7 +453,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			}}
 		}
 	}
-	return hubRender{titles: page, total: total, admit: admit, paint: func(ctx context.Context) model.Hub {
+	opts.sharedOrder = !local
+	paint := func(ctx context.Context) model.Hub {
 		if local {
 			ctx = frontend.WithLibraryVisibilityScope(ctx, localScope)
 		}
@@ -523,7 +526,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			}
 		}
 		return mh
-	}}
+	}
+	return hubRender{titles: page, total: total, admit: admit, paint: paint,
+		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder}
 }
 
 // stampIncluded sets includedAt (when an item joined Continue Watching) to
@@ -547,6 +552,7 @@ type hubTitlePage struct {
 	overlays        bool
 	leaves          *hubLeafCounts
 	projectedLeaves map[frontend.RatingKey]frontend.AiredEpisodeTally
+	episodeOrder    *episodeOrderView
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -585,13 +591,24 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	// Resolve admission before loading wire facts, so hidden cards spend no
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)
-	var all []frontend.Title
+	var all, attribution, ordered []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
+		if page.attributeSection {
+			attribution = append(attribution, page.titles...)
+		}
+		if page.sharedOrder {
+			ordered = append(ordered, page.titles...)
+		}
 	}
 	batch := hubTitlePage{slots: &slotMediaPage{}}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
+		s.sectionsForTitles(ctx, attribution)
+		if len(ordered) > 0 {
+			order := s.episodeOrderList(withStoredPolicy(ctx), pr, ordered, false)
+			batch.episodeOrder = &order
+		}
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
 		batch.projectedLeaves = s.projectedLeafCounts(ctx, pr, all)
 		ctx = s.withHubVersionPage(ctx, pr, all)

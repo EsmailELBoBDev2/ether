@@ -129,7 +129,7 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 			}
 			if err == nil {
 				for _, finish := range slots.finish {
-					finish(ids)
+					finish(ctx, ids)
 				}
 			} else {
 				rows[i] = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {

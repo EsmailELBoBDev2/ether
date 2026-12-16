@@ -41,6 +41,7 @@ type renderOpts struct {
 	// canonical Plex GUID in the same response.
 	searchIdentity bool
 	localAdded     map[frontend.RatingKey]int64
+	sharedOrder    bool
 	// state holds the user's watch status for the rendered keys.
 	state        map[frontend.RatingKey]frontend.WatchStatus
 	spokenCounts map[frontend.RatingKey]spokenLeafCounts
@@ -709,7 +710,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			// intent, never per row in a list, hub, On Deck, or batch lookup.
 			withVariants = false
 		}
-		finish := func(media []model.Media) {
+		finish := func(ctx context.Context, media []model.Media) {
 			m.Media = media
 			if m.Type == "track" && t.Key.IsPluginKey() {
 				if hint, ok := s.exp().(frontend.TitleLyricsHint); ok {
@@ -739,15 +740,16 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			deferSlots = func(refs []frontend.VariantRef, render slotMediaRender) {
 				deferred = true
 				o.slotPage.refs = append(o.slotPage.refs, refs...)
-				o.slotPage.finish = append(o.slotPage.finish, func(ids map[frontend.VariantRef]int64) {
-					finish(render(ids))
+				o.slotPage.finish = append(o.slotPage.finish, func(work context.Context, ids map[frontend.VariantRef]int64) {
+					finishCtx := slotFinishContext{Context: work, values: context.WithoutCancel(ctx)}
+					finish(finishCtx, render(finishCtx, ids))
 				})
 			}
 		}
 		var media []model.Media
 		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, o.searchIdentity, deferSlots, &selectedChapterMedia)
 		if !deferred {
-			finish(media)
+			finish(ctx, media)
 		}
 	}
 	s.decorateDiscoveryMetadata(ctx, pr, t, show, m, o.detail && !o.playbackResponse)
@@ -1174,7 +1176,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				versions = versions[:1]
 			}
 			refs := s.variantRefs(t, versions)
-			render := func(ids map[frontend.VariantRef]int64) []model.Media {
+			render := func(ctx context.Context, ids map[frontend.VariantRef]int64) []model.Media {
 				return s.slotMedia(ctx, pr, t, library, versions, ids, info, ps, resumed, stamp, withStreams, batchDetail, searchSummary, selectedChapterMedia)
 			}
 			if deferSlots != nil && len(refs) != 0 {
@@ -1185,7 +1187,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			if err != nil {
 				return nil, "", info
 			}
-			return render(ids), versions[0].Edition, info
+			return render(ctx, ids), versions[0].Edition, info
 		}
 	}
 	// For a kind item, VersionSlots is the complete version menu. When it
@@ -2334,7 +2336,11 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	ctx = s.withPlexCredits(ctx, lookup, guids, o.detail && !o.storedOnly)
 	var order episodeOrderView
 	if !o.storedOnly {
-		order = s.episodeOrderList(ctx, pr, ts, o.detail && !o.batchDetail)
+		if o.sharedOrder && batch.episodeOrder != nil {
+			order = *batch.episodeOrder
+		} else {
+			order = s.episodeOrderList(ctx, pr, ts, o.detail && !o.batchDetail)
+		}
 	}
 	if batched {
 		o.slotPage = batch.slots

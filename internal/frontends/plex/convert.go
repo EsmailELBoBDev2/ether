@@ -1215,9 +1215,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		info, firstPlaceholderIndex = catalogueDetailEstimate(t, info, frontend.ReleaseInfo{})
 	}
 	m := buildFileMedia(t, info, stamp, file)
-	if singleDetail && !sessionMedia {
-		m.Part[0].Bitrate = m.Bitrate
-	}
 	if !withStreams && !sessionMedia && info.Estimated {
 		var claim *frontend.Release
 		if ps != nil && ps.Resolution != nil && ps.Resolution.Release.ID != "" && !strings.HasPrefix(ps.Resolution.Release.ID, frontend.VersionSelectorPrefix) {

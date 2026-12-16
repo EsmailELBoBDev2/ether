@@ -125,8 +125,11 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		a.closers = append(a.closers, func() { _ = a.spikeLibrary.Close() })
 	}
 	if a.transcoder != nil && a.spikeLibrary == nil {
-		a.downloadRemuxer, err = a.transcoder.NewDownloadRemuxer(cfg.Downloads)
+		download, err := a.transcoder.NewDownloadRemuxer(cfg.Downloads)
 		a.optionalStartup(ctx, "offline-downloads", "Offline downloads", err)
+		if err == nil {
+			a.downloadRemuxer = download
+		}
 	}
 	step()
 	step = a.startupStep("client adapters")

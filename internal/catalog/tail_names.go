@@ -21,13 +21,17 @@ import (
 // older mirror can supply display names, dates and posters for titles beyond
 // the catalogue. Current mirror rows take precedence during an index build.
 //
-//
 // File: <dir>/tail-names.json.gz, gzip JSON lines sorted by key:
 //
 //	{"k":1000000000000078,"t":"Blade Runner","d":"1982-06-25","p":"/x.jpg"}
 //	{"k":...,"n":1}   flags: 1 no poster, 2 no date
 
 const tailNamesFile = "tail-names.json.gz"
+
+const (
+	namesPosterNone uint8 = 1 << iota
+	namesUndated
+)
 
 // tailNames is the names file in memory, sorted by key.
 type tailNames struct {
@@ -190,7 +194,16 @@ func loadTailNames(path string) (*tailNames, error) {
 		} else if err != nil {
 			return nil, fmt.Errorf("catalog: tail names: %w", err)
 		}
-		b.add(core.RatingKey(l.Key), l.Title, tmdb.ParseDate(l.Date), l.Poster, l.Flags)
+		// Older writers also stored the index bits directly. Accept both
+		// encodings and use only index bits in memory.
+		var flags uint8
+		if l.Flags&(namesPosterNone|tailPosterNone) != 0 {
+			flags |= tailPosterNone
+		}
+		if l.Flags&(namesUndated|tailUndated) != 0 {
+			flags |= tailUndated
+		}
+		b.add(core.RatingKey(l.Key), l.Title, tmdb.ParseDate(l.Date), l.Poster, flags)
 	}
 	return b.build(), nil
 }

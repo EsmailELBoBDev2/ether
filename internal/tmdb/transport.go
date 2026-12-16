@@ -494,22 +494,29 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 		group += "/changes"
 	}
 	counter := requestCounter(group)
-	// Keep also stops when the viewer breaker opens during its ladder:
-	// before a retry sleep, before taking a token and after the wait.
+	// Keep stops when either breaker opens during its ladder: before a
+	// retry sleep, before taking a token and after the wait.
 	keep := brk == &c.keepBrk
 	stopped := func() bool {
 		now := time.Now()
 		return brk.open(now) || keep && c.brk.open(now)
 	}
+	// A ladder cut short reports the failure that started it.
+	stop := func() error {
+		if lastErr != nil {
+			return lastErr
+		}
+		return ErrUnavailable
+	}
 	for attempt := 0; attempt <= c.opts.maxRetries; attempt++ {
-		if keep && c.brk.open(time.Now()) {
-			return nil, "", false, ErrUnavailable
+		if keep && stopped() {
+			return nil, "", false, stop()
 		}
 		if err := c.lim.wait(ctx); err != nil {
 			return nil, "", false, err
 		}
-		if keep && c.brk.open(time.Now()) {
-			return nil, "", false, ErrUnavailable
+		if keep && stopped() {
+			return nil, "", false, stop()
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, full, nil)
 		if err != nil {

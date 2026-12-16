@@ -141,6 +141,8 @@ func TestKeepStopsOnPlayBreakerMidRetry(t *testing.T) {
 		name     string
 		mode     int32
 		play     bool          // run the request as Play, with Keep's breaker opening
+		own      bool          // Keep's own breaker opens (a concurrent Keep failure, or this one)
+		primed   int           // Keep failures recorded before the request
 		openAt   time.Duration // when the other breaker opens: 0 during the first attempt
 		hits     int64
 		slept    time.Duration
@@ -150,6 +152,8 @@ func TestKeepStopsOnPlayBreakerMidRetry(t *testing.T) {
 		{name: "transport", mode: 1, hits: 1, takeLeft: 39},
 		{name: "during the sleep", mode: 2, openAt: 100 * time.Millisecond, hits: 1, slept: 500 * time.Millisecond, takeLeft: 39},
 		{name: "Play ignores Keep's breaker", mode: 2, play: true, hits: 4, slept: 3500 * time.Millisecond, takeLeft: 36},
+		{name: "Keep's breaker opens during the sleep", mode: 2, own: true, openAt: 100 * time.Millisecond, hits: 1, slept: 500 * time.Millisecond, takeLeft: 39},
+		{name: "Keep's own transport failure opens its breaker", mode: 1, own: true, primed: breakerThreshold - 1, hits: 1, takeLeft: 39},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -162,13 +166,19 @@ func TestKeepStopsOnPlayBreakerMidRetry(t *testing.T) {
 				if tc.play {
 					other, ctx = &c.keepBrk, core.WithExplicitPlay(t.Context())
 				}
+				if tc.own {
+					other = &c.keepBrk
+				}
+				for range tc.primed {
+					c.keepBrk.failure(time.Now())
+				}
 				open := func() {
 					for range breakerThreshold {
 						other.failure(time.Now())
 					}
 				}
 				rt.hook = func(hit int64) {
-					if hit != 1 {
+					if hit != 1 || tc.primed > 0 {
 						return
 					}
 					if tc.openAt == 0 {

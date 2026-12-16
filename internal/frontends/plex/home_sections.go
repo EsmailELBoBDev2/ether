@@ -318,7 +318,11 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	mc.LibrarySectionTitle = sec.Title
 	mc.LibrarySectionUUID = sec.UUID
 	if isPluginKindSection(sec) {
-		plan := s.preparePluginSectionHubs(frontend.WithPluginLibraryOpen(ctx), pr, sec, visibleCount)
+		hubCtx := ctx
+		if !promotedOnly {
+			hubCtx = frontend.WithPluginLibraryOpen(ctx)
+		}
+		plan := s.preparePluginSectionHubs(hubCtx, pr, sec, visibleCount)
 		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages))
 		if hub := readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
 			return s.sectionMusicVideoHub(ctx, pr, sec, visibleCount)

@@ -317,7 +317,7 @@ func (c *KindCatalog) syncPlugin(ctx context.Context, r plugins.Record) {
 			}
 			continue
 		}
-		if active && k.Sync.Mode == plugins.KindSyncPull {
+		if active && k.Sync.Mode == plugins.KindSyncPull && (k.Sync.OnOpen == nil || strings.TrimSpace(k.Sync.Refresh) != "") {
 			interval := parseKindDuration(k.Sync.Refresh, defaultKindRefresh)
 			c.items.StartKindSync(c.syncCtx, r.ID, k.Key, interval)
 		}

@@ -219,7 +219,9 @@ function ServiceFields({
     const def = toFieldDef(
       {
         ...(field as RawField),
-        options: options?.[String(field.optionsFrom)] ?? (field as RawField).options,
+        options:
+          (field.optionsFrom ? options?.[String(field.optionsFrom)] : undefined) ??
+          (field as RawField).options,
         kind: field.kind === "switch" ? "bool" : (field.kind as string | undefined),
       },
       {},

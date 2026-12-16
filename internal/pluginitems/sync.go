@@ -143,7 +143,7 @@ const (
 
 // QueueLibraryOpen queues a pull sync for an already authorized owner visit.
 func (s *Service) QueueLibraryOpen(ctx context.Context, libraryID core.LibraryID, prepare func(context.Context, string, string) bool) {
-	if !s.leader() {
+	if s == nil || !s.leader() {
 		return
 	}
 	rec, err := s.GetKindByLibrary(ctx, libraryID)
@@ -216,13 +216,13 @@ func (s *Service) startSync(pluginID, kindKey string, opts SyncOptions) (<-chan 
 		defer s.clearSyncProgressIfPhase(pluginID, kindKey, "syncing")
 		defer func() {
 			s.workersMu.Lock()
-			if opened {
-				if s.openSyncNext == nil {
-					s.openSyncNext = make(map[string]time.Time)
-				}
-				s.openSyncNext[key] = s.now().Add(max(openSyncCooldown, res.RetryAfter))
-			}
 			if cur, ok := s.manualSyncs[key]; ok && cur.done == workerDone {
+				if opened {
+					if s.openSyncNext == nil {
+						s.openSyncNext = make(map[string]time.Time)
+					}
+					s.openSyncNext[key] = s.now().Add(max(openSyncCooldown, res.RetryAfter))
+				}
 				delete(s.manualSyncs, key)
 			}
 			s.workersMu.Unlock()
@@ -1627,6 +1627,7 @@ func (s *Service) StopKindSync(pluginID, kindKey string) {
 	delete(s.draining, key)
 	rw := s.reindexers[key]
 	delete(s.reindexers, key)
+	delete(s.openSyncNext, key)
 	s.workersMu.Unlock()
 	if ok && w != nil {
 		w.cancel()
@@ -1670,6 +1671,11 @@ func (s *Service) StopPluginSync(pluginID string) {
 		if strings.HasPrefix(k, prefix) {
 			delete(s.draining, k)
 			drains = append(drains, d)
+		}
+	}
+	for k := range s.openSyncNext {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.openSyncNext, k)
 		}
 	}
 	for k, rw := range s.reindexers {

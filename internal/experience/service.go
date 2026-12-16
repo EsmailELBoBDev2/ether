@@ -802,7 +802,8 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 			}
 			if !isCrossLibraryBrowse(ctx) && strings.TrimSpace(q.Filter.Query) == "" && q.Filter.Person == 0 &&
-				q.Offset == 0 && q.After == 0 && q.StartAt == 0 && q.AdjacentTo == 0 && !q.CountOnly {
+				q.Offset == 0 && q.After == 0 && q.StartAt == 0 && q.AdjacentTo == 0 &&
+				!q.CountOnly && !q.SeekOnly && !q.SuppressExpand && (q.Favorite == nil || !*q.Favorite) {
 				s.queueOwnerLibraryOpen(ctx, v, lib)
 			}
 			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes {

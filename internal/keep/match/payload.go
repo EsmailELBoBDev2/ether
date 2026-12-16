@@ -145,7 +145,7 @@ func (p *pass) usenet(ctx context.Context, t *core.Title, r core.Release, now ti
 		}
 		k, ok, err := p.Vault.ByAlias(ctx, source, id)
 		if err != nil {
-			return decision{}, "missing", nil
+			return decision{}, "missing", err
 		}
 		if !ok {
 			return decision{}, "not-held", nil
@@ -160,11 +160,11 @@ func (p *pass) usenet(ctx context.Context, t *core.Title, r core.Release, now ti
 		return decision{}, "not-held", nil
 	}
 	if err != nil || entry.Kind != vault.KindUsenet {
-		return decision{}, "missing", nil
+		return decision{}, "missing", err
 	}
 	rec, err := p.Vault.Get(ctx, key)
 	if err != nil || rec == nil || rec.NZB == nil || vault.ContentKey(rec.NZB) != key || rec.Layout == nil {
-		return decision{}, "missing", nil
+		return decision{}, "missing", err
 	}
 	var files []debrid.KeepFile
 	for _, m := range rec.Layout.Members {

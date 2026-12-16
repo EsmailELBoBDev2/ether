@@ -296,10 +296,13 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 			missing = true
 		}
 		if err != nil {
+			if outcome == "missing" {
+				return decision{result: runner.Result{Attempts: attempts, Err: errors.Join(searchErr, issue, err)}}
+			}
 			issue = errors.Join(issue, err)
 			// An incomplete account list still permits positive evidence. An
 			// unread detail could itself be the higher ranked match.
-			if budget.detailFailed || r.Protocol == core.ProtocolUsenet {
+			if budget.detailFailed {
 				break
 			}
 		}

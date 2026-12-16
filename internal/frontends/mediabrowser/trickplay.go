@@ -55,19 +55,28 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// A tile can queue extraction, but it must leave time for the client's
+	// next tile and for playback. Findroid can still pick up an early frame
+	// or use its existing artwork fallback.
+	ctx, cancel := context.WithTimeout(i.identityContext(r), 250*time.Millisecond)
+	defer cancel()
+	r = r.WithContext(ctx)
 	title, ok := i.authorizePlaybackItem(r, viewer, key)
+	if ctx.Err() != nil {
+		writeTrickplayError(w, r, frontend.ErrNotAvailable)
+		return
+	}
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
 	findroid := findroidTrickplay(access)
-	// A tile can queue extraction, but it must leave time for the client's
-	// next tile and for playback. Findroid can still pick up an early frame
-	// or use its existing artwork fallback.
-	ctx, cancel := context.WithTimeout(i.identityContext(r), 250*time.Millisecond)
-	defer cancel()
 	current, ready := tiles.TrickplayOffer(ctx, access, key)
+	if ctx.Err() != nil {
+		writeTrickplayError(w, r, frontend.ErrNotAvailable)
+		return
+	}
 	offer, ok := current, ready
 	if findroid {
 		current = frontend.FindroidSheetOffer(current)

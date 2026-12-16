@@ -44,7 +44,7 @@ func NewCatalogueReadGate(primary, db *sql.DB) *CatalogueReadGate {
 		primary:            primary,
 		free:               capacity,
 		bulkShare:          max(1, capacity/4),
-		interactiveReserve: capacity / 4,
+		interactiveReserve: min(capacity-1, max(1, capacity/4)),
 		singleConnection:   capacity == 1,
 	}
 }

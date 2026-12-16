@@ -550,14 +550,14 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	// adapter frontend per declaration and keep them in step with plugin
 	// lifecycle. OnSync replays every installed plugin, so this also does
 	// the initial registration.
-	if _, err := a.buildAdapterController(r.registry, quick); err != nil {
-		return nil, err
-	}
+	_, err = a.buildAdapterController(r.registry, quick)
+	a.optionalStartup(ctx, "addon-clients", "Add-on client connections", err)
 	if cfg.Frontends == nil || cfg.Frontends["plex"].Enabled {
-		if err := r.control.listeners.start(ctx, "plex"); err != nil {
-			return nil, err
+		err := r.control.listeners.start(ctx, "plex")
+		a.optionalStartup(ctx, "plex-connections", "Plex connections", err)
+		if err == nil {
+			r.publishLibrarySections()
 		}
-		r.publishLibrarySections()
 	}
 	if a.deployment != nil {
 		handler := r.plexHandler()

@@ -732,6 +732,10 @@ func (rc *recovery) resetSetting(w http.ResponseWriter, r *http.Request) {
 		recoveryError(w, http.StatusConflict, "setting_changed", "The startup problem changed. Open the startup page again.")
 		return
 	}
+	if pending, err := backup.ReadPending(rc.dataDir); err != nil || pending != nil {
+		recoveryError(w, http.StatusConflict, "restore_in_progress", "Wait for Ether to finish restoring the backup.")
+		return
+	}
 	if err := config.ResetStartupSetting(rc.dataDir, request.Setting); err != nil {
 		rc.log.Warn("recovery: could not reset setting", "setting", request.Setting, "err", err)
 		recoveryError(w, http.StatusInternalServerError, "reset_setting_failed", "Ether couldn't save the setting.")

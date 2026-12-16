@@ -41,14 +41,14 @@ func (a *App) validateRuntimeSettings(server config.Server, database config.Data
 func (a *App) runtimeSettingsError(server config.Server, database config.Database, err error) error {
 	wrapped := fmt.Errorf("node settings: %w", err)
 	setting := ""
-	if a.cfg.EnvironmentLock("server.nodeRoles") == "" && len(server.NodeRoles) > 0 {
+	if !a.cfg.Locked("server.nodeRoles") && len(server.NodeRoles) > 0 {
 		reset := server
 		reset.NodeRoles = nil
 		if a.validateRuntimeSettings(reset, database) == nil {
 			setting = "server.nodeRoles"
 		}
 	}
-	if setting == "" && a.cfg.EnvironmentLock("server.internalAddress") == "" && server.InternalAddress != "" {
+	if setting == "" && !a.cfg.Locked("server.internalAddress") && server.InternalAddress != "" {
 		reset := server
 		reset.InternalAddress = ""
 		if a.validateRuntimeSettings(reset, database) == nil {

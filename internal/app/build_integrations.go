@@ -108,8 +108,8 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}
 	a.frontendClients = newFrontendClients(a.db, a.log.With("component", "frontend-clients"), nil)
 	a.closers = append(a.closers, a.frontendClients.Close)
-	var testFilesErr error
-	if len(cfg.Spike.LocalFiles) == 0 && cfg.Spike.Enabled {
+	_, envFilesSet, testFilesErr := config.EnvSpikeLocalFiles()
+	if len(cfg.Spike.LocalFiles) == 0 && cfg.Spike.Enabled && !envFilesSet {
 		a.log.Warn("No test files were added. Ether will start with its usual library.")
 	}
 	if len(cfg.Spike.LocalFiles) > 0 {

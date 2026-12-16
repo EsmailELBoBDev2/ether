@@ -156,9 +156,9 @@
   "m_006843de87bab5": "Úspěšnost za den podle typu zdroje",
   "m_00696e5779ab2a": "Změněno nastavení výběru",
   "m_006bca585cc19b": {
+    "one": "{count} zastaralý uzel",
     "few": "{count} zastaralé uzly",
     "many": "{count} zastaralých uzlů",
-    "one": "{count} zastaralý uzel",
     "other": "{count} zastaralých uzlů"
   },
   "m_006bf47d80f3b1": "Bezpečné oblasti",
@@ -976,9 +976,9 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Nejlépe hodnocená vydání z roku 2024 od Rotten Tomatoes na konci roku.",
   "m_020bb2fdfcfaaf": {
+    "one": "{count} offline",
     "few": "{count} offline",
     "many": "{count} offline",
-    "one": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Zamotá vám hlavu",
@@ -2510,9 +2510,9 @@
   "m_050d56a0be1f18": "Popište období, barevnou paletu, typografii a náladu. Ether vpravo živě připraví sadu značky a scény.",
   "m_050d9a177ec3ed": "{percent} přehrávání",
   "m_050e2544370913": {
+    "one": "Odkazy na {path} ({count})",
     "few": "Odkazy na {path} ({count})",
     "many": "Odkazy na {path} ({count})",
-    "one": "Odkazy na {path} ({count})",
     "other": "Odkazy na {path} ({count})"
   },
   "m_050e4839781204": "Věkový limit pro živé vysílání, který se liší od obecného limitu tohoto diváka.",
@@ -5924,9 +5924,9 @@
   "m_0c37a4138ecae9": "Nenalezeno",
   "m_0c37f91cf5b8ad": "Připojit toto zařízení",
   "m_0c38b1429d339d": {
+    "one": "Náhled police · {count} titul",
     "few": "Náhled police · {count} tituly",
     "many": "Náhled police · {count} titulu",
-    "one": "Náhled police · {count} titul",
     "other": "Náhled police · {count} titulů"
   },
   "m_0c38f5fdf83a7b": "Zobrazit identifikaci stanice",
@@ -5997,9 +5997,9 @@
   "m_0c6602a4b69b55": "Nejnovější nejprve",
   "m_0c664ba74604a5": "Vysílání",
   "m_0c66bc80556e7e": {
+    "one": "Vyřešen {count} problém",
     "few": "Vyřešeny {count} problémy",
     "many": "Vyřešeno {count} problému",
-    "one": "Vyřešen {count} problém",
     "other": "Vyřešeno {count} problémů"
   },
   "m_0c67b2823f8a8f": "Pomoc ostatním serverům používajícím stejný uzel.",
@@ -6589,9 +6589,9 @@
   "m_0d93005ec3c644": "Další možnosti: rychlost startu",
   "m_0d935686892320": "Celé skupiny z vašich zdrojů IPTV se kombinují s pravidly výše; vylučovací pravidla stále odeberou nežádoucí kanály.",
   "m_0d95a572ccfe1c": {
+    "one": "{count} vyžaduje pozornost",
     "few": "{count} vyžadují pozornost",
     "many": "{count} vyžaduje pozornost",
-    "one": "{count} vyžaduje pozornost",
     "other": "{count} vyžaduje pozornost"
   },
   "m_0d9658913b7a60": "Zdroje pro {title}",
@@ -7147,9 +7147,9 @@
   "m_0ec84b785ce73e": "Odeslat nyní",
   "m_0ec8a765324466": "Instalace běhového prostředí",
   "m_0ec9060f73280f": {
+    "one": "Vynechané odkazy: {count}",
     "few": "Vynechané odkazy: {count}",
     "many": "Vynechané odkazy: {count}",
-    "one": "Vynechané odkazy: {count}",
     "other": "Vynechané odkazy: {count}"
   },
   "m_0ec95e68d5d7ae": "Zobrazuje se místo názvu Vela v aplikaci, na kartě prohlížeče a v nainstalované webové aplikaci. Maximálně 40 znaků.",
@@ -8186,9 +8186,9 @@
   "m_10c7c0af06629a": "Ether používá výsledek hledání, dokud tato doba neuplyne. Hledání bez výsledku zapomene dříve, asi po 3 minutách.",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
+    "one": "{count} překódování",
     "few": "{count} překódování",
     "many": "{count} překódování",
-    "one": "{count} překódování",
     "other": "{count} překódování"
   },
   "m_10c8c249161d93": "Seznam titulů pro kolekce a řádky na domovské stránce.",
@@ -12548,9 +12548,9 @@
   "m_19902efdba3051": "Zobrazit v aplikacích…",
   "m_199060acfda9b6": "Díly zpřístupněné na tomto serveru ve zvoleném období, od nejnověji zpřístupněných, pokud jsou stále dostupné.",
   "m_1990be68573378": {
+    "one": "Kontrola aktualizací spuštěna na {count} uzlu",
     "few": "Kontrola aktualizací spuštěna na {count} uzlech",
     "many": "Kontrola aktualizací spuštěna na {count} uzlech",
-    "one": "Kontrola aktualizací spuštěna na {count} uzlu",
     "other": "Kontrola aktualizací spuštěna na {count} uzlech"
   },
   "m_1990c0209b3d70": "Odeslaná stahování po dnech, úspěšná i selhaná",
@@ -13637,9 +13637,9 @@
   "m_1bee7129e354ac": "Jak aplikace Plex šifrují spojení s tímto serverem.",
   "m_1bf01ee12b4081": "Vytvořte příchozí webhook pro cílový kanál Slacku a vložte jeho úplnou URL.",
   "m_1bf06e9e5ac6c2": {
+    "one": "Odkazy mimo povolenou složku: {path} ({count})",
     "few": "Odkazy mimo povolenou složku: {path} ({count})",
     "many": "Odkazy mimo povolenou složku: {path} ({count})",
-    "one": "Odkazy mimo povolenou složku: {path} ({count})",
     "other": "Odkazy mimo povolenou složku: {path} ({count})"
   },
   "m_1bf0aff4e2aaef": "Živé vyhledávání je zapnuté: vyhledávání v aplikacích se také ptají tohoto pluginu a Ether si ponechává, co najde.",
@@ -14280,9 +14280,9 @@
   "m_1d45c91b4b2077": "Žádné kanály nebyly změněny.",
   "m_1d473dc08b5b2a": "Knihovny s tímto připojením se přestanou synchronizovat.",
   "m_1d474fd3a2e485": {
+    "one": "Výběr {time} · počet zohledněných diváků {count}",
     "few": "Výběr {time} · počet zohledněných diváků {count}",
     "many": "Výběr {time} · počet zohledněných diváků {count}",
-    "one": "Výběr {time} · počet zohledněných diváků {count}",
     "other": "Výběr {time} · počet zohledněných diváků {count}"
   },
   "m_1d4762290a3dc8": "Zatím se neptalo",

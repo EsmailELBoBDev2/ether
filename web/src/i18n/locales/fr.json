@@ -156,8 +156,8 @@
   "m_006843de87bab5": "Taux de réussite par jour et par type de source",
   "m_00696e5779ab2a": "Réglages de sélection modifiés",
   "m_006bca585cc19b": {
-    "many": "{count} nœuds en retard",
     "one": "{count} nœud en retard",
+    "many": "{count} nœuds en retard",
     "other": "{count} nœuds en retard"
   },
   "m_006bf47d80f3b1": "Zones de sécurité",
@@ -962,8 +962,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Sorties 2024 les mieux notées parmi les sélections de fin d’année de Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "many": "{count} hors ligne",
     "one": "{count} hors ligne",
+    "many": "{count} hors ligne",
     "other": "{count} hors ligne"
   },
   "m_020c3f05565618": "Pour se creuser la tête",
@@ -2464,8 +2464,8 @@
   "m_050d56a0be1f18": "Décrivez l’époque, la palette, la typographie et l’ambiance. Ether compose votre kit de marque et vos scènes en direct à droite.",
   "m_050d9a177ec3ed": "{percent} des lectures",
   "m_050e2544370913": {
-    "many": "Liens vers {path} ({count})",
     "one": "Liens vers {path} ({count})",
+    "many": "Liens vers {path} ({count})",
     "other": "Liens vers {path} ({count})"
   },
   "m_050e4839781204": "Limite d’âge réservée à la TV en direct, distincte de la limite générale de ce spectateur.",
@@ -5809,8 +5809,8 @@
   "m_0c37a4138ecae9": "Échecs",
   "m_0c37f91cf5b8ad": "Connecter cet appareil",
   "m_0c38b1429d339d": {
-    "many": "Aperçu rayon · {count} titres",
     "one": "Aperçu rayon · {count} titre",
+    "many": "Aperçu rayon · {count} titres",
     "other": "Aperçu rayon · {count} titres"
   },
   "m_0c38f5fdf83a7b": "Afficher l’identifiant de la chaîne",
@@ -5881,8 +5881,8 @@
   "m_0c6602a4b69b55": "Plus récents d’abord",
   "m_0c664ba74604a5": "Diffusion",
   "m_0c66bc80556e7e": {
-    "many": "{count} problèmes résolus",
     "one": "{count} problème résolu",
+    "many": "{count} problèmes résolus",
     "other": "{count} problèmes résolus"
   },
   "m_0c67b2823f8a8f": "Pour aider les autres serveurs qui utilisent le même service.",
@@ -6459,8 +6459,8 @@
   "m_0d93005ec3c644": "Plus d’options : vitesse de démarrage",
   "m_0d935686892320": "Les groupes complets de vos sources IPTV s’ajoutent aux règles ci-dessus ; les règles d’exclusion retirent toujours les chaînes indésirables.",
   "m_0d95a572ccfe1c": {
-    "many": "{count} demandent votre attention",
     "one": "{count} demande votre attention",
+    "many": "{count} demandent votre attention",
     "other": "{count} demandent votre attention"
   },
   "m_0d9658913b7a60": "Sources pour {title}",
@@ -7009,8 +7009,8 @@
   "m_0ec84b785ce73e": "Envoyer maintenant",
   "m_0ec8a765324466": "Installation de l’environnement d’exécution",
   "m_0ec9060f73280f": {
-    "many": "Liens ignorés : {count}",
     "one": "Liens ignorés : {count}",
+    "many": "Liens ignorés : {count}",
     "other": "Liens ignorés : {count}"
   },
   "m_0ec95e68d5d7ae": "Affiché à la place de Vela dans l’application, l’onglet du navigateur et l’application web installée. Jusqu’à 40 caractères.",
@@ -8021,8 +8021,8 @@
   "m_10c7c0af06629a": "Ether réutilise les résultats jusqu’à la fin de ce délai. Une recherche sans résultat est oubliée plus tôt, après environ 3 minutes.",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "many": "{count} transcodages",
     "one": "{count} transcodage",
+    "many": "{count} transcodages",
     "other": "{count} transcodages"
   },
   "m_10c8c249161d93": "Une liste de titres pour les collections et les rangées de l'accueil.",
@@ -12290,8 +12290,8 @@
   "m_19902efdba3051": "Afficher dans les apps…",
   "m_199060acfda9b6": "Les épisodes devenus lisibles sur ce serveur pendant la période choisie et toujours disponibles, les plus récents en premier.",
   "m_1990be68573378": {
-    "many": "Vérification des mises à jour lancée sur {count} nœuds",
     "one": "Vérification des mises à jour lancée sur {count} nœud",
+    "many": "Vérification des mises à jour lancée sur {count} nœuds",
     "other": "Vérification des mises à jour lancée sur {count} nœuds"
   },
   "m_1990c0209b3d70": "Téléchargements envoyés par jour, réussis et échoués",
@@ -13366,8 +13366,8 @@
   "m_1bee7129e354ac": "Comment les applications Plex chiffrent la connexion à ce serveur.",
   "m_1bf01ee12b4081": "Créez un webhook entrant pour le canal Slack de destination et collez son URL complète.",
   "m_1bf06e9e5ac6c2": {
-    "many": "Liens vers {path}, en dehors du dossier autorisé ({count})",
     "one": "Liens vers {path}, en dehors du dossier autorisé ({count})",
+    "many": "Liens vers {path}, en dehors du dossier autorisé ({count})",
     "other": "Liens vers {path}, en dehors du dossier autorisé ({count})"
   },
   "m_1bf0aff4e2aaef": "La recherche en direct est activée : les recherches dans les applications interrogent aussi ce plugin, et Ether conserve ce qu'il trouve.",
@@ -14001,8 +14001,8 @@
   "m_1d45c91b4b2077": "Aucune chaîne n’a été modifiée.",
   "m_1d473dc08b5b2a": "Les bibliothèques qui utilisent cette connexion ne seront plus synchronisées.",
   "m_1d474fd3a2e485": {
-    "many": "Sélection effectuée {time} · nombre de spectateurs pris en compte : {count}",
     "one": "Sélection effectuée {time} · nombre de spectateurs pris en compte : {count}",
+    "many": "Sélection effectuée {time} · nombre de spectateurs pris en compte : {count}",
     "other": "Sélection effectuée {time} · nombre de spectateurs pris en compte : {count}"
   },
   "m_1d4762290a3dc8": "Pas encore sollicité",

@@ -156,9 +156,9 @@
   "m_006843de87bab5": "Wskaźnik sukcesu dziennie według typu źródła",
   "m_00696e5779ab2a": "Zmieniono ustawienia wyboru",
   "m_006bca585cc19b": {
+    "one": "{count} nieaktualny węzeł",
     "few": "{count} nieaktualne węzły",
     "many": "{count} nieaktualnych węzłów",
-    "one": "{count} nieaktualny węzeł",
     "other": "{count} nieaktualnych węzłów"
   },
   "m_006bf47d80f3b1": "Obszary bezpieczne",
@@ -976,9 +976,9 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Najwyżej oceniane premiery na rok 2024 według wyborów na koniec roku w serwisie Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
+    "one": "{count} offline",
     "few": "{count} offline",
     "many": "{count} offline",
-    "one": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Filmy dające do myślenia",
@@ -2510,9 +2510,9 @@
   "m_050d56a0be1f18": "Opisz epokę, paletę barw, typografię i nastrój. Ether na żywo przygotuje po prawej stronie zestaw marki i sceny.",
   "m_050d9a177ec3ed": "{percent} odtworzeń",
   "m_050e2544370913": {
+    "one": "Linki do {path} ({count})",
     "few": "Linki do {path} ({count})",
     "many": "Linki do {path} ({count})",
-    "one": "Linki do {path} ({count})",
     "other": "Linki do {path} ({count})"
   },
   "m_050e4839781204": "Ograniczenie kategorii wiekowej dla telewizji na żywo, inne niż ogólny limit widza.",
@@ -5924,9 +5924,9 @@
   "m_0c37a4138ecae9": "Braki",
   "m_0c37f91cf5b8ad": "Połącz to urządzenie",
   "m_0c38b1429d339d": {
+    "one": "Podgląd półki · {count} tytuł",
     "few": "Podgląd półki · {count} tytuły",
     "many": "Podgląd półki · {count} tytułów",
-    "one": "Podgląd półki · {count} tytuł",
     "other": "Podgląd półki · {count} tytułu"
   },
   "m_0c38f5fdf83a7b": "Pokaż identyfikator stacji",
@@ -5997,9 +5997,9 @@
   "m_0c6602a4b69b55": "Najnowsze najpierw",
   "m_0c664ba74604a5": "Emisja",
   "m_0c66bc80556e7e": {
+    "one": "Rozwiązano {count} problem",
     "few": "Rozwiązano {count} problemy",
     "many": "Rozwiązano {count} problemów",
-    "one": "Rozwiązano {count} problem",
     "other": "Rozwiązano {count} problemu"
   },
   "m_0c67b2823f8a8f": "Pomoc innym serwerom korzystającym z tej samej usługi.",
@@ -6589,9 +6589,9 @@
   "m_0d93005ec3c644": "Więcej opcji: szybkość startu",
   "m_0d935686892320": "Całe grupy ze źródeł IPTV łączą się z powyższymi regułami; reguły wykluczające nadal usuwają niechciane kanały.",
   "m_0d95a572ccfe1c": {
+    "one": "{count} wymaga uwagi",
     "few": "{count} wymagają uwagi",
     "many": "{count} wymaga uwagi",
-    "one": "{count} wymaga uwagi",
     "other": "{count} wymaga uwagi"
   },
   "m_0d9658913b7a60": "Źródła dla {title}",
@@ -7147,9 +7147,9 @@
   "m_0ec84b785ce73e": "Wyślij teraz",
   "m_0ec8a765324466": "Instalowanie środowiska uruchomieniowego",
   "m_0ec9060f73280f": {
+    "one": "Pominięte linki: {count}",
     "few": "Pominięte linki: {count}",
     "many": "Pominięte linki: {count}",
-    "one": "Pominięte linki: {count}",
     "other": "Pominięte linki: {count}"
   },
   "m_0ec95e68d5d7ae": "Wyświetlana zamiast nazwy Vela w aplikacji, na karcie przeglądarki i w zainstalowanej aplikacji webowej. Maksymalnie 40 znaków.",
@@ -8186,9 +8186,9 @@
   "m_10c7c0af06629a": "Ether korzysta z zapisanego wyniku, dopóki nie minie ten czas. Puste wyniki usuwa szybciej, po około 3 minutach.",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
+    "one": "{count} transkodowanie",
     "few": "{count} transkodowania",
     "many": "{count} transkodowań",
-    "one": "{count} transkodowanie",
     "other": "{count} transkodowań"
   },
   "m_10c8c249161d93": "Lista tytułów dla kolekcji i wierszy na stronie głównej.",
@@ -12548,9 +12548,9 @@
   "m_19902efdba3051": "Pokaż w aplikacjach…",
   "m_199060acfda9b6": "Odcinki, które można było zacząć odtwarzać na tym serwerze w wybranym okresie i które nadal są dostępne, od najnowszych.",
   "m_1990be68573378": {
+    "one": "Sprawdzanie aktualizacji uruchomione na {count} węźle",
     "few": "Sprawdzanie aktualizacji uruchomione na {count} węzłach",
     "many": "Sprawdzanie aktualizacji uruchomione na {count} węzłach",
-    "one": "Sprawdzanie aktualizacji uruchomione na {count} węźle",
     "other": "Sprawdzanie aktualizacji uruchomione na {count} węzłach"
   },
   "m_1990c0209b3d70": "Wysłane pobrania każdego dnia, udane i nieudane",
@@ -13637,9 +13637,9 @@
   "m_1bee7129e354ac": "Jak aplikacje Plex szyfrują połączenie z tym serwerem.",
   "m_1bf01ee12b4081": "Utwórz przychodzący webhook dla docelowego kanału Slack i wklej jego pełny adres URL.",
   "m_1bf06e9e5ac6c2": {
+    "one": "Linki do {path} poza dozwolonym folderem ({count})",
     "few": "Linki do {path} poza dozwolonym folderem ({count})",
     "many": "Linki do {path} poza dozwolonym folderem ({count})",
-    "one": "Linki do {path} poza dozwolonym folderem ({count})",
     "other": "Linki do {path} poza dozwolonym folderem ({count})"
   },
   "m_1bf0aff4e2aaef": "Wyszukiwanie na żywo jest włączone: wyszukiwania w aplikacjach pytają też tę wtyczkę, a Ether zachowuje to, co znajdzie.",
@@ -14280,9 +14280,9 @@
   "m_1d45c91b4b2077": "Nie zmieniono żadnych kanałów.",
   "m_1d473dc08b5b2a": "Biblioteki korzystające z tego połączenia przestaną się synchronizować.",
   "m_1d474fd3a2e485": {
+    "one": "Wybrano {time} · liczba uwzględnionych widzów: {count}",
     "few": "Wybrano {time} · liczba uwzględnionych widzów: {count}",
     "many": "Wybrano {time} · liczba uwzględnionych widzów: {count}",
-    "one": "Wybrano {time} · liczba uwzględnionych widzów: {count}",
     "other": "Wybrano {time} · liczba uwzględnionych widzów: {count}"
   },
   "m_1d4762290a3dc8": "Jeszcze nie pytano",

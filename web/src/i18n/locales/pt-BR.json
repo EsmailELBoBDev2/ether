@@ -156,8 +156,8 @@
   "m_006843de87bab5": "Taxa de sucesso por dia e tipo de fonte",
   "m_00696e5779ab2a": "Ajustes de seleção da página alterados",
   "m_006bca585cc19b": {
-    "many": "{count} nós desatualizados",
     "one": "{count} nó desatualizado",
+    "many": "{count} nós desatualizados",
     "other": "{count} nós desatualizados"
   },
   "m_006bf47d80f3b1": "Áreas seguras",
@@ -962,8 +962,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Lançamentos de 2024 com melhor classificação nas escolhas de final de ano do Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "many": "{count} offline",
     "one": "{count} offline",
+    "many": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Para dar um nó na cabeça",
@@ -2464,8 +2464,8 @@
   "m_050d56a0be1f18": "Descreva a época, a paleta, a tipografia e o clima. O Ether monta seu kit de marca e suas cenas ao vivo à direita.",
   "m_050d9a177ec3ed": "{percent} das reproduções",
   "m_050e2544370913": {
-    "many": "Links para {path} ({count})",
     "one": "Links para {path} ({count})",
+    "many": "Links para {path} ({count})",
     "other": "Links para {path} ({count})"
   },
   "m_050e4839781204": "Limite de classificação indicativa da TV ao vivo diferente do limite geral deste espectador.",
@@ -5809,8 +5809,8 @@
   "m_0c37a4138ecae9": "Ausências",
   "m_0c37f91cf5b8ad": "Conectar este dispositivo",
   "m_0c38b1429d339d": {
-    "many": "Prévia de prateleira · {count} títulos",
     "one": "Prévia de prateleira · {count} título",
+    "many": "Prévia de prateleira · {count} títulos",
     "other": "Prévia de prateleira · {count} títulos"
   },
   "m_0c38f5fdf83a7b": "Mostrar identificação da emissora",
@@ -5881,8 +5881,8 @@
   "m_0c6602a4b69b55": "Mais recentes primeiro",
   "m_0c664ba74604a5": "Transmissão",
   "m_0c66bc80556e7e": {
-    "many": "{count} problemas resolvidos",
     "one": "{count} problema resolvido",
+    "many": "{count} problemas resolvidos",
     "other": "{count} problemas resolvidos"
   },
   "m_0c67b2823f8a8f": "Para ajudar outros servidores que usam o mesmo serviço.",
@@ -6459,8 +6459,8 @@
   "m_0d93005ec3c644": "Mais opções: velocidade de início",
   "m_0d935686892320": "Grupos inteiros das suas fontes IPTV combinam com as regras acima; regras de exclusão continuam removendo canais indesejados.",
   "m_0d95a572ccfe1c": {
-    "many": "{count} precisam de atenção",
     "one": "{count} precisa de atenção",
+    "many": "{count} precisam de atenção",
     "other": "{count} precisam de atenção"
   },
   "m_0d9658913b7a60": "Fontes de {title}",
@@ -7009,8 +7009,8 @@
   "m_0ec84b785ce73e": "Enviar agora",
   "m_0ec8a765324466": "Instalando runtime",
   "m_0ec9060f73280f": {
-    "many": "Links ignorados: {count}",
     "one": "Links ignorados: {count}",
+    "many": "Links ignorados: {count}",
     "other": "Links ignorados: {count}"
   },
   "m_0ec95e68d5d7ae": "Exibido no lugar de Vela no aplicativo, na aba do navegador e no web app instalado. Até 40 caracteres.",
@@ -8021,8 +8021,8 @@
   "m_10c7c0af06629a": "O Ether reutiliza os resultados até esse prazo vencer. Uma busca sem resultados é esquecida antes, depois de cerca de 3 minutos.",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "many": "{count} transcodificando",
     "one": "{count} transcodificando",
+    "many": "{count} transcodificando",
     "other": "{count} transcodificando"
   },
   "m_10c8c249161d93": "Uma lista de títulos para coleções e fileiras da Página inicial.",
@@ -12294,8 +12294,8 @@
   "m_19902efdba3051": "Mostrar nos apps…",
   "m_199060acfda9b6": "Episódios que ficaram disponíveis para reprodução neste servidor no período escolhido e que ainda estão disponíveis, com os mais recentes primeiro.",
   "m_1990be68573378": {
-    "many": "Verificação de atualização iniciada em {count} nós",
     "one": "Verificação de atualização iniciada em {count} nó",
+    "many": "Verificação de atualização iniciada em {count} nós",
     "other": "Verificação de atualização iniciada em {count} nós"
   },
   "m_1990c0209b3d70": "Downloads enviados por dia, com sucesso e com falha",
@@ -13370,8 +13370,8 @@
   "m_1bee7129e354ac": "Como os aplicativos Plex criptografam a conexão com este servidor.",
   "m_1bf01ee12b4081": "Crie um webhook de entrada para o canal de destino do Slack e cole a URL completa dele.",
   "m_1bf06e9e5ac6c2": {
-    "many": "Links para {path} fora da pasta permitida ({count})",
     "one": "Links para {path} fora da pasta permitida ({count})",
+    "many": "Links para {path} fora da pasta permitida ({count})",
     "other": "Links para {path} fora da pasta permitida ({count})"
   },
   "m_1bf0aff4e2aaef": "A busca ao vivo está ativada: as buscas nos apps também consultam este plugin, e o Ether guarda o que encontra.",
@@ -14005,8 +14005,8 @@
   "m_1d45c91b4b2077": "Nenhum canal foi alterado.",
   "m_1d473dc08b5b2a": "As bibliotecas que usam esta conexão deixarão de ser sincronizadas.",
   "m_1d474fd3a2e485": {
-    "many": "Seleção de {time} · espectadores considerados: {count}",
     "one": "Seleção de {time} · espectadores considerados: {count}",
+    "many": "Seleção de {time} · espectadores considerados: {count}",
     "other": "Seleção de {time} · espectadores considerados: {count}"
   },
   "m_1d4762290a3dc8": "Ainda não consultado",

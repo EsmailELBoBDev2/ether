@@ -58,10 +58,15 @@ func (i *instance) writeMediaPathItems(w http.ResponseWriter, r *http.Request, v
 	}
 	for key := range r.URL.Query() {
 		switch strings.ToLower(key) {
-		case "recursive", "includeitemtypes", "fields", "years", "limit", "startindex", "api_key":
+		case "recursive", "includeitemtypes", "fields", "years", "limit", "startindex", "api_key",
+			"userid", "parentid", "topparentid", "libraryid":
 		default:
 			return false
 		}
+	}
+	viewID, scoped, valid := parseLibraryParentView(r)
+	if !valid || (scoped && (viewID == "" || viewID == ids.Decimal(catchUpViewNumber))) {
+		return false
 	}
 	offset := q.Offset
 	countOnly := q.Limit == 0
@@ -70,7 +75,8 @@ func (i *instance) writeMediaPathItems(w http.ResponseWriter, r *http.Request, v
 	} else if countOnly {
 		q.Limit, q.Offset, q.SeekOnly = 1, 0, false
 	}
-	page, err := i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
+	ctx := frontend.WithStoredArtwork(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+	page, err := i.host.Experience.LibraryItems(ctx, v, device(r), viewID, q)
 	if errors.Is(err, frontend.ErrLibraryPageUnavailable) {
 		http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
 		return true

@@ -72,7 +72,7 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 					}, nil
 				},
 				LibraryItemsFunc: func(_ context.Context, v *frontend.Viewer, _ frontend.Device, scope string, q frontend.ItemQuery) (core.Page, error) {
-					if !v.IsOwner || scope != "" || !q.Recursive || q.Limit != 0 ||
+					if !v.IsOwner || (scope != "" && scope != "1") || !q.Recursive || q.Limit != 0 ||
 						q.Filter.YearFrom != 2020 || q.Filter.YearTo != 2020 || len(q.Types) != 1 {
 						t.Fatalf("unexpected Arr browse: %+v, scope %q", q, scope)
 					}
@@ -227,6 +227,14 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 					requireJellyfinSpec(t, "POST", "/Library/Media/Updated", updated)
 				}
 			}
+			scoped := call("GET", "/Items?recursive=true&includeItemTypes=Series&fields=Path,ProviderIds&years=2020&parentId="+media.Items[0].ID,
+				token, "", http.StatusOK)
+			var scopedItems struct{ Items []struct{ Path string } }
+			if err := json.Unmarshal(scoped.Body.Bytes(), &scopedItems); err != nil || len(scopedItems.Items) != 1 ||
+				scopedItems.Items[0].Path != scan.paths[series] {
+				t.Fatalf("library-scoped Arr path lookup: %v %s", err, scoped.Body.String())
+			}
+
 			call("POST", "/Library/Media/Updated", token, `{"Updates":[]}`, http.StatusNoContent)
 			call("POST", "/Library/Media/Updated", token, `{} {}`, http.StatusBadRequest)
 			call("POST", "/Library/Media/Updated", "member-grant", `{"Updates":[]}`, http.StatusForbidden)

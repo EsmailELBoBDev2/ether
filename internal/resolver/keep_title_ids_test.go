@@ -41,3 +41,52 @@ func TestKeepTitleIDConflictDoesNotSuppressPlay(t *testing.T) {
 		})
 	}
 }
+
+func TestKeepRankingEntryPoints(t *testing.T) {
+	for _, entry := range []string{"FeedCandidate", "FeedEvaluation", "SearchEvidenceCandidate", "VerifyFeedCandidate", "rankCandidates"} {
+		t.Run(entry, func(t *testing.T) {
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{VerifyTitleIDs: func(ctx context.Context, _ core.MediaType, _, _ core.IDs) (TitleIDVerdict, error) {
+				if !core.KeepWork(ctx) {
+					t.Error("lost Keep purpose")
+				}
+				return TitleIDVerified, nil
+			}})
+			defer s.Close()
+			ctx := core.WithKeptBackground(t.Context())
+			ep := iLiveAloneE674Title()
+			r := parsedEpisodeRel("alt", "I.Live.Alone.E674.241115.1080p.WEB-DL-NEXT", 1800)
+			r.TitleIDs = core.IDs{TVDB: 998877}
+			r.Protocol = core.ProtocolHTTP
+			r.StreamURL = "https://fixture.invalid/movie"
+			rows := []core.Release{r}
+			switch entry {
+			case "FeedCandidate":
+				if _, reason, err := s.FeedCandidate(ctx, ep, r); err != nil || reason != "" {
+					t.Fatal(reason, err)
+				}
+			case "FeedEvaluation":
+				e, err := s.FeedEvaluation(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer e.Close()
+				if v, err := e.Evaluate(ctx, ep, rows); err != nil || len(v) != 1 || v[0].Reason != "" {
+					t.Fatal(v, err)
+				}
+			case "SearchEvidenceCandidate":
+				if got := s.SearchEvidenceCandidate(ctx, ep, rows); got != 0 {
+					t.Fatal("verified release rejected", got)
+				}
+			case "VerifyFeedCandidate":
+				if err := s.VerifyFeedCandidate(ctx, ep, r); err != nil {
+					t.Fatal(err)
+				}
+			case "rankCandidates":
+				got, _, err := s.rankCandidates(ctx, core.ResolveRequest{Title: ep, Client: feedClient}, searchRequestFor(ep), s.ProfileForTitle(ctx, feedClient, nil, ep), rows, nil, "")
+				if err != nil || len(got) != 1 {
+					t.Fatal(len(got), err)
+				}
+			}
+		})
+	}
+}

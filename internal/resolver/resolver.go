@@ -3574,7 +3574,6 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 	}
 	local := core.LocalResponse(ctx)
 	env.policy = policy
-	env.keep = core.KeepWork(ctx)
 	env.allowReleaseTitleSync = env.allowReleaseTitleSync && !local
 	env.allowReleaseTitleWarm = env.allowReleaseTitleWarm && !local
 	if !local && usesPluginRanking(profile) {
@@ -3637,6 +3636,7 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	if req.Title == nil {
 		return nil, false, core.ErrNotFound
 	}
+	env.keep = core.KeepWork(ctx)
 	sreq = s.withAnimeNames(ctx, sreq, req.Title)
 	sreq.Daily = sreq.Daily || s.dailyShows.known(sreq, s.now)
 	results = routedReleases(ctx, results)

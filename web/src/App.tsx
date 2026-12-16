@@ -72,6 +72,7 @@ import { useMediaQuery } from "./lib/hooks";
 import { t, tn } from "./i18n";
 import { I18nProvider, LanguagePicker } from "./i18n/react";
 import { Brand, BrandSplash, EtherMark } from "./components/brand";
+import { prefersReducedMotion } from "./components/ContinuumAssembly";
 import { CommandSearch } from "./components/CommandSearch";
 import { HeaderServerName } from "./components/HeaderServerName";
 import { ExplainProvider } from "./components/Explain";
@@ -1037,10 +1038,10 @@ export default function App() {
   const portal = /^\/me(?:\/(?:apps|account|help))?$/.test(location.pathname);
   const [ready, setReady] = useState(false);
   const [bootVersion, setBootVersion] = useState<string | null>(null);
-  // Decided at page open from the last known server value, so the splash's
-  // minimum time runs from load (not from bootstrap) and never flashes on a
-  // server that turned it off. The server's answer can only hide it.
+  // Decide at page open using the device preference and last known server
+  // setting. The server's answer can only hide the splash.
   const [animation, setAnimation] = useState<boolean>(() => {
+    if (prefersReducedMotion()) return false;
     try {
       return localStorage.getItem("ether.startupAnimation") !== "false";
     } catch {

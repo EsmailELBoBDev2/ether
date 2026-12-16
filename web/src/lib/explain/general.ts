@@ -90,7 +90,9 @@ export const entries: Record<string, Explain> = {
       return t("Startup animation");
     },
     get summary() {
-      return t("Show the animated splash when opening the console.");
+      return t(
+        "Show the animated splash when opening the console. Ether always skips it if your device is set to reduce motion.",
+      );
     },
     tier: "more",
     aliases: ["splash screen", "intro", "loading screen"],

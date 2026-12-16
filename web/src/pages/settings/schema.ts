@@ -49,7 +49,9 @@ export const SERVER: FieldGroup[] = localized(() => [
         key: "startupAnimation",
         label: t("Startup animation"),
         kind: "bool",
-        help: t("Show the animated splash when opening the console."),
+        help: t(
+          "Show the animated splash when opening the console. Ether always skips it if your device is set to reduce motion.",
+        ),
       },
     ],
   },

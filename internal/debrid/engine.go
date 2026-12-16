@@ -4280,6 +4280,12 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 			}
 		}
 		n := min(run, lastIdx-idx+1)
+		if n > maxRun {
+			// A seek can learn a clip and retire its tail while this scan is
+			// running. Refresh the span after finding the gap so those newly
+			// available blocks use the limit the seek just learned.
+			n = min(n, f.readAheadSpan(maxRun))
+		}
 		if !measured && !adaptive {
 			// Share even a small startup horizon across all available slots,
 			// including when the foreground run already covers its head.

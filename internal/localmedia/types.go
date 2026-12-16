@@ -61,6 +61,7 @@ type Entry struct {
 	Unreadable bool
 	// Verified by the scanner against the root's stable storage identity.
 	verifiedRootVolume bool
+	contentSample      string
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".
@@ -79,6 +80,7 @@ type Change struct {
 	Entry       Entry
 	FromRelPath string
 	volumeOnly  bool
+	sampleOnly  bool
 }
 
 // RootStatus is a scanner report about a root as a whole.
@@ -244,36 +246,37 @@ type ScanProgress struct {
 
 // File is one stored file row.
 type File struct {
-	ID           int64
-	RootID       int64
-	RelPath      string
-	DiskRelPath  string
-	Dir          string
-	Size         int64
-	ModTime      time.Time
-	Key          FileKey
-	Kind         Kind
-	Probe        string // raw probe JSON; "" until wave 2 fills it
-	MatchState   string
-	MatchSource  string
-	Confidence   float64
-	MatchKind    string
-	TitleKey     core.RatingKey
-	TMDB         int64
-	IMDB         string
-	TVDB         int64
-	AniDB        int64
-	Season       int // -1 when not an episode
-	Edition      string
-	VersionGroup string
-	ExtraType    string
-	ExtraOf      string
-	MissingSince time.Time
-	Strikes      int
-	Manual       bool
-	Unreadable   bool
-	probeFailed  bool
-	Episodes     []EpisodeRef
+	ID            int64
+	RootID        int64
+	RelPath       string
+	DiskRelPath   string
+	Dir           string
+	Size          int64
+	ModTime       time.Time
+	Key           FileKey
+	Kind          Kind
+	Probe         string // raw probe JSON; "" until wave 2 fills it
+	MatchState    string
+	MatchSource   string
+	Confidence    float64
+	MatchKind     string
+	TitleKey      core.RatingKey
+	TMDB          int64
+	IMDB          string
+	TVDB          int64
+	AniDB         int64
+	Season        int // -1 when not an episode
+	Edition       string
+	VersionGroup  string
+	ExtraType     string
+	ExtraOf       string
+	MissingSince  time.Time
+	Strikes       int
+	Manual        bool
+	Unreadable    bool
+	probeFailed   bool
+	Episodes      []EpisodeRef
+	contentSample string
 }
 
 // EpisodeRef is one season/episode a file carries (multi-episode files

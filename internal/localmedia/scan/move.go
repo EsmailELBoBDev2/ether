@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // moveBuffer pairs Added with Missing entries across directories in O(1)
@@ -80,13 +81,13 @@ func pairMoves(added, missing []Entry, emit func(Change)) ([]Entry, []Entry) {
 	for _, a := range added {
 		matched := -1
 		if !a.Key.IsZero() {
-			if list := byKey[a.Key]; len(list) > 0 {
+			if list := byKey[a.Key]; len(list) > 0 && !differentSamples(missing[list[0]], a) {
 				matched = list[0]
 				byKey[a.Key] = list[1:]
 			}
 		} else {
 			fk := fallKey(a)
-			if list := byFall[fk]; len(list) > 0 {
+			if list := byFall[fk]; len(list) == 1 && !differentSamples(missing[list[0]], a) {
 				matched = list[0]
 				byFall[fk] = list[1:]
 			}
@@ -120,12 +121,16 @@ func (b *moveBuffer) clear() {
 	b.missingCount = 0
 }
 
-func (b *moveBuffer) popAliveByKey(m map[FileKey][]uint64, k FileKey) (moveSlot, bool) {
+func (b *moveBuffer) popAliveByKey(m map[FileKey][]uint64, e Entry) (moveSlot, bool) {
+	k := e.Key
 	list := m[k]
 	for len(list) > 0 {
 		id := list[0]
 		list = list[1:]
 		if slot, ok := b.slots[id]; ok {
+			if differentSamples(slot.entry, e) {
+				return moveSlot{}, false
+			}
 			if len(list) == 0 {
 				delete(m, k)
 			} else {
@@ -142,12 +147,16 @@ func (b *moveBuffer) popAliveByKey(m map[FileKey][]uint64, k FileKey) (moveSlot,
 	return moveSlot{}, false
 }
 
-func (b *moveBuffer) popAliveByFall(m map[fallbackKey][]uint64, k fallbackKey) (moveSlot, bool) {
+func (b *moveBuffer) popAliveByFall(m map[fallbackKey][]uint64, e Entry) (moveSlot, bool) {
+	k := fallKey(e)
 	list := m[k]
 	for len(list) > 0 {
 		id := list[0]
 		list = list[1:]
 		if slot, ok := b.slots[id]; ok {
+			if differentSamples(slot.entry, e) {
+				return moveSlot{}, false
+			}
 			if len(list) == 0 {
 				delete(m, k)
 			} else {
@@ -166,11 +175,11 @@ func (b *moveBuffer) popAliveByFall(m map[fallbackKey][]uint64, k fallbackKey) (
 
 func (b *moveBuffer) addAdded(e Entry) []Change {
 	if !e.Key.IsZero() {
-		if m, ok := b.popAliveByKey(b.missingByKey, e.Key); ok {
+		if m, ok := b.popAliveByKey(b.missingByKey, e); ok {
 			return []Change{{Op: Moved, Entry: e, FromRelPath: m.entry.RelPath}}
 		}
 	} else {
-		if m, ok := b.popAliveByFall(b.missingByFall, fallKey(e)); ok {
+		if m, ok := b.popAliveByFall(b.missingByFall, e); ok {
 			return []Change{{Op: Moved, Entry: e, FromRelPath: m.entry.RelPath}}
 		}
 	}
@@ -180,11 +189,11 @@ func (b *moveBuffer) addAdded(e Entry) []Change {
 
 func (b *moveBuffer) addMissing(e Entry) []Change {
 	if !e.Key.IsZero() {
-		if a, ok := b.popAliveByKey(b.addedByKey, e.Key); ok {
+		if a, ok := b.popAliveByKey(b.addedByKey, e); ok {
 			return []Change{{Op: Moved, Entry: a.entry, FromRelPath: e.RelPath}}
 		}
 	} else {
-		if a, ok := b.popAliveByFall(b.addedByFall, fallKey(e)); ok {
+		if a, ok := b.popAliveByFall(b.addedByFall, e); ok {
 			return []Change{{Op: Moved, Entry: a.entry, FromRelPath: e.RelPath}}
 		}
 	}
@@ -299,6 +308,42 @@ type moveIdentityState interface {
 	FileByKey(rootID string, key FileKey) (Entry, bool, error)
 }
 
+func differentSamples(a, b Entry) bool {
+	return a.ContentSample != "" && b.ContentSample != "" && !sameContent(a, b)
+}
+
+type contentIdentityState interface {
+	FileByContent(entry Entry) (Entry, bool, error)
+}
+
+// A unique sample is useful only after the old path has disappeared. A
+// still-present original means this is a copy. A case-only rename may still
+// resolve under its old spelling, so use the exact names in this listing.
+func (run *scanRun) contentMove(state contentIdentityState, entry Entry, missing, used map[string]bool) (Change, bool, error) {
+	old, ok, err := state.FileByContent(entry)
+	if err != nil || !ok || old.RelPath == entry.RelPath || used[old.RelPath] {
+		return Change{}, false, err
+	}
+	oldDisk := old.DiskRelPath
+	if oldDisk == "" {
+		oldDisk = old.RelPath
+	}
+	full := filepath.Join(run.root.Path, filepath.FromSlash(oldDisk))
+	if !strings.HasPrefix(old.RelPath, "/parked/") && !absentPath(full) {
+		if !missing[old.RelPath] || !strings.EqualFold(oldDisk, entry.DiskRelPath) {
+			return Change{}, false, nil
+		}
+		// On case-sensitive storage, differently cased copies can coexist.
+		// Only a stat of the same file can support the case-only exception.
+		oldInfo, oldErr := os.Stat(full)
+		newInfo, newErr := os.Stat(filepath.Join(run.root.Path, filepath.FromSlash(entry.DiskRelPath)))
+		if oldErr != nil || newErr != nil || !os.SameFile(oldInfo, newInfo) {
+			return Change{}, false, nil
+		}
+	}
+	return Change{Op: Moved, Entry: entry, FromRelPath: old.RelPath}, true, nil
+}
+
 // reconcileDirectory pairs the old and new identities, including both sides
 // of occupied-path changes, before classifying the remaining replacements.
 func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []Entry, prior map[string]Entry) error {
@@ -306,7 +351,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 	displaced := make(map[string]bool)
 	for _, e := range changed {
 		p, exists := prior[e.RelPath]
-		replaced := exists && p.Key.ReplacedBy(e.Key) && !e.rekeys(p)
+		replaced := exists && p.Key.ReplacedBy(e.Key) && !e.rekeys(p) && !sameContent(p, e)
 		if !exists || replaced {
 			candidates = append(candidates, e)
 		}
@@ -322,11 +367,30 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 		movedTo[c.Entry.RelPath] = true
 	}
 	left, missing := pairMoves(candidates, missing, paired)
-	if state, ok := run.s.State.(moveIdentityState); ok {
-		used := make(map[string]bool)
-		for _, move := range moves {
-			used[move.FromRelPath] = true
+	used := make(map[string]bool)
+	for _, move := range moves {
+		used[move.FromRelPath] = true
+	}
+	if state, ok := run.s.State.(contentIdentityState); ok {
+		missingPaths := make(map[string]bool, len(missing))
+		for _, entry := range missing {
+			missingPaths[entry.RelPath] = !displaced[entry.RelPath]
 		}
+		for _, entry := range left {
+			if entry.ContentSample == "" || movedTo[entry.RelPath] {
+				continue
+			}
+			move, found, err := run.contentMove(state, entry, missingPaths, used)
+			if err != nil {
+				return err
+			}
+			if found {
+				paired(move)
+				used[move.FromRelPath] = true
+			}
+		}
+	}
+	if state, ok := run.s.State.(moveIdentityState); ok {
 		for _, e := range left {
 			if movedTo[e.RelPath] || e.Key.IsZero() {
 				continue
@@ -340,8 +404,8 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 				used[move.FromRelPath] = true
 			}
 		}
-		missing = slices.DeleteFunc(missing, func(e Entry) bool { return used[e.RelPath] })
 	}
+	missing = slices.DeleteFunc(missing, func(e Entry) bool { return used[e.RelPath] })
 	// Keep a permutation together even when it crosses a scanner batch boundary.
 	run.batch = append(run.batch, moves...)
 	run.sum.Changes += int64(len(moves))
@@ -355,7 +419,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 			continue
 		}
 		if p, exists := prior[e.RelPath]; exists {
-			if err := run.emit(ctx, Change{Op: Modified, Entry: e, VolumeOnly: e.volumeOnlyChangeFrom(p)}); err != nil {
+			if err := run.emit(ctx, Change{Op: Modified, Entry: e, VolumeOnly: e.volumeOnlyChangeFrom(p) && e.ContentSample == ""}); err != nil {
 				return err
 			}
 			continue
@@ -388,11 +452,11 @@ func (run *scanRun) indexedMoves(state moveIdentityState, first Entry, used, mov
 		if err != nil {
 			return nil, err
 		}
-		if !ok || old.RelPath == e.RelPath || used[old.RelPath] || movedTo[old.RelPath] {
+		if !ok || old.RelPath == e.RelPath || used[old.RelPath] || movedTo[old.RelPath] || differentSamples(old, e) {
 			return nil, nil
 		}
 		chain = append(chain, Change{Op: Moved, Entry: e, FromRelPath: old.RelPath})
-		if old.RelPath == first.RelPath {
+		if old.RelPath == first.RelPath || strings.HasPrefix(old.RelPath, "/parked/") {
 			return chain, nil
 		}
 		if visited[old.RelPath] {

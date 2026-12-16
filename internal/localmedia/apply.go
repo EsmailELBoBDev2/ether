@@ -18,7 +18,7 @@ import (
 
 const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volume, key_index, kind,
 	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
-	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed`
+	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed, content_sample`
 
 func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	var f File
@@ -31,7 +31,7 @@ func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	err := row.Scan(append([]any{&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
 		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
 		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
-		&missing, &f.Strikes, &manual, &unreadable, &probeFailed}, extra...)...)
+		&missing, &f.Strikes, &manual, &unreadable, &probeFailed, &f.contentSample}, extra...)...)
 	if err != nil {
 		return File{}, err
 	}
@@ -42,9 +42,13 @@ func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	f.TitleKey = core.RatingKey(titleKey)
 	f.ModTime = nanoOrZero(mt)
 	f.MissingSince = unixOrZero(missing)
-	f.Manual, f.Unreadable = manual != 0, unreadable != 0
+	f.Manual, f.Unreadable = ownerMatch(manual, f.MatchSource), unreadable != 0
 	f.probeFailed = probeFailed != 0
 	return f, nil
+}
+
+func ownerMatch(manual int, source string) bool {
+	return manual != 0 || source == "manual" || source == "owner"
 }
 
 func (s *Service) getFileByIDTx(ctx context.Context, tx *sql.Tx, id int64) (File, bool, error) {
@@ -66,13 +70,17 @@ func (s *Service) getFileByPathTx(ctx context.Context, tx *sql.Tx, rootID int64,
 // getStruckFileByKeyTx matches only struck (missing_since > 0) rows by
 // FileKey. Matching active rows would let hardlinks in the same root hijack
 // and delete each other.
-func (s *Service) getStruckFileByKeyTx(ctx context.Context, tx *sql.Tx, rootID int64, k FileKey) (File, bool, error) {
+func (s *Service) getStruckFileByKeyTx(ctx context.Context, tx *sql.Tx, rootID int64, e Entry) (File, bool, error) {
+	k := e.Key
 	if k.IsZero() {
 		return File{}, false, nil
 	}
 	f, err := scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM local_files
-		WHERE root_id=? AND key_volume=? AND key_index=? AND missing_since>0 ORDER BY id LIMIT 1`,
-		rootID, int64(k.Volume), int64(k.Index))) //nolint:gosec // bit-pattern round trip
+		WHERE root_id=? AND key_volume=? AND key_index=? AND missing_since>0
+		AND (content_sample='' OR ?='' OR (kind=? AND size=? AND content_sample=?))
+		AND NOT EXISTS (SELECT 1 FROM local_files same WHERE same.root_id=local_files.root_id
+			AND same.key_volume=local_files.key_volume AND same.key_index=local_files.key_index AND same.id<>local_files.id) LIMIT 1`,
+		rootID, int64(k.Volume), int64(k.Index), e.contentSample, e.Kind, e.Size, e.contentSample)) //nolint:gosec // bit-pattern round trip
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, false, nil
 	}
@@ -278,7 +286,7 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 			return nil, err
 		}
 		// Secondary parts must be visible to the identifier on retry.
-		f.manual = manual != 0
+		f.manual = ownerMatch(manual, f.source)
 		_, _, numbered := identify.StackPart(f.relPath)
 		f.secondary = f.state == StateIgnored && (numbered || f.storedStack) &&
 			(f.kind == KindVideo || f.kind == KindStrm)
@@ -372,11 +380,8 @@ func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryI
 //   - OpMoved keeps the row (and its manual match) and updates the path.
 //
 // Replacement rule: when a file reappears at the identical relpath with a
-// different non-zero key, a manual match is kept only if the old row was
-// missing (missing_since set) — the owner replaced the file while it was
-// gone. A different key at a path whose file was present is a new file and
-// its match is cleared. A verified volume renumber preserves the file when
-// its index matches. Idempotent: replaying a change is a no-op.
+// different non-zero key, owner decisions and personal metadata stay on the
+// row. Automatic title matches can be cleared for a different recording.
 func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Change) error {
 	if len(changes) == 0 {
 		return nil
@@ -500,17 +505,11 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 			return false, err
 		}
 	}
-	// Clean up any parked rows that were not consumed by a later move.
+	// A displaced recording can show up elsewhere in a later batch or scan.
 	for _, id := range parked {
-		if f, ok, err := s.getFileByIDTx(ctx, tx, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET missing_since=CASE WHEN missing_since=0 THEN ? ELSE missing_since END,
+			strikes=1 WHERE id=?`, s.now().Unix(), id); err != nil {
 			return false, err
-		} else if ok {
-			if f.TitleKey != 0 {
-				touched = true
-			}
-			if err := s.deleteFileTx(ctx, tx, f, root.LibraryID); err != nil {
-				return false, err
-			}
 		}
 	}
 	if personal != nil {
@@ -545,7 +544,8 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			return err
 		}
 		// Idempotent: replaying OpMissing on an already-struck row is a no-op.
-		if !f.MissingSince.IsZero() && f.Strikes > 0 {
+		if !f.MissingSince.IsZero() && f.Strikes > 0 || !e.ModTime.IsZero() && (e.Size != f.Size || !e.ModTime.Equal(f.ModTime) ||
+			scannedComparisonKey(f.Key, e).ReplacedBy(scan.FileKey(e.Key))) {
 			return nil
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE local_files SET strikes=strikes+1, missing_since=?, updated_at=? WHERE id=?`,
@@ -559,6 +559,9 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		from := rel
 		if ch.FromRelPath != "" {
 			r, err := NormalizeRelPath(ch.FromRelPath)
+			if strings.HasPrefix(ch.FromRelPath, "/parked/") {
+				r, err = ch.FromRelPath, nil
+			}
 			if err != nil {
 				return err
 			}
@@ -595,7 +598,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 					diskRel, now, already.ID)
 				return err
 			}
-			f, ok, err = s.getStruckFileByKeyTx(ctx, tx, root.ID, e.Key)
+			f, ok, err = s.getStruckFileByKeyTx(ctx, tx, root.ID, e)
 			if err != nil {
 				return err
 			}
@@ -603,24 +606,21 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e) // move from unknown = add
 			}
 		}
-		// If something else sits at the destination, park it if a later OpMoved
-		// in this batch moves it out; otherwise it is gone now.
+		// Keep the displaced identity recoverable even when a later observation
+		// has yet to discover its new path. The synthetic path is outside the
+		// normalized path namespace; disk_relpath retains the real location.
 		if dest, dok, err := s.getFileByPathTx(ctx, tx, root.ID, rel); err != nil {
 			return err
 		} else if dok && dest.ID != f.ID {
+			tmpPath := "/parked/" + strconv.FormatInt(dest.ID, 10)
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET relpath=?,
+				disk_relpath=CASE WHEN disk_relpath='' THEN ? ELSE disk_relpath END,
+				missing_since=CASE WHEN missing_since=0 THEN ? ELSE missing_since END, strikes=1 WHERE id=?`,
+				tmpPath, dest.RelPath, now, dest.ID); err != nil {
+				return err
+			}
 			if laterMoveFrom[rel] > 0 {
-				tmpPath := "/parked/" + strconv.FormatInt(dest.ID, 10)
-				if _, err := tx.ExecContext(ctx, `UPDATE local_files SET relpath=? WHERE id=?`, tmpPath, dest.ID); err != nil {
-					return err
-				}
 				parked[rel] = dest.ID
-			} else {
-				if dest.TitleKey != 0 {
-					*touched = true
-				}
-				if err := s.deleteFileTx(ctx, tx, dest, root.LibraryID); err != nil {
-					return err
-				}
 			}
 		}
 		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
@@ -633,6 +633,13 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 	default: // Added, Modified
 		diskRel, err := resolveDiskRelPath(rel, e.DiskRelPath)
 		if err != nil {
+			return err
+		}
+		if ch.sampleOnly {
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET content_sample=?
+				WHERE root_id=? AND relpath=? AND disk_relpath=? AND kind=? AND size=? AND mtime=?
+				AND key_volume=? AND key_index=? AND content_sample='' AND missing_since=0`,
+				e.contentSample, root.ID, rel, diskRel, e.Kind, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index))
 			return err
 		}
 		if ch.volumeOnly {
@@ -652,7 +659,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if !ok {
 			// A struck row with the same FileKey is a reappearing move; active
 			// rows with the same FileKey are hardlinks and stay separate.
-			if moved, mok, err := s.getStruckFileByKeyTx(ctx, tx, root.ID, e.Key); err != nil {
+			if moved, mok, err := s.getStruckFileByKeyTx(ctx, tx, root.ID, e); err != nil {
 				return err
 			} else if mok {
 				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath}, laterMoveFrom, parked, touched)
@@ -663,9 +670,8 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			return err
 		}
 		replaced := scannedComparisonKey(f.Key, e).ReplacedBy(scan.FileKey(e.Key))
-		if replaced {
-			keepManual := f.Manual && !f.MissingSince.IsZero()
-			if !keepManual && f.MatchState != StateUnmatched {
+		if replaced && !sameScannedContent(f, e) && !(f.contentSample == "" && f.Size == e.Size && f.ModTime.Equal(e.ModTime) && scanEpoch(ctx) != 0) && !f.Manual && f.MatchState != StatePersonal {
+			if f.MatchState != StateUnmatched {
 				if f.TitleKey != 0 {
 					*touched = true
 				}
@@ -695,14 +701,19 @@ func scannedComparisonKey(recorded FileKey, observed Entry) scan.FileKey {
 	return key
 }
 
+func sameScannedContent(f File, e Entry) bool {
+	return f.Kind == e.Kind && f.Size == e.Size && f.contentSample != "" && f.contentSample == e.contentSample
+}
+
 func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry) error {
 	before := f.Version()
 	before.Key = scannedComparisonKey(f.Key, e)
 	after := scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}
 	q := `UPDATE local_files SET `
-	if before.Changed(after) {
+	sameContent := sameScannedContent(f, e)
+	if before.Changed(after) && !sameContent {
 		q += resetFileVersion
-	} else if f.RelPath != rel {
+	} else if f.RelPath != rel || !f.MissingSince.IsZero() {
 		// A move can make a formerly inaccessible file readable again.
 		q += `probe_failed=0, `
 	}
@@ -710,9 +721,13 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 		q += `match_evidence=CASE WHEN match_evidence LIKE 'moved:%' OR match_evidence LIKE 'retry:moved:%' THEN match_evidence
 			WHEN match_evidence LIKE 'retry:%' THEN 'retry:moved:' || substr(match_evidence,7) ELSE 'moved:' || match_evidence END, `
 	}
+	sample := e.contentSample
+	if sample == "" && !before.Changed(after) && f.Kind == e.Kind {
+		sample = f.contentSample
+	}
 	_, err := tx.ExecContext(ctx, q+`relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-		key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-		rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), s.now().Unix(), f.ID) //nolint:gosec
+		key_volume=?, key_index=?, kind=?, content_sample=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+		rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), sample, b2i(e.Unreadable), s.now().Unix(), f.ID) //nolint:gosec
 	return err
 }
 
@@ -723,10 +738,10 @@ func (s *Service) insertFileTx(ctx context.Context, tx *sql.Tx, rootID int64, re
 	}
 	now := s.now().Unix()
 	_, err = tx.ExecContext(ctx, `INSERT INTO local_files(id, root_id, relpath, disk_relpath, dir, size, mtime,
-		key_volume, key_index, kind, unreadable, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
+		key_volume, key_index, kind, content_sample, unreadable, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
 		id, rootID, rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
-		int(e.Kind), b2i(e.Unreadable), now, now)
+		int(e.Kind), e.contentSample, b2i(e.Unreadable), now, now)
 	return err
 }
 
@@ -838,7 +853,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	if p.scannedID != 0 && (p.scannedID != f.ID || p.scannedMtime != mtime || p.scannedSize != size || missing != 0) {
 		return nil
 	}
-	f.Manual = manual != 0
+	f.Manual = ownerMatch(manual, f.MatchSource)
 	now := s.now().Unix()
 
 	// Sidecars and parts are facts about the file, kept even for manuals.

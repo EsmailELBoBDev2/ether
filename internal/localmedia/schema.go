@@ -207,6 +207,15 @@ CREATE INDEX local_files_root_match_kind ON local_files(root_id, match_kind) WHE
 	const dirDiskPath = `ALTER TABLE local_dirs ADD COLUMN disk_relpath TEXT NOT NULL DEFAULT '';`
 	store.Register("localmedia", 29, dirDiskPath)
 	store.RegisterDialect("localmedia", 29, store.Postgres, dirDiskPath)
+	const contentIdentity = `
+ALTER TABLE local_files ADD COLUMN content_sample TEXT NOT NULL DEFAULT '';
+CREATE INDEX local_files_content_sample ON local_files(root_id, kind, size, content_sample)
+	WHERE content_sample<>'';
+UPDATE local_dirs SET mtime=0;
+UPDATE local_files SET manual=1 WHERE manual=0 AND match_source IN ('owner','manual');
+`
+	store.Register("localmedia", 30, contentIdentity)
+	store.RegisterDialect("localmedia", 30, store.Postgres, contentIdentity)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

@@ -141,7 +141,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 					}
 					continue
 				}
-				if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+				if err := run.noteSeen(ctx, e, statAbs, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 					return nil, err
 				}
 				currentFiles++
@@ -188,7 +188,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			continue
 		}
 		currentFiles++
-		if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+		if err := run.noteSeen(ctx, e, childAbs, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 			return nil, err
 		}
 	}
@@ -249,34 +249,105 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 }
 
 // noteSeen compares a current entry with its prior record.
-func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
+func (run *scanRun) noteSeen(ctx context.Context, e Entry, abs string, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
 	seen[e.RelPath] = true
-	if p, ok := priorByKey[e.RelPath]; ok {
-		if !p.version().Changed(e.version()) {
-			return nil
-		}
-		if run.sum.Status.SameStorage && !e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key) {
-			// The root may have remounted after the scan started. Verify the
-			// new volume before applying the same-index exception.
-			if offline, err := run.checkOffline(); offline || err != nil {
-				return err
+	p, known := priorByKey[e.RelPath]
+	unchanged := known && !p.version().Changed(e.version()) && p.Kind == e.Kind && p.DiskRelPath == e.DiskRelPath
+	canSample := e.Size > 0 && (e.Kind == Video || e.Kind == Strm || e.Kind == Disc)
+	_, storesSamples := run.s.State.(contentIdentityState)
+	if unchanged {
+		if storesSamples && canSample && p.ContentSample == "" {
+			run.sampleEntry(abs, &e)
+			if e.ContentSample != "" {
+				return run.emit(ctx, Change{Op: Modified, Entry: e, SampleOnly: true})
 			}
-			e.VerifiedRootVolume = e.Key.Volume == run.sum.Status.FileKeyVolume
+			run.pendingInDir++ // retry backfill even if directory times match
 		}
-		if e.volumeOnlyChangeFrom(p) {
-			// A different OS volume alone needs no quiet period or mtime fallback.
-			*changed = append(*changed, e)
-			return nil
+		return nil
+	}
+	if known && run.sum.Status.SameStorage && !e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key) {
+		// The root may have remounted after the scan started. Verify the
+		// new volume before applying the same-index exception.
+		if offline, err := run.checkOffline(); offline || err != nil {
+			return err
 		}
+		e.VerifiedRootVolume = e.Key.Volume == run.sum.Status.FileKeyVolume
+	}
+	if known && e.volumeOnlyChangeFrom(p) && (!storesSamples || p.ContentSample != "" || !canSample) {
+		*changed = append(*changed, e)
+		return nil
 	}
 	*dirChanged = true
 	if run.settled(e) {
+		if storesSamples && canSample {
+			run.sampleEntry(abs, &e)
+			if e.ContentSample == "" {
+				run.pendingInDir++ // preserve the fingerprint until the sample can be read
+			}
+		}
 		*changed = append(*changed, e)
 	} else {
 		run.pendingInDir++
 		run.sum.Pending = append(run.sum.Pending, e)
 	}
 	return nil
+}
+
+func (run *scanRun) sampleEntry(abs string, e *Entry) {
+	release := run.s.acquire(run.device, run.class)
+	defer release()
+	f, err := run.links.Open(abs)
+	if err != nil {
+		run.sum.Incomplete = true
+		return
+	}
+	defer f.Close()
+	sample, err := sampleContent(f, abs, *e)
+	if err != nil {
+		run.sum.Incomplete = true
+		return
+	}
+	e.ContentSample = sample
+}
+
+// Sample the start, middle and end. Including size in the lookup keeps
+// short, identical headers from matching files of different lengths.
+func sampleContent(f *os.File, abs string, e Entry) (string, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || st.Size() != e.Size || !st.ModTime().Equal(e.ModTime) || e.Key.ReplacedBy(fileKeyOf(abs, st)) {
+		return "", errors.New("file changed before sampling")
+	}
+	const span = 16 * 1024
+	length := min(e.Size, span)
+	buf := make([]byte, int(length))
+	hash := sha256.New()
+	if e.Size <= 3*span {
+		if _, err := io.CopyN(hash, f, e.Size); err != nil {
+			return "", err
+		}
+	} else {
+		for _, offset := range []int64{0, (e.Size - length) / 2, e.Size - length} {
+			if _, err := f.ReadAt(buf, offset); err != nil {
+				return "", err
+			}
+			_, _ = hash.Write(buf)
+		}
+	}
+	after, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(st, after) || st.Size() != after.Size() || !st.ModTime().Equal(after.ModTime()) {
+		return "", errors.New("file changed while sampling")
+	}
+	return "sha256-v1:" + hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func sameContent(a, b Entry) bool {
+	return a.Kind == b.Kind && a.Size == b.Size && a.ContentSample != "" && a.ContentSample == b.ContentSample
 }
 
 func (e Entry) rekeys(p Entry) bool {

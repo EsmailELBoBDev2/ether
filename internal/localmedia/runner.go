@@ -219,7 +219,7 @@ func scanEntryToLocal(e scan.Entry) Entry {
 	return Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume,
+		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample,
 	}
 }
 
@@ -227,7 +227,7 @@ func localEntryToScan(e Entry) scan.Entry {
 	return scan.Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: scan.FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: scan.Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath,
+		DiskRelPath: e.DiskRelPath, ContentSample: e.contentSample,
 	}
 }
 
@@ -312,7 +312,7 @@ func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry
 	if err != nil {
 		return scan.Entry{}, false, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind FROM local_files
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind, size, content_sample FROM local_files
 		WHERE root_id=? AND (key_volume<>0 OR key_index<>0) AND key_volume=? AND key_index=? LIMIT 2`,
 		id, int64(key.Volume), int64(key.Index))
 	if err != nil {
@@ -323,10 +323,33 @@ func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry
 	if !rows.Next() {
 		return scan.Entry{}, false, rows.Err()
 	}
-	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind); err != nil {
+	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind, &e.Size, &e.ContentSample); err != nil {
 		return scan.Entry{}, false, err
 	}
 	return e, !rows.Next(), rows.Err()
+}
+
+// FileByContent considers only a unique prior recording in the same root.
+func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(entry.RootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath FROM local_files
+		WHERE root_id=? AND kind=? AND size=? AND content_sample=? AND content_sample<>'' LIMIT 2`,
+		id, entry.Kind, entry.Size, entry.ContentSample)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	old := entry
+	if err := rows.Scan(&old.RelPath, &old.DiskRelPath); err != nil {
+		return scan.Entry{}, false, err
+	}
+	return old, !rows.Next(), rows.Err()
 }
 
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
@@ -395,9 +418,9 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		}
 		byRoot[id] = append(byRoot[id], Change{
 			Op: Op(c.Op), Entry: scanEntryToLocal(c.Entry), FromRelPath: c.FromRelPath,
-			volumeOnly: c.VolumeOnly,
+			volumeOnly: c.VolumeOnly, sampleOnly: c.SampleOnly,
 		})
-		if !c.VolumeOnly {
+		if !c.VolumeOnly && !c.SampleOnly {
 			a.r.noteChange(id, c)
 		}
 	}

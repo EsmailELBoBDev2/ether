@@ -109,6 +109,7 @@ type Entry struct {
 	DiskRelPath string
 	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
 	VerifiedRootVolume bool
+	ContentSample      string
 }
 
 // Op is what happened to an entry.
@@ -129,6 +130,8 @@ type Change struct {
 	FromRelPath string
 	// VolumeOnly changes the stored key without scheduling identification.
 	VolumeOnly bool
+	// SampleOnly backfills identity evidence for an unchanged file.
+	SampleOnly bool
 }
 
 // RootStatus reports a root's health at scan start and finish.

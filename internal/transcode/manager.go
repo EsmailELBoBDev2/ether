@@ -1570,6 +1570,32 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 	}
 
+	if policy := req.VelaOpening; policy != nil && req.AdaptiveHLS && !req.QualityPinned {
+		if rungs[0].decision.VideoCopy {
+			rungs[0].peakKbps = VerifiedCopyPeakKbps(req.Info, segDur)
+		}
+		top := velaOpeningBase(rungs, policy)
+		if top < 0 {
+			return nil, core.ErrNotAvailable
+		}
+		if top > 0 {
+			selected := rungs[top]
+			selected.id = "base"
+			// A copy cannot share the new encoded GOP grid.
+			alternatives := rungs[1:top]
+			for _, candidate := range rungs[top+1:] {
+				alternatives = append(alternatives, candidate)
+			}
+			rungs = append(rungs[:1], alternatives...)
+			rungs[0], d = selected, selected.decision
+			offset, copyOrigin, copyStart = requestedOffset, false, copyOpening{}
+		}
+		// The contract's peak and decoder checks apply to the opening even
+		// if continuation admission falls back to another encoder.
+		basePeak = rungs[0].peakKbps
+		copyFallback = rung{}
+	}
+
 	continuationSpec := runSpec{hardwareOwner: hardwareOwner{m, hardwareSession}, Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
 	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
 	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
@@ -1686,12 +1712,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.Continuous && proto == core.ProtocolHLS && req.Resume == nil && req.Info.Duration > 0 && !req.LiveInput && v != nil && !enhancementSelected(d) {
 		if !d.VideoCopy {
 			opening = []time.Duration{500 * time.Millisecond, 500 * time.Millisecond, time.Second}
-			if coldOpening {
+			if coldOpening && req.VelaOpening == nil {
 				// The first request carries a full second of media. Keep
 				// cuts short through the jump to the normal four-second grid.
 				opening = []time.Duration{time.Second, time.Second, time.Second, time.Second}
 			}
-			if req.AdaptiveHLS && req.VelaRungSwitch && segDur > time.Second &&
+			if req.VelaOpening == nil && req.AdaptiveHLS && req.VelaRungSwitch && segDur > time.Second &&
 				(len(rungs) > 1 || velaFloorDecision(req.Info, d)) {
 				// Keep the first two steady segments' worth of playback on
 				// short cuts. Every rendition uses the same authored clock.
@@ -2100,6 +2126,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		openingNote:             opened,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
+		velaOpening:             req.VelaOpening,
 		velaRungSwitch:          req.VelaRungSwitch && (req.AdaptiveHLS || proto == core.ProtocolDASH),
 		coldSourceOpening:       coldOpening,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,

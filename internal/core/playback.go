@@ -35,6 +35,20 @@ type ArchiveRangeInput struct {
 	Release func()
 }
 
+// VelaOpeningPolicy is trusted admission data for a single VOD start.
+type VelaOpeningPolicy struct {
+	SustainableKbps int
+	RouteKbps       int
+	SeedHeight      int
+	Uncertain       bool
+	ObserveDelivery func(int)
+}
+
+func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
+	return (p.SustainableKbps <= 0 || peakKbps <= p.SustainableKbps) &&
+		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5)
+}
+
 type HLSRequest struct {
 	// ReplaySource is the authorized source file revision for local opening reuse.
 	ReplaySource string `json:"-"`
@@ -76,6 +90,7 @@ type HLSRequest struct {
 	MediaGeneration string `json:",omitempty"`
 
 	// AdaptiveHLS lets the player choose variants on the authored timeline.
+	VelaOpening         *VelaOpeningPolicy `json:"-"`
 	AdaptiveHLS         bool
 	VelaRungSwitch      bool   `json:",omitempty"` // use Vela speed admission and foreground/spare rendition switching
 	AdaptiveEncodeTop   bool   // use an encoded top when a copied clock cannot be verified

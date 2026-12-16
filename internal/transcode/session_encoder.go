@@ -470,7 +470,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 	if selected != nil {
 		close(selected)
 	}
-	if !prime || s.velaRungSwitch && s.adaptiveHLS {
+	if !prime || s.velaOpening == nil && s.velaRungSwitch && s.adaptiveHLS {
 		return
 	}
 	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
@@ -489,6 +489,10 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
 		// A copy ladder needs the client to select its rendition.
 		return false
+	}
+	if s.velaOpening != nil {
+		s.wantTrack, s.primedOpeningRendition = 0, "base"
+		return true
 	}
 	if s.adaptiveHLS {
 		rungs, _ := s.adaptiveRungsLocked()
@@ -912,7 +916,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.AdaptiveHEVCLevel = rung.hevcLevel
 		// Keep the settings stable across restarts and warm promotion so
 		// there is no extra encoder run or init change after the opening.
-		spec.LowLatencyRung = s.velaRungSwitch && rung.height > 0 && rung.height <= 480 && rung.width <= 854
+		spec.LowLatencyRung = s.velaOpening != nil || s.velaRungSwitch && rung.height > 0 && rung.height <= 480 && rung.width <= 854
 		spec.LowLatencyHEVC = spec.LowLatencyRung || s.coldSourceOpening && rung.height > 0 && rung.height <= 480
 		spec.VelaFloor = s.velaRungSwitch && velaFloorDecision(s.info, spec.Decision)
 	}

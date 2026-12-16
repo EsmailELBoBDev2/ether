@@ -449,7 +449,7 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 			}
 			if s.velaRungSwitch {
 				admission, speed := s.ladderRungSpeedLocked(t + 1)
-				if admission < ladderAdmissionSpeed {
+				if admission < ladderAdmissionSpeed && !(s.velaOpening != nil && admission == unknownLadderSpeed && (t == 0 || s.velaOpening.Uncertain && r.Bandwidth < base.Bandwidth)) {
 					continue
 				}
 				r.EncodeSpeed = speed
@@ -555,7 +555,7 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 		// cap, preserving the published audio format and actual peak rate.
 		out = append(out, lowestEncode)
 	}
-	if s.velaRungSwitch {
+	if s.velaRungSwitch && s.velaOpening == nil {
 		out = core.OneEncodePerResolution(out)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Bandwidth > out[j].Bandwidth })

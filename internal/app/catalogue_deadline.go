@@ -22,8 +22,8 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
-	withDeadline := func(gate, render *semaphore.Weighted) http.Handler {
-		run := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serve := func(gate, render *semaphore.Weighted) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if gate != nil {
 				release := sync.OnceFunc(func() { gate.Release(1) })
 				// Early returns and timed-out handlers still release on exit.
@@ -58,11 +58,17 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			perftrace.CataloguePhase(r.Context(), "handler")
 			next.ServeHTTP(w, r)
 		})
-		return http.TimeoutHandler(run, budget, http.StatusText(http.StatusGatewayTimeout))
+	}
+	withDeadline := func(gate, render *semaphore.Weighted) http.Handler {
+		return http.TimeoutHandler(serve(gate, render), budget, http.StatusText(http.StatusGatewayTimeout))
 	}
 	regular := withDeadline(admission, nil)
 	authenticated := withDeadline(nil, nil)
 	bulk := withDeadline(sqliteBulkAdmission, sqliteBulkRender)
+	var smallHome http.Handler
+	if (surface == "plex" || surface == "jellyfin" || surface == "emby") && smallCatalogueHost() {
+		smallHome = smallHostHomeHandler(surface, serve(nil, nil))
+	}
 	var reserve *semaphore.Weighted
 	if len(reserves) != 0 {
 		reserve = reserves[0]
@@ -70,12 +76,13 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	// Keep listing and home capacity separate for each authenticated viewer.
 	var homeViewers, listingViewers catalogueViewerSlots
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !catalogueDeadlineRoute(surface, r) {
+		floorHome := smallHome != nil && smallHostHomeRoute(surface, r)
+		if !floorHome && !catalogueDeadlineRoute(surface, r) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		ctx := r.Context()
-		home := catalogueHomeRoute(surface, r.URL.Path)
+		home := floorHome || catalogueHomeRoute(surface, r.URL.Path)
 		hasViewerAdmission := surface == "plex" || surface == "jellyfin" || surface == "emby"
 		if hasViewerAdmission {
 			viewers, limit := &listingViewers, int64(2)
@@ -122,6 +129,10 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		}
 		if surface != "console" {
 			ctx = store.WithCatalogueRead(ctx)
+		}
+		if floorHome {
+			smallHome.ServeHTTP(w, r.WithContext(ctx))
+			return
 		}
 		if gate != nil {
 			perftrace.CataloguePhase(ctx, "admission")

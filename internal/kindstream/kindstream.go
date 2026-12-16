@@ -381,7 +381,9 @@ func ReleaseForSource(src core.PlayableSource) core.Release {
 	}
 	if effectivePattern(src) != PatternRelease || src.Release == nil || strings.TrimSpace(src.BlobRef) != "" {
 		rel.Protocol = core.ProtocolHTTP
-		rel.StreamURL = src.URL
+		if u, err := url.Parse(src.URL); err == nil {
+			rel.PlaybackHTTPHost = u.Host
+		}
 		if rel.ID == "" {
 			rel.ID = firstNonEmptyStr(src.URL, src.Path, src.BlobRef)
 		}

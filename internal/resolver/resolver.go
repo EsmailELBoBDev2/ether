@@ -3784,10 +3784,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	// ties broke on scoring order and clock resolution (a single tick on
 	// Windows) instead of on the ranking.
 	now := s.now()
-	var playbackHistory slowPlaybackHistory
-	if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
-		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
-	}
 	rc := s.rankContext(profile, t, rcfg, now)
 	s.cfgMu.RLock()
 	directAccounts := s.directSourceAccounts
@@ -3848,6 +3844,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		inputs[i] = in
+		targeted[i] = rel
+	}
+	var playbackHistory slowPlaybackHistory
+	if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
+		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
 	}
 	var matched []core.Release
 	anyProbedAudio := false

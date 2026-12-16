@@ -4676,19 +4676,23 @@ func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Re
 	if filename == "" && src.Container != nil {
 		filename = src.Container.Member
 	}
-	if filename == "" && src.URL != "" {
+	var host string
+	if src.URL != "" {
 		if u, err := url.Parse(src.URL); err == nil {
-			filename = u.Path
+			host = u.Host
+			if filename == "" {
+				filename = u.Path
+			}
 		}
 	}
 	rel := core.Release{
-		FileName:  filename,
-		StreamURL: src.URL,
-		ID:        "kind:src:" + hex.EncodeToString(sum[:8]),
-		Name:      name,
-		Protocol:  core.ProtocolHTTP,
-		Size:      src.Size,
-		Info:      releaseparse.Parse(parseName),
+		FileName:         filename,
+		PlaybackHTTPHost: host,
+		ID:               "kind:src:" + hex.EncodeToString(sum[:8]),
+		Name:             name,
+		Protocol:         core.ProtocolHTTP,
+		Size:             src.Size,
+		Info:             releaseparse.Parse(parseName),
 	}
 	if synthetic {
 		rel.DisplayName = new("")

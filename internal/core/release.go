@@ -210,6 +210,8 @@ type Release struct {
 	PlaybackPluginName string `json:"-"`
 	// PlaybackProvider is the actual debrid account, when known at playback.
 	PlaybackProvider string `json:"-"`
+	// PlaybackHTTPHost is the link authority for plugin sources that keep the URL separately.
+	PlaybackHTTPHost string `json:"-"`
 
 	// HTTP stream releases (ProtocolHTTP, additive). StreamURL is the URL
 	// the addon answered with; it and StreamHeaders (request headers the

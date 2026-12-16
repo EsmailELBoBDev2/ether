@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -118,19 +119,27 @@ func (m *Manager) ProviderSpeedEvidence() (typicalMbps float64, usenet []speedte
 	return
 }
 
+type playbackDeliveryVerdict struct {
+	mu       sync.Mutex
+	at       time.Time
+	provider string
+	slow     bool
+}
+
 // Confirmed fast observations often recur on every speed tick. Write once
 // per state and account, and refresh a sustained slow verdict periodically.
 func (g *generation) observePlaybackSpeed(observer core.PlaybackSourceSpeedObserver, title core.RatingKey, now time.Time, slow bool) {
 	release := playbackDeliveryRelease(g.res, g.src)
-	g.deliveryVerdictMu.Lock()
-	defer g.deliveryVerdictMu.Unlock()
-	same := !g.deliveryVerdictAt.IsZero() && g.deliveryVerdictSlow == slow && g.deliveryVerdictProvider == release.PlaybackProvider
-	if same && (!slow || now.Sub(g.deliveryVerdictAt) < 15*time.Minute) {
+	verdict := &g.deliveryVerdict
+	verdict.mu.Lock()
+	defer verdict.mu.Unlock()
+	same := !verdict.at.IsZero() && verdict.slow == slow && verdict.provider == release.PlaybackProvider
+	if same && (!slow || now.Sub(verdict.at) < 15*time.Minute) {
 		return
 	}
-	g.deliveryVerdictAt = now
-	g.deliveryVerdictProvider = release.PlaybackProvider
-	g.deliveryVerdictSlow = slow
+	verdict.at = now
+	verdict.provider = release.PlaybackProvider
+	verdict.slow = slow
 	if slow {
 		observer.ObserveSlowPlaybackSource(title, release)
 	} else {

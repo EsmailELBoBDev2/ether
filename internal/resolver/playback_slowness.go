@@ -172,6 +172,9 @@ func (paths playbackSourcePaths) forRelease(r core.Release) playbackPaths {
 		if r.StreamProvider != "" {
 			return playbackPaths{"http:provider:" + r.StreamProvider}
 		}
+		if r.PlaybackHTTPHost != "" {
+			return playbackPaths{"http:host:" + strings.ToLower(r.PlaybackHTTPHost)}
+		}
 		for _, raw := range []string{r.StreamURL, r.StreamOrigin} {
 			if u, err := url.Parse(raw); err == nil && u.Host != "" {
 				return playbackPaths{"http:host:" + strings.ToLower(u.Host)}
@@ -190,9 +193,10 @@ func (s *Service) playbackPaths(r core.Release) playbackPaths {
 }
 
 type slowPlaybackHistory struct {
-	now   int64
-	paths playbackSourcePaths
-	rows  map[slowPlaybackPath]int64
+	now               int64
+	paths             playbackSourcePaths
+	rows              map[slowPlaybackPath]int64
+	reusableProviders map[string]string
 }
 
 func (s *Service) slowPlaybackHistory(ctx context.Context, title core.RatingKey, releases []core.Release, now time.Time) slowPlaybackHistory {
@@ -212,12 +216,36 @@ func (s *Service) slowPlaybackHistory(ctx context.Context, title core.RatingKey,
 	if err != nil && ctx.Err() == nil {
 		s.logger().Warn("could not read slow playback", "error", err)
 	}
-	return slowPlaybackHistory{now: unix, paths: paths, rows: rows}
+	history := slowPlaybackHistory{now: unix, paths: paths, rows: rows}
+	if len(rows) == 0 || len(paths.debrid) < 2 {
+		return history
+	}
+	if reader, ok := s.indexer.(interface {
+		ReusablePlaybackProviders(context.Context, []core.Release) map[string]string
+	}); ok {
+		withSlowPath := make(map[string]bool)
+		for key := range rows {
+			if strings.HasPrefix(key.source, "debrid:") {
+				withSlowPath[key.releaseID] = true
+			}
+		}
+		var torrents []core.Release
+		for _, r := range releases {
+			if r.Protocol == core.ProtocolTorrent && r.PlaybackProvider == "" && withSlowPath[r.ID] {
+				torrents = append(torrents, r)
+			}
+		}
+		history.reusableProviders = reader.ReusablePlaybackProviders(ctx, torrents)
+	}
+	return history
 }
 
 func (h slowPlaybackHistory) penalty(r core.Release) int {
 	if len(h.rows) == 0 {
 		return 0
+	}
+	if r.Protocol == core.ProtocolTorrent && r.PlaybackProvider == "" {
+		r.PlaybackProvider = h.reusableProviders[r.ID]
 	}
 	// Before opening a torrent the account may be unknown. Keep its rank
 	// if any eligible account has no slow verdict for this exact release.

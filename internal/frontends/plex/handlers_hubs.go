@@ -251,7 +251,7 @@ type hubAdmission struct {
 	ctx    context.Context
 	vis    frontend.Visibility
 	titles []frontend.Title
-	apply  func([]frontend.Title)
+	apply  func([]frontend.Title) []frontend.Title
 }
 
 func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
@@ -437,10 +437,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			}
 			ctx = s.withSeriesRows(ctx, pr.User, page)
 			ctx, candidates, finish := s.prepareOpenableTitles(ctx, vis, pr.User, page)
-			return hubAdmission{ctx: ctx, vis: vis, titles: candidates, apply: func(available []frontend.Title) {
+			return hubAdmission{ctx: ctx, vis: vis, titles: candidates, apply: func(available []frontend.Title) []frontend.Title {
 				opts.listRender = opts.listRender || len(page) > 1
 				opts.membershipChecked = true
 				page = finish(available)
+				return page
 			}}
 		}
 	}
@@ -547,6 +548,9 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
+	// Resolve admission before loading wire facts, so hidden cards spend no
+	// playback, artwork, or watch-state work.
+	s.admitHubPages(ctx, pr, pages)
 	var all []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
@@ -555,6 +559,11 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
+		if versions, ok := s.svc().variants.(interface {
+			WithHubVersionPage(context.Context, *frontend.Viewer, []frontend.Title) context.Context
+		}); ok {
+			ctx = versions.WithHubVersionPage(ctx, pr.User, all)
+		}
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		s.preloadUltraBlur(ctx, all)
 		batch.state = s.stateFor(ctx, pr, all)
@@ -599,7 +608,6 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 		// the rendered cards together, including any that request streams.
 		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detailEpisodes: true})
 	}
-	s.admitHubPages(ctx, pr, pages)
 	out := make([]model.Hub, 0, len(pages))
 	for _, page := range pages {
 		out = append(out, page.paint(ctx))
@@ -612,11 +620,14 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 // the request's scope. Scoped local pages and saved memberships have their
 // own policy and take the usual renderTitles path.
 func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRender) {
-	var admissions []hubAdmission
+	var admissions []struct {
+		hubAdmission
+		index int
+	}
 	var candidates []frontend.Title
 	seen := make(map[frontend.RatingKey]frontend.Title)
 	conflict := false
-	for _, page := range pages {
+	for i, page := range pages {
 		if page.admit == nil || len(page.titles) == 0 {
 			continue
 		}
@@ -624,7 +635,10 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 		if admission.apply == nil {
 			continue
 		}
-		admissions = append(admissions, admission)
+		admissions = append(admissions, struct {
+			hubAdmission
+			index int
+		}{admission, i})
 		for _, title := range admission.titles {
 			if previous, ok := seen[title.Key]; ok {
 				if !reflect.DeepEqual(previous, title) {
@@ -642,7 +656,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 			if len(available) > 0 {
 				available = admission.vis.Available(admission.ctx, pr.User, available)
 			}
-			admission.apply(available)
+			pages[admission.index].titles = admission.apply(available)
 		}
 		return
 	}
@@ -661,7 +675,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 				available = append(available, title)
 			}
 		}
-		admission.apply(available)
+		pages[admission.index].titles = admission.apply(available)
 	}
 }
 

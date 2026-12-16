@@ -137,8 +137,11 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		if s.isDASH() {
 			rung = rungForDashTrack(r.track)
 		}
-		if rung >= 0 && rung < len(s.rungs) && s.ladderSpeedAdmittedLocked(rung) {
-			previous = ladderAdmissionSpeed
+		if rung >= 0 && rung < len(s.rungs) {
+			admission, estimate := s.ladderRungSpeedLocked(rung)
+			if admission >= ladderAdmissionSpeed {
+				previous, prior.estimate = ladderAdmissionSpeed, estimate
+			}
 		}
 	}
 	if speed >= ladderAdmissionSpeed || sample.ladderSlow >= 2 || previous >= ladderWithdrawalSpeed {
@@ -150,7 +153,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		} else if !sampled {
 			// Keep admission until a second slow sample confirms withdrawal.
 			// The policy floor has no corresponding speed measurement.
-			s.ladderSpeeds[r.track] = ladderSpeedSample{admission: previous}
+			s.ladderSpeeds[r.track] = ladderSpeedSample{admission: previous, estimate: prior.estimate}
 		}
 		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (s.ladderSpeeds[r.track].admission >= ladderWithdrawalSpeed) {
 			s.dash.mpd = nil

@@ -91,6 +91,7 @@ func (b *Broker) reportPlaybackFailure(ctx context.Context, stage string, req fr
 	}
 	caps := req.Caps
 	caps.Protocol = req.Protocol
+	caps.ClientAttemptID = cmp.Or(caps.ClientAttemptID, req.Intent.ClientSessionID)
 	caps.ClientID = cmp.Or(caps.ClientID, req.Device.ID)
 	caps.DeviceName = cmp.Or(caps.DeviceName, req.Device.DeviceName)
 	caps.Product = cmp.Or(caps.Product, req.Device.Product, req.Device.Client)

@@ -51,6 +51,10 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 		ev.ConsoleReason = events.PlaybackConsoleReason(err)
 		if ev.Session != nil {
 			ev.Session.AttemptOutcome = events.ClassifyAttempt("playback", err, s.title, ev.Error)
+			if events.DetailedPlaybackFailure(err) {
+				ev.Session.AttemptOutcome = events.PlaybackStartOutcome("playback", err, s.title, ev.Error, &s.user)
+				ev.Error = ev.Session.AttemptOutcome.Detail
+			}
 		}
 	}
 	if kind == "error" && s != nil && ev.Error != "" {
@@ -89,6 +93,11 @@ func (m *Manager) noteStreamRefusal(ctx context.Context, user *core.User, key co
 
 // ReportPlaybackFailure publishes a terminal failure that has no source session.
 func (m *Manager) ReportPlaybackFailure(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, err error) {
+	if m.deps.Events == nil && events.DetailedPlaybackFailure(err) && events.ReportablePlaybackFailure(ctx, caps, err) {
+		now := m.now()
+		m.notePlaybackAttempt(ctx, user, key, title, caps, now, now, err)
+		return
+	}
 	m.reportPlaybackFailure(ctx, user, key, title, caps, err, time.Time{})
 }
 
@@ -137,6 +146,10 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 		reason = OwnerError(errors.New(reason))
 	}
 	outcome := events.ClassifyAttempt("open", err, title, reason)
+	if events.DetailedPlaybackFailure(err) {
+		outcome = events.PlaybackStartOutcome("open", err, title, reason, user)
+		reason = outcome.Detail
+	}
 	if kind == "refusal" {
 		outcome.Stage = "admission"
 	}

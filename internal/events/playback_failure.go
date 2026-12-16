@@ -69,7 +69,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		if errors.As(err, &sourceAuth) {
 			name = core.IndexerDisplayLabel(sourceAuth.Indexer)
 		}
-		p.Indexer = cmp.Or(name, p.Indexer)
+		p.Indexer = name
+		p.ReasonSubject = name
 		p.ReasonCode = "indexer_login_rejected"
 		p.Reason = cmp.Or(p.Indexer, "An indexer") + " rejected Ether's login — check its API key in Sources > Indexers"
 	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow), errors.Is(err, core.ErrJobsBusy), store.IsDatabaseWriteContention(err):
@@ -125,7 +126,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		}
 	case errors.As(err, &refusal):
 		p.ReasonCode = string(refusal)
-		viewer := logredact.Source(cmp.Or(p.Viewer.DisplayName, p.Viewer.Username, "This viewer"))
+		p.ReasonSubject = logredact.Source(cmp.Or(p.Viewer.DisplayName, p.Viewer.Username))
+		viewer := cmp.Or(p.ReasonSubject, "this viewer")
 		switch refusal {
 		case core.PlaybackViewerMissing:
 			p.Reason = "Ether could not find the viewer for this request"
@@ -266,7 +268,7 @@ func (b *Bus) PublishPlaybackAttemptFailure(ctx context.Context, stage string, u
 	}
 	p.Viewer = PlaybackViewerContext{ID: user.ID, Username: user.Username, DisplayName: user.Title}
 	p.Client = PlaybackClientContext{
-		ID: caps.ClientID, Name: cmp.Or(caps.DeviceName, caps.Device), Product: caps.Product,
+		AttemptID: caps.ClientAttemptID, ID: caps.ClientID, Name: cmp.Or(caps.DeviceName, caps.Device), Product: caps.Product,
 		Platform: caps.Platform, Protocol: string(caps.Protocol), Version: caps.Version,
 	}
 	if key != 0 {
@@ -307,9 +309,24 @@ func (p PlaybackSessionFailedPayload) AttemptOutcome() core.AttemptOutcome {
 	}
 	return core.AttemptOutcome{
 		State: state, Code: p.ReasonCode, Stage: p.Stage,
-		Detail: logredact.Source(cmp.Or(p.Reason, p.Error)), ReleaseDate: p.ReleaseDate,
+		Detail: logredact.Source(cmp.Or(p.Reason, p.Error)), Subject: p.ReasonSubject, ReleaseDate: p.ReleaseDate,
 		Profile: p.QualityProfile, OtherCopies: p.OtherCopiesTried,
 	}
+}
+
+// DetailedPlaybackFailure identifies start failures with an owner-only reason.
+func DetailedPlaybackFailure(err error) bool {
+	var refusal core.PlaybackRefusal
+	return errors.As(err, &refusal) || errors.Is(err, core.ErrSourceAuth)
+}
+
+func PlaybackStartOutcome(stage string, err error, title *core.Title, detail string, user *core.User) core.AttemptOutcome {
+	p := PlaybackSessionFailedPayload{Stage: stage, Error: detail}
+	if user != nil {
+		p.Viewer = PlaybackViewerContext{DisplayName: user.Title, Username: user.Username}
+	}
+	p.SetPlaybackFailureReason(err, title)
+	return p.AttemptOutcome()
 }
 
 // ClassifyAttempt uses the playback failure vocabulary for resolver searches

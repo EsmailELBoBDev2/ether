@@ -828,6 +828,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
+	caps.ClientAttemptID = sessionID
 	p := playRequest{audioProcessing: parseAudioProcessing(q), client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	p.refuseConversion = rule.refuseConversion
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
@@ -4140,6 +4141,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partRequest := playRequest{key: key, caps: pr.ClientCaps(0)}
+	partRequest.caps.ClientAttemptID = sanitizeSessionID(pr.SessionID)
 	reportFailure := func(err error, title *frontend.Title) {
 		if !download && r.Method == http.MethodGet {
 			s.reportPlaybackFailure(ctx, pr, &partRequest, title, err)

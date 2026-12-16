@@ -14,6 +14,7 @@ const (
 type playbackAttemptKey struct {
 	viewer                  int64
 	protocol, device, title string
+	clientAttempt           string
 }
 
 type playbackAttempt struct {
@@ -52,12 +53,13 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 		return
 	}
 	key := playbackAttemptKey{
-		viewer:   cmp.Or(play.Viewer.ID, ev.Correlation.ViewerID),
-		protocol: play.Client.Protocol,
-		device:   cmp.Or(play.Client.ID, ev.Correlation.DeviceID),
-		title:    cmp.Or(play.TitleKey, ev.Correlation.TitleID),
+		viewer:        cmp.Or(play.Viewer.ID, ev.Correlation.ViewerID),
+		protocol:      play.Client.Protocol,
+		device:        cmp.Or(play.Client.ID, ev.Correlation.DeviceID),
+		title:         cmp.Or(play.TitleKey, ev.Correlation.TitleID),
+		clientAttempt: play.Client.AttemptID,
 	}
-	if key.viewer == 0 || key.device == "" || key.title == "" {
+	if key.viewer == 0 || key.device == "" && key.clientAttempt == "" || key.title == "" {
 		return
 	}
 
@@ -74,6 +76,8 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 		return
 	}
 	if ev.Type == EventPlaybackSessionStarted {
+		delete(attempts.recent, key)
+		key.clientAttempt = ""
 		delete(attempts.recent, key)
 		return
 	}

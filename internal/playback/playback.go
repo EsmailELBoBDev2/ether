@@ -1772,11 +1772,14 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			errSess.preparedOnly = false
 			errSess.exp.noteRequest(attemptAt)
 			errSess.exp.failure = OwnerError(err)
+			if events.DetailedPlaybackFailure(err) {
+				errSess.exp.failure = events.PlaybackStartOutcome("open", err, errSess.title, errSess.exp.failure, user).Detail
+			}
 			errSess.mu.Unlock()
 		}
 		if errSess == nil && !attemptAt.IsZero() {
 			m.reportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err, attemptAt)
-			if !pending || queuedChoice {
+			if (!pending || queuedChoice) && (m.deps.Events == nil || !events.DetailedPlaybackFailure(err)) {
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
 			}
 		}

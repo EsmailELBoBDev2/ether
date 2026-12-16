@@ -627,7 +627,7 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 	}
 	if key.IsHomeNetwork() {
 		switch element {
-		case "thumb", "poster", "composite":
+		case "thumb", "poster", "composite", "network-fallback-poster":
 		default:
 			return nil, "", false, nil
 		}
@@ -635,7 +635,7 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 		if err != nil {
 			return nil, "", false, err
 		}
-		if card.LogoIsWordmark && s.images != nil {
+		if card.LogoIsWordmark && element != "network-fallback-poster" && s.images != nil {
 			data, ct, err := s.images.GetRaster(ctx, card.LogoPath, w)
 			if err == nil {
 				return data, ct, true, nil
@@ -643,7 +643,7 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 		}
 		fallback := card.PosterPath
 		if card.LogoIsWordmark {
-			fallback = networkLogos[strings.ToLower(card.Title)]
+			fallback = card.NetworkFallbackLogo
 		}
 		if s.art == nil {
 			return nil, "", false, nil

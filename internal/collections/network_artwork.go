@@ -179,6 +179,9 @@ func (s *Service) resolveNetworkArtwork(ctx context.Context, name string) (strin
 func applyNetworkArtwork(card *core.Collection, art core.NetworkCardArtwork) {
 	card.BrandColor, card.LogoIsWordmark = art.BrandColor, art.LogoIsWordmark
 	if art.LogoPath != "" {
+		if card.Key.IsHomeNetwork() && art.LogoIsWordmark {
+			card.NetworkFallbackLogo = card.LogoPath
+		}
 		card.LogoPath, card.PosterPath = art.LogoPath, art.LogoPath
 	}
 }

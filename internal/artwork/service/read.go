@@ -127,6 +127,9 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 	if img.Subject == frontend.CollectionCardArtworkSubject {
 		ctx = frontend.WithCollectionCardArtwork(ctx)
 	}
+	if req.Item.IsHomeNetwork() {
+		ctx = context.WithValue(ctx, includeNetworkFallbackKey{}, true)
+	}
 	entries, _, err := a.entries(ctx, req)
 	if err != nil {
 		return nil, "", err
@@ -191,6 +194,10 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		}
 		if len(data) == 0 {
 			return nil, "", core.ErrNotFound
+		}
+		if strings.HasPrefix(ct, "image/svg+xml") && transform.Format == "" &&
+			(req.Item.IsHomeNetwork() || img.Subject == frontend.CollectionCardArtworkSubject) {
+			transform.Format = "png"
 		}
 		return a.transform(ctx, img.Path, data, ct, transform)
 	}

@@ -557,9 +557,10 @@ type Collection struct {
 	MemberLimit int `json:"-"`
 	// MembershipRevision identifies ordered source membership, including changes
 	// within one timestamp tick. Internal only; wire protocols choose their token.
-	MembershipRevision string    `json:"-"`
-	CreatedAt          time.Time `json:"-"`
-	GeneratedPoster    bool      `json:"-"`
+	MembershipRevision  string    `json:"-"`
+	CreatedAt           time.Time `json:"-"`
+	GeneratedPoster     bool      `json:"-"`
+	NetworkFallbackLogo string    `json:"-"`
 }
 
 // OwnedCollectionLister lists the collections the owner made or can browse,

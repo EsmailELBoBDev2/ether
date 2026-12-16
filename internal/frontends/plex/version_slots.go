@@ -138,9 +138,23 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		slotInfo        = info
 		infoTarget      int64
 	)
+	lastPlayed := func(release string) int64 {
+		if pin.lastMedia != 0 && release != "" && pin.lastRelease == release &&
+			slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
+				return s.variantMediaID(t, v, ids) == pin.lastMedia
+			}) {
+			return pin.lastMedia
+		}
+		return 0
+	}
+	var savedMedia int64
+	if mobileDetail && hasResumed {
+		savedMedia = lastPlayed(resumedRel.ID)
+	}
 	// Keep a stopped Auto session's tracks from overriding a different,
 	// concrete Auto pick the resolver has now probed.
 	if ps == nil && hasResumed && !pin.frozen && frontend.IsAutoVersionSelector(resumedSelector) &&
+		(savedMedia == 0 || savedMedia == int64(t.Key)) &&
 		len(versions) > 0 && versions[0].Release.ID != resumedRel.ID &&
 		!versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
 		hasResumed = false
@@ -148,6 +162,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		slotInfo = info
 	}
 	if ps != nil {
+		if selected == 0 && mobileDetail && !ps.PreparedOnly && ps.Resolution != nil {
+			selected = lastPlayed(ps.Resolution.Release.ID)
+		}
 		if selected == 0 {
 			selected = int64(t.Key)
 			if ps.Resolution != nil && !frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) {
@@ -205,11 +222,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			selected = int64(t.Key)
 		}
 		if mobileDetail && hasResumed {
-			if pin.lastMedia != 0 && pin.lastRelease == resumedRel.ID &&
-				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
-					return s.variantMediaID(t, v, ids) == pin.lastMedia
-				}) {
-				selected, infoTarget = pin.lastMedia, pin.lastMedia
+			if savedMedia != 0 {
+				selected, infoTarget = savedMedia, savedMedia
 			} else if !frontend.IsAutoVersionSelector(resumedSelector) {
 				if at := playedSlotIndex(versions, resumedSelector, resumedRel); at >= 0 {
 					selected = s.variantMediaID(t, versions[at], ids)
@@ -312,7 +326,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		raw := v.Info
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
 		v.Info = v.DisplayMedia(t.Runtime)
-		if mobileFacts || mobileDetail || mobileSummary {
+		if mobileDetail || mobileSummary {
 			if v.Info.BitrateKbps == 0 {
 				v.Info.BitrateKbps = raw.BitrateKbps
 			}
@@ -438,19 +452,29 @@ func playedSlotIndex(versions []frontend.ReleaseVariant, selector string, releas
 
 func (s *Server) mobileReleaseFacts(t *frontend.Title, v frontend.ReleaseVariant, pr *Request) frontend.MediaInfo {
 	info := v.Info
-	if info.Estimated && (info.Video() == nil || info.BitrateKbps <= 0) {
-		if source, ok := s.svc().variants.(frontend.ReleaseMediaEstimator); ok {
-			estimate := source.EstimateReleaseMedia(t, v.Release, s.audioLanguages(pr.User))
-			if info.Video() == nil && estimate.Video() != nil {
-				info.Streams = estimate.Streams
-				info.SyntheticVideoCodec = estimate.SyntheticVideoCodec
+	video := info.Video()
+	needsTracks := info.Estimated && (video == nil || video.Codec == "" || info.SyntheticVideoCodec ||
+		!slices.ContainsFunc(info.Streams, func(st frontend.StreamInfo) bool { return st.Type == "audio" && st.Codec != "" }))
+	needsRate := v.DisplayBitrateKbps(t.Runtime) <= 0 && info.BitrateKbps <= 0
+	if !needsTracks && !needsRate && info.Container != "" {
+		return info
+	}
+	if source, ok := s.svc().variants.(frontend.ReleaseMediaEstimator); ok {
+		estimate := source.EstimateReleaseMedia(t, v.Release, s.audioLanguages(pr.User))
+		if needsTracks && estimate.Video() != nil {
+			info.Streams = estimate.Streams
+			info.SyntheticVideoCodec = estimate.SyntheticVideoCodec
+		}
+		if needsRate {
+			for _, st := range info.Streams {
+				info.BitrateKbps += max(0, st.BitrateKbps)
 			}
-			if info.BitrateKbps <= 0 {
+			if info.Estimated || info.BitrateKbps <= 0 {
 				info.BitrateKbps, info.SyntheticBitrate = estimate.BitrateKbps, estimate.SyntheticBitrate
 			}
-			if info.Container == "" {
-				info.Container = estimate.Container
-			}
+		}
+		if info.Container == "" {
+			info.Container = estimate.Container
 		}
 	}
 	return info

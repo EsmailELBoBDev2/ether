@@ -226,7 +226,7 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	if in.PreparedOnly {
 		ref := latestTime(in.LastMediaAt, in.LastProgressAt, in.OpenedAt, in.StartedAt, in.LastPreroll)
 		expired := !in.BackgroundHeld && in.ActiveReads <= 0 && !ref.IsZero() && now.Sub(ref) > abandonedAfter
-		if !expired && !ref.IsZero() && now.Sub(ref) <= startupGrace {
+		if start := latestTime(in.OpenedAt, in.StartedAt); !expired && !start.IsZero() && now.Sub(start) <= startupGrace {
 			return SessionLiveness{State: SessionLivenessStarting, PlayingWindow: playingWindow}
 		}
 		return SessionLiveness{State: SessionLivenessIdle, Expired: expired, PlayingWindow: playingWindow}

@@ -1580,6 +1580,8 @@ const (
 )
 
 type PlayPlan struct {
+	// PrerollSource is the source staged by an intro-only preparation.
+	PrerollSource string `json:"-"`
 	// DeliveryUnchanged is set by a version command that only changed the
 	// selection. Keep the active media URL, transport and timeline.
 	DeliveryUnchanged          bool

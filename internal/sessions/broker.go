@@ -1348,7 +1348,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Intent.ExactVersion && !ps.Resolution.AcceptsVersion(release) {
 			return frontend.PlayPlan{}, core.ErrVersionUnavailable
 		}
-		return frontend.PlayPlan{}, nil
+		return frontend.PlayPlan{PrerollSource: ps.ID}, nil
 	}
 	// An exact start is the viewer's pick only when they chose a version.
 	// The Auto entry a client was handed (Silo's default file, Jellyfin's

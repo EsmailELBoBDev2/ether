@@ -239,6 +239,7 @@ type sessionInput struct {
 	allowUnmeasuredH264Opening bool
 	preferredOpeningRendition  string
 	velaOpening                *core.VelaOpeningPolicy
+	velaLastRead               velaRead
 	encoderQualityReason       string
 	staticTSQuality            bool
 

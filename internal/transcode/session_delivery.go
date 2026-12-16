@@ -1580,6 +1580,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
 	sample := n != InitSegment && r.Header.Get("Range") == ""
+	if s.velaOpening != nil && (padded != nil && padded.committed || w.Header().Get(core.EncoderPacedHeader) != "") {
+		sample = false
+	}
 	size, err := content.Seek(0, io.SeekEnd)
 	if err == nil {
 		_, err = content.Seek(0, io.SeekStart)
@@ -1657,8 +1660,12 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	var copyEvent core.HLSCopyDelivery
 	copyObserver := core.HLSCopyDeliveryObserver(r.Context())
 	var timing *firstSegmentTiming
+	var velaKbps int
 	defer func() {
 		s.mu.Unlock()
+		if velaKbps > 0 && s.velaOpening.ObserveDelivery != nil {
+			s.velaOpening.ObserveDelivery(velaKbps)
+		}
 		s.logFirstSegmentSent(timing)
 		if !copyEvent.At.IsZero() {
 			copyObserver(copyEvent)
@@ -1719,6 +1726,9 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	}
 	if remoteDelivery(r) {
 		s.goodput.add(d.accepted, d.duration)
+		if pull, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok {
+			velaKbps = s.noteVelaReadLocked(pull, time.Now(), t, n, d)
+		}
 		if s.m != nil {
 			segDur := s.segDur
 			if s.plan != nil {

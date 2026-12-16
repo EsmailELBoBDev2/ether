@@ -63,7 +63,7 @@ func (s *Session) ObservePlaybackPosition(position time.Duration, state string) 
 }
 
 func (s *Session) maybeWarmAdjacentLocked() {
-	if s.recoveryLadder || len(s.rungs) > 0 && s.rungs[0].decision.VideoCopy {
+	if s.velaOpening != nil || s.recoveryLadder || len(s.rungs) > 0 && s.rungs[0].decision.VideoCopy {
 		return
 	}
 	now, detail := s.adjacentWarmTimeLocked(false, nil)
@@ -410,8 +410,20 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 	if foreground == track {
 		return false, 0
 	}
-	grace := s.adaptiveFetchGraceLocked(foreground)
 	warm := s.adjacentWarm
+	if s.velaOpening != nil {
+		// An actual GET owns this switch. Reuse a launched matching run
+		// immediately. A pending speculative launch must yield to demand.
+		if warm != nil && warm.track == track && warm.run != nil &&
+			segment >= warm.run.startSeg && !warm.run.finished && !warm.run.stopped && warm.ctx.Err() == nil &&
+			!s.pendingStart && s.handoff == nil && s.resumeAdjacentRungLocked(warm) {
+			s.promoteAdjacentRungLocked(warm, segment)
+		} else if warm != nil && !warm.serving {
+			s.cancelAdjacentWarmLocked()
+		}
+		return false, 0
+	}
+	grace := s.adaptiveFetchGraceLocked(foreground)
 	if warm != nil && warm.track == track && warm.ctx.Err() == nil {
 		next := warm.segment
 		if warm.run != nil {
@@ -483,7 +495,7 @@ func (s *Session) adoptAdaptiveRungLocked(track, segment int) bool {
 		return false
 	}
 	warm.serving = true
-	if s.pendingStart || s.adaptiveFetchGraceLocked(s.adaptiveForegroundTrackLocked()) > 0 || !s.resumeAdjacentRungLocked(warm) {
+	if s.pendingStart || s.velaOpening == nil && s.adaptiveFetchGraceLocked(s.adaptiveForegroundTrackLocked()) > 0 || !s.resumeAdjacentRungLocked(warm) {
 		return false
 	}
 	s.promoteAdjacentRungLocked(warm, segment)

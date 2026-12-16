@@ -24,9 +24,13 @@ export function installMockBackend(): void {
   const recording = params.get("recording");
   const rooms = params.get("watchTogether");
   const watchTogether =
-    rooms === "open" || rooms === "empty" || rooms === "off" ? rooms : undefined;
+    rooms === "open" || rooms === "empty" || rooms === "off"
+      ? rooms
+      : viewerPortal
+        ? "open"
+        : undefined;
   const fake = createFakeServer({
-    watchTogether: watchTogether ?? (viewerPortal ? "open" : undefined),
+    watchTogether,
     recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,

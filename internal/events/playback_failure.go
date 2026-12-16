@@ -61,6 +61,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var copies interface{ OtherCopiesTried() bool }
 	p.OtherCopiesTried = errors.As(err, &copies) && copies.OtherCopiesTried()
 	var ownerReason interface{ PlaybackOwnerReason() string }
+	var delivery interface{ PlaybackDeliveryDetail() string }
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
@@ -169,6 +170,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "stream_limit", fmt.Sprintf("stream limit reached (%d of %d in use)", viewerLimit.InUse, viewerLimit.Limit)
 	case errors.As(err, &limit) && limit.Limit > 0:
 		p.ReasonCode, p.Reason = "stream_limit", fmt.Sprintf("server stream limit reached (%d of %d in use)", limit.Limit, limit.Limit)
+	case errors.As(err, &delivery):
+		p.ReasonCode, p.Reason = "playback_capacity", logredact.Source(delivery.PlaybackDeliveryDetail())
 	case errors.Is(err, core.ErrStreamLimit):
 		p.ReasonCode, p.Reason = "stream_limit", "stream limit reached"
 	case errors.Is(err, core.ErrVersionUnavailable):

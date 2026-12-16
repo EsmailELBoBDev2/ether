@@ -14,6 +14,10 @@ import (
 )
 
 func capacityError(err error) error {
+	var delivery interface{ PlaybackDeliveryDetail() string }
+	if errors.As(err, &delivery) && !errors.Is(err, core.ErrNotAvailable) {
+		return &frontend.TranscodeCapacityError{RetryAfter: 5 * time.Second, Cause: err}
+	}
 	if errors.Is(err, transcode.ErrEncoderCapacity) {
 		return &frontend.TranscodeCapacityError{RetryAfter: time.Second, Cause: err}
 	}
@@ -32,7 +36,10 @@ func capacityError(err error) error {
 
 func admissionRefusalReason(err error) string {
 	var capacity *transcode.EncoderCapacityError
+	var delivery interface{ PlaybackDeliveryDetail() string }
 	switch {
+	case errors.As(err, &delivery):
+		return delivery.PlaybackDeliveryDetail()
 	case errors.As(err, &capacity):
 		msg := "the only video conversion slot is in use"
 		if capacity.Running != 1 {

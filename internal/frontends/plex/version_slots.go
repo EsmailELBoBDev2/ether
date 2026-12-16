@@ -3,10 +3,12 @@ package plex
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -104,7 +106,7 @@ func (s *Server) renderVariantIDs(ctx context.Context, pr *Request, refs []front
 // slotMedia is the single projection for configured menus, including hubs.
 // Settings choose the fixed identities. A detected language can add an
 // offer for a missing language. No release search occurs here.
-func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, library string, versions []frontend.ReleaseVariant, ids map[frontend.VariantRef]int64, info frontend.MediaInfo, ps *frontend.PlaySession, resumed resumedVersionResult, stamp int64, streams, batchDetail bool, selectedChapterMedia *frontend.MediaInfo) []model.Media {
+func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, library string, versions []frontend.ReleaseVariant, ids map[frontend.VariantRef]int64, info frontend.MediaInfo, ps *frontend.PlaySession, resumed resumedVersionResult, stamp int64, streams, batchDetail, searchSummary bool, selectedChapterMedia *frontend.MediaInfo) []model.Media {
 	ik := s.playIdentityFor(pr, t.Key)
 	now := s.now()
 	issuePlayID := !batchDetail || ps != nil || s.playIDs.has(ik)
@@ -118,6 +120,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	selected := pin.selected
 	caps := s.clientCapsForKey(pr, t.Key)
+	mobileDetail := streams && !batchDetail && pr.catalogueDetailKey == t.Key && clientcaps.AndroidMobile(caps)
+	mobileSummary := searchSummary && clientcaps.AndroidMobile(caps)
 	var warmRelease string
 	if ps == nil && !resumed.ok && pr.User != nil {
 		if source, ok := s.playback().(frontend.WarmReleaseProber); ok {
@@ -147,11 +151,17 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if selected == 0 {
 			selected = int64(t.Key)
 			if ps.Resolution != nil && !frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) {
-				for _, v := range versions {
-					if !v.Auto && ((ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
-						v.ID == ps.Resolution.VersionSelector) {
-						selected = s.variantMediaID(t, v, ids)
-						break
+				if mobileDetail {
+					if at := playedSlotIndex(versions, ps.Resolution.VersionSelector, ps.Resolution.Release); at >= 0 {
+						selected = s.variantMediaID(t, versions[at], ids)
+					}
+				} else {
+					for _, v := range versions {
+						if !v.Auto && ((ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
+							v.ID == ps.Resolution.VersionSelector) {
+							selected = s.variantMediaID(t, v, ids)
+							break
+						}
 					}
 				}
 			}
@@ -194,6 +204,19 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			// that row. The default action should go through Auto.
 			selected = int64(t.Key)
 		}
+		if mobileDetail && hasResumed {
+			if pin.lastMedia != 0 && pin.lastRelease == resumedRel.ID &&
+				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
+					return s.variantMediaID(t, v, ids) == pin.lastMedia
+				}) {
+				selected, infoTarget = pin.lastMedia, pin.lastMedia
+			} else if !frontend.IsAutoVersionSelector(resumedSelector) {
+				if at := playedSlotIndex(versions, resumedSelector, resumedRel); at >= 0 {
+					selected = s.variantMediaID(t, versions[at], ids)
+					infoTarget = selected
+				}
+			}
+		}
 	}
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
@@ -231,7 +254,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// A saved Auto probe can fill the unresolved Auto row. A cold
 		// explicit slot can show its own saved probe until it has a pick.
 		resumedSlot := ps == nil && hasResumed && placeholderSlot(v)
-		playedSlot = playedSlot && (ps != nil || !hasResumed || sameRelease || resumedSlot)
+		playedDetail := mobileDetail && !v.Auto && hasResumed && id == selected && id == infoTarget
+		playedSlot = playedSlot && (ps != nil || !hasResumed || sameRelease || resumedSlot || playedDetail)
 		resumedAuto := resumedSlot && streams && !batchDetail && pr.versionItemKey == t.Key &&
 			frontend.IsAutoVersionSelector(resumedSelector)
 		probedAuto := v.Auto && probed && (sameRelease || resumedAuto)
@@ -241,7 +265,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if ps != nil && ps.Resolution != nil && (ps.Resolution.Release.Name != "" || ps.Resolution.Release.Info.Height > 0) {
 				v.Release = ps.Resolution.Release
 			} else if ps == nil && hasResumed && (resumedRel.Name != "" || resumedRel.Info.Height > 0) {
-				if v.Release.ID == "" || strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) || v.Release.ID == resumedRel.ID {
+				if playedDetail || v.Release.ID == "" || strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) || v.Release.ID == resumedRel.ID {
 					v.Release = resumedRel
 				}
 			}
@@ -276,14 +300,28 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
-		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
+		mobileFacts := (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
+		if mobileFacts {
+			v.Info = s.mobileReleaseFacts(t, v, pr)
+		}
 		catalogueDetail := streams && !batchDetail && pr.catalogueDetailKey == t.Key && v.Auto
 		firstPlaceholderIndex := -1
 		if catalogueDetail {
 			v.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, v.Info, v.Release.Info)
 		}
+		raw := v.Info
+		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
 		v.Info = v.DisplayMedia(t.Runtime)
-		if manualOffer {
+		if mobileFacts || mobileDetail || mobileSummary {
+			if v.Info.BitrateKbps == 0 {
+				v.Info.BitrateKbps = raw.BitrateKbps
+			}
+			if video := v.Info.Video(); video != nil && video.Codec == "" && raw.Video() != nil {
+				v.Info.Streams = slices.Clone(v.Info.Streams)
+				v.Info.Video().Codec = raw.Video().Codec
+			}
+		}
+		if manualOffer && !mobileFacts {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
 		} else if htmlTV {
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, !v.Auto)
@@ -303,7 +341,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				m.VideoResolution = videoResolution(0, v.Release.Info.Height)
 			}
 		}
-		if !streams && v.Info.Estimated {
+		if !streams && !mobileSummary && v.Info.Estimated {
 			// A list row: a picked release reports what its name and size
 			// claim; a cold slot (no release yet) claims nothing.
 			var claim *frontend.Release
@@ -319,7 +357,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
-		if listedChoice {
+		if listedChoice && !mobileFacts {
 			// Withhold the container to keep the row a manual offer.
 			m.Container = ""
 			m.Part[0].Container = ""
@@ -327,7 +365,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			// Plex Web hides unverified offers when they carry no file facts.
 			m.Bitrate, m.Part[0].Bitrate = 0, 0
 		}
-		if len(versions) == 1 && streams && !batchDetail && pr.versionItemKey == t.Key {
+		if !mobileDetail && len(versions) == 1 && streams && !batchDetail && pr.versionItemKey == t.Key {
 			m.Part[0].Bitrate = 0
 		}
 		if streams {
@@ -335,9 +373,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 			}
 		}
-		if !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
+		if mobileFacts || !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
 			facts := v.Info
-			if streams {
+			if streams && (!manualOffer || !facts.Estimated) {
 				facts = s.withCachedSidecars(ctx, pr.User, t, facts, &v.Release)
 			}
 			var active *frontend.PlaySession
@@ -355,12 +393,15 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				}
 				slotSelection = languageVersionSelection(slotSelection, facts, selector)
 			}
-			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
+			sel := resolveSelection(slotSelection, facts)
+			if !mobileSummary {
+				sel = s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
+			}
 			ik := streamIK
 			if !streams {
 				ik = playIdentityKey{}
 			}
-			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, catalogueDetail, firstPlaceholderIndex)
+			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, catalogueDetail, firstPlaceholderIndex, mobileFacts && facts.Estimated)
 			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
 		}
 		if id == selected {
@@ -379,6 +420,40 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		s.playIDs.issueConfiguredSlots(ik, versions, now)
 	}
 	return out
+}
+
+// The saved selector identifies a logical slot even if its current pick has
+// changed. A concrete release choice can also be listed under a slot.
+func playedSlotIndex(versions []frontend.ReleaseVariant, selector string, release frontend.Release) int {
+	if at := slices.IndexFunc(versions, func(v frontend.ReleaseVariant) bool {
+		return !v.Auto && (v.ID == selector || isReleaseChoice(v.ID) && v.ID == releaseChoicePrefix+selector)
+	}); at >= 0 {
+		return at
+	}
+	return slices.IndexFunc(versions, func(v frontend.ReleaseVariant) bool {
+		return !v.Auto && release.ID != "" && v.Release.ID == release.ID &&
+			v.Release.SelectedFileScope() == release.SelectedFileScope()
+	})
+}
+
+func (s *Server) mobileReleaseFacts(t *frontend.Title, v frontend.ReleaseVariant, pr *Request) frontend.MediaInfo {
+	info := v.Info
+	if info.Estimated && (info.Video() == nil || info.BitrateKbps <= 0) {
+		if source, ok := s.svc().variants.(frontend.ReleaseMediaEstimator); ok {
+			estimate := source.EstimateReleaseMedia(t, v.Release, s.audioLanguages(pr.User))
+			if info.Video() == nil && estimate.Video() != nil {
+				info.Streams = estimate.Streams
+				info.SyntheticVideoCodec = estimate.SyntheticVideoCodec
+			}
+			if info.BitrateKbps <= 0 {
+				info.BitrateKbps, info.SyntheticBitrate = estimate.BitrateKbps, estimate.SyntheticBitrate
+			}
+			if info.Container == "" {
+				info.Container = estimate.Container
+			}
+		}
+	}
+	return info
 }
 
 // Configured slots are not discovery snapshots. Their stable identities come

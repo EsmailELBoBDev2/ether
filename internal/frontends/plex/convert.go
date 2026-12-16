@@ -1101,6 +1101,24 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		reuseMenu := withStreams && keepMenu && (!req.ResumePlayback || pin.frozen) && pin.configured && len(pin.variants) > 0
 		if reuseMenu {
 			versions = pin.variants
+			if singleDetail && withVariants && !pin.frozen && clientcaps.AndroidMobile(caps) &&
+				slices.ContainsFunc(versions, placeholderSlot) {
+				// File-check detail requests can hold earlier Media indices.
+				// Refresh the source behind each unfilled selector in place.
+				latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
+				if err == nil {
+					for i, prior := range versions {
+						if !placeholderSlot(prior) {
+							continue
+						}
+						if j := slices.IndexFunc(latest, func(v frontend.ReleaseVariant) bool {
+							return versionIdentity(v) == versionIdentity(prior) && !placeholderSlot(v)
+						}); j >= 0 {
+							versions[i] = latest[j]
+						}
+					}
+				}
+			}
 			// Release choices follow the configured slots. Trim only their
 			// suffix if the owner revoked access during a pinned menu flow.
 			if first := slices.IndexFunc(versions, func(v frontend.ReleaseVariant) bool {
@@ -1153,7 +1171,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 			refs := s.variantRefs(t, versions)
 			render := func(ids map[frontend.VariantRef]int64) []model.Media {
-				return s.slotMedia(ctx, pr, t, library, versions, ids, info, ps, resumed, stamp, withStreams, batchDetail, selectedChapterMedia)
+				return s.slotMedia(ctx, pr, t, library, versions, ids, info, ps, resumed, stamp, withStreams, batchDetail, searchSummary, selectedChapterMedia)
 			}
 			if deferSlots != nil && len(refs) != 0 {
 				deferSlots(refs, render)
@@ -1265,7 +1283,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		stored := s.selections.get(userID, int64(t.Key))
 		info, stored = subtitleInfoForPart(info, stored, m.Part[0].ID)
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
-		m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex)
+		m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex, false)
 		if !sessionMedia {
 			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
 		}
@@ -1573,22 +1591,26 @@ func catalogueDetailEstimate(t *frontend.Title, info frontend.MediaInfo, claim f
 	return info, firstPlaceholderIndex
 }
 
-func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64, info frontend.MediaInfo, sel selection, pr *Request, catalogueDetail bool, firstPlaceholderIndex int) []model.Stream {
+func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64, info frontend.MediaInfo, sel selection, pr *Request, catalogueDetail bool, firstPlaceholderIndex int, releaseAudio bool) []model.Stream {
 	anonymousAudio := catalogueDetail && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindEpisode) &&
-		frontend.HideEstimatedAudioTracks(info)
-	if !anonymousAudio && firstPlaceholderIndex < 0 {
+		frontend.HideEstimatedAudioTracks(info) && !releaseAudio
+	if !releaseAudio && !anonymousAudio && firstPlaceholderIndex < 0 {
 		return s.issuedStreams(t.Key, ik, id, info, sel, pr.User, pr)
 	}
 
 	// Keep presentation-only rows out of the aliases used by later playback
 	// responses. Real tracks and existing estimates still keep their IDs.
-	out, sources := s.renderStreamsWithMode(t.Key, id, info, sel, pr.User, estimatedAudioAnonymous)
+	mode := estimatedAudioAnonymous
+	if releaseAudio {
+		mode = estimatedAudioRelease
+	}
+	out, sources := s.renderStreamsWithMode(t.Key, id, info, sel, pr.User, mode)
 	if ik.valid() && ik.key == t.Key && s.playIDs != nil {
 		var tracks []model.Stream
 		var trackSources, rows []int
 		for i, source := range sources {
 			st := info.Streams[source]
-			if anonymousAudio && st.Type == "audio" ||
+			if (releaseAudio || anonymousAudio) && st.Type == "audio" ||
 				firstPlaceholderIndex >= 0 && st.Index >= firstPlaceholderIndex && (st.Type == "video" || st.Type == "audio") {
 				continue
 			}
@@ -1622,6 +1644,7 @@ const (
 	estimatedAudioHide estimatedAudioMode = iota
 	estimatedAudioAnonymous
 	estimatedAudioAll
+	estimatedAudioRelease
 )
 
 // renderStreams also returns, per rendered stream, its index in info.Streams.
@@ -1658,7 +1681,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 		}
 	}
 	hideEstimated := frontend.HideEstimatedAudioTracks(info)
-	if mode == estimatedAudioAnonymous && hideEstimated &&
+	if (mode == estimatedAudioAnonymous || mode == estimatedAudioRelease) && hideEstimated &&
 		(audioSelected < 0 || audioSelected >= len(info.Streams) || info.Streams[audioSelected].Type != "audio") {
 		audioSelected = pickAudio(info, s.audioLanguages(u))
 	}
@@ -1667,13 +1690,13 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			switch mode {
 			case estimatedAudioHide:
 				continue
-			case estimatedAudioAnonymous:
+			case estimatedAudioAnonymous, estimatedAudioRelease:
 				if i != audioSelected {
 					continue
 				}
-				st.Language = ""
-				st.ImplicitLanguage = ""
-				st.Title = ""
+				if mode == estimatedAudioAnonymous {
+					st.Language, st.ImplicitLanguage, st.Title = "", "", ""
+				}
 				st.Default = true
 			}
 		}
@@ -2013,6 +2036,9 @@ func videoDisplayTitle(st frontend.StreamInfo) string {
 	}
 	if len(parts) > 0 {
 		res += " " + strings.Join(parts, "/")
+	}
+	if st.Codec == "" {
+		return res
 	}
 	codec := strings.ToUpper(st.Codec)
 	switch strings.ToLower(st.Codec) {

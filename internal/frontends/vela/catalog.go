@@ -261,9 +261,16 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 		kinds = append(kinds, frontend.ImageThumb)
 	}
 	titles := page
+	coverParent := func(title frontend.Title) frontend.RatingKey {
+		show := showKeys[title.Key]
+		if calendar && title.Key.Kind() == frontend.KindSeason {
+			return show
+		}
+		return cardCoverParent(title, show)
+	}
 	// The fallback poster keeps its series scope for authorization and signing.
 	for _, title := range titles {
-		if show := cardCoverParent(title, showKeys[title.Key]); show != 0 && !seen[show] {
+		if show := coverParent(title); show != 0 && !seen[show] {
 			seen[show] = true
 			page = append(page, frontend.Title{Key: show})
 		}
@@ -312,10 +319,10 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 	heroBackdrops, _ := r.Context().Value(heroBackdropsKey{}).(map[string]object)
 	for _, title := range titles {
 		images := byKey[title.Key]
-		series := byKey[cardCoverParent(title, showKeys[title.Key])]
+		series := byKey[coverParent(title)]
 		chosen := titleCardArtwork(title, images, series)
 		if calendar && len(chosen) == 0 {
-			for _, kind := range []string{frontend.ImageBackdrop, frontend.ImageLogo} {
+			for _, kind := range []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageLogo} {
 				fallback := firstGrantedImage(images, kind, false)
 				if fallback.Secret == "" {
 					fallback = firstGrantedImage(series, kind, false)

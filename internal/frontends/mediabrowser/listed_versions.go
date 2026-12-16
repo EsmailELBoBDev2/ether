@@ -51,39 +51,39 @@ func (i *instance) listScope(r *http.Request, viewer *frontend.Viewer) (frontend
 	return memo.scope, memo.ok
 }
 
-func (i *instance) withListedVersionPage(r *http.Request, titles []frontend.Title) *http.Request {
-	if i.protocol != "jellyfin" || !fieldSet(r)["mediasources"] {
+type listedVersionPageKey struct{}
+
+func (i *instance) withListedVersionPage(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) *http.Request {
+	if len(titles) == 0 || (i.protocol != "jellyfin" && i.protocol != "emby") {
 		return r
 	}
+	ctx := context.WithValue(r.Context(), listedVersionPageKey{}, true)
 	if batch, ok := i.host.Editions.(interface {
-		WithListedVersionPage(context.Context, []frontend.Title) context.Context
+		WithHubVersionPage(context.Context, *frontend.Viewer, []frontend.Title) context.Context
 	}); ok {
-		return r.WithContext(batch.WithListedVersionPage(r.Context(), titles))
+		ctx = batch.WithHubVersionPage(ctx, viewer, titles)
 	}
-	return r
+	return r.WithContext(ctx)
 }
 
-// listedVersionSources returns the configured slots after Auto as list-row
-// MediaSources, or nil when the menu is Auto alone. auto is the row's
-// existing source; it is renamed for the picker only when slots follow it.
-func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer, auto map[string]any, title frontend.Title) []any {
-	if r == nil || viewer == nil || auto == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") || mbIsBookItem(title) {
-		return nil
+func (i *instance) listedVersionSlots(r *http.Request, viewer *frontend.Viewer, title frontend.Title) (frontend.VersionScope, []frontend.ReleaseVariant) {
+	if r == nil || viewer == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") || mbDeclaredNonVideo(title) {
+		return frontend.VersionScope{}, nil
 	}
 	if !title.Released.IsZero() && title.Released.After(time.Now()) {
-		return nil
+		return frontend.VersionScope{}, nil
 	}
 	slots, ok := i.host.Editions.(frontend.VersionSlots)
 	if !ok {
-		return nil
+		return frontend.VersionScope{}, nil
 	}
-	listed, ok := i.host.VersionHandles.(frontend.ListedVersionHandles)
+	_, ok = i.host.VersionHandles.(frontend.ListedVersionHandles)
 	if !ok {
-		return nil
+		return frontend.VersionScope{}, nil
 	}
 	scope, ok := i.listScope(r, viewer)
 	if !ok {
-		return nil
+		return frontend.VersionScope{}, nil
 	}
 	caps := scope.Caps
 	// The menu describes the source, as on Plex rows; bitrate ceilings
@@ -92,8 +92,59 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	t := title
 	versions, err := slots.VersionSlots(i.identityContext(r), frontend.ResolveRequest{Title: &t, Client: caps, User: viewer}, frontend.MaxVariants, false)
 	if err != nil || len(versions) == 0 {
+		return frontend.VersionScope{}, nil
+	}
+	return scope, versions
+}
+
+func listedVersionSelector(v frontend.ReleaseVariant) string {
+	if v.Auto || v.ID == "" {
+		return ""
+	}
+	if release := frontend.ExactVersionRelease(v.ID, v); release != "" {
+		return release
+	}
+	return v.ID
+}
+
+// Apply the badge independently of the optional MediaSources list. The slots
+// are the same stored-policy and cached choices used for list source IDs.
+func (i *instance) applyListedVersionCount(r *http.Request, viewer *frontend.Viewer, item map[string]any, title frontend.Title) {
+	if sources, ok := item["MediaSources"].([]any); ok {
+		if len(sources) > 1 {
+			item["MediaSourceCount"] = len(sources)
+		}
+		return
+	}
+	if r == nil || r.Context().Value(listedVersionPageKey{}) == nil || item["Id"] != ids.RatingKeyGUID(title.Key) {
+		return
+	}
+	scope, versions := i.listedVersionSlots(r, viewer, title)
+	if len(versions) < 2 {
+		return
+	}
+	listed := i.host.VersionHandles.(frontend.ListedVersionHandles)
+	handles := make(map[string]struct{}, len(versions)-1)
+	for _, v := range versions {
+		if selector := listedVersionSelector(v); selector != "" {
+			if handle := listed.ListedHandle(scope, title.Key, selector); handle != "" {
+				handles[handle] = struct{}{}
+			}
+		}
+	}
+	if len(handles) > 0 {
+		item["MediaSourceCount"] = 1 + len(handles) // Includes Auto.
+	}
+}
+
+// listedVersionSources renders the configured slots after Auto when the
+// client requests the full source list.
+func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer, auto map[string]any, title frontend.Title) []any {
+	scope, versions := i.listedVersionSlots(r, viewer, title)
+	if auto == nil || len(versions) == 0 {
 		return nil
 	}
+	listed := i.host.VersionHandles.(frontend.ListedVersionHandles)
 	out := make([]any, 0, len(versions)-1)
 	usedLabels := map[string]bool{versions[0].Label: true}
 	primary := versions[0]
@@ -102,12 +153,9 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	}
 	usedFiles := versionDisplayFiles(title, auto)
 	for _, v := range versions {
-		if v.Auto || v.ID == "" {
+		selector := listedVersionSelector(v)
+		if selector == "" {
 			continue
-		}
-		selector := v.ID
-		if release := frontend.ExactVersionRelease(selector, v); release != "" {
-			selector = release
 		}
 		handle := listed.ListedHandle(scope, title.Key, selector)
 		if handle == "" {

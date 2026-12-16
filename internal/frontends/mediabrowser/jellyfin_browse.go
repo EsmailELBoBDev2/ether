@@ -277,6 +277,7 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 			}
 		}
 		if i.protocol == "emby" {
+			i.applyListedVersionCount(r, viewer, item, title)
 			i.embyInfuseListFile(r, item, title)
 		}
 		return
@@ -378,6 +379,7 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		i.presentJellyfinFile(r, item, source, title)
 		item["MediaSources"] = append([]any{source}, alternatives...)
 	}
+	i.applyListedVersionCount(r, viewer, item, title)
 	if title.Type == "season" || title.Type == "show" {
 		i.attachUnplayedCount(r, viewer, item, title)
 	}

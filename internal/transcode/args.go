@@ -2280,7 +2280,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		if enc == "h264_nvenc" {
 			// NVENC adds references internally; refs=3,bf=2 requires level
 			// 6.0 at 4K even when the generic four-picture budget fits 5.1.
-			e = append(e, "-refs", "1")
+			// Cap the picture buffer, not -refs: FFmpeg refuses any -refs value
+			// on a device without multiple reference frames (Quadro P2000).
+			e = append(e, "-dpb_size", "1")
 		} else if enc == "libx264" {
 			// x264FramePlan already emitted the B-frame limit. A level limits
 			// the reference budget; it must not re-enable ramp reordering.

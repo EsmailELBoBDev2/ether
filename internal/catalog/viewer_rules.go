@@ -310,7 +310,8 @@ func (c *Catalog) viewerFilterForScope(id int64, search, localFolders bool) *lib
 // catalogue. Local folders already have playable files. Everywhere rules,
 // custom viewer rules and the library's own rules still apply.
 func (c *Catalog) libraryViewerPolicy(f core.Filter, id int64, search bool) *libraryfilter.Filter {
-	return libraryBrowsePolicy(f, c.viewerFilterForScope(id, search, localLibrarySource(f) != ""))
+	local := localLibrarySource(f) != ""
+	return libraryBrowsePolicy(f, c.viewerFilterForScope(id, search && !local, local))
 }
 
 func (c *Catalog) hasCustomViewerRules(id int64) bool {

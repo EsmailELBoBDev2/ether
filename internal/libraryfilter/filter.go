@@ -635,14 +635,37 @@ func (f *Filter) ForSearch() *Filter {
 // If any rule was removed or rewritten, a new Filter is returned and indices
 // maps each retained rule to its original position for per-rule preview counts.
 func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
+	return f.forOwnedLibrary(false)
+}
+
+// ForLocalLibrary also waives country and language admission lists for files
+// already in the library. Explicit exclusions and rating rules still apply.
+func (f *Filter) ForLocalLibrary() (*Filter, []int) {
+	return f.forOwnedLibrary(true)
+}
+
+func (f *Filter) forOwnedLibrary(local bool) (*Filter, []int) {
 	if f == nil {
 		return nil, nil
 	}
+	out := *f
 	changed := false
 	outRules := make([]rule, 0, len(f.rules))
 	indices = make([]int, 0, len(f.rules))
 	for i, r := range f.rules {
-		next, keep, ruleChanged := forArrRule(r)
+		// A positive geography-only show rule with a hide default
+		// is another way to express an allow-list.
+		if local && r.action == "show" && geographyAllowRule(r.rules) {
+			changed = true
+			if r.typ != "show" && geographyOnlyAdmission(f.rules, "movie") {
+				out.movieFallback = "show"
+			}
+			if r.typ != "movie" && geographyOnlyAdmission(f.rules, "show") {
+				out.showFallback = "show"
+			}
+			continue
+		}
+		next, keep, ruleChanged := forOwnedRule(r, local && !hasContentRatingCondition(r.rules))
 		if ruleChanged {
 			changed = true
 		}
@@ -654,18 +677,42 @@ func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
 	if !changed {
 		return f, nil
 	}
-	out := *f
 	out.rules = outRules
 	return &out, indices
 }
 
-func forArrRule(r rule) (next rule, keep, changed bool) {
+func hasContentRatingCondition(conditions []condition) bool {
+	return slices.ContainsFunc(conditions, func(c condition) bool {
+		return c.field == "contentRating" || hasContentRatingCondition(c.children)
+	})
+}
+
+func geographyOnlyAdmission(rules []rule, typ string) bool {
+	return !slices.ContainsFunc(rules, func(r rule) bool {
+		return r.action == "show" && (r.typ == typ || r.typ == "mixed") && !geographyAllowRule(r.rules)
+	})
+}
+
+func geographyAllowRule(conditions []condition) bool {
+	return len(conditions) > 0 && !slices.ContainsFunc(conditions, func(c condition) bool {
+		if c.field == "group" {
+			return c.op == "isNot" || !geographyAllowRule(c.children)
+		}
+		return !isGeography(c) || (c.op != "is" && c.op != "in")
+	})
+}
+
+func isGeography(c condition) bool {
+	return c.field == "country" || c.field == "language"
+}
+
+func forOwnedRule(r rule, local bool) (next rule, keep, changed bool) {
 	if r.action != "hide" {
 		return r, true, false
 	}
 	conds := make([]condition, 0, len(r.rules))
 	for _, c := range r.rules {
-		nc, cKeep, cChanged := forArrCondition(c)
+		nc, cKeep, cChanged := forOwnedCondition(c, local, r.discovery)
 		if cChanged {
 			changed = true
 		}
@@ -687,22 +734,22 @@ func forArrRule(r rule) (next rule, keep, changed bool) {
 	return r, true, true
 }
 
-func forArrCondition(c condition) (next condition, keep, changed bool) {
-	if c.libraryID != 0 {
+func forOwnedCondition(c condition, local, discovery bool) (next condition, keep, changed bool) {
+	if ownedDiscoveryCondition(c, local, discovery) {
 		return condition{}, false, true
 	}
 	if c.field != "group" {
 		return c, true, false
 	}
 	if c.op == "isNot" {
-		if usesLibraryMembership(c) {
+		if containsOwnedDiscoveryCondition(c, local, discovery) {
 			return condition{}, false, true
 		}
 		return c, true, false
 	}
 	children := make([]condition, 0, len(c.children))
 	for _, child := range c.children {
-		nc, cKeep, cChanged := forArrCondition(child)
+		nc, cKeep, cChanged := forOwnedCondition(child, local, discovery)
 		if cChanged {
 			changed = true
 		}
@@ -727,8 +774,15 @@ func forArrCondition(c condition) (next condition, keep, changed bool) {
 	return c, true, true
 }
 
-func usesLibraryMembership(c condition) bool {
-	return c.libraryID != 0 || slices.ContainsFunc(c.children, usesLibraryMembership)
+func ownedDiscoveryCondition(c condition, local, discovery bool) bool {
+	return c.libraryID != 0 || local && isGeography(c) &&
+		(discovery || c.op == "notIn" || c.op == "isNot" || c.op == "unknown" || c.op == "known")
+}
+
+func containsOwnedDiscoveryCondition(c condition, local, discovery bool) bool {
+	return ownedDiscoveryCondition(c, local, discovery) || slices.ContainsFunc(c.children, func(child condition) bool {
+		return containsOwnedDiscoveryCondition(child, local, discovery)
+	})
 }
 
 // Facts reports the facts outside a title's row that the rules read

@@ -1034,8 +1034,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
-	// The real tone-map admission below reserves capacity for the selected
-	// graph. Ladder estimates can use another output size or be unknown.
 	if warm != nil {
 		if s.cur == nil {
 			return errStartSuperseded
@@ -1043,6 +1041,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if s.cur.hw && !spec.usesHW() {
 			// Keep a speculative encode from competing with playback on the CPU.
 			return fmt.Errorf("%w: %s", errHardwareCapacity, spec.hardwareSkipReason)
+		}
+		if err := graphFailure(spec); err != nil {
+			return err
+		}
+		// Launch admission counts a warm under the foreground's own owner,
+		// so it cannot see the foreground's tone mapping. Check the speed
+		// of the selected graph with the current encoder included.
+		if key, ok := vaapiToneKeyForState(hw, spec); ok &&
+			s.m.ladderToneSpeed(hw, spec, key, "") < ladderAdmissionSpeed {
+			return ErrVAAPIToneCapacity
 		}
 	}
 	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {

@@ -2,7 +2,7 @@ package catalog
 
 import (
 	"context"
-	"strings"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -34,41 +34,53 @@ func (c *Catalog) watchedShowKeysSQL(userID int64) (string, []any) {
 		`FROM state_watch w ` +
 		`WHERE w.user_id=? AND w.view_count>0 ` +
 		`AND w.rating_key>=2000000000000000 AND w.rating_key<3000000000000000 `
-	return c.watchedShowCandidatesSQL(userID, "", episodes, roots, nil)
+	return c.watchedShowCandidatesSQL(userID, "", episodes, roots, "w.rating_key", nil)
 }
 
 // Watch rows for a listed series can be found by the packed episode key
 // range. Drive from the requested keys so a small Latest row does not group
 // every episode the viewer has ever played.
 func (c *Catalog) watchedListedShowsSQL(userID int64, keys []any) (string, []any) {
-	args := make([]any, 0, len(keys)*3)
-	for _, raw := range keys {
+	payload := make([]byte, 0, len(keys)*60+2)
+	payload = append(payload, '[')
+	for i, raw := range keys {
 		show := core.RatingKey(raw.(int64))
 		first, end := int64(0), int64(0)
 		if id := show.TMDB(); !show.Allocated() && id >= 0 && id < 100_000_000 {
 			first = int64(core.EpisodeKey(id, 0, 0))
 			end = first + 10_000_000
 		}
-		args = append(args, show, first, end)
+		if i > 0 {
+			payload = append(payload, ',')
+		}
+		payload = strconv.AppendInt(append(payload, '['), int64(show), 10)
+		payload = strconv.AppendInt(append(payload, ','), first, 10)
+		payload = strconv.AppendInt(append(payload, ','), end, 10)
+		payload = append(payload, ']')
 	}
-	values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS BIGINT)),", len(keys)), ",")
-	with := "WITH requested(key,first_ep,end_ep) AS (VALUES " + values + ") "
+	payload = append(payload, ']')
+	// One statement shape for every page size, including a short last batch.
+	set := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?)`
+	if store.DialectOf(c.db) == store.Postgres {
+		set = `SELECT CAST(value->>0 AS BIGINT),CAST(value->>1 AS BIGINT),CAST(value->>2 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+	}
+	with := "WITH requested(key,first_ep,end_ep) AS (" + set + ") "
 	const episodes = `SELECT r.key, 1 AS has_ep FROM requested r WHERE EXISTS (
 		SELECT 1 FROM state_watch w
 		WHERE w.user_id=? AND w.view_count>0 AND w.rating_key>=r.first_ep AND w.rating_key<r.end_ep
 		AND ((w.rating_key-4000000000000000)/10000)%1000>0 LIMIT 1 OFFSET 0
 	) `
-	const roots = `SELECT w.rating_key AS key, 0 AS has_ep
-		FROM requested r JOIN state_watch w ON w.rating_key=r.key
-		WHERE w.user_id=? AND w.view_count>0 `
-	return c.watchedShowCandidatesSQL(userID, with, episodes, roots, args)
+	const roots = `SELECT r.key, 0 AS has_ep FROM requested r WHERE EXISTS (
+		SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=r.key AND w.view_count>0 LIMIT 1 OFFSET 0
+	) `
+	return c.watchedShowCandidatesSQL(userID, with, episodes, roots, "r.key", []any{string(payload)})
 }
 
-func (c *Catalog) watchedShowCandidatesSQL(userID int64, with, episodes, roots string, args []any) (string, []any) {
+func (c *Catalog) watchedShowCandidatesSQL(userID int64, with, episodes, roots, rootKey string, args []any) (string, []any) {
 	nowTS := c.now().Unix()
-	const noAired = `AND NOT EXISTS (
+	noAired := `AND NOT EXISTS (
 		SELECT 1 FROM catalog_titles e
-		WHERE e.show_key=w.rating_key AND e.type='episode' AND e.season>0
+		WHERE e.show_key=` + rootKey + ` AND e.type='episode' AND e.season>0
 		AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?
 	)`
 	const conditions = `WHERE (cand.has_ep=0 OR EXISTS (` +

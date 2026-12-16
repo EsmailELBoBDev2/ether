@@ -678,11 +678,12 @@ func toneMapHeightCap(st *hardwareState, info core.MediaInfo, d core.Decision) (
 // Reconsider the base rendition on encoder restart, using only completed
 // measurements. The original rendition's bitrate and the segment clock still
 // apply, as do explicit quality selections and fixed decoder configurations.
+// Capacity fallback pins the rendition at the height chosen here.
 func (s *Session) refreshToneMapHeightLocked(st *hardwareState, rp *runPlan, seg int) bool {
 	d := rp.decision
 	maxHeight := d.ToneMapCalibrationMaxHeight
 	if !d.ToneMap || !d.EncodesVideo(s.info) || d.StartupAVC || s.forceCPU || s.liveInput ||
-		s.wantTrack != 0 || s.encodeQualityPinnedLocked(s.wantTrack) || rp.budgeted ||
+		s.wantTrack != 0 || s.qualityPinned || rp.budgeted ||
 		rp.mode == ModeClamp || rp.mode == ModeFastStart || d.MaxHeight != s.decision.MaxHeight ||
 		maxHeight <= d.MaxHeight || enhancementSelected(d) {
 		return false

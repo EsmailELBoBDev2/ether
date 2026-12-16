@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/animemap"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -33,6 +34,9 @@ func TestKeepSeaDexRecovery(t *testing.T) {
 			defer s.Close()
 			req := searchRequestFor(testAnimeEpisode())
 			keep := core.WithKeptBackground(t.Context())
+			if id, _, ok, err := s.animeIDs.Lookup(keep, req, animemap.AniList); err != nil || !ok || id != 1 {
+				t.Fatal(id, ok, err)
+			}
 			pass := func(play bool) *seaDexEntry {
 				t.Helper()
 				ctx := keep
@@ -63,7 +67,13 @@ func TestKeepSeaDexRecovery(t *testing.T) {
 				t.Fatal("unexpected ranking", entry)
 			}
 			before = calls.Load()
-			if got := s.seaDexForRank(keep, req, false); got != entry {
+			ctx, cov := core.WithSearchCoverage(keep)
+			got := s.seaDexForRank(ctx, req, false)
+			if lane == "Play" {
+				if got != nil || !cov.MissingEvidence() {
+					t.Fatal("unconfirmed playback result reused")
+				}
+			} else if got != entry || cov.MissingEvidence() {
 				t.Fatal("lost recovered rank", got)
 			}
 			if err := s.flushSeaDex(keep); err != nil || calls.Load() != before {

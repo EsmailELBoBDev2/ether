@@ -88,6 +88,7 @@ type seaDexPayload struct {
 }
 
 type seaDexEntry struct {
+	confirmed  bool // Only the complete response fetched here, never restored from disk.
 	alID       int64
 	bestHashes map[string]struct{}
 	altHashes  map[string]struct{}
@@ -98,10 +99,13 @@ type seaDexEntry struct {
 }
 
 type seaDexKeyCache struct {
-	// Only a Keep lookup checks map completeness before reporting a miss.
-	confirmed bool
-	alID      int64 // 0 when animemap confirmed no AniList mapping exists
-	updatedAt time.Time
+	// A lookup confirms only the episode order and snapshot it consulted.
+	confirmed  bool
+	order      core.EpisodeOrder
+	implicit   bool
+	generation uint64
+	alID       int64 // 0 when animemap confirmed no AniList mapping exists
+	updatedAt  time.Time
 }
 
 type seaDexWork struct {
@@ -187,14 +191,13 @@ func (s *Service) seaDexForRank(ctx context.Context, sreq core.SearchRequest, al
 		return nil
 	}
 	now := s.now()
-	// Keep never enqueues on the playback worker. Both lanes can rank
-	// with a stale complete entry while revalidating it.
+	// Only Play may rank from a stale entry during revalidation.
 	keep := core.KeepWork(ctx) && !core.LocalResponse(ctx)
 	alID, known := s.cachedSeaDexAniListID(ctx, reqKey, sreq, now)
 	if !known {
 		core.NoteKeepEvidenceGap(ctx)
 		if keep || allowFetch {
-			s.enqueueSeaDexJob(keep, seaDexJob{dedupKey: "k:" + reqKey, reqKey: reqKey, sreq: sreq})
+			s.enqueueSeaDexMapping(keep, reqKey, sreq)
 		}
 		return nil
 	}
@@ -230,6 +233,22 @@ func (s *Service) warmSeaDexForPlayback(title *core.Title, req core.SearchReques
 	_ = s.seaDexForRank(s.bgCtx, req, true)
 }
 
+func (s *Service) enqueueSeaDexMapping(keep bool, key string, req core.SearchRequest) {
+	dedup := "k:" + key
+	if keep {
+		dedup += fmt.Sprintf(":%v:%s", req.EpisodeOrder, req.EpisodeSource)
+	}
+	s.enqueueSeaDexJob(keep, seaDexJob{dedupKey: dedup, reqKey: key, sreq: req})
+}
+
+func (s *Service) keepMapGeneration() uint64 {
+	if m, ok := s.animeIDs.(interface{ KeepGeneration() uint64 }); ok {
+		return m.KeepGeneration()
+	}
+	// Other mappers have no shared snapshot to invalidate.
+	return 1
+}
+
 func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq core.SearchRequest, now time.Time) (int64, bool) {
 	if core.KeepWork(ctx) {
 		if m, ok := s.animeIDs.(interface {
@@ -246,11 +265,18 @@ func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq
 	kc, ok := s.seaDexKeys[reqKey]
 	missedAt := s.seaDexKeyMiss[reqKey]
 	s.mu.RUnlock()
+	if core.KeepWork(ctx) {
+		implicit := sreq.EpisodeSource == "" && sreq.EpisodeOrder.Source == ""
+		if !ok || !kc.confirmed || kc.order != sreq.EffectiveEpisodeOrder() || kc.implicit != implicit || kc.generation != s.keepMapGeneration() || now.Sub(kc.updatedAt) >= s.seaDexTTL {
+			return 0, false
+		}
+		return kc.alID, true
+	}
 	if ok {
 		if kc.alID > 0 {
 			return kc.alID, true
 		}
-		if (!core.KeepWork(ctx) || kc.confirmed) && now.Sub(kc.updatedAt) < s.seaDexTTL {
+		if now.Sub(kc.updatedAt) < s.seaDexTTL {
 			return 0, true
 		}
 		return 0, false
@@ -278,7 +304,7 @@ func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq
 	delete(s.seaDexKeyMiss, reqKey)
 	s.mu.Unlock()
 	// Persisted misses carry no evidence of map completeness.
-	if alID <= 0 && (core.KeepWork(ctx) || now.Sub(updatedAt) >= s.seaDexTTL) {
+	if alID <= 0 && now.Sub(updatedAt) >= s.seaDexTTL {
 		return 0, false
 	}
 	return alID, true
@@ -289,6 +315,9 @@ func (s *Service) cachedSeaDexEntry(ctx context.Context, alID int64, now time.Ti
 	entry, ok := s.seaDexMem[alID]
 	missedAt := s.seaDexDBMiss[alID]
 	s.mu.RUnlock()
+	if core.KeepWork(ctx) && (entry == nil || !entry.confirmed || !now.Before(entry.expiresAt)) {
+		return nil
+	}
 	if ok {
 		return entry
 	}
@@ -409,19 +438,26 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 	alID := job.alID
 	now := s.now()
 	if alID <= 0 {
+		if keep && job.sreq.Type == core.TypeEpisode && job.sreq.EffectiveEpisodeOrder().Kind != core.OrderAired {
+			return
+		}
+		var coverage *core.SearchCoverage
+		if keep {
+			ctx, coverage = core.WithSearchCoverage(ctx)
+		}
 		id, _, ok, err := s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
-		if err != nil {
+		if err != nil || keep && coverage.Incomplete() {
 			return
 		}
 		now = s.now()
 		if !ok || id <= 0 {
-			s.saveSeaDexKey(ctx, job.reqKey, 0, now)
+			s.saveSeaDexKey(ctx, job, 0, now)
 			return
 		}
 		alID = id
-		s.saveSeaDexKey(ctx, job.reqKey, alID, now)
-	} else if job.reqKey != "" {
-		s.saveSeaDexKey(ctx, job.reqKey, alID, now)
+		s.saveSeaDexKey(ctx, job, alID, now)
+	} else if !keep && job.reqKey != "" {
+		s.saveSeaDexKey(ctx, job, alID, now)
 	}
 
 	// Re-check cache freshness in case an earlier job already populated alID.
@@ -470,6 +506,7 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 
 	expiresAt := fetchedAt.Add(s.seaDexTTL)
 	entry := buildSeaDexEntry(alID, payload, fetchedAt, expiresAt)
+	entry.confirmed = keep
 	// The database stores whole seconds. Keep yields on ties too, since
 	// an ordinary response may have arrived in the same second.
 	written := false
@@ -537,13 +574,21 @@ func (s *Service) storeSeaDex(ctx context.Context, e *seaDexEntry, p seaDexPaylo
 	return e, true
 }
 
-func (s *Service) saveSeaDexKey(ctx context.Context, reqKey string, alID int64, now time.Time) {
+func (s *Service) saveSeaDexKey(ctx context.Context, job seaDexJob, alID int64, now time.Time) {
+	reqKey := job.reqKey
 	if reqKey == "" {
 		return
 	}
 	s.mu.Lock()
 	boundMap(s.seaDexKeys, maxSeaDexKeys, func(v seaDexKeyCache) bool { return now.Sub(v.updatedAt) >= seaDexRetention })
-	s.seaDexKeys[reqKey] = seaDexKeyCache{alID: alID, updatedAt: now, confirmed: core.KeepWork(ctx)}
+	kc := seaDexKeyCache{alID: alID, updatedAt: now}
+	if core.KeepWork(ctx) {
+		kc.generation = s.keepMapGeneration()
+		kc.confirmed = kc.generation != 0
+		kc.order = job.sreq.EffectiveEpisodeOrder()
+		kc.implicit = job.sreq.EpisodeSource == "" && job.sreq.EpisodeOrder.Source == ""
+	}
+	s.seaDexKeys[reqKey] = kc
 	delete(s.seaDexKeyMiss, reqKey)
 	s.mu.Unlock()
 	if s.db == nil {
@@ -563,7 +608,8 @@ func (s *Service) saveSeaDexKey(ctx context.Context, reqKey string, alID int64, 
 type seaDexRecordsResponse struct {
 	TotalPages json.RawMessage `json:"totalPages"`
 	Items      []struct {
-		AlID   int64 `json:"alID"`
+		AlID   int64           `json:"alID"`
+		Trs    json.RawMessage `json:"trs"`
 		Expand struct {
 			Trs []struct {
 				InfoHash     string `json:"infoHash"`
@@ -618,7 +664,13 @@ func (s *Service) fetchSeaDex(parent context.Context, alID int64) (seaDexPayload
 			return seaDexPayload{}, errors.New("incomplete release quality response")
 		}
 		for _, item := range decoded.Items {
-			if item.AlID != alID || item.Expand.Trs == nil {
+			// A known empty relation needs no expanded records. Without
+			// that evidence an absent expansion cannot prove an empty result.
+			var ids []string
+			if len(item.Trs) > 0 && (json.Unmarshal(item.Trs, &ids) != nil || ids == nil || len(ids) != len(item.Expand.Trs)) {
+				return seaDexPayload{}, errors.New("incomplete release quality relation")
+			}
+			if item.AlID != alID || item.Expand.Trs == nil && ids == nil {
 				return seaDexPayload{}, errors.New("incomplete release quality entry")
 			}
 		}

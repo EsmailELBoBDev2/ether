@@ -51,10 +51,20 @@ func (s *Service) feedConfigs() [feedCount]feedConfig {
 // concurrent callers wait and cached lookups continue to use the old index.
 func (s *Service) load(ctx context.Context) (*index, error) {
 	if core.KeepWork(ctx) {
-		if idx := s.idx.Load(); idx != nil {
-			return idx, nil
+		idx := s.idx.Load()
+		if idx == nil || s.expired(idx) {
+			var err error
+			idx, err = s.refreshKeep(ctx, true)
+			if err != nil {
+				return nil, err
+			}
 		}
-		return s.refreshKeep(ctx, true)
+		if s.expired(idx) {
+			core.NoteKeepEvidenceGap(ctx)
+		} else {
+			idx.keepChecked.Store(true)
+		}
+		return idx, nil
 	}
 	configs := s.feedConfigs()
 	for {

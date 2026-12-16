@@ -141,13 +141,14 @@ type Entry struct {
 }
 
 type index struct {
-	asOf       time.Time // oldest successful contribution, independent of retry backoff
-	generation uint64
-	titles     map[animeTitleKey]animeTitle
-	shows      map[int64][]entry  // TMDB tv id
-	movies     map[int64][]entry  // TMDB movie id
-	tvdbShows  map[int64][]entry  // TVDB show id (Season/Offset hold TVDB numbering)
-	imdbMovies map[string][]entry // lower-case tt... IMDb id for films
+	keepChecked atomic.Bool // This complete generation was checked by a Keep lookup.
+	asOf        time.Time   // oldest successful contribution, independent of retry backoff
+	generation  uint64
+	titles      map[animeTitleKey]animeTitle
+	shows       map[int64][]entry  // TMDB tv id
+	movies      map[int64][]entry  // TMDB movie id
+	tvdbShows   map[int64][]entry  // TVDB show id (Season/Offset hold TVDB numbering)
+	imdbMovies  map[string][]entry // lower-case tt... IMDb id for films
 }
 
 // providerCoordinates keeps optional coordinates attached to their series IDs.
@@ -886,9 +887,18 @@ func (s *Service) LookupCached(req core.SearchRequest, db string) (id int64, epi
 	return idx.lookup(req, db)
 }
 
+// KeepGeneration identifies a current snapshot already checked by Keep.
+// A restored or newly published index starts without this mark.
+func (s *Service) KeepGeneration() uint64 {
+	if idx := s.idx.Load(); idx != nil && idx.keepChecked.Load() && !s.expired(idx) {
+		return idx.generation
+	}
+	return 0
+}
+
 // LookupMemory never starts a disk load or waits for one.
 func (s *Service) LookupMemory(req core.SearchRequest, db string) (int64, int, bool) {
-	if idx := s.idx.Load(); idx != nil {
+	if idx := s.idx.Load(); idx != nil && idx.keepChecked.Load() && !s.expired(idx) {
 		return idx.lookup(req, db)
 	}
 	return 0, 0, false
@@ -899,7 +909,7 @@ func (s *Service) EntriesMemory(req core.SearchRequest) ([]Entry, uint64) {
 	if !req.AnimeEpisode() || req.EffectiveEpisodeOrder().Kind != core.OrderAired {
 		return nil, 0
 	}
-	if idx := s.idx.Load(); idx != nil {
+	if idx := s.idx.Load(); idx != nil && idx.keepChecked.Load() && !s.expired(idx) {
 		return idx.episodeEntries(req), idx.generation
 	}
 	return nil, 0

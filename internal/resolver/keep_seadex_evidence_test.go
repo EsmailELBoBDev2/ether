@@ -81,7 +81,7 @@ func TestKeepSeaDexUnmappedKey(t *testing.T) {
 }
 
 func TestKeepSeaDexExpansion(t *testing.T) {
-	for _, suffix := range []string{"", `,"expand":{}`, `,"expand":{"trs":null}`} {
+	for _, suffix := range []string{"", `,"expand":{}`, `,"expand":{"trs":null}`, `,"trs":["x"],"expand":{"trs":[]}`} {
 		t.Run(suffix, func(t *testing.T) {
 			clock := &fakeClock{t: time.Unix(1800000000, 0)}
 			var recovered atomic.Bool
@@ -95,6 +95,9 @@ func TestKeepSeaDexExpansion(t *testing.T) {
 			db := store.OpenTest(t)
 			s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: testAnimeMap(t, nil), SeaDexClient: client})
 			defer s.Close()
+			if id, _, ok, err := s.animeIDs.Lookup(core.WithKeptBackground(t.Context()), searchRequestFor(testAnimeEpisode()), animemap.AniList); err != nil || !ok || id != 1 {
+				t.Fatal("map", id, ok, err)
+			}
 			s.runSeaDexJob(true, seaDexJob{alID: 1})
 			if entry := s.cachedSeaDexEntry(t.Context(), 1, clock.now()); entry != nil {
 				t.Fatal("published incomplete expansion", entry)

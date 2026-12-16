@@ -41,7 +41,7 @@ func (s *Service) cachedAnimeEntries(req core.SearchRequest) ([]animemap.Entry, 
 }
 
 func (s *Service) withAnimeNames(ctx context.Context, req core.SearchRequest, t *core.Title) core.SearchRequest {
-	if !req.AnimeEpisode() || req.AnimeNames() != nil {
+	if !req.AnimeEpisode() || req.AnimeNames() != nil && !core.KeepWork(ctx) {
 		return req
 	}
 	var entries []animemap.Entry
@@ -50,7 +50,14 @@ func (s *Service) withAnimeNames(ctx context.Context, req core.SearchRequest, t 
 		if m, ok := s.animeIDs.(interface {
 			EntriesMemory(core.SearchRequest) ([]animemap.Entry, uint64)
 		}); ok {
+			req = req.WithAnimeNames(nil)
 			entries, generation = m.EntriesMemory(req)
+			if generation == 0 && req.EffectiveEpisodeOrder().Kind == core.OrderAired {
+				core.NoteKeepEvidenceGap(ctx)
+				if !core.LocalResponse(ctx) && s.bgCtx != nil {
+					s.enqueueSeaDexMapping(true, seaDexLookupKey(req), req)
+				}
+			}
 		}
 	} else {
 		entries, generation = s.cachedAnimeEntries(req)

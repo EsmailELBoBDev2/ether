@@ -214,10 +214,18 @@ SELECT EXISTS (SELECT 1 FROM written),
        EXISTS (SELECT 1 FROM candidate) AND NOT EXISTS (SELECT 1 FROM admitted)`
 	var written, busy bool
 	err := db.QueryRowContext(ctx, postgres, key, digest, response, expires, cutoff).Scan(&written, &busy)
-	if busy || store.IsWriteContention(err) {
+	if busy {
 		return false, pendingError{retryAfter: time.Second}
 	}
-	return written, err
+	return written, replayWriteError(err)
+}
+
+func replayWriteError(err error) error {
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) && pgErr.SQLState() == "55P03" {
+		return pendingError{retryAfter: time.Second}
+	}
+	return err
 }
 
 func (i *instance) decodeReplay(key, digest, stored string, data []byte, expires, now int64) (*savedResponse, bool, error) {

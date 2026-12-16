@@ -57,6 +57,7 @@ func (i *instance) tokenResult(w http.ResponseWriter, r *http.Request, access, r
 )`
 		}
 		_, err = i.db.ExecContext(pctx, query, retainUntil.UnixMilli(), key, retainUntil.UnixMilli())
+		err = replayWriteError(err)
 	}
 	switch {
 	case errors.Is(err, errPending):

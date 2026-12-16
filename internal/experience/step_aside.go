@@ -30,7 +30,7 @@ type StepAsideOptions struct {
 }
 
 // StepAside keeps held movies and complete shows out of browsing while
-// protecting the current viewer’s playback.
+// protecting the current viewer's playback.
 type StepAside struct {
 	opts StepAsideOptions
 }
@@ -114,6 +114,15 @@ func (s *StepAside) WrapAvailable(base func(context.Context, []core.Title) []cor
 // while preserving titles in progress for the request's viewer on Ether.
 func (s *StepAside) FilterAvailable(ctx context.Context, ts []core.Title) []core.Title {
 	return s.filter(ctx, ts, s.snapshot())
+}
+
+// HidesPlexMovie is the single-title check for Plex playability and detail paths.
+func (s *StepAside) HidesPlexMovie(ctx context.Context, key core.RatingKey) bool {
+	if s == nil || !s.opts.HideMoviesOnLookup || s.opts.Held == nil || key.Kind() != core.KindMovie {
+		return false
+	}
+	_, held := s.opts.Held().Movies[key]
+	return held && !s.viewerProgress(ctx, core.CatalogViewerID(ctx)).hasItem(key)
 }
 
 // FilterPlexMovies applies the Plex movie policy to list and detail paths

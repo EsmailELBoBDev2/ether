@@ -160,7 +160,7 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 	if ctx.Err() != nil || localCtx.Err() != nil {
 		return nil, true, failed
 	}
-	if folders, ok := s.indexer.(core.LocalFileIndexer); ok && !core.CachedIndexerSearch(ctx) {
+	if folders, ok := s.indexer.(core.LocalFileIndexer); ok && (!core.CachedIndexerSearch(ctx) || playbackSearch(ctx) || core.PrerollPreparation(ctx)) {
 		releases, complete := folders.LocalFileReleases(localCtx, search)
 		if res, tried := s.admitLocalFiles(localCtx, req, search, profile, releases, trace); res != nil {
 			return res, true, append(failed, tried...)

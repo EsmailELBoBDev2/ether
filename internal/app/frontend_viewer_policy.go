@@ -38,7 +38,7 @@ func (s surfaceViewerPolicy) Allowed(u *core.User, t *core.Title) bool {
 }
 
 func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User, t *core.Title) bool {
-	if t != nil && t.Key.Kind() == core.KindMovie && len(s.stepAside.FilterPlexMovies(core.WithCatalogViewer(ctx, u), []core.Title{*t})) == 0 {
+	if t != nil && s.stepAside.HidesPlexMovie(core.WithCatalogViewer(ctx, u), t.Key) {
 		return false
 	}
 	if s.app == nil || s.app.safety == nil {

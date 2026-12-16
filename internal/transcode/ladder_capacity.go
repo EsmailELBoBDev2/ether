@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -88,7 +89,8 @@ func (c ladderCapacity) route(spec runSpec, st *hardwareState, alternate bool) (
 		switch {
 		case hardwareTone && hardwareDecode && spec.vaapiToneDecision.Route == "gpu":
 			speed = gpu
-		case !hardwareTone && hardwareDecode == !result.softwareDecode && spec.vaapiToneDecision.Route == "cpu":
+		case !hardwareTone && !hardwareDecode == result.softwareDecode && spec.vaapiToneDecision.Route == "cpu" &&
+			result.cpuScale == strings.Contains(plan.graph, "scale_vaapi="):
 			speed = cpu
 		}
 	}

@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -68,7 +69,14 @@ func encodeToneRoute(spec runSpec, args []string) string {
 		}
 		return "gpu"
 	}
-	return "cpu"
+	switch {
+	case strings.Contains(graph, "scale_vaapi="):
+		return "cpu-with-vaapi-scale"
+	case strings.Contains(graph, "tonemapx="):
+		return "tonemapx"
+	default:
+		return "cpu"
+	}
 }
 
 func (m *Manager) measuredEncodeSpeed(spec runSpec, cmd Command) float64 {

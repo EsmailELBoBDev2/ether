@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -308,6 +309,36 @@ func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq
 		return 0, false
 	}
 	return alID, true
+}
+
+// An identical peer write cannot extend a local confirmation, but dropping
+// it would make two Keep workers continually refresh each other's results.
+func (s *Service) invalidateSeaDex(ctx context.Context, id int64) {
+	s.mu.Lock()
+	entry := s.seaDexMem[id]
+	delete(s.seaDexDBMiss, id)
+	if entry == nil || !entry.confirmed || s.db == nil {
+		delete(s.seaDexMem, id)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	var raw string
+	var payload seaDexPayload
+	err := s.db.QueryRowContext(ctx, "SELECT payload FROM resolver_seadex WHERE anilist_id=?", id).Scan(&raw)
+	if err == nil && json.Unmarshal([]byte(raw), &payload) == nil {
+		other := buildSeaDexEntry(id, payload, entry.fetchedAt, entry.expiresAt)
+		if maps.Equal(entry.bestHashes, other.bestHashes) && maps.Equal(entry.altHashes, other.altHashes) &&
+			maps.Equal(entry.bestGroups, other.bestGroups) && maps.Equal(entry.altGroups, other.altGroups) {
+			return
+		}
+	}
+	s.mu.Lock()
+	if s.seaDexMem[id] == entry {
+		delete(s.seaDexMem, id)
+	}
+	s.mu.Unlock()
 }
 
 func (s *Service) cachedSeaDexEntry(ctx context.Context, alID int64, now time.Time) *seaDexEntry {

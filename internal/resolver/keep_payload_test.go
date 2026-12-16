@@ -128,3 +128,65 @@ func TestKeepSiblingPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepSeaDexPeers(t *testing.T) {
+	db := store.OpenTest(t)
+	clock := &fakeClock{t: time.Unix(1800000000, 0)}
+	req := searchRequestFor(testAnimeEpisode())
+	body := `{"items":[{"alID":1,"trs":[]}]}`
+	calls := 0
+	newNode := func() *Service {
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		m := testAnimeMap(t, nil)
+		if id, _, ok, err := m.Lookup(core.WithKeptBackground(t.Context()), req, animemap.AniList); err != nil || !ok || id != 1 {
+			t.Fatal(id, ok, err)
+		}
+		s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: client})
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	a, b := newNode(), newNode()
+	rank := func(s *Service, wantGap bool) {
+		t.Helper()
+		ctx, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+		entry := s.seaDexForRank(ctx, req, false)
+		if err := s.flushSeaDex(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if (entry == nil) != wantGap || cov.MissingEvidence() != wantGap {
+			t.Errorf("entry %v gap %v want gap %v", entry, cov.MissingEvidence(), wantGap)
+		}
+	}
+	rank(a, true)
+	rank(a, false)
+	b.applyRemote(t.Context(), []string{"seadex:1"}, false)
+	clock.add(time.Minute)
+	rank(b, true)
+	rank(b, false)
+	before := calls
+	for _, s := range []*Service{a, b, a, b} {
+		clock.add(time.Minute)
+		s.applyRemote(t.Context(), []string{"seadex:1"}, false)
+		rank(s, false)
+	}
+	if calls != before {
+		t.Errorf("unchanged peer data caused %d refetches", calls-before)
+	}
+	// A different answer from Play invalidates the original confirmation.
+	clock.add(time.Minute)
+	payload := seaDexPayload{BestHashes: []string{"0123456789abcdef0123456789abcdef01234567"}}
+	updated := buildSeaDexEntry(1, payload, clock.now(), clock.now().Add(b.seaDexTTL))
+	if _, ok := b.storeSeaDex(t.Context(), updated, payload, time.Time{}); !ok {
+		t.Fatal("write failed")
+	}
+	a.applyRemote(t.Context(), []string{"seadex:1"}, false)
+	if play := a.cachedSeaDexEntry(t.Context(), 1, clock.now()); play == nil || play.empty() {
+		t.Fatal("Play did not see changed payload")
+	}
+	clock.add(time.Minute)
+	rank(a, true)
+	rank(a, false)
+}

@@ -96,6 +96,8 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 			s.mu.Lock()
 			s.dropVerificationScopeLocked(arg)
 			s.mu.Unlock()
+			urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(arg, []string{arg})
+			s.usenetVerdicts.forgetAvailable(urlKey, nzbHash, contentID)
 		case "bad":
 			s.reloadBad(ctx, arg)
 		case "grabfail":

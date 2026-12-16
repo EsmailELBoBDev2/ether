@@ -1774,7 +1774,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NotePrivate(ctx, prepared.Alternates)
 		defer func() {
 			if resolved != nil && resolved.HealthVerified && preparedMatchesRelease(prepared, resolved.Release) &&
-				bytes.Equal(resolved.NZB, prepared.NZB) {
+				bytes.Equal(resolved.NZB, prepared.NZB) && slices.ContainsFunc(trace.Candidates, func(c CandidateTrace) bool {
+				return c.ReleaseID == resolved.Release.ID && c.reusedVerified
+			}) {
 				trace.PlaybackReason = verifiedReuseReason
 				copy := *resolved
 				copy.SelectionDetail = verifiedReuseReason
@@ -2562,7 +2564,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 			var nzb []byte
 			var err error
-			verified := preparedMatchesRelease(prepared, m.rel) && prepared.HealthVerified &&
+			verified := preparedMatchesRelease(prepared, m.rel) &&
+				s.preparedPlaybackVerified(ctx, prepared, m.rel, s.allVerificationKeys(m.rel)) &&
 				s.preparedReadyValid(ctx, t.Key, m.rel, prepared.NZB)
 			if verified {
 				nzb = bytes.Clone(prepared.NZB)

@@ -463,7 +463,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				v.err = core.ErrArticleMissing
 				return v
 			}
-			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, verifyKeys)
+			verified := s.preparedPlaybackVerified(ctx, prepared, rel, verifyKeys)
 			// The quicker automatic slate can bypass slow sources only
 			// on a successful health check or an existing verified payload.
 			if verified || ctx.Value(verifyPreparedAutoKey{}) == nil || protocolOf(rel) != core.ProtocolUsenet {

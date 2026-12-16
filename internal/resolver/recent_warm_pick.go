@@ -103,6 +103,9 @@ func (s *Service) reuseWarmPick(ctx context.Context, key warmPickKey, ranked []c
 		return nil
 	}
 	pick := s.takeWarmPick(key)
+	if pick.verified {
+		pick.verified = s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(pick.release))
+	}
 	if !rememberedVersionEligible(core.Protocol(key.surface), pick.release) || len(pick.nzb) == 0 || pick.optimistic || s.recentlyFailedRelease(pick.release) || s.isBadRelease(pick.release) ||
 		(pick.verified && s.readyPeer(ranked) >= 0) {
 		return nil

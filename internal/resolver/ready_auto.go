@@ -207,7 +207,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			if !s.preparedReadyValid(attempt, req.Title.Key, c.rel, prepared.NZB) {
 				continue
 			}
-			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(c.rel))
+			verified := s.preparedPlaybackVerified(ctx, prepared, c.rel, s.allVerificationKeys(c.rel))
 			ct := &local.Candidates[c.trace]
 			ct.HealthChecked, ct.Healthy, ct.reusedVerified = verified, true, verified
 			payload = bytes.Clone(prepared.NZB)
@@ -232,6 +232,12 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		return res
 	}
 	return nil
+}
+
+// Prepared Usenet payloads can survive in a caller after their verification
+// was revoked. Their stored boolean does not override the live cache.
+func (s *Service) preparedPlaybackVerified(ctx context.Context, prepared *core.Resolution, rel core.Release, keys []string) bool {
+	return prepared.HealthVerified && protocolOf(rel) != core.ProtocolUsenet || s.recentlyVerifiedKeys(ctx, keys)
 }
 
 func preparedMatchesRelease(prepared *core.Resolution, rel core.Release) bool {

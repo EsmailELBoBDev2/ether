@@ -1262,12 +1262,15 @@ WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=?`, int64(t.Key), c
 		}
 	}
 	for _, rel := range releases {
+		urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, nil)
+		s.usenetVerdicts.forgetAvailable(urlKey, nzbHash, contentID)
 		for _, key := range s.allVerificationKeys(rel) {
 			keys[key] = struct{}{}
 		}
 	}
 	var err error
 	for key := range keys {
+		s.usenetVerdicts.forgetAvailable(unscopedNZBContentID(key))
 		err = errors.Join(err, s.forgetVerified(ctx, key))
 	}
 	_, pinErr := s.Unpin(ctx, t.Key)

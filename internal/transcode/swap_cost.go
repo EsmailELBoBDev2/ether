@@ -78,7 +78,7 @@ func (s *Session) canResizeReplacementLocked() bool {
 func (s *Session) ReplacementRestartHeight(info core.MediaInfo) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.liveInput || info.Estimated || s.videoTranscodingOff() || s.canResizeReplacementLocked() {
+	if s.liveInput || info.Estimated || s.videoTranscodingOff() || s.m.opts.hardwareOnly || s.canResizeReplacementLocked() {
 		return 0
 	}
 	next := s.replacementDecisionLocked(info)

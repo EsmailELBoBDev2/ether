@@ -776,7 +776,7 @@ func (s *Session) CheckSwap(info core.MediaInfo) error {
 		}
 	}
 	if !s.copyHeaderRecovery || info.Estimated ||
-		(!s.liveInput && !s.videoTranscodingOff() && s.softwareUHDReplacementLocked(info, next)) {
+		(!s.liveInput && !s.videoTranscodingOff() && !s.m.opts.hardwareOnly && s.softwareUHDReplacementLocked(info, next)) {
 		return nil
 	}
 	spec := runSpec{Info: info, Decision: next, Target: s.contract}

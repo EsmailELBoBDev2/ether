@@ -78,12 +78,21 @@ func resolveEdition(explicit, tokens string, metadata bool) string {
 	return ""
 }
 
-// VersionEditionLabel accepts the canonical names returned by ParseEdition.
+// VersionEditionLabel normalizes a detected or explicitly tagged edition.
+// Match the entire label so custom tags cannot be mistaken for known cuts.
 func VersionEditionLabel(edition string) string {
-	edition = strings.TrimSpace(edition)
+	label := strings.Join(strings.Fields(editionReplacer.Replace(strings.ToLower(edition))), " ")
+	if label == "dc" {
+		return "Director's Cut"
+	}
 	for _, pattern := range editionPatterns {
-		if edition == pattern.name {
-			return edition
+		if strings.EqualFold(label, pattern.name) {
+			return pattern.name
+		}
+		for _, alias := range pattern.needles {
+			if label == alias {
+				return pattern.name
+			}
 		}
 	}
 	return ""

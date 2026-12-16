@@ -14,6 +14,7 @@ import (
 type Auth = core.Auth
 type ExactVariantPlayback = core.ExactVariantPlayback
 type CachedVariantPlayback = core.CachedVariantPlayback
+type ClientOpeningBudgetPlayback = core.ClientOpeningBudgetPlayback
 type Catalog = core.Catalog
 
 // SeasonChildrenDisplaySource optionally provides display rows for an explicit

@@ -659,6 +659,12 @@ type PlaybackAttemptRecorder interface {
 	NotePlaybackAttempt(*User, *Title, ClientCaps, time.Time, error)
 }
 
+// ClientOpeningBudgetPlayback reports the measured delivery budget, in kbps,
+// for a session's viewer, device and address, or 0 when nothing is measured.
+type ClientOpeningBudgetPlayback interface {
+	ClientOpeningBudgetKbps(*PlaySession) int
+}
+
 type Playback interface {
 	// Estimate is the virtual media info shown before a title is resolved.
 	Estimate(ctx context.Context, t *Title, caps ClientCaps) MediaInfo

@@ -3054,9 +3054,7 @@ func (s *Server) masterPlaylist(r *http.Request, entry *transcodeEntry, hs front
 			rungs = rungs[:1]
 		}
 		if len(rungs) > 1 && rungs[0].VideoCopy && entry.requested.autoAdjustQuality {
-			if meter, ok := s.playback().(interface {
-				ClientOpeningBudgetKbps(*frontend.PlaySession) int
-			}); ok {
+			if meter, ok := s.playback().(frontend.ClientOpeningBudgetPlayback); ok {
 				budget := meter.ClientOpeningBudgetKbps(&frontend.PlaySession{ID: entry.playID})
 				if budget > 0 {
 					rungs = preferMeasuredCopyOpening(rungs, budget)

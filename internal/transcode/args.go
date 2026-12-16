@@ -2489,7 +2489,8 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		p.err = &GraphError{Message: "An HEVC encoder is unavailable for this stream."}
 		return p
 	}
-	if !hw {
+	fullDecodeBudget := s.SoftwareDecode && amdVCN3UHDMain10VOD(s, v)
+	if !hw && !fullDecodeBudget {
 		p.inputArgs = append(p.inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 	}
 	accel := AccelNone
@@ -2596,6 +2597,11 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		}
 	}
 	p.inputArgs = append(p.inputArgs, chainInput...)
+	if fullDecodeBudget {
+		// Input-side only. Keep the encoder's own thread budget and decode
+		// every Main10 picture with its original loop filters.
+		p.inputArgs = append(p.inputArgs, "-threads:v", strconv.Itoa(runtime.GOMAXPROCS(0)))
+	}
 
 	var graph string
 	switch {

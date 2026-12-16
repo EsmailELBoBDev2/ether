@@ -207,7 +207,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			if !s.preparedReadyValid(attempt, req.Title.Key, c.rel, prepared.NZB) {
 				continue
 			}
-			verified := s.preparedPlaybackVerified(ctx, prepared, c.rel, s.allVerificationKeys(c.rel))
+			verified := s.preparedPlaybackVerified(ctx, prepared, s.allVerificationKeys(c.rel))
 			ct := &local.Candidates[c.trace]
 			ct.HealthChecked, ct.Healthy, ct.reusedVerified = verified, true, verified
 			payload = bytes.Clone(prepared.NZB)
@@ -234,10 +234,10 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	return nil
 }
 
-// Prepared Usenet payloads can survive in a caller after their verification
-// was revoked. Their stored boolean does not override the live cache.
-func (s *Service) preparedPlaybackVerified(ctx context.Context, prepared *core.Resolution, rel core.Release, keys []string) bool {
-	return prepared.HealthVerified && protocolOf(rel) != core.ProtocolUsenet || s.recentlyVerifiedKeys(ctx, keys)
+// A prepared pass can bridge requests independently of the verification
+// cache. An explicit Forget of its identity requires fresh evidence.
+func (s *Service) preparedPlaybackVerified(ctx context.Context, prepared *core.Resolution, keys []string) bool {
+	return (prepared.HealthVerified && !s.playbackPassForgotten(keys, prepared.ResolvedAt)) || s.recentlyVerifiedKeys(ctx, keys)
 }
 
 func preparedMatchesRelease(prepared *core.Resolution, rel core.Release) bool {

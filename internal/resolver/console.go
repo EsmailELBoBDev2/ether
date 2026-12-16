@@ -1188,6 +1188,9 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 // ForgetPlayback clears the title-level search and the evidence that could
 // immediately select a previous copy again without a new playback check.
 func (s *Service) ForgetPlayback(ctx context.Context, t *core.Title) error {
+	if t == nil {
+		return fmt.Errorf("resolver: nil title")
+	}
 	releases := make(map[string]core.Release)
 	remember := func(rel core.Release) {
 		if rel.ID != "" {
@@ -1269,9 +1272,14 @@ WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=?`, int64(t.Key), c
 		}
 	}
 	var err error
+	forgotAt := s.now()
+	for key := range keys {
+		s.noteForgotPlayback(key, forgotAt)
+	}
 	for key := range keys {
 		s.usenetVerdicts.forgetAvailable(unscopedNZBContentID(key))
 		err = errors.Join(err, s.forgetVerified(ctx, key))
+		s.notify(fmt.Sprintf("forget-pass:%d:%s", forgotAt.UnixNano(), key))
 	}
 	_, pinErr := s.Unpin(ctx, t.Key)
 	err = errors.Join(err, pinErr)

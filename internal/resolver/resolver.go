@@ -456,6 +456,7 @@ type Service struct {
 	searchWrites         map[string]*searchWrite
 	poolRevisions        map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
 	recentWarmPicks      map[warmPickKey]recentWarmPick
+	forgotPlaybackAt     map[string]time.Time
 	recentAutoSelections map[autoSelectionKey]recentAutoSelection
 	retentionDays        int
 	verified             map[string]verificationEntry
@@ -2565,7 +2566,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			var nzb []byte
 			var err error
 			verified := preparedMatchesRelease(prepared, m.rel) &&
-				s.preparedPlaybackVerified(ctx, prepared, m.rel, s.allVerificationKeys(m.rel)) &&
+				s.preparedPlaybackVerified(ctx, prepared, s.allVerificationKeys(m.rel)) &&
 				s.preparedReadyValid(ctx, t.Key, m.rel, prepared.NZB)
 			if verified {
 				nzb = bytes.Clone(prepared.NZB)

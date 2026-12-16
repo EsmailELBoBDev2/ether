@@ -587,6 +587,30 @@ func (s *Service) forgetVerified(ctx context.Context, releaseID string) error {
 	return s.revokeVerification(ctx, releaseID)
 }
 
+// Forget retires in-flight prepared and warm passes by identity. These passes
+// can remain valid after ordinary eviction of the shared verification cache.
+func (s *Service) noteForgotPlayback(scope string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.forgotPlaybackAt == nil {
+		s.forgotPlaybackAt = make(map[string]time.Time)
+	}
+	if at.After(s.forgotPlaybackAt[scope]) {
+		s.forgotPlaybackAt[scope] = at
+	}
+}
+
+func (s *Service) playbackPassForgotten(keys []string, issued time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, key := range keys {
+		if at := s.forgotPlaybackAt[verificationScope(key)]; !at.IsZero() && !issued.After(at) {
+			return true
+		}
+	}
+	return false
+}
+
 // Callers hold s.mu.
 func (s *Service) boundVerifiedLocked(now time.Time) {
 	history := max(s.healthTTL, maxQuickRecheckRetention)

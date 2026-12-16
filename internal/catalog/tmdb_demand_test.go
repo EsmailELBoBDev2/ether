@@ -166,19 +166,19 @@ func TestWarmDetailsReadsOnlyDemandedTypes(t *testing.T) {
 func TestRatingSweepIsPerType(t *testing.T) {
 	ctx := context.Background()
 	c := universeCatalog(t, newUniverse(), config.Catalog{}, false)
-	if !c.ratingsPending(ctx) || c.ratingsDone(ctx, false) || c.ratingsDone(ctx, true) {
+	if c.ratingsDone(ctx, false) || c.ratingsDone(ctx, true) {
 		t.Fatal("a fresh catalogue has no rating sweep done")
 	}
 	if err := c.setMeta(ctx, ratingModelTypeKey(false), ratingModel); err != nil {
 		t.Fatal(err)
 	}
-	if !c.ratingsDone(ctx, false) || c.ratingsDone(ctx, true) || !c.ratingsPending(ctx) {
+	if !c.ratingsDone(ctx, false) || c.ratingsDone(ctx, true) {
 		t.Fatal("finishing movies finished shows")
 	}
 	if err := c.setMeta(ctx, ratingModelKey, ratingModel); err != nil {
 		t.Fatal(err)
 	}
-	if !c.ratingsDone(ctx, true) || c.ratingsPending(ctx) {
+	if !c.ratingsDone(ctx, false) || !c.ratingsDone(ctx, true) {
 		t.Fatal("the shared flag older versions set covers both types")
 	}
 }

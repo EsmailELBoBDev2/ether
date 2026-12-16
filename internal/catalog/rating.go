@@ -10,11 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -219,7 +217,6 @@ const (
 	ratingModelKey      = "content_rating_model"
 	ratingRankedKey     = "content_rating_ranked"
 	ratingSweepKey      = "content_rating_sweep"
-	ratingSweepPerTick  = 300
 	ratingRankBatchSize = 500
 )
 
@@ -439,11 +436,6 @@ func (c *Catalog) ratingsDone(ctx context.Context, tv bool) bool {
 	return c.getMeta(ctx, ratingModelKey) == ratingModel || c.getMeta(ctx, ratingModelTypeKey(tv)) == ratingModel
 }
 
-// ratingsPending reports whether any type still has a sweep to run.
-func (c *Catalog) ratingsPending(ctx context.Context) bool {
-	return !c.ratingsDone(ctx, false) || !c.ratingsDone(ctx, true)
-}
-
 func (c *Catalog) refreshTypeRatings(ctx context.Context, src ratingsTMDB, tv bool, limit int) (int, error) {
 	if err := c.rankRatings(ctx); err != nil {
 		return 0, err
@@ -541,19 +533,6 @@ func (c *Catalog) refreshTypeRatings(ctx context.Context, src ratingsTMDB, tv bo
 		return 0, nil
 	}
 	return done, c.setMeta(ctx, ratingSweepTypeKey(tv), ratingModel+":"+strconv.FormatInt(cursor, 10))
-}
-
-// refreshRatingsLoop runs RefreshRatings every 90 seconds until the current
-// rating model has covered the catalogue.
-func (c *Catalog) refreshRatingsLoop(ctx context.Context) {
-	for ctx.Err() == nil && c.ratingsPending(ctx) {
-		if _, err := c.RefreshRatings(ctx, ratingSweepPerTick); err != nil && ctx.Err() == nil {
-			c.log.Warn("catalog: content rating refresh", "err", err)
-		}
-		if !schedule.Wait(ctx, c.now, 90*time.Second) {
-			return
-		}
-	}
 }
 
 // storeRating writes a selected rating to a title (and, for a show, its

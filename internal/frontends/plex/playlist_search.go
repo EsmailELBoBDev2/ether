@@ -162,6 +162,9 @@ func playlistSearchScore(title, query string) float64 {
 }
 
 func (s *Server) sectionPlaylistsHub(ctx context.Context, pr *Request, section, count int) (model.Hub, bool) {
+	if pr.User == nil || s.playlists() == nil || deferHomeRow(ctx) {
+		return model.Hub{}, false
+	}
 	h := readHomeRow(ctx, func(ctx context.Context) model.Hub {
 		h, _ := s.readSectionPlaylistsHub(ctx, pr, section, count)
 		return h

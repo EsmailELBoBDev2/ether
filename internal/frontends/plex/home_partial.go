@@ -4,12 +4,11 @@ import (
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
-// WritePartialHome writes the empty container used when the catalogue misses
-// its response budget. It carries no viewer-specific information.
+// WritePartialHome writes this request’s latest encoded page when its budget
+// expires, or an empty protocol container if the build had no page ready.
 func WritePartialHome(w http.ResponseWriter, r *http.Request, body []byte) {
 	format := model.XML
 	if wantsJSON(r) {

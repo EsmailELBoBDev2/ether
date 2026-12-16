@@ -320,7 +320,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	if isPluginKindSection(sec) {
 		plan := s.preparePluginSectionHubs(ctx, pr, sec, visibleCount)
 		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages))
-		if hub := s.sectionMusicVideoHub(ctx, pr, sec, visibleCount); hub.Size > 0 {
+		if hub := readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
+			return s.sectionMusicVideoHub(ctx, pr, sec, visibleCount)
+		}); hub.Size > 0 {
 			hubs = append(hubs, hub)
 		}
 		err := plan.err
@@ -898,7 +900,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 			var musicVideos model.Hub
 			if !multiSection {
-				musicVideos = s.sectionMusicVideoHub(ctx, pr, sec, count)
+				musicVideos = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
+					return s.sectionMusicVideoHub(ctx, pr, sec, count)
+				})
 			}
 			start := len(pages)
 			pages = append(pages, plan.pages...)
@@ -918,7 +922,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 					}
 				}
 				for _, h := range collectionCards(sec, pc) {
-					homeRows = append(homeRows, s.renderCollectionCardHub(ctx, pr, h))
+					homeRows = append(homeRows, readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
+						return s.renderCollectionCardHub(ctx, pr, h)
+					}))
 				}
 				if sec.ID == firstSec && live != nil {
 					homeRows = append(homeRows, *live)

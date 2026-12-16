@@ -936,10 +936,28 @@ const statsWindow = 90 * 24 * time.Hour
 // statsFor returns cached row statistics, refreshing them every few
 // minutes. They are small aggregate queries over local tables.
 func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
-	e.statsMu.Lock()
+	empty := func() *statsSnapshot {
+		return &statsSnapshot{at: e.now(), global: map[string]arm{}, users: map[int64]map[string]arm{}}
+	}
+	readyOnly := core.HomePrefersReadyRows(ctx)
+	if readyOnly {
+		if !e.statsMu.TryLock() {
+			core.ReportHomeWorkPending(ctx)
+			return empty()
+		}
+	} else {
+		e.statsMu.Lock()
+	}
 	defer e.statsMu.Unlock()
 	if e.stats != nil && e.now().Sub(e.stats.at) < 10*time.Minute {
 		return e.stats
+	}
+	if readyOnly {
+		core.ReportHomeWorkPending(ctx)
+		if e.stats != nil {
+			return e.stats
+		}
+		return empty()
 	}
 	s, err := e.computeStats(ctx)
 	if err != nil {
@@ -947,7 +965,7 @@ func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
 		if e.stats != nil {
 			return e.stats
 		}
-		return &statsSnapshot{at: e.now(), global: map[string]arm{}, users: map[int64]map[string]arm{}}
+		return empty()
 	}
 	e.stats = s
 	return s

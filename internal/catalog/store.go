@@ -2242,12 +2242,12 @@ func (c *Catalog) setMeta(ctx context.Context, k, v string) error {
 const (
 	sortTitleFoldedKey     = "sort_title_folded"
 	sortTitleFoldedVersion = "2"
-	sortTitleFoldBatchSize = 2000
+	sortTitleFoldBatchSize = 128
 )
 
 type sortTitleUpdate struct {
-	key  int64
-	sort string
+	key                  int64
+	title, before, after string
 }
 
 func (c *Catalog) requestSortTitleRepair() {
@@ -2274,8 +2274,14 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 	if c.getMeta(ctx, sortTitleFoldedKey) == sortTitleFoldedVersion {
 		return
 	}
+	// Keep the upgrade's reads off SQLite's single writer, and off the
+	// reserved catalogue pool used by foreground requests.
+	reader := c.db
+	if c.metadataReadDB != nil {
+		reader = c.metadataReadDB
+	}
 	var total int
-	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles`).Scan(&total); err != nil {
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles`).Scan(&total); err != nil {
 		return
 	}
 	done := 0
@@ -2286,7 +2292,7 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		rows, err := c.db.QueryContext(ctx,
+		rows, err := reader.QueryContext(ctx,
 			`SELECT key, title, sort_title FROM catalog_titles WHERE key > ? ORDER BY key ASC LIMIT ?`,
 			lastKey, sortTitleFoldBatchSize)
 		if err != nil {
@@ -2304,7 +2310,7 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 			lastKey = key
 			pageRows++
 			if want := foldedSortTitleForRow(title, stored); want != stored {
-				updates = append(updates, sortTitleUpdate{key: key, sort: want})
+				updates = append(updates, sortTitleUpdate{key: key, title: title, before: stored, after: want})
 			}
 		}
 		closeErr := rows.Close()
@@ -2314,6 +2320,14 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 		if len(updates) > 0 {
 			if !c.applySortTitleBatch(ctx, updates) {
 				return
+			}
+			// Give queued foreground writes a chance between upgrade batches.
+			timer := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
 		}
 		done += pageRows
@@ -2330,13 +2344,13 @@ func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUp
 	if err != nil {
 		return false
 	}
-	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=? AND title=? AND sort_title=?`)
 	if err != nil {
 		_ = tx.Rollback()
 		return false
 	}
 	for _, u := range updates {
-		if _, err := stmt.ExecContext(ctx, u.sort, u.key); err != nil {
+		if _, err := stmt.ExecContext(ctx, u.after, u.key, u.title, u.before); err != nil {
 			_ = stmt.Close()
 			_ = tx.Rollback()
 			return false

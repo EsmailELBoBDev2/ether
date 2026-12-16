@@ -190,10 +190,11 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
-	catalogueAdmission  *semaphore.Weighted
-	sqliteReadGate      *store.CatalogueReadGate
-	sqliteBulkAdmission *semaphore.Weighted
-	sqliteBulkRender    *semaphore.Weighted
+	catalogueAdmission   *semaphore.Weighted
+	catalogueBulkReserve *semaphore.Weighted
+	sqliteReadGate       *store.CatalogueReadGate
+	sqliteBulkAdmission  *semaphore.Weighted
+	sqliteBulkRender     *semaphore.Weighted
 
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
@@ -716,6 +717,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		// Share FIFO admission across frontends, including the catalogue work
 		// that still needs the primary pool for authorization and writes.
 		a.catalogueAdmission = semaphore.NewWeighted(store.PostgresCatalogueCapacity)
+		a.catalogueBulkReserve = semaphore.NewWeighted(store.PostgresCatalogueCapacity - 1)
 		a.perf.catalogueReadDB = store.CatalogueReader(store.WithCatalogueRead(ctx), a.db)
 	}
 	phaseStart := time.Now()

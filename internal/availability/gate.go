@@ -317,7 +317,7 @@ func (s *Service) gateKeys(ctx context.Context, filter string, filterArgs []any,
 		for _, k := range batch {
 			args = append(args, int64(k))
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT rating_key FROM availability_gate AS g WHERE `+filter+`rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT DISTINCT rating_key FROM availability_gate AS g WHERE `+filter+`rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			continue
 		}

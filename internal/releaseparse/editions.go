@@ -7,7 +7,7 @@ import (
 
 // editionPatterns are checked in order; earlier entries win when a release
 // name carries more than one marker ("IMAX Extended" is the Extended cut).
-var editionPatterns = []struct {
+var editionPatterns = [...]struct {
 	needles []string
 	name    string
 }{
@@ -31,6 +31,9 @@ var editionPatterns = []struct {
 	{[]string{"assembly cut"}, "Assembly Cut"},
 	{[]string{"workprint"}, "Workprint"},
 }
+
+// MaxVersionEditions bounds the recognized cuts in a version menu.
+const MaxVersionEditions = len(editionPatterns)
 
 var editionReplacer = strings.NewReplacer(".", " ", "_", " ", "’", "'", "-", " ", "(", " ", ")", " ", "[", " ", "]", " ")
 
@@ -81,6 +84,9 @@ func resolveEdition(explicit, tokens string, metadata bool) string {
 // VersionEditionLabel normalizes a detected or explicitly tagged edition.
 // Match the entire label so custom tags cannot be mistaken for known cuts.
 func VersionEditionLabel(edition string) string {
+	if edition == "" {
+		return ""
+	}
 	label := strings.Join(strings.Fields(editionReplacer.Replace(strings.ToLower(edition))), " ")
 	if label == "dc" {
 		return "Director's Cut"

@@ -53,9 +53,10 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 	for _, rel := range picks {
 		// An already-listed copy serves as this edition's choice. Keep its
 		// configured selector and any selected language or probe facts.
-		if slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool {
+		if i := slices.IndexFunc(versions[1:], func(v core.ReleaseVariant) bool {
 			return v.Release.ID == rel.ID
-		}) {
+		}); i >= 0 {
+			versions[i+1].EditionSlot = true
 			continue
 		}
 		info, ok := s.probedMediaFor(rel)
@@ -92,15 +93,19 @@ func labelEditionAuto(versions []core.ReleaseVariant) {
 // snapshot. A cold list read keeps the existing lightweight menu.
 func appendCachedEditionVersions(slots, cached []core.ReleaseVariant) []core.ReleaseVariant {
 	for _, version := range cached {
-		if version.EditionSlot {
-			slots = append(slots, version)
-		} else if version.MenuEdition != "" {
-			if i := slices.IndexFunc(slots, func(v core.ReleaseVariant) bool { return v.ID == version.ID }); i >= 0 {
-				slots[i].MenuEdition = version.MenuEdition
-				if version.Auto {
-					slots[i].Label = version.Label
-				}
+		if version.MenuEdition == "" {
+			continue
+		}
+		i := slices.IndexFunc(slots, func(v core.ReleaseVariant) bool { return v.ID == version.ID })
+		switch {
+		case i >= 0:
+			slots[i].MenuEdition = version.MenuEdition
+			slots[i].EditionSlot = version.EditionSlot
+			if version.Auto {
+				slots[i].Label = version.Label
 			}
+		case version.EditionSlot:
+			slots = append(slots, version)
 		}
 	}
 	return slots

@@ -216,7 +216,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
 	for j := range versions {
 		v := &versions[j]
-		if !v.Info.Estimated || v.Release.ID == "" || v.Release.ID == v.ID {
+		if !v.Info.Estimated || v.Release.ID == "" || (v.Release.ID == v.ID && !v.EditionSlot) {
 			continue
 		}
 		if info, ok := s.probedMediaFor(v.Release); ok {

@@ -58,7 +58,7 @@ type ReleaseVariant struct {
 	Edition string `json:"edition,omitempty"`
 	// MenuEdition labels a concrete choice in a menu with multiple cuts.
 	MenuEdition string `json:"-"`
-	// EditionSlot is an extra exact release offered outside the ordinary slot cap.
+	// EditionSlot marks the highest-ranked copy reserved for an edition.
 	EditionSlot bool `json:"-"`
 	// Auto marks the resolver's own pick for this client ("Best for Device").
 	Auto bool `json:"auto,omitempty"`

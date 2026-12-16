@@ -92,28 +92,28 @@ func (c *Catalog) correctMovieYears(ctx context.Context) {
 		p.Finished = false
 		p.LastError = ""
 	})
-	defer c.setYearProgress(func(p *MovieYearProgress) {
-		p.Running = false
-		p.Finished = true
-	})
 	n, err := c.rederiveStoredMovieYears(ctx)
 	c.setYearProgress(func(p *MovieYearProgress) { p.Stored = n })
 	if err != nil {
 		c.noteYearError(ctx, err)
-		if ctx.Err() != nil {
-			return
-		}
 	}
 	if err := c.settleUnchangedMovieYears(ctx); err != nil {
 		c.noteYearError(ctx, err)
-		if ctx.Err() != nil {
-			return
-		}
 	}
+	c.setYearProgress(func(p *MovieYearProgress) {
+		p.Running = false
+		p.Finished = true
+	})
 	// Old rows with ambiguous premiere dates are corrected as viewers open
 	// them, or when the title changes at TMDB. The rest of the migration is
 	// local and has already run above.
 	for ctx.Err() == nil {
+		if c.yearPaused() || c.yearInflightN.Load() >= yearFetchSlots {
+			if !waitGap(ctx, time.Second) {
+				return
+			}
+			continue
+		}
 		if !c.waitMovieYearRetry(ctx, 30*time.Second) {
 			return
 		}

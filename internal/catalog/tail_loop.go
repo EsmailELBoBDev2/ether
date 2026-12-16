@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
@@ -28,7 +27,6 @@ import (
 //     current. The previous version is unmapped and deleted when its last
 //     reader is done; a deletion that fails (a virus scanner holding the
 //     file on Windows) is retried later and never fails the swap.
-//   - Monthly: the names walk, then a rebuild.
 //
 // A failed build (no export, disk full, mapping refused) keeps the current
 // version, records LastError and retries next hour.
@@ -47,7 +45,7 @@ func WithTailIndex(dir string, free func(string) (int64, error)) Option {
 // every node that serves search; nodes that never search (source roles)
 // do not, and report the index as disabled.
 func (c *Catalog) RunTail(ctx context.Context) {
-	ctx = tmdb.Background(ctx) // the names walk and lean fetches yield to viewers
+	ctx = tmdb.Background(ctx) // the export download yields to viewers
 	if c.tail.dir == "" || c.exports == nil {
 		return
 	}

@@ -58,6 +58,19 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 	return empty
 }
 
+// withPageReadValues retains earlier read facts while using the deadline of
+// the phase that will consume them.
+func withPageReadValues(work, source context.Context) context.Context {
+	return pageReadContext{Context: work, values: context.WithoutCancel(source)}
+}
+
+type pageReadContext struct {
+	context.Context
+	values context.Context
+}
+
+func (c pageReadContext) Value(key any) any { return c.values.Value(key) }
+
 // Prime candidate facts before individual shelves select membership.
 func (s *Server) preloadHomeRowFacts(ctx context.Context, pr *Request, candidates []frontend.Title) context.Context {
 	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(candidates) > 0 {
@@ -65,7 +78,15 @@ func (s *Server) preloadHomeRowFacts(ctx context.Context, pr *Request, candidate
 			return loader.LoadRowFacts(ctx, candidates)
 		})
 	}
-	return s.prepareHomeVisibility(ctx, pr, candidates)
+	if len(candidates) == 0 {
+		return ctx
+	}
+	if prepared := readHomeRow(ctx, func(work context.Context) context.Context {
+		return s.prepareHomeVisibility(work, pr, candidates)
+	}); prepared != nil {
+		return withPageReadValues(ctx, prepared)
+	}
+	return ctx
 }
 
 func (s *Server) prepareHomeVisibility(ctx context.Context, pr *Request, candidates []frontend.Title) context.Context {

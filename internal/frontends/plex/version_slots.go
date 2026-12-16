@@ -23,15 +23,6 @@ func versionIdentity(v frontend.ReleaseVariant) string {
 
 type slotMediaRender func(context.Context, map[frontend.VariantRef]int64) []model.Media
 
-// slotFinishContext keeps the values captured while painting a row and uses
-// the deadline of its deferred media work.
-type slotFinishContext struct {
-	context.Context
-	values context.Context
-}
-
-func (c slotFinishContext) Value(key any) any { return c.values.Value(key) }
-
 // slotMediaPage collects the exact pairs used by a rendered page, then
 // finishes each row with the durable IDs assigned in that batch.
 type slotMediaPage struct {

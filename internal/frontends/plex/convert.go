@@ -741,7 +741,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 				deferred = true
 				o.slotPage.refs = append(o.slotPage.refs, refs...)
 				o.slotPage.finish = append(o.slotPage.finish, func(work context.Context, ids map[frontend.VariantRef]int64) {
-					finishCtx := slotFinishContext{Context: work, values: context.WithoutCancel(ctx)}
+					finishCtx := withPageReadValues(work, ctx)
 					finish(finishCtx, render(finishCtx, ids))
 				})
 			}

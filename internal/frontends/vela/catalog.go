@@ -149,9 +149,6 @@ func (i *instance) titleWithRelease(r *http.Request, t frontend.Title, regions [
 	item := titleWireForShow(t, regions, showKey)
 	summary, future := i.host.ReleaseSummary(r.Context(), t, i.serverNow(), requestDevice(r).Language)
 	item["summary"] = summary
-	if !future.IsZero() {
-		item["airDate"] = future.Format("2006-01-02")
-	}
 	if t.AwaitingEpisodeRelease || !future.IsZero() {
 		item["canPlay"] = false
 	}

@@ -65,11 +65,8 @@ func titleDTO(t frontend.Title, state frontend.WatchStatus) map[string]any {
 
 func (i *instance) titleDTO(r *http.Request, t frontend.Title, state frontend.WatchStatus) map[string]any {
 	out := titleDTO(t, state)
-	summary, future := i.host.ReleaseSummary(r.Context(), t, time.Now(), r.Header.Get("Accept-Language"))
+	summary, _ := i.host.ReleaseSummary(r.Context(), t, time.Now(), r.Header.Get("Accept-Language"))
 	out["overview"] = summary
-	if !future.IsZero() {
-		out["release_date"] = future.Format("2006-01-02")
-	}
 	return out
 }
 

@@ -72,7 +72,7 @@ export function StudioViewport({
       if (!entry) return;
       const fitted = Math.max(
         minWidth,
-        Math.min(entry.contentRect.width, entry.contentRect.height * aspectRatio),
+        Math.floor(Math.min(entry.contentRect.width, entry.contentRect.height * aspectRatio)) - 2,
       );
       onFitWidthRef.current?.(fitted);
     });
@@ -87,8 +87,8 @@ export function StudioViewport({
       className={
         className ??
         (fit
-          ? "relative flex h-full min-h-0 items-center justify-center overflow-auto p-7"
-          : "overflow-auto p-4")
+          ? "app-scroll relative flex h-full min-h-0 flex-1 overflow-auto p-5"
+          : "app-scroll overflow-auto p-4")
       }
       style={{
         backgroundImage:
@@ -96,7 +96,11 @@ export function StudioViewport({
         backgroundSize: "12px 12px",
       }}
     >
-      {children}
+      {fit ? (
+        <div className="m-auto flex shrink-0 items-center justify-center">{children}</div>
+      ) : (
+        children
+      )}
     </div>
   );
 }

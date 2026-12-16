@@ -51,6 +51,9 @@ type LiveLayerItem = {
   name: string;
 };
 
+const MOVE_DRAG_THRESHOLD_PX = 6;
+const RESIZE_DRAG_THRESHOLD_PX = 4;
+
 type SiblingSnapTarget = {
   rect: StudioRect;
   name: string;
@@ -78,8 +81,11 @@ type GestureState =
       kind: "resize";
       side: ResizeSide;
       id: string;
+      startClientX: number;
+      startClientY: number;
       startNx: number;
       startNy: number;
+      moved: boolean;
       initialX: number;
       initialY: number;
       width: number;
@@ -383,8 +389,8 @@ export function PosterEditorCanvas({
 
   const canvasW = canvas?.width || 500;
   const canvasH = canvas?.height || 750;
-  const stageWidth = Math.max(180, Math.round(fitWidth * zoom));
-  const stageHeight = Math.round(stageWidth * (canvasH / canvasW));
+  const stageWidth = Math.max(120, Math.floor(fitWidth * zoom));
+  const stageHeight = Math.floor(stageWidth * (canvasH / canvasW));
   const screenUnit = canvasW / stageWidth;
   const touch = stageWidth < 360;
 
@@ -462,16 +468,21 @@ export function PosterEditorCanvas({
     gestureRef.current = null;
     setGuides({});
     updateLiveTransform(null);
-    if (g.pendingNext) {
-      onChange(g.pendingNext);
+    if (g.moved) {
+      if (g.pendingNext) {
+        onChange(g.pendingNext);
+      }
+      onEndGesture?.();
     }
-    onEndGesture?.();
   }, [onChange, onEndGesture, updateLiveTransform]);
 
   const commitInlineText = useCallback(() => {
     if (!editingId) return;
     const trimmed = editingDraft.trim();
-    if (trimmed) {
+    const currentText = (
+      settings.canvas?.elements?.find((el) => el.id === editingId)?.text ?? ""
+    ).trim();
+    if (trimmed && trimmed !== currentText) {
       onChange(updateCustomElement(settings, editingId, { text: trimmed }));
     }
     setEditingId(null);
@@ -508,8 +519,11 @@ export function PosterEditorCanvas({
         kind: "resize",
         side,
         id: selectedItem.layer.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
         startNx: nx,
         startNy: ny,
+        moved: false,
         initialX: selectedItem.layer.x,
         initialY: selectedItem.layer.y,
         width: selectedItem.layer.width,
@@ -528,7 +542,6 @@ export function PosterEditorCanvas({
         otherRects: resizeSiblings.map((s) => s.rect),
         siblings: resizeSiblings,
       };
-      onBeginGesture?.();
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
@@ -583,7 +596,6 @@ export function PosterEditorCanvas({
       otherRects,
       siblings,
     };
-    onBeginGesture?.();
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
@@ -603,8 +615,9 @@ export function PosterEditorCanvas({
     if (g.kind === "move") {
       if (!g.moved) {
         const dist = Math.hypot(e.clientX - g.startClientX, e.clientY - g.startClientY);
-        if (dist < 3) return;
+        if (dist < MOVE_DRAG_THRESHOLD_PX) return;
         g.moved = true;
+        onBeginGesture?.();
       }
 
       if (e.shiftKey) {
@@ -644,12 +657,22 @@ export function PosterEditorCanvas({
 
       const x = round4(clamp(snapped.x, -0.1, 0.98));
       const y = round4(clamp(snapped.y, -0.1, 0.98));
-      g.pendingNext = updateObjectPlacement(g.initialSettings, g.id, { x, y });
+      const unchanged =
+        Math.abs(x - g.initialX) < 0.0001 && Math.abs(y - g.initialY) < 0.0001;
+      g.pendingNext = unchanged
+        ? undefined
+        : updateObjectPlacement(g.initialSettings, g.id, { x, y });
       updateLiveTransform({ id: g.id, x, y });
       return;
     }
 
     // Resize gesture
+    if (!g.moved) {
+      const dist = Math.hypot(e.clientX - g.startClientX, e.clientY - g.startClientY);
+      if (dist < RESIZE_DRAG_THRESHOLD_PX) return;
+      g.moved = true;
+      onBeginGesture?.();
+    }
     const { side } = g;
     if (g.custom?.kind === "shape") {
       const minW = 0.04;
@@ -685,13 +708,20 @@ export function PosterEditorCanvas({
       const fy = round4(clamp(top, -0.1, 0.98));
       const fw = round4(nextW);
       const fh = round4(nextH);
-      g.pendingNext = updateCustomElement(g.initialSettings, g.id, {
-        x: fx,
-        y: fy,
-        width: fw,
-        height: fh,
-        scale: 1,
-      });
+      const unchanged =
+        Math.abs(fx - g.initialX) < 0.0001 &&
+        Math.abs(fy - g.initialY) < 0.0001 &&
+        Math.abs(fw - g.width) < 0.0001 &&
+        Math.abs(fh - g.height) < 0.0001;
+      g.pendingNext = unchanged
+        ? undefined
+        : updateCustomElement(g.initialSettings, g.id, {
+            x: fx,
+            y: fy,
+            width: fw,
+            height: fh,
+            scale: 1,
+          });
       updateLiveTransform({ id: g.id, x: fx, y: fy, width: fw, height: fh, scale: 1 });
       return;
     }
@@ -737,11 +767,17 @@ export function PosterEditorCanvas({
 
     const fx = round4(clamp(nextX, -0.1, 0.98));
     const fy = round4(clamp(nextY, -0.1, 0.98));
-    g.pendingNext = updateObjectPlacement(g.initialSettings, g.id, {
-      scale: nextScale,
-      x: fx,
-      y: fy,
-    });
+    const unchanged =
+      Math.abs(fx - g.initialX) < 0.0001 &&
+      Math.abs(fy - g.initialY) < 0.0001 &&
+      Math.abs(nextScale - g.initialScale) < 0.0001;
+    g.pendingNext = unchanged
+      ? undefined
+      : updateObjectPlacement(g.initialSettings, g.id, {
+          scale: nextScale,
+          x: fx,
+          y: fy,
+        });
     updateLiveTransform({ id: g.id, x: fx, y: fy, scale: nextScale });
   };
 
@@ -838,7 +874,7 @@ export function PosterEditorCanvas({
 
   return (
     <div
-      className="relative flex h-full min-h-0 w-full flex-1 flex-col"
+      className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
       onWheel={handleViewportWheel}
       onPointerDown={(e) => {
         if (stageRef.current && !stageRef.current.contains(e.target as Node)) {
@@ -850,7 +886,8 @@ export function PosterEditorCanvas({
         aspectRatio={canvasW / canvasH}
         fit
         zoom={zoom}
-        minWidth={180}
+        minWidth={120}
+        className="app-scroll relative flex h-full min-h-0 flex-1 overflow-auto p-4"
         onFitWidth={setFitWidth}
       >
         {!canvas && loading ? (

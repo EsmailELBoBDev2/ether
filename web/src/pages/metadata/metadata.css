@@ -630,11 +630,6 @@
   min-height: 0;
   min-width: 0;
 }
-@media (max-width: 1023px) {
-  .metadata-studio-shell {
-    min-height: max(520px, calc(100svh - 140px));
-  }
-}
 .metadata-studio-rail-tabs {
   background: rgb(var(--ch-bg-subtle) / 0.55);
 }
@@ -655,7 +650,7 @@
 .metadata-studio-stage-wrap .metadata-stage {
   flex: 1 1 0%;
   height: 100%;
-  min-height: 320px;
+  min-height: 0;
   min-width: 0;
   border: 0;
   border-radius: 0;

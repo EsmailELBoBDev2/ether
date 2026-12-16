@@ -37,7 +37,7 @@ export function ScrubNumber(p: {
   unit?: string;
   disabled?: boolean;
 }) {
-  const scrub = useRef<{ x: number; value: number } | null>(null);
+  const scrub = useRef<{ x: number; value: number; moved: boolean } | null>(null);
   const step = p.step ?? 1;
   const scrubScale = step < 0.1 ? step : 1;
 
@@ -57,15 +57,19 @@ export function ScrubNumber(p: {
         title={t("Drag to adjust")}
         onPointerDown={(e) => {
           if (p.disabled) return;
-          scrub.current = { x: e.clientX, value: Number.isFinite(p.value) ? p.value : 0 };
+          scrub.current = { x: e.clientX, value: Number.isFinite(p.value) ? p.value : 0, moved: false };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
           if (p.disabled || !e.currentTarget.hasPointerCapture(e.pointerId) || !scrub.current)
             return;
-          const next =
-            scrub.current.value + (e.clientX - scrub.current.x) * (e.shiftKey ? 10 : 1) * scrubScale;
-          p.onChange(clamp(next));
+          const dx = e.clientX - scrub.current.x;
+          if (!scrub.current.moved) {
+            if (Math.abs(dx) < 2) return;
+            scrub.current.moved = true;
+          }
+          const next = clamp(scrub.current.value + dx * (e.shiftKey ? 10 : 1) * scrubScale);
+          if (next !== p.value) p.onChange(next);
         }}
         onPointerUp={() => {
           scrub.current = null;
@@ -87,7 +91,10 @@ export function ScrubNumber(p: {
         value={Number.isFinite(p.value) ? Number(p.value.toFixed(2)) : 0}
         onChange={(e) => {
           const parsed = Number(e.target.value);
-          if (Number.isFinite(parsed)) p.onChange(clamp(parsed));
+          if (Number.isFinite(parsed)) {
+            const next = clamp(parsed);
+            if (next !== p.value) p.onChange(next);
+          }
         }}
       />
       {p.unit ? <span className="shrink-0 text-[10px] text-fg-muted">{p.unit}</span> : null}

@@ -18,6 +18,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Save,
   Shield,
   Sparkles,
   Square,
@@ -25,15 +26,16 @@ import {
   Tv,
   Type,
   Undo2,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { ListInput } from "../../components/fields";
 import { TitleSearch } from "../../components/pickers";
-import { SaveBar, useDraft } from "../../components/SaveBar";
+import { useDraft, useUnsavedGuard } from "../../components/SaveBar";
 import {
   StudioLayers,
   ToolButton,
@@ -45,6 +47,7 @@ import { t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
 import { api, apiFetch } from "../../lib/api";
+import { setSaveBarDirty } from "../../lib/console-editing";
 import type { TitleCard } from "../../lib/contract";
 import { isPluginDescriptor, textOf, useRegistry } from "../../lib/extend";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
@@ -250,6 +253,71 @@ export function ArtworkSettings() {
   const { draft, setDraft, dirty, reset } = useDraft(doc.data);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const dirtyId = useId();
+  const saveRef = useRef<() => Promise<void>>(async () => {});
+
+  useUnsavedGuard(dirty);
+
+  useEffect(() => {
+    if (!dirty) return;
+    return setSaveBarDirty(dirtyId);
+  }, [dirty, dirtyId]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== "s" ||
+        document.querySelector('[aria-modal="true"], [data-ui-overlay], #appkit-confirm-title')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (!saving && !event.repeat) void saveRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dirty, saving]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onDocumentClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const anchor = (event.target as Element | null)?.closest("a[href]");
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      if (anchor.target && anchor.target !== "_self") return;
+      if (anchor.hasAttribute("download")) return;
+      let dest: URL;
+      try {
+        dest = new URL(anchor.href, window.location.href);
+      } catch {
+        return;
+      }
+      if (dest.origin !== window.location.origin) return;
+      if (dest.pathname === window.location.pathname && dest.search === window.location.search) {
+        return;
+      }
+      if (!window.confirm(t("Discard unsaved changes?"))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onDocumentClick, true);
+    return () => document.removeEventListener("click", onDocumentClick, true);
+  }, [dirty]);
 
   // Studio UI state
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>("canvas");
@@ -449,7 +517,11 @@ export function ArtworkSettings() {
     );
   }
 
-  const commitDraft = (next: Overlays) => history.commit(withInferredEnabled(next));
+  const commitDraft = (next: Overlays) => {
+    const normalized = withInferredEnabled(next);
+    if (JSON.stringify(normalized) === JSON.stringify(draft)) return;
+    history.commit(normalized);
+  };
   const overlaysActive = inferOverlaysEnabled(draft);
   const draftPresetId = detectPresetId(draft);
   const draftLookName =
@@ -557,6 +629,7 @@ export function ArtworkSettings() {
     const nextOrder = ids.filter((id) => id !== dragId);
     const clampedIndex = Math.max(0, Math.min(nextOrder.length, opts.index));
     nextOrder.splice(clampedIndex, 0, dragId);
+    if (nextOrder.every((id, i) => id === ids[i])) return;
     commitDraft(reorderPosterLayers(draft, nextOrder));
   };
 
@@ -601,6 +674,16 @@ export function ArtworkSettings() {
     } finally {
       setSaving(false);
     }
+  };
+  saveRef.current = save;
+
+  const discard = () => {
+    reset();
+    lastActiveDraftRef.current = null;
+    history.clear();
+    setSelectedId(null);
+    setLiveTransform(null);
+    setError(null);
   };
 
   const menuItems: ContextMenuEntry[] = [
@@ -704,6 +787,38 @@ export function ArtworkSettings() {
         variant="outline"
         label={t("Poster studio actions")}
       />
+      <div className="flex shrink-0 items-center gap-1.5 border-l border-border pl-2">
+        <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={discard}>
+          {t("Discard")}
+        </Button>
+        <span
+          aria-hidden="true"
+          title={dirty ? t("Unsaved changes") : undefined}
+          className={cn(
+            "h-2 w-2 shrink-0 rounded-full bg-amber-400 transition-opacity",
+            dirty ? "opacity-100" : "opacity-0",
+          )}
+        />
+        <Button
+          size="sm"
+          disabled={!dirty || saving}
+          aria-label={saving ? t("Saving…") : t("Save")}
+          onClick={() => void save()}
+        >
+          <Save size={14} className="shrink-0" aria-hidden="true" />
+          <span className="inline-grid">
+            <span className={cn("col-start-1 row-start-1", saving && "invisible")}>
+              {t("Save")}
+            </span>
+            <span
+              aria-hidden={!saving}
+              className={cn("col-start-1 row-start-1", !saving && "invisible")}
+            >
+              {t("Saving…")}
+            </span>
+          </span>
+        </Button>
+      </div>
     </div>
   );
 
@@ -712,23 +827,7 @@ export function ArtworkSettings() {
       <MetadataWorkspace
         fullBleed
         actions={headerActions}
-        bottom={
-          <SaveBar
-            reserveSpace
-            dirty={dirty}
-            saving={saving}
-            error={error}
-            onSave={save}
-            onDiscard={() => {
-              reset();
-              lastActiveDraftRef.current = null;
-              history.clear();
-              setSelectedId(null);
-              setLiveTransform(null);
-              setError(null);
-            }}
-          />
-        }
+        onBeforeNavigate={() => !dirty || window.confirm(t("Discard unsaved changes?"))}
         main={
           <>
             {/* Mobile compact panel switcher */}
@@ -768,7 +867,7 @@ export function ArtworkSettings() {
               <section
                 aria-label={t("Poster elements and layers")}
                 className={cn(
-                  "flex min-h-0 shrink-0 flex-col border-border bg-surface/50 lg:w-64 lg:border-r xl:w-[272px]",
+                  "flex min-h-0 shrink-0 flex-col overflow-hidden border-border bg-surface/50 lg:w-64 lg:border-r xl:w-[272px]",
                   mobilePanel === "elements" ? "flex-1 lg:flex-none" : "hidden lg:flex",
                 )}
               >
@@ -811,7 +910,7 @@ export function ArtworkSettings() {
                 </div>
 
                 {leftTab === "add" ? (
-                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3 pb-20">
+                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3">
                     <ElementPalette
                       settings={draft}
                       disabled={saving}
@@ -823,7 +922,7 @@ export function ArtworkSettings() {
                     />
                   </div>
                 ) : (
-                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3 pb-20">
+                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3">
                     <StudioLayers
                       title=""
                       ariaLabel={t("Layers")}
@@ -865,7 +964,7 @@ export function ArtworkSettings() {
               <main
                 aria-label={t("Metadata preview")}
                 className={cn(
-                  "min-w-0 flex-1 flex-col overflow-hidden bg-bg",
+                  "min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg",
                   mobilePanel === "canvas" ? "flex" : "hidden lg:flex",
                 )}
               >
@@ -1017,6 +1116,21 @@ export function ArtworkSettings() {
 
                 {/* Main Stage Area */}
                 <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {error ? (
+                    <div className="pointer-events-none absolute inset-x-4 top-3 z-30 flex justify-center">
+                      <div className="pointer-events-auto relative w-full max-w-lg rounded-lg shadow-lg">
+                        <MutationError error={error} />
+                        <button
+                          type="button"
+                          aria-label={t("Close")}
+                          onClick={() => setError(null)}
+                          className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                   {title ? (
                     mode === "single" ? (
                       <PosterEditorCanvas
@@ -1128,7 +1242,7 @@ export function ArtworkSettings() {
               <section
                 aria-label={t("Poster inspector")}
                 className={cn(
-                  "app-scroll min-h-0 shrink-0 overflow-y-auto border-border bg-surface/50 px-3.5 py-2 pb-16 [scrollbar-gutter:stable] lg:w-80 lg:border-l xl:w-[336px]",
+                  "app-scroll min-h-0 shrink-0 overflow-y-auto border-border bg-surface/50 px-3.5 py-2 pb-4 [scrollbar-gutter:stable] lg:w-80 lg:border-l xl:w-[336px]",
                   mobilePanel === "inspector" ? "flex-1 lg:flex-none" : "hidden lg:block",
                 )}
               >

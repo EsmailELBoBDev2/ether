@@ -382,7 +382,7 @@ describe("Metadata › Posters", () => {
       "aria-pressed",
       "true",
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(calls(fake, "PUT", "/discovery/overlays/settings").at(-1)?.body).toMatchObject({
         enabled: true,

@@ -38,6 +38,7 @@ function MetadataWorkspaceBody({
   fullWidth = false,
   fullBleed = false,
   list = false,
+  onBeforeNavigate,
 }: {
   aside?: ReactNode;
   main: ReactNode;
@@ -47,6 +48,7 @@ function MetadataWorkspaceBody({
   fullWidth?: boolean;
   fullBleed?: boolean;
   list?: boolean;
+  onBeforeNavigate?: () => boolean;
 }) {
   const { tab } = useParams();
   const active = resolveMetadataTab(tab);
@@ -56,12 +58,17 @@ function MetadataWorkspaceBody({
       title={t("Metadata")}
       actions={actions}
       bottom={bottom}
+      fixed={fullBleed}
       tabs={
         <>
           <PageTabBar
             ariaLabel={t("Metadata sections")}
             active={active}
-            onSelect={(next) => navigate(`/metadata/${next}`)}
+            onSelect={(next) => {
+              if (next === active) return;
+              if (onBeforeNavigate && !onBeforeNavigate()) return;
+              navigate(`/metadata/${next}`);
+            }}
             tabs={sections}
           />
           {active !== "ratings" ? <SettingsViewBar inline /> : null}

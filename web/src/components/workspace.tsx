@@ -9,7 +9,7 @@ export const WorkspaceOverlayContext = createContext<HTMLDivElement | null>(null
  * Full-height studio pages (HomeScreen, Live TV): a one-line header, then
  * controls on the left third and the live result on the right two thirds,
  * each scrolling on its own. Below `lg` (and on short viewports) the header
- * and panes stack into a single page scroll.
+ * and panes stack into a single page scroll unless `fixed` is set.
  */
 export function Workspace({
   status,
@@ -30,6 +30,7 @@ export function Workspace({
   contentClassName,
   children,
   bottom,
+  fixed = false,
 }: {
   status?: ReactNode;
   tabs?: ReactNode;
@@ -53,15 +54,22 @@ export function Workspace({
   /** Rendered instead of the split (loading, empty and error states). */
   children?: ReactNode;
   bottom?: ReactNode;
+  /** Lock the workspace to the viewport at every breakpoint so the page never scrolls. */
+  fixed?: boolean;
 }) {
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   useFallbackDocumentTitle([title]);
   return (
     <WorkspaceOverlayContext.Provider value={overlay}>
-      <PageShell className="relative overflow-x-hidden">
+      <PageShell className={fixed ? "relative overflow-hidden" : "relative overflow-x-hidden"}>
         <div
           data-workspace-scroll=""
-          className="workspace-scroll-root app-scroll flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto lg:overflow-hidden"
+          data-fixed-workspace={fixed ? "" : undefined}
+          className={
+            fixed
+              ? "workspace-scroll-root flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "workspace-scroll-root app-scroll flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto lg:overflow-hidden"
+          }
         >
           {hideHeader ? (
             <h1 className="sr-only">{title}</h1>

@@ -1,13 +1,13 @@
 package notify
 
 import (
-	"github.com/braedonsaunders/ether/internal/store"
-
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // deliveryPayload pairs one outbound message with the queue rows it represents.

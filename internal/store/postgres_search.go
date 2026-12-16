@@ -111,7 +111,7 @@ func PostgresIndexValid(ctx context.Context, db *sql.DB, name string) (bool, err
 // can wait on each other's snapshots even across schemas. Both locks survive
 // the internal transactions of CREATE INDEX CONCURRENTLY.
 func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (bool, error) {
-	conn, err := db.Conn(ctx)
+	conn, err := BackgroundDB(db).Conn(ctx)
 	if err != nil {
 		return false, err
 	}

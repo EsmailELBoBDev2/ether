@@ -1,8 +1,6 @@
 package notify
 
 import (
-	"github.com/braedonsaunders/ether/internal/store"
-
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type Heartbeat struct {

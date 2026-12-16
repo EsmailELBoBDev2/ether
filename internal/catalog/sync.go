@@ -246,7 +246,7 @@ func (c *Catalog) Run(ctx context.Context) {
 // migrations on their own cadence. Full provider sweeps and popularity
 // ranking are invoked by scheduled maintenance.
 func (c *Catalog) RunFeatureWorkers(ctx context.Context) {
-	ctx = tmdb.Background(ctx)
+	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
 	if err := c.rankRatings(ctx); err != nil && ctx.Err() == nil {
 		c.log.Error("catalog: re-rank content ratings", "err", err)
 	}
@@ -287,7 +287,7 @@ func (c *Catalog) Maintain(ctx context.Context) error {
 
 // MaintainWithRetry records the earliest retry allowed by the maintenance schedule.
 func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) error {
-	ctx = tmdb.Background(ctx)
+	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
 	var errs []error
 	if err := c.syncWithRetry(ctx, func(err error) time.Time {
 		if err != nil && ctx.Err() == nil {
@@ -405,7 +405,7 @@ func (c *Catalog) reserveSync(ctx context.Context, trigger string) (func(), erro
 func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) error {
 	c.fill.batch.Lock()
 	defer c.fill.batch.Unlock()
-	ctx = tmdb.Background(ctx)
+	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
 	attempt := c.SyncProgress()
 	if attempt.Trigger == "manual" {
 		ctx = context.WithValue(ctx, manualSyncKey{}, true)

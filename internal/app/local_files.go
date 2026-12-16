@@ -373,10 +373,11 @@ func localMarkerKey(file localmedia.File, episode core.EpisodeNumber) core.Ratin
 func (a *App) localFoldersHandler() http.Handler {
 	lazy := lazyLocalRunner{app: a}
 	return localmedia.Handler(localmedia.HandlerDeps{
-		ServiceFunc:   a.localMediaService,
-		Scanner:       lazy,
-		Identifier:    lazy,
-		FolderLibrary: a.validateFolderLibrary,
+		ServiceFunc:    a.localMediaService,
+		Scanner:        lazy,
+		Identifier:     lazy,
+		FolderLibrary:  a.validateFolderLibrary,
+		FolderManagers: a.localFolderManagers,
 	})
 }
 

@@ -58,8 +58,10 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		}
 		r.hardwareFailure = err.Error()
 		r.stalled = true
-		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup timed out")
-		s.log.Warn("hardware encoder failed; retrying", "run", r.seq, "segment", r.startSeg)
+		if !s.deferVAAPIRungLocked(r, "VAAPI DASH startup timed out", err) {
+			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup timed out")
+			s.log.Warn("hardware encoder failed; retrying", "run", r.seq, "segment", r.startSeg)
+		}
 		r.proc = failedProc{Process: r.proc, err: err}
 		stop = r.proc
 		return

@@ -1498,7 +1498,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 					busy[routeFor(spec.Accel)] = true
 				}
 			case launchAttempted:
-				s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+				if !s.deferVAAPIRungLocked(r, "VAAPI encoder could not start", err) {
+					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+				}
 			default:
 				s.noteEncoder(false, spec, args)
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)

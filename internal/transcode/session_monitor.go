@@ -779,7 +779,11 @@ func (s *Session) rejectRungRouteLocked(track int, route hardwareRoute) {
 	failed[route] = true
 }
 
-func (s *Session) deferVAAPIRungLocked(r *run, encoder, stderr string, err error) {
+func (s *Session) deferVAAPIRungLocked(r *run, reason string, err error) bool {
+	encoder, hw := r.spec.videoEncoder()
+	if s.liveInput || !hw || r.spec.Accel.Name != AccelVAAPI {
+		return false
+	}
 	if s.vaapiRungRetry == nil {
 		s.vaapiRungRetry = make(map[int]map[hardwareRoute]time.Time)
 	}
@@ -790,13 +794,13 @@ func (s *Session) deferVAAPIRungLocked(r *run, encoder, stderr string, err error
 	}
 	route := routeFor(r.spec.Accel)
 	now := s.m.now()
-	if now.Before(retries[route]) {
-		return
+	if !now.Before(retries[route]) {
+		retries[route] = now.Add(30 * time.Second)
+		s.log.Warn("Temporarily using another video encoder", "reason", reason,
+			"err", logredact.SourceError(err), "stderr", tail(logredact.Source(r.stderr.String()), 1500),
+			"encoder", encoder, "device", r.spec.Accel.Device, "track", r.track, "segment", r.startSeg, "run", r.seq)
 	}
-	retries[route] = now.Add(30 * time.Second)
-	s.log.Warn("VAAPI produced no video segments; temporarily using another encoder",
-		"err", logredact.SourceError(err), "stderr", tail(stderr, 1500), "encoder", encoder,
-		"device", r.spec.Accel.Device, "track", r.track, "segment", r.startSeg, "run", r.seq)
+	return true
 }
 
 func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
@@ -817,9 +821,7 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 			"stderr", tail(stderr, 1500), "encoder", enc, "track", r.track, "segment", r.startSeg, "run", r.seq)
 	}
 	if hw && !s.forceCPU {
-		if r.spec.Accel.Name == AccelVAAPI {
-			s.deferVAAPIRungLocked(r, enc, stderr, err)
-		} else {
+		if !s.deferVAAPIRungLocked(r, "VAAPI produced no video segments", err) {
 			s.rejectRungRouteLocked(r.track, routeFor(r.spec.Accel))
 		}
 		if !ownsDemand {
@@ -928,8 +930,10 @@ func (s *Session) finish(r *run) {
 			return
 		}
 		if r.spec.usesHardwarePipeline() {
-			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
-			s.gpuFailover.softwareToneOnly = true
+			if !s.deferVAAPIRungLocked(r, "VAAPI device failed", err) {
+				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				s.gpuFailover.softwareToneOnly = true
+			}
 		} else {
 			s.softwareToneMapOnly = true
 			s.forceCPU = true
@@ -1240,12 +1244,14 @@ func (s *Session) finish(r *run) {
 	// driver-specific text or a missing hardware filter. Retry the same
 	// segment with another device before classifying it as a graph error.
 	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed {
-		if looksLikeEncoderFailure(stderr, r.spec) {
-			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup failed")
-		} else {
-			s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
+		if !s.deferVAAPIRungLocked(r, "VAAPI DASH startup failed", err) {
+			if looksLikeEncoderFailure(stderr, r.spec) {
+				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup failed")
+			} else {
+				s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
+			}
+			log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", r.startSeg)
 		}
-		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", r.startSeg)
 		if retryErr := s.startRunForLocked(r.startSeg, r.spec.BigProbe, "hardware startup fallback"); retryErr != nil {
 			s.failErr = retryErr
 			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
@@ -1268,9 +1274,11 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if !r.stalled && r.hw && !s.forceCPU && looksLikeEncoderFailure(stderr, r.spec) {
-		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
 		next := r.next()
-		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
+		if !s.deferVAAPIRungLocked(r, "VAAPI encoder failed", err) {
+			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
+			log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
+		}
 		if retryErr := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); retryErr != nil {
 			if errors.Is(retryErr, errCopyRecoveryHardware) {
 				s.failCopyRecoveryHardwareLocked(r, err, retryErr)

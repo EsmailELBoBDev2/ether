@@ -911,7 +911,9 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	if bounded && len(keys) == 0 {
 		return nil, nil
 	}
-	if walk && year == 0 {
+	dialect := store.DialectOf(c.db)
+	shortSQLite := !bounded && dialect == store.SQLite && !sqliteTrigramMatch(query)
+	if walk && year == 0 && !shortSQLite {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {
 				return c.searchCandidateRows(ctx, keys, unfiltered, partial)
@@ -949,6 +951,9 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, folded)
 	} else {
 		match, matchArgs := c.titleMatch("", query)
+		if shortSQLite {
+			match, matchArgs = sqliteShortLiteralMatch("catalog_titles.", query)
+		}
 		if bounded {
 			match = "catalog_titles.key IN (" + placeholders(len(keys)) + ") AND " + match
 			keyArgs := make([]any, 0, len(keys)+len(matchArgs))
@@ -960,7 +965,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 			args = matchArgs
 		}
 		table := "catalog_titles"
-		if store.DialectOf(c.db) == store.SQLite && (bounded || sqliteTrigramMatch(query)) {
+		if store.DialectOf(c.db) == store.SQLite && (bounded || shortSQLite || sqliteTrigramMatch(query)) {
 			// Drive this lookup from the matched rowids. A type index
 			// otherwise lets SQLite walk every episode to test membership.
 			table += " NOT INDEXED"

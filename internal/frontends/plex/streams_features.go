@@ -532,9 +532,7 @@ func (s *Server) preloadTrackChoices(ctx context.Context, pr *Request, ts []fron
 		return
 	}
 	start := time.Now()
-	if scopes, ok := s.svc().trackPrefs.(interface {
-		PreloadScopes(context.Context, int64, []frontend.PlaybackPreferenceScope) error
-	}); ok {
+	if scopes, ok := s.svc().trackPrefs.(frontend.PlaybackPreferenceScopePreloader); ok {
 		page := make([]frontend.PlaybackPreferenceScope, 0, len(keys))
 		selected := make(map[frontend.RatingKey]bool, len(keys))
 		for _, key := range keys {

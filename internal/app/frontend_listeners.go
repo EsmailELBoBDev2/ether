@@ -597,7 +597,7 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 			r.URL.Path == "/playQueues" || strings.HasPrefix(r.URL.Path, "/playQueues/")) {
 			// Use the interactive reader for independent playback and
 			// metadata queries, including requests outside catalogue admission.
-			ctx := store.WithCatalogueRead(r.Context())
+			ctx := store.WithCatalogueReaderPool(r.Context())
 			if m.sqliteReadGate != nil {
 				ctx = m.sqliteReadGate.ReaderContext(m.sqliteReadGate.Context(ctx))
 			}

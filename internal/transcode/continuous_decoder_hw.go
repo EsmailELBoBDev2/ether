@@ -124,7 +124,8 @@ func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route s
 		}
 		graph.input = []string{"-hwaccel_device", device}
 		if feat.hasFilter("scale_vaapi") {
-			scaler = "scale_vaapi=w=" + w + ":h=" + h + ":format=" + download
+			// The raw broadcast canvas uses limited-range YUV.
+			scaler = "scale_vaapi=w=" + w + ":h=" + h + ":format=" + download + ":out_range=tv"
 		}
 		if feat.hasFilter("deinterlace_vaapi") {
 			deinterlacer = "deinterlace_vaapi=mode=motion_adaptive:rate=field:auto=1"

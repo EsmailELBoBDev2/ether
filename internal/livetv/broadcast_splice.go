@@ -153,9 +153,6 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			if !errors.Is(r.err, transcode.ErrInputChanged) {
 				return r.frame, r.err
 			}
-			if d.noteChange(d.cur) {
-				return transcode.RawFrame{}, errSteadyChangeStorm
-			}
 			// Even an early change belongs to this splice, not to a new
 			// planner attempt. Keep the output clock and source grant alive.
 			failed = true
@@ -163,6 +160,12 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			if d.cand != nil && d.cand.forSlowVideo && d.cand.held != nil && d.replayed(d.cand.held.frame) {
 				d.cand.held.frame.ReleaseVideo()
 				d.cand.held = nil
+			}
+			if d.cand != nil && d.cand.held != nil {
+				return d.switchPump(true, 0), nil
+			}
+			if d.noteChange(d.cur) {
+				return transcode.RawFrame{}, errSteadyChangeStorm
 			}
 		case r := <-candidate:
 			if r.err != nil {

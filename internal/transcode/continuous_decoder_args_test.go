@@ -187,7 +187,7 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 							t.Errorf("filter graph missing %q: %s", arg, vf)
 						}
 					}
-					if tc.route == AccelVAAPI && (!strings.Contains(vf, "hwdownload,format=nv12,setsar=1,pad=") ||
+					if tc.route == AccelVAAPI && (!strings.Contains(vf, ":out_range=tv") || !strings.Contains(vf, "hwdownload,format=nv12,setsar=1,pad=") ||
 						!strings.Contains(vf, ":(ow-iw)/2:(oh-ih)/2:color=black") || strings.Contains(vf, "pad_vaapi=")) {
 						t.Errorf("VAAPI should pad with black after downloading: %s", vf)
 					}

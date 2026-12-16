@@ -66,6 +66,12 @@ type HLSLadderSession = core.HLSLadderSession
 type HLSPlaylistToucher = core.HLSPlaylistToucher
 type HLSRequest = core.HLSRequest
 type HLSSession = core.HLSSession
+
+// TranscodeActivityToucher renews a transcode session's idle deadline.
+type TranscodeActivityToucher interface {
+	Touch()
+}
+
 type HTTPSession = core.HTTPSession
 type ImageURLFunc = core.ImageURLFunc
 type NeutralHomeRow = core.NeutralHomeRow

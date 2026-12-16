@@ -548,9 +548,7 @@ type hubTitlePage struct {
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
-	if versions, ok := s.svc().variants.(interface {
-		WithHubVersionPage(context.Context, *frontend.Viewer, []frontend.Title) context.Context
-	}); ok {
+	if versions, ok := s.svc().variants.(frontend.HubVersionPageBatch); ok {
 		return versions.WithHubVersionPage(ctx, pr.User, titles)
 	}
 	return ctx

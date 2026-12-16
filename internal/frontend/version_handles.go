@@ -66,6 +66,11 @@ type VersionDiscoveryPolicy interface {
 	VersionDiscoveryOnPlay(context.Context, *Viewer, *Title) bool
 }
 
+// HubVersionPageBatch prepares version facts for a page of browse cards.
+type HubVersionPageBatch interface {
+	WithHubVersionPage(context.Context, *Viewer, []Title) context.Context
+}
+
 // ReleaseMediaEstimator optionally supplies estimated media facts for a release.
 type ReleaseMediaEstimator interface {
 	EstimateReleaseMedia(*Title, Release, []string) MediaInfo

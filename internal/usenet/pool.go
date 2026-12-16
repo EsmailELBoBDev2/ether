@@ -240,10 +240,10 @@ func providerLabel(cfg config.UsenetProvider) string {
 	if cfg.Name != "" {
 		return cfg.Name
 	}
-	if cfg.ID != "" {
-		return cfg.ID
+	if cfg.Host != "" {
+		return cfg.Host
 	}
-	return cfg.Host
+	return "Usenet provider"
 }
 
 type dialAttempt struct {

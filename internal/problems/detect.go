@@ -320,10 +320,12 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		}
 	case decision.reopen:
 		reopened = true
+		if r.ResolvedBy != "observed" {
+			r.CameBack++
+			steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
+		}
 		r.Status, r.ResolvedBy = StatusOpen, ""
 		r.Occurrences += decision.credit
-		r.CameBack++
-		steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
 	default:
 		r.Occurrences += decision.credit
 	}
@@ -460,7 +462,13 @@ func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 func (s *Service) recoverSubject(ctx context.Context, rc Recovery, at time.Time) (*record, error) {
 	k := key(rc.Type, rc.SubjectID)
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
+	query := `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`
+	if isThrottle(rc.Type) {
+		query = `SELECT id FROM problems WHERE type=? AND subject_id=?
+AND (status=? OR (status='resolved' AND resolved_by='observed'))
+ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, last_seen DESC LIMIT 1`
+	}
+	err := s.db.QueryRowContext(ctx, query, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.savePending(k, transition(s.pending[k], nil, Occurrence{}, at).pending)
 		return nil, nil
@@ -513,7 +521,9 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 	if r.Type == TypeViewerRelease && status == StatusResolved && text == "Marked fixed" {
 		text = "Report dismissed"
 	}
-	if was == status {
+	confirmThrottle := was == StatusResolved && status == StatusResolved && by == "auto" &&
+		r.ResolvedBy == "observed" && isThrottle(r.Type) && !at.Before(r.LastSeen)
+	if was == status && !confirmThrottle {
 		return nil, nil
 	}
 	k := key(r.Type, r.Subject.ID)
@@ -523,7 +533,7 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 			return nil, nil
 		}
 		decision = transition(s.pending[k], r, Occurrence{}, at)
-		if !decision.resolve {
+		if !decision.resolve && !confirmThrottle {
 			s.savePending(k, decision.pending)
 			return nil, nil
 		}

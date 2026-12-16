@@ -391,7 +391,7 @@ func NewProvider(cfg config.DebridProvider, opts ProviderOptions) (Provider, err
 // else its service ("Real-Debrid"), never the internal id.
 func displayName(cfg config.DebridProvider) string {
 	if label, ok := kindLabel(cfg.Kind); ok {
-		if cfg.Name == "" || strings.EqualFold(cfg.Name, cfg.Kind) || strings.EqualFold(cfg.Name, cfg.ID) {
+		if cfg.Name == "" || strings.EqualFold(cfg.Name, cfg.Kind) {
 			return label
 		}
 	}

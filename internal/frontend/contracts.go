@@ -1372,6 +1372,7 @@ type TitleBatchReader interface {
 }
 
 type PlayIntent struct {
+	VelaABROpening bool
 	// OriginalPlayback declares an installed demux/decoder runtime independently
 	// of native media element capabilities. Originals are pinned for byte reads.
 	OriginalPlayback *OriginalPlaybackCapabilities
@@ -1486,7 +1487,27 @@ const (
 
 // StreamRequest describes output, not an upstream URL or credential. The
 // broker owns the input, decision and stream grant.
+// VelaABRHint describes the delivery budget of a native playback request.
+type VelaABRHint struct {
+	SustainableBitrateKbps int    `json:"sustainableBitrateKbps"`
+	EstimateSource         string `json:"estimateSource"`
+	NetworkClass           string `json:"networkClass"`
+	Viewport               struct {
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	} `json:"viewport"`
+}
+
+// VelaOpeningVariant is the admitted start and its reason code.
+type VelaOpeningVariant struct {
+	Rung   HLSRung
+	Reason string
+}
+
 type StreamRequest struct {
+	VelaABR     *VelaABRHint
+	VelaOpening *VelaOpeningVariant `json:"-"`
+
 	// StartedDecision receives the actual output on successful conversion.
 	// Playback DTOs use it when the stream differs from the advisory plan.
 	StartedDecision *Decision

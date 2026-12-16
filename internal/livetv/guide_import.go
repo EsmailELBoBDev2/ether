@@ -544,7 +544,7 @@ func (s *Service) overlayRefreshStamps(ctx context.Context, srcs []Source) error
 // finishImportedGuide plans against the newly committed guide without
 // holding a writer. If another lineup edit wins the race, plan again from
 // that revision instead of writing stale channel or owner settings.
-func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged bool) (bool, []string, error) {
+func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged, stamp bool) (bool, []string, error) {
 	for {
 		var generation int64
 		if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&generation); err != nil {
@@ -576,7 +576,10 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 					return err
 				}
 			}
-			return stampImportedSource(ctx, tx, src)
+			if stamp {
+				return stampImportedSource(ctx, tx, src)
+			}
+			return nil
 		})
 		if err != nil {
 			return false, nil, err

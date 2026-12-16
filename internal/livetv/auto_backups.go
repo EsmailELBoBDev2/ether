@@ -1197,7 +1197,7 @@ func (s *Service) planAutoBackups(ctx context.Context, read queryer, all []Chann
 		}
 	}
 	if !hasCandidates && !slices.ContainsFunc(all, hasAutoStreamSources) {
-		return false, nil, nil
+		return nil, nil, nil
 	}
 	wantedKeys := map[guideKey]bool{}
 	var keyList []guideKey

@@ -3117,6 +3117,9 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		if err := gen.publish(ctx, tx); err != nil {
 			return src, err
 		}
+		if err := stampImportedSource(ctx, tx, src); err != nil {
+			return src, err
+		}
 		writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = gen.writes.ProgrammesWritten, gen.writes.ProgrammesDeleted, gen.writes.ProgrammesKept
 		writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gen.writes.GuideChannelsWritten, gen.writes.GuideChannelsDeleted
 		lineupChanged = lineupChanged || gen.writes.changed() || gen.loginChanged
@@ -3172,9 +3175,14 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	} else {
 		writeGuide = s.sqliteGuideWriter(ctx, src.ID)
 	}
-	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted)
+	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted, dialect == store.Postgres)
 	if err != nil {
-		return src, err
+		if dialect == store.Postgres {
+			return src, err
+		}
+		// The guide and refresh stamp have committed. Backup matching is
+		// derived from that guide and is recalculated on the next refresh.
+		s.logger().Warn("could not update Live TV backup streams", "source", src.ID, "error", err)
 	}
 	guideFinished = true
 	lineupChanged = lineupChanged || autoChanged
@@ -3193,8 +3201,8 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if dialect == store.SQLite {
 		s.cleanupSQLiteImport(ctx, src, !fetched.cachedLineup && len(cs) > 0)
 		if changed {
-			if err := s.refreshVirtualGuideIfWarm(ctx); err != nil {
-				return src, err
+			if err := s.refreshVirtualGuideIfWarm(ctx); err != nil && ctx.Err() == nil {
+				s.logger().Warn("could not refresh the Live TV guide cache", "source", src.ID, "error", err)
 			}
 		}
 	}
@@ -3211,7 +3219,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 			}
 		}
 	}
-	if err == nil && src.Auth != nil && src.Auth.Type == "xtream" {
+	if src.Auth != nil && src.Auth.Type == "xtream" {
 		// The VOD loop refreshes this provider's catalogue now and announces
 		// VODChanged itself, only when the catalogue really changed.
 		_, _ = s.o.DB.ExecContext(ctx, `UPDATE xtream_vod_refresh SET next=0 WHERE provider=?`, src.ID)
@@ -3223,14 +3231,12 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	src.Playlist = ""
 	src.Guide = ""
 	redactSourceAuth(&src)
-	if err == nil {
-		one := []Source{src}
-		if e := s.fillSourceStats(ctx, one); e == nil {
-			src = one[0]
-		}
-		s.notifySourcesChanged()
+	one := []Source{src}
+	if err := s.fillSourceStats(ctx, one); err == nil {
+		src = one[0]
 	}
-	return src, err
+	s.notifySourcesChanged()
+	return src, nil
 }
 
 func encodeImportedChannels(channels []Channel) ([]string, [][]byte, error) {

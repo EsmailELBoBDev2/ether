@@ -882,7 +882,7 @@ FROM (
 	LIMIT ?
 ) p
 JOIN livetv_channels c
-	ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=p.source_id
+	ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=COALESCE(g.source_id,p.source_id)
 	AND (c.data::jsonb->>'guideId')=p.channel_id`
 	}
 	rows, err := s.o.DB.QueryContext(ctx, query, startMinMS, startMaxMS, endMinMS, limit)
@@ -1101,7 +1101,7 @@ func (s *Service) searchWatchProgrammesHeadToHead(ctx context.Context, pg bool, 
 	var expr, query string
 	if pg {
 		expr = "(" + strings.Join(a, " | ") + ") & (" + strings.Join(b, " | ") + ")"
-		query = `SELECT c.id, p.data FROM livetv_active_programmes p JOIN livetv_channels c ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=p.source_id AND (c.data::jsonb->>'guideId')=p.channel_id WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?) AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms, c.id LIMIT ?`
+		query = `SELECT c.id, p.data FROM livetv_programmes p LEFT JOIN livetv_guide_generations g ON g.storage_id=p.source_id JOIN livetv_channels c ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=COALESCE(g.source_id,p.source_id) AND (c.data::jsonb->>'guideId')=p.channel_id WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?) AND p.source_id=` + guideStorageFor("COALESCE(g.source_id,p.source_id)") + ` AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms, c.id LIMIT ?`
 	} else {
 		qa := make([]string, len(a))
 		for i, w := range a {
@@ -1141,7 +1141,7 @@ func (s *Service) searchWatchProgrammesByPhrase(ctx context.Context, pg bool, ph
 	var expr, query string
 	if pg {
 		expr = strings.Join(words, " & ")
-		query = `SELECT c.id, p.data FROM livetv_active_programmes p JOIN livetv_channels c ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=p.source_id AND (c.data::jsonb->>'guideId')=p.channel_id WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?) AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms, c.id LIMIT ?`
+		query = `SELECT c.id, p.data FROM livetv_programmes p LEFT JOIN livetv_guide_generations g ON g.storage_id=p.source_id JOIN livetv_channels c ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=COALESCE(g.source_id,p.source_id) AND (c.data::jsonb->>'guideId')=p.channel_id WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?) AND p.source_id=` + guideStorageFor("COALESCE(g.source_id,p.source_id)") + ` AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms, c.id LIMIT ?`
 	} else {
 		q := make([]string, len(words))
 		for i, w := range words {

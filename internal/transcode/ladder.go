@@ -351,10 +351,11 @@ func (s *Session) rungsLocked() []core.HLSRung {
 		peak := s.rungPeakKbpsLocked(t)
 		video, videoPeak, codec, dr := qualityMetadata(s.info, r)
 		avg := r.avgKbps
-		if s.adaptiveHLS && !r.decision.VideoCopy && r.decision.EncodesVideo(s.info) {
-			rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, s.hlsPeakWindowLocked())
-			if rate.TargetKbps > 0 {
-				avg = rate.TargetKbps + decisionAudioKbps(s.info, r.decision)
+		if s.boundedHLSVideo(r.decision) {
+			rp := runPlan{decision: r.decision}
+			s.boundHLSRateLocked(t, &rp)
+			if rate := rp.rate; rate.TargetKbps > 0 {
+				avg = hlsMuxKbps(float64(rate.TargetKbps + decisionAudioKbps(s.info, r.decision)))
 				video, videoPeak = rate.TargetKbps*1000, rate.MaxrateKbps*1000
 			}
 		}
@@ -362,6 +363,17 @@ func (s *Session) rungsLocked() []core.HLSRung {
 		frameRate := fr
 		if s.adaptiveHLS && r.decision.H264FrameRate > 0 {
 			frameRate = r.decision.H264FrameRate
+		}
+		codecs := r.codecs
+		if s.velaRungSwitch && !r.decision.VideoCopy {
+			frameRate = hlsOutputFPS(runSpec{Info: s.info, Decision: r.decision})
+			if actual := s.outputCodecs[t]; actual != "" {
+				videoCodec, audioCodec, _ := strings.Cut(actual, ",")
+				codecs = videoCodec
+				if audioCodec != "" {
+					codecs += "," + hlsAudioCodecs(audioCodec)
+				}
+			}
 		}
 		supplemental := ""
 		if v := s.info.Video(); v != nil && r.decision.VideoCopy && r.decision.ConvertDolbyVision {
@@ -371,7 +383,7 @@ func (s *Session) rungsLocked() []core.HLSRung {
 			SupplementalCodecs: supplemental,
 			VideoCopy:          r.decision.VideoCopy, VideoBitrate: video, PeakVideoBitrate: videoPeak, Codec: codec, DynamicRange: dr,
 			ID: r.id, Bandwidth: peak * 1000, AverageBandwidth: avg * 1000,
-			Width: r.width, Height: r.height, Codecs: r.codecs, OutputCodecs: s.outputCodecs[t], OutputAudioChannels: s.outputAudioChannels[t], FrameRate: frameRate,
+			Width: r.width, Height: r.height, Codecs: codecs, OutputCodecs: s.outputCodecs[t], OutputAudioChannels: s.outputAudioChannels[t], FrameRate: frameRate,
 		})
 	}
 	return out
@@ -430,10 +442,14 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 			if s.adaptiveHLS && !adaptiveTracksMatch(s.rungs[t+1], s.rungs[0]) {
 				continue
 			}
-			if admission, speed := s.ladderRungSpeedLocked(t + 1); admission >= ladderAdmissionSpeed {
+			if s.velaRungSwitch {
+				admission, speed := s.ladderRungSpeedLocked(t + 1)
+				if admission < ladderAdmissionSpeed {
+					continue
+				}
 				r.EncodeSpeed = speed
-				return r, true
 			}
+			return r, true
 		}
 	}
 	return core.HLSRung{}, false

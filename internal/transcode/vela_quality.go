@@ -23,6 +23,13 @@ func IsVelaAdaptiveFloor(r core.HLSRung) bool {
 	return strings.HasPrefix(r.ID, "240p")
 }
 
+// Also recognize a floor decision installed as the base when the client's
+// initial bandwidth estimate cannot carry the next rung.
+func velaFloorDecision(info core.MediaInfo, d core.Decision) bool {
+	return d.EncodesVideo(info) && d.MaxHeight > 0 && d.MaxHeight <= velaAdaptiveFloorHeight &&
+		videoBitrate(info, d) <= 204
+}
+
 func (m *Manager) QualitySupport() QualitySupport {
 	return qualitySupportFor(m.hardware())
 }

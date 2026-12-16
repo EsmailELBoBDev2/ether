@@ -808,7 +808,7 @@ func (m *Manager) StartPlayMetadata(ctx context.Context, user *core.User, key co
 	u := *user
 	go func() {
 		defer m.wg.Done()
-		ctx, cancel := context.WithTimeout(m.ctx, playProbeSearchWait)
+		ctx, cancel := context.WithTimeout(m.ctx, 4*time.Second)
 		defer cancel()
 		_ = m.ProbeVersionHeaders(core.WithVersionProbeSearchWait(ctx, e.done), &u, key, caps)
 	}()

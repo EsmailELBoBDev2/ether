@@ -449,18 +449,13 @@ func TestLGWebOSDirectPlayListsAllAudioTracksAndProbesPlayQueue(t *testing.T) {
 			t.Fatalf("detail browse code=%d searches=%d", browse.Code, idx.playSearches.Load())
 		}
 
-		// POST /playQueues runs ProbePlayMetadata once; follow-up pre-play metadata
+		// POST /playQueues starts preparation; follow-up pre-play metadata
 		// returns both ita and eng tracks (with eng selected) and embedded subs, and
 		// /decision adopts the warm flight without re-probing.
 		ep1URI := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library/library/metadata/" + ep1Key)
 		pq := f.request(t, http.MethodPost, "/playQueues?type=video&continuous=1&excludeElements=Part&uri="+ep1URI, headerMap(lgHdr...))
 		if pq.Code != http.StatusOK {
 			t.Fatalf("POST /playQueues %d: %s", pq.Code, pq.Body.String())
-		}
-		searchesAfterPQ := idx.playSearches.Load()
-		probesAfterPQ := probes.Load()
-		if probesAfterPQ != 1 {
-			t.Fatalf("probes after POST /playQueues = %d, want 1", probesAfterPQ)
 		}
 
 		meta := f.get(t, "/library/metadata/"+ep1Key, lgHdr...)
@@ -477,14 +472,18 @@ func TestLGWebOSDirectPlayListsAllAudioTracksAndProbesPlayQueue(t *testing.T) {
 		if len(subtitleTags(meta.Body.String())) == 0 {
 			t.Fatalf("pre-play metadata missing embedded subtitle track:\n%s", meta.Body.String())
 		}
+		searchesAfterMeta, probesAfterMeta := idx.playSearches.Load(), probes.Load()
+		if probesAfterMeta != 1 {
+			t.Fatalf("pre-play metadata probes = %d, want 1", probesAfterMeta)
+		}
 		dec := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+ep1Key+
 			"&hasMDE=1&directPlay=1&directStream=1&subtitles=sidecar&protocol=hls&session=lg-728-1", lgHdr...)
 		if dec.Code != http.StatusOK {
 			t.Fatalf("decision %d: %s", dec.Code, dec.Body.String())
 		}
-		if idx.playSearches.Load() != searchesAfterPQ || probes.Load() != probesAfterPQ {
+		if idx.playSearches.Load() != searchesAfterMeta || probes.Load() != probesAfterMeta {
 			t.Fatalf("decision repeated work instead of adopting warm flight: searches %d->%d probes %d->%d",
-				searchesAfterPQ, idx.playSearches.Load(), probesAfterPQ, probes.Load())
+				searchesAfterMeta, idx.playSearches.Load(), probesAfterMeta, probes.Load())
 		}
 	})
 }

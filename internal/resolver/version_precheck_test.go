@@ -348,62 +348,22 @@ func TestPickedSlotKeepsItsReleaseAcrossPlays(t *testing.T) {
 	}
 }
 
-// Right after a restart the search cache is cold when the detail page opens.
-// The first search the pre-check sees can end with no answer (a Play that
-// handed off early and was canceled) while the page's own refill search is
-// still to finish. The pre-check waits for that search instead of giving up,
-// runs exactly one check on the slot it fills, and the slot's Play reuses
-// it. It never searches itself: only the refill asks the indexer.
-func TestColdDetailPrecheckWaitsForPageSearch(t *testing.T) {
+// A cold precheck immediately requests a cache-only refill and reuses
+// its candidates when they fill a slot.
+func TestColdDetailPrecheckRequestsCacheRefill(t *testing.T) {
 	cfg := testCfg()
 	cfg.Resolver.SameQualityAlternatives = 2
 	health := &releaseHealthCounter{}
-	log := &lockedLog{}
-	idx := &fakeIndexer{releases: variantReleases(), delay: time.Second}
-	svc := New(idx, health, nil, cfg, Options{Logger: slog.New(slog.NewTextHandler(log, nil))})
+	idx := &fakeIndexer{releases: variantReleases()}
+	svc := New(idx, health, nil, cfg, Options{})
 	t.Cleanup(func() { svc.Close() })
 	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
 	ctx := context.Background()
-	key := searchCacheKey(svc.titleSearchRequest(req.Title))
-
-	started := make(chan int, 1)
-	go func() { started <- svc.PrecheckVersions(ctx, req, "", core.Release{}, 1) }()
-	waiting := func() bool {
-		svc.liveMu.Lock()
-		defer svc.liveMu.Unlock()
-		return len(svc.liveWaiters[key]) > 0
+	if n := svc.PrecheckVersions(ctx, req, "", core.Release{}, 1); n != 1 {
+		t.Fatalf("pre-checks started = %d, want 1", n)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for !waiting() {
-		if time.Now().After(deadline) {
-			t.Fatal("the pre-check did not wait for the page's search")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// A search starts and ends with no answer.
-	canceled := svc.beginLiveSearch(svc.titleSearchRequest(req.Title))
-	time.Sleep(100 * time.Millisecond)
-	svc.finishLiveSearch(canceled, nil)
-	if got := idx.searches.Load(); got != 0 {
-		t.Fatalf("the pre-check searched the indexers (%d)", got)
-	}
-	// The page's own refill then searches for a second.
-	refilled := svc.RefillSearchCache(req.Title)
-	if refilled == nil {
-		t.Fatal("the page's refill did not start")
-	}
-
-	select {
-	case n := <-started:
-		if n != 1 {
-			t.Fatalf("pre-checks started = %d, want 1", n)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the pre-check never finished")
-	}
-	<-refilled
-	if !strings.Contains(log.String(), "picked version warm waited for search") {
-		t.Fatalf("the wait was not logged:\n%s", log.String())
+	if n := idx.searches.Load(); n != 1 {
+		t.Fatalf("indexer cache reads = %d, want 1", n)
 	}
 	var checked string
 	svc.versionPrechecks.mu.Lock()

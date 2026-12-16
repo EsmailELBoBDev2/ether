@@ -83,22 +83,28 @@ type activePrepareObserver interface {
 
 // startQueuePlayProbe leaves queue rendering on the stored menu and media
 // facts. Decision can join the probe as soon as the queue is returned.
-func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title) {
-	if pr == nil || pr.User == nil || !isPlayable(t.Type) || libraryToolClient(pr) ||
-		isRokuClient(pr.Platform, pr.Product) || googleTVStreamer(pr) {
-		return
+func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title) bool {
+	if pr == nil || pr.User == nil || !isPlayable(t.Type) || libraryToolClient(pr) {
+		return false
+	}
+	if isRokuClient(pr.Platform, pr.Product) {
+		return true
+	}
+	if googleTVStreamer(pr) {
+		return false
 	}
 	starter, ok := s.playback().(interface {
 		StartPlayMetadata(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps)
 	})
 	if !ok {
-		return
+		return false
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
 	if !s.cfg().Transcode.VideoTranscodingOff() {
 		caps = preferFireTVSource(caps)
 	}
 	starter.StartPlayMetadata(frontend.WithExplicitPlay(context.Background()), pr.User, t.Key, caps)
+	return true
 }
 
 // probePlayIntent runs or joins the shared foreground resolve+probe flight

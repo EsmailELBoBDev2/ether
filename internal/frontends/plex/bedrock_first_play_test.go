@@ -50,15 +50,9 @@ func (i *bedrockLabIndexer) FetchNZB(_ context.Context, r core.Release) ([]byte,
 	return []byte("nzb-" + r.ID), nil
 }
 
-// Regression for #670: Plex for iOS direct play builds its track list and
-// initial direct-play audio track from the pre-play /playQueues and
-// /library/metadata responses rather than /decision. On a cold dual-audio
-// episode (track 1 Japanese default, track 2 English) from an on-demand source
-// where speculative warm-ups cannot open, POST /playQueues and the lean
-// pre-play /library/metadata read (including advancing S01E01 -> S01E02 in an
-// active continuous PlayQueue) must run the foreground play probe so the very
-// first metadata response exposes both real tracks with English selected="1"
-// and /decision adopts the same warm flight without re-probing.
+// Regression for #670: after the queue starts preparation for a cold
+// dual-audio episode, pre-play metadata must return both real audio tracks
+// with English selected, and decision must reuse that preparation.
 func TestBedrockIOSFirstPlayDualAudioSelectsPreferredTrack(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Defaults(dir)
@@ -178,30 +172,13 @@ func TestBedrockIOSFirstPlayDualAudioSelectsPreferredTrack(t *testing.T) {
 		t.Fatalf("detail browse ran foreground play search (%d)", idx.playSearches.Load())
 	}
 
-	// 2. Pressing Play creates a continuous PlayQueue [S01E01, S01E02]: POST /playQueues
-	// must run ProbePlayMetadata and expose BOTH real tracks with English (index 2) selected.
+	// 2. Pressing Play starts preparing the selected episode.
 	ep1URI := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library/library/metadata/" + ep1Key)
 	pq := f.request(t, http.MethodPost, "/playQueues?type=video&continuous=1&uri="+ep1URI, headerMap(iosHeaders...))
 	if pq.Code != http.StatusOK {
 		t.Fatalf("POST /playQueues %d: %s", pq.Code, pq.Body.String())
 	}
-	pqAudios := selectedMediaAudioTags(pq.Body.String())
-	if len(pqAudios) != 2 {
-		t.Fatalf("POST /playQueues returned %d audio tracks, want 2 (jpn + eng):\n%s", len(pqAudios), pq.Body.String())
-	}
-	pqEng := audioByLang(pqAudios, "eng")
-	pqJpn := audioByLang(pqAudios, "jpn")
-	if pqEng == "" || !strings.Contains(pqEng, `selected="1"`) || streamAttr(pqEng, "index") != "2" {
-		t.Fatalf("POST /playQueues did not select English track 2: %q", pqAudios)
-	}
-	if pqJpn == "" || strings.Contains(pqJpn, `selected="1"`) {
-		t.Fatalf("POST /playQueues wrongly selected Japanese default track: %q", pqAudios)
-	}
-
-	// 3. Follow-up GET /library/metadata/S01E01 right before /decision returns the
-	// exact same probed tracks with English selected="1" and no extra search/probe.
-	searchesAfterPQ := idx.playSearches.Load()
-	probesAfterPQ := probes.Load()
+	// 3. Follow-up metadata publishes both actual tracks.
 	meta1 := f.get(t, "/library/metadata/"+ep1Key, iosHeaders...)
 	if meta1.Code != http.StatusOK {
 		t.Fatalf("GET /library/metadata ep1 %d: %s", meta1.Code, meta1.Body.String())
@@ -210,9 +187,12 @@ func TestBedrockIOSFirstPlayDualAudioSelectsPreferredTrack(t *testing.T) {
 	if meta1Eng == "" || !strings.Contains(meta1Eng, `selected="1"`) || streamAttr(meta1Eng, "index") != "2" {
 		t.Fatalf("pre-play metadata ep1 did not select English track 2: %s", meta1.Body.String())
 	}
-	if idx.playSearches.Load() != searchesAfterPQ || probes.Load() != probesAfterPQ {
-		t.Fatalf("pre-play metadata ep1 repeated work: searches %d->%d probes %d->%d",
-			searchesAfterPQ, idx.playSearches.Load(), probesAfterPQ, probes.Load())
+	if got := len(selectedMediaAudioTags(meta1.Body.String())); got != 2 {
+		t.Fatalf("pre-play metadata audio tracks = %d, want 2", got)
+	}
+	searchesAfterMeta, probesAfterMeta := idx.playSearches.Load(), probes.Load()
+	if searchesAfterMeta != 1 || probesAfterMeta != 1 {
+		t.Fatalf("pre-play searches = %d, probes = %d, want one each", searchesAfterMeta, probesAfterMeta)
 	}
 
 	// 4. /decision adopts the same warm flight (no second search/probe) and picks English.
@@ -224,9 +204,9 @@ func TestBedrockIOSFirstPlayDualAudioSelectsPreferredTrack(t *testing.T) {
 	if f.trans.lastOpts.AudioStream != 2 {
 		t.Fatalf("decision ep1 audioStream = %d, want 2 (English)", f.trans.lastOpts.AudioStream)
 	}
-	if idx.playSearches.Load() != searchesAfterPQ || probes.Load() != probesAfterPQ {
+	if idx.playSearches.Load() != searchesAfterMeta || probes.Load() != probesAfterMeta {
 		t.Fatalf("decision ep1 repeated work instead of adopting warm flight: searches %d->%d probes %d->%d",
-			searchesAfterPQ, idx.playSearches.Load(), probesAfterPQ, probes.Load())
+			searchesAfterMeta, idx.playSearches.Load(), probesAfterMeta, probes.Load())
 	}
 
 	// 5. Advancing to S01E02 in the continuous PlayQueue (12 min later) sends a lean
@@ -296,6 +276,7 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 
 	releaseAuto := make(chan struct{})
 	fourKOpened := make(chan struct{}, 1)
+	fourKProbed := make(chan struct{}, 1)
 	idx := &plezyStreamingIndexer{batch1: []core.Release{rel1080, rel4K}}
 	nowFn := func() time.Time { return fixedNow }
 
@@ -344,8 +325,14 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 		Transcoder:    f.trans,
 		SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
 		DB:            db,
-		OnVersionProbed: func(_ core.RatingKey, _ core.Release) {
+		OnVersionProbed: func(_ core.RatingKey, rel core.Release) {
 			rs.RefreshDetailVariants()
+			if rel.ID == rel4K.ID {
+				select {
+				case fourKProbed <- struct{}{}:
+				default:
+				}
+			}
 		},
 		OpenCachedDebrid: func(_ context.Context, rel core.Release) (core.MediaSource, error) {
 			if rel.ID != rel4K.ID {
@@ -400,17 +387,32 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 		respCh <- f.request(t, http.MethodPost, "/playQueues?type=video&uri="+movieURI, headerMap(iosHeaders...))
 	}()
 
+	var pq *httptest.ResponseRecorder
+	select {
+	case pq = <-respCh:
+	case <-time.After(3 * time.Second):
+		close(releaseAuto)
+		t.Fatal("POST /playQueues waited for the blocked Auto probe")
+	}
+	if pq.Code != http.StatusOK {
+		close(releaseAuto)
+		t.Fatalf("POST /playQueues %d: %s", pq.Code, pq.Body.String())
+	}
 	select {
 	case <-fourKOpened:
 	case <-time.After(4 * time.Second):
 		close(releaseAuto)
-		t.Fatal("Bedrock POST /playQueues did not start 4K header probe concurrently with Auto")
+		t.Fatal("POST /playQueues did not start 4K header probe concurrently with Auto")
 	}
 	close(releaseAuto)
-
-	pq := <-respCh
-	if pq.Code != http.StatusOK {
-		t.Fatalf("POST /playQueues %d: %s", pq.Code, pq.Body.String())
+	select {
+	case <-fourKProbed:
+	case <-time.After(4 * time.Second):
+		t.Fatal("background 4K header probe did not publish its streams")
+	}
+	meta := f.get(t, "/library/metadata/"+movieKey, iosHeaders...)
+	if meta.Code != http.StatusOK {
+		t.Fatalf("GET pre-play metadata %d: %s", meta.Code, meta.Body.String())
 	}
 	type xmlStream struct {
 		StreamType int `xml:"streamType,attr"`
@@ -430,8 +432,8 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 		} `xml:"Video"`
 	}
 	var mc xmlContainer
-	if err := xml.Unmarshal(pq.Body.Bytes(), &mc); err != nil {
-		t.Fatalf("unmarshal playQueue: %v\n%s", err, pq.Body.String())
+	if err := xml.Unmarshal(meta.Body.Bytes(), &mc); err != nil {
+		t.Fatalf("unmarshal playQueue: %v\n%s", err, meta.Body.String())
 	}
 	var media4K *xmlMedia
 	for i := range mc.Video[0].Media {
@@ -442,7 +444,7 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 		}
 	}
 	if media4K == nil {
-		t.Fatalf("POST /playQueues missing 4K Media entry:\n%s", pq.Body.String())
+		t.Fatalf("GET pre-play metadata missing 4K Media entry:\n%s", meta.Body.String())
 	}
 	hasSelectedSub := false
 	for _, st := range media4K.Part[0].Stream {
@@ -452,7 +454,7 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 		}
 	}
 	if !hasSelectedSub {
-		t.Fatalf("POST /playQueues 4K Media entry missing rule-selected subtitle:\n%s", pq.Body.String())
+		t.Fatalf("GET pre-play metadata 4K Media entry missing rule-selected subtitle:\n%s", meta.Body.String())
 	}
 }
 
@@ -491,7 +493,7 @@ func TestGoogleTVQueueLeavesColdSourceToDecision(t *testing.T) {
 	}
 }
 
-func TestQueuePlayIntentSharesProbeDeadline(t *testing.T) {
+func TestQueueMetadataSharesProbeDeadline(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
 	pb := &queueDeadlinePlayback{fakePlayback: f.playback}
@@ -515,10 +517,13 @@ func TestQueuePlayIntentSharesProbeDeadline(t *testing.T) {
 		}
 	}
 	get(queuePath)
+	if len(pb.deadlines) != 0 {
+		t.Fatalf("queue waited on probes: %v", pb.deadlines)
+	}
 	get(path)
-	if len(pb.deadlines) != 3 || pb.deadlines[0].IsZero() ||
-		!pb.deadlines[0].Equal(pb.deadlines[1]) || !pb.deadlines[0].Equal(pb.deadlines[2]) {
-		t.Fatalf("POST, GET queue, and GET metadata should share one deadline, got %v", pb.deadlines)
+	get(path)
+	if len(pb.deadlines) != 2 || pb.deadlines[0].IsZero() || !pb.deadlines[0].Equal(pb.deadlines[1]) {
+		t.Fatalf("pre-play metadata should share one deadline, got %v", pb.deadlines)
 	}
 
 	itemID := int64(queue["playQueueSelectedItemID"].(float64))
@@ -526,7 +531,7 @@ func TestQueuePlayIntentSharesProbeDeadline(t *testing.T) {
 	f.srv.queueProbeWaits.items.Add(key, time.Now().Add(-time.Second))
 	get(queuePath)
 	get(path)
-	if len(pb.deadlines) != 3 {
+	if len(pb.deadlines) != 2 {
 		t.Fatalf("requests restarted an expired wait: %v", pb.deadlines)
 	}
 }
@@ -556,8 +561,8 @@ func (r slowAutoPick) Resolve(ctx context.Context, req core.ResolveRequest) (*co
 // clients) keep the pre-probe PlayQueue/metadata row for their subtitle menu
 // and initial track selection. On a cold MKV with embedded SubRip tracks and
 // viewer subtitles set to Always on, detail browsing must stay probe-free,
-// while POST /playQueues, pre-play /library/metadata (including advancing in a
-// continuous queue), and a metadata read arriving during an active Prepare must
+// while pre-play /library/metadata (including advancing in a continuous
+// queue) and a metadata read arriving during an active Prepare must
 // expose all embedded subtitle tracks with the Always-on track selected and
 // share the single resolve+probe flight with direct play.
 func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testing.T) {
@@ -718,19 +723,12 @@ func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t 
 				t.Fatalf("detail browse ran foreground play search (%d)", idx.playSearches.Load())
 			}
 
-			// 2. Pressing Play creates a continuous PlayQueue: POST /playQueues must
-			// probe before answering and return both embedded SubRip tracks with
-			// the Always-on English track selected="1".
+			// 2. Pressing Play creates a continuous queue and starts the probe.
 			ep1URI := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library/library/metadata/" + ep1Key)
 			pq := f.request(t, http.MethodPost, "/playQueues?type=video&continuous=1&uri="+ep1URI, headerMap(client.headers...))
 			if pq.Code != http.StatusOK {
 				t.Fatalf("POST /playQueues %d: %s", pq.Code, pq.Body.String())
 			}
-			checkEmbeddedSubs("POST /playQueues", pq.Body.String())
-
-			searchesAfterPQ := idx.playSearches.Load()
-			probesAfterPQ := probes.Load()
-
 			// 3. Follow-up GET /library/metadata and direct-play file.mkv adopt the
 			// same warm flight without re-probing.
 			meta1 := f.get(t, "/library/metadata/"+ep1Key, client.headers...)
@@ -738,6 +736,7 @@ func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t 
 				t.Fatalf("GET /library/metadata ep1 %d: %s", meta1.Code, meta1.Body.String())
 			}
 			checkEmbeddedSubs("GET /library/metadata ep1", meta1.Body.String())
+			searchesAfterMeta, probesAfterMeta := idx.playSearches.Load(), probes.Load()
 
 			partHeaders := headerMap(client.headers...)
 			partHeaders["Range"] = "bytes=0-15"
@@ -745,9 +744,9 @@ func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t 
 			if part.Code != http.StatusPartialContent && part.Code != http.StatusOK {
 				t.Fatalf("GET /library/parts ep1 %d: %s", part.Code, part.Body.String())
 			}
-			if idx.playSearches.Load() != searchesAfterPQ || probes.Load() != probesAfterPQ {
+			if idx.playSearches.Load() != searchesAfterMeta || probes.Load() != probesAfterMeta {
 				t.Fatalf("direct play ep1 repeated work instead of adopting warm flight: searches %d->%d probes %d->%d",
-					searchesAfterPQ, idx.playSearches.Load(), probesAfterPQ, probes.Load())
+					searchesAfterMeta, idx.playSearches.Load(), probesAfterMeta, probes.Load())
 			}
 
 			// 4. Advancing to S01E02 in the continuous PlayQueue via a lean

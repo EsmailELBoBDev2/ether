@@ -241,6 +241,16 @@ func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm,
 	}
 }
 
+func (s *Session) adaptiveForegroundTrackLocked() int {
+	if s.pendingStart {
+		return s.pendingTrack
+	}
+	if s.cur != nil && !s.cur.finished && !s.cur.stopped {
+		return s.cur.track
+	}
+	return -1
+}
+
 // An adaptive probe can produce its own media while the foreground rung
 // still has demand. With no spare capacity, give recent foreground GETs a
 // short grace period before allowing the serial switch.
@@ -248,12 +258,7 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 	if !s.adaptiveHLS || s.isDASH() {
 		return false, 0
 	}
-	foreground := -1
-	if s.pendingStart {
-		foreground = s.pendingTrack
-	} else if s.cur != nil && !s.cur.finished && !s.cur.stopped {
-		foreground = s.cur.track
-	}
+	foreground := s.adaptiveForegroundTrackLocked()
 	if foreground < 0 || foreground == track {
 		return false, 0
 	}
@@ -273,13 +278,12 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 				return true, 0
 			}
 			if !warm.run.finished && !warm.run.stopped {
-				if !init && grace == 0 && segment <= warm.segment+2 {
-					s.claimAdjacentWarmLocked(track, segment)
-					return false, 0
-				}
-				warm.through = max(warm.through, segment+1)
-				if !warm.run.paused || warm.run.proc.Resume() == nil {
-					warm.run.paused = false
+				if s.resumeAdjacentRungLocked(warm) {
+					if !init && grace == 0 && !s.pendingStart {
+						s.promoteAdjacentRungLocked(warm, segment)
+						return false, 0
+					}
+					warm.through = max(warm.through, segment+1)
 					return true, 0
 				}
 			}
@@ -316,24 +320,36 @@ func (s *Session) claimAdjacentWarmLocked(track, segment int) (pending bool) {
 		s.cancelAdjacentWarmLocked()
 		return false
 	}
-	if warm.run.paused {
-		if err := warm.run.proc.Resume(); err != nil {
-			s.cancelAdjacentWarmLocked()
-			return false
-		}
-		warm.run.paused = false
+	if !s.resumeAdjacentRungLocked(warm) {
+		s.cancelAdjacentWarmLocked()
+		return false
 	}
+	s.promoteAdjacentRungLocked(warm, segment)
+	return false
+}
+
+func (s *Session) resumeAdjacentRungLocked(warm *adjacentRungWarm) bool {
+	if warm.run.paused && warm.run.proc.Resume() != nil {
+		return false
+	}
+	warm.run.paused = false
+	return true
+}
+
+func (s *Session) promoteAdjacentRungLocked(warm *adjacentRungWarm, segment int) {
 	s.adjacentWarm = nil
 	s.stopCurrentRunLocked()
 	warm.drained = s.reaping
-	s.cur, s.wantTrack, s.resumeAt = warm.run, track, -1
+	s.cur, s.wantTrack, s.resumeAt = warm.run, warm.track, -1
 	s.runSeq = warm.run.seq
 	s.deliveredCount = 0
 	s.endSeg = -1
-	s.log.Debug("using warmed rendition", "track", track, "segment", segment)
+	if s.adaptiveHLS {
+		s.adaptiveLastRequest = s.m.now()
+	}
+	s.log.Debug("using warmed rendition", "track", warm.track, "segment", segment)
 	warm.cancel()
 	s.broadcastLocked()
-	return false
 }
 
 func (s *Session) cancelAdjacentWarmLocked() {

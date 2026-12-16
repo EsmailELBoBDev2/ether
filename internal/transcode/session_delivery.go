@@ -240,9 +240,9 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
 		stale := superseded || seq < s.movedBy
-		if stale && tracked {
-			// A newer seek owns the encoder. Drop this fetch so it cannot
-			// keep the playhead on the position the player left.
+		drivesPlayhead := s.tracksPlayheadLocked(t)
+		if tracked && (stale || !drivesPlayhead) {
+			// A newer seek or foreground rung owns the encoder playhead.
 			s.endFetchLocked(t, n)
 			tracked = false
 		}
@@ -261,7 +261,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			// restart point. Produce through it to discover later cuts.
 			seekSegment = min(n, len(s.measuredMKVCuts))
 		}
-		if seekSegment == n && !stale && r.Method == http.MethodGet && s.tracksPlayheadLocked(t) {
+		if seekSegment == n && !stale && r.Method == http.MethodGet && drivesPlayhead {
 			if !tracked {
 				s.beginFetchLocked(t, n)
 				tracked = true
@@ -382,6 +382,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			adjacentWait = waiting || grace > 0
 			if grace > 0 {
 				dwell = time.NewTimer(grace)
+			}
+			if !adjacentWait && !tracked && seekSegment == n && s.tracksPlayheadLocked(t) {
+				// A warmed encoder may have just become foreground.
+				s.beginFetchLocked(t, n)
+				tracked = true
 			}
 			if adjacentWait {
 				reason := "adjacent encoder output"
@@ -719,9 +724,15 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
-// tracksPlayheadLocked reports whether a fetch of track t shares the
-// timeline index. DASH audio uses the same segment numbers as video.
-func (s *Session) tracksPlayheadLocked(int) bool { return true }
+// A fetch on the spare adaptive encoder must leave the foreground playhead
+// and its throttle alone. DASH audio still shares its video playhead.
+func (s *Session) tracksPlayheadLocked(track int) bool {
+	if !s.adaptiveHLS || s.isDASH() {
+		return true
+	}
+	foreground := s.adaptiveForegroundTrackLocked()
+	return foreground < 0 || track == foreground
+}
 
 // beginFetchLocked records provisional encoder demand for a GET.
 func (s *Session) beginFetchLocked(t, n int) {

@@ -20,6 +20,9 @@ var smallCatalogueHost = sync.OnceValue(func() bool {
 	return capacity > 0 && capacity <= 2<<30
 })
 
+// Main and shared mounts construct observation wrappers per request.
+var smallHostHomeWorkers = make(chan struct{}, 3)
+
 func smallHostHomeRoute(surface string, r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
@@ -49,11 +52,10 @@ func smallHostHomeRoute(surface string, r *http.Request) bool {
 func smallHostHomeHandler(surface string, next http.Handler) http.Handler {
 	const responseBudget = 3 * time.Second
 	const refreshBudget = 30 * time.Second
-	active := make(chan struct{}, 3)
 	timed := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case active <- struct{}{}:
-			defer func() { <-active }()
+		case smallHostHomeWorkers <- struct{}{}:
+			defer func() { <-smallHostHomeWorkers }()
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
@@ -263,7 +264,8 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 	return done
 }
 
-func (i *instance) expirePersonalShelves(viewerID int64) {
+// InvalidatePersonalHome makes the next client request refresh the shelf list.
+func (i *instance) InvalidatePersonalHome(viewerID int64) {
 	prefix := fmt.Sprintf("%s\n%d\n", i.protocol, viewerID)
 	i.personal.mu.Lock()
 	defer i.personal.mu.Unlock()
@@ -479,7 +481,11 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	gen := i.policyGeneration(ctx)
+	var gen int64
+	demandOnly := core.SmallHostHomeRead(ctx)
+	if !demandOnly {
+		gen = i.policyGeneration(ctx)
+	}
 	for _, user := range users {
 		body, err := i.host.PersonalHomes.LoadPersonalHome(ctx, string(i.protocol), user.ID, personalConfigKey(cfg))
 		if err != nil || len(body) == 0 {
@@ -495,7 +501,9 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 		}
 		i.personal.saved[personalSavedKey(string(i.protocol), user.ID, cfg)] = shelves
 		i.personal.mu.Unlock()
-		i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
+		if !demandOnly {
+			i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
+		}
 	}
 }
 
@@ -512,7 +520,7 @@ func (i *instance) RefreshPersonalHome(userID int64) {
 		return
 	}
 	cfg := i.personalConfig()
-	i.expirePersonalShelves(userID)
+	i.InvalidatePersonalHome(userID)
 	for _, user := range users {
 		if user.ID != userID {
 			continue

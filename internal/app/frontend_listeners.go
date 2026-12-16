@@ -23,6 +23,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
@@ -245,7 +246,11 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 		_ = m.discovery.add(id, discoveryEntry{responder: responder, endpoint: m.discoveryEndpoint})
 	}
 	if warm, ok := inst.(interface{ PreparePersonalHomes(context.Context) }); ok {
-		warm.PreparePersonalHomes(ctx)
+		homeCtx := ctx
+		if smallCatalogueHost() {
+			homeCtx = core.WithSmallHostHomeRead(ctx)
+		}
+		warm.PreparePersonalHomes(homeCtx)
 	}
 	for i, srv := range run.servers {
 		ln := run.listeners[i]

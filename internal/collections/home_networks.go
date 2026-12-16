@@ -1,11 +1,9 @@
 package collections
 
 import (
-	"cmp"
 	"context"
 	"hash/fnv"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -90,7 +88,7 @@ func (s *Service) HomeNetworkKeys() []core.RatingKey {
 
 type networkFacetSource interface {
 	HomeNetworkPresence(context.Context, []core.Filter, []string) (map[string]core.RatingKey, error)
-	HomeNetworkFacet(context.Context, core.Filter, string, int) ([]core.Title, error)
+	HomeNetworkWindow(context.Context, []core.Filter, []string, int) ([]core.Title, error)
 }
 
 func (s *Service) networkFilters(ctx context.Context, u *core.User) ([]core.Filter, error) {
@@ -148,29 +146,14 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 		if err != nil {
 			return core.Collection{}, nil, err
 		}
-		var titles []core.Title
-		seen := map[core.RatingKey]bool{}
-		for _, f := range filters {
-			for _, name := range n.names {
-				items, err := source.HomeNetworkFacet(ctx, f, name, networkTitleWindow)
-				if err != nil {
-					return core.Collection{}, nil, err
-				}
-				for _, item := range items {
-					if !seen[item.Key] {
-						titles = append(titles, item)
-						seen[item.Key] = true
-					}
-				}
-			}
+		titles, err := source.HomeNetworkWindow(ctx, filters, n.names, networkTitleWindow)
+		if err != nil {
+			return core.Collection{}, nil, err
 		}
-		if len(titles) == 0 {
-			break
+		if len(titles) != 0 {
+			return n.card, titles, nil
 		}
-		slices.SortFunc(titles, func(a, b core.Title) int {
-			return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), b.Released.Compare(a.Released), cmp.Compare(a.Key, b.Key))
-		})
-		return n.card, titles[:min(len(titles), networkTitleWindow)], nil
+		break
 	}
 	return core.Collection{}, nil, core.ErrNotFound
 }

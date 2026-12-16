@@ -38,7 +38,7 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 	}
 	for _, ranked := range [][]candidate{strict, pool} {
 		for _, c := range ranked {
-			if !releaseparse.IsStereo(releaseparse.StereoLayout(c.rel, "", core.MediaInfo{})) {
+			if !releaseparse.IsStereo(c.rel.Info.Stereo3D) {
 				add(c.rel)
 			}
 		}
@@ -65,7 +65,7 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 		availability, note := s.classifyVariantAvailability(ctx, req.Title.Key, rel, false, searchWarm)
 		versions = append(versions, core.ReleaseVariant{
 			ID: rel.ID, Release: rel, Info: info, Label: variantLabel(rel, "alt"),
-			Edition: rel.Info.Edition, MenuEdition: menuEdition(rel),
+			Edition: rel.Info.Edition, MenuEdition: menuEdition(rel), EditionSlot: true,
 			Availability: availability, AvailabilityNote: note,
 			AboveProfileLimit: profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight,
 		})
@@ -86,4 +86,22 @@ func labelEditionAuto(versions []core.ReleaseVariant) {
 		slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool { return v.MenuEdition != "" }) {
 		auto.MenuEdition = edition
 	}
+}
+
+// List responses project already-ranked edition choices from the detail
+// snapshot. A cold list read keeps the existing lightweight menu.
+func appendCachedEditionVersions(slots, cached []core.ReleaseVariant) []core.ReleaseVariant {
+	for _, version := range cached {
+		if version.EditionSlot {
+			slots = append(slots, version)
+		} else if version.MenuEdition != "" {
+			if i := slices.IndexFunc(slots, func(v core.ReleaseVariant) bool { return v.ID == version.ID }); i >= 0 {
+				slots[i].MenuEdition = version.MenuEdition
+				if version.Auto {
+					slots[i].Label = version.Label
+				}
+			}
+		}
+	}
+	return slots
 }

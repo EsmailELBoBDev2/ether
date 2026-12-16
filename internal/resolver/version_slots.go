@@ -86,8 +86,8 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		if labels {
 			versions = s.presentResolvedAuto(ctx, req, versions)
+			labelEditionAuto(versions)
 		}
-		labelEditionAuto(versions)
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
@@ -127,23 +127,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 					slots[j].Label = version.Label
 					slots[j].Info.BitrateKbps = version.Info.BitrateKbps
 				}
-				slots[j].MenuEdition = version.MenuEdition
 				break
 			}
 		}
-		// Edition rows in the ranked snapshot are already concrete choices.
-		for _, version := range cached {
-			if !version.Auto && version.MenuEdition != "" && version.ID == version.Release.ID {
-				slots = append(slots, version)
-			}
-		}
-		if len(slots) != 0 && len(cached) != 0 && cached[0].MenuEdition != "" {
-			slots[0].Release = cached[0].Release
-			slots[0].Edition = cached[0].Edition
-			slots[0].MenuEdition = cached[0].MenuEdition
-			slots[0].Label = cached[0].Label
-		}
-		return slots, err
+		return appendCachedEditionVersions(slots, cached), err
 	}
 	if labels && core.LocalResponse(ctx) {
 		if req.Title == nil {

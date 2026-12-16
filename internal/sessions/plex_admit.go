@@ -207,41 +207,44 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 
 // reusePlexSession updates the broker session already published for a Plex
 // client transcode id. The plan lease is consumed when ok is true.
-func (b *Broker) reusePlexSession(_ context.Context, v *core.Viewer, req frontend.OpenRequest, p brokerPlan, ps *core.PlaySession, id string) (frontend.Session, bool, error) {
+func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req frontend.OpenRequest, p brokerPlan, ps *core.PlaySession, id string) (frontend.Session, bool, error) {
 	b.mu.Lock()
-	old := b.sessions[id]
-	if old == nil {
+	current := b.sessions[id]
+	if current == nil {
 		b.mu.Unlock()
 		return frontend.Session{}, false, nil
 	}
-	if !b.policy(old.public.Protocol).ExternalAdmission || old.public.ViewerID != v.ID || old.public.Device.ID != req.Device.ID {
+	if current.public.Protocol != req.Protocol || current.public.ViewerID != v.ID || current.public.Device.ID != p.request.Device.ID {
 		b.mu.Unlock()
 		return frontend.Session{}, false, core.ErrUnauthorized
 	}
-	stopID := old.playID
-	var stop bool
-	if old.playID == ps.ID {
-		b.mu.Unlock()
-		b.releasePlanSource(ps.ID, p.pinned)
-	} else {
+	old := *current
+	b.mu.Unlock()
+
+	// A reused transcode ID can identify a different title. Release the old
+	// encoder and source before publishing a fresh grant and timeline.
+	if old.public.Item != p.request.Item || old.public.Channel != p.request.Channel {
+		return frontend.Session{}, false, b.stopLocked(ctx, &old)
+	}
+
+	if old.playID != ps.ID {
 		if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); ok && !scoped.MarkSurfaceOpened(ps.ID) {
-			b.mu.Unlock()
 			return frontend.Session{}, false, core.ErrNotAvailable
 		}
-		stop = b.releaseSessionSourceLocked(old.playID)
-		old.playID = ps.ID
-		b.transferPlanSourceLocked(ps.ID)
-		b.mu.Unlock()
-		if stop && stopID != "" && stopID != ps.ID {
-			b.deps.Playback.Stop(stopID)
+	}
+	if b.cluster != nil {
+		if err := b.cluster.store.putPlayback(ctx, old.public, ps.ID, *v, b.deps.Now(), old.queued); err != nil {
+			return frontend.Session{}, false, err
 		}
 	}
+
 	b.mu.Lock()
-	current := b.sessions[id]
-	if current == nil || current.public.ViewerID != v.ID {
-		b.mu.Unlock()
-		return frontend.Session{}, true, core.ErrNotAvailable
+	var stop bool
+	if old.playID != ps.ID {
+		stop = b.releaseSessionSourceLocked(old.playID)
+		b.transferPlanSourceLocked(ps.ID)
 	}
+	stopID := old.playID
 	current.uploadReservation.Release()
 	current.uploadReservation = p.uploadReservation
 	current.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
@@ -266,6 +269,11 @@ func (b *Broker) reusePlexSession(_ context.Context, v *core.Viewer, req fronten
 	pub := current.public
 	replacement := *current
 	b.mu.Unlock()
+	if stopID == ps.ID {
+		b.releasePlanSource(ps.ID, p.pinned)
+	} else if stop && stopID != "" {
+		b.deps.Playback.Stop(stopID)
+	}
 	if restarted {
 		b.retireAbandonedSources(&replacement, b.deps.Now())
 	}

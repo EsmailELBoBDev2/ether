@@ -1751,6 +1751,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 			return frontend.Session{}, core.ErrNotAvailable
 		}
 		id = p.request.Intent.ClientSessionID
+		unlockID, err := b.gates.Acquire(ctx, "broker/external/"+id)
+		if err != nil {
+			return frontend.Session{}, err
+		}
+		defer unlockID()
 		if reused, ok, reuseErr := b.reusePlexSession(ctx, v, req, p, ps, id); ok || reuseErr != nil {
 			if ok {
 				transferred = true
@@ -2852,6 +2857,15 @@ func (b *Broker) stopSourceSession(ctx context.Context, s *brokerSession, comman
 		return false
 	}
 	defer unlock()
+	// The source can stop while this gate is held by a new Plex open
+	// reusing the same public ID. Retire only the source that ended.
+	b.mu.Lock()
+	current := b.sessions[s.public.ID]
+	matches := current != nil && current.live == s.live && current.playID == s.playID
+	b.mu.Unlock()
+	if !matches {
+		return true
+	}
 	if command {
 		cmd := frontend.Command{Kind: frontend.CommandStop}
 		b.publish(ctx, frontend.Event{Type: "SessionCommand", ViewerID: s.public.ViewerID, SessionID: s.public.ID, TargetProtocol: s.public.Protocol, TargetDeviceID: s.public.Device.ID, Command: &cmd})

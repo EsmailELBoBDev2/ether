@@ -362,6 +362,15 @@ func TestKeepSearchBarriers(t *testing.T) {
 						ctx, cancel := context.WithCancel(t.Context())
 						defer cancel()
 						if mode != "alone" {
+							if site == "ranking" {
+								// The first pass schedules the detached instance build.
+								// Hold the warm retry inside the actual ranking hook.
+								rows, err := svc.SearchForKeep(ctx, title, "1080p")
+								if !errors.Is(err, core.ErrSourceUnavailable) || len(rows) != 0 {
+									t.Fatalf("cold ranking returned %d rows, err %v", len(rows), err)
+								}
+								synctest.Wait()
+							}
 							go func() { _, _ = svc.SearchForKeep(ctx, title, "1080p") }()
 							synctest.Wait()
 							if slices.Contains([]string{"cour", "year", "namesake", "ids", "ranking"}, site) && !b.real {

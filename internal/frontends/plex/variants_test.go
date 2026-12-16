@@ -805,7 +805,7 @@ func TestAutoScope1080pAndSecondRowReleaseConsistency(t *testing.T) {
 
 	// 1. Scope-aspect 1920x800 probe when Auto picked the second row (SCOPE):
 	// Auto must read "Auto · 1080p WEB-DL · DD+ Atmos 5.1" (never "800p · EAC3"),
-	// videoResolution="1080", and carry the chosen second row's bitrate (8200 kbps).
+	// videoResolution="1080", and carry the chosen release's probed bitrate (9400 kbps).
 	scopeProbe := core.MediaInfo{
 		Container:   "mkv",
 		Duration:    139 * time.Minute,
@@ -837,7 +837,7 @@ func TestAutoScope1080pAndSecondRowReleaseConsistency(t *testing.T) {
 		t.Fatalf("media count %d, want 4:\n%s", len(mediaTags), body)
 	}
 	for _, idx := range []int{0, 1} {
-		if !strings.Contains(mediaTags[idx], `bitrate="8200"`) || !strings.Contains(mediaTags[idx], `videoResolution="1080"`) || !strings.Contains(mediaTags[idx], `width="1920"`) || !strings.Contains(mediaTags[idx], `height="800"`) {
+		if !strings.Contains(mediaTags[idx], `bitrate="9400"`) || !strings.Contains(mediaTags[idx], `videoResolution="1080"`) || !strings.Contains(mediaTags[idx], `width="1920"`) || !strings.Contains(mediaTags[idx], `height="800"`) {
 			t.Fatalf("media[%d] attributes out of sync with chosen release: %s", idx, mediaTags[idx])
 		}
 	}

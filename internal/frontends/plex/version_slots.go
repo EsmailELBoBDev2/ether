@@ -144,10 +144,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if ps != nil {
 		if selected == 0 {
 			selected = int64(t.Key)
-			if ps.Resolution != nil {
+			if ps.Resolution != nil && !frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) {
 				for _, v := range versions {
-					if (ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
-						(!frontend.IsAutoVersionSelector(ps.Resolution.VersionSelector) && v.ID == ps.Resolution.VersionSelector) {
+					if !v.Auto && ((ps.Resolution.Release.ID != "" && v.Release.ID == ps.Resolution.Release.ID) ||
+						v.ID == ps.Resolution.VersionSelector) {
 						selected = s.variantMediaID(t, v, ids)
 						break
 					}
@@ -226,7 +226,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			sameRelease = v.Release.SelectedFileScope() == resumedRel.SelectedFileScope()
 		}
 		playedSlot := id == infoTarget && (probed || (ps != nil && (!sameRelease || v.Info.Estimated)))
-		probedAuto := v.Auto && sameRelease && probed
+		// A saved Auto probe can fill the unresolved Auto row. A cold
+		// explicit slot can show its own saved probe until it has a pick.
+		resumedSlot := ps == nil && hasResumed && placeholderSlot(v)
+		playedSlot = playedSlot && (ps != nil || !hasResumed || sameRelease || resumedSlot)
+		resumedAuto := resumedSlot && streams && !batchDetail && pr.versionItemKey == t.Key &&
+			frontend.IsAutoVersionSelector(resumedSelector)
+		probedAuto := v.Auto && probed && (sameRelease || resumedAuto)
 		if playedSlot || probedAuto {
 			v.Info = slotInfo
 			appliedSlotProbe = probed && slotInfo.Video() != nil

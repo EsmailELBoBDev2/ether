@@ -95,7 +95,7 @@ func (v ReleaseVariant) DisplayBitrateKbps(runtime time.Duration) int {
 		size = v.Info.Size
 	}
 	if size <= 0 && !v.Release.Info.FullSeason && len(v.Release.Info.Episodes) <= 1 &&
-		v.Release.KnownFileCount() <= 1 && (v.Release.Target == nil || v.Release.Target.PackID == "") {
+		len(v.Release.Info.AbsoluteEpisodes) <= 1 && v.Release.KnownFileCount() <= 1 && (v.Release.Target == nil || v.Release.Target.PackID == "") {
 		size = v.Release.Size
 	}
 	if size <= 0 {

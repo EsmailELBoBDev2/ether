@@ -542,8 +542,14 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		wait = false
 	}
 	for _, src := range row.spec.Sources {
-		if backgroundOnlySource(src) {
+		// External lists can require an identity or detail lookup per item.
+		switch src.Kind {
+		case "tmdbUserList", "traktList", "letterboxdList", "mdblist", "anilistList", "stevenlu":
 			wait = false
+		default:
+			wait = wait && !backgroundOnlySource(src)
+		}
+		if !wait {
 			break
 		}
 	}

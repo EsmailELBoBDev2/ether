@@ -2134,7 +2134,6 @@
   "m_0472607d4b422e": "Actions for {row}",
   "m_0474439da93757": "Audio preview",
   "m_0474b5fa45d5ae": "Remove rule",
-  "m_0474e00de25f80": "Select a show",
   "m_0476bbd0877c4e": "Open installed plugin",
   "m_04772d5e941183": "Stop playback at bedtime",
   "m_0477bfdc4e4a29": "Unexplained",
@@ -2275,7 +2274,6 @@
   "m_04c19613205435": "Usenet data gap concealed",
   "m_04c199dc632ab8": "Plex account sync",
   "m_04c23774c09bfc": "Split {name} into one row per quality",
-  "m_04c3869ec0ff49": "Search for any TV series to switch between aired, DVD, absolute, or viewer-specific episode orders.",
   "m_04c503b2883d3f": "1 keeps the original speed.",
   "m_04c5c2e389aaa2": "Budget & retention",
   "m_04c5ded82ad39b": "Rows for this library, arranged in Home Screens.",
@@ -8980,10 +8978,6 @@
   "m_132166f2d04b7c": "Manual",
   "m_1321e926d05412": "{reused} account reuses · {remembered} remembered answers",
   "m_1322ee60131114": "Show no rating",
-  "m_132357d36a8f22": {
-    "one": "{count} series found",
-    "other": "{count} series found"
-  },
   "m_1323fde2baa5b0": "Styles hold the on-air graphics a channel uses: the ident, up next and upcoming cards, break and return bumpers, the off-air and cannot-play screens, the corner logo and reels of clips. A channel picks one style and uses its look.",
   "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached",
   "m_132540b41302fb": "New Series",
@@ -9391,7 +9385,6 @@
   "m_140af6207088d3": "Lock layer",
   "m_140c3813c0a2e6": "Search a movie or show",
   "m_140c62d51a22f8": "Atmos in an audio format the device plays.",
-  "m_140cd331b8f448": "Search shows to customise episode order…",
   "m_140daf4999ea90": "The most titles in each row. Use 0 for Ether’s default.",
   "m_140eaf233e3da3": "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted.",
   "m_140f161ce123ca": "{used} in use",
@@ -13398,6 +13391,7 @@
   "m_1cac99f5521734": "Merge {name} into {dest}?",
   "m_1cad377153f4cd": "Needs an API key",
   "m_1cad5c2e9c058c": "Opens the rules that hide or show titles for this viewer.",
+  "m_1caee07023ca9f": "Remove edits",
   "m_1cb0b7a31c3d5c": {
     "one": "{count} directory",
     "other": "{count} directories"

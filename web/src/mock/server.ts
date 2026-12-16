@@ -1,3 +1,4 @@
+import { createMetadataEpisodeOrders, mockEpisodeGroups } from "./metadataEpisodeOrders";
 import type { DatabaseAttempt } from "../lib/database";
 import type { ViewerContact } from "../lib/contact";
 import qrcode from "qrcode-generator";
@@ -1132,6 +1133,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     return row;
   }
+  const titleSuggestions = new Map<string, FakeTitle>();
   if (opts.manualTitles) {
     manualTitle({
       ...ingestShow,
@@ -1173,6 +1175,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       year: 2016,
       summary: "An independently recut feature preserved from the director’s archive.",
     });
+    const match = catalog.find((item) => item.type === "movie");
+    if (match) {
+      const candidate = manualTitle({ title: `${match.title} (Archive Cut)`, year: match.year });
+      titleSuggestions.set(candidate.key, match);
+    }
   }
   const ownerTags = new Map<string, string[]>();
   const ownerIncludes = new Set<string>();
@@ -3970,6 +3977,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
   if (metadataMode === "both") mockLibs[1]!.metadataSource = "tmdb";
 
   const episodeOverrides = new Map<string, EpisodeOrder>();
+  const metadataEpisodePreview = previewParams.has("metadataEpisodeOrders");
+  const metadataEpisodeOrders = createMetadataEpisodeOrders();
+  if (metadataEpisodePreview) {
+    const [, dvd, absolute, story] = catalog.filter((title) => title.type === "show");
+    if (dvd && metadataMode === "both")
+      episodeOverrides.set(dvd.key, { source: "tvdb", kind: "dvd" });
+    if (absolute && previewParams.get("metadataPlugin") === "1") {
+      episodeOverrides.set(absolute.key, { source: "plugin:community.anidb", kind: "absolute" });
+    }
+    if (story)
+      episodeOverrides.set(story.key, {
+        source: "tmdb",
+        kind: "group:mock-story",
+        label: "Story arcs",
+      });
+  }
   const tmdbAired = { source: "tmdb", kind: "aired" };
   const tvdbAired = { source: "tvdb", kind: "aired" };
   function episodeOrder(key: string): EpisodeOrderDetails | undefined {
@@ -3992,12 +4015,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return [tvdbAired, { source: "tvdb", kind: "dvd" }, { source: "tvdb", kind: "absolute" }];
       }
       if (source.id === "tmdb") {
-        return [tmdbAired, { source: "tmdb", kind: "group:mock-story", label: "Story arcs" }];
+        return [
+          tmdbAired,
+          ...mockEpisodeGroups.map((group) => ({
+            source: "tmdb",
+            kind: `group:${group.id}`,
+            label: group.name,
+          })),
+        ];
       }
       const pluginId = source.id.startsWith("plugin:") ? source.id.slice("plugin:".length) : "";
-      const kinds = pluginSources.find((entry) => entry.id === pluginId)?.episodeOrders ?? [
-        "aired",
-      ];
+      const kinds =
+        pluginSources.find((entry) => entry.id === pluginId)?.episodeOrders ??
+        (pluginId === "community.anidb" ? ["aired", "absolute"] : ["aired"]);
       return kinds.map((kind) => ({ source: source.id, kind }));
     });
     return {
@@ -5064,6 +5094,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    const orderResponse = metadataEpisodeOrders(method, p, body);
+    if (orderResponse) return orderResponse;
     const groupMatch = /^\/viewer-groups(?:\/([^/]+))?$/.exec(p);
     if (groupMatch) {
       if (method === "GET") {
@@ -5283,7 +5315,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "POST") return json(card(manualTitle(body as Fields)), 201);
       if (method !== "GET") return err(405, "method_not_allowed", "method not allowed");
       const list = url.searchParams.get("list");
-      if (list === "suggestions") return json({ items: [] });
+      if (list === "suggestions") {
+        return json({
+          items: [...titleSuggestions].flatMap(([key, match]) => {
+            const title = byKey.get(key);
+            if (!title) return [];
+            return [
+              {
+                ...card(title),
+                match: {
+                  ...card(match),
+                  source: "tmdb",
+                  providerId: matchProviderId(match.key, "tmdb"),
+                },
+              },
+            ];
+          }),
+        });
+      }
       const rows =
         list === "edited"
           ? [...overrides.keys()].map((key) => byKey.get(key)!)
@@ -10138,7 +10187,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
             (item) =>
               item.type === t.type && matchProviderId(item.key, source!) === provider?.providerId,
           );
-          return next ? json({ key: next.key }) : err(404, "not_found", "no such title");
+          if (!next) return err(404, "not_found", "no such title");
+          if (titleSuggestions.get(t.key)?.key === next.key) {
+            titleSuggestions.delete(t.key);
+            overrides.delete(t.key);
+            const index = catalog.indexOf(t);
+            if (index >= 0) catalog.splice(index, 1);
+          }
+          return json({ key: next.key });
         }
         const search = (q.get("q") ?? "").toLowerCase();
         const year = Number(q.get("year"));

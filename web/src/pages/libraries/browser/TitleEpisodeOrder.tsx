@@ -22,7 +22,7 @@ function sourceNameFor(sourceId: string, sources?: MetadataSource[]) {
   return sources?.find((entry) => entry.id === sourceId)?.name;
 }
 
-function orderLabel(order: EpisodeOrder, sources?: MetadataSource[]) {
+export function orderLabel(order: EpisodeOrder, sources?: MetadataSource[]) {
   if (order.source === "tmdb") {
     if (order.kind === "aired") return t("TMDB aired order");
     if (order.kind.startsWith("group:")) {

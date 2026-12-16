@@ -1,6 +1,7 @@
 import {
   Badge,
   Button,
+  EmptyState,
   Input,
   Select,
   Spinner,
@@ -15,7 +16,10 @@ import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { Field } from "../../components/fields";
+import { PagedTable } from "../../components/PagedTable";
+import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { getLocale, localized, t, tn } from "../../i18n";
+import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { api, apiFetch, errorMessage } from "../../lib/api";
 import type { ShowOrderCard } from "../../lib/contract";
 import { useAsync, useMediaQuery } from "../../lib/hooks";
@@ -28,7 +32,7 @@ import {
   type MetadataSource,
 } from "../../lib/metadataSources";
 import type { EtherUser } from "../../lib/types";
-import { episodeOrderReason } from "../libraries/browser/TitleEpisodeOrder";
+import { episodeOrderReason, orderLabel } from "../libraries/browser/TitleEpisodeOrder";
 import { TitleInspector } from "../libraries/browser/TitleInspector";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 
@@ -58,6 +62,12 @@ const KIND: Record<number, string> = localized(() => ({
   6: t("Production"),
   7: t("TV"),
 }));
+type OrderFilter = "all" | "default" | "custom";
+const orderFilters = localized(() => [
+  { value: "all" as const, label: t("All") },
+  { value: "default" as const, label: t("Uses default") },
+  { value: "custom" as const, label: t("Custom") },
+]);
 const viewerLabel = (u: EtherUser) => u.title || u.username;
 
 function sourceNameFor(sourceId: string, sources?: MetadataSource[]) {
@@ -65,37 +75,6 @@ function sourceNameFor(sourceId: string, sources?: MetadataSource[]) {
     return builtinMetadataSources[sourceId].name;
   }
   return sources?.find((entry) => entry.id === sourceId)?.name;
-}
-
-function orderLabel(order: EpisodeOrder, sources?: MetadataSource[]) {
-  if (order.source === "tmdb") {
-    if (order.kind === "aired") return t("TMDB aired order");
-    if (order.kind.startsWith("group:")) {
-      return order.label
-        ? t("TMDB episode group ({group})", { group: order.label })
-        : t("TMDB episode group");
-    }
-  }
-  if (order.source === "tvdb") {
-    if (order.kind === "aired" || order.kind === "official") return t("TheTVDB official (aired)");
-    if (order.kind === "dvd") return t("TheTVDB DVD");
-    if (order.kind === "absolute") return t("TheTVDB absolute");
-  }
-  const name = sourceNameFor(order.source, sources);
-  if (name) {
-    const kindLabel =
-      order.label && order.label !== name
-        ? order.label
-        : order.kind === "aired" || order.kind === "official"
-          ? t("Aired order")
-          : order.kind === "dvd"
-            ? t("DVD")
-            : order.kind === "absolute"
-              ? t("Absolute")
-              : order.kind;
-    return [name, kindLabel].join(" · ");
-  }
-  return order.label ?? order.source;
 }
 
 function sourceLabel(order: EpisodeOrder, sources?: MetadataSource[]) {
@@ -122,52 +101,41 @@ function differsFromDefault(order: EpisodeOrderProvenance | undefined): boolean 
   );
 }
 
-function isInteractiveTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof Element &&
-    Boolean(
-      target.closest(
-        "a, button, input, select, textarea, [role='menu'], [role='menuitem'], [data-ui-overlay]",
-      ),
-    )
-  );
-}
-
 /** Find a show, then edit its episode order (a record) in a single drawer. */
 export function EpisodeOrders() {
-  const compact = useMediaQuery("(max-width: 767px)");
   const sources = useAsync(metadataSources, []);
   const tmdbAvailable = sources.data?.some((source) => source.id === "tmdb" && source.configured);
   const [params, setParams] = useSearchParams();
   const titleKey = params.get("title");
+  const [filter, setFilter] = useState<OrderFilter>("all");
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
-  const [results, setResults] = useState<ShowOrderCard[] | null>(null);
   const [show, setShow] = useState<ShowOrderCard | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const search = async (term: string) => {
-    if (!term.trim()) return;
-    setSubmitted(term);
-    setBusy(true);
-    try {
+  const results = useAsync(
+    async (signal) => {
       const searchParams = new URLSearchParams({
-        q: term.trim(),
+        q: submitted,
         type: "show",
         limit: "15",
         episodeOrder: "1",
       });
       const response = await apiFetch<{ items: ShowOrderCard[] | null }>(
         `/catalog/search?${searchParams}`,
-        { method: "POST" },
+        { method: "POST", signal },
       );
-      setResults(response.items ?? []);
-    } catch (e) {
-      toast.error(t("Search failed"), { description: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+      return response.items ?? [];
+    },
+    [],
+    submitted,
+  );
+
+  const rows = (results.data ?? []).filter((item) => {
+    if (filter === "all") return true;
+    if (!item.episodeOrder) return false;
+    return differsFromDefault(item.episodeOrder) === (filter === "custom");
+  });
 
   const resetShowOrder = async (item: ShowOrderCard) => {
     setBusy(true);
@@ -177,7 +145,7 @@ export function EpisodeOrders() {
         body: JSON.stringify({ order: null }),
       });
       toast.success(t("Episode order saved"));
-      if (submitted) await search(submitted);
+      await results.reload();
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -204,7 +172,7 @@ export function EpisodeOrders() {
         key: "details",
         label: t("Title details"),
         icon: Tv,
-        onSelect: () => setParams(showPath(item.key)),
+        onSelect: () => setParams(showPath(item.key), { preventScrollReset: true }),
       },
     ];
     if (item.episodeOrder?.override) {
@@ -225,202 +193,136 @@ export function EpisodeOrders() {
   return (
     <>
       <MetadataWorkspace
-        fullWidth
+        list
         aside={null}
         main={
-          <div className="mx-auto w-full max-w-4xl space-y-4 p-4 sm:p-6">
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void search(query);
-              }}
-            >
-              <div className="min-w-0 flex-1">
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <form
+                role="search"
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  setSubmitted(query.trim());
+                }}
+              >
                 <Input
-                  className="min-w-0 flex-1"
+                  type="search"
+                  className="w-full sm:w-80"
                   aria-label={t("Find a show")}
                   value={query}
-                  onChange={(e) => setQuery(e.currentTarget.value)}
-                  placeholder={t("Search shows to customise episode order…")}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setQuery(value);
+                    if (!value.trim()) setSubmitted("");
+                  }}
+                  placeholder={t("Find a show")}
                 />
-              </div>
-              <Button
-                type="submit"
-                variant="outline"
-                className="shrink-0"
-                disabled={busy || !query.trim()}
-              >
-                <Search size={14} /> {t("Search")}
-              </Button>
-            </form>
-
-            {tmdbAvailable === false ? (
-              <p className="text-sm text-fg-muted">
-                {t("TMDB episode groups need TMDB. Manage other orders from the show’s details.")}
-              </p>
-            ) : null}
-
-            {results === null ? (
-              <div className="metadata-empty">
-                <Tv size={24} />
-                <h2>{t("Select a show")}</h2>
-                <p>
-                  {t(
-                    "Search for any TV series to switch between aired, DVD, absolute, or viewer-specific episode orders.",
-                  )}
-                </p>
-              </div>
-            ) : results.length ? (
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-fg-muted">
-                  {tn(results.length, "{count} series found", "{count} series found")}
-                </p>
-                {compact ? (
-                  <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
-                    {results.map((item) => {
-                      const order = item.episodeOrder;
-                      const custom = differsFromDefault(order);
-                      const ariaName = item.year
-                        ? t("{title} ({year})", { title: item.title, year: item.year })
-                        : item.title;
-                      return (
-                        <li
-                          key={item.key}
-                          className="flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-surface-hover/50"
-                          onClick={(e) => {
-                            if (isInteractiveTarget(e.target)) return;
-                            setShow(item);
-                          }}
-                        >
+                <Button type="submit" variant="outline">
+                  <Search size={14} aria-hidden /> {t("Search")}
+                </Button>
+              </form>
+              <ToolbarPicker<OrderFilter>
+                ariaLabel={t("Filter")}
+                value={filter}
+                options={orderFilters}
+                onChange={setFilter}
+              />
+            </div>
+            {results.error ? (
+              <ErrorPanel error={results.error} onRetry={() => void results.reload()} />
+            ) : results.loading ? (
+              <Spinner label={t("Loading…")} />
+            ) : (
+              <PagedTable<ShowOrderCard>
+                rows={rows}
+                rowKey={(item) => item.key}
+                pageSize={15}
+                labels={pagedTableLabels()}
+                onRowClick={(item) => setShow(item)}
+                rowClassName={() => "cursor-pointer"}
+                empty={
+                  <EmptyState
+                    icon={<Tv />}
+                    title={
+                      filter !== "all"
+                        ? t("Nothing matches")
+                        : submitted
+                          ? t("No shows match “{query}”.", { query: submitted })
+                          : t("No results")
+                    }
+                  />
+                }
+                columns={[
+                  {
+                    key: "show",
+                    header: t("Show"),
+                    mobileRole: "primary",
+                    cell: (item) => (
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Artwork
+                          src={item.poster}
+                          alt=""
+                          title={item.title}
+                          className="aspect-[2/3] w-8 shrink-0 rounded"
+                        />
+                        <div className="min-w-0">
                           <button
                             type="button"
-                            aria-label={ariaName}
-                            onClick={() => setShow(item)}
-                            className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none focus-visible:underline"
+                            className="block max-w-full break-words text-left font-medium text-fg hover:underline focus-visible:outline-none focus-visible:underline"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setShow(item);
+                            }}
                           >
-                            <Artwork
-                              src={item.poster}
-                              alt=""
-                              title={item.title}
-                              className="aspect-[2/3] w-10 shrink-0 rounded"
-                            />
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center gap-2">
-                                <span className="truncate text-sm font-medium text-fg">
-                                  {item.title}
-                                </span>
-                                {item.year ? (
-                                  <span className="shrink-0 text-xs text-fg-muted">
-                                    {item.year}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {order ? (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="truncate text-xs text-fg-muted">
-                                    {orderLabel(order.effective, sources.data ?? undefined)}
-                                  </span>
-                                  {custom ? <Badge variant="info">{t("Custom")}</Badge> : null}
-                                </div>
-                              ) : null}
-                            </div>
+                            {item.title}
                           </button>
-                          <ActionMenu
-                            label={t("More actions for {name}", { name: item.title })}
-                            disabled={busy}
-                            items={rowMenuItems(item)}
-                          />
-                        </li>
+                          {item.year ? (
+                            <span className="block text-xs text-fg-muted">{item.year}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "order",
+                    header: t("Episode order"),
+                    cell: ({ episodeOrder: order }) => {
+                      if (!order) return <span className="text-fg-muted">—</span>;
+                      const custom = differsFromDefault(order);
+                      return (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-fg">
+                            {orderLabel(order.effective, sources.data ?? undefined) ||
+                              t("No source configured")}
+                          </span>
+                          {custom ? <Badge variant="info">{t("Custom")}</Badge> : null}
+                        </div>
                       );
-                    })}
-                  </ul>
-                ) : (
-                  <div className="overflow-hidden rounded-lg border border-border bg-surface">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-bg-subtle text-xs text-fg-muted">
-                        <tr>
-                          <th className="px-3 py-2 font-medium">{t("Show")}</th>
-                          <th className="px-3 py-2 font-medium">{t("Episode order")}</th>
-                          <th className="w-12 px-2 py-2">
-                            <span className="sr-only">{t("Actions")}</span>
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {results.map((item) => {
-                          const order = item.episodeOrder;
-                          const custom = differsFromDefault(order);
-                          const ariaName = item.year
-                            ? t("{title} ({year})", { title: item.title, year: item.year })
-                            : item.title;
-                          return (
-                            <tr
-                              key={item.key}
-                              className="cursor-pointer border-t border-border transition-colors hover:bg-surface-hover/50"
-                              onClick={(e) => {
-                                if (isInteractiveTarget(e.target)) return;
-                                setShow(item);
-                              }}
-                            >
-                              <td className="px-3 py-2.5">
-                                <button
-                                  type="button"
-                                  aria-label={ariaName}
-                                  onClick={() => setShow(item)}
-                                  className="flex min-w-0 max-w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:underline"
-                                >
-                                  <Artwork
-                                    src={item.poster}
-                                    alt=""
-                                    title={item.title}
-                                    className="aspect-[2/3] w-9 shrink-0 rounded"
-                                  />
-                                  <span className="min-w-0">
-                                    <span className="block truncate font-medium text-fg">
-                                      {item.title}
-                                    </span>
-                                    {item.year ? (
-                                      <span className="block text-xs text-fg-muted">
-                                        {item.year}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                </button>
-                              </td>
-                              <td className="px-3 py-2.5">
-                                {order ? (
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-fg">
-                                      {orderLabel(order.effective, sources.data ?? undefined)}
-                                    </span>
-                                    {custom ? <Badge variant="info">{t("Custom")}</Badge> : null}
-                                  </div>
-                                ) : (
-                                  <span className="text-fg-muted">—</span>
-                                )}
-                              </td>
-                              <td className="w-12 px-2 py-2.5 text-right">
-                                <ActionMenu
-                                  label={t("More actions for {name}", { name: item.title })}
-                                  disabled={busy}
-                                  items={rowMenuItems(item)}
-                                />
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="py-6 text-center text-sm text-fg-muted">
-                {t("No shows match “{query}”.", { query: submitted })}
-              </p>
+                    },
+                  },
+                  {
+                    key: "actions",
+                    header: <span className="sr-only">{t("Actions")}</span>,
+                    align: "right",
+                    cell: (item) => (
+                      <div
+                        className="flex justify-end"
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <ActionMenu
+                          label={t("More actions for {name}", { name: item.title })}
+                          disabled={busy}
+                          items={rowMenuItems(item)}
+                        />
+                      </div>
+                    ),
+                  },
+                ]}
+              />
             )}
-          </div>
+          </>
         }
       />
       {show ? (
@@ -429,9 +331,7 @@ export function EpisodeOrders() {
           tmdbAvailable={Boolean(tmdbAvailable)}
           sources={sources.data ?? undefined}
           onClose={() => setShow(null)}
-          onOrderChanged={() => {
-            if (submitted) void search(submitted);
-          }}
+          onOrderChanged={() => void results.reload()}
         />
       ) : null}
       {titleKey ? (
@@ -440,9 +340,7 @@ export function EpisodeOrders() {
           titleKey={titleKey}
           onClose={() => setParams(showPath(null))}
           onMatch={(key) => setParams(showPath(key))}
-          onEpisodeOrderSaved={() => {
-            if (submitted) void search(submitted);
-          }}
+          onEpisodeOrderSaved={() => void results.reload()}
         />
       ) : null}
     </>

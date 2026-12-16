@@ -104,7 +104,7 @@ describe("Collection Studio editor", () => {
     expect(within(pageMenu).queryByRole("menuitem", { name: /Music/ })).toBeNull();
     expect(within(pageMenu).queryByRole("menuitem", { name: /Studio Clips/ })).toBeNull();
     fireEvent.click(within(drawer).getByRole("switch", { name: /Show in the Collections tab/ }));
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(
       () =>
         expect(
@@ -147,7 +147,7 @@ describe("Collection Studio editor", () => {
     expect(within(drawer).queryByRole("button", { name: "Include everything" })).toBeNull();
     await waitFor(() => expect(previewBodies(fake).length).toBeGreaterThan(0), WAIT);
 
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     const editDrawer = await screen.findByRole("dialog", { name: "Edit collection" }, WAIT);
     fireEvent.click(within(editDrawer).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
@@ -532,7 +532,7 @@ describe("Collection Studio gallery", () => {
       await within(drawer).findByRole("button", { name: "Use The Matrix poster" }, WAIT),
     );
     expect(within(drawer).getByLabelText("Custom image URL")).toHaveValue("/matrix.jpg");
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PUT", "/collections/c1")).toHaveLength(1), WAIT);
     expect(
       (calls(fake, "PUT", "/collections/c1")[0]!.body as CollectionSpec).artwork,

@@ -2160,6 +2160,20 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}()
 	tailEligible := early.live != nil && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly
+	lateReplacementEligible := tailEligible && core.ExplicitPlay(ctx) && pin == nil && titleVC == nil && showVC == nil &&
+		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) &&
+		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx) && core.PlaybackAudioSearch(ctx) == nil
+	lateReplacementTried := false
+	tryLateReplacement := func(tried []candidate) *core.Resolution {
+		if !lateReplacementEligible || lateReplacementTried || ctx.Err() != nil {
+			return nil
+		}
+		autoReq := req
+		autoReq.Prefer = requestedPreference
+		res, attempted := s.replaceWithLateCached(ctx, autoReq, sreq, profile, early.live, results, tried, &trace)
+		lateReplacementTried = attempted
+		return res
+	}
 	nextBatch := func() ([]candidate, error) {
 		if !tailEligible || pastPlayDeadlineWithUnverified(ctx) || core.PlaybackAudioSearch(ctx).Exhausted() {
 			return nil, nil
@@ -2503,6 +2517,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 	preferred, err := s.resolvePreferred(ctx, req, pin, cands, &trace, rcfg.HealthRace)
+	if preferred.attempted && preferred.resolution == nil && preferredCand != nil &&
+		!errors.Is(err, core.ErrPreparing) && !errors.Is(err, errOnDemandForeground) {
+		if res := tryLateReplacement([]candidate{*preferredCand}); res != nil {
+			return res, nil
+		}
+	}
 	// The Auto slot can promote the only early candidate to the preferred
 	// position. If it fails, that preference must not end discovery.
 	if err != nil && tailEligible && preferred.attempted && len(cands) == 1 && ctx.Err() == nil &&
@@ -2742,6 +2762,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if !tailEligible || ctx.Err() != nil || errors.Is(primaryErr, errOnDemandForeground) || errors.Is(primaryErr, errHealthBudget) {
 			break
 		}
+		if res := tryLateReplacement(concat(lead, primary)); res != nil {
+			return res, nil
+		}
 		batch, err = nextBatch()
 		if err != nil {
 			trace.Err = err.Error()
@@ -2769,6 +2792,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
+	}
+	if !errors.Is(primaryErr, errOnDemandForeground) {
+		if res := tryLateReplacement(concat(lead, primary, downgrades)); res != nil {
+			return res, nil
+		}
 	}
 	if errors.Is(primaryErr, core.ErrBudgetExhausted) && ctx.Err() == nil &&
 		!errors.Is(primaryErr, errOnDemandForeground) && !errors.Is(primaryErr, errHealthBudget) {
@@ -2867,6 +2895,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 
 	// The resolver's own order: comparable quality (rescue included)
 	// before any drastic downgrade, which are already sorted by quality.
+	if res := tryLateReplacement(concat(lead, primary, rescuePrimary, downgrades)); res != nil {
+		return res, nil
+	}
 	if res := s.lastResort(ctx, inconclusive, t.Key, concat(lead, primary, rescuePrimary, downgrades), &trace); res != nil {
 		if res.QualityFallback == "" && slices.ContainsFunc(downgrades, func(c candidate) bool { return c.rel.ID == res.Release.ID }) {
 			trace.Downgrade = downgradeNote(reference, res.Release, len(primary) > 0)

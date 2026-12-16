@@ -3607,6 +3607,7 @@
   "m_075742fcbb994e": "Połącz bazę danych",
   "m_07585a641ed71e": "Podstawowy adres URL",
   "m_0758bc0bf0315a": "Zostaw 24 godziny.",
+  "m_07591440fd4447": "Podczas sprawdzania pierwszej kopii pojawiła się kopia gotowa do odtworzenia. Ether przełączył się na nią, gdy nie udało się zweryfikować pierwszej.",
   "m_0759ece0c66447": "Ether zamyka wstrzymany strumień po upływie ustawionej liczby minut od ostatniego zgłoszenia aplikacji. Wiele aplikacji nadal zgłasza pauzę, dopóki widz pozostaje na ekranie pauzy, więc strumień pozostaje otwarty do jego wyjścia. Możesz wybrać od 2 do 1440 minut.",
   "m_0759ee50b4085b": "Ogranicza rozdzielczość pobieranych plików. Wartość 0 oznacza brak ograniczenia.",
   "m_075aa284943b00": "Oryginalne filmy i seriale Apple TV+, których kuratorem jest zespół Kometa w MDBList.",

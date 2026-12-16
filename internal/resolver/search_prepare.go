@@ -907,6 +907,7 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 }
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
+	var round *sourceRound
 	onArrived := func(batch []core.Release) {
 		defer p.recoverSearchPanic("publish arriving sources", nil)
 		batch = p.svc.stripNativeLocalFiles(batch)
@@ -914,6 +915,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			return
 		}
 		ls.add(p.svc, batch)
+		round.noteRows(batch)
 		p.arrived(batch)
 	}
 	if p.disabled {
@@ -927,7 +929,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
 	searchCtx = ls.withPlayPriority(searchCtx)
-	searchCtx, round := p.watchSources(searchCtx, req)
+	searchCtx, round = p.watchSources(searchCtx, req)
 	ls.mu.Lock()
 	ls.sourceRound = round
 	ls.mu.Unlock()

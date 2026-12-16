@@ -3477,6 +3477,7 @@
   "m_075742fcbb994e": "Anslut din databas",
   "m_07585a641ed71e": "Bas-URL",
   "m_0758bc0bf0315a": "Behåll 24 timmar.",
+  "m_07591440fd4447": "En kopia som var klar att spela upp dök upp medan den första kontrollerades. Ether bytte när den första kopian inte kunde bekräftas.",
   "m_0759ece0c66447": "Ether stänger en pausad ström när det angivna antalet minuter gått sedan det senaste meddelandet från appen. Många appar fortsätter att rapportera pausen så länge pausskärmen visas. Då hålls strömmen öppen tills tittaren lämnar den. Du kan ange 2 till 1440 minuter.",
   "m_0759ee50b4085b": "Begränsar nedladdningar till den här upplösningen. 0 betyder ingen gräns.",
   "m_075aa284943b00": "Apple TV+ originalfilmer och serier, kurerade av Kometa-teamet på MDBList.",

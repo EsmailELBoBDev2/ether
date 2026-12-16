@@ -3477,6 +3477,7 @@
   "m_075742fcbb994e": "Yhdistä tietokantasi",
   "m_07585a641ed71e": "Perus-URL",
   "m_0758bc0bf0315a": "Säilytä 24 tuntia.",
+  "m_07591440fd4447": "Toistovalmis kopio löytyi, kun ensimmäistä kopiota tarkistettiin. Ether vaihtoi siihen, kun ensimmäistä kopiota ei voitu vahvistaa.",
   "m_0759ece0c66447": "Ether sulkee keskeytetyn suoratoiston, kun sovelluksen viimeisestä ilmoituksesta on kulunut näin monta minuuttia. Monet sovellukset ilmoittavat tauosta toistuvasti, kun taukonäkymä on auki. Tällaiset suoratoistot pysyvät avoinna, kunnes katselija poistuu taukonäkymästä. Sallitut arvot ovat 2–1440 minuuttia.",
   "m_0759ee50b4085b": "Rajoittaa lataukset tähän tarkkuuteen. 0 tarkoittaa, ettei rajaa ole.",
   "m_075aa284943b00": "Apple TV+:n alkuperäisiä elokuvia ja sarjoja, jotka Kometa-tiimi kuratoi MDBListissä.",

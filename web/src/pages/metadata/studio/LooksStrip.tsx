@@ -94,7 +94,8 @@ function LookPreviewThumb({ id, url }: { id: string; url: string | null }) {
   }, [needsFetch, url]);
 
   const resolvedSrc = needsFetch ? blobUrl : url;
-  const failed = Boolean(url) && (failedUrl === url || (resolvedSrc !== null && failedUrl === resolvedSrc));
+  const failed =
+    Boolean(url) && (failedUrl === url || (resolvedSrc !== null && failedUrl === resolvedSrc));
   const ready = Boolean(resolvedSrc) && !failed && loadedUrl === resolvedSrc;
   const imgRef = useCallback(
     (img: HTMLImageElement | null) => {

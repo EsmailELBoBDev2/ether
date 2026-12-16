@@ -94,6 +94,7 @@ type changesState struct {
 type manualSyncKey struct{}
 
 func (c *Catalog) syncChangesType(ctx context.Context, src changesSource, tv bool, today time.Time) error {
+	// A type with no progress of its own inherits the day older versions shared.
 	return c.syncChangeFeed(ctx, src, tv, today, changesKey(tv), changesStateKey(tv),
 		func(ctx context.Context, ids []int64) (refreshResult, error) { return c.refreshChanged(ctx, tv, ids) },
 		"changes_since")
@@ -208,11 +209,6 @@ func (c *Catalog) syncChangeFeed(ctx context.Context, src changesSource, tv bool
 		c.log.Warn("catalog: TMDB changes deferred", "tv", tv, "count", len(state.Deferred))
 	}
 	return errors.Join(feedErr, refreshErr, saveErr)
-}
-
-// A type with no progress of its own inherits the day older versions shared.
-func (c *Catalog) changesSince(ctx context.Context, tv bool) (time.Time, error) {
-	return c.readChangesSince(ctx, changesKey(tv), "changes_since")
 }
 
 func (c *Catalog) readChangesSince(ctx context.Context, keys ...string) (time.Time, error) {

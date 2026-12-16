@@ -76,10 +76,7 @@ export type LooksStripProps = {
 export type ElementPaletteProps = {
   settings: Overlays;
   disabled?: boolean;
-  onAddElement: (
-    kind: BuiltinLayerId | CanvasElementKind,
-    opts?: AddElementOptions,
-  ) => void;
+  onAddElement: (kind: BuiltinLayerId | CanvasElementKind, opts?: AddElementOptions) => void;
   onSelectElement: (id: string) => void;
 };
 

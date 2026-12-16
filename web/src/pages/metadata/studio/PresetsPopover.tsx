@@ -188,14 +188,8 @@ export function PresetsPopover({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
-  const allPresets = useMemo(
-    () => [...customPresets, ...STUDIO_LOOKS],
-    [customPresets, locale],
-  );
-  const activeId = useMemo(
-    () => detectPresetId(settings, allPresets),
-    [settings, allPresets],
-  );
+  const allPresets = useMemo(() => [...customPresets, ...STUDIO_LOOKS], [customPresets, locale]);
+  const activeId = useMemo(() => detectPresetId(settings, allPresets), [settings, allPresets]);
 
   const ratingSourcesKey = useMemo(
     () => (settings.ratingSources ? settings.ratingSources.join(",") : ""),
@@ -279,11 +273,7 @@ export function PresetsPopover({
     </Button>
   );
 
-  const renderPresetCard = (
-    preset: StudioPreset,
-    url: string | null,
-    isCustom: boolean,
-  ) => {
+  const renderPresetCard = (preset: StudioPreset, url: string | null, isCustom: boolean) => {
     const active = activeId === preset.id;
     const isRenaming = renamingId === preset.id;
 
@@ -492,9 +482,7 @@ export function PresetsPopover({
                 {t("Your presets")}
               </div>
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                {previewItems.custom.map(({ preset, url }) =>
-                  renderPresetCard(preset, url, true),
-                )}
+                {previewItems.custom.map(({ preset, url }) => renderPresetCard(preset, url, true))}
               </div>
             </div>
           ) : null}
@@ -506,9 +494,7 @@ export function PresetsPopover({
               </div>
             ) : null}
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-              {previewItems.builtin.map(({ preset, url }) =>
-                renderPresetCard(preset, url, false),
-              )}
+              {previewItems.builtin.map(({ preset, url }) => renderPresetCard(preset, url, false))}
             </div>
           </div>
         </div>

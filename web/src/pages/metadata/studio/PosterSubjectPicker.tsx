@@ -73,9 +73,7 @@ export function PosterSubjectPicker({
         .then((items) => {
           if (ctl.signal.aborted) return;
           const deduped = [...new Map(items.map((item) => [item.key, item])).values()];
-          const preferred = deduped.filter(
-            (item) => item.type === "movie" || item.type === "show",
-          );
+          const preferred = deduped.filter((item) => item.type === "movie" || item.type === "show");
           setResults(preferred.length > 0 ? preferred : deduped);
           setSearching(false);
         })

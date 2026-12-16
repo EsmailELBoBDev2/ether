@@ -371,7 +371,9 @@ function ShowOrderDrawer({
 
   const groups = useAsync(
     (signal) =>
-      tmdbMode ? apiFetch<Group[]>(`/metadata/shows/${key}/groups`, { signal }) : Promise.resolve([]),
+      tmdbMode
+        ? apiFetch<Group[]>(`/metadata/shows/${key}/groups`, { signal })
+        : Promise.resolve([]),
     [key, tmdbMode],
   );
   const users = useAsync(() => (tmdbMode ? api.users() : Promise.resolve([])), [tmdbMode]);
@@ -396,8 +398,7 @@ function ShowOrderDrawer({
 
   const defaultPath = `/metadata/shows/${key}/users/0`;
   const defaultSaved = useAsync(
-    (signal) =>
-      tmdbMode ? apiFetch<Preference>(defaultPath, { signal }) : Promise.resolve(null),
+    (signal) => (tmdbMode ? apiFetch<Preference>(defaultPath, { signal }) : Promise.resolve(null)),
     [defaultPath, tmdbMode],
   );
   const [defaultPref, setDefaultPref] = useState<Preference>({ groupId: "", specials: "last" });
@@ -424,9 +425,9 @@ function ShowOrderDrawer({
 
   const releaseDirty = Boolean(
     tmdbMode &&
-      releaseSaved.data &&
-      (releasePref.mode !== releaseSaved.data.mode ||
-        releasePref.groupId !== releaseSaved.data.groupId),
+    releaseSaved.data &&
+    (releasePref.mode !== releaseSaved.data.mode ||
+      releasePref.groupId !== releaseSaved.data.groupId),
   );
 
   const perform = async (fn: () => Promise<void>) => {
@@ -442,9 +443,7 @@ function ShowOrderDrawer({
 
   const previewDefault = () =>
     perform(async () => {
-      setDefaultEpisodes(
-        await apiFetch<Episode[]>(`${defaultPath}/preview`, { method: "POST" }),
-      );
+      setDefaultEpisodes(await apiFetch<Episode[]>(`${defaultPath}/preview`, { method: "POST" }));
     });
 
   const saveAll = () =>
@@ -457,9 +456,7 @@ function ShowOrderDrawer({
           await apiFetch(`/catalog/title/${encodeURIComponent(key)}/episode-order`, {
             method: "PUT",
             body: JSON.stringify({
-              order: sourceChosen
-                ? { source: sourceChosen.source, kind: sourceChosen.kind }
-                : null,
+              order: sourceChosen ? { source: sourceChosen.source, kind: sourceChosen.kind } : null,
             }),
           });
           setSourceSelection(null);
@@ -489,9 +486,7 @@ function ShowOrderDrawer({
         defaultSaved.setData(nextDefault);
         setDefaultAdopted(nextDefault);
         setDefaultPref(nextDefault);
-        setDefaultEpisodes(
-          await apiFetch<Episode[]>(`${defaultPath}/preview`, { method: "POST" }),
-        );
+        setDefaultEpisodes(await apiFetch<Episode[]>(`${defaultPath}/preview`, { method: "POST" }));
         setVersion((v) => v + 1);
         changed = true;
       }
@@ -528,8 +523,8 @@ function ShowOrderDrawer({
 
   const canSave = Boolean(
     !busy &&
-      !sourceInvalid &&
-      ((tmdbMode && Boolean(defaultSaved.data)) || (details && sourceDirty)),
+    !sourceInvalid &&
+    ((tmdbMode && Boolean(defaultSaved.data)) || (details && sourceDirty)),
   );
   const showReset = Boolean((tmdbMode && defaultSaved.data) || details?.override);
   const showFooter = Boolean(details || (tmdbMode && defaultSaved.data));
@@ -542,12 +537,7 @@ function ShowOrderDrawer({
       size="lg"
       headerActions={
         tmdbMode && defaultSaved.data ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void previewDefault()}
-          >
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void previewDefault()}>
             {t("Preview saved order")}
           </Button>
         ) : undefined
@@ -615,7 +605,9 @@ function ShowOrderDrawer({
                     id="release-numbering"
                     disabled={!releaseSaved.data || busy}
                     value={
-                      releasePref.mode === "group" ? `group:${releasePref.groupId}` : releasePref.mode
+                      releasePref.mode === "group"
+                        ? `group:${releasePref.groupId}`
+                        : releasePref.mode
                     }
                     onChange={(e) => {
                       const value = e.currentTarget.value;
@@ -642,9 +634,7 @@ function ShowOrderDrawer({
                 aria-label={t("Default order")}
               >
                 <div>
-                  <h3 className="text-sm font-semibold text-fg">
-                    {t("Default for every viewer")}
-                  </h3>
+                  <h3 className="text-sm font-semibold text-fg">{t("Default for every viewer")}</h3>
                 </div>
                 {defaultSaved.error ? (
                   <ErrorPanel

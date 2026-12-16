@@ -188,8 +188,7 @@ export function listPosterLayers(settings: Overlays): PosterLayerEntry[] {
   for (const el of settings.canvas?.elements ?? []) {
     if (!el?.id) continue;
     const name =
-      el.name?.trim() ||
-      (el.kind === "text" ? el.text?.trim() || t("Text") : shapeLabel(el.shape));
+      el.name?.trim() || (el.kind === "text" ? el.text?.trim() || t("Text") : shapeLabel(el.shape));
     entries.set(el.id, {
       id: el.id,
       kind: el.kind,
@@ -230,10 +229,7 @@ export function listPosterLayers(settings: Overlays): PosterLayerEntry[] {
   return [...entries.values()].sort((a, b) => defaultRank(a.kind) - defaultRank(b.kind));
 }
 
-function defaultShapeElement(
-  shape: CanvasShapeKind,
-  accent: string,
-): CanvasElement {
+function defaultShapeElement(shape: CanvasShapeKind, accent: string): CanvasElement {
   const id = makeStudioId("shape");
   const color = accent || "#d4a574";
   if (shape === "line") {
@@ -578,10 +574,7 @@ export function updateCustomElement(
   return next;
 }
 
-export function reorderPosterLayers(
-  settings: Overlays,
-  nextOrderBottomToTop: string[],
-): Overlays {
+export function reorderPosterLayers(settings: Overlays, nextOrderBottomToTop: string[]): Overlays {
   const canvas = cloneCanvas(settings.canvas);
   const seen = new Set<string>();
   const deduped: string[] = [];
@@ -607,7 +600,10 @@ export function resetObjectPlacement(settings: Overlays, id: string): Overlays {
     if (current.kind === "text") {
       elements[customIdx] = { ...current, x: 0.2, y: 0.44, scale: 1 };
     } else {
-      const defaults = defaultShapeElement(current.shape || "frame", current.color || settings.accent);
+      const defaults = defaultShapeElement(
+        current.shape || "frame",
+        current.color || settings.accent,
+      );
       elements[customIdx] = {
         ...current,
         x: defaults.x,

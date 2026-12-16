@@ -663,8 +663,7 @@ export function PosterEditorCanvas({
 
       const x = round4(clamp(snapped.x, -0.1, 0.98));
       const y = round4(clamp(snapped.y, -0.1, 0.98));
-      const unchanged =
-        Math.abs(x - g.initialX) < 0.0001 && Math.abs(y - g.initialY) < 0.0001;
+      const unchanged = Math.abs(x - g.initialX) < 0.0001 && Math.abs(y - g.initialY) < 0.0001;
       g.pendingNext = unchanged
         ? undefined
         : updateObjectPlacement(g.initialSettings, g.id, { x, y });

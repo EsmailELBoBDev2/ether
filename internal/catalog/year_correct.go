@@ -379,22 +379,6 @@ func (c *Catalog) enqueueMovieYear(key core.RatingKey) {
 	}
 }
 
-func (c *Catalog) drainMovieYearViews(ctx context.Context) {
-	if c.yearAhead == nil {
-		return
-	}
-	for c.yearInflightN.Load() < yearFetchSlots {
-		select {
-		case <-ctx.Done():
-			return
-		case key := <-c.yearAhead:
-			c.startYearFetch(ctx, key)
-		default:
-			return
-		}
-	}
-}
-
 func (c *Catalog) startYearFetch(ctx context.Context, key core.RatingKey) bool {
 	if c.yearInflightN.Load() >= yearFetchSlots {
 		return false

@@ -592,12 +592,20 @@ function buildLogoLayer(
   landscape: boolean,
 ): RenderedLayer {
   const sizeMult = s.logoSize === "small" ? 0.8 : s.logoSize === "large" ? 1.15 : 1;
-  const naturalWidth = landscape ? clamp(0.48 * sizeMult, 0.34, 0.64) : clamp(0.76 * sizeMult, 0.56, 0.88);
-  const naturalHeight = landscape ? 0.30 : 0.20;
+  const naturalWidth = landscape
+    ? clamp(0.48 * sizeMult, 0.34, 0.64)
+    : clamp(0.76 * sizeMult, 0.56, 0.88);
+  const naturalHeight = landscape ? 0.3 : 0.2;
   const hasRatingsAtBottom =
     (s.ratings || s.details) && s.ratingLayout !== "off" && s.position !== "top";
   const naturalX = landscape ? 0.05 : (1 - naturalWidth) / 2;
-  const naturalY = landscape ? (hasRatingsAtBottom ? 0.45 : 0.55) : hasRatingsAtBottom ? 0.63 : 0.72;
+  const naturalY = landscape
+    ? hasRatingsAtBottom
+      ? 0.45
+      : 0.55
+    : hasRatingsAtBottom
+      ? 0.63
+      : 0.72;
 
   const vw = 480;
   const vh = 180;
@@ -617,8 +625,7 @@ function buildLogoLayer(
   const lineStep = Math.round(fontSize * 1.16);
   const eyebrowGap = 16;
   const eyebrowH = hasThe ? 14 : 0;
-  const blockH =
-    (hasThe ? eyebrowH + eyebrowGap : 0) + capH + (lines.length - 1) * lineStep + 18;
+  const blockH = (hasThe ? eyebrowH + eyebrowGap : 0) + capH + (lines.length - 1) * lineStep + 18;
   const topOffset = Math.max(18, Math.round((vh - blockH) / 2));
   const eyebrowY = topOffset + eyebrowH;
   const firstY = hasThe ? eyebrowY + eyebrowGap + capH : topOffset + capH;
@@ -636,7 +643,7 @@ function buildLogoLayer(
     : "";
   const ruleY = Math.min(vh - 10, firstY + (lines.length - 1) * lineStep + 18);
   const ruleX1 = landscape ? padX : vw * 0.28;
-  const ruleX2 = landscape ? vw * 0.50 : vw * 0.72;
+  const ruleX2 = landscape ? vw * 0.5 : vw * 0.72;
 
   const innerSvg = `
     <defs>
@@ -762,7 +769,11 @@ function buildRibbonLayer(
     `;
   } else if (shape === "pill") {
     const pillFit = fitSansText(label, 196, 12.5, 9, 1.3);
-    vw = clamp(Math.ceil(estimateSansWidth(label, pillFit.fontSize, pillFit.letterSpacing) + 54), 160, 260);
+    vw = clamp(
+      Math.ceil(estimateSansWidth(label, pillFit.fontSize, pillFit.letterSpacing) + 54),
+      160,
+      260,
+    );
     vh = 38;
     naturalX = 0.04;
     naturalY = landscape ? 0.05 : 0.032;
@@ -807,7 +818,13 @@ function buildRibbonLayer(
   } else {
     // Tapered top notch
     const notchFit = fitSansText(label, 176, 12.5, 9, 1.6);
-    vw = Math.max(220, Math.min(310, Math.ceil(estimateSansWidth(label, notchFit.fontSize, notchFit.letterSpacing) + 74)));
+    vw = Math.max(
+      220,
+      Math.min(
+        310,
+        Math.ceil(estimateSansWidth(label, notchFit.fontSize, notchFit.letterSpacing) + 74),
+      ),
+    );
     vh = 40;
     naturalWidth = landscape ? clamp(vw / 780, 0.26, 0.42) : clamp(vw / 500, 0.42, 0.62);
     naturalX = (1 - naturalWidth) / 2;
@@ -933,7 +950,9 @@ function buildMarksLayer(
     const gap = 8;
     vw = chips.length * chipW + (chips.length - 1) * gap + 4;
     vh = 36;
-    naturalWidth = landscape ? clamp(chips.length * 0.095, 0.14, 0.34) : clamp(chips.length * 0.135, 0.2, 0.44);
+    naturalWidth = landscape
+      ? clamp(chips.length * 0.095, 0.14, 0.34)
+      : clamp(chips.length * 0.135, 0.2, 0.44);
     naturalHeight = landscape ? 0.088 : 0.046;
     naturalX = 0.96 - naturalWidth;
     naturalY = landscape ? 0.05 : 0.032;
@@ -963,7 +982,11 @@ function buildMarksLayer(
     // edge_pill or classic pills
     const label = secondary ? `${primary} · ${secondary}` : primary;
     const edgeFit = fitSansText(label, 146, 13.5, 10, 0.9);
-    vw = clamp(Math.ceil(estimateSansWidth(label, edgeFit.fontSize, edgeFit.letterSpacing) + 42), 112, 186);
+    vw = clamp(
+      Math.ceil(estimateSansWidth(label, edgeFit.fontSize, edgeFit.letterSpacing) + 42),
+      112,
+      186,
+    );
     vh = 36;
     naturalWidth = landscape ? clamp(vw / 720, 0.16, 0.27) : clamp(vw / 500, 0.22, 0.37);
     naturalHeight = landscape ? 0.088 : 0.048;
@@ -1129,11 +1152,7 @@ function buildRatingsLayer(
   let naturalX = 0.04;
   let naturalWidth = 0.92;
   let naturalHeight = landscape ? 0.145 : 0.088;
-  let naturalY = atTop
-    ? landscape
-      ? 0.05
-      : 0.035
-    : 1 - naturalHeight - 0.034 - bottomStripOffset;
+  let naturalY = atTop ? (landscape ? 0.05 : 0.035) : 1 - naturalHeight - 0.034 - bottomStripOffset;
   let vw = 460;
   let vh = 66;
   let innerSvg = "";
@@ -1174,7 +1193,7 @@ function buildRatingsLayer(
     const pct = clamp(info.rating / 10, 0.15, 1);
     const barW = vw - 36;
     const fillW = Math.round(barW * pct);
-    const scoreText = s.ratings ? (sourceBadges.join("  ·  ") || `★ ${combinedLabel}`) : "";
+    const scoreText = s.ratings ? sourceBadges.join("  ·  ") || `★ ${combinedLabel}` : "";
     innerSvg = `
       <defs>
         <linearGradient id="scorebar-fill-g" x1="0" y1="0" x2="1" y2="0">
@@ -1254,16 +1273,13 @@ function buildRatingsLayer(
     vh = 54;
     const items = [...sourceBadges, ...(detailText ? [detailText] : [])];
     const pillFill =
-      s.style === "solid"
-        ? "#101723"
-        : s.style === "minimal"
-          ? "#0a0f18"
-          : "#111a28";
+      s.style === "solid" ? "#101723" : s.style === "minimal" ? "#0a0f18" : "#111a28";
     const pillOp = s.style === "solid" ? "0.98" : s.style === "minimal" ? "0.45" : "0.8";
     const strokeOp = s.style === "solid" ? "0.32" : s.style === "minimal" ? "0.45" : "0.24";
     const gap = 10;
     const widths = items.map((item) => Math.max(94, Math.min(200, item.length * 10 + 36)));
-    const totalW = widths.reduce((sum, itemW) => sum + itemW, 0) + Math.max(0, items.length - 1) * gap;
+    const totalW =
+      widths.reduce((sum, itemW) => sum + itemW, 0) + Math.max(0, items.length - 1) * gap;
     let cursorX = Math.max(4, (vw - totalW) / 2);
     innerSvg = items
       .map((item, idx) => {
@@ -1376,7 +1392,11 @@ function buildCustomElementLayer(
   const fill = safeHex(el.color, fallbackAccent);
   const stroke = safeHex(el.strokeColor, fill);
   const strokeWidth = clamp(el.strokeWidth ?? 3, 1, 16);
-  const naturalWidth = clamp(el.width ?? (shape === "frame" ? 0.92 : shape === "line" ? 0.72 : 0.36), 0.04, 1);
+  const naturalWidth = clamp(
+    el.width ?? (shape === "frame" ? 0.92 : shape === "line" ? 0.72 : 0.36),
+    0.04,
+    1,
+  );
   const naturalHeight = clamp(
     el.height ?? (shape === "frame" ? 0.94 : shape === "line" ? 0.016 : 0.16),
     0.008,
@@ -1536,7 +1556,16 @@ function buildCanvasPreview(
       showStandaloneAge ||
       (showMarks && (s.qualityStyle === "quality_age" || s.qualityStyle === "age_only"));
     if ((s.ratings || s.details) && s.ratingLayout !== "off" && !isHidden("ratings")) {
-      rendered.push(buildRatingsLayer(s, info, objects.ratings, landscape, ageAlreadyShown, resolveRatings?.(s)));
+      rendered.push(
+        buildRatingsLayer(
+          s,
+          info,
+          objects.ratings,
+          landscape,
+          ageAlreadyShown,
+          resolveRatings?.(s),
+        ),
+      );
     }
     for (const [idx, el] of (s.canvas?.elements ?? []).entries()) {
       if (!el?.id || el.hidden) continue;

@@ -240,11 +240,7 @@ function RibbonShapePreview({ shape }: { shape: Exclude<RibbonShape, "" | "off">
   );
 }
 
-function QualityStylePreview({
-  style,
-}: {
-  style: Exclude<QualityStyle, "" | "off" | "pills">;
-}) {
+function QualityStylePreview({ style }: { style: Exclude<QualityStyle, "" | "off" | "pills"> }) {
   return (
     <MiniCardCanvas>
       {style === "bookmark" ? (
@@ -304,8 +300,24 @@ function AgeStylePreview({ style }: { style: Exclude<AgeStyle, ""> }) {
         />
       ) : (
         <>
-          <rect x="12" y="13" width="20" height="3.5" rx="1.75" fill="currentColor" fillOpacity="0.85" />
-          <line x1="15" y1="20" x2="29" y2="20" stroke="#d4a574" strokeWidth="1.4" strokeLinecap="round" />
+          <rect
+            x="12"
+            y="13"
+            width="20"
+            height="3.5"
+            rx="1.75"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
+          <line
+            x1="15"
+            y1="20"
+            x2="29"
+            y2="20"
+            stroke="#d4a574"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
         </>
       )}
     </MiniCardCanvas>
@@ -317,29 +329,85 @@ function RatingLayoutPreview({ layout }: { layout: Exclude<RatingLayout, "" | "o
     <MiniCardCanvas>
       {layout === "frosted_bar" ? (
         <>
-          <rect x="3" y="19" width="38" height="8" rx="2.5" fill="currentColor" fillOpacity="0.24" />
+          <rect
+            x="3"
+            y="19"
+            width="38"
+            height="8"
+            rx="2.5"
+            fill="currentColor"
+            fillOpacity="0.24"
+          />
           <circle cx="9" cy="23" r="2" fill="#f5c451" />
-          <rect x="13" y="21.8" width="10" height="2.4" rx="1.2" fill="currentColor" fillOpacity="0.85" />
-          <rect x="27" y="21.8" width="10" height="2.4" rx="1.2" fill="currentColor" fillOpacity="0.45" />
+          <rect
+            x="13"
+            y="21.8"
+            width="10"
+            height="2.4"
+            rx="1.2"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
+          <rect
+            x="27"
+            y="21.8"
+            width="10"
+            height="2.4"
+            rx="1.2"
+            fill="currentColor"
+            fillOpacity="0.45"
+          />
         </>
       ) : layout === "score_bar" ? (
         <>
-          <rect x="3" y="20" width="38" height="6.5" rx="2" fill="currentColor" fillOpacity="0.16" />
+          <rect
+            x="3"
+            y="20"
+            width="38"
+            height="6.5"
+            rx="2"
+            fill="currentColor"
+            fillOpacity="0.16"
+          />
           <rect x="3" y="20" width="28" height="6.5" rx="2" fill="#d4a574" />
         </>
       ) : layout === "pills" ? (
         <>
           <rect x="4" y="19.5" width="16" height="7" rx="3.5" fill="#d4a574" fillOpacity="0.85" />
-          <rect x="22" y="19.5" width="18" height="7" rx="3.5" fill="currentColor" fillOpacity="0.3" />
+          <rect
+            x="22"
+            y="19.5"
+            width="18"
+            height="7"
+            rx="3.5"
+            fill="currentColor"
+            fillOpacity="0.3"
+          />
         </>
       ) : layout === "minimalist" ? (
         <>
           <circle cx="9" cy="23" r="2" fill="#f5c451" />
-          <rect x="13.5" y="21.5" width="12" height="3" rx="1.5" fill="currentColor" fillOpacity="0.85" />
+          <rect
+            x="13.5"
+            y="21.5"
+            width="12"
+            height="3"
+            rx="1.5"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
         </>
       ) : (
         <>
-          <rect x="6" y="18.5" width="16" height="3" rx="1.5" fill="currentColor" fillOpacity="0.85" />
+          <rect
+            x="6"
+            y="18.5"
+            width="16"
+            height="3"
+            rx="1.5"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
           <rect x="6" y="23" width="26" height="2" rx="1" fill="currentColor" fillOpacity="0.4" />
         </>
       )}
@@ -352,13 +420,37 @@ function ArtworkModePreview({ mode }: { mode: "textless" | "original" }) {
     <MiniCardCanvas>
       {mode === "textless" ? (
         <>
-          <rect x="10" y="11" width="24" height="4.5" rx="2" fill="currentColor" fillOpacity="0.85" />
-          <line x1="15" y1="18.5" x2="29" y2="18.5" stroke="#d4a574" strokeWidth="1.4" strokeLinecap="round" />
+          <rect
+            x="10"
+            y="11"
+            width="24"
+            height="4.5"
+            rx="2"
+            fill="currentColor"
+            fillOpacity="0.85"
+          />
+          <line
+            x1="15"
+            y1="18.5"
+            x2="29"
+            y2="18.5"
+            stroke="#d4a574"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
         </>
       ) : (
         <>
           <rect x="8" y="6" width="28" height="10" rx="2" fill="currentColor" fillOpacity="0.14" />
-          <rect x="11" y="20" width="22" height="3.5" rx="1.5" fill="currentColor" fillOpacity="0.55" />
+          <rect
+            x="11"
+            y="20"
+            width="22"
+            height="3.5"
+            rx="1.5"
+            fill="currentColor"
+            fillOpacity="0.55"
+          />
         </>
       )}
     </MiniCardCanvas>
@@ -398,7 +490,16 @@ function ShapeKindPreview({ shape }: { shape: CanvasShapeKind }) {
   return (
     <MiniCardCanvas>
       {shape === "frame" ? (
-        <rect x="7" y="5" width="30" height="20" rx="3" fill="none" stroke="#d4a574" strokeWidth="1.8" />
+        <rect
+          x="7"
+          y="5"
+          width="30"
+          height="20"
+          rx="3"
+          fill="none"
+          stroke="#d4a574"
+          strokeWidth="1.8"
+        />
       ) : shape === "rounded" ? (
         <rect
           x="8"
@@ -434,7 +535,15 @@ function ShapeKindPreview({ shape }: { shape: CanvasShapeKind }) {
           strokeWidth="1.5"
         />
       ) : (
-        <line x1="7" y1="15" x2="37" y2="15" stroke="#d4a574" strokeWidth="2.4" strokeLinecap="round" />
+        <line
+          x1="7"
+          y1="15"
+          x2="37"
+          y2="15"
+          stroke="#d4a574"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        />
       )}
     </MiniCardCanvas>
   );
@@ -451,9 +560,7 @@ function LayerEvidence({
 }) {
   const layer = explanation?.layers.find((entry) => entry.key === layerKey);
   if (!layer) {
-    return loading ? (
-      <p className="text-[11px] text-fg-muted">{t("Checking title…")}</p>
-    ) : null;
+    return loading ? <p className="text-[11px] text-fg-muted">{t("Checking title…")}</p> : null;
   }
 
   return (
@@ -461,10 +568,7 @@ function LayerEvidence({
       {layer.state !== "overflow" ? (
         <p
           title={layer.reason}
-          className={cn(
-            "leading-snug",
-            layer.state === "ready" ? "text-fg" : "text-fg-muted",
-          )}
+          className={cn("leading-snug", layer.state === "ready" ? "text-fg" : "text-fg-muted")}
         >
           {layer.state === "ready" && layer.labels.length > 0
             ? layer.labels.join(" · ")
@@ -580,7 +684,8 @@ export function PosterInspector({
 
     const handleAnchorPick = (ax: number, ay: number) => {
       const w = measuredSelected?.width ?? (customEl?.width ? customEl.width * currentScale : 0.25);
-      const h = measuredSelected?.height ?? (customEl?.height ? customEl.height * currentScale : 0.08);
+      const h =
+        measuredSelected?.height ?? (customEl?.height ? customEl.height * currentScale : 0.08);
       const isEdgeHuggingRibbon =
         selectedLayer.kind === "ribbon" &&
         (settings.ribbonShape === "notch" ||
@@ -590,10 +695,8 @@ export function PosterInspector({
       const mx = isEdgeHuggingRibbon ? 0 : 0.04;
       const my = isEdgeHuggingRibbon ? 0 : 0.03;
 
-      const x =
-        ax === 0 ? mx : ax === 1 ? Math.max(0, 1 - w - mx) : Math.max(0, (1 - w) / 2);
-      const y =
-        ay === 0 ? my : ay === 1 ? Math.max(0, 1 - h - my) : Math.max(0, (1 - h) / 2);
+      const x = ax === 0 ? mx : ax === 1 ? Math.max(0, 1 - w - mx) : Math.max(0, (1 - w) / 2);
+      const y = ay === 0 ? my : ay === 1 ? Math.max(0, 1 - h - my) : Math.max(0, (1 - h) / 2);
 
       onChange(updateObjectPlacement(settings, selectedId, { x: round4(x), y: round4(y) }));
     };
@@ -623,10 +726,7 @@ export function PosterInspector({
               <ArrowLeft size={13} />
               {t("Poster")}
             </Button>
-            <span
-              className="truncate text-xs font-semibold text-fg"
-              title={selectedLayer.name}
-            >
+            <span className="truncate text-xs font-semibold text-fg" title={selectedLayer.name}>
               {selectedLayer.name}
             </span>
           </div>
@@ -706,11 +806,31 @@ export function PosterInspector({
                     : "notch"
                 }
                 options={[
-                  { value: "notch", label: t("Top notch"), preview: <RibbonShapePreview shape="notch" /> },
-                  { value: "sash", label: t("Corner sash"), preview: <RibbonShapePreview shape="sash" /> },
-                  { value: "pill", label: t("Corner pill"), preview: <RibbonShapePreview shape="pill" /> },
-                  { value: "banner", label: t("Banner"), preview: <RibbonShapePreview shape="banner" /> },
-                  { value: "top_strip", label: t("Top strip"), preview: <RibbonShapePreview shape="top_strip" /> },
+                  {
+                    value: "notch",
+                    label: t("Top notch"),
+                    preview: <RibbonShapePreview shape="notch" />,
+                  },
+                  {
+                    value: "sash",
+                    label: t("Corner sash"),
+                    preview: <RibbonShapePreview shape="sash" />,
+                  },
+                  {
+                    value: "pill",
+                    label: t("Corner pill"),
+                    preview: <RibbonShapePreview shape="pill" />,
+                  },
+                  {
+                    value: "banner",
+                    label: t("Banner"),
+                    preview: <RibbonShapePreview shape="banner" />,
+                  },
+                  {
+                    value: "top_strip",
+                    label: t("Top strip"),
+                    preview: <RibbonShapePreview shape="top_strip" />,
+                  },
                   {
                     value: "bottom_strip",
                     label: t("Bottom strip"),
@@ -873,9 +993,17 @@ export function PosterInspector({
                 disabled={disabled}
                 value={settings.ageStyle || "shield"}
                 options={[
-                  { value: "shield", label: t("Shield"), preview: <AgeStylePreview style="shield" /> },
+                  {
+                    value: "shield",
+                    label: t("Shield"),
+                    preview: <AgeStylePreview style="shield" />,
+                  },
                   { value: "pill", label: t("Pill"), preview: <AgeStylePreview style="pill" /> },
-                  { value: "minimal", label: t("Minimal"), preview: <AgeStylePreview style="minimal" /> },
+                  {
+                    value: "minimal",
+                    label: t("Minimal"),
+                    preview: <AgeStylePreview style="minimal" />,
+                  },
                 ]}
                 onChange={(ageStyle) => commitPatch({ ageStyle })}
               />
@@ -1095,8 +1223,16 @@ export function PosterInspector({
                     : "none"
                 }
                 options={[
-                  { value: "tinted", label: t("Poster tint"), preview: <VignettePreview mode="tinted" /> },
-                  { value: "dark", label: t("Dark scrim"), preview: <VignettePreview mode="dark" /> },
+                  {
+                    value: "tinted",
+                    label: t("Poster tint"),
+                    preview: <VignettePreview mode="tinted" />,
+                  },
+                  {
+                    value: "dark",
+                    label: t("Dark scrim"),
+                    preview: <VignettePreview mode="dark" />,
+                  },
                   { value: "none", label: t("None"), preview: <VignettePreview mode="none" /> },
                 ]}
                 onChange={(vignette) => commitPatch({ vignette: vignette as VignetteMode })}
@@ -1111,7 +1247,9 @@ export function PosterInspector({
                 unit="%"
                 disabled={disabled}
                 onChange={(v) =>
-                  onChange(updateObjectPlacement(settings, selectedId, { opacity: round4(v / 100) }))
+                  onChange(
+                    updateObjectPlacement(settings, selectedId, { opacity: round4(v / 100) }),
+                  )
                 }
               />
             </>
@@ -1166,7 +1304,9 @@ export function PosterInspector({
                 unit="x"
                 disabled={disabled}
                 onChange={(fontSize) =>
-                  onChange(updateCustomElement(settings, selectedId, { fontSize: round4(fontSize) }))
+                  onChange(
+                    updateCustomElement(settings, selectedId, { fontSize: round4(fontSize) }),
+                  )
                 }
               />
 
@@ -1218,8 +1358,16 @@ export function PosterInspector({
                 disabled={disabled}
                 value={customEl.shape || "frame"}
                 options={[
-                  { value: "frame", label: t("Frame"), preview: <ShapeKindPreview shape="frame" /> },
-                  { value: "rounded", label: t("Box"), preview: <ShapeKindPreview shape="rounded" /> },
+                  {
+                    value: "frame",
+                    label: t("Frame"),
+                    preview: <ShapeKindPreview shape="frame" />,
+                  },
+                  {
+                    value: "rounded",
+                    label: t("Box"),
+                    preview: <ShapeKindPreview shape="rounded" />,
+                  },
                   {
                     value: "rectangle",
                     label: t("Rectangle"),
@@ -1230,7 +1378,11 @@ export function PosterInspector({
                     label: t("Ellipse"),
                     preview: <ShapeKindPreview shape="ellipse" />,
                   },
-                  { value: "line", label: t("Divider"), preview: <ShapeKindPreview shape="line" /> },
+                  {
+                    value: "line",
+                    label: t("Divider"),
+                    preview: <ShapeKindPreview shape="line" />,
+                  },
                 ]}
                 onChange={(shape) => onChange(updateCustomElement(settings, selectedId, { shape }))}
               />
@@ -1359,7 +1511,9 @@ export function PosterInspector({
                 unit="%"
                 disabled={disabled}
                 onChange={(v) =>
-                  onChange(updateObjectPlacement(settings, selectedId, { opacity: round4(v / 100) }))
+                  onChange(
+                    updateObjectPlacement(settings, selectedId, { opacity: round4(v / 100) }),
+                  )
                 }
               />
             </div>
@@ -1429,7 +1583,11 @@ export function PosterInspector({
               : "none"
           }
           options={[
-            { value: "tinted", label: t("Poster tint"), preview: <VignettePreview mode="tinted" /> },
+            {
+              value: "tinted",
+              label: t("Poster tint"),
+              preview: <VignettePreview mode="tinted" />,
+            },
             { value: "dark", label: t("Dark scrim"), preview: <VignettePreview mode="dark" /> },
             { value: "none", label: t("None"), preview: <VignettePreview mode="none" /> },
           ]}

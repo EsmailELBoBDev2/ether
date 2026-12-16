@@ -101,11 +101,7 @@ import { PresetsPopover } from "./studio/PresetsPopover";
 import { PosterEditorCanvas } from "./studio/PosterEditorCanvas";
 import { PosterInspector } from "./studio/PosterInspector";
 import { PosterSubjectPicker } from "./studio/PosterSubjectPicker";
-import type {
-  AddElementOptions,
-  LiveLayerTransform,
-  PluginBadgeSetItem,
-} from "./studio/types";
+import type { AddElementOptions, LiveLayerTransform, PluginBadgeSetItem } from "./studio/types";
 
 type MobilePanel = "elements" | "canvas" | "inspector";
 type LeftRailTab = "add" | "layers";
@@ -405,14 +401,9 @@ export function ArtworkSettings() {
   const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<StyleRule | null>(null);
 
-  const history = useStudioHistory<Overlays>(
-    draft ?? EMPTY_OVERLAYS,
-    (next) => setDraft(next),
-    {
-      enabled:
-        Boolean(draft) && !saving && !pinDrawerOpen && !folderDrawerOpen && !ruleDrawerOpen,
-    },
-  );
+  const history = useStudioHistory<Overlays>(draft ?? EMPTY_OVERLAYS, (next) => setDraft(next), {
+    enabled: Boolean(draft) && !saving && !pinDrawerOpen && !folderDrawerOpen && !ruleDrawerOpen,
+  });
 
   // Use the same catalogue and image pipeline as the Collection Studio.
   // Deterministic ordering ensures the first visit always lands on a strong showcase title.
@@ -519,10 +510,7 @@ export function ArtworkSettings() {
         : cli
           ? t("Only {scope}", { scope: clientLabel(cli) })
           : ruleDisplayName(r);
-      const hint =
-        lib && cli
-          ? clientLabel(cli)
-          : r.name?.trim() || t("Custom override");
+      const hint = lib && cli ? clientLabel(cli) : r.name?.trim() || t("Custom override");
       list.push({
         value: `rule:${r.id}`,
         label,
@@ -703,7 +691,10 @@ export function ArtworkSettings() {
     allPresets,
   );
   const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
-  const shelfCount = Math.min(6, title ? 1 + alternatives.length : (samples.data ?? []).length || 1);
+  const shelfCount = Math.min(
+    6,
+    title ? 1 + alternatives.length : (samples.data ?? []).length || 1,
+  );
 
   const layers = listPosterLayers(draft);
   const effectiveSelectedId =
@@ -760,10 +751,7 @@ export function ArtworkSettings() {
       };
     });
 
-  const handleAddElement = (
-    kind: BuiltinLayerId | CanvasElementKind,
-    opts?: AddElementOptions,
-  ) => {
+  const handleAddElement = (kind: BuiltinLayerId | CanvasElementKind, opts?: AddElementOptions) => {
     const { next, addedId } = addPosterElement(draft, kind, opts);
     commitDraft(next);
     setSelectedId(addedId);
@@ -823,10 +811,13 @@ export function ArtworkSettings() {
     setSavingPresets(true);
     setError(null);
     try {
-      const res = await apiFetch<{ customPresets?: StudioPreset[] }>("/discovery/overlays/presets", {
-        method: "PUT",
-        body: JSON.stringify({ customPresets: next }),
-      });
+      const res = await apiFetch<{ customPresets?: StudioPreset[] }>(
+        "/discovery/overlays/presets",
+        {
+          method: "PUT",
+          body: JSON.stringify({ customPresets: next }),
+        },
+      );
       setCustomPresets(res.customPresets ?? next);
       toast.success(message);
     } catch (e) {
@@ -1120,9 +1111,7 @@ export function ArtworkSettings() {
           {...searchSelectLabels()}
         />
       </div>
-      {users.error ? (
-        <ErrorPanel error={users.error} onRetry={() => void users.reload()} />
-      ) : null}
+      {users.error ? <ErrorPanel error={users.error} onRetry={() => void users.reload()} /> : null}
     </Popover>
   );
 
@@ -1305,14 +1294,8 @@ export function ArtworkSettings() {
         ) : null}
       </div>
 
-      <div
-        ref={rightPinnedRef}
-        className="flex shrink-0 flex-nowrap items-center gap-1.5"
-      >
-        <div
-          className="relative flex shrink-0 items-center"
-          onMouseDown={() => setOpenMenu(null)}
-        >
+      <div ref={rightPinnedRef} className="flex shrink-0 flex-nowrap items-center gap-1.5">
+        <div className="relative flex shrink-0 items-center" onMouseDown={() => setOpenMenu(null)}>
           <ActionMenu
             items={menuItems}
             variant="outline"
@@ -1653,7 +1636,9 @@ export function ArtworkSettings() {
                     className="h-8 w-full justify-start gap-2 px-2.5 text-xs"
                     aria-pressed={overlaysActive}
                     disabled={saving}
-                    title={overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays")}
+                    title={
+                      overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays")
+                    }
                     onClick={toggleOverlays}
                   >
                     <span

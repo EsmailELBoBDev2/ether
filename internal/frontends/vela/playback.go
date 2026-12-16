@@ -1137,7 +1137,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.retainDiagnostics()
 		s.seek++
 		s.position = pos
-		if !s.portSnapshot(w, func(copy *playSession) { i.refreshOutput(r.Context(), id, copy) }) {
+		if !s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }) {
 			return
 		}
 
@@ -1310,7 +1310,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.seek++
 		s.resetTrickplayForSourceLocked()
 		s.preparation = []frontend.HLSPreparationEvent{{Stage: "decision", At: time.Now().UTC()}}
-		if !s.portSnapshot(w, func(copy *playSession) { i.refreshOutput(r.Context(), id, copy) }) {
+		if !s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }) {
 			return
 		}
 	case "version":
@@ -1684,7 +1684,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	if pathID != adaptivePathID && !i.recheckAdaptiveOffer(w, r, v, s, id) {
 		return false, nil
 	}
-	return s.portSnapshot(w, func(copy *playSession) { i.refreshOutput(r.Context(), id, copy) }), nil
+	return s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }), nil
 }
 
 func (i *instance) observe(w http.ResponseWriter, r *http.Request) {

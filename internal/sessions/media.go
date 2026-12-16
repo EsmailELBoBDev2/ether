@@ -289,7 +289,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	var previousRendition core.HLSRung
 	var openingBudget int
-	if adaptive && !s.live && !req.PrepareOnly && req.KeepAdaptiveRendition && s.adaptiveHLS {
+	if adaptive && !s.live && !req.PrepareOnly && req.KeepAdaptiveRendition && s.adaptiveHLS && s.format == frontend.StreamHLS {
 		// Keep the client's requested cap, rather than feeding the reported
 		// output bitrate back into the next ladder as a new limit.
 		req.AdaptiveMaxBitrate = s.adaptiveMaxBitrate

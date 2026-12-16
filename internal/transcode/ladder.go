@@ -517,6 +517,8 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 	// WAN floor can yield to a better opening when the link has headroom.
 	if retained := retainedAdaptiveRung(rungs, previous, opening, budgetKbps); retained.ID != "" {
 		opening = retained
+	} else if rungs[0].VideoCopy && (budgetKbps == 0 || (rungs[0].Bandwidth+999)/1000 <= budgetKbps) {
+		opening = rungs[0]
 	} else if autoQualityChanged(s.decision.Reason) {
 		// The admitted base is already sized to what the server can encode.
 		// Higher alternatives may become viable after capacity frees up.
@@ -531,6 +533,13 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 			if (r.Bandwidth+999)/1000 <= budgetKbps {
 				opening = r
 				break
+			}
+		}
+	} else {
+		for _, r := range rungs {
+			better := r.Height > opening.Height || (r.Height == opening.Height && r.Bandwidth > opening.Bandwidth)
+			if better && s.canPrimeMeasuredHDRLocked(r) {
+				opening = r
 			}
 		}
 	}

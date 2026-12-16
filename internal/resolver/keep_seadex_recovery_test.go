@@ -53,7 +53,7 @@ func TestKeepSeaDexRecovery(t *testing.T) {
 				t.Fatal("early retry", entry)
 			}
 			if lane == "Keep" {
-				clock.add(defaultSeaDexTTL)
+				clock.add(seaDexFailureBackoff)
 			}
 			entry := pass(lane == "Play")
 			if entry == nil {

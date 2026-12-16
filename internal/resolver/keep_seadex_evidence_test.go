@@ -107,7 +107,7 @@ func TestKeepSeaDexExpansion(t *testing.T) {
 				t.Fatal(err)
 			}
 			recovered.Store(true)
-			clock.add(defaultSeaDexTTL)
+			clock.add(seaDexFailureBackoff)
 			s.runSeaDexJob(true, seaDexJob{alID: 1})
 			if entry := s.cachedSeaDexEntry(t.Context(), 1, clock.now()); entry == nil || !entry.empty() {
 				t.Fatal("lost complete empty answer", entry)

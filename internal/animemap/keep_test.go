@@ -90,7 +90,7 @@ func TestKeepAnimeLane(t *testing.T) {
 				}
 				if mode == "interval" {
 					before := hits.Load()
-					now = now.Add(opts.TTL - time.Nanosecond)
+					now = now.Add(failureBackoff - time.Nanosecond)
 					if lookup(keep) || hits.Load() != before {
 						t.Error("early Keep retry")
 					}

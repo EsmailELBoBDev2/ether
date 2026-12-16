@@ -177,7 +177,7 @@ func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 	}
 	next, idx := s.refresh(ctx, configs, due, [feedCount]feedState{}, nil, false)
 	if idx == nil || idx.asOf.IsZero() || !hasPrimaryMappings(idx) || ctx.Err() != nil {
-		s.keepRetry = s.opts.Now().Add(s.opts.TTL)
+		s.keepRetry = s.opts.Now().Add(failureBackoff)
 		return nil, ErrUnavailable
 	}
 	s.mu.Lock()

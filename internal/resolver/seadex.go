@@ -446,7 +446,6 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 				return
 			}
 		}
-		s.keepSeaDexAttempts[alID] = now.Add(s.seaDexTTL)
 	} else if s.seaDexBackedOff(alID, now) {
 		return
 	}
@@ -454,6 +453,9 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 	payload, err := s.fetchSeaDex(ctx, alID)
 	fetchedAt := s.now()
 	if err != nil {
+		if keep {
+			s.keepSeaDexAttempts[alID] = fetchedAt.Add(seaDexFailureBackoff)
+		}
 		if !keep && !errors.Is(err, context.Canceled) {
 			s.mu.Lock()
 			boundMap(s.seaDexFail, maxSeaDexMem, func(t time.Time) bool { return fetchedAt.Sub(t) >= seaDexFailureBackoff })

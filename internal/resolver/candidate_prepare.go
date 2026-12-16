@@ -129,7 +129,11 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		var subWG sync.WaitGroup
 		leadCh := make(chan validation, 1)
 		var hedgeCh chan validation
-		hedgeTimer := time.NewTimer(s.healthHedgeDelay(cand.rel))
+		delay := s.healthHedgeDelay(cand.rel)
+		if coldPlay(workCtx) {
+			delay = coldPlayGrabDelay
+		}
+		hedgeTimer := time.NewTimer(delay)
 		graceTimer := time.NewTimer(rankedSourceGrace)
 		cleanup := func() {
 			hedgeTimer.Stop()
@@ -326,7 +330,7 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 	}
 	payload, err := s.FetchPlaybackNZB(ctx, rel, fetch)
 	if err != nil {
-		return nil, err
+		return payload, err
 	}
 	if err := core.CheckPlaybackIdentity(ctx, title, rel, payload); err != nil {
 		return nil, err
@@ -346,6 +350,15 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		if err := ctx.Err(); err != nil {
 			return validation{rel: rel, err: err}
 		}
+		defer func() {
+			// A discovery check can finish without ever being adopted by
+			// ranked validation. Remember confirmed health failures there too.
+			if ctx.Err() == nil && result.healthChecked && !result.healthCached && result.stagedHealth == nil &&
+				!core.IsOwnerPinnedRelease(ctx, rel.ID) &&
+				(result.err == nil && !result.healthy || permanentFailure(result.err)) {
+				s.noteFailedHealth(rel.ID)
+			}
+		}()
 	}
 	if s.ExecutableRelease(rel) {
 		return validation{rel: rel, err: core.ErrNotMediaFile}

@@ -487,9 +487,6 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	attempts := &atomic.Int64{}
 	ctx = context.WithValue(ctx, healthAttemptsKey{}, attempts)
 	width := min(race, 4)
-	if coldPlay(ctx) {
-		width = min(width, 3)
-	}
 	limit := len(cands)
 	if core.IsSpeculative(ctx) {
 		limit = min(limit, maxHealthAttempts)

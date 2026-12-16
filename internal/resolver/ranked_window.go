@@ -95,6 +95,9 @@ type RankedWindowConfig[R any] struct {
 	ImmediateOvertake func(lead, other int) bool
 	// FirstReady ends the window as soon as a designated candidate succeeds.
 	FirstReady func(i int) bool
+	// PreferHigherReady keeps the highest-ranked healthy backup ahead of
+	// other backups while the lead's grace is still being settled.
+	PreferHigherReady bool
 	// SpendsGrab reports whether candidate i consumes an indexer grab and
 	// should therefore join a single healthy-so-far in-flight open only as a
 	// hedge after HedgeDelay.
@@ -433,7 +436,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 			readyCap = cfg.ReadyCap(lead)
 		}
 		var wait time.Duration = -1
-		for k := lead + 1; k < limit; k++ {
+		for k := lead + 1; k < next; k++ {
 			r := done[k]
 			if r == nil || !cfg.Succeeded(*r) {
 				continue
@@ -467,6 +470,9 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 			if cfg.OnReadyWaiting != nil && !readyNoted[k] {
 				readyNoted[k] = true
 				cfg.OnReadyWaiting(lead, k, *r)
+			}
+			if cfg.PreferHigherReady {
+				break
 			}
 		}
 		// Wake when the lead's grace ends if an equivalent backup could then
@@ -570,11 +576,12 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	// Reserve lead checks in rank order before their goroutines begin.
 	claimed := make([]bool, limit)
 	outcome := RunRankedWindow(ctx, RankedWindowConfig[validation]{
-		Count:     limit,
-		Width:     width,
-		WideWidth: wideWidth,
-		Grace:     rankedSourceGrace,
-		OnLaunch:  func(i int) { claimed[i] = claimHealthAttempt(ctx) },
+		Count:             limit,
+		Width:             width,
+		WideWidth:         wideWidth,
+		Grace:             rankedSourceGrace,
+		OnLaunch:          func(i int) { claimed[i] = claimHealthAttempt(ctx) },
+		PreferHigherReady: cold,
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
 			if !claimed[i] {
 				return validation{index: i, err: errHealthBudget, budgetExhausted: true}

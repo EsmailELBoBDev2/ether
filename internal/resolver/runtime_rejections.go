@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -30,6 +31,7 @@ WHERE NOT EXISTS (SELECT 1 FROM resolver_bad b WHERE b.release_id=r.release_id A
 	}
 	defer rows.Close()
 	retry := make(map[core.RatingKey][]string)
+	retryIDs := make(map[string]bool)
 	for rows.Next() {
 		var key core.RatingKey
 		var id, raw string
@@ -39,6 +41,7 @@ WHERE NOT EXISTS (SELECT 1 FROM resolver_bad b WHERE b.release_id=r.release_id A
 		var rel core.Release
 		if key.Kind() == core.KindEpisode && json.Unmarshal([]byte(raw), &rel) == nil && rel.RuntimeRejection == "" {
 			retry[key] = append(retry[key], id)
+			retryIDs[id] = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -63,10 +66,10 @@ WHERE NOT EXISTS (SELECT 1 FROM resolver_bad b WHERE b.release_id=r.release_id A
 		if err := rows.Scan(&id, &key, &reason); err != nil {
 			return err
 		}
-		if key.Kind() == core.KindEpisode && (strings.HasSuffix(reason, "runtime doesn't match this title") ||
+		if (key.Kind() == core.KindEpisode || retryIDs[id]) && (strings.HasSuffix(reason, "runtime doesn't match this title") ||
 			strings.HasSuffix(reason, "alternate runtime differs from this title")) {
 			unblock = append(unblock, id)
-			if _, ok := retry[key]; !ok {
+			if _, ok := retry[key]; key.Kind() == core.KindEpisode && !ok {
 				retry[key] = nil
 			}
 		}
@@ -103,7 +106,7 @@ func (s *Service) allowRuntimeRelease(ctx context.Context, key core.RatingKey, i
 	if s.db != nil {
 		var raw string
 		err := s.db.QueryRowContext(ctx, `SELECT release_json FROM resolver_rejected WHERE rating_key=? AND release_id=?`, int64(key), id).Scan(&raw)
-		if err != nil && err != sql.ErrNoRows {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		var rel core.Release
@@ -154,4 +157,25 @@ func (s *Service) consoleRuntimeRejection(key core.RatingKey, rel core.Release) 
 		return core.Release{}
 	}
 	return releaseRejection(s.rejections[key], rel)
+}
+
+// RejectRuntimeRelease records the check in History even if playback moves
+// straight to an alternate without another resolver pass.
+func (s *Service) RejectRuntimeRelease(ctx context.Context, t *core.Title, rel core.Release) error {
+	if err := s.RejectRelease(ctx, t.Key, rel); err != nil {
+		return err
+	}
+	candidate := CandidateTrace{
+		ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID,
+		Size: rel.Size, Attempted: true, Rejected: true, Reason: rel.RuntimeRejection,
+	}
+	trace := Trace{
+		At: s.now(), TitleKey: t.Key, TitleName: consoleTitleName(t),
+		Candidates: []CandidateTrace{candidate},
+	}
+	trace.Outcome = resolveAttemptOutcome("playback", t, trace, core.ErrReleaseRejected)
+	trace.Outcome.Detail = rel.RuntimeRejection
+	recordCandidateOutcomes(&trace)
+	s.queueHistory(trace, nil)
+	return nil
 }

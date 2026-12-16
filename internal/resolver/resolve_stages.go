@@ -174,6 +174,7 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	}
 	switch {
 	case s.ExecutableRelease(attempt.rel):
+		reason = core.ReasonNotMediaFile
 		rejectErr = core.ErrNotMediaFile
 		s.rememberExecutableRelease(ctx, attempt.rel)
 	case reason != "":

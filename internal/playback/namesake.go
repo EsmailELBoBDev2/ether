@@ -98,13 +98,19 @@ func (m *Manager) recordConsensusRuntime(ctx context.Context, t *core.Title, d t
 }
 
 func (m *Manager) rejectRuntimeRelease(ctx context.Context, s *session, release core.Release) error {
-	key := s.title.Key
-	if m.playbackWrites == nil {
-		return m.RejectRelease(ctx, key, release)
+	title := s.title
+	write := func(ctx context.Context) error {
+		if reject, ok := m.deps.Resolver.(interface {
+			RejectRuntimeRelease(context.Context, *core.Title, core.Release) error
+		}); ok {
+			return reject.RejectRuntimeRelease(ctx, title, release)
+		}
+		return m.RejectRelease(ctx, title.Key, release)
 	}
-	m.playbackWrites.Enqueue("rejection/"+key.String()+"/"+release.ID, func(ctx context.Context) error {
-		return m.RejectRelease(ctx, key, release)
-	})
+	if m.playbackWrites == nil {
+		return write(ctx)
+	}
+	m.playbackWrites.Enqueue("rejection/"+title.Key.String()+"/"+release.ID, write)
 	return nil
 }
 
@@ -207,7 +213,7 @@ func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, prob
 			return true
 		}
 		if !namesakeTitleConflict(t, r) && expected == t.Runtime &&
-			math.Abs(float64(probed-2*expected)) <= float64(expected)*0.40 {
+			math.Abs(float64(probed-2*expected)) <= math.Max(float64(2*time.Minute), float64(expected)*0.10) {
 			return false
 		}
 	}

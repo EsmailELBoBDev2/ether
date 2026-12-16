@@ -1155,7 +1155,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if fillErr != nil || len(pending.Fields()) != 0 {
 			s.log.WarnContext(ctx, "show has no season children after cold fill", "show", k, "err", fillErr)
-			s.writeErr(w, r, frontend.ErrNotAvailable)
+			s.write(w, r, pendingDetailContainer(w))
 			return
 		}
 	}

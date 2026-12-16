@@ -26,20 +26,22 @@ type decoderBuffer struct {
 
 type continuousDecoder struct {
 	*continuousProcess
-	frames           chan RawFrame
-	readErr          error
-	workers          sync.WaitGroup
-	reads            [2]atomic.Int64
-	closeOnce        sync.Once
-	releaseLookahead func()
-	videoPool        *rawVideoPool
-	videoRoute       core.HWAccel
-	liveSpeedKey     liveDecodeSpeedKey
-	liveTrialExpiry  int64
-	hardwareFault    chan struct{}
-	faultOnce        sync.Once
-	faultReason      string // published by closing hardwareFault
-	videoStarved     atomic.Bool
+	frames            chan RawFrame
+	readErr           error
+	workers           sync.WaitGroup
+	reads             [2]atomic.Int64
+	closeOnce         sync.Once
+	releaseLookahead  func()
+	videoPool         *rawVideoPool
+	videoRoute        core.HWAccel
+	liveSpeedKey      liveDecodeSpeedKey
+	liveTrialExpiry   int64
+	hardwareFault     chan struct{}
+	faultOnce         sync.Once
+	faultReason       string // published by closing hardwareFault
+	decodeUnsupported atomic.Bool
+	decodeDeviceFault atomic.Bool
+	videoStarved      atomic.Bool
 	// waitingSince is when the assembler began waiting for one stream (unix
 	// ns, 0 while not waiting); other is the queue of the stream it is not
 	// waiting for. Together they tell a starving stream from a quiet input.
@@ -164,13 +166,22 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 		cmd.hardwareBackend = st.hw.Name
 		cmd.hardwareDecodeOnly, cmd.hardwareTry = true, true
 		cmd.hardwareLoad.amdUHDDecode = amdVAAPIUHDHEVC(st.hw, r.InputVideo)
+		cmd.hardwareRejectedParameters = d.unsupportedHardwareDecode
 	}
 	p, e := m.startContinuousCommand(ctx, cmd, true, sockets, nil, func(line string) {
 		if !r.Live {
 			return
 		}
 		if d.hardwareFault != nil {
-			if reason := liveHardwareFault(line); reason != "" {
+			reason := liveHardwareFault(line)
+			if (hardwareInitCheck{device: true}).failed(line) {
+				d.decodeDeviceFault.Store(true)
+			}
+			if unsupportedHardwareDecode(line) {
+				d.decodeUnsupported.Store(true)
+				reason = unsupportedDecodeReason
+			}
+			if reason != "" {
 				d.faultOnce.Do(func() {
 					d.faultReason = reason
 					close(d.hardwareFault)
@@ -344,6 +355,10 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	context.AfterFunc(p.ctx, func() { _ = d.Close() })
 	ok = true
 	return d, nil
+}
+
+func (d *continuousDecoder) unsupportedHardwareDecode() bool {
+	return d.decodeUnsupported.Load() && !d.decodeDeviceFault.Load()
 }
 
 func (m *Manager) continuousDecoderArgs(r DecoderRequest, u *url.URL, hardware liveDecodeGraph, videoURL, audioURL string) []string {

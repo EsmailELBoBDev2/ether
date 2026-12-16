@@ -594,6 +594,9 @@ func (m *Manager) hasHardwareFallbackCPU() bool {
 // non-encoder/source failures (e.g. upstream network resets) retry on hardware
 // immediately without cooling down the device or dropping the node from the pool.
 func skipHardwareCooldown(s runSpec, stderr string) bool {
+	if (hardwareInitCheck{device: true}).failed(stderr) {
+		return false
+	}
 	return safeHardwareParameterRetry(s, stderr) || !looksLikeEncoderFailure(stderr, s)
 }
 

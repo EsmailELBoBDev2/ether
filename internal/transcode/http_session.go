@@ -927,6 +927,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.softwareToneMapOnly = true
 			}
 			hardwareFailed = true
+		} else if streamFailed && procErr != nil && hwDecode && unsupportedHardwareDecode(diagnostics) {
+			spec.Features.rememberUnsupportedDecode(spec.Accel, spec.Info.Video())
+			s.softwareDecode = true
+			s.m.emitTranscodeFallback(s.id, spec.Accel.Name, "software_decode", unsupportedDecodeReason)
+			hardwareFailed = true
 		} else if trigger != "" {
 			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {
 				s.softwareDecode = true

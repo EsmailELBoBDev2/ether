@@ -968,6 +968,18 @@ func (s *Session) finish(r *run) {
 		}
 		return
 	}
+	if err != nil && !r.stalled && r.decodeCorruption != nil && unsupportedHardwareDecode(stderr) {
+		r.spec.Features.rememberUnsupportedDecode(r.spec.Accel, r.spec.Info.Video())
+		if !s.measuredArchive || r.produced == 0 {
+			s.softwareDecode = true
+			s.releaseContinuationLocked()
+			s.emitTranscodeFallback(r.spec.Accel.Name, "software_decode", unsupportedDecodeReason)
+			if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, "unsupported hardware decode fallback"); retryErr != nil {
+				s.failErr = retryErr
+			}
+			return
+		}
+	}
 	if err != nil && r.produced == 0 && !s.softwareDecode && r.hardwareInit.vaapiMapFailed(stderr) {
 		s.softwareDecode = true
 		s.releaseContinuationLocked()

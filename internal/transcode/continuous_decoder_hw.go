@@ -369,7 +369,20 @@ func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
 		state.mu.Lock()
 		state.failover.reject(d.accel, reason)
 		state.mu.Unlock()
-		coolDownHardwareProcess(dec.proc)
+		if dec.unsupportedHardwareDecode() {
+			// Once frames have been delivered, a channel can change codec.
+			// The initial source metadata may no longer describe the failure.
+			if !d.delivered {
+				for _, candidate := range d.hw.devices() {
+					if routeFor(candidate.hw) == routeFor(d.accel) {
+						candidate.feat.rememberUnsupportedDecode(d.accel, d.request.InputVideo)
+						break
+					}
+				}
+			}
+		} else {
+			coolDownHardwareProcess(dec.proc)
+		}
 		if d.delivered {
 			dec.cancel()
 			return frame, ErrInputChanged

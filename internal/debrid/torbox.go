@@ -257,7 +257,7 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 	logProviderResponse(ctx, p.key, status, env.Error, env.Detail)
 	err = p.classify(status, env)
 	if errors.Is(err, ErrRateLimited) {
-		p.api.pauseRefusal(retryDelay)
+		p.api.pauseRead(ctx, retryDelay)
 	}
 	return nil, err
 }

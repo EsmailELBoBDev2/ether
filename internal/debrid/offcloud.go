@@ -131,7 +131,7 @@ func (p *offcloud) do(ctx context.Context, r apiRequest, body any) (_ json.RawMe
 	logProviderResponse(ctx, p.key, status, "", msg)
 	err = ocClassify(status, e)
 	if errors.Is(err, ErrRateLimited) {
-		p.api.pauseRefusal(retryDelay)
+		p.api.pauseRead(ctx, retryDelay)
 	}
 	return nil, err
 }

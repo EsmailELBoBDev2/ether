@@ -78,6 +78,7 @@ func (r *accountPaces) forAccount(kind, key string, now func() time.Time) *accou
 }
 
 type accountPacer struct {
+	reads                                           keepReadWindow
 	mu                                              sync.Mutex
 	adds, other                                     []time.Time
 	waiting, spacingWaiters, foreground, background int

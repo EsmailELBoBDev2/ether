@@ -37,13 +37,15 @@ var (
 
 type tcpScopeKey struct{}
 type tcpScope struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	next    int
-	dials   int
-	bytes   int
-	sockets map[int]*tcpSocket
+	playback *byteSourceSession
+	state    json.RawMessage
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	next     int
+	dials    int
+	bytes    int64
+	sockets  map[int]*tcpSocket
 }
 
 func (s *tcpScope) closeAll() {
@@ -65,7 +67,7 @@ type tcpSocket struct {
 	encrypted                 bool
 	expires                   time.Time
 	readTimeout, writeTimeout time.Duration
-	remaining                 int
+	remaining                 int64
 }
 
 func tcpAddress(raw string) string {
@@ -117,6 +119,9 @@ func tcpPermissionLines(p *TCPPermission) []string {
 			lines = append(lines, "Connects to "+target)
 		}
 	}
+	if p.Playback {
+		lines = append(lines, "Keeps approved server connections open while you watch")
+	}
 	if p.CASetting != "" {
 		lines = append(lines, "Can use a certificate you provide in "+p.CASetting)
 	}
@@ -148,7 +153,7 @@ func tcpPermissionIncreased(old, next *TCPPermission) bool {
 	if next == nil {
 		return false
 	}
-	if old == nil || old.CASetting != next.CASetting || old.InsecureSetting != next.InsecureSetting {
+	if old == nil || (next.Playback && !old.Playback) || old.CASetting != next.CASetting || old.InsecureSetting != next.InsecureSetting {
 		return true
 	}
 	for _, target := range next.Destinations {
@@ -237,6 +242,9 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	if err != nil {
 		return nil, err
 	}
+	if !scope.admits(access, address) {
+		return nil, ErrPermissionDenied
+	}
 	release, ok := h.reserveTCPSocket(scope.ctx)
 	if !ok {
 		return nil, errTCPLimit
@@ -250,7 +258,13 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	}
 	var once sync.Once
 	closeSocket := func() { once.Do(func() { _ = conn.Close(); release() }) }
-	life, end := context.WithTimeout(scope.ctx, maxTCPLifetime)
+	var life context.Context
+	var end context.CancelFunc
+	if scope.playback == nil {
+		life, end = context.WithTimeout(scope.ctx, maxTCPLifetime)
+	} else {
+		life, end = context.WithCancel(scope.ctx)
+	}
 	stop := context.AfterFunc(life, closeSocket)
 	s := &tcpSocket{
 		conn: conn, address: address, ip: ip, tlsConfig: cfg, remaining: maxTCPBytes,
@@ -258,6 +272,9 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 		close: func() { stop(); end(); closeSocket() },
 	}
 	s.expires, _ = life.Deadline()
+	if scope.playback != nil {
+		s.remaining = scope.playback.limit
+	}
 	if implicitTLS {
 		if err := s.startTLS(dialCtx); err != nil {
 			s.close()
@@ -387,7 +404,7 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		return nil, nil
 	}
 	access, err := h.tcpAccess(ctx, s.address)
-	if err != nil || !access.allowsIP(s.address, s.ip) {
+	if err != nil || !scope.admits(access, s.address) || !access.allowsIP(s.address, s.ip) {
 		drop()
 		return nil, ErrPermissionDenied
 	}
@@ -416,11 +433,11 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		if !ok || size < 1 || size > maxTCPChunk {
 			return nil, errTCPArgument
 		}
-		if s.remaining == 0 || scope.bytes >= 4*maxTCPBytes {
+		if s.remaining == 0 || scope.bytesLeft() == 0 {
 			drop()
 			return nil, errTCPLimit
 		}
-		size, settle := h.reserveTCPBytes(scope.ctx, min(size, s.remaining, 4*maxTCPBytes-scope.bytes), 1)
+		size, settle := h.reserveScopedTCPBytes(scope, int(min(int64(size), s.remaining, scope.bytesLeft())), 1)
 		if settle == nil {
 			drop()
 			return nil, errTCPLimit
@@ -428,8 +445,8 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		buf := make([]byte, size)
 		n, err := s.conn.Read(buf)
 		settle(n)
-		s.remaining -= n
-		scope.bytes += n
+		s.remaining -= int64(n)
+		scope.recordBytes(n)
 		if err != nil && !errors.Is(err, io.EOF) {
 			drop()
 			return nil, errTCPConnection
@@ -444,19 +461,19 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		if err != nil || len(buf) > maxTCPChunk {
 			return nil, errTCPArgument
 		}
-		if len(buf) > s.remaining || len(buf) > 4*maxTCPBytes-scope.bytes {
+		if int64(len(buf)) > s.remaining || int64(len(buf)) > scope.bytesLeft() {
 			drop()
 			return nil, errTCPLimit
 		}
-		_, settle := h.reserveTCPBytes(scope.ctx, len(buf), len(buf))
+		_, settle := h.reserveScopedTCPBytes(scope, len(buf), len(buf))
 		if settle == nil {
 			drop()
 			return nil, errTCPLimit
 		}
 		n, err := s.conn.Write(buf)
 		settle(n)
-		s.remaining -= n
-		scope.bytes += n
+		s.remaining -= int64(n)
+		scope.recordBytes(n)
 		if err != nil || n != len(buf) {
 			drop()
 			return nil, errTCPConnection
@@ -468,7 +485,7 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 }
 
 func earliestTCPDeadline(a, b, c time.Time) time.Time {
-	if b.Before(a) {
+	if !b.IsZero() && b.Before(a) {
 		a = b
 	}
 	if !c.IsZero() && c.Before(a) {

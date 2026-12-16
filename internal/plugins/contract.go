@@ -276,6 +276,7 @@ type ScheduleEntry struct {
 // (SPEC §5.4). Empty means none.
 // TCPPermission lists exact addresses (or "operator" for owner-entered addresses).
 type TCPPermission struct {
+	Playback        bool     `json:"playback,omitempty" yaml:"playback,omitempty"`
 	Destinations    []string `json:"destinations" yaml:"destinations"`
 	CASetting       string   `json:"caSetting,omitempty" yaml:"caSetting,omitempty"`
 	InsecureSetting string   `json:"insecureSetting,omitempty" yaml:"insecureSetting,omitempty"`

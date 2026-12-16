@@ -312,6 +312,7 @@ globalThis.ether = (() => {
              playlistCreate: (kind, title, ids) => call("kinds.playlistCreate", [kind, title, ids == null ? [] : ids]),
              playlistUpdate: (kind, id, update) => call("kinds.playlistUpdate", [kind, id, update == null ? {} : update]),
              playlistDelete: (kind, id) => call("kinds.playlistDelete", [kind, id]) },
+    byteSource: { state: (...args) => call("byteSource.state", args) },
     sources: { resolve: (q) => call("sources.resolve", [q == null ? {} : q]) },
     cache: { put: (lib, name, data, opts) => call("cache.put", [lib, name ?? "", data ?? null, opts ?? null]),
              open: (blobRef) => call("cache.open", [blobRef]), read: (blobRef, range) => call("cache.read", [blobRef, range]),

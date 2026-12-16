@@ -213,7 +213,17 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 }
 
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
-	if r.lifetime != nil {
+	if req.Path == byteSourceReadPath {
+		session, _ := ctx.Value(byteSourceContextKey{}).(*byteSourceSession)
+		if session == nil || session.plugin != req.PluginID || r.lifetime == nil {
+			return Response{}, ErrPermissionDenied
+		}
+		scope, err := r.byteSourceScope(session)
+		if err != nil {
+			return Response{}, err
+		}
+		ctx = context.WithValue(ctx, tcpScopeKey{}, scope)
+	} else if r.lifetime != nil {
 		r.tcpMu.Lock()
 		if r.lifetime.Err() != nil {
 			r.tcpMu.Unlock()
@@ -497,6 +507,24 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, wasm.Forbidden("only pairing calls are available on pairing paths")
 		}
 		return result(pairing(ctx, name, args[0]))
+	}
+	if name == "byteSource.state" {
+		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
+		if scope == nil || scope.playback == nil || len(args) > 1 || len(raw) > 32<<10 {
+			return nil, wasm.Forbidden("byte source state is only available during a stream read")
+		}
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		if scope.ctx.Err() != nil {
+			return nil, wasm.Forbidden("the byte source is closed")
+		}
+		if len(args) == 1 {
+			scope.state = append(scope.state[:0], args[0]...)
+		}
+		if len(scope.state) == 0 {
+			return result(nil, nil)
+		}
+		return result(scope.state, nil)
 	}
 	if strings.HasPrefix(name, "tcp.") {
 		h, ok := b.h.(*host)

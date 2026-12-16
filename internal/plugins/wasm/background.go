@@ -10,6 +10,9 @@ import (
 // Administrative actions, setup, catalogue sync and background jobs use
 // owner-granted limits.
 func ViewerRequestPath(path string) bool {
+	if path == "/ether/v1/bytes/read" {
+		return true
+	}
 	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/nzb/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
@@ -90,7 +93,7 @@ func BackgroundPoolPath(path string) bool {
 // frontend-adapter requests or background jobs cannot starve playback.
 func ResolvePoolPath(path string) bool {
 	p, _, _ := strings.Cut(path, "?")
-	if strings.HasPrefix(p, "/ether/open") || strings.HasPrefix(p, "/stream/") || IsSourceSearchPath(p) {
+	if p == "/ether/v1/bytes/read" || strings.HasPrefix(p, "/ether/open") || strings.HasPrefix(p, "/stream/") || IsSourceSearchPath(p) {
 		return true
 	}
 	return strings.HasPrefix(p, "/ether/v1/kinds/") &&

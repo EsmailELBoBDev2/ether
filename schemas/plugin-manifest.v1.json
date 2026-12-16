@@ -2455,7 +2455,8 @@
                   "description": "Exact host:port destinations, or operator for addresses entered by the owner."
                 },
                 "caSetting": { "type": "string" },
-                "insecureSetting": { "type": "string" }
+                "insecureSetting": { "type": "string" },
+                "playback": { "type": "boolean" }
               }
             },
             "network": {

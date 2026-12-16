@@ -1203,7 +1203,7 @@ func (r *KindResolver) kindVariantFor(src core.PlayableSource, rel core.Release,
 	switch strings.ToLower(strings.TrimSpace(src.Pattern)) {
 	case "file":
 		avail = core.VersionInstant
-	case "range", "direct", "download", "container":
+	case "range", "direct", "download", "container", kindstream.PatternPlugin:
 		if src.BlobRef != "" {
 			avail = core.VersionInstant
 		} else {
@@ -3111,6 +3111,9 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		LimitRangeTransport: r.mgr.LimitRangeTransport,
 		RangeQuerySecret:    r.rangeQuerySecret(rec.PluginID),
 		RangeBasicAuth:      r.rangeBasicAuth(rec.PluginID, true),
+		OpenPlugin: func(ctx context.Context, ref string, size int64) (func(context.Context, int64, int) ([]byte, error), func(), error) {
+			return r.mgr.OpenByteSource(ctx, rec.PluginID, ref, size)
+		},
 		OpenFile: func(ctx context.Context, src core.PlayableSource) (kindstream.ByteSource, error) {
 			if hk := r.catalog.lookupHostKind(rec.PluginID, rec.KindKey); hk != nil {
 				file, err := openHostFile(hk, src)

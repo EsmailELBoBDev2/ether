@@ -470,6 +470,36 @@ opens it, declare `browse.expand`:
 
 ## Resolving bytes
 
+### Hosted byte sources
+
+A hosted resolver may return `pattern: "plugin"` with a positive, exact
+`size`, an opaque `byteSourceRef`, a plain filename in `byteSourceName`,
+and `connections` from two to four (default two). The reference is stored
+with the source. Keep credentials and transient connection state out of it.
+Ether reuses its ranged reader, including the initial format probe and
+read-ahead, and sends no upstream URL or socket handle to the client.
+
+Ether calls `POST /ether/v1/bytes/read` with `{ref, offset, length}` and
+expects a 200 response with `{base64}` containing exactly the requested
+bytes. Calls are at most 128 KiB. Only the stream reader can invoke this
+route. Guest calls within a source instance are serialized so one protocol
+connection can safely serve concurrent range requests. The optional
+`ether.byteSource.state()` and `ether.byteSource.state(value)` calls read and
+replace up to 32 KiB of session-only JSON. Ether never saves this state in KV.
+
+Set `permissions.tcp.playback: true` with the `operator` TCP destination
+permission to ask the owner to approve playback connections. The byte
+route can reach only exact owner-approved TCP addresses. Ordinary hosted
+calls keep their short socket lifetime and traffic limits. Playback sockets
+close with the stream, after one minute without reads, when the guest is
+replaced or put in shadow mode, or when permission is revoked. After an
+idle close the next read can create a connection and state again. Network
+and TCP grants are checked on each socket operation. The source shares a
+wire allowance of four times the declared stream size plus 64 MiB across
+all reads and reconnects, including protocol overhead.
+
+
+
 `resolve` returns ordered `PlayableSource`s. Ether opens them with the
 same ranked sliding window it uses for movies and TV: two opens stay in
 flight in rank order, failing opens advance immediately, a ready

@@ -854,6 +854,12 @@ func (m *Manager) RedactDiagnostic(ctx context.Context, pluginID, text string) s
 // inspector ring (secrets redacted) and feeds failures into health.
 // Adapters (WS9) call plugins only through here.
 func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (Response, error) {
+	if req.Path == byteSourceReadPath {
+		session, _ := ctx.Value(byteSourceContextKey{}).(*byteSourceSession)
+		if session == nil || session.plugin != pluginID || req.Method != "POST" || localLaunchPrefetch(ctx) {
+			return Response{}, ErrPermissionDenied
+		}
+	}
 	privateSignIn := strings.HasPrefix(req.Path, signInPrefix)
 	if privateSignIn && (ctx.Value(signInCallKey{}) != true || req.Method != http.MethodPost) {
 		return Response{}, ErrPermissionDenied

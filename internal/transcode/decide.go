@@ -910,8 +910,9 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		caps.QualityRuleMaxBitrateKbps = remoteCap
 	}
 	heightCap := minPositive(caps.MaxHeight, opts.MaxHeight, SDROutputHeightLimit(v, opts, false))
-	if w, h := displaySize(v); opts.MaxWidth > 0 && even(w) > opts.MaxWidth && h > 0 {
-		heightCap = minPositive(heightCap, even(h*even(opts.MaxWidth)/w))
+	displayWidth, displayHeight := displaySize(v)
+	if opts.MaxWidth > 0 && displayWidth > opts.MaxWidth && displayHeight > 0 {
+		heightCap = minPositive(heightCap, max(2, even(displayHeight*even(opts.MaxWidth)/displayWidth)))
 	}
 	burn := sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleBurn
 	if a != nil && len(opts.AudioFilters) > 0 {
@@ -927,7 +928,7 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		caps: caps, heightCap: heightCap, bitrateReason: bitrateReason, burn: burn, audioFilters: d.AudioFilters,
 	}, opts.DirectPlay)
 	widthIssue := ""
-	if v != nil && opts.MaxWidth > 0 && v.Width > opts.MaxWidth {
+	if v != nil && opts.MaxWidth > 0 && max(v.Width, displayWidth) > opts.MaxWidth {
 		widthIssue = fmt.Sprintf("video width exceeds the %d pixel limit", opts.MaxWidth)
 		videoIssues = append(videoIssues, widthIssue)
 	}

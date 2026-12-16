@@ -44,6 +44,7 @@ type candidate struct {
 	langRank           int             // 1-based viewer-language rank (1 = first choice, 2 = second, ...; 0 = unmatched)
 	starved            bool            // below its resolution's bitrate floor (bitrateScore) or a presumed upscale
 	bandwidth          int             // fits client cap (+1), unknown (0), or exceeds hard cap / stall limit (-1)
+	sizeFit            int             // fits requested output box (+1), unknown (0), or exceeds it (-1)
 	delivery           int             // soft unverified source-delivery tie-break: fits/unknown (0) or above recent read rate (-1)
 	identityConflict   bool            // region evidence contradicts the original language
 	yearGuessed        bool            // accepted despite a series year that differs from the show's
@@ -252,6 +253,8 @@ func preScoreWinnerReason(cands []candidate, winner int, tr *Trace) string {
 		return "preferred by profile release rules"
 	case win.langOK && !best.langOK:
 		return "accepted audio language"
+	case win.sizeFit > 0 && best.sizeFit < 0:
+		return "fits requested video size"
 	case win.bandwidth > best.bandwidth:
 		return "fits client connection bandwidth"
 	case win.keys.sourceBand < best.keys.sourceBand:

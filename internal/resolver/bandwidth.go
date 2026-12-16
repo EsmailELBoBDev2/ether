@@ -77,3 +77,47 @@ func promoteRequestedSource(cands []candidate, promote, overtake func(candidate)
 		})
 	}
 }
+
+// sourceSizeFit uses probed geometry when available and the release's tagged
+// resolution for ranking otherwise. The playback planner checks actual dimensions.
+func sourceSizeFit(rel core.Release, media core.MediaInfo, maxWidth, maxHeight int) int {
+	if maxWidth <= 0 && maxHeight <= 0 {
+		return 0
+	}
+	height := rel.Info.Height
+	width := variantWidth(height)
+	if video := media.Video(); !media.Estimated && video != nil {
+		displayWidth, _ := core.DisplayVideoSize(video)
+		width, height = max(video.Width, displayWidth), video.Height
+	}
+	switch {
+	case maxWidth > 0 && width > maxWidth, maxHeight > 0 && height > maxHeight:
+		return -1
+	case maxWidth > 0 && width <= 0, maxHeight > 0 && height <= 0:
+		return 0
+	default:
+		return 1
+	}
+}
+
+// Keep owner and audio preferences in their existing slots. Among otherwise
+// eligible releases, a known fitting size takes precedence over bandwidth.
+func favorSourceSize(cands []candidate) {
+	if !slices.ContainsFunc(cands, func(c candidate) bool { return c.sizeFit > 0 }) {
+		return
+	}
+	var slots []int
+	var ranked []candidate
+	for i, c := range cands {
+		if c.sizeFit == 0 || c.localFirst || c.identityWeak || c.identityConflict ||
+			c.audioUnverified || c.audioKnownWrong || c.starved || c.belowScore || !c.langOK {
+			continue
+		}
+		slots = append(slots, i)
+		ranked = append(ranked, c)
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].sizeFit > ranked[j].sizeFit })
+	for i, slot := range slots {
+		cands[slot] = ranked[i]
+	}
+}

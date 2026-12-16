@@ -2549,6 +2549,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rankAutoVideoCopy(cands)
 	}
 	keepAudioFallbacksLast(cands)
+	favorSourceSize(cands)
 	prepareStart := time.Now()
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
 	if core.IsAutoVersionSelector(req.Prefer) {
@@ -2556,6 +2557,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		preferScreenFit(cands, req)
 	}
 	keepAudioFallbacksLast(cands)
+	favorSourceSize(cands)
 	if screenHeight == 0 && shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
 		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
 		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace, profileIdentity); res != nil {
@@ -2694,6 +2696,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rankAutoVideoCopy(batch)
 		preferScreenFit(batch, early.req)
 		keepAudioFallbacksLast(batch)
+		favorSourceSize(batch)
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
@@ -2745,6 +2748,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			rankAutoVideoCopy(rescueCands)
 			preferScreenFit(rescueCands, early.req)
 			keepAudioFallbacksLast(rescueCands)
+			favorSourceSize(rescueCands)
 			rescueCands = groupRepostCandidates(rescueCands, pinID, req.Prefer)
 			trace.SourcePreparationDuration += time.Since(at)
 			var rescueDowngrades []candidate
@@ -3776,10 +3780,15 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 	}
 	var copyOptions *core.DecideOptions
+	var sourceMaxWidth, sourceMaxHeight int
 	if hasSourceDecision && sourceDecision.Options.AllowStreamSizeLimit && !menu && core.IsAutoVersionSelector(req.Prefer) {
 		// A MediaBrowser preset constrains video copy by both dimensions,
 		// even if the source is already below the preset bitrate.
 		copyOptions = &sourceDecision.Options
+		sourceMaxWidth, sourceMaxHeight = copyOptions.MaxWidth, copyOptions.MaxHeight
+		// An output box is specific to this playback, so rankings with it
+		// cannot be reused for the unbounded version menu.
+		captureRanking = captureRanking && sourceMaxWidth == 0 && sourceMaxHeight == 0
 	}
 	if copyFirst {
 		deviceCaps, deviceRemoteCap = req.Client, remoteCap
@@ -4343,7 +4352,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		audioSearch := core.PlaybackAudioSearch(ctx)
-		cands = append(cands, candidate{autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, playbackSlowness: slowness, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		sizeFit := sourceSizeFit(rel, probe, sourceMaxWidth, sourceMaxHeight)
+		cands = append(cands, candidate{sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, playbackSlowness: slowness, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	// An unknown height cannot bypass a ceiling that excludes every
 	// measured option. Only matching candidates that survived the gates
@@ -4445,6 +4455,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	if pinID == "" {
 		keepAudioFallbacksLast(ordered)
+		favorSourceSize(ordered)
 	}
 	return ordered, clientRejected, titleRej, nil
 }

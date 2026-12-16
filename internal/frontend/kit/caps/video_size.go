@@ -13,9 +13,14 @@ func VideoSizeLimits(query url.Values) (width, height int) {
 		TighterVideoSize(positiveQueryInt(query, "MaxHeight", 2), positiveQueryInt(query, "Height", 2))
 }
 
+// VideoMaxDimensions reads only the explicit ceilings, excluding viewport hints.
+func VideoMaxDimensions(query url.Values) (width, height int) {
+	return positiveQueryInt(query, "MaxWidth", 2), positiveQueryInt(query, "MaxHeight", 2)
+}
+
 // ExplicitVideoSizeLimit recognizes dimensions on a conversion request.
 func ExplicitVideoSizeLimit(query url.Values, playlist bool) bool {
-	if positiveQueryInt(query, "MaxWidth", 2) == 0 && positiveQueryInt(query, "MaxHeight", 2) == 0 {
+	if width, height := VideoMaxDimensions(query); width == 0 && height == 0 {
 		return false
 	}
 	static, present, valid := route.SingleQuery(query, "Static")

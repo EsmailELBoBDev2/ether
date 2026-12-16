@@ -114,6 +114,7 @@ type ArrFile struct {
 	Size         int64
 	Info         core.MediaInfo
 	PreviousPath string
+	DiskRelPath  string
 }
 
 type arrAssignment struct {

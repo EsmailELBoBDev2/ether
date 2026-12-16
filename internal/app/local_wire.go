@@ -56,6 +56,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		BeginIdentify:             beginLocalSearchScope,
 		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
 		ArrForRoot:                a.localArrForRoot,
+		ArrManagesRoot:            a.arrManagesLocalRoot,
 		ArrForPreview:             a.localArrForPreview,
 		ResolveNFO:                a.resolveLocalNFO,
 		MaterializeCommitted:      a.materializeCommittedLocalTitles,
@@ -300,6 +301,10 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 // manual mapping first, then the ones discovery worked out from
 // real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
+func (a *App) arrManagesLocalRoot(ctx context.Context, root localmedia.Root) bool {
+	return a.localFolderManagers(ctx, []localmedia.Root{root})[root.ID] != ""
+}
+
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
 	return a.localArrLookup(ctx, root, nil)
 }
@@ -318,6 +323,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 	linkPaths := a.localLinkPaths(ctx, root.Path)
 	paths := newLocalArrScanPaths(root.Path, linkPaths)
 	out := map[string]identify.ArrInfo{}
+	indexedOnly := preview == nil && a.arrManagesLocalRoot(ctx, root)
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		if row.Disabled {
 			continue
@@ -368,7 +374,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				// Use the most specific approved mount pair that holds the Arr path.
 				best := -1
 				for _, pair := range row.MountPairs {
-					if !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
+					if indexedOnly || !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
 						continue
 					}
 					rel, ok := relativeArrPath(pair.ArrPath, raw)
@@ -391,7 +397,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					normalized, err := localmedia.NormalizeRelPath(filepath.ToSlash(rootRel))
 					if err == nil {
 						if !slices.Contains(aliases, normalized) {
-							return append([]string{normalized}, aliases...)
+							return append([]string{rootRel}, aliases...)
 						}
 						break
 					}
@@ -400,7 +406,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 			}
 			mapPreviousPath := func(raw string, file *identify.ArrFile) {
 				if paths := localPaths(raw); len(paths) == 1 {
-					file.PreviousPath = paths[0]
+					file.PreviousPath, _ = localmedia.NormalizeRelPath(paths[0])
 				}
 			}
 			if row.Kind == "sonarr" {
@@ -408,15 +414,20 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				runtimes := map[string]int{}
 				for _, ep := range item.EpisodePaths {
 					for _, p := range localPaths(ep.Path) {
-						info, ok := byPath[p]
+						rel, err := localmedia.NormalizeRelPath(p)
+						if err != nil {
+							continue
+						}
+						info, ok := byPath[rel]
 						if !ok {
 							file := collections.ArrFile{ID: ep.FileID, Path: p, Size: ep.Size, Languages: ep.Languages, Quality: ep.Quality, MediaInfo: ep.MediaInfo}
 							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, file, ep.Runtime)}
+							info.File.DiskRelPath = p
 							mapPreviousPath(ep.PreviousPath, info.File)
 						}
 						info.Coordinates = append(info.Coordinates, identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
-						runtimes[p] += ep.Runtime
-						byPath[p] = info
+						runtimes[rel] += ep.Runtime
+						byPath[rel] = info
 					}
 				}
 				for p, info := range byPath {
@@ -429,11 +440,16 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				continue
 			}
 			for _, p := range localPaths(arrPlaybackPath(item, 0, 0)) {
+				rel, err := localmedia.NormalizeRelPath(p)
+				if err != nil {
+					continue
+				}
 				file := item.MovieFile
 				file.Path = p
 				info := localArrFile(row.ID, row.URL, file, item.Runtime)
+				info.DiskRelPath = p
 				mapPreviousPath(file.PreviousPath, info)
-				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie", File: info}
+				out[rel] = identify.ArrInfo{IDs: ids, Kind: "movie", File: info}
 			}
 		}
 	}

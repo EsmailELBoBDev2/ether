@@ -122,6 +122,7 @@ type IndexedFile struct {
 	IndexRevision string
 	IndexedSize   int64
 	PreviousPath  string
+	DiskRelPath   string
 }
 
 // Op is what happened to an entry.
@@ -282,6 +283,7 @@ type Scanner struct {
 	// LinkPaths supplies the mount permissions for the root being scanned.
 	LinkPaths    func(context.Context, Root) LinkPaths
 	IndexedFiles func(context.Context, Root) map[string]IndexedFile
+	IndexedOnly  func(context.Context) bool
 
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)
@@ -494,6 +496,13 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 				}
 			}
 		}
+	}
+
+	if s.IndexedOnly != nil && s.IndexedOnly(ctx) {
+		if err := run.reconcileIndexedFolders(ctx, onlyDir); err != nil {
+			return run.sum, err
+		}
+		return run.finish(ctx)
 	}
 
 	startRel, startDiskRel, startAbs := onlyDir, onlyDiskRel, root.Path

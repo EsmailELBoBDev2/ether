@@ -57,7 +57,8 @@ type RunnerOptions struct {
 	// ArrForRoot returns Arr-asserted identities keyed by path
 	// relative to the root, for the files an Arr manages. Best
 	// effort: an error is logged and matching falls back to Ether.
-	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
+	ArrForRoot     func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
+	ArrManagesRoot func(context.Context, Root) bool
 	// ArrForPreview can restrict filesystem lookups to the sampled files.
 	ArrForPreview func(ctx context.Context, root Root, entries []Entry) (map[string]identify.ArrInfo, error)
 	// ResolveNFO supplies a catalogue ID for a match whose NFO only
@@ -149,6 +150,7 @@ type scanRunState struct {
 	verifiedDevice   string
 	verifiedNetwork  bool
 	deferMediaProbe  bool
+	arrManagesRoot   bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
@@ -223,6 +225,10 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 				return scan.LinkPaths{}
 			}
 			return svc.mountLinkPaths(ctx, stored)
+		},
+		IndexedOnly: func(ctx context.Context) bool {
+			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+			return run != nil && run.arrManagesRoot
 		},
 		IndexedFiles: func(ctx context.Context, _ scan.Root) map[string]scan.IndexedFile {
 			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil {
@@ -630,7 +636,11 @@ func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
 		rs.deferMediaProbe = st.DeferMediaProbe
 		observed := rs.binding
 		observed.Network = st.Network
-		a.r.ensureObserver(life, st.RootID, observed)
+		if rs.arrManagesRoot {
+			life.stopObserver()
+		} else {
+			a.r.ensureObserver(life, st.RootID, observed)
+		}
 	}
 	return err
 }
@@ -860,6 +870,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		progress: ScanProgress{Phase: "walking"},
 	}
 	if r.opts.ArrForRoot != nil {
+		rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
 		rs.arr, err = r.opts.ArrForRoot(ctx, root)
 		if err != nil {
 			return ScanSummary{}, err
@@ -873,7 +884,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			if err != nil {
 				return ScanSummary{}, err
 			}
-			rs.indexed[rel] = scan.IndexedFile{IndexKey: info.File.Key, IndexedSize: info.File.Size, PreviousPath: info.File.PreviousPath,
+			rs.indexed[rel] = scan.IndexedFile{IndexKey: info.File.Key, IndexedSize: info.File.Size, PreviousPath: info.File.PreviousPath, DiskRelPath: info.File.DiskRelPath,
 				IndexRevision: fmt.Sprintf("%x", sha256.Sum256(raw))}
 		}
 	}
@@ -1536,7 +1547,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		close(run.probeDone)
 		r.mu.Unlock()
 	}()
-	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir, arrOnly: run.deferMediaProbe || r.opts.ProbeFile == nil}
+	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir, arrOnly: run.arrManagesRoot || run.deferMediaProbe || r.opts.ProbeFile == nil}
 	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64

@@ -127,19 +127,20 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
-	watchFallback  *lru.Cache[watchFallbackKey, frontend.WatchStatus]
-	searchTurns    frontend.SearchTurnTable
-	unauthorized   atomic.Pointer[requestlog.UnauthorizedSummary]
-	timelineStore  timeline.Store
-	introSequences frontend.PrerollSequences
-	bindMu         sync.Mutex
-	rtState        atomic.Pointer[runtimeState]
-	hostPtr        atomic.Pointer[frontend.Host]
-	svcPtr         atomic.Pointer[hostServices]
-	expState       atomic.Pointer[expHolder]
-	sectionsPtr    atomic.Pointer[[]Section]
-	titlesPtr      atomic.Pointer[titleCache]
-	homePtr        atomic.Pointer[homeCache]
+	watchFallbackMu sync.Mutex
+	watchFallback   *lru.Cache[watchFallbackKey, frontend.WatchStatus]
+	searchTurns     frontend.SearchTurnTable
+	unauthorized    atomic.Pointer[requestlog.UnauthorizedSummary]
+	timelineStore   timeline.Store
+	introSequences  frontend.PrerollSequences
+	bindMu          sync.Mutex
+	rtState         atomic.Pointer[runtimeState]
+	hostPtr         atomic.Pointer[frontend.Host]
+	svcPtr          atomic.Pointer[hostServices]
+	expState        atomic.Pointer[expHolder]
+	sectionsPtr     atomic.Pointer[[]Section]
+	titlesPtr       atomic.Pointer[titleCache]
+	homePtr         atomic.Pointer[homeCache]
 
 	pluginShelfReadsMu  sync.Mutex
 	pluginShelfReads    map[string]*pluginShelfRead

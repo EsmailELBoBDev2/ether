@@ -2813,6 +2813,8 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 			return st
 		}
 		out := make(map[frontend.RatingKey]frontend.WatchStatus, len(keys))
+		s.watchFallbackMu.Lock()
+		defer s.watchFallbackMu.Unlock()
 		for _, key := range keys {
 			status, fresh := st[key]
 			cached, known := s.watchFallback.Get(watchFallbackKey{pr.User.ID, key})
@@ -2831,9 +2833,11 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 		return out
 	}
 	if s.watchFallback != nil {
+		s.watchFallbackMu.Lock()
 		for key, status := range st {
 			s.watchFallback.Add(watchFallbackKey{pr.User.ID, key}, status)
 		}
+		s.watchFallbackMu.Unlock()
 	}
 	return st
 }

@@ -568,7 +568,9 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 		}
 	}
 	s.mu.Lock()
-	if current := s.seaDexMem[alID]; keep && current != nil && !current.fetchedAt.Before(now) {
+	// An unwritten Keep result is the stored row. Memory as new as that
+	// row already holds it at full precision: nothing changes.
+	if current := s.seaDexMem[alID]; keep && current != nil && (!current.fetchedAt.Before(now) || !written && !current.fetchedAt.Before(entry.fetchedAt)) {
 		s.mu.Unlock()
 		return
 	}

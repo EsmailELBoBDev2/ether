@@ -190,3 +190,93 @@ func TestKeepSeaDexPeers(t *testing.T) {
 	rank(a, true)
 	rank(a, false)
 }
+
+// A Keep write that loses to a Play write from the same second adopts the
+// stored row only when it is newer than memory. Memory already holding that
+// answer stays as it is, with no detail re-rank; a newer peer row is adopted.
+func TestKeepSeaDexSameSecond(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		peer      string // payload a peer stores during Keep's fetch
+		peerAt    time.Duration
+		dropMem   bool
+		wantPeer  bool // memory holds the peer's row afterwards
+		wantClear bool // detail variants were invalidated
+	}{
+		{name: "Play earlier in the second"},
+		{name: "memory empty", dropMem: true, wantClear: true},
+		{name: "newer peer row", peer: `{"bestGroups":["peer"]}`, peerAt: 2 * time.Second, wantPeer: true, wantClear: true},
+		// Whole seconds cannot order these. Memory stays; the peer's own
+		// notification evicts it.
+		{name: "peer in the same second", peer: `{"bestGroups":["peer"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Unix(1800000000, 100*int64(time.Millisecond))
+			clock := &fakeClock{t: start}
+			db := store.OpenTest(t)
+			var inject func()
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				if f := inject; f != nil {
+					inject = nil
+					f()
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"totalPages":1,"items":[{"alID":1,"trs":[]}]}`))}, nil
+			})}
+			s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: testAnimeMap(t, nil), SeaDexClient: client})
+			defer s.Close()
+			s.runSeaDexJob(false, seaDexJob{alID: 1}) // Play
+			s.mu.Lock()
+			play := s.seaDexMem[1]
+			if tc.dropMem {
+				delete(s.seaDexMem, 1)
+			}
+			s.mu.Unlock()
+			if play == nil {
+				t.Fatal("Play stored nothing")
+			}
+			clock.add(200 * time.Millisecond)
+			var variant [32]byte
+			s.bgMu.Lock()
+			if s.detailVariants == nil {
+				s.detailVariants = map[[32]byte]*detailVariantSnapshot{}
+			}
+			s.detailVariants[variant] = &detailVariantSnapshot{}
+			s.bgMu.Unlock()
+			if tc.peer != "" {
+				inject = func() {
+					at := start.Add(tc.peerAt)
+					if _, err := db.ExecContext(t.Context(), "UPDATE resolver_seadex SET payload=?, fetched_at=?, expires_at=? WHERE anilist_id=?", tc.peer, at.Unix(), at.Add(time.Hour).Unix(), 1); err != nil {
+						t.Error(err)
+					}
+					clock.add(tc.peerAt)
+				}
+			}
+			s.runSeaDexJob(true, seaDexJob{alID: 1}) // Keep
+			s.mu.RLock()
+			got := s.seaDexMem[1]
+			s.mu.RUnlock()
+			s.bgMu.Lock()
+			_, kept := s.detailVariants[variant]
+			s.bgMu.Unlock()
+			switch {
+			case got == nil:
+				t.Fatal("memory empty")
+			case tc.wantPeer:
+				if _, ok := got.bestGroups["peer"]; !ok {
+					t.Fatal("peer row not adopted")
+				}
+			case tc.dropMem:
+				if got.confirmed || !got.fetchedAt.Equal(time.Unix(start.Unix(), 0)) {
+					t.Fatal("stored row not adopted", got.fetchedAt, got.confirmed)
+				}
+			default:
+				if got != play {
+					t.Fatal("Keep replaced Play's entry with the stored copy", got.fetchedAt, play.fetchedAt)
+				}
+			}
+			if kept == tc.wantClear {
+				t.Fatalf("detail variants invalidated %v, want %v", !kept, tc.wantClear)
+			}
+		})
+	}
+}

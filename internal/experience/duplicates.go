@@ -151,6 +151,9 @@ func (s *Service) hiddenCopyKeys(ctx context.Context, v *core.User) map[core.Rat
 	if v == nil || s.d.HiddenRecordingCopies == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if show, _ := ctx.Value(showHiddenCopiesKey{}).(bool); show {
 		return nil
 	}

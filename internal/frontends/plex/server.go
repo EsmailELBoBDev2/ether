@@ -474,6 +474,9 @@ func (s *Server) getSectionsCtx(ctx context.Context) []Section {
 func (s *Server) loadSections(ctx context.Context) []Section {
 	if ctx == nil {
 		ctx = s.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
 	}
 	// Stored publication is authoritative even when the last library was deleted.
 	if secs := s.publishedKindSections(ctx); secs != nil {
@@ -1260,7 +1263,11 @@ func (s *Server) viewerSectionAccess(ctx context.Context, u *frontend.User) sect
 }
 
 func (s *Server) canSeeSection(u *frontend.User, id int) bool {
-	return s.canSeeSectionCtx(s.ctx, u, id)
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.canSeeSectionCtx(ctx, u, id)
 }
 
 func (s *Server) canSeeSectionCtx(ctx context.Context, u *frontend.User, id int) bool {

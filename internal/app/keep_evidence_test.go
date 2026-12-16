@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -127,7 +128,14 @@ func TestKeepStoredEvidence(t *testing.T) {
 					_, gen := m.EntriesMemory(req)
 					proven = gen != 0
 				default:
-					db := store.OpenTest(t)
+					var db *sql.DB
+					if writer == "Play" || restart {
+						db = store.OpenTest(t)
+						if store.DialectOf(db) == store.Postgres {
+							// A driver timer created under virtual time must also close there.
+							db.SetMaxIdleConns(0)
+						}
+					}
 					dir := t.TempDir()
 					synctest.Test(t, func(t *testing.T) {
 						keep := core.WithKeptBackground(t.Context())

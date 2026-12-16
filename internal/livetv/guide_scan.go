@@ -122,7 +122,7 @@ func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, key
 	batch := make([]guideScanRow, 0, guideScanBatch)
 	for {
 		batch = batch[:0]
-		rows, err := s.o.DB.QueryContext(ctx, query, string(payload), from.UnixMilli(), startCeiling, max(startFloor, cursorTime), cursorTime, cursorOrder, guideScanBatch)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), query, string(payload), from.UnixMilli(), startCeiling, max(startFloor, cursorTime), cursorTime, cursorOrder, guideScanBatch)
 		if err != nil {
 			return err
 		}

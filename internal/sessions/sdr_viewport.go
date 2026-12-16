@@ -7,22 +7,19 @@ func clearSDRViewport(opts *core.DecideOptions) {
 	opts.SDRViewportMaxHeight = 0
 }
 
-func clearRememberedSDRViewport(opts *core.DecideOptions, res *core.Resolution) {
-	if res != nil && res.Release.RememberedVersion {
-		clearSDRViewport(opts)
-	}
-}
-
-func (b *Broker) applyRememberedSDRViewport(opts *core.DecideOptions, ps *core.PlaySession, title *core.Title, userID int64, reused bool) {
-	if opts.SDRViewportMaxWidth < 2 || opts.SDRViewportMaxHeight < 2 || ps.Resolution == nil || !ps.Resolution.Release.RememberedVersion {
+// A saved source can be reopened directly or reused from an explicit pick.
+// In either case the resolution can predate the remembered choice.
+func (b *Broker) clearRememberedSDRViewport(opts *core.DecideOptions, res *core.Resolution, title *core.Title, userID int64) {
+	if opts.SDRViewportMaxWidth < 2 || opts.SDRViewportMaxHeight < 2 || res == nil {
 		return
 	}
-	if reused {
-		if choices, ok := b.deps.Playback.(interface {
-			RememberedVersionMatches(int64, *core.Title, core.Release) bool
-		}); ok && !choices.RememberedVersionMatches(userID, title, ps.Resolution.Release) {
-			return
-		}
+	remembered := res.Release.RememberedVersion
+	if choices, ok := b.deps.Playback.(interface {
+		RememberedVersionMatches(int64, *core.Title, core.Release) bool
+	}); ok {
+		remembered = choices.RememberedVersionMatches(userID, title, res.Release)
 	}
-	clearSDRViewport(opts)
+	if remembered {
+		clearSDRViewport(opts)
+	}
 }

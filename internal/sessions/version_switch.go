@@ -168,7 +168,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		}
 	}
 	if !isPlugin && isAuto && !entry.Requested.AudioSet && !s.manualSubtitle {
-		ctx = b.withSourceDecision(ctx, planReq)
+		ctx = b.withSourceDecision(ctx, planReq, title)
 	}
 	originalCopy := conversionForbidden && planReq.Protocol == "vela" && opts.DirectPlay && planReq.Intent.OriginalPlayback.Valid()
 	if originalCopy {

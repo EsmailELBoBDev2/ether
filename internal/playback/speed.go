@@ -195,6 +195,7 @@ func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e pla
 }
 
 const downFailoverHeadroom = 0.7
+const deadSourceReadTime = 8 * time.Second
 
 func (e playbackSpeedEvidence) sourceRate() float64 {
 	if e.hasDelivery {
@@ -541,6 +542,23 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	m.noteTimelineStall(s, now)
 	m.observeTimelineStall(s, now, g, evidence)
+	// A blocked read with no recent progress needs source recovery even
+	// while the player is consuming previously buffered media.
+	if g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet && blocked >= deadSourceReadTime &&
+		evidence.netBps == 0 && !evidence.read.last.After(now.Add(-deadSourceReadTime)) {
+		if !g.backgroundFailover.Load() {
+			at := viewerPositionForStall(s, hls)
+			if g.deadReadAttempt.Swap(now.Add(-blocked).UnixNano()) != now.Add(-blocked).UnixNano() {
+				m.startDownFailover(s, g, at, failoverOpts{
+					reason: "media source stalled", hardStall: true, followPlayer: true, preserveBuffer: true,
+					stillNeeded: func() bool {
+						return s.current() == g && (!tracksSeeks || seekSource.RecoveryBuffer().SeekAt == recovery.SeekAt)
+					},
+				})
+			}
+		}
+		return
+	}
 	// Timeline stalls are independent evidence. Pulled segments can have a
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()
@@ -791,6 +809,15 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	})
 }
 
+func viewerPositionForStall(s *session, hls core.HLSSession) time.Duration {
+	if position, ok := hls.(core.PlaybackPosition); ok {
+		return position.RequestedPosition()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.viewerPosition
+}
+
 // noteFailedDownFailover bounds unsuccessful adaptation attempts without
 // stopping a source that is still delivering. Slow is not broken.
 func (m *Manager) noteFailedDownFailover(s *session, tried []string) {
@@ -841,7 +868,11 @@ func (m *Manager) startDownFailover(s *session, g *generation, at time.Duration,
 		}
 		if _, err := m.failoverWith(ctx, s, g, at, opts); err != nil && ctx.Err() == nil &&
 			!errors.Is(err, errRequireRemux) && !errors.Is(err, errChosenSourceTooSlow) {
-			m.log.Error("down-failover failed", "session", s.id, "err", err)
+			if opts.hardStall {
+				m.log.Warn("stalled source recovery failed", "session", s.id, "err", err)
+			} else {
+				m.log.Error("down-failover failed", "session", s.id, "err", err)
+			}
 		}
 	}()
 }

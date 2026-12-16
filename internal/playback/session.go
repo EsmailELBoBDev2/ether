@@ -93,12 +93,13 @@ type generation struct {
 	deferredHealth  sync.Once
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing         atomic.Bool
-	backgroundFailover     atomic.Bool // at most one recovery worker for this source
-	badReadMarked          atomic.Bool // record permanent read failure once per source
-	originalRejected       bool        // guarded by the failover semaphore
-	admissionIndexExtended bool        // guarded by mu; Android Matroska uses the shared longer window
-	admissionIndexDeadline time.Time   // guarded by mu; shared by repeated admissions
-	readFailure            error       // protected by mu; distinguishes transient failover from bad data
+	deadReadAttempt        atomic.Int64 // blocked read start already handled by the monitor
+	backgroundFailover     atomic.Bool  // at most one recovery worker for this source
+	badReadMarked          atomic.Bool  // record permanent read failure once per source
+	originalRejected       bool         // guarded by the failover semaphore
+	admissionIndexExtended bool         // guarded by mu; Android Matroska uses the shared longer window
+	admissionIndexDeadline time.Time    // guarded by mu; shared by repeated admissions
+	readFailure            error        // protected by mu; distinguishes transient failover from bad data
 	retryEpoch             uint64
 	retryPending           bool
 

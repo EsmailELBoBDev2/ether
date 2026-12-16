@@ -39,6 +39,7 @@ const (
 	TypePluginHealth         = "plugin.health"
 	TypePluginJob            = "plugin.job"
 	TypeBackupFailed         = "backup.failed"
+	TypeOptionalStartup      = "system.optional_startup"
 	TypeCacheFolder          = "cache.folder_unavailable"
 	TypeCacheFull            = "cache.full"
 	TypeDBSharedFolder       = "system.database_shared_folder"
@@ -91,23 +92,24 @@ func link(label template, href string) fixSpec { return fixSpec{label: label, hr
 
 // Lines shared by several problem types.
 var (
-	doneOtherIndexers   = def("done.other_indexers", "Kept searching your other indexers")
-	doneOtherProviders  = def("done.other_providers", "Used your other providers where possible")
-	doneTryAgain        = def("done.try_again", "Will try again by itself")
-	doneExtraLogging    = def("done.extra_logging", "Turned on extra logging so the next time is easier to diagnose")
-	fixCheckSources     = def("fix.check_sources", "Check your sources")
-	fixPlaybackSettings = def("fix.playback_settings", "Review playback settings")
-	fixIndexerSettings  = def("fix.indexer_settings", "Open indexer settings")
-	fixIndexerUsage     = def("fix.indexer_usage", "See indexer usage")
-	fixProviderSettings = def("fix.provider_settings", "Open provider settings")
-	fixAccountDetails   = def("fix.account_details", "Update the account details")
-	fixChannels         = def("fix.channels", "Open channels")
-	fixPlugins          = def("fix.plugins", "Open plugins")
-	fixBackups          = def("fix.backups", "Open backups")
-	fixCacheSize        = def("fix.cache_size", "Change the cache size")
-	fixServers          = def("fix.servers", "Open servers")
-	fixStartTimes       = def("fix.start_times", "See start times")
-	fixDebridSettings   = def("provider.debrid_failed.fix.settings", "Open debrid settings")
+	optionalStartupSummary = def("system.optional_startup.summary", "Ether started without {name}. Reason: {reason}.")
+	doneOtherIndexers      = def("done.other_indexers", "Kept searching your other indexers")
+	doneOtherProviders     = def("done.other_providers", "Used your other providers where possible")
+	doneTryAgain           = def("done.try_again", "Will try again by itself")
+	doneExtraLogging       = def("done.extra_logging", "Turned on extra logging so the next time is easier to diagnose")
+	fixCheckSources        = def("fix.check_sources", "Check your sources")
+	fixPlaybackSettings    = def("fix.playback_settings", "Review playback settings")
+	fixIndexerSettings     = def("fix.indexer_settings", "Open indexer settings")
+	fixIndexerUsage        = def("fix.indexer_usage", "See indexer usage")
+	fixProviderSettings    = def("fix.provider_settings", "Open provider settings")
+	fixAccountDetails      = def("fix.account_details", "Update the account details")
+	fixChannels            = def("fix.channels", "Open channels")
+	fixPlugins             = def("fix.plugins", "Open plugins")
+	fixBackups             = def("fix.backups", "Open backups")
+	fixCacheSize           = def("fix.cache_size", "Change the cache size")
+	fixServers             = def("fix.servers", "Open servers")
+	fixStartTimes          = def("fix.start_times", "See start times")
+	fixDebridSettings      = def("provider.debrid_failed.fix.settings", "Open debrid settings")
 )
 
 // actionLabels name the fixes Ether can run itself.
@@ -502,6 +504,12 @@ var catalog = map[string]spec{
 		summary:     fixed(def("cache.full.summary", "The space set aside for the cache is used up, so Ether has to throw away older video to make room. Starting titles may be slower.")),
 		alreadyDone: []template{def("cache.full.done.oldest", "Removed the oldest cached video first")},
 		fixes:       []fixSpec{link(fixCacheSize, "/cache")},
+	},
+	TypeOptionalStartup: {severity: Warning,
+		headline: fixed(def("system.optional_startup.headline", "An optional feature couldn't start")),
+		summary: func(r *record) text {
+			return optionalStartupSummary.with("name", r.Subject.Name, "reason", r.Facts["reason"])
+		},
 	},
 	TypeCacheFolder: {severity: Warning,
 		headline: fixed(def("cache.folder_unavailable.headline", "Ether couldn't open the cache folder")),

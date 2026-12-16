@@ -997,7 +997,10 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 			}
 			cfg.Cache = a.runningCacheConfig()
 			return nil
-		}, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
+		}, a.buildPlayback, a.buildClusterPlayback, func(ctx context.Context, cfg config.Config) error {
+			a.optionalStartup(ctx, "prefetch", "Playback warming", a.buildPrefetch(ctx, cfg))
+			return nil
+		}, a.buildIntegrations,
 	} {
 		done := a.startupStep(names[phase])
 		err := build(ctx, cfg)
@@ -1057,7 +1060,9 @@ func (a *App) applyConfig(c config.Config) {
 		a.cachefill.Wake()
 	}
 	a.playback.SetConfig(c)
-	a.prefetch.SetConfig(c.Cache)
+	if a.prefetch != nil {
+		a.prefetch.SetConfig(c.Cache)
+	}
 	if a.transcoder != nil {
 		a.transcoder.UpdateConfig(c.Transcode)
 		a.transcoder.SetPauseRetention(c.Server.PausedStreamRetention())
@@ -1337,7 +1342,7 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	background.start(func() { a.load.Run(ctx) })
 	background.start(func() { a.cache.RunAccounting(ctx) })
-	if a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+	if a.cachefill != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
 		background.start(func() { a.cachefill.Run(ctx) })
 	}
 

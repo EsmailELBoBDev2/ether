@@ -97,6 +97,29 @@ func (a *App) wireProblems() {
 	}
 }
 
+// optionalStartup records a node-local feature failure without changing its settings.
+func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
+	if err != nil {
+		a.log.Warn("Optional feature unavailable", "feature", name, "err", err)
+	}
+	svc := a.problemsService()
+	if svc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	id = a.cacheNodeID() + ":" + id
+	if err == nil {
+		svc.Recover(ctx, problems.TypeOptionalStartup, id, "")
+		return
+	}
+	svc.Report(ctx, problems.Occurrence{
+		Type:    problems.TypeOptionalStartup,
+		Subject: problems.Subject{Kind: "integration", ID: id, Name: name},
+		Facts:   map[string]string{"reason": err.Error()},
+	})
+}
+
 // reportCacheStartupIssue keeps one problem open until the configured folder
 // opens successfully on a later start.
 func (a *App) reportCacheStartupIssue(ctx context.Context, svc *problems.Service) {

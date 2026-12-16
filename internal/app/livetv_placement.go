@@ -62,9 +62,7 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 	}
 	a.extendRT = &extendRuntime{registry: extend.New(), tools: tools.NewCatalogue()}
 	a.pluginsRT, err = a.buildPlugins(ctx, cfg)
-	if err != nil {
-		return err
-	}
+	a.optionalStartup(ctx, "plugins", "Add-ons", err)
 	a.buildDVRLibrary(ctx)
 	if a.livetv != nil {
 		a.liveTVOwnerHandler = a.livetv.Handler()

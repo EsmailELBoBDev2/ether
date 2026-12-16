@@ -323,6 +323,9 @@ func (p *Prefetcher) config() config.Cache {
 
 // Stats returns current counters.
 func (p *Prefetcher) Stats() Stats {
+	if p == nil {
+		return Stats{}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := p.stats

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -78,5 +79,53 @@ func TestScopedCatalogueWindowChecksLiteralMatches(t *testing.T) {
 				t.Fatalf("catalogue window = %v, capped=%v, err=%v, want %v", keys, capped, err, member)
 			}
 		})
+	}
+}
+
+func TestScopedCatalogueRanksBeforeTakingWindow(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	source := core.LocalCatalogueSource(37)
+	// More than 5,000 scoped titles and more than the old 4,096
+	// row-ID budget precede the prefixes and best infix.
+	if _, err := c.db.ExecContext(ctx, `WITH RECURSIVE keys(k) AS (
+		SELECT 1 UNION ALL SELECT k+1 FROM keys WHERE k<5100
+	)
+	INSERT INTO catalog_titles(key,type,title,popularity,browsable)
+	SELECT k, 'movie', 'Only kel', 100, 1 FROM keys`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,original_title,popularity,browsable) VALUES
+		(5101,'movie','Kel','',0,1),
+		(5102,'movie','Kelp','',12,1),
+		(5103,'movie','Local name','Kelvin',20,1),
+		(5104,'movie','Kelowna','',20,1),
+		(5105,'movie','Other kel','',110,1),
+		(5106,'movie','Kel outside','',200,1),
+		(5107,'movie','Only Vek','',0,1),
+		(5108,'movie','Vektor','',1,1),
+		(5109,'movie','Alt hit','',120,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_alt_titles(key,title) VALUES
+		(5109,'Another kel'), (5109,'One more kel')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key)
+		SELECT ?,key FROM catalog_titles WHERE key<>5106`, source); err != nil {
+		t.Fatal(err)
+	}
+	scope := core.Filter{CatalogueSources: []string{source}}
+	for _, limit := range []int{3, 7} {
+		want := []core.RatingKey{5101, 5103, 5104, 5102, 5109, 5105, 1}
+		got, err := c.scopedSearchTitleKeys(ctx, scope, core.TypeMovie, "kel", 0, limit, true, nil)
+		if err != nil || !slices.Equal(got, want[:limit]) {
+			t.Fatalf("limit %d: got %v, %v, want %v", limit, got, err, want[:limit])
+		}
+	}
+	got, err := c.scopedSearchTitleKeys(ctx, scope, core.TypeMovie, "ve", 0, 3, true, nil)
+	if expected := []core.RatingKey{5108, 5107}; err != nil || !slices.Equal(got, expected) {
+		t.Fatalf("short query: got %v, %v, want %v", got, err, expected)
 	}
 }

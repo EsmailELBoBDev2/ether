@@ -65,7 +65,10 @@ func (c *Catalog) scopedSearchMembership(ctx context.Context, scope core.Filter,
 	return where, args, nil
 }
 
-const scopedSearchMemberLimit = 5000
+const (
+	scopedSearchMemberLimit      = 5000
+	scopedShortSearchMemberLimit = 10000
+)
 
 func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, kind core.MediaType, query string, year, limit int, skipRelease bool, supplemental []core.RatingKey) ([]core.RatingKey, error) {
 	defer core.MeasureSearch(ctx, "scoped_title_sql")()
@@ -85,7 +88,23 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 		}
 	}
 	keys, _, err := search(0)
-	return keys, err
+	if err != nil || len(keys) >= limit || c.scopedSearchHasTrigrams(query) {
+		return keys, err
+	}
+	if yearless, y := searchTitleYear(query); y != 0 && c.scopedSearchHasTrigrams(yearless) {
+		return keys, nil
+	}
+	// A short term has no trigram posting for infixes. Preserve the
+	// bounded member lookup for that case without replaying trigram queries.
+	if ok, err := members.fits(ctx, c.db, scopedShortSearchMemberLimit); err != nil {
+		return nil, err
+	} else if ok {
+		full, overflow, err := search(scopedShortSearchMemberLimit)
+		if err != nil || !overflow {
+			return full, err
+		}
+	}
+	return keys, nil
 }
 
 func (c *Catalog) queryScopedTitleKeys(ctx context.Context, scope core.Filter, kind core.MediaType, query string, year, limit int, skipRelease bool, supplemental []core.RatingKey, members scopedMemberSource, memberLimit int) ([]core.RatingKey, bool, error) {
@@ -138,7 +157,7 @@ func (c *Catalog) queryScopedTitleKeys(ctx context.Context, scope core.Filter, k
 		from = "matches m CROSS JOIN LATERAL (SELECT * FROM catalog_titles AS " + alias + " WHERE " + predicate + " OFFSET 0) AS " + alias
 	}
 	rank, rankArgs := scopedRank(d, alias, query, year)
-	q := "WITH " + ctes + ", ranked AS (SELECT " + rank + " FROM " + from + " ORDER BY " + scopedRankColumns + " LIMIT ?) " +
+	q := "WITH " + ctes + ", ranked AS (SELECT " + rank + " FROM " + from + " ORDER BY 3,4,5,2 DESC,1 LIMIT ?) " +
 		"SELECT ranked.key, status.capped FROM (SELECT " + capped + " AS capped) status LEFT JOIN ranked ON TRUE ORDER BY ranked.exact_order,ranked.year_order,ranked.prefix_order,ranked.popularity DESC,ranked.key"
 	values = append(candidateArgs, rankArgs...)
 	values = append(values, args...)

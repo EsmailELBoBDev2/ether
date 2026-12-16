@@ -82,9 +82,10 @@ func (c *Catalog) queryScopedCatalogue(ctx context.Context, kind core.MediaType,
 		arms = append(arms, arm)
 	}
 	if len(leading) != 0 {
+		literal, values := scopedNameMatch(d, alias+".", query)
 		arms = append(arms, scopedCatalogueArm{
-			from: "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN " + table, where: alias + ".key=k.key",
-			args: []any{ratingKeyJSON(leading)},
+			from: "(" + scopedSearchJSONKeys(d) + ") k CROSS JOIN " + table, where: alias + ".key=k.key AND " + literal,
+			args: append([]any{ratingKeyJSON(leading)}, values...),
 		})
 	}
 
@@ -96,7 +97,7 @@ func (c *Catalog) queryScopedCatalogue(ctx context.Context, kind core.MediaType,
 			selectSQL += "DISTINCT "
 		}
 		streams = append(streams, "SELECT * FROM ("+selectSQL+rank+" FROM "+arm.from+
-			" WHERE ("+arm.where+") AND "+eligible+" ORDER BY "+scopedRankColumns+" LIMIT ?) AS candidates")
+			" WHERE ("+arm.where+") AND "+eligible+" ORDER BY 3,4,5,2 DESC,1 LIMIT ?) AS candidates")
 		args = append(args, rankArgs...)
 		args = append(args, arm.args...)
 		args = append(args, eligibleArgs...)
@@ -176,10 +177,19 @@ func (c *Catalog) readScopedCatalogueKeys(ctx context.Context, streams []string,
 	return keys, rows.Err()
 }
 
+func (c *Catalog) scopedSearchHasTrigrams(query string) bool {
+	if store.DialectOf(c.db) == store.SQLite {
+		return !strings.ContainsRune(query, 0) &&
+			(sqliteTrigramMatch(query) || !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3)
+	}
+	return hasSearchTrigram(query) ||
+		(c.pgSearchReady.Load() && !store.IsASCII(query) && postgresTitleHasTrigrams(query, true))
+}
+
 func (c *Catalog) scopedSubstringArms(kind core.MediaType, alias, query string) []scopedCatalogueArm {
 	d := store.DialectOf(c.db)
 	table := "catalog_titles AS " + alias
-	if d == store.SQLite && (sqliteTrigramMatch(query) || !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3) && !strings.ContainsRune(query, 0) {
+	if d == store.SQLite && c.scopedSearchHasTrigrams(query) {
 		needle := strings.ToLower(query)
 		runes := []rune(needle)
 		// detail=column supports single trigram terms. Verify the whole
@@ -212,7 +222,7 @@ func (c *Catalog) scopedSubstringArms(kind core.MediaType, alias, query string) 
 		})
 	}
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
-	if d == store.Postgres && (folded && postgresTitleHasTrigrams(query, true) || hasSearchTrigram(query)) {
+	if d == store.Postgres && c.scopedSearchHasTrigrams(query) {
 		primary, alternate, primaryArgs, alternateArgs := postgresTitlePredicates(alias+".", query, folded)
 		return []scopedCatalogueArm{
 			{from: table, where: primary, args: primaryArgs},

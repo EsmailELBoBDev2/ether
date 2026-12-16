@@ -754,6 +754,12 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		s.resumeFailedInputLocked(barrier)
 	}
+	// A different variant has its own opening. An empty run on the
+	// previous variant gives no reason to skip this one's requested cut.
+	if s.emptyTrack != s.wantTrack {
+		s.emptyTrack = s.wantTrack
+		s.emptyRuns, s.emptyAt, s.lastReal = 0, -1, -1
+	}
 	// Only a restart at the very start that just published nothing is
 	// moved past it. An earlier start (a seek back, another rung) has
 	// media ahead of it; moving it to the hole would replay the empty
@@ -984,6 +990,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(s.info) {
 		if _, hwEnc := spec.videoEncoder(); !hwEnc {
+			if s.fixedHLSEncodeQualityLocked() && len(s.rungs) > 1 {
+				return s.continuationErrorLocked(seg, errNoContinuation)
+			}
 			return fmt.Errorf("%w: hardware video encoder required: %w", errHardwareDevice, core.ErrNotAvailable)
 		}
 	}

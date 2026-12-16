@@ -554,6 +554,10 @@ export interface ListedMediaMatch {
 }
 
 export interface EtherHost {
+  /** Host-owned volatile state for the current byte source read. Hosted only. */
+  byteSource?: { state<T = unknown>(value?: T): T | null };
+  /** Bounded, base64-encoded cryptographic operations. Hosted only. */
+  crypto?: { run<T = string>(operation: string, ...args: Array<string | number>): T };
   runtime?: { limits(): MaybePromise<RuntimeLimits> };
   settings?: { get(): MaybePromise<Record<string, unknown>> };
   kv: {
@@ -866,6 +870,12 @@ export function createHostedClient(): EtherHost {
   };
 
   return {
+    byteSource: {
+      state: <T>(value?: T) => callHost<T | null>("byteSource.state", value === undefined ? [] : [value]),
+    },
+    crypto: {
+      run: <T>(operation: string, ...args: Array<string | number>) => callHost<T>("crypto." + operation, args),
+    },
     runtime: {
       limits: () => callHost<RuntimeLimits>("runtime.limits", []),
     },

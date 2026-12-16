@@ -10,6 +10,7 @@ import (
 // TCPPermission declares exact hosted TCP destinations. Use "operator" for
 // addresses entered by the owner; the two setting keys supply TLS options.
 type TCPPermission struct {
+	Playback        bool     `json:"playback,omitempty"`
 	Destinations    []string `json:"destinations"`
 	CASetting       string   `json:"caSetting,omitempty"`
 	InsecureSetting string   `json:"insecureSetting,omitempty"`

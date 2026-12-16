@@ -105,7 +105,7 @@ func (b *pluginRangeBody) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	length := min(len(p), pluginReadChunk, int(b.end-b.offset))
+	length := int(min(int64(len(p)), pluginReadChunk, b.end-b.offset))
 	data, err := b.transport.read(b.ctx, b.offset, length)
 	if err != nil {
 		return 0, err

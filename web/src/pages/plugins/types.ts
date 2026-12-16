@@ -1138,6 +1138,7 @@ export function toFieldDef(
       if (
         typeof currentValue === "string" &&
         currentValue &&
+        !raw.optionsFrom &&
         !opts.some((o) => o.value === currentValue)
       ) {
         opts.push({ value: currentValue, label: currentValue });
@@ -1181,6 +1182,7 @@ export function toFieldDef(
         search: raw.search,
         placeholder: raw.placeholder,
         options: opts,
+        optionsFrom: raw.optionsFrom,
         numeric: raw.numeric,
       };
     }

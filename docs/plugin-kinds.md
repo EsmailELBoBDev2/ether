@@ -492,12 +492,28 @@ permission to ask the owner to approve playback connections. The byte
 route can reach only exact owner-approved TCP addresses. Ordinary hosted
 calls keep their short socket lifetime and traffic limits. Playback sockets
 close with the stream, after one minute without reads, when the guest is
-replaced or put in shadow mode, or when permission is revoked. After an
+replaced or put in shadow mode, when the owner changes connection settings,
+or when permission is revoked. After an
 idle close the next read can create a connection and state again. Network
 and TCP grants are checked on each socket operation. The source shares a
 wire allowance of four times the declared stream size plus 64 MiB across
-all reads and reconnects, including protocol overhead.
+all reads and reconnects, including protocol overhead. Owners can also
+take back playback connections separately from ordinary TCP access.
 
+Hosted guests that implement a protocol can call
+`ether.crypto.run(operation, ...args)`. Binary inputs and outputs use
+standard base64. The host provides `random(length)`, `sha256(data)`,
+`hmac256(key, data)`, `verifyHmac256(key, data, digest)`,
+`aesCTR(key, counter, data)`, `x25519Public(privateKey)`,
+`x25519Shared(privateKey, peerPublicKey)`,
+`ed25519Public(seed)`, `ed25519Sign(seed, data)`,
+`ed25519Verify(publicKey, data, signature)`,
+`rsa256Sign(modulus, exponent, privateExponent, prime1, prime2, data)`,
+`rsa256Verify(modulus, exponent, data, signature)`, and
+`bcryptPBKDF(password, salt, rounds, length)`. Integer arguments are
+JSON numbers, and verification returns a boolean. The host applies input
+and work limits and stores no keys. The plugin is responsible for its
+protocol, peer verification, and credential handling.
 
 
 `resolve` returns ordered `PlayableSource`s. Ether opens them with the

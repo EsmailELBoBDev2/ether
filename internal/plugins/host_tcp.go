@@ -410,6 +410,10 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		drop()
 		return nil, ErrPermissionDenied
 	}
+	if scope.playback != nil {
+		interrupt := context.AfterFunc(ctx, s.close)
+		defer interrupt()
+	}
 	deadline, _ := ctx.Deadline()
 	now := time.Now()
 	_ = s.conn.SetReadDeadline(earliestTCPDeadline(now.Add(s.readTimeout), s.expires, deadline))

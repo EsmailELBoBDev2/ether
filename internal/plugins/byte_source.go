@@ -27,7 +27,9 @@ type byteSourceSession struct {
 	plugin   string
 	limit    int64
 	used     atomic.Int64
-	mu       sync.Mutex // Serializes guest calls sharing a protocol connection.
+	gate     chan struct{} // Serializes guest calls sharing a protocol connection.
+	lifetime context.Context
+	mu       sync.Mutex
 	runtime  *hostedRuntime
 	scope    *tcpScope
 	timer    *time.Timer
@@ -118,14 +120,23 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 		!declaresOperatorTCP(r.Manifest) || !r.Manifest.Ether.Permissions.TCP.Playback || g.revoked("tcp") || g.revoked("tcp.playback") || g.revoked("network") {
 		return nil, nil, ErrPermissionDenied
 	}
-	s := &byteSourceSession{plugin: pluginID, limit: size*4 + overhead}
+	lifetime, cancelSession := context.WithCancel(context.Background())
+	s := &byteSourceSession{plugin: pluginID, limit: size*4 + overhead, gate: make(chan struct{}, 1), lifetime: lifetime}
 	read := func(ctx context.Context, offset int64, length int) ([]byte, error) {
 		if length < 1 || length > MaxByteSourceChunk || offset < 0 || offset > size-int64(length) {
 			return nil, ErrPermissionDenied
 		}
+		select {
+		case s.gate <- struct{}{}:
+			defer func() { <-s.gate }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.lifetime.Done():
+			return nil, context.Canceled
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || ctx.Err() != nil {
+		if s.closed || ctx.Err() != nil || s.lifetime.Err() != nil {
 			return nil, context.Canceled
 		}
 		if s.timer != nil {
@@ -155,7 +166,10 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 			Offset int64  `json:"offset"`
 			Length int    `json:"length"`
 		}{ref, offset, length})
-		ctx = context.WithValue(ctx, byteSourceContextKey{}, s)
+		ctx, cancel := context.WithCancel(context.WithValue(ctx, byteSourceContextKey{}, s))
+		stop := context.AfterFunc(s.lifetime, cancel)
+		defer cancel()
+		defer stop()
 		response, err := m.Call(ctx, pluginID, Request{Method: "POST", Path: byteSourceReadPath, Body: payload})
 		if err != nil || response.Status != 200 {
 			s.dropScope()
@@ -187,6 +201,7 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 		return decoded, nil
 	}
 	close := func() {
+		cancelSession()
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.closed = true

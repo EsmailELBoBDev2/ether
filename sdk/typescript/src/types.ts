@@ -239,7 +239,7 @@ export interface ViewerPermissions {
 }
 
 export interface Permissions {
-  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string; playback?: boolean };
   network?: string[];
   catalog?: "none" | "read";
   viewers?: ViewerPermissions;
@@ -1588,13 +1588,15 @@ export interface PlayableAudioFacts {
 }
 
 export interface PlayableSource {
+  byteSourceRef?: string;
+  byteSourceName?: string;
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
   connections?: number;
   path?: string;
   id: string;
   label?: string;
-  pattern: "range" | "download" | "direct" | "container" | "release" | "file";
+  pattern: "range" | "download" | "direct" | "container" | "release" | "file" | "plugin";
   mime: string;
   /**
    * Optional quality-tier marker for interchangeable sources. Sources sharing

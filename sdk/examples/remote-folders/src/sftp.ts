@@ -152,9 +152,22 @@ class SFTP {
       if (!count || listed > maxDirectoryEntries) throw new SSHError("large");
       for (let i = 0; i < count; i++) {
         const name = next.label();
-        next.string();
+        const display = next.label();
         const meta = attrs(next);
-        const type = meta.permissions & 0o170000;
+        // Some v3 servers omit mode bits but provide a Unix-style long name.
+        // A missing type must never turn a partial listing into a deletion.
+        const kind = /^[dl-][rwxstST-]{9}\s/.test(display) ? display[0] : "";
+        const type =
+          meta.permissions & 0o170000 ||
+          (kind === "d"
+            ? 0o040000
+            : kind === "-"
+              ? 0o100000
+              : kind === "l"
+                ? 0o120000
+                : 0);
+        if (!type && name !== "." && name !== "..")
+          throw new SSHError("unavailable");
         if (
           name.startsWith(".") ||
           name.includes("/") ||
@@ -177,7 +190,7 @@ class SFTP {
     throw new SSHError("large");
   }
 
-  open(path: string, root: string, size: number): Bytes {
+  open(path: string, root: string, size: number, modified: number): Bytes {
     const canonicalRoot = this.canonicalPath("/" + root);
     const canonicalFile = this.canonicalPath("/" + path);
     if (!canonicalFile.startsWith(canonicalRoot.replace(/\/$/, "") + "/"))
@@ -196,6 +209,7 @@ class SFTP {
     status.finish();
     if (
       checked.size !== size ||
+      (modified && checked.modified && checked.modified !== modified) ||
       (checked.permissions && (checked.permissions & 0o170000) !== 0o100000)
     )
       throw new SSHError("unavailable");
@@ -344,6 +358,7 @@ export function readSFTP(
   path: string,
   root: string,
   size: number,
+  modified: number,
   offset: number,
   length: number,
 ): string {
@@ -353,7 +368,9 @@ export function readSFTP(
   const sftp = saved
     ? new SFTP(new SSH(saved.ssh), saved.id)
     : connect(host, address, pin, method, 4000);
-  const handle = saved ? unbase64(saved.handle) : sftp.open(path, root, size);
+  const handle = saved
+    ? unbase64(saved.handle)
+    : sftp.open(path, root, size, modified);
   const data = sftp.read(handle, offset, length);
   host.byteSource.state(sftp.state(handle));
   return base64(data);

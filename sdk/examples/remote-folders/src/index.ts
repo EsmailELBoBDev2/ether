@@ -559,6 +559,7 @@ function resolve(req: Request) {
             address: config.address,
             path: file.path,
             size: file.size,
+            modified: file.modified,
             root,
           }),
           byteSourceName: file.path.split("/").pop(),
@@ -617,6 +618,7 @@ function readPluginBytes(req: Request) {
     address: string;
     path: string;
     size: number;
+    modified?: number;
     root: string;
   };
   if (
@@ -640,6 +642,7 @@ function readPluginBytes(req: Request) {
       file.path,
       file.root,
       file.size,
+      file.modified ?? 0,
       offset!,
       length!,
     ),
@@ -662,8 +665,17 @@ export function handle(req: Request) {
       if (req.path === "/ether/options/sftpFingerprint") {
         const config = settings("sftp");
         if (!config.address) return { status: 200, body: [] };
-        const value = config.fingerprint || sftpFingerprint(config.address);
-        return { status: 200, body: [{ value, label: value }] };
+        const value = sftpFingerprint(config.address);
+        const fingerprints = [
+          ...new Set([config.fingerprint, value].filter(Boolean)),
+        ];
+        return {
+          status: 200,
+          body: fingerprints.map((fingerprint) => ({
+            value: fingerprint,
+            label: fingerprint,
+          })),
+        };
       }
       return { status: 404, body: {} };
     }

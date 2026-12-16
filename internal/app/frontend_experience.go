@@ -948,10 +948,14 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				if clock := a.fixtureClock(); clock != nil {
 					now = clock()
 				}
-				revision.Viewer += "." + a.personalize.PageListingRevision(u.ID, now)
+				ranking := a.personalize.PageListingRevision(u.ID, now)
 				rows := a.homeRowsRevision(ctx, u, protocol)
-				revision.Viewer += "." + rows
 				revision.Listing += "." + rows
+				if protocol == "vela" {
+					revision.Ranking = ranking
+				} else {
+					revision.Viewer += "." + ranking + "." + rows
+				}
 			}
 			return revision, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -92,4 +93,65 @@ WHERE NOT EXISTS (SELECT 1 FROM resolver_bad b WHERE b.release_id=r.release_id A
 		}
 	}
 	return nil
+}
+
+// allowRuntimeRelease clears only a runtime verdict and only for this title.
+func (s *Service) allowRuntimeRelease(ctx context.Context, key core.RatingKey, id string) error {
+	s.rejectionWriteMu.Lock()
+	defer s.rejectionWriteMu.Unlock()
+
+	if s.db != nil {
+		var raw string
+		err := s.db.QueryRowContext(ctx, `SELECT release_json FROM resolver_rejected WHERE rating_key=? AND release_id=?`, int64(key), id).Scan(&raw)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		var rel core.Release
+		if err == nil && json.Unmarshal([]byte(raw), &rel) == nil && rel.RuntimeRejection != "" {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_rejected WHERE rating_key=? AND release_id=? AND release_json=?`, int64(key), id, raw); err != nil {
+				return err
+			}
+		}
+		s.loadRejectionsFor(ctx, key)
+	} else {
+		s.mu.Lock()
+		kept := s.rejections[key][:0]
+		for _, rel := range s.rejections[key] {
+			if rel.ID != id || rel.RuntimeRejection == "" {
+				kept = append(kept, rel)
+			}
+		}
+		s.rejections[key] = kept
+		s.mu.Unlock()
+	}
+	s.invalidateVersionPrechecks(key)
+	s.notify("rejections:" + key.String())
+	return s.forgetAvailability(ctx, key)
+}
+
+func (h *consoleAPI) allowRuntimeRelease(w http.ResponseWriter, r *http.Request) {
+	key, ok := parseKey(w, r.PathValue("key"), true)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" || len(id) > 200 {
+		consoleError(w, http.StatusBadRequest, "invalid", "Invalid release")
+		return
+	}
+	if err := h.s.allowRuntimeRelease(r.Context(), key, id); err != nil {
+		h.fail(w, err)
+		return
+	}
+	h.invalidate(key)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) consoleRuntimeRejection(key core.RatingKey, rel core.Release) core.Release {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, blocked := s.titleBlocks[key][rel.ID]; blocked {
+		return core.Release{}
+	}
+	return releaseRejection(s.rejections[key], rel)
 }

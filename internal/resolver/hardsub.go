@@ -166,6 +166,8 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 	if key == 0 || r.ID == "" {
 		return core.ErrNotFound
 	}
+	s.rejectionWriteMu.Lock()
+	defer s.rejectionWriteMu.Unlock()
 	if pin, ok := s.PinFor(key); ok && nearRelease(pin.Release, r) {
 		return nil
 	}
@@ -174,8 +176,16 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 		if err != nil {
 			return err
 		}
-		if _, err = s.db.ExecContext(ctx, `INSERT INTO resolver_rejected VALUES (?,?,?) ON CONFLICT(rating_key,release_id) DO UPDATE SET release_json=excluded.release_json`, int64(key), r.ID, string(raw)); err != nil {
+		query := `INSERT INTO resolver_rejected VALUES (?,?,?) ON CONFLICT(rating_key,release_id) DO UPDATE SET release_json=excluded.release_json`
+		if r.RuntimeRejection != "" {
+			query += ` WHERE resolver_rejected.release_json LIKE '%"runtimeRejection":"%'`
+		}
+		res, err := s.db.ExecContext(ctx, query, int64(key), r.ID, string(raw))
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
+			return nil
 		}
 	}
 	s.mu.Lock()
@@ -185,6 +195,10 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 	found := false
 	for i, old := range s.rejections[key] {
 		if old.ID == r.ID {
+			if r.RuntimeRejection != "" && old.RuntimeRejection == "" {
+				s.mu.Unlock()
+				return nil
+			}
 			s.rejections[key][i] = r
 			found = true
 			break

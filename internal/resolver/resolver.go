@@ -404,6 +404,7 @@ type Service struct {
 	subtitleChecks       map[string]bool
 	subMiss              map[string]time.Time
 	subVerdicts          map[string]bool
+	rejectionWriteMu     sync.Mutex
 	rejections           map[core.RatingKey][]core.Release
 	titleBlocks          map[core.RatingKey]map[string]string
 	searchObserved       func(context.Context, *core.Title, []core.Release)
@@ -4661,7 +4662,10 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 		return reason
 	}
 	if reason, blocked := s.badReasonRelease(rel); blocked {
-		return reason
+		if reason != "" {
+			return "marked bad: " + reason
+		}
+		return "marked bad"
 	}
 	if s.recentlyFailedRelease(rel) {
 		return "source recently failed health check; retrying later"

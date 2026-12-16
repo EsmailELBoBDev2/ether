@@ -536,3 +536,14 @@ type PlexChannelFavorites interface {
 	SyncPlexChannelFavorites(context.Context, *Viewer, []string) error
 	ChannelFavorites(context.Context, *Viewer) (map[string]bool, error)
 }
+
+// LiveHomeShelves supplies ranked current airings to protocol-specific Home renderers.
+type LiveHomeShelves interface {
+	LiveHomeShelves(context.Context, *Viewer, time.Time, int) (map[string]LiveHomeShelf, error)
+}
+
+type LiveHomeShelf struct {
+	Channels         []LiveTVChannel
+	Programmes       []LiveTVProgramme
+	TrendingFallback bool
+}

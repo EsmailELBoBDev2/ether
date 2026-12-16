@@ -70,17 +70,17 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 		out[kind] = row
 	}
 	for _, id := range favorites {
-		appendChannel("live-favourites", id, time.Time{})
+		appendChannel(core.LiveHomeFavourites, id, time.Time{})
 	}
 	for kind, row := range snapshot.liveRows {
 		for _, a := range row[:min(limit, len(row))] {
 			appendChannel(kind, a.channel, a.start)
 		}
 	}
-	if !snapshot.liveHistory && len(out["live-trending"].Channels) > 0 {
-		row := out["live-trending"]
+	if !snapshot.liveHistory && len(out[core.LiveHomeTrending].Channels) > 0 {
+		row := out[core.LiveHomeTrending]
 		row.TrendingFallback = true
-		out["live-for-you"] = row
+		out[core.LiveHomeForYou] = row
 	}
 	return out, nil
 }
@@ -163,12 +163,12 @@ func (s *Service) rankLiveHome(ctx context.Context, u *core.User, channels []Cha
 			for _, tag := range tags {
 				genreScore = max(genreScore, genres[tag])
 			}
-			add("live-for-you", p, personalScore+0.35*genreScore)
+			add(core.LiveHomeForYou, p, personalScore+0.35*genreScore)
 			trendScore := trending[c.ID]
 			if active[c.ID] {
 				trendScore += float64((30 * time.Minute).Milliseconds())
 			}
-			add("live-trending", p, trendScore)
+			add(core.LiveHomeTrending, p, trendScore)
 			if t, ok := metadata[liveHomeMetadataKey(p)]; ok && (t.IDs.TMDB != 0 || t.IDs.TVDB != 0) {
 				add("live-popular", p, t.Popularity)
 				if t.VoteCount > 0 {

@@ -1323,3 +1323,22 @@ func (s surfaceLiveTV) SyncPlexChannelFavorites(ctx context.Context, v *frontend
 	}
 	return s.app.livetv.SyncPlexChannelFavorites(ctx, viewer, channels)
 }
+
+func (s surfaceLiveTV) LiveHomeShelves(ctx context.Context, v *frontend.Viewer, now time.Time, limit int) (map[string]frontend.LiveHomeShelf, error) {
+	if !s.appsOffered() {
+		return nil, core.ErrNotAvailable
+	}
+	rows, err := s.app.livetv.HomeLiveRows(s.withApp(core.WithCatalogViewer(ctx, v)), v, now, now.Add(time.Second), limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]frontend.LiveHomeShelf, len(rows))
+	for kind, row := range rows {
+		shelf := frontend.LiveHomeShelf{Programmes: livetv.ToFrontendProgrammes(row.Programmes), TrendingFallback: row.TrendingFallback}
+		for _, c := range row.Channels {
+			shelf.Channels = append(shelf.Channels, livetv.ToFrontendChannel(c))
+		}
+		out[kind] = shelf
+	}
+	return out, nil
+}

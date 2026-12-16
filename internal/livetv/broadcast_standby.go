@@ -168,13 +168,21 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			// rather than at the backed-off retry time. Never trigger this
 			// while a stalled current input is still open in a parallel race.
 			p.mu.Lock()
-			link, waiting, retry, stalled := p.link, p.waiting, p.retry, p.stalledAttempt
+			link, waiting, stalled := p.link, p.waiting, p.stalledAttempt
 			p.mu.Unlock()
-			if stalled == nil && waiting && link != nil && retry != nil {
-				if h, ok := p.s.inputHealth(link.ss); ok && h.Connected && !h.Failed {
-					p.mu.Lock()
+			if stalled == nil && waiting && link != nil && !link.closed.Load() {
+				h, known := p.s.inputHealth(link.ss)
+				p.mu.Lock()
+				retry := p.retry
+				if retry != nil && known && p.waiting && p.link == link && p.attempt == nil && p.stalledAttempt == nil &&
+					p.ladder.resume(link.src.ID, renewAt, h.Connected && !h.Failed) {
 					p.waiting = false
-					p.mu.Unlock()
+					p.retryAt = time.Time{}
+				} else {
+					retry = nil
+				}
+				p.mu.Unlock()
+				if retry != nil {
 					p.logger().Debug("live input recovered while waiting", "input", link.src.ID)
 					retry()
 				}

@@ -187,7 +187,8 @@ func (w *serveWriter) flush(ctx context.Context) {
 	}
 }
 
-func (w *serveWriter) run(ctx context.Context) {
+func (rs *rankerState) runServeWriter(ctx context.Context) {
+	w := rs.writer
 	t := time.NewTicker(w.every)
 	defer t.Stop()
 	var batch []serveOp
@@ -197,11 +198,12 @@ func (w *serveWriter) run(ctx context.Context) {
 		}
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if err := writeServes(wctx, w.db, batch, w.ids); err != nil {
+		if err := rs.writeServeBatch(wctx, batch); err != nil {
 			w.log.Warn("personalize: writing serve log failed", "err", err, "ops", len(batch))
 		} else {
 			w.written.Add(int64(len(batch)))
 		}
+		clear(batch)
 		batch = batch[:0]
 	}
 	drain := func() {
@@ -233,6 +235,22 @@ func (w *serveWriter) run(ctx context.Context) {
 			close(done)
 		}
 	}
+}
+
+func (rs *rankerState) writeServeBatch(ctx context.Context, batch []serveOp) error {
+	rs.exposureMu.Lock()
+	defer rs.exposureMu.Unlock()
+	err := writeServes(ctx, rs.writer.db, batch, rs.writer.ids)
+	// The writer discards the batch on failure. In either case, its serves
+	// are no longer pending, and this update must precede the next snapshot.
+	rs.mu.Lock()
+	for _, op := range batch {
+		if op.rec != nil {
+			delete(rs.pendingServes, op.rec.id)
+		}
+	}
+	rs.mu.Unlock()
+	return err
 }
 
 // writeServes writes a batch in one transaction. New serves get their id
@@ -485,12 +503,7 @@ func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
 	}
 	// Exposure describes the page delivered to the viewer, even when the
 	// training queue is full. Update only the items on this page.
-	ux := rs.expo[rec.userID]
-	if ux == nil {
-		ux = &userExpo{items: map[core.RatingKey]expo{}}
-		rs.expo[rec.userID] = ux
-	}
-	ux.record(rec)
+	recordExposure(rs.expo, rec)
 
 	// Admission and charging share the lock with repeat detection. The
 	// nonblocking send succeeds before a slot or repeat entry is committed.
@@ -498,6 +511,7 @@ func (rs *rankerState) logServe(rec *serveRec, sig uint64, day int) {
 	if !rs.writer.enqueue(serveOp{rec: rec}) {
 		return
 	}
+	rs.pendingServes[rec.id] = rec
 	if len(rs.daily) > 4096 {
 		for k := range rs.daily {
 			if k.day != day {
@@ -789,6 +803,15 @@ func (ux *userExpo) forTitle(key core.RatingKey) (int, expo) {
 	ux.mu.RLock()
 	defer ux.mu.RUnlock()
 	return ux.serves, ux.items[key]
+}
+
+func recordExposure(ex map[int64]*userExpo, rec *serveRec) {
+	ux := ex[rec.userID]
+	if ux == nil {
+		ux = &userExpo{items: map[core.RatingKey]expo{}}
+		ex[rec.userID] = ux
+	}
+	ux.record(rec)
 }
 
 func (ux *userExpo) record(rec *serveRec) {

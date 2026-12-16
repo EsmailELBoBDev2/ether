@@ -72,7 +72,7 @@ func (s *Server) warnEnrichment(ctx context.Context, pr *Request, stage string, 
 }
 
 // A detail response drives resume and stream selection for the requested item.
-// If required state is unknown, let the client retry rather than claim defaults.
+// If required state is unknown, the page is served uncached and logged.
 func (pr *Request) requireEnrichment(key frontend.RatingKey) {
 	if pr.enrichment != nil && !pr.enrichmentOptional && key != 0 && key == pr.catalogueDetailKey {
 		pr.enrichment.unavailable.Store(true)

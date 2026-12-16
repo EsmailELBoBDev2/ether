@@ -462,12 +462,13 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int,
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
-	if pr.episodeBrowsePartial || (pr.enrichment != nil && pr.enrichment.partial.Load()) {
+	if pr.episodeBrowsePartial || (pr.enrichment != nil && (pr.enrichment.partial.Load() || pr.enrichment.unavailable.Load())) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	if pr.enrichment != nil && pr.enrichment.unavailable.Load() {
-		writeHTTPError(w, http.StatusServiceUnavailable)
-		return
+		// A Plex detail page never errors for missing viewer state. Serve it
+		// uncached so the client fetches it again once the state is readable.
+		s.log.WarnContext(r.Context(), "detail served without required viewer state", "path", r.URL.Path)
 	}
 	body, err := s.encodeResponse(r, v)
 	if err != nil {

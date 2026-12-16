@@ -33,6 +33,11 @@ func init() {
 		value, _ := args[0].(string)
 		return literalSearchKey(value), nil
 	})
+	// SQLite-only catch-up state: a restore's replayed triggers queue the
+	// restored rows again, and PostgreSQL has no such tables.
+	for _, table := range []string{"catalog_title_short_pending", "catalog_alt_short_pending", "catalog_short_bootstrap"} {
+		store.RegisterLocalTable(table)
+	}
 	store.RegisterAfter("catalog_short_literal", "catalog", "search_unicode")
 	store.Register("catalog_short_literal", 1, "SELECT 1;")
 	store.RegisterDialect("catalog_short_literal", 1, store.SQLite, `

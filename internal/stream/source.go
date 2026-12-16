@@ -101,7 +101,8 @@ type source struct {
 	playWake    chan struct{} // coalesced wakeups of the playback read-ahead loop
 	playRunning bool          // protected by mu
 
-	meter deliveryMeter // network delivery for this source (delivery.go)
+	meter      deliveryMeter // network delivery for this source (delivery.go)
+	throughput playbackThroughput
 }
 
 // probeSource confines even plain ReaderAt calls (for example, archive
@@ -360,6 +361,10 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	defer stop()
 	defer cancel()
 	fo := s.fo
+	if cur != nil && prio == core.PriorityLive && core.UsenetPlaybackDemandFrom(parent).Report != nil {
+		s.observeThroughputRead(parent, cur, afterJump)
+		fo.throughputCursor = cur
+	}
 	fo.prefixFailure = failure
 	fo.afterJump = afterJump
 	fo.views = views
@@ -1008,6 +1013,7 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 				fo.repairValid = func() bool {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
+				fo.throughputCursor = c
 				fo.onMissing = func() bool {
 					return s.reportReadAheadGap(s.ctx, c, inner, innerEnd)
 				}
@@ -1094,7 +1100,7 @@ type rangeOpts struct {
 
 // prefetchRangeN is prefetchRange as o says.
 func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, releaseID string, offset, length int64, o rangeOpts) error {
-	ctx = core.WithInterruptiblePrefetch(ctx)
+	ctx = core.WithUsenetCacheFill(core.WithInterruptiblePrefetch(ctx))
 	if offset < 0 {
 		offset = 0
 	}

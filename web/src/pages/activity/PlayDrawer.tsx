@@ -122,6 +122,12 @@ function timelineMessage(entry: TimelineEntry) {
       });
     }
   }
+  if (entry.kind === "usenet_backup_added") {
+    return t("Primary provider was too slow. Added backup providers.");
+  }
+  if (entry.kind === "usenet_primary_recovered") {
+    return t("Returned to the primary provider.");
+  }
   if (entry.kind === "request" && entry.message === "Playback requested") {
     return t("Playback requested");
   }
@@ -178,6 +184,15 @@ function timelineMessage(entry: TimelineEntry) {
 }
 
 function timelineDetail(entry: TimelineEntry) {
+  if (entry.kind === "usenet_backup_added" || entry.kind === "usenet_primary_recovered") {
+    const [delivered, needed] = (entry.detail ?? "").split("|");
+    return delivered && needed
+      ? t("{delivered} MB/s received, {needed} MB/s needed", {
+          delivered: fixed(Number(delivered), 1),
+          needed: fixed(Number(needed), 1),
+        })
+      : "";
+  }
   if (
     !entry.detail ||
     entry.kind === "audio_language_fallback" ||

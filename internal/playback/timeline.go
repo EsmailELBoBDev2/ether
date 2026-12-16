@@ -565,3 +565,14 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 		Message: "Selected " + videoRange + " source", Detail: reason,
 	})
 }
+
+func (m *Manager) noteUsenetThroughput(s *session, ev core.UsenetThroughputEvent) {
+	kind, message := "usenet_backup_added", "Primary provider was too slow. Added backup providers."
+	if ev.Recovered {
+		kind, message = "usenet_primary_recovered", "Returned to the primary provider."
+	}
+	m.recordTimeline(s, TimelineEvent{
+		Kind: kind, Level: "info", Message: message,
+		Detail: fmt.Sprintf("%.1f|%.1f", ev.Delivered/1e6, ev.Needed/1e6),
+	})
+}

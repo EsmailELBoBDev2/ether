@@ -218,7 +218,7 @@ type hedgeResult struct {
 // and goroutine; nothing waits on the hedge machinery.
 func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, progress *core.ArticleProgress) (*yenc.Part, error) {
 	h := f.live
-	if h.policy.off {
+	if h.policy.off || core.IsUsenetCacheFill(ctx) {
 		return f.bodyChain(ctx, id, groups, core.PriorityLive, nil, progress)
 	}
 	lf := h.begin(core.StreamKey(ctx))
@@ -332,7 +332,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		return nil, nil
 	}
 	hint := core.ProviderMissHintFrom(ctx)
-	target := f.hedgeTarget(id, primary, hint, blocksWindow)
+	target := f.hedgeTarget(id, primary, hint, blocksWindow, core.UsenetThroughputRouteFrom(ctx).AllowBlock)
 	if target == nil {
 		h.release(id)
 		return nil, nil
@@ -407,7 +407,12 @@ func (f *Fetcher) hedgeLimit() int {
 // hedgeTarget reserves a spare live slot for a hedge: another provider in the
 // usual order first, then the primary's own pool. Block accounts qualify only
 // when the primary path has already fallen back to one.
-func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow bool) *pool {
+func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow, blockThroughput bool) *pool {
+	if primary != nil && primary.cfg.Backfill && blockThroughput {
+		// A block account engaged for speed must not start a second block
+		// transfer. The existing hedge can still use a regular account.
+		primary = nil
+	}
 	known := f.misses.get(id)
 	backfill := primary != nil && primary.cfg.Backfill
 	pools, balanced := f.orderSnapshot()

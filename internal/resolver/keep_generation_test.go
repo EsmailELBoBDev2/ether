@@ -23,13 +23,18 @@ type changingMap struct {
 	inject atomic.Pointer[func()]
 }
 
-func (m *changingMap) Lookup(ctx context.Context, req core.SearchRequest, db string) (int64, int, bool, error) {
-	id, ep, ok, err := m.Service.Lookup(ctx, req, db)
+func (m *changingMap) LookupWithGeneration(ctx context.Context, req core.SearchRequest, db string) (int64, int, uint64, bool, error) {
+	id, ep, gen, ok, err := m.Service.LookupWithGeneration(ctx, req, db)
 	if core.KeepWork(ctx) {
 		if f := m.inject.Swap(nil); f != nil {
 			(*f)()
 		}
 	}
+	return id, ep, gen, ok, err
+}
+
+func (m *changingMap) Lookup(ctx context.Context, req core.SearchRequest, db string) (int64, int, bool, error) {
+	id, ep, _, ok, err := m.LookupWithGeneration(ctx, req, db)
 	return id, ep, ok, err
 }
 
@@ -106,9 +111,14 @@ type checkPauseMap struct {
 	inject atomic.Pointer[func()]
 }
 
-func (m *checkPauseMap) Lookup(ctx context.Context, req core.SearchRequest, db string) (int64, int, bool, error) {
-	id, ep, ok, err := m.Service.Lookup(ctx, req, db)
+func (m *checkPauseMap) LookupWithGeneration(ctx context.Context, req core.SearchRequest, db string) (int64, int, uint64, bool, error) {
+	id, ep, gen, ok, err := m.Service.LookupWithGeneration(ctx, req, db)
 	m.armed.Store(core.KeepWork(ctx))
+	return id, ep, gen, ok, err
+}
+
+func (m *checkPauseMap) Lookup(ctx context.Context, req core.SearchRequest, db string) (int64, int, bool, error) {
+	id, ep, _, ok, err := m.LookupWithGeneration(ctx, req, db)
 	return id, ep, ok, err
 }
 
@@ -215,5 +225,58 @@ func TestKeepKeyWriteYieldsToLaterPlaySave(t *testing.T) {
 				t.Errorf("after restart Play got ID %d, known %v; want its own miss", id, known)
 			}
 		})
+	}
+}
+
+// The first Keep job after a cold start, a Play load or expiry checks the
+// map inside its own lookup. It must save the key from that same snapshot,
+// misses included, so the next pass does not ask again.
+func TestKeepFirstMappingSave(t *testing.T) {
+	const feed = `[{"type":"TV","anilist_id":1,"anidb_id":23,"themoviedb_id":{"tv":30991},"season":{"tmdb":1}}]`
+	mapped := searchRequestFor(testAnimeEpisode())
+	other := testAnimeEpisode()
+	other.Key, other.ShowKey, other.ShowIDs = core.EpisodeKey(40001, 1, 1), core.ShowKey(40001), core.IDs{TMDB: 40001}
+	unmapped := searchRequestFor(other)
+	for _, state := range []string{"cold", "Play loaded", "expired"} {
+		for _, tc := range []struct {
+			name string
+			req  core.SearchRequest
+			want int64
+		}{{"mapped", mapped, 1}, {"unmapped", unmapped, 0}} {
+			t.Run(state+"/"+tc.name, func(t *testing.T) {
+				clock := &fakeClock{t: time.Unix(1800000000, 0)}
+				m := animemap.New(animemap.Options{URL: "https://map.invalid/f", Now: clock.now, TTL: 24 * time.Hour, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(feed))}, nil
+				})}})
+				sdClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"totalPages":1,"items":[{"alID":1,"trs":[]}]}`))}, nil
+				})}
+				s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: sdClient})
+				defer s.Close()
+				switch state {
+				case "Play loaded":
+					if _, _, _, err := m.Lookup(core.WithExplicitPlay(t.Context()), mapped, animemap.AniList); err != nil {
+						t.Fatal(err)
+					}
+				case "expired":
+					if _, _, ok, err := m.Lookup(core.WithKeptBackground(t.Context()), mapped, animemap.AniList); !ok || err != nil || m.KeepGeneration() == 0 {
+						t.Fatal("setup", ok, err)
+					}
+					clock.add(24 * time.Hour)
+				}
+				key := seaDexLookupKey(tc.req)
+				s.runSeaDexJob(true, seaDexJob{reqKey: key, sreq: tc.req})
+				s.mu.RLock()
+				kc, ok := s.seaDexKeys[key]
+				s.mu.RUnlock()
+				if !ok || !kc.confirmed || kc.alID != tc.want || kc.generation == 0 || kc.generation != m.KeepGeneration() {
+					t.Fatalf("key not saved: present %v %+v, map generation %d", ok, kc, m.KeepGeneration())
+				}
+				keep, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+				if id, known := s.cachedSeaDexAniListID(keep, key, tc.req, clock.now()); !known || id != tc.want || cov.MissingEvidence() {
+					t.Fatal("next pass", id, known, cov.MissingEvidence())
+				}
+			})
+		}
 	}
 }

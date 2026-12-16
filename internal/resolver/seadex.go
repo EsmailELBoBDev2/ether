@@ -243,12 +243,18 @@ func (s *Service) enqueueSeaDexMapping(keep bool, key string, req core.SearchReq
 	s.enqueueSeaDexJob(keep, seaDexJob{dedupKey: dedup, reqKey: key, sreq: req})
 }
 
+// keepAnimeIDs reports which map snapshot answered. Keep confirms a key
+// only from a snapshot it checked, so a mapper without it confirms none.
+type keepAnimeIDs interface {
+	LookupWithGeneration(ctx context.Context, req core.SearchRequest, db string) (id int64, episode int, generation uint64, ok bool, err error)
+	KeepGeneration() uint64
+}
+
 func (s *Service) keepMapGeneration() uint64 {
-	if m, ok := s.animeIDs.(interface{ KeepGeneration() uint64 }); ok {
+	if m, ok := s.animeIDs.(keepAnimeIDs); ok {
 		return m.KeepGeneration()
 	}
-	// Other mappers have no shared snapshot to invalidate.
-	return 1
+	return 0
 }
 
 func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq core.SearchRequest, now time.Time) (int64, bool) {
@@ -473,12 +479,24 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 		if keep && job.sreq.Type == core.TypeEpisode && job.sreq.EffectiveEpisodeOrder().Kind != core.OrderAired {
 			return
 		}
-		var coverage *core.SearchCoverage
+		var (
+			coverage *core.SearchCoverage
+			id       int64
+			ok       bool
+			err      error
+		)
 		if keep {
 			ctx, coverage = core.WithSearchCoverage(ctx)
-			job.generation = s.keepMapGeneration()
+			// The lookup may load or check the map itself. Its answer is
+			// tied to the snapshot it used, not the one current before it.
+			if m, mok := s.animeIDs.(keepAnimeIDs); mok {
+				id, _, job.generation, ok, err = m.LookupWithGeneration(ctx, job.sreq, animemap.AniList)
+			} else {
+				id, _, ok, err = s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
+			}
+		} else {
+			id, _, ok, err = s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
 		}
-		id, _, ok, err := s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
 		if err != nil || keep && coverage.Incomplete() {
 			return
 		}

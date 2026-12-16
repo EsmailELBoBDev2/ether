@@ -1015,9 +1015,7 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 		c.BackdropPath = u
 	}
 	if row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto" {
-		if name := networkCollectionName(row.spec); name != "" {
-			applyNetworkArtwork(&c, s.NetworkCardArtwork(ctx, name, true))
-		}
+		applyNetworkArtwork(&c, s.networkCollectionArtwork(ctx, row.spec))
 	}
 	if snap := s.idx.current(); snap != nil {
 		for _, k := range keys {

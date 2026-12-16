@@ -2,7 +2,7 @@ package collections
 
 import (
 	"context"
-	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +32,7 @@ var networkBrands = map[string]networkBrand{
 
 type networkArtworkIndex interface {
 	NetworkArtwork(context.Context, string) (int, string, error)
+	NetworkArtworkByID(context.Context, int) (string, error)
 }
 
 type networkWordmarkClient interface {
@@ -67,6 +68,10 @@ func networkArtworkName(name string) string {
 // for a visible network. Both the catalogue read and the TMDB fallback run in
 // the background. TMDB owns the durable response cache for its fallback.
 func (s *Service) NetworkCardArtwork(ctx context.Context, name string, start bool) core.NetworkCardArtwork {
+	return s.networkCardArtwork(ctx, name, 0, start)
+}
+
+func (s *Service) networkCardArtwork(ctx context.Context, name string, id int, start bool) core.NetworkCardArtwork {
 	label := strings.ToLower(strings.TrimSpace(name))
 	name = networkArtworkName(label)
 	result := core.NetworkCardArtwork{LogoPath: networkLogos[label], BrandColor: networkBrands[name].color}
@@ -85,18 +90,22 @@ func (s *Service) NetworkCardArtwork(ctx context.Context, name string, start boo
 			}
 		}
 	}
-	path, _ := reqmemo.Do(ctx, "network-wordmark:"+name, func() (string, error) {
+	key := "network-wordmark:" + name
+	if id > 0 {
+		key = "network-wordmark-id:" + strconv.Itoa(id)
+	}
+	path, _ := reqmemo.Do(ctx, key, func() (string, error) {
 		cache := &s.networkArtwork
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		if cache.results != nil {
-			entry, _ := cache.results.Get(name)
+			entry, _ := cache.results.Get(key)
 			return entry.path, nil
 		}
 		return "", nil
 	})
 	if start {
-		s.queueNetworkArtwork(name)
+		s.queueNetworkArtwork(key, name, id)
 	}
 	if path != "" {
 		result.LogoPath, result.LogoIsWordmark = path, true
@@ -111,44 +120,49 @@ func (s *Service) networkArtworkURL(art core.NetworkCardArtwork) core.NetworkCar
 	return art
 }
 
-func (s *Service) queueNetworkArtwork(name string) {
+func (s *Service) queueNetworkArtwork(key, name string, id int) {
 	cache := &s.networkArtwork
 	cache.mu.Lock()
 	if cache.results == nil {
 		cache.results = lru.New(lru.Options[string, networkArtworkEntry]{MaxEntries: 2048})
 		cache.pending = make(map[string]bool)
 	}
-	entry, _ := cache.results.Get(name)
-	if cache.pending[name] || len(cache.pending) >= 128 || time.Now().Before(entry.retryAt) {
+	entry, _ := cache.results.Get(key)
+	if cache.pending[key] || len(cache.pending) >= 128 || time.Now().Before(entry.retryAt) {
 		cache.mu.Unlock()
 		return
 	}
-	cache.pending[name] = true
+	cache.pending[key] = true
 	cache.mu.Unlock()
 	if s.background.Start(func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		path, err := s.resolveNetworkArtwork(ctx, name)
+		path, err := s.resolveNetworkArtwork(ctx, name, id)
 		retry := 10 * time.Minute
 		if err != nil || path == "" {
 			retry = time.Minute
 			path = entry.path
 		}
 		cache.mu.Lock()
-		cache.results.Add(name, networkArtworkEntry{path: path, retryAt: time.Now().Add(retry)})
-		delete(cache.pending, name)
+		cache.results.Add(key, networkArtworkEntry{path: path, retryAt: time.Now().Add(retry)})
+		delete(cache.pending, key)
 		cache.mu.Unlock()
 	}) {
 		return
 	}
 	cache.mu.Lock()
-	delete(cache.pending, name)
+	delete(cache.pending, key)
 	cache.mu.Unlock()
 }
 
-func (s *Service) resolveNetworkArtwork(ctx context.Context, name string) (string, error) {
-	var id int
-	if index, ok := s.cat.(networkArtworkIndex); ok {
+func (s *Service) resolveNetworkArtwork(ctx context.Context, name string, id int) (string, error) {
+	index, hasIndex := s.cat.(networkArtworkIndex)
+	if hasIndex && id > 0 {
+		if path, err := index.NetworkArtworkByID(ctx, id); err != nil || path != "" {
+			return path, err
+		}
+	}
+	if hasIndex && id == 0 {
 		for _, label := range append([]string{name}, networkAliases[name]...) {
 			found, path, err := index.NetworkArtwork(ctx, strings.ToLower(label))
 			if err != nil || path != "" {
@@ -186,22 +200,30 @@ func applyNetworkArtwork(card *core.Collection, art core.NetworkCardArtwork) {
 	}
 }
 
-func networkCollectionName(spec core.CollectionSpec) string {
-	if strings.HasPrefix(spec.TemplateID, "network-") {
-		return spec.Name
+func (s *Service) networkCollectionArtwork(ctx context.Context, spec core.CollectionSpec) core.NetworkCardArtwork {
+	if len(spec.Rules) != 1 {
+		return core.NetworkCardArtwork{}
 	}
-	if len(spec.Rules) == 1 && spec.Rules[0].Field == "tmdbNetwork" && spec.Rules[0].Op == "is" {
-		rule := spec.Rules[0]
-		var id int64
-		if json.Unmarshal(rule.Value, &id) == nil {
-			if name, ok := networkByID(id); ok {
-				return name
+	rule := spec.Rules[0]
+	if rule.Op != "is" && rule.Op != "in" {
+		return core.NetworkCardArtwork{}
+	}
+	switch {
+	case rule.Field == "tmdbNetwork":
+		refs, _, err := refList(rule.Value)
+		if err == nil && len(refs) == 1 {
+			name := refs[0].Name
+			if known, ok := networkByID(refs[0].ID); ok {
+				name = known
+			} else if name == "" {
+				name = rule.Label
 			}
+			return s.networkCardArtwork(ctx, name, int(refs[0].ID), true)
 		}
-		if rule.Label != "" {
-			return rule.Label
+	case rule.Field == "network" || strings.HasPrefix(spec.TemplateID, "network-"):
+		if names, err := stringList(rule.Value); err == nil && len(names) > 0 {
+			return s.NetworkCardArtwork(ctx, names[0], true)
 		}
-		return spec.Name
 	}
-	return ""
+	return core.NetworkCardArtwork{}
 }

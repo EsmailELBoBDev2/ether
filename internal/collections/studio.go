@@ -670,12 +670,10 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 	}
 	if (element == "thumb" || element == "poster" || element == "composite") && s.images != nil &&
 		(row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto") {
-		if name := networkCollectionName(row.spec); name != "" {
-			art := s.NetworkCardArtwork(ctx, name, true)
-			if art.LogoIsWordmark {
-				if data, ct, err := s.images.GetRaster(ctx, art.LogoPath, w); err == nil {
-					return data, ct, true, nil
-				}
+		art := s.networkCollectionArtwork(ctx, row.spec)
+		if art.LogoIsWordmark {
+			if data, ct, err := s.images.GetRaster(ctx, art.LogoPath, w); err == nil {
+				return data, ct, true, nil
 			}
 		}
 	}

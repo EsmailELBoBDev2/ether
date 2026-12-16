@@ -19,11 +19,26 @@ func init() {
 			logo_path TEXT NOT NULL
 		);
 	`)
+	store.Register("catalog_network_artwork", 2, `
+		CREATE INDEX catalog_network_artwork_tmdb_logo ON catalog_network_artwork(tmdb_id, name)
+		WHERE logo_path<>'';
+	`)
 }
 
 // NetworkArtwork reads the latest known logo from show details by indexed name.
 func (c *Catalog) NetworkArtwork(ctx context.Context, name string) (id int, path string, err error) {
 	err = c.db.QueryRowContext(ctx, "SELECT tmdb_id, logo_path FROM catalog_network_artwork WHERE name=?", name).Scan(&id, &path)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return
+}
+
+// NetworkArtworkByID resolves explicitly configured network IDs, even when
+// the collection title is different from the network name.
+func (c *Catalog) NetworkArtworkByID(ctx context.Context, id int) (path string, err error) {
+	err = c.db.QueryRowContext(ctx, `SELECT logo_path FROM catalog_network_artwork
+		WHERE tmdb_id=? AND logo_path<>'' ORDER BY name LIMIT 1`, id).Scan(&path)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}

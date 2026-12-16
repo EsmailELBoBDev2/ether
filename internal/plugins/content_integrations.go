@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -408,11 +409,24 @@ func (m *Manager) handleContentIntegration(w http.ResponseWriter, r *http.Reques
 				Options map[string][]choice `json:"options"`
 			}
 			if json.Unmarshal(resp.Body, &dynamic) == nil {
-				var secrets []string
+				var secrets []setupOptionSecret
+				addSecret := func(value string) {
+					if value != "" && len(value) <= 256 {
+						secrets = append(secrets, setupOptionSecret{value, url.QueryEscape(value)})
+					}
+				}
 				host := m.HostFor(rec.ID)
 				for _, name := range settingsSecrets(rec) {
-					if value, err := host.SecretGet(ctx, name); err == nil && value != "" {
-						secrets = append(secrets, value)
+					value, err := host.SecretGet(ctx, name)
+					if err != nil || value == "" {
+						continue
+					}
+					addSecret(value)
+					var credential querySecretCredential
+					if json.Unmarshal([]byte(value), &credential) == nil {
+						for _, derived := range credential.Query {
+							addSecret(derived)
+						}
 					}
 				}
 				options := make(map[string][]choice)
@@ -427,9 +441,10 @@ func (m *Manager) handleContentIntegration(w http.ResponseWriter, r *http.Reques
 						if len(opt.Value) == 0 || len(opt.Value) > 128 || len(opt.Label) == 0 || len(opt.Label) > 256 {
 							continue
 						}
-						if slices.ContainsFunc(secrets, func(secret string) bool {
-							return secret == opt.Value || secret == opt.Label ||
-								len(secret) >= 4 && (strings.Contains(opt.Value, secret) || strings.Contains(opt.Label, secret))
+						valueForms := setupOptionForms(opt.Value)
+						labelForms := setupOptionForms(opt.Label)
+						if slices.ContainsFunc(secrets, func(secret setupOptionSecret) bool {
+							return secret.matches(valueForms) || secret.matches(labelForms)
 						}) {
 							continue
 						}
@@ -538,4 +553,28 @@ func publicPluginSettings(man Manifest, settings map[string]any, schema json.Raw
 		return settings, schema
 	}
 	return settings, out
+}
+
+// A setup choice may contain a credential as text, a URL query value, or a
+// URL path segment. Decode both URL forms because only query decoding treats
+// '+' as a space.
+func setupOptionForms(s string) [3]string {
+	query, _ := url.QueryUnescape(s)
+	path, _ := url.PathUnescape(s)
+	return [3]string{s, query, path}
+}
+
+type setupOptionSecret struct {
+	raw     string
+	escaped string
+}
+
+func (s setupOptionSecret) matches(forms [3]string) bool {
+	for _, form := range forms {
+		if s.raw == form || s.escaped == form ||
+			len(s.raw) >= 4 && (strings.Contains(form, s.raw) || strings.Contains(form, s.escaped)) {
+			return true
+		}
+	}
+	return false
 }

@@ -1213,6 +1213,9 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
+	if core.HasPlaybackIdentityCheck(ctx) {
+		key += "/playback-identity"
+	}
 	if channelAvailabilityCheck(ctx) {
 		key += "/channel-availability"
 	}
@@ -2614,7 +2617,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			lead = append(lead, m)
 			if permanentGrabFailure(err) {
 				s.recordFailedValidation(ctx, m.rel, validation{err: err})
-			} else if !permanentFailure(err) {
+			} else if !permanentFailure(err) && !errors.Is(err, core.ErrReleaseIdentity) {
 				if errors.Is(err, core.ErrBudgetExhausted) {
 					optimisticErr = errors.Join(optimisticErr, err)
 				} else if !errors.Is(optimisticErr, core.ErrBudgetExhausted) {
@@ -3697,7 +3700,7 @@ func onlyUncachedOrDead(cands []candidate, tr *Trace) bool {
 		switch {
 		case ct.err != nil && errors.Is(ct.err, core.ErrNotCached) && protocolOf(c.rel) == core.ProtocolTorrent:
 			sawUncached = true
-		case errors.Is(ct.err, core.ErrDebridAddPaced), debrid.IsListLookupDeferred(ct.err), errors.Is(ct.err, core.ErrWrongContent), ct.err == nil, permanentFailure(ct.err):
+		case errors.Is(ct.err, core.ErrDebridAddPaced), debrid.IsListLookupDeferred(ct.err), errors.Is(ct.err, core.ErrWrongContent), errors.Is(ct.err, core.ErrReleaseIdentity), ct.err == nil, permanentFailure(ct.err):
 		default:
 			return false
 		}

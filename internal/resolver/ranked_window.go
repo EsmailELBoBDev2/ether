@@ -589,7 +589,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		},
 		IgnoreFailure: isBudgetSkip,
 		ConfirmedFailure: func(v validation) bool {
-			return v.err == nil || permanentFailure(v.err) || errors.Is(v.err, core.ErrBudgetExhausted)
+			return v.err == nil || permanentFailure(v.err) || errors.Is(v.err, core.ErrReleaseIdentity) || errors.Is(v.err, core.ErrBudgetExhausted)
 		},
 		Equivalent: func(lead, other int) bool {
 			return equivalentHedge(cands[lead], cands[other], margin)
@@ -701,6 +701,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 				ct.Reason = candidateErrorReason(v.err)
 			} else {
 				ct.Reason = "health: unhealthy"
+			}
+			if errors.Is(v.err, core.ErrReleaseIdentity) {
+				return
 			}
 			if v.err != nil && !permanentFailure(v.err) {
 				if !errors.Is(v.err, errHealthBudget) {

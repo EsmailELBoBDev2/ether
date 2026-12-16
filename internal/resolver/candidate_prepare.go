@@ -320,7 +320,18 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 		}
 		return s.indexer.FetchNZB(ctx, r)
 	}
-	return s.FetchPlaybackNZB(ctx, rel, fetch)
+	title, _ := ctx.Value(observationTitleKey{}).(*core.Title)
+	if err := core.CheckPlaybackIdentity(ctx, title, rel, nil); err != nil {
+		return nil, err
+	}
+	payload, err := s.FetchPlaybackNZB(ctx, rel, fetch)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.CheckPlaybackIdentity(ctx, title, rel, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {

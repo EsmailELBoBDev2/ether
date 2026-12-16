@@ -15,6 +15,8 @@ type continuationAttempt struct {
 }
 
 const (
+	ReasonEncoderBusy = string(core.AutoEncoderBusy)
+
 	lowerQualityForCapacity = "Playing at a lower quality because the graphics processor is busy."
 	lowerQualityForSpeed    = "Playing at a lower quality so the server can keep up."
 	keepSelectedQuality     = "Keeping the selected quality because the graphics processor is busy."
@@ -42,8 +44,18 @@ func lowerEncodeDecision(spec runSpec, height int, reason string) core.Decision 
 	d := spec.Decision
 	d.MaxHeight = height
 	d.BitrateKbps = min(decisionTotalKbps(spec.Info, d), bitrateCeiling(height, d.VideoCodec)+decisionAudioKbps(spec.Info, d))
-	d.Reason = reason
+	setContinuationQualityReason(&d, reason)
 	return d
+}
+
+func setContinuationQualityReason(d *core.Decision, reason string) {
+	d.Reason = reason
+	switch reason {
+	case lowerQualityForCapacity:
+		d.ReasonCode = ReasonEncoderBusy
+	case lowerQualityForSpeed:
+		d.ReasonCode = errEncodeTooSlow.Code
+	}
 }
 
 func lowerEncodeSpec(spec runSpec, height int, reason string) runSpec {
@@ -199,7 +211,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				break
 			}
 			if !initial {
-				picked.Decision.Reason = reason
+				setContinuationQualityReason(&picked.Decision, reason)
 			}
 			picked.qualityRejectedSpeed = rejectedSpeed
 			cmd := continuationCommand(picked)
@@ -262,7 +274,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			if smaller {
 				if picked, err := m.autoSoftwareQuality(software, true); err == nil {
 					if picked.Decision.Reason == lowerQualityForCapacity {
-						picked.Decision.Reason = reason
+						setContinuationQualityReason(&picked.Decision, reason)
 					}
 					return root, picked, ctx.Err()
 				}

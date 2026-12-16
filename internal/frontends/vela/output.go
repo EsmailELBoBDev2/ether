@@ -82,7 +82,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			continue
 		}
 		handoff := master && path["id"] == adaptivePathID && s.plan["selectedPathId"] == adaptivePathID && s.plan["serverHandoff"] == "completed"
-		// A primed burn-in handoff already has an opening rendition.
+		// An explicit opening also carries the selected quality across a seek.
 		if handoff && params.Get("start") != "opening" {
 			params.Set("start", "low")
 			path["url"] = masterURL + "?" + params.Encode()
@@ -181,9 +181,9 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		}
 		adaptive := path["adaptive"] == true
 		delete(path, "initialRenditionId")
-		if adaptive && params.Get("start") != "low" {
-			if opening, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
-				id := opening.PrimedOpeningRenditionID()
+		if adaptive && params.Get("start") == "opening" {
+			if opening, ok := hs.(interface{ PreferredOpeningRenditionID() string }); ok {
+				id := opening.PreferredOpeningRenditionID()
 				if id != "" && slices.ContainsFunc(adaptiveRungs, func(r frontend.HLSRung) bool { return r.ID == id }) {
 					path["initialRenditionId"] = id
 				}

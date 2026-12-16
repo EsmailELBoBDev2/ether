@@ -277,6 +277,21 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		adaptive = s.adaptiveHLS
 		req.AdaptiveMaxBitrate = s.adaptiveMaxBitrate
 	}
+	var previousRendition core.HLSRung
+	var openingBudget int
+	if adaptive && !s.live && !req.PrepareOnly && req.KeepAdaptiveRendition && s.adaptiveHLS && s.format == frontend.StreamHLS {
+		// Keep the client's requested cap, rather than feeding the reported
+		// output bitrate back into the next ladder as a new limit.
+		req.AdaptiveMaxBitrate = s.adaptiveMaxBitrate
+		if old, ok := b.transcodeSession(id); ok {
+			if current, ok := old.(interface{ AdaptivePlaybackRendition() core.HLSRung }); ok {
+				previousRendition = current.AdaptivePlaybackRendition()
+			}
+			if measured, ok := old.(core.GoodputSession); ok {
+				openingBudget = measured.GoodputKbps() * 3 / 4
+			}
+		}
+	}
 	qualityChanged := req.MaxHeight != nil && *req.MaxHeight >= 0 && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamDASH)
 	streamOptions := s.opts
 	if mediaBrowser && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && !qualityChanged {
@@ -350,7 +365,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				if entry, ok := b.bindings.Get(id); ok && entry.Started && !req.PrepareOnly {
 					b.recordPlaybackDecision(s.playID, entry.Decision)
 					if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
-						mediaPath = primeOpening(req, s, hs, entry.Decision.EncodesVideo(ps.Info), adaptive, mediaPath)
+						mediaPath = b.openingPath(req, s, ps, hs, entry.Decision.EncodesVideo(ps.Info), adaptive, mediaPath, previousRendition, openingBudget)
 					}
 				}
 				if b.deps.Logger != nil {
@@ -891,9 +906,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.StartedDecision != nil {
 		*req.StartedDecision = dec
 	}
-	// The encoder can replace an unproven adaptive copy base with an encode.
-	// Prime and signal the opening using the decision that actually started.
-	result := primeOpening(req, s, hs, dec.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath)
+	result := b.openingPath(req, s, ps, hs, dec.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath, previousRendition, openingBudget)
 	if b.deps.Logger != nil {
 		b.deps.Logger.Info("session start stream timing",
 			"protocol", string(s.public.Protocol),
@@ -910,14 +923,32 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	return result, nil
 }
 
-func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSession, videoEncode, adaptive bool, path string) string {
-	if !req.PrimeOpening || req.PrepareOnly || req.Format != frontend.StreamHLS || (!s.discAuthored && !videoEncode && s.public.Protocol != "vela") {
+func (b *Broker) openingPath(req frontend.StreamRequest, s *brokerSession, ps *core.PlaySession, hs core.HLSSession, videoEncode, adaptive bool, path string, previous core.HLSRung, budget int) string {
+	if req.PrepareOnly || req.Format != frontend.StreamHLS {
 		return path
 	}
-	if adaptive && s.public.Protocol == "vela" {
-		if videoEncode {
+	if adaptive && !s.live && s.public.Protocol == "vela" {
+		// Only the player's first init or segment request starts an adaptive
+		// encoder. Master ordering and the plan use the same preferred rung.
+		if opening, ok := hs.(interface {
+			PreferAdaptiveOpening(core.HLSRung, int) string
+		}); ok {
+			if budget <= 0 {
+				if measured, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
+					budget = measured.ClientOpeningBudgetKbps(ps)
+				}
+			}
+			if (videoEncode && (req.PrimeOpening || budget > 0) || req.KeepAdaptiveRendition) &&
+				opening.PreferAdaptiveOpening(previous, budget) != "" {
+				return path + "?start=opening"
+			}
+		}
+		if req.PrimeOpening && videoEncode {
 			return path + "?start=opening"
 		}
+		return path
+	}
+	if !req.PrimeOpening || (!s.discAuthored && !videoEncode && s.public.Protocol != "vela") {
 		return path
 	}
 	if opening, ok := hs.(interface{ PrimeOpening() }); ok {
@@ -1938,10 +1969,16 @@ func masterRungs(hs core.HLSSession, vela, adaptiveHLS bool, query url.Values) (
 			// First-eligible players should request the actual prime. A cap
 			// can remove it, so keep the opening policy for the remaining set.
 			opening := -1
-			if primed, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
-				id := primed.PrimedOpeningRenditionID()
-				opening = slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == id })
+			var id string
+			if preferred, ok := hs.(interface{ PreferredOpeningRenditionID() string }); ok {
+				id = preferred.PreferredOpeningRenditionID()
 			}
+			if id == "" {
+				if primed, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
+					id = primed.PrimedOpeningRenditionID()
+				}
+			}
+			opening = slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == id })
 			if opening < 0 {
 				rungs = transcode.AdaptiveOpeningRungs(rungs)
 			} else if opening > 0 {

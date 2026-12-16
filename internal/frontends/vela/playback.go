@@ -1131,7 +1131,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			cap := s.restartAdaptiveCap(path)
 			if !s.port(w, func() {
 				copyVideo := path["id"] == openingCopyPathID
-				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, RestoreVideoCopy: copyVideo})
+				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, KeepAdaptiveRendition: true, RestoreVideoCopy: copyVideo})
 			}) {
 				return
 			}
@@ -1149,7 +1149,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.retainDiagnostics()
 		s.seek++
 		s.position = pos
-		if !s.portSnapshot(w, func(copy *playSession) { i.refreshOutput(r.Context(), id, copy) }) {
+		if !s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }) {
 			return
 		}
 
@@ -1242,7 +1242,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
 				Format: frontend.StreamHLS, Position: position, LazyStart: true, Continuous: true,
 				AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(currentPath) == "", AdaptiveMaxBitrate: cap,
-				AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: burnImage, PrimeAdaptiveBurnIn: true,
+				AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: burnImage, PrimeAdaptiveBurnIn: true, KeepAdaptiveRendition: true,
 			})
 		}) {
 			return
@@ -1322,7 +1322,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		s.seek++
 		s.resetTrickplayForSourceLocked()
 		s.preparation = []frontend.HLSPreparationEvent{{Stage: "decision", At: time.Now().UTC()}}
-		if !s.portSnapshot(w, func(copy *playSession) { i.refreshOutput(r.Context(), id, copy) }) {
+		if !s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }) {
 			return
 		}
 	case "version":
@@ -1696,7 +1696,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	if pathID != adaptivePathID && !i.recheckAdaptiveOffer(w, r, v, s, id) {
 		return false, nil
 	}
-	return s.portSnapshot(w, func(copy *playSession) { i.refreshOutput(r.Context(), id, copy) }), nil
+	return s.portSnapshot(w, func(copy *playSession) { i.refreshRestartedOutput(r.Context(), i.access(r, v), id, copy) }), nil
 }
 
 func (i *instance) observe(w http.ResponseWriter, r *http.Request) {

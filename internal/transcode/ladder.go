@@ -568,6 +568,105 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 	}
 }
 
+// AdaptivePlaybackRendition reports the latest rendition requested by the
+// player. A session that has only published a master has no active rendition.
+func (s *Session) AdaptivePlaybackRendition() core.HLSRung {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.adaptiveHLS || s.firstFFmpegAt.IsZero() {
+		return core.HLSRung{}
+	}
+	track := s.lastStartedTrack
+	if s.deliveredCount > 0 {
+		track = s.deliveredTrack
+	}
+	if track < 0 || track >= len(s.rungs) {
+		return core.HLSRung{}
+	}
+	rung := s.rungsLocked()[track]
+	if track == 0 {
+		rung.Width, rung.Height = s.adaptiveBaseSizeLocked()
+	}
+	return rung
+}
+
+// PreferAdaptiveOpening selects a manifest hint without starting an encoder.
+func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rungs, _ := s.adaptiveRungsLocked()
+	if len(rungs) == 0 {
+		s.preferredOpeningRendition = ""
+		return ""
+	}
+	opening := AdaptiveOpeningRungs(rungs)[0]
+	// Keep the current rendition when it still fits. A previously selected
+	// WAN floor can yield to a better opening when the link has headroom.
+	if retained := retainedAdaptiveRung(rungs, previous, opening, budgetKbps); retained.ID != "" {
+		opening = retained
+	} else if rungs[0].VideoCopy && (budgetKbps == 0 || (rungs[0].Bandwidth+999)/1000 <= budgetKbps) {
+		opening = rungs[0]
+	} else if autoQualityChanged(s.decision.Reason) {
+		// The admitted base is already sized to what the server can encode.
+		// Higher alternatives may become viable after capacity frees up.
+		for _, r := range rungs {
+			if r.ID == "base" && (budgetKbps == 0 || (r.Bandwidth+999)/1000 <= budgetKbps) {
+				opening = r
+				break
+			}
+		}
+	} else if budgetKbps > 0 {
+		for _, r := range rungs {
+			if (r.Bandwidth+999)/1000 <= budgetKbps {
+				opening = r
+				break
+			}
+		}
+	} else {
+		for _, r := range rungs {
+			better := r.Height > opening.Height || (r.Height == opening.Height && r.Bandwidth > opening.Bandwidth)
+			if better && s.canPrimeMeasuredHDRLocked(r) {
+				opening = r
+			}
+		}
+	}
+	s.preferredOpeningRendition = opening.ID
+	if s.runSeq == 0 && s.primedOpeningRendition == "" {
+		// The demand-driven opening remains eligible for the existing
+		// warm-after-floor path without changing the requested track.
+		s.primedOpeningRendition = opening.ID
+	}
+	return opening.ID
+}
+
+func retainedAdaptiveRung(rungs []core.HLSRung, previous, opening core.HLSRung, budgetKbps int) core.HLSRung {
+	if previous.ID == "" || IsVelaAdaptiveFloor(previous) && budgetKbps >= (opening.Bandwidth+999)/1000 {
+		return core.HLSRung{}
+	}
+	var nearest core.HLSRung
+	for _, r := range rungs {
+		if budgetKbps > 0 && (r.Bandwidth+999)/1000 > budgetKbps || r.Codec != previous.Codec || r.DynamicRange != previous.DynamicRange || r.VideoCopy != previous.VideoCopy {
+			continue
+		}
+		if r.ID == previous.ID && r.Width == previous.Width && r.Height == previous.Height {
+			return r
+		}
+		// A rebuilt base can move when encoder capacity changes. Keep
+		// the closest available size and avoid falling back to the WAN floor.
+		if !IsVelaAdaptiveFloor(r) && r.Width <= previous.Width && r.Height <= previous.Height &&
+			r.Width*r.Height > nearest.Width*nearest.Height {
+			nearest = r
+		}
+	}
+	return nearest
+}
+
+func (s *Session) PreferredOpeningRenditionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preferredOpeningRendition
+}
+
 // AdaptiveOpeningRungs orders the rendition the client should request first,
 // whose first entry is the highest negotiated variant.
 // When an encode is required, same-range HDR starts use a smaller rendition

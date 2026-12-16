@@ -3413,7 +3413,7 @@ func (s *Service) sourceGuideFilter(ctx context.Context, src Source, playlist []
 	if hasChannels {
 		filter.IDs = map[string]struct{}{}
 	}
-	add := func(c Channel, id string) {
+	add := func(id string, archiveDays int) {
 		id = strings.ToLower(strings.TrimSpace(id))
 		if id == "" {
 			return
@@ -3421,7 +3421,7 @@ func (s *Service) sourceGuideFilter(ctx context.Context, src Source, playlist []
 		if filter.IDs != nil {
 			filter.IDs[id] = struct{}{}
 		}
-		if days := min(c.ArchiveDays(), 30); days > 1 {
+		if days := min(archiveDays, 30); days > 1 {
 			from := now.Add(-time.Duration(days) * 24 * time.Hour)
 			if previous, ok := filter.ArchiveFrom[id]; !ok || from.Before(previous) {
 				filter.ArchiveFrom[id] = from
@@ -3431,24 +3431,32 @@ func (s *Service) sourceGuideFilter(ctx context.Context, src Source, playlist []
 	inPlaylist := make(map[string]Channel, len(playlist))
 	for _, c := range playlist {
 		inPlaylist[c.ID] = c
-		add(c, c.GuideID)
 	}
 	stored, err := s.allChannels(ctx)
 	if err != nil {
 		return guideFilter{}, err
 	}
 	for _, c := range stored {
-		if guideSource(c) != src.ID {
-			continue
-		}
 		if next, ok := inPlaylist[c.ID]; c.SourceID == src.ID && ok {
-			add(c, c.GuideID) // The stored channel includes attached archive inputs.
+			delete(inPlaylist, c.ID)
+			id, sourceID := next.GuideID, guideSource(next)
 			if guidePinned(c) {
-				add(next, c.GuideID)
+				id, sourceID = c.GuideID, guideSource(c)
+			}
+			if sourceID == src.ID {
+				// The stored inputs can extend the window for the refreshed mapping.
+				add(id, max(next.ArchiveDays(), c.ArchiveDays()))
 			}
 			continue
 		}
-		add(c, c.GuideID)
+		if guideSource(c) == src.ID {
+			add(c.GuideID, c.ArchiveDays())
+		}
+	}
+	for _, c := range inPlaylist {
+		if guideSource(c) == src.ID {
+			add(c.GuideID, c.ArchiveDays())
+		}
 	}
 	return filter, nil
 }

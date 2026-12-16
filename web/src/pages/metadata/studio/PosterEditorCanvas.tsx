@@ -361,12 +361,18 @@ export function PosterEditorCanvas({
     return items;
   }, [canvas, effectiveSettings, dragOverride]);
 
-  const liveLayers = useMemo(() => liveItems.map((item) => item.layer), [liveItems]);
+  const measuredForPanels = useMemo(() => {
+    const visible = liveItems.map((item) => item.layer);
+    if (!canvas) return visible;
+    const seen = new Set(visible.map((layer) => layer.id));
+    const extras = canvas.layers.filter((layer) => !seen.has(layer.id));
+    return extras.length ? [...visible, ...extras] : visible;
+  }, [liveItems, canvas]);
 
   useEffect(() => {
     if (dragOverride) return;
-    onLayersMeasuredRef.current?.(liveLayers);
-  }, [liveLayers, dragOverride]);
+    onLayersMeasuredRef.current?.(measuredForPanels);
+  }, [measuredForPanels, dragOverride]);
 
   const canvasW = canvas?.width || 500;
   const canvasH = canvas?.height || 750;

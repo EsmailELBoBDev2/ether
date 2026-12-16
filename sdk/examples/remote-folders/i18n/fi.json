@@ -10,7 +10,7 @@
   "foldersHint": "Anna yksi polku riville suhteessa palvelimen osoitteeseen tai käytä merkkiä / kaikkien kansioiden lisäämiseen.",
   "connectionsLabel": "Yhteydet",
   "connectionsHint": "Käytä kahta yhteyttä, ellei palvelin pysty käsittelemään useampaa.",
-  "arrFolderLabel": "Kansio Sonarrissa tai Radarrissa",
+  "arrFolderLabel": "Sonarrin tai Radarrin kansio",
   "arrFolderHint": "Voit antaa tähän osoitteeseen Sonarrissa tai Radarrissa liitetyn Ether-polun.",
   "movies": "Elokuvat etäkansioista",
   "shows": "Sarjat etäkansioista",

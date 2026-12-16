@@ -209,6 +209,8 @@ type browseDriver struct {
 	existsArgs []any
 	estCount   int
 	memberRefs bool
+	textField  string
+	textValues []string
 }
 
 type browseQueryPlan struct {
@@ -338,6 +340,9 @@ LIMIT ?`
 			args = append(args, offsets[0])
 		}
 		return query, args
+	}
+	if isPG && p.driver.textField != "" && len(offsets) == 0 {
+		return p.postgresTextFacetPage(cols, pageWhere, pageArgs, orderBy, limitPlusOne)
 	}
 	args := make([]any, 0, len(p.driver.cteArgs)+len(pageArgs)+1)
 	args = append(args, p.driver.cteArgs...)
@@ -543,6 +548,10 @@ func (s *Service) buildBrowsePlan(
 					existsSQL:  exBuf.String(),
 					existsArgs: exArgs,
 					estCount:   dc.estCount,
+				}
+				if dc.kind == clauseText {
+					driver.textField = dc.key
+					driver.textValues = dc.vals
 				}
 				driveFromFields = true
 			}

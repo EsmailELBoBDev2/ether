@@ -2236,8 +2236,34 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	var results []core.Release
 	seen := make(map[string]bool)
 	primaryCount = min(primaryCount, len(attempts))
+	// Daily playback can need a date keyword, a numbered lookup, and a
+	// date-parameter lookup. On uncapped direct indexers these independent
+	// queries can share one round-trip window. Keep paced sources serial.
+	type primaryResult struct {
+		rows []core.Release
+		err  error
+	}
+	var dailyResults []primaryResult
+	if req.Daily && core.IndexerPurpose(ctx) == core.IndexerPurposePlayback &&
+		!speculative && !backgroundFlight(ctx) && !c.isProwlarr() && c.DailyAPILimit() == 0 &&
+		primaryCount > 1 && primaryCount <= br.burstLimit(3) {
+		dailyResults = make([]primaryResult, primaryCount)
+		var wg sync.WaitGroup
+		for i, attempt := range attempts[:primaryCount] {
+			wg.Go(func() {
+				dailyResults[i].rows, dailyResults[i].err = c.doSearch(searchCtx, attempt, id, media)
+			})
+		}
+		wg.Wait()
+	}
 	for i, attempt := range attempts[:primaryCount] {
-		rows, err := c.doSearch(searchCtx, attempt, id, media)
+		var rows []core.Release
+		var err error
+		if dailyResults == nil {
+			rows, err = c.doSearch(searchCtx, attempt, id, media)
+		} else {
+			rows, err = dailyResults[i].rows, dailyResults[i].err
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err

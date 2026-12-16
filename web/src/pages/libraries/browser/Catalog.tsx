@@ -373,6 +373,7 @@ export function CatalogBrowser({
                 ...ruleFilter,
                 libraryId,
                 q: debouncedQuery,
+                lexical: "1",
                 type,
                 genre,
                 decade,
@@ -487,7 +488,18 @@ export function CatalogBrowser({
     : { ...browsed, data: browsed.data ?? undefined };
   const regularBusy =
     regularResults.loading || query !== debouncedQuery || advancedRaw !== advanced;
-  const ai = useCatalogAISearch(cursorIdentity, query, type);
+  const describeParams = new URLSearchParams({
+    ...ruleFilter,
+    describe: "1",
+    q: query,
+    type,
+    genre,
+    decade,
+    waiting: waiting ? "1" : "",
+  });
+  if (libraryId) describeParams.set("libraryId", String(libraryId));
+  if (filterParam) describeParams.set("filter", filterParam);
+  const ai = useCatalogAISearch(cursorIdentity, query, `/catalog/browse?${describeParams}`);
   const requestedAIQuery = useRef<string | null>(null);
   const startAISearch = (text: string) => {
     if (text === query) void ai.start();
@@ -499,6 +511,7 @@ export function CatalogBrowser({
   const titleQuery = currentBrowse?.titleQuery === true;
   const mayDescribe =
     !collection &&
+    (!type || type === "movie" || type === "show") &&
     page === 1 &&
     !!query.trim() &&
     !regularResults.error &&
@@ -507,6 +520,7 @@ export function CatalogBrowser({
   const waitingForDescription =
     !aiResult && mayDescribe && (ai.checking || (ai.enabled && !regularBusy && !!currentBrowse));
   useEffect(() => {
+    if (!ai.enabled) return;
     if (requestedAIQuery.current === query) {
       requestedAIQuery.current = null;
       void ai.start();
@@ -521,11 +535,7 @@ export function CatalogBrowser({
     const describedItems = page === 1 ? (aiResult.items ?? []) : [];
     const rankedItems = titleQuery
       ? [...titleItems, ...describedItems]
-      : aiResult.items
-        ? describedItems
-        : aiResult.busy
-          ? []
-          : titleItems;
+      : [...describedItems, ...titleItems];
     const seen = new Set<string>();
     return rankedItems.filter((item) => {
       if (seen.has(item.key)) return false;
@@ -556,7 +566,7 @@ export function CatalogBrowser({
       (results.data?.total ?? 0) + (collection ? 0 : (page - 1) * PAGE_SIZE));
   const totalExact =
     aiActive || collection || currentCount?.totalExact || browsed.data?.totalExact !== false;
-  const items = waitingForDescription ? [] : (results.data?.items ?? []);
+  const items = aiResult || collection ? (results.data?.items ?? []) : (currentBrowse?.items ?? []);
   const libraryToolbar = !!libraryScope?.id;
   const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
   const keys = Array.from(
@@ -858,7 +868,7 @@ export function CatalogBrowser({
           {t("Stop")}
         </Button>
       ) : null}
-      {collection || aiActive ? null : (
+      {collection ? null : (
         <ToolbarPicker
           className="catalog-sort-picker"
           ariaLabel={t("Sort titles")}
@@ -1161,7 +1171,7 @@ export function CatalogBrowser({
                 else void results.reload();
               }}
             />
-          ) : busy && (aiActive ? !items.length : page === 1) ? (
+          ) : busy && !items.length && page === 1 ? (
             <PosterSkeletons count={12} className="catalog-grid" />
           ) : !items.length && !busy ? (
             <EmptyState
@@ -1201,11 +1211,12 @@ export function CatalogBrowser({
               }
               page={page}
               hasMore={
-                collection
+                !aiResult?.busy &&
+                (collection
                   ? page * PAGE_SIZE < total
-                  : (browsed.data?.hasMore ?? page * PAGE_SIZE < total)
+                  : (browsed.data?.hasMore ?? page * PAGE_SIZE < total))
               }
-              loading={aiActive ? regularBusy && page > 1 : busy}
+              loading={regularBusy && (page > 1 || !items.length)}
               onLoadMore={() => {
                 if (collection) update("page", String(page + 1));
                 else if (browsed.data?.nextCursor)

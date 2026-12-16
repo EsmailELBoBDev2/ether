@@ -32,40 +32,14 @@ func (h *Handler) writeCatalogDescription(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if browser != nil && len(result.Items) > 0 {
-		// Reapply current console filters and visibility to the cached AI
-		// candidates. Keep model ordering and never count the whole catalogue.
-		keys := make([]core.RatingKey, 0, len(result.Items))
-		for _, title := range result.Items {
-			if filter.IncludeKeys == nil || slices.Contains(filter.IncludeKeys, title.Key) {
-				keys = append(keys, title.Key)
-			}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		items, err := projectCatalogCandidates(ctx, browser, filter, result.Items)
+		if err != nil {
+			h.writeServiceError(w, err)
+			return
 		}
-		filter.Query = ""
-		filter.IncludeKeys = keys
-		if len(keys) == 0 {
-			result.Items = nil
-		} else {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			page, err := browser.BrowseTitles(ctx, core.BrowseQuery{
-				Filter: filter, Limit: len(keys), Sort: core.SortKey, NoTotal: true,
-			})
-			if err != nil {
-				h.writeServiceError(w, err)
-				return
-			}
-			visible := make(map[core.RatingKey]core.Title, len(page.Items))
-			for _, title := range page.Items {
-				visible[title.Key] = title
-			}
-			items := make([]core.Title, 0, len(visible))
-			for _, title := range result.Items {
-				if current, ok := visible[title.Key]; ok {
-					items = append(items, current)
-				}
-			}
-			result.Items = items
-		}
+		result.Items = items
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -73,4 +47,38 @@ func (h *Handler) writeCatalogDescription(w http.ResponseWriter, r *http.Request
 		"budgetMs": core.DescriptiveSearchBudget.Milliseconds(),
 		"spec":     result.Spec, "items": cardsFor(result.Items),
 	})
+}
+
+// projectCatalogCandidates reapplies current browse filters and visibility to
+// ranked candidates, with no catalogue-wide count.
+func projectCatalogCandidates(ctx context.Context, browser CatalogBrowser, filter core.Filter, titles []core.Title) ([]core.Title, error) {
+	keys := make([]core.RatingKey, 0, len(titles))
+	for _, title := range titles {
+		if filter.IncludeKeys == nil || slices.Contains(filter.IncludeKeys, title.Key) {
+			keys = append(keys, title.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	filter.Query = ""
+	filter.IncludeKeys = keys
+	page, err := browser.BrowseTitles(ctx, core.BrowseQuery{
+		Filter: filter, Limit: len(keys), Sort: core.SortKey, NoTotal: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[core.RatingKey]core.Title, len(page.Items))
+	for _, title := range page.Items {
+		visible[title.Key] = title
+	}
+	items := make([]core.Title, 0, len(visible))
+	for _, title := range titles {
+		if current, ok := visible[title.Key]; ok {
+			items = append(items, current)
+			delete(visible, title.Key)
+		}
+	}
+	return items, nil
 }

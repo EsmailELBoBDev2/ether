@@ -4,6 +4,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, apiFetch, CONFIG_SAVED, errorMessage } from "../lib/api";
+import { pollDescription } from "../lib/descriptive-search";
+import type { TitleCard } from "../lib/contract";
 import { t, tn } from "../i18n";
 import { BUILTIN, textOf, useRegistry, type Descriptor } from "../lib/extend";
 import {
@@ -65,6 +67,8 @@ interface CommandSearchGroup {
 interface CommandSearchResult {
   groups: CommandSearchGroup[];
   total: number;
+  aiPending?: boolean;
+  aiFailed?: boolean;
 }
 
 interface CommandSearchLabels {
@@ -101,7 +105,11 @@ function CommandSearchBox({
   minimumQueryLength = 0,
   debounceMs = 180,
 }: {
-  search: (query: string, signal: AbortSignal) => Promise<CommandSearchResult>;
+  search: (
+    query: string,
+    signal: AbortSignal,
+    publish: (result: CommandSearchResult) => void,
+  ) => Promise<CommandSearchResult>;
   onNavigate: (hit: CommandSearchHit) => void;
   className?: string;
   labels: CommandSearchLabels;
@@ -150,11 +158,14 @@ function CommandSearchBox({
     setLoading(true);
     const timeout = window.setTimeout(async () => {
       try {
-        const next = await search(term, controller.signal);
-        setResult(next);
-        setActive(0);
+        const publish = (next: CommandSearchResult) => {
+          if (controller.signal.aborted) return;
+          setResult(next);
+          setActive(0);
+        };
+        publish(await search(term, controller.signal, publish));
       } catch (error) {
-        if ((error as { name?: string })?.name !== "AbortError") {
+        if (!controller.signal.aborted && (error as { name?: string })?.name !== "AbortError") {
           setResult({ groups: [], total: 0 });
         }
       } finally {
@@ -337,17 +348,23 @@ function CommandSearchBox({
                   {"\u00A0\u00A0"}
                   <kbd className="font-sans">esc</kbd> {labels.close}
                 </span>
-                <span>{labels.resultCount(result.total)}</span>
+                <span role="status">
+                  {result.aiPending ? t("Searching with AI…") : labels.resultCount(result.total)}
+                </span>
               </div>
             </>
           ) : loading ? (
             <div className="flex items-center gap-2 px-3 py-6 text-sm text-fg-subtle">
               <Loader2 size={15} className="animate-spin" />
-              {labels.searching}
+              {result?.aiPending ? t("Searching with AI…") : labels.searching}
             </div>
           ) : (
             <div className="px-3 py-6 text-center text-sm text-fg-subtle">
-              {labels.noMatches(query.trim())}
+              {result?.aiFailed
+                ? t(
+                    "AI search is unavailable or could not interpret this request. Try again or use filters.",
+                  )
+                : labels.noMatches(query.trim())}
             </div>
           )}
         </div>
@@ -457,7 +474,11 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
   }, [compact, dialogOpen]);
 
   const search = useCallback(
-    async (q: string, signal: AbortSignal): Promise<CommandSearchResult> => {
+    async (
+      q: string,
+      signal: AbortSignal,
+      publish: (result: CommandSearchResult) => void,
+    ): Promise<CommandSearchResult> => {
       const all = live.current;
       const view = q.trim().toLowerCase();
       const settingsOnly = settingsView.current === view;
@@ -568,7 +589,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             `${ACTION_PREFIX}${encodeURIComponent(c.owner)}/${encodeURIComponent(c.meta!.action!)}`,
         }));
       if (actions.length) groups.push({ id: "actions", label: t("Actions"), hits: actions });
-      const [viewers, collections, liveTV, titles] = await Promise.all([
+      const [viewers, collections, liveTV, titleResult] = await Promise.all([
         loadViewers().catch(() => []),
         api.collections().catch(() => []),
         q.trim()
@@ -578,33 +599,13 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             }>(`/livetv/search?q=${encodeURIComponent(q)}`, { signal }).catch(() => null)
           : null,
         q.trim().length >= 3
-          ? api.searchCatalog(q.trim(), undefined, 6, signal, true, true).catch(() => [])
-          : [],
+          ? apiFetch<{ items: TitleCard[]; titleQuery?: boolean }>(
+              `/catalog/search?q=${encodeURIComponent(q)}&limit=6&all=1&includeEpisodes=1`,
+              { method: "POST", signal },
+            ).catch(() => null)
+          : null,
       ]);
       if (signal.aborted) return { groups: [], total: 0 };
-      if (titles.length)
-        groups.unshift({
-          id: "titles",
-          label: t("Titles"),
-          hits: titles.map((title) => ({
-            id: title.key,
-            type: title.type,
-            title: title.title,
-            subtitle: [
-              title.type === "movie"
-                ? t("Movie")
-                : title.type === "show"
-                  ? t("TV show")
-                  : title.showTitle,
-              title.year ? String(title.year) : undefined,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-            poster: title.poster,
-            mediaClass: title.mediaClass,
-            href: `/libraries?title=${encodeURIComponent(title.key)}`,
-          })),
-        });
       const people = viewers
         .filter((v) => matches(q, viewerName(v), v.username))
         .slice(0, 5)
@@ -651,7 +652,73 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
             href: `/livetv?channel=${encodeURIComponent(p.channelId)}`,
           })),
         });
-      return { groups, total: groups.reduce((n, g) => n + g.hits.length, 0) };
+      const lexical = titleResult?.items ?? [];
+      const withTitles = (titles: TitleCard[]) => {
+        if (!titles.length) return groups;
+        return [
+          {
+            id: "titles",
+            label: t("Titles"),
+            hits: titles.map((title) => ({
+              id: title.key,
+              type: title.type,
+              title: title.title,
+              subtitle: [
+                title.type === "movie"
+                  ? t("Movie")
+                  : title.type === "show"
+                    ? t("TV show")
+                    : title.showTitle,
+                title.year ? String(title.year) : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              poster: title.poster,
+              mediaClass: title.mediaClass,
+              href: `/libraries?title=${encodeURIComponent(title.key)}`,
+            })),
+          },
+          ...groups,
+        ];
+      };
+      const result = (titles: TitleCard[], aiPending = false, aiFailed = false) => {
+        const ranked = withTitles(titles);
+        return {
+          groups: ranked,
+          total: ranked.reduce((n, g) => n + g.hits.length, 0),
+          aiPending,
+          aiFailed,
+        };
+      };
+      if (!titleResult || titleResult.titleQuery || !/\s/.test(q)) return result(lexical);
+
+      let best = lexical;
+      publish(result(best, true));
+      const rank = (items: TitleCard[]) => {
+        if (!items.length) return;
+        const seen = new Set<string>();
+        best = [...items, ...lexical]
+          .filter((title) => {
+            if (seen.has(title.key)) return false;
+            seen.add(title.key);
+            return true;
+          })
+          .slice(0, Math.max(6, lexical.length));
+      };
+      try {
+        const final = await pollDescription(
+          `/catalog/search?q=${encodeURIComponent(q)}&describe=1`,
+          signal,
+          ({ items }) => {
+            rank(items);
+            publish(result(best, true));
+          },
+        );
+        rank(final.items);
+        return result(best, false, final.state === "failed");
+      } catch {
+        return result(best, false, true);
+      }
     },
     [],
   );

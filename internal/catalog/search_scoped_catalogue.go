@@ -15,10 +15,12 @@ import (
 var scopedTitleNames = [...]string{"title", "original_title"}
 
 func init() {
+	// The partial predicate includes type<>'' (true for every title) so only
+	// scoped search, which states that term, can use these indexes.
 	var ddl strings.Builder
 	for _, name := range scopedTitleNames {
 		for length := 0; length <= 3; length++ {
-			fmt.Fprintf(&ddl, "CREATE INDEX IF NOT EXISTS %s ON catalog_titles(type, %s, popularity DESC, key) WHERE adult=0;\n",
+			fmt.Fprintf(&ddl, "CREATE INDEX IF NOT EXISTS %s ON catalog_titles(type, %s, popularity DESC, key) WHERE adult=0 AND type<>'';\n",
 				scopedNameRankIndex(name, length), scopedNameRankExpr("", name, length))
 		}
 	}

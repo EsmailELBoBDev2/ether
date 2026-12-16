@@ -135,7 +135,9 @@ func (c *Catalog) queryScopedTitleKeys(ctx context.Context, scope core.Filter, k
 		year = titleYear
 	}
 	d := store.DialectOf(c.db)
-	predicate := alias + ".type=? AND " + alias + ".adult=0"
+	// type<>'' states the scoped rank indexes' partial predicate. No other
+	// query writes it, so those indexes cannot take unrelated type lookups.
+	predicate := alias + ".type=? AND " + alias + ".type<>'' AND " + alias + ".adult=0"
 	eligible := searchWithoutAlias(alias + ".key")
 	args := []any{string(kind)}
 	if scopedLeadingOnly(query) {

@@ -96,6 +96,7 @@ var (
 	doneOtherIndexers      = def("done.other_indexers", "Kept searching your other indexers")
 	doneOtherProviders     = def("done.other_providers", "Used your other providers where possible")
 	doneTryAgain           = def("done.try_again", "Will try again by itself")
+	doneKeptRunning        = def("system.disk_low.done.running", "Kept running normally for now")
 	doneExtraLogging       = def("done.extra_logging", "Turned on extra logging so the next time is easier to diagnose")
 	fixCheckSources        = def("fix.check_sources", "Check your sources")
 	fixPlaybackSettings    = def("fix.playback_settings", "Review playback settings")
@@ -510,6 +511,8 @@ var catalog = map[string]spec{
 		summary: func(r *record) text {
 			return optionalStartupSummary.with("name", r.Subject.Name, "reason", r.Facts["reason"])
 		},
+		alreadyDone: []template{doneKeptRunning},
+		fixes:       []fixSpec{link(serverCheckUpdates, "/maintenance/updates")},
 	},
 	TypeCacheFolder: {severity: Warning,
 		headline: fixed(def("cache.folder_unavailable.headline", "Ether couldn't open the cache folder")),
@@ -541,7 +544,7 @@ var catalog = map[string]spec{
 			}
 			return diskSummaryBare.with("name", r.Subject.Name)
 		},
-		alreadyDone: []template{def("system.disk_low.done.running", "Kept running normally for now")},
+		alreadyDone: []template{doneKeptRunning},
 		fixes:       []fixSpec{link(fixCacheSize, "/cache"), link(fixBackups, "/maintenance/backups")},
 	},
 	TypeNodeLost: {severity: Critical,

@@ -327,6 +327,7 @@ func TestVelaIdleBootstrap(t *testing.T) {
 		Build: func(_ context.Context, q frontend.RowViewRequest) ([]experience.RowViewSnapshot, error) {
 			builds++
 			snap := experience.RowViewSnapshot{Row: frontend.Row{ID: "trending", Kind: "trending", Title: "Trending", Purpose: frontend.RowRecommendation}, Placement: q.Placement, Situation: core.HomeSituation{Now: rankedAt}}
+			snap.Row.Situation = snap.Situation
 			snap.Entries = append(snap.Entries, core.NeutralEntryRef{Kind: "title", ID: firstKey.String()})
 			for n := 2; n <= 30; n++ {
 				snap.Entries = append(snap.Entries, core.NeutralEntryRef{Kind: "title", ID: core.MovieKey(int64(n)).String()})

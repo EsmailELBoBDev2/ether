@@ -331,6 +331,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	type candidate struct {
 		scope, payload string
 		rankedAt       time.Time
+		rowRankedAt    time.Time
 	}
 	candidates := make([]candidate, 0, len(valid))
 	for _, snap := range valid {
@@ -348,7 +349,9 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		}
 		hash := sha256.Sum256(scope)
 		scopeID := hex.EncodeToString(hash[:])
-		candidates = append(candidates, candidate{scope: scopeID, payload: string(payload), rankedAt: snap.Situation.Now})
+		candidates = append(candidates, candidate{
+			scope: scopeID, payload: string(payload), rankedAt: snap.Situation.Now, rowRankedAt: snap.Row.Situation.Now,
+		})
 	}
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -488,7 +491,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			// A different recommendation model can produce the same rows.
 			// Keep the existing visit and its receipts through their original
 			// expiry when its contents and policy still match.
-			if reuse && visit.expires > now && sameRowVisit(visit.payload, c.payload, c.rankedAt) {
+			if reuse && visit.expires > now && sameRowVisit(visit.payload, c.payload, c.rankedAt, c.rowRankedAt) {
 				refs = append(refs, visit.ref)
 				manifestExpiry = min(manifestExpiry, visit.expires)
 				continue
@@ -542,7 +545,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 
 type manifestRow struct{ ID, Snapshot string }
 
-func sameRowVisit(previous, current string, rankedAt time.Time) bool {
+func sameRowVisit(previous, current string, rankedAt, rowRankedAt time.Time) bool {
 	if previous == current {
 		return true
 	}
@@ -553,6 +556,7 @@ func sameRowVisit(previous, current string, rankedAt time.Time) bool {
 	// Assembly time drives ranking. Compare the result of that ranking and
 	// keep the original impression context when reusing the visit.
 	old.Situation.Now = rankedAt
+	old.Row.Situation.Now = rowRankedAt
 	payload, err := json.Marshal(old)
 	return err == nil && string(payload) == current
 }

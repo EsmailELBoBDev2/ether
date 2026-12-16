@@ -73,7 +73,7 @@ type Resume struct {
 }
 
 func (r Resume) encode() string {
-	if r.Release == "" && r.ShareWaits == 0 {
+	if r == (Resume{}) {
 		return ""
 	}
 	b, _ := json.Marshal(r)
@@ -202,7 +202,7 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 		if err != nil || rec.Key != vault.Key(d.hold.VaultKey) || d.hold.Protocol == core.ProtocolTorrent && (!covers(rec, rec.Key, d.binding) || !p.privacyHolds(ctx, d)) {
 			r.Release()
 			delete(p.results, key)
-			return runner.Result{Err: vault.ErrPayloadMissing}
+			return runner.Result{Err: vault.ErrPayloadMissing, ResumeRelease: d.result.ResumeRelease}
 		}
 		accounts := p.accounts
 		r.Publish = func(ctx context.Context, tx *keep.Store, j keep.Job) error {
@@ -236,7 +236,7 @@ const (
 // After that many consecutive resets it settles on the sources it has.
 const maxShareWaits = 3
 
-func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior Resume, picked bool, now time.Time) decision {
+func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior Resume, picked bool, now time.Time) (d decision) {
 	rows, searchErr := p.Search(ctx, t, profile)
 	// A search that missed only gaps waits until the earliest one ends,
 	// at most a day, spread a little so titles do not wake together.
@@ -254,6 +254,18 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 			searchErr = &core.KeepGapError{Until: now.Add(wait), Share: gap.Share, Err: gap.Err}
 			shareWait = gap.Share
 		}
+	}
+	if searchErr == nil && prior.ShareWaits > 0 {
+		// A complete search ends a run of share waits, whatever it decides.
+		defer func() {
+			if d.result.ResumeRelease == "" {
+				cleared := Resume{Version: 1}
+				if picked {
+					cleared.Source, cleared.Release = prior.Source, prior.Release
+				}
+				d.result.ResumeRelease = cleared.encode()
+			}
+		}()
 	}
 	if picked {
 		rows = slices.DeleteFunc(slices.Clone(rows), func(r core.Release) bool {
@@ -288,6 +300,11 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		r := runner.Result{Err: searchErr}
 		if searchErr == nil {
 			r.ResumeRelease = best.encode()
+		} else if shareWait {
+			// The cursor stays for the next complete search; the wait counts.
+			waited := prior
+			waited.ShareWaits++
+			r.ResumeRelease = waited.encode()
 		}
 		return decision{result: r}
 	}

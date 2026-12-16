@@ -12,25 +12,32 @@ import (
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
-const accountLanguageSchema = `
-ALTER TABLE auth_users ADD COLUMN inherits_languages INTEGER NOT NULL DEFAULT 0;
-CREATE TABLE auth_language_fallback (id INTEGER PRIMARY KEY, languages TEXT NOT NULL);
-`
+const (
+	accountLanguagesVersion = 14
+	addLanguageInheritance  = `ALTER TABLE auth_users ADD COLUMN inherits_languages INTEGER NOT NULL DEFAULT 0`
+	createLanguageFallback  = `CREATE TABLE auth_language_fallback (id INTEGER PRIMARY KEY, languages TEXT NOT NULL)`
+)
 
 func init() {
 	store.RegisterAfter("auth", "trackprefs")
-	store.Register("auth", 14, accountLanguageSchema)
-	store.RegisterSQLiteApply("auth", 14, func(ctx context.Context, tx *sql.Tx) error {
+	store.Register("auth", accountLanguagesVersion, addLanguageInheritance+"; "+createLanguageFallback)
+	store.RegisterSQLiteApply("auth", accountLanguagesVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return migrateAccountLanguages(ctx, tx, `
 SELECT COALESCE(NULLIF(json_extract(rules, '$.audioLanguages'), '[]'), languages) AS audio,
        COALESCE(NULLIF(json_extract(rules, '$.subtitleLanguages'), '[]'), languages) AS subtitles
 FROM auth_language_fallback LEFT JOIN trackprefs_rules ON user_id=0 WHERE id=1`)
 	})
-	store.RegisterPostgresApply("auth", 14, func(ctx context.Context, tx *sql.Tx) error {
+	store.RegisterPostgresApply("auth", accountLanguagesVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return migrateAccountLanguages(ctx, tx, `
 SELECT COALESCE(NULLIF(NULLIF(CAST(CAST(rules AS JSONB)->'audioLanguages' AS TEXT), '[]'), 'null'), languages) AS audio,
        COALESCE(NULLIF(NULLIF(CAST(CAST(rules AS JSONB)->'subtitleLanguages' AS TEXT), '[]'), 'null'), languages) AS subtitles
 FROM auth_language_fallback LEFT JOIN trackprefs_rules ON user_id=0 WHERE id=1`)
+	})
+	store.RegisterRestore("auth_account_languages", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, "auth") >= accountLanguagesVersion {
+			return nil, nil
+		}
+		return backfillAccountLanguages, nil
 	})
 }
 
@@ -50,10 +57,10 @@ func fallbackLanguageJSON(language string) string {
 }
 
 func migrateAccountLanguages(ctx context.Context, tx *sql.Tx, defaultsQuery string) error {
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE auth_users ADD COLUMN inherits_languages INTEGER NOT NULL DEFAULT 0`); err != nil {
+	if _, err := tx.ExecContext(ctx, addLanguageInheritance); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE auth_language_fallback (id INTEGER PRIMARY KEY, languages TEXT NOT NULL)`); err != nil {
+	if _, err := tx.ExecContext(ctx, createLanguageFallback); err != nil {
 		return err
 	}
 	language, _ := ctx.Value(migrationLanguageKey{}).(string)
@@ -63,6 +70,10 @@ func migrateAccountLanguages(ctx context.Context, tx *sql.Tx, defaultsQuery stri
 	if _, err := tx.ExecContext(ctx, `CREATE VIEW auth_language_defaults AS `+defaultsQuery); err != nil {
 		return err
 	}
+	return backfillAccountLanguages(ctx, tx)
+}
+
+func backfillAccountLanguages(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
 		audio_languages=(SELECT audio FROM auth_language_defaults),
 		subtitle_languages=(SELECT subtitles FROM auth_language_defaults)
@@ -105,11 +116,12 @@ func (s *Service) SyncTrackLanguages(ctx context.Context, user int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET updated_at=updated_at WHERE id=? AND active=1`, user); err != nil {
 		return err
 	}
-	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&raw)
+	rules, err := loadTrackLanguageRules(ctx, tx, user)
+	if err != nil {
+		return err
+	}
 	var changed bool
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	if rules == nil {
 		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
 			audio_languages=(SELECT audio FROM auth_language_defaults),
 			subtitle_languages=(SELECT subtitles FROM auth_language_defaults), updated_at=?
@@ -122,13 +134,7 @@ func (s *Service) SyncTrackLanguages(ctx context.Context, user int64) error {
 			return err
 		}
 		changed = n != 0
-	case err != nil:
-		return err
-	default:
-		var rules trackprefs.Rules
-		if err := json.Unmarshal([]byte(raw), &rules); err != nil {
-			return err
-		}
+	} else {
 		changed, err = s.WriteTrackLanguages(ctx, tx, user, rules.AudioLanguages, rules.SubtitleLanguages)
 		if err != nil {
 			return err
@@ -141,6 +147,33 @@ func (s *Service) SyncTrackLanguages(ctx context.Context, user int64) error {
 		return s.TrackLanguagesCommitted(context.WithoutCancel(ctx))
 	}
 	return nil
+}
+
+func loadTrackLanguageRules(ctx context.Context, tx *sql.Tx, user int64) (*trackprefs.Rules, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rules trackprefs.Rules
+	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+		return nil, err
+	}
+	return &rules, nil
+}
+
+// mirrorMergedTrackLanguages keeps the target account in sync if the merge
+// moved its source's rules or kept the target's existing rules.
+func (s *Service) mirrorMergedTrackLanguages(ctx context.Context, tx *sql.Tx, user int64) error {
+	rules, err := loadTrackLanguageRules(ctx, tx, user)
+	if err != nil || rules == nil {
+		return err
+	}
+	_, err = s.UpdateViewerLanguagesInTransaction(ctx, tx, user, rules.AudioLanguages, rules.SubtitleLanguages)
+	return err
 }
 
 // PersonalAudioLanguages exposes the account's own audio layer to trackprefs.

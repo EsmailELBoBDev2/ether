@@ -1537,6 +1537,9 @@ func (s *Service) setOwnerTx(ctx context.Context, a plextv.Account, serverToken 
 		if err := store.MergeViewerWithSealer(ctx, tx, holder, localOwner, s.o.Sealer); err != nil {
 			return fmt.Errorf("auth: merge Plex viewer into owner: %w", err)
 		}
+		if err := s.mirrorMergedTrackLanguages(ctx, tx, localOwner); err != nil {
+			return err
+		}
 		if err := store.PurgeViewer(ctx, tx, holder); err != nil {
 			return err
 		}

@@ -36,7 +36,56 @@ func DecodeHistoryTrace(raw string, tr *Trace) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, tr)
+	return unmarshalHistoryTrace(data, tr)
+}
+
+// traceWithOrigins is used for private history storage and owner console
+// responses. The general trace type can still be shared without feed labels.
+type traceWithOrigins struct {
+	*Trace
+	Candidates []candidateWithOrigin `json:"candidates"`
+}
+
+type candidateWithOrigin struct {
+	CandidateTrace
+	Origin *core.ReleaseOrigin `json:"origin,omitempty"`
+}
+
+func projectTraceOrigins(tr *Trace) traceWithOrigins {
+	out := traceWithOrigins{Trace: tr}
+	if tr.Candidates != nil {
+		out.Candidates = make([]candidateWithOrigin, len(tr.Candidates))
+		for i, c := range tr.Candidates {
+			out.Candidates[i] = candidateWithOrigin{CandidateTrace: c, Origin: c.origin}
+		}
+	}
+	return out
+}
+
+// ConsoleTraces exposes provenance to the owner diagnostics endpoint.
+func (s *Service) ConsoleTraces() any {
+	traces := s.Traces()
+	out := make([]traceWithOrigins, len(traces))
+	for i := range traces {
+		out[i] = projectTraceOrigins(&traces[i])
+	}
+	return out
+}
+
+func unmarshalHistoryTrace(data []byte, tr *Trace) error {
+	stored := traceWithOrigins{Trace: tr}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return err
+	}
+	tr.Candidates = nil
+	if stored.Candidates != nil {
+		tr.Candidates = make([]CandidateTrace, len(stored.Candidates))
+		for i, c := range stored.Candidates {
+			tr.Candidates[i] = c.CandidateTrace
+			tr.Candidates[i].origin = c.Origin
+		}
+	}
+	return nil
 }
 
 func historyField(value string) string {
@@ -71,7 +120,7 @@ func packHistoryTrace(raw []byte, tr Trace) string {
 	for _, c := range tr.Candidates {
 		if c.ReleaseID != "" && c.ReleaseID == tr.Winner {
 			summary.Candidates = []CandidateTrace{{
-				ReleaseID: summary.Winner, Name: historyField(c.Name), Indexer: historyField(c.Indexer),
+				ReleaseID: summary.Winner, Name: historyField(c.Name), Indexer: historyField(c.Indexer), origin: c.origin,
 				IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Size: c.Size,
 				Height: c.Height, Score: c.Score, Pinned: c.Pinned, Attempted: c.Attempted,
 				HealthChecked: c.HealthChecked, Healthy: c.Healthy,
@@ -80,7 +129,7 @@ func packHistoryTrace(raw []byte, tr Trace) string {
 			break
 		}
 	}
-	raw, err := json.Marshal(summary)
+	raw, err := json.Marshal(projectTraceOrigins(&summary))
 	if err != nil {
 		return ""
 	}
@@ -133,7 +182,7 @@ func compactStoredHistory(ctx context.Context, tx *sql.Tx) error {
 			packed := store.PackJSONText(raw, historyTraceLimit, historyDecodedLimit)
 			if packed == "" {
 				var tr Trace
-				if json.Unmarshal(raw, &tr) == nil {
+				if unmarshalHistoryTrace(raw, &tr) == nil {
 					packed = packHistoryTrace(nil, tr)
 				}
 			}
@@ -156,6 +205,7 @@ type HistoryRecord struct {
 	PlaybackReason    string              `json:"playbackReason,omitempty"`
 	Kept              bool                `json:"kept"`
 	indexerID, packID string
+	origin            *core.ReleaseOrigin
 	ID                int64          `json:"id"`
 	At                time.Time      `json:"at"`
 	TitleKey          core.RatingKey `json:"titleKey,string"`
@@ -235,7 +285,7 @@ func historyFromTrace(tr Trace) HistoryRecord {
 	}
 	for _, c := range tr.Candidates {
 		if c.ReleaseID != "" && c.ReleaseID == tr.Winner {
-			h.indexerID, h.packID = c.IndexerID, c.PackID
+			h.indexerID, h.packID, h.origin = c.IndexerID, c.PackID, c.origin
 			h.ReleaseName, h.Indexer, h.Size = c.Name, c.Indexer, c.Size
 			break
 		}
@@ -256,7 +306,7 @@ func (s *Service) RecordKindDecision(ctx context.Context, tr Trace, redact func(
 // RecordDeliveredRelease persists the actual source independently of the
 // resolver's diagnostic traces, including changes that bypass another Resolve.
 func (s *Service) RecordDeliveredRelease(key core.RatingKey, title, profile, device string, rel core.Release, failover bool, reason string) {
-	c := CandidateTrace{ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID, Size: rel.Size}
+	c := CandidateTrace{origin: rel.Origin, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID, Size: rel.Size}
 	if rel.Target != nil {
 		c.PackID = rel.Target.PackID
 	}
@@ -302,14 +352,14 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 			s.recordMemoryHistory(tr, historyFromTrace(tr))
 			continue
 		}
-		raw, err := json.Marshal(tr)
+		raw, err := json.Marshal(projectTraceOrigins(&tr))
 		if err != nil {
 			continue
 		}
 		if item.redact != nil {
 			raw = []byte(item.redact(ctx, string(raw)))
 			var clean Trace
-			if json.Unmarshal(raw, &clean) != nil {
+			if unmarshalHistoryTrace(raw, &clean) != nil {
 				continue
 			}
 			tr = clean
@@ -405,7 +455,7 @@ func scanHistory(r rowScanner, withTrace bool) (HistoryRecord, error) {
 		if err := DecodeHistoryTrace(raw, &tr); err == nil {
 			h.Trace = &tr
 			detail := historyFromTrace(tr)
-			h.indexerID, h.packID = detail.indexerID, detail.packID
+			h.indexerID, h.packID, h.origin = detail.indexerID, detail.packID, detail.origin
 			// The ceilings live only in the trace JSON (no new columns);
 			// surface them on the record HistoryEntry returns.
 			if tr.Limits != nil {

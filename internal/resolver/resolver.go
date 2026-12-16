@@ -168,6 +168,7 @@ type Options struct {
 
 // CandidateTrace explains one candidate's fate in a resolution.
 type CandidateTrace struct {
+	origin        *core.ReleaseOrigin
 	Outcome       core.AttemptOutcome   `json:"outcome,omitzero"`
 	IndexerID     string                `json:"indexerId,omitempty"`
 	PackID        string                `json:"packId,omitempty"`
@@ -3986,7 +3987,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		in := &inputs[ri]
 		rel, candidateReq, seasonEvidence := in.rel, in.request, in.seasonEvidence
 		identityEv := in.identityEv
-		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
+		ct := CandidateTrace{origin: rel.Origin, IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
 		} else if rel.Info.FullSeason && (rel.Protocol == core.ProtocolTorrent || rel.Protocol == core.ProtocolUsenet) &&
@@ -5539,7 +5540,7 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 	// An add-on can return a season torrent with a GUID and URL pointing
 	// at just the episode it was asked for. Keep the direct episode result
 	// intact and make the shared copy select from the torrent by episode.
-	if guid, _, scoped := strings.Cut(rel.GUID, "/"); scoped &&
+	if guid, _, scoped := strings.Cut(rel.GUID, "/"); rel.Origin == nil && scoped &&
 		strings.HasPrefix(guid, "btih:") && rel.InfoHash != "" && rel.MagnetURL != "" {
 		rel.GUID = guid
 		rel.ID = torrentPackIdentity(rel)
@@ -5559,6 +5560,12 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 func packIdentity(rel core.Release) string {
 	if !rel.Info.FullSeason {
 		return ""
+	}
+	if rel.Origin != nil {
+		if rel.Target != nil && rel.Target.PackID != "" {
+			return rel.Target.PackID
+		}
+		return rel.ID
 	}
 	if id := torrentPackIdentity(rel); id != "" {
 		return id

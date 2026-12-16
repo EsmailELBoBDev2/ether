@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // GUIDPrefix namespaces native local-file references.
@@ -153,17 +154,18 @@ func (s *Service) eligibleReleaseIDs(ctx context.Context, id TitleIdentity, seas
 // LocalReleases offers the matched local files for a movie (season < 0) or
 // an episode. The query hydrates coordinates for each eligible file to bind its playback selection.
 func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, episode int) ([]core.Release, error) {
+	key := releaseIdentity{id, season, episode}
+	if page, ok := ctx.Value(releasePageKey{}).(releasePage); ok && page.service == s &&
+		page.viewer == core.CatalogViewerID(ctx) {
+		allowed, _ := core.CatalogViewerAllowedLibraries(ctx)
+		if slices.Equal(allowed, page.allowed) {
+			if result, found := page.releases[key]; found {
+				return slices.Clone(result), nil
+			}
+		}
+	}
 	if reqmemo.Active(ctx) {
-		// Shelves can ask for a local version of every title. On a server
-		// without online roots, one read per request on this node answers
-		// all of them. Use the same mount state as the eligibility query.
-		online, err := reqmemo.Do(ctx, fmt.Sprintf("localmedia:online-roots:%p:%s", s.db, s.nodeID), func() (bool, error) {
-			var found bool
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots r`+
-				RootNodeJoinSQL+` WHERE `+RootOnlineSQL+`<>0)`, s.nodeID).Scan(&found)
-			return found, err
-		})
-		if err == nil && !online {
+		if online, err := s.hasOnlineReleaseRoots(ctx); err == nil && !online {
 			return nil, nil
 		}
 	}
@@ -171,42 +173,72 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	if !ok {
 		return nil, nil
 	}
-	const files = ` FROM eligible e JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=e.id
-        JOIN local_roots r ON r.id=f.root_id`
-	const physicalFields = `r.library_id, r.path, r.device_id, `
-	q := cte + `SELECT f.*, ` + physicalFields + `-1, 0, 0` + files + ` ORDER BY f.size DESC, f.id`
-	if season >= 0 {
-		q = cte + `SELECT f.*, ` + physicalFields + `COALESCE(ep.season, -1), COALESCE(ep.episode, 0), COALESCE(ep.absolute, 0)` + files + `
-			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
-			ORDER BY f.size DESC, f.id, ep.season, ep.episode`
-	}
+	q := cte + releaseFilesSQL(season >= 0)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	type physicalRelease struct {
-		library             core.LibraryID
-		device, path, parts string
-		key                 FileKey
-		size, mtime         int64
-		kind                Kind
+	defer rows.Close()
+	hits, err := scanReleaseHits(rows, false)
+	rows.Close()
+	if err != nil {
+		return nil, err
 	}
-	type hit struct {
-		File
-		physical physicalRelease
-		rootPath string
+	stacks, err := s.releaseStacks(ctx, hits)
+	if err != nil {
+		return nil, err
 	}
-	var hits []hit
+	return buildLocalReleases(key, hits[0], stacks)
+}
+
+func releaseFilesSQL(episode bool) string {
+	const files = ` FROM eligible e JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=e.id
+        JOIN local_roots r ON r.id=f.root_id`
+	const fields = `SELECT f.*, r.library_id, r.path, r.device_id, `
+	if episode {
+		return fields + `COALESCE(ep.season, -1) AS episode_season, COALESCE(ep.episode, 0) AS episode_number, COALESCE(ep.absolute, 0) AS episode_absolute` + files + `
+			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
+			ORDER BY f.size DESC, f.id, ep.season, ep.episode`
+	}
+	return fields + `-1 AS episode_season, 0 AS episode_number, 0 AS episode_absolute` + files + ` ORDER BY f.size DESC, f.id`
+}
+
+type releaseIdentity struct {
+	id              TitleIdentity
+	season, episode int
+}
+
+type physicalRelease struct {
+	library             core.LibraryID
+	device, path, parts string
+	key                 FileKey
+	size, mtime         int64
+	kind                Kind
+}
+
+type releaseHit struct {
+	File
+	physical physicalRelease
+	rootPath string
+}
+
+func scanReleaseHits(rows *sql.Rows, batched bool) (map[int][]releaseHit, error) {
+	hits := map[int][]releaseHit{}
 	for rows.Next() {
 		var ep EpisodeRef
 		var physical physicalRelease
 		var rootPath string
-		f, err := scanFile(rows, &physical.library, &rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute)
+		var slot int
+		extra := []any{&physical.library, &rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute}
+		if batched {
+			extra = append(extra, &slot)
+		}
+		f, err := scanFile(rows, extra...)
 		if err != nil {
 			return nil, err
 		}
-		if len(hits) == 0 || hits[len(hits)-1].ID != f.ID {
+		group := hits[slot]
+		if len(group) == 0 || group[len(group)-1].ID != f.ID {
 			physical.key, physical.size, physical.mtime, physical.kind = f.Key, f.Size, timeNano(f.ModTime), f.Kind
 			if f.Key.Index == 0 {
 				disk := f.DiskRelPath
@@ -215,17 +247,33 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 				}
 				physical.path = filepath.Join(rootPath, filepath.FromSlash(disk))
 			}
-			hits = append(hits, hit{File: f, physical: physical, rootPath: rootPath})
+			group = append(group, releaseHit{File: f, physical: physical, rootPath: rootPath})
 		}
 		if ep.Season >= 0 {
-			hit := &hits[len(hits)-1]
+			hit := &group[len(group)-1]
 			hit.Episodes = append(hit.Episodes, ep)
 		}
+		hits[slot] = group
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return hits, rows.Err()
+}
+
+func (s *Service) releaseStacks(ctx context.Context, groups map[int][]releaseHit) (map[int64]stackResult, error) {
+	seen := map[int64]bool{}
+	var files []int64
+	for _, hits := range groups {
+		for _, hit := range hits {
+			if !seen[hit.ID] {
+				seen[hit.ID] = true
+				files = append(files, hit.ID)
+			}
+		}
 	}
-	_ = rows.Close()
+	return s.stackManifests(ctx, files)
+}
+
+func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[int64]stackResult) ([]core.Release, error) {
+	id, season, episode := identity.id, identity.season, identity.episode
 	var out []core.Release
 	seen := make(map[physicalRelease]bool, len(hits))
 	for _, h := range hits {
@@ -246,7 +294,8 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 				size = p.Info.Size // disc folder: probed feature size
 			}
 		}
-		stack, err := s.stackManifest(ctx, h.ID)
+		result := stacks[h.ID]
+		stack, err := result.manifest, result.err
 		if errors.Is(err, core.ErrNotAvailable) {
 			continue
 		}
@@ -299,6 +348,89 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		})
 	}
 	return out, nil
+}
+
+type releasePageKey struct{}
+type releasePage struct {
+	service  *Service
+	viewer   int64
+	allowed  []core.LibraryID
+	releases map[releaseIdentity][]core.Release
+}
+
+func (s *Service) hasOnlineReleaseRoots(ctx context.Context) (bool, error) {
+	return reqmemo.Do(ctx, fmt.Sprintf("localmedia:online-roots:%p:%s", s.db, s.nodeID), func() (bool, error) {
+		var found bool
+		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots r`+
+			RootNodeJoinSQL+` WHERE `+RootOnlineSQL+`<>0)`, s.nodeID).Scan(&found)
+		return found, err
+	})
+}
+
+// WithReleasePage preloads local versions for a page using the same indexed
+// identity, coordinate and access predicates as the single-title lookup.
+func (s *Service) WithReleasePage(ctx context.Context, viewer *core.Viewer, requests []core.SearchRequest) context.Context {
+	if s == nil || len(requests) == 0 {
+		return ctx
+	}
+	readCtx := core.WithCatalogViewer(ctx, viewer)
+	allowed, _ := core.CatalogViewerAllowedLibraries(readCtx)
+	page := releasePage{s, core.CatalogViewerID(readCtx), allowed, map[releaseIdentity][]core.Release{}}
+	online, err := s.hasOnlineReleaseRoots(readCtx)
+	if err != nil {
+		return ctx
+	}
+	var identities []releaseIdentity
+	for _, req := range requests {
+		if id, season, episode, ok := identityForSearch(req); ok && !req.ReleaseAliasesOnly {
+			key := releaseIdentity{id, season, episode}
+			if _, seen := page.releases[key]; !seen {
+				page.releases[key] = nil
+				identities = append(identities, key)
+			}
+		}
+	}
+	if !online {
+		return context.WithValue(ctx, releasePageKey{}, page)
+	}
+	for chunk := range store.Chunks(identities, 64) {
+		var branches []string
+		var args []any
+		for slot, key := range chunk {
+			cte, params, ok := s.eligibleReleaseIDs(readCtx, key.id, key.season, key.episode, true)
+			if ok {
+				branches = append(branches, fmt.Sprintf("SELECT matched.*, %d AS page_slot FROM (%s%s) matched", slot, cte, releaseFilesSQL(key.season >= 0)))
+				args = append(args, params...)
+			}
+		}
+		if len(branches) == 0 {
+			continue
+		}
+		query := "SELECT * FROM (" + strings.Join(branches, " UNION ALL ") +
+			") page ORDER BY page_slot, size DESC, id, episode_season, episode_number"
+		rows, err := s.db.QueryContext(readCtx, query, args...)
+		if err != nil {
+			return ctx
+		}
+		hits, err := scanReleaseHits(rows, true)
+		rows.Close()
+		if err != nil {
+			return ctx
+		}
+		stacks, err := s.releaseStacks(readCtx, hits)
+		if err != nil {
+			return ctx
+		}
+		for slot, key := range chunk {
+			releases, err := buildLocalReleases(key, hits[slot], stacks)
+			if err != nil {
+				delete(page.releases, key)
+				continue
+			}
+			page.releases[key] = releases
+		}
+	}
+	return context.WithValue(ctx, releasePageKey{}, page)
 }
 
 // HasLocalFile checks whether the title has a ready indexed release.

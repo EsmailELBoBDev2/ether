@@ -657,14 +657,15 @@ func (e *Engine) playlistsRow(ctx context.Context, user *core.User) (core.HomeRo
 }
 
 func prepareCandidateItems(ctx context.Context, user *core.User, items []candItem) context.Context {
-	if ctx.Value(candidatePreparationKey{}) == nil {
+	prepare := core.CandidateTitlePreparation(ctx)
+	if prepare == nil {
 		return ctx
 	}
 	titles := make([]core.Title, 0, len(items))
 	for _, item := range items {
 		titles = append(titles, item.t)
 	}
-	return prepareCandidateTitles(ctx, user, titles)
+	return prepare(ctx, user, titles)
 }
 
 func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t core.MediaType, sectionID, limit int, skip map[core.RatingKey]bool, allow func(context.Context, *core.User, *core.Title) bool) []candItem {

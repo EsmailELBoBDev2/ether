@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type stackMember struct {
@@ -34,57 +35,93 @@ type stackManifest struct {
 // or incompatible member invalidates the whole stack. An empty manifest denotes
 // an ordinary file.
 func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifest, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.ord, p.relpath, owner.relpath,
-		f.id, f.disk_relpath, f.kind, f.size, f.mtime, f.key_volume, f.key_index, COALESCE(f.probe,''),
-		COALESCE(f.identity_mtime,f.mtime), COALESCE(f.identity_volume,f.key_volume), COALESCE(f.identity_index,f.key_index)
-		FROM local_file_parts p JOIN local_files owner ON owner.id=p.file_id
-        JOIN local_roots r ON r.id=owner.root_id`+RootNodeJoinSQL+`
-		LEFT JOIN local_files f ON f.root_id=owner.root_id AND f.relpath=p.relpath
-			AND `+RootOnlineSQL+`<>0 AND f.missing_since=0 AND f.unreadable=0
-		WHERE p.file_id=? ORDER BY p.ord`, s.nodeID, fileID)
+	manifests, err := s.stackManifests(ctx, []int64{fileID})
 	if err != nil {
 		return stackManifest{}, err
 	}
-	defer rows.Close()
-	var manifest stackManifest
-	for rows.Next() {
-		var m stackMember
-		var ord int
-		var owner string
-		var id, kind, size, mtime, volume, index, identityMT, identityVolume, identityIndex sql.NullInt64
-		var diskPath sql.NullString
-		if err := rows.Scan(&ord, &m.relPath, &owner, &id, &diskPath, &kind, &size, &mtime, &volume, &index, &m.probe, &identityMT, &identityVolume, &identityIndex); err != nil {
-			return stackManifest{}, err
-		}
-		key, number, ok := identify.StackPart(m.relPath)
-		ownerKey, _, _ := identify.StackPart(owner)
-		if !id.Valid || Kind(kind.Int64) != KindVideo || size.Int64 <= 0 || size.Int64 > math.MaxInt64-manifest.size ||
-			!ok || key != ownerKey || ord != len(manifest.members) || number != ord+1 || (ord == 0 && id.Int64 != fileID) {
-			return stackManifest{}, core.ErrNotAvailable
-		}
-		m.id, m.kind = id.Int64, Kind(kind.Int64)
-		m.diskPath = diskPath.String
-		if m.diskPath == "" {
-			m.diskPath = m.relPath
-		}
-		m.diskPath, err = validateDiskRelPath(m.diskPath)
-		if err != nil {
-			return stackManifest{}, core.ErrNotAvailable
-		}
-		m.version = scan.FileVersion{
-			Size: size.Int64, ModTime: nanoOrZero(mtime.Int64),
-			Key: scan.FileKey{Volume: uint64(volume.Int64), Index: uint64(index.Int64)},
-		}
-		m.identityVersion = scan.FileVersion{Size: size.Int64, ModTime: nanoOrZero(identityMT.Int64),
-			Key: scan.FileKey{Volume: uint64(identityVolume.Int64), Index: uint64(identityIndex.Int64)}}
-		manifest.size += m.version.Size
-		m.end = manifest.size
-		manifest.members = append(manifest.members, m)
-	}
-	return manifest, rows.Err()
+	result := manifests[fileID]
+	return result.manifest, result.err
 }
 
-// releaseGUID binds a selected stack to the ordered file versions it offered.
+type stackResult struct {
+	manifest stackManifest
+	err      error
+}
+
+func (s *Service) stackManifests(ctx context.Context, files []int64) (map[int64]stackResult, error) {
+	const selection = `SELECT p.file_id, p.ord, p.relpath, owner.relpath,
+		f.id, f.disk_relpath, f.kind, f.size, f.mtime, f.key_volume, f.key_index, COALESCE(f.probe,''),
+		COALESCE(f.identity_mtime,f.mtime), COALESCE(f.identity_volume,f.key_volume), COALESCE(f.identity_index,f.key_index)
+		FROM local_file_parts p JOIN local_files owner ON owner.id=p.file_id
+        JOIN local_roots r ON r.id=owner.root_id` + RootNodeJoinSQL + `
+		LEFT JOIN local_files f ON f.root_id=owner.root_id AND f.relpath=p.relpath
+			AND ` + RootOnlineSQL + `<>0 AND f.missing_since=0 AND f.unreadable=0`
+	out := map[int64]stackResult{}
+	for chunk := range store.Chunks(files, 500) {
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, s.nodeID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := s.db.QueryContext(ctx, selection+` WHERE p.file_id IN (`+store.Placeholders(len(chunk))+`) ORDER BY p.file_id, p.ord`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var fileID int64
+			var m stackMember
+			var ord int
+			var owner string
+			var id, kind, size, mtime, volume, index, identityMT, identityVolume, identityIndex sql.NullInt64
+			var diskPath sql.NullString
+			if err := rows.Scan(&fileID, &ord, &m.relPath, &owner, &id, &diskPath, &kind, &size, &mtime, &volume, &index, &m.probe, &identityMT, &identityVolume, &identityIndex); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result := out[fileID]
+			if result.err != nil {
+				continue
+			}
+			manifest := &result.manifest
+			key, number, ok := identify.StackPart(m.relPath)
+			ownerKey, _, _ := identify.StackPart(owner)
+			if !id.Valid || Kind(kind.Int64) != KindVideo || size.Int64 <= 0 || size.Int64 > math.MaxInt64-manifest.size ||
+				!ok || key != ownerKey || ord != len(manifest.members) || number != ord+1 || (ord == 0 && id.Int64 != fileID) {
+				out[fileID] = stackResult{err: core.ErrNotAvailable}
+				continue
+			}
+			m.id, m.kind = id.Int64, Kind(kind.Int64)
+			m.diskPath = diskPath.String
+			if m.diskPath == "" {
+				m.diskPath = m.relPath
+			}
+			m.diskPath, err = validateDiskRelPath(m.diskPath)
+			if err != nil {
+				out[fileID] = stackResult{err: core.ErrNotAvailable}
+				continue
+			}
+			m.version = scan.FileVersion{
+				Size: size.Int64, ModTime: nanoOrZero(mtime.Int64),
+				Key: scan.FileKey{Volume: uint64(volume.Int64), Index: uint64(index.Int64)},
+			}
+			m.identityVersion = scan.FileVersion{
+				Size: size.Int64, ModTime: nanoOrZero(identityMT.Int64),
+				Key: scan.FileKey{Volume: uint64(identityVolume.Int64), Index: uint64(identityIndex.Int64)},
+			}
+			manifest.size += m.version.Size
+			m.end = manifest.size
+			manifest.members = append(manifest.members, m)
+			out[fileID] = result
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (m stackManifest) releaseGUID(f File) string {
 	guid := f.ReleaseGUID()
 	if len(m.members) == 0 {

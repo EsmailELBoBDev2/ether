@@ -273,6 +273,6 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 				}
 			}
 		}
-		next.ServeHTTP(w, r)
+		frontend.ServeCatalogueViewer(w, r, v.ID, next)
 	})
 }

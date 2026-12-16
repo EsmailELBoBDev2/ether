@@ -200,6 +200,18 @@ func (s surfaceEditions) WithListedVersionPage(ctx context.Context, titles []cor
 	return s.app.libProfiles.withVideoPage(ctx, titles)
 }
 
+func (s surfaceEditions) WithHubVersionPage(ctx context.Context, viewer *core.Viewer, titles []core.Title) context.Context {
+	ctx = s.WithListedVersionPage(ctx, titles)
+	if s.app != nil && s.app.resolver != nil {
+		if local := s.app.localMediaService(); local != nil {
+			ctx = s.app.resolver.WithNativeLocalFilePage(ctx, titles, func(ctx context.Context, requests []core.SearchRequest) context.Context {
+				return local.WithReleasePage(ctx, viewer, requests)
+			})
+		}
+	}
+	return ctx
+}
+
 func (s surfaceEditions) EstimateReleaseMedia(t *core.Title, rel core.Release, wanted []string) core.MediaInfo {
 	if s.app == nil || s.app.resolver == nil {
 		return core.MediaInfo{}

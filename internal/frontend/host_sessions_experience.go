@@ -1898,6 +1898,9 @@ type EpisodeBatch interface {
 
 // EpisodeBatchOptions configures an EpisodeBatch.
 type EpisodeBatchOptions struct {
+	// WatchKeys, when non-nil, covers persisted watches and pending edits.
+	// Callers that only need the viewed badge can skip other watch rows.
+	WatchKeys    map[RatingKey]bool
 	Catalog      core.Catalog
 	State        core.State
 	EpisodeOrder EpisodeOrderGrouped

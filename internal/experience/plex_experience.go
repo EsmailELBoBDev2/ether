@@ -38,7 +38,7 @@ func (*Service) NewDetailRelated(o frontend.DetailRelatedOptions) frontend.Detai
 	return DetailRelated{Source: o.Source, Visibility: o.Visibility, Get: o.Get}
 }
 func (s *Service) NewEpisodeBatch(o frontend.EpisodeBatchOptions) frontend.EpisodeBatch {
-	b := EpisodeBatch{Catalog: o.Catalog, State: o.State, OwnedActive: s.ownedChildrenMayScope}
+	b := EpisodeBatch{WatchKeys: o.WatchKeys, Catalog: o.Catalog, State: o.State, OwnedActive: s.ownedChildrenMayScope}
 	if o.EpisodeOrder != nil {
 		b.EpisodeOrder = o.EpisodeOrder
 	}

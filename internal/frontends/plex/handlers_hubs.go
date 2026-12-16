@@ -251,7 +251,7 @@ type hubAdmission struct {
 	ctx    context.Context
 	vis    frontend.Visibility
 	titles []frontend.Title
-	apply  func([]frontend.Title)
+	apply  func([]frontend.Title) []frontend.Title
 }
 
 func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
@@ -418,7 +418,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if frozen || isWatchlist {
 			ctx = withShelfMembers(ctx, page)
 		}
-		page = s.hubPageTitles(ctx, pr, page, &opts)
+		if frozen {
+			opts.listRender = len(page) > 1
+			opts.membershipChecked = true
+		} else {
+			page = s.hubPageTitles(ctx, pr, page, &opts)
+		}
 		total = len(page)
 		start, end := pr.window(total)
 		page = page[start:end]
@@ -437,10 +442,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			}
 			ctx = s.withSeriesRows(ctx, pr.User, page)
 			ctx, candidates, finish := s.prepareOpenableTitles(ctx, vis, pr.User, page)
-			return hubAdmission{ctx: ctx, vis: vis, titles: candidates, apply: func(available []frontend.Title) {
+			return hubAdmission{ctx: ctx, vis: vis, titles: candidates, apply: func(available []frontend.Title) []frontend.Title {
 				opts.listRender = opts.listRender || len(page) > 1
 				opts.membershipChecked = true
 				page = finish(available)
+				return page
 			}}
 		}
 	}
@@ -541,12 +547,32 @@ type hubTitlePage struct {
 	leaves   *hubLeafCounts
 }
 
+func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
+	if versions, ok := s.svc().variants.(interface {
+		WithHubVersionPage(context.Context, *frontend.Viewer, []frontend.Title) context.Context
+	}); ok {
+		return versions.WithHubVersionPage(ctx, pr.User, titles)
+	}
+	return ctx
+}
+
 // paintHubPages batches only the selected pages. Shelf membership and
 // continuation receipts have already been cut using their own row policy.
 func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
+	var possible []frontend.Title
+	for _, page := range pages {
+		if page.admit != nil {
+			possible = append(possible, page.titles...)
+		}
+	}
+	ctx = s.withSeriesRows(ctx, pr.User, possible)
+	ctx = s.withRatingBatch(ctx, pr.User, possible)
+	// Resolve admission before loading wire facts, so hidden cards spend no
+	// playback, artwork, or watch-state work.
+	s.admitHubPages(ctx, pr, pages)
 	var all []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
@@ -555,6 +581,8 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
+		ctx = s.withHubVersionPage(ctx, pr, all)
+		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		s.preloadUltraBlur(ctx, all)
 		batch.state = s.stateFor(ctx, pr, all)
 		if pr.User != nil {
@@ -598,7 +626,6 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 		// the rendered cards together, including any that request streams.
 		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detailEpisodes: true})
 	}
-	s.admitHubPages(ctx, pr, pages)
 	out := make([]model.Hub, 0, len(pages))
 	for _, page := range pages {
 		out = append(out, page.paint(ctx))
@@ -611,11 +638,14 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 // the request's scope. Scoped local pages and saved memberships have their
 // own policy and take the usual renderTitles path.
 func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRender) {
-	var admissions []hubAdmission
+	var admissions []struct {
+		hubAdmission
+		index int
+	}
 	var candidates []frontend.Title
 	seen := make(map[frontend.RatingKey]frontend.Title)
 	conflict := false
-	for _, page := range pages {
+	for i, page := range pages {
 		if page.admit == nil || len(page.titles) == 0 {
 			continue
 		}
@@ -623,7 +653,10 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 		if admission.apply == nil {
 			continue
 		}
-		admissions = append(admissions, admission)
+		admissions = append(admissions, struct {
+			hubAdmission
+			index int
+		}{admission, i})
 		for _, title := range admission.titles {
 			if previous, ok := seen[title.Key]; ok {
 				if !reflect.DeepEqual(previous, title) {
@@ -641,7 +674,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 			if len(available) > 0 {
 				available = admission.vis.Available(admission.ctx, pr.User, available)
 			}
-			admission.apply(available)
+			pages[admission.index].titles = admission.apply(available)
 		}
 		return
 	}
@@ -660,7 +693,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 				available = append(available, title)
 			}
 		}
-		admission.apply(available)
+		pages[admission.index].titles = admission.apply(available)
 	}
 }
 
@@ -702,7 +735,6 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		for _, page := range pages {
 			titles = append(titles, page.titles...)
 		}
-		ctx = s.host.WithReleaseSummaryPage(ctx, titles, s.now())
 		s.sectionsForTitles(ctx, titles)
 	}
 	return s.paintHubPages(ctx, pr, pages)
@@ -1479,11 +1511,6 @@ func (s *Server) hubPageTitles(ctx context.Context, pr *Request, items []fronten
 func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	if pm4kClient(pr) {
-		// PM4K refreshes all visible rows together. Use the same local
-		// metadata policy as the initial Home request.
-		ctx = withStoredPolicy(s.exp().NoProviderWait(ctx))
-	}
 	q := r.URL.Query()
 	id := ""
 	if raw, ok := strings.CutPrefix(r.URL.EscapedPath(), "/hubs/items/"); ok {
@@ -1499,8 +1526,13 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			id = q.Get("etherHub")
 		}
 	}
+	if pm4kClient(pr) || q.Get("metadataID") == "" && !strings.HasPrefix(rowHubID(id), "plugin:") {
+		// Home fan-out uses stored titles while provider refreshes run
+		// behind the response. Keep detail and plugin request policies.
+		ctx = withStoredPolicy(s.exp().NoProviderWait(ctx))
+	}
 	if id == movedContinueHubID {
-		s.handleContinueWatchingItems(w, r, cwHome)
+		s.handleContinueWatchingItems(w, r.WithContext(ctx), cwHome)
 		return
 	}
 	count := countParam(r, 50)
@@ -1541,7 +1573,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			}
 			hc, vis := s.hubVisibility(ctx, hs, hc)
 			prepared := s.prepareHub(ctx, pr, hs, hc, vis)
-			mh := prepared.paint(ctx)
+			mh := s.paintHubPages(ctx, pr, []hubRender{prepared})[0]
 			if strings.HasPrefix(rowHubID(id), "plugin:") && ctx.Err() != nil {
 				writePluginShelfError(w, ctx.Err())
 				return
@@ -1689,7 +1721,17 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		// A Home availability shelf also opens from a pinned library block.
 		// Discover it again if the original emitted snapshot has expired.
 		libraryPage := section != 0 && !strings.HasPrefix(native, "availability.")
-		for _, h := range s.discoveryHubsFor(ctx, pr, count, libraryPage, s.sectionVisibility(ctx, discoverySection)) {
+		kind := "discovery"
+		if libraryPage {
+			kind = "section-discovery"
+		}
+		hubs, err := s.sharedHubCandidates(ctx, pr, discoverySection.ID, count, kind, func(ctx context.Context) ([]hubSpec, error) {
+			return s.discoveryHubsFor(ctx, pr, count, libraryPage, s.sectionVisibility(ctx, discoverySection)), ctx.Err()
+		})
+		if err != nil {
+			return hubSpec{}, false, err
+		}
+		for _, h := range hubs {
 			if !matchHubID(h.ID, candidates) || !s.hubInSections(ctx, h.Hub, sections) {
 				continue
 			}
@@ -1722,10 +1764,13 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		}
 		return hubSpec{}, false, nil
 	}
-	if hubs, err := s.recommendHome(ctx, pr, s.hubContext(pr, 0), count); len(sections) == 0 && err == nil {
-		for _, h := range hubs {
-			if h.ID == id {
-				return hubSpec{Hub: h}, true, nil
+	if len(sections) == 0 {
+		hubs, err := s.sharedRecommendationCandidates(ctx, pr, Section{}, count, false)
+		if err == nil {
+			for _, h := range hubs {
+				if h.ID == id {
+					return h, true, nil
+				}
 			}
 		}
 	}
@@ -1743,10 +1788,10 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		if !isVideoSection(sec) {
 			continue
 		}
-		if hubs, err := s.recommendSectionFor(ctx, pr, sec, s.hubContext(pr, sec.ID), count); err == nil {
+		if hubs, err := s.sharedRecommendationCandidates(ctx, pr, sec, count, false); err == nil {
 			for _, h := range hubs {
 				if matchHubID(h.ID, candidates) {
-					if view, ok := frontend.SectionView(h, sec.Type); ok {
+					if view, ok := frontend.SectionView(h.Hub, sec.Type); ok {
 						view.ID = id
 						return hubSpec{Hub: view}, true, nil
 					}
@@ -1760,14 +1805,12 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if _, designID, _ := strings.Cut(native, "."); section != 0 && (native != id || frontend.ValidRowID(designID)) {
 		homeScoped = true
 		if sec, ok := s.sectionByIDCtx(ctx, section); ok {
-			hc := s.hubContext(pr, sec.ID)
-			hc.HomeScoped = true
-			if hubs, err := s.recommendSectionFor(ctx, pr, sec, hc, count); err == nil {
+			if hubs, err := s.sharedRecommendationCandidates(ctx, pr, sec, count, true); err == nil {
 				for _, h := range hubs {
 					if !matchHubID(h.ID, candidates) {
 						continue
 					}
-					if view, ok := frontend.SectionView(h, sec.Type); ok {
+					if view, ok := frontend.SectionView(h.Hub, sec.Type); ok {
 						view.ID = id
 						return hubSpec{Hub: view, renderSec: &sec}, true, nil
 					}

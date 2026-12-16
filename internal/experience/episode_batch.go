@@ -14,6 +14,7 @@ type storedEpisodeBatchReader interface {
 // with customized groups and shows listed with seasons retain the caller's
 // individual presentation path rather than substituting canonical episodes.
 type EpisodeBatch struct {
+	WatchKeys    map[core.RatingKey]bool
 	Catalog      core.Catalog
 	State        core.State
 	EpisodeOrder interface {
@@ -79,8 +80,13 @@ func (b EpisodeBatch) Load(ctx context.Context, viewer *core.User, ts []core.Tit
 	var keys []core.RatingKey
 	for _, eps := range found {
 		for _, e := range eps {
-			keys = append(keys, e.Key)
+			if b.WatchKeys == nil || e.Key.Allocated() || b.WatchKeys[e.Key] {
+				keys = append(keys, e.Key)
+			}
 		}
+	}
+	if len(keys) == 0 && b.WatchKeys != nil {
+		return found, map[core.RatingKey]core.WatchStatus{}
 	}
 	states, err := b.State.GetMany(ctx, viewer.ID, keys)
 	if err != nil {

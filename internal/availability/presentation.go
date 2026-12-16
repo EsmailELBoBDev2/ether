@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type FeedStatus struct {
@@ -354,14 +355,24 @@ func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window 
 			extraLo = core.RatingKey(core.AllocatedEpisodeBase + 1)
 			extraHi = core.RatingKey(core.AllocatedEpisodeBase + core.AllocatedKeyMaxSeq)
 		}
-		// Group within the indexed policy and time range. Bound the candidate
-		// pool separately for each media type so a busy TV feed cannot crowd
-		// movies out before catalogue and viewer filtering.
-		rows, err := s.db.QueryContext(ctx, `SELECT rating_key FROM availability_releases
- WHERE state='verified' AND policy=? AND first_verified BETWEEN ? AND ?
- AND ((rating_key>=? AND rating_key<?) OR (rating_key>=? AND rating_key<?))
- GROUP BY rating_key ORDER BY MAX(first_verified) DESC, rating_key LIMIT 1000`,
-			input.policy, window.cutoff(input.now).Unix(), input.now.Unix(), lo, hi, extraLo, extraHi)
+		// Walk the feed in display order and keep only the most recent row
+		// per title. An indexed point probe also breaks ties between multiple
+		// releases verified in the same second, so the LIMIT counts titles.
+		from := "availability_releases a"
+		db := store.CatalogueReader(ctx, s.db)
+		if store.DialectOf(s.db) == store.SQLite {
+			from += " INDEXED BY availability_releases_home_order"
+		}
+		now := input.now.Unix()
+		rows, err := store.QueryRead(ctx, db, `SELECT a.rating_key FROM `+from+`
+ WHERE a.state='verified' AND a.policy=? AND a.first_verified BETWEEN ? AND ?
+ AND ((a.rating_key>=? AND a.rating_key<?) OR (a.rating_key>=? AND a.rating_key<?))
+ AND NOT EXISTS (SELECT 1 FROM availability_releases b
+  WHERE b.state='verified' AND b.policy=a.policy AND b.rating_key=a.rating_key
+  AND b.first_verified<=? AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id)
+  LIMIT 1 OFFSET 0)
+ ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`,
+			input.policy, window.cutoff(input.now).Unix(), now, lo, hi, extraLo, extraHi, now)
 		if err != nil {
 			return nil, err
 		}

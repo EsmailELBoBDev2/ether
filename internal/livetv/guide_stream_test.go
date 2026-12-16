@@ -74,6 +74,7 @@ func (g *guideStream) prog(channel string, start time.Time, title string) string
 }
 
 func TestStreamedGuideFiltersChannelsAndWindow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	gen := &guideStream{now: now, bulk: 300 << 20}
 	ids := map[string]struct{}{"keep": {}}
@@ -96,6 +97,7 @@ func TestStreamedGuideFiltersChannelsAndWindow(t *testing.T) {
 }
 
 func TestGzipGuideUploadAndBomb(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	s := testService(t, Options{Now: func() time.Time { return now }})
@@ -162,14 +164,17 @@ func TestGzipGuideUploadAndBomb(t *testing.T) {
 }
 
 func TestGuideURLStreamsAndFilters(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	gen := &guideStream{now: now, bulk: 300 << 20}
+	guideWritten := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/list.m3u":
 			io.WriteString(w, "#EXTM3U\n#EXTINF:-1 tvg-id=\"keep\",Keep\nhttps://owner.invalid/keep.m3u8\n")
 		case "/guide.xml":
 			io.Copy(w, gen)
+			close(guideWritten)
 		default:
 			http.NotFound(w, r)
 		}
@@ -180,6 +185,7 @@ func TestGuideURLStreamsAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-guideWritten
 	if gen.written < 300<<20 {
 		t.Fatalf("guide URL wrote %d bytes", gen.written)
 	}
@@ -196,6 +202,7 @@ func TestGuideURLStreamsAndFilters(t *testing.T) {
 }
 
 func TestPlaylistLimitNames64MB(t *testing.T) {
+	t.Parallel()
 	body := io.MultiReader(strings.NewReader("#EXTM3U\n"), &padReader{left: maxPlaylistBytes})
 	_, err := ParseM3U(body, "s")
 	if err == nil || !strings.Contains(err.Error(), "64 MB") {

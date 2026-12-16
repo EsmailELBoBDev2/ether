@@ -50,6 +50,11 @@ func (m *Manager) observeThroughput(key core.RatingKey, protocol, release string
 // rememberedSourceSlow uses the latest sustained delivery sample for the
 // concrete release. A healthy sample from a later play supersedes it.
 func (m *Manager) rememberedSourceSlow(key core.RatingKey, releaseID string) bool {
+	if history, ok := m.deps.Resolver.(interface {
+		PlaybackSourceWasSlow(core.RatingKey, string) bool
+	}); ok && history.PlaybackSourceWasSlow(key, releaseID) {
+		return true
+	}
 	m.throughputMu.Lock()
 	defer m.throughputMu.Unlock()
 	for i := len(m.throughputSamples) - 1; i >= 0; i-- {

@@ -537,7 +537,7 @@ func (s *Service) RoutePlayableTier(items []PlayableRouteCandidate, title *core.
 		if bw == 0 && deliv == 0 && (item.Release.Size <= 0 || title == nil || title.Runtime <= 0) && s.hasRecentStall(item.Release) {
 			bw, deliv = -1, -1
 		}
-		if title != nil && s.playbackSlowness(title.Key, item.Release) > 0 {
+		if title != nil && s.playbackSlowness(title.Key, item.Release.ID) > 0 {
 			bw, deliv = -1, -1
 		}
 		// Within one plugin tier the plugin has already declared all items

@@ -89,9 +89,13 @@ func (s *Service) forgetSlowPlaybackSources(title core.RatingKey) {
 
 // The newest slow observations carry the largest penalty. After the
 // evidence expires, the release returns to its normal ranking.
-func (s *Service) playbackSlowness(title core.RatingKey, r core.Release) int {
+func (s *Service) PlaybackSourceWasSlow(title core.RatingKey, releaseID string) bool {
+	return s.playbackSlowness(title, releaseID) > 0
+}
+
+func (s *Service) playbackSlowness(title core.RatingKey, releaseID string) int {
 	s.delivery.mu.Lock()
-	at := s.delivery.slow[playbackSourceKey{title, r.ID}]
+	at := s.delivery.slow[playbackSourceKey{title, releaseID}]
 	s.delivery.mu.Unlock()
 	elapsed := s.now().Sub(at)
 	if at.IsZero() || elapsed < 0 || elapsed >= slowPlaybackRetention {

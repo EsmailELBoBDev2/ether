@@ -3520,20 +3520,24 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil
 	}
-	if fo.down && !fo.repeatedStalls {
-		g = m.joinSpeedAlternate(ctx, cur, tried)
-		if g != nil {
-			err := acceptDown(ctx, g)
-			if err == nil {
-				err = m.preflightSwap(ctx, s, g)
-			}
-			if err != nil {
-				log.Debug("prepared alternate rejected", "release", g.res.Release.Name, "err", err)
-				tried = append(tried, g.releaseID())
-				m.dropGeneration(g)
-				g = nil
-			}
+	acceptStandby := func(next *generation) *generation {
+		if next == nil {
+			return nil
 		}
+		err := acceptDown(ctx, next)
+		if err == nil {
+			err = m.preflightSwap(ctx, s, next)
+		}
+		if err != nil {
+			log.Debug("prepared alternate rejected", "release", next.res.Release.Name, "err", err)
+			tried = append(tried, next.releaseID())
+			m.dropGeneration(next)
+			return nil
+		}
+		return next
+	}
+	if fo.down && !fo.repeatedStalls {
+		g = acceptStandby(m.joinSpeedAlternate(ctx, cur, tried))
 	}
 	var preferCopy func(*generation) bool
 	if !direct && !fo.encoder {
@@ -3798,6 +3802,16 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if !unreadable && s.takeStallContinue(cur) {
 				log.Warn("retaining direct-play release; client cannot restart onto remux", "release", cur.res.Release.Name)
 				return cur, nil
+			}
+		}
+		if fo.slowSource && !direct && g == nil && ctx.Err() == nil {
+			// The standby may have become ready while the live attempt ran.
+			if ready := acceptStandby(cur.takeSpeedAlternate(tried)); ready != nil {
+				if fallbackGen == nil || preferCopy != nil && preferCopy(ready) {
+					g = ready
+				} else {
+					m.dropGeneration(ready)
+				}
 			}
 		}
 		if g == nil && fallbackGen != nil {

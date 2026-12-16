@@ -4206,7 +4206,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		baseBandwidth := bandwidth
 		var slowness int
 		if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
-			slowness = s.playbackSlowness(t.Key, rel)
+			slowness = s.playbackSlowness(t.Key, rel.ID)
 		}
 		var deliveryDemotion core.AutoSelectionReason
 		if req.Client.Protocol == "vela" && !req.Client.Download && !req.Client.NoPlaybackTelemetry {

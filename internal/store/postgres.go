@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,9 +305,14 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			}
 		}
 	}
+	steps := pendingFor(ctx)
+	if deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool); deferIndexes && len(applied) != 0 {
+		// Fresh schemas have no populated tables to index.
+		steps = slices.DeleteFunc(steps, func(m migration) bool { return len(deferredPostgresIndexes(m)) != 0 })
+	}
 	seeded := map[string]bool{}
 	total, done := 0, 0
-	for _, m := range pendingFor(ctx) {
+	for _, m := range steps {
 		if !applied[m.component+"/"+strconv.Itoa(m.version)] {
 			total++
 		}
@@ -316,7 +322,7 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			return err
 		}
 	}
-	for _, m := range pendingFor(ctx) {
+	for _, m := range steps {
 		key := m.component + "/" + strconv.Itoa(m.version)
 		if applied[key] {
 			continue

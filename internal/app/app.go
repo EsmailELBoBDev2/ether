@@ -669,7 +669,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.db, dialect, err = store.OpenWithRetry(auth.WithAccountLanguage(dbCtx, cfg.Catalog.Language), store.Options{
 		DataDir: opts.DataDir, Driver: dbCfg.Driver, URL: dbCfg.URL,
 		Logger: a.log.With("component", "store"), MigrationGate: gate,
-		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true,
+		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true, DeferPostgresIndexes: true,
 	}, store.RetryOptions{
 		MinBackoff: a.opts.DBRetryMin, MaxBackoff: a.opts.DBRetryMax,
 		OnRetry: func(attempt int, wait time.Duration, err error) {
@@ -1292,6 +1292,15 @@ func (a *App) Run(ctx context.Context) error {
 	// Every node that serves search keeps its own long-tail index.
 	background.start(func() { a.catalog.RunTail(ctx) })
 	background.start(func() { a.catalog.RunPostgresSearchIndexes(ctx) })
+	if store.DialectOf(a.db) == store.Postgres {
+		background.start(func() {
+			var gate store.MigrationGate
+			if a.clustered() {
+				gate = startupMigrationsGate(a.cluster.Self().ID, a.dbConfig.DeferMigrations, clusterLiveAfter, time.Now)
+			}
+			store.RunDeferredPostgresIndexes(ctx, a.db, gate, a.log)
+		})
+	}
 	background.start(func() { vault.RunPostgresSearchIndexes(ctx, a.db, a.log) })
 	if parityRunCatalogueWorkers() {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })

@@ -202,6 +202,8 @@ type Options struct {
 	// maintenance. Schema migrations still analyze indexes they create
 	// when subsequent migrations may rely on the new query plans.
 	DeferPlannerStats bool
+	// DeferPostgresIndexes lets optional query indexes build after readiness.
+	DeferPostgresIndexes bool
 }
 
 // Progress is reported while a database opens. Stage is StageSnapshot
@@ -302,6 +304,9 @@ func OpenWith(ctx context.Context, o Options) (*sql.DB, Dialect, error) {
 	case Postgres:
 		if o.URL == "" {
 			return nil, d, errors.New("store: postgres requires a database URL")
+		}
+		if o.DeferPostgresIndexes {
+			ctx = context.WithValue(ctx, deferPostgresIndexesKey{}, true)
 		}
 		db, err := openPostgres(ctx, o.URL, log, o.MigrationGate, o.Progress)
 		return db, d, err

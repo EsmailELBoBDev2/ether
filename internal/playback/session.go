@@ -102,17 +102,18 @@ type generation struct {
 	retryEpoch             uint64
 	retryPending           bool
 
-	mu              sync.Mutex
-	needIndex       bool
-	earlyIndexes    *earlyWarms
-	needTrailer     bool
-	needTrackProbe  bool
-	needOpeningWarm bool
-	warmTrackProbe  context.Context
-	refs            int
-	retired         bool
-	closed          bool
-	replacement     *core.Resolution // set before retiring a superseded generation
+	mu               sync.Mutex
+	needIndex        bool
+	indexFillStarted bool // guarded by mu; repeated fill scheduling must leave indexReady to the index worker
+	earlyIndexes     *earlyWarms
+	needTrailer      bool
+	needTrackProbe   bool
+	needOpeningWarm  bool
+	warmTrackProbe   context.Context
+	refs             int
+	retired          bool
+	closed           bool
+	replacement      *core.Resolution // set before retiring a superseded generation
 }
 
 // acquire takes a read reference; false once the generation is retired.

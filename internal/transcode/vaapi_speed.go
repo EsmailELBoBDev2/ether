@@ -449,11 +449,11 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	}
 	guardedDecode := st.hw.Name == AccelVAAPI && !liveCalibration && key.input == 2160 &&
 		amdVAAPIMain10Unsafe(vaapiDevice(st.hw))
-	measureGPU := func() (float64, error) {
+	measureGPU := func(method vaapiToneMethod) (float64, error) {
 		if method == "" || method.usesVulkan() && d.vaapiVulkan.unavailable() {
 			return 0, nil
 		}
-		input, chain, _ := vaapiToneGraph(method, st.hw.Device, w, h, !guardedDecode, key.tenBit, false)
+		input, chain, _ := vaapiToneGraph(method, vaapiDevice(st.hw), w, h, !guardedDecode, key.tenBit, false)
 		if st.hw.Name == AccelQSV {
 			input, chain, _ = qsvToneMapGraph(qsvToneMapMethod(method), st.hw.Device, w, h)
 			if st.hw.Device != "" && !contains(input, "-init_hw_device") {
@@ -514,7 +514,7 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	var gpu float64
 	var gpuErr error
 	if liveCalibration {
-		gpu, gpuErr = measureGPU()
+		gpu, gpuErr = measureGPU(method)
 	}
 	if st.hw.Name == AccelVAAPI && !guardedDecode && key.input > key.output && !st.hw.NoGPUScale &&
 		!key.tenBit && st.feat.hasFilter("tonemapx") && st.feat.hasFilter("scale_vaapi") {
@@ -545,7 +545,15 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	if err != nil {
 		failure = fmt.Errorf("measure CPU route: %w", err)
 	}
-	gpu, gpuErr = measureGPU()
+	gpu, gpuErr = measureGPU(method)
+	if method == vaapiToneVulkanDirect && gpu < vaapiMinimumFactor {
+		// A small interop sample can pass even when importing UHD surfaces
+		// fails or processing them at full resolution costs too much.
+		copied, copiedErr := measureGPU(vaapiToneVulkanVPP)
+		if copiedErr == nil && copied > gpu {
+			gpu, gpuErr, method = copied, nil, vaapiToneVulkanVPP
+		}
+	}
 	return vaapiSpeedResult{method: method, cpu: cpu, gpu: gpu, revision: revision, softwareDecode: swDecode, cpuScale: cpuScale}, errors.Join(failure, gpuErr)
 }
 
@@ -633,6 +641,11 @@ func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Deci
 		return 0, false
 	}
 	vulkanOff := st.feat.vaapiVulkan.unavailable()
+	if !vulkanOff && st.hw.Name == AccelVAAPI && st.feat.vaapiVulkan != nil && isUHDMain10HEVC(info.Video()) {
+		// Queue source decode qualification before startup's bounded wait.
+		// A stored tone-map speed can be ready before the decoder verdict.
+		s.canGPUDecode()
+	}
 	result, measured := st.vaapiSpeed.measured(key)
 	if measured && result.realTime(vulkanOff) {
 		return 0, false

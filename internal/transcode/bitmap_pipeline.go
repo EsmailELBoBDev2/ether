@@ -31,6 +31,9 @@ func bitmapPipeline(s runSpec, v *core.StreamInfo, pic picturePlan, accel string
 			if method == "" {
 				return
 			}
+			if method == vaapiToneVulkanDirect {
+				method = vaapiToneVulkanVPP // Bitmap overlay has its own surface and interop probes.
+			}
 			input, chain, _ = vaapiToneGraph(method, vaapiDevice(s.Accel), pic.w, pic.h, s.canGPUDecode(), false, false)
 			ok = true
 		} else if s.canGPUDecode() && !s.Accel.NoGPUScale && f.hasFilter("scale_vaapi") {

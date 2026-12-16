@@ -61,6 +61,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		MaterializeCommitted:      a.materializeCommittedLocalTitles,
 		Gate:                      &localPlaybackGate{app: a},
 		ProbeFile:                 a.probeLocalFile,
+		ProbeFileHeader:           a.probeLocalFileHeader,
 		ExpectedRuntime:           search.ExpectedRuntime,
 		OnScanFinished:            a.maybeMigrateArrFileReleases,
 		OnPlayed:                  a.warmLocalMarkers,
@@ -90,6 +91,14 @@ var (
 // pass (the pinned ffmpeg's sibling ffprobe) over one file, bounded
 // by a per-file timeout. The Runner owns device concurrency.
 func (a *App) probeLocalFile(ctx context.Context, absPath string) (localmedia.Probe, error) {
+	return a.readLocalFileFacts(ctx, absPath, transcode.ProbeFile)
+}
+
+func (a *App) probeLocalFileHeader(ctx context.Context, absPath string) (localmedia.Probe, error) {
+	return a.readLocalFileFacts(ctx, absPath, transcode.ProbeFileHeader)
+}
+
+func (a *App) readLocalFileFacts(ctx context.Context, absPath string, probe func(context.Context, string, string) (*core.MediaInfo, error)) (localmedia.Probe, error) {
 	localFFprobeMu.Lock()
 	if localFFprobePath == "" && localFFprobeErr == nil {
 		var configured, ffmpeg string
@@ -106,7 +115,7 @@ func (a *App) probeLocalFile(ctx context.Context, absPath string) (localmedia.Pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	info, err := transcode.ProbeFile(ctx, ffprobe, absPath)
+	info, err := probe(ctx, ffprobe, absPath)
 	if err != nil {
 		return localmedia.Probe{}, err
 	}
@@ -401,8 +410,8 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					for _, p := range localPaths(ep.Path) {
 						info, ok := byPath[p]
 						if !ok {
-							file := collections.ArrFile{ID: ep.FileID, Size: ep.Size, Languages: ep.Languages, Quality: ep.Quality, MediaInfo: ep.MediaInfo}
-							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, file, 0)}
+							file := collections.ArrFile{ID: ep.FileID, Path: p, Size: ep.Size, Languages: ep.Languages, Quality: ep.Quality, MediaInfo: ep.MediaInfo}
+							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, file, ep.Runtime)}
 							mapPreviousPath(ep.PreviousPath, info.File)
 						}
 						info.Coordinates = append(info.Coordinates, identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
@@ -411,7 +420,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					}
 				}
 				for p, info := range byPath {
-					if info.File.Info.Duration == 0 && runtimes[p] > 0 {
+					if info.File.Info.DurationEstimated && runtimes[p] > 0 {
 						info.File.Info.Duration = time.Duration(runtimes[p]) * time.Minute
 						info.File.Info.DurationEstimated = true
 					}
@@ -421,6 +430,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 			}
 			for _, p := range localPaths(arrPlaybackPath(item, 0, 0)) {
 				file := item.MovieFile
+				file.Path = p
 				info := localArrFile(row.ID, row.URL, file, item.Runtime)
 				mapPreviousPath(file.PreviousPath, info)
 				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie", File: info}

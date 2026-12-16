@@ -80,6 +80,10 @@ type ArrFileQuality struct {
 }
 
 type ArrFileMediaInfo struct {
+	VideoDynamicRange     string `json:"videoDynamicRange,omitempty"`
+	VideoDynamicRangeType string `json:"videoDynamicRangeType,omitempty"`
+	VideoBitDepth         int    `json:"videoBitDepth,omitempty"`
+
 	Resolution        string          `json:"resolution,omitempty"`
 	Width             int             `json:"width,omitempty"`
 	Height            int             `json:"height,omitempty"`

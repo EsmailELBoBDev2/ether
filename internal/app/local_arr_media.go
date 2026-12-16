@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,13 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 	info := &indexed.Info
 	info.Size, info.FileSize = size, size
 	info.Estimated, info.StreamListIncomplete = true, true
+	info.Container = strings.TrimPrefix(strings.ToLower(filepath.Ext(file.Path)), ".")
+	switch info.Container {
+	case "m4v", "mov":
+		info.Container = "mp4"
+	case "ts", "m2ts", "mts":
+		info.Container = "mpegts"
+	}
 	video := core.StreamInfo{Type: "video"}
 	if quality != nil {
 		video.Height = quality.Quality.Resolution
@@ -33,12 +42,15 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 			video.Width, video.Height = w, h
 		}
 		video.Codec = arrCodec(media.VideoCodec)
+		video.BitDepth = media.VideoBitDepth
+		setArrHDR(&video, media.VideoDynamicRangeType+" "+media.VideoDynamicRange)
 		info.Duration = arrFileRuntime(media.RunTime)
 	}
 	if info.Duration == 0 && minutes > 0 {
 		info.Duration = time.Duration(minutes) * time.Minute
 		info.DurationEstimated = true
 	}
+	info.Estimated = video.Codec == "" || info.Duration <= 0 || info.Container == "" || info.Container == "strm"
 	if video.Height > 0 || video.Codec != "" {
 		info.Streams = append(info.Streams, video)
 	}
@@ -70,10 +82,7 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		}
 		if i == 0 {
 			channels := int(media.AudioChannels)
-			if media.AudioChannels > float64(channels) {
-				channels++ // Arr's "5.1" means six channels.
-			}
-			stream.Channels = channels
+			stream.Channels = channels + int((media.AudioChannels-float64(channels))*10+0.5)
 		}
 		info.Streams = append(info.Streams, stream)
 	}
@@ -85,6 +94,22 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		info.Streams = append(info.Streams, core.StreamInfo{Index: len(info.Streams), Type: "subtitle", Language: arrLanguageCode(lang)})
 	}
 	return indexed
+}
+
+func setArrHDR(video *core.StreamInfo, value string) {
+	value = strings.ToLower(value)
+	video.DolbyVision = strings.Contains(value, "dolby vision") || strings.Contains(value, "dolbyvision") ||
+		strings.Contains(value, "dovi") || slices.Contains(strings.Fields(value), "dv")
+	switch {
+	case strings.Contains(value, "hlg"):
+		video.ColorTransfer = "arib-std-b67"
+	case strings.Contains(value, "hdr") || strings.Contains(value, "pq"):
+		video.ColorTransfer = "smpte2084"
+	}
+	if strings.Contains(value, "hdr10+") || strings.Contains(value, "hdr10plus") {
+		yes := true
+		video.HDR10Plus = &yes
+	}
 }
 
 func arrLanguageCode(value string) string {
@@ -113,6 +138,8 @@ func arrResolution(media *collections.ArrFileMediaInfo) (int, int) {
 func arrCodec(raw string) string {
 	codec := strings.ToLower(strings.TrimSpace(raw))
 	switch codec {
+	case "unknown", "none", "n/a":
+		return ""
 	case "x264", "h.264", "avc":
 		return "h264"
 	case "x265", "h.265", "h265":

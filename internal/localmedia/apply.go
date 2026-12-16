@@ -750,7 +750,8 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 	reset := before.Changed(after) && !sameContent || f.indexed.IndexKey != "" && e.indexed.IndexKey != "" && f.indexed.IndexKey != e.indexed.IndexKey
 	previousProbe, probed := ParseProbe(f.Probe)
 	writeProbe := reset || !probed && e.arrProbe != "" ||
-		previousProbe.Info.Estimated && (e.arrProbe != "" || e.indexed.IndexRevision == "")
+		(previousProbe.Info.Estimated || previousProbe.FromArr) && (e.arrProbe != "" || e.indexed.IndexRevision == "") &&
+			(f.Probe != e.arrProbe || f.indexed.IndexRevision != e.indexed.IndexRevision)
 	if writeProbe {
 		q += `probe=?, probe_failed=0, personal_runtime=?, video_resolution=?, `
 		args = append(args, nullableProbe(e.arrProbe), int64(probeDuration(e.arrProbe)), probeResolution(e.arrProbe))

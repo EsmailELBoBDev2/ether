@@ -30,7 +30,7 @@ func playbackCanProbeRoot(ctx context.Context) bool {
 
 func deferArrOpen(ctx context.Context, file File) bool {
 	return file.ArrManaged() && !playbackCanProbeRoot(ctx) &&
-		(core.IsBackgroundFileProbe(ctx) || core.IsPlaybackProbe(ctx) || core.IsWarmExtras(ctx))
+		(core.IsBackgroundFileProbe(ctx) || core.IsWarmExtras(ctx))
 }
 
 func (s *Service) playbackFilePath(ctx context.Context, fileID int64) (string, Root, File, error) {

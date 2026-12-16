@@ -100,6 +100,15 @@ func ProbeFile(ctx context.Context, ffprobePath, path string) (*core.MediaInfo, 
 	return probe(ctx, ExecRunner{}, ffprobePath, path)
 }
 
+// ProbeFileHeader reads format, streams and chapters in one bounded pass.
+// Arr import uses it without packet, frame or copy-timeline analysis.
+func ProbeFileHeader(ctx context.Context, ffprobePath, path string) (*core.MediaInfo, error) {
+	if ffprobePath == "" || !filepath.IsAbs(path) {
+		return nil, ErrSourceProbe
+	}
+	return probeOnceMode(ctx, ExecRunner{}, ffprobePath, path, probeAttempts[0], false)
+}
+
 func sourceProbeInput(input string) bool {
 	u, err := url.Parse(input)
 	if err != nil || u.Scheme != "http" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || len(input) > 8192 {

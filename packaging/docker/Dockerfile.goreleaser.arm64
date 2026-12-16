@@ -52,4 +52,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10m --retries=3 \
 # Starts as root only to hand the volumes to PUID:PGID (default 999, the
 # ether account) and drop privileges; see packaging/docker/entrypoint.sh.
 WORKDIR /config
-ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/lib/ether/entrypoint"]
+ENTRYPOINT ["/usr/lib/ether/entrypoint"]

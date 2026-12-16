@@ -172,6 +172,11 @@ func (s runSpec) startupAVCHybrid() bool {
 	}
 }
 
+func (s runSpec) waitsForStartupAVCDecode() bool {
+	return s.startupAVCHybrid() || s.Accel.Name == AccelVAAPI &&
+		s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.usesHW()
+}
+
 func (s runSpec) usesHardwarePipeline() bool {
 	return s.usesHW() || s.startupAVCHybrid()
 }
@@ -1939,7 +1944,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	// before committing to software for the entire run.
 	waitForToneMap := pic.tonemap && (accel == AccelVideoToolbox || accel == AccelNVENC || accel == AccelQSV || accel == AccelVAAPI || accel == AccelAMF)
 	waitForLiveHEVC := v.Codec == "hevc" && s.vaapiLiveOpening()
-	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.startupAVCHybrid()) {
+	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.waitsForStartupAVCDecode()) {
 		if cache, ok := s.Features.decode.(*decodeProbeCache); ok {
 			decodeOK = cache.supportsWithin(s.Accel, v, 300*time.Millisecond)
 		}
@@ -1957,13 +1962,12 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 			// Subtitle and geometry filters operate on software frames. Map at
 			// source size when those filters still need the original canvas.
 			softwareOut := burn || s.PictureCrop != nil || pic.pad
-			softwareEncoder := s.startupAVCHybrid()
 			w, h := pic.w, pic.h
 			if softwareOut {
 				w, h = v.Width, v.Height
 			}
 			if w > 0 && h > 0 {
-				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut || softwareEncoder)
+				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut)
 				if v.Interlaced {
 					if decodeOK {
 						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
@@ -1972,12 +1976,6 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				}
 				if burn {
 					return input, filters, false
-				}
-				if softwareEncoder {
-					if softwareOut {
-						filters = size(filters)
-					}
-					return input, format(filters), false
 				}
 				if softwareOut {
 					filters = format(size(filters))
@@ -2059,8 +2057,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		}
 		if decodeOK {
 			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
-			if choice := s.vaapiToneDecision; (choice != nil && choice.Route == "cpu" && choice.cpuScale ||
-				s.startupAVCHybrid() && pic.tonemap && s.Features.hasFilter("tonemapx") && s.Features.hasFilter("scale_vaapi")) &&
+			if choice := s.vaapiToneDecision; choice != nil && choice.Route == "cpu" && choice.cpuScale &&
 				!gpuOff && !dv5 && !burn && !s.Accel.NoGPUScale && pic.scaling &&
 				pic.w > 0 && pic.h > 0 && pic.w <= v.Width && pic.h <= v.Height {
 				inputArgs = append(inputArgs, "-hwaccel_output_format", "vaapi")

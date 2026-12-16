@@ -55,7 +55,12 @@ export function useDraft<T>(saved: T | null | undefined) {
     setDraft(next);
     setComparison({ draft: next, savedKey, dirty: false });
   }, [savedKey]);
-  return { draft, setDraft, dirty, reset };
+  // Advance the baseline for an edit saved independently of the draft.
+  function rebase(nextSaved: T, updateDraft: (current: T) => T) {
+    setAdopted(JSON.stringify(nextSaved));
+    setDraft((current) => (current === null ? nextSaved : updateDraft(current)));
+  }
+  return { draft, setDraft, dirty, reset, rebase };
 }
 
 /** Warn before a reload or tab close while edits are unsaved. */

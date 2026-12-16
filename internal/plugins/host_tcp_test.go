@@ -105,12 +105,12 @@ func TestTCPNonPublicDialSkipsProxySelection(t *testing.T) {
 	cancel()
 	for _, raw := range []string{"10.0.0.2", "100.64.0.2", "fd00::2", "169.254.169.254", "168.63.129.16"} {
 		ip := netip.MustParseAddr(raw)
-		_, err := dialPinnedTCP(ctx, "directory.example.com:636", net.JoinHostPort(raw, "636"), ip)
+		_, err := dialPinnedTCP(ctx, "directory.example.com:636", ip)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("direct dial for %s returned %v, want canceled dial", raw, err)
 		}
 	}
-	_, err := dialPinnedTCP(ctx, "directory.example.com:636", "8.8.8.8:636", netip.MustParseAddr("8.8.8.8"))
+	_, err := dialPinnedTCP(ctx, "directory.example.com:636", netip.MustParseAddr("8.8.8.8"))
 	if err == nil || err.Error() != "invalid ETHER_OPERATOR_PROXY" {
 		t.Errorf("public target skipped proxy selection: %v", err)
 	}

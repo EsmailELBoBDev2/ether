@@ -87,7 +87,8 @@ func manifestTCPAddress(raw string) string {
 	address := tcpAddress(raw)
 	host, _, _ := net.SplitHostPort(address)
 	if IsLocalNetworkHost(host) || strings.HasSuffix(host, ".ts.net") ||
-		strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".localdomain") {
+		strings.HasSuffix(host, ".tailscale.net") || strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".localdomain") {
 		return ""
 	}
 	return address
@@ -273,7 +274,7 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 }
 
 func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (net.Conn, netip.Addr, *tls.Config, error) {
-	host, port, _ := net.SplitHostPort(address)
+	host, _, _ := net.SplitHostPort(address)
 	p := access.permission
 	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if p.CASetting != "" || p.InsecureSetting != "" {
@@ -310,7 +311,7 @@ func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (n
 	}
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		conn, err := dialPinnedTCP(ctx, address, net.JoinHostPort(ip.String(), port), ip)
+		conn, err := dialPinnedTCP(ctx, address, ip)
 		if err == nil {
 			h.m.store.addLog(ctx, h.plugin, "info: Connected to "+address)
 			return conn, ip, cfg, nil
@@ -319,7 +320,9 @@ func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (n
 	return nil, netip.Addr{}, nil, errTCPConnection
 }
 
-func dialPinnedTCP(ctx context.Context, address, pinned string, ip netip.Addr) (net.Conn, error) {
+func dialPinnedTCP(ctx context.Context, address string, ip netip.Addr) (net.Conn, error) {
+	_, port, _ := net.SplitHostPort(address)
+	pinned := net.JoinHostPort(ip.String(), port)
 	if !safefetch.IsPublicIP(ip) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", pinned)
 	}

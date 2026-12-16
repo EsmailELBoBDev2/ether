@@ -1217,6 +1217,9 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
+	if req.Client.NoDeviceFit {
+		key += "/no-device-fit"
+	}
 	if core.HasPlaybackIdentityCheck(ctx) {
 		key += "/playback-identity"
 	}
@@ -4047,7 +4050,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		videoPenalty, audio, native := 0, audioUnknown, false
-		if (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
+		if !req.Client.NoDeviceFit && (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
 			(autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || copyOptions != nil || req.Client.PreferredSourceHeight >= 720) {
 			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
 			// The original-file route needs probed media. A matching declaration
@@ -5091,6 +5094,9 @@ func preferenceReason(result releasepolicy.Result) string {
 // transcodeSettingsFor is transcodeSettings for one client: video transcoding
 // is also off when the owner switched it off for this viewer.
 func (s *Service) transcodeSettingsFor(caps core.ClientCaps) (videoOff bool, remoteCap int) {
+	if caps.NoDeviceFit {
+		return false, 0
+	}
 	s.cfgMu.RLock()
 	videoOff, remoteCap = s.videoTranscodingOff, s.remoteMaxBitrateKbps
 	unavailable := s.videoUnavailable
@@ -5151,7 +5157,7 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 	if reason := releaseRangeRejection(rel.Info, profile.AllowHDR, profile.AllowDolbyVision); reason != "" {
 		// Streaming can tone-map HDR10. Downloads use the profile's
 		// native range policy, even when a higher version was requested.
-		if caps.Download || (!ceilingBypass && rel.Info.DolbyVision) {
+		if caps.Download || (!ceilingBypass && (caps.NoDeviceFit || rel.Info.DolbyVision)) {
 			return reason
 		}
 	}

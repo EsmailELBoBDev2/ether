@@ -86,7 +86,7 @@ const (
 )
 
 func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.ClientCaps, remoteCap int, probe core.MediaInfo, probed, weighAudio bool, wanted []string, playback *core.DecideOptions) (videoPenalty int, audio audioFit, native bool) {
-	if caps.Download || caps.BroadcastBitrateKbps > 0 {
+	if caps.NoDeviceFit || caps.Download || caps.BroadcastBitrateKbps > 0 {
 		return 0, audioUnknown, false
 	}
 	weighAudio = weighAudio && (len(caps.AudioCodecs) > 0 || len(caps.TranscodeAudioCodecs) > 0 || len(caps.AudioLimits) > 0 || caps.ConvertSurroundAudio)

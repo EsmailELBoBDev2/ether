@@ -26,6 +26,9 @@ func (c candidate) knownVideoCopy() bool {
 }
 
 func favorRequestedSource(cands []candidate, caps core.ClientCaps) {
+	if caps.NoDeviceFit {
+		return
+	}
 	if caps.MaxBitrateKbps > 0 && !caps.DefaultRemoteBitrate {
 		cleanHD := func(c candidate) bool {
 			return c.rel.Info.Height >= 720 && !c.identityWeak && !c.identityConflict && !c.audioUnverified && !c.starved && !c.belowScore && c.langOK

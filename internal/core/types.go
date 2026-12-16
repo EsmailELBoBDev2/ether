@@ -752,6 +752,8 @@ func embeddedImageSubtitleFormat(codec string) string {
 }
 
 type ClientCaps struct {
+	// NoDeviceFit selects a source for storage or availability without a playback device.
+	NoDeviceFit                  bool       `json:"-"`
 	Screen                       ScreenSize `json:"screen,omitzero"`
 	ImageSubtitleWindowsExplicit bool       `json:"imageSubtitleWindowsExplicit,omitempty"`
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.

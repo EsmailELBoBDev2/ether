@@ -642,9 +642,11 @@ func (p *Prefetcher) nextEpisode(ctx context.Context, user *core.User, key core.
 	}
 	p.setCurrent(ctx, next.Key, episodeLabel(next), core.CacheCauseNextEpisode)
 	var caps core.ClientCaps
+	var hasDevice bool
 	if p.deps.Hints != nil {
-		caps, _, _ = p.deps.Hints.ClientCaps(user.ID, key)
+		caps, _, hasDevice = p.deps.Hints.ClientCaps(user.ID, key)
 	}
+	caps.NoDeviceFit = !hasDevice
 	length := p.config().PrefetchBytes
 	log := p.log.With("user", user.ID, "episode", next.Key)
 	// Reuse the same opened-source/probe preparation as detail and post-play

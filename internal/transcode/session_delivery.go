@@ -1523,6 +1523,25 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		timing = evidence.timing
 	}
+	// Bind History to media from this run. An init request, an older cached
+	// segment or an outstanding response from a retired run cannot announce
+	// that the new encoder has delivered output.
+	if n != InitSegment {
+		run := s.cur
+		if run != nil && run.seq == d.revision && run.track == t &&
+			run.produced > 0 && n >= run.startSeg && n <= run.maxDone {
+			processor := "none"
+			if run.spec.Decision.EncodesVideo(run.spec.Info) {
+				processor = "cpu"
+				if run.hw {
+					processor = "gpu"
+				}
+			}
+			s.deliveredEncoder = &core.EncoderStatus{
+				Decision: run.spec.Decision, Processor: processor, Phase: "running",
+			}
+		}
+	}
 	if req, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok && full {
 		s.recordClientPullLocked(req, time.Now(), t, n, d.accepted)
 	}

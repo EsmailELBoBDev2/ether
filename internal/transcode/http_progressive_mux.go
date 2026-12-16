@@ -24,9 +24,10 @@ const (
 // pages as needed. The producer stops at reader demand and cannot overwrite
 // bytes a reader still needs.
 type progressiveMux struct {
-	etag   string
-	ctx    context.Context
-	cancel context.CancelFunc
+	etag    string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	encoder *core.EncoderStatus
 
 	mu      sync.Mutex
 	changed chan struct{}
@@ -318,7 +319,7 @@ func (s *httpSession) rejectProgressiveRange(w http.ResponseWriter, start, writt
 }
 
 func (s *httpSession) writeProgressiveMux(w http.ResponseWriter, r *http.Request, p *progressiveMux, cursor *int64, end int64, status int) {
-	fw := flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: status}
+	fw := flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: status, encoder: p.encoder}
 	buf := make([]byte, progressiveReadSize)
 	for off := *cursor; end == 0 || off < end; {
 		index, offset := progressivePage(off)
@@ -355,16 +356,17 @@ func (s *httpSession) writeProgressiveMux(w http.ResponseWriter, r *http.Request
 
 func (s *httpSession) startProgressiveMuxLocked() (*progressiveMux, error) {
 	ctx, cancel := context.WithCancel(context.Background())
+	req := s.req
 	p := &progressiveMux{
 		etag: `"mkv-` + randomHex(16) + `"`, ctx: ctx, cancel: cancel,
 		changed: make(chan struct{}), readers: make(map[*int64]struct{}),
+		encoder: &core.EncoderStatus{Decision: req.Decision, Phase: "running", Processor: "none"},
 	}
 	work, err := s.life.reserve(1)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	req := s.req
 	if s.muxes == nil {
 		s.muxes = make(map[*progressiveMux]struct{})
 	}

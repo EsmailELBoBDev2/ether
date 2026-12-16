@@ -1350,7 +1350,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						}
 						s.setViewerStateLocked("", now)
 						s.failovers, s.downFailovers, s.stallContinues = 0, 0, 0
+						s.inputFailureReason = ""
+						s.deliveredOutput, s.deliveredOutputAt = nil, time.Time{}
 						if s.cur != nil {
+							s.cur.loopbackFailure.Store(nil)
 							s.alternates = s.cur.res.Alternates
 						}
 					}
@@ -2252,11 +2255,13 @@ func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
 	if !ok || hls == nil {
 		return
 	}
-	source, ok := hls.(interface{ EncoderStatus() *core.EncoderStatus })
-	if !ok {
-		return
+	var encoder *core.EncoderStatus
+	switch source := hls.(type) {
+	case interface{ DeliveredEncoderStatus() *core.EncoderStatus }:
+		encoder = source.DeliveredEncoderStatus()
+	case interface{ EncoderStatus() *core.EncoderStatus }:
+		encoder = source.EncoderStatus()
 	}
-	encoder := source.EncoderStatus()
 	if encoder == nil || encoder.Decision.Kind == "" || encoder.Phase == "released" || encoder.Phase == "starting" {
 		return
 	}

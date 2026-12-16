@@ -72,6 +72,7 @@ type httpSession struct {
 	forceCPU            bool
 	softwareToneMapOnly bool
 	delivered           atomic.Bool
+	deliveredEncoder    atomic.Pointer[core.EncoderStatus]
 	lastAccess          time.Time
 	lastMediaAccess     time.Time
 }
@@ -864,7 +865,14 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		clientWriteFailed := false
 		if n > 0 {
 			writeHTTPHeaders(w, httpContentType(spec.Info, spec.Decision))
-			fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: http.StatusOK}}
+			status := &core.EncoderStatus{Decision: spec.Decision, Phase: "running", Processor: "none"}
+			if spec.Decision.EncodesVideo(spec.Info) {
+				status.Processor = "cpu"
+				if _, hardware := spec.videoEncoder(); hardware {
+					status.Processor = "gpu"
+				}
+			}
+			fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: http.StatusOK, encoder: status}}
 			if spec.usesHW() {
 				copyErr = copyHTTPMatroska(fw, io.MultiReader(bytes.NewReader(buf[:n]), input))
 			} else {
@@ -968,6 +976,16 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "transcode failed", http.StatusBadGateway)
 }
 
+// DeliveredEncoderStatus describes the progressive run that wrote media,
+// including a successful software retry after a hardware failure.
+func (s *httpSession) DeliveredEncoderStatus() *core.EncoderStatus {
+	if status := s.deliveredEncoder.Load(); status != nil {
+		copy := *status
+		return &copy
+	}
+	return nil
+}
+
 // ProgressiveFailed reports a hardware failure to the timeline owner so a
 // late terminal update cannot replace the last reported playhead with EOF.
 func (s *httpSession) ProgressiveFailed() bool {
@@ -1034,6 +1052,7 @@ type flushWriter struct {
 	timeout time.Duration
 	method  string
 	status  int
+	encoder *core.EncoderStatus
 }
 
 type httpWriteTracker struct {
@@ -1088,6 +1107,9 @@ func (w flushWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	if w.s != nil && core.PlaybackMediaDelivered(w.method, true, w.status, int64(n)) {
 		w.s.delivered.Store(true)
+		if w.encoder != nil && w.s.deliveredEncoder.Load() != w.encoder {
+			w.s.deliveredEncoder.Store(w.encoder)
+		}
 	}
 	if err == nil {
 		if err = arm(); err == nil {

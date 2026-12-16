@@ -2454,6 +2454,11 @@
   "m_050d3f062a95f8": "0 (limite automático).",
   "m_050d56a0be1f18": "Descreva a época, a paleta, a tipografia e o clima. O Ether monta seu kit de marca e suas cenas ao vivo à direita.",
   "m_050d9a177ec3ed": "{percent} das reproduções",
+  "m_050e2544370913": {
+    "one": "Links para {path} ({count})",
+    "many": "Links para {path} ({count})",
+    "other": "Links para {path} ({count})"
+  },
   "m_050e4839781204": "Limite de classificação indicativa da TV ao vivo diferente do limite geral deste espectador.",
   "m_050ff84258b4b4": "Só atualiza quando você pressiona Atualizar agora.",
   "m_0510cf62a36458": "{provider} pediu ao Ether que reduzisse o ritmo. O Ether tentará novamente mais tarde.",
@@ -6985,6 +6990,11 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Enviar agora",
   "m_0ec8a765324466": "Instalando runtime",
+  "m_0ec9060f73280f": {
+    "one": "Links ignorados: {count}",
+    "many": "Links ignorados: {count}",
+    "other": "Links ignorados: {count}"
+  },
   "m_0ec95e68d5d7ae": "Exibido no lugar de Vela no aplicativo, na aba do navegador e no web app instalado. Até 40 caracteres.",
   "m_0ec97074401d0f": "Duração",
   "m_0ec976edd2459e": "{total} no total · {perConnection} por conexão",
@@ -13318,6 +13328,7 @@
   "m_1be58b5f00cf75": "Nome da predefinição",
   "m_1be63786835063": "Os clipes da biblioteca podem ter no máximo 30 segundos.",
   "m_1be63fcbb328f3": "Um canal para cada espectador",
+  "m_1be7b11f5345d2": "Escolha uma pasta fora da pasta de dados do Ether. A raiz da unidade não pode ser selecionada.",
   "m_1be820e4729ad8": "Remover {count}",
   "m_1be833dab0d9b6": "Usa verificações de cache e reprodução nativas",
   "m_1bea448d445c4b": "Envia um arquivo de definição de site.",
@@ -13330,6 +13341,11 @@
   "m_1bee25720e9b75": "Endereço do serviço de indexação que você hospeda.",
   "m_1bee7129e354ac": "Como os aplicativos Plex criptografam a conexão com este servidor.",
   "m_1bf01ee12b4081": "Crie um webhook de entrada para o canal de destino do Slack e cole a URL completa dele.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Links para {path} fora da pasta permitida ({count})",
+    "many": "Links para {path} fora da pasta permitida ({count})",
+    "other": "Links para {path} fora da pasta permitida ({count})"
+  },
   "m_1bf0aff4e2aaef": "A busca ao vivo está ativada: as buscas nos apps também consultam este plugin, e o Ether guarda o que encontra.",
   "m_1bf30eed4b9423": "Todo o resto, em casa e fora de casa",
   "m_1bf3f03527961c": "A versão {version} foi revertida e será ignorada",
@@ -13982,6 +13998,7 @@
   "m_1d518e314a884b": "Copiar endereço de {app}",
   "m_1d51b4a31ec42f": "qualidade perfis resolução 4k 1080p remoto fora de casa bitrate cam pontuação lixo formatos personalizados classificação ordem das fontes usenet debrid versões",
   "m_1d53214bb2df6d": "Oculto dos espectadores: existem versões, mas nenhuma atende ao seu perfil de qualidade ainda.",
+  "m_1d535d196fa553": "Permitir links para esta pasta",
   "m_1d5372a806f407": "Atualização contínua",
   "m_1d53a2c1ed04ad": "Mostra uma tela quando não há programação no canal.",
   "m_1d53e55257404c": "Contas de espectadores",

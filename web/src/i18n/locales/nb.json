@@ -2408,6 +2408,10 @@
   "m_050d3f062a95f8": "0 (automatisk).",
   "m_050d56a0be1f18": "Beskriv epoken, fargepaletten, typografien og stemningen. Ether lager utkast til profilpakke og scener direkte til høyre.",
   "m_050d9a177ec3ed": "{percent} av avspillinger",
+  "m_050e2544370913": {
+    "one": "Lenker til {path} ({count})",
+    "other": "Lenker til {path} ({count})"
+  },
   "m_050e4839781204": "En aldersgrense for direkte-TV som er forskjellig fra seerens generelle grense.",
   "m_050ff84258b4b4": "Oppdateres bare når du trykker på Oppdater nå.",
   "m_0510cf62a36458": "{provider} ba Ether om å senke tempoet. Ether prøver igjen senere.",
@@ -6850,6 +6854,10 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Send nå",
   "m_0ec8a765324466": "Installerer kjøremiljø",
+  "m_0ec9060f73280f": {
+    "one": "Hoppet over {count} lenker",
+    "other": "Hoppet over {count} lenker"
+  },
   "m_0ec95e68d5d7ae": "Vises i stedet for Vela i appen, i nettleserfanen og i den installerte nettappen. Opptil 40 tegn.",
   "m_0ec97074401d0f": "Varighet",
   "m_0ec976edd2459e": "{total} totalt · {perConnection} per tilkobling",
@@ -13056,6 +13064,7 @@
   "m_1be58b5f00cf75": "Navn på forhåndsinnstilling",
   "m_1be63786835063": "Bibliotekklipp kan være opptil 30 sekunder lange.",
   "m_1be63fcbb328f3": "En kanal til hver seer",
+  "m_1be7b11f5345d2": "Velg en mappe utenfor Ethers datamappe. Det øverste nivået på stasjonen kan ikke velges.",
   "m_1be820e4729ad8": "Fjern {count}",
   "m_1be833dab0d9b6": "Bruker innebygde hurtigbuffersjekker og avspilling",
   "m_1bea448d445c4b": "Laster opp en fil med en nettstedsdefinisjon.",
@@ -13068,6 +13077,10 @@
   "m_1bee25720e9b75": "Adressen til indeksertjenesten du drifter selv.",
   "m_1bee7129e354ac": "Slik krypterer Plex-apper tilkoblingen til denne serveren.",
   "m_1bf01ee12b4081": "Opprett en innkommende webhook for mål-Slack-kanalen og lim inn hele URL-en.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Lenker til {path} utenfor den tillatte mappen ({count})",
+    "other": "Lenker til {path} utenfor den tillatte mappen ({count})"
+  },
   "m_1bf0aff4e2aaef": "Direktesøk er på: søk i apper spør også denne pluginen, og Ether beholder det den finner.",
   "m_1bf30eed4b9423": "Alle andre, hjemme og borte",
   "m_1bf3f03527961c": "Versjon {version} ble rullet tilbake og hoppes over",
@@ -13711,6 +13724,7 @@
   "m_1d518e314a884b": "Kopier adresse for {app}",
   "m_1d51b4a31ec42f": "kvalitet profiler oppløsning 4k 1080p ekstern borte bitrate cam poengsum trash egendefinerte formater rangering kilderekkefølge usenet debrid versjoner",
   "m_1d53214bb2df6d": "Skjult for seerne: det finnes utgivelser, men ingen oppfyller kvalitetsprofilen din ennå.",
+  "m_1d535d196fa553": "Tillat lenker dit",
   "m_1d5372a806f407": "Rullerende oppdatering",
   "m_1d53a2c1ed04ad": "Viser en skjerm når kanalen ikke har noe planlagt.",
   "m_1d53e55257404c": "Seerkontoer",

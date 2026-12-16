@@ -135,6 +135,7 @@ type rootLifecycle struct {
 	mu       sync.Mutex // serializes scans and observer replacement
 	binding  Root
 	run      *scanRunState
+	queued   int // background scans awaiting or holding this lifecycle, guarded by Runner.mu
 	observer *scan.Watcher
 }
 
@@ -156,7 +157,8 @@ func (r *Runner) ScanProgress(rootID int64) *ScanProgress {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var run *scanRunState
-	if life := r.roots[rootID]; life != nil {
+	life := r.roots[rootID]
+	if life != nil {
 		run = life.run
 	}
 	if run == nil {
@@ -165,6 +167,9 @@ func (r *Runner) ScanProgress(rootID int64) *ScanProgress {
 	if run != nil {
 		progress := run.progress
 		return &progress
+	}
+	if life != nil && life.queued > 0 {
+		return &ScanProgress{Phase: "walking"}
 	}
 	return nil
 }
@@ -559,12 +564,23 @@ func (r *Runner) KickScan(rootID string) {
 }
 
 func (r *Runner) kick(rootID string, retryFailed bool) {
+	id, err := parseRootID(rootID)
+	if err != nil {
+		return
+	}
+	life := r.lifecycle(id)
 	r.mu.Lock()
 	ctx := r.baseCtx
+	life.queued++
 	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
+		defer func() {
+			r.mu.Lock()
+			life.queued--
+			r.mu.Unlock()
+		}()
 		if _, err := r.run(ctx, rootID, "", modeFull, retryFailed); err != nil && ctx.Err() == nil {
 			r.log.Warn("local folders scan failed", "root", rootID, "err", err)
 		}
@@ -683,6 +699,13 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	}
 	if err := r.flushDirs(ctx, root.ID); err != nil {
 		return out, err
+	}
+
+	// A subtree scan cannot replace the counts for the entire folder.
+	if dirRel == "" {
+		if err := r.svc.saveSkippedLinks(ctx, root, sum); err != nil {
+			return out, err
+		}
 	}
 
 	r.mu.Lock()

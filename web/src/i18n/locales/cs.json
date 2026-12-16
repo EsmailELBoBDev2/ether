@@ -2500,6 +2500,12 @@
   "m_050d3f062a95f8": "0 (automaticky).",
   "m_050d56a0be1f18": "Popište období, barevnou paletu, typografii a náladu. Ether vpravo živě připraví sadu značky a scény.",
   "m_050d9a177ec3ed": "{percent} přehrávání",
+  "m_050e2544370913": {
+    "one": "Odkazy na {path} ({count})",
+    "few": "Odkazy na {path} ({count})",
+    "many": "Odkazy na {path} ({count})",
+    "other": "Odkazy na {path} ({count})"
+  },
   "m_050e4839781204": "Věkový limit pro živé vysílání, který se liší od obecného limitu tohoto diváka.",
   "m_050ff84258b4b4": "Obnovuje se jen po stisknutí Obnovit nyní.",
   "m_0510cf62a36458": "{provider} požádal Ether, aby zpomalil. Ether to zkusí později.",
@@ -7122,6 +7128,12 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Odeslat nyní",
   "m_0ec8a765324466": "Instalace běhového prostředí",
+  "m_0ec9060f73280f": {
+    "one": "Vynechané odkazy: {count}",
+    "few": "Vynechané odkazy: {count}",
+    "many": "Vynechané odkazy: {count}",
+    "other": "Vynechané odkazy: {count}"
+  },
   "m_0ec95e68d5d7ae": "Zobrazuje se místo názvu Vela v aplikaci, na kartě prohlížeče a v nainstalované webové aplikaci. Maximálně 40 znaků.",
   "m_0ec97074401d0f": "Délka",
   "m_0ec976edd2459e": "Celkem {total} · {perConnection} na připojení",
@@ -13583,6 +13595,7 @@
   "m_1be58b5f00cf75": "Název předvolby",
   "m_1be63786835063": "Klipy v knihovně mohou mít nejvýše 30 sekund.",
   "m_1be63fcbb328f3": "Kanál pro každého diváka",
+  "m_1be7b11f5345d2": "Vyberte složku mimo datovou složku Etheru. Kořen disku vybrat nelze.",
   "m_1be820e4729ad8": "Odebrat ({count})",
   "m_1be833dab0d9b6": "Používá nativní kontroly mezipaměti a přehrávání",
   "m_1bea448d445c4b": "Nahraje soubor s definicí webu.",
@@ -13595,6 +13608,12 @@
   "m_1bee25720e9b75": "Adresa indexeru, který sami provozujete.",
   "m_1bee7129e354ac": "Jak aplikace Plex šifrují spojení s tímto serverem.",
   "m_1bf01ee12b4081": "Vytvořte příchozí webhook pro cílový kanál Slacku a vložte jeho úplnou URL.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Odkazy mimo povolenou složku: {path} ({count})",
+    "few": "Odkazy mimo povolenou složku: {path} ({count})",
+    "many": "Odkazy mimo povolenou složku: {path} ({count})",
+    "other": "Odkazy mimo povolenou složku: {path} ({count})"
+  },
   "m_1bf0aff4e2aaef": "Živé vyhledávání je zapnuté: vyhledávání v aplikacích se také ptají tohoto pluginu a Ether si ponechává, co najde.",
   "m_1bf30eed4b9423": "Všichni ostatní, doma i mimo domov",
   "m_1bf3f03527961c": "Verze {version} byla vrácena zpět a bude přeskočena",
@@ -14256,6 +14275,7 @@
   "m_1d518e314a884b": "Kopírovat adresu aplikace {app}",
   "m_1d51b4a31ec42f": "profily kvality rozlišení 4k 1080p vzdáleně mimo domov away bitrate cam hodnocení trash custom formats pořadí zdroj pořadí usenet debrid verze quality profiles resolution",
   "m_1d53214bb2df6d": "Skryto před diváky: vydání existují, ale žádné zatím nesplňuje váš profil kvality.",
+  "m_1d535d196fa553": "Povolit odkazy do této složky",
   "m_1d5372a806f407": "Postupná aktualizace",
   "m_1d53a2c1ed04ad": "Zobrazí obrazovku, pokud kanál nemá nic naplánováno.",
   "m_1d53e55257404c": "Účty diváků",

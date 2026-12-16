@@ -3,6 +3,7 @@ import { apiFetch } from "../../lib/api";
 
 export interface LocalFolderRoot {
   linkMount?: string;
+  skippedLinks?: { count: number; target: string; targetCount?: number };
   id: number;
   libraryId: number;
   path: string;

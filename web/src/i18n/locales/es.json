@@ -2454,6 +2454,11 @@
   "m_050d3f062a95f8": "0 (límite automático).",
   "m_050d56a0be1f18": "Describe la época, la paleta, la tipografía y el ambiente. Ether diseña tu kit de marca y tus escenas en vivo a la derecha.",
   "m_050d9a177ec3ed": "{percent} de las reproducciones",
+  "m_050e2544370913": {
+    "one": "Enlaces a {path} ({count})",
+    "many": "Enlaces a {path} ({count})",
+    "other": "Enlaces a {path} ({count})"
+  },
   "m_050e4839781204": "Límite de edad de TV en directo distinto del límite general de esta persona.",
   "m_050ff84258b4b4": "Solo se actualiza cuando pulsas Actualizar ahora.",
   "m_0510cf62a36458": "{provider} pidió a Ether que redujera el ritmo. Ether lo intentará más tarde.",
@@ -6985,6 +6990,11 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Enviar ahora",
   "m_0ec8a765324466": "Instalando el entorno de ejecución",
+  "m_0ec9060f73280f": {
+    "one": "Enlaces omitidos: {count}",
+    "many": "Enlaces omitidos: {count}",
+    "other": "Enlaces omitidos: {count}"
+  },
   "m_0ec95e68d5d7ae": "Se muestra en lugar de Vela en la aplicación, la pestaña del navegador y la aplicación web instalada. Hasta 40 caracteres.",
   "m_0ec97074401d0f": "Duración",
   "m_0ec976edd2459e": "{total} en total · {perConnection} por conexión",
@@ -13314,6 +13324,7 @@
   "m_1be58b5f00cf75": "Nombre del preajuste",
   "m_1be63786835063": "Los clips de la biblioteca pueden durar como máximo 30 segundos.",
   "m_1be63fcbb328f3": "Un canal para cada espectador",
+  "m_1be7b11f5345d2": "Elige una carpeta fuera de la carpeta de datos de Ether. No puedes elegir la raíz de la unidad.",
   "m_1be820e4729ad8": "Quitar {count}",
   "m_1be833dab0d9b6": "Usa las comprobaciones de caché y la reproducción nativas",
   "m_1bea448d445c4b": "Sube un archivo de definición de un sitio.",
@@ -13326,6 +13337,11 @@
   "m_1bee25720e9b75": "Dirección del servicio de indexación que gestionas tú.",
   "m_1bee7129e354ac": "Cómo cifran las aplicaciones de Plex la conexión con este servidor.",
   "m_1bf01ee12b4081": "Crea un webhook entrante para el canal de Slack de destino y pega su URL completa.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Enlaces a {path} fuera de la carpeta permitida ({count})",
+    "many": "Enlaces a {path} fuera de la carpeta permitida ({count})",
+    "other": "Enlaces a {path} fuera de la carpeta permitida ({count})"
+  },
   "m_1bf0aff4e2aaef": "La búsqueda en directo está activada: las búsquedas en las aplicaciones también consultan este complemento, y Ether guarda lo que encuentra.",
   "m_1bf30eed4b9423": "Todo lo demás, en casa y fuera de casa",
   "m_1bf3f03527961c": "La versión {version} se revirtió y se omitirá",
@@ -13978,6 +13994,7 @@
   "m_1d518e314a884b": "Copiar dirección de {app}",
   "m_1d51b4a31ec42f": "perfiles de calidad resolución 4k 1080p remoto fuera de casa away bitrate cam puntuación trash custom formats clasificación fuente orden usenet debrid versiones quality profiles resolution",
   "m_1d53214bb2df6d": "Oculta para los espectadores: hay versiones, pero ninguna cumple aún tu perfil de calidad.",
+  "m_1d535d196fa553": "Permitir enlaces a esa carpeta",
   "m_1d5372a806f407": "Actualización gradual",
   "m_1d53a2c1ed04ad": "Muestra una pantalla cuando el canal no tiene nada programado.",
   "m_1d53e55257404c": "Cuentas de espectador",

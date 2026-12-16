@@ -2408,6 +2408,10 @@
   "m_050d3f062a95f8": "0 (automatisch).",
   "m_050d56a0be1f18": "Beschrijf het tijdperk, het kleurenpalet, de typografie en de sfeer. Ether stelt rechts live je merkkit en scènes samen.",
   "m_050d9a177ec3ed": "{percent} van de afspeelbeurten",
+  "m_050e2544370913": {
+    "one": "Links naar {path} ({count})",
+    "other": "Links naar {path} ({count})"
+  },
   "m_050e4839781204": "Een leeftijdsgrens voor live-tv die afwijkt van de algemene grens van deze kijker.",
   "m_050ff84258b4b4": "Vernieuwt alleen wanneer je op Nu vernieuwen drukt.",
   "m_0510cf62a36458": "{provider} heeft Ether gevraagd minder aanvragen te sturen. Ether probeert het later opnieuw.",
@@ -6850,6 +6854,10 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Nu verzenden",
   "m_0ec8a765324466": "Runtime installeren",
+  "m_0ec9060f73280f": {
+    "one": "Overgeslagen links: {count}",
+    "other": "Overgeslagen links: {count}"
+  },
   "m_0ec95e68d5d7ae": "Wordt getoond in plaats van Vela in de app, op het browsertabblad en in de geïnstalleerde webapp. Maximaal 40 tekens.",
   "m_0ec97074401d0f": "Duur",
   "m_0ec976edd2459e": "{total} totaal · {perConnection} per verbinding",
@@ -13056,6 +13064,7 @@
   "m_1be58b5f00cf75": "Naam van voorinstelling",
   "m_1be63786835063": "Bibliotheekclips mogen maximaal 30 seconden duren.",
   "m_1be63fcbb328f3": "Een kanaal voor elke kijker",
+  "m_1be7b11f5345d2": "Kies een map buiten de gegevensmap van Ether. De hoofdmap van het station kan niet worden gekozen.",
   "m_1be820e4729ad8": "{count} verwijderen",
   "m_1be833dab0d9b6": "Gebruikt ingebouwde cachecontroles en afspelen",
   "m_1bea448d445c4b": "Uploadt een bestand met de sitedefinitie.",
@@ -13068,6 +13077,10 @@
   "m_1bee25720e9b75": "Het adres van je zelfgehoste indexerdienst.",
   "m_1bee7129e354ac": "Hoe Plex-apps de verbinding met deze server versleutelen.",
   "m_1bf01ee12b4081": "Maak een inkomende webhook aan voor het Slack-kanaal van de bestemming en plak de volledige URL.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Links naar {path} buiten de toegestane map ({count})",
+    "other": "Links naar {path} buiten de toegestane map ({count})"
+  },
   "m_1bf0aff4e2aaef": "Live zoeken staat aan: zoekopdrachten in apps vragen ook deze plugin, en Ether bewaart wat het vindt.",
   "m_1bf30eed4b9423": "Alle anderen, thuis en onderweg",
   "m_1bf3f03527961c": "Versie {version} is teruggedraaid en wordt overgeslagen",
@@ -13711,6 +13724,7 @@
   "m_1d518e314a884b": "Adres van {app} kopiëren",
   "m_1d51b4a31ec42f": "kwaliteit profielen resolutie 4k 1080p extern buitenshuis bitrate cam scoring trash aangepaste formaten rangschikking bronvolgorde usenet debrid versies",
   "m_1d53214bb2df6d": "Verborgen voor kijkers: er zijn releases, maar geen enkele voldoet nog aan je kwaliteitsprofiel.",
+  "m_1d535d196fa553": "Links naar deze map toestaan",
   "m_1d5372a806f407": "Gefaseerde update",
   "m_1d53a2c1ed04ad": "Toont een scherm wanneer er niets gepland staat voor de zender.",
   "m_1d53e55257404c": "Kijkersaccounts",

@@ -212,6 +212,13 @@ const (
 	StateIgnored   = "ignored"
 )
 
+// SkippedLinks describes links excluded from the last whole-folder scan.
+type SkippedLinks struct {
+	Count       int    `json:"count"`
+	Target      string `json:"target"`
+	TargetCount int    `json:"targetCount,omitempty"`
+}
+
 // Root is one owner folder under a Local folders library.
 type Root struct {
 	generation         int64
@@ -219,6 +226,7 @@ type Root struct {
 	LibraryID          core.LibraryID `json:"libraryId"`
 	Path               string         `json:"path"` // as entered by the owner
 	LinkMount          string         `json:"linkMount,omitempty"`
+	SkippedLinks       SkippedLinks   `json:"skippedLinks"`
 	DeviceID           string         `json:"deviceId,omitempty"`
 	Network            bool           `json:"network,omitempty"`
 	Online             bool           `json:"online"`

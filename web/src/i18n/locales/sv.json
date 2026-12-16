@@ -2408,6 +2408,10 @@
   "m_050d3f062a95f8": "0 (automatiskt).",
   "m_050d56a0be1f18": "Beskriv epok, färgpalett, typografi och stämning. Ether tar fram ditt varumärkespaket och dina scener live till höger.",
   "m_050d9a177ec3ed": "{percent} av uppspelningarna",
+  "m_050e2544370913": {
+    "one": "Länkar till {path} ({count})",
+    "other": "Länkar till {path} ({count})"
+  },
   "m_050e4839781204": "En annan åldersgräns för direktsänd TV än tittarens allmänna gräns.",
   "m_050ff84258b4b4": "Uppdateras bara när du trycker på Uppdatera nu.",
   "m_0510cf62a36458": "{provider} bad Ether att sakta ned. Ether försöker igen senare.",
@@ -6850,6 +6854,10 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Skicka nu",
   "m_0ec8a765324466": "Installerar körmiljö",
+  "m_0ec9060f73280f": {
+    "one": "Överhoppade länkar: {count}",
+    "other": "Överhoppade länkar: {count}"
+  },
   "m_0ec95e68d5d7ae": "Visas i stället för Vela i appen, webbläsarfliken och den installerade webbappen. Upp till 40 tecken.",
   "m_0ec97074401d0f": "Längd",
   "m_0ec976edd2459e": "{total} totalt · {perConnection} per anslutning",
@@ -13056,6 +13064,7 @@
   "m_1be58b5f00cf75": "Namn på förinställning",
   "m_1be63786835063": "Biblioteksklipp får vara högst 30 sekunder långa.",
   "m_1be63fcbb328f3": "En kanal för varje tittare",
+  "m_1be7b11f5345d2": "Välj en mapp utanför Ethers datamapp. Enhetens översta nivå kan inte väljas.",
   "m_1be820e4729ad8": "Ta bort {count}",
   "m_1be833dab0d9b6": "Använder inbyggda cachekontroller och uppspelning",
   "m_1bea448d445c4b": "Laddar upp en fil med en webbplatsdefinition.",
@@ -13068,6 +13077,10 @@
   "m_1bee25720e9b75": "Adressen till din egen indexerartjänst.",
   "m_1bee7129e354ac": "Så krypterar Plex-appar anslutningen till den här servern.",
   "m_1bf01ee12b4081": "Skapa en inkommande webhook för mottagarens Slack-kanal och klistra in dess fullständiga URL.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Länkar till {path} utanför den tillåtna mappen ({count})",
+    "other": "Länkar till {path} utanför den tillåtna mappen ({count})"
+  },
   "m_1bf0aff4e2aaef": "Livesökning är på: sökningar i appar frågar också detta plugin, och Ether behåller vad det hittar.",
   "m_1bf30eed4b9423": "Alla andra, hemma och borta",
   "m_1bf3f03527961c": "Version {version} återställdes och hoppas över",
@@ -13711,6 +13724,7 @@
   "m_1d518e314a884b": "Kopiera adress för {app}",
   "m_1d51b4a31ec42f": "kvalitet profiler upplösning 4k 1080p fjärr borta bitrate cam poängsättning skräp anpassade format rangordning källordning usenet debrid versioner",
   "m_1d53214bb2df6d": "Dold för tittare: det finns utgåvor, men ingen uppfyller din kvalitetsprofil ännu.",
+  "m_1d535d196fa553": "Tillåt länkar dit",
   "m_1d5372a806f407": "Rullande uppdatering",
   "m_1d53a2c1ed04ad": "Visar en skärmbild när kanalen inte har något i tablån.",
   "m_1d53e55257404c": "Tittarkonton",

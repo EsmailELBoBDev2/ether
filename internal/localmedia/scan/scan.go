@@ -222,14 +222,15 @@ type Root struct {
 
 // Summary is what one scan observed beyond the emitted changes.
 type Summary struct {
-	Status       RootStatus
-	FilesSeen    int64
-	DirsSeen     int64
-	DirsSkipped  int64 // fingerprint unchanged, skipped the per-file diff
-	Changes      int64
-	Pending      []Entry // still settling, never emitted
-	Recheck      []Entry // newly observed pending versions that need a follow-up
-	SkippedLinks []string
+	Status              RootStatus
+	FilesSeen           int64
+	DirsSeen            int64
+	DirsSkipped         int64 // fingerprint unchanged, skipped the per-file diff
+	Changes             int64
+	Pending             []Entry // still settling, never emitted
+	Recheck             []Entry // newly observed pending versions that need a follow-up
+	SkippedLinks        []string
+	RejectedLinkTargets []string
 }
 
 type pendingSample struct {
@@ -608,12 +609,12 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 	}
 	if rel != "" && fromState {
-		resolved, err := run.links.Resolve(abs)
+		resolved, err := run.links.resolve(abs)
 		if err != nil {
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.
 			if info, statErr := os.Lstat(abs); errors.Is(err, ErrLinkOutside) || statErr == nil && IsLink(info.Mode()) {
-				run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
+				run.skipLink(rel, resolved, err)
 				return nil, nil
 			}
 		} else {

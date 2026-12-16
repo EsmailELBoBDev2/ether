@@ -2408,6 +2408,10 @@
   "m_050d3f062a95f8": "0 (automatisk).",
   "m_050d56a0be1f18": "Beskriv tidsalderen, farvepaletten, typografien og stemningen. Ether udformer dit brandkit og dine scener live til højre.",
   "m_050d9a177ec3ed": "{percent} af afspilninger",
+  "m_050e2544370913": {
+    "one": "Links til {path} ({count})",
+    "other": "Links til {path} ({count})"
+  },
   "m_050e4839781204": "En aldersgrænse for direkte tv, der adskiller sig fra seerens almindelige grænse.",
   "m_050ff84258b4b4": "Opdateres kun, når du trykker på Opdater nu.",
   "m_0510cf62a36458": "{provider} bad Ether om at sænke tempoet. Ether prøver igen senere.",
@@ -6850,6 +6854,10 @@
   "m_0ec818e99390c6": "Plex",
   "m_0ec84b785ce73e": "Send nu",
   "m_0ec8a765324466": "Installerer runtime",
+  "m_0ec9060f73280f": {
+    "one": "Sprungne links: {count}",
+    "other": "Sprungne links: {count}"
+  },
   "m_0ec95e68d5d7ae": "Vises i stedet for Vela i appen, på browserfanen og i den installerede webapp. Op til 40 tegn.",
   "m_0ec97074401d0f": "Varighed",
   "m_0ec976edd2459e": "{total} i alt · {perConnection} pr. forbindelse",
@@ -13056,6 +13064,7 @@
   "m_1be58b5f00cf75": "Navn på forudindstilling",
   "m_1be63786835063": "Biblioteksklip må højst være 30 sekunder lange.",
   "m_1be63fcbb328f3": "En kanal til hver seer",
+  "m_1be7b11f5345d2": "Vælg en mappe uden for Ethers datamappe. Drevets øverste niveau kan ikke vælges.",
   "m_1be820e4729ad8": "Fjern {count}",
   "m_1be833dab0d9b6": "Bruger indbyggede cachetjek og afspilning",
   "m_1bea448d445c4b": "Uploader en fil med en webstedsdefinition.",
@@ -13068,6 +13077,10 @@
   "m_1bee25720e9b75": "Adressen på den indeksertjeneste, du selv driver.",
   "m_1bee7129e354ac": "Sådan krypterer Plex-apps forbindelsen til denne server.",
   "m_1bf01ee12b4081": "Opret en indgående webhook til destinationens Slack-kanal, og indsæt dens fulde URL.",
+  "m_1bf06e9e5ac6c2": {
+    "one": "Links til {path} uden for den tilladte mappe ({count})",
+    "other": "Links til {path} uden for den tilladte mappe ({count})"
+  },
   "m_1bf0aff4e2aaef": "Live-søgning er slået til: søgninger i apps spørger også denne plugin, og Ether beholder, hvad den finder.",
   "m_1bf30eed4b9423": "Alle andre, hjemme og ude",
   "m_1bf3f03527961c": "Version {version} blev rullet tilbage og springes over",
@@ -13711,6 +13724,7 @@
   "m_1d518e314a884b": "Kopiér adresse til {app}",
   "m_1d51b4a31ec42f": "kvalitetsprofiler opløsning 4k 1080p ude fjernadgang away bitrate cam scoring trash custom formats rangering kilde rækkefølge usenet debrid versioner quality profiles resolution",
   "m_1d53214bb2df6d": "Skjult for seerne: der findes udgivelser, men ingen opfylder endnu din kvalitetsprofil.",
+  "m_1d535d196fa553": "Tillad links dertil",
   "m_1d5372a806f407": "Rullende opdatering",
   "m_1d53a2c1ed04ad": "Viser en skærm, når kanalen ikke har noget planlagt.",
   "m_1d53e55257404c": "Seerkonti",

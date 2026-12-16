@@ -293,6 +293,42 @@ func (c *Catalog) RecentEvidenceEpisodes(ctx context.Context, since time.Time) (
 	return c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE type='episode' AND adult=0 AND release_known=1 AND released_ts>? AND released_ts<=? ORDER BY released_ts, key`, since.Unix(), c.now().Unix())
 }
 
+func init() {
+	store.Register("catalog_discovery_episode_seek", 1, `CREATE INDEX catalog_discovery_episode_seek
+		ON catalog_titles(show_key,released_ts)
+		WHERE type='episode' AND season>0 AND adult=0 AND released_ts<>0;`)
+}
+
+// ShowsWithSettledDiscoveryEpisode finds a positive witness for each
+// selected show without loading its episodes or counting them.
+func (c *Catalog) ShowsWithSettledDiscoveryEpisode(ctx context.Context, shows []core.RatingKey, cutoff time.Time) (map[core.RatingKey]bool, error) {
+	out := make(map[core.RatingKey]bool)
+	for part := range store.Chunks(shows, 500) {
+		member, args := c.keyMembership("s.key", false, part)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT s.key FROM catalog_titles s WHERE `+member+`
+			AND EXISTS (SELECT 1 FROM catalog_titles e`+c.indexedBy("catalog_discovery_episode_seek")+`
+				WHERE e.show_key=s.key AND e.type='episode' AND e.season>0 AND e.adult=0
+				AND e.released_ts<>0 AND e.released_ts<=? LIMIT 1 OFFSET 0)`, append(args, cutoff.Unix())...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key core.RatingKey
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[key] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // CachedDiscoveryEpisodes returns regular episode metadata without hydration or
 // remote lookups. Unknown/future dates are retained so callers can distinguish
 // an unmirrored premiere from a known but unreleased episode.

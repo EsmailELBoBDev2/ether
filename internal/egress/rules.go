@@ -54,7 +54,7 @@ func (p Policy) ExplicitProxy(cap Capability, req *http.Request) (*url.URL, erro
 	}
 	proxy, _, err := p.selectRule(requestHost(req))
 	if proxy != nil || err != nil {
-		reportProxyDNS(req, proxy, cap)
+		reportProxyDNS(req, cap)
 	}
 	return proxy, err
 }

@@ -25,7 +25,7 @@ func SelectGuardedProxy(req *http.Request, selectProxy func(*http.Request) (*url
 	return proxy, route, err
 }
 
-func reportProxyDNS(req *http.Request, proxy *url.URL, cap Capability) {
+func reportProxyDNS(req *http.Request, cap Capability) {
 	if req == nil || req.URL == nil {
 		return
 	}
@@ -36,10 +36,6 @@ func reportProxyDNS(req *http.Request, proxy *url.URL, cap Capability) {
 	}
 	if route, ok := req.Context().Value(proxyDNSKey{}).(*Capability); ok {
 		*route = cap
-		return
-	}
-	if proxy != nil {
-		LogProxyDNS(cap, req.URL.Hostname())
 	}
 }
 

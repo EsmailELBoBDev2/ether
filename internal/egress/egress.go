@@ -154,7 +154,20 @@ func PolicyFrom(o config.Outbound) Policy {
 // policy on every request.
 func ProxyFunc(cap Capability) func(*http.Request) (*url.URL, error) {
 	return func(req *http.Request) (*url.URL, error) {
-		return Current().selectProxy(req, cap)
+		policy := Current()
+		if req == nil {
+			return policy.selectProxy(req, cap)
+		}
+		if _, captured := req.Context().Value(proxyDNSKey{}).(*Capability); captured {
+			return policy.selectProxy(req, cap)
+		}
+		proxy, category, err := SelectGuardedProxy(req, func(r *http.Request) (*url.URL, error) {
+			return policy.selectProxy(r, cap)
+		})
+		if proxy != nil && err == nil {
+			LogProxyDNS(category, requestHost(req))
+		}
+		return proxy, err
 	}
 }
 
@@ -293,7 +306,7 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 	}
 	if proxy, rule, err := p.selectRule(requestHost(req)); rule != "" {
 		if proxy != nil || err != nil {
-			reportProxyDNS(req, proxy, cap)
+			reportProxyDNS(req, cap)
 		}
 		return proxy, err
 	}
@@ -317,10 +330,10 @@ func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error)
 		return nil, nil
 	}
 	if p.Proxy == nil || p.Proxy.Hostname() == "" {
-		reportProxyDNS(req, nil, cap)
+		reportProxyDNS(req, cap)
 		return nil, ErrNotConfigured
 	}
-	reportProxyDNS(req, p.Proxy, cap)
+	reportProxyDNS(req, cap)
 	return p.Proxy, nil
 }
 

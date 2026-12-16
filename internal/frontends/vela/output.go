@@ -181,10 +181,19 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			qualities := []object{}
 			base := hlsDirectory(masterURL)
 			rungs := adaptiveRungs
+			initial := s.rungFor(path)
 			if rungs == nil {
 				rungs = ladder.Rungs()
+				if initial == "" && len(rungs) > 0 && rungs[0].ID == "base" && rungs[0].VideoCopy {
+					// The copy master opens the source rendition. Encoded
+					// choices have their own explicit quality paths.
+					rungs = rungs[:1]
+				}
 			}
-			initial := s.rungFor(path)
+			encodedPlaylist := "index.m3u8"
+			if scoped, ok := hs.(interface{ HLSRenditionPlaylistName() string }); ok {
+				encodedPlaylist = scoped.HLSRenditionPlaylistName()
+			}
 			if !adaptive && initial == "" {
 				initial = "base"
 				if len(adaptiveRungs) == 1 {
@@ -195,8 +204,12 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 				if r.Width <= 0 || r.Height <= 0 || r.Bandwidth <= 0 || r.ID == "" || strings.ContainsAny(r.ID, "/\\?#%\r\n") {
 					continue
 				}
+				playlist := "index.m3u8"
+				if r.ID != "base" && !r.VideoCopy {
+					playlist = encodedPlaylist
+				}
 				q := qualityTarget(r)
-				q["id"], q["url"] = r.ID, base+r.ID+"/index.m3u8"
+				q["id"], q["url"] = r.ID, base+r.ID+"/"+playlist
 				if r.OutputCodecs != "" {
 					codecs := strings.Split(r.OutputCodecs, ",")
 					q["videoCodec"], q["codecStatus"] = codecs[0], "verified"

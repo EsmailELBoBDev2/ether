@@ -118,6 +118,14 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 	}
 	title := "lower(" + alias + ".title)"
 	original := "lower(" + alias + ".original_title)"
+	if !store.IsASCII(query) {
+		fold := "unicode_lower"
+		if d == store.Postgres {
+			fold = "ether_search_lower"
+		}
+		title = fold + "(" + alias + ".title)"
+		original = fold + "(" + alias + ".original_title)"
+	}
 	q := "WITH matches(key) AS (" + matches + ") SELECT " + alias + ".key FROM " + from +
 		` ORDER BY CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0 ELSE 1 END,
 		 CASE WHEN ?>0 AND ` + alias + `.year=? THEN 0 ELSE 1 END,
@@ -150,12 +158,26 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 // usable trigram, seek the (type, lower(name), year) prefix indexes instead.
 func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (string, []any) {
 	d := store.DialectOf(c.db)
-	if d == store.SQLite && sqliteTrigramMatch(query) {
-		like := "%" + query + "%"
-		return `SELECT rowid AS key FROM catalog_titles_fts WHERE title LIKE ?
+	if d == store.SQLite {
+		if !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3 {
+			// FTS5 LIKE folds ASCII only. One MATCH trigram also works with
+			// detail=column, and the indexed rows can check the whole term.
+			needle := strings.ToLower(query)
+			gram := "\"" + strings.ReplaceAll(string([]rune(needle)[:3]), "\"", "\"\"") + "\""
+			return `SELECT t.key FROM catalog_titles_fts f CROSS JOIN catalog_titles t NOT INDEXED
+				WHERE catalog_titles_fts MATCH ? AND t.key=f.rowid
+				AND (instr(unicode_lower(t.title),?)>0 OR instr(unicode_lower(t.original_title),?)>0)
+				UNION SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
+				WHERE catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND instr(unicode_lower(a.title),?)>0`,
+				[]any{gram, needle, needle, gram, needle}
+		}
+		if sqliteTrigramMatch(query) {
+			like := "%" + query + "%"
+			return `SELECT rowid AS key FROM catalog_titles_fts WHERE title LIKE ?
 			UNION SELECT rowid FROM catalog_titles_fts WHERE original_title LIKE ?
 			UNION SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
 				WHERE f.title LIKE ? AND a.rowid=f.rowid`, []any{like, like, like}
+		}
 	}
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	if d == store.Postgres && (folded && postgresTitleHasTrigrams(query, true) || hasSearchTrigram(query)) {
@@ -164,14 +186,34 @@ func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (s
 			UNION SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate, append(primaryArgs, alternateArgs...)
 	}
 	needle := strings.ToLower(query)
-	r, width := utf8.DecodeLastRuneInString(needle)
-	upper := needle[:len(needle)-width] + string(r+1)
+	runes := []rune(needle)
+	var upper string
+	for i := len(runes) - 1; i >= 0; i-- {
+		next := runes[i] + 1
+		if next == 0xD800 {
+			next = 0xE000
+		}
+		if next <= unicode.MaxRune {
+			runes[i] = next
+			upper = string(runes[:i+1])
+			break
+		}
+	}
 	var parts []string
 	var args []any
 	for _, col := range []string{"title", "original_title"} {
 		expr := "lower(" + col + ")"
-		parts = append(parts, `SELECT key FROM catalog_titles WHERE type=? AND `+expr+`>=? AND `+expr+`<? AND `+expr+` LIKE ? ESCAPE '\'`)
-		args = append(args, string(kind), needle, upper, escapeLike(needle)+"%")
+		if d == store.SQLite && !store.IsASCII(query) {
+			expr = col + "_fold"
+		}
+		part := "SELECT key FROM catalog_titles WHERE type=? AND " + expr + ">=?"
+		args = append(args, string(kind), needle)
+		if upper != "" {
+			part += " AND " + expr + "<?"
+			args = append(args, upper)
+		}
+		parts = append(parts, part+` AND `+expr+` LIKE ? ESCAPE '\'`)
+		args = append(args, escapeLike(needle)+"%")
 	}
 	return strings.Join(parts, " UNION "), args
 }

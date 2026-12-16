@@ -154,6 +154,9 @@ CREATE TABLE availability_hidden_retired (
 	// During gate seeding, catalogue reads can probe retained verified
 	// evidence by title and recency without fetching release payloads.
 	store.Register("availability_retention", 5, `CREATE INDEX availability_releases_verified_seed ON availability_releases(rating_key,last_seen DESC) WHERE state='verified';`)
+	store.Register("availability_retention", 6, `
+CREATE INDEX availability_releases_home_order ON availability_releases(policy,first_verified DESC,rating_key,id,source_id) WHERE state='verified';
+CREATE INDEX availability_releases_home_title ON availability_releases(policy,rating_key,first_verified,id,source_id) WHERE state='verified';`)
 	store.Register("availability", 7, `ALTER TABLE availability_feeds ADD COLUMN last_new_at BIGINT NOT NULL DEFAULT 0;`)
 	store.Register("availability", 6, hiddenMigration)
 	// covered_since: since when a feed's head polls have overlapped without a

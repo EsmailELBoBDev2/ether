@@ -1094,7 +1094,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, pendingDetailContainer(w))
+		s.log.WarnContext(ctx, "show children pending after cold read", "show", k, "err", err)
+		w.Header().Set("Cache-Control", "no-store")
+		s.writeErr(w, r, frontend.ErrNotAvailable)
 		return
 	}
 	if err != nil {
@@ -1123,38 +1125,41 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	// summary may disagree with its episode payload, including on which
 	// seasons have aired episodes at all.
 	var showEpisodes []frontend.Title
+	var fillErr error
 	if parent.Type == frontend.TypeShow {
-		fillCtx := ctx
-		cancelFill := func() {}
+		budget := 3 * time.Second
 		if deadline, ok := ctx.Deadline(); ok {
 			reserve := min(250*time.Millisecond, max(0, time.Until(deadline)/4))
-			fillCtx, cancelFill = context.WithDeadline(ctx, deadline.Add(-reserve))
+			budget = min(budget, time.Until(deadline)-reserve)
 		}
-		showEpisodes, err = s.metadataGrandchildren(fillCtx, pr, k)
+		fillCtx, cancelFill := context.WithTimeout(ctx, budget)
+		showEpisodes, fillErr = s.metadataGrandchildren(fillCtx, pr, k)
 		cancelFill()
-		if err != nil {
-			s.write(w, r, pendingDetailContainer(w))
-			return
-		}
 	}
 	kids, err := s.childrenForDisplay(ctx, pr, k)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+		if parent.Type == frontend.TypeShow {
+			w.Header().Set("Cache-Control", "no-store")
+			s.log.WarnContext(ctx, "show children unavailable after cold read", "show", k, "err", err)
+		}
 		s.writeErr(w, r, err)
 		return
 	}
 	if parent.Type == frontend.TypeShow && len(kids) == 0 {
-		if len(pending.Fields()) != 0 {
-			s.write(w, r, pendingDetailContainer(w))
+		w.Header().Set("Cache-Control", "no-store")
+		if fillErr != nil || len(pending.Fields()) != 0 {
+			s.log.WarnContext(ctx, "show has no season children after cold fill", "show", k, "err", fillErr)
+			s.writeErr(w, r, frontend.ErrNotAvailable)
 			return
 		}
-		// A show row can exist before its season summaries commit. Prevent
-		// an empty catalogue read from becoming the cached season list.
-		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.revealDetail(pr, parent)
 	mc := s.titleContainer(ctx, parent)
 	mc.Key = parent.Key.String()
 	mc.Nocache = model.Ptr(true)
+	if fillErr != nil || len(pending.Fields()) != 0 {
+		markDetailPending(w, mc)
+	}
 	mc.Thumb = s.thumbURL(parent)
 	mc.Art = s.artURL(parent)
 	var allLeaves *model.Directory
@@ -1211,7 +1216,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
 		if r.URL.Query().Get("unwatched") != "1" {
 			kids = nil
-		} else {
+		} else if fillErr == nil {
 			states := s.stateFor(ctx, pr, showEpisodes)
 			hasUnplayed := map[int]bool{}
 			for _, ep := range showEpisodes {
@@ -1293,6 +1298,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		leaves := 0
 		for _, season := range kids {
 			count := counts[season.Season]
+			if fillErr != nil {
+				count.aired = season.ChildCount
+			}
 			bySeason[season.Key.String()] = count
 			leaves += count.aired
 		}

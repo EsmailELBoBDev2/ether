@@ -655,7 +655,7 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 		}
 	}
 	s.mu.Lock()
-	if s.generation == generation {
+	if s.generation == generation && len(out.seasons) != 0 {
 		if len(s.cache) > 64 {
 			s.cache = map[string]cachedLayout{}
 		}
@@ -734,7 +734,7 @@ func (s *Service) Children(ctx context.Context, u *core.User, k core.RatingKey) 
 	if err != nil {
 		return nil, err
 	}
-	if l == nil {
+	if l == nil || (k.Kind() == core.KindShow && core.ColdDetail(ctx, k) && len(l.seasons) == 0) {
 		return s.canonicalChildren(ctx, k, pref)
 	}
 	if k.Kind() == core.KindShow {

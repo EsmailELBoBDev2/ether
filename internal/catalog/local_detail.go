@@ -73,11 +73,18 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 			}
 			title := c.tvDetailsToTitle(bg, d)
 			items := []upsertItem{{t: title, o: upsertOpts{detail: true, browsable: c.meetsThreshold(title)}}}
+			var seasons []core.Title
 			for _, summary := range d.Seasons {
 				if !episodeKeyFits(summary.SeasonNumber, 0) {
 					continue
 				}
-				items = append(items, upsertItem{t: seasonToTitle(title, summary), o: upsertOpts{airDates: true}})
+				seasons = append(seasons, seasonToTitle(title, summary))
+			}
+			if err := c.dateSeasonSummaries(bg, title, d, seasons); err != nil {
+				return nil, err
+			}
+			for _, season := range seasons {
+				items = append(items, upsertItem{t: season, o: upsertOpts{airDates: true}})
 			}
 			return nil, c.writeLocalPage(bg, items, true)
 		})
@@ -98,6 +105,73 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
 	}
 	return nil, errHydrating
+}
+
+// coldShowSeasons uses the published season summaries while the existing
+// show and episode fills run. An empty snapshot can race publication, so
+// give already admitted work one bounded chance to publish and read again.
+func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core.Title, error) {
+	items, err := c.seasonsOfShow(ctx, show.Key.TMDB())
+	if err != nil || len(items) > 0 {
+		return items, err
+	}
+	c.hydrateMu.Lock()
+	showFill := c.hydrating[showRefreshKey(show.Key.TMDB())]
+	seasonFill := c.seasonLoading[show.Key.TMDB()]
+	if fill := c.coldSeasonLoads[show.Key.TMDB()]; fill != nil {
+		seasonFill = fill.done
+	}
+	c.hydrateMu.Unlock()
+
+	var waitErr error
+	if showFill != nil || seasonFill != nil {
+		budget := coldDetailWait
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, max(0, time.Until(deadline)-250*time.Millisecond))
+		}
+		wait, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		var showDone <-chan struct{}
+		if showFill != nil {
+			showDone = showFill.done
+		}
+		for _, done := range []<-chan struct{}{showDone, seasonFill} {
+			if done == nil {
+				continue
+			}
+			select {
+			case <-done:
+				if done == showDone {
+					waitErr = showFill.err
+				}
+				items, err = c.readSeasonsOfShow(ctx, show.Key.TMDB())
+				if err != nil || len(items) > 0 {
+					return items, err
+				}
+			case <-wait.Done():
+				waitErr = wait.Err()
+			}
+		}
+	}
+
+	// A season's episode chunks can commit before its detail row. Until
+	// then, retain the provider summary if the calculated aired count
+	// temporarily hides it. A future premiere stays excluded.
+	stubs, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
+		` WHERE type='season' AND show_key=? AND detail=0 AND adult=0 AND child_count>0
+			AND release_known=1 AND released_ts<=? ORDER BY season`, show.Key, c.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	if len(stubs) > 0 {
+		core.ReportDetailPending(ctx, show.Key, "episodes")
+		return stubs, nil
+	}
+	c.log.WarnContext(ctx, "show has no season children after cold read", "show", show.Key, "err", waitErr)
+	if waitErr != nil || show.ChildCount > 0 {
+		return nil, core.ErrNotAvailable
+	}
+	return items, nil
 }
 
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey) (*core.Title, error) {

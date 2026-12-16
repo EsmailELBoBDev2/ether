@@ -447,7 +447,11 @@ function CachePage() {
     ) {
       setError(null);
     }
-    setDraft((d) => (d ? { ...d, ...v } : d));
+    setDraft((d) =>
+      d
+        ? { ...d, ...v, ...(env["cache.preloadSource"] ? { preloadSource: d.preloadSource } : {}) }
+        : d,
+    );
   };
 
   async function save() {
@@ -1223,7 +1227,9 @@ function CachePage() {
                   <SettingsRow
                     setting="selection-strategy"
                     title={<label htmlFor="preload-source">{t("Selection strategy")}</label>}
-                    hint={env["cache.preloadSource"] ? t("Set by the environment") : undefined}
+                    description={
+                      env["cache.preloadSource"] ? t("Set by the environment") : undefined
+                    }
                     control={
                       <ToolbarPicker
                         id="preload-source"

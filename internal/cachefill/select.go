@@ -389,10 +389,14 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, pageLi
 	var ranked []candidate
 	for _, t := range roots {
 		// Scores must be comparable across pages and passes.
-		popularity := math.Log1p(max(0, t.Popularity))
-		cat := popularity / (1 + popularity)
-		if cfg.PreloadSource == "recent" {
-			cat = 1 / (1 + math.Exp(-float64(t.Released.Unix())/float64(10*365*24*60*60)+5))
+		cat := 0.0
+		switch cfg.PreloadSource {
+		case "popular":
+			popularity := math.Log1p(max(0, t.Popularity))
+			cat = popularity / (1 + popularity)
+		case "recent":
+			yearsFrom2020 := float64(t.Released.Year()-2020) + float64(t.Released.YearDay())/366
+			cat = 1 / (1 + math.Exp(-yearsFrom2020/10))
 		}
 		household := s.direct(t)
 		affinity := s.affinity(t)
@@ -404,8 +408,11 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, pageLi
 			codes = []string{"recent-release"}
 		}
 		priority := priorityCatalogue
-		score := (1-weight*.35)*cat + weight*.35*affinity
-		if weight > 0 && affinity > 0 {
+		score := 0.0
+		if cfg.CataloguePreload() {
+			score = (1-weight*.35)*cat + weight*.35*affinity
+		}
+		if cfg.CataloguePreload() && weight > 0 && affinity > 0 {
 			reason = "Matches household genre interests"
 			codes = []string{"household-genres"}
 		}

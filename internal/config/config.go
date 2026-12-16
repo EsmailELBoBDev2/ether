@@ -661,7 +661,7 @@ type Cache struct {
 
 	PreloadEnabled         bool   `json:"preloadEnabled,omitempty"`
 	PreloadBudgetBytes     int64  `json:"preloadBudgetBytes,omitempty"`
-	PreloadMaxTitles       int    `json:"preloadMaxTitles,omitempty"`
+	PreloadMaxTitles       int    `json:"preloadMaxTitles,omitempty"` // shelf cap for smart; per-pass cap for popular and recent
 	PreloadRateMiB         int    `json:"preloadRateMiB,omitempty"`
 	PreloadDuringPlayback  bool   `json:"preloadDuringPlayback,omitempty"`
 	PreloadMinFreeBytes    int64  `json:"preloadMinFreeBytes,omitempty"`

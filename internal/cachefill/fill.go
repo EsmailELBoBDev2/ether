@@ -70,6 +70,7 @@ type Deps struct {
 }
 type Item struct {
 	Key            core.RatingKey     `json:"key"`
+	ShowKey        core.RatingKey     `json:"showKey,omitempty"`
 	Title          string             `json:"title"`
 	ReleaseID      string             `json:"releaseId"`
 	Size           int64              `json:"size"`
@@ -734,7 +735,8 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		if r == nil {
 			continue
 		}
-		if !m.enabled(cfg) || (!contentAllowed(cfg, it.Key) && !keptWarm(cfg, it.Key)) || allocated > limit || count > maxTitles {
+		allowed := contentAllowed(cfg, it.Key) || keptWarm(cfg, it.Key) || it.ShowKey != 0 && keptWarm(cfg, it.ShowKey)
+		if !m.enabled(cfg) || !allowed || allocated > limit || count > maxTitles {
 			if err := m.forget(it.Key); err != nil {
 				return err
 			}
@@ -790,10 +792,14 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 		if wantedKeys[it.Key] {
 			continue
 		}
-		if len(plan.UnavailableShows) > 0 && plan.UnavailableShows[m.episodePosition(ctx, it.Key).show] {
+		show := it.ShowKey
+		if show == 0 {
+			show = rootKey(it.Key)
+		}
+		if plan.UnavailableShows[show] {
 			continue
 		}
-		if catalogue && it.Complete && it.CatalogueMode == cfg.PreloadSource {
+		if catalogue && it.Complete && it.CatalogueMode == cfg.PreloadSource && !plan.Shows[show] {
 			rankCandidates = append(rankCandidates, candidate{Selection: Selection{Key: it.Key, Score: it.Score}})
 		} else {
 			if err := m.forget(it.Key); err != nil {
@@ -810,7 +816,7 @@ func (m *Manager) pass(ctx context.Context) (passErr error) {
 	}
 	_, items = m.localSnapshot()
 	for _, it := range items {
-		if len(plan.UnavailableShows) > 0 && plan.UnavailableShows[m.episodePosition(ctx, it.Key).show] {
+		if plan.UnavailableShows[it.ShowKey] || plan.UnavailableShows[rootKey(it.Key)] {
 			ranks[it.Key] = -1
 		}
 	}
@@ -930,6 +936,9 @@ func (m *Manager) recordSelection(cfg config.Cache, c candidate) {
 	defer m.mu.Unlock()
 	it := m.items[c.Key]
 	it.Reason, it.Score, it.CatalogueMode = c.Reason, c.Score, ""
+	if c.Title.ShowKey != 0 {
+		it.ShowKey = c.Title.ShowKey
+	}
 	if c.priority == priorityCatalogue {
 		it.CatalogueMode = cfg.PreloadSource
 	}
@@ -990,7 +999,7 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 	if reservation > limit {
 		return roomError{need: reservation}
 	}
-	it := Item{Key: title.Key, Title: displayTitle(*title), ReleaseID: res.Release.ID, Size: reservation, RequestedBytes: size, SourceBytes: sourceBytes, Updated: time.Now(), State: "queued"}
+	it := Item{Key: title.Key, ShowKey: title.ShowKey, Title: displayTitle(*title), ReleaseID: res.Release.ID, Size: reservation, RequestedBytes: size, SourceBytes: sourceBytes, Updated: time.Now(), State: "queued"}
 	victims, err := m.shelfVictims(it, limit, maxTitles, ranks)
 	if err != nil {
 		return err
@@ -1129,7 +1138,7 @@ func (m *Manager) initialize(b []byte, st Status) error {
 
 func keptWarm(cfg config.Cache, k core.RatingKey) bool {
 	for _, pin := range cfg.KeepWarmTitles {
-		if pin == rootKey(k) {
+		if pin == k || pin == rootKey(k) {
 			return true
 		}
 	}

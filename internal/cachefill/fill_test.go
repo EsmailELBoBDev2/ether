@@ -97,7 +97,7 @@ func harness(t *testing.T) (*Manager, *config.Cache, *engineFake, *resolverFake)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	cfg := &config.Cache{Mode: "adaptive", BudgetBytes: 1 << 30, PreloadEnabled: true, PreloadBudgetBytes: 256 << 20, PreloadMaxTitles: 2}
+	cfg := &config.Cache{Mode: "adaptive", BudgetBytes: 1 << 30, PreloadEnabled: true, PreloadBudgetBytes: 256 << 20, PreloadMaxTitles: 2, PreloadSource: "popular"}
 	cat := catalogFake{items: []core.Title{{Key: core.MovieKey(1), Title: "One", Type: core.TypeMovie, Released: time.Now().Add(-time.Hour)}, {Key: core.MovieKey(2), Title: "Two", Type: core.TypeMovie, Released: time.Now().Add(-time.Hour)}}}
 	eng := &engineFake{cache: c}
 	res := &resolverFake{}
@@ -316,7 +316,7 @@ func TestFullShelfSkipsLowerRankedTitlesBeforeResolving(t *testing.T) {
 	if res.calls.Load() != 1 || eng.opens != 1 {
 		t.Fatalf("lower-ranked title resolved %d times, opened %d times for a full shelf", res.calls.Load(), eng.opens)
 	}
-	m.deps.Catalog = catalogFake{items: []core.Title{{Key: core.MovieKey(3), Title: "Three", Type: core.TypeMovie, Released: time.Now().Add(-time.Hour)}, {Key: core.MovieKey(1), Title: "One", Type: core.TypeMovie, Released: time.Now().Add(-time.Hour)}}}
+	m.deps.Catalog = catalogFake{items: []core.Title{{Key: core.MovieKey(3), Title: "Three", Type: core.TypeMovie, Popularity: 1, Released: time.Now().Add(-time.Hour)}, {Key: core.MovieKey(1), Title: "One", Type: core.TypeMovie, Released: time.Now().Add(-time.Hour)}}}
 	if err := m.pass(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,13 @@ func TestFutureTitlesNeverResolve(t *testing.T) {
 
 func TestShelfRotatesToNewHigherRankedTitles(t *testing.T) {
 	m, cfg, eng, _ := harness(t)
+	cfg.PreloadSource = "smart"
 	cfg.PreloadMaxTitles = 1
+	now := time.Now()
+	w := &watchFake{history: map[int64][]core.HistoryEntry{}}
+	completed(w, 1, core.MovieKey(1), now)
+	completed(w, 1, core.MovieKey(3), now)
+	m.deps.State = w
 	if err := m.pass(context.Background()); err != nil {
 		t.Fatal(err)
 	}

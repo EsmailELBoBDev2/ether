@@ -60,7 +60,7 @@ func (s *Session) ObservePlaybackPosition(position time.Duration, state string) 
 }
 
 func (s *Session) maybeWarmAdjacentLocked() {
-	if len(s.rungs) > 0 && s.rungs[0].decision.VideoCopy {
+	if s.recoveryLadder || len(s.rungs) > 0 && s.rungs[0].decision.VideoCopy {
 		return
 	}
 	now, detail := s.adjacentWarmTimeLocked(false, nil)

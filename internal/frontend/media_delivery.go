@@ -6,6 +6,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+type HLSCopyDelivery = core.HLSCopyDelivery
+
 var WithHLSCopyDelivery = core.WithHLSCopyDelivery
 
 // TrackEncodedResponse meters the media response against its source playback ID.

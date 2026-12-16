@@ -18,14 +18,18 @@ type copyDeliveryWindow struct {
 
 // CopyDeliveryPressure exposes fresh copy pressure for clients whose existing
 // playback protocol can explicitly reopen on a different presentation.
-func (s *Session) CopyDeliveryPressure() core.HLSCopyDelivery {
+func (s *Session) CopyDeliveryPressure() (core.HLSCopyDelivery, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.copyDelivery.pressure
-	if s.closed || s.copyDelivery.lastAt.IsZero() || s.goodput.now().Sub(p.At) > 30*time.Second {
-		return core.HLSCopyDelivery{}
+	if s.closed || s.isDASH() || s.liveInput || s.qualityPinned || len(s.rungs) == 0 ||
+		s.wantTrack != 0 || !s.rungs[0].decision.VideoCopy {
+		return core.HLSCopyDelivery{}, false
 	}
-	return p
+	p := s.copyDelivery.pressure
+	if s.goodput.now().Sub(p.At) > 30*time.Second {
+		p = core.HLSCopyDelivery{}
+	}
+	return p, true
 }
 
 // Observe actual completed media, excluding init, range probes, retries and
@@ -38,7 +42,7 @@ func (s *Session) noteCopyDeliveryLocked(track, n int, bytes int64, write time.D
 	}
 	now := s.goodput.now()
 	w := &s.copyDelivery
-	if seek || now.Sub(w.lastAt) > 30*time.Second {
+	if (seek && track == 0) || now.Sub(w.lastAt) > 30*time.Second {
 		*w = copyDeliveryWindow{}
 	}
 	if track != 0 {

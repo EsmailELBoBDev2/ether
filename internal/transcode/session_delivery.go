@@ -1695,6 +1695,11 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 			write = d.duration
 		}
 		copyEvent = s.noteCopyDeliveryLocked(t, n, d.accepted, write, evidence != nil && evidence.seek)
+		if s.copyRecovery != nil && t == s.wantTrack && t < len(s.rungs) && s.rungs[t].decision.EncodesVideo(s.info) {
+			copyEvent = *s.copyRecovery
+			copyEvent.Switched, copyEvent.Segment = true, n
+			s.copyRecovery = nil
+		}
 	}
 	if remoteDelivery(r) {
 		s.goodput.add(d.accepted, d.duration)

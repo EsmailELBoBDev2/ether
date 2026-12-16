@@ -70,6 +70,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if (req.AudioStream != nil || req.SubtitleStream != nil) && req.Format != frontend.StreamHLS && req.Format != frontend.StreamDASH {
 		return "", core.ErrNotAvailable
 	}
+	if req.CopyRecovery != nil && (a.Protocol != "vela" || req.Format != frontend.StreamHLS ||
+		!req.ReencodeVideo || !req.AdaptiveHLS || req.PrepareOnly) {
+		return "", core.ErrNotAvailable
+	}
 	if req.PrepareOnly && (a.Protocol != "vela" || req.Format != frontend.StreamHLS) {
 		return "", core.ErrNotAvailable
 	}
@@ -331,6 +335,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		return "", core.ErrNotAvailable
 	}
 	explicitAdaptiveCap := s.decision.ClientOpeningCapKbps > 0 && req.AdaptiveMaxBitrate > 0 && !req.PrepareOnly
+	if req.CopyRecovery != nil && (!reencode || s.opts.QualityPinned || !s.acceptsHLSMedia() || b.videoOff(s.caps)) {
+		return "", core.ErrNotAvailable
+	}
 	if req.RestoreVideoCopy && (s.public.Protocol != "vela" || req.Format != frontend.StreamHLS ||
 		s.decision.ClientOpeningCopyKbps <= 0 || !s.opts.DirectStream || reencode) {
 		return "", core.ErrNotAvailable
@@ -445,6 +452,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// return the original file's default audio selection.
 		options.DirectPlay = false
 		decisionOptions := options
+		if req.CopyRecovery != nil {
+			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, req.AdaptiveMaxBitrate/1000)
+		}
 		if !req.RestoreVideoCopy && dec.ClientOpeningCapKbps > 0 {
 			decisionOptions.DirectStream = false
 			limit := dec.ClientOpeningCapKbps
@@ -471,6 +481,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if !req.RestoreVideoCopy {
 			d.ClientOpeningCapKbps = dec.ClientOpeningCapKbps
 			d.ClientOpeningCopyKbps = dec.ClientOpeningCopyKbps
+		}
+		if req.CopyRecovery != nil {
+			d.ClientOpeningCopyKbps = transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
 		}
 		dec = d
 		s.opts = options
@@ -580,6 +593,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	request := core.HLSRequest{WaitForEncoder: !req.PrepareOnly && !req.NoEncoderWait, EncoderViewer: viewer.Username, FirstSegmentAt: firstSegmentAt, LazyStart: req.LazyStart, Diagnostics: req.Continuous, Continuous: req.Continuous, RequireIndependentProof: b.policy(s.public.Protocol).DistributedBindings, SessionID: id, ReleaseID: ps.SourceReleaseID(), InputURL: b.deps.Playback.InputURL(s.playID), NoVideoTranscode: !s.live && b.videoOff(s.caps), Info: ps.Info, Decision: dec, StartOffset: startAt, SegmentDuration: req.SegmentDuration, Protocol: proto}
 	request.QualityPinned = s.opts.QualityPinned
+	request.CopyRecovery = req.CopyRecovery
 	request.VelaRungSwitch = s.public.Protocol == "vela" && (adaptive || proto == core.ProtocolDASH)
 	// MediaBrowser profiles describe supported formats, but do not declare
 	// that a decoder can reconfigure inside a media playlist.
@@ -877,7 +891,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		if tracksChanged || reencode {
 			// Keep explicit original-file selection available after a normal handoff.
-			if tracksChanged || !req.AdaptiveHLS || s.public.Protocol != "vela" || s.format != frontend.StreamDirect {
+			if req.CopyRecovery != nil {
+				// Preserve explicit copy and the chosen tracks after Auto steps down.
+				live.opts.AudioStream, live.opts.SubtitleStream = s.opts.AudioStream, s.opts.SubtitleStream
+				live.opts.BurnSubtitles = s.opts.BurnSubtitles
+			} else if tracksChanged || !req.AdaptiveHLS || s.public.Protocol != "vela" || s.format != frontend.StreamDirect {
 				live.opts = s.opts
 			}
 			if !req.RestoreVideoCopy {

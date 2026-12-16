@@ -56,7 +56,7 @@ func TestPlexTimelinePlayLatches(t *testing.T) {
 		struct {
 			name  string
 			steps []beat
-		}{"progress survives stop", []beat{{a, 70000, "playing", "progress", 70000, 0}, {a, 75000, "stopped", "progress", 75000, 0}, {a, 3000, "playing", "progress", 0, 0}}},
+		}{"progress survives a short restart", []beat{{a, 70000, "playing", "progress", 70000, 0}, {a, 75000, "stopped", "progress", 75000, 0}, {a, 3000, "playing", "progress", 75000, 0}, {a, 5000, "stopped", "progress", 75000, 0}}},
 		struct {
 			name  string
 			steps []beat

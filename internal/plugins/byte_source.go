@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +17,11 @@ const (
 )
 
 type byteSourceContextKey struct{}
+
+func playbackSocketRevoked(ctx context.Context, grants Grants) bool {
+	scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
+	return scope != nil && scope.playback != nil && grants.revoked("tcp.playback")
+}
 
 type byteSourceSession struct {
 	plugin   string
@@ -105,13 +109,13 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 	func(context.Context, int64, int) ([]byte, error), func(), error,
 ) {
 	const overhead = 64 << 20
-	if size <= 0 || size > (math.MaxInt64-overhead)/4 || ref == "" || len(ref) > 8192 || localLaunchPrefetch(ctx) {
+	if size <= 0 || size >= 1<<53 || ref == "" || len(ref) > 8192 || localLaunchPrefetch(ctx) {
 		return nil, nil, ErrPermissionDenied
 	}
 	h := &host{m: m, plugin: pluginID}
 	r, g, err := h.record(ctx)
 	if err != nil || r.Shadow || !m.effectiveRecord(r).Enabled || r.Manifest.RuntimeKind() != "hosted" ||
-		!declaresOperatorTCP(r.Manifest) || !r.Manifest.Ether.Permissions.TCP.Playback || g.revoked("tcp") || g.revoked("network") {
+		!declaresOperatorTCP(r.Manifest) || !r.Manifest.Ether.Permissions.TCP.Playback || g.revoked("tcp") || g.revoked("tcp.playback") || g.revoked("network") {
 		return nil, nil, ErrPermissionDenied
 	}
 	s := &byteSourceSession{plugin: pluginID, limit: size*4 + overhead}
@@ -130,7 +134,7 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 		}
 		r, g, err := h.record(ctx)
 		if err != nil || r.Shadow || !m.effectiveRecord(r).Enabled || !declaresOperatorTCP(r.Manifest) ||
-			!r.Manifest.Ether.Permissions.TCP.Playback || g.revoked("network") || g.revoked("tcp") {
+			!r.Manifest.Ether.Permissions.TCP.Playback || g.revoked("network") || g.revoked("tcp") || g.revoked("tcp.playback") {
 			s.dropScope()
 			return nil, ErrPermissionDenied
 		}
@@ -157,6 +161,14 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 			s.dropScope()
 			if err != nil {
 				return nil, err
+			}
+			var failure struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(response.Body, &failure) == nil && failure.Error.Message != "" && len(failure.Error.Message) <= 256 {
+				return nil, errors.New(m.store.redactKnown(ctx, pluginID, failure.Error.Message))
 			}
 			return nil, errors.New("the plugin could not read this file")
 		}

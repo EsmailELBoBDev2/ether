@@ -30,5 +30,17 @@
   "setup": "Connect a WebDAV server",
   "setupHint": "Enter the server address, sign in, and choose the folders to add.",
   "pickFolders": "Choose folders",
-  "pickHint": "Type / to see the first folders, or a folder path to see what it contains."
+  "pickHint": "Type / to see the first folders, or a folder path to see what it contains.",
+  "sftp": "SFTP folders",
+  "sftpDescription": "Add movies and TV shows from an SFTP server.",
+  "sftpAddressHint": "Enter the server name and port, such as files.example.net:22.",
+  "sftpPinLabel": "Server fingerprint",
+  "sftpPinHint": "Compare this fingerprint with the one provided by your server administrator before selecting it.",
+  "sftpSignIn": "Sign-in method",
+  "sftpKeyLabel": "Private key",
+  "sftpPassphrase": "Private key passphrase",
+  "sftpSetup": "Connect an SFTP server",
+  "sftpPin": "Check and approve this server fingerprint.",
+  "sftpChanged": "The server fingerprint has changed. Check the server before approving a new one.",
+  "sftpKey": "Ether could not open the private key. Check its format and passphrase."
 }

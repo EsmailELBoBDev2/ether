@@ -30,5 +30,17 @@
   "setup": "WebDAV 서버 연결",
   "setupHint": "서버 주소를 입력하고 로그인한 뒤 추가할 폴더를 선택하세요.",
   "pickFolders": "폴더 선택",
-  "pickHint": "최상위 폴더를 보려면 /를 입력하고, 폴더 내용을 보려면 해당 경로를 입력하세요."
+  "pickHint": "최상위 폴더를 보려면 /를 입력하고, 폴더 내용을 보려면 해당 경로를 입력하세요.",
+  "sftp": "SFTP 폴더",
+  "sftpDescription": "SFTP 서버에서 영화와 TV 프로그램을 추가합니다.",
+  "sftpAddressHint": "서버 이름과 포트를 입력하세요. 예를 들어 files.example.net:22입니다.",
+  "sftpPinLabel": "서버 지문",
+  "sftpPinHint": "선택하기 전에 서버 관리자가 제공한 지문과 비교하세요.",
+  "sftpSignIn": "로그인 방법",
+  "sftpKeyLabel": "개인 키",
+  "sftpPassphrase": "개인 키 암호 문구",
+  "sftpSetup": "SFTP 서버 연결",
+  "sftpPin": "이 서버의 지문을 확인하고 승인하세요.",
+  "sftpChanged": "서버 지문이 변경되었습니다. 새 지문을 승인하기 전에 서버를 확인하세요.",
+  "sftpKey": "Ether가 개인 키를 열 수 없습니다. 형식과 암호 문구를 확인하세요."
 }

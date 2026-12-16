@@ -30,5 +30,17 @@
   "setup": "Yhdistä WebDAV-palvelin",
   "setupHint": "Anna palvelimen osoite, kirjaudu sisään ja valitse lisättävät kansiot.",
   "pickFolders": "Valitse kansiot",
-  "pickHint": "Näet ylimmän tason kansiot kirjoittamalla /. Näet kansion sisällön antamalla sen polun."
+  "pickHint": "Näet ylimmän tason kansiot kirjoittamalla /. Näet kansion sisällön antamalla sen polun.",
+  "sftp": "SFTP-kansiot",
+  "sftpDescription": "Lisää elokuvia ja sarjoja SFTP-palvelimelta.",
+  "sftpAddressHint": "Anna palvelimen nimi ja portti, esimerkiksi files.example.net:22.",
+  "sftpPinLabel": "Palvelimen sormenjälki",
+  "sftpPinHint": "Vertaa tätä sormenjälkeä palvelimen ylläpitäjän antamaan sormenjälkeen ennen valintaa.",
+  "sftpSignIn": "Kirjautumistapa",
+  "sftpKeyLabel": "Yksityinen avain",
+  "sftpPassphrase": "Yksityisen avaimen salalause",
+  "sftpSetup": "Yhdistä SFTP-palvelin",
+  "sftpPin": "Tarkista ja hyväksy tämän palvelimen sormenjälki.",
+  "sftpChanged": "Palvelimen sormenjälki on muuttunut. Tarkista palvelin ennen uuden sormenjäljen hyväksymistä.",
+  "sftpKey": "Ether ei voinut avata yksityistä avainta. Tarkista sen muoto ja salalause."
 }

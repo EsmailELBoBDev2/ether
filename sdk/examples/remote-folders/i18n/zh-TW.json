@@ -30,5 +30,17 @@
   "setup": "連線至 WebDAV 伺服器",
   "setupHint": "請輸入伺服器位址、登入，並選取要新增的資料夾。",
   "pickFolders": "選擇資料夾",
-  "pickHint": "輸入 / 可查看最上層的資料夾，或輸入資料夾路徑來查看內容。"
+  "pickHint": "輸入 / 可查看最上層的資料夾，或輸入資料夾路徑來查看內容。",
+  "sftp": "SFTP 資料夾",
+  "sftpDescription": "從 SFTP 伺服器新增電影和影集。",
+  "sftpAddressHint": "輸入伺服器名稱和連接埠，例如 files.example.net:22。",
+  "sftpPinLabel": "伺服器指紋",
+  "sftpPinHint": "選擇之前，請比對此指紋與伺服器管理員提供的指紋。",
+  "sftpSignIn": "登入方式",
+  "sftpKeyLabel": "私密金鑰",
+  "sftpPassphrase": "私密金鑰密碼短語",
+  "sftpSetup": "連線至 SFTP 伺服器",
+  "sftpPin": "請核對並核准此伺服器的指紋。",
+  "sftpChanged": "伺服器指紋已變更。核准新指紋前，請先核對伺服器。",
+  "sftpKey": "Ether 無法開啟私密金鑰。請檢查格式與密碼短語。"
 }

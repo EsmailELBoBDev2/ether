@@ -30,5 +30,17 @@
   "setup": "Een WebDAV-server verbinden",
   "setupHint": "Vul het serveradres in, meld je aan en kies de mappen die je wilt toevoegen.",
   "pickFolders": "Mappen kiezen",
-  "pickHint": "Typ / om de hoofdmappen te zien, of een mappad om de inhoud te bekijken."
+  "pickHint": "Typ / om de hoofdmappen te zien, of een mappad om de inhoud te bekijken.",
+  "sftp": "SFTP-mappen",
+  "sftpDescription": "Voeg films en series toe vanaf een SFTP-server.",
+  "sftpAddressHint": "Vul de servernaam en poort in, bijvoorbeeld files.example.net:22.",
+  "sftpPinLabel": "Vingerafdruk van de server",
+  "sftpPinHint": "Vergelijk deze vingerafdruk met die van de serverbeheerder voordat je haar selecteert.",
+  "sftpSignIn": "Aanmeldmethode",
+  "sftpKeyLabel": "Privésleutel",
+  "sftpPassphrase": "Wachtzin van de privésleutel",
+  "sftpSetup": "Een SFTP-server verbinden",
+  "sftpPin": "Controleer en keur de vingerafdruk van deze server goed.",
+  "sftpChanged": "De vingerafdruk van de server is gewijzigd. Controleer de server voordat je een nieuwe vingerafdruk goedkeurt.",
+  "sftpKey": "Ether kon de privésleutel niet openen. Controleer de indeling en de wachtzin."
 }

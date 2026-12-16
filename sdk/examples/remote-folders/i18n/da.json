@@ -30,5 +30,17 @@
   "setup": "Tilslut en WebDAV-server",
   "setupHint": "Indtast serveradressen, log ind, og vælg mapperne, du vil tilføje.",
   "pickFolders": "Vælg mapper",
-  "pickHint": "Skriv / for at se mapperne øverst, eller skriv en mappesti for at se dens indhold."
+  "pickHint": "Skriv / for at se mapperne øverst, eller skriv en mappesti for at se dens indhold.",
+  "sftp": "SFTP-mapper",
+  "sftpDescription": "Tilføj film og serier fra en SFTP-server.",
+  "sftpAddressHint": "Indtast servernavn og port, f.eks. files.example.net:22.",
+  "sftpPinLabel": "Serverens fingeraftryk",
+  "sftpPinHint": "Sammenlign fingeraftrykket med det, din serveradministrator har givet dig, før du vælger det.",
+  "sftpSignIn": "Metode til login",
+  "sftpKeyLabel": "Privat nøgle",
+  "sftpPassphrase": "Adgangssætning til privat nøgle",
+  "sftpSetup": "Tilslut en SFTP-server",
+  "sftpPin": "Kontrollér og godkend denne servers fingeraftryk.",
+  "sftpChanged": "Serverens fingeraftryk er ændret. Kontrollér serveren, før du godkender et nyt fingeraftryk.",
+  "sftpKey": "Ether kunne ikke åbne den private nøgle. Kontrollér formatet og adgangssætningen."
 }

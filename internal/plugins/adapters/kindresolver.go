@@ -4684,6 +4684,12 @@ func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Re
 		synthetic = false
 	}
 	filename := strings.TrimSpace(src.Path)
+	if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternPlugin) {
+		filename = filepath.Base(strings.TrimSpace(src.ByteSourceName))
+		parseName = firstNonEmpty(parseName, filename)
+		name = firstNonEmpty(src.Label, filename, defaultTitle, "kind-stream")
+		synthetic = false
+	}
 	if filename == "" && src.Container != nil {
 		filename = src.Container.Member
 	}

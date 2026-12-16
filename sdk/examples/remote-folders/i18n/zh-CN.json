@@ -30,5 +30,17 @@
   "setup": "连接 WebDAV 服务器",
   "setupHint": "输入服务器地址，登录，然后选择要添加的文件夹。",
   "pickFolders": "选择文件夹",
-  "pickHint": "输入 / 查看顶层文件夹，或输入文件夹路径查看其中的内容。"
+  "pickHint": "输入 / 查看顶层文件夹，或输入文件夹路径查看其中的内容。",
+  "sftp": "SFTP 文件夹",
+  "sftpDescription": "从 SFTP 服务器添加电影和剧集。",
+  "sftpAddressHint": "输入服务器名称和端口，例如 files.example.net:22。",
+  "sftpPinLabel": "服务器指纹",
+  "sftpPinHint": "选择前，请将此指纹与服务器管理员提供的指纹进行比对。",
+  "sftpSignIn": "登录方式",
+  "sftpKeyLabel": "私钥",
+  "sftpPassphrase": "私钥口令",
+  "sftpSetup": "连接 SFTP 服务器",
+  "sftpPin": "请核对并批准此服务器的指纹。",
+  "sftpChanged": "服务器指纹已更改。批准新指纹前，请核对服务器。",
+  "sftpKey": "Ether 无法打开私钥。请检查格式和口令。"
 }

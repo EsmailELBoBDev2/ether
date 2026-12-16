@@ -508,6 +508,9 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		}
 		return result(pairing(ctx, name, args[0]))
 	}
+	if strings.HasPrefix(name, "crypto.") {
+		return result(callCrypto(name, args))
+	}
 	if name == "byteSource.state" {
 		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
 		if scope == nil || scope.playback == nil || len(args) > 1 || len(raw) > 32<<10 {

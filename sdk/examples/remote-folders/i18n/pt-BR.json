@@ -30,5 +30,17 @@
   "setup": "Conectar um servidor WebDAV",
   "setupHint": "Informe o endereço do servidor, entre e escolha as pastas que deseja adicionar.",
   "pickFolders": "Escolher pastas",
-  "pickHint": "Digite / para ver as pastas da raiz ou um caminho para ver o conteúdo de uma pasta."
+  "pickHint": "Digite / para ver as pastas da raiz ou um caminho para ver o conteúdo de uma pasta.",
+  "sftp": "Pastas SFTP",
+  "sftpDescription": "Adicione filmes e séries de um servidor SFTP.",
+  "sftpAddressHint": "Informe o nome e a porta do servidor, como files.example.net:22.",
+  "sftpPinLabel": "Impressão digital do servidor",
+  "sftpPinHint": "Compare esta impressão digital com a fornecida pelo administrador do servidor antes de selecioná-la.",
+  "sftpSignIn": "Método de entrada",
+  "sftpKeyLabel": "Chave privada",
+  "sftpPassphrase": "Frase secreta da chave privada",
+  "sftpSetup": "Conectar um servidor SFTP",
+  "sftpPin": "Confira e aprove a impressão digital deste servidor.",
+  "sftpChanged": "A impressão digital do servidor mudou. Confira o servidor antes de aprovar uma nova impressão digital.",
+  "sftpKey": "O Ether não conseguiu abrir a chave privada. Confira o formato e a frase secreta."
 }

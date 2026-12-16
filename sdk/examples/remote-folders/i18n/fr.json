@@ -30,5 +30,17 @@
   "setup": "Connecter un serveur WebDAV",
   "setupHint": "Saisissez l’adresse du serveur, identifiez-vous et choisissez les dossiers à ajouter.",
   "pickFolders": "Choisir les dossiers",
-  "pickHint": "Saisissez / pour voir les premiers dossiers ou un chemin de dossier pour voir ce qu’il contient."
+  "pickHint": "Saisissez / pour voir les premiers dossiers ou un chemin de dossier pour voir ce qu’il contient.",
+  "sftp": "Dossiers SFTP",
+  "sftpDescription": "Ajoutez des films et des séries depuis un serveur SFTP.",
+  "sftpAddressHint": "Saisissez le nom du serveur et le port, par exemple files.example.net:22.",
+  "sftpPinLabel": "Empreinte du serveur",
+  "sftpPinHint": "Comparez cette empreinte à celle fournie par votre administrateur avant de la sélectionner.",
+  "sftpSignIn": "Méthode de connexion",
+  "sftpKeyLabel": "Clé privée",
+  "sftpPassphrase": "Phrase secrète de la clé privée",
+  "sftpSetup": "Connecter un serveur SFTP",
+  "sftpPin": "Vérifiez et approuvez cette empreinte du serveur.",
+  "sftpChanged": "L’empreinte du serveur a changé. Vérifiez le serveur avant d’approuver la nouvelle empreinte.",
+  "sftpKey": "Ether n’a pas pu ouvrir la clé privée. Vérifiez son format et sa phrase secrète."
 }

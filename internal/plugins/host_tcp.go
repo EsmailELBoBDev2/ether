@@ -52,6 +52,8 @@ func (s *tcpScope) closeAll() {
 	s.cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	clear(s.state)
+	s.state = nil
 	for id, socket := range s.sockets {
 		socket.close()
 		delete(s.sockets, id)
@@ -189,7 +191,7 @@ func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error)
 		return tcpAccess{}, ErrPermissionDenied
 	}
 	p := r.Manifest.Ether.Permissions.TCP
-	if p == nil || address == "" {
+	if p == nil || address == "" || playbackSocketRevoked(ctx, g) {
 		return tcpAccess{}, ErrPermissionDenied
 	}
 	host, _, _ := net.SplitHostPort(address)

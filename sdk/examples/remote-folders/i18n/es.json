@@ -30,5 +30,17 @@
   "setup": "Conectar un servidor WebDAV",
   "setupHint": "Escribe la dirección del servidor, inicia sesión y elige las carpetas que quieres añadir.",
   "pickFolders": "Elegir carpetas",
-  "pickHint": "Escribe / para ver las carpetas de la raíz o una ruta para ver su contenido."
+  "pickHint": "Escribe / para ver las carpetas de la raíz o una ruta para ver su contenido.",
+  "sftp": "Carpetas SFTP",
+  "sftpDescription": "Añade películas y series desde un servidor SFTP.",
+  "sftpAddressHint": "Escribe el nombre y el puerto del servidor, por ejemplo, files.example.net:22.",
+  "sftpPinLabel": "Huella del servidor",
+  "sftpPinHint": "Compara esta huella con la que te dio el administrador del servidor antes de seleccionarla.",
+  "sftpSignIn": "Método de inicio de sesión",
+  "sftpKeyLabel": "Clave privada",
+  "sftpPassphrase": "Frase de contraseña de la clave privada",
+  "sftpSetup": "Conectar un servidor SFTP",
+  "sftpPin": "Comprueba y aprueba la huella de este servidor.",
+  "sftpChanged": "La huella del servidor ha cambiado. Comprueba el servidor antes de aprobar otra huella.",
+  "sftpKey": "Ether no pudo abrir la clave privada. Comprueba el formato y la frase de contraseña."
 }

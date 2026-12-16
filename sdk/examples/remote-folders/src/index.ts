@@ -28,6 +28,11 @@ import {
 } from "./webdav";
 import type { ListedEntry, ListingHost } from "./webdav";
 
+import { listSFTP, readSFTP, sftpAddress, sftpFingerprint } from "./sftp";
+import type { SFTPHost } from "./sftp";
+import { SSHError } from "./ssh-wire";
+
+type Protocol = "webdav" | "sftp";
 type Kind = "remote-movies" | "remote-shows";
 interface SourceFile {
   path: string;
@@ -58,6 +63,7 @@ interface Item {
   fields?: Record<string, string>;
   hints?: {
     address: string;
+    protocol?: Protocol;
     files: SourceFile[];
     parts?: { name?: string; size: number; mime: string }[];
   };
@@ -67,9 +73,15 @@ interface Request {
   method: string;
   locale?: string;
   query?: Record<string, string>;
-  body?: { item?: Item; partIndex?: number };
+  body?: {
+    item?: Item;
+    partIndex?: number;
+    ref?: string;
+    offset?: number;
+    length?: number;
+  };
 }
-interface Host extends ListingHost {
+interface Host extends ListingHost, SFTPHost {
   settings: { get(): Record<string, unknown> };
   media: {
     identifyListing(
@@ -114,8 +126,8 @@ const messages: Record<string, typeof text_en> = {
 };
 
 const KINDS: Kind[] = ["remote-movies", "remote-shows"];
-const JOB = "/ether/job/refresh-folders";
-const STATE_KEY = "folder-refresh";
+const WEB_DAV_JOB = "/ether/job/refresh-folders";
+const SFTP_JOB = "/ether/job/refresh-sftp-folders";
 const PAGE_SIZE = 60;
 const MAX_FOLDERS = 5000;
 
@@ -174,17 +186,16 @@ function stableID(...parts: (string | number)[]): string {
   );
 }
 
-function settings() {
+function settings(protocol: Protocol) {
   const data = ether.settings.get();
-  const raw = String(data.webdavAddress ?? "");
-  const connections = Number(data.webdavConnections ?? 2);
+  const raw = String(data[protocol + "Address"] ?? "");
+  const connections = Number(data[protocol + "Connections"] ?? 2);
+  const picks = data[protocol + "FolderPicks"];
   const paths = [
     ...new Set(
       [
-        ...(Array.isArray(data.webdavFolderPicks)
-          ? data.webdavFolderPicks.map(String)
-          : []),
-        ...String(data.webdavFolders ?? "").split(/\r?\n/),
+        ...(Array.isArray(picks) ? picks.map(String) : []),
+        ...String(data[protocol + "Folders"] ?? "").split(/\r?\n/),
       ]
         .map((entry) => entry.trim())
         .filter(Boolean)
@@ -200,15 +211,42 @@ function settings() {
   );
   if (roots.length > 32) throw new ListingError("folders");
   return {
-    enabled: data["integration.webdav.enabled"] === true,
-    address: raw ? shareAddress(raw) : "",
+    protocol,
+    enabled: data["integration." + protocol + ".enabled"] === true,
+    address: raw
+      ? protocol === "sftp"
+        ? sftpAddress(raw)
+        : shareAddress(raw)
+      : "",
+    fingerprint: String(data.sftpFingerprint ?? "").trim(),
+    signIn: String(data.sftpSignIn ?? "password"),
     connections: Math.max(
       2,
       Math.min(4, Number.isInteger(connections) ? connections : 2),
     ),
     roots,
-    arrFolder: String(data.webdavArrFolder ?? "").trim(),
+    arrFolder: String(data[protocol + "ArrFolder"] ?? "").trim(),
   };
+}
+
+type FolderSettings = ReturnType<typeof settings>;
+
+function list(
+  config: FolderSettings,
+  path: string,
+  timeout = 4000,
+): ListedEntry[] {
+  if (config.protocol === "sftp") {
+    return listSFTP(
+      ether,
+      config.address,
+      config.fingerprint,
+      config.signIn,
+      path,
+      timeout,
+    );
+  }
+  return listDirectory(ether, config.address, path, timeout);
 }
 
 function folderKey(address: string, folder: Folder): string {
@@ -225,11 +263,12 @@ function parentFolder(path: string): string {
 }
 
 function matchedItems(
-  address: string,
+  config: FolderSettings,
   folder: Folder,
   files: SourceFile[],
   matches: Match[],
 ): Record<Kind, Item[]> {
+  const { address, protocol } = config;
   const movie = new Map<string, Item>();
   const television = new Map<string, Item>();
   const byName = new Map(
@@ -249,7 +288,7 @@ function matchedItems(
     const title =
       identity?.Title || match.Title || match.RelPath.split("/").pop()!;
     const id = stableID(address, folder.root, sourceFiles[0].path);
-    const fields: Record<string, string> = { catalogue: "webdav" };
+    const fields: Record<string, string> = { catalogue: protocol };
     if (identity?.IDs.TMDB) fields.tmdb = String(identity.IDs.TMDB);
     if (identity?.IDs.IMDB) fields.imdb = identity.IDs.IMDB;
     if (identity?.IDs.TVDB) fields.tvdb = String(identity.IDs.TVDB);
@@ -261,7 +300,7 @@ function matchedItems(
             mime: mime(file.path),
           }))
         : undefined;
-    const hints = { address, files: sourceFiles, parts };
+    const hints = { address, protocol, files: sourceFiles, parts };
     if (match.Kind === "movie") {
       movie.set(id, {
         id,
@@ -345,14 +384,14 @@ function folderFiles(folder: Folder, entries: ListedEntry[]): SourceFile[] {
 }
 
 function publish(
-  address: string,
-  arrFolder: string,
+  config: FolderSettings,
   folder: Folder,
   page: NonNullable<Work["page"]>,
   key: string,
 ) {
   // Keep all pages of one directory in the listing context for stack and
   // episode naming. Only the selected page performs metadata searches.
+  const { arrFolder } = config;
   const files = page.files.slice(page.offset, page.offset + PAGE_SIZE);
   const mapped =
     arrFolder && folder.root
@@ -363,7 +402,7 @@ function publish(
     page.files,
     files.map((file) => file.path),
   );
-  const results = matchedItems(address, folder, page.files, matches);
+  const results = matchedItems(config, folder, page.files, matches);
   const old = read<Snapshot>(key) ?? { listing: "", keys: keys() };
 
   for (const kind of KINDS) {
@@ -401,10 +440,12 @@ function removeKeys(old: ItemKeys, keep = keys()) {
   }
 }
 
-function refresh(config: ReturnType<typeof settings>) {
+function refresh(config: FolderSettings) {
+  const stateKey =
+    config.protocol === "webdav" ? "folder-refresh" : "sftp-folder-refresh";
   if (!config.enabled || !config.address) return { done: true };
   const signature = stableID(config.address, config.arrFolder, ...config.roots);
-  const stored = read<Work>(STATE_KEY);
+  const stored = read<Work>(stateKey);
   let work = stored;
   if (!work || work.signature !== signature || !work.started) {
     work = {
@@ -416,7 +457,7 @@ function refresh(config: ReturnType<typeof settings>) {
       ],
       started: true,
     };
-    write(STATE_KEY, work);
+    write(stateKey, work);
   }
   if (!work.pending.length) {
     const seen = new Set(work.seen);
@@ -428,9 +469,9 @@ function refresh(config: ReturnType<typeof settings>) {
     }
     work.previous = stale.slice(PAGE_SIZE);
     work.started = work.previous.length !== 0;
-    write(STATE_KEY, work);
+    write(stateKey, work);
     if (work.started) return { continueInMs: 250 };
-    write("integration.webdav.status", {
+    write("integration." + config.protocol + ".status", {
       health: "ok",
       lastSync: new Date().toISOString(),
     });
@@ -439,7 +480,7 @@ function refresh(config: ReturnType<typeof settings>) {
   const folder = work.pending[0];
   const key = folderKey(config.address, folder);
   if (!work.page) {
-    const entries = listDirectory(ether, config.address, folder.path);
+    const entries = list(config, folder.path);
     const children = entries
       .filter((entry) => entry.directory)
       .map((entry) => ({ root: folder.root, path: entry.path }));
@@ -450,7 +491,7 @@ function refresh(config: ReturnType<typeof settings>) {
     if (read<Snapshot>(key)?.listing === listing) {
       work.pending.shift();
       work.seen.push(key);
-      write(STATE_KEY, work);
+      write(stateKey, work);
       return { continueInMs: 250 };
     }
     work.page = {
@@ -462,14 +503,14 @@ function refresh(config: ReturnType<typeof settings>) {
     // Include partially published folders in the next reconciliation after
     // settings changes, even if this pass never reaches its final page.
     if (!work.previous.includes(key)) work.previous.push(key);
-    write(STATE_KEY, work);
+    write(stateKey, work);
   }
-  if (publish(config.address, config.arrFolder, folder, work.page, key)) {
+  if (publish(config, folder, work.page, key)) {
     work.pending.shift();
     work.seen.push(key);
     delete work.page;
   }
-  write(STATE_KEY, work);
+  write(stateKey, work);
   return { continueInMs: 250 };
 }
 
@@ -493,16 +534,41 @@ function mime(path: string): string {
   }
 }
 
-function resolve(req: Request, config: ReturnType<typeof settings>) {
+function resolve(req: Request) {
   const hints = req.body?.item?.hints;
   const file = hints?.files[req.body?.partIndex ?? 0];
+  const config = settings(hints?.protocol === "sftp" ? "sftp" : "webdav");
+  const root = file
+    ? config.roots.find((entry) => !entry || file.path.startsWith(entry + "/"))
+    : undefined;
   if (
     !config.enabled ||
     !file ||
     hints?.address !== config.address ||
-    !config.roots.some((root) => !root || file.path.startsWith(root + "/"))
+    root === undefined
   )
     return { sources: [] };
+  if (config.protocol === "sftp") {
+    if (!config.fingerprint) return { sources: [] };
+    return {
+      sources: [
+        {
+          id: stableID(config.address, file.path, file.size, file.modified),
+          pattern: "plugin",
+          byteSourceRef: JSON.stringify({
+            address: config.address,
+            path: file.path,
+            size: file.size,
+            root,
+          }),
+          byteSourceName: file.path.split("/").pop(),
+          mime: mime(file.path),
+          size: file.size,
+          connections: config.connections,
+        },
+      ],
+    };
+  }
   return {
     sources: [
       {
@@ -519,12 +585,12 @@ function resolve(req: Request, config: ReturnType<typeof settings>) {
   };
 }
 
-function folderOptions(address: string, query: string) {
-  if (!address || query.length > 4096) return [];
+function folderOptions(config: FolderSettings, query: string) {
+  if (!config.address || query.length > 4096) return [];
   const slash = query.lastIndexOf("/");
   const folder = segments(slash < 0 ? "" : query.slice(0, slash)).join("/");
   const prefix = query.slice(slash + 1).toLowerCase();
-  const entries = listDirectory(ether, address, folder, 1200);
+  const entries = list(config, folder, 1200);
   const options = entries
     .filter(
       (entry) =>
@@ -537,55 +603,129 @@ function folderOptions(address: string, query: string) {
   return options;
 }
 
+function readPluginBytes(req: Request) {
+  const config = settings("sftp");
+  const { ref, offset, length } = req.body ?? {};
+  if (
+    !config.enabled ||
+    !ref ||
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(length)
+  )
+    throw new SSHError("unavailable");
+  const file = JSON.parse(ref) as {
+    address: string;
+    path: string;
+    size: number;
+    root: string;
+  };
+  if (
+    file.address !== config.address ||
+    !config.roots.includes(file.root) ||
+    (file.root && !file.path.startsWith(file.root + "/")) ||
+    segments(file.path).join("/") !== file.path ||
+    !Number.isSafeInteger(file.size) ||
+    offset! < 0 ||
+    length! < 1 ||
+    length! > 128 << 10 ||
+    offset! > file.size - length!
+  )
+    throw new SSHError("folders");
+  return {
+    base64: readSFTP(
+      ether,
+      config.address,
+      config.fingerprint,
+      config.signIn,
+      file.path,
+      file.root,
+      file.size,
+      offset!,
+      length!,
+    ),
+  };
+}
+
 export function handle(req: Request) {
   try {
-    const config = settings();
-    if (
-      req.path === "/ether/options/webdavFolderPicks" &&
-      req.method === "GET"
-    ) {
+    if (req.method === "GET") {
+      if (
+        req.path === "/ether/options/webdavFolderPicks" ||
+        req.path === "/ether/options/sftpFolderPicks"
+      ) {
+        const config = settings(req.path.includes("sftp") ? "sftp" : "webdav");
+        return {
+          status: 200,
+          body: folderOptions(config, (req.query?.q ?? "/").trim()),
+        };
+      }
+      if (req.path === "/ether/options/sftpFingerprint") {
+        const config = settings("sftp");
+        if (!config.address) return { status: 200, body: [] };
+        const value = config.fingerprint || sftpFingerprint(config.address);
+        return { status: 200, body: [{ value, label: value }] };
+      }
+      return { status: 404, body: {} };
+    }
+    if (req.method !== "POST") return { status: 404, body: {} };
+    if (req.path === "/ether/configure") return { status: 200, body: {} };
+    if (req.path === "/ether/v1/bytes/read")
+      return { status: 200, body: readPluginBytes(req) };
+    if (req.path === WEB_DAV_JOB || req.path === SFTP_JOB) {
       return {
         status: 200,
-        body: folderOptions(config.address, (req.query?.q ?? "/").trim()),
+        body: refresh(settings(req.path === SFTP_JOB ? "sftp" : "webdav")),
       };
     }
-    if (req.path === "/ether/v1/setup/check-folders" && req.method === "POST") {
+    if (req.path === "/ether/v1/setup/check-sftp-server") {
+      const config = settings("sftp");
+      if (!config.address) throw new SSHError("address");
+      const fingerprint = sftpFingerprint(config.address);
+      if (config.fingerprint && fingerprint !== config.fingerprint)
+        throw new SSHError("sftpChanged");
+      return { status: 200, body: { ok: true, detail: fingerprint } };
+    }
+    if (
+      req.path === "/ether/v1/setup/check-folders" ||
+      req.path === "/ether/v1/setup/check-sftp-folders"
+    ) {
+      const config = settings(req.path.includes("sftp") ? "sftp" : "webdav");
       if (!config.roots.length) throw new ListingError("folders");
+      if (config.protocol === "sftp") list(config, config.roots[0]);
       return { status: 200, body: { ok: true } };
     }
-    if (req.path === JOB && req.method === "POST")
-      return { status: 200, body: refresh(config) };
     if (
-      (req.path === "/ether/v1/setup/check-webdav" ||
-        req.path === "/ether/test") &&
-      req.method === "POST"
+      req.path === "/ether/v1/setup/check-sftp" ||
+      req.path === "/ether/v1/setup/check-webdav" ||
+      req.path === "/ether/test"
     ) {
+      const config = settings(req.path.endsWith("sftp") ? "sftp" : "webdav");
       if (!config.address) throw new ListingError("address");
-      for (const root of (config.roots.length ? config.roots : [""]).slice(
-        0,
-        1,
-      ))
-        listDirectory(ether, config.address, root);
+      list(config, config.roots[0] ?? "");
       return { status: 200, body: { ok: true } };
     }
-    if (
-      /^\/ether\/v1\/kinds\/remote-(movies|shows)\/resolve$/.test(req.path) &&
-      req.method === "POST"
-    ) {
-      return { status: 200, body: resolve(req, config) };
+    if (/^\/ether\/v1\/kinds\/remote-(movies|shows)\/resolve$/.test(req.path)) {
+      return { status: 200, body: resolve(req) };
     }
     return { status: 404, body: {} };
   } catch (err) {
-    const reason = err instanceof ListingError ? err.reason : "unavailable";
+    const reason =
+      err instanceof ListingError || err instanceof SSHError
+        ? err.reason
+        : "unavailable";
     if (req.path.startsWith("/ether/options/"))
       return { status: 200, body: [] };
     const locale = req.locale ?? "";
     const copy =
       messages[locale] ?? messages[locale.split("-")[0]] ?? messages.en;
+    const detail =
+      err instanceof SSHError && err.fingerprint
+        ? copy[reason] + " " + err.fingerprint
+        : copy[reason];
     if (req.path.startsWith("/ether/v1/setup/") || req.path === "/ether/test") {
       return {
         status: 200,
-        body: { ok: false, detail: copy[reason], message: copy[reason] },
+        body: { ok: false, detail, message: detail },
       };
     }
     const code =
@@ -596,7 +736,7 @@ export function handle(req: Request) {
           : "invalid_settings";
     return {
       status: reason === "unavailable" ? 503 : 422,
-      body: { error: { code, message: copy[reason] } },
+      body: { error: { code, message: detail } },
     };
   }
 }

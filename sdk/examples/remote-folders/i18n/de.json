@@ -30,5 +30,17 @@
   "setup": "WebDAV-Server verbinden",
   "setupHint": "Gib die Serveradresse ein, melde dich an und wähle die gewünschten Ordner aus.",
   "pickFolders": "Ordner auswählen",
-  "pickHint": "Gib / ein, um die obersten Ordner zu sehen, oder einen Ordnerpfad für dessen Inhalt."
+  "pickHint": "Gib / ein, um die obersten Ordner zu sehen, oder einen Ordnerpfad für dessen Inhalt.",
+  "sftp": "SFTP-Ordner",
+  "sftpDescription": "Füge Filme und Serien von einem SFTP-Server hinzu.",
+  "sftpAddressHint": "Gib Servername und Port ein, zum Beispiel files.example.net:22.",
+  "sftpPinLabel": "Serverfingerabdruck",
+  "sftpPinHint": "Vergleiche diesen Fingerabdruck mit dem, den du von der Serververwaltung erhalten hast.",
+  "sftpSignIn": "Anmeldemethode",
+  "sftpKeyLabel": "Privater Schlüssel",
+  "sftpPassphrase": "Passphrase des privaten Schlüssels",
+  "sftpSetup": "SFTP-Server verbinden",
+  "sftpPin": "Prüfe und bestätige diesen Serverfingerabdruck.",
+  "sftpChanged": "Der Serverfingerabdruck hat sich geändert. Prüfe den Server, bevor du einen neuen Fingerabdruck bestätigst.",
+  "sftpKey": "Ether konnte den privaten Schlüssel nicht öffnen. Prüfe Format und Passphrase."
 }

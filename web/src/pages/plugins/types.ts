@@ -66,7 +66,12 @@ export interface PluginGrants {
 export const TCP_OWNER_PERMISSION = "This plugin can connect to servers you list";
 
 export interface DeclaredPermissions {
-  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
+  tcp?: {
+    destinations: string[];
+    caSetting?: string;
+    insecureSetting?: string;
+    playback?: boolean;
+  };
   network?: string[];
   catalog?: string;
   viewers?: {
@@ -634,6 +639,13 @@ export function buildGrantItems(detail: PluginDetail): GrantItem[] {
       label: d.tcp.destinations.includes("operator")
         ? t("This plugin can connect to servers you list")
         : t("Connects to {hosts}", { hosts: servers.join(", ") }),
+      revocable: true,
+    });
+  }
+  if (d.tcp?.playback) {
+    items.push({
+      key: "tcp.playback",
+      label: t("Keeps approved server connections open while you watch"),
       revocable: true,
     });
   }

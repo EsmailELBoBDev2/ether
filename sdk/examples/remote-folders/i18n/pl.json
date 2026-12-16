@@ -30,5 +30,17 @@
   "setup": "Połącz z serwerem WebDAV",
   "setupHint": "Wpisz adres serwera, zaloguj się i wybierz foldery do dodania.",
   "pickFolders": "Wybierz foldery",
-  "pickHint": "Wpisz /, aby zobaczyć główne foldery, albo wpisz ścieżkę folderu, aby zobaczyć jego zawartość."
+  "pickHint": "Wpisz /, aby zobaczyć główne foldery, albo wpisz ścieżkę folderu, aby zobaczyć jego zawartość.",
+  "sftp": "Foldery SFTP",
+  "sftpDescription": "Dodaj filmy i seriale z serwera SFTP.",
+  "sftpAddressHint": "Wpisz nazwę serwera i port, na przykład files.example.net:22.",
+  "sftpPinLabel": "Odcisk klucza serwera",
+  "sftpPinHint": "Przed wybraniem odcisku porównaj go z odciskiem podanym przez administratora serwera.",
+  "sftpSignIn": "Metoda logowania",
+  "sftpKeyLabel": "Klucz prywatny",
+  "sftpPassphrase": "Hasło klucza prywatnego",
+  "sftpSetup": "Połącz z serwerem SFTP",
+  "sftpPin": "Sprawdź i zatwierdź odcisk klucza tego serwera.",
+  "sftpChanged": "Odcisk klucza serwera zmienił się. Sprawdź serwer przed zatwierdzeniem nowego odcisku.",
+  "sftpKey": "Ether nie mógł otworzyć klucza prywatnego. Sprawdź jego format i hasło."
 }

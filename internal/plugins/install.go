@@ -1542,6 +1542,9 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 		m.closeRuntime(id)
 		return nil, err
 	}
+	if r.Manifest.Ether != nil && r.Manifest.Ether.Permissions.TCP != nil && r.Manifest.Ether.Permissions.TCP.Playback {
+		m.closeHostedTCPScopes(id)
+	}
 	m.forgetSeasons(id)
 	quarantined := m.settingsQuarantined(id)
 	if quarantined {

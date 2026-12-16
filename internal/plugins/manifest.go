@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -437,6 +438,9 @@ func isHTTPSURL(s string) bool {
 
 func validatePermissions(p Permissions, add func(string, string)) {
 	if p.TCP != nil {
+		if p.TCP.Playback && !slices.Contains(p.TCP.Destinations, OperatorNetworkEntry) {
+			add("ether.permissions.tcp.playback", "requires addresses approved by the owner")
+		}
 		if len(p.TCP.Destinations) < 1 || len(p.TCP.Destinations) > 32 {
 			add("ether.permissions.tcp.destinations", "list between 1 and 32 addresses")
 		}

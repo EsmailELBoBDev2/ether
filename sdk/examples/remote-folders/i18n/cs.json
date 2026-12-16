@@ -30,5 +30,17 @@
   "setup": "Připojit server WebDAV",
   "setupHint": "Zadejte adresu serveru, přihlaste se a vyberte složky k přidání.",
   "pickFolders": "Vybrat složky",
-  "pickHint": "Zadejte / pro zobrazení hlavních složek nebo cestu ke složce pro zobrazení jejího obsahu."
+  "pickHint": "Zadejte / pro zobrazení hlavních složek nebo cestu ke složce pro zobrazení jejího obsahu.",
+  "sftp": "Složky SFTP",
+  "sftpDescription": "Přidejte filmy a seriály ze serveru SFTP.",
+  "sftpAddressHint": "Zadejte název serveru a port, například files.example.net:22.",
+  "sftpPinLabel": "Otisk serveru",
+  "sftpPinHint": "Před výběrem porovnejte otisk s otiskem od správce serveru.",
+  "sftpSignIn": "Způsob přihlášení",
+  "sftpKeyLabel": "Soukromý klíč",
+  "sftpPassphrase": "Heslová fráze soukromého klíče",
+  "sftpSetup": "Připojit server SFTP",
+  "sftpPin": "Zkontrolujte a schvalte otisk tohoto serveru.",
+  "sftpChanged": "Otisk serveru se změnil. Před schválením nového otisku zkontrolujte server.",
+  "sftpKey": "Ether nemohl otevřít soukromý klíč. Zkontrolujte formát a heslovou frázi."
 }

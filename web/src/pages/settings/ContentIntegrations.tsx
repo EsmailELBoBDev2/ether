@@ -254,6 +254,7 @@ function ServiceFields({
       onChange={onChange}
       prefix=""
       errors={{}}
+      loadOptions={source.pluginId ? searchOptions : undefined}
       searchOptions={source.pluginId ? searchOptions : undefined}
       showUnknownFields={false}
     />

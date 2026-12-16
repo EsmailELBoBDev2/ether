@@ -30,5 +30,17 @@
   "setup": "WebDAV sunucusuna bağlan",
   "setupHint": "Sunucu adresini girin, oturum açın ve eklenecek klasörleri seçin.",
   "pickFolders": "Klasörleri seç",
-  "pickHint": "Üst düzey klasörleri görmek için /, bir klasörün içeriğini görmek için yolunu yazın."
+  "pickHint": "Üst düzey klasörleri görmek için /, bir klasörün içeriğini görmek için yolunu yazın.",
+  "sftp": "SFTP klasörleri",
+  "sftpDescription": "Bir SFTP sunucusundan film ve dizi ekleyin.",
+  "sftpAddressHint": "Sunucu adını ve bağlantı noktasını girin, örneğin files.example.net:22.",
+  "sftpPinLabel": "Sunucu parmak izi",
+  "sftpPinHint": "Seçmeden önce bu parmak izini sunucu yöneticinizin verdiği parmak iziyle karşılaştırın.",
+  "sftpSignIn": "Oturum açma yöntemi",
+  "sftpKeyLabel": "Özel anahtar",
+  "sftpPassphrase": "Özel anahtar parolası",
+  "sftpSetup": "SFTP sunucusuna bağlan",
+  "sftpPin": "Bu sunucunun parmak izini kontrol edin ve onaylayın.",
+  "sftpChanged": "Sunucu parmak izi değişti. Yeni bir parmak izini onaylamadan önce sunucuyu kontrol edin.",
+  "sftpKey": "Ether özel anahtarı açamadı. Biçimi ve parolayı kontrol edin."
 }

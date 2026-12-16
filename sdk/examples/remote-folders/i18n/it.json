@@ -30,5 +30,17 @@
   "setup": "Connetti un server WebDAV",
   "setupHint": "Inserisci l’indirizzo del server, accedi e scegli le cartelle da aggiungere.",
   "pickFolders": "Scegli le cartelle",
-  "pickHint": "Digita / per vedere le cartelle principali, oppure un percorso per vederne il contenuto."
+  "pickHint": "Digita / per vedere le cartelle principali, oppure un percorso per vederne il contenuto.",
+  "sftp": "Cartelle SFTP",
+  "sftpDescription": "Aggiungi film e serie TV da un server SFTP.",
+  "sftpAddressHint": "Inserisci il nome e la porta del server, ad esempio files.example.net:22.",
+  "sftpPinLabel": "Impronta del server",
+  "sftpPinHint": "Confronta questa impronta con quella fornita dall’amministratore del server prima di selezionarla.",
+  "sftpSignIn": "Metodo di accesso",
+  "sftpKeyLabel": "Chiave privata",
+  "sftpPassphrase": "Frase segreta della chiave privata",
+  "sftpSetup": "Connetti un server SFTP",
+  "sftpPin": "Verifica e approva l’impronta di questo server.",
+  "sftpChanged": "L’impronta del server è cambiata. Verifica il server prima di approvarne una nuova.",
+  "sftpKey": "Ether non ha potuto aprire la chiave privata. Controlla il formato e la frase segreta."
 }

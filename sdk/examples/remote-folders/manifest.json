@@ -22,7 +22,18 @@
     "permissions": {
       "network": ["operator"],
       "catalog": "read",
-      "secrets": ["webdavUser", "webdavPassword"]
+      "secrets": [
+        "webdavUser",
+        "webdavPassword",
+        "sftpUser",
+        "sftpPassword",
+        "sftpPrivateKey",
+        "sftpPassphrase"
+      ],
+      "tcp": {
+        "destinations": ["operator"],
+        "playback": true
+      }
     },
     "settings": {
       "$ref": "settings.schema.json"
@@ -211,6 +222,27 @@
           "testRoute": "/ether/v1/setup/check-webdav",
           "job": "/ether/job/refresh-folders",
           "jobRefreshHours": 6
+        },
+        {
+          "key": "sftp",
+          "role": "catalog",
+          "label": "$t:sftp",
+          "description": "$t:sftpDescription",
+          "mediaKinds": ["remote-movies", "remote-shows"],
+          "requiredFields": ["sftpAddress", "sftpFingerprint", "sftpUser"],
+          "settings": [
+            "sftpSignIn",
+            "sftpPassword",
+            "sftpPrivateKey",
+            "sftpPassphrase",
+            "sftpFolderPicks",
+            "sftpFolders",
+            "sftpConnections",
+            "sftpArrFolder"
+          ],
+          "testRoute": "/ether/v1/setup/check-sftp",
+          "job": "/ether/job/refresh-sftp-folders",
+          "jobRefreshHours": 6
         }
       ],
       "setup": {
@@ -221,7 +253,8 @@
             "hint": "$t:setupHint",
             "fields": ["webdavAddress", "webdavUser", "webdavPassword"],
             "test": "/ether/v1/setup/check-webdav",
-            "required": true
+            "required": false,
+            "optional": true
           },
           {
             "key": "folders",
@@ -234,7 +267,44 @@
               "webdavArrFolder"
             ],
             "test": "/ether/v1/setup/check-folders",
-            "required": true
+            "required": false,
+            "optional": true
+          },
+          {
+            "key": "sftp-server",
+            "label": "$t:sftpSetup",
+            "hint": "$t:sftpAddressHint",
+            "fields": ["sftpAddress"],
+            "test": "/ether/v1/setup/check-sftp-server",
+            "optional": true
+          },
+          {
+            "key": "sftp-signin",
+            "label": "$t:sftpSignIn",
+            "hint": "$t:sftpPinHint",
+            "fields": [
+              "sftpFingerprint",
+              "sftpUser",
+              "sftpSignIn",
+              "sftpPassword",
+              "sftpPrivateKey",
+              "sftpPassphrase"
+            ],
+            "test": "/ether/v1/setup/check-sftp",
+            "optional": true
+          },
+          {
+            "key": "sftp-folders",
+            "label": "$t:pickFolders",
+            "hint": "$t:pickHint",
+            "fields": [
+              "sftpFolderPicks",
+              "sftpFolders",
+              "sftpConnections",
+              "sftpArrFolder"
+            ],
+            "test": "/ether/v1/setup/check-sftp-folders",
+            "optional": true
           }
         ]
       }

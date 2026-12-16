@@ -30,5 +30,17 @@
   "setup": "Anslut en WebDAV-server",
   "setupHint": "Ange serveradressen, logga in och välj mapparna du vill lägga till.",
   "pickFolders": "Välj mappar",
-  "pickHint": "Skriv / för att se mapparna på översta nivån, eller ange en sökväg för att se innehållet."
+  "pickHint": "Skriv / för att se mapparna på översta nivån, eller ange en sökväg för att se innehållet.",
+  "sftp": "SFTP-mappar",
+  "sftpDescription": "Lägg till filmer och serier från en SFTP-server.",
+  "sftpAddressHint": "Ange servernamn och port, till exempel files.example.net:22.",
+  "sftpPinLabel": "Serverns fingeravtryck",
+  "sftpPinHint": "Jämför fingeravtrycket med det som serveradministratören har gett dig innan du väljer det.",
+  "sftpSignIn": "Inloggningsmetod",
+  "sftpKeyLabel": "Privat nyckel",
+  "sftpPassphrase": "Lösenfras för privat nyckel",
+  "sftpSetup": "Anslut en SFTP-server",
+  "sftpPin": "Kontrollera och godkänn serverns fingeravtryck.",
+  "sftpChanged": "Serverns fingeravtryck har ändrats. Kontrollera servern innan du godkänner ett nytt fingeravtryck.",
+  "sftpKey": "Ether kunde inte öppna den privata nyckeln. Kontrollera formatet och lösenfrasen."
 }

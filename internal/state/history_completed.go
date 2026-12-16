@@ -10,6 +10,21 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+func init() {
+	store.Register("state_completed_home_window", 1, `CREATE INDEX state_history_completed_home_window
+		ON state_history(user_id, viewed_at DESC, rating_key) WHERE completed=1;`)
+}
+
+// CompletedHomeWindow checks the raw event bound before the grouped Home
+// review read. The probe walks only a prefix of this viewer's completed year.
+func (s *State) CompletedHomeWindow(ctx context.Context, userID int64, from, to time.Time, limit int) (bool, error) {
+	var tooMany bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_history
+		WHERE user_id=? AND completed=1 AND viewed_at>=? AND viewed_at<?
+		ORDER BY viewed_at DESC LIMIT 1 OFFSET ?)`, userID, from.UnixNano(), to.UnixNano(), limit).Scan(&tooMany)
+	return !tooMany, err
+}
+
 // completedBetweenQuery is one row per key the viewer completed in the
 // window, latest completion first. It reads only this viewer's completed rows
 // on state_history_continue_series (user_id, completed, rating_key, viewed_at),

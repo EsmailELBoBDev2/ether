@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
@@ -742,7 +743,7 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	if startsAtBucket {
 		r = r.WithContext(frontend.WithLibraryJumpRead(r.Context()))
 	}
-	r = r.WithContext(frontend.WithLibraryCardPage(r.Context()))
+	r = r.WithContext(frontend.WithLibraryCardPage(core.WithClientCatalogueCount(r.Context())))
 	page, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, q)
 	if c.After != 0 && errors.Is(err, frontend.ErrSeekUnavailable) {
 		fail(w, frontend.ErrLiveGuideStale, r)

@@ -930,6 +930,10 @@ func (s *Service) ownedMemberFilter(ctx context.Context, v *core.User, stored *c
 }
 
 func (s *Service) countOwnedMembers(ctx context.Context, f core.Filter, id int64) (int, error) {
+	if s.d.CollectionMemberCounts != nil {
+		counts, err := s.d.CollectionMemberCounts(ctx, f, []int64{id})
+		return counts[id], err
+	}
 	f.CollectionMembers = id
 	page, err := s.d.Browse(ctx, core.BrowseQuery{Filter: f, Limit: 1})
 	return page.Total, err

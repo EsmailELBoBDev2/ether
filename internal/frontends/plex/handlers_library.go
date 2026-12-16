@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -1456,7 +1457,10 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if !needsPostPolicy {
 		q := br.q
 		q.Offset, q.Limit = offset, size
-		if size == 0 {
+		if core.ClientCatalogueCount(ctx) {
+			q.NoTotal, q.CheapTotal = true, true
+			q.Limit++ // Keep advertising another page while a lookahead row exists.
+		} else if size == 0 {
 			q.Limit = 1 // learn the total without rendering items
 		}
 		page, err := s.catalog().Browse(ctx, q)
@@ -1466,8 +1470,21 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		items := page.Items
 		if size == 0 {
 			items = nil
+		} else {
+			items = items[:min(len(items), size)]
 		}
 		total := page.Total
+		if core.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
+			// The catalogue can clamp a large requested window, including
+			// its lookahead. Check the following row before ending the list.
+			next := q
+			next.Offset, next.Limit, next.CheapTotal = offset+len(items), 1, false
+			lookahead, err := s.catalog().Browse(ctx, next)
+			if err != nil {
+				return nil, 0, offset, err
+			}
+			total = max(total, next.Offset+len(lookahead.Items))
+		}
 		if br.limit > 0 && total > br.limit {
 			total = br.limit
 		}
@@ -1480,6 +1497,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	for scanned < maxScan {
 		q := br.q
 		q.Offset, q.Limit = scanned, chunk
+		if core.ClientCatalogueCount(ctx) {
+			q.NoTotal, q.CheapTotal = true, true
+		}
 		page, err := s.catalog().Browse(ctx, q)
 		if err != nil {
 			return nil, 0, offset, err
@@ -1501,7 +1521,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			matched++
 		}
 		scanned += len(page.Items)
-		if scanned >= page.Total {
+		if page.TotalExact && scanned >= page.Total || len(page.Items) < chunk {
 			break
 		}
 	}
@@ -1778,6 +1798,9 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 	br.q.Filter, scoped = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
 	if scoped {
 		ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
+	}
+	if sub == "all" || sub == "unwatched" {
+		ctx = core.WithClientCatalogueCount(ctx)
 	}
 	items, total, offset, err := s.browse(ctx, pr, br)
 	if err != nil {

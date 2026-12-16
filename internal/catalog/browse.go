@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -140,6 +141,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	boundedTotal := core.BoundedItemTotals(ctx) && !q.NoTotal
 	if boundedTotal {
 		bkey += "|bounded-total"
+	}
+	if q.NoTotal && q.CheapTotal && core.ClientCatalogueCount(ctx) {
+		bkey += "|client-count"
 	}
 	if q.TalliedTotalOnly {
 		bkey += "|tallied-total"
@@ -315,17 +319,34 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
-	if q.AfterKey > 0 && seekableBrowse(q) {
-		items, err := c.seekPage(ctx, q, where, args, offset, limit, resolvedStudios != nil)
-		if err != nil {
+	checkpoint := ""
+	seekOffset, after := offset, q.AfterKey
+	if pageCacheable && rank == nil && q.AfterKey == 0 && q.Sort != core.SortPopularity && core.ClientCatalogueCount(ctx) && seekableBrowse(q) {
+		checkpoint = fmt.Sprintf("client-page|%s|%s|%v|", ckey, q.Sort, q.Desc)
+		if offset > 0 && after == 0 {
+			c.cacheMu.Lock()
+			if saved, ok := c.browseCache.Get(checkpoint + strconv.Itoa(offset)); ok && pageCursorLive(saved, gen, minBucket) {
+				after, seekOffset = saved.page.Items[0].Key, 0
+			}
+			c.cacheMu.Unlock()
+		}
+	}
+	if after > 0 && seekableBrowse(q) {
+		seek := q
+		seek.AfterKey = after
+		items, err := c.seekPage(ctx, seek, where, args, seekOffset, limit, resolvedStudios != nil)
+		if err == nil {
+			if q.NoTotal && !totalExact {
+				total = offset + len(items)
+			}
+			c.rememberClientBrowseEnd(checkpoint, offset, items, gen, minBucket)
+			return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
+		}
+		if q.AfterKey != 0 || !errors.Is(err, core.ErrSeekUnavailable) {
 			return core.Page{}, err
 		}
-		if q.NoTotal && !totalExact {
-			total = offset + len(items)
-		}
-
-		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
+
 	if q.Sort != core.SortReleased && q.Sort != core.SortKey && q.Filter.CollectionMembers != 0 {
 		// A collection library reads its page straight from the semi-join:
 		// the cached page keys cannot promise to follow a rebuild, and the
@@ -378,6 +399,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
+	if keysetHint == "" && q.Filter.IncludeKeys == nil && core.ClientCatalogueCount(ctx) {
+		if index := clientSortIndex(q); index != "" {
+			keysetHint = c.indexedBy(index)
+		}
+	}
 	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
 		index := "catalog_titles_rating_order"
 		if q.Filter.Type == "" {
@@ -541,6 +567,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if q.NoTotal && !totalExact {
 		total = offset + len(items)
 	}
+	c.rememberClientBrowseEnd(checkpoint, offset, items, gen, minBucket)
 	key := bkey
 	var partial []core.RatingKey
 	if rank != nil && len(rank.partial) > 0 {
@@ -1744,6 +1771,13 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 		}
 		total, pending, err := c.ConsoleCount(ctx, f)
 		return total, !pending, err
+	}
+	if !ok && core.ClientCatalogueCount(ctx) {
+		const matchLimit = 1025
+		query := `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles t` +
+			c.browseIndexHint(f) + ` WHERE ` + where + ` LIMIT ?) matches`
+		err := store.ScanRead(ctx, c.metadataReader(ctx), query, append(args[:len(args):len(args)], matchLimit), &total)
+		return total, total < matchLimit, err
 	}
 	if !ok {
 		if !ownedLibrarySource(f) && f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {

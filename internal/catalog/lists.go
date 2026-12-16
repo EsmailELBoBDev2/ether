@@ -1013,10 +1013,14 @@ func sortTitlesForSearch(items []core.Title) {
 // (walk) a dense movie and show term is read from the popularity index.
 func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, n int, unfiltered, walk, deferFacts, partial bool, keys []core.RatingKey, bounded bool) ([]core.Title, error) {
 	defer core.MeasureSearch(ctx, "child_sql")()
-	if bounded && len(keys) == 0 {
+	if query == "" || bounded && len(keys) == 0 {
 		return nil, nil
 	}
-	if walk && year == 0 {
+	dialect := store.DialectOf(c.db)
+	shortSQLite := !bounded && dialect == store.SQLite && !sqliteTrigramMatch(query)
+	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
+	shortPostgres := !bounded && dialect == store.Postgres && !postgresLiteralTrigram(query, folded)
+	if walk && year == 0 && !shortSQLite && !shortPostgres {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {
 				return c.searchCandidateRows(ctx, keys, unfiltered, partial)
@@ -1049,11 +1053,16 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	if memoRatings {
 		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
 	}
-	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
-	if store.DialectOf(c.db) == store.Postgres && !bounded && postgresTitleHasTrigrams(query, folded) {
+	if dialect == store.Postgres && !bounded && !shortPostgres {
 		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, folded)
 	} else {
 		match, matchArgs := c.titleMatch("", query)
+		switch {
+		case shortSQLite:
+			match, matchArgs = sqliteShortLiteralMatch("catalog_titles.", query)
+		case shortPostgres:
+			match, matchArgs = postgresShortLiteralMatch("catalog_titles.", query, folded)
+		}
 		if bounded {
 			match = "catalog_titles.key IN (" + placeholders(len(keys)) + ") AND " + match
 			keyArgs := make([]any, 0, len(keys)+len(matchArgs))
@@ -1065,7 +1074,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 			args = matchArgs
 		}
 		table := "catalog_titles"
-		if store.DialectOf(c.db) == store.SQLite && (bounded || sqliteTrigramMatch(query)) {
+		if store.DialectOf(c.db) == store.SQLite && (bounded || shortSQLite || sqliteTrigramMatch(query)) {
 			// Drive this lookup from the matched rowids. A type index
 			// otherwise lets SQLite walk every episode to test membership.
 			table += " NOT INDEXED"

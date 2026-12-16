@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -290,7 +289,12 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	encoder := json.NewEncoder(fingerprint)
 	filter := pageQuery.Filter
 	stopAtLimit := pageQuery.StopAtLimit && !pageQuery.CountOnly && pageQuery.Snapshot == ""
-	if !stopAtLimit {
+	countLimit := pageQuery.CountLimit
+	if pageQuery.Snapshot != "" {
+		countLimit = 0
+	}
+	standalone := stopAtLimit || countLimit > 0
+	if !standalone {
 		if err := encoder.Encode([]any{q.From.UTC(), q.Until.UTC(), q.Channels, filter}); err != nil {
 			return frontend.LiveGuidePage{}, err
 		}
@@ -312,7 +316,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		if !filter.MatchesGenres(item.Genres) || !filter.MatchesCategories(item) {
 			return nil
 		}
-		if !stopAtLimit {
+		if !standalone {
 			if err := fingerprintLiveProgramme(encoder, item, p); err != nil {
 				return err
 			}
@@ -324,6 +328,9 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 			if stopAtLimit && len(selected) == limit {
 				return pageFull
 			}
+		}
+		if countLimit > 0 && total >= countLimit {
+			return pageFull
 		}
 		return nil
 	}
@@ -371,7 +378,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		return frontend.LiveGuidePage{}, err
 	}
 	var snapshot string
-	if !stopAtLimit {
+	if !standalone {
 		snapshot = hex.EncodeToString(fingerprint.Sum(nil))
 	}
 	if pageQuery.Snapshot != "" && pageQuery.Snapshot != snapshot {
@@ -390,7 +397,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages, facts))
 		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number, Favorite: c.Favorite}
 	}
-	if stopAtLimit {
+	if standalone {
 		return frontend.LiveGuidePage{Items: out, Channels: names, Total: total}, nil
 	}
 	return frontend.LiveGuidePage{Items: out, Snapshot: snapshot, Total: total, More: !pageQuery.CountOnly && len(out) < total-pageQuery.Offset, Channels: names}, nil
@@ -613,40 +620,20 @@ func (s surfaceLiveTV) ResolveGuideChannelGUIDs(ctx context.Context, v *core.Vie
 	if _, err := s.viewer(ctx, v); err != nil {
 		return nil, err
 	}
-	// Resolve identities in one lineup pass. GuidePage checks viewer access
-	// for the guide window. Tune authorization checks the current airing,
-	// which can lack cached title facts even when the guide has allowed rows.
-	channels, err := s.app.livetv.Channels(ctx)
-	if err != nil {
-		return nil, err
+	if s.app.livetv == nil {
+		return nil, core.ErrNotAvailable
 	}
-	byGUID := make(map[string]string, len(channels))
-	for _, ch := range channels {
-		if !ch.Enabled {
-			continue
-		}
-		guid, err := ids.StringGUID(ids.Channel, ch.ID)
-		if err != nil {
-			continue
-		}
-		if _, exists := byGUID[guid]; exists {
-			byGUID[guid] = "" // An ambiguous GUID cannot select a channel.
-		} else {
-			byGUID[guid] = ch.ID
-		}
-	}
-	var resolved []string
+	var normalizedGUIDs []string
+	seen := make(map[string]bool, len(guids))
 	for _, guid := range guids {
 		normalized, err := normalizeLiveGUID(guid, ids.Channel)
-		if err != nil {
+		if err != nil || seen[normalized] {
 			continue
 		}
-		if id := byGUID[normalized]; id != "" {
-			resolved = append(resolved, id)
-			delete(byGUID, normalized)
-		}
+		seen[normalized] = true
+		normalizedGUIDs = append(normalizedGUIDs, normalized)
 	}
-	return resolved, nil
+	return s.app.livetv.GuideChannelIDsByGUID(ctx, normalizedGUIDs)
 }
 
 func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, guid string) (frontend.LiveChannel, error) {
@@ -663,19 +650,12 @@ func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, g
 		return frontend.LiveChannel{}, core.ErrNotAvailable
 	}
 	ctx = s.app.livetv.WithOwnerGroupIndex(ctx)
-	channels, err := s.app.livetv.Channels(ctx)
+	matched, err := s.app.livetv.ChannelsByGUID(ctx, normalized)
 	if err != nil {
 		return frontend.LiveChannel{}, err
 	}
-	var matched []livetv.Channel
-	for _, c := range channels {
-		if !c.Enabled {
-			continue
-		}
-		id, _ := ids.StringGUID(ids.Channel, c.ID)
-		if strings.EqualFold(id, normalized) {
-			matched = append(matched, c)
-		}
+	if len(matched) > 1 {
+		return frontend.LiveChannel{}, core.ErrUnauthorized
 	}
 	var cached func(context.Context, core.RatingKey) (*core.Title, error)
 	if s.app.catalog != nil {

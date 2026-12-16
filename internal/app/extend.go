@@ -61,6 +61,11 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) {
 		migration.Wait()
 	})
 	migration.start(func() {
+		if err := a.favorites.BackfillRoles(migrationCtx); err != nil && migrationCtx.Err() == nil {
+			a.log.Warn("Could not fill favorite roles", "error", err)
+		}
+	})
+	migration.start(func() {
 		mctx, cancel := context.WithTimeout(migrationCtx, 5*time.Minute)
 		defer cancel()
 		a.migrateLegacyStremio(mctx)

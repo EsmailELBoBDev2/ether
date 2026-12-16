@@ -135,20 +135,28 @@ func TestScopedCatalogueRanksBeforeTakingWindow(t *testing.T) {
 	for _, tc := range []struct {
 		query string
 		want  []core.RatingKey
+		// wide is the ranking in the library scope when it differs from
+		// smallScope: there "Alt hit" (popularity 120) is a title-prefix
+		// match for "a" and leads.
+		wide []core.RatingKey
 	}{
-		{"a", []core.RatingKey{5112, 5111, 5110}},
-		{"AN", []core.RatingKey{5110, 5112, 5111}},
-		{"the", []core.RatingKey{5113}},
-		{"ve", []core.RatingKey{5108}},
-		{"é", []core.RatingKey{5116}},
+		{"a", []core.RatingKey{5112, 5111, 5110}, []core.RatingKey{5109, 5112, 5111}},
+		{"AN", []core.RatingKey{5110, 5112, 5111}, nil},
+		{"the", []core.RatingKey{5113}, nil},
+		{"ve", []core.RatingKey{5108}, nil},
+		{"é", []core.RatingKey{5116}, nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			for _, filter := range []core.Filter{smallScope, scope} {
+				want := tc.want
+				if filter.IncludeKeys == nil && tc.wide != nil {
+					want = tc.wide
+				}
 				// The supplemental hits can include a mid-word match or
 				// a candidate outside the selected library.
 				got, err := c.scopedSearchTitleKeys(ctx, filter, core.TypeMovie, tc.query, 0, 3, true, []core.RatingKey{5107, 5115})
-				if err != nil || !slices.Equal(got, tc.want) {
-					t.Fatalf("short query: got %v, %v, want %v", got, err, tc.want)
+				if err != nil || !slices.Equal(got, want) {
+					t.Fatalf("short query: got %v, %v, want %v", got, err, want)
 				}
 			}
 		})

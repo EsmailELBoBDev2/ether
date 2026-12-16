@@ -165,11 +165,9 @@ var webSteps = map[string]bool{"/library/sections": true, "/hubs/promoted bare":
 var gateOmittedSteps = map[string]bool{
 	"plex-appletv | episode postplay":                true,
 	"plex-appletv | shows onDeck":                    true,
-	"plex-appletv | /hubs/sections/movies":           true,
 	"plex-appletv | /hubs/promoted bare":             true,
 	"plex-appletv | /hubs/promoted movies directory": true,
 	"plex-appletv | /hubs/promoted shows directory":  true,
-	"plex-appletv | /hubs/sections/shows":            true,
 	"plex-appletv | movie detail":                    true,
 	"plex-appletv | movie postplay":                  true,
 	"plex-appletv | show detail":                     true,
@@ -306,16 +304,25 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		}
 		verdict := "ok"
 		var why, notes []string
+		hubCeiling := l.QueriesBound > 0 && (strings.HasPrefix(l.Step, "/hubs/sections/") || l.Step == "/hubs/items/movie.toprated.genre")
 		phases := map[string]bool{}
 		smallSamples := s.StatementSamples
 		switch {
 		case l.Status == "SKIP" || s.Status == "SKIP":
 			verdict = "skipped " + l.Skipped + s.Skipped
-		case l.Status == "ERROR" && s.Status != "ERROR":
-			why = append(why, "fails only on the large library: "+strings.Join(l.Errors, "; "))
+		case l.Status == "ERROR" && (hubCeiling || s.Status != "ERROR"):
+			why = append(why, "large library request failed: "+strings.Join(l.Errors, "; "))
 		case l.Status == "ERROR":
 			verdict = "error on both: " + strings.Join(l.Errors, "; ")
 		default:
+			if hubCeiling {
+				for _, row := range []*perfharness.Row{s, l} {
+					queries := max(row.QueriesMax, row.ColdWork.Queries, row.FirstWork.Queries)
+					if queries > int64(row.QueriesBound) {
+						why = append(why, fmt.Sprintf("statements %d over the step's ceiling %d", queries, row.QueriesBound))
+					}
+				}
+			}
 			if l.Export && s.Bytes > 0 && l.Bytes > 0 {
 				// An export renders the whole library: compare its work per
 				// response byte, so a page walk that stays flat per row

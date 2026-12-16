@@ -62,6 +62,9 @@ func plexLibrarySteps(page string) []Step {
 		{Name: "director media", Class: classDetail, Path: "/library/people/{directorId}/media"},
 		// A hub row's "more" page and its next page.
 		{Name: "hub more", Class: classHome, Path: "{hubMore}"},
+		{Name: "/hubs/items/movie.toprated.genre", Class: classHome, QueriesBound: 160,
+			Path:   "/hubs/items/{movieGenreHub}?contentDirectoryID={movieSection}&X-Plex-Container-Start=0&X-Plex-Container-Size=24",
+			Accept: func(body []byte) bool { return plexMetadata0(body) != nil }},
 		{Name: "hub more p2", Class: classHome, Path: "{hubMoreP2}"},
 		{Name: "continue watching hub more", Class: classHome, Path: "/hubs/items/home.continue?X-Plex-Container-Start=0&X-Plex-Container-Size=24"},
 		{Name: "/hubs/sections/movies/manage", Class: classHome, Path: "/hubs/sections/{movieSection}/manage"},
@@ -190,6 +193,7 @@ func discoverPlexHubMore(vars map[string]string, body []byte) {
 		MediaContainer struct {
 			Hub []struct {
 				Key  string `json:"key"`
+				ID   string `json:"hubIdentifier"`
 				More bool   `json:"more"`
 			} `json:"Hub"`
 		} `json:"MediaContainer"`
@@ -198,6 +202,9 @@ func discoverPlexHubMore(vars map[string]string, body []byte) {
 		return
 	}
 	for _, h := range c.MediaContainer.Hub {
+		if strings.HasPrefix(h.ID, "movie.toprated.genre.") {
+			setOnce(vars, "movieGenreHub", url.PathEscape(h.ID))
+		}
 		if h.More && strings.HasPrefix(h.Key, "/") {
 			sep := "?"
 			if strings.Contains(h.Key, "?") {
@@ -205,7 +212,6 @@ func discoverPlexHubMore(vars map[string]string, body []byte) {
 			}
 			setOnce(vars, "hubMore", h.Key+sep+"X-Plex-Container-Start=0&X-Plex-Container-Size=24")
 			setOnce(vars, "hubMoreP2", h.Key+sep+"X-Plex-Container-Start=24&X-Plex-Container-Size=24")
-			return
 		}
 	}
 }

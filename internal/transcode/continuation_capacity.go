@@ -61,6 +61,13 @@ func continuationCommand(spec runSpec) Command {
 	}
 }
 
+// An unmeasured software encoder can be tried at HD or below. Larger
+// pictures need a realtime sample for the actual codec and processing route.
+func softwareEncodeFits(spec runSpec, speed float64) bool {
+	pic := spec.hardwareLoad()
+	return speed >= 1 || speed == 0 && pic.width <= 1920 && pic.height <= 1080
+}
+
 // A fresh software start can use UHD until a sample shows it cannot keep up.
 // Recovery and contention paths can require proof before committing to UHD.
 func (m *Manager) softwareUHDNeedsDownshift(spec runSpec, requireMeasured bool) bool {
@@ -88,20 +95,20 @@ func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec,
 		reason = lowerQualityForCapacity
 	}
 	var unmeasured *runSpec
-	if m.softwareUHDNeedsDownshift(spec, measuredOnly) {
-		spec = m.softwareUHDDownshift(spec)
-	}
 	for {
 		speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
-		if speed >= 1 || speed == 0 && !measuredOnly && !autoQualityChanged(spec.Decision.Reason) {
-			return spec, nil
-		}
-		if speed > 0 {
+		switch {
+		case softwareEncodeFits(spec, speed):
+			if speed >= 1 || !measuredOnly && !autoQualityChanged(spec.Decision.Reason) {
+				return spec, nil
+			}
+			if !measuredOnly && unmeasured == nil {
+				candidate := spec
+				unmeasured = &candidate
+			}
+		case speed > 0:
 			spec.qualityRejectedSpeed = speed
 			reason = lowerQualityForSpeed
-		} else if unmeasured == nil {
-			candidate := spec
-			unmeasured = &candidate
 		}
 		height := nextEncodeHeight(spec.hardwareLoad().height)
 		if height == 0 {
@@ -186,6 +193,10 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 						picked.Features = root.feat
 						if !exactSoftwareCodec(picked) || graphFailure(picked) != nil {
 							return root, original, errNoContinuation
+						}
+						speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
+						if !softwareEncodeFits(picked, speed) {
+							return root, original, errEncodeTooSlow
 						}
 						picked.hardwareSkipReason = keepSelectedQuality
 					} else if smaller {

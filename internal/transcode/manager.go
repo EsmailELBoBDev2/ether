@@ -1500,9 +1500,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		} else {
 			picked.Accel, picked.Features = core.HWAccel{Name: AccelNone}, hw.feat
 		}
-		if err == nil {
-			if _, hardware := picked.videoEncoder(); !hardware && (m.softwareUHDNeedsDownshift(picked, false) || !managedContinuation && autoQuality) {
+		if _, hardware := picked.videoEncoder(); err == nil && !hardware {
+			speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
+			if autoQuality && (!managedContinuation || !softwareEncodeFits(picked, speed)) {
 				picked, err = m.autoSoftwareQuality(picked, false)
+			} else if !softwareEncodeFits(picked, speed) {
+				err = errEncodeTooSlow
 			}
 		}
 		if err != nil {

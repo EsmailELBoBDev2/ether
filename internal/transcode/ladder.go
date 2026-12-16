@@ -406,9 +406,13 @@ func (s *Session) AdaptiveRungs() []core.HLSRung {
 // AdaptiveRungsWithin applies a client-specific ceiling before choosing one
 // encode per size, so a cheaper encode at that size can still win.
 func (s *Session) AdaptiveRungsWithin(bps int) []core.HLSRung {
-	kbps := max(1, bps/1000)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.adaptiveRungsWithinBpsLocked(bps)
+}
+
+func (s *Session) adaptiveRungsWithinBpsLocked(bps int) []core.HLSRung {
+	kbps := max(1, bps/1000)
 	if s.adaptiveMaxKbps > 0 {
 		kbps = min(kbps, s.adaptiveMaxKbps)
 	}

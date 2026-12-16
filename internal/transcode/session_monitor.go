@@ -493,6 +493,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		r.maxDone = n
 		r.pollNext = n + 1
 		s.done[t][n] = true
+		delete(s.velaAliases, [2]int{t, n})
 		if s.measuredArchive {
 			if n > 0 {
 				archiveDuration += s.archiveEnds[n-1]
@@ -743,6 +744,7 @@ func (s *Session) publishBoundaryAliasLocked(n int) bool {
 		return false
 	}
 	s.done[t][n] = true
+	s.noteVelaAliasLocked(t, n)
 	return true
 }
 

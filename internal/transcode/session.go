@@ -32,6 +32,8 @@ import (
 type Session struct {
 	velaOpening          *core.VelaOpeningPolicy
 	velaLastRead         velaRead
+	velaAliases          map[[2]int]bool
+	velaLanding          publishedLanding
 	clientPullEpoch      uint64
 	clientPull           [4]pullSegment // guarded by mu
 	hw                   *hardwareState

@@ -1634,8 +1634,13 @@ func (s *Session) collectChunks(r *run, exited bool) {
 				s.mkvSources[dst] = mkvSource(r)
 			}
 		}
-		if sg.alias < 0 && !done[n] {
-			s.noteFirstFragmentLocked(r, t, n, dst)
+		if !done[n] {
+			if sg.alias < 0 {
+				delete(s.velaAliases, [2]int{t, n})
+				s.noteFirstFragmentLocked(r, t, n, dst)
+			} else {
+				s.noteVelaAliasLocked(t, n)
+			}
 		}
 		done[n] = true
 		r.produced++

@@ -418,12 +418,14 @@ func (s *Session) pruneLocked() {
 		}
 	}
 	keepTrack, keepFrom, keepTo := s.subtitleKeepLocked()
+	landing := s.velaLanding
+	holdLanding := !landing.until.IsZero() && s.m.now().Before(landing.until)
 	for t, done := range s.done {
 		if s.total == 0 && !s.isDASH() {
 			s.listedLocked(t) // keep pruned segments in the EVENT playlist
 		}
 		for n := range done {
-			if s.inflightTracks[n][t] > 0 {
+			if s.inflightTracks[n][t] > 0 || holdLanding && t == landing.track && n == landing.segment {
 				continue
 			}
 			if t == 0 && n < replayOpeningCount && s.replayKey != ([32]byte{}) {
@@ -438,6 +440,7 @@ func (s *Session) pruneLocked() {
 			if n < s.lastReq-behind || (farAhead >= 0 && n > s.lastReq+farAhead) {
 				if err := os.Remove(s.trackSegPath(t, n)); err == nil || errors.Is(err, os.ErrNotExist) {
 					delete(done, n)
+					delete(s.velaAliases, [2]int{t, n})
 				}
 			}
 		}

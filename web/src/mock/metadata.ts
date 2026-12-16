@@ -1604,12 +1604,7 @@ const mockRatings = [
 
 /** Offline editing fixtures. Production previews always use the Go renderer. */
 export function createMetadataMock(posters: () => PosterProviderConfig | undefined) {
-  let overlays = applyPresetById(
-    normalizeOverlays({
-      ratingSources: ["tomatoes", "imdb", "plugin:film-society:score"],
-    }),
-    "frosted_notch",
-  );
+  let overlays = applyPresetById(normalizeOverlays({}), "frosted_notch");
   let cache: OverlayCacheStats = {
     memoryHits: 142,
     diskHits: 38,
@@ -1627,13 +1622,13 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
     inFlight: 0,
   };
   let ratings = {
-    enabled: true,
-    provider: "mdblist",
-    apiKey: "[configured]",
-    backupProvider: "omdb",
-    backupApiKey: "[configured]",
+    enabled: false,
+    provider: "omdb",
+    apiKey: "",
+    backupProvider: "",
+    backupApiKey: "",
     critic: "tomatoes",
-    audience: "popcorn",
+    audience: "imdb",
     missing: "tmdb",
     cacheHours: 168,
   };

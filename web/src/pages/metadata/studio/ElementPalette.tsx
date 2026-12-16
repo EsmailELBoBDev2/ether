@@ -1,5 +1,5 @@
 import { cn } from "@braedonsaunders/appkit-ui";
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { t } from "../../../i18n";
 import type { BuiltinLayerId, CanvasElementKind } from "../model";
 import { listPosterLayers } from "./elements";
@@ -228,10 +228,7 @@ export function ElementPalette({
   onAddElement,
   onSelectElement,
 }: ElementPaletteProps) {
-  const activeIds = useMemo(
-    () => new Set(listPosterLayers(settings).map((layer) => layer.id)),
-    [settings],
-  );
+  const activeIds = new Set(listPosterLayers(settings).map((layer) => layer.id));
 
   const posterElements: ReadonlyArray<{ id: BuiltinLayerId; label: string }> = [
     { id: "ratings", label: t("Rating badges") },

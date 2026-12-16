@@ -300,3 +300,16 @@ func RetireManualShow(ctx context.Context, tx *sql.Tx, show core.RatingKey, rang
 	}
 	return nil
 }
+
+// HasManualArtwork reports whether any title has owner-uploaded manual artwork of kind.
+func (c *Catalog) HasManualArtwork(ctx context.Context, kind string) (bool, error) {
+	if c == nil || c.db == nil {
+		return false, nil
+	}
+	var found int
+	err := c.db.QueryRowContext(ctx, `SELECT 1 FROM catalog_manual_artwork WHERE kind=? LIMIT 1`, kind).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}

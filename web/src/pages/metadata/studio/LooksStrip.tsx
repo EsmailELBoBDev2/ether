@@ -2,6 +2,7 @@ import { cn } from "@braedonsaunders/appkit-ui";
 import { Check } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
+import { useLocale } from "../../../i18n/react";
 import { consoleImage, consoleImageNeedsFetch } from "../../../lib/api";
 import {
   STUDIO_LOOKS,
@@ -137,6 +138,7 @@ export function LooksStrip({
   disabled = false,
   onApplyLook,
 }: LooksStripProps) {
+  const { locale } = useLocale();
   const activeId = useMemo(() => detectPresetId(settings), [settings]);
   const ratingSourcesKey = useMemo(
     () => (settings.ratingSources ? settings.ratingSources.join(",") : ""),
@@ -158,7 +160,7 @@ export function LooksStrip({
         ? previewURL(applyPresetById(base, look.id), titleKey, user, lang, nonce, scopeOpts)
         : null,
     }));
-  }, [titleKey, user, lang, nonce, scopeLibrary, scopeClient, ratingSourcesKey]);
+  }, [titleKey, user, lang, nonce, scopeLibrary, scopeClient, ratingSourcesKey, locale]);
 
   return (
     <div

@@ -193,7 +193,7 @@ describe("Libraries workspace", () => {
     fireEvent.change(within(drawer).getByLabelText("Collection name"), {
       target: { value: "Top Thrillers" },
     });
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await settleUi(() => {
       const created = calls(fake, "POST", "/collections").find((c) => c.path === "/collections")
         ?.body as CollectionSpec | undefined;

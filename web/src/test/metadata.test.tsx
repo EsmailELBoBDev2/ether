@@ -374,13 +374,11 @@ describe("Metadata poster studio", () => {
       "aria-pressed",
       "true",
     );
-    expect(await within(inspector).findByText("8.8", {}, WAIT)).toBeInTheDocument();
+    expect(await within(inspector).findByText("8.6", {}, WAIT)).toBeInTheDocument();
 
     fireEvent.click(segmentedOption("Score display", "Each source"));
     expect(segmentedOption("Score display", "Each source")).toHaveAttribute("aria-pressed", "true");
-    expect(
-      await within(inspector).findByText("RT 93% · IMDb 8.8 · FS 8.4", {}, WAIT),
-    ).toBeInTheDocument();
+    expect(await within(inspector).findByText("TMDB 8.6", {}, WAIT)).toBeInTheDocument();
     await waitFor(() => {
       const req = lastCanvasCall(fake);
       expect(req).toBeDefined();
@@ -395,7 +393,7 @@ describe("Metadata poster studio", () => {
       "aria-pressed",
       "true",
     );
-    expect(await within(inspector).findByText("8.8", {}, WAIT)).toBeInTheDocument();
+    expect(await within(inspector).findByText("8.6", {}, WAIT)).toBeInTheDocument();
     await waitFor(() => {
       const req = lastCanvasCall(fake);
       expect(req).toBeDefined();

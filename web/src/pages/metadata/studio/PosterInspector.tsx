@@ -26,6 +26,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ColorPicker } from "../../../components/ColorPicker";
 import { AnchorGrid, InspectorSection, ScrubNumber } from "../../../components/studio";
 import { t } from "../../../i18n";
+import { useLocale } from "../../../i18n/react";
 import { searchSelectLabels } from "../../../i18n/appkit-labels";
 import {
   inferOverlaysEnabled,
@@ -522,8 +523,9 @@ export function PosterInspector({
   onEditRule,
   onProvidersSaved,
 }: PosterInspectorProps) {
+  const { locale } = useLocale();
   const [ribbonColorResetTick, setRibbonColorResetTick] = useState(0);
-  const layers = useMemo(() => listPosterLayers(settings), [settings]);
+  const layers = useMemo(() => listPosterLayers(settings), [settings, locale]);
   const selectedLayer = useMemo(
     () => (selectedId ? layers.find((layer) => layer.id === selectedId) : undefined),
     [layers, selectedId],

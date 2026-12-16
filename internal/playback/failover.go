@@ -1973,6 +1973,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if verifier, ok := m.deps.Resolver.(interface {
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
 	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
+		noteStartupPhase(ctx, "release_validation")
 		started := time.Now()
 		finishVerification := m.velaSelectionStage(ctx, s, "release_validation")
 		err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res)
@@ -1990,6 +1991,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		verified.HealthVerified = true
 		res = &verified
 	}
+	noteStartupPhase(ctx, "open")
 	ctx = observeUsenetOpen(ctx)
 	openStarted := time.Now()
 	openCtx := ctx
@@ -2002,7 +2004,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	confirmWarm := len(cached) > 0 && cached[0] != nil && cached[0].confirmOpening &&
 		cached[0].releaseID == res.Release.ID && cached[0].nzbHash == nzbHash(res.NZB)
 	requireOpening := deferHealth || res.StagedHealth != nil
+	if err == nil && ctx.Err() != nil {
+		finish(src.Close())
+		err = ctx.Err()
+	}
 	if err == nil && (requireOpening || confirmWarm) && src.Size() > 0 {
+		noteStartupPhase(ctx, "read_opening")
 		readErr := confirmPlaybackOpening(ctx, src)
 		switch {
 		case readErr == nil:
@@ -2054,6 +2061,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	g, err := m.probeGeneration(ctx, s, res, src, finish, fallback, cached...)
 	if err == nil && g != nil {
+		noteStartupPhase(ctx, "staged_health")
 		if err = m.stagedHealthGate(ctx, s, g); err != nil {
 			m.dropGeneration(g)
 			return nil, err
@@ -2142,6 +2150,7 @@ func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Res
 const maxRuntimeFileRetries = 3
 
 func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core.Resolution, src core.MediaSource, finish func(error), fallback func(int64) core.MediaInfo, fileRetry int, cached ...*probeCache) (*generation, error) {
+	noteStartupPhase(ctx, "probe")
 	inner, closeShared := unwrapShared(src)
 	// Probes, revisions and optional source interfaces must see the backend,
 	// not the refcount wrapper. Close stays on the wrapper.
@@ -2514,8 +2523,13 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	// rebuilt from the persisted probe had their per-viewer sidecars
 	// stripped before they reached disk, so they augment again.
 	augmentStarted := time.Now()
+	noteStartupPhase(ctx, "source_metadata")
 	if s.offlineOriginal == nil && (facts == nil || facts.needsAugment) && m.deps.AugmentMedia != nil {
 		m.deps.AugmentMedia(ctx, s.title, &s.user, res, src, &mi)
+	}
+	if err := ctx.Err(); err != nil {
+		m.dropGeneration(g)
+		return nil, err
 	}
 	m.log.Debug("media preparation completed", "session", s.id, "release", res.Release.ID,
 		"probe", probeDuration, "probeCached", facts != nil, "prober", prober, "estimated", mi.Estimated,

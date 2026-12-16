@@ -111,7 +111,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 	f := m.flights[fk]
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
-		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
+		wctx, cancel := m.startupContext(parent, caps, true)
 		wctx, markPlay := core.WithExplicitPlayLatch(wctx)
 		kindCopy := in
 		kindCopy.PreferSourceID = prefer
@@ -214,6 +214,9 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 		}
 	}
 	if err != nil {
+		if rel.ID != "" {
+			return nil, &core.Resolution{Title: s.ident.key, Release: rel}, fmt.Errorf("playback: open kind source: %w", err)
+		}
 		return nil, nil, fmt.Errorf("playback: open kind source: %w", err)
 	}
 	if src == nil {
@@ -309,7 +312,21 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 		limitErr error
 	)
 	for attempt := 0; attempt < core.MaxVariants && ctx.Err() == nil; attempt++ {
-		g, res, err = m.openKindCandidate(ctx, s, excluded, fallback)
+		attempt, cancel := ctx, func() {}
+		var phase *startupAttempt
+		if boundedStartup(ctx, s.caps) {
+			attempt, phase, cancel = startupAttemptContext(ctx)
+		}
+		g, res, err = m.openKindCandidate(attempt, s, excluded, fallback)
+		timedOut := phase != nil && startupAttemptTimedOut(ctx, attempt, err)
+		cancel()
+		if timedOut {
+			if g != nil {
+				m.dropGeneration(g)
+			}
+			m.noteSlowStartupSource(s, res, phase.phase)
+			err = core.ErrPlaybackSourceTimeout
+		}
 		if err == nil {
 			err = admit(g)
 			if err != nil {
@@ -319,10 +336,13 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 		if errors.Is(err, core.ErrStreamLimit) {
 			limitErr = err
 		}
-		if err == nil || s.exact || res == nil || !(errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrStereoRequiresVersion) || errors.Is(err, core.ErrStreamLimit)) {
+		if err == nil || s.exact || res == nil || !(timedOut || errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrStereoRequiresVersion) || errors.Is(err, core.ErrStreamLimit)) {
 			break
 		}
 		excluded = append(excluded, res.Release.ID)
+	}
+	if err == nil && g == nil {
+		err = ctx.Err()
 	}
 	if err != nil {
 		if limitErr != nil && ctx.Err() == nil && searchExhausted(err) {

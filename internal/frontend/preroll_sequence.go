@@ -86,3 +86,14 @@ type PrerollSessionControl interface {
 	KeepPrerollAlive(SessionAccess, RatingKey, string, bool)
 	PrerollSessionReady(SessionAccess, RatingKey, string) bool
 }
+
+func (s *PrerollSequences) Forget(viewer int64, device string, feature RatingKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := prerollDevice{viewer, device}
+	if s.items != nil {
+		if entry, ok := s.items.Peek(key); ok && entry.Feature == feature {
+			s.items.Remove(key)
+		}
+	}
+}

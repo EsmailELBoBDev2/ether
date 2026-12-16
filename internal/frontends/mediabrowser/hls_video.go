@@ -150,6 +150,11 @@ func (i *instance) serveAliasVideoHLS(w http.ResponseWriter, r *http.Request, it
 }
 
 func (i *instance) serveScopedVideoHLS(w http.ResponseWriter, r *http.Request, item, session, grant, resource string, query url.Values, legacy bool) {
+	if !legacy {
+		if path := i.introMediaPath(r, item, session, grant, resource); path != "" {
+			session, grant, resource, _ = splitVideoMedia(strings.TrimPrefix(path, "/sessions/media/"))
+		}
+	}
 	// Carry the item through the broker's media delivery hop.
 	query.Set(frontend.MediaBrowserHLSItemParam, item)
 	forward := r.Clone(r.Context())

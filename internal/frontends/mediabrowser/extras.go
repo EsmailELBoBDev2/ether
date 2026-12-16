@@ -166,18 +166,8 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 	if i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && limit > 0 {
 		i.noteRokuPreroll(r, detail)
 	}
-	// Android TV asks for its intros at the start of a Play and may close
-	// the player before requesting the feature's PlaybackInfo.
-	androidTV := i.protocol == "jellyfin" && strings.EqualFold(device(r).Client, "Jellyfin for Android TV")
-	var featureReady func() bool
-	if !androidTV && limit > 0 && i.host.Sessions != nil && i.host.Capabilities != nil && !detail.Title.Key.IsPluginKey() && !detail.Title.Key.IsLocalPersonalKey() &&
-		(detail.Title.Type == frontend.TypeMovie && i.host.Cinema != nil ||
-			i.host.Prerolls != nil && (detail.Title.Type == frontend.TypeMovie || detail.Title.Type == frontend.TypeEpisode)) {
-		viewer := detailViewer(r, i)
-		featureReady = frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
-			return i.prepareIntroFeature(r.WithContext(ctx), viewer, detail.Title.Key)
-		})
-	}
+	viewer := detailViewer(r, i)
+	dev := device(r)
 	var clips []frontend.Extra
 	var preroll frontend.Extra
 	prerollOrder := ""
@@ -208,21 +198,26 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items := make([]any, 0, len(clips))
+	introKeys := make([]frontend.RatingKey, 0, len(clips))
 	for _, clip := range clips {
 		if clip.Key == 0 || (isTrailerExtra(clip) && clip.ParentKey == detail.Title.Key) {
 			continue
 		}
 		items = append(items, i.extraItem(r, detail, clip))
+		introKeys = append(introKeys, clip.Key)
 	}
-	if androidTV && len(items) > 0 && i.host.Sessions != nil && i.host.Capabilities != nil &&
-		!detail.Title.Key.IsPluginKey() && !detail.Title.Key.IsLocalPersonalKey() {
-		viewer := detailViewer(r, i)
-		featureReady = frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
-			return i.prepareIntroFeature(r.WithContext(ctx), viewer, detail.Title.Key)
-		})
-	}
-	if len(items) > 0 && featureReady != nil && !featureReady() {
-		items = []any{}
+	if len(items) > 0 && viewer != nil {
+		i.introsPlaying.Remember(viewer.ID, dev.ID, detail.Title.Key, introKeys, time.Now())
+		if i.host.Sessions != nil && i.host.Capabilities != nil &&
+			!detail.Title.Key.IsPluginKey() && !detail.Title.Key.IsLocalPersonalKey() {
+			featureReady := frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
+				return i.prepareIntroFeature(r.WithContext(ctx), viewer, detail.Title.Key)
+			})
+			if !featureReady() {
+				i.introsPlaying.Forget(viewer.ID, dev.ID, detail.Title.Key)
+				items = []any{}
+			}
+		}
 	}
 	jsonReply(w, i.queryResult(items, len(items), 0))
 }
@@ -267,7 +262,10 @@ func (i *instance) prepareIntroFeature(r *http.Request, viewer *frontend.Viewer,
 			req.Intent.ExactVersion, req.Intent.AllowVersionFallback = true, true
 		}
 	}
-	_, err = i.host.Sessions.Plan(i.identityContext(r), req)
+	plan, err := i.host.Sessions.Plan(i.identityContext(r), req)
+	if err == nil && plan.PrerollSource != "" {
+		i.introsPlaying.BindSource(viewer.ID, req.Device.ID, key, plan.PrerollSource, time.Now())
+	}
 	return err
 }
 

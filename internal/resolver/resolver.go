@@ -693,6 +693,9 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	changed := s.sources != "" && s.sources != key
 	s.sources = key
 	s.cfgMu.Unlock()
+	s.mu.Lock()
+	clear(s.recentAutoSelections)
+	s.mu.Unlock()
 	s.InvalidateDetailVariants()
 	if changed {
 		s.forgetSourceResults(context.Background())
@@ -738,6 +741,7 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 	clear(s.seasonReleaseNumbers)
 	clear(s.poolRevisions)
 	clear(s.recentWarmPicks)
+	clear(s.recentAutoSelections)
 	clear(s.failedHealth)
 	clear(s.failedUncached)
 	clear(s.failedGrabs)
@@ -1213,6 +1217,9 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
+	if core.HasPlaybackIdentityCheck(ctx) {
+		key += "/playback-identity"
+	}
 	if channelAvailabilityCheck(ctx) {
 		key += "/channel-availability"
 	}
@@ -1415,14 +1422,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	var rememberedVersion bool
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
-	if s.resolverCfg().SameQualityAlternatives > 0 && core.IsAutoVersionSelector(requestedPreference) &&
-		!preferredOnly && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 &&
+	if core.IsAutoVersionSelector(requestedPreference) &&
+		!preferredOnly && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 && req.RecoveryMaxHeight == 0 &&
+		core.IndexerPurpose(ctx) != core.IndexerPurposeDetail && !warming && !core.IsPlaybackProbe(ctx) && !core.KeepWork(ctx) &&
 		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.UnattendedIndexerSearch(ctx) &&
 		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx) {
 		key := s.slotAutoSelectionKey(req, profile)
 		defer func() {
 			if resolved != nil && ctx.Err() == nil {
-				s.rememberSlotAuto(key, resolved.Release)
+				s.rememberSlotAuto(key, resolved, trace.PinStatus == "used", choiceReason != "")
 			}
 		}()
 	}
@@ -1809,7 +1817,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if core.ExplicitPlay(ctx) && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly &&
 		pin == nil && titleVC == nil && showVC == nil && !req.Client.Download && !req.Client.OriginalDownload &&
 		req.Client.BroadcastBitrateKbps == 0 && !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx) {
-		ctx = context.WithValue(ctx, autoPlayChecksKey{}, make(chan struct{}, 3))
+		ctx = context.WithValue(ctx, autoPlayChecksKey{}, make(chan struct{}, coldPlayCheckLimit))
 	}
 	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)
 	profileChanged := prepared != nil && prepared.ProfileIdentity != "" && prepared.ProfileIdentity != profileIdentity
@@ -2614,7 +2622,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			lead = append(lead, m)
 			if permanentGrabFailure(err) {
 				s.recordFailedValidation(ctx, m.rel, validation{err: err})
-			} else if !permanentFailure(err) {
+			} else if !permanentFailure(err) && !errors.Is(err, core.ErrReleaseIdentity) {
 				if errors.Is(err, core.ErrBudgetExhausted) {
 					optimisticErr = errors.Join(optimisticErr, err)
 				} else if !errors.Is(optimisticErr, core.ErrBudgetExhausted) {
@@ -3697,7 +3705,7 @@ func onlyUncachedOrDead(cands []candidate, tr *Trace) bool {
 		switch {
 		case ct.err != nil && errors.Is(ct.err, core.ErrNotCached) && protocolOf(c.rel) == core.ProtocolTorrent:
 			sawUncached = true
-		case errors.Is(ct.err, core.ErrDebridAddPaced), debrid.IsListLookupDeferred(ct.err), errors.Is(ct.err, core.ErrWrongContent), ct.err == nil, permanentFailure(ct.err):
+		case errors.Is(ct.err, core.ErrDebridAddPaced), debrid.IsListLookupDeferred(ct.err), errors.Is(ct.err, core.ErrWrongContent), errors.Is(ct.err, core.ErrReleaseIdentity), ct.err == nil, permanentFailure(ct.err):
 		default:
 			return false
 		}

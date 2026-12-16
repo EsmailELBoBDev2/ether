@@ -47,6 +47,8 @@ type generation struct {
 	historyRecorded      atomic.Bool
 	historyReason        string
 	historyFailover      bool
+	stalledFromRevision  string // original revision of the encoder grant carried through recovery
+	stalledEncoderID     string
 	warmReads            *core.WarmReadWindow
 	prewarmReads         *core.WarmReadWindow
 	backgroundReadBytes  atomic.Int64
@@ -93,26 +95,29 @@ type generation struct {
 	deferredHealth  sync.Once
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing         atomic.Bool
-	backgroundFailover     atomic.Bool // at most one recovery worker for this source
-	badReadMarked          atomic.Bool // record permanent read failure once per source
-	originalRejected       bool        // guarded by the failover semaphore
-	admissionIndexExtended bool        // guarded by mu; Android Matroska uses the shared longer window
-	admissionIndexDeadline time.Time   // guarded by mu; shared by repeated admissions
-	readFailure            error       // protected by mu; distinguishes transient failover from bad data
+	deadRead               atomic.Pointer[sourceRead] // most recent hard stall
+	deadReadAttempt        atomic.Pointer[sourceRead] // most recent attempted recovery
+	backgroundFailover     atomic.Bool                // at most one recovery worker for this source
+	badReadMarked          atomic.Bool                // record permanent read failure once per source
+	originalRejected       bool                       // guarded by the failover semaphore
+	admissionIndexExtended bool                       // guarded by mu; Android Matroska uses the shared longer window
+	admissionIndexDeadline time.Time                  // guarded by mu; shared by repeated admissions
+	readFailure            error                      // protected by mu; distinguishes transient failover from bad data
 	retryEpoch             uint64
 	retryPending           bool
 
-	mu              sync.Mutex
-	needIndex       bool
-	earlyIndexes    *earlyWarms
-	needTrailer     bool
-	needTrackProbe  bool
-	needOpeningWarm bool
-	warmTrackProbe  context.Context
-	refs            int
-	retired         bool
-	closed          bool
-	replacement     *core.Resolution // set before retiring a superseded generation
+	mu               sync.Mutex
+	needIndex        bool
+	indexFillStarted bool // guarded by mu; repeated fill scheduling must leave indexReady to the index worker
+	earlyIndexes     *earlyWarms
+	needTrailer      bool
+	needTrackProbe   bool
+	needOpeningWarm  bool
+	warmTrackProbe   context.Context
+	refs             int
+	retired          bool
+	closed           bool
+	replacement      *core.Resolution // set before retiring a superseded generation
 }
 
 // acquire takes a read reference; false once the generation is retired.

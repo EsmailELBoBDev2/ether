@@ -30,28 +30,29 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
-	clientPullEpoch    uint64
-	clientPull         [4]pullSegment // guarded by mu
-	hw                 *hardwareState
-	hardwareSession    string // shared with speculative children of this playback
-	countedAsTranscode bool   // registration snapshot, guarded by Manager.mu
-	replayKey          [32]byte
-	replayProbe        replayOpeningProbe
-	replaySegments     [][]byte
-	vaapiToneLogged    sync.Once
-	archiveInput       bool
-	openArchiveRange   core.ArchiveRangeOpener
-	archiveTrim        time.Duration
-	measuredArchive    bool
-	archiveEnds        []time.Duration // cumulative muxed segment lengths
-	archiveEOF         bool
-	measuredMKV        bool
-	measuredMKVStartAt time.Duration
-	measuredMKVOpening time.Duration
-	measuredMKVCuts    []matroskaCut
-	measuredMKVEOF     bool
-	measuredMKVFull    bool
-	measuredMKVTarget  int64 // target in the published video and subtitle playlists
+	clientPullEpoch      uint64
+	clientPull           [4]pullSegment // guarded by mu
+	hw                   *hardwareState
+	hardwareSession      string // shared with speculative children of this playback
+	countedAsTranscode   bool   // registration snapshot, guarded by Manager.mu
+	replayKey            [32]byte
+	replayProbe          replayOpeningProbe
+	replaySegments       [][]byte
+	vaapiToneLogged      sync.Once
+	archiveInput         bool
+	openArchiveRange     core.ArchiveRangeOpener
+	archiveTrim          time.Duration
+	measuredArchive      bool
+	archiveEnds          []time.Duration // cumulative muxed segment lengths
+	archiveEOF           bool
+	measuredMKV          bool
+	measuredMKVStartAt   time.Duration
+	measuredMKVOpening   time.Duration
+	measuredMKVCuts      []matroskaCut
+	measuredMKVEOF       bool
+	measuredMKVFull      bool
+	measuredMKVPublished bool  // an EVENT playlist has already been rendered
+	measuredMKVTarget    int64 // target in the published video and subtitle playlists
 
 	openingSource        string
 	openingBufferedUntil time.Duration
@@ -187,6 +188,7 @@ type sessionInput struct {
 	inputHeaders           map[string]string
 	input                  string
 
+	stalledInput          stalledEncoderInput
 	inputRecoveryPending  bool // keep HLS headers attached until replacement output or recovery ends
 	inputRecoveryHandlers int  // callbacks walking candidates, possibly across successive failed inputs
 

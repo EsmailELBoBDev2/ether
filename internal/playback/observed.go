@@ -72,7 +72,7 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 			rp, err = m.resumeForProfile(ctx, user, key, known, rcaps, point, remote)
 		}
 	}
-	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" {
+	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" || m.releaseNeedsStallVerification(key, rp.Release.ID) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
 	facts := m.persistedProbeInfoHash(ctx, user.ID, key, rp.Release.ID, rp.payloadHash())

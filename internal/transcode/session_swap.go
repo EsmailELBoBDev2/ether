@@ -205,6 +205,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.stalledInput = stalledEncoderInput{}
 		s.replacementInput = true
 		s.resetClientPullLocked()
 		clear(s.capacityDecisions)

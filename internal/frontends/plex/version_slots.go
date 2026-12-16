@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -31,9 +32,8 @@ func (s *Server) finishSlotPage(ctx context.Context, pr *Request, page *slotMedi
 	if page == nil || len(page.refs) == 0 || pr.versionErr != nil {
 		return
 	}
-	ids, err := s.variantIDsFor(ctx, page.refs)
+	ids, err := s.renderVariantIDs(ctx, pr, page.refs)
 	if err != nil {
-		pr.versionErr = err
 		return
 	}
 	for _, finish := range page.finish {
@@ -69,6 +69,34 @@ func (s *Server) variantIDsFor(ctx context.Context, refs []frontend.VariantRef) 
 		return nil, nil
 	}
 	return s.variantIDs.shared.IDsFor(ctx, refs)
+}
+
+// Bound optional episode reads separately so a slow database read leaves
+// the main metadata response time to finish.
+func episodeBrowseReadContext(ctx context.Context, pr *Request) (context.Context, context.CancelFunc) {
+	if !pr.episodeBrowse {
+		return ctx, func() {}
+	}
+	budget := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
+func (s *Server) renderVariantIDs(ctx context.Context, pr *Request, refs []frontend.VariantRef) (map[frontend.VariantRef]int64, error) {
+	readCtx, cancel := episodeBrowseReadContext(ctx, pr)
+	defer cancel()
+	ids, err := s.variantIDsFor(readCtx, refs)
+	if err != nil {
+		if pr.episodeBrowse && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			pr.episodeBrowsePartial = true
+			s.log.WarnContext(ctx, "episode versions unavailable for metadata", "err", err)
+		} else {
+			pr.versionErr = err
+		}
+	}
+	return ids, err
 }
 
 // slotMedia is the single projection for configured menus, including hubs.
@@ -185,6 +213,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		listedChoice := isReleaseChoice(v.ID) && (ps == nil || id != selected)
+		offered := v.Release
 		claimed := v.Info
 		appliedSlotProbe := false
 		// An explicit slot and Auto can refer to the same release. Give
@@ -215,15 +244,26 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				}
 			}
 		}
-		if !v.Info.Estimated && v.Info.Video() != nil {
-			if v.Info.Size > 0 && v.Release.Size <= 0 {
-				v.Release.Size = v.Info.Size
-			}
-			bareLabel := v.Label == "" || !strings.Contains(v.Label, " · ")
-			if !v.FixedLabel && !isReleaseChoice(v.ID) && (appliedSlotProbe || bareLabel || probeDisagrees(claimed, v.Info)) {
-				v.Label = probedVariantTitle(v.Auto, v.Release, claimed, v.Info)
-			}
+		probedVideo := !v.Info.Estimated && v.Info.Video() != nil
+		if probedVideo && v.Info.Size > 0 && v.Release.Size <= 0 {
+			v.Release.Size = v.Info.Size
 		}
+		labelVariant := v
+		// An explicit torrent slot describes the advertised release, which
+		// may be a pack. Keep the offered size if playback refreshed the
+		// same release. The Part still uses the selected file's probe.
+		if v.Release.Protocol == frontend.ProtocolTorrent && frontend.IsExplicitVersionSlotSelector(v.ID) && v.Release.Size > 0 {
+			if offered.ID == v.Release.ID && offered.Size > 0 {
+				labelVariant.Release.Size = offered.Size
+			}
+			labelVariant.Info.Size, labelVariant.Info.FileSize = 0, 0
+		}
+		bareLabel := v.Label == "" || !strings.Contains(v.Label, " · ")
+		if probedVideo && !v.FixedLabel && !isReleaseChoice(v.ID) &&
+			(appliedSlotProbe || bareLabel || probeDisagrees(claimed, v.Info)) {
+			labelVariant.Label = probedVariantTitle(v.Auto, labelVariant.Release, claimed, labelVariant.Info)
+		}
+		label := quality.VariantLabel(labelVariant)
 		// Plex apps choose a Media on their own for the main Play action, by
 		// its file facts, and send it exactly like a Watch Version pick.
 		// Listed release choices and versions that cannot start now get the
@@ -247,9 +287,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
-			v.Label = quality.MoreVersionsLabel(pr.RowLocale)
+			label = quality.MoreVersionsLabel(pr.RowLocale)
 		}
-		m := buildMediaVariant(t, v, stamp, id, file)
+		m := buildMediaVariant(t, v, stamp, id, file, label)
 		if !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even
 			// when its dimensions and streams are withheld until admission.

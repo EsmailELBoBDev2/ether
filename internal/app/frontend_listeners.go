@@ -245,7 +245,11 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 		_ = m.discovery.add(id, discoveryEntry{responder: responder, endpoint: m.discoveryEndpoint})
 	}
 	if warm, ok := inst.(interface{ PreparePersonalHomes(context.Context) }); ok {
-		warm.PreparePersonalHomes(ctx)
+		homeCtx := ctx
+		if smallCatalogueHost() {
+			homeCtx = frontend.WithSmallHostHomeRead(ctx)
+		}
+		warm.PreparePersonalHomes(homeCtx)
 	}
 	for i, srv := range run.servers {
 		ln := run.listeners[i]

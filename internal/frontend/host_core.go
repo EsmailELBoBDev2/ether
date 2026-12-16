@@ -393,6 +393,11 @@ func WithDetailPending(ctx context.Context, key RatingKey) (context.Context, *De
 	return core.WithDetailPending(ctx, key)
 }
 
+// ReportDetailPending marks fields that are still loading for this page.
+func ReportDetailPending(ctx context.Context, key RatingKey, fields ...string) {
+	core.ReportDetailPending(ctx, key, fields...)
+}
+
 var IsWatchlistHub = core.IsWatchlistHub
 var WatchlistHubAvailable = core.WatchlistHubAvailable
 

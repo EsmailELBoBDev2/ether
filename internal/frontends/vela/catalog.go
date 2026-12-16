@@ -1541,6 +1541,23 @@ type searchRequest struct {
 	Library               string
 }
 
+// applySearchKind uses the same catalogue and plugin kinds for title and
+// descriptive searches.
+func (i *instance) applySearchKind(r *http.Request, v *frontend.Viewer, kind string, q *frontend.ItemQuery) (frontend.LibraryID, bool) {
+	switch kind {
+	case "":
+		return 0, true
+	case "movie", "show":
+		q.Types = []frontend.MediaType{frontend.MediaType(kind)}
+		q.CatalogueOnly = true
+		return 0, true
+	default:
+		_, libs := i.searchKinds(r, v)
+		lib, ok := libs[kind]
+		return lib, ok
+	}
+}
+
 func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(frontend.WithSearchMemo(r.Context()))
 	v, t, e := i.viewer(r)
@@ -1616,25 +1633,10 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_direction")
 		return
 	}
-	// Kind is one of searchKinds: movie, show, or a plugin kind the viewer
-	// can see ("<pluginID>/<kindKey>"), matched by its library.
-	var kindLibrary frontend.LibraryID
-	switch b.Kind {
-	case "":
-	case "movie", "show":
-		// Movies and Shows are the catalogue's films and series. Plugin
-		// libraries that borrow their card shape (books, music, any plugin
-		// kind) have their own searchKinds entries.
-		iq.Types = []frontend.MediaType{frontend.MediaType(b.Kind)}
-		iq.CatalogueOnly = true
-	default:
-		_, libs := i.searchKinds(r, v)
-		lib, ok := libs[b.Kind]
-		if !ok {
-			problem(w, 400, "request", "invalid_kind")
-			return
-		}
-		kindLibrary = lib
+	kindLibrary, ok := i.applySearchKind(r, v, b.Kind, &iq)
+	if !ok {
+		problem(w, 400, "request", "invalid_kind")
+		return
 	}
 	unified, _ := i.host.Experience.(frontend.UnifiedSearcher)
 	if b.Mode == "auto" && unified == nil {

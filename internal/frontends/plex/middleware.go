@@ -455,10 +455,14 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, v any) {
 }
 
 func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int, v any) {
-	if err := FromContext(r.Context()).versionErr; err != nil {
+	pr := FromContext(r.Context())
+	if err := pr.versionErr; err != nil {
 		s.log.Warn("version flow unavailable", "err", err)
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
+	}
+	if pr.episodeBrowsePartial {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	body, err := s.encodeResponse(r, v)
 	if err != nil {

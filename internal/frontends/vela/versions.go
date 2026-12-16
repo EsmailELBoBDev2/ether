@@ -773,11 +773,7 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 	}
 	var sizeBytes int64
 	if !placeholder {
-		if probed && v.Info.Size > 0 {
-			sizeBytes = v.Info.Size
-		} else if v.Release.Size > 0 {
-			sizeBytes = v.Release.Size
-		}
+		sizeBytes = quality.VersionPayloadSize(v.Release.Size, v.Info)
 	}
 	langs := versionLanguages(v, placeholder)
 	avail := v.Availability
@@ -790,7 +786,7 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 		label = quality.MoreVersionsLabel(languages)
 	}
 	sharedLabel := ""
-	if !placeholder {
+	if !placeholder && (!probed || v.FixedLabel) {
 		sharedLabel = quality.VerifiedVariantLabel(v)
 		if sharedLabel != "" {
 			label = strings.TrimPrefix(sharedLabel, "Auto · ")

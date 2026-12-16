@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -1140,9 +1142,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				deferSlots(refs, render)
 				return nil, versions[0].Edition, info
 			}
-			ids, err := s.variantIDsFor(ctx, refs)
+			ids, err := s.renderVariantIDs(ctx, pr, refs)
 			if err != nil {
-				pr.versionErr = err
 				return nil, "", info
 			}
 			return render(ids), versions[0].Edition, info
@@ -1354,7 +1355,7 @@ func buildMedia(t *frontend.Title, info frontend.MediaInfo, stamp int64) model.M
 		ID:           id,
 		Key:          mediaPartKey(id, stamp, info),
 		Duration:     dur,
-		Size:         info.Size,
+		Size:         quality.VersionPayloadSize(info.Size, info),
 		AudioProfile: m.AudioProfile,
 		Container:    container,
 		VideoProfile: m.VideoProfile,
@@ -2740,9 +2741,14 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 		return nil
 	}
 	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
-		return s.state().GetMany(ctx, pr.User.ID, keys)
+		readCtx, cancel := episodeBrowseReadContext(ctx, pr)
+		defer cancel()
+		return s.state().GetMany(readCtx, pr.User.ID, keys)
 	})
 	if err != nil {
+		if pr.episodeBrowse && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			pr.episodeBrowsePartial = true
+		}
 		s.log.Warn("load watch state", "err", err)
 		return nil
 	}

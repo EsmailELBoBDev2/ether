@@ -95,6 +95,7 @@ type homeEntry struct {
 	impressions []homeImpression
 	warm        frontend.RatingKey
 	section     int
+	smallHost   bool
 	scope       frontend.SectionHubScope
 	build       homeBuildFunc
 	tmpl        *http.Request // the latest request of this shape, detached
@@ -126,6 +127,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	pr := FromContext(ctx)
 	w.Header().Add("Vary", "X-Plex-Language, X-Plex-Accept-Language, Accept-Language")
 	head := r.Method == http.MethodHead
+	smallHost := frontend.SmallHostHomeRead(ctx)
 	uncached := func() {
 		if head {
 			s.writeHomeHead(w, r)
@@ -159,10 +161,11 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
 		sectionChanged := isSectionHome(route) && rev.ScopedSectionHubs && e.soft != soft
-		if age < homeMaxStale || refreshing || sectionChanged {
+		if smallHost || age < homeMaxStale || refreshing || sectionChanged {
 			e.usedAt = now
 			if !head {
 				e.tmpl, e.pr = detachedTemplate(r, pr)
+				e.smallHost = smallHost
 			}
 			stale := e.soft != soft || age >= homeRefreshAfter || e.outcome == homeProvisional && age >= homeProvisionalRefresh
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
@@ -198,7 +201,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	tmpl, prc := detachedTemplate(r, pr)
 	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, scope: frontend.SectionHubScopeFrom(ctx), build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
+		generation: generation, smallHost: smallHost, scope: frontend.SectionHubScopeFrom(ctx), build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
@@ -480,7 +483,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 		if old == nil || old.flight != e.flight {
 			return
 		}
-		e.usedAt, e.tmpl, e.pr = old.usedAt, old.tmpl, old.pr
+		e.usedAt, e.tmpl, e.pr, e.smallHost = old.usedAt, old.tmpl, old.pr, old.smallHost
 	}
 	if old != nil {
 		// Compare build starts so a slow build cannot undo a newer publication.
@@ -573,7 +576,7 @@ func (s *Server) refreshHome(key string) {
 	build, tmpl, prc := e.build, e.tmpl, e.pr
 	c.generation++
 	generation := c.generation
-	route, recorded, recordedSoft := e.route, e.hard, e.soft
+	route, recorded, recordedSoft, smallHost := e.route, e.hard, e.soft, e.smallHost
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -590,6 +593,9 @@ func (s *Server) refreshHome(key string) {
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
 	ctx = reqmemo.With(ctx)
+	if smallHost {
+		ctx = frontend.WithSmallHostHomeRead(ctx)
+	}
 	pr := FromContext(ctx)
 	rev, ok, err := s.homeRevision(ctx, pr.User)
 	if !ok || err != nil {

@@ -359,9 +359,8 @@ func (p *searchPreparation) pumpLocked() {
 	playChecks := p.ctx.Value(autoPlayChecksKey{}) != nil
 	width := 4
 	if playChecks {
-		// Keep a slot available for ranked validation when it adopts the
-		// search results while candidate checks are still in flight.
-		width = 2
+		// Discovery and ranked validation share the foreground check slots.
+		width = coldPlayCheckWidth(p.svc.resolverCfg().HealthRace)
 	}
 	limit := earlyCheckLimit
 	if core.IsSpeculative(p.ctx) {
@@ -394,9 +393,13 @@ func (p *searchPreparation) pumpLocked() {
 			continue
 		}
 		if spendsGrab(c.rel) && activeGrabs > 0 {
-			at := youngestGrab.Add(p.svc.healthHedgeDelay(c.rel))
-			if activeGrabs >= 2 || time.Now().Before(at) {
-				if activeGrabs < 2 && (hedgeAt.IsZero() || at.Before(hedgeAt)) {
+			delay, grabLimit := p.svc.healthHedgeDelay(c.rel), 2
+			if playChecks {
+				delay, grabLimit = coldPlayGrabDelay, width
+			}
+			at := youngestGrab.Add(delay)
+			if activeGrabs >= grabLimit || time.Now().Before(at) {
+				if activeGrabs < grabLimit && (hedgeAt.IsZero() || at.Before(hedgeAt)) {
 					hedgeAt = at
 				}
 				continue

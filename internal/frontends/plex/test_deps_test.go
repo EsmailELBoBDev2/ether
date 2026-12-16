@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -210,6 +211,12 @@ func testDeps(d Deps) Deps {
 	}
 	if d.Host.Experience == nil {
 		d.Host.Experience = experience.NewDirectService(experience.ServiceDeps{Now: d.Host.Now})
+	}
+	if d.Host.TitleNames == nil {
+		d.Host.TitleNames = &frontend.TitleNameSearch{
+			Matcher: catalog.TitleNameMatcher,
+			Ranker:  catalog.RankTitleNames,
+		}
 	}
 	return d
 }

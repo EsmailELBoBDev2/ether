@@ -1525,16 +1525,17 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	if remote, ok := b.deps.Playback.(interface{ Touch(string) }); ok {
 		remote.Touch(s.playID)
 	}
-	if s.sourcePinned {
-		ps, ok := b.deps.Playback.Session(s.playID)
-		if !ok || ps == nil || sourceRevision(ps) != s.sourceETag {
-			serveSourceGone(b.policy(protocol), w, r)
-			return
-		}
-	}
 	tail := parts[2:]
 	if isDirectHop {
 		tail = parts[3:]
+	}
+	if s.sourcePinned {
+		ps, ok := b.deps.Playback.Session(s.playID)
+		revision := sourceRevision(ps)
+		if !ok || ps == nil || (revision != s.sourceETag && !b.stalledEncoderGrant(s, tail, revision)) {
+			serveSourceGone(b.policy(protocol), w, r)
+			return
+		}
 	}
 	// The scoped grant ties the GET to the viewer, device and item matched by
 	// PlaybackInfo. A stale binding or a header-only request proves no attempt.
@@ -1849,6 +1850,28 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		}
 	}
 	http.NotFound(w, r)
+}
+
+// A recovered encoder may continue its existing media grant. Raw file and
+// sidecar requests still use the source revision the client selected.
+func (b *Broker) stalledEncoderGrant(s *brokerSession, tail []string, revision string) bool {
+	if len(tail) == 0 {
+		return false
+	}
+	name := tail[len(tail)-1]
+	_, isSegment := transcode.ParseSegmentName(name)
+	hls := s.acceptsHLSMedia() && (len(tail) == 1 && (name == "master.m3u8" || name == "index.m3u8" || isSegment) ||
+		len(tail) == 2 && (validRung(tail[0]) || tail[0] == "segment") && (name == "index.m3u8" || isSegment))
+	dash := s.format == frontend.StreamDASH && (len(tail) == 1 && name == "manifest.mpd" ||
+		len(tail) == 4 && tail[0] == "session" && tail[1] == s.public.ID && (name == "header" || isSegment))
+	progressive := s.format == frontend.StreamHTTP && len(tail) == 1 && (name == "stream" || strings.HasPrefix(name, "stream."))
+	if !hls && !dash && !progressive {
+		return false
+	}
+	continuation, ok := b.deps.Playback.(interface {
+		StalledSourceContinuation(id, encoderID, requestedRevision, currentRevision string) bool
+	})
+	return ok && continuation.StalledSourceContinuation(s.playID, s.public.ID, s.sourceETag, revision)
 }
 
 // The master playlist has no rendition. Record the first authorized video

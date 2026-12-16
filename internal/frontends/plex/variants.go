@@ -214,9 +214,8 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	if !(pin.frozen && pin.selected != 0 && pin.selected != int64(t.Key)) && frontend.IsAutoVersionSelector(playedSelector) {
 		alignPlayedAutoVariant(vs, alignRelease)
 	}
-	ids, err := s.variantIDsFor(ctx, s.variantRefs(t, vs))
+	ids, err := s.renderVariantIDs(ctx, pr, s.variantRefs(t, vs))
 	if err != nil {
-		pr.versionErr = err
 		return nil, ""
 	}
 	probedReady := !probed.Estimated && probed.HasPlayableMedia()
@@ -291,7 +290,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
 		}
-		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file)
+		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file, quality.VariantLabel(variant))
 		s.fillVersionBitrate(ctx, t, variant, &m)
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 		var previewSession *frontend.PlaySession
@@ -396,7 +395,7 @@ func variantInfoForClient(info frontend.MediaInfo, caps frontend.ClientCaps) fro
 }
 
 // buildMediaVariant attaches the issued Part ID and the label for Play Version.
-func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id int64, file string) model.Media {
+func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id int64, file, label string) model.Media {
 	v.Info.BitrateKbps = v.DisplayBitrateKbps(t.Runtime)
 	m := buildFileMedia(t, v.Info, stamp, file)
 	if id != int64(t.Key) {
@@ -404,7 +403,7 @@ func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id i
 		m.Part[0].ID = id
 		m.Part[0].Key = mediaPartKey(id, stamp, v.Info)
 	}
-	if label := quality.VariantLabel(v); label != "" {
+	if label != "" {
 		m.Extra = []model.Attr{model.A("title", label)}
 	}
 	return m
@@ -650,10 +649,7 @@ func probedVariantTitle(auto bool, rel frontend.Release, claimed, probed fronten
 	if auto {
 		return "Auto · " + quality.VersionLabel(rel, 0)
 	}
-	size := probed.Size
-	if size <= 0 {
-		size = rel.Size
-	}
+	size := quality.VersionPayloadSize(rel.Size, probed)
 	return quality.VersionLabel(rel, size)
 }
 

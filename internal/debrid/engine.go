@@ -1740,7 +1740,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			run := inheritReadPriority(runCtx, ctx)
 			fl, _ = f.startRun(withAccountSample(run, ctx), idx, runBlocks, mode, false)
 		}
-		if fl.demand != nil && mode == fetchUrgent && callerUrgent(ctx) {
+		if fl.demand != nil && callerUrgent(ctx) && (mode == fetchUrgent || (mode == fetchMetadata && fl.tailPrefetch)) {
 			f.promoteDemand(fl)
 		}
 		var warmWait *time.Timer

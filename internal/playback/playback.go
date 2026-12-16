@@ -299,8 +299,12 @@ type Manager struct {
 	deliveryMu        sync.Mutex
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
+	identityFailures  playbackIdentityFailures
 	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
+	stalledMu         sync.Mutex
+	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
+	stalledVersion    uint64
 	subtitleScheduled map[string]bool
 	subtitleRunning   bool
 	channelWarmActive int
@@ -1207,6 +1211,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			return false
 		}
 		if g != nil && g.filePlaybackFailure.Load() != nil && !caps.Download && !caps.StaticRead && !core.DiscNavigation(ctx) {
+			return false
+		}
+		if g != nil && m.releaseNeedsStallVerification(key, g.releaseID()) && !caps.Download && !caps.StaticRead && s.id != reuseID {
 			return false
 		}
 		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||

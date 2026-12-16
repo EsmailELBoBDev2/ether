@@ -50,6 +50,29 @@ type unverifiedPool struct {
 }
 
 type autoPlayChecksKey struct{}
+
+type autoPlayChecks struct {
+	slots  chan struct{}
+	mu     sync.Mutex
+	staged []*core.StagedHealth
+}
+
+func (c *autoPlayChecks) noteStaged(stage *core.StagedHealth) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.staged = append(c.staged, stage)
+}
+
+func (c *autoPlayChecks) cancelLosingStages(winner *core.StagedHealth) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, stage := range c.staged {
+		if stage != winner {
+			stage.Cancel()
+		}
+	}
+}
+
 type unverifiedPoolKey struct{}
 type manualHealthFallbackKey struct{}
 

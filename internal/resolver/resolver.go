@@ -1833,7 +1833,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if core.ExplicitPlay(ctx) && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly &&
 		pin == nil && titleVC == nil && showVC == nil && !req.Client.Download && !req.Client.OriginalDownload &&
 		req.Client.BroadcastBitrateKbps == 0 && !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx) {
-		ctx = context.WithValue(ctx, autoPlayChecksKey{}, make(chan struct{}, coldPlayCheckLimit))
+		checks := &autoPlayChecks{slots: make(chan struct{}, coldPlayCheckWidth(s.resolverCfg().HealthRace))}
+		ctx = context.WithValue(ctx, autoPlayChecksKey{}, checks)
+		defer func() {
+			var winner *core.StagedHealth
+			if resolved != nil {
+				winner = resolved.StagedHealth
+			}
+			checks.cancelLosingStages(winner)
+		}()
 	}
 	recheckingProbe, _ := ctx.Value(playProbeRecheckKey{}).(bool)
 	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)

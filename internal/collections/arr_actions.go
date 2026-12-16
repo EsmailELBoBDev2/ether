@@ -62,6 +62,7 @@ type ArrFile struct {
 	ID           int               `json:"id"`
 	Path         string            `json:"path"`
 	RelativePath string            `json:"relativePath"`
+	PreviousPath string            `json:"etherPreviousPath,omitempty"`
 	Size         int64             `json:"size"`
 	Quality      *ArrFileQuality   `json:"quality,omitempty"`
 	MediaInfo    *ArrFileMediaInfo `json:"mediaInfo,omitempty"`
@@ -445,15 +446,16 @@ func ArrItemLabels(ctx context.Context, a config.ArrIntegration, item ArrItem) (
 }
 
 type ArrEpisodePath struct {
-	TVDB      int64             `json:"tvdbId,omitempty"`
-	Season    int               `json:"season"`
-	Episode   int               `json:"episode"`
-	Path      string            `json:"path"`
-	Size      int64             `json:"size,omitempty"`
-	FileID    int               `json:"fileId,omitempty"`
-	Runtime   int               `json:"runtime,omitempty"` // minutes
-	Quality   *ArrFileQuality   `json:"quality,omitempty"`
-	MediaInfo *ArrFileMediaInfo `json:"mediaInfo,omitempty"`
+	TVDB         int64             `json:"tvdbId,omitempty"`
+	Season       int               `json:"season"`
+	Episode      int               `json:"episode"`
+	Path         string            `json:"path"`
+	PreviousPath string            `json:"etherPreviousPath,omitempty"`
+	Size         int64             `json:"size,omitempty"`
+	FileID       int               `json:"fileId,omitempty"`
+	Runtime      int               `json:"runtime,omitempty"` // minutes
+	Quality      *ArrFileQuality   `json:"quality,omitempty"`
+	MediaInfo    *ArrFileMediaInfo `json:"mediaInfo,omitempty"`
 }
 
 // ReadArrFiles joins the Sonarr file IDs to their episodes on refresh.

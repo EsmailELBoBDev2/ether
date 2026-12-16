@@ -121,6 +121,7 @@ type IndexedFile struct {
 	IndexKey      string
 	IndexRevision string
 	IndexedSize   int64
+	PreviousPath  string
 }
 
 // Op is what happened to an entry.

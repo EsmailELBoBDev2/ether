@@ -355,7 +355,7 @@ func (a scanStateAdapter) FileByIndexKey(rootID, key string) (scan.Entry, bool, 
 	if err != nil {
 		return scan.Entry{}, false, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume, kind
 		FROM local_files WHERE root_id=? AND arr_file_key=? AND arr_file_key<>'' LIMIT 2`, id, key)
 	if err != nil {
 		return scan.Entry{}, false, err
@@ -366,11 +366,27 @@ func (a scanStateAdapter) FileByIndexKey(rootID, key string) (scan.Entry, bool, 
 	}
 	e := scan.Entry{RootID: rootID}
 	var volume int64
-	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &volume); err != nil {
+	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &volume, &e.Kind); err != nil {
 		return scan.Entry{}, false, err
 	}
 	e.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
 	return e, !rows.Next(), rows.Err()
+}
+
+func (a scanStateAdapter) FileByIndexPath(rootID, rel string) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	e := scan.Entry{RootID: rootID, RelPath: rel}
+	var volume int64
+	err = a.r.svc.db.QueryRowContext(ctx, `SELECT disk_relpath, key_volume, kind FROM local_files WHERE root_id=? AND relpath=?`,
+		id, rel).Scan(&e.DiskRelPath, &volume, &e.Kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return scan.Entry{}, false, nil
+	}
+	e.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
+	return e, err == nil, err
 }
 
 // SampledFilesBySize uses the content index to find candidate old paths
@@ -439,7 +455,7 @@ func (a scanStateAdapter) RecentCopy(source scan.Entry) (scan.Entry, bool, error
 		dest.key_volume, dest.key_index, dest.created_at, dest.manual, dest.id, src.id
 		FROM local_files src JOIN local_files dest ON dest.root_id=src.root_id AND dest.kind=src.kind
 			AND dest.size=src.size AND dest.id<>src.id
-		WHERE src.root_id=? AND src.relpath=? AND src.content_sample=? AND dest.missing_since=0
+		WHERE src.root_id=? AND src.relpath=? AND src.content_sample=? AND dest.missing_since=0 AND dest.arr_revision=''
 			AND (dest.content_sample=src.content_sample OR (dest.content_sample='' AND dest.created_at>=?)) LIMIT 2`,
 		id, source.RelPath, source.ContentSample, run.binding.LastScanStarted.Unix())
 	if err != nil {
@@ -833,7 +849,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			if err != nil {
 				return ScanSummary{}, err
 			}
-			rs.indexed[rel] = scan.IndexedFile{IndexKey: info.File.Key, IndexedSize: info.File.Size,
+			rs.indexed[rel] = scan.IndexedFile{IndexKey: info.File.Key, IndexedSize: info.File.Size, PreviousPath: info.File.PreviousPath,
 				IndexRevision: fmt.Sprintf("%x", sha256.Sum256(raw))}
 		}
 	}

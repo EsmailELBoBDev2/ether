@@ -310,15 +310,27 @@ type moveIdentityState interface {
 
 type indexedIdentityState interface {
 	FileByIndexKey(rootID, key string) (Entry, bool, error)
+	FileByIndexPath(rootID, rel string) (Entry, bool, error)
 }
 
 func (run *scanRun) indexedFileMove(state indexedIdentityState, entry Entry) (Change, bool, error) {
-	if entry.Unreadable || entry.IndexKey == "" || run.indexedKeys[entry.IndexKey] != 1 {
+	if entry.Unreadable || entry.IndexRevision == "" || entry.IndexKey != "" && run.indexedKeys[entry.IndexKey] != 1 {
 		return Change{}, false, nil
 	}
-	old, ok, err := state.FileByIndexKey(entry.RootID, entry.IndexKey)
+	var old Entry
+	var ok bool
+	var err error
+	if entry.IndexKey != "" {
+		old, ok, err = state.FileByIndexKey(entry.RootID, entry.IndexKey)
+	}
+	if err == nil && !ok && entry.PreviousPath != "" && entry.PreviousPath != entry.RelPath {
+		old, ok, err = state.FileByIndexPath(entry.RootID, entry.PreviousPath)
+	}
 	if err != nil || !ok || old.RelPath == entry.RelPath {
 		return Change{}, false, err
+	}
+	if old.Kind != entry.Kind {
+		return Change{}, false, nil
 	}
 	record := run.indexedDirs[slashClean(path.Dir(old.RelPath))][old.RelPath]
 	gone, _ := run.contentPathGone(old, entry)
@@ -468,7 +480,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 			if err != nil {
 				return err
 			}
-			if found {
+			if found && !used[move.FromRelPath] {
 				paired(move)
 			}
 		}

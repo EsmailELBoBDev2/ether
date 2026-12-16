@@ -110,9 +110,10 @@ type ArrInfo struct {
 
 // ArrFile holds the facts supplied by a mapped Arr snapshot.
 type ArrFile struct {
-	Key  string
-	Size int64
-	Info core.MediaInfo
+	Key          string
+	Size         int64
+	Info         core.MediaInfo
+	PreviousPath string
 }
 
 type arrAssignment struct {

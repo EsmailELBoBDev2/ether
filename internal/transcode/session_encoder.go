@@ -991,12 +991,15 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		// Initial software quality is selected before publishing the master.
 		// Require realtime evidence here when recovery changes the route.
 		if (s.replacementInput || hardwareRecovery) && s.m.softwareUHDNeedsDownshift(spec, true) {
+			if s.fixedHLSEncodeQualityLocked() {
+				return s.continuationErrorLocked(seg, errNoContinuation)
+			}
 			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
 				return errCopyRecoveryHardware
 			}
 			spec = s.m.softwareUHDDownshift(spec)
 		}
-		if autoQualityChanged(spec.Decision.Reason) {
+		if !s.fixedHLSEncodeQualityLocked() && autoQualityChanged(spec.Decision.Reason) {
 			var err error
 			spec, err = s.m.autoSoftwareQuality(spec, false)
 			if err != nil {
@@ -1595,7 +1598,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			"gpu_wait_ms", hardwareWait.Milliseconds(), "launch_ms", (launchTime - hardwareWait).Milliseconds())
 	}
 	var qualityReason string
-	if spec.Decision.EncodesVideo(s.info) && (r.track == 0 || s.adaptiveHLS && autoQualityChanged(s.encoderQualityReason)) {
+	if spec.Decision.EncodesVideo(s.info) && r.track == 0 {
 		qualityReason = s.encoderQualityReason
 	}
 	if autoQualityChanged(spec.Decision.Reason) {

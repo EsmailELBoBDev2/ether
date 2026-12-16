@@ -276,7 +276,11 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 func (s *Session) continuationErrorLocked(seg int, err error) error {
 	if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {
 		s.releaseContinuationLocked()
-		s.failErr = err
+		// Failure to start one HLS variant must not prevent a client from
+		// asking for another variant or retrying when capacity returns.
+		if !s.fixedHLSEncodeQualityLocked() || len(s.rungs) <= 1 {
+			s.failErr = err
+		}
 		if s.playbackDelivered {
 			s.notifyCapacityFailureLocked(seg, err)
 		}

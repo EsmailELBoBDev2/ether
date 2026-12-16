@@ -163,6 +163,9 @@ func StartStream(ctx context.Context, ffmpegPath string, n, fps int, audio, out 
 		w.Abort()
 		return nil, e
 	}
+	// No reader pipes are exposed, so the waiter can own process reaping
+	// even when rendering exits before Close or Abort.
+	go func() { _ = cmd.Wait() }()
 	return w, nil
 }
 

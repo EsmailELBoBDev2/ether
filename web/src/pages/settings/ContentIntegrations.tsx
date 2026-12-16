@@ -427,11 +427,11 @@ export function ContentIntegrationPanel({
     Boolean(source.service.lastSync) ||
     source.libraries.length > 0;
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, reloadAfter = true) {
     setBusy(true);
     try {
       await action();
-      reload();
+      if (reloadAfter) reload();
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -456,15 +456,17 @@ export function ContentIntegrationPanel({
           <Button
             variant="outline"
             disabled={busy}
-            onClick={() =>
+            onClick={() => {
+              const saveForChoices = hasSetupOptions(source) && dirty;
+              // Reloading changed settings remounts this panel and drops the new choices.
               void perform(async () => {
-                if (hasSetupOptions(source) && dirty) {
+                if (saveForChoices) {
                   await update(source, { settings: editableValues(source, values) });
                   setValues((current) => maskSavedSecrets(source, current));
                 }
                 setOptions(await testSetup(source));
-              })
-            }
+              }, !saveForChoices);
+            }}
           >
             {t("Test connection")}
           </Button>

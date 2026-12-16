@@ -1052,6 +1052,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	}
+	if req.Intent.ExactVersion && !core.IsAutoVersionSelector(req.Version) {
+		clearSDRViewport(&req.Intent.Options)
+	}
 	if req.ListedRelease != "" {
 		if versionHandle == "" || req.Protocol != "silo" || core.IsAutoVersionSelector(req.ListedRelease) || core.IsExplicitVersionSlotSelector(req.ListedRelease) {
 			return frontend.PlayPlan{}, core.ErrNotFound

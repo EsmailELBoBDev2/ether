@@ -135,6 +135,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	}
 
 	if req.Intent.ExactVersion && !core.IsAutoVersionSelector(req.Version) {
+		clearSDRViewport(&req.Intent.Options)
 		offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
 		offered = versionDeliveryFacts(chosen, offered)
 		if _, err := b.checkVersionDelivery(req, offered, clientCap); err != nil {

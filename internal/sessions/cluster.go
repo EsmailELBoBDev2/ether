@@ -96,7 +96,12 @@ func (c *brokerCluster) heartbeat() {
 			c.reconcile()
 			c.broker.mu.Lock()
 			ids := make([]string, 0, len(c.broker.sessions))
-			for id := range c.broker.sessions {
+			var external []brokerSession
+			for id, session := range c.broker.sessions {
+				if c.broker.policy(session.public.Protocol).ExternalAdmission {
+					external = append(external, *session)
+					continue
+				}
 				ids = append(ids, id)
 			}
 			c.broker.mu.Unlock()
@@ -109,8 +114,43 @@ func (c *brokerCluster) heartbeat() {
 			if err := c.store.expire(ctx, c.broker.deps.Now().Add(-10*time.Minute)); err != nil && c.broker.deps.OnEventError != nil {
 				c.broker.deps.OnEventError(err)
 			}
+			for i := range external {
+				c.reconcileExternal(ctx, &external[i])
+			}
+			if err := c.store.expireExternal(ctx, c.broker.deps.Now().Add(-externalSessionIdle)); err != nil && c.broker.deps.OnEventError != nil {
+				c.broker.deps.OnEventError(err)
+			}
 			cancel()
 		}
+	}
+}
+
+// Adoption moves the row to the new broker. The old owner's teardown is
+// local and its node-scoped retirement cannot modify the adopted row.
+func (c *brokerCluster) reconcileExternal(ctx context.Context, s *brokerSession) {
+	b := c.broker
+	unlock, ok := b.gates.TryAcquire(ownerGateKey(s.public.ViewerID, s.clientID))
+	if !ok {
+		return
+	}
+	defer unlock()
+	b.mu.Lock()
+	current := b.sessions[s.public.ID]
+	same := current != nil && current.playID == s.playID && current.public.StartedAt.Equal(s.public.StartedAt)
+	b.mu.Unlock()
+	if !same {
+		return
+	}
+	var owned bool
+	var err error
+	if _, exists := b.deps.Playback.Session(s.playID); exists {
+		owned, err = c.store.touchExternal(ctx, s.public.ID, b.deps.Now())
+	}
+	if err == nil && !owned {
+		err = b.stopLocked(ctx, s)
+	}
+	if err != nil && b.deps.OnEventError != nil {
+		b.deps.OnEventError(err)
 	}
 }
 

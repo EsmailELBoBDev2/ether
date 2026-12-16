@@ -297,7 +297,8 @@ func (c *clusterState) syncSessions(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO plex_sessions(id, node_id, user_id, session_key, data, updated_at, protocol) VALUES (?, ?, ?, ?, ?, ?, 'plex')
 ON CONFLICT(id) DO UPDATE SET node_id=excluded.node_id, user_id=excluded.user_id, session_key=excluded.session_key,
-	data=excluded.data, updated_at=excluded.updated_at, protocol='plex'`, e.id, c.self, e.user.ID, e.sessionKey, string(b), now); err != nil {
+	data=excluded.data, updated_at=excluded.updated_at, protocol='plex'
+WHERE plex_sessions.surface IS NULL AND (plex_sessions.protocol IS NULL OR plex_sessions.protocol='plex')`, e.id, c.self, e.user.ID, e.sessionKey, string(b), now); err != nil {
 			return err
 		}
 		args = append(args, e.id)

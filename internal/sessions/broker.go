@@ -2780,10 +2780,14 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 		}
 	}
 	if b.cluster != nil {
-		if err := b.cluster.store.remove(ctx, s.public.ID); err != nil && b.deps.OnEventError != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if err := b.cluster.store.remove(cleanupCtx, s.public.ID); err != nil && b.deps.OnEventError != nil {
 			b.deps.OnEventError(err)
 		}
-		b.cluster.announceRetired(ctx, s)
+		cancel()
+		if !b.policy(s.public.Protocol).ExternalAdmission {
+			b.cluster.announceRetired(ctx, s)
+		}
 	}
 	b.bindings.Remove(s.public.ID)
 	if s.live {

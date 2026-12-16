@@ -261,9 +261,12 @@ func (c clusterStore) updateSource(ctx context.Context, s frontend.Session, sour
 	return err
 }
 
-// cleanup never removes Plex rows, including legacy rows with NULL protocol.
+// cleanup leaves native Plex tracker snapshots to the protocol adapter.
 func (c clusterStore) cleanup(ctx context.Context) error {
-	_, err := c.db.ExecContext(ctx, `DELETE FROM plex_sessions WHERE node_id=? AND broker_managed=1`, c.node)
+	if _, err := c.db.ExecContext(ctx, `DELETE FROM plex_sessions WHERE node_id=? AND broker_managed=1`, c.node); err != nil {
+		return err
+	}
+	_, err := c.db.ExecContext(ctx, `UPDATE plex_sessions SET active=0 WHERE node_id=? AND broker_managed=0 AND surface IS NOT NULL AND active=1`, c.node)
 	return err
 }
 
@@ -272,8 +275,16 @@ func (c clusterStore) expire(ctx context.Context, cutoff time.Time) error {
 	return err
 }
 
+func (c clusterStore) expireExternal(ctx context.Context, cutoff time.Time) error {
+	_, err := c.db.ExecContext(ctx, `UPDATE plex_sessions SET active=0 WHERE broker_managed=0 AND surface IS NOT NULL AND active=1 AND updated_at<?`, cutoff.UnixMilli())
+	return err
+}
+
 func (c clusterStore) remove(ctx context.Context, id string) error {
-	_, err := c.db.ExecContext(ctx, `DELETE FROM plex_sessions WHERE id=? AND node_id=? AND protocol IS NOT NULL`, id, c.node)
+	if _, err := c.db.ExecContext(ctx, `UPDATE plex_sessions SET active=0 WHERE id=? AND node_id=? AND broker_managed=0 AND surface IS NOT NULL AND active=1`, id, c.node); err != nil {
+		return err
+	}
+	_, err := c.db.ExecContext(ctx, `DELETE FROM plex_sessions WHERE id=? AND node_id=? AND broker_managed=1`, id, c.node)
 	return err
 }
 
@@ -304,6 +315,21 @@ func (c clusterStore) current(ctx context.Context, id string) (bool, error) {
 		return false, nil
 	}
 	return active == 1 || active == 2 || active == 3, err
+}
+
+func (c clusterStore) touchExternal(ctx context.Context, id string, now time.Time) (bool, error) {
+	result, err := c.db.ExecContext(ctx, `UPDATE plex_sessions SET updated_at=? WHERE id=? AND node_id=? AND broker_managed=0 AND surface IS NOT NULL AND active=1`, now.UnixMilli(), id, c.node)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (c clusterStore) ownsExternal(ctx context.Context, id string) (bool, error) {
+	var owned bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plex_sessions WHERE id=? AND node_id=? AND broker_managed=0 AND surface IS NOT NULL AND active=1)`, id, c.node).Scan(&owned)
+	return owned, err
 }
 
 type remoteSession struct {

@@ -35,8 +35,16 @@ func MovieEvidenceCutoff(now time.Time, evidenceDays int) int64 {
 	return max(now.Add(-time.Duration(evidenceDays)*24*time.Hour).Unix(), homeReleaseCutoff(now)-1)
 }
 
-func cinemaAgeAdmittedSQL(alias string) string {
-	return "(" + alias + ".release_known=1 AND " + alias + ".released_ts<?)"
+// digitalEvidenceSQL is shared by viewer browse, search, and recently
+// released rows. The catalogue's home-date policy is applied separately.
+func digitalEvidenceSQL(alias string, f core.Filter, now time.Time) (string, []any) {
+	sql := "(" + alias + ".release_known=1 AND " + alias + ".released_ts<?) OR " + observedHomeReleaseSQL(alias+".key")
+	args := []any{homeReleaseCutoff(now)}
+	if f.DigitalDateEvidence {
+		sql += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=" + alias + ".key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=? LIMIT 1 OFFSET 0)"
+		args = append(args, homeReleaseDeadline(now, f.HomeReleaseOffsetDays))
+	}
+	return sql, args
 }
 
 func homeReleaseCutoff(now time.Time) int64 {

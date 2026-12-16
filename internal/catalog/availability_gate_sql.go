@@ -295,20 +295,14 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 		}
 	}
 	if f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
-		digital := cinemaAgeAdmittedSQL(alias) + " OR " + observedHomeReleaseSQL(alias+".key")
-		if f.DigitalDateEvidence {
-			digital += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=" + alias + ".key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=?)"
-		}
+		digital, digitalArgs := digitalEvidenceSQL(alias, f, c.now())
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR " + alias + ".key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"
 		}
 		localStart := int64(core.LocalKey(0))
 		parts = append(parts, "("+alias+".type<>'movie' OR "+alias+".manual_type<>'' OR ("+alias+".key>=? AND "+alias+".key<?) OR ("+alias+".release_known=1 AND "+alias+".released_ts>? AND ?<>0) OR ("+digital+"))")
 		args = append(args, localStart, localStart+1_000_000_000_000_000, nowTS, flagInt(c.config().ShowUpcomingMovies))
-		args = append(args, homeReleaseCutoff(c.now()))
-		if f.DigitalDateEvidence {
-			args = append(args, homeReleaseDeadline(c.now(), f.HomeReleaseOffsetDays))
-		}
+		args = append(args, digitalArgs...)
 		for _, k := range f.AvailabilityKeepKeys {
 			args = append(args, k)
 		}

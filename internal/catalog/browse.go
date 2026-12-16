@@ -1169,10 +1169,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	if !owned && !iptvOnly && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
 		// Digital discovery also admits movies by cinema age or a matching
 		// home release. Local, IPTV VOD, and upcoming movies can bypass it.
-		digital := cinemaAgeAdmittedSQL("t") + " OR " + observedHomeReleaseSQL("t.key")
-		if f.DigitalDateEvidence {
-			digital += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=t.key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=?)"
-		}
+		digital, digitalArgs := digitalEvidenceSQL("t", f, c.now())
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"
 		}
@@ -1181,10 +1178,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 		conds = append(conds, c.orPlaybackPin("t", "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))"))
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, nowTS, flagInt(c.config().ShowUpcomingMovies))
-		args = append(args, homeReleaseCutoff(c.now()))
-		if f.DigitalDateEvidence {
-			args = append(args, homeReleaseDeadline(c.now(), f.HomeReleaseOffsetDays))
-		}
+		args = append(args, digitalArgs...)
 		for _, key := range f.AvailabilityKeepKeys {
 			args = append(args, key)
 		}

@@ -59,6 +59,12 @@ func initialEpisodeGateCutoff(now time.Time) time.Time {
 }
 
 func (input discoverySnapshot) needsEvidence(t core.Title) bool {
+	// Cinema age ends the new-movie gate. A scheduled home date can still
+	// hold an older title under the owner's digital release settings.
+	if t.Type == core.TypeMovie && input.availability.ModeFor(hiddenMovies) == config.ModeDigital &&
+		t.ManualType == "" && t.Key.Kind() != core.KindLocal && catalog.HomeReleaseAgeAdmitted(&t, input.now) {
+		return t.HomeReleaseChecked && catalogHomeReleaseAdmission(t.HomeReleased, input.availability.HomeReleaseOffsetDays).After(input.now)
+	}
 	if t.Type == core.TypeShow && input.usesReleaseDate(core.TypeEpisode) {
 		return t.Key.Kind() == core.KindShow && t.ManualType == ""
 	}

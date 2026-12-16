@@ -507,6 +507,7 @@ export function TitleInspector({
             schedule={schedule.data ?? null}
             episodeKey={availabilityKey}
             onEpisodeKey={setAvailabilityKey}
+            onLibraryReload={library.reload}
             arrDownloaded={arr.facts.some(
               (fact) => fact.downloaded && fact.connection === arrSource,
             )}
@@ -571,6 +572,8 @@ export function libraryReasonLine(item: TitleLibraryReason): string {
       return t("Excluded by your catalogue rules");
     case "catalog_default_hide":
       return t("Hidden by your default catalogue visibility");
+    case "release_gate_home":
+      return t("Waiting for a home release");
     case "release_gate_movie":
       return t("Waiting for a playable release (new movie)");
     case "release_gate_show":
@@ -948,6 +951,7 @@ function evidenceLine(code: string, date?: string) {
   if (code === "playable" || code === "digital") return t("Ready to play");
   if (code === "search")
     return t("Viewers can see this title because Ether found a matching release.");
+  if (code === "home_release_wait") return t("Waiting for a home release");
   if (code === "theatrical") return t("In theatres only");
   if (code === "quality") return t("Hidden by your quality profile");
   if (code === "release_date")

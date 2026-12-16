@@ -139,39 +139,51 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 	return n
 }
 
-// precheckVersionSlots uses known slots and follows work already underway.
-// A cold cache gets one bounded cache-only refill attempt. If capacity or
-// cached candidates are unavailable, there is no wait for a future search.
+// precheckVersionSlots follows the current search, then uses the same
+// cache-only refill flight as the detail page if the search leaves the
+// slot empty. A cold title can request that refill immediately.
 func (s *Service) precheckVersionSlots(ctx context.Context, req core.ResolveRequest, selector string) ([]core.ReleaseVariant, error) {
 	key := searchCacheKey(s.titleSearchRequest(req.Title))
-	entry, cached := s.searchEntry(key)
-	var refill <-chan struct{}
 	active := s.activeLiveSearch(key) != nil
-	if !active && (!cached || !entry.completeForVersionSlots()) {
-		refill = s.RefillWarmupSearchCache(req.Title)
-	}
 	begin := time.Now()
 	waitCtx, cancel := context.WithTimeout(ctx, versionPrecheckSearchWait)
 	defer cancel()
 	var final []core.ReleaseVariant
-	err := s.WatchVersionSlots(waitCtx, req, core.MaxVariants, refill, func(vs []core.ReleaseVariant) {
-		final = vs
-	})
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	watch := func(refill <-chan struct{}) error {
+		err := s.WatchVersionSlots(waitCtx, req, core.MaxVariants, refill, func(vs []core.ReleaseVariant) {
+			final = vs
+		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if waitCtx.Err() != nil {
+			return nil // Keep slots already received within the budget.
+		}
+		return err
 	}
-	if err != nil && waitCtx.Err() == nil {
-		return nil, err
-	}
-	if active || refill != nil {
-		filled := 0
+	filled := func() int {
+		n := 0
 		for _, v := range final {
 			if filledVersionSlot(v, selector) {
-				filled++
+				n++
 			}
 		}
+		return n
+	}
+
+	if err := watch(nil); err != nil {
+		return nil, err
+	}
+	var refill <-chan struct{}
+	if entry, cached := s.searchEntry(key); (!cached || !entry.completeForVersionSlots()) && filled() == 0 && waitCtx.Err() == nil {
+		refill = s.startSearchRefill(req.Title, s.cachedSearchRequest(req.Title), core.IndexerPurposeDetail)
+		if err := watch(refill); err != nil {
+			return nil, err
+		}
+	}
+	if active || refill != nil {
 		s.logger().Info("picked version warm waited for search", "title_key", req.Title.Key,
-			"waited_ms", time.Since(begin).Milliseconds(), "slots", len(final), "filled", filled)
+			"waited_ms", time.Since(begin).Milliseconds(), "slots", len(final), "filled", filled())
 	}
 	return final, nil
 }

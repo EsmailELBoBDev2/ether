@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -348,62 +349,126 @@ func TestPickedSlotKeepsItsReleaseAcrossPlays(t *testing.T) {
 	}
 }
 
-// A cold precheck immediately requests a cache-only refill and reuses
-// its candidates when they fill a slot.
-func TestColdDetailPrecheckRequestsCacheRefill(t *testing.T) {
-	cfg := testCfg()
-	cfg.Resolver.SameQualityAlternatives = 2
-	health := &releaseHealthCounter{}
-	idx := &fakeIndexer{releases: variantReleases()}
-	svc := New(idx, health, nil, cfg, Options{})
-	t.Cleanup(func() { svc.Close() })
-	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
-	ctx := context.Background()
-	if n := svc.PrecheckVersions(ctx, req, "", core.Release{}, 1); n != 1 {
-		t.Fatalf("pre-checks started = %d, want 1", n)
-	}
-	if n := idx.searches.Load(); n != 1 {
-		t.Fatalf("indexer cache reads = %d, want 1", n)
-	}
-	var checked string
-	svc.versionPrechecks.mu.Lock()
-	for k, e := range svc.versionPrechecks.entries {
-		checked = k.release
-		select {
-		case <-e.check.done:
-		case <-time.After(10 * time.Second):
-			svc.versionPrechecks.mu.Unlock()
-			t.Fatal("pre-check never finished")
-		}
-	}
-	n := len(svc.versionPrechecks.entries)
-	svc.versionPrechecks.mu.Unlock()
-	if n != 1 || health.count(checked) != 1 {
-		t.Fatalf("pre-checks = %d, health checks of %q = %d; want one", n, checked, health.count(checked))
-	}
+type precheckRefillIndexer struct {
+	*fakeIndexer
+	started chan context.Context
+	release chan struct{}
+}
 
-	slots, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
-	if err != nil {
-		t.Fatal(err)
+func (i *precheckRefillIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	select {
+	case i.started <- ctx:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	slot := ""
-	for _, v := range slots {
-		if !v.Auto && v.Release.ID == checked {
-			slot = v.ID
+	select {
+	case <-i.release:
+		return i.fakeIndexer.Search(ctx, req)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// A foreground search can end empty before the detail page's cache refill.
+// The precheck and page share exactly one refill, and Play reuses the check
+// for the filled slot.
+func TestColdDetailPrecheckWaitsForPageSearch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testCfg()
+		cfg.Resolver.SameQualityAlternatives = 2
+		health := &releaseHealthCounter{}
+		log := &lockedLog{}
+		idx := &precheckRefillIndexer{
+			fakeIndexer: &fakeIndexer{releases: variantReleases()},
+			started:     make(chan context.Context, 2),
+			release:     make(chan struct{}),
 		}
-	}
-	if slot == "" {
-		t.Fatalf("no slot lists the checked release %q", checked)
-	}
-	pick := req
-	pick.Prefer, pick.PreferredOnly = slot, true
-	res, err := svc.Resolve(ctx, pick)
-	if err != nil || res == nil || res.Release.ID != checked {
-		t.Fatalf("picked play = %+v, %v; want %s", res, err, checked)
-	}
-	if got := health.count(checked); got != 1 {
-		t.Fatalf("the picked play checked %s again: %d checks", checked, got)
-	}
+		svc := New(idx, health, nil, cfg, Options{Logger: slog.New(slog.NewTextHandler(log, nil))})
+		defer svc.Close()
+		req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+		ctx := t.Context()
+		canceled := svc.beginLiveSearch(svc.titleSearchRequest(req.Title))
+		started := make(chan int, 1)
+		go func() { started <- svc.PrecheckVersions(ctx, req, "", core.Release{}, 1) }()
+		synctest.Wait()
+		select {
+		case <-idx.started:
+			t.Fatal("precheck started another search while the first search was active")
+		case <-started:
+			t.Fatal("precheck returned before the active search finished")
+		default:
+		}
+		svc.finishLiveSearch(canceled, nil)
+
+		select {
+		case searchCtx := <-idx.started:
+			if !core.CachedIndexerSearch(searchCtx) {
+				t.Fatal("precheck started a live search")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("cold precheck waited for an unrelated search instead of starting the shared refill")
+		}
+		refilled := svc.RefillSearchCache(req.Title)
+		if refilled == nil {
+			t.Fatal("the detail page did not join the precheck's refill")
+		}
+		close(idx.release)
+		waitRefill(t, refilled)
+
+		select {
+		case n := <-started:
+			if n != 1 {
+				t.Fatalf("pre-checks started = %d, want 1", n)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the pre-check never finished")
+		}
+		if n := idx.searches.Load(); n != 1 {
+			t.Fatalf("indexer cache reads = %d, want 1", n)
+		}
+		if !strings.Contains(log.String(), "picked version warm waited for search") {
+			t.Fatalf("the wait was not logged:\n%s", log.String())
+		}
+		var checked string
+		svc.versionPrechecks.mu.Lock()
+		for k, e := range svc.versionPrechecks.entries {
+			checked = k.release
+			select {
+			case <-e.check.done:
+			case <-time.After(10 * time.Second):
+				svc.versionPrechecks.mu.Unlock()
+				t.Fatal("pre-check never finished")
+			}
+		}
+		n := len(svc.versionPrechecks.entries)
+		svc.versionPrechecks.mu.Unlock()
+		if n != 1 || health.count(checked) != 1 {
+			t.Fatalf("pre-checks = %d, health checks of %q = %d; want one", n, checked, health.count(checked))
+		}
+
+		slots, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot := ""
+		for _, v := range slots {
+			if !v.Auto && v.Release.ID == checked {
+				slot = v.ID
+			}
+		}
+		if slot == "" {
+			t.Fatalf("no slot lists the checked release %q", checked)
+		}
+		pick := req
+		pick.Prefer, pick.PreferredOnly = slot, true
+		res, err := svc.Resolve(ctx, pick)
+		if err != nil || res == nil || res.Release.ID != checked {
+			t.Fatalf("picked play = %+v, %v; want %s", res, err, checked)
+		}
+		if got := health.count(checked); got != 1 {
+			t.Fatalf("the picked play checked %s again: %d checks", checked, got)
+		}
+	})
 }
 
 // laneSpy records the lane of every NZB grab once armed.

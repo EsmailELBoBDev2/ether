@@ -91,12 +91,12 @@ func TestClusterCleanupPreservesPlexRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var nextKey int64
-	var data string
-	if err := db.QueryRowContext(ctx, `SELECT session_key,data FROM plex_sessions WHERE id=?`, s.ID).Scan(&nextKey, &data); err != nil {
+	var nextData string
+	if err := db.QueryRowContext(ctx, `SELECT session_key,data FROM plex_sessions WHERE id=?`, s.ID).Scan(&nextKey, &nextData); err != nil {
 		t.Fatal(err)
 	}
 	var next clusterEntry
-	if err := json.Unmarshal([]byte(data), &next); err != nil || nextKey == originalKey || next.Item != s.Item || !next.StartedAt.Equal(s.StartedAt) {
+	if err := json.Unmarshal([]byte(nextData), &next); err != nil || nextKey == originalKey || next.Item != s.Item || !next.StartedAt.Equal(s.StartedAt) {
 		t.Fatalf("replacement kept stale playback identity: %+v, key %d, err %v", next, nextKey, err)
 	}
 	if err := c.remove(ctx, s.ID); err != nil {

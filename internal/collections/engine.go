@@ -111,9 +111,15 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	excludes = splitPersonal(excludes, &res.personalX)
 
 	core.ReportDescribeStage(ctx, "find")
-	snap, err := s.evaluationSnapshot(ctx, sp, res.builtAt)
-	if err != nil {
-		return nil, fmt.Errorf("collections: catalogue index: %w", err)
+	bounded := IsSearchPreview(ctx)
+	var snap *snapshot
+	if bounded {
+		snap = &snapshot{entries: map[core.RatingKey]*entry{}, builtAt: res.builtAt}
+	} else {
+		snap, err = s.evaluationSnapshot(ctx, sp, res.builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("collections: catalogue index: %w", err)
+		}
 	}
 
 	// Gather every source concurrently.
@@ -127,6 +133,13 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			defer wg.Done()
 			defer func() { <-sem }()
 			results[i] = s.gather(ctx, &sp, src, rules, res.builtAt)
+			if bounded && results[i].all {
+				titles, err := s.searchCatalogueCandidates(ctx, sp, rules)
+				results[i].titles = append(results[i].titles, titles...)
+				if err != nil {
+					results[i].err = err
+				}
+			}
 		}(i, src)
 	}
 	wg.Wait()
@@ -312,8 +325,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	for _, r := range results {
 		switch {
 		case r.all:
-			for _, e := range snap.order {
-				addKey(e.key)
+			if !bounded {
+				for _, e := range snap.order {
+					addKey(e.key)
+				}
 			}
 			for _, t := range r.titles {
 				addKey(t.Key)

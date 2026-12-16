@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchAgentStatus, cancelAgentTurn } from "../../../components/agent/agentApi";
-import { api, apiStream } from "../../../lib/api";
-import type { CollectionPreview, CollectionSpec } from "../../../lib/contract";
+import { apiStream } from "../../../lib/api";
+import type { CollectionSpec, TitleCard } from "../../../lib/contract";
 import { normalizeSpec } from "../../../lib/rules";
 import { useAsync } from "../../../lib/hooks";
 import { readAgentStream } from "../../plugins/LiveStage";
@@ -12,9 +12,11 @@ export interface AISearchResult {
   busy: boolean;
   text: string;
   spec?: CollectionSpec;
-  preview?: CollectionPreview;
+  items?: TitleCard[];
   error: boolean;
 }
+
+const SEARCH_WAIT_MS = 16_000;
 
 /** The collection builder's draft/evaluate/refine loop, as a temporary search.
  * No spec is saved and no catalogue filter chips are created. */
@@ -50,11 +52,12 @@ export function useCatalogAISearch(key: string, query: string, mediaType: string
         setResult((previous) => (previous?.key === key ? { ...previous, ...patch } : previous));
     };
     setResult({ key, query, busy: true, text: "", error: false });
-    let draftNumber = 0;
-    let preview: Promise<void> | undefined;
+    let hasDraft = false;
     let streamError = false;
     let text = "";
-    const tools = new Map<string, string>();
+    const deadline = window.setTimeout(() => {
+      if (live()) stop();
+    }, SEARCH_WAIT_MS);
     try {
       const response = await apiStream("/agent/turn", {
         method: "POST",
@@ -74,41 +77,24 @@ export function useCatalogAISearch(key: string, query: string, mediaType: string
           update({ text });
         }
         if (chunk.type === "error") streamError = true;
-        if (chunk.type === "tool-input-available" && chunk.toolCallId && chunk.toolName)
-          tools.set(chunk.toolCallId, chunk.toolName);
-        if (
-          chunk.type === "tool-output-available" &&
-          chunk.toolCallId &&
-          tools.get(chunk.toolCallId) === "collection_draft" &&
-          chunk.output?.spec
-        ) {
-          const draft = normalizeSpec(chunk.output.spec as CollectionSpec);
-          const spec: CollectionSpec =
-            mediaType === "movie" || mediaType === "show" ? { ...draft, mediaType } : draft;
-          const version = ++draftNumber;
-          update({ spec });
-          // Same preview path as DescribeWall; only the newest draft may land.
-          preview = api
-            .previewCollection(spec, signal, 200)
-            .then((value) => {
-              if (version === draftNumber) update({ preview: value, error: false });
-            })
-            .catch(() => {
-              if (version === draftNumber) update({ error: true });
-            });
+        if (chunk.type === "data-catalog-search-preview") {
+          const { spec, items } = chunk.data as { spec: CollectionSpec; items: TitleCard[] };
+          hasDraft = true;
+          update({ spec: items.length ? normalizeSpec(spec) : undefined, items, error: false });
         }
       });
-      await preview;
-      if (streamError || draftNumber === 0) update({ error: true });
+      if (streamError || !hasDraft) update({ error: true });
     } catch {
       if (!signal.aborted) update({ error: true });
     } finally {
+      window.clearTimeout(deadline);
       update({ busy: false });
       if (current.current === run) current.current = null;
     }
   }, [key, query, mediaType, capability.data?.enabled, stop]);
   return {
     enabled: capability.data?.enabled === true,
+    checking: capability.loading,
     result: result?.key === key ? result : null,
     start,
     stop,

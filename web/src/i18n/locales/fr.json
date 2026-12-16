@@ -9950,6 +9950,7 @@
   "m_14ce6328c3c772": "Permet de mettre en avant la note à laquelle vos spectateurs se fient le plus.",
   "m_14ceb1918df932": "Tout de suite",
   "m_14d0589d0bcfb5": "L’appareil ne peut pas lire l’audio, Ether le convertit donc.",
+  "m_14d079aaf91156": "Comment ajouter des fichiers locaux",
   "m_14d100d6150e75": {
     "many": "{count} lectures n’ont jamais affiché d’image. Raison la plus fréquente : {reason}",
     "one": "{count} lecture n’a jamais affiché d’image. Raison la plus fréquente : {reason}",

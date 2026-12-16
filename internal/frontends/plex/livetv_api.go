@@ -28,6 +28,7 @@ import (
 const liveProviderPath = "/" + frontend.LiveTVProvider
 
 type liveChannel struct {
+	Favorite        bool             `plex:"favorite,omitempty"`
 	Availability    string           `plex:"availability,omitempty"`
 	ID              string           `plex:"id"`
 	GridKey         string           `plex:"gridKey"`
@@ -475,6 +476,12 @@ func (s *Server) handleLiveChannels(w http.ResponseWriter, r *http.Request) {
 		}
 		cs = filtered
 	}
+	s.refreshLiveFavorites(r)
+	var favorites map[string]bool
+	if service, ok := s.svc().liveTV.(frontend.PlexChannelFavorites); ok {
+		favorites, _ = service.ChannelFavorites(r.Context(), FromContext(r.Context()).User)
+	}
+	w.Header().Set("Cache-Control", "private, no-cache")
 	r = s.withGuideLogos(r, cs)
 	out := []liveChannel{}
 	maps := []liveMapping{}
@@ -484,7 +491,7 @@ func (s *Server) handleLiveChannels(w http.ResponseWriter, r *http.Request) {
 			availability = c.Health
 		}
 		logo := s.liveGuideLogo(r, c)
-		out = append(out, liveChannel{Availability: availability, ID: c.ID, GridKey: c.ID, VCN: c.Number, Thumb: logo, Art: logo, Image: liveChannelImages(c, logo), Title: c.Name, CallSign: c.Name, Language: "eng", GenreRatingKeys: genreKeys[c.ID]})
+		out = append(out, liveChannel{Favorite: favorites[c.ID], Availability: availability, ID: c.ID, GridKey: c.ID, VCN: c.Number, Thumb: logo, Art: logo, Image: liveChannelImages(c, logo), Title: c.Name, CallSign: c.Name, Language: "eng", GenreRatingKeys: genreKeys[c.ID]})
 		maps = append(maps, liveMapping{c.ID, c.Number, "1", c.GuideID})
 	}
 	s.write(w, r, &liveContainer{Size: len(out), Identifier: frontend.LiveTVProvider, Channel: out, ChannelMapping: maps})

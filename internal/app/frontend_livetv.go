@@ -812,18 +812,7 @@ func (s surfaceLiveTV) AllowedChannels(ctx context.Context, u *frontend.User) ([
 	if h == nil {
 		return nil, core.ErrNotAvailable
 	}
-	channels, err := h.AllowedChannels(s.withApp(ctx), u)
-	if err != nil || s.surface != "plex" || len(channels) == 0 {
-		return channels, err
-	}
-	favorites, err := s.app.livetv.ChannelFavorites(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-	for i := range channels {
-		channels[i].Favorite = favorites[channels[i].ID]
-	}
-	return channels, nil
+	return h.AllowedChannels(s.withApp(ctx), u)
 }
 func (s surfaceLiveTV) AllowedChannel(ctx context.Context, u *frontend.User, id string) (frontend.LiveTVChannel, error) {
 	h := s.host()
@@ -1318,4 +1307,19 @@ func (s surfaceLiveTV) LibraryCatchUpSession(access frontend.SessionAccess, id s
 		return frontend.CatchUpInfo{}, false
 	}
 	return h.LibraryCatchUpSession(access, id)
+}
+
+func (s surfaceLiveTV) ChannelFavorites(ctx context.Context, v *frontend.Viewer) (map[string]bool, error) {
+	if !s.appsOffered() {
+		return nil, core.ErrNotAvailable
+	}
+	return s.app.livetv.ChannelFavorites(ctx, v)
+}
+
+func (s surfaceLiveTV) SyncPlexChannelFavorites(ctx context.Context, v *frontend.Viewer, channels []string) error {
+	viewer, err := s.viewer(ctx, v)
+	if err != nil {
+		return err
+	}
+	return s.app.livetv.SyncPlexChannelFavorites(ctx, viewer, channels)
 }

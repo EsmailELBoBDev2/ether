@@ -628,6 +628,11 @@ func vaapiToneMapCapForState(st *hardwareState, info core.MediaInfo, d core.Deci
 		return 0, false
 	}
 	vulkanOff := st.feat.vaapiVulkan.unavailable()
+	if !vulkanOff && st.hw.Name == AccelVAAPI && st.feat.vaapiVulkan != nil && isUHDMain10HEVC(info.Video()) {
+		// Queue source decode qualification before startup's bounded wait.
+		// A stored tone-map speed can be ready before the decoder verdict.
+		s.canGPUDecode()
+	}
 	result, measured := st.vaapiSpeed.measured(key)
 	if measured && result.realTime(vulkanOff) {
 		return 0, false

@@ -750,6 +750,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
 			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
+			initCheck := hardwareInit
 			stderrLines := &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
@@ -762,7 +763,8 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			cmd.hardwareLoad, cmd.hardwareDevice, cmd.hardwareTry = spec.hardwareLoad(), spec.Accel.Device, true
 			cmd.hardwareRejectedParameters = func() bool {
 				stderrLines.Flush()
-				return skipHardwareCooldown(spec, stderr.String())
+				diagnostics := stderr.String()
+				return initCheck.vaapiMapFailed(diagnostics) || skipHardwareCooldown(spec, diagnostics)
 			}
 			cmd.Background = !spec.LiveInput && !spec.Decision.EncodesVideo(spec.Info)
 			return startHardwareCommand(r.Context(), s.m.runner, cmd)
@@ -922,6 +924,9 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.m.recordDecodeFallback(s.log, spec, s.id, s.req.ReleaseID, reason, trigger)
 			}
 			streamFailed = current && r.Context().Err() == nil && !clientWriteFailed
+			hardwareFailed = true
+		} else if streamFailed && procErr != nil && n == 0 && hardwareInit.vaapiMapFailed(diagnostics) {
+			s.softwareDecode = true
 			hardwareFailed = true
 		} else if hardwareFailed && decodeInitFailure(stderr.String(), spec) {
 			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {

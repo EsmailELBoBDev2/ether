@@ -65,6 +65,7 @@ const (
 	vaapiDeviceName   = "vaapi0"
 	vaapiVulkanDevice = "vulkan=vk@" + vaapiDeviceName
 	vaapiOpenCLDevice = "opencl=ocl@" + vaapiDeviceName
+	vaapiVulkanImport = "hwmap=derive_device=vulkan:mode=read+direct"
 )
 
 // Main and private encoders can open the same render node. Share device-loss
@@ -178,7 +179,7 @@ func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, ten
 	switch method {
 	case vaapiToneVulkanDirect:
 		chain = append(chain,
-			"hwmap=derive_device=vulkan:mode=read+direct", "format=vulkan",
+			vaapiVulkanImport, "format=vulkan",
 			"libplacebo=format="+pixel+":tonemapping=hable:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 			"hwmap=derive_device=vaapi:mode=read+direct", "format=vaapi", vaapiScale(w, h, pixel))
 	case vaapiToneVPP:

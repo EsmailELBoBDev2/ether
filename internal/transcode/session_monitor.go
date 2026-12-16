@@ -808,7 +808,8 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 	enc, hw := r.spec.videoEncoder()
 	var targetErr *liveTargetError
 	if r.decodeFallback != "" || errors.As(err, &targetErr) || outputWriteFailure(stderr) || r.rtx ||
-		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) {
+		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) ||
+		r.hardwareInit.vaapiMapFailed(stderr) {
 		return false // Let the existing specialized recovery handle the failure.
 	}
 	ownsDemand := s.cur == r && s.wantTrack == r.track && !s.clientGoneLocked(time.Now())
@@ -959,6 +960,14 @@ func (s *Session) finish(r *run) {
 			} else {
 				s.failErr = retryErr
 			}
+		}
+		return
+	}
+	if err != nil && r.produced == 0 && !s.softwareDecode && r.hardwareInit.vaapiMapFailed(stderr) {
+		s.softwareDecode = true
+		s.releaseContinuationLocked()
+		if retryErr := s.retryRunHardwareLocked(r.startSeg, r.spec.BigProbe, "VAAPI Vulkan frame mapping fallback"); retryErr != nil {
+			s.failErr = retryErr
 		}
 		return
 	}

@@ -54,6 +54,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var providerLimit *core.ProviderConnectionCapError
 	var audio *core.RequiredAudioLanguageError
 	var indexers *core.IndexersPausedError
+	var sourceAuth *core.SourceAuthError
 	var throttled *core.DebridThrottleError
 	var profile *core.NoProfileReleaseError
 	var copies interface{ OtherCopiesTried() bool }
@@ -62,6 +63,14 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
+	case errors.Is(err, core.ErrSourceAuth):
+		name := ""
+		if errors.As(err, &sourceAuth) {
+			name = core.IndexerDisplayLabel(sourceAuth.Indexer)
+		}
+		p.Indexer = cmp.Or(name, p.Indexer)
+		p.ReasonCode = "indexer_login_rejected"
+		p.Reason = cmp.Or(p.Indexer, "An indexer") + " rejected Ether's login — check its API key in Sources > Indexers"
 	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow), errors.Is(err, core.ErrJobsBusy), store.IsDatabaseWriteContention(err):
 		p.ReasonCode, p.Reason = "preparing", "The source is still getting ready"
 	case errors.Is(err, core.ErrDownloadQueued):

@@ -392,6 +392,7 @@ type searchOutcome struct {
 type fleetSearchFailures struct {
 	eligible, budgetErrors int
 	firstNonBudgetErr      error
+	sourceAuth             *core.SourceAuthError
 	budgetCauses           []error
 }
 
@@ -405,6 +406,10 @@ func (f *fleetSearchFailures) add(err error, name string) {
 	if errors.Is(err, core.ErrBudgetExhausted) {
 		f.budgetErrors++
 		f.budgetCauses = append(f.budgetCauses, namedBudgetError(err, name))
+	} else if errors.Is(err, core.ErrSourceAuth) {
+		if f.sourceAuth == nil {
+			f.sourceAuth = &core.SourceAuthError{Indexer: name}
+		}
 	} else if err != nil && f.firstNonBudgetErr == nil {
 		f.firstNonBudgetErr = err
 	}
@@ -429,6 +434,8 @@ func (f fleetSearchFailures) err() error {
 			return &core.PlaybackCooldownError{SourceCooldownError: &core.SourceCooldownError{Account: earliest.Account, Until: earliest.Until, Cause: budget}}
 		}
 		return budget
+	case f.sourceAuth != nil:
+		return f.sourceAuth
 	case f.firstNonBudgetErr != nil:
 		return f.firstNonBudgetErr
 	case f.budgetErrors > 0:
@@ -729,6 +736,9 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		}
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
+	if errors.Is(err, core.ErrSourceAuth) {
+		return nil, &core.SourceAuthError{Indexer: cl.Name()}
+	}
 	return b, namedBudgetError(err, cl.Config().Name)
 }
 

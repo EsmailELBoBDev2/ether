@@ -1067,13 +1067,14 @@ func classifyIndexerError(err error) string {
 	case errors.Is(err, ErrCategoryUnsupported):
 		return "category_unsupported"
 	}
+	if errors.Is(err, core.ErrSourceAuth) {
+		return "auth_failed"
+	}
 	var ae *APIError
 	if errors.As(err, &ae) {
 		switch {
 		case ae.Budget:
 			return "budget_exhausted"
-		case ae.Code == http.StatusUnauthorized || ae.Code == http.StatusForbidden || ae.Code == 100 || ae.Code == 101 || ae.Code == 102:
-			return "auth_failed"
 		case ae.Code == http.StatusTooManyRequests:
 			return "rate_limited"
 		case ae.Code >= 500 && ae.Code < 600:

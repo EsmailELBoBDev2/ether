@@ -5543,9 +5543,7 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 	if guid, _, scoped := strings.Cut(rel.GUID, "/"); scoped &&
 		strings.HasPrefix(guid, "btih:") && rel.InfoHash != "" && rel.MagnetURL != "" {
 		rel.GUID = guid
-		if rel.Origin == nil {
-			rel.ID = torrentPackIdentity(rel)
-		}
+		rel.ID = torrentPackIdentity(rel)
 		rel.ContentID = ""
 		rel.Size = 0
 		rel.StreamURL, rel.StreamOrigin, rel.StreamProvider = "", "", ""
@@ -5562,12 +5560,6 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 func packIdentity(rel core.Release) string {
 	if !rel.Info.FullSeason {
 		return ""
-	}
-	if rel.Origin != nil {
-		if rel.Target != nil && rel.Target.PackID != "" {
-			return rel.Target.PackID
-		}
-		return rel.ID
 	}
 	if id := torrentPackIdentity(rel); id != "" {
 		return id

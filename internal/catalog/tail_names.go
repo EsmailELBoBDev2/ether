@@ -116,12 +116,12 @@ func (b *namesBuilder) add(key core.RatingKey, title string, released time.Time,
 }
 
 // addTitle records what a summary says about a title.
-func (b *namesBuilder) addTitle(t core.Title, confirmedUndated bool) {
+func (b *namesBuilder) addTitle(t core.Title) {
 	var flags uint8
 	if t.PosterPath == "" {
 		flags |= tailPosterNone
 	}
-	if confirmedUndated {
+	if t.Released.IsZero() {
 		flags |= tailUndated
 	}
 	b.add(t.Key, t.Title, t.Released, t.PosterPath, flags)
@@ -223,18 +223,21 @@ func (c *Catalog) overlayStoredTailNames(ctx context.Context, old *tailNames, de
 					return nil, err
 				}
 				title.Key = core.RatingKey(last)
-				undated := released == 0 && detail != 0
 				if released != 0 {
 					title.Released = time.Unix(released, 0).UTC()
-				} else if detail == 0 {
-					// A summary may omit the date. Keep any retained evidence.
-					if prior, ok := old.lookup(title.Key); ok {
-						title.Released = dayTime(prior.released)
-						undated = prior.flags&tailUndated != 0
-					}
 				}
-				b.addTitle(title, undated)
 				n++
+				if released != 0 || detail != 0 {
+					b.addTitle(title)
+					continue
+				}
+				// A summary may omit the date. Keep any retained evidence.
+				prior, _ := old.lookup(title.Key)
+				flags := prior.flags & tailUndated
+				if title.PosterPath == "" {
+					flags |= tailPosterNone
+				}
+				b.add(title.Key, title.Title, dayTime(prior.released), title.PosterPath, flags)
 			}
 			rows.Close()
 			if err := rows.Err(); err != nil {

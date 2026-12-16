@@ -1060,20 +1060,17 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}
 	if _, hardware := spec.videoEncoder(); !hardware && !s.liveInput && spec.Decision.EncodesVideo(s.info) && !enhancementSelected(spec.Decision) {
-		// Initial software quality is selected before publishing the master.
-		// Require realtime evidence here when recovery changes the route.
-		if (s.replacementInput || hardwareRecovery) && s.m.softwareUHDNeedsDownshift(spec, true) {
-			if s.fixedHLSEncodeQualityLocked() {
-				return s.continuationErrorLocked(seg, errNoContinuation)
+		// A different route may be selected on the first request, a seek,
+		// or a retry after the device fills up. Check the route again before
+		// FFmpeg starts. Published VOD variants keep their advertised size,
+		// so a failed request can retry or select a smaller variant.
+		speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec))
+		if !softwareEncodeFits(spec, speed) {
+			if !autoQuality {
+				return s.continuationErrorLocked(seg, errEncodeTooSlow)
 			}
-			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
-				return errCopyRecoveryHardware
-			}
-			spec = s.m.softwareUHDDownshift(spec)
-		}
-		if !s.fixedHLSEncodeQualityLocked() && autoQualityChanged(spec.Decision.Reason) {
 			var err error
-			spec, err = s.m.autoSoftwareQuality(spec, false)
+			spec, err = s.m.autoSoftwareQuality(spec, len(busy) > 0 || len(capacityBusy) > 0)
 			if err != nil {
 				return s.continuationErrorLocked(seg, err)
 			}

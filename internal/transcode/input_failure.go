@@ -58,6 +58,8 @@ func (s *Session) writeMediaStartError(w http.ResponseWriter, resource string, t
 func mediaStartErrorResponse(err error) (status int, message, retry string) {
 	var provider *core.ProviderConnectionCapError
 	switch {
+	case errors.Is(err, errEncodeTooSlow):
+		return http.StatusServiceUnavailable, errEncodeTooSlow.Error(), "1"
 	case errors.Is(err, errNoContinuation):
 		return http.StatusConflict, errNoContinuation.Error(), ""
 	case errors.Is(err, errPlaybackStart):

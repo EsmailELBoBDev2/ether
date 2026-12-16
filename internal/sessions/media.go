@@ -1656,7 +1656,8 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	acceptsHLS := s.acceptsHLSMedia()
 	name := tail[len(tail)-1]
 	scopedHLS := acceptsHLS && len(tail) <= 2 && transcode.IsScopedSegmentName(name)
-	playlist := acceptsHLS && ((len(tail) == 1 && name == "master.m3u8") ||
+	scopedPlaylist := acceptsHLS && len(tail) == 2 && transcode.IsScopedRenditionPlaylistName(name)
+	playlist := acceptsHLS && ((len(tail) == 1 && name == "master.m3u8") || scopedPlaylist ||
 		(name == "index.m3u8" && (len(tail) == 1 || len(tail) == 2 && validRung(tail[0]))))
 	hs, ok := b.transcodeSession(s.public.ID)
 	replacing := false
@@ -1699,7 +1700,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		}
 	}
 	if s.acceptsHLSMedia() {
-		if scopedHLS {
+		if scopedHLS || scopedPlaylist {
 			if scoped, ok := hs.(interface {
 				CheckHLSMediaGeneration(http.ResponseWriter, *http.Request, string) bool
 			}); ok {
@@ -1748,10 +1749,21 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			// Remote sessions expose the ladder interface even when ABR is
 			// disabled. An empty ladder still uses the base rendition emitted
 			// by serveMaster, through the ordinary playlist/segment operations.
-			if ls, ok := hs.(core.HLSLadderSession); ok && len(ls.Rungs()) > 0 {
-				for _, candidate := range ls.Rungs() {
+			if ls, ok := hs.(core.HLSLadderSession); ok {
+				rungs := ls.Rungs()
+				for _, candidate := range rungs {
 					if candidate.ID == rung && validRung(rung) {
-						if name == "index.m3u8" {
+						if name == "index.m3u8" || scopedPlaylist {
+							// The fixed rungs are kept for the quality menu. An old
+							// bare URL must not select one on a new copy stream.
+							if !scopedPlaylist && !candidate.VideoCopy && rung != "base" &&
+								s.public.Protocol == "vela" && len(rungs) > 0 && rungs[0].ID == "base" && rungs[0].VideoCopy {
+								if scoped, ok := hs.(interface {
+									CheckHLSMediaGeneration(http.ResponseWriter, *http.Request, string) bool
+								}); ok && !scoped.CheckHLSMediaGeneration(w, r, "../master.m3u8") {
+									return
+								}
+							}
 							b.traceFirstRendition(r, live, rung)
 							playlistStarted := time.Now()
 							ls.ServeRungPlaylist(w, r, rung)
@@ -1776,7 +1788,12 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 						}
 					}
 				}
-			} else if rung == "base" || rung == "segment" {
+				if len(rungs) > 0 {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			if rung == "base" || rung == "segment" {
 				if name == "index.m3u8" {
 					b.traceFirstRendition(r, live, rung)
 					playlistStarted := time.Now()
@@ -1850,7 +1867,7 @@ func (b *Broker) traceFirstRendition(r *http.Request, live *brokerSession, rung 
 }
 
 // writeRungVariant writes one EXT-X-STREAM-INF entry for a ladder rung.
-func writeRungVariant(body *strings.Builder, rung core.HLSRung, withRange, withSpeed bool) {
+func writeRungVariant(body *strings.Builder, rung core.HLSRung, withRange, withSpeed bool, playlist string) {
 	if !validRung(rung.ID) || rung.Bandwidth <= 0 {
 		return
 	}
@@ -1883,7 +1900,7 @@ func writeRungVariant(body *strings.Builder, rung core.HLSRung, withRange, withS
 	if withSpeed && !rung.VideoCopy && rung.EncodeSpeed > 0 {
 		fmt.Fprintf(body, ",X-ETHER-SPEED=%s", strconv.FormatFloat(rung.EncodeSpeed, 'f', -1, 64))
 	}
-	fmt.Fprintf(body, "\n%s/index.m3u8\n", rung.ID)
+	fmt.Fprintf(body, "\n%s/%s\n", rung.ID, playlist)
 }
 
 func validRung(id string) bool {
@@ -1917,7 +1934,7 @@ func masterRungs(hs core.HLSSession, vela, adaptiveHLS bool, query url.Values) (
 			return nil, fixed, core.ErrNotFound
 		}
 		for _, rung := range ladder.Rungs() {
-			if rung.ID == fixed && (rung.DynamicRange == "hdr10" || rung.DynamicRange == "hlg") {
+			if rung.ID == fixed {
 				rungs = append(rungs, rung)
 				break
 			}
@@ -2075,6 +2092,18 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		http.Error(w, "no playable rendition", http.StatusServiceUnavailable)
 		return
 	}
+	encodedPlaylist := "index.m3u8"
+	if vela {
+		if scoped, ok := hs.(interface{ HLSRenditionPlaylistName() string }); ok {
+			encodedPlaylist = scoped.HLSRenditionPlaylistName()
+		}
+	}
+	rungPlaylist := func(rung core.HLSRung) string {
+		if rung.ID == "base" || rung.VideoCopy {
+			return "index.m3u8"
+		}
+		return encodedPlaylist
+	}
 	if fixed != "" {
 		body.WriteString("#EXT-X-VERSION:7\n")
 	}
@@ -2087,7 +2116,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 			if vela && fixed != "" && !rung.VideoCopy {
 				rung.EncodeSpeed = renditionEncodeSpeed(hs, rung.ID)
 			}
-			writeRungVariant(&body, rung, s.adaptiveHLS || fixed != "", vela)
+			writeRungVariant(&body, rung, s.adaptiveHLS || fixed != "", vela, rungPlaylist(rung))
 		}
 	} else {
 		entry, ok := b.bindings.Get(s.public.ID)
@@ -2133,7 +2162,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	}
 	if vela && fixed == "" && body.String() != "#EXTM3U\n" {
 		for _, rung := range velaSDRFallback(hs, s.caps, ps.Info, outputRange, encodedOutput, query) {
-			writeRungVariant(&body, rung, true, true)
+			writeRungVariant(&body, rung, true, true, rungPlaylist(rung))
 		}
 	}
 	if body.String() == "#EXTM3U\n" {

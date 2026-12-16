@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { DragHandle, SortableList } from "../../components/Sortable";
 import { t } from "../../i18n";
@@ -27,6 +28,7 @@ export function SourceOrder({
   );
   const setupItems = sources.filter((source) => Boolean(source.setup));
   const canReorderActive = !disabled && activeItems.length > 1;
+  const hasConfiguredRows = activeItems.length > 0 || inactiveConfigured.length > 0;
 
   const toggle = (id: string, isActive: boolean) => {
     onChange(isActive ? order.filter((source) => source !== id) : [...order, id]);
@@ -43,8 +45,8 @@ export function SourceOrder({
     ) : null;
 
   return (
-    <div role="group" aria-label={label} className="w-full min-w-0 space-y-3">
-      {activeItems.length > 0 || inactiveConfigured.length > 0 ? (
+    <div role="group" aria-label={label} className="w-full min-w-0">
+      {hasConfiguredRows || setupItems.length > 0 ? (
         <div className="w-full min-w-0 overflow-hidden rounded-lg border border-border bg-surface/60">
           {activeItems.length > 0 ? (
             <SortableList
@@ -119,28 +121,28 @@ export function SourceOrder({
               ))}
             </ul>
           ) : null}
-        </div>
-      ) : null}
 
-      {setupItems.length > 0 ? (
-        <div className="space-y-1.5">
-          <p className="px-0.5 text-[11px] font-medium text-fg-muted">{t("Not configured")}</p>
-          <ul className="w-full min-w-0 divide-y divide-border overflow-hidden rounded-lg border border-dashed border-border/80 bg-bg-subtle/40">
-            {setupItems.map(({ id, label: name, setup }) => (
-              <li
-                key={id}
-                className="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 px-2.5 py-1.5"
-              >
-                <span className="min-w-0 flex-1 text-xs leading-snug text-fg-muted">{name}</span>
-                <Link
-                  className="shrink-0 text-xs font-medium text-primary hover:underline"
-                  to={setup!}
-                >
-                  {t("Set up")}
-                </Link>
-              </li>
-            ))}
-          </ul>
+          {setupItems.length > 0 ? (
+            <div className={hasConfiguredRows ? "border-t border-border" : undefined}>
+              <p className="bg-bg-subtle/40 px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+                {t("Not configured")}
+              </p>
+              <ul className="divide-y divide-border border-t border-border">
+                {setupItems.map(({ id, label: name, setup }) => (
+                  <li key={id} className="w-full min-w-0">
+                    <Link
+                      to={setup!}
+                      aria-label={t("Set up {source}", { source: name })}
+                      className="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-xs leading-snug text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                    >
+                      <span className="min-w-0 flex-1">{name}</span>
+                      <ChevronRight size={13} aria-hidden className="shrink-0 text-fg-subtle" />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

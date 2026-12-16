@@ -110,7 +110,7 @@ describe("Metadata episode orders", () => {
     const defaults = await within(drawer).findByRole("region", { name: "Default order" });
     fireEvent.click(await within(defaults).findByRole("button", { name: "Episode order" }));
     fireEvent.click(await screen.findByRole("option", { name: /^DVD order/ }));
-    fireEvent.click(within(defaults).getByRole("button", { name: "Save episode order" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save episode order" }));
     expect(await screen.findByText("Second canonical episode")).toBeInTheDocument();
     await waitFor(() =>
       expect(
@@ -124,7 +124,7 @@ describe("Metadata episode orders", () => {
     const overridesList = within(drawer).getByRole("region", { name: "Viewer overrides" });
     const sam = (await within(overridesList).findByText("Sam Rivera")).closest("li")!;
     expect(await within(sam).findByText("Uses default")).toBeInTheDocument();
-    fireEvent.click(within(sam).getByRole("button", { name: "Edit order for Sam Rivera" }));
+    fireEvent.click(within(sam).getByRole("button", { name: "Sam Rivera" }));
     const viewer = await screen.findByRole("dialog", { name: "Fixture Show for Sam Rivera" });
     expect(await within(viewer).findByText(/uses the default order/)).toBeInTheDocument();
     expect(within(viewer).queryByRole("button", { name: "Use default" })).toBeNull();

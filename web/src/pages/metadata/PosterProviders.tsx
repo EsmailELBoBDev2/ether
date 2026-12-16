@@ -11,6 +11,21 @@ export type PosterSourceRegistry = {
   sources: (SourceChoice & { configured: boolean; setup: string })[];
 };
 
+function posterSourceLabel(id: string, fallback: string): string {
+  switch (id) {
+    case "owner":
+      return t("Your posters");
+    case "custom":
+      return t("Custom posters");
+    case "tmdb":
+      return "TMDB";
+    case "tvdb":
+      return "TVDB";
+    default:
+      return fallback;
+  }
+}
+
 export function PosterProviders({
   onSaved,
   hideHeading = false,
@@ -63,12 +78,7 @@ export function PosterProviders({
             label={t("Poster source")}
             sources={registry.data.sources.map((source) => ({
               ...source,
-              label:
-                source.id === "owner"
-                  ? t("Your posters")
-                  : source.id === "custom"
-                    ? t("Custom posters")
-                    : source.label,
+              label: posterSourceLabel(source.id, source.label),
               setup:
                 source.id === "custom" && !source.configured
                   ? `/services/overview?search=${encodeURIComponent(t("Custom posters"))}`

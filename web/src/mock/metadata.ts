@@ -1696,7 +1696,7 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
         order: cfg?.order ?? ["owner", "rpdb", "tmdb"],
         sources: [
           source("tmdb", "TMDB", true),
-          source("tvdb", "TheTVDB", false),
+          source("tvdb", "TVDB", false, "TheTVDB"),
           source(
             "owner",
             "Your posters",

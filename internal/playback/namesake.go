@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -220,6 +221,7 @@ func (m *Manager) runtimeReleaseAllowed(ctx context.Context, key core.RatingKey,
 }
 
 func (m *Manager) broadcastSlotMismatch(ctx context.Context, t *core.Title, res *core.Resolution, filename string) bool {
+	filename = strings.TrimSuffix(filename, path.Ext(filename))
 	for _, title := range []string{t.Title, t.OriginalTitle, t.EnglishTitle} {
 		if title != "" && (releaseparse.EpisodeTitleEvidence(res.Release.Name, title) ||
 			releaseparse.EpisodeTitleEvidence(filename, title)) {

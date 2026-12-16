@@ -574,6 +574,11 @@ func buildCodecArgs(s runSpec) []string {
 	if transcodeVideo {
 		if _, hw := s.videoEncoder(); !hw || (!vp.hwFrames && vp.graph != "") {
 			w, h := outputSize(v.Width, v.Height, d.MaxHeight)
+			if s.LowLatencyRung {
+				// Scale and tone mapping consume source-sized pictures even
+				// when the encoder only receives a 240p frame.
+				w, h = v.Width, v.Height
+			}
 			args = append(args, "-filter_complex_threads", strconv.Itoa(min(4, softwareThreadBudget(w, h, runtime.GOMAXPROCS(0)))))
 		}
 	}
@@ -2198,13 +2203,17 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		// throughput improvements must not rely on lowering image quality.
 		crf := "18"
 		threads := strconv.Itoa(softwareThreadBudget(pic.w, pic.h, runtime.GOMAXPROCS(0)))
-		if s.VelaFloor {
-			e = append(e, "-preset", xPreset, "-b:v", b, "-maxrate", maxr, "-bufsize", buf, "-profile:v", "high", "-threads", threads)
-		} else if s.Rate.Quality {
-			e = append(e, "-preset", xPreset, "-crf", crf, "-maxrate", maxr, "-bufsize", buf, "-profile:v", "high", "-threads", threads)
-		} else {
-			e = append(e, "-preset", xPreset, "-crf", crf, "-maxrate", b, "-bufsize", buf, "-profile:v", "high", "-threads", threads)
+		e = append(e, "-preset", xPreset)
+		peak := b
+		if s.Rate.Quality || s.VelaFloor {
+			peak = maxr
 		}
+		if s.VelaFloor {
+			e = append(e, "-b:v", b)
+		} else {
+			e = append(e, "-crf", crf)
+		}
+		e = append(e, "-maxrate", peak, "-bufsize", buf, "-profile:v", "high", "-threads", threads)
 		if s.FastStart || s.LowLatencyRung {
 			e = append(e, "-tune", "zerolatency")
 		}

@@ -107,8 +107,9 @@ func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, key
 	}
 	query := `WITH selected(pos, source, guide) AS (` + set + `)
 		SELECT p.start_ms, s.pos, p.data FROM selected s
-		CROSS JOIN livetv_programmes p ON p.source_id=` + guideStorageFor("s.source") + ` AND p.channel_id=s.guide
-		WHERE s.guide<>'' AND p.end_ms>? AND p.start_ms<? AND p.start_ms>=?
+		CROSS JOIN livetv_programmes p
+		WHERE p.source_id=` + guideStorageFor("s.source") + ` AND p.channel_id=s.guide
+		AND s.guide<>'' AND p.end_ms>? AND p.start_ms<? AND p.start_ms>=?
 		AND (p.start_ms, s.pos)>(?,?)
 		ORDER BY p.start_ms, s.pos LIMIT ?`
 

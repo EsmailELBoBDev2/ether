@@ -563,6 +563,9 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 		if err != nil {
 			return false, nil, err
 		}
+		if len(updates) == 0 && !guideChanged && !stamp {
+			return false, nil, nil
+		}
 		var current int64
 		err = write(func(tx *sql.Tx) error {
 			if err := tx.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&current); err != nil || current != generation {

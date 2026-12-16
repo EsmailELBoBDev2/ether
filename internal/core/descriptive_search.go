@@ -3,7 +3,11 @@ package core
 import (
 	"context"
 	"errors"
+	"time"
 )
+
+// DescriptiveSearchBudget bounds the shared job, including agent fallback.
+const DescriptiveSearchBudget = 2 * time.Minute
 
 // ErrNothingDescribed is the Describe agent finding nothing a description
 // could mean ("zxqvjk"): a description search answers it with no titles.

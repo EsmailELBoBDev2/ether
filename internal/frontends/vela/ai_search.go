@@ -116,7 +116,7 @@ func (i *instance) startAISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	// Preserve request metadata but detach the client connection. Shutdown and
 	// the job deadline still cancel all model/catalog work.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.DescriptiveSearchBudget)
 	stop := context.AfterFunc(i.ctx, cancel)
 	j := &aiSearchJob{id: base64.RawURLEncoding.EncodeToString(nonce[:]), scope: scope, query: b.Query, generation: b.Generation, scoped: q.SearchView != "", status: "queued", cancel: cancel, expires: now.Add(10 * time.Minute)}
 	i.aiJobs[j.id] = j

@@ -21,7 +21,7 @@ const describeCacheMax = 256
 
 // The draft, name resolution and bounded candidates share one deadline. A
 // detached search request cannot inherit the caller's short response budget.
-const describeJobTimeout = 2 * time.Minute
+const describeJobTimeout = core.DescriptiveSearchBudget
 
 // CollectionDraftAgent is the console Describe it tool loop, run headlessly.
 // Kept as a dependency to avoid coupling collection evaluation to the agent.
@@ -84,7 +84,7 @@ func (s *Service) DescribeCached(user *core.User, query string) bool {
 		return false
 	}
 	normalized := strings.Join(strings.Fields(strings.ToLower(query)), " ")
-	key := fmt.Sprintf("%d|%s", vibeOwner(user), normalized)
+	key := fmt.Sprintf("%d|%q|%q|%s", vibeOwner(user), "", "", normalized)
 	s.describeMu.Lock()
 	defer s.describeMu.Unlock()
 	job := s.describeJobs[key]
@@ -111,7 +111,7 @@ func (s *Service) CancelDescribeSearch(user *core.User, query string) {
 		return
 	}
 	normalized := strings.Join(strings.Fields(strings.ToLower(query)), " ")
-	key := fmt.Sprintf("%d|%s", vibeOwner(user), normalized)
+	key := fmt.Sprintf("%d|%q|%q|%s", vibeOwner(user), "", "", normalized)
 	s.describeMu.Lock()
 	defer s.describeMu.Unlock()
 	job := s.describeJobs[key]
@@ -144,6 +144,12 @@ func (s *Service) cancelUnwantedDescribeLocked(key string, job *describeJob) {
 // Drafts are shared by normalized query; results and taste are viewer scoped.
 // Errors back off for a minute. Maps are lazy and bounded, with no sweeper.
 func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query string, wait bool) (core.DescriptiveResult, error) {
+	return s.DescribeScopedSearch(ctx, user, query, wait, "", "")
+}
+
+// DescribeScopedSearch uses the same worker with a separate cache for the
+// console's selected media kind and library.
+func (s *Service) DescribeScopedSearch(ctx context.Context, user *core.User, query string, wait bool, mediaType, scope string) (core.DescriptiveResult, error) {
 	if !s.DescriptiveSearchAvailable() {
 		return core.DescriptiveResult{State: "unavailable"}, nil
 	}
@@ -156,7 +162,8 @@ func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query str
 	}
 	normalized := strings.Join(strings.Fields(strings.ToLower(query)), " ")
 	lifetime, complete := core.DescribeSubscriptionFrom(ctx)
-	key := fmt.Sprintf("%d|%s", vibeOwner(user), normalized)
+	key := fmt.Sprintf("%d|%q|%q|%s", vibeOwner(user), mediaType, scope, normalized)
+	draftKey := fmt.Sprintf("%q|%q|%s", mediaType, scope, normalized)
 	s.describeMu.Lock()
 	if lifetime != nil && lifetime.Err() != nil {
 		s.describeMu.Unlock()
@@ -217,7 +224,7 @@ func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query str
 		}
 		go func() {
 			defer done()
-			s.runDescribe(jobCtx, viewer, normalized, query, job)
+			s.runDescribe(jobCtx, viewer, draftKey, query, job, mediaType, scope)
 		}()
 	}
 	select {
@@ -419,7 +426,7 @@ func (s *Service) runDescribeDraft(ctx context.Context, key, query string, draft
 	s.describeMu.Unlock()
 }
 
-func (s *Service) runDescribe(parent context.Context, user *core.User, key, query string, job *describeJob) {
+func (s *Service) runDescribe(parent context.Context, user *core.User, key, query string, job *describeJob, mediaType, scope string) {
 	ctx, cancel := context.WithTimeout(parent, describeJobTimeout)
 	defer cancel()
 	if job.cancel != nil {
@@ -446,7 +453,22 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 		job.result = result
 		s.describeMu.Unlock()
 	}
-	spec, err := s.describeSpec(ctx, key, query, publish)
+	const candidateLimit = 200
+	previewCtx := WithSearchPreview(core.WithoutCatalogViewer(ctx))
+	if mediaType != "" || scope != "" {
+		var scopes []string
+		if scope != "" {
+			scopes = []string{scope}
+		}
+		previewCtx = WithDescribeScope(previewCtx, mediaType, scopes)
+	}
+	fastCtx, stopFast := context.WithTimeout(previewCtx, 4*time.Second)
+	spec, preview, err := s.fastDescribe(fastCtx, query, mediaType, scope, candidateLimit)
+	stopFast()
+	if (err != nil || preview == nil || len(preview.Items) == 0) && ctx.Err() == nil {
+		preview = nil
+		spec, err = s.describeSpec(previewCtx, key, query, publish)
+	}
 	draftDuration = time.Since(started)
 	result := core.DescriptiveResult{State: "failed"}
 	if err == nil && describesNothing(*spec) {
@@ -463,7 +485,6 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 		candidatesStarted := time.Now()
 		// The console's collection_draft uses Preview too: preserve its source
 		// handling, rule evaluation, exclusions, ordering and spec limit.
-		const candidateLimit = 200
 		sc := s.personalScorer()
 		personal := spec.Sort == "personal" && sc != nil && user != nil
 		poolSpec := *spec
@@ -471,8 +492,9 @@ func (s *Service) runDescribe(parent context.Context, user *core.User, key, quer
 			// Use the same bounded pool for every requested list length.
 			poolSpec.Limit = candidateLimit
 		}
-		var preview *core.CollectionPreview
-		preview, err = s.Preview(WithSearchPreview(core.WithoutCatalogViewer(ctx)), poolSpec, candidateLimit)
+		if preview == nil {
+			preview, err = s.Preview(previewCtx, poolSpec, candidateLimit)
+		}
 		if err == nil {
 			result.Items = copyDescribeTitles(preview.Items)
 		}

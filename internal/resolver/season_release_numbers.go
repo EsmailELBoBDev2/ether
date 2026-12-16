@@ -57,11 +57,8 @@ func highestSeasonReleaseEpisode(req core.SearchRequest, rows []core.Release) in
 		if !releaseparse.YearMatches(releaseparse.EpisodeSeriesYear(r.Name, info.Year), req.Year) {
 			continue
 		}
-		if _, conflict := releaseparse.CompareTitleIDs(r.TitleIDs, req.IDs); conflict && !r.TitleIDsEchoed {
-			continue
-		}
-		if !releaseparse.TitleMatchesAny(info, req.Title, req.AlternativeTitles) &&
-			!releaseparse.TitleMatches(info, req.OriginalTitle) && !releaseparse.TitleMatches(info, req.EnglishTitle) {
+		r.Info = info
+		if !numberingTitleMatches(r, req) {
 			continue
 		}
 		highest = max(highest, slices.Max(info.Episodes))

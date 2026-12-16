@@ -69,3 +69,55 @@ func TestWrongShowRuntimePersistedResume(t *testing.T) {
 		}
 	}
 }
+
+type slotRuntimeCatalog struct {
+	core.Catalog
+	count int
+}
+
+func (c slotRuntimeCatalog) StoredSeasonEpisodeCount(context.Context, *core.Title) (int, error) {
+	return c.count, nil
+}
+
+type slotRuntimeResolver struct {
+	core.Resolver
+	highest int
+}
+
+func (r slotRuntimeResolver) HighestKnownSeasonReleaseEpisode(*core.Title, *core.Resolution) int {
+	return r.highest
+}
+
+func TestBroadcastSlotRuntimeMismatch(t *testing.T) {
+	title := &core.Title{Type: core.TypeEpisode, Title: "Stone and Sky", Season: 1, Episode: 2, Runtime: 12 * time.Minute}
+	const numbered = "Show.S01E02.1080p.WEB-DL"
+	for _, tc := range []struct {
+		label, name, file string
+		count, highest    int
+		mismatch          bool
+	}{
+		{"slot numbered", numbered, "", 4, 2, true},
+		{"55 percent", numbered, "", 20, 11, true},
+		{"above threshold", numbered, "", 20, 12, false},
+		{"small season", numbered, "", 3, 1, false},
+		{"unknown release numbers", numbered, "", 4, 0, false},
+		{"matching release subtitle", "Show.S01E02.Stone.and.Sky.1080p.WEB-DL", "", 4, 2, false},
+		{"matching file subtitle", numbered, "Show.S01E02.Stone.and.Sky.mkv", 4, 2, false},
+		{"matching number but wrong subtitle", "Show.S01E02.Different.Story.1080p.WEB-DL", "", 4, 2, true},
+		{"explicit episode pair", "Show.S01E02-E03.1080p.WEB-DL", "", 4, 2, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			m := Manager{deps: Deps{
+				Catalog:  slotRuntimeCatalog{count: tc.count},
+				Resolver: slotRuntimeResolver{highest: tc.highest},
+			}}
+			res := &core.Resolution{Release: core.Release{Name: tc.name}}
+			probed := 24 * time.Minute
+			slotMismatch := implicitDoubleEpisode(title, res.Release, tc.file, probed) &&
+				m.broadcastSlotMismatch(context.Background(), title, res, tc.file)
+			if got := releaseRuntimeMismatch(title, res.Release, tc.file, probed, slotMismatch); got != tc.mismatch {
+				t.Errorf("runtime mismatch = %t, want %t", got, tc.mismatch)
+			}
+		})
+	}
+}

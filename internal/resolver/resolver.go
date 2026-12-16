@@ -3113,6 +3113,7 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 		}
 		results[i] = withTarget(results[i], req)
 	}
+	s.rememberSeasonReleaseNumbers(req, results)
 	if err == nil && rctx.Err() == nil && !coverage.Incomplete() {
 		s.mu.Lock()
 		if write.forgotten {

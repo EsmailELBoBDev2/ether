@@ -185,6 +185,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		listedChoice := isReleaseChoice(v.ID) && (ps == nil || id != selected)
+		offered := v.Release
 		claimed := v.Info
 		appliedSlotProbe := false
 		// An explicit slot and Auto can refer to the same release. Give
@@ -220,15 +221,19 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			v.Release.Size = v.Info.Size
 		}
 		labelVariant := v
-		// An explicit torrent slot describes the advertised release. The
-		// Part below still describes the selected file and its probed tracks.
+		// An explicit torrent slot describes the advertised release, which
+		// may be a pack. Keep the offered size if playback refreshed the
+		// same release. The Part still uses the selected file's probe.
 		if v.Release.Protocol == frontend.ProtocolTorrent && frontend.IsExplicitVersionSlotSelector(v.ID) && v.Release.Size > 0 {
+			if offered.ID == v.Release.ID && offered.Size > 0 {
+				labelVariant.Release.Size = offered.Size
+			}
 			labelVariant.Info.Size, labelVariant.Info.FileSize = 0, 0
 		}
 		bareLabel := v.Label == "" || !strings.Contains(v.Label, " · ")
 		if probedVideo && !v.FixedLabel && !isReleaseChoice(v.ID) &&
 			(appliedSlotProbe || bareLabel || probeDisagrees(claimed, v.Info)) {
-			labelVariant.Label = probedVariantTitle(v.Auto, v.Release, claimed, labelVariant.Info)
+			labelVariant.Label = probedVariantTitle(v.Auto, labelVariant.Release, claimed, labelVariant.Info)
 		}
 		label := quality.VariantLabel(labelVariant)
 		// Plex apps choose a Media on their own for the main Play action, by

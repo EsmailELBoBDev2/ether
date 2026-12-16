@@ -328,7 +328,10 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			valid = kept
 		}
 	}
-	type candidate struct{ scope, payload string }
+	type candidate struct {
+		scope, payload string
+		rankedAt       time.Time
+	}
 	candidates := make([]candidate, 0, len(valid))
 	for _, snap := range valid {
 		snap.Locale = rowtext.Locale(req.Device.Language)
@@ -345,7 +348,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		}
 		hash := sha256.Sum256(scope)
 		scopeID := hex.EncodeToString(hash[:])
-		candidates = append(candidates, candidate{scope: scopeID, payload: string(payload)})
+		candidates = append(candidates, candidate{scope: scopeID, payload: string(payload), rankedAt: snap.Situation.Now})
 	}
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -423,28 +426,43 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		}
 	}
 	refs := make([]manifestRow, 0, len(candidates))
+	manifestExpiry := now + s.o.TTL.Milliseconds()
 	if len(candidates) > 0 {
 		args := make([]any, len(candidates))
 		for n, c := range candidates {
 			args[n] = c.scope
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT scope_hash,id,expires FROM experience_row_views WHERE scope_hash IN (`+store.Placeholders(len(args))+`)`, args...)
+		reuse := req.Protocol == "vela" && req.Placement == frontend.PlacementHome && s.o.PrepareListing != nil && !req.Refresh
+		columns := "scope_hash,id,snapshot,expires"
+		if reuse {
+			columns += ",payload"
+		}
+		rows, e := tx.QueryContext(ctx, `SELECT `+columns+` FROM experience_row_views WHERE scope_hash IN (`+store.Placeholders(len(args))+`)`, args...)
 		if e != nil {
 			return nil, e
 		}
-		existing := map[string]string{}
+		type storedVisit struct {
+			ref     manifestRow
+			expires int64
+			payload string
+		}
+		existing := map[string]storedVisit{}
 		keep := map[string]bool{}
 		live := 0
 		for rows.Next() {
-			var scope, id string
-			var expires int64
-			if e = rows.Scan(&scope, &id, &expires); e != nil {
+			var scope string
+			var visit storedVisit
+			dest := []any{&scope, &visit.ref.ID, &visit.ref.Snapshot, &visit.expires}
+			if reuse {
+				dest = append(dest, &visit.payload)
+			}
+			if e = rows.Scan(dest...); e != nil {
 				rows.Close()
 				return nil, e
 			}
-			existing[scope] = id
-			keep[id] = true
-			if expires > now {
+			existing[scope] = visit
+			keep[visit.ref.ID] = true
+			if visit.expires > now {
 				live++
 			}
 		}
@@ -466,7 +484,16 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		args = nil
 		values := make([]string, 0, len(candidates))
 		for _, c := range candidates {
-			id := existing[c.scope]
+			visit := existing[c.scope]
+			// A different recommendation model can produce the same rows.
+			// Keep the existing visit and its receipts through their original
+			// expiry when its contents and policy still match.
+			if reuse && visit.expires > now && sameRowVisit(visit.payload, c.payload, c.rankedAt) {
+				refs = append(refs, visit.ref)
+				manifestExpiry = min(manifestExpiry, visit.expires)
+				continue
+			}
+			id := visit.ref.ID
 			if id == "" {
 				id, err = rowViewToken()
 				if err != nil {
@@ -481,9 +508,11 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			args = append(args, id, c.scope, u.ID, req.Device.ID, string(req.Protocol), generation, now+s.o.TTL.Milliseconds(), c.payload)
 			refs = append(refs, manifestRow{ID: id, Snapshot: generation})
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO experience_row_views(id,scope_hash,viewer_id,device_id,protocol,snapshot,expires,payload) VALUES `+strings.Join(values, ",")+` ON CONFLICT(scope_hash) DO UPDATE SET snapshot=excluded.snapshot,expires=excluded.expires,payload=excluded.payload`, args...)
-		if err != nil {
-			return nil, err
+		if len(values) != 0 {
+			_, err = tx.ExecContext(ctx, `INSERT INTO experience_row_views(id,scope_hash,viewer_id,device_id,protocol,snapshot,expires,payload) VALUES `+strings.Join(values, ",")+` ON CONFLICT(scope_hash) DO UPDATE SET snapshot=excluded.snapshot,expires=excluded.expires,payload=excluded.payload`, args...)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	b, err := json.Marshal(refs)
@@ -494,7 +523,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	if err != nil {
 		return nil, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO experience_row_view_manifests(scope_hash,viewer_id,device_id,protocol,generation,expires,payload) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope_hash) DO UPDATE SET generation=excluded.generation,expires=excluded.expires,payload=excluded.payload`, manifestScope, u.ID, req.Device.ID, string(req.Protocol), generation, now+s.o.TTL.Milliseconds(), string(b))
+	_, err = tx.ExecContext(ctx, `INSERT INTO experience_row_view_manifests(scope_hash,viewer_id,device_id,protocol,generation,expires,payload) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope_hash) DO UPDATE SET generation=excluded.generation,expires=excluded.expires,payload=excluded.payload`, manifestScope, u.ID, req.Device.ID, string(req.Protocol), generation, manifestExpiry, string(b))
 	if err != nil {
 		return nil, err
 	}
@@ -512,6 +541,21 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 }
 
 type manifestRow struct{ ID, Snapshot string }
+
+func sameRowVisit(previous, current string, rankedAt time.Time) bool {
+	if previous == current {
+		return true
+	}
+	var old RowViewSnapshot
+	if json.Unmarshal([]byte(previous), &old) != nil {
+		return false
+	}
+	// Assembly time drives ranking. Compare the result of that ranking and
+	// keep the original impression context when reusing the visit.
+	old.Situation.Now = rankedAt
+	payload, err := json.Marshal(old)
+	return err == nil && string(payload) == current
+}
 
 // loadManifest returns the shared ordered visit, revalidating every row and
 // entry. Once initial validation succeeds, found stays true on errors so a

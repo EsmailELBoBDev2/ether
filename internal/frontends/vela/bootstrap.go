@@ -46,6 +46,7 @@ type bootstrapDeadlineKey struct{}
 type bootstrapDeadline struct {
 	expires time.Time
 	rows    []frontend.RowViewPageRequest
+	visits  map[string]time.Time
 	partial bool
 }
 

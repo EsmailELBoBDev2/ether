@@ -105,7 +105,14 @@ func TestScopedCatalogueRanksBeforeTakingWindow(t *testing.T) {
 		(5106,'movie','Kel outside','',200,1),
 		(5107,'movie','Only Vek','',0,1),
 		(5108,'movie','Vektor','',1,1),
-		(5109,'movie','Alt hit','',120,1)`); err != nil {
+		(5109,'movie','Alt hit','',120,1),
+		(5110,'movie','An','',0,1),
+		(5111,'movie','Anora','Anora',10,1),
+		(5112,'movie','An Officer and a Gentleman','',20,1),
+		(5113,'movie','The Ant Bully','',30,1),
+		(5114,'movie','Theater Camp','',40,1),
+		(5115,'movie','Outside prefix','Annie',50,1),
+		(5116,'movie','Été','',0,1)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_alt_titles(key,title) VALUES
@@ -113,7 +120,7 @@ func TestScopedCatalogueRanksBeforeTakingWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := c.db.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key)
-		SELECT ?,key FROM catalog_titles WHERE key<>5106`, source); err != nil {
+		SELECT ?,key FROM catalog_titles WHERE key NOT IN (5106,5115)`, source); err != nil {
 		t.Fatal(err)
 	}
 	scope := core.Filter{CatalogueSources: []string{source}}
@@ -124,8 +131,26 @@ func TestScopedCatalogueRanksBeforeTakingWindow(t *testing.T) {
 			t.Fatalf("limit %d: got %v, %v, want %v", limit, got, err, want[:limit])
 		}
 	}
-	got, err := c.scopedSearchTitleKeys(ctx, scope, core.TypeMovie, "ve", 0, 3, true, nil)
-	if expected := []core.RatingKey{5108, 5107}; err != nil || !slices.Equal(got, expected) {
-		t.Fatalf("short query: got %v, %v, want %v", got, err, expected)
+	smallScope := core.Filter{IncludeKeys: []core.RatingKey{5107, 5108, 5110, 5111, 5112, 5113, 5114, 5116}}
+	for _, tc := range []struct {
+		query string
+		want  []core.RatingKey
+	}{
+		{"a", []core.RatingKey{5112, 5111, 5110}},
+		{"AN", []core.RatingKey{5110, 5112, 5111}},
+		{"the", []core.RatingKey{5113}},
+		{"ve", []core.RatingKey{5108}},
+		{"é", []core.RatingKey{5116}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			for _, filter := range []core.Filter{smallScope, scope} {
+				// The supplemental hits can include a mid-word match or
+				// a candidate outside the selected library.
+				got, err := c.scopedSearchTitleKeys(ctx, filter, core.TypeMovie, tc.query, 0, 3, true, []core.RatingKey{5107, 5115})
+				if err != nil || !slices.Equal(got, tc.want) {
+					t.Fatalf("short query: got %v, %v, want %v", got, err, tc.want)
+				}
+			}
+		})
 	}
 }

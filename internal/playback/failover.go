@@ -990,6 +990,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					}
 					if !errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrNoSources) {
 						switch {
+						case errors.Is(lastErr, core.ErrPlaybackSourceTimeout):
+							return nil, fmt.Errorf("%w (last failure: %w)", err, lastErr)
 						case errors.Is(lastErr, context.DeadlineExceeded):
 							return nil, fmt.Errorf("%w (last failure: %v): %w", err, lastErr, context.DeadlineExceeded)
 						case errors.Is(lastErr, core.ErrSourceUnavailable), errors.Is(lastErr, core.ErrArticleMissing), errors.Is(lastErr, core.ErrArticleCorrupt), errors.Is(lastErr, core.ErrReleaseRejected):
@@ -1079,7 +1081,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
 		finishOpen := m.velaSelectionStage(ctx, s, "open_and_probe")
-		g, err := m.openGenerationRetryDatabase(openCtx, s, res, fallback, cached)
+		g, err := m.openInitialGeneration(openCtx, s, res, fallback, cached)
 		finishOpen()
 		if transientDatabaseOpen(err) {
 			if fallbackGen != nil {
@@ -1303,7 +1305,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
 		var mismatch *runtimeMismatchError
-		if core.SourceRetryAt(err).IsZero() && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		if core.SourceRetryAt(err).IsZero() && !errors.Is(err, core.ErrPlaybackSourceTimeout) && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		if !pinned && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
@@ -1460,6 +1462,8 @@ func releasesFailed(n int, lastErr error, allUncached bool) error {
 		// Keep the typed last cause, including queued/refused/limit and
 		// UncachedError's settings, for the protocol adapter to explain.
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
+	case errors.Is(lastErr, core.ErrPlaybackSourceTimeout):
+		return fmt.Errorf("%w: %d releases failed (last: %w)", core.ErrNotAvailable, n, lastErr)
 	case errors.Is(lastErr, context.DeadlineExceeded):
 		return fmt.Errorf("%w: %d releases failed (last: %v): %w", core.ErrNotAvailable, n, lastErr, context.DeadlineExceeded)
 	case errors.Is(lastErr, core.ErrSourceUnavailable), errors.Is(lastErr, core.ErrArticleMissing), errors.Is(lastErr, core.ErrArticleCorrupt), errors.Is(lastErr, core.ErrReleaseRejected):

@@ -1,6 +1,7 @@
 package vela
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -80,7 +81,9 @@ func (i *instance) warmRung(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hs, found := i.host.Sessions.TranscodeFor(r.Context(), id)
-	warmer, supported := hs.(interface{ WarmRung(string) (string, string) })
+	warmer, supported := hs.(interface {
+		WarmRung(context.Context, string) (string, string)
+	})
 	source, hasMaster := i.host.Sessions.(frontend.VelaMasterLadder)
 	if !found || !supported || !hasMaster {
 		ignored("adaptive_unavailable", "")
@@ -96,7 +99,7 @@ func (i *instance) warmRung(w http.ResponseWriter, r *http.Request) {
 		ignored("variant_unavailable", "")
 		return
 	}
-	if reason, detail := warmer.WarmRung(variant.id); reason != "" {
+	if reason, detail := warmer.WarmRung(r.Context(), variant.id); reason != "" {
 		ignored(reason, detail)
 		return
 	}

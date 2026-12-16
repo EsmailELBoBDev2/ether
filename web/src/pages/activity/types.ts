@@ -44,6 +44,7 @@ export type AttemptOutcome = {
   state: "pending" | "succeeded" | "failed" | "deferred" | "canceled" | "rejected" | "empty";
   code?: string;
   detail?: string;
+  subject?: string;
   stage?: string;
   releaseDate?: string;
   profile?: string;

@@ -294,6 +294,11 @@ func (m *Manager) Remaining(ctx context.Context) ([]Remaining, error) {
 		if err != nil {
 			return out, err
 		}
+		m.searchTimingMu.RLock()
+		if health := m.timingHistory[r.ID]; health != nil {
+			r.LastError = health.lastError
+		}
+		m.searchTimingMu.RUnlock()
 		out = append(out, r)
 	}
 	return out, nil

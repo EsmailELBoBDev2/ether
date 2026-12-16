@@ -547,6 +547,15 @@ type hubTitlePage struct {
 	leaves   *hubLeafCounts
 }
 
+func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
+	if versions, ok := s.svc().variants.(interface {
+		WithHubVersionPage(context.Context, *frontend.Viewer, []frontend.Title) context.Context
+	}); ok {
+		return versions.WithHubVersionPage(ctx, pr.User, titles)
+	}
+	return ctx
+}
+
 // paintHubPages batches only the selected pages. Shelf membership and
 // continuation receipts have already been cut using their own row policy.
 func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
@@ -572,11 +581,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
-		if versions, ok := s.svc().variants.(interface {
-			WithHubVersionPage(context.Context, *frontend.Viewer, []frontend.Title) context.Context
-		}); ok {
-			ctx = versions.WithHubVersionPage(ctx, pr.User, all)
-		}
+		ctx = s.withHubVersionPage(ctx, pr, all)
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		s.preloadUltraBlur(ctx, all)
 		batch.state = s.stateFor(ctx, pr, all)

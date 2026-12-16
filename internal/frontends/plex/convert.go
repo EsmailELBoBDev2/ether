@@ -2223,6 +2223,14 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		s.sectionsForTitles(ctx, ts)
 	}
 	batch, batched := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	if !batched && !o.detail && shelfContainsAll(ctx, ts) {
+		// Generation URLs reach the shared renderer directly after slicing
+		// their membership, without going through paintHubPages.
+		ctx = s.host.WithReleaseSummaryPage(ctx, ts, s.now())
+		if o.media {
+			ctx = s.withHubVersionPage(ctx, pr, ts)
+		}
+	}
 	if !o.storedOnly {
 		s.warmTitleDetails(ts)
 	}

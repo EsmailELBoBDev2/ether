@@ -61,6 +61,21 @@ func continuationCommand(spec runSpec) Command {
 	}
 }
 
+// UHD software output needs positive realtime evidence for this workload.
+func (m *Manager) softwareUHDTooSlow(spec runSpec) bool {
+	pic := spec.hardwareLoad()
+	return core.ResolutionTier(pic.width, pic.height) >= 2160 &&
+		m.measuredEncodeSpeed(spec, continuationCommand(spec)) < 1
+}
+
+func (m *Manager) softwareUHDDownshift(spec runSpec) runSpec {
+	hd := lowerEncodeSpec(spec, 1080, lowerQualityForSpeed)
+	if m.measuredEncodeSpeed(hd, continuationCommand(hd)) >= 1 {
+		return hd
+	}
+	return lowerEncodeSpec(spec, nextEncodeHeight(1080), lowerQualityForSpeed)
+}
+
 // An unmeasured software route can start when software is the ordinary
 // fallback. During hardware contention require evidence that it can keep up.
 func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec, error) {
@@ -69,6 +84,9 @@ func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec,
 		reason = lowerQualityForCapacity
 	}
 	var unmeasured *runSpec
+	if m.softwareUHDTooSlow(spec) {
+		spec = m.softwareUHDDownshift(spec)
+	}
 	for {
 		speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
 		if speed >= 1 || speed == 0 && !measuredOnly && !autoQualityChanged(spec.Decision.Reason) {

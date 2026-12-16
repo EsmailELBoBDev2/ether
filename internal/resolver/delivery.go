@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sync"
@@ -21,6 +22,62 @@ type deliverySample struct {
 type deliveryState struct {
 	mu      sync.Mutex
 	samples map[string]deliverySample
+	slow    map[playbackSourceKey]int64
+}
+
+func (s *Service) ObserveSlowPlaybackSource(title core.RatingKey, r core.Release) {
+	path := s.playbackPaths(r).observedPath()
+	if r.ID == "" || path == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.storeSlowPlayback(ctx, playbackSourceKey{title, slowPlaybackPath{r.ID, path}}, s.now().Add(slowPlaybackRetention).Unix()); err != nil {
+		s.logger().Warn("could not remember slow playback", "error", err)
+	}
+}
+
+func (s *Service) ObserveRecoveredPlaybackSource(title core.RatingKey, r core.Release) {
+	path := s.playbackPaths(r).observedPath()
+	if r.ID == "" || path == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.clearSlowPlayback(ctx, playbackSourceKey{title, slowPlaybackPath{r.ID, path}}); err != nil {
+		s.logger().Warn("could not clear slow playback", "error", err)
+	}
+	if r.Protocol == core.ProtocolTorrent || r.Protocol == core.ProtocolHTTP {
+		s.delivery.mu.Lock()
+		s.clearReleaseStallLocked(deliveryKey(r))
+		s.delivery.mu.Unlock()
+	}
+}
+
+func (s *Service) clearReleaseStallLocked(key string) {
+	if e, ok := s.delivery.samples[key]; ok {
+		e.stallRate, e.stallAt = 0, time.Time{}
+		s.delivery.samples[key] = e
+	}
+}
+
+func (s *Service) forgetSlowPlaybackSources(ctx context.Context, title core.RatingKey, releases map[string]core.Release) error {
+	s.delivery.mu.Lock()
+	for id := range releases {
+		s.clearReleaseStallLocked(core.ProtocolTorrent + ":" + id)
+		s.clearReleaseStallLocked(core.ProtocolHTTP + ":" + id)
+	}
+	for k := range s.delivery.slow {
+		if k.title == title {
+			delete(s.delivery.slow, k)
+		}
+	}
+	s.delivery.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM resolver_slow_playback WHERE rating_key=?`, int64(title))
+	return err
 }
 
 // Measured delivery is a short-lived routing hint, never a permanent rejection.

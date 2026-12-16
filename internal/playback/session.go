@@ -88,6 +88,7 @@ type generation struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 
+	deliveryVerdict playbackDeliveryVerdict
 	downloadFailure sync.Once // marks the release unhealthy once per generation
 	deferredHealth  sync.Once
 	// articleMissing records that a read hit core.ErrArticleMissing.
@@ -250,7 +251,7 @@ func (s *session) resetTriedForNewPlayLocked() {
 	if s.preference != "" && slices.Contains(s.tried, s.preference) {
 		s.preferenceFailed = true
 	}
-	s.tried, s.downTried = nil, nil
+	s.tried, s.downTried, s.slowSourceTried = nil, nil, nil
 	s.downMisses, s.stallDownAttempts = 0, 0
 	s.clientLinkStalls = 0
 	if s.cur != nil {
@@ -403,8 +404,9 @@ type session struct {
 	// lower-bitrate release. They count toward MaxDownFailovers so a
 	// source that stays too slow cannot retry forever.
 	downMisses        int
-	downTried         []string // misses under a measured throughput budget
-	stallDownAttempts int      // bounded separately so telemetry can recover from speed-only misses
+	downTried         []string       // misses under a measured throughput budget
+	slowSourceTried   []core.Release // shared by the delivery standby and live down-failover
+	stallDownAttempts int            // bounded separately so telemetry can recover from speed-only misses
 	// stallContinues counts times a stall-triggered failover continued
 	// this release because every alternate failed fast — the shape of a
 	// stalled CDN edge rather than an unhealthy release (bounded by
@@ -458,26 +460,25 @@ type session struct {
 	activeMarkerEnd   int64
 
 	// Speed-coupled down-failover state (guarded by speedMu).
-	speedMu           sync.Mutex
-	speedSeekAt       time.Time
-	speedEpoch        uint64
-	lastSlowRead      time.Time
-	slowBlockedSince  time.Time
-	speed             speedTracker
-	clientWrites      speedTracker
-	delivery          deliveryTracker
-	genSince          time.Time     // when the current generation started serving
-	graceUntil        time.Time     // slow-source checks are ignored before this
-	gracePeakBuffer   time.Duration // highest known buffer observed in current grace window
-	slowChecks        int           // consecutive slow evaluations
-	encoderSampleAt   time.Time
-	encoderRunAt      time.Time
-	encoderSeekAt     time.Time
-	encoderSlowChecks int
-	encoderRetryAt    time.Time
-	encoderMisses     int
-	lastSrcPos        int64 // latest source read position on the current generation
-	expectPos         int64 // next sequential read offset (-1 = unknown)
+	speedMu     sync.Mutex
+	speedSeekAt time.Time
+	speedEpoch  uint64
+	slowSpeedChecks
+	deliverySlowChecks slowSpeedChecks
+	speed              speedTracker
+	clientWrites       speedTracker
+	delivery           deliveryTracker
+	genSince           time.Time     // when the current generation started serving
+	graceUntil         time.Time     // slow-source checks are ignored before this
+	gracePeakBuffer    time.Duration // highest known buffer observed in current grace window
+	encoderSampleAt    time.Time
+	encoderRunAt       time.Time
+	encoderSeekAt      time.Time
+	encoderSlowChecks  int
+	encoderRetryAt     time.Time
+	encoderMisses      int
+	lastSrcPos         int64 // latest source read position on the current generation
+	expectPos          int64 // next sequential read offset (-1 = unknown)
 }
 
 func newSession(id string, ident identity, user *core.User, caps core.ClientCaps, title *core.Title, profileKey string, now time.Time) *session {

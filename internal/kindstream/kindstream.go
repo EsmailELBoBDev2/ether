@@ -381,6 +381,9 @@ func ReleaseForSource(src core.PlayableSource) core.Release {
 	}
 	if effectivePattern(src) != PatternRelease || src.Release == nil || strings.TrimSpace(src.BlobRef) != "" {
 		rel.Protocol = core.ProtocolHTTP
+		if u, err := url.Parse(src.URL); err == nil {
+			rel.PlaybackHTTPHost = u.Host
+		}
 		if rel.ID == "" {
 			rel.ID = firstNonEmptyStr(src.URL, src.Path, src.BlobRef)
 		}
@@ -542,7 +545,7 @@ func sourceGraceFor(lead, other core.PlayableSource) time.Duration {
 // Tier using Ether's resolver routing (auto/usenet/debrid, measured startup,
 // and stall demotion). Untiered sources (Tier == nil) keep exact plugin order,
 // and distinct tiers never cross boundaries.
-func routeTieredSources(sources []core.PlayableSource, router SourceRouter, relFor func(core.PlayableSource) core.Release, title *core.Title) []core.PlayableSource {
+func routeTieredSources(ctx context.Context, sources []core.PlayableSource, router SourceRouter, relFor func(core.PlayableSource) core.Release, title *core.Title) []core.PlayableSource {
 	if len(sources) < 2 || router == nil {
 		return sources
 	}
@@ -588,7 +591,14 @@ func routeTieredSources(sources []core.PlayableSource, router SourceRouter, relF
 				tierTitle = &t
 			}
 		}
-		order := router.RoutePlayableTier(cands, tierTitle)
+		var order []int
+		if contextual, ok := router.(interface {
+			RoutePlayableTierContext(context.Context, []resolver.PlayableRouteCandidate, *core.Title) []int
+		}); ok {
+			order = contextual.RoutePlayableTierContext(ctx, cands, tierTitle)
+		} else {
+			order = router.RoutePlayableTier(cands, tierTitle)
+		}
 		if len(order) != len(run) {
 			out = append(out, run...)
 		} else {
@@ -641,7 +651,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 	if relFor == nil {
 		relFor = ReleaseForSource
 	}
-	ordered := routeTieredSources(sources, deps.SourceRouter, relFor, deps.Title)
+	ordered := routeTieredSources(ctx, sources, deps.SourceRouter, relFor, deps.Title)
 
 	maxUsenetGrabs := deps.MaxNonVideoReleaseGrabs
 	if maxUsenetGrabs == 0 {

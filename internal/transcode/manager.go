@@ -1490,7 +1490,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
 	var continuation *hardwareReservation
 	var qualityReason string
-	if encodeVOD && (managedContinuation || autoQuality) {
+	if encodeVOD {
 		picked := continuationSpec
 		var err error
 		if managedContinuation {
@@ -1499,7 +1499,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			})
 		} else {
 			picked.Accel, picked.Features = core.HWAccel{Name: AccelNone}, hw.feat
-			picked, err = m.autoSoftwareQuality(picked, false)
+		}
+		if err == nil {
+			if _, hardware := picked.videoEncoder(); !hardware && (m.softwareUHDTooSlow(picked) || !managedContinuation && autoQuality) {
+				picked, err = m.autoSoftwareQuality(picked, false)
+			}
 		}
 		if err != nil {
 			if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {

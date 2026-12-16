@@ -2381,6 +2381,11 @@ func (m *Manager) InvalidateTitle(key core.RatingKey) int {
 		return 0
 	}
 	n := m.invalidateWarmAndPreferences(key)
+	m.throughputMu.Lock()
+	m.throughputSamples = slices.DeleteFunc(m.throughputSamples, func(sample throughputSample) bool {
+		return sample.release != "" && titleIncludes(key, sample.key)
+	})
+	m.throughputMu.Unlock()
 	if m.resume != nil {
 		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 		defer cancel()

@@ -3770,6 +3770,15 @@ func payloadOrigin(p Payload) string {
 	return "Debrid"
 }
 
+// PlaybackProvider identifies the account currently serving this file.
+func (s *httpSource) PlaybackProvider() string {
+	p, _ := s.f.payload()
+	if p.IsDirect() {
+		return ""
+	}
+	return p.Provider
+}
+
 // Origin implements core.OriginSource with the debrid service's name.
 func (s *httpSource) Origin() string {
 	p, _ := s.f.payload()

@@ -74,7 +74,14 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) bool {
 	attempts.mu.Lock()
 	defer attempts.mu.Unlock()
 	prev, hasAttempt := attempts.recent[key]
-	if hasAttempt && ev.OccurredAt.Before(prev.at) {
+	since := ev.OccurredAt.Sub(prev.at)
+	if hasAttempt && sessionless && key.clientAttempt != "" &&
+		since > -playbackRetryWindow && since < playbackRetryWindow &&
+		reasonCode != "" && prev.reasonCode == reasonCode && prev.reason == reason {
+		ev.Meta.PlaybackAttemptID = prev.id
+		return true
+	}
+	if hasAttempt && since < 0 {
 		// Late failures get their own ID, and late starts leave the newer
 		// attempt open. Neither changes the first failure's window.
 		if ev.Type == EventPlaybackSessionFailed {
@@ -88,11 +95,8 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) bool {
 		delete(attempts.recent, key)
 		return false
 	}
-	if hasAttempt && ev.OccurredAt.Sub(prev.at) < playbackRetryWindow {
+	if hasAttempt && since < playbackRetryWindow {
 		ev.Meta.PlaybackAttemptID = prev.id
-		if sessionless && key.clientAttempt != "" && reasonCode != "" && prev.reasonCode == reasonCode && prev.reason == reason {
-			return true
-		}
 		prev.reasonCode, prev.reason = reasonCode, reason
 		attempts.recent[key] = prev
 		return false

@@ -22,31 +22,64 @@ import (
 // This includes the plugin bridge and the separate TorBox queue operation.
 func TestProviderRemovalRouting(t *testing.T) {
 	fs := token.NewFileSet()
-	for _, dir := range []string{".", "../plugins/adapters"} {
+	for _, dir := range []string{".", adaptersDir} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		checked := 0
+		checked, full := 0, 0
 		for _, path := range files {
 			if strings.HasSuffix(path, "_test.go") {
 				continue
 			}
 			checked++
+			if fullRemovalScan(path) {
+				full++
+			}
 			file, err := parser.ParseFile(fs, path, nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			bad, _ := removalBypasses(fs, file)
+			bad, _ := fileRemovalBypasses(fs, path, file)
 			for _, b := range bad {
 				t.Error(b)
 			}
 		}
-		if checked == 0 {
-			t.Fatalf("no files checked in %s", dir)
+		if checked == 0 || full == 0 {
+			t.Fatalf("%d files checked in %s, %d with every rule", checked, dir, full)
 		}
 	}
 }
+
+const adaptersDir = "../plugins/adapters"
+
+// fullRemovalScan says whether every removal rule applies to path: the
+// debrid package and the debrid adapter files. The other plugin adapters
+// get only the debrid plugin's wire path check.
+func fullRemovalScan(path string) bool {
+	if filepath.Dir(path) != filepath.Clean(adaptersDir) {
+		return true
+	}
+	ok, _ := filepath.Match("debrid*.go", filepath.Base(path))
+	return ok
+}
+
+// fileRemovalBypasses applies the rules that fit path's place.
+func fileRemovalBypasses(fs *token.FileSet, path string, file *ast.File) (bad []string, routed int) {
+	if fullRemovalScan(path) {
+		return removalBypasses(fs, file)
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if x, ok := n.(*ast.BasicLit); ok && x.Value == pluginRemovePath {
+			bad = append(bad, fmt.Sprintf("%s: debrid plugin removal outside adapter", fs.Position(x.Pos())))
+		}
+		return true
+	})
+	return bad, 0
+}
+
+// pluginRemovePath is the debrid plugin's removal route, quoted as in source.
+const pluginRemovePath = `"/ether/debrid/remove"`
 
 // removalBypasses reports each provider removal in file that does not go
 // through a routing helper, and counts the routed ones.
@@ -104,6 +137,7 @@ func TestProviderRemovalRoutingFixtures(t *testing.T) {
 		name        string
 		src         string
 		bad, routed int
+		file        string // default: a debrid package file
 	}{
 		{"routes", `
 func (p *realDebrid) Remove(ctx context.Context, id string) error {
@@ -151,15 +185,15 @@ func acquire() {
 }
 func removeProviderItem(ctx context.Context, id string, remove func(context.Context, string) error) error {
 	return remove(ctx, id)
-}`, 0, 10},
-		{"provider delete", `func f() { e.p.Remove(ctx, id) }`, 1, 0},
-		{"queued delete", `func f() { p.removeQueued(ctx, id) }`, 1, 0},
-		{"method value kept", `func f() { del := p.Remove; _ = del }`, 1, 0},
-		{"callback called", `func f(remove func(context.Context, string) error) { remove(ctx, id) }`, 1, 0},
-		{"HTTP delete", `func f() { p.do(ctx, apiRequest{method: http.MethodDelete, path: "/torrents/delete/" + id}, nil) }`, 1, 0},
-		{"POST delete", `func f() { p.do(ctx, apiRequest{method: http.MethodPost, path: "/v4/magnet/delete"}) }`, 1, 0},
-		{"operation delete", `func f() { json.Marshal(map[string]any{"torrent_id": id, "operation": "delete"}) }`, 1, 0},
-		{"plugin delete", `func f() { p.call(ctx, "remove", nil, nil) }`, 1, 0},
+}`, 0, 10, ""},
+		{"provider delete", `func f() { e.p.Remove(ctx, id) }`, 1, 0, ""},
+		{"queued delete", `func f() { p.removeQueued(ctx, id) }`, 1, 0, ""},
+		{"method value kept", `func f() { del := p.Remove; _ = del }`, 1, 0, ""},
+		{"callback called", `func f(remove func(context.Context, string) error) { remove(ctx, id) }`, 1, 0, ""},
+		{"HTTP delete", `func f() { p.do(ctx, apiRequest{method: http.MethodDelete, path: "/torrents/delete/" + id}, nil) }`, 1, 0, ""},
+		{"POST delete", `func f() { p.do(ctx, apiRequest{method: http.MethodPost, path: "/v4/magnet/delete"}) }`, 1, 0, ""},
+		{"operation delete", `func f() { json.Marshal(map[string]any{"torrent_id": id, "operation": "delete"}) }`, 1, 0, ""},
+		{"plugin delete", `func f() { p.call(ctx, "remove", nil, nil) }`, 1, 0, ""},
 		{"lookalikes", `
 func f() {
 	os.Remove(path)
@@ -171,15 +205,32 @@ func f() {
 	_ = strings.Contains(s, "remove")
 	log.Debug("remove", "id", id)
 	fmt.Sprint("remove")
-}`, 0, 0},
+}`, 0, 0, ""},
+		{"DELETE map key", `func f() { _ = map[string]int{"DELETE": 1} }`, 0, 0, ""},
+		{"DELETE method value", `func f() { p.do(ctx, apiRequest{method: "DELETE", path: "/torrents/delete/" + id}, nil) }`, 1, 0, ""},
+		{"plugin wire path", `func f() { p.mgr.Call(ctx, id, plugins.Request{Method: "POST", Path: "/ether/debrid/remove"}) }`, 1, 0, ""},
+		{"plugin wire path elsewhere", `func f() { mgr.Call(ctx, id, plugins.Request{Method: "POST", Path: "/ether/debrid/remove"}) }`, 1, 0, "livetv.go"},
+		{"debrid adapter file", `func f() { e.p.Remove(ctx, id) }`, 1, 0, "debrid_extra.go"},
+		{"other adapter lookalikes", `
+func f() {
+	store.Remove(ctx, id)
+	p.call(ctx, "remove", req)
+	p.do(ctx, apiRequest{method: http.MethodDelete, path: "/recordings/" + id}, nil)
+	_ = map[string]any{"operation": "delete"}
+	remove(ctx, r.ID)
+}`, 0, 0, "metadata_source.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := token.NewFileSet()
-			file, err := parser.ParseFile(fs, "fixture.go", "package fixture\n"+tc.src, 0)
+			path := "fixture.go"
+			if tc.file != "" {
+				path = filepath.Join(adaptersDir, tc.file)
+			}
+			file, err := parser.ParseFile(fs, path, "package fixture\n"+tc.src, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			bad, routed := removalBypasses(fs, file)
+			bad, routed := fileRemovalBypasses(fs, path, file)
 			if len(bad) != tc.bad || routed != tc.routed {
 				t.Errorf("bypasses %q, routed %d; want %d bypasses, %d routed", bad, routed, tc.bad, tc.routed)
 			}
@@ -194,9 +245,9 @@ func removalWireOperation(n, parent ast.Node) bool {
 		return x.Sel.Name == "MethodDelete"
 	case *ast.BasicLit:
 		switch x.Value {
-		case `"DELETE"`, `"/v4/magnet/delete"`, `"/cloud/remove"`, `"/queued/controlqueued"`, `"/torrents/controltorrent"`:
-			_, field := parent.(*ast.KeyValueExpr)
-			return field
+		case `"DELETE"`, `"/v4/magnet/delete"`, `"/cloud/remove"`, `"/queued/controlqueued"`, `"/torrents/controltorrent"`, pluginRemovePath:
+			kv, ok := parent.(*ast.KeyValueExpr)
+			return ok && kv.Value == x
 		case `"delete"`:
 			kv, ok := parent.(*ast.KeyValueExpr)
 			if !ok || kv.Value != x {
@@ -598,9 +649,23 @@ func TestRemovalSharingSample(t *testing.T) {
 	}
 	t.Run("no claim", func(t *testing.T) {
 		n := 0
-		snapshotRemoval(countingCtx{ctx, &n}, nil, reasonReadyLoser, "T1")
+		snapshotRemoval(countingCtx{ctx, &n}, nil, reasonUncachedTrial, "T1")
 		if n != 0 {
 			t.Errorf("sharing sampled %d times without a claim", n)
+		}
+	})
+	// A nil attempt also fails the installation and origin checks. This
+	// state is not reachable through the attempt's methods (only an ack sets
+	// the origin); it leaves the claimed check as the only one that fails.
+	t.Run("not acked", func(t *testing.T) {
+		_, a := claim(t, config.DebridRealDebrid, claimTestInstall, created)
+		a.mu.Lock()
+		a.state = claimSent
+		a.mu.Unlock()
+		n := 0
+		snapshotRemoval(countingCtx{ctx, &n}, a, reasonUncachedTrial, "T1")
+		if n != 0 {
+			t.Errorf("sharing sampled %d times without an acked claim", n)
 		}
 	})
 }

@@ -2256,6 +2256,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		}
 		wg.Wait()
 	}
+	var dailyTerminalErr error
 	for i, attempt := range attempts[:primaryCount] {
 		var rows []core.Release
 		var err error
@@ -2272,6 +2273,14 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				c.log.Debug("newznab search attempt failed", "outcome", logredact.ErrorKind(err))
 			}
 			if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || transientFailure(err) {
+				if dailyResults != nil {
+					// Read the other completed queries before returning a
+					// partial answer. A failed query still precludes fallbacks.
+					if dailyTerminalErr == nil {
+						dailyTerminalErr = err
+					}
+					continue
+				}
 				if len(results) == 0 {
 					return nil, err
 				}
@@ -2299,6 +2308,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			c.cachePut(ctx, key, results)
 		}
 		return (AttemptResult{Releases: results, Err: firstErr}).Finish(ctx)
+	}
+	if dailyTerminalErr != nil {
+		return nil, dailyTerminalErr
 	}
 	if speculative {
 		// Speculative work (warm-ups, detail discovery, watchlist, cache

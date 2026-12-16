@@ -42,15 +42,15 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 	if video.Height > 0 || video.Codec != "" {
 		info.Streams = append(info.Streams, video)
 	}
-	if media == nil && len(file.Languages) == 0 {
+	if media == nil && file.Languages == nil {
 		return indexed
 	}
 	if media == nil {
 		media = &collections.ArrFileMediaInfo{}
 	}
 	audio := arrLanguages(media.AudioLanguages)
-	if len(audio) == 0 {
-		for _, language := range file.Languages {
+	if len(audio) == 0 && file.Languages != nil {
+		for _, language := range *file.Languages {
 			if name := strings.TrimSpace(language.Name); name != "" && !strings.EqualFold(name, "unknown") {
 				audio = append(audio, name)
 			}

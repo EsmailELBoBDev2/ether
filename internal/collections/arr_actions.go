@@ -64,7 +64,7 @@ type ArrFile struct {
 	RelativePath string            `json:"relativePath"`
 	PreviousPath string            `json:"etherPreviousPath,omitempty"`
 	Size         int64             `json:"size"`
-	Languages    []ArrLanguage     `json:"languages,omitempty"`
+	Languages    *[]ArrLanguage    `json:"languages,omitempty"`
 	Quality      *ArrFileQuality   `json:"quality,omitempty"`
 	MediaInfo    *ArrFileMediaInfo `json:"mediaInfo,omitempty"`
 }
@@ -458,7 +458,7 @@ type ArrEpisodePath struct {
 	Path         string            `json:"path"`
 	PreviousPath string            `json:"etherPreviousPath,omitempty"`
 	Size         int64             `json:"size,omitempty"`
-	Languages    []ArrLanguage     `json:"languages,omitempty"`
+	Languages    *[]ArrLanguage    `json:"languages,omitempty"`
 	FileID       int               `json:"fileId,omitempty"`
 	Runtime      int               `json:"runtime,omitempty"` // minutes
 	Quality      *ArrFileQuality   `json:"quality,omitempty"`

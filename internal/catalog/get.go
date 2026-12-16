@@ -19,9 +19,10 @@ import (
 
 // settledReleaseAge is how long after theatrical/series release a movie or an
 // ended TV show's detailed metadata (credits, keywords, runtime, certification)
-// is treated as immutable and kept forever without re-querying TMDB.
+// is mostly stable. A detail read checks it infrequently between change feeds.
 const (
 	settledReleaseAge  = 90 * 24 * time.Hour
+	settledDetailTTL   = 180 * 24 * time.Hour
 	activeSeasonTTL    = time.Hour
 	caughtUpRefreshTTL = 15 * time.Minute
 	// refreshMissTTL is how long a failed metadata read is not retried.
@@ -73,18 +74,21 @@ func (c *Catalog) fresh(st *storedTitle) bool {
 		return false
 	}
 	now := c.now()
+	if st.t.Released.After(now) {
+		return now.Sub(st.detailAt) < min(c.staleAfter, 6*time.Hour)
+	}
 	if now.Sub(st.detailAt) < c.staleAfter {
 		return true
 	}
 	switch st.t.Type {
 	case core.TypeMovie:
 		if !st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge {
-			return true
+			return now.Sub(st.detailAt) < settledDetailTTL
 		}
 	case core.TypeShow:
 		if (strings.EqualFold(st.t.Status, "Ended") || strings.EqualFold(st.t.Status, "Canceled")) &&
 			!st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge {
-			return true
+			return now.Sub(st.detailAt) < settledDetailTTL
 		}
 	}
 	return false
@@ -128,9 +132,8 @@ func (c *Catalog) visibleLocalTitle(t *core.Title) bool {
 	return t != nil && !t.Adult && (t.Type != core.TypeSeason || listableSeason(t, c.now()))
 }
 
-// CachedGet applies the same catalogue visibility gates as Get without a
-// network refresh. Missing or hidden records fail closed; callers may use
-// the normal catalogue path separately to populate the local mirror.
+// CachedGet serves the stored title with the same visibility gates as Get.
+// An eligible legacy movie year can be corrected in the background.
 func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {

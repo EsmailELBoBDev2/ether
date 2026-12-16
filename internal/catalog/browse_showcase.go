@@ -81,7 +81,6 @@ func (c *Catalog) PopularGenreCandidates(ctx context.Context, genres []string, m
 	if err != nil {
 		return nil, true, err
 	}
-	c.kickMovieYears(titles)
 	hydrated := make(map[core.RatingKey]core.Title, len(titles))
 	for _, title := range titles {
 		hydrated[title.Key] = title

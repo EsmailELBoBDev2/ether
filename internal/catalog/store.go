@@ -100,12 +100,18 @@ func (c *Catalog) loadByKey(ctx context.Context, key core.RatingKey) (*storedTit
 }
 
 func (c *Catalog) loadStoredTitle(ctx context.Context, key core.RatingKey, requireMetadata bool) (*storedTitle, error) {
+	return c.readStoredTitle(ctx, key, requireMetadata, false)
+}
+
+func (c *Catalog) readStoredTitle(ctx context.Context, key core.RatingKey, requireMetadata, refresh bool) (*storedTitle, error) {
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	// Movies, shows, seasons and episodes are read again while a list builds
 	// image grants and versions. The cache is generation-scoped, same as movies.
-	if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok && (!requireMetadata || cached.metaKnown) {
-		return &cached, nil
+	if !refresh {
+		if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok && (!requireMetadata || cached.metaKnown) {
+			return &cached, nil
+		}
 	}
 	row := storedTitleRead{ctx: ctx, db: c.metadataReader(ctx), key: key}
 	var detailAt int64
@@ -131,11 +137,18 @@ func (c *Catalog) loadStoredTitle(ctx context.Context, key core.RatingKey, requi
 	}
 	st.t = items[0]
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	if !deferred && !(minimum && !st.detail) && cacheStoredTitle(key.Kind()) && c.writeGen.Load() == gen {
+	if !deferred && !(minimum && !st.detail) && cacheStoredTitle(key.Kind()) {
 		c.cacheMu.Lock()
-		cp := *st
-		cp.t = cloneTitle(st.t)
-		c.putSnapshotLocked(key, gen, minBucket, cp)
+		if c.writeGen.Load() == gen && c.minuteBucket() == minBucket {
+			if refresh {
+				// Replace the entry only after the fresh read succeeds, so
+				// concurrent readers can keep using the existing snapshot.
+				delete(c.titleCache, key)
+			}
+			cp := *st
+			cp.t = cloneTitle(st.t)
+			c.putSnapshotLocked(key, gen, minBucket, cp)
+		}
 		c.cacheMu.Unlock()
 	}
 	return st, nil

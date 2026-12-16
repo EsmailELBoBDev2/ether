@@ -3767,8 +3767,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			// The candidate loop narrows season packs to episode identities before
 			// checking subtitles. Read verdicts for those same identities.
 			subtitleIDs = make([]string, len(results))
-			for n, rel := range results {
-				subtitleIDs[n] = withTarget(rel, sreq).ID
+			for n, rel := range targeted {
+				subtitleIDs[n] = rel.ID
 			}
 		}
 		subtitles = s.subtitleVerdicts(ctx, subtitleIDs)

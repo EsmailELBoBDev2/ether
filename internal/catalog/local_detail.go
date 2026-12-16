@@ -234,7 +234,7 @@ func (c *Catalog) refreshOpenSeason(ctx context.Context, key core.RatingKey) {
 		EXISTS(SELECT 1 FROM catalog_titles ep
 		 LEFT JOIN catalog_episode_provider_air p ON p.key=ep.key
 		 WHERE ep.show_key=series.key AND ep.season=season.season AND ep.type='episode'
-		 AND ep.key<3900000000000000 AND ep.manual_type='' AND p.key IS NULL)
+		 AND ep.key<5000000000000000 AND ep.manual_type='' AND p.key IS NULL)
 		FROM catalog_titles season JOIN catalog_titles series ON series.key=?
 		WHERE season.key=? AND season.manual_type=''`, key.Parent(), key).Scan(&detailAt, &active, &missingAir)
 	// Earlier cold fills mirrored episodes without their provider-air rows.
@@ -273,5 +273,11 @@ func (c *Catalog) writeSeasonPage(ctx context.Context, key core.RatingKey) error
 	for _, row := range episodes {
 		items = append(items, upsertItem{t: row, o: upsertOpts{airDates: true}})
 	}
-	return c.writeLocalPage(ctx, items, false)
+	if err := c.writeLocalPage(ctx, items, false); err != nil {
+		return err
+	}
+	// Prepare scene numbering as on the regular season refresh path, so
+	// Play can use the cached crosswalk as soon as it has been built.
+	c.cacheReleaseCrosswalk(ctx, &show, tmdbAired)
+	return nil
 }

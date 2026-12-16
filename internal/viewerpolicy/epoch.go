@@ -122,7 +122,10 @@ func CheckReadSnapshot(ctx context.Context, db *sql.DB, epoch, version int64, cl
 func Fence(ctx context.Context, db *sql.DB, tx *sql.Tx, expected int64) error {
 	query := `SELECT generation FROM viewer_policy_epoch WHERE id=1`
 	if store.DialectOf(db) == store.Postgres {
-		query += ` FOR SHARE`
+		// Deferred publication will advance this transaction's epoch at
+		// commit. It cannot certify the old epoch for its own policy writes.
+		query = `SELECT CASE WHEN current_setting('ether.viewer_policy_advanced', true) = 'on'
+			THEN generation+1 ELSE generation END FROM viewer_policy_epoch WHERE id=1 FOR SHARE`
 	} else {
 		res, err := tx.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation WHERE id=1`)
 		if err != nil {

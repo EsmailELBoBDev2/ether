@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 // recommends at most four connections, while other providers may impose
 // host-specific limits. No operator tuning is needed.
 const defaultHostConnections = 4
+
+// Leave one connection of headroom below the TorBox recommendation.
+const torBoxCDNConnections = 3
 
 const resetCooldown = 3 * time.Minute
 
@@ -44,16 +48,21 @@ func newConnCap(limit int) *connCap {
 // limitLocked is addr's effective cap and, while it is reduced, when the
 // reduction ends.
 func (c *connCap) limitLocked(addr string) (int, time.Time) {
+	limit := c.limit
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil && strings.HasSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".tb-cdn.io") {
+		limit = min(limit, torBoxCDNConnections)
+	}
 	until, ok := c.reduced[addr]
 	if !ok {
-		return c.limit, time.Time{}
+		return limit, time.Time{}
 	}
 	if !c.now().Before(until) {
 		delete(c.reduced, addr)
 		if c.log != nil {
-			c.log.Info("media host connection cap restored", "host", addr, "limit", c.limit)
+			c.log.Info("media host connection cap restored", "host", addr, "limit", limit)
 		}
-		return c.limit, time.Time{}
+		return limit, time.Time{}
 	}
 	return 1, until
 }

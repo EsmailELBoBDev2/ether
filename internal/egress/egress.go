@@ -153,7 +153,15 @@ func PolicyFrom(o config.Outbound) Policy {
 // policy on every request.
 func ProxyFunc(cap Capability) func(*http.Request) (*url.URL, error) {
 	return func(req *http.Request) (*url.URL, error) {
-		return Current().selectProxy(req, cap)
+		proxy, err := Current().selectProxy(req, cap)
+		// Leave the destination hostname in the SOCKS request. Only the
+		// proxy endpoint itself needs to be reachable from this host.
+		if proxy != nil && proxy.Scheme == "socks5" {
+			remoteDNS := *proxy
+			remoteDNS.Scheme = "socks5h"
+			proxy = &remoteDNS
+		}
+		return proxy, err
 	}
 }
 
@@ -227,9 +235,7 @@ func Transport(cap Capability) *http.Transport {
 // Client is an HTTP client for cap. A zero timeout means no client timeout.
 // The proxy selector reads the live policy on every request.
 func Client(cap Capability, timeout time.Duration) *http.Client {
-	tr := baseTransport()
-	tr.Proxy = ProxyFunc(cap)
-	return &http.Client{Timeout: timeout, Transport: tr}
+	return &http.Client{Timeout: timeout, Transport: Transport(cap)}
 }
 
 // SnapshotClient is an HTTP client bound to p, for a check that must not

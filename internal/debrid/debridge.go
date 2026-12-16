@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/egress"
 )
 
 const (
@@ -38,7 +37,7 @@ type debridge struct {
 func newDebridge(key string, opts ProviderOptions) *debridge {
 	streamClient := opts.HTTPClient
 	if streamClient == nil {
-		streamClient = egress.Client(egress.CapDebrid, debridgeStreamTimeout)
+		streamClient = newDebridClient(debridgeStreamTimeout)
 	}
 	return &debridge{api: opts.paces.forAccount("debridge", key, opts.Now), key: key, opts: opts.withDefaults(""), streamClient: streamClient}
 }

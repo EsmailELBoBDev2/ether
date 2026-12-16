@@ -351,9 +351,14 @@ type ProviderOptions struct {
 	RealDebridAddSpacing time.Duration
 }
 
+// newDebridClient is shared by provider APIs and their specialized HTTP clients.
+func newDebridClient(timeout time.Duration) *http.Client {
+	return egress.Client(egress.CapDebrid, timeout)
+}
+
 func (o ProviderOptions) withDefaults(base string) ProviderOptions {
 	if o.HTTPClient == nil {
-		o.HTTPClient = egress.Client(egress.CapDebrid, 20*time.Second)
+		o.HTTPClient = newDebridClient(20 * time.Second)
 	}
 	if o.BaseURL == "" {
 		o.BaseURL = base

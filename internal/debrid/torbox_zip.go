@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 const (
@@ -288,7 +289,7 @@ type httpZipReaderAt struct {
 
 func newHTTPZipReaderAt(ctx context.Context, hc *http.Client, rawURL string, declaredSize int64) (*httpZipReaderAt, error) {
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = (&safefetch.Guard{}).Client(newDebridClient(0))
 	}
 	r := &httpZipReaderAt{ctx: ctx, hc: hc, rawURL: rawURL}
 

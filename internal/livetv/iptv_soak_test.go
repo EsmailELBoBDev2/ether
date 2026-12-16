@@ -401,27 +401,49 @@ func openInMemoryRelay(ctx context.Context, s *Service, rawURL string) (io.ReadC
 	if err != nil {
 		return nil, 0, err
 	}
+	requestCtx, cancel := context.WithCancel(ctx)
+	req = req.WithContext(requestCtx)
 	req.RemoteAddr = "127.0.0.1:12345"
 	pr, pw := io.Pipe()
 	rw := &soakRelayWriter{hdr: make(http.Header), pw: pw, ready: make(chan struct{})}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer pw.Close()
 		s.serveInputRelay(rw, req)
 	}()
-	stop := context.AfterFunc(ctx, func() { _ = pr.Close(); _ = pw.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = pr.CloseWithError(ctx.Err()) })
+	body := &soakRelayBody{PipeReader: pr, stop: stop, cancel: cancel}
 	select {
 	case <-rw.ready:
-		stop()
-		if rw.status != http.StatusOK {
-			_ = pr.Close()
-			return nil, rw.status, fmt.Errorf("relay HTTP %d", rw.status)
-		}
-		return pr, rw.status, nil
+	case <-done:
+		// A cancelled relay can return without writing any headers.
 	case <-ctx.Done():
-		stop()
-		_ = pr.Close()
+	}
+	if ctx.Err() != nil {
+		_ = body.Close()
 		return nil, 0, ctx.Err()
 	}
+	if rw.status != http.StatusOK {
+		_ = body.Close()
+		if rw.status == 0 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		return nil, rw.status, fmt.Errorf("relay HTTP %d", rw.status)
+	}
+	return body, rw.status, nil
+}
+
+type soakRelayBody struct {
+	*io.PipeReader
+	stop   func() bool
+	cancel context.CancelFunc
+}
+
+func (b *soakRelayBody) Close() error {
+	b.stop()
+	b.cancel()
+	return b.PipeReader.Close()
 }
 
 type soakSegmentIndex struct {

@@ -54,7 +54,6 @@ func (u consoleUsers) Users(context.Context) ([]core.User, error) { return u, ni
 // Exercises the real admin mount, tune, shared switcher, manifest rewrite and
 // segment route. Providers and credentials are local fixtures only.
 func TestConsolePreviewBroadcast(t *testing.T) {
-	t.Parallel()
 	ff, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip(err)

@@ -356,6 +356,7 @@ func newSearchGate(t testing.TB) *searchGate {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(c.Close)
 	c.setNow(func() time.Time { return searchGateNow })
 	lib := loadGateLibrary(t)
 	if bar := os.Getenv("ETHER_SEARCH_GATE_BAR"); bar != "" {
@@ -393,17 +394,8 @@ func newSearchGate(t testing.TB) *searchGate {
 func (g *searchGate) reset(t testing.TB) {
 	t.Helper()
 	c := g.c
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		c.hydrateMu.Lock()
-		n := len(c.hydrating)
-		c.hydrateMu.Unlock()
-		if n == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("search gate: refreshes still running after 30s")
-		}
-		time.Sleep(time.Millisecond)
+	if idle := c.BackgroundIdle(); idle != nil {
+		<-idle
 	}
 	ctx := context.Background()
 	var extra []any

@@ -653,6 +653,9 @@ func (s *Server) bindHost(h frontend.Host) {
 	if h.Experience != nil {
 		curHost.Experience = h.Experience
 	}
+	if h.TitleNames != nil {
+		curHost.TitleNames = h.TitleNames
+	}
 	if h.LazyStreams != nil {
 		curHost.LazyStreams = h.LazyStreams
 	}

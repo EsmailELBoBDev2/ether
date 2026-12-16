@@ -19,7 +19,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
@@ -2809,9 +2808,9 @@ func withEpisodeSearchType(types []frontend.MediaType) []frontend.MediaType {
 
 func (s *Server) resolveTitleSearch(ctx context.Context, user *frontend.User, query string, types []frontend.MediaType, limit int, collections bool, pluginItems []frontend.Title) (frontend.SearchResults, error) {
 	search := s.searchExperience(ctx)
-	match := catalog.TitleNameMatcher(query)
+	match := s.getHost().TitleNames.Match(query)
 	if slices.ContainsFunc(pluginItems, func(title frontend.Title) bool {
-		return match(title) != catalog.UnmatchedTitleName
+		return match(title) != frontend.UnmatchedTitleName
 	}) {
 		items, err := search.Find(ctx, user, query, types, limit)
 		return frontend.SearchResults{Items: items}, err
@@ -2911,7 +2910,7 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 		result.Items = s.filterSectionMembers(ctx, scopedSec, result.Items)
 	}
 	result.Items = s.takeVisible(ctx, pr.User, result.Items, limit)
-	result.Items = mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, limit)
+	result.Items = s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, limit)
 	if err == nil && len(result.Items) == 0 && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		result.Items = s.searchPluginTitles(ctx, pr, query, sectionID, limit)
 	}
@@ -3114,7 +3113,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		!(result.CollectionSearch && result.Collection != nil) && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	}
-	vibe, res, isVibe := result.Collection, mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
+	vibe, res, isVibe := result.Collection, s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiRank := map[frontend.RatingKey]int{}
 	for i := 0; i < min(result.AIItems, len(res)); i++ {
 		aiRank[res[i].Key] = i
@@ -3183,7 +3182,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if mediaType == frontend.TypeEpisode && result.AIItems == 0 {
-				catalog.RankTitleNames(query, items)
+				s.getHost().TitleNames.Rank(query, items)
 			}
 			more := false
 			if len(items) > limit {
@@ -3598,7 +3597,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
 	}
-	vibe, res, isVibe := result.Collection, mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
+	vibe, res, isVibe := result.Collection, s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiKeys := map[frontend.RatingKey]bool{}
 	for i := 0; i < min(result.AIItems, len(res)); i++ {
 		aiKeys[res[i].Key] = true
@@ -3631,7 +3630,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	type librarySearchEntry struct {
 		sr       model.SearchResult
 		raw      float64
-		nameRank catalog.TitleNameRank
+		nameRank frontend.TitleNameRank
 		titleKey frontend.RatingKey
 	}
 	var leading []librarySearchEntry
@@ -3686,7 +3685,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	kwByKey := make(map[frontend.RatingKey]frontend.Title, len(res))
 	totalRanked := len(res) + len(peopleDirs)
 	entries := make([]librarySearchEntry, 0, totalRanked)
-	matchName := catalog.TitleNameMatcher(query)
+	matchName := s.getHost().TitleNames.Match(query)
 	for i := range res {
 		kwByKey[res[i].Key] = res[i]
 		score, ok := scores[res[i].Key.String()]

@@ -1101,13 +1101,12 @@ func MultiTermTitleMatch(query string) func(core.Title) bool {
 	}
 }
 
-// TitleNameRank distinguishes a whole title from partial and related hits.
-type TitleNameRank uint8
+type TitleNameRank = core.TitleNameRank
 
 const (
-	UnmatchedTitleName TitleNameRank = iota
-	NearTitleName
-	ExactTitleName
+	UnmatchedTitleName = core.UnmatchedTitleName
+	NearTitleName      = core.NearTitleName
+	ExactTitleName     = core.ExactTitleName
 )
 
 // TitleNameMatcher applies the catalogue's spelling and article rules to

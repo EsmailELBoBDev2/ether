@@ -137,6 +137,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
+	if q.NoTotal && q.CheapTotal && core.ClientCatalogueCount(ctx) {
+		bkey += "|client-count"
+	}
 	if q.TalliedTotalOnly {
 		bkey += "|tallied-total"
 	}
@@ -1725,6 +1728,13 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 	}
 	if !ok && tallyOnly {
 		return 0, false, nil
+	}
+	if !ok && core.ClientCatalogueCount(ctx) {
+		const matchLimit = 1025
+		query := `SELECT COUNT(*) FROM (SELECT 1 FROM catalog_titles t` +
+			c.browseIndexHint(f) + ` WHERE ` + where + ` LIMIT ?) matches`
+		err := store.ScanRead(ctx, c.metadataReader(ctx), query, append(args[:len(args):len(args)], matchLimit), &total)
+		return total, total < matchLimit, err
 	}
 	if !ok && localLibrarySource(f) != "" {
 		// A local library can contain any number of files. Reuse the console's

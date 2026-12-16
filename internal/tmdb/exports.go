@@ -359,6 +359,7 @@ func (e *Exports) fetchOnce(ctx context.Context, cache *exportCache, url, final 
 		return err
 	}
 	req.Header.Set("User-Agent", httpclient.UserAgent())
+	requestCounter("export/" + string(cache.kind)).Add(1)
 	resp, err := e.client.Do(req)
 	if err != nil {
 		return err

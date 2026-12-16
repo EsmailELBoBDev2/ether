@@ -399,7 +399,56 @@ func (c *Client) logAttempt(ctx context.Context, start time.Time, message, path 
 		"status", status, "duration", time.Since(start), "retry_in", retryIn, "outcome", logredact.ErrorKind(err))
 }
 
-func (c *Client) doWithRetry(ctx context.Context, path, full, etag string, cfg clientSettings) (body []byte, newETag string, notModified bool, err error) {
+type wireResponse struct {
+	body        []byte
+	etag        string
+	notModified bool
+}
+
+const negativeTTL = 6 * time.Hour
+
+// Share wire work across cached, fresh and sync reads when they use the same
+// representation and validator. Store misses in the bounded response cache.
+func (c *Client) doWithRetry(ctx context.Context, path, full, etag string, cfg clientSettings) ([]byte, string, bool, error) {
+	key := "wire:" + strconv.FormatUint(cfg.generation, 10) + ":" + fmt.Sprintf("%x", cacheDigest(full))
+	readMiss := func() error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if entry, ok := c.cache.get(key); ok && time.Now().Before(entry.expires) {
+			return entry.miss
+		}
+		return nil
+	}
+	if err := readMiss(); err != nil {
+		return nil, "", false, err
+	}
+	flightKey := key + ":" + etag
+	if core.KeepWork(ctx) {
+		flightKey += ":keep"
+	}
+	response, err := c.wireFlights.Do(ctx, flightKey, func(ctx context.Context) (wireResponse, error) {
+		if err := readMiss(); err != nil {
+			return wireResponse{}, err
+		}
+		body, etag, unchanged, err := c.requestWithRetry(ctx, path, full, etag, cfg)
+		if err == nil || errors.Is(err, core.ErrNotFound) {
+			c.mu.Lock()
+			if c.generation == cfg.generation {
+				if err == nil {
+					c.cache.lru.Remove(key)
+				} else {
+					now := time.Now()
+					c.cache.put(key, cacheEntry{expires: now.Add(negativeTTL), miss: err}, now)
+				}
+			}
+			c.mu.Unlock()
+		}
+		return wireResponse{body, etag, unchanged}, err
+	})
+	return response.body, response.etag, response.notModified, err
+}
+
+func (c *Client) requestWithRetry(ctx context.Context, path, full, etag string, cfg clientSettings) (body []byte, newETag string, notModified bool, err error) {
 	if c.brk.open(time.Now()) {
 		if debuggate.Enabled(ctx, c.log) {
 			c.log.DebugContext(ctx, "tmdb: circuit open", "endpoint", endpointGroup(path))
@@ -439,6 +488,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 	}
 	var lastErr error
 	backoff := 500 * time.Millisecond
+	counter := requestCounter(endpointGroup(path))
 	for attempt := 0; attempt <= c.opts.maxRetries; attempt++ {
 		if err := c.lim.wait(ctx); err != nil {
 			return nil, "", false, err
@@ -456,6 +506,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 			req.Header.Set("If-None-Match", etag)
 		}
 		start := debuggate.Start(ctx, c.log)
+		counter.Add(1)
 		resp, err := c.opts.httpClient.Do(req)
 		if err != nil {
 			lastErr = redactURLError(err)

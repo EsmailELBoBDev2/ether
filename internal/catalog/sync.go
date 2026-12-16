@@ -51,6 +51,7 @@ type SyncProgress struct {
 
 // Stats is the admin-UI snapshot of the mirror.
 type Stats struct {
+	TMDBRequests       map[string]uint64 `json:"tmdbRequests"`
 	Trending           []TrendStatus     `json:"trending"`
 	Movies             int               `json:"movies"`
 	Shows              int               `json:"shows"`
@@ -100,6 +101,7 @@ func (c *Catalog) Stats(ctx context.Context) (Stats, error) {
 }
 
 func (c *Catalog) finishStats(ctx context.Context, s Stats, yearPending int) Stats {
+	s.TMDBRequests = tmdb.RequestCounts()
 	s.Sync = c.SyncProgress()
 	s.Sync.LastError = s.Sync.alarmError
 	if s.Sync.LastError == "" && !s.Sync.Running {

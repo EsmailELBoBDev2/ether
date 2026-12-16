@@ -219,10 +219,11 @@ type sessionInput struct {
 	liveRejected         map[string]bool               // sources that exceeded this session target
 	liveDurations        map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
-	qualityPinned        bool
-	autoEncodeQuality    bool
-	encoderQualityReason string
-	staticTSQuality      bool
+	qualityPinned             bool
+	autoEncodeQuality         bool
+	preferredOpeningRendition string
+	encoderQualityReason      string
+	staticTSQuality           bool
 
 	// Header recovery survives input swaps and HTTP retries.
 	headerInputs          map[string]int // deterministic header attempts, retained across swaps

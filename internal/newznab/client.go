@@ -213,6 +213,7 @@ type Client struct {
 	backendFlights searchFlights
 	cacheMu        sync.RWMutex
 	memCache       map[string]memCacheEntry
+	keepEmpty      map[string]time.Time // guarded by cacheMu
 	cacheWriter    *searchCacheWriter
 	torrents       torrentDescriptorCache
 	br             breaker
@@ -824,15 +825,20 @@ func (c *Client) budgetedDo(hc *http.Client, req *http.Request, kind string) (*h
 		bounded.Timeout = defaultBudgetLeaseTimeout
 		hc = &bounded
 	}
-	finish, err := c.reserveRequest(ctx, kind, hc.Timeout)
+	var finish func(bool) error
+	var err error
+	if keepFlight(ctx) && kind == "hit" {
+		finish, err = c.keepDispatch(ctx, req.URL.String())
+	} else {
+		finish, err = c.reserveRequest(ctx, kind, hc.Timeout)
+		if err == nil && keepFlight(ctx) {
+			if err = c.waitForPacer(ctx, c.paceKey(req.URL.String())); err != nil {
+				_ = finish(false)
+			}
+		}
+	}
 	if err != nil {
 		return nil, false, err
-	}
-	if keepFlight(ctx) {
-		if err = c.waitForPacer(ctx, c.paceKey(req.URL.String())); err != nil {
-			_ = finish(false)
-			return nil, false, err
-		}
 	}
 	if reserved, _ := ctx.Value(searchReservedLogKey{}).(*bool); reserved != nil {
 		*reserved = true
@@ -1107,11 +1113,15 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	if err != nil {
 		return nil, err
 	}
-	hctx, releaseHost, err := c.acquireHost(ctx, u)
-	if err != nil {
-		return nil, err
+	hctx := ctx
+	if !keepFlight(ctx) {
+		var releaseHost func()
+		hctx, releaseHost, err = c.acquireHost(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseHost()
 	}
-	defer releaseHost()
 	pctx := capsPurpose(hctx)
 	body, _, err := c.get(pctx, c.searchClient(pctx), u, 5<<20, id, "hit")
 	if err != nil && c.canFallbackNewznabPath(err, usedNewznab) {
@@ -1970,46 +1980,59 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 	if httpStatus != nil {
 		gctx = context.WithValue(gctx, searchReservedLogKey{}, &reserved)
 	}
-	results, err := c.guardSearch(gctx, u, true, c.requestTimeout(), func(ctx context.Context) ([]core.Release, error) {
-		admitted = true
-		started = time.Now()
-		if emit, ok := ctx.Value(searchArrivalKey{}).(func([]core.Release)); ok {
-			wrappedEmit := emit
-			if config.DefaultCategoryForIdentityMedia(media) != 0 {
-				wrappedEmit = func(rs []core.Release) {
-					stampMissingCategory(rs, media)
-					emit(rs)
+	attempt := func(u string) ([]core.Release, error) {
+		return c.guardSearch(gctx, u, true, c.requestTimeout(), func(ctx context.Context) ([]core.Release, error) {
+			admitted = true
+			started = time.Now()
+			if emit, ok := ctx.Value(searchArrivalKey{}).(func([]core.Release)); ok {
+				wrappedEmit := emit
+				if config.DefaultCategoryForIdentityMedia(media) != 0 {
+					wrappedEmit = func(rs []core.Release) {
+						stampMissingCategory(rs, media)
+						emit(rs)
+					}
 				}
+				rs, serr := c.getSearchStream(ctx, u, wrappedEmit, id)
+				if serr != nil && !keepFlight(ctx) && c.canFallbackNewznabPath(serr, usedNewznab) {
+					// {base}/api answered 404: retry once on {base}/api/newznab.
+					alt, aerr := c.apiURLForPath(params, id, true)
+					if aerr != nil {
+						return nil, aerr
+					}
+					if rs, serr = c.getSearchStream(ctx, alt, wrappedEmit, id); serr == nil {
+						c.rememberNewznabPath(ctx)
+					}
+				}
+				return rs, serr
 			}
-			rs, serr := c.getSearchStream(ctx, u, wrappedEmit, id)
-			if serr != nil && c.canFallbackNewznabPath(serr, usedNewznab) {
+			body, _, err := c.get(ctx, c.searchClient(ctx), u, 20<<20, id, "hit")
+			if err != nil && !keepFlight(ctx) && c.canFallbackNewznabPath(err, usedNewznab) {
 				// {base}/api answered 404: retry once on {base}/api/newznab.
 				alt, aerr := c.apiURLForPath(params, id, true)
 				if aerr != nil {
 					return nil, aerr
 				}
-				if rs, serr = c.getSearchStream(ctx, alt, wrappedEmit, id); serr == nil {
+				if body, _, err = c.get(ctx, c.searchClient(ctx), alt, 20<<20, id, "hit"); err == nil {
 					c.rememberNewznabPath(ctx)
 				}
 			}
-			return rs, serr
-		}
-		body, _, err := c.get(ctx, c.searchClient(ctx), u, 20<<20, id, "hit")
-		if err != nil && c.canFallbackNewznabPath(err, usedNewznab) {
-			// {base}/api answered 404: retry once on {base}/api/newznab.
-			alt, aerr := c.apiURLForPath(params, id, true)
-			if aerr != nil {
-				return nil, aerr
+			if err != nil {
+				return nil, err
 			}
-			if body, _, err = c.get(ctx, c.searchClient(ctx), alt, 20<<20, id, "hit"); err == nil {
-				c.rememberNewznabPath(ctx)
-			}
+			return parseFeed(body, c.Name())
+		})
+	}
+	results, err := attempt(u)
+	// Each Keep fallback must release the prior guard before pacing again.
+	if err != nil && keepFlight(ctx) && c.canFallbackNewznabPath(err, usedNewznab) {
+		alt, aerr := c.apiURLForPath(params, id, true)
+		if aerr != nil {
+			return nil, aerr
 		}
-		if err != nil {
-			return nil, err
+		if results, err = attempt(alt); err == nil {
+			c.rememberNewznabPath(ctx)
 		}
-		return parseFeed(body, c.Name())
-	})
+	}
 	if err == nil && c.Config().IsTorrent() {
 		// A Torznab indexer's results are torrents even when an item
 		// carries only a .torrent download link.
@@ -2153,6 +2176,16 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true, Results: len(cached)})
 				return cached, nil
 			}
+		}
+	}
+	// Check shared positive answers first, even when a previous Keep pass
+	// exhausted this title's fallbacks. Play never consults these misses.
+	if keepFlight(ctx) && !req.Fresh {
+		c.cacheMu.RLock()
+		until := c.keepEmpty[key]
+		c.cacheMu.RUnlock()
+		if c.now().Before(until) {
+			return nil, nil
 		}
 	}
 	if liveSearchRefused(ctx, cacheOnly) {
@@ -2479,6 +2512,24 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		return nil, err
 	}
 	c.cachePut(ctx, key, nil)
+	if keepFlight(ctx) && capsErr == nil && !core.SearchCoverageFrom(ctx).Incomplete() {
+		now := c.now()
+		c.cacheMu.Lock()
+		if c.keepEmpty == nil {
+			c.keepEmpty = make(map[string]time.Time)
+		}
+		if len(c.keepEmpty) >= 4096 {
+			for k, until := range c.keepEmpty {
+				if !now.Before(until) {
+					delete(c.keepEmpty, k)
+				}
+			}
+		}
+		if len(c.keepEmpty) < 4096 {
+			c.keepEmpty[key] = now.Add(6 * time.Hour)
+		}
+		c.cacheMu.Unlock()
+	}
 	return nil, nil
 }
 
@@ -3605,8 +3656,28 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	hits := 0
 	var refused error
 	var reserveMu sync.Mutex
+	// Stremio may make several serial lookups. Each reservation marks
+	// the boundary between requests, before the next pacing wait.
+	stremio := keepFlight(ctx) && c.Config().IsStremio()
+	var endLookup func(error) error
 	reserve := func(rctx context.Context, rkind string) error {
-		err := c.reserve(rctx, rkind)
+		var err error
+		if stremio && rkind == "hit" {
+			if endLookup != nil {
+				err = endLookup(nil)
+				endLookup = nil
+				if err != nil {
+					return err
+				}
+			}
+			endLookup, err = c.keepBackendDeparture(rctx, c.Config().URL)
+			if err == nil {
+				admitted = true
+				started = time.Now()
+			}
+		} else {
+			err = c.reserve(rctx, rkind)
+		}
 		reserveMu.Lock()
 		defer reserveMu.Unlock()
 		if err != nil {
@@ -3629,6 +3700,16 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	ctx = c.withCooldownAccount(ctx)
 	runCtx := context.WithValue(ctx, partialRateLimitKey{}, prl)
 	guard := func(ctx context.Context, do func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
+		if stremio {
+			rows, err := do(ctx)
+			if endLookup != nil {
+				if settle := endLookup(err); err == nil {
+					err = settle
+				}
+				endLookup = nil
+			}
+			return rows, err
+		}
 		return c.guardSearch(ctx, hostURL, false, 0, func(ctx context.Context) ([]core.Release, error) {
 			admitted = true
 			started = time.Now()

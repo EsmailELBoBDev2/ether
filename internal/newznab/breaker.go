@@ -316,7 +316,15 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 		return nil, err
 	}
 	pKey := c.paceKey(hostURL)
-	if err := c.paceBeforeHost(ctx, pKey); err != nil {
+	var releaseHost func()
+	var err error
+	if keepFlight(ctx) && hostURL != "" {
+		ctx, releaseHost, err = c.keepAdmission(ctx, hostURL, "hit")
+		if err != nil {
+			return nil, err
+		}
+		defer releaseHost()
+	} else if err := c.paceBeforeHost(ctx, pKey); err != nil {
 		return nil, err
 	}
 	br := c.searchBreaker(ctx)
@@ -331,7 +339,10 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 		}
 	}()
 	hostStarted := time.Now()
-	hctx, releaseHost, err := c.acquireHostPaced(ctx, hostURL, pKey, true)
+	hctx := ctx
+	if releaseHost == nil {
+		hctx, releaseHost, err = c.acquireHostPaced(ctx, hostURL, pKey, true)
+	}
 	noteLocalWait(ctx, time.Since(hostStarted))
 	if err != nil {
 		settled = true

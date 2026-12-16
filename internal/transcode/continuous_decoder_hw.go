@@ -305,6 +305,10 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 	dec, err := m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	if err == nil {
 		dec.liveSpeedKey = cached
+		if cached.hardware != nil && m.log != nil {
+			m.log.Info("Live TV started video on the CPU using a remembered decision",
+				"session", r.SessionID, "hardware", cached.hardware.hw.Name, "reason", slowLiveDecodeReason)
+		}
 	}
 	return dec, cpu, err
 }

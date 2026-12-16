@@ -81,10 +81,29 @@ type activePrepareObserver interface {
 	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps) bool
 }
 
+// startQueuePlayProbe leaves queue rendering on the stored menu and media
+// facts. Decision can join the probe as soon as the queue is returned.
+func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title) {
+	if pr == nil || pr.User == nil || !isPlayable(t.Type) || libraryToolClient(pr) ||
+		isRokuClient(pr.Platform, pr.Product) || googleTVStreamer(pr) {
+		return
+	}
+	starter, ok := s.playback().(interface {
+		StartPlayMetadata(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps)
+	})
+	if !ok {
+		return
+	}
+	caps := s.clientCapsForKey(pr, t.Key)
+	if !s.cfg().Transcode.VideoTranscodingOff() {
+		caps = preferFireTVSource(caps)
+	}
+	starter.StartPlayMetadata(frontend.WithExplicitPlay(context.Background()), pr.User, t.Key, caps)
+}
+
 // probePlayIntent runs or joins the shared foreground resolve+probe flight
 // (and concurrent free-source non-Auto version header probes) for an explicit
-// play-intent request (POST /playQueues, play-queue re-centering/takeover, or
-// a pre-play /library/metadata fetch for an item in the client's active queue).
+// play-intent metadata request for an item in the client's active queue.
 // It serves direct-play clients that keep pre-play PlayQueue/metadata tracks (desktop,
 // HTPC, Web, Apple TV, mobile, smart TVs, etc.) receive real probed
 // streams and the viewer's rule-selected audio/subtitle tracks on first play

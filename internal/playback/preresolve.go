@@ -784,6 +784,31 @@ func waitFlightDone(ctx context.Context, done <-chan struct{}, deadline time.Tim
 	}
 }
 
+// StartPlayMetadata registers the foreground warm flight before the queue
+// response is sent. Its work is owned by the playback manager.
+func (m *Manager) StartPlayMetadata(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps) {
+	ctx = core.WithQueuePlayProbe(ctx)
+	if m.prewarm(ctx, user, key, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}, true, true, nil) != core.PrewarmScheduled {
+		return
+	}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
+	m.mu.Lock()
+	e := m.warm[id]
+	if m.closed || e == nil {
+		m.mu.Unlock()
+		return
+	}
+	m.wg.Add(1)
+	m.mu.Unlock()
+	u := *user
+	go func() {
+		defer m.wg.Done()
+		ctx, cancel := context.WithTimeout(m.ctx, playProbeSearchWait)
+		defer cancel()
+		_ = m.ProbeVersionHeaders(core.WithVersionProbeSearchWait(ctx, e.done), &u, key, caps)
+	}()
+}
+
 func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions, metadata, playProbe bool, report func(core.PrefetchResult)) core.PrewarmAdmission {
 	requested := time.Now()
 	if key.IsPluginKey() {
@@ -902,6 +927,23 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 	}
 	existing := m.warm[id]
+	profileObj := m.selectProfile(caps, user, key)
+	if playProbe && previous == 0 && core.QueuePlayProbe(requestCtx) {
+		if existing != nil {
+			exact := warmSelectionMatches(existing, profileObj, caps)
+			if !exact || (!existing.sourceReady && !existing.playProbe) {
+				m.removeWarmLocked(id)
+				existing = nil
+			}
+		}
+		if existing == nil {
+			_, existing = m.compatibleWarmLocked(id, profileObj, caps, now, true)
+			if existing != nil {
+				m.mu.Unlock()
+				return core.PrewarmDeferred
+			}
+		}
+	}
 	upgrade := existing != nil && reason == core.PrewarmNextEpisode && !metadata && !playProbe &&
 		!existing.openingPrefetch && !existing.headUpgrade
 	if existing != nil && !upgrade {
@@ -1040,7 +1082,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return core.PrewarmScheduled
 		}
 	}
-	profileObj := m.selectProfile(caps, user, key)
 	var fg chan context.Context
 	var promoted chan struct{}
 	if !playProbe {
@@ -2255,7 +2296,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if isWarmPlay(ctx) {
+		if isWarmPlay(ctx) && (!e.playProbe || e.nextEpisode) {
 			// Foreground selection races the warm's publication separately.
 			m.mu.Unlock()
 			return nil
@@ -2302,7 +2343,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			select {
 			case <-e.done:
 			default:
-				if m.warm[warmID] == e {
+				if ctx.Err() == nil && m.warm[warmID] == e {
 					m.removeWarmLocked(warmID)
 					e.cancelOpening()
 				}

@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	// playIntentProbeWait caps play-time metadata waits and their version work.
+	// playIntentProbeWait caps non-queue play probes and the version work
+	// associated with a queue probe.
 	playIntentProbeWait = 4 * time.Second
 	// playIntentVersionWait bounds the extra wait for header probes on other
-	// versions after Auto's probe on pre-play metadata reads.
+	// versions after Auto's probe, on queue and pre-play metadata reads.
 	playIntentVersionWait = 1500 * time.Millisecond
 	// playIntentActiveQueueWindow bounds how long a client's active PlayQueue
 	// classifies a lean pre-play /library/metadata/<id> fetch as play intent
@@ -80,43 +81,10 @@ type activePrepareObserver interface {
 	HasActivePrepare(*frontend.User, frontend.RatingKey, frontend.ClientCaps) bool
 }
 
-// startQueuePlayProbe leaves queue rendering on the stored menu and media
-// facts. Decision can join the probe as soon as the queue is returned.
-func (s *Server) startQueuePlayProbe(pr *Request, t *frontend.Title, explicit bool) bool {
-	if pr == nil || pr.User == nil || !isPlayable(t.Type) || libraryToolClient(pr) {
-		return false
-	}
-	if isRokuClient(pr.Platform, pr.Product) {
-		return true
-	}
-	if googleTVStreamer(pr) {
-		return false
-	}
-	starter, ok := s.playback().(interface {
-		StartPlayMetadata(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps)
-	})
-	if !ok {
-		return false
-	}
-	caps := s.clientCapsForKey(pr, t.Key)
-	rule, _ := deviceProfile(pr)
-	caps.NoVideoTranscode = caps.NoVideoTranscode || rule.refuseConversion || s.cfg().Transcode.VideoTranscodingOff()
-	if caps.DefaultRemoteBitrate {
-		caps.MaxBitrateKbps = 0
-		caps.DefaultRemoteBitrate = false
-	}
-	caps = preferFireTVSource(caps)
-	ctx := context.Background()
-	if explicit {
-		ctx = frontend.WithExplicitPlay(ctx)
-	}
-	starter.StartPlayMetadata(ctx, pr.User, t.Key, caps)
-	return true
-}
-
 // probePlayIntent runs or joins the shared foreground resolve+probe flight
 // (and concurrent free-source non-Auto version header probes) for an explicit
-// play-intent metadata request for an item in the client's active queue.
+// play-intent request (POST /playQueues, play-queue re-centering/takeover, or
+// a pre-play /library/metadata fetch for an item in the client's active queue).
 // It serves direct-play clients that keep pre-play PlayQueue/metadata tracks (desktop,
 // HTPC, Web, Apple TV, mobile, smart TVs, etc.) receive real probed
 // streams and the viewer's rule-selected audio/subtitle tracks on first play

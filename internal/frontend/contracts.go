@@ -618,6 +618,7 @@ type ItemQuery struct {
 	Season              *int // Optional presented season number.
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
 	CollectionKey       core.RatingKey
+	CollectionSortTerms []core.BrowseSortTerm
 	Filter              core.Filter
 	// PluginTitleFilter applies MediaBrowser title fields independently of plugin facet declarations.
 	PluginTitleFilter *core.Filter

@@ -1044,8 +1044,8 @@ func parseIncludedItemTypes(r *http.Request, q *frontend.ItemQuery) {
 
 }
 
-func itemQuery(r *http.Request) frontend.ItemQuery {
-	q := frontend.ItemQuery{MediaBrowserTypes: true, Offset: queryInt(r, "StartIndex", 0), Limit: queryInt(r, "Limit", 50)}
+func itemSort(r *http.Request, q *frontend.ItemQuery, collection bool) {
+	q.Sort, q.Desc, q.SeriesTitleSort, q.EpisodeTitleTieBreak = "", false, false, false
 	// SortBy and SortOrder are lists. Clients send them comma-joined
 	// (SortBy=CommunityRating,SortName) or repeated
 	// (sortBy=CommunityRating&sortBy=SortName, what Jellyfin Web sends). The
@@ -1054,6 +1054,14 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 		for _, part := range strings.Split(value, ",") {
 			key := strings.TrimSpace(part)
 			order, ok := kitsort.Order(key)
+			if collection {
+				switch strings.ToLower(key) {
+				case "random":
+					order, ok = frontend.SortRandom, true
+				case "playcount":
+					order, ok = frontend.SortPlayCount, true
+				}
+			}
 			if !ok {
 				continue
 			}
@@ -1067,11 +1075,28 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 	}
 	if order := firstListValue(route.Query(r.URL.Query(), "SortOrder")); order != "" {
 		q.Desc = strings.EqualFold(order, "Descending")
-	} else if q.Sort == frontend.SortPlayed {
+	} else if q.Sort == frontend.SortPlayed || q.Sort == frontend.SortPlayCount {
 		// DatePlayed reads as most-recently-played first unless asked
 		// otherwise: the play history a client's "Played" row wants.
 		q.Desc = true
 	}
+
+}
+
+func collectionChildSort(r *http.Request, key frontend.RatingKey, q *frontend.ItemQuery) *http.Request {
+	if key.Kind() != frontend.KindCollection && key.Kind() != frontend.KindSmart {
+		return r
+	}
+	itemSort(r, q, true)
+	if q.Sort == frontend.SortRandom {
+		return r.WithContext(frontend.WithBrowseScope(r.Context(), randomBrowseScope(r, ids.RatingKeyGUID(key))))
+	}
+	return r
+}
+
+func itemQuery(r *http.Request) frontend.ItemQuery {
+	q := frontend.ItemQuery{MediaBrowserTypes: true, Offset: queryInt(r, "StartIndex", 0), Limit: queryInt(r, "Limit", 50)}
+	itemSort(r, &q, false)
 
 	q.Recursive = queryBool(r, "Recursive", false)
 	parseIncludedItemTypes(r, &q)
@@ -1395,6 +1420,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	r = collectionChildSort(r, key, &q)
 	if len(route.Query(r.URL.Query(), "Limit")) == 0 {
 		q.Limit = showChildPageMax
 	}
@@ -1797,6 +1823,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			page.Items = shuffled
 		}
 	} else if key, e := ids.ParseRatingKeyGUID(parent[0]); e == nil {
+		r = collectionChildSort(r, key, &q)
 		if key.Kind() == frontend.KindShow && q.Recursive && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode {
 			i.seriesPlayQuery(r, v, &q)
 		}

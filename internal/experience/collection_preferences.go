@@ -1746,7 +1746,7 @@ func (s *Service) libraryCollectionItems(ctx context.Context, v *core.User, libr
 			filtered = append(filtered, title)
 		}
 	}
-	if err := s.sortTitles(ctx, filtered, q); err != nil {
+	if err := s.sortCollectionTitles(ctx, v, filtered, q); err != nil {
 		return core.Page{}, err
 	}
 	if q.AdjacentTo != 0 {

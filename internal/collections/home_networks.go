@@ -1,11 +1,15 @@
 package collections
 
 import (
+	"cmp"
 	"context"
 	"hash/fnv"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -152,6 +156,7 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 			return core.Collection{}, nil, err
 		}
 		if len(titles) != 0 {
+			orderNetworkTitles(titles, s.now())
 			return n.card, titles, nil
 		}
 		break
@@ -182,4 +187,28 @@ func (s *Service) networkCardPage(ctx context.Context, u *core.User, key core.Ra
 		members = append(members, core.CollectionCardMember{Position: int64(i), Key: title.Key})
 	}
 	return members, buildHash(core.CollectionSpec{}, keys, nil), nil
+}
+
+// Rank the existing popularity-index window by recent activity. A show that
+// last aired years ago needs substantially more popularity to lead the page.
+func orderNetworkTitles(titles []core.Title, now time.Time) {
+	type rank struct {
+		score    float64
+		activity time.Time
+	}
+	ranks := make(map[core.RatingKey]rank, len(titles))
+	for _, title := range titles {
+		activity := title.Released
+		if title.LastAirDate.After(activity) && !title.LastAirDate.After(now) {
+			activity = title.LastAirDate
+		}
+		age := max(now.Sub(activity).Hours()/24, 0)
+		popularity := math.Log1p(max(title.Popularity, 0)) + 0.25*math.Log1p(float64(max(title.VoteCount, 0)))
+		decay := 1 + age/180
+		ranks[title.Key] = rank{popularity / (decay * decay), activity}
+	}
+	slices.SortFunc(titles, func(a, b core.Title) int {
+		x, y := ranks[a.Key], ranks[b.Key]
+		return cmp.Or(cmp.Compare(y.score, x.score), y.activity.Compare(x.activity), cmp.Compare(a.Key, b.Key))
+	})
 }

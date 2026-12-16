@@ -1083,6 +1083,17 @@ func itemSort(r *http.Request, q *frontend.ItemQuery, collection bool) {
 
 }
 
+func collectionChildSort(r *http.Request, key frontend.RatingKey, q *frontend.ItemQuery) *http.Request {
+	if key.Kind() != frontend.KindCollection && key.Kind() != frontend.KindSmart {
+		return r
+	}
+	itemSort(r, q, true)
+	if q.Sort == frontend.SortRandom {
+		return r.WithContext(frontend.WithBrowseScope(r.Context(), randomBrowseScope(r, ids.RatingKeyGUID(key))))
+	}
+	return r
+}
+
 func itemQuery(r *http.Request) frontend.ItemQuery {
 	q := frontend.ItemQuery{MediaBrowserTypes: true, Offset: queryInt(r, "StartIndex", 0), Limit: queryInt(r, "Limit", 50)}
 	itemSort(r, &q, false)
@@ -1409,6 +1420,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	r = collectionChildSort(r, key, &q)
 	if len(route.Query(r.URL.Query(), "Limit")) == 0 {
 		q.Limit = showChildPageMax
 	}
@@ -1811,13 +1823,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			page.Items = shuffled
 		}
 	} else if key, e := ids.ParseRatingKeyGUID(parent[0]); e == nil {
-		if key.Kind() == frontend.KindCollection || key.Kind() == frontend.KindSmart {
-			itemSort(r, &q, true)
-			if q.Sort == frontend.SortRandom {
-				r = r.WithContext(frontend.WithBrowseScope(r.Context(), randomBrowseScope(r, parent[0])))
-			}
-		}
-
+		r = collectionChildSort(r, key, &q)
 		if key.Kind() == frontend.KindShow && q.Recursive && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode {
 			i.seriesPlayQuery(r, v, &q)
 		}

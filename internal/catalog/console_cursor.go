@@ -95,7 +95,10 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 				from, columns[0] = "catalog_rank t", "t.rk"
 			} else {
 				from, columns[0] = "catalog_rank r"+c.orderedJoin()+"catalog_titles t ON t.key=r.key", "r.rk"
-				where += " AND r.type='" + string(typ) + "' AND r.browsable=1 AND r.adult=0"
+				where += " AND r.type='" + string(typ) + "' AND r.adult=0"
+				if localLibrarySource(typed) == "" {
+					where += " AND r.browsable=1"
+				}
 			}
 			orders[0] = columns[0] + " ASC"
 			if specs[0].Desc {

@@ -424,9 +424,10 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 	if memoRatings {
 		cols += ", " + storedEnforcementSQL("t")
 	}
+	scope, localLibrary := localSearchScope(ctx)
 	gateWhere := ""
 	var gateArgs []any
-	if gc, ga := c.searchGateConds(ctx, "t"); gc != "" {
+	if gc, ga := c.searchGateConds(ctx, "t"); !localLibrary && gc != "" {
 		gateWhere = " AND " + gc
 		gateArgs = ga
 	}
@@ -485,7 +486,7 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 			return nil, err
 		}
 		t := st.t
-		if t.Adult || (!t.IsReleased(now) && !c.upcomingMovie(&t)) || t.Key == 0 {
+		if t.Adult || (!localLibrary && !t.IsReleased(now) && !c.upcomingMovie(&t)) || t.Key == 0 {
 			continue
 		}
 		if memoRatings {
@@ -530,6 +531,22 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		return nil, nil
 	}
 
+	if localLibrary {
+		items := make([]core.Title, 0, len(byKey))
+		for _, e := range byKey {
+			items = append(items, e.title)
+		}
+		items, err = c.filterLocalSearchTitles(ctx, scope, items)
+		if err != nil {
+			return nil, err
+		}
+		admitted := make(map[core.RatingKey]*candidateEntry, len(items))
+		for _, t := range items {
+			admitted[t.Key] = byKey[t.Key]
+		}
+		byKey = admitted
+	}
+
 	// Hydrate visibility-relevant facts on movie/show candidates before
 	// checking viewer/library visibility rules.
 	cand := core.SearchCandidatesFrom(ctx)
@@ -560,7 +577,7 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 	visFilter := c.visibilityFor(ctx)
 	visible := entries[:0]
 	for _, e := range entries {
-		if c.visibleFor(ctx, visFilter, &e.title) {
+		if localLibrary || c.visibleFor(ctx, visFilter, &e.title) {
 			visible = append(visible, e)
 		}
 	}

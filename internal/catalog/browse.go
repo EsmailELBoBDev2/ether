@@ -2338,7 +2338,7 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 			` ORDER BY t.rk ` + dir + `, t.key ASC LIMIT ? OFFSET ?`, dir, true
 	}
 	driver := " AND r.browsable=1"
-	if upcoming {
+	if upcoming || localLibrarySource(q.Filter) != "" {
 		driver = ""
 	}
 	return `SELECT r.key AS page_key, r.rk AS page_rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +

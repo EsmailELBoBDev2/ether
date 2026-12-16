@@ -70,6 +70,10 @@ func (c *Catalog) SearchVisible(t *core.Title) bool {
 
 // SearchVisibleInScope checks credited titles for ranked section search.
 func (c *Catalog) SearchVisibleInScope(ctx context.Context, t *core.Title) bool {
+	if scope, local := localSearchScope(ctx); local {
+		policy := c.libraryViewerPolicy(scope, core.CatalogViewerID(ctx), false)
+		return c.strictOwnedVisible(ctx, policy, c.strictViewer(core.CatalogViewerID(ctx), core.CatalogViewerRestricted(ctx)), t)
+	}
 	if c.isTitleOrShowOwnerIncluded(t) {
 		return c.visibleWith(nil, t)
 	}

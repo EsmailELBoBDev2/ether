@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 // The removal shadow. At every place Ether removes an item from an account
@@ -18,6 +20,10 @@ import (
 
 // claimFacts is the part of a claim the gate looks at.
 type claimFacts struct {
+	kind         string
+	mismatch     bool
+	shared       bool
+	proofPending bool
 	claimed      bool // an add answer named the item (state acked)
 	committed    bool // that row has committed
 	queued       bool // the answer named a queued entry (TorBox)
@@ -27,14 +33,9 @@ type claimFacts struct {
 	withinWindow bool // still inside the cleanup window
 }
 
-// gateWouldRemove is the policy a claims gate would apply to one removal,
-// and why, before it asks whether the row committed and before today's
-// vetoes (the config switch, active use). It never looks at the provider:
-// what qualifies is what the provider's own answer proved, as each
-// provider records it. Only an uncached trial whose add's answer strongly
-// proved that the add created the item, inside the cleanup window, would be
-// removed. A TorBox queued entry is kept: that a queued id in an add's
-// answer is that add's own is not measured.
+// Only the inline uncached result can qualify. A queued id is not a
+// created item. AllDebrid and TorBox record partial creation evidence
+// from their existing list reads. A missing or reused id never qualifies.
 func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 	switch {
 	case reason != reasonUncachedTrial && reason != reasonQueuedTrial:
@@ -47,7 +48,13 @@ func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 		return false, "queued entry unmeasured"
 	case f.origin != originCreated:
 		return false, "not created"
-	case f.proof != proofStrong:
+	case f.mismatch:
+		return false, "different item"
+	case f.shared:
+		return false, "sharing possible"
+	case f.proofPending:
+		return false, "creation not committed"
+	case f.proof != proofStrong && !(f.proof == proofPartial && (f.kind == config.DebridAllDebrid || f.kind == config.DebridTorBox)):
 		return false, "proof not strong"
 	case !f.withinWindow:
 		return false, "window passed"
@@ -56,21 +63,25 @@ func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 }
 
 // facts is what the removal gate would look at, read from memory only.
-func (a *claimAttempt) facts() claimFacts {
+func (a *claimAttempt) facts(id string) claimFacts {
 	if a == nil {
 		return claimFacts{}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	f := claimFacts{
-		claimed:    a.sent && a.state == claimAcked,
-		queued:     a.itemKind == itemQueued,
-		origin:     a.origin,
-		proof:      a.proof,
-		ownInstall: a.scope.installID != "",
+		kind:         a.scope.kind,
+		mismatch:     id == "" || a.itemID != id,
+		proofPending: a.proofPending.Load() || a.lost.Load(),
+		claimed:      a.sent && a.state == claimAcked,
+		queued:       a.itemKind == itemQueued,
+		origin:       a.origin,
+		proof:        a.proof,
+		ownInstall:   a.scope.installID != "",
 	}
-	if due := a.cleanupDueLocked(); due > 0 {
-		f.withinWindow = a.scope.now().UnixMilli() <= due
+	if a.scope.cachedOnly && a.scope.purpose == purposeTrial && !a.ackedAt.IsZero() {
+		now := a.scope.now()
+		f.withinWindow = !now.Before(a.ackedAt) && !now.After(a.ackedAt.Add(claimCleanupWindow))
 	}
 	return f
 }
@@ -85,10 +96,38 @@ type removalSnapshot struct {
 	known bool // the ack's fate was known at the decision
 }
 
-func snapshotRemoval(att *claimAttempt) removalSnapshot {
-	snap := removalSnapshot{att: att, facts: att.facts()}
+func snapshotRemoval(ctx context.Context, att *claimAttempt, id string) removalSnapshot {
+	snap := removalSnapshot{att: att, facts: att.facts(id)}
 	snap.known, snap.facts.committed = att.ackState()
+	if snap.facts.origin == originCreated && snap.facts.committed {
+		snap.facts.shared = att.scope.sharingPossible(ctx, id)
+	}
 	return snap
+}
+
+// The existing MayRemove checks cover cluster leases and Play protection.
+// Also look for parallel or superseded acquisitions and items another Play
+// has already taken. A busy lock means unknown. Never wait for this sample.
+func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
+		if !o.p.mu.TryLock() {
+			return true
+		}
+		shared := o.parallel > 1 || o.p.acquiring[o.hash] != o
+		o.p.mu.Unlock()
+		if shared {
+			return true
+		}
+	}
+	if s.svc == nil {
+		return false
+	}
+	if !s.svc.playTrialsMu.TryLock() {
+		return true
+	}
+	tracked := s.svc.playTrials[leaseKey{s.providerID, id}] != nil
+	s.svc.playTrialsMu.Unlock()
+	return tracked
 }
 
 // report counts the removal with today's outcome. An ack still queued at
@@ -249,8 +288,12 @@ func (r *removalRecorder) run(ctx context.Context, log *slog.Logger, tick <-chan
 	for {
 		select {
 		case c := <-r.lines:
+			why := c.Why
+			if c.Policy && !c.Committed {
+				why = "ack not committed"
+			}
 			log.DebugContext(ctx, "debrid claims shadow: differs", "provider", c.Kind, "reason", c.Reason,
-				"today", c.Today, "veto", c.Veto, "policy", removeWord(c.Policy), "why", c.Why,
+				"today", c.Today, "veto", c.Veto, "policy", removeWord(c.Policy), "why", why,
 				"committed", c.Committed, "late", c.Late, "gate", removeWord(c.Would()), "count", c.Count)
 		case <-tick:
 			last = r.summarize(ctx, log, last)

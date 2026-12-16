@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const (
@@ -193,7 +194,15 @@ func TestTorrinPendingOwnership(t *testing.T) {
 			})
 			req := AcquireRequest{InfoHash: torrinFixtureHash, CachedOnly: true, RemoveUncached: true}
 			req.MayRemove = func(_ context.Context, id string) bool { return tc.mayRemove && id == torrinFixtureID }
-			_, err := p.Acquire(t.Context(), req)
+			db := store.OpenTest(t)
+			req.claims = claimTestScope(db, p.Kind(), true)
+			acq, err := p.Acquire(t.Context(), req)
+			req.claims.settle(acq, err)
+			flushClaims(t, req.claims.w)
+			rows := readClaims(t, db)
+			if len(rows) != 1 || rows[0].itemID != torrinFixtureID || rows[0].itemKind != "job" || (rows[0].origin == originCreated) != (tc.addStatus == http.StatusAccepted) || (rows[0].removedBy != "") != tc.wantClean || len(req.claims.failedPlayItems()) != 0 {
+				t.Errorf("job claims %+v, Play cleanup %v", rows, req.claims.failedPlayItems())
+			}
 			if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != tc.wantID || (len(deletes) != 0) != tc.wantClean {
 				t.Fatalf("pending job: id %q, deleted %d, error %v", pendingTorrent(err), len(deletes), err)
 			}

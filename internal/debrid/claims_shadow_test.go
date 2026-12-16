@@ -53,6 +53,8 @@ func TestGateWouldRemove(t *testing.T) {
 		why    string
 	}{
 		{reasonUncachedTrial, proven, true, "proven trial"},
+		{reasonUncachedTrial, with(proven, func(f *claimFacts) { f.mismatch = true }), false, "different item"},
+		{reasonUncachedTrial, with(proven, func(f *claimFacts) { f.proofPending = true }), false, "creation not committed"},
 		{reasonQueuedTrial, queued, false, "queued entry unmeasured"},
 		{reasonQueuedTrial, with(queued, func(f *claimFacts) { f.origin, f.proof = originCreated, proofStrong }), false, "queued entry unmeasured"},
 		{reasonUncachedTrial, with(proven, func(f *claimFacts) { f.queued = true }), false, "queued entry unmeasured"},
@@ -72,9 +74,9 @@ func TestGateWouldRemove(t *testing.T) {
 	}
 }
 
-// The gate reads no provider name, so which providers could ever qualify is
-// decided by what each provider records: only Real-Debrid's answer proves
-// creation strongly. Every other kind, and every plugin, records less.
+// The partial evidence used by the removal shadow stays partial in
+// the record. Of the providers in claimCases only Real-Debrid records
+// strong creation evidence.
 func TestOnlyStrongCreationProofQualifies(t *testing.T) {
 	for _, tc := range claimCases() {
 		if strong := tc.origin == originCreated && tc.proof == proofStrong; strong != (tc.kind == config.DebridRealDebrid) {

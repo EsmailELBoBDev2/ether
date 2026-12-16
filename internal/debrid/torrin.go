@@ -258,13 +258,25 @@ func (p *torrin) submit(ctx context.Context, req AcquireRequest) (torrinJob, boo
 	if !req.CachedOnly && len(req.torrentData) > 0 {
 		r = torrentUpload(torrinUploadPath, "torrent", req.torrentData)
 	}
-	status, err := p.do(ctx, r, &job)
-	if err == nil && torrinJobPath(job.ID) == "" {
+	att := req.claims.begin()
+	status, err := p.do(att.bind(ctx), r, &job)
+	if err != nil {
+		att.fail(err)
+		return job, false, err
+	}
+	if torrinJobPath(job.ID) == "" {
+		att.ack(claimAnswer{})
 		return job, false, ErrTransient
 	}
 	// Magnet submission uses 202 only for a new job. A 200 can reuse an
 	// existing job, as can a 202 from the separate private-seed upload path.
-	return job, r.path == torrinJobsPath && status == http.StatusAccepted, err
+	added := r.path == torrinJobsPath && status == http.StatusAccepted
+	ans := claimAnswer{itemID: job.ID, itemKind: itemJob}
+	if added {
+		ans.origin, ans.proof = originCreated, proofStrong
+	}
+	att.ack(ans)
+	return job, added, nil
 }
 
 func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {

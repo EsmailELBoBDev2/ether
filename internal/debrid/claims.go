@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -35,6 +36,7 @@ func NoteUntrackedAdd() { claimsUntracked.Add(1) }
 // provider. Each add the provider sends during it is one claimAttempt. A
 // nil scope records nothing.
 type claimScope struct {
+	svc        *Service
 	w          *claimWriter // nil: no database, rows are not written
 	now        func() time.Time
 	providerID string
@@ -200,6 +202,7 @@ type claimAttempt struct {
 
 	// The ack row's fate, for the removal shadow: pending until the writer
 	// ran the ack; then committed or not. waiters run when it is known.
+	proofPending atomic.Bool // a later listing updated the in-memory origin before its write
 	ackPending   bool
 	ackCommitted bool
 	waiters      []func(bool)
@@ -453,13 +456,14 @@ func (a *claimAttempt) prove(origin, proof string, evidence map[string]string) {
 		a.mu.Unlock()
 		return
 	}
+	a.proofPending.Store(true)
 	a.origin, a.proof = origin, proof
 	for k, v := range evidence {
 		a.evidence[k] = v
 	}
 	args := []any{a.origin, a.proof, encodeEvidence(a.evidence), a.cleanupDueLocked(), a.id}
 	a.mu.Unlock()
-	a.write("prove", `UPDATE debrid_claims SET origin=?, proof=?, evidence=?, cleanup_due=?, revision=revision+1 WHERE claim_id=?`, nil, args...)
+	a.write("prove", `UPDATE debrid_claims SET origin=?, proof=?, evidence=?, cleanup_due=?, revision=revision+1 WHERE claim_id=?`, func(error) { a.proofPending.Store(false) }, args...)
 }
 
 // cleanupDueLocked is the deadline for finishing a trial the add made:
@@ -566,30 +570,41 @@ func todayWord(veto string, removed bool) string {
 	return todayFailed
 }
 
-// removeTrial is today's removal of item id after an add, recorded on its
-// claim: the config switch, then active use (inUse nil: not asked), then
-// the delete. It sends exactly the requests the removal sent before claims.
-func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reason claimReason, id string, inUse func(context.Context, string) bool, remove func(context.Context, string) error) bool {
-	att.noteTrial(reason)
-	snap := snapshotRemoval(att)
-	veto := ""
-	removed := false
+// removeProviderItem is the only automatic provider delete. The caller
+// establishes eligibility (added here, unprotected loser, blocked link).
+// Snapshot the claim before the existing checks, never waiting for a write.
+// The shadow reports differences but has no say in the request.
+func removeProviderItem(ctx context.Context, kind string, att *claimAttempt, reason claimReason, id string, enabled bool, mayRemove func(context.Context, string) bool, remove func(context.Context, string) error) (string, error) {
+	snap := snapshotRemoval(ctx, att, id)
+	var veto string
+	var err error
 	switch {
-	case !r.RemoveUncached:
+	case !enabled:
 		veto = vetoConfig
-	case inUse != nil && !inUse(ctx, id):
+	case mayRemove != nil && !mayRemove(ctx, id):
 		veto = vetoInUse
 	default:
-		removed = remove(ctx, id) == nil
+		err = remove(ctx, id)
 	}
+	// Only a Play finisher treats an already gone item as removed.
+	removed := veto == "" && (err == nil || reason == reasonReadyLoser && errors.Is(err, ErrGone))
+	snap.report(kind, reason, veto, todayWord(veto, removed))
+	return veto, err
+}
+
+func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reason claimReason, id string, inUse func(context.Context, string) bool, remove func(context.Context, string) error) bool {
+	att.noteTrial(reason)
+	kind := "unknown"
+	if r.claims != nil {
+		kind = r.claims.kind
+	}
+	veto, err := removeProviderItem(ctx, kind, att, reason, id, r.RemoveUncached, inUse, remove)
+	removed := veto == "" && err == nil
 	if removed {
 		if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
 			o.noItem = true
 		}
 		att.removed(reason)
-	}
-	if r.claims != nil {
-		snap.report(r.claims.kind, reason, veto, todayWord(veto, removed))
 	}
 	return removed
 }
@@ -652,7 +667,7 @@ func (s *Service) claimScope(e *entry, hash string, download, cachedOnly bool) *
 	if download {
 		purpose = purposeDownload
 	}
-	return &claimScope{w: s.claims, now: s.now, providerID: cfg.ID, kind: cfg.Kind, accountFP: e.accountFP(), hash: hash,
+	return &claimScope{svc: s, w: s.claims, now: s.now, providerID: cfg.ID, kind: cfg.Kind, accountFP: e.accountFP(), hash: hash,
 		nodeID: s.claimNodeID(), installID: s.opts.InstallID, purpose: purpose, cachedOnly: cachedOnly, site: "acquire"}
 }
 
@@ -676,15 +691,16 @@ func (e *entry) accountFP() string {
 // claimRemoval records a removal site outside a provider's Acquire, where
 // no claim is in hand: a removal today's code made is recorded on the
 // item's claims.
-func (s *Service) claimRemoval(e *entry, itemID string, reason claimReason, veto string, removed bool) {
-	shadowRemoval(e.config().Kind, reason, claimFacts{}, false, veto, todayWord(veto, removed))
-	if !removed || s.claims == nil {
+func (s *Service) claimRemoval(e *entry, itemID string, reason claimReason) {
+	if s.claims == nil {
 		return
 	}
 	// Only sound rows: a row that missed a statement is unclear.
 	kind := itemTorrent
 	if strings.HasPrefix(e.config().Kind, "plugin:") {
 		kind = itemPlugin
+	} else if e.config().Kind == config.DebridTorrin {
+		kind = itemJob
 	}
 	s.claims.write("removed-item", `UPDATE debrid_claims SET remove_state=?, removed_at=?, removed_by=?, remove_confirmed=1, revision=revision+1 WHERE account_fp=? AND item_id=? AND item_kind=? AND removed_at=0 AND state=?`,
 		"removed", s.now().UnixMilli(), string(reason), e.accountFP(), itemID, kind, claimAcked)

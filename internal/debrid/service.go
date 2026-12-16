@@ -3243,18 +3243,16 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID string, remove bool, mayRemove func(context.Context, string) bool) {
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
-		removed, veto := false, ""
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		if mayRemove == nil || mayRemove(rctx, torrentID) {
-			if err := e.p.Remove(rctx, torrentID); err == nil {
-				removed = true
-				s.forgetTorrent(rctx, e.config().ID, hash)
-			}
-		} else {
-			veto = vetoInUse
+		veto, err := removeProviderItem(rctx, e.config().Kind, nil, reasonBlockedLink, torrentID, true, mayRemove, e.p.Remove)
+		removed := veto == "" && err == nil
+		if removed {
+			s.forgetTorrent(rctx, e.config().ID, hash)
 		}
 		cancel()
-		s.claimRemoval(e, torrentID, reasonBlockedLink, veto, removed)
+		if removed {
+			s.claimRemoval(e, torrentID, reasonBlockedLink)
+		}
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

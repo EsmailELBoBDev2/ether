@@ -3323,6 +3323,7 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 				// A fallback fetch contains no new provider inputs. Use the
 				// latest stored inputs, including edits made during the fetch.
 				c.StreamSources, c.StreamURL = previous.StreamSources, previous.StreamURL
+				c.Archive = previous.Archive
 			} else if fetched.AddonInputs {
 				c.StreamSources = mergeAddonStreams(c.StreamSources, previous.StreamSources)
 			} else {

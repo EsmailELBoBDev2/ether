@@ -125,7 +125,21 @@ func init() {
 	const index = `CREATE INDEX IF NOT EXISTS livetv_stream_archive_channels ON livetv_channels(id) WHERE `
 	store.Register("livetv", 43, index+sqliteStreamArchive)
 	store.RegisterDialect("livetv", 43, store.Postgres, index+postgresStreamArchive)
-	store.RegisterApply("livetv", 43, backfillStreamArchives)
+	store.RegisterSQLiteApply("livetv", 43, migrateStreamArchives(store.SQLite, index+sqliteStreamArchive))
+	store.RegisterPostgresApply("livetv", 43, migrateStreamArchives(store.Postgres, index+postgresStreamArchive))
+}
+
+func migrateStreamArchives(dialect store.Dialect, ddl string) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		if err := store.LockKey(ctx, dialect, tx, channelWriterLockKey); err != nil {
+			return err
+		}
+		if err := backfillStreamArchives(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, ddl)
+		return err
+	}
 }
 
 // Backfill existing local and attached inputs once, with no provider requests.
@@ -166,6 +180,12 @@ func backfillStreamArchives(ctx context.Context, tx *sql.Tx) error {
 			continue
 		}
 		ch.StreamSources = slices.Clone(ch.StreamSources)
+		if len(ch.StreamSources) == 0 && ch.Archive != nil {
+			ch.StreamSources = channelOwnBaseStreams(ch)
+			if len(ch.StreamSources) != 0 {
+				ch.StreamSources[0].setArchive(ch.nativeArchive(zones[ch.SourceID]))
+			}
+		}
 		changed := ch.Archive != nil && len(ch.StreamSources) != 0
 		for i := range ch.StreamSources {
 			input := &ch.StreamSources[i]
@@ -186,8 +206,11 @@ func backfillStreamArchives(ctx context.Context, tx *sql.Tx) error {
 				}
 				archive := origin.archiveForInput(native)
 				if archive != nil {
-					archive.Timezone = zones[origin.SourceID]
-					input.setArchive(archive)
+					stored := *archive
+					if stored.Timezone == "" {
+						stored.Timezone = zones[origin.SourceID]
+					}
+					input.setArchive(&stored)
 					changed = true
 				}
 				break

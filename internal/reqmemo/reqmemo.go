@@ -9,6 +9,9 @@ import (
 
 func With(ctx context.Context) context.Context { return kit.With(ctx) }
 func Active(ctx context.Context) bool          { return kit.Active(ctx) }
+func Lookup[T any](ctx context.Context, key string) (T, bool) {
+	return kit.Lookup[T](ctx, key)
+}
 func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, error) {
 	return kit.Do(ctx, key, load)
 }

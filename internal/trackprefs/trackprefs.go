@@ -227,7 +227,7 @@ type storedValue struct {
 func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
 	row, err := reqmemo.Do(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
 		var v storedValue
-		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&v.raw)
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rules FROM trackprefs_rules WHERE user_id=?`, []any{user}, &v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return v, nil
 		}
@@ -406,43 +406,51 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 	seen := map[int64]bool{}
 	var targets []int64
 	for _, key := range keys {
-		if target, ok := memoryTarget(key); ok && !seen[target] {
-			seen[target] = true
+		target, ok := memoryTarget(key)
+		if !ok || seen[target] {
+			continue
+		}
+		seen[target] = true
+		_, hasAudio := reqmemo.Lookup[storedValue](ctx, memoryMemoKey(user, target, "audio"))
+		_, hasSubtitle := reqmemo.Lookup[storedValue](ctx, memoryMemoKey(user, target, "subtitle"))
+		if !hasAudio || !hasSubtitle {
 			targets = append(targets, target)
 		}
 	}
-	for len(targets) > 0 {
-		n := min(len(targets), 500)
-		batch := targets[:n]
-		targets = targets[n:]
-		args := []any{user}
+	for batch := range store.Chunks(targets, 128) {
+		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(batch)), ",")
+		args := make([]any, 0, len(batch)+2)
 		for _, target := range batch {
 			args = append(args, target)
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
+		args = append(args, user, user)
+		query := `WITH requested(show_id) AS (VALUES ` + values + `)
+ SELECT r.show_id,
+  (SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=r.show_id AND kind='audio'),
+  (SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=r.show_id AND kind='subtitle')
+ FROM requested r`
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, args...)
 		if err != nil {
 			return err
 		}
-		values := map[string]storedValue{}
 		for rows.Next() {
 			var target int64
-			var kind, raw string
-			if err = rows.Scan(&target, &kind, &raw); err != nil {
+			var audio, subtitle sql.NullString
+			if err := rows.Scan(&target, &audio, &subtitle); err != nil {
 				rows.Close()
 				return err
 			}
-			values[memoryMemoKey(user, target, kind)] = storedValue{raw: raw, found: true}
+			_, _ = reqmemo.Do(ctx, memoryMemoKey(user, target, "audio"), func() (storedValue, error) {
+				return storedValue{raw: audio.String, found: audio.Valid}, nil
+			})
+			_, _ = reqmemo.Do(ctx, memoryMemoKey(user, target, "subtitle"), func() (storedValue, error) {
+				return storedValue{raw: subtitle.String, found: subtitle.Valid}, nil
+			})
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return err
-		}
-		for _, target := range batch {
-			for _, kind := range []string{"audio", "subtitle"} {
-				key := memoryMemoKey(user, target, kind)
-				_, _ = reqmemo.Do(ctx, key, func() (storedValue, error) { return values[key], nil })
-			}
 		}
 	}
 	return nil
@@ -460,7 +468,7 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	}
 	row, err := reqmemo.Do(ctx, memoryMemoKey(user, target, kind), func() (storedValue, error) {
 		var v storedValue
-		err := s.db.QueryRowContext(ctx, `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind).Scan(&v.raw)
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, []any{user, target, kind}, &v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return v, nil
 		}

@@ -851,7 +851,6 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 		}
 		byKey[t.Key] = t
 	}
-	state := s.stateFor(ctx, pr, titles)
 
 	var selItem pqItem
 	if pq.Selected >= 0 && pq.Selected < len(pq.Items) {
@@ -956,6 +955,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			page = append(page, *row.t)
 		}
 	}
+	state := s.stateFor(ctx, pr, page)
 	ctx = s.withCachedPlexMeta(ctx, page)
 	if len(rows) > 1 {
 		o := renderOpts{detail: true, media: true}

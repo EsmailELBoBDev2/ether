@@ -3159,6 +3159,7 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.transcodes.touch(id, s.now())
+	r = r.WithContext(frontend.WithHLSCopyDelivery(r.Context(), s.playback(), entry.playID))
 	rest := chi.URLParam(r, "*")
 	name := rest
 	if i := strings.LastIndexByte(rest, '/'); i >= 0 {

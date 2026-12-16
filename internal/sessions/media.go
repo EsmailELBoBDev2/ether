@@ -1708,6 +1708,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		}
 	}
 	if s.acceptsHLSMedia() {
+		r = r.WithContext(core.WithHLSCopyDelivery(r.Context(), b.Playback(), s.playID))
 		if scopedHLS || scopedPlaylist {
 			if scoped, ok := hs.(interface {
 				CheckHLSMediaGeneration(http.ResponseWriter, *http.Request, string) bool

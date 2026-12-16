@@ -259,9 +259,11 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		// A complete search ends a run of share waits, whatever it decides.
 		defer func() {
 			if d.result.ResumeRelease == "" {
-				cleared := Resume{Version: 1}
-				if picked {
-					cleared.Source, cleared.Release = prior.Source, prior.Release
+				// Keep the cursor (or the pick) the pass left in place.
+				cleared := prior
+				cleared.ShareWaits = 0
+				if cleared == (Resume{}) {
+					cleared.Version = 1
 				}
 				d.result.ResumeRelease = cleared.encode()
 			}

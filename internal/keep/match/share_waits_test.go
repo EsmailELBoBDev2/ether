@@ -52,6 +52,7 @@ func TestShareWaitsCount(t *testing.T) {
 	type pass struct {
 		search func([]core.Release) ([]core.Release, error)
 		waits  int
+		cursor bool // the saved cursor must survive this pass
 	}
 	many := make([]core.Release, maxCandidates+2)
 	for i := range many {
@@ -68,18 +69,22 @@ func TestShareWaitsCount(t *testing.T) {
 		picked  bool
 		missing bool // the vault cannot read back a matched copy
 		held    bool
+		failing bool // the candidate past the cursor is held but unreadable
 		passes  []pass
 	}{
 		// A share-limited search that changes the candidates before the
 		// saved cursor resets nothing, so it must still count.
-		{name: "cursor", rows: many, passes: []pass{{all, 0}, {shareLosingFirst, 1}, {shareLosingFirst, 2}}},
+		{name: "cursor", rows: many, passes: []pass{{all, 0, false}, {shareLosingFirst, 1, false}, {shareLosingFirst, 2, false}}},
+		// A complete search that fails a read past the saved cursor clears
+		// the count but keeps the cursor.
+		{name: "cursor then failed read", rows: many, failing: true, passes: []pass{{all, 0, true}, {shareLosingFirst, 1, true}, {all, 0, true}}},
 		// A complete search that ends in Retry or Downloading clears the count.
 		{name: "missing payload", rows: []core.Release{pack}, held: true, missing: true, passes: []pass{
-			{func(rs []core.Release) ([]core.Release, error) { return rs, shareGap() }, 1}, {all, 0}}},
+			{func(rs []core.Release) ([]core.Release, error) { return rs, shareGap() }, 1, false}, {all, 0, false}}},
 		// A pick whose complete search no longer lists it clears the count.
 		{name: "picked", rows: []core.Release{pack}, picked: true, passes: []pass{
-			{func(rs []core.Release) ([]core.Release, error) { return rs, shareGap() }, 1},
-			{func([]core.Release) ([]core.Release, error) { return nil, nil }, 0}}},
+			{func(rs []core.Release) ([]core.Release, error) { return rs, shareGap() }, 1, false},
+			{func([]core.Release) ([]core.Release, error) { return nil, nil }, 0, false}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, j := fixture(t)
@@ -88,6 +93,13 @@ func TestShareWaitsCount(t *testing.T) {
 				s.Inventories = func(context.Context) []debrid.KeepInventory {
 					return []debrid.KeepInventory{{ProviderID: "p", Fingerprint: "fp", Items: map[string][]debrid.KeepItem{fixtureHash: {{ID: "a"}}}, Files: func(context.Context, string, string) ([]debrid.KeepFile, error) {
 						return []debrid.KeepFile{file(member)}, nil
+					}}}
+				}
+			}
+			if tc.failing {
+				s.Inventories = func(context.Context) []debrid.KeepInventory {
+					return []debrid.KeepInventory{{ProviderID: "p", Fingerprint: "fp", Items: map[string][]debrid.KeepItem{many[maxCandidates].InfoHash: {{ID: "a"}}}, Files: func(context.Context, string, string) ([]debrid.KeepFile, error) {
+						return nil, core.ErrSourceUnavailable
 					}}}
 				}
 			}
@@ -105,6 +117,10 @@ func TestShareWaitsCount(t *testing.T) {
 				got, waits := shareRun(t, &s, j)
 				if waits != p.waits {
 					t.Fatalf("pass %d: share waits %d, want %d (%s %q %q)", i, waits, p.waits, got.Status, got.Reason, got.ResumeRelease)
+				}
+				var r Resume
+				if p.cursor && (json.Unmarshal([]byte(got.ResumeRelease), &r) != nil || r.Prefix == "" || r.Offset != maxCandidates) {
+					t.Fatalf("pass %d: cursor lost: %q", i, got.ResumeRelease)
 				}
 			}
 		})

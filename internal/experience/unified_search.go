@@ -186,7 +186,9 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 		return frontend.UnifiedSearchPage{SearchPage: page, Match: frontend.SearchMatchNone}, nil
 	}
 	out := frontend.UnifiedSearchPage{SearchPage: page, Match: frontend.SearchMatchTitle}
-	if confident && page.Pending && len(page.Rank) > 0 && page.Rank[0].ExactTitle {
+	matchName := catalog.TitleNameMatcher(query)
+	if confident && page.Pending && ((len(page.Rank) > 0 && page.Rank[0].ExactTitle) ||
+		(len(page.Page.Items) > 0 && matchName(page.Page.Items[0]) != catalog.UnmatchedTitleName)) {
 		// The completed local answer is sufficient. Supplemental catalogue
 		// lookups can finish in the background without replacing this list.
 		out.Pending = false

@@ -528,19 +528,21 @@ export function CatalogBrowser({
     titleQuery,
     ai.start,
   ]);
-  const titleItems = currentBrowse?.items ?? [];
-  const describedItems = (page === 1 ? (aiResult?.preview?.items ?? []) : []).filter(
-    (item) => (type !== "movie" && type !== "show") || item.type === type,
-  );
-  const rankedItems = titleQuery
-    ? [...titleItems, ...describedItems]
-    : [...describedItems, ...titleItems];
-  const seen = new Set<string>();
-  const mergedItems = rankedItems.filter((item) => {
-    if (seen.has(item.key)) return false;
-    seen.add(item.key);
-    return true;
-  });
+  const mergedItems = useMemo(() => {
+    const titleItems = currentBrowse?.items ?? [];
+    const describedItems = (page === 1 ? (aiResult?.preview?.items ?? []) : []).filter(
+      (item) => (type !== "movie" && type !== "show") || item.type === type,
+    );
+    const rankedItems = titleQuery
+      ? [...titleItems, ...describedItems]
+      : [...describedItems, ...titleItems];
+    const seen = new Set<string>();
+    return rankedItems.filter((item) => {
+      if (seen.has(item.key)) return false;
+      seen.add(item.key);
+      return true;
+    });
+  }, [aiResult?.preview, currentBrowse, page, titleQuery, type]);
   const results = aiResult
     ? {
         data: { items: mergedItems, total: mergedItems.length },
@@ -1213,7 +1215,7 @@ export function CatalogBrowser({
                   ? page * PAGE_SIZE < total
                   : (browsed.data?.hasMore ?? page * PAGE_SIZE < total)
               }
-              loading={aiActive ? false : busy}
+              loading={aiActive ? regularBusy && page > 1 : busy}
               onLoadMore={() => {
                 if (collection) update("page", String(page + 1));
                 else if (browsed.data?.nextCursor)

@@ -314,11 +314,10 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 	linkPaths := a.localLinkPaths(ctx, root.Path)
 	paths := newLocalArrScanPaths(root.Path, linkPaths)
 	out := map[string]identify.ArrInfo{}
-	if preview == nil && a.arrManagesLocalRoot(ctx, root) {
-		// A managed root has no tree walk. Previously catalogued links
-		// are still eligible as aliases for an approved Arr mount pair.
-		preview = []localmedia.Entry{}
-		if svc := a.localMediaService(); svc != nil && len(linkPaths.Mounts) > 0 {
+	managedLookup := preview == nil && a.arrManagesLocalRoot(ctx, root)
+	if managedLookup && len(linkPaths.Mounts) > 0 {
+		// Use catalogued paths to find links below the root without walking it.
+		if svc := a.localMediaService(); svc != nil {
 			var err error
 			preview, err = svc.RecordedFilePaths(ctx, root.ID)
 			if err != nil {
@@ -384,7 +383,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 						continue
 					}
 					best = len(normalizeArrPath(pair.ArrPath))
-					aliases = paths.mountAliases(ctx, filepath.Join(pair.EtherPath, filepath.FromSlash(rel)), preview)
+					aliases = paths.mountAliases(ctx, filepath.Join(pair.EtherPath, filepath.FromSlash(rel)), preview, managedLookup)
 				}
 				for _, m := range mappings {
 					rel, ok := relativeArrPath(m.ArrRoot, raw)

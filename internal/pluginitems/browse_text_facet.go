@@ -32,7 +32,7 @@ func (p browseQueryPlan) postgresTextFacetPage(cols, where string, whereArgs []a
 	// The extra hit switches strategies before deduplication or item joins.
 	// The two uncorrelated guards let PG skip the inactive branch entirely.
 	return `WITH _hits AS MATERIALIZED (
-	` + strings.Join(probes, " UNION ALL ") + ` LIMIT ` + textFacetProbeLimit + `
+	SELECT item_ref FROM (` + strings.Join(probes, " UNION ALL ") + `) hits LIMIT ` + textFacetProbeLimit + `
 ), _fits AS (
 	SELECT COUNT(*) < ` + textFacetProbeLimit + ` AS in_budget FROM _hits
 ), _refs AS (

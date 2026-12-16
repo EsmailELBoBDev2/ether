@@ -70,14 +70,22 @@ export function ActionMenu({
       ?.querySelector<HTMLButtonElement>("button:not([disabled])")
       ?.focus({ preventScroll: true });
     const closeOutside = (event: PointerEvent) => {
-      if (
-        !panel.current?.contains(event.target as Node) &&
-        !trigger.current?.contains(event.target as Node)
-      )
+      const node = event.target instanceof Node ? event.target : null;
+      if (node && (panel.current?.contains(node) || trigger.current?.contains(node))) return;
+      setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
         setOpen(false);
+        trigger.current?.focus();
+      }
     };
     document.addEventListener("pointerdown", closeOutside);
-    return () => document.removeEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
   }, [open, Boolean(style)]);
   return (
     <>

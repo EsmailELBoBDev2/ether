@@ -424,7 +424,7 @@ export function PresetsPopover({
       open={isOpen}
       onOpenChange={setOpen}
       align={hideTrigger ? "end" : "start"}
-      className="w-[430px] max-w-[calc(100vw-2rem)] p-3"
+      className="z-[80] w-[430px] max-w-[calc(100vw-2rem)] p-3"
       trigger={trigger}
     >
       <div role="region" aria-label={t("Presets")} className="space-y-3">

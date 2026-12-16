@@ -19,6 +19,13 @@ function applyLook(name: string | RegExp) {
   fireEvent.click(within(presets).getByRole("button", { name }));
 }
 
+async function openStudioAction(name: string | RegExp) {
+  if (!screen.queryByRole("menu")) {
+    fireEvent.click(screen.getByRole("button", { name: "Poster studio actions" }));
+  }
+  return screen.findByRole("menuitem", { name }, WAIT);
+}
+
 function selectPaletteElement(name: string) {
   const rail = screen.getByRole("region", { name: "Poster elements and layers" });
   fireEvent.click(within(rail).getByRole("button", { name }));
@@ -230,7 +237,7 @@ describe("Metadata poster studio", () => {
     expect(screen.queryByRole("button", { name: /Clear rendered/ })).toBeNull();
     expect(calls(fake, "GET", "/discovery/overlays/cache")).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview context" }));
+    fireEvent.click(await openStudioAction("Preview context…"));
     const langButton = await screen.findByRole("button", { name: "Preview language" }, WAIT);
     expect(langButton).toHaveTextContent("English");
     await choose("Preview language", "French");
@@ -259,7 +266,7 @@ describe("Metadata poster studio", () => {
     expect(initialPath).toContain("/discovery/overlays/canvas/");
 
     applyLook("Spotlight");
-    fireEvent.click(screen.getByRole("button", { name: "Try another artwork" }));
+    fireEvent.click(await openStudioAction("Try another artwork"));
     await waitFor(() => {
       const nextPath = lastCanvasCall(fake)!.path;
       expect(nextPath.split("?")[0]).not.toBe(initialPath.split("?")[0]);
@@ -277,7 +284,7 @@ describe("Metadata poster studio", () => {
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
     expect(within(canvas).getAllByRole("img")).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("button", { name: "16:9" }));
+    fireEvent.click(await openStudioAction("16:9"));
     const landscapeImg = within(canvas).getByRole("img", { name: /16:9 landscape card/ });
     expect(
       new URL(landscapeImg.getAttribute("src")!, "http://localhost").searchParams.get("aspect"),
@@ -290,11 +297,12 @@ describe("Metadata poster studio", () => {
       path === "/collections/preview" ? { items, total: items.length } : undefined,
     );
     expect(await screen.findByText("No catalogue artwork yet", {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try another artwork" })).toBeDisabled();
+    expect(await openStudioAction("Try another artwork")).toBeDisabled();
+    fireEvent.keyDown(document, { key: "Escape" });
     items = [ARTWORK_TITLES[0]!];
     fireEvent.click(screen.getByRole("button", { name: "Reload catalogue artwork" }));
     expect(await screen.findByRole("img", { name: "Catalogue Movie" }, WAIT)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try another artwork" })).toBeDisabled();
+    expect(await openStudioAction("Try another artwork")).toBeDisabled();
   });
 
   it("retries a catalogue failure without losing design edits", async () => {
@@ -451,7 +459,7 @@ describe("Metadata poster studio", () => {
     });
     await screen.findByRole("tablist", { name: "Left panel" }, WAIT);
     expect(await screen.findByText("4K · DV", {}, WAIT)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Preview context" }));
+    fireEvent.click(await openStudioAction("Preview context…"));
     await choose("Preview as", "Sam Rivera");
     expect(screen.queryByText("4K · DV")).not.toBeInTheDocument();
     await screen.findByRole("button", { name: "Retry title data" });

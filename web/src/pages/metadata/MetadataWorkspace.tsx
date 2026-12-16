@@ -46,7 +46,7 @@ function CompactSectionTabs({
           open={open}
           onOpenChange={setOpen}
           align="start"
-          className="w-44 p-1"
+          className="z-[80] w-44 p-1"
           trigger={
             <button
               type="button"

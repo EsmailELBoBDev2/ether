@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// Internal signals for the Problems lifecycle.
 const (
 	EventSourceThrottleRecovered    = "source.throttle.recovered"
 	EventSourceThrottlePlayAffected = "source.throttle.play_affected"
@@ -22,21 +23,6 @@ type SourceThrottlePayload struct {
 	TitleName  string     `json:"titleName,omitempty"`
 	ViewerName string     `json:"viewerName,omitempty"`
 	DeviceName string     `json:"deviceName,omitempty"`
-}
-
-func init() {
-	registerBuiltin(func(r *Registry) {
-		registerMediaSchema[SourceThrottlePayload](r, EventSchema{
-			Type: EventSourceThrottleRecovered, Version: 1, Domain: "source", Owner: OwnerBuiltin,
-			Label:       "Account answered after a pause",
-			Description: "The account answered successfully after its cooldown.",
-		})
-		registerMediaSchema[SourceThrottlePayload](r, EventSchema{
-			Type: EventSourceThrottlePlayAffected, Version: 1, Domain: "source", Owner: OwnerBuiltin,
-			Label:       "A play was affected by an account pause",
-			Description: "An account pause delayed or interrupted a play request.",
-		})
-	})
 }
 
 type throttleImpactKey struct{}

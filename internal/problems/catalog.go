@@ -371,7 +371,7 @@ var catalog = map[string]spec{
 		fixes:       []fixSpec{link(fixIndexerUsage, "/sources/usage"), link(fixIndexerSettings, "/sources/indexers")},
 	},
 	TypeIndexerRateLimited: {severity: Info,
-		headline:    fixed(def("indexer.rate_limited.headline", "{name} keeps asking Ether to slow down")),
+		headline:    indexerThrottleHeadline,
 		summary:     throttleSummary,
 		alreadyDone: []template{def("indexer.rate_limited.done.waited", "Waited before asking again")},
 		fixes:       []fixSpec{link(fixIndexerUsage, "/sources/usage")},
@@ -651,7 +651,7 @@ var catalog = map[string]spec{
 		fixes:       []fixSpec{link(def("server.error.fix.logs", "Open the logs"), "/problems/logs")},
 	},
 	TypeProviderThrottled: {severity: Warning,
-		headline:    fixed(def("provider.throttled.headline", "{name} asked Ether to slow down")),
+		headline:    fixed(throttleHeadline),
 		summary:     throttleSummary,
 		alreadyDone: []template{def("provider.throttled.done.waited", "Waited before asking again"), doneOtherProviders},
 		fixes:       []fixSpec{link(fixDebridSettings, "/sources/debrid")},
@@ -776,4 +776,17 @@ func throttleSummary(r *record) text {
 		}
 	}
 	return rateLimitExplanation.with("name", r.Subject.Name)
+}
+
+var (
+	throttleHeadline                = def("provider.throttled.headline", "{name} asked Ether to slow down")
+	repeatedIndexerThrottleHeadline = def("indexer.rate_limited.headline", "{name} keeps asking Ether to slow down")
+)
+
+func indexerThrottleHeadline(r *record) text {
+	headline := throttleHeadline
+	if r.Status == StatusOpen && r.Affected.Plays == 0 {
+		headline = repeatedIndexerThrottleHeadline
+	}
+	return headline.with("name", r.Subject.Name)
 }

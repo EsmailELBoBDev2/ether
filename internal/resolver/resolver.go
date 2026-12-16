@@ -1189,15 +1189,7 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	q := s.qualityCfg()
 	inLib := s.membershipFor(ctx, req.Title)
 	dec := decideProfile(q, req.Client, req.User, titleTarget(req.Title, inLib))
-	req.Client = dec.caps
-	if req.Client.Protocol != "plex" && mobileAuto(req.Client) && clientreg.AndroidMobile(req.Client) {
-		if videoOff, _ := s.transcodeSettingsFor(req.Client); !videoOff {
-			if !req.Client.ExplicitMaxBitrate && !req.Client.OwnerPlayback.Bitrate && req.Client.MaxBitrateKbps > 0 {
-				req.Client.MaxBitrateKbps = req.Client.QualityRuleMaxBitrateKbps
-			}
-			req.Client.PreferredSourceHeight = 0
-		}
-	}
+	req.Client = s.playbackRankingCaps(dec.caps)
 	if h := req.RecoveryMaxHeight; h > 0 {
 		if dec.profile.MaxHeight == 0 || dec.profile.MaxHeight > h {
 			dec.profile.MaxHeight = h
@@ -1319,6 +1311,20 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// playbackRankingCaps keeps mobile Auto's delivery limits out of source
+// ranking whenever its request can convert the chosen video.
+func (s *Service) playbackRankingCaps(caps core.ClientCaps) core.ClientCaps {
+	if caps.Protocol != "plex" && mobileAuto(caps) && clientreg.AndroidMobile(caps) {
+		if videoOff, _ := s.transcodeSettingsFor(caps); !videoOff {
+			if !caps.ExplicitMaxBitrate && !caps.OwnerPlayback.Bitrate && caps.MaxBitrateKbps > 0 {
+				caps.MaxBitrateKbps = caps.QualityRuleMaxBitrateKbps
+			}
+			caps.PreferredSourceHeight = 0
+		}
+	}
+	return caps
 }
 
 func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision, route *usenetRouting) (resolved *core.Resolution, resolveErr error) {
@@ -1804,7 +1810,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}()
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
+	finishLibrary := core.SourceSelectionStage(ctx, "library_sources")
 	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || screenHeight > 0 || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
+	finishLibrary()
 	library = append(library, localFiles...)
 	if libErr != nil {
 		trace.Err = libErr.Error()
@@ -2010,7 +2018,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			// Answers another search fetched are not what this one is for.
 			searchCtx = core.WithOwnSourceRequests(searchCtx)
 		}
+		finishSearch := core.SourceSelectionStage(ctx, "indexer_search")
 		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
+		finishSearch()
 		_, gapOnly := hitCoverage.GapOnly()
 		cachedIncomplete = cached && hitCoverage.Incomplete() && !gapOnly
 	}
@@ -2088,7 +2098,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rcfg.HealthRace = 1
 		rcfg.OptimisticStart = false
 	}
+	finishRank := core.SourceSelectionStage(ctx, "source_ranking")
 	cands, clientRejected, err := s.rankCandidates(ctx, req, sreq, profile, results, &trace, pinID)
+	finishRank()
 	if err != nil {
 		trace.Err = err.Error()
 		return nil, err

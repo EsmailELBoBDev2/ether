@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 // RankVelaReplay applies ordinary Auto ranking to the previous Play's
@@ -17,9 +18,15 @@ func (s *Service) RankVelaReplay(ctx context.Context, req core.ResolveRequest, p
 	if req.User != nil {
 		ctx = core.WithCatalogViewer(ctx, req.User)
 	}
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	if profile.SelectionIdentity() != dec.profile.SelectionIdentity() {
+		return nil, core.ErrNotAvailable
+	}
+	req.Client = s.playbackRankingCaps(dec.caps)
 	req = s.withClientDeliveryBudget(req)
+	ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, &autoCacheStates{})
 	trace := &Trace{}
-	cands, _, err := s.rankCandidatesLocal(ctx, req, s.cachedSearchRequest(req.Title), profile, pool, trace, "", false)
+	cands, _, err := s.rankCandidatesLocal(ctx, req, s.cachedSearchRequest(req.Title), dec.profile, pool, trace, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -27,6 +34,7 @@ func (s *Service) RankVelaReplay(ctx context.Context, req core.ResolveRequest, p
 	cands = s.demoteBackingOffUsenet(cands, trace)
 	prioritizeOwnerTracksAt(cands, declaredHeight(req.Client))
 	s.preferReadyVelaVideoCopy(ctx, req, cands, trace)
+	s.preferCachedUsenetPeers(ctx, req, cands)
 	out := make([]core.Release, 0, len(cands))
 	for _, c := range cands {
 		out = append(out, c.rel)

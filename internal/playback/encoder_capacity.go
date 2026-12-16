@@ -128,7 +128,9 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 		}
 	}
 	ctx = m.withPreloadedReleaseProbes(ctx, pool)
-	ctx = context.WithValue(ctx, verifiedAlternatesKey{}, primary.res.VerifiedAlternates)
+	if ctx.Value(velaReplayAlternatesKey{}) == true {
+		ctx = context.WithValue(ctx, verifiedAlternatesKey{}, primary.res.VerifiedAlternates)
+	}
 	var candidates []core.Release
 	for _, alt := range pool {
 		if ctx.Err() != nil || len(candidates) >= failoverRaceWidth {

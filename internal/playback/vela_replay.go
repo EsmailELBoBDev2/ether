@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -39,6 +40,7 @@ func replayCaps(c core.ClientCaps) core.ClientCaps {
 	c.MaxBitrateKbps, c.MaxHeight, c.PreferredSourceHeight = 0, 0, 0
 	c.ExplicitMaxBitrate, c.DefaultRemoteBitrate, c.ExplicitMaxHeight = false, false, false
 	c.MaxHeightSource, c.ClientAttemptID = "", ""
+	c.DeviceMaxHeight, c.DeviceMaxHeightCaptured = 0, false
 	return c
 }
 
@@ -72,7 +74,7 @@ func (s *session) rememberVelaCandidates(ctx context.Context, primary, chosen *c
 			r.NZB, r.HealthVerified, r.DeferredPlaybackHealth = payload, checked, deferred
 		}
 	}
-	for _, r := range []*core.Resolution{chosen, primary} {
+	for _, r := range []*core.Resolution{primary, chosen} {
 		checked, deferred := r.HealthVerified, r.DeferredPlaybackHealth
 		if r.StagedHealth != nil {
 			err, done := r.StagedHealth.Verdict()
@@ -147,7 +149,10 @@ func (m *Manager) resolveVelaReplay(ctx context.Context, s *session, profile cor
 	}
 	m.mu.Unlock()
 	if previous.key != s.ident.key || !previous.stoppedAt.IsZero() && m.now().Sub(previous.stoppedAt) > velaReplayWindow {
-		return nil, "no recent source selection"
+		if selection.Options.MaxBitrateKbps > 0 || selection.Options.MaxHeight > 0 || selection.Options.MaxWidth > 0 {
+			return nil, "no recent source selection"
+		}
+		return nil, ""
 	}
 	a, b := previous.options, selection.Options
 	oldCaps, caps := previous.caps, s.caps
@@ -170,15 +175,12 @@ func (m *Manager) resolveVelaReplay(ctx context.Context, s *session, profile cor
 	}
 	pool := make([]core.Release, 0, len(previous.candidates))
 	payloads := make(map[string]*core.Resolution, len(previous.candidates))
+	m.mu.Lock()
+	failures := maps.Clone(m.openFailures[s.ident.key])
+	m.mu.Unlock()
 	for _, r := range previous.candidates {
 		id := r.Release.ID
-		m.mu.Lock()
-		failed := m.openFailures[s.ident.key][id]
-		m.mu.Unlock()
-		if failed {
-			continue
-		}
-		if m.isReleaseStale(s.ident.key, id) || m.releaseNeedsStallVerification(s.ident.key, id) ||
+		if failures[id] || m.isReleaseStale(s.ident.key, id) || m.releaseNeedsStallVerification(s.ident.key, id) ||
 			m.releaseBlockedLocally(id) || m.alternateUnreachable(r.Release) || !m.sourceAllowedByAlwaysUsenet(r.Release) {
 			continue
 		}
@@ -191,6 +193,7 @@ func (m *Manager) resolveVelaReplay(ctx context.Context, s *session, profile cor
 	u := m.effectiveResolveUser(ctx, s.user)
 	req := core.ResolveRequest{Title: s.title, Client: caps, User: &u, Prefer: s.prefer}
 	ranked, err := ranker.RankVelaReplay(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), req, profile, pool)
+	ranked = slices.DeleteFunc(ranked, func(r core.Release) bool { return payloads[r.ID] == nil })
 	if err != nil || len(ranked) == 0 {
 		return nil, "no previous source matches the current settings"
 	}

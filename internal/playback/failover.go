@@ -205,6 +205,12 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	if s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
+		timingCtx := ctx
+		ctx = core.WithSourceSelectionTiming(ctx, func(stage string) func() {
+			return m.velaSelectionStage(timingCtx, s, stage)
+		})
+	}
 	selectionStarted := time.Now()
 	if core.ExplicitPlay(ctx) {
 		defer func() {
@@ -218,6 +224,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	warmOpening := shouldWarmOpening(ctx, s.caps)
 	ctx, warms := m.withEarlyWarms(ctx, warmOpening)
 	defer warms.close()
+	finishPolicy := m.velaSelectionStage(ctx, s, "source_preferences")
 	original := m.titleOriginalLanguage(s.title)
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	var slotAudioFallback string
@@ -263,6 +270,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		s.mu.Unlock()
 	}
+	finishPolicy()
 	finishReplay := m.velaSelectionStage(ctx, s, "quality_replay")
 	res, replayMiss := m.resolveVelaReplay(ctx, s, profile)
 	finishReplay()
@@ -545,6 +553,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				}
 			}
 		}
+		finishAdmission := m.velaSelectionStage(ctx, s, "source_admission")
+		defer finishAdmission()
 		if admit != nil && !admitted {
 			if err := admit(g); err != nil {
 				m.dropGeneration(g)
@@ -725,7 +735,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if m.opts.MaxAttempts > 0 {
 				maxBudget = m.opts.MaxAttempts - attempt
 			}
+			finishRace := m.velaSelectionStage(ctx, s, "alternate_open")
 			out := m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
+			finishRace()
 			tried = append(tried, out.failed...)
 			if out.cooldown != nil {
 				cooldown.Add(out.cooldown)
@@ -1009,7 +1021,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			continue
 		}
 		if cached == nil {
+			finishProbeLookup := m.velaSelectionStage(ctx, s, "source_facts")
 			cached = m.persistedProbe(ctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
+			finishProbeLookup()
 		}
 		needsAudioProbe := false
 		if !s.exact && !pinned {
@@ -1929,7 +1943,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
 	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		started := time.Now()
+		finishVerification := m.velaSelectionStage(ctx, s, "release_validation")
 		err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res)
+		finishVerification()
 		m.log.DebugContext(ctx, "playback pre-open verification", "session", s.id,
 			"release_ref", logredact.Fingerprint(res.Release.ID), "verify_ms", time.Since(started).Milliseconds(),
 			"outcome", logredact.ErrorKind(err))

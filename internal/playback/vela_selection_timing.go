@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -18,6 +19,10 @@ func (m *Manager) velaSelectionStage(ctx context.Context, s *session, stage stri
 		if elapsed >= 250*time.Millisecond {
 			m.log.InfoContext(ctx, "Vela Play source selection stage took longer than 250 ms",
 				"session", s.id, "stage", stage, "elapsed_ms", elapsed.Milliseconds())
+			m.recordTimeline(s, TimelineEvent{
+				Kind: "vela_source_timing", Level: "info", Message: "Source check",
+				Detail: stage + "|" + strconv.FormatInt(elapsed.Milliseconds(), 10),
+			})
 		}
 	}
 }

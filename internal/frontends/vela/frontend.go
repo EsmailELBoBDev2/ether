@@ -902,7 +902,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
+	if r.Pattern == "POST /vela/v0/sessions/{id}/warm" ||
+		r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
 		r.Pattern == "POST /vela/v0/downloads/{job}/grant" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
 		// Bulk guide window is a pure read with optional idempotencyKey and
@@ -910,6 +911,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		// search, sent per keystroke: persisting a replay would make every
 		// keystroke queue for the database writer behind background writes.
 		// A download POST deduplicates quota usage, but issues a fresh ticket.
+		// A warm hint is transient and the encoder applies its own cooldown.
 		var trailing any
 		if dec.Decode(&trailing) != io.EOF {
 			problem(w, 400, "request", "invalid_json")
@@ -1305,6 +1307,7 @@ func (i *instance) routes() {
 	i.route("HEAD", "/sessions/{id}/trickplay/{width}/{sheet}", i.trickplaySheet)
 	i.route("POST", "/sessions/{id}/commands", i.command)
 	i.route("POST", "/sessions/{id}/observations", i.observe)
+	i.route("POST", "/sessions/{id}/warm", i.warmRung)
 	i.route("GET", "/live/channels", i.channels)
 	i.route("GET", "/live/guide", i.guide)
 	i.route("POST", "/live/guide/window", i.guideWindow)

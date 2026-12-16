@@ -263,13 +263,15 @@ was left (p50 from 2.5 ms to about 1 s on a busy disk); at 1 GiB the whole index
 stays resident (p50 1.5 ms, p99 8 ms). Budget the app's heap plus about 250 MiB
 for a resident index, and additional headroom for the build and runtime. The
 daily build streams the index to its file section by section; its live heap is
-about 250–300 MiB above the app's own,
-which the kernel cannot reclaim. The chart exports `GOMEMLIMIT` at 90% of the
-container memory limit. In the measured workload, at a 1 GiB limit the build
-completed beside up to 600 MiB of other live heap with
-`GOMEMLIMIT`, and was OOM-killed beside 500 MiB without it. Full and server pools
-default to a 2 GiB limit for headroom; keep `GOMEMLIMIT` (or set your own) if you
-override their `resources`.
+about 250–300 MiB above the app's own. The kernel cannot reclaim that heap.
+Full and server pools default to a 2 GiB memory limit. Ether reads the
+container's memory limit at startup and reserves space for video processing,
+the system, and file cache. At the default 2 GiB limit, the Go soft limit is
+1 GiB. The reserve starts at 2 GiB or a quarter of the container's memory,
+whichever is larger. When swap is available or its availability is unknown,
+Ether adds 512 MiB to the reserve and brings it up to at least one third of
+the container's memory. The final reserve is capped at half the container's
+memory. An explicit `GOMEMLIMIT` overrides the automatic value.
 
 Private mTLS listens on 32401 and advertises
 `https://POD.RELEASE-ether-private.NAMESPACE.svc.cluster.local:32401`.

@@ -437,6 +437,11 @@ func (s *Store) updateClustered(fn func(*Config) error) error {
 		if err != nil {
 			return nil, err
 		}
+		if !sameConfig(base, next) {
+			if err := s.backupSettings(); err != nil {
+				return nil, err
+			}
+		}
 		return patchShared(plain, SharedJSON(base), SharedJSON(next))
 	})
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -467,6 +468,8 @@ type ItemRequest struct {
 	Key    core.RatingKey
 	// IncludeClientYouTube opts into YouTube trailers that can play on the device.
 	IncludeClientYouTube bool
+	// IntroOnly requests the authorized feature without detail enrichment.
+	IntroOnly bool
 }
 
 // DateFilter is the date predicate accepted by the shared catalogue boundary.
@@ -644,6 +647,9 @@ type ItemQuery struct {
 	// ChildScanLimit bounds work for a stored plugin subtree probe. If the
 	// subtree cannot be read within this window, the probe returns no items.
 	ChildScanLimit int
+	// CandidateScanLimit bounds the rows read by the fallback for a flat
+	// catalogue page when policy cannot be applied by the indexed path.
+	CandidateScanLimit int
 	// PluginScanLimit bounds the candidate window when viewer policy requires
 	// filtering a plugin library outside SQL.
 	PluginScanLimit int
@@ -841,9 +847,10 @@ type KindRefKeys interface {
 }
 
 // CinemaIntros returns playable trailers of other visible, unwatched movies
-// to play before feature. An empty slice means cinema intros are off or none match.
+// to play before a feature the frontend has already authorized. An empty
+// slice means cinema intros are off or none match.
 type CinemaIntros interface {
-	Trailers(context.Context, *core.Viewer, core.Device, core.RatingKey, int) ([]Extra, error)
+	Trailers(context.Context, *core.Viewer, core.Device, core.Title, int) ([]Extra, error)
 }
 
 // Pre-roll placements relative to Cinema Trailers.
@@ -1914,6 +1921,11 @@ type EventScope struct {
 	// Device binds a socket before a playback session exists and remains valid
 	// when this authenticated device's current session changes.
 	Device core.Device
+}
+
+// VelaMasterLadder describes the variants published by the adaptive Vela master.
+type VelaMasterLadder interface {
+	VelaMasterRungs(id string, hs HLSSession, query url.Values) []HLSRung
 }
 
 // Sessions owns playback across protocols. Open revalidates the broker-owned

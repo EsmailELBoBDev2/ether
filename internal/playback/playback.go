@@ -1725,7 +1725,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		if !playAt.IsZero() {
 			s.exp.noteRequest(playAt)
 		}
-		// A bounded surface prepare (Vela) returns ErrPrepareSlow and the
+		// A bounded surface prepare can return ErrPrepareSlow and the
 		// client polls until a retry finds the session. Only the first
 		// poll is the viewer's Play, and it is recorded as the attempt,
 		// not as playAt; without it the start time would count from the

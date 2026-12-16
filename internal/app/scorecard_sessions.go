@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -599,6 +600,13 @@ func (s scorecardSessionWrapper) CheckVersionDelivery(req frontend.PlanRequest, 
 		return checker.CheckVersionDelivery(req, variant)
 	}
 	return false, nil
+}
+
+func (s scorecardSessionWrapper) VelaMasterRungs(id string, hs frontend.HLSSession, query url.Values) []frontend.HLSRung {
+	if ladder, ok := s.embeddedScorecardSessions.(frontend.VelaMasterLadder); ok {
+		return ladder.VelaMasterRungs(id, hs, query)
+	}
+	return nil
 }
 
 func (s scorecardSessionWrapper) KeepPrerollAlive(a frontend.SessionAccess, item frontend.RatingKey, id string, opened bool) {

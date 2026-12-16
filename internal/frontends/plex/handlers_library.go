@@ -1902,9 +1902,13 @@ func (s *Server) sectionHasLibraryScope(ctx context.Context, sec Section, u *fro
 	return scoped
 }
 
-func (s *Server) withSectionVisibilityScope(ctx context.Context, sec Section, u *frontend.User) context.Context {
+func (s *Server) sectionVisibilityFilter(ctx context.Context, sec Section, u *frontend.User) (frontend.Filter, bool) {
 	scope, scoped := s.sectionBrowseScope(ctx, sec, u, frontend.Filter{Type: sec.Type})
-	if scoped && len(scope.CatalogueSources) == 1 && (frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) || frontend.IsLocalCatalogueSource(scope.CatalogueSources[0])) {
+	return scope, scoped && len(scope.CatalogueSources) == 1 && (frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) || frontend.IsLocalCatalogueSource(scope.CatalogueSources[0]))
+}
+
+func (s *Server) withSectionVisibilityScope(ctx context.Context, sec Section, u *frontend.User) context.Context {
+	if scope, scoped := s.sectionVisibilityFilter(ctx, sec, u); scoped {
 		return frontend.WithLibraryVisibilityScope(ctx, scope)
 	}
 	return ctx

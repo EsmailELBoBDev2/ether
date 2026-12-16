@@ -34,7 +34,7 @@ func (c *Catalog) visibleFor(ctx context.Context, f *libraryfilter.Filter, t *co
 	if t != nil && !c.hasCustomViewerRules(id) && c.isTitleOrShowOwnerIncluded(t) {
 		return c.visibleWith(nil, t)
 	}
-	return c.strictVisible(f, c.strictViewer(id, core.CatalogViewerRestricted(ctx)), t)
+	return c.strictVisible(ctx, f, c.strictViewer(id, core.CatalogViewerRestricted(ctx)), t)
 }
 
 // visibilityFor picks the precompiled filter for ctx. An explicit search
@@ -81,7 +81,13 @@ func (c *Catalog) SearchVisibleInScope(ctx context.Context, t *core.Title) bool 
 }
 
 func (c *Catalog) visibleWith(f *libraryfilter.Filter, t *core.Title) bool {
-	return !f.Hidden(t) && (c.upcomingMovie(t) || !(c.config().ReleaseMode == config.ModeDigital) || c.homeVisible(t))
+	return c.visibleWithContext(context.Background(), f, t)
+}
+
+func (c *Catalog) visibleWithContext(ctx context.Context, f *libraryfilter.Filter, t *core.Title) bool {
+	cfg := c.config()
+	return !f.Hidden(t) && (c.upcomingMovie(t) || cfg.ReleaseMode != config.ModeDigital ||
+		c.homeVisibleAt(ctx, t, c.now(), cfg.HomeReleaseOffsetDays))
 }
 
 type storedRatingFacts struct {
@@ -311,10 +317,21 @@ func (c *Catalog) FilterVisibility(ctx context.Context, ts []core.Title) []core.
 			}
 		}
 	}
-	if c.config().ReleaseMode == config.ModeDigital {
+	cfg := c.config()
+	digital := cfg.ReleaseMode == config.ModeDigital
+	now := c.now()
+	if digital {
 		if err := c.hydrateHomeRelease(ctx, out); err != nil {
 			return nil
 		}
+		var pending []core.RatingKey
+		for _, title := range out {
+			if title.Type == core.TypeMovie && title.IsReleased(now) &&
+				!homeReleaseVisible(&title, now, cfg.HomeReleaseOffsetDays) {
+				pending = append(pending, title.Key)
+			}
+		}
+		ctx = c.prepareObservedHomeReleases(ctx, pending)
 	}
 	keep := out[:0]
 	for i := range out {
@@ -322,7 +339,7 @@ func (c *Catalog) FilterVisibility(ctx context.Context, ts []core.Title) []core.
 		if !included && strict && !detailed[i] && !f.Decidable(&out[i]) {
 			continue
 		}
-		if (included || !f.Hidden(&out[i])) && (c.upcomingMovie(&out[i]) || !(c.config().ReleaseMode == config.ModeDigital) || c.homeVisible(&out[i])) {
+		if (included || !f.Hidden(&out[i])) && (c.upcomingMovie(&out[i]) || !digital || c.homeVisibleAt(ctx, &out[i], now, cfg.HomeReleaseOffsetDays)) {
 			keep = append(keep, out[i])
 		}
 	}

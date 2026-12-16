@@ -574,6 +574,15 @@ func (s *Service) cached(ctx context.Context, k core.RatingKey, queueRefresh boo
 // CachedMany batch-loads cached non-empty plex:// GUIDs for keys without
 // network activity.
 func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string {
+	return s.cachedMany(ctx, keys, true)
+}
+
+// PeekCachedMany reads the same verified mappings as PeekCached in batches.
+func (s *Service) PeekCachedMany(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string {
+	return s.cachedMany(ctx, keys, false)
+}
+
+func (s *Service) cachedMany(ctx context.Context, keys []core.RatingKey, queueRefresh bool) map[core.RatingKey]string {
 	if s == nil || s.db == nil || len(keys) == 0 {
 		return nil
 	}
@@ -639,7 +648,9 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 		for _, c := range cands {
 			// Old proofs must be re-verified before being exposed.
 			if !c.hasIdentity || c.staleCredits || c.collision {
-				s.enqueuePriority(c.key)
+				if queueRefresh {
+					s.enqueuePriority(c.key)
+				}
 				continue
 			}
 			out[c.key] = c.guid

@@ -33,7 +33,7 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 	if err = a.buildCatalogue(ctx, cfg); err != nil {
 		return err
 	}
-	a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+	a.safety.SetContextCatalogPolicy(a.catalog.VisibleForViewerContext, a.catalog.DiscoveryVisibleForViewerContext)
 	a.safety.SetOwnerTags(a.catalog)
 	if err = a.buildIdentity(ctx, cfg); err != nil {
 		return err
@@ -45,9 +45,7 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 		return err
 	}
 	a.buildPlaybackPresentation()
-	if err := a.buildLiveTV(); err != nil {
-		return err
-	}
+	a.optionalStartup(ctx, "live-tv", "Live TV", a.buildLiveTV())
 	if err = a.buildPrivateCredentials(); err != nil {
 		return err
 	}

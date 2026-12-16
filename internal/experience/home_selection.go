@@ -23,14 +23,10 @@ func (s HomeSelection) Rows(ctx context.Context, viewer *core.User, hc core.HubC
 	var hubs []core.Hub
 	var err error
 	if source, ok := s.Source.(core.PolicyHomeCandidateSource); ok && s.Restricted {
+		ctx, allow := CandidateVisibility(ctx, s.Visibility)
 		if typ == "" {
-			hubs, err = source.HomeCandidatesWithPolicy(ctx, viewer, hc, count, s.Visibility.Visible)
+			hubs, err = source.HomeCandidatesWithPolicy(ctx, viewer, hc, count, allow)
 		} else {
-			allow := s.Visibility.Visible
-			if s.Visibility.TitleScope == nil && s.Visibility.PrepareTitleScope == nil {
-				ctx = core.WithCandidateTitlePreparation(ctx, s.prepareVisibility)
-				allow = s.visibleFromBatch
-			}
 			hubs, err = source.SectionCandidatesWithPolicy(ctx, viewer, typ, hc, count, allow)
 		}
 
@@ -67,49 +63,46 @@ type homeVisibility struct {
 	allowed map[core.RatingKey]bool
 }
 
-// prepareVisibility shares a single availability read for a section's pool.
-// Inherited parent checks still run through the same playback policy.
-func (s HomeSelection) prepareVisibility(ctx context.Context, viewer *core.User, pool []core.Title) context.Context {
-	batch := homeVisibility{known: make(map[core.RatingKey]core.Title), allowed: make(map[core.RatingKey]bool)}
-	var candidates []core.Title
-	for _, title := range pool {
-		if _, seen := batch.known[title.Key]; seen {
-			continue
+// CandidateVisibility prepares visibility before ranking, then answers the
+// ranker's point checks from the results for that exact candidate batch.
+func CandidateVisibility(ctx context.Context, vis Visibility) (context.Context, func(context.Context, *core.User, *core.Title) bool) {
+	prepare := func(ctx context.Context, viewer *core.User, pool []core.Title) context.Context {
+		batch := homeVisibility{
+			known:   make(map[core.RatingKey]core.Title, len(pool)),
+			allowed: make(map[core.RatingKey]bool, len(pool)),
 		}
-		batch.known[title.Key] = title
-		if s.Visibility.TitleAllowedContext(ctx, viewer, &title) {
-			candidates = append(candidates, title)
+		var unique []core.Title
+		for _, title := range pool {
+			if _, seen := batch.known[title.Key]; !seen {
+				batch.known[title.Key] = title
+				unique = append(unique, title)
+			}
 		}
-	}
-	if len(candidates) > 0 {
-		for _, title := range s.Visibility.Available(ctx, viewer, candidates) {
+		for _, title := range vis.VisibleTitles(ctx, viewer, unique) {
 			batch.allowed[title.Key] = true
 		}
+		return context.WithValue(ctx, homeVisibilityKey{}, batch)
 	}
-	return context.WithValue(ctx, homeVisibilityKey{}, batch)
-}
-
-func (s HomeSelection) visibleFromBatch(ctx context.Context, viewer *core.User, title *core.Title) bool {
-	if batch, ok := ctx.Value(homeVisibilityKey{}).(homeVisibility); ok && title != nil {
-		if known, found := batch.known[title.Key]; found && reflect.DeepEqual(known, *title) {
-			return batch.allowed[title.Key] && s.Visibility.Playable(ctx, viewer, title)
+	allow := func(ctx context.Context, viewer *core.User, title *core.Title) bool {
+		if batch, ok := ctx.Value(homeVisibilityKey{}).(homeVisibility); ok && title != nil {
+			if known, found := batch.known[title.Key]; found && reflect.DeepEqual(known, *title) {
+				return batch.allowed[title.Key]
+			}
 		}
+		return vis.Visible(ctx, viewer, title)
 	}
-	return s.Visibility.Visible(ctx, viewer, title)
+	return core.WithCandidateTitlePreparation(ctx, prepare), allow
 }
 
 func (s HomeSelection) Filter(ctx context.Context, viewer *core.User, hubs []core.Hub) []core.Hub {
-	ctx = core.WithCatalogViewer(ctx, viewer)
+	ctx, allow := CandidateVisibility(core.WithCatalogViewer(ctx, viewer), s.Visibility)
+	var titles []core.Title
+	for _, h := range hubs {
+		titles = append(titles, h.Items...)
+	}
+	ctx = core.CandidateTitlePreparation(ctx)(ctx, viewer, titles)
 	out := make([]core.Hub, len(hubs))
 	copy(out, hubs)
-	allow := s.Visibility.Visible
-	if s.Visibility.TitleScope == nil && s.Visibility.PrepareTitleScope == nil {
-		var titles []core.Title
-		for _, h := range hubs {
-			titles = append(titles, h.Items...)
-		}
-		ctx, allow = s.prepareVisibility(ctx, viewer, titles), s.visibleFromBatch
-	}
 	for i := range out {
 		items := make([]core.Title, 0, len(out[i].Items))
 		for _, item := range out[i].Items {

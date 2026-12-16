@@ -107,8 +107,11 @@ type Visibility struct {
 	TitleScope func(context.Context, *core.User, *core.Title) (context.Context, bool)
 	// PrepareTitleScope batches library admission for a window of candidates.
 	PrepareTitleScope func(context.Context, *core.User, []core.Title) context.Context
-	GetTitle          func(context.Context, core.RatingKey) (*core.Title, error)
-	FilterAvailable   func(context.Context, []core.Title) []core.Title
+	// PrepareTitleChecks batches surface-specific reads without changing
+	// how TitleScope is applied to a child or its parent.
+	PrepareTitleChecks func(context.Context, *core.User, []core.Title) context.Context
+	GetTitle           func(context.Context, core.RatingKey) (*core.Title, error)
+	FilterAvailable    func(context.Context, []core.Title) []core.Title
 	// JudgedOnFacts returns, for one request, whether FilterAvailable judges
 	// a title on its full facts rather than its row. Nil with FilterAvailable
 	// set means every title may be.
@@ -212,6 +215,10 @@ func (v Visibility) titleVisible(ctx context.Context, viewer *core.User, title *
 	if checkAvailability && len(v.Available(ctx, viewer, []core.Title{*title})) == 0 {
 		return false, nil
 	}
+	return v.parentAllowed(ctx, viewer, title)
+}
+
+func (v Visibility) parentAllowed(ctx context.Context, viewer *core.User, title *core.Title) (bool, error) {
 	if title.ShowKey == 0 {
 		return true, nil
 	}
@@ -403,9 +410,7 @@ func (v Visibility) TitlesAllowed(viewer *core.User, titles []core.Title) []core
 
 // TitlesAllowedContext filters the title/section guard using ctx.
 func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
-	if v.PrepareTitleScope != nil {
-		ctx = v.PrepareTitleScope(ctx, viewer, titles)
-	}
+	ctx = v.prepareTitles(ctx, viewer, titles)
 	out := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		if v.TitleAllowedContext(ctx, viewer, &titles[i]) {

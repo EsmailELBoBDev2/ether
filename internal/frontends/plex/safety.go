@@ -77,9 +77,6 @@ func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibili
 		}
 		return out
 	}
-	if vis.TitleScope != nil && u != nil && !u.IsOwner && len(u.AllowedLibraries) > 0 {
-		s.playbackSections(ctx, u, ts)
-	}
 	out := vis.TitlesAllowedContext(ctx, u, ts)
 	kept := out[:0]
 	for i := range out {
@@ -163,6 +160,7 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 	}
 	vis := s.visibilityWithSectionFor(sectionFor)
 	if _, ok := s.exp().(frontend.LibraryScopeReader); ok {
+		vis.PrepareTitleChecks = s.preparePlaybackTitleScopes
 		vis.TitleScope = func(ctx context.Context, u *frontend.User, t *frontend.Title) (context.Context, bool) {
 			id, ok := sectionFor(t.Type)
 			video := titleInSectionType(t.Type, frontend.TypeMovie) || titleInSectionType(t.Type, frontend.TypeShow)
@@ -171,6 +169,14 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 			}
 			if u == nil || u.IsOwner || len(u.AllowedLibraries) == 0 {
 				return ctx, ok
+			}
+			if batch, ok := ctx.Value(playbackTitleScopesKey{}).(playbackTitleScopes); ok && batch.viewer == u {
+				if proof, found := batch.titles[t.Key]; found {
+					if proof.scoped {
+						ctx = frontend.WithLibraryVisibilityScope(ctx, proof.filter)
+					}
+					return ctx, proof.allowed
+				}
 			}
 			a, libs := s.playbackSections(ctx, u, []frontend.Title{*t})
 			sec, allowed := a.byLib[libs[t.Key]]

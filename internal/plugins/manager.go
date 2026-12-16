@@ -40,12 +40,13 @@ import (
 // Backends are the Ether services host calls end in. Any may be nil; the
 // matching host call then returns ErrUnavailable. App wiring fills them.
 type Backends struct {
-	CatalogSearch  func(ctx context.Context, query string, limit, offset int) (json.RawMessage, error)
-	LocalNFOMatch  func(ctx context.Context, r io.Reader, kind string, showID int64) (*LocalNFOMatch, error)
-	CatalogGet     func(ctx context.Context, id string) (json.RawMessage, error)
-	ViewerHistory  func(ctx context.Context, viewerID int64, limit, offset int) (json.RawMessage, error)
-	OwnItemHistory func(ctx context.Context, pluginID string, viewerID int64, limit, offset int) (json.RawMessage, error)
-	ViewerNames    func(ctx context.Context, ids []int64) (json.RawMessage, error)
+	CatalogSearch   func(ctx context.Context, query string, limit, offset int) (json.RawMessage, error)
+	LocalNFOMatch   func(ctx context.Context, r io.Reader, kind string, showID int64) (*LocalNFOMatch, error)
+	CatalogGet      func(ctx context.Context, id string) (json.RawMessage, error)
+	IdentifyListing func(context.Context, string, []ListedMediaFile, []string) (any, error)
+	ViewerHistory   func(ctx context.Context, viewerID int64, limit, offset int) (json.RawMessage, error)
+	OwnItemHistory  func(ctx context.Context, pluginID string, viewerID int64, limit, offset int) (json.RawMessage, error)
+	ViewerNames     func(ctx context.Context, ids []int64) (json.RawMessage, error)
 	// SetWatchState applies a watch-state write and returns its inverse
 	// (the previous state) for the journal.
 	SetWatchState func(ctx context.Context, pluginID string, viewerID int64, titleID string, watched bool) (previous bool, err error)
@@ -853,6 +854,12 @@ func (m *Manager) RedactDiagnostic(ctx context.Context, pluginID, text string) s
 // inspector ring (secrets redacted) and feeds failures into health.
 // Adapters (WS9) call plugins only through here.
 func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (Response, error) {
+	if req.Path == byteSourceReadPath {
+		session, _ := ctx.Value(byteSourceContextKey{}).(*byteSourceSession)
+		if session == nil || session.plugin != pluginID || req.Method != "POST" || localLaunchPrefetch(ctx) {
+			return Response{}, ErrPermissionDenied
+		}
+	}
 	privateSignIn := strings.HasPrefix(req.Path, signInPrefix)
 	if privateSignIn && (ctx.Value(signInCallKey{}) != true || req.Method != http.MethodPost) {
 		return Response{}, ErrPermissionDenied
@@ -1037,7 +1044,8 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	}
 	ms := m.now().Sub(start).Milliseconds()
 	rec := CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: ms}
-	private := req.Path == "/ether/source/file-coverage" || req.Path == "/ether/notify" || req.Path == "/ether/configure" || strings.HasPrefix(req.Path, "/subtitles/") || strings.HasPrefix(req.Path, "/ether/nzb/")
+	byteRead := req.Path == byteSourceReadPath
+	private := byteRead || req.Path == "/ether/source/file-coverage" || req.Path == "/ether/notify" || req.Path == "/ether/configure" || strings.HasPrefix(req.Path, "/subtitles/") || strings.HasPrefix(req.Path, "/ether/nzb/")
 	if !private {
 		rec.Request = redact(redactJSON(req.Body))
 		if len(rec.Request) > diagnosticBodyLimit {
@@ -1135,7 +1143,13 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		resp.Status = http.StatusOK
 		rec.Status = resp.Status
 	}
-	rec.Failure = DiagnoseRouteResponse(req.Path, resp, m.now(), redact)
+	if byteRead {
+		diagnostic := resp
+		diagnostic.Body = nil
+		rec.Failure = DiagnoseRouteResponse(req.Path, diagnostic, m.now(), nil)
+	} else {
+		rec.Failure = DiagnoseRouteResponse(req.Path, resp, m.now(), redact)
+	}
 	if private && rec.Failure != nil {
 		rec.Failure.Body = ""
 		rec.Failure.Message = ""

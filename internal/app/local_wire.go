@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -292,22 +293,28 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 // real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
-	return a.localArrLookup(ctx, root, nil)
+	return a.localArrLookup(ctx, root.Path, nil, false)
 }
 
 func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entries []localmedia.Entry) (map[string]identify.ArrInfo, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	return a.localArrLookup(ctx, root, entries)
+	return a.localArrLookup(ctx, root.Path, entries, false)
 }
 
-func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry) (map[string]identify.ArrInfo, error) {
-	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
+func (a *App) localArrLookup(ctx context.Context, root string, preview []localmedia.Entry, listingOnly bool) (map[string]identify.ArrInfo, error) {
+	if a.cfg == nil || a.db == nil || strings.TrimSpace(root) == "" {
 		return nil, nil
 	}
-	linkPaths := a.localLinkPaths(ctx, root.Path)
-	paths := newLocalArrScanPaths(root.Path, linkPaths)
+	var linkPaths scan.LinkPaths
+	var paths *localArrScanPaths
+	relative := func(name string) (string, bool) { return canonicalFolderRel(root, name) }
+	if !listingOnly {
+		linkPaths = a.localLinkPaths(ctx, root)
+		paths = newLocalArrScanPaths(root, linkPaths)
+		relative = paths.relative
+	}
 	out := map[string]identify.ArrInfo{}
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		if row.Disabled {
@@ -375,7 +382,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 						continue
 					}
 					etherAbs := filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
-					rootRel, ok := paths.relative(etherAbs)
+					rootRel, ok := relative(etherAbs)
 					if !ok || rootRel == "" {
 						continue
 					}

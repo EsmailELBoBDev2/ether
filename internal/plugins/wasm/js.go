@@ -312,6 +312,8 @@ globalThis.ether = (() => {
              playlistCreate: (kind, title, ids) => call("kinds.playlistCreate", [kind, title, ids == null ? [] : ids]),
              playlistUpdate: (kind, id, update) => call("kinds.playlistUpdate", [kind, id, update == null ? {} : update]),
              playlistDelete: (kind, id) => call("kinds.playlistDelete", [kind, id]) },
+    crypto: { run: (operation, ...args) => call("crypto." + operation, args) },
+    byteSource: { state: (...args) => call("byteSource.state", args) },
     sources: { resolve: (q) => call("sources.resolve", [q == null ? {} : q]) },
     cache: { put: (lib, name, data, opts) => call("cache.put", [lib, name ?? "", data ?? null, opts ?? null]),
              open: (blobRef) => call("cache.open", [blobRef]), read: (blobRef, range) => call("cache.read", [blobRef, range]),
@@ -340,7 +342,7 @@ globalThis.ether = (() => {
                stat: (root, path) => call("folders.stat", [root, path]) },
     events: { publish: (key, payload, correlation) => call("events.publish", correlation == null ? [key, payload == null ? {} : payload] : [key, payload == null ? {} : payload, correlation]) },
     ai: { complete: (req) => call("ai.complete", [req == null ? {} : req]) },
-    media: { probe: (source) => call("media.probe", [source == null ? {} : source]) },
+    media: { identifyListing: (arrFolder, files, selected) => call("media.identifyListing", [arrFolder, files, selected]), probe: (source) => call("media.probe", [source == null ? {} : source]) },
     notify: { owner: (text) => call("notify.owner", [text]) },
     calendar: { active: (when) => call("calendar.active", [when == null ? {} : when]) },
   };

@@ -622,6 +622,11 @@
                     "maxItems": 24,
                     "type": "array"
                   },
+                  "jobRefreshHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168
+                  },
                   "testRoute": {
                     "type": "string"
                   }
@@ -2450,7 +2455,8 @@
                   "description": "Exact host:port destinations, or operator for addresses entered by the owner."
                 },
                 "caSetting": { "type": "string" },
-                "insecureSetting": { "type": "string" }
+                "insecureSetting": { "type": "string" },
+                "playback": { "type": "boolean" }
               }
             },
             "network": {

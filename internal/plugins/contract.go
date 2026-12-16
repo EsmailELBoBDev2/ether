@@ -276,6 +276,7 @@ type ScheduleEntry struct {
 // (SPEC §5.4). Empty means none.
 // TCPPermission lists exact addresses (or "operator" for owner-entered addresses).
 type TCPPermission struct {
+	Playback        bool     `json:"playback,omitempty" yaml:"playback,omitempty"`
 	Destinations    []string `json:"destinations" yaml:"destinations"`
 	CASetting       string   `json:"caSetting,omitempty" yaml:"caSetting,omitempty"`
 	InsecureSetting string   `json:"insecureSetting,omitempty" yaml:"insecureSetting,omitempty"`
@@ -1807,11 +1808,12 @@ type StreamWaitPolicy struct {
 
 // FetchRequest is one plugin outbound HTTP call.
 type FetchRequest struct {
-	TimeoutMS int64             `json:"timeoutMs,omitempty"`
-	Method    string            `json:"method"`
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      []byte            `json:"body,omitempty"`
+	HTTPBasicAuth *core.HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	TimeoutMS     int64               `json:"timeoutMs,omitempty"`
+	Method        string              `json:"method"`
+	URL           string              `json:"url"`
+	Headers       map[string]string   `json:"headers,omitempty"`
+	Body          []byte              `json:"body,omitempty"`
 	// KeepHeadersOnRedirect lists optional host or wildcard (*.example.org)
 	// patterns (within permissions.network / granted hosts) that may keep
 	// credentials and caller headers across redirects when the target is not

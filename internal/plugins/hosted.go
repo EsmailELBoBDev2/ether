@@ -213,7 +213,17 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 }
 
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
-	if r.lifetime != nil {
+	if req.Path == byteSourceReadPath {
+		session, _ := ctx.Value(byteSourceContextKey{}).(*byteSourceSession)
+		if session == nil || session.plugin != req.PluginID || r.lifetime == nil {
+			return Response{}, ErrPermissionDenied
+		}
+		scope, err := r.byteSourceScope(session)
+		if err != nil {
+			return Response{}, err
+		}
+		ctx = context.WithValue(ctx, tcpScopeKey{}, scope)
+	} else if r.lifetime != nil {
 		r.tcpMu.Lock()
 		if r.lifetime.Err() != nil {
 			r.tcpMu.Unlock()
@@ -300,6 +310,26 @@ func (m *Manager) closeHostedTCPScopes(id string) {
 	m.mu.Unlock()
 	if r != nil && r.lifetime != nil {
 		r.closeTCPScopes()
+	}
+}
+
+func (m *Manager) closeHostedPlaybackTCPScopes() {
+	m.mu.Lock()
+	var runtimes []*hostedRuntime
+	for _, rt := range m.runtimes {
+		if r, ok := rt.(*hostedRuntime); ok && r != nil && r.lifetime != nil {
+			runtimes = append(runtimes, r)
+		}
+	}
+	m.mu.Unlock()
+	for _, r := range runtimes {
+		r.tcpMu.Lock()
+		for scope := range r.scopes {
+			if scope.playback != nil {
+				scope.closeAll()
+			}
+		}
+		r.tcpMu.Unlock()
 	}
 }
 
@@ -497,6 +527,27 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, wasm.Forbidden("only pairing calls are available on pairing paths")
 		}
 		return result(pairing(ctx, name, args[0]))
+	}
+	if strings.HasPrefix(name, "crypto.") {
+		return result(callCrypto(ctx, name, args))
+	}
+	if name == "byteSource.state" {
+		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
+		if scope == nil || scope.playback == nil || len(args) > 1 || len(raw) > 32<<10 {
+			return nil, wasm.Forbidden("byte source state is only available during a stream read")
+		}
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		if scope.ctx.Err() != nil {
+			return nil, wasm.Forbidden("the byte source is closed")
+		}
+		if len(args) == 1 {
+			scope.state = append(scope.state[:0], args[0]...)
+		}
+		if len(scope.state) == 0 {
+			return result(nil, nil)
+		}
+		return result(scope.state, nil)
 	}
 	if strings.HasPrefix(name, "tcp.") {
 		h, ok := b.h.(*host)
@@ -814,6 +865,14 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(out, nil)
 	case "cache.delete":
 		return result(nil, b.h.CacheDelete(ctx, str(0)))
+	case "media.identifyListing":
+		h, ok := b.h.(*host)
+		var files []ListedMediaFile
+		var selected []string
+		if !ok || len(args) != 3 || json.Unmarshal(args[1], &files) != nil || json.Unmarshal(args[2], &selected) != nil {
+			return nil, wasm.Forbidden("file listing identification requires a hosted background job")
+		}
+		return result(h.identifyListing(ctx, str(0), files, selected))
 	case "folders.roots":
 		v, err := b.h.FoldersRoots(ctx)
 		return result(v, err)

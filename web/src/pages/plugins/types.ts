@@ -66,7 +66,12 @@ export interface PluginGrants {
 export const TCP_OWNER_PERMISSION = "This plugin can connect to servers you list";
 
 export interface DeclaredPermissions {
-  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
+  tcp?: {
+    destinations: string[];
+    caSetting?: string;
+    insecureSetting?: string;
+    playback?: boolean;
+  };
   network?: string[];
   catalog?: string;
   viewers?: {
@@ -637,6 +642,13 @@ export function buildGrantItems(detail: PluginDetail): GrantItem[] {
       revocable: true,
     });
   }
+  if (d.tcp?.playback) {
+    items.push({
+      key: "tcp.playback",
+      label: t("Keeps approved server connections open while you watch"),
+      revocable: true,
+    });
+  }
   if (d.catalog === "read") {
     items.push({
       key: "catalog",
@@ -1126,6 +1138,7 @@ export function toFieldDef(
       if (
         typeof currentValue === "string" &&
         currentValue &&
+        !raw.optionsFrom &&
         !opts.some((o) => o.value === currentValue)
       ) {
         opts.push({ value: currentValue, label: currentValue });
@@ -1169,6 +1182,7 @@ export function toFieldDef(
         search: raw.search,
         placeholder: raw.placeholder,
         options: opts,
+        optionsFrom: raw.optionsFrom,
         numeric: raw.numeric,
       };
     }

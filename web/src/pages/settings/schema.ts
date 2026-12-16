@@ -1001,7 +1001,9 @@ export const SPIKE: FieldGroup[] = localized(() => [
         label: t("Test files"),
         kind: "list",
         placeholder: "/path/to/movie.mkv",
-        help: t("Add full paths to video files on this computer. Restart Ether after changing the list."),
+        help: t(
+          "Add full paths to video files on this computer. Restart Ether after changing the list.",
+        ),
       },
     ],
   },

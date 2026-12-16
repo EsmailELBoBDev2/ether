@@ -79,6 +79,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 		return nil, redactURLError(err)
 	}
 	c.applyIdentity(req, id)
+	began := c.now()
 	resp, _, err := c.send(c.searchClient(hctx), req, id, "hit")
 	if err != nil {
 		return nil, redactURLError(err)
@@ -141,6 +142,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 		return nil, c.responseRefusal(hctx, resp, retryAfter, err)
 	}
 	applyHint()
+	c.throttleRecovered(hctx, began)
 	return rs, nil
 }
 

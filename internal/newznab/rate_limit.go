@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -38,6 +39,7 @@ type rateLimitState struct {
 	account   cooldownAccount
 	until     time.Time // confirmed quota refusal
 	hintUntil time.Time // advisory header on a successful HTTP response
+	recovered time.Time
 }
 
 // There is no universal Newznab account-quota discovery endpoint. Let the
@@ -107,7 +109,7 @@ func (c *Client) selectCooldownAccount() cooldownAccount {
 	account := c.cooldownAccount()
 	if c.rate.account != account {
 		c.rate.account = account
-		c.rate.until, c.rate.hintUntil = time.Time{}, time.Time{}
+		c.rate.until, c.rate.hintUntil, c.rate.recovered = time.Time{}, time.Time{}, time.Time{}
 	}
 	return account
 }
@@ -188,12 +190,17 @@ WHERE excluded.retry_at_ns > newznab_account_cooldowns.retry_at_ns`, account.id,
 			"indexer", c.Config().Name, "indexer_id", c.indexerID(), "retry_at", until)
 		c.emitRateLimited(until, cause)
 	}
+	if current {
+		c.reportThrottleImpact(ctx, until)
+	}
 	return &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(core.ErrBudgetExhausted, cause)}
 }
 
 func (c *Client) accountCooldown(ctx context.Context) error {
 	if until, err := c.rateLimitUntil(ctx); err == nil {
-		return c.cooldownError(until)
+		err := c.cooldownError(until)
+		c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
+		return err
 	}
 	return nil
 }
@@ -313,4 +320,42 @@ var quotaWindow = regexp.MustCompile(`(?i)\b(?:last|past)\s+(?:(\d+|an?)\s+)?(se
 
 func nextBudgetDay(now time.Time) time.Time {
 	return now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+}
+
+func (c *Client) reportThrottleImpact(ctx context.Context, until time.Time) {
+	if c.events == nil || core.PlaybackReadFrom(ctx).PlayID == "" || c.requestCooldownAccount(ctx) != c.cooldownAccount() {
+		return
+	}
+	c.rate.mu.Lock()
+	confirmed := c.rate.until
+	c.rate.mu.Unlock()
+	// Advisory quota headers can defer requests without a throttle.
+	if confirmed.IsZero() || !c.now().Before(confirmed) {
+		return
+	}
+	c.events.PublishThrottleImpact(ctx, c.throttleSource(), until)
+}
+
+func (c *Client) throttleSource() events.SourceThrottlePayload {
+	return events.SourceThrottlePayload{SourceID: c.indexerID(), SourceName: c.Name(), SourceKind: "indexer"}
+}
+
+func (c *Client) throttleRecovered(ctx context.Context, began time.Time) {
+	if c.events == nil {
+		return
+	}
+	c.rate.mu.Lock()
+	account := c.selectCooldownAccount()
+	now := c.now()
+	report := c.requestCooldownAccount(ctx) == account && !began.Before(c.rate.until) &&
+		(c.rate.recovered.IsZero() || c.rate.until.After(c.rate.recovered))
+	if report {
+		c.rate.recovered = now
+	}
+	c.rate.mu.Unlock()
+	if report {
+		_ = c.events.PublishTyped(events.EventSourceThrottleRecovered, events.SourceThrottlePayload{
+			SourceID: account.id, SourceName: c.Name(), SourceKind: "indexer",
+		}, events.WithCorrelation(events.Correlation{SourceID: account.id}), events.WithOccurredAt(now))
+	}
 }

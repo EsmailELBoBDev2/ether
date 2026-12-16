@@ -226,10 +226,12 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 	if r == nil {
 		return // The signal is pending, stale, or already recorded.
 	}
-	if len(o.logLines) == 0 {
+	if r.ResolvedBy != "observed" && len(o.logLines) == 0 {
 		s.queueSnapshot(snapshotJob{problemID: r.ID, seq: seq, at: o.At, correlate: o.Correlate})
 	}
-	s.captureMore(r, o)
+	if r.ResolvedBy != "observed" {
+		s.captureMore(r, o)
+	}
 	s.refreshBadge(ctx)
 	s.changed()
 	if opened || reopened {
@@ -295,6 +297,9 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		pending = *state
 	}
 	decision := transition(pending, r, o, time.Time{})
+	if isThrottle(o.Type) && o.Facts != nil {
+		decision = throttleTransition(r, o)
+	}
 	if state != nil {
 		*state = decision.pending
 	}
@@ -306,7 +311,7 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	steps := []TimelineEntry{}
 	switch {
 	case decision.create:
-		opened = true
+		opened = !decision.history
 		r = &record{ID: newID(), Type: o.Type, Subject: o.Subject, Severity: sp.severity, Status: StatusOpen,
 			FirstSeen: o.At, LastSeen: o.At, Facts: map[string]string{}}
 		r.Occurrences = decision.credit
@@ -315,12 +320,17 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		}
 	case decision.reopen:
 		reopened = true
+		if r.ResolvedBy != "observed" {
+			r.CameBack++
+			steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
+		}
 		r.Status, r.ResolvedBy = StatusOpen, ""
 		r.Occurrences += decision.credit
-		r.CameBack++
-		steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
 	default:
 		r.Occurrences += decision.credit
+	}
+	if decision.history {
+		r.Status, r.ResolvedBy, r.ResolvedAt = StatusResolved, "observed", o.At
 	}
 	if o.At.After(r.LastSeen) {
 		r.LastSeen = o.At
@@ -336,6 +346,9 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 		r.Subject.Name = o.Subject.Name
 	}
 	for k, v := range o.Facts {
+		if o.At.Before(r.LastSeen) && (k == throttleRetryAt || k == "retryTime") && r.Facts[k] != "" {
+			continue
+		}
 		if v != "" {
 			r.Facts[k] = clip(v, 300)
 		}
@@ -373,7 +386,7 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	}
 	r.LogLines += len(logs)
 	r.Headline = clip(problemHeadline(r).english, 300)
-	if opened {
+	if decision.create {
 		if err := s.insert(ctx, tx, r); err != nil {
 			return false, false, nil, 0, err
 		}
@@ -449,7 +462,13 @@ func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 func (s *Service) recoverSubject(ctx context.Context, rc Recovery, at time.Time) (*record, error) {
 	k := key(rc.Type, rc.SubjectID)
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
+	query := `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`
+	if isThrottle(rc.Type) {
+		query = `SELECT id FROM problems WHERE type=? AND subject_id=?
+AND (status=? OR (status='resolved' AND resolved_by='observed'))
+ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, last_seen DESC LIMIT 1`
+	}
+	err := s.db.QueryRowContext(ctx, query, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.savePending(k, transition(s.pending[k], nil, Occurrence{}, at).pending)
 		return nil, nil
@@ -457,7 +476,10 @@ func (s *Service) recoverSubject(ctx context.Context, rc Recovery, at time.Time)
 	if err != nil {
 		return nil, err
 	}
-	return s.changeStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at, nil)
+	return s.changeStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at, func(r *record) bool {
+		retryAt, _ := time.Parse(time.RFC3339Nano, r.Facts[throttleRetryAt])
+		return !isThrottle(r.Type) || !at.Before(retryAt)
+	})
 }
 
 // Recover resolves an open problem of typ for subjectID (direct sources
@@ -499,7 +521,9 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 	if r.Type == TypeViewerRelease && status == StatusResolved && text == "Marked fixed" {
 		text = "Report dismissed"
 	}
-	if was == status {
+	confirmThrottle := was == StatusResolved && status == StatusResolved && by == "auto" &&
+		r.ResolvedBy == "observed" && isThrottle(r.Type) && !at.Before(r.LastSeen)
+	if was == status && !confirmThrottle {
 		return nil, nil
 	}
 	k := key(r.Type, r.Subject.ID)
@@ -509,7 +533,7 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 			return nil, nil
 		}
 		decision = transition(s.pending[k], r, Occurrence{}, at)
-		if !decision.resolve {
+		if !decision.resolve && !confirmThrottle {
 			s.savePending(k, decision.pending)
 			return nil, nil
 		}
@@ -774,6 +798,13 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	}
 	if r.Type == TypeRecorded {
 		localizeRecordedTimeline(tl)
+	}
+	if r.Type == TypeProviderThrottled {
+		for i := range tl {
+			if name, tail, ok := strings.Cut(tl[i].Text, " asked Ether to slow down"); ok && strings.EqualFold(name, r.Subject.ID) {
+				tl[i].Text = r.Subject.Name + " asked Ether to slow down" + tail
+			}
+		}
 	}
 	related, err := s.related(ctx, id)
 	if err != nil {

@@ -182,5 +182,25 @@ func (f *remoteFile) checkRangePause(ctx context.Context, provider, raw string) 
 	if core.IsSubtitleRead(ctx) {
 		return f.e.checkMediaPause(provider, raw)
 	}
-	return f.checkMediaPause(provider, raw)
+	err := f.checkMediaPause(provider, raw)
+	if err != nil && gateUrgent(ctx) {
+		f.e.mediaThrottleImpact(ctx, provider, err)
+	}
+	return err
+}
+
+func (e *Engine) mediaThrottleImpact(ctx context.Context, provider string, err error) {
+	if e.svc != nil && core.PlaybackReadFrom(ctx).PlayID != "" {
+		if account := e.svc.entryByID(provider); account != nil && account.api != nil {
+			account.api.throttleImpact(ctx, err)
+		}
+	}
+}
+
+func (e *Engine) mediaThrottleRecovered(provider string, began time.Time) {
+	if e.svc != nil && provider != "" {
+		if account := e.svc.entryByID(provider); account != nil && account.api != nil {
+			account.api.successAfterPause(began)
+		}
+	}
 }

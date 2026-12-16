@@ -741,7 +741,9 @@ func (m *Manager) SourceCooldown(ctx context.Context, r core.Release) error {
 	if err != nil {
 		return nil
 	}
-	return c.activeCooldown()
+	err = c.activeCooldown()
+	c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
+	return err
 }
 
 func namedBudgetError(err error, name string) error {

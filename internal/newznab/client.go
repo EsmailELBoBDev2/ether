@@ -928,6 +928,7 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 		return nil, false, redactURLError(err)
 	}
 	c.applyIdentity(req, id)
+	began := c.now()
 	resp, sent, err := c.send(client, req, id, kind)
 	if err != nil {
 		// url.Error embeds the request URL, which carries the indexer API
@@ -970,6 +971,7 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 		}
 	}
 	applyHint()
+	c.throttleRecovered(hctx, began)
 	return body, sent, nil
 }
 
@@ -3075,6 +3077,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 			}
 			return body, false, keptErr
 		}
+		c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
 		return nil, false, err
 	}
 	flightKey := nzbFlightKey(r)
@@ -3308,6 +3311,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			defer releaseHost()
 		}
 		reserved := false
+		began := c.now()
 		body, err := b.FetchNZB(hctx, fetchRel, func(rctx context.Context, kind string) error {
 			if err := c.reserve(rctx, kind); err != nil {
 				return err
@@ -3321,6 +3325,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 				err = c.recordRateLimit(hctx, limited.RetryAfter, err)
 			}
 			return nil, reserved, err
+		}
+		if reserved {
+			c.throttleRecovered(hctx, began)
 		}
 		if err := c.keepPlaybackNZB(ctx, r, body); err != nil {
 			if errors.Is(err, core.ErrNotMediaFile) {
@@ -3657,6 +3664,8 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		}
 	} else if rl := prl.get(); rl != nil {
 		_ = c.recordRateLimit(ctx, rl.RetryAfter, rl)
+	} else if hits > 0 {
+		c.throttleRecovered(ctx, started)
 	}
 	if err == nil {
 		name, id := c.Name(), c.indexerID()

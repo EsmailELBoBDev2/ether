@@ -1665,6 +1665,8 @@ func cooldownFlightKey(fk flightKey) flightKey {
 
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
+	ctx, reportThrottle := events.DeferThrottleImpact(ctx)
+	defer reportThrottle(false)
 	defer func() {
 		if r := recover(); r != nil {
 			m.mu.Lock()
@@ -1715,6 +1717,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace
 	m.mu.Unlock()
+	reportThrottle(f.failedSess != nil && !preroll && !attemptAt.IsZero() && canceledAt.IsZero() && !core.SourceRetryAt(err).IsZero())
 	if s != nil && (preroll || !playAt.IsZero() || !attemptAt.IsZero()) {
 		s.mu.Lock()
 		s.preparedForPreroll = preroll
@@ -1846,6 +1849,13 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
+	if !caps.NoPlaybackTelemetry && !core.IsBackgroundAnalysis(ctx) && !core.IsPlaybackProbe(ctx) && !deferSupersession {
+		ctx = core.WithPlaybackRead(ctx, core.PlaybackRead{
+			PlayID: s.id, TitleKey: id.key.String(), TitleName: title.Title,
+			ViewerID: s.user.ID, ViewerName: cmp.Or(s.user.Title, s.user.Username),
+			DeviceID: caps.ClientID, DeviceName: cmp.Or(caps.DeviceName, caps.Device),
+		})
+	}
 	s.threeDMode = profile.ThreeDMode
 	s.profileAudioLanguage = m.profileAudioLanguage(profile, title)
 	s.qualityOrder = profile.QualityOrder

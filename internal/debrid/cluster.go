@@ -270,17 +270,20 @@ func (s *Service) observe(e *entry, err error) {
 	s.publishBackoff(*ev)
 }
 
-func (s *Service) publishAccountPause(p *accountPacer, until time.Time, started bool) {
-	s.notifyChange()
+func (s *Service) pacedAccount(p *accountPacer) *entry {
 	s.mu.RLock()
-	var account *entry
+	defer s.mu.RUnlock()
 	for _, e := range s.entries {
 		if e.api == p {
-			account = e
-			break
+			return e
 		}
 	}
-	s.mu.RUnlock()
+	return nil
+}
+
+func (s *Service) publishAccountPause(p *accountPacer, until time.Time, started bool) {
+	s.notifyChange()
+	account := s.pacedAccount(p)
 	if account == nil {
 		return
 	}

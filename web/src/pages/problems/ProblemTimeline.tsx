@@ -184,6 +184,10 @@ function TimelineStep({
   let message = entry.textKey
     ? t(entry.textKey)
     : translateConfigMessage(supportEvidenceText(entry.text));
+  if (entry.text === "The account is answering again")
+    message = t("The account is answering again");
+  else if (entry.text === "This play was affected by the account pause")
+    message = t("This play was affected by the account pause");
   if (entry.count) message += ` ×${formatNumber(entry.count)}`;
   if (reason) message = reportReasonLabel(reason);
   else if (entry.detail?.reasonCode === "no_release" && entry.detail.reason) {

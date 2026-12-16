@@ -390,16 +390,15 @@ func NewProvider(cfg config.DebridProvider, opts ProviderOptions) (Provider, err
 // displayName names an account in logs and errors: the owner's name for it,
 // else its service ("Real-Debrid"), never the internal id.
 func displayName(cfg config.DebridProvider) string {
+	if label, ok := kindLabel(cfg.Kind); ok {
+		if cfg.Name == "" || strings.EqualFold(cfg.Name, cfg.Kind) {
+			return label
+		}
+	}
 	if cfg.Name != "" {
 		return cfg.Name
 	}
-	if label, ok := kindLabel(cfg.Kind); ok {
-		return label
-	}
-	if cfg.Kind != "" {
-		return cfg.Kind
-	}
-	return cfg.ID
+	return "A provider"
 }
 
 // kindLabel resolves a kind's display label from the registry

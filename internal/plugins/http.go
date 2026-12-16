@@ -480,7 +480,9 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 	d.Permissions.Lines, d.Permissions.NeedsViewers, d.Permissions.NeedsFolders = PermissionSheet(rec.Manifest)
 	if rec.Manifest.Ether != nil {
 		d.Permissions.Declared = rec.Manifest.Ether.Permissions
-		d.Privacy.DeclaredHosts = rec.Manifest.Ether.Permissions.Network
+		d.Privacy.DeclaredHosts = slices.DeleteFunc(slices.Clone(d.Permissions.Declared.Network), func(entry string) bool {
+			return strings.EqualFold(strings.TrimSpace(entry), OperatorNetworkEntry)
+		})
 	}
 	d.Permissions.Grants = g
 	d.Permissions.NeedsOperatorHosts = DeclaresOperatorHosts(rec.Manifest)

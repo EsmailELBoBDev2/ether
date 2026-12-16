@@ -375,7 +375,9 @@ export function PluginConnections({
   if (!plugin) return null;
   const endpoint = plugin.connectionEndpoint || (plugin.stremioOnly ? plugin.host : "");
   const hosts = new Set([
-    ...(plugin.privacy?.declaredHosts ?? []),
+    ...(plugin.privacy?.declaredHosts ?? []).filter(
+      (host) => host.trim().toLowerCase() !== "operator",
+    ),
     ...Object.keys(plugin.privacy?.observedHosts ?? {}),
   ]);
   const otherHosts = [...hosts].filter(

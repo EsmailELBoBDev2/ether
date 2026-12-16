@@ -132,9 +132,8 @@ func (c *Catalog) visibleLocalTitle(t *core.Title) bool {
 	return t != nil && !t.Adult && (t.Type != core.TypeSeason || listableSeason(t, c.now()))
 }
 
-// CachedGet applies the same catalogue visibility gates as Get without a
-// network refresh. Missing or hidden records fail closed; callers may use
-// the normal catalogue path separately to populate the local mirror.
+// CachedGet serves the stored title with the same visibility gates as Get.
+// An eligible legacy movie year can be corrected in the background.
 func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
@@ -150,6 +149,7 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 	if !c.visibleTitle(&stored.t) && !c.hasPinnedChild(ctx, &stored.t) && !c.ArrLibraryDownloaded(ctx, stored.t.Key) {
 		return nil, core.ErrNotFound
 	}
+	c.kickMovieYears([]core.Title{stored.t})
 	return &stored.t, nil
 }
 

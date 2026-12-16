@@ -30,6 +30,7 @@ import {
   selectionReason,
   shelfStateLabel,
   statusPills,
+  preloadModeLabel,
 } from "./reasons";
 
 type CachedRelease = CacheSnapshot["releases"][number];
@@ -124,12 +125,7 @@ function warmingRuleLabel(
   let rule = "";
   switch (primaryCode) {
     case "shelf":
-      rule =
-        policy?.preloadSource === "popular"
-          ? t("Managed preload shelf · Catalogue popularity")
-          : policy?.preloadSource === "recent"
-            ? t("Managed preload shelf · Newest releases")
-            : t("Managed preload shelf · Smart household blend");
+      rule = t("Managed preload shelf · {mode}", { mode: preloadModeLabel(policy?.preloadSource) });
       break;
     case "detail-warm":
       rule = t("Detail-page warming");

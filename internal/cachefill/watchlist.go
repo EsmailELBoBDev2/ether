@@ -113,7 +113,7 @@ func (m *Manager) watchlistCandidates(ctx context.Context, _ config.Cache, inten
 		if title.Type != core.TypeMovie && title.Type != core.TypeEpisode {
 			continue
 		}
-		out = append(out, candidate{Title: *title, priority: 1, intent: &intent, Selection: Selection{Key: title.Key, Title: displayTitle(*title), Type: title.Type, Reason: "Watchlist", ReasonCodes: []string{"watchlist"}}})
+		out = append(out, candidate{Title: *title, priority: priorityWatchlist, intent: &intent, Selection: Selection{Key: title.Key, Title: displayTitle(*title), Type: title.Type, Reason: "Watchlist", ReasonCodes: []string{"watchlist"}}})
 	}
 	return out, ackErr, nil
 }

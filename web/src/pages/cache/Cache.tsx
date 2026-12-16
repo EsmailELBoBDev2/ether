@@ -37,7 +37,7 @@ import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
 import { configFieldMessage, translateConfigMessage } from "../../lib/config-fields";
-import { formatBytes, formatNumber } from "../../lib/format";
+import { formatBytes, formatNumber, relativeTime } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import type { ReleaseInfo } from "../../lib/releases";
 import { REDACTED, type EtherConfig } from "../../lib/types";
@@ -50,7 +50,7 @@ import { CacheExplorer } from "./CacheExplorer";
 import { CacheOverview } from "./CacheOverview";
 import { saveWarmingPin, WarmingPolicy } from "./WarmingControls";
 import { CACHE_PRESETS, CachePresetCards, cachePresetKey } from "./presets";
-import { selectionReason, shelfStateLabel } from "./reasons";
+import { preloadModeLabel, selectionReason, shelfStateLabel } from "./reasons";
 
 const CACHE_TABS = localized(
   () =>
@@ -124,6 +124,10 @@ type PreloadStatus = {
   failed: number;
   paused: boolean;
   viewers?: number;
+  lastSelectedAt?: string;
+  emptySelectionReason?: string;
+  deferredReason?: string;
+  failureSummary?: Record<string, number>;
   selection?: {
     key: number;
     title: string;
@@ -145,6 +149,59 @@ type PreloadStatus = {
     state?: string;
   }[];
 };
+
+function preloadWaitMessage(preload?: PreloadStatus) {
+  if (preload?.paused) return t("Preloading is paused");
+  switch (preload?.deferredReason) {
+    case "playback":
+      return t("Paused while someone is watching. The next check can run after playback stops.");
+    case "disk-reserve":
+      return t("Waiting for more free disk space");
+    case "disk-unknown":
+      return t("Could not check free disk space");
+    case "owner":
+      return t("Waiting for the server owner to sign in");
+    case "disabled":
+      return t("Preloading is turned off by the cache settings");
+    case "retry":
+      return t("Preloading will try again at the next check");
+    default:
+      return preload?.state === "disabled"
+        ? t("Preloading is turned off by the cache settings")
+        : "";
+  }
+}
+
+function emptyPreloadSelection(source: string | undefined, preload?: PreloadStatus) {
+  if (
+    source !== "popular" &&
+    source !== "recent" &&
+    preload?.emptySelectionReason !== "no-requested-titles"
+  ) {
+    return t("Nothing to preload yet: Ether fills this from what your household watches");
+  }
+  if (!preload?.lastSelectedAt) return t("Waiting for the first selection");
+  switch (preload.emptySelectionReason) {
+    case "no-requested-titles":
+      return t(
+        "No titles selected. Only requested titles and titles already being watched can be chosen with these settings.",
+      );
+    default:
+      return t("No titles selected. No available titles matched your preload settings.");
+  }
+}
+
+function preloadFailureReasons(summary: PreloadStatus["failureSummary"]) {
+  return [
+    { count: summary?.unavailable, label: t("No matching source was available") },
+    { count: summary?.unplayable, label: t("The source contained no playable file") },
+    { count: summary?.service, label: t("Could not find or open a source") },
+    { count: summary?.read, label: t("Could not finish fetching the file") },
+    { count: summary?.storage, label: t("The file did not stay in the cache") },
+    { count: summary?.space, label: t("The source did not fit in the preload allocation") },
+  ];
+}
+
 export type CacheSnapshot = {
   files?: {
     libraryKey: string;
@@ -290,9 +347,13 @@ export default function Cache() {
     !boot.locked?.some(
       (path) =>
         path.startsWith("cache.") &&
-        !["cache.memoryBytes", "cache.nasShare", "cache.username", "cache.password"].includes(
-          path,
-        ) &&
+        ![
+          "cache.memoryBytes",
+          "cache.nasShare",
+          "cache.username",
+          "cache.password",
+          "cache.preloadSource",
+        ].includes(path) &&
         !(path === "cache.storage" && boot.environmentLocks?.["cache.nasShare"]),
     );
   const env = boot.environmentLocks ?? {};
@@ -371,7 +432,11 @@ export default function Cache() {
     ) {
       setError(null);
     }
-    setDraft((d) => (d ? { ...d, ...v } : d));
+    setDraft((d) =>
+      d
+        ? { ...d, ...v, ...(env["cache.preloadSource"] ? { preloadSource: d.preloadSource } : {}) }
+        : d,
+    );
   };
 
   async function pinTitle(titleKey: string) {
@@ -404,6 +469,7 @@ export default function Cache() {
           .filter(
             (key) =>
               key !== "memoryBytes" &&
+              !(key === "preloadSource" && env["cache.preloadSource"]) &&
               !(key === "dir" && draft.storage === "shared" && draft.nasShare) &&
               JSON.stringify(draft[key]) !== JSON.stringify(saved[key]),
           )
@@ -545,9 +611,24 @@ export default function Cache() {
       : presetLineName === t("Custom policy")
         ? t("Your saved settings do not match one of the presets.")
         : (savedPreset?.description ?? "");
+  const preloadSource = env["cache.preloadSource"] ? saved.preloadSource : draft.preloadSource;
+  const cataloguePreload = preloadSource === "popular" || preloadSource === "recent";
   const enabled = draft.mode !== "off",
     speculate = enabled && !draft.disableSpeculation,
     shelfEnabled = enabled && Boolean(draft.preloadEnabled);
+
+  const preloadWait = preloadWaitMessage(snap?.preload);
+  const preloadActivityMessage =
+    preloadWait ||
+    (snap?.preload.state === "selecting"
+      ? t("Choosing titles to preload")
+      : snap?.preload.state === "ready"
+        ? t("Preload check finished")
+        : snap?.preload.message) ||
+    (saved.preloadEnabled ? "" : t("Enable movie and TV preloading to build a local shelf."));
+  const preloadFailures = preloadFailureReasons(snap?.preload.failureSummary).filter(
+    (reason) => reason.count,
+  );
 
   return (
     <Workspace
@@ -1153,50 +1234,51 @@ export default function Cache() {
                   <SettingsRow
                     setting="selection-strategy"
                     title={<label htmlFor="preload-source">{t("Selection strategy")}</label>}
+                    description={
+                      env["cache.preloadSource"] ? t("Set by the environment") : undefined
+                    }
                     control={
                       <ToolbarPicker
                         id="preload-source"
                         ariaLabel={t("Selection strategy")}
-                        disabled={!shelfEnabled}
-                        value={draft.preloadSource || "smart"}
+                        disabled={!shelfEnabled || !!env["cache.preloadSource"]}
+                        value={preloadSource || "smart"}
                         onChange={(v) => patch({ preloadSource: v })}
                         searchable={false}
                         className="h-9 w-full justify-between px-3 sm:w-auto sm:min-w-48"
                         options={[
-                          { value: "smart", label: t("Smart household blend") },
-                          { value: "popular", label: t("Catalogue popularity") },
-                          { value: "recent", label: t("Newest releases") },
+                          { value: "smart", label: preloadModeLabel("smart") },
+                          { value: "popular", label: preloadModeLabel("popular") },
+                          { value: "recent", label: preloadModeLabel("recent") },
                         ]}
                       />
                     }
                   />
-                  {(!draft.preloadSource || draft.preloadSource === "smart") && (
-                    <SettingsRow
-                      setting="household-influence"
-                      title={<label htmlFor="household-weight">{t("Household influence")}</label>}
-                      description={t(
-                        "Recent repeat viewing, shared favourites and genre interests guide the shelf. Older viewing fades; no history falls back to catalogue popularity.",
-                      )}
-                      control={
-                        <span className="flex items-center gap-2">
-                          <NumberInput
-                            id="household-weight"
-                            aria-label={t("Household influence")}
-                            className="w-28"
-                            min={0}
-                            max={100}
-                            step={5}
-                            disabled={!shelfEnabled}
-                            value={draft.preloadHouseholdWeight ?? 65}
-                            onChange={(n) =>
-                              patch({ preloadHouseholdWeight: Math.max(0, Math.min(100, n)) })
-                            }
-                          />
-                          <span className="text-sm text-fg-muted">%</span>
-                        </span>
-                      }
-                    />
-                  )}
+                  <SettingsRow
+                    setting="household-influence"
+                    title={<label htmlFor="household-weight">{t("Household influence")}</label>}
+                    description={t(
+                      "In catalogue modes, this controls how much familiar genres influence the extra picks.",
+                    )}
+                    control={
+                      <span className="flex items-center gap-2">
+                        <NumberInput
+                          id="household-weight"
+                          aria-label={t("Household influence")}
+                          className="w-28"
+                          min={0}
+                          max={100}
+                          step={5}
+                          disabled={!shelfEnabled || !cataloguePreload}
+                          value={draft.preloadHouseholdWeight ?? 65}
+                          onChange={(n) =>
+                            patch({ preloadHouseholdWeight: Math.max(0, Math.min(100, n)) })
+                          }
+                        />
+                        <span className="text-sm text-fg-muted">%</span>
+                      </span>
+                    }
+                  />
                   <SettingsRow
                     setting="learn-from"
                     title={<label htmlFor="household-scope">{t("Learn from")}</label>}
@@ -1268,14 +1350,30 @@ export default function Cache() {
                     />
                     <SettingsRow
                       setting="maximum-preloaded-titles"
-                      title={<label htmlFor="preload-count">{t("Maximum preloaded titles")}</label>}
-                      description={t("Up to {max}. The allocation still limits how many fit.", {
-                        max: formatNumber(5000),
-                      })}
+                      title={
+                        <label htmlFor="preload-count">
+                          {cataloguePreload
+                            ? t("Maximum titles per check")
+                            : t("Maximum preloaded titles")}
+                        </label>
+                      }
+                      description={
+                        cataloguePreload
+                          ? t(
+                              "The space you set aside controls how many titles the shelf can hold.",
+                            )
+                          : t("Up to {max}. The allocation still limits how many fit.", {
+                              max: formatNumber(5000),
+                            })
+                      }
                       control={
                         <NumberInput
                           id="preload-count"
-                          aria-label={t("Maximum preloaded titles")}
+                          aria-label={
+                            cataloguePreload
+                              ? t("Maximum titles per check")
+                              : t("Maximum preloaded titles")
+                          }
                           className="w-28"
                           min={1}
                           max={5000}
@@ -1407,10 +1505,9 @@ export default function Cache() {
                                     ? t("Selection pass complete")
                                     : t("Waiting for the next pass")}
                       </p>
-                      <p className="mt-1 text-xs text-fg-muted">
-                        {snap?.preload.message ||
-                          t("Enable movie and TV preloading to build a local shelf.")}
-                      </p>
+                      {preloadActivityMessage && (
+                        <p className="mt-1 text-xs text-fg-muted">{preloadActivityMessage}</p>
+                      )}
                       {snap?.preload.state === "filling" && (
                         <>
                           <div
@@ -1444,14 +1541,18 @@ export default function Cache() {
                           : t("No bandwidth cap")}
                       </p>
                     </div>
-                    {(snap?.preload.failed ?? 0) > 0 && (
-                      <p className="text-xs text-fg-muted">
-                        {tn(
-                          snap?.preload.failed ?? 0,
-                          "{count} attempt skipped or interrupted this run. Unavailable or oversized titles do not stop the shelf.",
-                          "{count} attempts skipped or interrupted this run. Unavailable or oversized titles do not stop the shelf.",
-                        )}
-                      </p>
+                    {preloadFailures.length > 0 && (
+                      <div className="border-t border-border pt-3">
+                        <h3 className="text-sm font-medium">{t("Recent preload problems")}</h3>
+                        <ul className="mt-2 space-y-1 text-xs text-fg-muted">
+                          {preloadFailures.map(({ count, label }) => (
+                            <li key={label} className="flex justify-between gap-2">
+                              <span>{label}</span>
+                              <span>{formatNumber(count ?? 0)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                     {!!snap?.preload.items?.length && (
                       <div className="border-t border-border pt-3">
@@ -1490,12 +1591,21 @@ export default function Cache() {
                         <Sparkles size={16} className="text-primary" /> {t("Preload selection")}
                       </h2>
                       <p className="mt-1 text-xs text-fg-muted">
-                        {tn(
-                          snap?.preload.viewers ?? 0,
-                          "Titles chosen for the local shelf from the last pass · {count} active viewer considered",
-                          "Titles chosen for the local shelf from the last pass · {count} active viewers considered",
-                        )}
+                        {preloadModeLabel(saved.preloadSource)}
                       </p>
+                      {snap?.preload.lastSelectedAt && (
+                        <p className="mt-1 text-xs text-fg-muted">
+                          {tn(
+                            snap.preload.viewers ?? 0,
+                            "Selected {time} · {count} viewer considered",
+                            "Selected {time} · {count} viewers considered",
+                            { time: relativeTime(snap.preload.lastSelectedAt) },
+                          )}
+                        </p>
+                      )}
+                      {saved.preloadEnabled && preloadWait && (
+                        <p className="mt-1 text-xs text-fg-muted">{preloadWait}</p>
+                      )}
                     </div>
                   </div>
                   {snap?.preload.selection?.length ? (
@@ -1513,8 +1623,8 @@ export default function Cache() {
                               </span>
                               {(() => {
                                 const state =
-                                  snap.preload.items.find((it) => it.key === item.key)?.state ??
-                                  item.state;
+                                  item.state ??
+                                  snap.preload.items.find((it) => it.key === item.key)?.state;
                                 return (
                                   <Badge
                                     variant={
@@ -1555,9 +1665,9 @@ export default function Cache() {
                     </div>
                   ) : (
                     <p className="px-5 py-4 text-sm leading-relaxed text-fg-muted">
-                      {t(
-                        "Enable preloading and save to build your first selection. Movies blend discovery with household favourites; TV keeps a rolling window of episodes ready. Scores appear after the next selection pass.",
-                      )}
+                      {saved.preloadEnabled
+                        ? emptyPreloadSelection(saved.preloadSource, snap?.preload)
+                        : t("Turn on preloading and save to see which titles Ether picks.")}
                     </p>
                   )}
                 </section>

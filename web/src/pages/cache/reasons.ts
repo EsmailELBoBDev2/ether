@@ -2,6 +2,17 @@ import { t, tn } from "../../i18n";
 import { formatDate } from "../../lib/format";
 import type { CacheRetention } from "./Cache";
 
+export function preloadModeLabel(source?: string): string {
+  switch (source) {
+    case "popular":
+      return t("Household picks and popular titles");
+    case "recent":
+      return t("Household picks and new releases");
+    default:
+      return t("Only what your household watches");
+  }
+}
+
 /** Human labels for the closed cache-cause vocabulary. */
 export function causeLabel(code: string): string {
   switch (code) {

@@ -368,13 +368,14 @@ func (s *Service) hasOnlineReleaseRoots(ctx context.Context) (bool, error) {
 
 // WithReleasePage preloads local versions for a page using the same indexed
 // identity, coordinate and access predicates as the single-title lookup.
-func (s *Service) WithReleasePage(ctx context.Context, requests []core.SearchRequest) context.Context {
+func (s *Service) WithReleasePage(ctx context.Context, viewer *core.Viewer, requests []core.SearchRequest) context.Context {
 	if s == nil || len(requests) == 0 {
 		return ctx
 	}
-	allowed, _ := core.CatalogViewerAllowedLibraries(ctx)
-	page := releasePage{s, core.CatalogViewerID(ctx), allowed, map[releaseIdentity][]core.Release{}}
-	online, err := s.hasOnlineReleaseRoots(ctx)
+	readCtx := core.WithCatalogViewer(ctx, viewer)
+	allowed, _ := core.CatalogViewerAllowedLibraries(readCtx)
+	page := releasePage{s, core.CatalogViewerID(readCtx), allowed, map[releaseIdentity][]core.Release{}}
+	online, err := s.hasOnlineReleaseRoots(readCtx)
 	if err != nil {
 		return ctx
 	}
@@ -395,7 +396,7 @@ func (s *Service) WithReleasePage(ctx context.Context, requests []core.SearchReq
 		var branches []string
 		var args []any
 		for slot, key := range chunk {
-			cte, params, ok := s.eligibleReleaseIDs(ctx, key.id, key.season, key.episode, true)
+			cte, params, ok := s.eligibleReleaseIDs(readCtx, key.id, key.season, key.episode, true)
 			if ok {
 				branches = append(branches, fmt.Sprintf("SELECT matched.*, %d AS page_slot FROM (%s%s) matched", slot, cte, releaseFilesSQL(key.season >= 0)))
 				args = append(args, params...)
@@ -406,7 +407,7 @@ func (s *Service) WithReleasePage(ctx context.Context, requests []core.SearchReq
 		}
 		query := "SELECT * FROM (" + strings.Join(branches, " UNION ALL ") +
 			") page ORDER BY page_slot, size DESC, id, episode_season, episode_number"
-		rows, err := s.db.QueryContext(ctx, query, args...)
+		rows, err := s.db.QueryContext(readCtx, query, args...)
 		if err != nil {
 			return ctx
 		}
@@ -415,7 +416,7 @@ func (s *Service) WithReleasePage(ctx context.Context, requests []core.SearchReq
 		if err != nil {
 			return ctx
 		}
-		stacks, err := s.releaseStacks(ctx, hits)
+		stacks, err := s.releaseStacks(readCtx, hits)
 		if err != nil {
 			return ctx
 		}

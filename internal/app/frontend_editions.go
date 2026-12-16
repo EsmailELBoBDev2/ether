@@ -204,7 +204,9 @@ func (s surfaceEditions) WithHubVersionPage(ctx context.Context, viewer *core.Vi
 	ctx = s.WithListedVersionPage(ctx, titles)
 	if s.app != nil && s.app.resolver != nil {
 		if local := s.app.localMediaService(); local != nil {
-			ctx = s.app.resolver.WithNativeLocalFilePage(core.WithCatalogViewer(ctx, viewer), titles, local.WithReleasePage)
+			ctx = s.app.resolver.WithNativeLocalFilePage(ctx, titles, func(ctx context.Context, requests []core.SearchRequest) context.Context {
+				return local.WithReleasePage(ctx, viewer, requests)
+			})
 		}
 	}
 	return ctx

@@ -553,6 +553,14 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
+	var possible []frontend.Title
+	for _, page := range pages {
+		if page.admit != nil {
+			possible = append(possible, page.titles...)
+		}
+	}
+	ctx = s.withSeriesRows(ctx, pr.User, possible)
+	ctx = s.withRatingBatch(ctx, pr.User, possible)
 	// Resolve admission before loading wire facts, so hidden cards spend no
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)

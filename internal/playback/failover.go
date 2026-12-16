@@ -271,7 +271,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			release()
 		}
 	}()
+	finishPrepared := m.velaSelectionStage(ctx, s, "prepared_source")
 	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
+	finishPrepared()
 	resumeRelease := ""
 	if resuming && fromResume {
 		resumeRelease = res.Release.ID
@@ -345,9 +347,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			m.mu.Unlock()
 			resolveCtx := releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
+			finishRecheck := m.velaSelectionStage(ctx, s, "prepared_source_recheck")
 			next, recheckErr := resolveWithSearchEvidence(resolveCtx, func(ctx context.Context) (*core.Resolution, error) {
 				return checker.RecheckPreparedAuto(ctx, req, res)
 			})
+			finishRecheck()
 			if recheckErr == nil && next != nil {
 				preparedTried = append(preparedTried, next.FailedReleases...)
 				if next.PreferenceFailed != "" && !slices.Contains(preparedTried, next.PreferenceFailed) {
@@ -502,7 +506,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		admitted := false
 		if s.offlineOriginal == nil && len(audioRejected) == 0 && g.releaseID() != resumeRelease {
-			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
+			finishAlternates := m.velaSelectionStage(ctx, s, "video_copy_alternates")
+			alt := m.preferVideoCopy(ctx, s, profile, g, tried)
+			finishAlternates()
+			if alt != nil {
 				var err error
 				if admit != nil {
 					err = admit(alt)
@@ -1003,7 +1010,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if res.PreferenceUsed != "" {
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
+		finishOpen := m.velaSelectionStage(ctx, s, "open_and_probe")
 		g, err := m.openGenerationRetryDatabase(openCtx, s, res, fallback, cached)
+		finishOpen()
 		if transientDatabaseOpen(err) {
 			if fallbackGen != nil {
 				return adoptFallback(false)
@@ -1560,7 +1569,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			if ctx.Value(initialAlternateSearchKey{}) == true {
 				fetchCtx, cancelFetch = coldAlternateFetchContext(ctx, s, alt, i+1 < len(alternates))
 			}
+			finishFetch := m.velaSelectionStage(ctx, s, "alternate_source_fetch")
 			nzb, err := m.fetchAlternate(fetchCtx, alt, fetch)
+			finishFetch()
 			cancelFetch()
 			if err != nil {
 				if alt.OpensOnDemand() && (errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled)) {
@@ -1709,12 +1720,14 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if slowSearch {
 		req.ExcludeReleases = append(req.ExcludeReleases, s.slowSourceExclusions(slowCurrent)...)
 	}
+	finishResolve := m.velaSelectionStage(ctx, s, "resolver")
 	res, err := resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
 		if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && core.ExplicitPlay(ctx) {
 			ctx = core.WithPlaybackIdentityCheck(ctx, m.checkCandidateIdentity)
 		}
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
+	finishResolve()
 	if err != nil {
 		if fetchesSettled && ctx.Err() == nil && (errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) {
 			if paused := fetchCooldown.Failure(); paused != nil {

@@ -901,17 +901,16 @@ func (s *Service) RecordDeliveredAuto(ctx context.Context, req core.ResolveReque
 	if pin, _ := s.pinForResolve(req); pin != nil && !pin.Fallback && pin.Release.ID == resolved.Release.ID {
 		pinned = true
 	}
-	previous, ok := s.recentSlotAuto(req, dec.profile)
+	previous, ok := s.recentSlotAuto(key)
 	remembered := resolved.Release.RememberedVersion || ok && sameReleaseFile(previous.release, resolved.Release) && previous.remembered
 	s.rememberSlotAuto(key, resolved, pinned, remembered)
 }
 
-func (s *Service) recentSlotAuto(req core.ResolveRequest, profile core.QualityProfile) (recentAutoSelection, bool) {
-	key := s.slotAutoSelectionKey(req, profile)
+func (s *Service) recentSlotAuto(key autoSelectionKey) (recentAutoSelection, bool) {
 	s.mu.RLock()
 	pick := s.recentAutoSelections[key]
 	s.mu.RUnlock()
-	return pick, s.now().Before(pick.expires) && !s.VersionSourceUnavailable(req.Title.Key, pick.release)
+	return pick, s.now().Before(pick.expires) && !s.VersionSourceUnavailable(key.title, pick.release)
 }
 
 func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.QualityProfile, ranked []candidate) core.Release {
@@ -920,7 +919,7 @@ func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.Quality
 	if req.PlayedRelease != "" {
 		return core.Release{}
 	}
-	pick, ok := s.recentSlotAuto(req, profile)
+	pick, ok := s.recentSlotAuto(s.slotAutoSelectionKey(req, profile))
 	if !ok {
 		return core.Release{}
 	}
@@ -942,7 +941,7 @@ func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveReque
 	}
 	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 	req.Client = dec.caps
-	pick, ok := s.recentSlotAuto(req, dec.profile)
+	pick, ok := s.recentSlotAuto(s.slotAutoSelectionKey(req, dec.profile))
 	if !ok {
 		return versions
 	}

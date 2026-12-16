@@ -27,15 +27,20 @@ func (m *Manager) recordDeliveredRelease(s *session, g *generation) {
 	m.recordVaultPlaybackHealth(g, nil)
 	device := cmp.Or(s.caps.DeviceName, s.caps.Device, s.caps.Product, string(s.caps.Protocol))
 	release := g.res.Release
-	release.Size = core.VersionPayloadSize(release.Size, g.infoSnapshot())
+	g.mu.Lock()
+	release.Size = core.VersionPayloadSize(release.Size, g.info)
+	g.mu.Unlock()
 	history.RecordDeliveredRelease(s.ident.key, s.titleName, profileName(s.profileKey), device, release, g.historyFailover, g.historyReason)
+	req := core.ResolveRequest{Title: s.title, Client: s.caps}
+	user := s.user
 	s.mu.Unlock()
 	if auto {
 		if observer, ok := m.deps.Resolver.(interface {
 			RecordDeliveredAuto(context.Context, core.ResolveRequest, *core.Resolution)
 		}); ok {
-			user := m.effectiveResolveUser(s.stopCtx, s.user)
-			observer.RecordDeliveredAuto(s.stopCtx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &user}, g.res)
+			user = m.effectiveResolveUser(s.stopCtx, user)
+			req.User = &user
+			observer.RecordDeliveredAuto(s.stopCtx, req, g.res)
 		}
 	}
 }

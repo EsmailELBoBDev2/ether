@@ -565,7 +565,13 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 }
 
 func samePreferenceTier(a, b candidate) bool {
-	return a.sizeFit == b.sizeFit && a.playbackSlowness == b.playbackSlowness && a.autoVideo == b.autoVideo && a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.hybridDV == b.hybridDV && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
+	return a.rangeFit == b.rangeFit && a.hybridDV == b.hybridDV && sameHealthRacePreferenceTier(a, b)
+}
+
+// A health-check wave can sample different picture ranges. The startup rank
+// band still uses the full preference tier to decide which result can win.
+func sameHealthRacePreferenceTier(a, b candidate) bool {
+	return a.sizeFit == b.sizeFit && a.playbackSlowness == b.playbackSlowness && a.autoVideo == b.autoVideo && a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }
 

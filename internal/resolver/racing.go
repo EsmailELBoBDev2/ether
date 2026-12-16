@@ -530,14 +530,14 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			count = 1
 		} else {
 			// Keep a wave inside one policy tier and source band. It can
-			// sample several resolutions, but only quality peers can race
-			// each other to playback.
+			// sample several resolutions and picture ranges, but only
+			// quality peers can race each other to playback.
 			lead := cands[base]
 			same := 1
 			for same < count {
 				peer := cands[base+same]
 				if peer.rel.OpensOnDemand() || peer.keys.addonOrder > 0 ||
-					peer.keys.sourceBand != lead.keys.sourceBand || !samePreferenceTier(lead, peer) ||
+					peer.keys.sourceBand != lead.keys.sourceBand || !sameHealthRacePreferenceTier(lead, peer) ||
 					!releasepolicy.Equivalent(lead.policy, peer.policy) || !pluginKeysEqual(lead, peer) {
 					break
 				}

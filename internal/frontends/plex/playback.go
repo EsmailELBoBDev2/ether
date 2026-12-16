@@ -480,10 +480,10 @@ func (p playRequest) sameSettings(other playRequest) bool {
 }
 
 // sameHLSStartSettings accepts a loader declining direct play when the
-// admitted decision already requires HLS remux. All other controls still
+// admitted decision already requires segmented delivery. All other controls still
 // have to match, including the right to direct-stream and the chosen tracks.
 func (p playRequest) sameHLSStartSettings(expected playRequest, entry *transcodeEntry, pr *Request, rebound bool) bool {
-	if entry != nil && entry.decision.Kind == frontend.DecisionRemux &&
+	if entry != nil && (entry.decision.Kind == frontend.DecisionRemux || entry.decision.Kind == frontend.DecisionTranscode) &&
 		p.protocol == "hls" && !p.opts.DirectPlay && expected.opts.DirectPlay && p.opts.DirectStream &&
 		!p.caps.OwnerPlayback.Active() && reflect.DeepEqual(p.sourceSelectionCaps(), expected.sourceSelectionCaps()) {
 		// A named profile or profile-extra target can apply constraints only

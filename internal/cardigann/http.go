@@ -365,7 +365,7 @@ func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, er
 				}
 			}
 		}
-		var observe func(string, time.Time)
+		var observe func(string, time.Time, bool)
 		if req.nzbDownload && hresp.StatusCode/100 == 2 {
 			observe = core.NZBSegmentObserver(ctx)
 		}

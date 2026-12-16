@@ -120,6 +120,12 @@ func (s *probeSource) ReadAtContext(ctx context.Context, p []byte, off int64) (i
 	return s.ReadAtPrefetchContext(ctx, p, off)
 }
 
+// ReadAdmissionIndexAtContext uses idle connection capacity for exact index
+// reads of the candidate that admission may wait on.
+func (s *probeSource) ReadAdmissionIndexAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	return s.readAtPriority(ctx, p, off, core.PriorityReadahead)
+}
+
 // ReadViewsAtContext keeps a probe on its own lane: it copies, never lends.
 func (s *probeSource) ReadViewsAtContext(ctx context.Context, p []byte, off int64) (int, [][]byte, error) {
 	n, err := s.ReadAtContext(ctx, p, off)

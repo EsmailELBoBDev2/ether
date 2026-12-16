@@ -12,7 +12,7 @@ import (
 
 // ReadWithOpeningObserver reads the full response while a bounded side
 // parser reports opening article IDs. It preserves the caller's read limit.
-func ReadWithOpeningObserver(reader io.Reader, observe func(string, time.Time)) ([]byte, error) {
+func ReadWithOpeningObserver(reader io.Reader, observe func(string, time.Time, bool)) ([]byte, error) {
 	if observe == nil {
 		return io.ReadAll(reader)
 	}
@@ -41,7 +41,7 @@ func (w bestEffortPrefix) Write(p []byte) (int, error) {
 // observeOpeningSegments consumes only a bounded prefix of a raw or gzipped
 // NZB. The ordinary parser still validates the full descriptor and selects
 // its files. In particular, XML order is only a hint about the playable file.
-func observeOpeningSegments(input io.Reader, observe func(string, time.Time)) {
+func observeOpeningSegments(input io.Reader, observe func(string, time.Time, bool)) {
 	r := bufio.NewReader(input)
 	var body io.Reader = r
 	if magic, _ := r.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
@@ -56,8 +56,9 @@ func observeOpeningSegments(input io.Reader, observe func(string, time.Time)) {
 	dec.Strict, dec.Entity, dec.CharsetReader = false, xml.HTMLEntity, charsetReader
 	var path []string
 	var posted time.Time
-	var media bool
-	for remaining := 2; remaining > 0; {
+	var media, par2 bool
+	par2Found := false
+	for remaining := 2; remaining > 0 || !par2Found; {
 		token, err := dec.Token()
 		if err != nil {
 			return
@@ -69,7 +70,7 @@ func observeOpeningSegments(input io.Reader, observe func(string, time.Time)) {
 				return
 			}
 			if len(path) == 2 && path[1] == "file" {
-				posted, media = time.Time{}, true
+				posted, media, par2 = time.Time{}, true, false
 				for _, a := range t.Attr {
 					switch a.Name.Local {
 					case "date":
@@ -77,13 +78,24 @@ func observeOpeningSegments(input io.Reader, observe func(string, time.Time)) {
 							posted = time.Unix(sec, 0).UTC()
 						}
 					case "subject":
-						info := Classify(NameFromSubject(a.Value))
+						name := NameFromSubject(a.Value)
+						info := Classify(name)
+						par2 = info.Kind == KindPar2 && !IsPar2Volume(name)
 						media = !info.Sample && !info.Extra &&
 							(info.Kind == KindVideo || info.Kind == KindRAR || info.Kind == KindISO || info.Kind == KindUnknown)
 					}
 				}
 			}
-			if len(path) == 4 && path[1] == "file" && path[2] == "segments" && path[3] == "segment" && media {
+			if len(path) == 4 && path[1] == "file" && path[2] == "segments" && path[3] == "segment" && ((media && remaining > 0) || (par2 && !par2Found)) {
+				if par2 {
+					first := false
+					for _, attr := range t.Attr {
+						first = first || attr.Name.Local == "number" && attr.Value == "1"
+					}
+					if !first {
+						continue
+					}
+				}
 				var id string
 				if err := dec.DecodeElement(&id, &t); err != nil {
 					return
@@ -91,8 +103,12 @@ func observeOpeningSegments(input io.Reader, observe func(string, time.Time)) {
 				path = path[:len(path)-1]
 				id = strings.Trim(strings.TrimSpace(id), "<>")
 				if id != "" {
-					observe(id, posted)
-					remaining--
+					observe(id, posted, par2)
+					if par2 {
+						par2Found = true
+					} else {
+						remaining--
+					}
 				}
 			}
 		case xml.EndElement:

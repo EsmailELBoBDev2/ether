@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -40,6 +41,7 @@ type searchPreparation struct {
 	shareKey        string
 	deferValidation bool
 	checks          candidateChecks
+	coldLead        *candidateCheck
 	byID            map[string]*candidateCheck
 	byIdentity      map[string]*candidateCheck
 	identities      map[string]bool
@@ -314,7 +316,29 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	// A completed search proceeds directly to normal ranked validation.
 	if time.Since(p.first) >= discoveryWindow {
 		p.pumpLocked()
+	} else {
+		p.startColdUsenetLeadLocked()
 	}
+}
+
+// Start one actual Play's lead before the discovery window closes. The final
+// slate still owns ranking and can adopt only a matching prepared descriptor.
+func (p *searchPreparation) startColdUsenetLeadLocked() {
+	if p.closed || p.refreshingProfile || p.ctx.Value(autoPlayChecksKey{}) == nil ||
+		len(p.byID) != 0 || len(p.ranked) == 0 || channelAvailabilityCheck(p.ctx) ||
+		core.SpeculativeIndexerWork(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
+		return
+	}
+	lead := p.ranked[0]
+	r := lead.rel
+	if protocolOf(r) != core.ProtocolUsenet || r.OpensOnDemand() || lead.verified ||
+		!p.foregroundLeadEligible(lead, nil) || p.svc.isBadRelease(r) || p.svc.recentlyFailedRelease(r) {
+		return
+	}
+	if p.deferValidation && !p.svc.stagedHealthFor(p.ctx, r, false) {
+		return
+	}
+	p.coldLead = p.startDiscoveryCheckLocked(r, discoveryIdentity(r), true)
 }
 
 // startFeed checks the complete feed batch immediately, preserving the
@@ -405,32 +429,12 @@ func (p *searchPreparation) pumpLocked() {
 				continue
 			}
 		}
-		p.identities[identity] = true
-		p.releases[c.rel.ID] = c.rel
-		// A candidate actually attempted during Play spends playback
-		// capacity, even when its check overlaps ongoing discovery.
-		checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
-		cacheOnly := c.rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
-			playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == "" && !playChecks
-		if cacheOnly {
-			// Discovery does not yet know which NZB can race this torrent.
-			// Timely cache hits still count, and ranked validation can admit
-			// the ordinary provider attempt if the race does not find media.
-			checkCtx = debrid.WithPlayCacheOnly(checkCtx)
-		}
-		check := p.checks.start(checkCtx, p.svc, c.rel)
-		check.foregroundTorrent = playChecks && c.rel.Protocol == core.ProtocolTorrent
-		if !core.IsBackgroundCheck(p.ctx) {
-			check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, c.rel) }
-		}
-		p.byID[c.rel.ID] = check
-		p.byIdentity[identity] = check
+		check := p.startDiscoveryCheckLocked(c.rel, identity, playChecks)
 		active++
 		if spendsGrab(c.rel) {
 			activeGrabs++
 			youngestGrab = check.started
 		}
-		go p.refillAfter(check)
 	}
 	if p.hedge != nil {
 		p.hedge.Stop()
@@ -445,6 +449,31 @@ func (p *searchPreparation) pumpLocked() {
 	}
 }
 
+func (p *searchPreparation) startDiscoveryCheckLocked(rel core.Release, identity string, playChecks bool) *candidateCheck {
+	p.identities[identity] = true
+	p.releases[rel.ID] = rel
+	// A candidate actually attempted during Play spends playback
+	// capacity, even when its check overlaps ongoing discovery.
+	checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
+	cacheOnly := rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
+		playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == "" && !playChecks
+	if cacheOnly {
+		// Discovery does not yet know which NZB can race this torrent.
+		// Timely cache hits still count, and ranked validation can admit
+		// the ordinary provider attempt if the race does not find media.
+		checkCtx = debrid.WithPlayCacheOnly(checkCtx)
+	}
+	check := p.checks.start(checkCtx, p.svc, rel)
+	check.foregroundTorrent = playChecks && rel.Protocol == core.ProtocolTorrent
+	if !core.IsBackgroundCheck(p.ctx) {
+		check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, rel) }
+	}
+	p.byID[rel.ID] = check
+	p.byIdentity[identity] = check
+	go p.refillAfter(check)
+	return check
+}
+
 // refillAfter starts the next arrived candidate when check ends without a
 // healthy result. Before, more checks started only when another indexer
 // answered, so a page of failed top candidates waited out the slowest
@@ -456,7 +485,9 @@ func (p *searchPreparation) refillAfter(check *candidateCheck) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.pumpLocked()
+	if check != p.coldLead || time.Since(p.first) >= discoveryWindow {
+		p.pumpLocked()
+	}
 }
 
 // discoveryWindow lets concurrently dispatched indexers answer. Play then
@@ -1207,7 +1238,12 @@ func (p *searchPreparation) attach(cs []candidate) {
 	attachOne := func(c *candidate) {
 		r := c.rel
 		if original, ok := p.releases[r.ID]; ok && original.Name == r.Name && original.Size == r.Size && original.NZBURL == r.NZBURL && original.Protocol == r.Protocol {
-			c.prepared = p.byID[r.ID]
+			check := p.byID[r.ID]
+			// Full discovery can refine the file to select from a pack.
+			if check == p.coldLead && (original.NZBRef != r.NZBRef || !reflect.DeepEqual(original.Target, r.Target)) {
+				return
+			}
+			c.prepared = check
 		}
 	}
 	for i := range cs {

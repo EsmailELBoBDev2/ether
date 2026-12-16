@@ -32,14 +32,12 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	}
 	needsEvidence := input.needsEvidence(*t)
 	var holdCode string
-	var usesCatalogHold bool
 	if c, ok := s.d.Catalog.(interface {
 		MovieReleaseHold(context.Context, core.Title) catalog.BrowsabilityReason
 	}); ok && t.Type == core.TypeMovie {
 		if !t.IsReleased(input.now) && !s.hasPlaybackPin(t.Key) {
 			return TitleEvidence{Code: "outside"}, nil
 		}
-		usesCatalogHold = true
 		holdCode = c.MovieReleaseHold(ctx, *t).Code
 	}
 	if holdCode == "release_gate_home" {
@@ -48,15 +46,11 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		}
 		return TitleEvidence{Code: "home_release_wait"}, nil
 	}
-	if !needsEvidence && holdCode == "" {
+	ageAdmitted := input.catalogDigital && t.HomeReleased.IsZero() && catalog.HomeReleaseAgeAdmitted(t, input.now)
+	if holdCode == "" && (!needsEvidence || ageAdmitted) {
 		return TitleEvidence{Code: "outside"}, nil
 	}
-	var visible bool
-	if usesCatalogHold {
-		visible = holdCode == ""
-	} else {
-		visible = len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
-	}
+	visible := holdCode == "" && len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
 	check, err := s.readTitleCheck(ctx, key, input.gatePolicy)
 	if err != nil {
 		return TitleEvidence{}, err
@@ -199,6 +193,7 @@ func needsDigitalReleaseNotice(t core.Title, cfg config.Availability, now time.T
 	}
 	futureHomeDate := t.HomeReleaseChecked && t.HomeReleased.After(now)
 	recentDigital := cfg.ModeFor(hiddenMovies) == config.ModeDigital && evidenceWindow(t, now, cfg) &&
+		!catalog.HomeReleaseAgeAdmitted(&t, now) &&
 		now.Sub(t.Released) < time.Duration(cfg.EffectiveMovieEvidenceDays())*24*time.Hour
 	return futureHomeDate || recentDigital
 }

@@ -58,6 +58,22 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 			rows = withRelease(rows, r)
 		}
 	}
+	// The sources' verdict, before ranking notes refusals of its own.
+	switch {
+	case gather.Incomplete() || s.indexer == nil:
+		incomplete = errors.Join(incomplete, core.ErrSourceUnavailable)
+	case coverage.KeepPolicyOnly():
+		// Sources that refuse Keep by a rule that never ends for Keep
+		// leave the pass complete; the matcher records their kinds. Every
+		// answer missed was such a refusal, so a fleet error is only that.
+		incomplete = nil
+	case coverage.Incomplete():
+		incomplete = errors.Join(incomplete, core.ErrSourceUnavailable)
+		if until, gapOnly := coverage.KeepGapUntil(); gapOnly {
+			// Every missing answer can be asked again at a known time.
+			incomplete = &core.KeepGapError{Until: until, Share: coverage.KeepShareOnly(), Err: incomplete}
+		}
+	}
 	if hasPin {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
 	}
@@ -77,21 +93,6 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 	// Unknown ranking inputs can change the relative order of the whole set.
 	if coverage.MissingEvidence() {
 		return nil, core.ErrSourceUnavailable
-	}
-	switch {
-	case gather.Incomplete() || s.indexer == nil:
-		incomplete = errors.Join(incomplete, core.ErrSourceUnavailable)
-	case coverage.KeepPolicyOnly():
-		// Sources that refuse Keep by a rule that never ends for Keep
-		// leave the pass complete; the matcher records their kinds. Every
-		// answer missed was such a refusal, so a fleet error is only that.
-		incomplete = nil
-	case coverage.Incomplete():
-		incomplete = errors.Join(incomplete, core.ErrSourceUnavailable)
-		if until, gapOnly := coverage.GapOnly(); gapOnly {
-			// Every missing answer can be asked again at a known time.
-			incomplete = &core.KeepGapError{Until: until, Share: coverage.KeepShareOnly(), Err: incomplete}
-		}
 	}
 	var out []core.Release
 	for _, c := range ranked {

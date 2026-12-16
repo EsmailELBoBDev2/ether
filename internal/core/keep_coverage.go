@@ -183,10 +183,26 @@ func (c *SearchCoverage) KeepPolicyOnly() bool {
 	return c.KeepRefusalsOnly() && c.keep.Load()&keepShareBits == 0 && c.gapUntil.Load() == 0
 }
 
-// KeepShareOnly reports that the search missed only answers held back by
-// spent Keep shares, each until a known time (GapOnly).
+// KeepGapUntil reports, for a Keep search, whether every answer it missed
+// can be asked again at a known time, and the earliest such time. Refusals
+// that never end for Keep are complete answers and do not count. Outside
+// Keep there are no such refusals and it matches GapOnly.
+func (c *SearchCoverage) KeepGapUntil() (time.Time, bool) {
+	if c == nil || c.incomplete.Load() {
+		return time.Time{}, false
+	}
+	at := c.gapUntil.Load()
+	if at == 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(0, at), true
+}
+
+// KeepShareOnly reports that the only answers the search missed for a time
+// were held back by spent Keep shares (KeepGapUntil). Refusals that never
+// end for Keep may sit beside them.
 func (c *SearchCoverage) KeepShareOnly() bool {
-	return c.KeepRefusalsOnly() && c.keep.Load()&^keepShareBits == 0
+	return c.KeepRefusalsOnly() && c.keep.Load()&keepShareBits != 0
 }
 
 // NoteKeepRefusals copies c's Keep refusals onto ctx's coverage. It is for a

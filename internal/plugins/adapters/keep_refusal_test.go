@@ -2,10 +2,12 @@ package adapters_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,10 +101,19 @@ func TestKeepRefusalVerdicts(t *testing.T) {
 			})
 		}
 	}
-	// A refusal by policy beside an outage is still an outage.
-	t.Run("signed-out beside outage", func(t *testing.T) {
-		runRefusal(t, core.KeepCoverageSignedOut+"+outage", "", false, false)
-	})
+	// Mixed passes. A refusal by policy beside an outage is still an
+	// outage. Beside a spent share it does not change the timed wait, and
+	// the title settles with both kinds.
+	for _, r := range []refusal{
+		{core.KeepCoverageSignedOut + "+outage", "", false},
+		{core.KeepCoverageTunnelRanking + "+outage", "", false},
+		{core.KeepCoverageSignedOut + "+" + core.KeepCoverageSourceShare, "signed-out,source-share", true},
+		{core.KeepCoverageTunnelRanking + "+" + core.KeepCoverageIndexerShare, "indexer-share,tunnel-ranking", true},
+	} {
+		t.Run(r.fixture, func(t *testing.T) {
+			runRefusal(t, r.fixture, r.want, r.share, false)
+		})
+	}
 }
 
 func runRefusal(t *testing.T, kind, want string, share, held bool) {
@@ -135,63 +146,66 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 		backends["site"] = b
 		cfgs = append(cfgs, cfg)
 	}
-	switch kind {
-	case core.KeepCoverageSignedOut:
-		signedOut()
-	case core.KeepCoverageSignedOut + "+outage":
-		signedOut()
-		addPlugin("down", nil, func(context.Context, plugins.Request) (plugins.Response, error) {
-			return plugins.Response{}, errors.New("down")
-		})
-	case core.KeepCoverageSourceLimit:
-		addPlugin("refusing", map[string]any{"searchPerHour": 1}, streamOf(refusedHash))
-	case core.KeepCoverageTunnel:
-		addPlugin("refusing", nil, streamOf(refusedHash))
-		e.mgr.SetSidecarState(func(rec plugins.Record) (bool, bool) { return rec.ID == "community.example.refusing", false })
-	case core.KeepCoverageSourceShare:
-		b := addPlugin("refusing", map[string]any{"searchPerHour": 4}, streamOf(refusedHash))
-		for range 2 { // Keep's half of four
-			if _, err := b.Search(core.WithKeptBackground(ctx), other, func(context.Context, string) error { return nil }); err != nil {
-				t.Fatal(err)
+	// setup adds the sources for one refusal kind (or control).
+	setup := func(kind string) {
+		switch kind {
+		case core.KeepCoverageSignedOut:
+			signedOut()
+		case core.KeepCoverageSourceLimit:
+			addPlugin("refusing", map[string]any{"searchPerHour": 1}, streamOf(refusedHash))
+		case core.KeepCoverageTunnel:
+			addPlugin("refusing", nil, streamOf(refusedHash))
+			e.mgr.SetSidecarState(func(rec plugins.Record) (bool, bool) { return rec.ID == "community.example.refusing", false })
+		case core.KeepCoverageSourceShare:
+			b := addPlugin("refusing", map[string]any{"searchPerHour": 4}, streamOf(refusedHash))
+			for range 2 { // Keep's half of four
+				if _, err := b.Search(core.WithKeptBackground(ctx), other, func(context.Context, string) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-	case core.KeepCoverageTunnelRanking, core.KeepCoverageTunnelCondition:
-		// The source answers; the profile ranks with a plugin that needs a
-		// tunnel.
-		addPlugin("answering", nil, streamOf(refusedHash))
-	case "whole-allowance":
-		b := addPlugin("refusing", map[string]any{"searchPerHour": 4}, streamOf(refusedHash))
-		for range 4 { // playback spends the whole allowance
-			if _, err := b.Search(core.WithExplicitPlay(ctx), other, func(context.Context, string) error { return nil }); err != nil {
-				t.Fatal(err)
+		case core.KeepCoverageTunnelRanking, core.KeepCoverageTunnelCondition:
+			// The source answers; the profile ranks with a plugin that needs a
+			// tunnel.
+			addPlugin("answering", nil, streamOf(refusedHash))
+		case "whole-allowance":
+			b := addPlugin("refusing", map[string]any{"searchPerHour": 4}, streamOf(refusedHash))
+			for range 4 { // playback spends the whole allowance
+				if _, err := b.Search(core.WithExplicitPlay(ctx), other, func(context.Context, string) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-	case "outage":
-		addPlugin("down", nil, func(context.Context, plugins.Request) (plugins.Response, error) {
-			return plugins.Response{}, errors.New("down")
-		})
-	case core.KeepCoverageIndexerShare:
-		// A daily limit of four leaves Keep two requests: the first queries
-		// are answered (empty), the next fallback query is refused.
-		fallthrough
-	case "indexer-limit":
-		// A daily limit of two leaves background work nothing on any day.
-		limit := 4
-		if kind == "indexer-limit" {
-			limit = 2
-		}
-		cfgs = append(cfgs, config.Indexer{ID: "nzb", Name: "nzb", URL: "https://nzb.invalid", Enabled: true, APIKey: "k", Protocol: core.ProtocolTorrent, DailyLimit: limit})
-		transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-			body := `<rss><channel></channel></rss>`
-			if r.URL.Query().Get("t") == "caps" {
-				body = `<caps><searching><search available="yes" supportedParams="q"/><movie-search available="yes" supportedParams="q,imdbid"/></searching></caps>`
+		case "outage":
+			addPlugin("down", nil, func(context.Context, plugins.Request) (plugins.Response, error) {
+				return plugins.Response{}, errors.New("down")
+			})
+		case core.KeepCoverageIndexerShare:
+			// A daily limit of four leaves Keep two requests: the first queries
+			// are answered (empty), the next fallback query is refused.
+			fallthrough
+		case "indexer-limit":
+			// A daily limit of two leaves background work nothing on any day.
+			limit := 4
+			if kind == "indexer-limit" {
+				limit = 2
 			}
-			rec := httptest.NewRecorder()
-			rec.WriteString(body)
-			res := rec.Result()
-			res.Request = r
-			return res, nil
-		})
+			cfgs = append(cfgs, config.Indexer{ID: "nzb", Name: "nzb", URL: "https://nzb.invalid", Enabled: true, APIKey: "k", Protocol: core.ProtocolTorrent, DailyLimit: limit})
+			transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				body := `<rss><channel></channel></rss>`
+				if r.URL.Query().Get("t") == "caps" {
+					body = `<caps><searching><search available="yes" supportedParams="q"/><movie-search available="yes" supportedParams="q,imdbid"/></searching></caps>`
+				}
+				rec := httptest.NewRecorder()
+				rec.WriteString(body)
+				res := rec.Result()
+				res.Request = r
+				return res, nil
+			})
+		}
+	}
+	parts := map[string]bool{}
+	for _, part := range strings.Split(kind, "+") {
+		parts[part] = true
+		setup(part)
 	}
 	if held {
 		addPlugin("held", nil, streamOf(heldHash))
@@ -200,16 +214,16 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 	t.Cleanup(fleet.Close)
 	cfg := config.Defaults(t.TempDir())
 	for i := range cfg.Quality.Profiles {
-		switch kind {
-		case core.KeepCoverageTunnelRanking:
+		if parts[core.KeepCoverageTunnelRanking] {
 			cfg.Quality.Profiles[i].PluginScores = map[string]json.RawMessage{tunnelStep: json.RawMessage(`{}`)}
-		case core.KeepCoverageTunnelCondition:
+		}
+		if parts[core.KeepCoverageTunnelCondition] {
 			cfg.Quality.Profiles[i].ReleaseRules = []core.ReleaseRule{{ID: "dub", Name: "Dub", Action: "avoid", Conditions: []core.ReleaseCondition{{Field: tunnelStep, Operator: "equals", Value: "dub"}}}}
 		}
 	}
 	res := resolver.New(fleet, nil, db, cfg, resolver.Options{})
 	t.Cleanup(func() { _ = res.Close() })
-	if kind == core.KeepCoverageTunnelRanking || kind == core.KeepCoverageTunnelCondition {
+	if parts[core.KeepCoverageTunnelRanking] || parts[core.KeepCoverageTunnelCondition] {
 		reg := extend.New()
 		man := plugins.Manifest{ID: "test.tunnel", Version: "1", Ether: &plugins.EtherBlock{Contributes: plugins.Contributes{RankingSteps: []plugins.RankingStepMeta{{Key: "dub", Label: "Dub"}}, RuleConditions: []plugins.RuleConditionMeta{{Key: "dub", Label: "Dub"}}}}}
 		if err := reg.Register(plugins.DescriptorsFor(man)...); err != nil {
@@ -218,6 +232,12 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 		res.SetExtendRegistry(reg)
 		res.SetRankingHooks(adapters.Ranking{Manager: tunnelRanking{}, Registry: reg})
 	}
+	runVerdict(t, ctx, db, res, kind, want, share, held, parts[core.KeepCoverageIndexerShare])
+}
+
+// runVerdict runs Keep passes over the configured sources and checks the
+// job's verdict.
+func runVerdict(t *testing.T, ctx context.Context, db *sql.DB, res *resolver.Service, kind, want string, share, held, indexerShare bool) {
 	st := keep.NewStore(db, nil)
 	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: db})
 	if err != nil {
@@ -284,7 +304,7 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 	case share:
 		// A timed wait until the share is free again, not a backoff loop.
 		var reset time.Time
-		if kind == core.KeepCoverageIndexerShare {
+		if indexerShare {
 			y, m, d := start.UTC().Date()
 			reset = time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC)
 		} else {

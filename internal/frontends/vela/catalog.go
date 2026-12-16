@@ -243,6 +243,10 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 		return art, nil
 	}
 	kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageStill}
+	calendar := frontend.CalendarArtwork(r.Context())
+	if calendar {
+		kinds = append(kinds, frontend.ImageLogo)
+	}
 	page := make([]frontend.Title, 0, len(ts))
 	seen := make(map[frontend.RatingKey]bool, len(ts))
 	hasLandscape := false
@@ -309,7 +313,23 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 	for _, title := range titles {
 		images := byKey[title.Key]
 		series := byKey[cardCoverParent(title, showKeys[title.Key])]
-		for _, image := range titleCardArtwork(title, images, series) {
+		chosen := titleCardArtwork(title, images, series)
+		if calendar && len(chosen) == 0 {
+			for _, kind := range []string{frontend.ImageBackdrop, frontend.ImageLogo} {
+				fallback := firstGrantedImage(images, kind, false)
+				if fallback.Secret == "" {
+					fallback = firstGrantedImage(series, kind, false)
+				}
+				if fallback.Secret != "" {
+					chosen = []frontend.GrantedImage{fallback}
+					break
+				}
+			}
+		}
+		for _, image := range chosen {
+			if calendar && (image.Image.Path == "" || image.Secret == "") {
+				continue
+			}
 			art[title.Key] = append(art[title.Key], grantedArtworkWire(image))
 		}
 		if heroBackdrops != nil && !wideCard {

@@ -2131,7 +2131,16 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 		if frontend.ExportTitlesOnly(ctx) && s.d.CachedGetMany != nil {
 			readParents = s.d.CachedGetMany
 		}
-		allowedList, err := s.allowTitlesWithParents(ctx, v, loaded, readParents)
+		var allowedList []core.Title
+		if frontend.CalendarArtwork(ctx) {
+			allowed, err := s.ScheduledVisibility(ctx, v, "", loaded)
+			if err != nil {
+				return nil, err
+			}
+			allowedList = slices.DeleteFunc(loaded, func(title core.Title) bool { return !allowed[title.Key] })
+		} else {
+			allowedList, err = s.allowTitlesWithParents(ctx, v, loaded, readParents)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2277,7 +2286,15 @@ func (s *Service) authorizeArtwork(ctx context.Context, v *core.Viewer, device c
 		if title == nil || title.Key != key || visibility.SectionFor == nil {
 			return core.ErrNotFound
 		}
-		if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
+		if frontend.CalendarArtwork(ctx) {
+			allowed, err := s.ScheduledVisibility(ctx, v, "", []core.Title{*title})
+			if err != nil {
+				return err
+			}
+			if !allowed[key] {
+				return core.ErrNotFound
+			}
+		} else if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
 			return core.ErrNotFound
 		}
 		// The image read that follows lists the same title (ArtworkTitle).

@@ -176,6 +176,7 @@ var searchContracts = map[string]string{
 	"SearchNumbering":             "cached group cachedOnly",
 	"LookupCached":                "cached canonical lookup !fetch",
 	"ReleaseEpisodeLayout":        "cached readEpisodeLayout canonicalReleaseEpisodeLayout",
+	"libraryCandidates":           "cached Search bypass NotePrivate",
 	"rankingSession":              "lane NewResolve",
 	"verifiedReleases":            "shared verifiedAmong",
 	"verifiedAmongAt":             "shared verificationEpoch NoteKeepEvidenceGap",

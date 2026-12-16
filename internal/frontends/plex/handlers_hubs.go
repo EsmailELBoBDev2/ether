@@ -1520,7 +1520,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	// Keep the existing bounded 200-item resume window, then page it.
 	var ids []int
 	if v != cwSection {
-		ids = s.allowedSectionIDs(pr.User, parseSectionList(raw))
+		ids = s.allowedSectionIDs(r.Context(), pr.User, parseSectionList(raw))
 		if len(ids) == 1 {
 			if candidate, ok := s.sectionByIDCtx(ctx, ids[0]); ok && isKindSection(candidate) && isVideoSection(candidate) {
 				sec = candidate
@@ -1629,7 +1629,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	rawDir := strings.TrimSpace(q.Get("contentDirectoryID"))
 	sections := parseSectionList(rawDir)
 	if rawDir != "" {
-		sections = s.allowedSectionIDs(pr.User, sections)
+		sections = s.allowedSectionIDs(r.Context(), pr.User, sections)
 	}
 	var ranked bool
 	var total int

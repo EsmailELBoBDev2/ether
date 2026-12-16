@@ -42,14 +42,15 @@ func parseContentDirectories(raw string) ([]int, bool) {
 	return ids, playlists
 }
 
-func (s *Server) allowedContentSections(u *frontend.User, ids []int) []Section {
+func (s *Server) allowedContentSections(ctx context.Context, u *frontend.User, ids []int) []Section {
 	var out []Section
 	seen := map[int]bool{}
+	access := s.viewerSectionAccess(ctx, u)
 	for _, id := range ids {
 		if seen[id] {
 			continue
 		}
-		if sec, ok := s.sectionByID(id); ok && (isVideoSection(sec) || isKindSection(sec)) && s.canSeeSection(u, id) {
+		if sec, ok := access.byID[id]; ok && (isVideoSection(sec) || isKindSection(sec)) {
 			seen[id] = true
 			out = append(out, sec)
 		}
@@ -57,8 +58,8 @@ func (s *Server) allowedContentSections(u *frontend.User, ids []int) []Section {
 	return out
 }
 
-func (s *Server) allowedSectionIDs(u *frontend.User, ids []int) []int {
-	secs := s.allowedContentSections(u, ids)
+func (s *Server) allowedSectionIDs(ctx context.Context, u *frontend.User, ids []int) []int {
+	secs := s.allowedContentSections(ctx, u, ids)
 	out := make([]int, len(secs))
 	for i, sec := range secs {
 		out[i] = sec.ID
@@ -70,17 +71,18 @@ func (s *Server) allowedSectionIDs(u *frontend.User, ids []int) []int {
 // cross-library Continue Watching / On Deck when excludeContinueWatching is
 // not set. Unknown, non-video, or unauthorized directory tokens are skipped;
 // when pinned names none, the viewer's first accessible video section wins.
-func (s *Server) firstPinnedSectionID(u *frontend.User, pinned string) int {
+func (s *Server) firstPinnedSectionID(ctx context.Context, u *frontend.User, pinned string) int {
+	access := s.viewerSectionAccess(ctx, u)
 	for _, token := range strings.Split(pinned, ",") {
 		id, err := strconv.Atoi(strings.TrimSpace(token))
 		if err != nil || id <= 0 {
 			continue
 		}
-		if sec, ok := s.sectionByID(id); ok && isVideoSection(sec) && s.canSeeSection(u, id) {
+		if sec, ok := access.byID[id]; ok && isVideoSection(sec) {
 			return sec.ID
 		}
 	}
-	sections := s.userSections(u)
+	sections := access.ordered
 	for _, sec := range sections {
 		if isVideoSection(sec) {
 			return sec.ID
@@ -88,7 +90,7 @@ func (s *Server) firstPinnedSectionID(u *frontend.User, pinned string) int {
 	}
 	// A viewer with only plugin libraries still needs a Home anchor.
 	for _, id := range parseSectionList(pinned) {
-		if _, ok := s.sectionByID(id); ok && s.canSeeSection(u, id) {
+		if _, ok := access.byID[id]; ok {
 			return id
 		}
 	}
@@ -709,7 +711,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	count := countParam(r, 12)
 	rawDir := strings.TrimSpace(q.Get("contentDirectoryID"))
 	dirIDs, wantPlaylists := parseContentDirectories(rawDir)
-	allowedSecs := s.allowedContentSections(pr.User, dirIDs)
+	allowedSecs := s.allowedContentSections(ctx, pr.User, dirIDs)
 	composed := s.designerPageActive()
 	splitHome := splitContinueHomeScope(pr, q)
 	pinIndependentHome := composed && designerHomeClient(pr) &&
@@ -727,10 +729,10 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		pinned = rawDir
 	}
 	if shelves && pinned == "" {
-		pinned = s.defaultPinnedDirectories(pr.User)
+		pinned = s.defaultPinnedDirectories(ctx, pr.User)
 	}
 	pinnedIDs, _ := parseContentDirectories(pinned)
-	explicitPinnedSecs := s.allowedContentSections(pr.User, pinnedIDs)
+	explicitPinnedSecs := s.allowedContentSections(ctx, pr.User, pinnedIDs)
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
 	if promotedOnly && perDirectory && len(allowedSecs) == 1 && !wantPlaylists &&
@@ -789,7 +791,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 	}
-	firstSec := s.firstPinnedSectionID(pr.User, pinned)
+	firstSec := s.firstPinnedSectionID(ctx, pr.User, pinned)
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
 	promoteContinue := (splitHome || pinIndependentHome || !perDirectory) && composed && !shelves && firstSec != 0 && s.movedHomeContinue(ctx, pr)
 	includeContinue := false

@@ -24871,6 +24871,28 @@ func (m *Manager) HotReady(pluginID string) (HotRuntime, bool) {
 }
 ``````
 
+## Source: internal/plugins/hosted.go#*Manager.HotShadow
+
+``````
+// HotShadow reports a plugin in shadow mode: HotReady never offers it, so
+// a resolve ranks without it until the owner changes the mode.
+func (m *Manager) HotShadow(pluginID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shadow[pluginID]
+}
+``````
+
+## Source: internal/plugins/hosted.go#*Manager.HotTunnel
+
+``````
+// HotTunnel reports a plugin whose runtime needs a tunnel.
+func (m *Manager) HotTunnel(ctx context.Context, pluginID string) bool {
+	r, err := m.Get(ctx, pluginID)
+	return err == nil && m.UsesTunnel(r)
+}
+``````
+
 ## Source: internal/plugins/hosted.go#*Manager.prewarmHot
 
 ``````

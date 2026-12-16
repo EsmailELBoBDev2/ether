@@ -111,7 +111,7 @@ func TestKeepExplicitEmptyRelation(t *testing.T) {
 
 func TestKeepSiblingPayload(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"alID":2,"expand":{"trs":[{"infoHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}]}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"alID":2,"trs":["one"],"expand":{"trs":[{"id":"one","infoHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}]}`))}, nil
 	})}
 	s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{SeaDexClient: client})
 	defer s.Close()

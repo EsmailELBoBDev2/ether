@@ -645,9 +645,10 @@ type seaDexRecordsResponse struct {
 		Trs    json.RawMessage `json:"trs"`
 		Expand struct {
 			Trs []struct {
-				InfoHash     string `json:"infoHash"`
-				ReleaseGroup string `json:"releaseGroup"`
-				IsBest       bool   `json:"isBest"`
+				ID           json.RawMessage `json:"id"`
+				InfoHash     string          `json:"infoHash"`
+				ReleaseGroup string          `json:"releaseGroup"`
+				IsBest       bool            `json:"isBest"`
 			} `json:"trs"`
 		} `json:"expand"`
 	} `json:"items"`
@@ -702,6 +703,17 @@ func (s *Service) fetchSeaDex(parent context.Context, alID int64) (seaDexPayload
 			var ids []string
 			if len(item.Trs) > 0 && (json.Unmarshal(item.Trs, &ids) != nil || ids == nil || len(ids) != len(item.Expand.Trs)) {
 				return seaDexPayload{}, errors.New("incomplete release quality relation")
+			}
+			pending := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				pending[id] = true
+			}
+			for _, record := range item.Expand.Trs {
+				var id string
+				if json.Unmarshal(record.ID, &id) != nil || id == "" || !pending[id] {
+					return seaDexPayload{}, errors.New("inconsistent release quality relation")
+				}
+				delete(pending, id)
 			}
 			if item.AlID != alID || item.Expand.Trs == nil && ids == nil {
 				return seaDexPayload{}, errors.New("incomplete release quality entry")

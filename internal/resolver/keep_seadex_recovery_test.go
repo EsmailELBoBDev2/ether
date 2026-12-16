@@ -28,7 +28,7 @@ func TestKeepSeaDexRecovery(t *testing.T) {
 				} else if core.KeepWork(r.Context()) != (lane == "Keep") {
 					t.Error("wrong recovery queue")
 				}
-				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"items":[{"alID":1,"expand":{"trs":[{"releaseGroup":"Best","isBest":true}]}}]}`))}, nil
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"items":[{"alID":1,"trs":["one"],"expand":{"trs":[{"id":"one","releaseGroup":"Best","isBest":true}]}}]}`))}, nil
 			})}
 			s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{Now: clock.now, AnimeIDs: testAnimeMap(t, nil), SeaDexClient: client})
 			defer s.Close()

@@ -253,8 +253,17 @@ function deliveryLabel(p: Play): string {
       return t("Direct stream");
     case "audio-transcode":
       return t("Only audio converted");
-    case "transcode":
-      return t("Video converted");
+    case "transcode": {
+      const label = [t("Video converted")];
+      if (p.deliveryHeight && p.deliveryHeight >= 2000) {
+        label.push(t("4K"));
+      } else if (p.deliveryHeight) {
+        label.push(t("{height}p", { height: p.deliveryHeight }));
+      }
+      if (p.deliveryProcessor === "cpu") label.push(t("Software"));
+      if (p.deliveryProcessor === "gpu") label.push(t("Hardware"));
+      return label.join(" · ");
+    }
     default:
       return p.decision;
   }

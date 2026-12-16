@@ -147,7 +147,7 @@ type cancellationRecovery struct {
 }
 
 func canceledBeforeDelivery(p core.PlaySession, problem string) bool {
-	if p.BytesServed != 0 || sessionStartedPlayback(p) {
+	if p.BytesServed != 0 || p.InputFailure != "" || sessionStartedPlayback(p) {
 		return false
 	}
 	outcome := p.AttemptOutcome

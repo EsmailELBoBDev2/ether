@@ -188,6 +188,12 @@ export function activityMediaSubtitle(media: TitleDetail | null): string {
  * or "left before the picture appeared" when nothing was recorded.
  */
 export function failedReason(reason: string, outcome?: AttemptOutcome): string {
+  if (reason.startsWith("Ether could not prepare the video for copying")) {
+    return t("Ether could not prepare the video for copying");
+  }
+  if (reason === "Ether could not read the video file") {
+    return t("Ether could not read the video file");
+  }
   if (
     outcome?.code === "client_conversion_refused" ||
     reason === "The app asked to play without converting, and no version can play that way."

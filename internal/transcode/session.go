@@ -307,6 +307,8 @@ type sessionEncoding struct {
 
 // sessionDelivery owns one aspect of the session. Fields are guarded by Session.mu.
 type sessionDelivery struct {
+	deliveredEncoder    *core.EncoderStatus
+	deliveredEncoderRun int
 	completedDeliveries map[int]map[int]bool // bounded by the rolling segment window
 	tailRepairEnd       map[int]int          // last expected overflow fragment per track during tail repair
 	writingSegments     map[*segmentDeliveryEvidence]struct{}
@@ -347,6 +349,31 @@ type sessionDelivery struct {
 	// available for the lifetime of the session.
 	fmp4InitVersions map[clockScope]string // track and run sequence
 	fmp4ResetTracks  map[int]bool
+}
+
+func (s *Session) DeliveredEncoderStatus() *core.EncoderStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deliveredEncoder == nil {
+		return nil
+	}
+	status := *s.deliveredEncoder
+	return &status
+}
+
+func deliveredEncoderStatus(decision core.Decision, info core.MediaInfo, hardware bool) *core.EncoderStatus {
+	status := &core.EncoderStatus{Decision: decision, Processor: "none", Phase: "running"}
+	if video := info.Video(); video != nil {
+		status.OutputHeight = video.Height
+		if decision.EncodesVideo(info) {
+			_, status.OutputHeight = OutputGeometry(video, decision.MaxHeight)
+			status.Processor = "cpu"
+			if hardware {
+				status.Processor = "gpu"
+			}
+		}
+	}
+	return status
 }
 
 // sessionAdaptation owns one aspect of the session. Fields are guarded by Session.mu.

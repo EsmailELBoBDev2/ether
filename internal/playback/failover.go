@@ -1719,7 +1719,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		m.noteStaleRelease(s.ident.key, id, s.title, res.Release.ID, "preferred release failed validation")
 	}
 	if slowSearch && !s.claimSlowSourceCandidate(slowCurrent, res.Release) {
-		return nil, core.ErrNotAvailable
+		// A standby can claim this release while Resolve is in flight.
+		// Refresh the exclusions before spending the live candidate attempt.
+		return nil, core.ErrMoreCandidates
 	}
 	pinned := m.ownerChoiceCovers(s, res.Release.ID)
 	if !pinned && (search.KnownWrong(res.Release) || (remaining == search.Remaining() && !search.Admit())) {
@@ -3124,7 +3126,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if !fo.startup && !beforePicture {
 		ctx = core.WithDebridActiveRecovery(ctx)
 	}
-	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.fileRecovery || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
+	rememberedSlow := fo.slowSource && s.binding == core.SourceBindingRemembered
+	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.fileRecovery || fo.repeatedStalls || fo.startup || rememberedSlow || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
 	// Keep the existing candidate order and parallel search for transport
@@ -3536,9 +3539,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return next
 	}
-	if fo.down && !fo.repeatedStalls {
-		g = acceptStandby(m.joinSpeedAlternate(ctx, cur, tried))
-	}
 	var preferCopy func(*generation) bool
 	if !direct && !fo.encoder {
 		if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
@@ -3547,8 +3547,23 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 	}
-	if fo.slowSource && g != nil && preferCopy != nil && !preferCopy(g) {
-		fallbackGen, g = g, nil
+	replacementRank := func(next *generation) int {
+		rank := 0
+		if preferCopy != nil && !preferCopy(next) {
+			rank += 2
+		}
+		if fo.slowSource && currentMeasured && replacementBps(next, oldInfo.Duration) > maxSourceBps {
+			// A candidate trial can admit a larger input. Prefer a copy
+			// that already fits the sustained rate over that fallback.
+			rank++
+		}
+		return rank
+	}
+	if fo.down && !fo.repeatedStalls {
+		g = acceptStandby(m.joinSpeedAlternate(ctx, cur, tried))
+		if fo.slowSource && g != nil && replacementRank(g) > 0 {
+			fallbackGen, g = g, nil
+		}
 	}
 	var budget *failoverBudget
 	if fo.slowSource {
@@ -3605,7 +3620,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		search = searchKnownAlternates
 	} else if fo.repeatedStalls {
 		search = searchStallRecovery
-	} else if fo.sourceStarved && beforePicture {
+	} else if rememberedSlow || fo.sourceStarved && beforePicture {
 		search = searchSlowStartup
 	}
 	const maxFailoverMorePasses = 8
@@ -3719,10 +3734,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				g = nil
 				break
 			}
-			if err == nil && preferCopy != nil && !preferCopy(g) {
+			if err == nil && replacementRank(g) > 0 {
 				if fallbackGen == nil {
 					fallbackGen = g
 					copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, 500*time.Millisecond)
+				} else if fo.slowSource && replacementRank(g) < replacementRank(fallbackGen) {
+					m.dropGeneration(fallbackGen)
+					fallbackGen = g
 				} else {
 					m.dropGeneration(g)
 				}
@@ -3805,9 +3823,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 		if fo.slowSource && !direct && g == nil && ctx.Err() == nil {
-			// The standby may have become ready while the live attempt ran.
-			if ready := acceptStandby(cur.takeSpeedAlternate(tried)); ready != nil {
-				if fallbackGen == nil || preferCopy != nil && preferCopy(ready) {
+			// Give an already-started standby time to finish when the live
+			// search found no preferred replacement.
+			if ready := acceptStandby(waitSpeedAlternate(searchCtx, cur, tried, 2*time.Second)); ready != nil {
+				if fallbackGen == nil || replacementRank(ready) < replacementRank(fallbackGen) {
 					g = ready
 				} else {
 					m.dropGeneration(ready)
@@ -4004,11 +4023,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if err == nil {
 			if fo.down {
 				budget := maxOutputBps
-				if fo.slowSource {
-					// A source swap solves input starvation. Only independent
-					// client link evidence justifies limiting the output.
-					budget = clientBudget
-				} else if g.trialSourceBps > 0 {
+				if g.trialSourceBps > 0 {
 					budget = outputBudget(g.trialSourceBps * downFailoverHeadroom)
 				}
 				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && budget > 0 {

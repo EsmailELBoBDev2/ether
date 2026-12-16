@@ -458,13 +458,17 @@ func (m *Manager) joinSpeedAlternate(ctx context.Context, g *generation, tried [
 	if !known || buffer < 4*time.Second {
 		return nil
 	}
+	return waitSpeedAlternate(ctx, g, tried, min(2*time.Second, buffer/4))
+}
+
+func waitSpeedAlternate(ctx context.Context, g *generation, tried []string, wait time.Duration) *generation {
 	g.standby.mu.Lock()
 	done := g.standby.prepared
 	g.standby.mu.Unlock()
 	if done == nil {
 		return nil
 	}
-	timer := time.NewTimer(min(2*time.Second, buffer/4))
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-done:

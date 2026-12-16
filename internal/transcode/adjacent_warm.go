@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -9,6 +10,7 @@ import (
 
 const (
 	adjacentWarmWindow   = 7 * time.Second
+	clientRungWarmWindow = 10 * time.Second
 	adjacentWarmCooldown = 25 * time.Second
 	adjacentTimelineAge  = 20 * time.Second
 	adaptiveFetchGrace   = 3 * time.Second
@@ -27,6 +29,8 @@ type adjacentRungWarm struct {
 	origin               rungWarmOrigin
 	planning             bool
 	starting             <-chan struct{}
+	launchDone           chan struct{}
+	launchErr            error
 	done                 chan struct{}
 	through              int
 	ctx                  context.Context
@@ -86,7 +90,7 @@ func (s *Session) maybeWarmAdjacentLocked() {
 	s.queueRungWarmLocked(track, start, now, automaticRungWarm)
 }
 
-// WarmRung queues a single rendition on the same spare slot as automatic
+// WarmRung starts a single rendition on the same spare slot as automatic
 // warming. A segment GET retains ownership of any foreground switch.
 func (s *Session) WarmRung(ctx context.Context, id string) (reason, detail string) {
 	s.mu.Lock()
@@ -129,7 +133,10 @@ func (s *Session) WarmRung(ctx context.Context, id string) (reason, detail strin
 			return "warm_not_needed", ""
 		}
 		if replace == nil {
-			return s.queueRungWarmLocked(track, start, now, clientRungWarm)
+			if reason, detail := s.queueRungWarmLocked(track, start, now, clientRungWarm); reason != "" {
+				return reason, detail
+			}
+			return s.waitClientRungWarmLocked(ctx, s.adjacentWarm)
 		}
 
 		s.cancelAdjacentWarmLocked()
@@ -137,6 +144,23 @@ func (s *Session) WarmRung(ctx context.Context, id string) (reason, detail strin
 			return "warm_unavailable", "drain_not_ready"
 		}
 	}
+}
+
+func (s *Session) waitClientRungWarmLocked(ctx context.Context, warm *adjacentRungWarm) (string, string) {
+	s.mu.Unlock()
+	select {
+	case <-warm.launchDone:
+	case <-warm.ctx.Done():
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	if warm.run != nil && (s.cur == warm.run || s.adjacentWarm == warm && warm.ctx.Err() == nil) {
+		return "", ""
+	}
+	if errors.Is(warm.launchErr, errHardwareCapacity) || errors.Is(warm.launchErr, ErrVAAPIToneCapacity) {
+		return "warm_unavailable", "encoder_busy"
+	}
+	return "warm_unavailable", ""
 }
 
 func (s *Session) waitRungWarmDrainLocked(ctx context.Context, done <-chan struct{}) bool {
@@ -217,7 +241,13 @@ func (s *Session) queueRungWarmLocked(track, start int, now time.Time, origin ru
 	if !s.rungWarmNeededLocked(track, start, origin) {
 		return "warm_not_needed", ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), adjacentWarmWindow)
+	window := adjacentWarmWindow
+	if origin == clientRungWarm {
+		// A client may spend several seconds gathering startup samples before
+		// its first request for the warmed rendition.
+		window = clientRungWarmWindow
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), window)
 	slotCtx, release, err := s.m.acquirePrioritySlot(ctx, slotAdjacentRung, false)
 	if err != nil {
 		cancel()
@@ -231,7 +261,7 @@ func (s *Session) queueRungWarmLocked(track, start int, now time.Time, origin ru
 	}
 	warm := &adjacentRungWarm{
 		from: s.cur.track, track: track, segment: start, through: start + 1,
-		origin: origin, ctx: slotCtx, cancel: cancel, done: make(chan struct{}),
+		origin: origin, ctx: slotCtx, cancel: cancel, done: make(chan struct{}), launchDone: make(chan struct{}),
 	}
 	s.adjacentWarm = warm
 	if origin != mediaRungWarm {
@@ -298,12 +328,15 @@ func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm,
 		if s.adjacentWarm == warm {
 			s.cancelAdjacentWarmLocked()
 		}
+		close(warm.launchDone)
 		s.mu.Unlock()
 		return
 	}
 	warm.planning = true
 	s.wantTrack = warm.track
 	err := s.startRunAttemptLocked(ctx, warm.segment, false, false, false, false, nil, nil, warm)
+	warm.launchErr = err
+	close(warm.launchDone)
 	if warm.planning {
 		s.wantTrack = warm.from
 	}

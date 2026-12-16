@@ -794,7 +794,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	// A different variant has its own opening. An empty run on the
 	// previous variant gives no reason to skip this one's requested cut.
-	if s.emptyTrack != s.wantTrack {
+	if warm == nil && s.emptyTrack != s.wantTrack {
 		s.emptyTrack = s.wantTrack
 		s.emptyRuns, s.emptyAt, s.lastReal = 0, -1, -1
 	}
@@ -822,7 +822,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	rp := s.runPlanLocked(seg)
 	if warm != nil && (!rp.decision.EncodesVideo(s.info) || enhancementSelected(rp.decision)) {
-		return errStartSuperseded
+		return core.ErrNotAvailable
 	}
 	if d, ok := s.capacityDecisions[s.wantTrack]; ok && rp.decision.EncodesVideo(s.info) {
 		rp.decision.MaxHeight = minPositive(rp.decision.MaxHeight, d.MaxHeight)
@@ -1023,21 +1023,26 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				s.continuation = spec.hardwareReservation
 			}
 		} else {
-			hw, spec = s.m.selectRunHardware(hw, spec, failed, s.id, prepare)
+			replacing := s.id
+			if warm != nil {
+				// The foreground keeps its tone-map capacity while warming.
+				replacing = ""
+			}
+			hw, spec = s.m.selectRunHardware(hw, spec, failed, replacing, prepare)
 		}
 		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
+	// The real tone-map admission below reserves capacity for the selected
+	// graph. Ladder estimates can use another output size or be unknown.
 	if warm != nil {
-		// A warm-up runs alongside the current encoder. Check the actual
-		// selected graph with the current encoder included in the load.
-		if s.cur == nil || s.cur.hw && !spec.usesHW() || graphFailure(spec) != nil {
+		if s.cur == nil {
 			return errStartSuperseded
 		}
-		if key, ok := vaapiToneKeyForState(hw, spec); ok &&
-			s.m.ladderToneSpeed(hw, spec, key, "") < ladderAdmissionSpeed {
-			return errStartSuperseded
+		if s.cur.hw && !spec.usesHW() {
+			// Keep a speculative encode from competing with playback on the CPU.
+			return fmt.Errorf("%w: %s", errHardwareCapacity, spec.hardwareSkipReason)
 		}
 	}
 	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {
@@ -1417,11 +1422,15 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if err == nil {
 		finishTone = s.m.admitVAAPIToneFor(runHW, &spec, s.id)
 		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
-			s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
-			if spec.vaapiToneDecision.contended {
+			if warm != nil {
 				err = ErrVAAPIToneCapacity
 			} else {
-				err = graphFailure(spec)
+				s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
+				if spec.vaapiToneDecision.contended {
+					err = ErrVAAPIToneCapacity
+				} else {
+					err = graphFailure(spec)
+				}
 			}
 		}
 	}
@@ -1616,7 +1625,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.proc = proc
 		r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
 		warm.run = r
-		s.log.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg)
+		runLog.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg)
 		s.watchers.Add(1)
 		go s.watch(r, stderr)
 		s.broadcastLocked()

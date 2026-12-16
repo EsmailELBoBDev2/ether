@@ -158,6 +158,11 @@ func (m *Manager) vaapiHDRFallback(st *hardwareState, info core.MediaInfo, caps 
 				continue
 			}
 			m.guardDecode(&spec, "")
+			method := spec.vaapiToneMethod(v, planPicture(spec, v, codec))
+			if method == "" {
+				continue
+			}
+			spec.vaapiToneDecision = &VAAPIToneDecision{Route: "gpu", method: method}
 			plan := planVideo(spec, v)
 			if plan.err == nil && hardwareToneGraph(plan) {
 				if key, ok := vaapiToneKeyForState(device, spec); ok {
@@ -269,8 +274,12 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 								if len(candidates) == 0 {
 									return ""
 								}
+								variant := fmt.Sprintf("%t:%t:%v", tenBit, full, candidates)
+								if amdVAAPIMain10Unsafe(vaapiDevice(hw)) {
+									variant += ":software-upload"
+								}
 								capKey := decodeKey{operation: "hdr-to-sdr", accel: AccelVAAPI, device: vaapiDevice(hw),
-									codec: encoder, profile: source, variant: fmt.Sprintf("%t:%t:%v:upload=%t", tenBit, full, candidates, amdVAAPIMain10Unsafe(vaapiDevice(hw)))}
+									codec: encoder, profile: source, variant: variant}
 								ok, reason := cache.request(capKey, func() (bool, string) {
 									method := probeVAAPIToneMap(cache.ctx, d, hw, ffprobe, dir, key, candidates)
 									if method == "" {

@@ -62,7 +62,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			continue
 		}
 		col, kind, desc, defaultDesc := parseBrowseSort(q)
-		if col == "seq" || col == "rating_key" || (col == "released" && q.CollectionID > 0) || !q.NoTotal || q.CheapTotal || strings.TrimSpace(q.Cursor) != "" || q.Hidden || (kind == "last_viewed" || kind == "field") {
+		if col == "seq" || col == "rating_key" || q.CollectionID > 0 || !q.NoTotal || q.CheapTotal || strings.TrimSpace(q.Cursor) != "" || q.Hidden || (kind == "last_viewed" || kind == "field") {
 			fallbacks = append(fallbacks, i)
 			continue
 		}
@@ -158,11 +158,11 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 						armArgs = append(armArgs, e.limit+1)
 						continue
 					}
-					subSQL, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref, i."+e.col+" AS sort_col", e.plan.baseWhere,
+					subSQL, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref, i."+e.col, e.plan.baseWhere,
 						e.plan.baseArgs, browseOrderBy(e.col, e.desc), e.limit+1)
 					arms[armIdx] = fmt.Sprintf(
-						`SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY sub.sort_col %s, sub.item_ref %s) AS pos FROM (%s) sub) arm%d`,
-						dir, tie, subSQL, armIdx,
+						`SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY sub.%s %s, sub.item_ref %s) AS pos FROM (%s) sub) arm%d`,
+						e.col, dir, tie, subSQL, armIdx,
 					)
 					armArgs = append(armArgs, ei)
 					armArgs = append(armArgs, args...)

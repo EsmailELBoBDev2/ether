@@ -312,6 +312,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 			continue
 		}
+		if s.stalledInputLocked(n) && availability != segmentFinalizing {
+			s.mu.Unlock()
+			s.writeMediaWaitError(w, "segment", t, n, core.ErrSourceUnavailable)
+			return
+		}
 		if dependency != n {
 			seekSegment = dependency
 			if s.measuredMKV {
@@ -1191,6 +1196,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				}
 			}
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return
+		}
+		if s.stalledInputLocked(InitSegment) {
+			s.mu.Unlock()
+			s.writeMediaWaitError(w, "init", t, InitSegment, core.ErrSourceUnavailable)
 			return
 		}
 		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {

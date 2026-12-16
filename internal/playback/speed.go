@@ -107,13 +107,18 @@ type deliverySample struct {
 // post-warmup window. Never feed resolver capacity hints from steady-state
 // consumer-paced wall-clock windows; use burstRate only while unthrottled.
 type deliveryTracker struct {
-	samples [12]deliverySample
-	count   int
+	samples      [12]deliverySample
+	count        int
+	lastBytes    int64
+	lastProgress time.Time
 }
 
 func (d *deliveryTracker) reset() { *d = deliveryTracker{} }
 
 func (d *deliveryTracker) record(cur core.SourceDelivery, now time.Time) {
+	if cur.Bytes != d.lastBytes {
+		d.lastBytes, d.lastProgress = cur.Bytes, now
+	}
 	keep := 0
 	for i := 0; i < d.count; i++ {
 		s := d.samples[i]
@@ -164,15 +169,20 @@ type playbackSpeedEvidence struct {
 	epoch       uint64
 	read        readEvidence
 	blocked     time.Duration
+	pending     *sourceRead
 	hasDelivery bool
 	delivery    core.SourceDelivery
 	netBps      float64
+	netProgress time.Time
 	burstBps    float64
 	clientBps   float64
 }
 
 func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e playbackSpeedEvidence, valid bool) {
-	e.blocked = g.reads.longest(now)
+	e.pending = g.reads.oldest(now)
+	if e.pending != nil {
+		e.blocked = now.Sub(e.pending.start)
+	}
 	if rep, ok := g.src.(core.SourceDeliveryReporter); ok {
 		e.delivery, e.hasDelivery = rep.SourceDelivery(), true
 	}
@@ -190,6 +200,7 @@ func (m *Manager) speedEvidence(s *session, g *generation, now time.Time) (e pla
 	if e.hasDelivery {
 		minNetSpan := max(minWin, min(4*time.Second, max(time.Second, m.opts.SpeedGrace)))
 		e.netBps, e.burstBps = s.delivery.rates(e.delivery, now, minNetSpan)
+		e.netProgress = s.delivery.lastProgress
 	}
 	return e, true
 }
@@ -545,18 +556,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	// A blocked read with no recent progress needs source recovery even
 	// while the player is consuming previously buffered media.
 	if g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet && blocked >= deadSourceReadTime &&
-		evidence.netBps == 0 && !evidence.read.last.After(now.Add(-deadSourceReadTime)) {
-		if !g.backgroundFailover.Load() {
-			at := viewerPositionForStall(s, hls)
-			if g.deadReadAttempt.Swap(now.Add(-blocked).UnixNano()) != now.Add(-blocked).UnixNano() {
-				m.startDownFailover(s, g, at, failoverOpts{
-					reason: "media source stalled", hardStall: true, followPlayer: true, preserveBuffer: true,
-					stillNeeded: func() bool {
-						return s.current() == g && (!tracksSeeks || seekSource.RecoveryBuffer().SeekAt == recovery.SeekAt)
-					},
-				})
-			}
-		}
+		!evidence.netProgress.After(now.Add(-deadSourceReadTime)) &&
+		!evidence.read.last.After(now.Add(-deadSourceReadTime)) {
+		m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending)
 		return
 	}
 	// Timeline stalls are independent evidence. Pulled segments can have a
@@ -809,15 +811,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	})
 }
 
-func viewerPositionForStall(s *session, hls core.HLSSession) time.Duration {
-	if position, ok := hls.(core.PlaybackPosition); ok {
-		return position.RequestedPosition()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.viewerPosition
-}
-
 // noteFailedDownFailover bounds unsuccessful adaptation attempts without
 // stopping a source that is still delivering. Slow is not broken.
 func (m *Manager) noteFailedDownFailover(s *session, tried []string) {
@@ -838,15 +831,15 @@ func (m *Manager) noteFailedDownFailover(s *session, tried []string) {
 	s.mu.Unlock()
 }
 
-func (m *Manager) startDownFailover(s *session, g *generation, at time.Duration, opts failoverOpts) {
+func (m *Manager) startDownFailover(s *session, g *generation, at time.Duration, opts failoverOpts) bool {
 	if !g.backgroundFailover.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		g.backgroundFailover.Store(false)
-		return
+		return false
 	}
 	m.wg.Add(1)
 	m.mu.Unlock()
@@ -875,6 +868,7 @@ func (m *Manager) startDownFailover(s *session, g *generation, at time.Duration,
 			}
 		}
 	}()
+	return true
 }
 
 // A lower output rate can help delivery, but the encoder still reads the

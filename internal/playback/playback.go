@@ -301,6 +301,8 @@ type Manager struct {
 	identityLogs      identityRejectionLogs
 	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
+	stalledMu         sync.Mutex
+	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]*sourceRead
 	subtitleScheduled map[string]bool
 	subtitleRunning   bool
 	channelWarmActive int

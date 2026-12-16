@@ -2327,6 +2327,7 @@ func (m *Manager) snapshotWithEncoder(s *session, now time.Time) *core.PlaySessi
 			ps.DecisionReason = e.Decision.Reason
 			decision := e.Decision
 			ps.DeliveryDecision = &decision
+			ps.AudioEffects = decision.AppliedAudioEffects()
 		}
 	}
 	return ps

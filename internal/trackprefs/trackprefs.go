@@ -918,6 +918,12 @@ type AudioProcessing struct {
 	Measurement   *core.Loudness
 }
 
+// RequestsFilters reports an explicit request to process the audio.
+func (p AudioProcessing) RequestsFilters() bool {
+	return (p.Dialogue != nil && *p.Dialogue) || (p.Loudness != nil && *p.Loudness) ||
+		(p.VolumePercent > 0 && p.VolumePercent != 100)
+}
+
 // AudioFiltersForPlayback combines client controls with the owner's defaults.
 func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []string {
 	dialogue, loudness := r.DialogueBoost, r.Loudness
@@ -931,7 +937,7 @@ func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []
 	switch {
 	case dialogue && channels >= 6:
 		f = append(f, "pan=stereo|FL=0.7*FL+0.7*FC|FR=0.7*FR+0.7*FC")
-	case dialogue && channels > 0 && request.Dialogue != nil:
+	case dialogue && request.Dialogue != nil:
 		// A separate center channel is unavailable for the surround mix.
 		f = append(f, "speechnorm=l=1")
 	}
@@ -939,7 +945,7 @@ func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []
 		f = append(f, "acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2")
 	}
 	if loudness {
-		filter := "loudnorm=I=-16:TP=-1.5:LRA=11"
+		filter := "loudnorm=I=-16:TP=-1.5:LRA=11:linear=false"
 		if m := request.Measurement; m != nil && len(f) == 0 {
 			gain := -16 - m.LUFS
 			if m.PeakDBTP+gain <= -1.5 && m.RangeLU <= 11 {

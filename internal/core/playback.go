@@ -298,9 +298,6 @@ type DecideOptions struct {
 	AudioStream    int      // selected stream index, -1 default
 	SubtitleStream int      // -1 none
 	AudioFilters   []string // trusted owner/viewer audio processing; forces audio encoding
-	// PreserveVideoForAudioFilters skips optional audio processing if it
-	// would turn a playable video copy into a video encode.
-	PreserveVideoForAudioFilters bool
 	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
 	PreserveLosslessAudio bool
 	ForceAudioEncode      bool // a copied track failed the negotiated output profile
@@ -401,10 +398,11 @@ type PlaySession struct {
 	// DecisionVideoCopy and DecisionAudioCopy say whether the current
 	// decision copies each stream (additive): a remux with
 	// DecisionAudioCopy false is transcoding only the audio.
-	DecisionVideoCopy bool  `json:"decisionVideoCopy,omitempty"`
-	DecisionAudioCopy bool  `json:"decisionAudioCopy,omitempty"`
-	BytesServed       int64 // media bytes written to client responses
-	SpeedBps          int64 // recent delivery rate, bytes per second
+	DecisionVideoCopy bool         `json:"decisionVideoCopy,omitempty"`
+	DecisionAudioCopy bool         `json:"decisionAudioCopy,omitempty"`
+	AudioEffects      AudioEffects `json:"audioEffects,omitempty"`
+	BytesServed       int64        // media bytes written to client responses
+	SpeedBps          int64        // recent delivery rate, bytes per second
 	// BufferedBytes is contiguous media downloaded ahead of the reader; zero
 	// when the source cannot report it. BufferedUntil is the absolute media
 	// time that read-ahead reaches, zero when unknown.

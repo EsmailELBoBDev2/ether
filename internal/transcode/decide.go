@@ -858,7 +858,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, "", true)) == SubtitleImageWindow {
 		opts.SubtitleStream = -1
 	}
-	sourceCaps := caps
 	v := info.Video()
 	a := pickAudio(info, opts.AudioStream)
 	sourceKbps, sourceVideo := sourceRates(info, v)
@@ -1183,17 +1182,6 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, caps.BitrateLimitReason(remuxKbps, bitrateCap))
 	} else if v != nil && len(videoIssues) == 0 && !hlsVideoOK(v.Codec) {
 		why = append(why, fmt.Sprintf("video codec %s cannot be carried in HLS", v.Codec))
-	}
-
-	// Optional audio processing can move playback to a container with more
-	// restrictive video support. Keep the original path if only the filter
-	// would require video encoding.
-	if v != nil && opts.PreserveVideoForAudioFilters && len(d.AudioFilters) > 0 {
-		original := opts
-		original.AudioFilters = nil
-		if withoutFilters := Decide(info, sourceCaps, original, pol); !withoutFilters.EncodesVideo(info) {
-			return withoutFilters
-		}
 	}
 
 	// 3. Full transcode.

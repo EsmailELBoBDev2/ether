@@ -1,6 +1,9 @@
 package core
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Loudness is how loud an audio item plays and where it starts, ends and
 // fades, so a client can level it (ReplayGain 2.0, reference -18 LUFS) and
@@ -48,4 +51,32 @@ const (
 type HistoryPlay struct {
 	Key RatingKey
 	At  time.Time
+}
+
+// AudioEffects records the processing applied to an encoded audio track.
+type AudioEffects uint8
+
+const (
+	AudioDialogueBoost AudioEffects = 1 << iota
+	AudioLoudnessLevelling
+	AudioNightMode
+)
+
+// AppliedAudioEffects reflects the encoder's filter chain.
+func (d *Decision) AppliedAudioEffects() AudioEffects {
+	if d == nil || d.AudioCopy || d.Kind == DecisionDirectPlay {
+		return 0
+	}
+	var effects AudioEffects
+	for _, filter := range d.AudioFilters {
+		switch {
+		case strings.HasPrefix(filter, "pan=stereo|FL=0.7*FL+0.7*FC|"), strings.HasPrefix(filter, "speechnorm="):
+			effects |= AudioDialogueBoost
+		case strings.HasPrefix(filter, "loudnorm="), strings.HasPrefix(filter, "volume=") && strings.HasSuffix(filter, "dB"):
+			effects |= AudioLoudnessLevelling
+		case strings.HasPrefix(filter, "acompressor="):
+			effects |= AudioNightMode
+		}
+	}
+	return effects
 }

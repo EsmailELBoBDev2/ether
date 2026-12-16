@@ -736,6 +736,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionAudioCopy: s.decisionAudioCopy,
 		InputFailure:      s.inputFailureReason,
 		DeliveredOutput:   s.deliveredOutput,
+		AudioEffects:      s.deliveryDecision.AppliedAudioEffects(),
 		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),

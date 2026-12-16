@@ -532,6 +532,7 @@ func (p playRequest) settingsDiff(other playRequest) []string {
 	check("sessionID", p.sessionID == other.sessionID)
 	check("protocol", p.protocol == other.protocol)
 	check("copyTimestamps", p.copyTimestamps == other.copyTimestamps)
+	check("audioProcessing", reflect.DeepEqual(p.audioProcessing, other.audioProcessing))
 	check("audioSel", p.audioSel == other.audioSel)
 	check("audioStream", reflect.DeepEqual(p.audioStream, other.audioStream))
 	check("subSel", p.subSel == other.subSel)
@@ -2775,15 +2776,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	expected := entryExpectedStart(entry)
 	if entry != nil && entry.key == p.key && entry.userID == pr.User.ID {
-		if p.audioProcessing.Dialogue == nil {
-			p.audioProcessing.Dialogue = expected.audioProcessing.Dialogue
-		}
-		if p.audioProcessing.Loudness == nil {
-			p.audioProcessing.Loudness = expected.audioProcessing.Loudness
-		}
-		if p.audioProcessing.VolumePercent == 0 {
-			p.audioProcessing.VolumePercent = expected.audioProcessing.VolumePercent
-		}
+		p.inheritAudioProcessing(expected.audioProcessing)
 	}
 	if reboundPrior {
 		expected.sessionID = p.sessionID

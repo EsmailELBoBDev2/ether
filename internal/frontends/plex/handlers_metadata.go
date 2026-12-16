@@ -1735,6 +1735,10 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		m.CollectionSort = "0"
 	case frontend.SortTitle:
 		m.CollectionSort = "1"
+	default:
+		if c.Kind == "franchise" && c.Sort == "" {
+			m.CollectionSort = "0"
+		}
 	}
 
 	// PMS omits childCount for an empty collection on detail and listing
@@ -2053,7 +2057,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 			}
 			offset, size := pr.pageOf(0)
 			first := browse.q.SortTerms[0]
-			ctx = frontend.WithBrowseScope(withStoredPolicy(ctx), "plex-collection:"+k.String()+":"+raw)
+			ctx = frontend.WithBrowseScope(withStoredPolicy(ctx), "plex-collection:"+pr.ClientID+":"+k.String()+":"+raw)
 			c, page, err := reader.SortedCollectionItems(ctx, pr.User, k, frontend.ItemQuery{
 				Sort: first.Sort, Desc: first.Desc, CollectionSortTerms: browse.q.SortTerms, Offset: offset, Limit: max(size, 1),
 			})

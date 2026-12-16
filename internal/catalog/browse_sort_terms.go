@@ -156,7 +156,7 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 			case core.TypeShow:
 				value = target + ".show_added_ts"
 			case "":
-				if alias == "t" {
+				if alias == "t" && q.Filter.CollectionMembers != 0 {
 					value = "CASE WHEN " + target + ".type='show' THEN " + target + ".show_added_ts ELSE " + target + ".released_ts END"
 					break
 				}

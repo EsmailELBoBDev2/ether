@@ -14,7 +14,7 @@ type sortedCollectionSource interface {
 	SortedCollectionPage(context.Context, *core.User, core.RatingKey, core.BrowseQuery) (core.Collection, core.Page, bool, error)
 }
 
-func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery) (core.Collection, core.Page, bool, error) {
+func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery, scope core.Filter) (core.Collection, core.Page, bool, error) {
 	source, ok := s.d.Collections.(sortedCollectionSource)
 	if !ok || q.Sort == "" && !q.Desc || q.StartAt != 0 || q.AdjacentTo != 0 || q.Limit <= 0 ||
 		q.FilterByProviderIDs || q.Watched != nil || q.Favorite != nil || q.Resumable || q.Level != "" || q.Role != "" || q.Season != nil ||
@@ -35,8 +35,15 @@ func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key c
 	if len(terms) == 0 && q.Sort != "" {
 		terms = []core.BrowseSortTerm{{Sort: q.Sort, Desc: q.Desc, MissingLast: q.Sort.IsLastViewed() || q.Sort == core.SortReleased}}
 	}
+	if typ != "" {
+		if scope.Type != "" && scope.Type != typ {
+			return core.Collection{}, core.Page{TotalExact: true}, true, nil
+		}
+		scope.Type = typ
+	}
+	scope.CatalogViewerID = v.ID
 	col, page, handled, err := source.SortedCollectionPage(ctx, v, key, core.BrowseQuery{
-		Filter: core.Filter{Type: typ, CatalogViewerID: v.ID}, SortViewerID: v.ID, SortTerms: terms, Offset: max(q.Offset, 0), Limit: q.Limit,
+		Filter: scope, SortViewerID: v.ID, SortTerms: terms, Offset: max(q.Offset, 0), Limit: q.Limit,
 	})
 	if !handled || err != nil {
 		return col, page, handled, err
@@ -60,7 +67,7 @@ func (s *Service) SortedCollectionItems(ctx context.Context, viewer *core.Viewer
 		return core.Collection{}, core.Page{}, err
 	}
 	ctx = core.WithCatalogViewer(s.NoProviderWait(ctx), v)
-	if col, page, handled, err := s.indexedCollectionSort(ctx, v, key, q); handled {
+	if col, page, handled, err := s.indexedCollectionSort(ctx, v, key, q, core.Filter{}); handled {
 		return col, page, err
 	}
 	col, err := s.visibleCollection(ctx, v, key)
@@ -74,6 +81,15 @@ func (s *Service) SortedCollectionItems(ctx context.Context, viewer *core.Viewer
 func (s *Service) sortCollectionTitles(ctx context.Context, v *core.User, items []core.Title, q frontend.ItemQuery) error {
 	if q.Sort == "" && q.Desc {
 		slices.Reverse(items)
+		return nil
+	}
+	if q.Sort == core.SortRandom {
+		if err := s.sortTitles(ctx, items, q); err != nil {
+			return err
+		}
+		if q.Desc {
+			slices.Reverse(items)
+		}
 		return nil
 	}
 	if !q.Sort.IsLastViewed() && q.Sort != core.SortPlayCount {
@@ -146,7 +162,8 @@ func (s *Service) OpenSortedCollectionCard(ctx context.Context, viewer *core.Vie
 	if err != nil {
 		return page, err
 	}
+	consumed := min(q.Limit, max(0, items.Total-q.Offset))
 	return frontend.CollectionCardPage{
-		Collection: card, Titles: items.Items, Revision: revision, Consumed: len(items.Items), More: q.Offset+len(items.Items) < items.Total,
+		Collection: card, Titles: items.Items, Revision: revision, Consumed: consumed, More: q.Offset+consumed < items.Total,
 	}, nil
 }

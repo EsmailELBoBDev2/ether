@@ -776,6 +776,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if err != nil {
 		return core.Page{}, core.ErrNotFound
 	}
+	collectionQuery := q
 	var library *Library
 	var stored *core.Library
 	if s.d.PluginLibraries != nil {
@@ -832,6 +833,16 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if q.CollectionKey != 0 {
 		if q.SeekOnly {
 			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
+		if len(collectionQuery.Types) == 0 && library.Type != "" {
+			collectionQuery.Types = []core.MediaType{library.Type}
+		}
+		var scope core.Filter
+		if stored != nil {
+			scope = s.libraryBrowseFilter(ctx, v, *stored, core.Filter{})
+		}
+		if _, page, handled, err := s.indexedCollectionSort(ctx, v, q.CollectionKey, collectionQuery, scope); handled {
+			return page, err
 		}
 		return s.libraryCollectionItems(ctx, v, library, stored, q)
 	}
@@ -2314,7 +2325,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
 		if key.Kind() != core.KindPlaylist {
-			if _, page, handled, err := s.indexedCollectionSort(ctx, v, key, q); handled {
+			if _, page, handled, err := s.indexedCollectionSort(ctx, v, key, q, core.Filter{}); handled {
 				return page, err
 			}
 		}

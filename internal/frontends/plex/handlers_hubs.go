@@ -2992,13 +2992,13 @@ func (s *Server) collectionDirectory(ctx context.Context, c *frontend.Collection
 	if c.Key.IsHomeNetwork() {
 		return model.Directory{Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
 			Title: c.Title, Thumb: m.Thumb, Extra: []model.Attr{model.A("ratingKey", c.Key.String()),
-				model.A("subtype", string(c.Type)), model.A("librarySectionID", m.LibrarySectionID)}}
+				model.A("subtype", string(c.Type)), model.A("librarySectionID", m.LibrarySectionID), model.A("collectionSort", m.CollectionSort)}}
 	}
 	return model.Directory{
 		Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
 		Title: c.Title, Thumb: m.Thumb, Art: m.Art,
 		LeafCount: model.Ptr(c.ChildCount),
-		Extra:     []model.Attr{model.A("ratingKey", c.Key.String()), model.A("subtype", string(c.Type)), model.A("childCount", c.ChildCount), model.A("librarySectionID", m.LibrarySectionID)},
+		Extra:     []model.Attr{model.A("ratingKey", c.Key.String()), model.A("subtype", string(c.Type)), model.A("childCount", c.ChildCount), model.A("librarySectionID", m.LibrarySectionID), model.A("collectionSort", m.CollectionSort)},
 	}
 }
 

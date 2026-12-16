@@ -35,7 +35,7 @@ func (s *Service) SortedCollectionPage(ctx context.Context, user *core.User, key
 	var filters []core.Filter
 	required, anyPersonal := cardPersonalRules(row.spec, user.ID)
 	for _, typ := range cardTypes(row.spec) {
-		if section != "" && section != typ || query.Filter.Type != "" && query.Filter.Type != typ {
+		if section != "" && section != typ && row.spec.Limit == 0 && !row.spec.RankedTop10 {
 			continue
 		}
 		filter, fits, err := s.cardFilter(ctx, user, typ)
@@ -48,7 +48,10 @@ func (s *Service) SortedCollectionPage(ctx context.Context, user *core.User, key
 		filter.Group = required
 		filters = append(filters, filter)
 	}
-	if section != "" && query.Filter.Type == "" {
+	if section != "" {
+		if query.Filter.Type != "" && query.Filter.Type != section {
+			filters = nil
+		}
 		query.Filter.Type = section
 	}
 	if query.Filter.Type == "" && len(filters) == 1 {

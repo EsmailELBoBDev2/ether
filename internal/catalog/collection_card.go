@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"strings"
 	"time"
 
@@ -159,11 +160,28 @@ func (c *Catalog) SortedCollectionCardPage(ctx context.Context, filters []core.F
 		if err != nil {
 			return core.Page{}, err
 		}
-		parts = append(parts, "SELECT DISTINCT t.key, "+pos+" AS member_position FROM "+from+" WHERE "+where)
+		parts = append(parts, "SELECT DISTINCT t.key,t.type, "+pos+" AS member_position FROM "+from+" WHERE "+where)
 		args = append(args, bind...)
 	}
 	members := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + ") candidates ORDER BY member_position LIMIT ?"
 	args = append(args, cap)
+	view := query.Filter
+	view.CatalogViewerID = 0
+	viewType := view.Type
+	view.Type = ""
+	if reflect.ValueOf(view).IsZero() {
+		if viewType != "" {
+			members = "SELECT * FROM (" + members + ") capped WHERE capped.type=?"
+			args = append(args, viewType)
+		}
+	} else {
+		where, bind, err := c.browseWhereMode(c.viewerPaging(ctx, query.Filter), releaseMode == "mixed" || releaseMode == "upcoming")
+		if err != nil {
+			return core.Page{}, err
+		}
+		members = "SELECT capped.* FROM (" + members + ") capped" + c.orderedJoin() + "catalog_titles t ON t.key=capped.key WHERE " + where
+		args = append(args, bind...)
+	}
 	var total int
 	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+members+") admitted", args...).Scan(&total); err != nil {
 		return core.Page{}, err
@@ -175,6 +193,7 @@ func (c *Catalog) SortedCollectionCardPage(ctx context.Context, filters []core.F
 	from := "(" + members + ") admitted" + c.orderedJoin() + "catalog_titles t ON t.key=admitted.key"
 	order := "admitted.member_position DESC"
 	if len(query.SortTerms) > 0 {
+		query.Filter.CollectionMembers = id
 		sort := c.compileBrowseSort(ctx, query, "t", from)
 		from, order = sort.from, strings.Join(sort.expressions, ", ")
 	}

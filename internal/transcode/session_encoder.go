@@ -855,7 +855,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.AdaptiveCopyDecodeLead = s.adaptiveCopyDecodeLead
 		rung := s.rungs[s.wantTrack]
 		spec.AdaptiveHEVCLevel = rung.hevcLevel
-		spec.LowLatencyHEVC = s.coldSourceOpening && rung.height > 0 && rung.height <= 480
+		// Keep the settings stable across restarts and warm promotion so
+		// there is no extra encoder run or init change after the opening.
+		spec.LowLatencyRung = s.velaRungSwitch && rung.height > 0 && rung.height <= 480 && rung.width <= 854
+		spec.LowLatencyHEVC = spec.LowLatencyRung || s.coldSourceOpening && rung.height > 0 && rung.height <= 480
+		spec.VelaFloor = s.velaRungSwitch && velaFloorDecision(s.info, spec.Decision)
 	}
 	// Live reconnects continue under the init produced by the first run.
 	if warm == nil {

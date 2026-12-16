@@ -1548,6 +1548,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 				// cuts short through the jump to the normal four-second grid.
 				opening = []time.Duration{time.Second, time.Second, time.Second, time.Second}
 			}
+			if req.VelaRungSwitch && len(rungs) > 1 && segDur > time.Second {
+				// Keep the first two steady segments' worth of playback on
+				// short cuts. Every rendition uses the same authored clock.
+				openingEnd := time.Duration(0)
+				for _, cut := range opening {
+					openingEnd += cut
+				}
+				for openingEnd < 2*DefaultSegmentDuration {
+					opening = append(opening, time.Second)
+					openingEnd += time.Second
+				}
+			}
 		} else if copyStart.next > base {
 			opening = []time.Duration{copyStart.next - base}
 		}

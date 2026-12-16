@@ -20,10 +20,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
-// Only the second column is proof. A synchronous verifier may close the
+// Except for shared release-title aliases, only the second column is proof. A synchronous verifier may close the
 // gap immediately, so take the source offline for the second read.
 func TestKeepStoredEvidence(t *testing.T) {
-	for _, row := range []string{"anime key", "SeaDex payload", "title ID", "TVmaze", "map index"} {
+	for _, row := range []string{"anime key", "SeaDex payload", "title ID", "TVmaze", "map index", "release-title alias"} {
 		for _, writer := range []string{"Play", "Keep complete", "Keep incomplete", "restart", "different question"} {
 			t.Run(row+"/"+writer, func(t *testing.T) {
 				want := writer == "Keep complete"
@@ -37,6 +37,42 @@ func TestKeepStoredEvidence(t *testing.T) {
 				keep := core.WithKeptBackground(t.Context())
 				var proven bool
 				switch row {
+				case "release-title alias":
+					// Shared with Play, not independently confirmed. The durable
+					// format has no writer marker. Failed lookups leave no row.
+					want = complete && !other
+					db := store.OpenTest(t)
+					cfg := config.Defaults(t.TempDir())
+					now := time.Unix(1800000000, 0)
+					name := "Los Simpsons S07E03 HDTV Castellano"
+					rel := core.Release{ID: "alias", Name: name, Info: releaseparse.Parse(name), Size: 1500 << 20}
+					if complete {
+						_, err := db.ExecContext(first, `INSERT INTO resolver_release_titles(media_type,language,normalized_title,tmdb_id,imdb_id,tvdb_id,updated_at,expires_at) VALUES (?,?,?,456,'',0,?,?)`, core.TypeShow, cfg.Catalog.Language, releaseparse.NormalizeTitle(rel.Info.Title), now.Unix(), now.Add(24*time.Hour).Unix())
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					fresh := func() *resolver.Service {
+						return resolver.New(nil, nil, db, cfg, resolver.Options{Now: func() time.Time { return now }, SeriesNamesake: func(context.Context, core.RatingKey, string, int) (bool, error) { return false, nil }})
+					}
+					s := fresh()
+					if restart {
+						s.Close()
+						s = fresh()
+					}
+					defer s.Close()
+					title := &core.Title{Key: core.EpisodeKey(456, 7, 3), Type: core.TypeEpisode, ShowTitle: "Los Simpson", ShowOriginalTitle: "The Simpsons", ShowYear: 1989, ShowIDs: core.IDs{TMDB: 456}, Season: 7, Episode: 3, Title: "Episodio", Language: "en"}
+					if other {
+						title.ShowIDs.TMDB++
+					}
+					for _, ctx := range []context.Context{keep, core.WithExplicitPlay(t.Context())} {
+						ctx, cov := core.WithSearchCoverage(ctx)
+						_, reason, err := s.FeedCandidate(ctx, title, rel)
+						if err != nil || cov.MissingEvidence() || (reason == "") != want {
+							t.Fatalf("reason %q, gap %t, error %v", reason, cov.MissingEvidence(), err)
+						}
+						proven = reason == ""
+					}
 				case "title ID":
 					opts := resolver.Options{VerifyTitleIDs: func(context.Context, core.MediaType, core.IDs, core.IDs) (resolver.TitleIDVerdict, error) {
 						if !complete {

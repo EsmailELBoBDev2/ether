@@ -866,7 +866,7 @@ func (s *Service) Lookup(ctx context.Context, req core.SearchRequest, db string)
 	}
 	id, episode, ok = idx.lookup(req, db)
 	if !ok && core.KeepWork(ctx) && s.expired(idx) {
-		idx, err = s.refreshKeep(ctx)
+		idx, err = s.refreshKeep(ctx, false)
 		if err != nil {
 			return 0, 0, false, err
 		}
@@ -915,7 +915,7 @@ func (s *Service) LookupCour(ctx context.Context, req core.SearchRequest) (core.
 	}
 	m, ok := idx.lookupCour(req)
 	if !ok && core.KeepWork(ctx) && s.expired(idx) {
-		idx, err = s.refreshKeep(ctx)
+		idx, err = s.refreshKeep(ctx, false)
 		if err != nil {
 			return core.CourMapping{}, false, err
 		}

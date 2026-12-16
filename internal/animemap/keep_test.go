@@ -2,6 +2,7 @@ package animemap
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -165,6 +166,90 @@ func TestKeepMapLifetime(t *testing.T) {
 					t.Fatal("caller stopped refresh and charged interval", err)
 				}
 			})
+		})
+	}
+}
+
+func TestKeepMapRecovery(t *testing.T) {
+	for _, mode := range []string{"partial memory", "partial disk", "discarded", "expired disk"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Unix(1800000000, 0)
+			var failed atomic.Bool
+			var hits atomic.Int32
+			opts := Options{URL: "https://map.invalid/main", CacheDir: t.TempDir(), Now: func() time.Time { return now }}
+			if strings.HasPrefix(mode, "partial") {
+				opts.AnimeListsURL = "https://map.invalid/xml"
+			}
+			opts.Client = &http.Client{Transport: mapTransport(func(r *http.Request) (*http.Response, error) {
+				hits.Add(1)
+				body, status := fixture, 200
+				if r.URL.Path == "/xml" {
+					body = `<anime-list><anime anidbid="901" tvdbid="19000" defaulttvdbseason="1" tmdbtv="9000" tmdbseason="1"><name>New Show</name></anime></anime-list>`
+					if failed.Load() {
+						status = 503
+					}
+				} else if mode == "expired disk" && failed.Load() {
+					status = 503
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+			s := New(opts)
+			req := ep(1000, 1, 1, 1)
+			lookup := func(ctx context.Context) {
+				t.Helper()
+				id, n, ok, err := s.Lookup(ctx, req, AniList)
+				if err != nil || !ok || id != 301 || n != 1 {
+					t.Fatalf("primary mapping = %d %d %t %v", id, n, ok, err)
+				}
+			}
+			switch mode {
+			case "discarded":
+				s.loading = make(chan struct{})
+				lookup(keep)
+				if s.idx.Load() != nil {
+					t.Fatal("published ahead of Play")
+				}
+				close(s.loading)
+				s.loading = nil
+			case "expired disk":
+				lookup(play)
+				now = now.Add(defaultTTL)
+				s = New(opts)
+				failed.Store(true)
+				lookup(keep)
+				if _, _, ok, err := s.Lookup(keep, ep(9999, 1, 1, 1), AniList); ok || !errors.Is(err, ErrUnavailable) {
+					t.Fatal("stale miss", ok, err)
+				}
+				failed.Store(false)
+				now = now.Add(defaultTTL)
+				if _, _, ok, err := s.Lookup(keep, ep(9999, 1, 1, 1), AniList); ok || err != nil {
+					t.Fatal("current miss", ok, err)
+				}
+			default:
+				failed.Store(true)
+				lookup(play)
+				if mode == "partial disk" {
+					s = New(opts)
+				}
+				missing := ep(9000, 1, 1, 1)
+				if _, _, ok, err := s.Lookup(keep, missing, AniDB); ok || !errors.Is(err, ErrUnavailable) {
+					t.Fatal("partial map proved absence", ok, err)
+				}
+				failed.Store(false)
+				now = now.Add(defaultTTL)
+				id, n, ok, err := s.Lookup(keep, missing, AniDB)
+				if err != nil || !ok || id != 901 || n != 1 {
+					t.Fatalf("recovered mapping = %d %d %t %v", id, n, ok, err)
+				}
+			}
+			lookup(keep)
+			before := hits.Load()
+			lookup(keep)
+			lookup(play)
+			if hits.Load() != before {
+				t.Error("repeated a successful refresh")
+			}
 		})
 	}
 }

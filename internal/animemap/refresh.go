@@ -54,7 +54,7 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 		if idx := s.idx.Load(); idx != nil {
 			return idx, nil
 		}
-		return s.refreshKeep(ctx)
+		return s.refreshKeep(ctx, true)
 	}
 	configs := s.feedConfigs()
 	for {
@@ -122,9 +122,16 @@ func (s *Service) expired(idx *index) bool {
 	return !s.opts.Now().Before(idx.asOf.Add(s.opts.TTL))
 }
 
-func (s *Service) refreshKeep(ctx context.Context) (*index, error) {
+func (s *Service) refreshKeep(ctx context.Context, allowStale bool) (*index, error) {
 	idx, err := s.keepLoad.DoDetached(ctx, struct{}{}, s.loadForKeep)
 	if err != nil {
+		// A cold load may have restored an expired snapshot before the
+		// refresh failed. Only a hit can use it, never a second miss.
+		if allowStale && ctx.Err() == nil {
+			if cached := s.idx.Load(); cached != nil {
+				return cached, nil
+			}
+		}
 		core.NoteKeepEvidenceGap(ctx)
 	}
 	return idx, err
@@ -142,18 +149,21 @@ func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 	if old == nil && s.opts.CacheDir != "" {
 		disk := &Service{opts: s.opts}
 		disk.loadDiskLocked()
-		if idx := disk.idx.Load(); idx != nil && !s.expired(idx) {
+		if idx := disk.idx.Load(); idx != nil {
 			s.mu.Lock()
 			if s.idx.Load() == nil && s.loading == nil && !s.diskChecked {
 				s.feeds, s.legacy, s.diskChecked = disk.feeds, disk.legacy, true
 				s.idx.Store(idx)
+				old = idx
 			}
 			current := s.idx.Load()
 			s.mu.Unlock()
 			if current != nil && !s.expired(current) {
 				return current, nil
 			}
-			return idx, nil
+			if !s.expired(idx) {
+				return idx, nil
+			}
 		}
 	}
 	if s.opts.Now().Before(s.keepRetry) {
@@ -165,14 +175,9 @@ func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 		due[i] = c.url != ""
 	}
 	next, idx := s.refresh(ctx, configs, due, [feedCount]feedState{}, nil, false)
-	s.keepRetry = s.opts.Now().Add(s.opts.TTL)
-	if idx == nil || !hasPrimaryMappings(idx) || ctx.Err() != nil {
+	if idx == nil || idx.asOf.IsZero() || !hasPrimaryMappings(idx) || ctx.Err() != nil {
+		s.keepRetry = s.opts.Now().Add(s.opts.TTL)
 		return nil, ErrUnavailable
-	}
-	for i, state := range next {
-		if due[i] && (state.err != nil || len(state.records) == 0) {
-			return nil, ErrUnavailable
-		}
 	}
 	s.mu.Lock()
 	if current := s.idx.Load(); current != old || s.loading != nil {
@@ -267,6 +272,9 @@ func (s *Service) refresh(parent context.Context, configs [feedCount]feedConfig,
 			idx = nil
 		}
 	}
+	if idx != nil {
+		idx.asOf = snapshotDate(configs, next)
+	}
 	return next, idx
 }
 
@@ -277,6 +285,24 @@ func feedsChanged(due [feedCount]bool, states [feedCount]feedState) bool {
 		}
 	}
 	return false
+}
+
+// Only a complete snapshot can date a Keep miss. Play can still use
+// the available records when a configured source is missing or failed.
+func snapshotDate(configs [feedCount]feedConfig, feeds [feedCount]feedState) time.Time {
+	asOf := feeds[primaryFeed].lastSuccess
+	for i, feed := range feeds {
+		if configs[i].url == "" {
+			continue
+		}
+		if feed.err != nil || len(feed.records) == 0 {
+			return time.Time{}
+		}
+		if feed.lastSuccess.Before(asOf) {
+			asOf = feed.lastSuccess
+		}
+	}
+	return asOf
 }
 
 func indexFromFeeds(feeds [feedCount]feedState) *index {
@@ -292,12 +318,6 @@ func indexFromFeeds(feeds [feedCount]feedState) *index {
 		return out
 	}
 	idx := buildIndex(copyRecords(feeds[primaryFeed].records), copyRecords(feeds[xmlFeed].records), feeds[offlineFeed].records)
-	idx.asOf = feeds[primaryFeed].lastSuccess
-	for _, feed := range feeds {
-		if len(feed.records) > 0 && feed.lastSuccess.Before(idx.asOf) {
-			idx.asOf = feed.lastSuccess
-		}
-	}
 	idx.buildTitleIDs()
 	return idx
 }

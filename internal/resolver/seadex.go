@@ -231,7 +231,15 @@ func (s *Service) warmSeaDexForPlayback(title *core.Title, req core.SearchReques
 }
 
 func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq core.SearchRequest, now time.Time) (int64, bool) {
-	if id, _, ok := s.animeIDs.LookupCached(sreq, animemap.AniList); ok && id > 0 {
+	if core.KeepWork(ctx) {
+		if m, ok := s.animeIDs.(interface {
+			LookupMemory(core.SearchRequest, string) (int64, int, bool)
+		}); ok {
+			if id, _, ok := m.LookupMemory(sreq, animemap.AniList); ok && id > 0 {
+				return id, true
+			}
+		}
+	} else if id, _, ok := s.animeIDs.LookupCached(sreq, animemap.AniList); ok && id > 0 {
 		return id, true
 	}
 	s.mu.RLock()

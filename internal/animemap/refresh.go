@@ -146,7 +146,8 @@ func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 	}
 	// Decode on private state. A Play must never take a lock behind a
 	// Keep disk read, even if the startup warm-up has not yet run.
-	if old == nil && s.opts.CacheDir != "" {
+	if old == nil && s.opts.CacheDir != "" && !s.keepDiskChecked {
+		s.keepDiskChecked = true
 		disk := &Service{opts: s.opts}
 		disk.loadDiskLocked()
 		if idx := disk.idx.Load(); idx != nil {

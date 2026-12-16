@@ -80,14 +80,15 @@ type Options struct {
 type Service struct {
 	opts Options
 
-	mu          sync.Mutex
-	idx         atomic.Pointer[index]
-	feeds       [feedCount]feedState
-	legacy      bool
-	diskChecked bool
-	loading     chan struct{}
-	keepLoad    flight.Group[struct{}, *index]
-	keepRetry   time.Time // owned by the sole Keep loader
+	mu              sync.Mutex
+	idx             atomic.Pointer[index]
+	feeds           [feedCount]feedState
+	legacy          bool
+	diskChecked     bool
+	loading         chan struct{}
+	keepLoad        flight.Group[struct{}, *index]
+	keepDiskChecked bool      // owned by the sole Keep loader
+	keepRetry       time.Time // owned by the sole Keep loader
 }
 
 // New returns a Service; nothing is fetched until the first lookup.
@@ -883,6 +884,25 @@ func (s *Service) LookupCached(req core.SearchRequest, db string) (id int64, epi
 		return 0, 0, false
 	}
 	return idx.lookup(req, db)
+}
+
+// LookupMemory never starts a disk load or waits for one.
+func (s *Service) LookupMemory(req core.SearchRequest, db string) (int64, int, bool) {
+	if idx := s.idx.Load(); idx != nil {
+		return idx.lookup(req, db)
+	}
+	return 0, 0, false
+}
+
+// EntriesMemory returns only the published show bucket.
+func (s *Service) EntriesMemory(req core.SearchRequest) ([]Entry, uint64) {
+	if !req.AnimeEpisode() || req.EffectiveEpisodeOrder().Kind != core.OrderAired {
+		return nil, 0
+	}
+	if idx := s.idx.Load(); idx != nil {
+		return idx.episodeEntries(req), idx.generation
+	}
+	return nil, 0
 }
 
 // EntriesCached reads an immutable show bucket without initiating a refresh.

@@ -39,7 +39,7 @@ func (s *Service) SearchEvidenceCandidate(ctx context.Context, t *core.Title, re
 	}
 	defer e.Close()
 	req, _, env := e.request(t)
-	search := s.withAnimeNames(s.numberedRequest(ctx, s.cachedSearchRequest(t), true), t)
+	search := s.withAnimeNames(ctx, s.numberedRequest(ctx, s.cachedSearchRequest(t), true), t)
 	for i, release := range releases {
 		if ctx.Err() != nil {
 			break

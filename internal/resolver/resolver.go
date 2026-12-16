@@ -1045,7 +1045,7 @@ func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchR
 	if s != nil {
 		req.Daily = req.Daily || s.dailyShows.known(req, s.now)
 	}
-	return s.withAnimeNames(req, t)
+	return s.withAnimeNames(ctx, req, t)
 }
 
 // isAnime reports a title whose releases follow anime conventions
@@ -3637,7 +3637,7 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	if req.Title == nil {
 		return nil, false, core.ErrNotFound
 	}
-	sreq = s.withAnimeNames(sreq, req.Title)
+	sreq = s.withAnimeNames(ctx, sreq, req.Title)
 	sreq.Daily = sreq.Daily || s.dailyShows.known(sreq, s.now)
 	results = routedReleases(ctx, results)
 	sreq = s.withBroadcastEpisodes(ctx, sreq, results)

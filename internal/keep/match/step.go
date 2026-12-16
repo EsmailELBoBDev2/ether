@@ -58,6 +58,7 @@ type Resume struct {
 	Next       int    `json:"next,omitempty"`
 	Offset     int    `json:"offset,omitempty"`
 	Prefix     string `json:"prefix,omitempty"`
+	Pending    bool   `json:"pending,omitempty"`
 	Uncertain  bool   `json:"uncertain,omitempty"`
 	Unverified bool   `json:"unverified,omitempty"`
 }
@@ -228,8 +229,17 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		start = prior.Offset
 		budget.skip = prior.Next
 		budget.want = prior.Prefix
+		pending = prior.Pending
 		missing = prior.Uncertain
 		unverified = prior.Unverified
+	}
+	reset := func() decision {
+		// Only a complete search can invalidate a previous cursor.
+		r := runner.Result{Err: searchErr}
+		if searchErr == nil {
+			r.ResumeRelease = best.encode()
+		}
+		return decision{result: r}
 	}
 	for i, r := range rows {
 		if r.Protocol == core.ProtocolTorrent && !p.loaded {
@@ -243,7 +253,7 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 			continue
 		}
 		if i == start && budget.skip == 0 && budget.want != "" && budget.digest() != budget.want {
-			return decision{result: runner.Result{Verdict: runner.Retry, ResumeRelease: best.encode()}}
+			return reset()
 		}
 		if i >= start+maxCandidates {
 			best.Offset, best.Prefix = i, budget.digest()
@@ -280,11 +290,16 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		} else if outcome == "missing" {
 			missing = true
 		}
-		if err != nil && issue == nil {
-			issue = err
+		if err != nil {
+			issue = errors.Join(issue, err)
+			// An incomplete account list still permits positive evidence. An
+			// unread detail could itself be the higher ranked match.
+			if budget.detailFailed || r.Protocol == core.ProtocolUsenet {
+				break
+			}
 		}
 		if budget.invalid || budget.skip > 0 {
-			return decision{result: runner.Result{Verdict: runner.Retry, ResumeRelease: best.encode()}}
+			return reset()
 		}
 		if budget.exhausted {
 			best.Offset, best.Next, best.Prefix = i, budget.position, budget.digest()
@@ -292,24 +307,28 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 		}
 	}
 	result := runner.Result{Attempts: attempts}
+	if issue != nil || searchErr != nil {
+		result.Err = errors.Join(issue, searchErr)
+		if issue != nil && !errors.Is(result.Err, core.ErrWaitingForSlot) && core.SourceRetryAt(result.Err).IsZero() {
+			result.Verdict = runner.AccountUnreadable
+		}
+		return decision{result: result}
+	}
 	if budget.exhausted {
+		best.Pending = pending
 		best.Unverified = unverified
-		best.Uncertain = missing || pending || issue != nil || searchErr != nil
+		best.Uncertain = missing
 	}
 	if budget.exhausted || prior.Prefix != "" {
 		result.ResumeRelease = best.encode()
 	}
 	switch {
-	case errors.Is(issue, core.ErrWaitingForSlot):
-		result.Verdict, result.Err = runner.Retry, issue
-	case issue != nil:
-		result.Verdict, result.Err = runner.AccountUnreadable, issue
 	case budget.exhausted:
 		result.Verdict = runner.Retry
 	case pending:
 		result.Verdict = runner.Downloading
-	case missing || searchErr != nil:
-		result.Verdict, result.Err = runner.Retry, searchErr
+	case missing:
+		result.Verdict = runner.Retry
 	case unverified:
 		result.Verdict = runner.Unverified
 		result.ResumeRelease = best.encode()
@@ -322,10 +341,10 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 
 type itemKey struct{ provider, fp, hash, id string }
 type probes struct {
-	left, skip, position int
-	exhausted, invalid   bool
-	prefix, items        hash.Hash
-	want                 string
+	left, skip, position             int
+	exhausted, invalid, detailFailed bool
+	prefix, items                    hash.Hash
+	want                             string
 }
 
 func (b *probes) candidate(r core.Release, accounts []debrid.KeepInventory) {
@@ -407,7 +426,7 @@ func (p *pass) torrent(ctx context.Context, t *core.Title, r core.Release, b *pr
 	var payload []debrid.KeepFile
 	for _, a := range p.accounts {
 		if a.Err != nil {
-			issue = a.Err
+			issue = errors.Join(issue, a.Err)
 		}
 		if a.Fingerprint == "" || a.ProviderID == "" {
 			if issue == nil {
@@ -428,7 +447,8 @@ func (p *pass) torrent(ctx context.Context, t *core.Title, r core.Release, b *pr
 				break
 			}
 			if err != nil {
-				issue = err
+				b.detailFailed = true
+				issue = errors.Join(issue, err)
 				continue
 			}
 			if len(files) == 0 {

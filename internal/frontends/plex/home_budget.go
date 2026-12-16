@@ -88,13 +88,24 @@ func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Con
 }
 
 func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
-	if ctx.Value(homeRowBudgetKey{}) == nil {
+	budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget)
+	if budget == nil {
 		return s.paintHubPages(ctx, pr, pages)
 	}
+	// Use the remaining screen budget for shared reads, then retain the
+	// short deadline and independent variant error handling for each painter.
+	ctx, cancel := context.WithDeadline(ctx, budget.until)
+	defer cancel()
+	pages = append([]hubRender(nil), pages...)
+	ctx, batch := s.prepareHubPages(ctx, pr, pages)
 	rows := make([]model.Hub, len(pages))
 	for i := range pages {
 		rows[i] = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
-			return s.paintHubPages(ctx, pr, pages[i:i+1])[0]
+			batch.slots = &slotMediaPage{}
+			ctx = context.WithValue(ctx, hubTitlePageKey{}, batch)
+			row := pages[i].paint(ctx)
+			s.finishSlotPage(ctx, pr, batch.slots)
+			return row
 		})
 	}
 	return rows

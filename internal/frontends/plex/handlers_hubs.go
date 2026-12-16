@@ -558,6 +558,18 @@ func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []f
 // paintHubPages batches only the selected pages. Shelf membership and
 // continuation receipts have already been cut using their own row policy.
 func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
+	ctx, batch := s.prepareHubPages(ctx, pr, pages)
+	out := make([]model.Hub, 0, len(pages))
+	for _, page := range pages {
+		out = append(out, page.paint(ctx))
+	}
+	s.finishSlotPage(ctx, pr, batch.slots)
+	return out
+}
+
+// prepareHubPages loads read-only rendering facts for all the cards together.
+// Home can still give each painter its own deadline and variant error state.
+func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRender) (context.Context, hubTitlePage) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -625,12 +637,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 		// the rendered cards together, including any that request streams.
 		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detailEpisodes: true})
 	}
-	out := make([]model.Hub, 0, len(pages))
-	for _, page := range pages {
-		out = append(out, page.paint(ctx))
-	}
-	s.finishSlotPage(ctx, pr, batch.slots)
-	return out
+	return ctx, batch
 }
 
 // admitHubPages shares live availability across pages whose painter uses

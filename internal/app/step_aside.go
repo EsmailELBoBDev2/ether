@@ -14,8 +14,7 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 		return nil
 	}
 	return experience.NewStepAside(experience.StepAsideOptions{
-		HideMoviesOnLookup: protocol == "plex",
-		IndexedShows:       func() (map[core.RatingKey]struct{}, uint64) { return a.mediaServers.IndexedShows(protocol) },
+		IndexedShows: func() (map[core.RatingKey]struct{}, uint64) { return a.mediaServers.IndexedShows(protocol) },
 		Held: func() experience.StepAsideHeld {
 			if protocol == "plex" {
 				return a.plexStepAsideHeld()
@@ -27,6 +26,18 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 				return nil
 			}
 			return a.playback.Sessions()
+		},
+		EpisodeParents: func(ctx context.Context, key core.RatingKey) (core.RatingKey, core.RatingKey) {
+			if a.catalog != nil {
+				if episode, err := a.catalog.CachedGet(ctx, key); err == nil && episode != nil {
+					season := episode.ParentKey
+					if season == 0 && episode.ShowKey.TMDB() > 0 {
+						season = core.SeasonKey(episode.ShowKey.TMDB(), episode.Season)
+					}
+					return season, episode.ShowKey
+				}
+			}
+			return 0, 0
 		},
 	})
 }
@@ -46,12 +57,9 @@ func (a *App) plexStepAsideHeld() core.StepAsideHeld {
 // mediaServerFilter uses indexed membership with only the viewer's active playback
 // keys as arguments, regardless of the connected servers' library sizes.
 func (a *App) mediaServerFilter(ctx context.Context, f core.Filter, stepAside *experience.StepAside, protocol core.Protocol) core.Filter {
-	if core.DiscoveryRulesWaived(ctx) && (protocol != "plex" || f.Type != core.TypeMovie) {
-		return f
-	}
 	if rev := a.mediaServers.IndexRevision(); rev != 0 && stepAside.Active() {
 		f.StepAsideProtocol, f.StepAsideRevision = protocol, rev
-		f.StepAsideKeepKeys = stepAside.ActiveSessionKeys(ctx, core.CatalogViewerID(ctx))
+		f.StepAsideSessionKeys = stepAside.ActiveSessionKeys(ctx)
 	}
 	return f
 }

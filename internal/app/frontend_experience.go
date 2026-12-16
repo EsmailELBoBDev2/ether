@@ -470,7 +470,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.withoutHiddenSeasons(ctx, items), err
 	}, SeasonEpisodes: func(ctx context.Context, u *core.User, show core.RatingKey, season, offset, limit int) (core.Page, bool, error) {
-		if stepAside != nil && stepAside.HidesShow(core.WithCatalogViewer(ctx, u), show) {
+		if stepAside.HoldsTitle(&core.Title{Key: show}) {
 			return core.Page{}, false, nil
 		}
 		if a.episodeorder != nil {

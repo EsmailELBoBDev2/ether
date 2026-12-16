@@ -2,8 +2,8 @@ package experience
 
 import (
 	"context"
+	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -15,15 +15,14 @@ type StepAsideHeld = core.StepAsideHeld
 //
 // Each surface uses the snapshot from connected servers of its own protocol.
 type StepAsideOptions struct {
-	// HideMoviesOnLookup applies Plex movie step-aside to explicit searches
-	// and direct title lookups as well as ordinary browsing.
-	HideMoviesOnLookup bool
 	// IndexedShows supplies the last published TV decisions for this protocol.
 	IndexedShows func() (map[core.RatingKey]struct{}, uint64)
 	// Held returns the current in-memory matched-title snapshot.
 	Held func() StepAsideHeld
 	// Sessions returns active playback sessions on Ether.
 	Sessions func() []*core.PlaySession
+	// EpisodeParents resolves stored metadata for episodes with allocated keys.
+	EpisodeParents func(context.Context, core.RatingKey) (season, show core.RatingKey)
 }
 
 // StepAside keeps held movies and complete shows out of browsing while
@@ -35,23 +34,6 @@ type StepAside struct {
 type stepAsideSnapshot struct {
 	movies    map[core.RatingKey]struct{}
 	fullShows map[core.RatingKey]struct{}
-}
-
-// viewerSessions tracks the titles and containers protected by open playback
-// sessions for one viewer.
-type viewerSessions struct {
-	items map[core.RatingKey]struct{}
-	shows map[core.RatingKey]struct{}
-}
-
-func (p viewerSessions) hasItem(k core.RatingKey) bool {
-	_, ok := p.items[k]
-	return ok
-}
-
-func (p viewerSessions) hasShow(k core.RatingKey) bool {
-	_, ok := p.shows[k]
-	return ok
 }
 
 // NewStepAside constructs a StepAside policy.
@@ -81,17 +63,18 @@ func (s *StepAside) HoldsTitle(t *core.Title) bool {
 	return t != nil && snap != nil && snap.matchesRaw(t)
 }
 
-// HidesShow reports whether the viewer should see this show and its children.
+// HidesShow checks whether the show itself is hidden.
 func (s *StepAside) HidesShow(ctx context.Context, show core.RatingKey) bool {
-	if core.DiscoveryRulesWaived(ctx) {
+	return s.HidesTitle(ctx, &core.Title{Key: show})
+}
+
+// HidesTitle applies step-aside to a single title, including direct lookups.
+func (s *StepAside) HidesTitle(ctx context.Context, t *core.Title) bool {
+	if !s.HoldsTitle(t) {
 		return false
 	}
-	c := s.snapshot()
-	if c == nil {
-		return false
-	}
-	_, full := c.fullShows[show]
-	return full && !s.viewerSessions(ctx, core.CatalogViewerID(ctx)).hasShow(show)
+	_, protected := s.viewerSessionKeys(ctx, core.CatalogViewerID(ctx))[t.Key]
+	return !protected
 }
 
 // WrapAvailable composes base availability filtering with step-aside filtering.
@@ -110,24 +93,6 @@ func (s *StepAside) FilterAvailable(ctx context.Context, ts []core.Title) []core
 	return s.filter(ctx, ts, s.snapshot())
 }
 
-// HidesPlexMovie is the single-title check for Plex playability and detail paths.
-func (s *StepAside) HidesPlexMovie(ctx context.Context, key core.RatingKey) bool {
-	if s == nil || !s.opts.HideMoviesOnLookup || s.opts.Held == nil || key.Kind() != core.KindMovie {
-		return false
-	}
-	_, held := s.opts.Held().Movies[key]
-	return held && !s.viewerSessions(ctx, core.CatalogViewerID(ctx)).hasItem(key)
-}
-
-// FilterPlexMovies applies the Plex movie policy to list and detail paths
-// that can bypass discovery availability, such as exact provider-ID lookups.
-func (s *StepAside) FilterPlexMovies(ctx context.Context, ts []core.Title) []core.Title {
-	if s == nil || !s.opts.HideMoviesOnLookup || s.opts.Held == nil {
-		return ts
-	}
-	return s.filter(ctx, ts, &stepAsideSnapshot{movies: s.opts.Held().Movies})
-}
-
 // FilterTV applies whole-show visibility on catalogue paths which already
 // handle movie visibility elsewhere.
 func (s *StepAside) FilterTV(ctx context.Context, ts []core.Title) []core.Title {
@@ -142,12 +107,6 @@ func (s *StepAside) filter(ctx context.Context, ts []core.Title, c *stepAsideSna
 	if c == nil || len(ts) == 0 {
 		return ts
 	}
-	if core.DiscoveryRulesWaived(ctx) {
-		if !s.opts.HideMoviesOnLookup {
-			return ts
-		}
-		c = &stepAsideSnapshot{movies: c.movies}
-	}
 	anyCandidate := false
 	for i := range ts {
 		if c.matchesRaw(&ts[i]) {
@@ -158,10 +117,10 @@ func (s *StepAside) filter(ctx context.Context, ts []core.Title, c *stepAsideSna
 	if !anyCandidate {
 		return ts
 	}
-	prog := s.viewerSessions(ctx, core.CatalogViewerID(ctx))
+	keys := s.viewerSessionKeys(ctx, core.CatalogViewerID(ctx))
 	out := make([]core.Title, 0, len(ts))
 	for i := range ts {
-		if !c.hidden(&ts[i], prog) {
+		if _, protected := keys[ts[i].Key]; protected || !c.matchesRaw(&ts[i]) {
 			out = append(out, ts[i])
 		}
 	}
@@ -196,16 +155,6 @@ func (c *stepAsideSnapshot) matchesRaw(t *core.Title) bool {
 	return ok
 }
 
-func (c *stepAsideSnapshot) hidden(t *core.Title, prog viewerSessions) bool {
-	if t.Key.Kind() == core.KindMovie {
-		_, held := c.movies[t.Key]
-		return held && !prog.hasItem(t.Key)
-	}
-	show := stepAsideShow(t)
-	_, full := c.fullShows[show]
-	return full && !prog.hasShow(show) && !prog.hasItem(t.Key)
-}
-
 func (s *StepAside) snapshot() *stepAsideSnapshot {
 	if s == nil || s.opts.Held == nil {
 		return nil
@@ -225,55 +174,53 @@ func (s *StepAside) indexedShows() (map[core.RatingKey]struct{}, uint64) {
 	return nil, 0
 }
 
-func (s *StepAside) viewerSessions(ctx context.Context, viewerID int64) viewerSessions {
-	if viewerID == 0 {
-		return viewerSessions{}
+func (s *StepAside) viewerSessionKeys(ctx context.Context, viewerID int64) map[core.RatingKey]struct{} {
+	if viewerID == 0 || s.opts.Sessions == nil {
+		return nil
 	}
-	load := func() (viewerSessions, error) {
-		p := viewerSessions{
-			items: map[core.RatingKey]struct{}{},
-			shows: map[core.RatingKey]struct{}{},
-		}
-		var episodeShows map[core.RatingKey]core.RatingKey
-		if s.opts.Held != nil {
-			episodeShows = s.opts.Held().EpisodeShows
-		}
-		mark := func(k core.RatingKey) {
-			switch k.Kind() {
-			case core.KindMovie:
-				p.items[k] = struct{}{}
-			case core.KindEpisode:
-				p.items[k] = struct{}{}
-				if k.Allocated() {
-					if show := episodeShows[k]; show != 0 {
-						p.shows[show] = struct{}{}
-					}
-				} else {
-					p.shows[core.ShowKey(k.TMDB())] = struct{}{}
+	load := func() (map[core.RatingKey]struct{}, error) {
+		var keys map[core.RatingKey]struct{}
+		for _, sess := range s.opts.Sessions() {
+			if sess == nil || sess.UserID != viewerID || sess.PreparedOnly || !core.SessionVisible(sess) {
+				continue
+			}
+			key := sess.Key
+			if key.Kind() != core.KindMovie && key.Kind() != core.KindEpisode {
+				continue
+			}
+			if keys == nil {
+				keys = make(map[core.RatingKey]struct{})
+			}
+			keys[key] = struct{}{}
+			if key.Kind() == core.KindEpisode {
+				season := key.Parent()
+				show := season.Parent()
+				if key.Allocated() && s.opts.EpisodeParents != nil {
+					season, show = s.opts.EpisodeParents(ctx, key)
+				}
+				if key.Allocated() && show == 0 && s.opts.Held != nil {
+					show = s.opts.Held().EpisodeShows[key]
+				}
+				if season != 0 {
+					keys[season] = struct{}{}
+				}
+				if show != 0 {
+					keys[show] = struct{}{}
 				}
 			}
 		}
-		if s.opts.Sessions != nil {
-			for _, sess := range s.opts.Sessions() {
-				if sess != nil && sess.UserID == viewerID && sess.Key != 0 && !sess.PreparedOnly && core.SessionVisible(sess) {
-					mark(sess.Key)
-				}
-			}
-		}
-		return p, nil
+		return keys, nil
 	}
-	got, _ := reqmemo.Do(ctx, "experience:step-aside-sessions:"+strconv.FormatInt(viewerID, 10), load)
+	got, _ := reqmemo.Do(ctx, fmt.Sprintf("experience:step-aside-sessions:%p:%d", s, viewerID), load)
 	return got
 }
 
-// ActiveSessionKeys returns only the viewer's protected titles and their containers.
-func (s *StepAside) ActiveSessionKeys(ctx context.Context, viewer int64) []core.RatingKey {
-	prog := s.viewerSessions(ctx, viewer)
-	keys := make([]core.RatingKey, 0, len(prog.items)+len(prog.shows))
-	for _, group := range []map[core.RatingKey]struct{}{prog.items, prog.shows} {
-		for key := range group {
-			keys = append(keys, key)
-		}
+// ActiveSessionKeys returns the viewer's protected titles and their containers.
+func (s *StepAside) ActiveSessionKeys(ctx context.Context) []core.RatingKey {
+	set := s.viewerSessionKeys(ctx, core.CatalogViewerID(ctx))
+	keys := make([]core.RatingKey, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	return keys

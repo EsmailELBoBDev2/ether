@@ -1271,7 +1271,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			}
 		}
 	}
-	if cond, a := c.stepAsideCondition("t.key", f); cond != "" {
+	if cond, a := c.stepAsideCondition("t.key", "t.key", f); cond != "" {
 		conds = append(conds, cond)
 		args = append(args, a...)
 	}

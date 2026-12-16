@@ -1998,9 +1998,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	// can spend more time on copies and software scaling than on encoding.
 	waitForSmallRungDecode := s.LowLatencyRung && !burn && v.Width >= 1920 && accel != AccelNone
 	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.waitsForStartupAVCDecode() || waitForSmallRungDecode) {
-		if cache, ok := s.Features.decode.(*decodeProbeCache); ok {
-			decodeOK = cache.supportsWithin(s.Accel, v, 300*time.Millisecond)
-		}
+		decodeOK = s.Features.decodeAllowed(s.Accel, v, 300*time.Millisecond, false)
 	}
 
 	hardwareDeinterlace := (accel == AccelAMF && s.Accel.AMFDeinterlace != "" && s.gpuDecodeRoute(v) == "d3d11va") ||

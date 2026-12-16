@@ -232,7 +232,7 @@ func (r *decodePipeReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func watchHTTPDecode(proc Process, reader *decodePipeReader, corruption *decodeCorruption, input decodeInput, timeout time.Duration) <-chan string {
+func watchHTTPDecode(proc Process, reader *decodePipeReader, corruption *decodeCorruption, input decodeInput, timeout time.Duration, stderr *tailBuffer) <-chan string {
 	done := make(chan string, 1)
 	var tick <-chan time.Time
 	var ticker *time.Ticker
@@ -267,7 +267,9 @@ func watchHTTPDecode(proc Process, reader *decodePipeReader, corruption *decodeC
 				if !flowing && reader.started.Load() {
 					continue
 				}
-				coolDownHardwareProcess(proc)
+				if !unsupportedHardwareDecode(stderr.String()) {
+					coolDownHardwareProcess(proc)
+				}
 				_ = reader.CloseWithError(errors.New("transcode: HTTP encoder stalled"))
 				proc.Stop()
 				reason := ""

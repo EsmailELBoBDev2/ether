@@ -103,12 +103,16 @@ func bitmapPipeline(s runSpec, v *core.StreamInfo, pic picturePlan, accel string
 	var download []string
 	switch accel {
 	case AccelVideoToolbox:
-		input = append(input, "-hwaccel", "videotoolbox")
+		if s.canGPUDecode() {
+			input = append(input, "-hwaccel", "videotoolbox")
+		}
 	case AccelNVENC:
 		if v.Codec == "h264" && v.BitDepth > 8 {
 			return nil, nil, "", "", false
 		}
-		input = append(input, "-hwaccel", "cuda")
+		if s.canGPUDecode() {
+			input = append(input, "-hwaccel", "cuda")
+		}
 	case AccelQSV:
 		if f.hwaccels["qsv"] && s.canGPUDecode() {
 			route := s.gpuDecodeRoute(v)
@@ -120,7 +124,7 @@ func bitmapPipeline(s runSpec, v *core.StreamInfo, pic picturePlan, accel string
 			input = append(input, qsvInput...)
 		}
 	case AccelAMF:
-		if s.gpuDecodeRoute(v) == "d3d11va" {
+		if s.canGPUDecode() && s.gpuDecodeRoute(v) == "d3d11va" {
 			input = append(input, "-hwaccel", "d3d11va")
 		}
 	}

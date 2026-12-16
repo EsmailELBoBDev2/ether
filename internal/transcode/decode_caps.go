@@ -43,8 +43,29 @@ func (s runSpec) canGPUDecode() bool {
 	default:
 		return false
 	}
-	v := s.Info.Video()
-	return !s.SoftwareDecode && v != nil && s.Features.decode != nil && s.Features.decode.supports(s.Accel, v)
+	return !s.SoftwareDecode && s.Features.decodeAllowed(s.Accel, s.Info.Video(), 0, false)
+}
+
+// decodeAllowed applies the same device and source-format verdict to live
+// ingest and VOD. Live ingest can still negotiate formats that the synthetic
+// probe cannot reproduce, including inputs without stream metadata.
+func (f features) decodeAllowed(hw core.HWAccel, v *core.StreamInfo, budget time.Duration, live bool) bool {
+	if v == nil || f.decode == nil {
+		return live
+	}
+	if c, ok := f.decode.(*decodeProbeCache); ok {
+		k := sourceDecodeKey(hw, v)
+		supported, reason := c.request(k, nil, budget)
+		if supported || !live || reason == unsupportedDecodeReason ||
+			strings.HasPrefix(strings.TrimPrefix(reason, "stored: "), decodeFailurePrefix) {
+			return supported
+		}
+		// Without a verdict, live ingest tries the device as before: the first
+		// real decode verifies it and a rejection falls back to software. MPEG-4
+		// Part 2 stays on software until the device has a positive verdict.
+		return k.codec != "mpeg4"
+	}
+	return f.decode.supports(hw, v)
 }
 
 // gpuDecodeRoute returns the API proven by the per-source decode probe. Older
@@ -75,6 +96,7 @@ func (s runSpec) gpuDecodeRoute(v *core.StreamInfo) string {
 type decodeProbeCache struct {
 	mu                   sync.Mutex
 	results              map[decodeKey]bool
+	unsupported          map[decodeKey]time.Time
 	pending              map[decodeKey]chan struct{}
 	reasons              map[decodeKey]string
 	logged               map[decodeKey]bool
@@ -126,6 +148,10 @@ func (c *decodeProbeCache) supports(hw core.HWAccel, v *core.StreamInfo) bool {
 // A validated verdict remains available while a controlled confirmation runs.
 func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), budget time.Duration) (bool, string) {
 	c.mu.Lock()
+	if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
+		c.mu.Unlock()
+		return false, unsupportedDecodeReason
+	}
 	ok, known := c.results[k]
 	reason := c.reasons[k]
 	if !known || (!ok && !c.now().Before(c.retries[k].at)) {
@@ -144,6 +170,9 @@ func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), bud
 	case <-done:
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
+			return false, unsupportedDecodeReason
+		}
 		return c.results[k], c.reasons[k]
 	case <-timer.C:
 		c.mu.Lock()
@@ -155,6 +184,36 @@ func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), bud
 	case <-c.ctx.Done():
 	}
 	return false, reason
+}
+
+const unsupportedDecodeReason = "The graphics hardware does not support this video format"
+
+// Keep runtime rejections separate from synthetic results. A smaller sample
+// can pass even though playback exposed a constraint, and an in-flight probe
+// must not erase that information. Reconsider it after a bounded interval.
+func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo) {
+	c, ok := f.decode.(*decodeProbeCache)
+	if !ok || v == nil || v.Codec == "" {
+		return
+	}
+	k := sourceDecodeKey(hw, v)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.unsupported == nil {
+		c.unsupported = make(map[decodeKey]time.Time)
+	}
+	now := c.now()
+	if len(c.unsupported) >= 128 {
+		var oldest decodeKey
+		var expires time.Time
+		for key, until := range c.unsupported {
+			if expires.IsZero() || until.Before(expires) {
+				oldest, expires = key, until
+			}
+		}
+		delete(c.unsupported, oldest)
+	}
+	c.unsupported[k] = now.Add(slowLiveDecodeTTL)
 }
 
 // enqueueLocked starts at most one worker and deduplicates requests per key.
@@ -615,9 +674,41 @@ func decodeInitFailure(stderr string, spec runSpec) bool {
 	if spec.SoftwareDecode || !spec.usesHardwarePipeline() {
 		return false
 	}
+	if unsupportedHardwareDecode(stderr) {
+		return true
+	}
 	l := strings.ToLower(stderr)
 	for _, marker := range []string{"no support for codec", "failed setup for format", "impossible to convert between the formats", "failed to initialise vaapi", "failed to initialize vaapi", "hardware accelerator failed to decode", "failed to get number of decode surfaces"} {
 		if strings.Contains(l, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// Match decoder capability diagnostics, rather than generic setup, filter,
+// encoder, or device failures (which can also contain "unsupported").
+func unsupportedHardwareDecode(stderr string) bool {
+	if (hardwareInitCheck{device: true}).failed(stderr) {
+		return false
+	}
+	for _, line := range strings.Split(strings.ToLower(stderr), "\n") {
+		for _, marker := range []string{
+			"no support for codec",
+			"no support for this codec",
+			"failed to find a usable hardware profile",
+			"unsupported codec or profile",
+		} {
+			if strings.Contains(line, marker) {
+				return true
+			}
+		}
+		decodeContext := strings.Contains(line, "decoder") || strings.Contains(line, "decode") ||
+			strings.Contains(line, "nvdec") || strings.Contains(line, "vaprofile")
+		if decodeContext && (strings.Contains(line, "unsupported profile") ||
+			strings.Contains(line, "profile is not supported") ||
+			strings.Contains(line, "codec is not supported") ||
+			strings.Contains(line, "unsupported chroma format")) {
 			return true
 		}
 	}

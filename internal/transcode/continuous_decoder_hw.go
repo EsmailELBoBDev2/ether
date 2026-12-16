@@ -196,27 +196,23 @@ func liveFieldFilter(feat features, candidates ...string) string {
 	return ""
 }
 
-func (m *Manager) liveDecodeRouteFor(st *hardwareState, v *core.StreamInfo) (route, fallback string) {
-	switch st.hw.Name {
-	case AccelNVENC:
-		route = "cuda"
-	case AccelAMF:
-		route = "d3d11va"
-	default:
-		route = st.hw.Name
+func liveDecodeRouteFor(st *hardwareState, v *core.StreamInfo) string {
+	if !st.feat.decodeAllowed(st.hw, v, 0, true) {
+		return ""
 	}
 	if cache, ok := st.feat.decode.(*decodeProbeCache); ok && v != nil {
-		// Reuse the backend/device/codec/profile test without adding another
-		// provider reader or delaying the tune. The first real decode and
-		// graph configure also verify streams the sample cannot represent.
-		ok, reason := cache.request(sourceDecodeKey(st.hw, v), nil, 0)
-		if passed := cache.route(st.hw, v); ok && passed != "" {
-			route = passed
-		} else if strings.HasPrefix(reason, decodeFailurePrefix) {
-			return "", "This video could not be decoded by the graphics hardware"
+		if route := cache.route(st.hw, v); route != "" {
+			return route
 		}
 	}
-	return route, ""
+	switch st.hw.Name {
+	case AccelNVENC:
+		return "cuda"
+	case AccelAMF:
+		return "d3d11va"
+	default:
+		return st.hw.Name
+	}
 }
 
 func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url.URL) (Decoder, error) {
@@ -263,9 +259,9 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 			if state.failover.failed[routeFor(candidate.hw)] {
 				continue
 			}
-			route, unsupported := m.liveDecodeRouteFor(candidate, r.InputVideo)
-			if unsupported != "" {
-				reason = unsupported
+			route := liveDecodeRouteFor(candidate, r.InputVideo)
+			if route == "" {
+				reason = "The graphics hardware is not ready to decode this video format"
 				continue
 			}
 			graph := liveHardwareGraph(candidate.hw, candidate.feat, r, route)
@@ -370,10 +366,24 @@ func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
 			return frame, err
 		}
 		state := d.request.LiveDecode
-		state.mu.Lock()
-		state.failover.reject(d.accel, reason)
-		state.mu.Unlock()
-		coolDownHardwareProcess(dec.proc)
+		if dec.unsupportedHardwareDecode() {
+			d.manager.liveDecodeFallback(d.request, unsupportedDecodeReason)
+			// Once frames have been delivered, a channel can change codec.
+			// The initial source metadata may no longer describe the failure.
+			if !d.delivered {
+				for _, candidate := range d.hw.devices() {
+					if routeFor(candidate.hw) == routeFor(d.accel) {
+						candidate.feat.rememberUnsupportedDecode(d.accel, d.request.InputVideo)
+						break
+					}
+				}
+			}
+		} else {
+			state.mu.Lock()
+			state.failover.reject(d.accel, reason)
+			state.mu.Unlock()
+			coolDownHardwareProcess(dec.proc)
+		}
 		if d.delivered {
 			dec.cancel()
 			return frame, ErrInputChanged

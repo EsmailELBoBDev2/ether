@@ -3338,26 +3338,21 @@ func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequ
 		info.BitrateKbps = max(info.BitrateKbps, int(float64(info.Size)*8/info.Duration.Seconds()/1000))
 	}
 	peak := transcode.HLSCopyPeakKbps(info, 0)
-	const maxOpeningKbps = 30_000
-	cap := maxOpeningKbps
-	if estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
-		if link := estimate.ClientOpeningBudgetKbps(ps); link >= 1000 {
-			cap, measured = link, true
-		}
+	estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int })
+	link := 0
+	if ok {
+		link = estimate.ClientOpeningBudgetKbps(ps)
 	}
-	// An inferred opening ceiling would replace a compatible Dolby Vision
-	// copy with an encode that cannot carry Dolby Vision metadata. Keep the
-	// copy unless a measured connection or a separate delivery policy limits it.
-	if !measured && transcode.OutputDynamicRange(info, dec) == "dv" {
+	if link < 1000 {
+		if b.deps.Logger != nil {
+			b.deps.Logger.Info("keeping video copy without a measured client delivery limit", "session", ps.ID, "copy_peak_kbps", peak)
+		}
 		return 0, 0, false
 	}
-	// The opening runs before this play can report goodput. With no recent
-	// sample, compare the copy peak with the normal UHD opening ceiling.
-	// Provider throughput and the file's average cannot establish link fit.
-	if peak <= cap {
-		return 0, 0, measured
+	if peak <= link {
+		return 0, 0, true
 	}
-	return min(cap, maxOpeningKbps), peak, measured
+	return min(link, 30_000), peak, true
 }
 
 // clientCapLifted is req without the client's own streaming cap (bitrate and

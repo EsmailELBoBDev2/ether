@@ -390,6 +390,42 @@ func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, err
 	return old, !rows.Next(), rows.Err()
 }
 
+// RecentCopy finds a unique indexed copy from the preceding scan. An older
+// duplicate or a separately matched-by-owner copy keeps its own identity.
+func (a scanStateAdapter) RecentCopy(source scan.Entry) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(source.RootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+	if run == nil || run.binding.LastScanStarted.IsZero() {
+		return scan.Entry{}, false, nil
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT dest.relpath, dest.disk_relpath, dest.mtime,
+		dest.key_volume, dest.key_index, dest.created_at, dest.manual, dest.id, src.id
+		FROM local_files src JOIN local_files dest ON dest.root_id=src.root_id AND dest.kind=src.kind
+			AND dest.size=src.size AND dest.id<>src.id
+		WHERE src.root_id=? AND src.relpath=? AND src.content_sample=? AND dest.missing_since=0
+			AND (dest.content_sample=src.content_sample OR (dest.content_sample='' AND dest.created_at>=?)) LIMIT 2`,
+		id, source.RelPath, source.ContentSample, run.binding.LastScanStarted.Unix())
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	dest := source
+	var mtime, volume, index, created, manual, destID, srcID int64
+	if err := rows.Scan(&dest.RelPath, &dest.DiskRelPath, &mtime, &volume, &index, &created, &manual, &destID, &srcID); err != nil {
+		return scan.Entry{}, false, err
+	}
+	dest.ModTime = nanoOrZero(mtime)
+	dest.Key = scan.FileKey{Volume: uint64(volume), Index: uint64(index)} //nolint:gosec // stored bit pattern
+	dest.VerifiedRootVolume = false
+	return dest, !rows.Next() && manual == 0 && destID > srcID && created >= run.binding.LastScanStarted.Unix(), rows.Err()
+}
+
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
 	ctx, id, err := a.ctx(rootID)
 	if err != nil {

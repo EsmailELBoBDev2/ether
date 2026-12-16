@@ -316,6 +316,33 @@ type contentIdentityState interface {
 	FileByContent(entry Entry) (Entry, bool, error)
 }
 
+type recentCopyState interface {
+	RecentCopy(source Entry) (Entry, bool, error)
+}
+
+func (run *scanRun) emitUnpaired(ctx context.Context, change Change) error {
+	if change.Op == Missing && change.Entry.ContentSample != "" {
+		if state, ok := run.s.State.(recentCopyState); ok {
+			source := change.Entry
+			dest, found, err := state.RecentCopy(source)
+			if err != nil {
+				return err
+			}
+			if found && (dest.Key.IsZero() || dest.Key != source.Key) {
+				gone, _ := run.contentPathGone(source, dest)
+				if gone {
+					dest.ContentSample = ""
+					run.sampleEntry(&dest, true)
+					if sameContent(source, dest) {
+						change = Change{Op: Moved, Entry: dest, FromRelPath: source.RelPath}
+					}
+				}
+			}
+		}
+	}
+	return run.emit(ctx, change)
+}
+
 // contentCandidateState finds recorded samples before opening a new file.
 type contentCandidateState interface {
 	SampledFilesBySize(entry Entry) ([]Entry, error)
@@ -497,7 +524,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 			continue
 		}
 		for _, c := range run.moves.addAdded(e) {
-			if err := run.emit(ctx, c); err != nil {
+			if err := run.emitUnpaired(ctx, c); err != nil {
 				return err
 			}
 		}

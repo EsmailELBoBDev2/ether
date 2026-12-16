@@ -714,7 +714,7 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 		}
 	}
 	for _, c := range run.moves.drain() {
-		if err := run.emit(ctx, c); err != nil {
+		if err := run.emitUnpaired(ctx, c); err != nil {
 			return run.sum, err
 		}
 	}
@@ -781,7 +781,7 @@ func (run *scanRun) emitMissingTree(ctx context.Context, rel string) error {
 // movesMissing routes a missing entry through move pairing.
 func (run *scanRun) movesMissing(ctx context.Context, e Entry) error {
 	for _, c := range run.moves.addMissing(e) {
-		if err := run.emit(ctx, c); err != nil {
+		if err := run.emitUnpaired(ctx, c); err != nil {
 			return err
 		}
 	}

@@ -607,7 +607,7 @@ func (s *Service) localFilesFor(ctx context.Context, req core.SearchRequest) []c
 }
 
 func pinCandidateTrace(rel core.Release) CandidateTrace {
-	return CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name,
+	return CandidateTrace{origin: rel.Origin, IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name,
 		Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, Pinned: true}
 }
 

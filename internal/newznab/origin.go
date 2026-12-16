@@ -67,7 +67,7 @@ func (r rawItem) releaseOrigin() *core.ReleaseOrigin {
 
 func feedReleaseID(parent string, origin *core.ReleaseOrigin, guid, fallback string) string {
 	if origin != nil {
-		parent = "\x00origin:" + origin.ID
+		parent = "\x00origin:" + originKey(parent, origin.ID)
 	}
 	return releaseID(parent, guid, fallback)
 }

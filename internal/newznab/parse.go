@@ -247,6 +247,11 @@ func parseXMLStream(reader io.Reader, indexer string, arrived func([]core.Releas
 				continue
 			}
 			if depth != itemDepth+1 {
+				if field == "prowlarrindexer" {
+					field = ""
+					value.Reset()
+					cur.prowlarrLabel = ""
+				}
 				continue
 			}
 			switch name {

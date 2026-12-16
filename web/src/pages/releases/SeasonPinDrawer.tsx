@@ -429,7 +429,7 @@ export function SeasonPinDrawer({
               const chosenId = choices[ep.key] ?? "";
               const chosenRow = epReleases.find((r) => r.release.id === chosenId);
               const chosen = chosenRow?.release;
-              const choices = epReleases.filter(
+              const visibleReleases = epReleases.filter(
                 (r) => !origin || r.origin?.id === origin || r === chosenRow,
               );
               const code = `E${pad(ep.episode)}${ep.title ? ` · ${ep.title}` : ""}`;
@@ -451,7 +451,7 @@ export function SeasonPinDrawer({
                     <option value="">
                       {epReleases.length ? t("Skip this episode") : t("No matching release")}
                     </option>
-                    {choices.map((cr) => (
+                    {visibleReleases.map((cr) => (
                       <option key={cr.release.id} value={cr.release.id}>
                         {`${cr.release.name} (${qualityLabel(cr.release.info)} · ${formatBytes(cr.release.size)} · ${releaseIndexerLabel(cr.release.indexer, cr.origin)})`}
                       </option>

@@ -5540,10 +5540,12 @@ func retargetPack(rel core.Release, sreq core.SearchRequest) core.Release {
 	// An add-on can return a season torrent with a GUID and URL pointing
 	// at just the episode it was asked for. Keep the direct episode result
 	// intact and make the shared copy select from the torrent by episode.
-	if guid, _, scoped := strings.Cut(rel.GUID, "/"); rel.Origin == nil && scoped &&
+	if guid, _, scoped := strings.Cut(rel.GUID, "/"); scoped &&
 		strings.HasPrefix(guid, "btih:") && rel.InfoHash != "" && rel.MagnetURL != "" {
 		rel.GUID = guid
-		rel.ID = torrentPackIdentity(rel)
+		if rel.Origin == nil {
+			rel.ID = torrentPackIdentity(rel)
+		}
 		rel.ContentID = ""
 		rel.Size = 0
 		rel.StreamURL, rel.StreamOrigin, rel.StreamProvider = "", "", ""

@@ -214,7 +214,7 @@ func (s *Service) HasViewerRules(ctx context.Context, user int64) (bool, error) 
 		return false, nil
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM trackprefs_rules WHERE user_id=?`, user).Scan(&n)
+	err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT COUNT(*) FROM trackprefs_rules WHERE user_id=?`, []any{user}, &n)
 	return n > 0, err
 }
 
@@ -227,7 +227,7 @@ type storedValue struct {
 func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
 	row, err := reqmemo.Do(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
 		var v storedValue
-		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&v.raw)
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rules FROM trackprefs_rules WHERE user_id=?`, []any{user}, &v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return v, nil
 		}
@@ -419,7 +419,7 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 		for _, target := range batch {
 			args = append(args, target)
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
 		if err != nil {
 			return err
 		}
@@ -460,7 +460,7 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	}
 	row, err := reqmemo.Do(ctx, memoryMemoKey(user, target, kind), func() (storedValue, error) {
 		var v storedValue
-		err := s.db.QueryRowContext(ctx, `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind).Scan(&v.raw)
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, []any{user, target, kind}, &v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return v, nil
 		}

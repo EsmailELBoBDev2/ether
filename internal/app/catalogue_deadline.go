@@ -78,6 +78,16 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		floorHome := smallHome != nil && smallHostHomeRoute(surface, r)
 		if !floorHome && !catalogueDeadlineRoute(surface, r) {
+			// Plex puts its own deadline around direct metadata reads.
+			// They still need the same reader routing as catalogue listings.
+			if surface == "plex" && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+				(strings.HasPrefix(r.URL.Path, "/library/metadata/") || strings.HasPrefix(r.URL.Path, "/playQueues/")) {
+				ctx := store.WithCatalogueRead(r.Context())
+				if sqliteReadGate != nil {
+					ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
+				}
+				r = r.WithContext(ctx)
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -273,7 +273,7 @@ type scopedLookupKey struct{ kind, id string }
 func (s *Service) scopedRows(ctx context.Context, generation uint64, user int64, kind, id string) ([]scopedRow, error) {
 	if reqmemo.Active(ctx) {
 		all, err := reqmemo.Do(ctx, s.rulesMemoKey("scoped-all", generation, user), func() (map[scopedLookupKey][]scopedRow, error) {
-			rows, err := s.db.QueryContext(ctx, `SELECT scope,scope_id,field,value FROM trackprefs_scoped WHERE user_id=?`, user)
+			rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT scope,scope_id,field,value FROM trackprefs_scoped WHERE user_id=?`, user)
 			if err != nil {
 				return nil, err
 			}
@@ -294,7 +294,7 @@ func (s *Service) scopedRows(ctx context.Context, generation uint64, user int64,
 		}
 		return all[scopedLookupKey{kind: kind, id: id}], nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT field,value FROM trackprefs_scoped WHERE user_id=? AND scope=? AND scope_id=?`, user, kind, id)
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT field,value FROM trackprefs_scoped WHERE user_id=? AND scope=? AND scope_id=?`, user, kind, id)
 	if err != nil {
 		return nil, err
 	}

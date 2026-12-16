@@ -109,7 +109,7 @@ func (s *Service) userPreferences(ctx context.Context, user int64) (map[core.Rat
 	s.mu.Unlock()
 	key := fmt.Sprintf("episodeorder:prefs:%p:%d:%d", s, gen, user)
 	return reqmemo.Do(ctx, key, func() (map[core.RatingKey]Preference, error) {
-		rows, err := s.db.QueryContext(ctx, `SELECT user_id,show_key,group_id,specials FROM episodeorder_preferences WHERE user_id IN (0,?) ORDER BY user_id ASC`, user)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT user_id,show_key,group_id,specials FROM episodeorder_preferences WHERE user_id IN (0,?) ORDER BY user_id ASC`, user)
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +143,7 @@ func (s *Service) Preference(ctx context.Context, user int64, show core.RatingKe
 		return p, nil
 	}
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id,group_id,specials FROM episodeorder_preferences WHERE show_key=? AND user_id IN (0,?) ORDER BY user_id DESC LIMIT 1`, int64(show), user).Scan(&id, &p.GroupID, &p.Specials)
+	err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT user_id,group_id,specials FROM episodeorder_preferences WHERE show_key=? AND user_id IN (0,?) ORDER BY user_id DESC LIMIT 1`, []any{int64(show), user}, &id, &p.GroupID, &p.Specials)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -165,12 +165,12 @@ func (s *Service) Customized(ctx context.Context, u *core.User) (bool, error) {
 		s.mu.Unlock()
 		return reqmemo.Do(ctx, fmt.Sprintf("episodeorder:custom:%p:%d:%d", s, gen, uid), func() (bool, error) {
 			var custom bool
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM episodeorder_preferences WHERE user_id IN (0,?) AND (group_id<>'' OR specials='hidden'))`, uid).Scan(&custom)
+			err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT EXISTS (SELECT 1 FROM episodeorder_preferences WHERE user_id IN (0,?) AND (group_id<>'' OR specials='hidden'))`, []any{uid}, &custom)
 			return custom, err
 		})
 	}
 	var custom bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM episodeorder_preferences WHERE user_id IN (0,?) AND (group_id<>'' OR specials='hidden'))`, uid).Scan(&custom)
+	err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT EXISTS (SELECT 1 FROM episodeorder_preferences WHERE user_id IN (0,?) AND (group_id<>'' OR specials='hidden'))`, []any{uid}, &custom)
 	return custom, err
 }
 
@@ -181,7 +181,7 @@ func (s *Service) HiddenSpecials(ctx context.Context, u *core.User) ([]core.Rati
 	if !s.groupsConfigured() {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.key, e.show_key
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT e.key, e.show_key
  FROM episodeorder_preferences p
  CROSS JOIN catalog_titles e
  LEFT JOIN catalog_episode_order o ON o.show_key=p.show_key
@@ -260,7 +260,7 @@ func (s *Service) Grouped(ctx context.Context, u *core.User, shows []core.Rating
 		}
 		shows = shows[n:]
 		// Ascending, so the viewer's own row replaces the owner's default.
-		rows, e := s.db.QueryContext(ctx, `SELECT show_key,group_id FROM episodeorder_preferences WHERE user_id IN (0,?) AND show_key IN (?`+strings.Repeat(",?", n-1)+`) ORDER BY user_id ASC`, args...)
+		rows, e := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT show_key,group_id FROM episodeorder_preferences WHERE user_id IN (0,?) AND show_key IN (?`+strings.Repeat(",?", n-1)+`) ORDER BY user_id ASC`, args...)
 		if e != nil {
 			return nil, e
 		}
@@ -391,7 +391,7 @@ type groupSnapshot struct {
 func (s *Service) group(ctx context.Context, id string, cachedOnly bool) (groupSnapshot, error) {
 	var body string
 	var at int64
-	err := s.db.QueryRowContext(ctx, `SELECT body,updated_at FROM episodeorder_groups WHERE id=?`, id).Scan(&body, &at)
+	err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT body,updated_at FROM episodeorder_groups WHERE id=?`, []any{id}, &body, &at)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return groupSnapshot{}, err
 	}

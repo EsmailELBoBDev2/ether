@@ -1761,7 +1761,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		(playPick.verified && playPick.profile != profileIdentity ||
 			playPick.optimistic && s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(playPick.release))) {
 		prepared = &core.Resolution{Title: t.Key, Release: playPick.release, NZB: playPick.nzb,
-			HealthVerified: true, ProfileIdentity: playPick.profile}
+			HealthVerified: true, ProfileIdentity: playPick.profile, ResolvedAt: playPick.resolvedAt}
 		ctx = context.WithValue(ctx, preparedAutoKey{}, prepared)
 	}
 	var preparedAlternates []core.Release

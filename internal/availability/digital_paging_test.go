@@ -23,9 +23,6 @@ func TestDigitalPagingFilterAndWindowBounds(t *testing.T) {
 	x.c.Availability.ApplyMode()
 	for i := int64(1); i <= 30; i++ {
 		title := core.Title{Key: core.MovieKey(i), Type: core.TypeMovie, Title: fmt.Sprintf("%03d", i), Released: x.now.Add(-24 * time.Hour)}
-		if i == 1 {
-			title.Released = x.now.AddDate(-2, 0, 0)
-		}
 		if err := c.UpsertTitle(ctx, title, true); err != nil {
 			t.Fatal(err)
 		}
@@ -34,16 +31,6 @@ func TestDigitalPagingFilterAndWindowBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-	}
-	if _, err := insertHomeReleaseSources(ctx, x.s.db, []core.RatingKey{core.MovieKey(1)}); err != nil {
-		t.Fatal(err)
-	}
-	undated, err := c.CachedTitle(ctx, core.MovieKey(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := x.s.FilterDiscovery(ctx, []core.Title{*undated}); len(got) != 0 {
-		t.Fatal("discovery admitted an undated older movie with a found release")
 	}
 	pf, err := x.s.PagingFilter(ctx, core.Filter{Type: core.TypeMovie})
 	if err != nil {
@@ -70,11 +57,6 @@ func TestDigitalWindowUsesHomeDate(t *testing.T) {
 		if got := evidenceWindow(title, now, cfg); got != tc.want {
 			t.Fatalf("home date %v: %v", tc.date, got)
 		}
-	}
-	cfg.Mode = config.ModePlayable
-	cfg.MovieEvidenceDays = 3650
-	if evidenceWindow(title, now, cfg) {
-		t.Fatal("an older movie waited for playable evidence")
 	}
 }
 

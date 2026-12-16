@@ -395,7 +395,7 @@ func (c *Catalog) PreviewVisibilityScoped(ctx context.Context, specs []core.Libr
 		}
 	} else if cfg := c.config(); cfg.ReleaseMode == config.ModeDigital {
 		scope += " AND " + homeReleaseSQL("t")
-		scopeArgs = []any{homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays)}
+		scopeArgs = []any{homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays)}
 	}
 	err = c.db.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN NOT EXISTS(SELECT 1 FROM catalog_countries co WHERE co.key=t.key) THEN 1 ELSE 0 END),0) FROM catalog_titles t WHERE `+scope, scopeArgs...).Scan(&p.Total, &p.UnknownCountry)
 	if err != nil {

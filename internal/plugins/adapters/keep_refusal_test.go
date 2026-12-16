@@ -14,11 +14,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/keep"
 	"github.com/braedonsaunders/ether/internal/keep/match"
 	"github.com/braedonsaunders/ether/internal/keep/runner"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -82,6 +84,8 @@ func TestKeepRefusalVerdicts(t *testing.T) {
 		{core.KeepCoverageTunnel, core.KeepCoverageTunnel, false},
 		{core.KeepCoverageSourceShare, core.KeepCoverageSourceShare, true},
 		{core.KeepCoverageIndexerShare, core.KeepCoverageIndexerShare, true},
+		{core.KeepCoverageTunnelRanking, core.KeepCoverageTunnelRanking, false},
+		{core.KeepCoverageTunnelCondition, core.KeepCoverageTunnelCondition, false},
 		{"whole-allowance", "", false},
 		{"outage", "", false},
 	} {
@@ -151,6 +155,10 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 				t.Fatal(err)
 			}
 		}
+	case core.KeepCoverageTunnelRanking, core.KeepCoverageTunnelCondition:
+		// The source answers; the profile ranks with a plugin that needs a
+		// tunnel.
+		addPlugin("answering", nil, streamOf(refusedHash))
 	case "whole-allowance":
 		b := addPlugin("refusing", map[string]any{"searchPerHour": 4}, streamOf(refusedHash))
 		for range 4 { // playback spends the whole allowance
@@ -190,8 +198,26 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 	}
 	fleet := newznab.NewManager(nil, cfgs, newznab.Options{UnguardedTransportForTests: transport, Backend: func(cfg config.Indexer) (newznab.Backend, error) { return backends[cfg.ID], nil }})
 	t.Cleanup(fleet.Close)
-	res := resolver.New(fleet, nil, db, config.Defaults(t.TempDir()), resolver.Options{})
+	cfg := config.Defaults(t.TempDir())
+	for i := range cfg.Quality.Profiles {
+		switch kind {
+		case core.KeepCoverageTunnelRanking:
+			cfg.Quality.Profiles[i].PluginScores = map[string]json.RawMessage{tunnelStep: json.RawMessage(`{}`)}
+		case core.KeepCoverageTunnelCondition:
+			cfg.Quality.Profiles[i].ReleaseRules = []core.ReleaseRule{{ID: "dub", Name: "Dub", Action: "avoid", Conditions: []core.ReleaseCondition{{Field: tunnelStep, Operator: "equals", Value: "dub"}}}}
+		}
+	}
+	res := resolver.New(fleet, nil, db, cfg, resolver.Options{})
 	t.Cleanup(func() { _ = res.Close() })
+	if kind == core.KeepCoverageTunnelRanking || kind == core.KeepCoverageTunnelCondition {
+		reg := extend.New()
+		man := plugins.Manifest{ID: "test.tunnel", Version: "1", Ether: &plugins.EtherBlock{Contributes: plugins.Contributes{RankingSteps: []plugins.RankingStepMeta{{Key: "dub", Label: "Dub"}}, RuleConditions: []plugins.RuleConditionMeta{{Key: "dub", Label: "Dub"}}}}}
+		if err := reg.Register(plugins.DescriptorsFor(man)...); err != nil {
+			t.Fatal(err)
+		}
+		res.SetExtendRegistry(reg)
+		res.SetRankingHooks(adapters.Ranking{Manager: tunnelRanking{}, Registry: reg})
+	}
 	st := keep.NewStore(db, nil)
 	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: db})
 	if err != nil {
@@ -244,6 +270,12 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 	start := time.Now()
 	got := pass()
 	switch {
+	case held && kind == core.KeepCoverageTunnelCondition:
+		// A rule on a condition Keep cannot evaluate refuses every release,
+		// the held one too: Keep never adds what the rule could exclude.
+		if got.Status != keep.JobParked || got.Reason != keep.ReasonAwaitingAdd || got.Coverage != want {
+			t.Fatalf("held behind a tunnel condition: status %s reason %q coverage %q", got.Status, got.Reason, got.Coverage)
+		}
 	case held:
 		// Any held release is a match even if a source was missing.
 		if got.Status != keep.JobDone || got.Coverage != want {
@@ -284,6 +316,32 @@ func runRefusal(t *testing.T, kind, want string, share, held bool) {
 			t.Fatalf("retry: status %s reason %q retry %v wait %v coverage %q", got.Status, got.Reason, got.RetryAt, got.WaitUntil, got.Coverage)
 		}
 	}
+}
+
+const tunnelStep = "plugin:test.tunnel/dub"
+
+// tunnelRanking is a ranking plugin whose runtime needs a tunnel. Keep
+// never runs it; were it run, it would prefer and match every release.
+type tunnelRanking struct{ plugins.HotRuntime }
+
+func (tunnelRanking) HotReady(string) (plugins.HotRuntime, bool)                   { return tunnelRanking{}, true }
+func (tunnelRanking) RecordRanking(context.Context, string, plugins.RankingReport) {}
+func (tunnelRanking) HotShadow(string) bool                                        { return false }
+func (tunnelRanking) HotTunnel(context.Context, string) bool                       { return true }
+func (tunnelRanking) HasRankKey() bool                                             { return true }
+func (tunnelRanking) HasCondMatch() bool                                           { return true }
+func (tunnelRanking) Budgets() plugins.HotBudgets {
+	return plugins.HotBudgets{PerCandidate: time.Second, PerBatch: time.Minute}
+}
+func (tunnelRanking) RankBatch(_ context.Context, facts []plugins.CandidateFacts, _ json.RawMessage) ([]int64, plugins.HotOutcome, error) {
+	keys := make([]int64, len(facts))
+	for i := range keys {
+		keys[i] = 10
+	}
+	return keys, plugins.HotOutcome{Status: "ok"}, nil
+}
+func (tunnelRanking) CondMatch(context.Context, plugins.CandidateFacts, string, json.RawMessage) (bool, plugins.HotOutcome, error) {
+	return true, plugins.HotOutcome{Status: "ok"}, nil
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)

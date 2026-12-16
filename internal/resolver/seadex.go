@@ -195,6 +195,11 @@ func (s *Service) seaDexForRank(ctx context.Context, sreq core.SearchRequest, al
 	now := s.now()
 	// Only Play may rank from a stale entry during revalidation.
 	keep := core.KeepWork(ctx) && !core.LocalResponse(ctx)
+	if core.KeepWork(ctx) && sreq.Type == core.TypeEpisode && sreq.EffectiveEpisodeOrder().Kind != core.OrderAired {
+		// The anime map places only aired-order episodes, so SeaDex has no
+		// answer for DVD or absolute order, for playback as for Keep.
+		return nil
+	}
 	alID, known := s.cachedSeaDexAniListID(ctx, reqKey, sreq, now)
 	if !known {
 		core.NoteKeepEvidenceGap(ctx)

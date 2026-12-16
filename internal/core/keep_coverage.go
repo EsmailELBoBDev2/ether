@@ -22,6 +22,9 @@ const (
 	KeepCoverageTunnel = "tunnel"
 	// A ranking plugin needs a tunnel; Keep ranks without it.
 	KeepCoverageTunnelRanking = "tunnel-ranking"
+	// A release rule's plugin condition needs a tunnel; for Keep it is
+	// unknown, so the rule refuses the release.
+	KeepCoverageTunnelCondition = "tunnel-condition"
 	// Keep's share of an indexer's daily budget is spent until the next day.
 	KeepCoverageIndexerShare = "indexer-share"
 	// Keep's half of a plugin's declared allowance is spent until a search
@@ -42,6 +45,7 @@ var keepCoverageKinds = []struct {
 	{KeepCoverageSourceLimit, false},
 	{KeepCoverageSourceShare, true},
 	{KeepCoverageTunnel, false},
+	{KeepCoverageTunnelCondition, false},
 	{KeepCoverageTunnelRanking, false},
 }
 

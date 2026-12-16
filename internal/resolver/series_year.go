@@ -73,8 +73,12 @@ func (s *Service) prepareSeriesYears(ctx context.Context, t *core.Title, sreq co
 		if ok && now.Sub(v.at) < seriesYearTTL {
 			continue
 		}
-		if lookups == maxSeriesYearLookups || s.seriesYearConflict == nil {
-			core.NoteKeepEvidenceGap(ctx)
+		if s.seriesYearConflict == nil {
+			// Without the lookup every resolve keeps the year check.
+			break
+		}
+		if lookups == maxSeriesYearLookups {
+			core.NoteKeepEvidenceGap(ctx) // later passes ask the rest
 			break
 		}
 		lookups++
@@ -171,8 +175,8 @@ func episodeSeriesYearFor(rel core.Release, t *core.Title, req core.SearchReques
 // hasSeriesNamesake asks only on use and caches bounded catalogue answers.
 func (s *Service) hasSeriesNamesake(ctx context.Context, t *core.Title, req core.SearchRequest) bool {
 	if s.seriesNamesake == nil || t == nil {
-		core.NoteKeepEvidenceGap(ctx)
-		return core.KeepWork(ctx)
+		// Nothing to ask: every resolve ranks without a namesake.
+		return false
 	}
 	if s.hasSeriesNamesakeTitle(ctx, t.ShowKey, req.Title, req.Year) {
 		return true

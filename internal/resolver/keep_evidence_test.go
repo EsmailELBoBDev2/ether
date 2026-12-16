@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/braedonsaunders/ether/internal/store"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func (c unavailableCour) LookupCour(context.Context, core.SearchRequest) (core.C
 }
 
 func TestKeepRankingEvidence(t *testing.T) {
-	for _, site := range []string{"year", "namesake", "missing namesake", "ids", "cour", "numbering", "independent"} {
+	for _, site := range []string{"year", "namesake", "missing namesake", "missing year", "missing ids", "ids", "cour", "numbering", "independent"} {
 		t.Run(site, func(t *testing.T) {
 			title := episodeTitle()
 			title.ShowKey = core.ShowKey(1396)
@@ -43,6 +44,12 @@ func TestKeepRankingEvidence(t *testing.T) {
 			case "missing namesake":
 				opts.SeriesNamesake = nil
 				called = true
+			case "missing year":
+				good.Name = "Boundary.Bay.2023.S01E03.1080p.WEB.H264-GRP"
+				opts.SeriesYearConflict = nil
+			case "missing ids":
+				good.TitleIDs = core.IDs{TVDB: 99999}
+				opts.VerifyTitleIDs = nil
 			case "ids":
 				good.TitleIDs = core.IDs{TVDB: 99999}
 				opts.VerifyTitleIDs = func(context.Context, core.MediaType, core.IDs, core.IDs) (TitleIDVerdict, error) {
@@ -64,9 +71,11 @@ func TestKeepRankingEvidence(t *testing.T) {
 			s := New(idx, nil, nil, testCfg(), opts)
 			defer s.Close()
 			rows, err := s.SearchForKeep(t.Context(), title, "1080p")
-			if site == "independent" {
+			// Without a lookup there is nothing to ask: every resolve ranks
+			// as it would without the answer, so the pass is complete.
+			if site == "independent" || strings.HasPrefix(site, "missing ") {
 				if err != nil || len(rows) == 0 {
-					t.Fatal(err, rows)
+					t.Fatal(err, idsForKeep(rows))
 				}
 				return
 			}

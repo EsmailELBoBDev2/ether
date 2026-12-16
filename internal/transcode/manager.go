@@ -1554,9 +1554,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	var copyFallback rung
 	copyFallbackOffset, fallbackOrigin, fallbackStart := offset, copyOrigin, copyStart
-	if req.AdaptiveEncodeTop && req.AdaptiveHLS && req.AdaptiveUnavailable == "" && d.VideoCopy &&
+	if req.VelaOpening == nil && req.AdaptiveEncodeTop && req.AdaptiveHLS && req.AdaptiveUnavailable == "" && d.VideoCopy &&
 		(!copyStart.closed || !adaptiveCopyIndex(req.Info, offset, copyStart.next, segDur)) {
-		if top := adaptiveEncodedTop(req.Info, rungs, req.AdaptiveMaxKbps); top > 0 && req.VelaOpening == nil {
+		if top := adaptiveEncodedTop(req.Info, rungs, req.AdaptiveMaxKbps); top > 0 {
 			// Standalone copy can use its own clock if the switching set
 			// cannot start. Keep negotiated caps and authored seeks intact.
 			if !copyOverCap && req.Resume == nil {
@@ -1590,7 +1590,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			previous := rungs[0]
 			rungs = append(rungs[:top], rungs[top+1:]...)
 			rungs[0], d = selected, selected.decision
-			if !previous.decision.VideoCopy && !previous.outsideRealtimeLadder {
+			if !previous.decision.VideoCopy && !previous.outsideRealtimeLadder &&
+				previous.width <= policy.MaxWidth && previous.height <= policy.MaxHeight {
 				previous.id = "source-size"
 				rungs = append(rungs, previous)
 			}

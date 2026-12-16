@@ -32,24 +32,25 @@ func (s *Session) noteVelaReadLocked(req pullRequest, end time.Time, t, n int, d
 	if !core.ValidClientThroughput(float64(kbps) * 1000) {
 		return 0
 	}
-	position := s.playbackPosition + s.velaOpening.EpisodeOffset
+	s.velaLastRead = velaRead{end, -1, t, n, kbps, req.epoch}
 	reportAge := s.m.now().Sub(s.playbackReportedAt)
-	if !s.playbackBuffering {
-		position += reportAge
-	}
-	lead := s.segStart(n+1) - position
-	s.velaLastRead = velaRead{end, lead, t, n, kbps, req.epoch}
 	if s.playbackReportedAt.IsZero() || reportAge < 0 || reportAge > adjacentTimelineAge ||
 		n+1 >= s.total || d.revision != s.cur.seq {
 		return kbps
 	}
+	position := s.playbackPosition + s.velaOpening.EpisodeOffset
+	if !s.playbackBuffering {
+		position += reportAge
+	}
+	lead := s.segStart(n+1) - position
+	s.velaLastRead.lead = lead
 	// Project delivery time at the next boundary using the observed media
 	// bytes per second and the actual write time of this full fragment.
 	projected := time.Duration(float64(d.duration) * float64(s.plan.Dur(n+1)) / float64(s.plan.Dur(n)))
 	down := s.playbackBuffering || projected > s.plan.Dur(n+1) && lead <= projected+2*time.Second
 	up := !down && previous.epoch == req.epoch && previous.track == t &&
 		n == previous.segment+1 && req.at.Sub(previous.end) <= adjacentTimelineAge &&
-		previous.kbps > 0 && lead > previous.lead && lead >= 2*time.Second
+		previous.kbps > 0 && previous.lead >= 0 && lead > previous.lead && lead >= 2*time.Second
 	if !down && !up {
 		return kbps
 	}

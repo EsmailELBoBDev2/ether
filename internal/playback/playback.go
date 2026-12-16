@@ -357,6 +357,7 @@ type Manager struct {
 	reservations   map[identity]core.PlaySession
 	usenetClaims   map[*session]int
 	channelGroups  map[identity]string
+	velaReplays    map[identity]*velaReplay
 	externalGroups map[string]externalGroup
 	lastCaps       map[int64]core.ClientCaps
 	warm           map[identity]*warmEntry
@@ -2527,6 +2528,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 		m.byIdent[current] = s
 		s.alias, s.hasAlias = current, true
 	}
+	m.noteVelaReplaySurfaceLocked(s, prepared)
 	m.mu.Unlock()
 	changed := s.preparedOnly != prepared
 	s.preparedOnly = prepared
@@ -2737,6 +2739,7 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 		delete(m.byIdent, s.alias)
 		delete(m.channelGroups, s.alias)
 	}
+	m.noteVelaReplaySurfaceLocked(s, true)
 	s.mu.Lock()
 	s.closed = true
 	s.addonPlay.Cancel()

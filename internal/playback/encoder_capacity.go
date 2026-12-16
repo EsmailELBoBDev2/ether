@@ -102,7 +102,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	alternates := primary.res.Alternates
 	if ranked, ok := m.deps.Resolver.(interface {
 		PlaybackAlternates(context.Context, core.ResolveRequest, core.QualityProfile, *core.Resolution) []core.Release
-	}); ok {
+	}); ok && ctx.Value(velaReplayAlternatesKey{}) != true {
 		user := m.effectiveResolveUser(ctx, s.user)
 		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &user, Exclude: tried}
 		alternates = ranked.PlaybackAlternates(ctx, req, profile, primary.res)
@@ -128,6 +128,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 		}
 	}
 	ctx = m.withPreloadedReleaseProbes(ctx, pool)
+	ctx = context.WithValue(ctx, verifiedAlternatesKey{}, primary.res.VerifiedAlternates)
 	var candidates []core.Release
 	for _, alt := range pool {
 		if ctx.Err() != nil || len(candidates) >= failoverRaceWidth {

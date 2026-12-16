@@ -275,6 +275,11 @@ func (s *httpSession) serveProgressiveMux(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	if done && err != nil {
+		if errors.Is(err, errSoftwareEncoderBusy) {
+			status, message, retryAfter := mediaStartErrorResponse(err)
+			writeMediaStartResponse(w, status, message, retryAfter)
+			return true
+		}
 		http.Error(w, "transcode failed", http.StatusBadGateway)
 		return true
 	}
@@ -398,6 +403,9 @@ func (s *httpSession) runProgressiveMux(p *progressiveMux, req core.HLSRequest) 
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		err = s.runProgressiveMuxAttempt(p, spec)
+		if errors.Is(err, errSoftwareEncoderBusy) {
+			return err
+		}
 		p.mu.Lock()
 		produced := p.written > 0
 		p.mu.Unlock()

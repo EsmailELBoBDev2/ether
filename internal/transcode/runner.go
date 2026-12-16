@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/hoststat"
 )
 
 // Command describes one ffmpeg/ffprobe invocation.
@@ -30,6 +32,8 @@ type Command struct {
 	hardwareOwner       hardwareOwner
 	hardwareReservation *hardwareReservation
 	hardwareDecodeOnly  bool
+	// The RTX video encoder is a separate process from its audio muxer.
+	audioForHardwareVideo bool
 	// Capability probes deliberately try unsupported profiles and options.
 	hardwareProbe              bool
 	hardwareBackend            string
@@ -114,9 +118,22 @@ func (ExecRunner) Start(c Command) (Process, error) {
 		cmd.Stderr = &synchronizedWriter{mu: writeMu, dst: c.Stderr}
 	}
 	hideWindow(cmd)
+	var releaseMemory func()
+	if hoststat.SmallMemoryHost() && softwareEncode(c) {
+		var admitted bool
+		releaseMemory, admitted = hoststat.ReserveSoftwareEncoderMemory()
+		if !admitted {
+			control.Close()
+			lifetime.Close()
+			return nil, errSoftwareEncoderBusy
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		control.Close()
 		lifetime.Close()
+		if releaseMemory != nil {
+			releaseMemory()
+		}
 		return nil, err
 	}
 	control.Close()
@@ -132,6 +149,9 @@ func (ExecRunner) Start(c Command) (Process, error) {
 	}()
 	go func() {
 		p.err = cmd.Wait()
+		if releaseMemory != nil {
+			releaseMemory()
+		}
 		lifetime.Close()
 		close(p.done)
 	}()

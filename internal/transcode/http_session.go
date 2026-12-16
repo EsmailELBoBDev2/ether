@@ -791,7 +791,8 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			finishTone(proc)
 		}
 		if err != nil {
-			retry := spec.usesHardwarePipeline() && r.Context().Err() == nil
+			busySoftware := errors.Is(err, errSoftwareEncoderBusy)
+			retry := !busySoftware && spec.usesHardwarePipeline() && r.Context().Err() == nil
 			if retry {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
@@ -812,6 +813,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.log.Warn("http ffmpeg start", "err", err)
+			if busySoftware {
+				status, message, retryAfter := mediaStartErrorResponse(err)
+				writeMediaStartResponse(w, status, message, retryAfter)
+				return
+			}
 			http.Error(w, "transcode failed", http.StatusInternalServerError)
 			return
 		}

@@ -1556,6 +1556,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if ownershipErr != nil {
 			return ownershipErr
 		}
+		if errors.Is(err, errSoftwareEncoderBusy) {
+			return err
+		}
 		if warm == nil && err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			if toneMapQualityLift {
 				s.traceCause = "tone-map quality fallback"

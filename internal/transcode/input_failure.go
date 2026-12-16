@@ -49,6 +49,10 @@ func (s *Session) writeMediaStartError(w http.ResponseWriter, resource string, t
 				"status", status, "retryAfter", retry, "err", err)
 		}
 	}
+	writeMediaStartResponse(w, status, message, retry)
+}
+
+func writeMediaStartResponse(w http.ResponseWriter, status int, message, retry string) {
 	if retry != "" {
 		w.Header().Set("Retry-After", retry)
 	}

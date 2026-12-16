@@ -219,17 +219,11 @@ export const entries: Record<string, Explain> = {
     tier: "more",
     get what() {
       return t(
-        "Chooses how titles are ranked for the shelf. Popular uses how popular a title is in the catalogue. Recent favours newly released titles. Smart blends what your household watches with catalogue popularity; with no viewing history it falls back to popularity.",
+        "Ether starts with what your household watches and titles you pin. You can also use the remaining space for popular titles or new releases.",
       );
     },
-    get impact() {
-      return t("Changes which titles are downloaded, not how many.");
-    },
-    get suggestion() {
-      return t("Use smart once the household has some viewing history.");
-    },
     get default() {
-      return t("Smart.");
+      return t("Only what your household watches");
     },
     related: ["household-influence", "learn-from", "household-history-window"],
   },
@@ -500,16 +494,13 @@ export const entries: Record<string, Explain> = {
     aliases: ["popularity", "what we watch", "personalised", "taste"],
     config: "cache.preloadHouseholdWeight",
     get summary() {
-      return t("How strongly what your household watches steers which titles get preloaded.");
+      return t("How much familiar genres influence extra catalogue picks.");
     },
     tier: "more",
     get what() {
       return t(
-        "A value from 0 to 100 for how much what the household watches counts against catalogue popularity when ranking titles. It has no effect on popular or recent strategies.",
+        "In catalogue modes, a higher number gives more weight to genres your household watches.",
       );
-    },
-    get suggestion() {
-      return t("Leave at 65; raise it if the shelf keeps holding titles nobody watches.");
     },
     get default() {
       return t("65.");
@@ -591,12 +582,12 @@ export const entries: Record<string, Explain> = {
     aliases: ["shelf limit", "title count", "max titles"],
     config: "cache.preloadMaxTitles",
     get summary() {
-      return t("The most titles the shelf holds; the allocation still limits how many fit.");
+      return t("Limits how many titles Ether keeps or tries to preload at a time.");
     },
     tier: "more",
     get what() {
       return t(
-        "The most titles the shelf may hold, up to 5000. The preload allocation can still fill first.",
+        "In household-only mode, this limits the size of the shelf. In catalogue modes, it limits how many new titles Ether can try in one check.",
       );
     },
     get default() {

@@ -252,7 +252,7 @@ describe("Cache management", () => {
     await waitFor(() => expect(calls(fake, "POST", "/cache/pin")).toHaveLength(1));
     expect((await screen.findAllByText("Kept by you")).length).toBeGreaterThan(0);
   });
-  it("saves a household blend and rolling TV window from Preloading with explanations", async () => {
+  it("saves a catalogue mode and rolling TV window from Preloading with explanations", async () => {
     const { fake } = renderApp("/cache");
     await chooseProfile(/Cinema node/);
     fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
@@ -262,11 +262,12 @@ describe("Cache management", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Preloading" }));
     expect(
       await screen.findByRole("button", { name: "Selection strategy" }, WAIT),
-    ).toHaveTextContent("Smart household blend");
+    ).toHaveTextContent("Only what your household watches");
     expect(screen.getByRole("button", { name: "Include in your shelf" })).toHaveTextContent(
       "Movies & TV episodes",
     );
     await pickToolbarOption("Include in your shelf", "TV episodes only");
+    await pickToolbarOption("Selection strategy", "Household picks and popular titles");
     fireEvent.change(screen.getByLabelText("Household influence"), { target: { value: "80" } });
     fireEvent.change(screen.getByLabelText("Episode window per show"), { target: { value: "6" } });
     await pickToolbarOption("Learn from", "All active shared viewers");
@@ -279,6 +280,7 @@ describe("Cache management", () => {
     expect(fake.state.config.cache.preloadEpisodesAhead).toBe(6);
     expect(fake.state.config.cache.preloadContent).toBe("tv");
     expect(fake.state.config.cache.preloadHouseholdWeight).toBe(80);
+    expect(fake.state.config.cache.preloadSource).toBe("popular");
     expect(fake.state.config.cache.preloadHouseholdScope).toBe("all");
     fireEvent.click(screen.getByRole("tab", { name: "Preload selection" }));
     expect((await screen.findAllByText(/Severance · S02E04/)).length).toBeGreaterThan(0);

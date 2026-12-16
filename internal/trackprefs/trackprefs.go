@@ -730,13 +730,14 @@ func (s *Service) Select(ctx context.Context, user int64, key core.RatingKey, in
 	return s.selectRules(ctx, user, key, info, original, r)
 }
 
-// SelectScoped falls back to Select unchanged when no scoped preference applies.
+// SelectScoped can use the merged profile from the catalogue's rules cache
+// even when none of the requested scopes override it.
 func (s *Service) SelectScoped(ctx context.Context, user int64, key core.RatingKey, info core.MediaInfo, original string, scope Scope) (Selection, bool, error) {
 	rules, changed, err := s.ScopedRules(ctx, user, scope)
 	if err != nil {
 		return Selection{-1, -1}, false, err
 	}
-	if !changed {
+	if !changed && !store.CatalogueRead(ctx) {
 		return Selection{}, false, nil
 	}
 	selection, err := s.selectRules(ctx, user, key, info, original, rules)

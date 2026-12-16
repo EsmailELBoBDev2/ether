@@ -18,7 +18,7 @@ func (c *Catalog) AllowsLocalTitleRanks(f core.Filter, viewer int64) bool {
 		return true
 	}
 	extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, false, viewer)
-	return err == nil && libraryBrowsePolicy(f, extra).Passive()
+	return err == nil && c.libraryBrowsePolicy(f, extra).Passive()
 }
 
 // CachedAdmittedLocalTitles hydrates catalogue keys already selected by local

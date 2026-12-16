@@ -1544,7 +1544,7 @@ func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error),
 	out.rules = append([]rule(nil), f.rules...)
 	var bind func(condition) (condition, error)
 	bind = func(c condition) (condition, error) {
-		if c.libraryID != 0 {
+		if c.libraryID != 0 && bindLibrary != nil {
 			c.predicateSQL, c.predicateArgs, c.predicateMatch = bindLibrary(c.libraryID, c.op)
 			// The binder handles both operators so a removed library
 			// never matches, even for a negative comparison.

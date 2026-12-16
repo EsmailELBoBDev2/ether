@@ -12,8 +12,7 @@ import (
 // Speed-coupled down-failover (#28, #385): when the bytes of a release arrive
 // from Usenet slower than the media itself plays, the client will starve.
 // Swap to a lower-bitrate candidate before that happens. The slow release
-// is not broken, only slow, so it is excluded for this session only and
-// never marked bad.
+// is still playable, so delivery evidence only demotes it temporarily.
 
 const speedWindow = 20 // seconds of fetch evidence considered
 
@@ -765,7 +764,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		return bufferRunway(remaining, ratio) <= 25*time.Second
 	}
 	m.startDownFailover(s, g, at, failoverOpts{
-		reason: "source slower than playback", down: true, sourceBps: sourceBps, sourceMeasured: sourceMeasured,
+		reason: "source slower than playback", down: true, slowSource: true, sourceBps: sourceBps, sourceMeasured: sourceMeasured,
 		followPlayer: true, preserveBuffer: true, stillNeeded: stillNeeded, sourceStarved: emptyBuffer,
 	})
 }

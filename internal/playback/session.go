@@ -250,7 +250,7 @@ func (s *session) resetTriedForNewPlayLocked() {
 	if s.preference != "" && slices.Contains(s.tried, s.preference) {
 		s.preferenceFailed = true
 	}
-	s.tried, s.downTried = nil, nil
+	s.tried, s.downTried, s.slowSourceTried = nil, nil, nil
 	s.downMisses, s.stallDownAttempts = 0, 0
 	s.clientLinkStalls = 0
 	if s.cur != nil {
@@ -403,8 +403,9 @@ type session struct {
 	// lower-bitrate release. They count toward MaxDownFailovers so a
 	// source that stays too slow cannot retry forever.
 	downMisses        int
-	downTried         []string // misses under a measured throughput budget
-	stallDownAttempts int      // bounded separately so telemetry can recover from speed-only misses
+	downTried         []string       // misses under a measured throughput budget
+	slowSourceTried   []core.Release // shared by the delivery standby and live down-failover
+	stallDownAttempts int            // bounded separately so telemetry can recover from speed-only misses
 	// stallContinues counts times a stall-triggered failover continued
 	// this release because every alternate failed fast — the shape of a
 	// stalled CDN edge rather than an unhealthy release (bounded by

@@ -1422,6 +1422,26 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 	return m.nextResolutionWithBudget(ctx, s, tried, audioRejected, alternates, mode, nil)
 }
 
+type slowSourceSearchKey struct{}
+
+func (s *session) slowSourceExclusions(current core.Release) []core.Release {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append(slices.Clone(s.slowSourceTried), current)
+}
+
+// Claim the content before starting a provider fetch. The live search may
+// proceed while a standby opens, but both share this claim for the play.
+func (s *session) claimSlowSourceCandidate(current, candidate core.Release) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if core.SameReleaseContent(current, candidate) || audioExcluded(s.slowSourceTried, candidate) {
+		return false
+	}
+	s.slowSourceTried = append(s.slowSourceTried, candidate)
+	return true
+}
+
 // nextResolutionWithBudget charges alternates before fetching them and
 // resolver results when selected for opening. Resolver passes that only
 // discover candidates do not spend a candidate attempt.
@@ -1429,6 +1449,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
 	}
+	slowCurrent, slowSearch := ctx.Value(slowSourceSearchKey{}).(core.Release)
 	readAhead := mode == searchReadAheadAlternate
 	knownOnly := mode == searchKnownAlternates || readAhead
 	prefer, offer, exact := s.prefer, s.offer, s.exact
@@ -1512,12 +1533,15 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
 				return nil, fetchErr
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if slowSearch && !s.claimSlowSourceCandidate(slowCurrent, alt) {
+				continue
+			}
 			fetched++
 			if !core.PlaybackAudioSearch(ctx).Admit() {
 				return nil, core.ErrNotAvailable
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
 			}
 			budget.charge()
 			fetchCtx := ctx
@@ -1671,6 +1695,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			}
 		}
 	}
+	if slowSearch {
+		req.ExcludeReleases = append(req.ExcludeReleases, s.slowSourceExclusions(slowCurrent)...)
+	}
 	res, err := resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
@@ -1690,6 +1717,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		// raced attempts of this session must not return to it.
 		*tried = append(*tried, id)
 		m.noteStaleRelease(s.ident.key, id, s.title, res.Release.ID, "preferred release failed validation")
+	}
+	if slowSearch && !s.claimSlowSourceCandidate(slowCurrent, res.Release) {
+		return nil, core.ErrNotAvailable
 	}
 	pinned := m.ownerChoiceCovers(s, res.Release.ID)
 	if !pinned && (search.KnownWrong(res.Release) || (remaining == search.Remaining() && !search.Admit())) {
@@ -2993,6 +3023,7 @@ type failoverOpts struct {
 	sourceBps       float64 // sustainable throughput of the current source
 	sourceMeasured  bool
 	clientLimitKbps int
+	slowSource      bool // measured input shortage, independent of the client link
 	sourceStarved   bool // sustained slow delivery with no buffered media
 	startup         bool
 	stopOnFailure   bool
@@ -3317,6 +3348,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	current := cur.res.Release
 	current.Size = cur.src.Size()
+	if fo.slowSource {
+		ctx = context.WithValue(ctx, slowSourceSearchKey{}, current)
+		if s.isKind() {
+			for _, rel := range s.slowSourceExclusions(current) {
+				tried = append(tried, rel.ID)
+			}
+		}
+	}
 	orderByPolicy := func(alts []core.Release) []core.Release {
 		if core.SingleOnDemandAddon(alts) != "" {
 			return alts
@@ -3431,7 +3470,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if fo.repairDeadline || fo.missingArticle || (fo.inputFailure && errors.Is(sourceErr, core.ErrArticleMissing)) {
 		ctx = cur.withReadAheadAlternate(ctx)
 	}
-	if !fo.encoder && !fo.repeatedStalls {
+	if !fo.encoder && !fo.repeatedStalls && !fo.slowSource {
 		prepared = cur.takeDamageResolution(tried)
 	}
 	copyCandidate := func(next *generation) bool {
@@ -3452,7 +3491,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return fmt.Errorf("down-failover candidate is not a lower-bitrate smaller source (candidate %.0f B/s, current %.0f B/s): %w", bps, curBps, core.ErrNotAvailable)
 		}
 		budget, origin, release := maxSourceBps, budgetSource, cur.releaseID()
-		if !currentMeasured {
+		if !currentMeasured || fo.slowSource && bps > budget {
 			if fo.repeatedStalls && bps > curBps*downFailoverHeadroom {
 				return core.ErrNotAvailable
 			}
@@ -3504,19 +3543,24 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 	}
+	if fo.slowSource && g != nil && preferCopy != nil && !preferCopy(g) {
+		fallbackGen, g = g, nil
+	}
 	var budget *failoverBudget
-	if m.opts.MaxAttempts > 0 && !fo.fileRecovery {
+	if fo.slowSource {
+		budget = &failoverBudget{remaining: 1}
+	} else if m.opts.MaxAttempts > 0 && !fo.fileRecovery {
 		budget = &failoverBudget{remaining: m.opts.MaxAttempts}
 	}
 	searchCtx := ctx
 	if fo.down && !fo.startup && maxOutputBps > 0 {
-		// Reserve time to renegotiate or lower output if no alternate fits.
+		// Bound the time spent searching while the current source still plays.
 		var stopSearch context.CancelFunc
 		searchCtx, stopSearch = context.WithTimeout(ctx, 12*time.Second)
 		defer stopSearch()
 	}
 	const maxStartupCandidates = 6
-	if g == nil && !direct && prepared == nil && !s.isKind() {
+	if g == nil && !direct && prepared == nil && !s.isKind() && !fo.slowSource {
 		// Any healthy alternate continues an encoder session, so open
 		// several at once instead of stalling through each broken one.
 		var failed []string
@@ -3603,6 +3647,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if s.isKind() {
 				budget.charge()
 				g, res, err = m.openKindCandidate(attemptCtx, s, tried, fallback)
+				if fo.slowSource && err == nil && !s.claimSlowSourceCandidate(current, res.Release) {
+					m.dropGeneration(g)
+					g, err = nil, core.ErrNotAvailable
+				}
 				if err != nil && res == nil {
 					lastErr = err
 					break
@@ -3662,7 +3710,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					break
 				}
 			}
-			if err == nil && !direct && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
+			if err == nil && !fo.slowSource && !direct && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
 				m.dropGeneration(g)
 				g = nil
 				break
@@ -3771,7 +3819,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if usenetLimitErr != nil && ctx.Err() == nil {
 				return cur, usenetLimitErr
 			}
-			if fo.down && !fo.startup && maxOutputBps > 0 && ctx.Err() == nil {
+			if fo.down && !fo.slowSource && !fo.startup && maxOutputBps > 0 && ctx.Err() == nil {
 				limit := int(maxOutputBps * 8 / 1000)
 				if direct {
 					if m.restartDirectAtBitrate(s, cur, at, limit, fo.reason) {
@@ -3942,7 +3990,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if err == nil {
 			if fo.down {
 				budget := maxOutputBps
-				if g.trialSourceBps > 0 {
+				if fo.slowSource {
+					// A source swap solves input starvation. Only independent
+					// client link evidence justifies limiting the output.
+					budget = clientBudget
+				} else if g.trialSourceBps > 0 {
 					budget = outputBudget(g.trialSourceBps * downFailoverHeadroom)
 				}
 				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && budget > 0 {

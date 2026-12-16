@@ -146,7 +146,9 @@ jobs:
     name: Go (${{ matrix.os }} / ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    timeout-minutes: 45
+    # macOS runs setup, vet and the whole module serially; run 49731431347
+    # was cancelled at 45 minutes with the u-z packages still to test.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 70 || 45 }}
     env:
       GOEXPERIMENT: simd
     runs-on: ${{ matrix.os }}

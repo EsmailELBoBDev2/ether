@@ -322,16 +322,6 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			}
 			return err
 		}
-		if run != nil && s.nodeID != "" {
-			var latestEpoch int64
-			if err := tx.QueryRowContext(ctx, `SELECT scan_epoch FROM local_roots WHERE id=?`, rootID).Scan(&latestEpoch); err != nil {
-				return err
-			}
-			if latestEpoch != run.epoch {
-				aborted = true
-				return nil
-			}
-		}
 		if txOnline == 0 || txInterrupted != 0 || txStarted != started {
 			aborted = true
 			return nil

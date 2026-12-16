@@ -688,11 +688,11 @@ func (s *Service) fenceScan(ctx context.Context, tx *sql.Tx, rootID int64) error
 	args := []any{rootID, run.binding.generation, run.epoch}
 	if s.nodeID != "" {
 		query = `UPDATE local_roots SET scan_epoch=scan_epoch
-            WHERE id=? AND binding_generation=? AND EXISTS (
+            WHERE id=? AND binding_generation=? AND scan_epoch=? AND EXISTS (
                 SELECT 1 FROM local_node_roots nr WHERE nr.root_id=local_roots.id
                 AND nr.path=local_roots.path AND nr.scan_epoch=? AND nr.node_id=?
                 AND nr.online<>0 AND nr.scan_interrupted=0)`
-		args = append(args, s.nodeID)
+		args = append(args, run.epoch, s.nodeID)
 	}
 	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {

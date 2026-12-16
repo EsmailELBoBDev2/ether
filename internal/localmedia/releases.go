@@ -28,7 +28,7 @@ func GUIDFor(fileID int64) string { return GUIDPrefix + strconv.FormatInt(fileID
 // current title and episode mapping. A pure move keeps the same selection.
 func (f File) ReleaseGUID() string {
 	h := sha256.New()
-	version := f.ArtworkVersion()
+	version := f.IdentityVersion()
 	fmt.Fprintf(h, "%d/%d/%d/%d/%d/%q/%q/%d/%d/%q/%d/%d/%d/%q/",
 		version.Size, timeNano(version.ModTime), version.Key.Volume, version.Key.Index, f.Kind,
 		f.MatchState, f.MatchKind, f.TitleKey, f.TMDB, f.IMDB, f.TVDB, f.AniDB, f.Season, f.ExtraType)

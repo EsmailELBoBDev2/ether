@@ -47,7 +47,7 @@ func (s *Service) applyNodeRootStatus(ctx context.Context, root Root, st RootSta
 	if err != nil {
 		return 0, err
 	}
-	if epoch != 0 && (epoch != previousEpoch || (st.Online && interrupted != 0)) {
+	if epoch != 0 && (epoch != previousEpoch || (st.Online && (interrupted != 0 || epoch != allocated))) {
 		return 0, ErrRootOffline
 	}
 	var started int64

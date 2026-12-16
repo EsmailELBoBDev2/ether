@@ -742,7 +742,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	for _, entry := range sum.Pending {
 		pending[entry.RelPath] = true
 	}
-	complete := !sum.Incomplete && sum.DirsSkipped == 0 && dirRel == ""
+	complete := !sum.Incomplete && sum.DirsSkipped == 0 && (mode != modeTargeted || retryDir == "")
 	if mode == modeTargeted && !complete {
 		if sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0 {
 			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {

@@ -387,7 +387,7 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, item
 	}
 	_ = f.Close()
 	fullPath, root, file, err := svc.AbsolutePath(vctx, item.FileID)
-	if err != nil || file.MatchState != localmedia.StatePersonal || file.Unreadable || personalPosterRevision(file.ArtworkVersion()) != personalPosterRevision(item.ArtworkVersion()) {
+	if err != nil || file.MatchState != localmedia.StatePersonal || file.Unreadable || personalPosterRevision(file.IdentityVersion()) != personalPosterRevision(item.ArtworkVersion()) {
 		return
 	}
 	observed, err := scan.ObserveFileVersion(fullPath)
@@ -419,7 +419,7 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, item
 	currentPath, currentRoot, current, err := svc.AbsolutePath(vctx, item.FileID)
 	if err != nil || currentPath != fullPath || currentRoot.ID != root.ID || currentRoot.DeviceID != root.DeviceID ||
 		current.MatchState != localmedia.StatePersonal || current.Unreadable ||
-		personalPosterRevision(current.ArtworkVersion()) != personalPosterRevision(item.ArtworkVersion()) {
+		personalPosterRevision(current.IdentityVersion()) != personalPosterRevision(item.ArtworkVersion()) {
 		return
 	}
 	after, err := scan.ObserveFileVersion(currentPath)

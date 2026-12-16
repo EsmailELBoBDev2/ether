@@ -349,17 +349,17 @@ func (f File) Version() scan.FileVersion {
 	return scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}
 }
 
-// ArtworkVersion keeps generated artwork keyed to the same recording after
-// a verified move or filesystem metadata change.
-func (f File) ArtworkVersion() scan.FileVersion {
-	if f.identityVersion.Size != 0 {
+// IdentityVersion keeps release and artwork keys stable after a verified
+// move or filesystem metadata change.
+func (f File) IdentityVersion() scan.FileVersion {
+	if f.identityVersion != (scan.FileVersion{}) {
 		return f.identityVersion
 	}
 	return f.Version()
 }
 
 func (it PersonalItem) ArtworkVersion() scan.FileVersion {
-	if it.identityVersion.Size != 0 {
+	if it.identityVersion != (scan.FileVersion{}) {
 		return it.identityVersion
 	}
 	return it.Version

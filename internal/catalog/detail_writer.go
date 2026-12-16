@@ -196,17 +196,7 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 			budget = 0
 		}
 		held, err := c.upsertTx(ctx, items, budget, func(ctx context.Context, tx *sql.Tx) error {
-			for _, t := range titles {
-				var ts int64
-				if !t.Released.IsZero() {
-					ts = t.Released.Unix()
-				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_episode_provider_air(key,air_ts) VALUES (?,?)
- ON CONFLICT(key) DO UPDATE SET air_ts=excluded.air_ts`, t.Key, ts); err != nil {
-					return err
-				}
-			}
-			return nil
+			return writeProviderEpisodeAir(ctx, tx, items)
 		})
 		c.holds.seasonRows.observe(seasonRowHold, len(titles), held)
 		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || len(titles) <= 1 {
@@ -226,4 +216,36 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 		start += n
 	}
 	return nil
+}
+
+// writeProviderEpisodeAir keeps the provider date separate from release
+// evidence, which may move the playable date ahead of the broadcast.
+func writeProviderEpisodeAir(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
+	args := make([]any, 0, 2*min(len(items), 500))
+	flush := func() error {
+		if len(args) == 0 {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO catalog_episode_provider_air(key,air_ts) VALUES `+valueRows(len(args)/2, 2)+`
+ ON CONFLICT(key) DO UPDATE SET air_ts=excluded.air_ts
+ WHERE catalog_episode_provider_air.air_ts<>excluded.air_ts`, args...)
+		args = args[:0]
+		return err
+	}
+	for _, item := range items {
+		if !item.o.airDates || item.t.Type != core.TypeEpisode {
+			continue
+		}
+		var stamp int64
+		if !item.t.Released.IsZero() {
+			stamp = item.t.Released.Unix()
+		}
+		args = append(args, item.t.Key, stamp)
+		if len(args) == 1000 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return flush()
 }

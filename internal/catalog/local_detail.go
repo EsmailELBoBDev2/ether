@@ -224,15 +224,22 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 // Refresh a warm on-demand page through the same bounded flight as a cold
 // fill. Keep serving its mirrored rows while TMDB catches up.
 func (c *Catalog) refreshOpenSeason(ctx context.Context, key core.RatingKey) {
-	if key.Allocated() || key.Season() <= 0 || c.refreshMissed(seasonRefreshKey(key.TMDB(), key.Season())) {
+	if key.Allocated() || c.refreshMissed(seasonRefreshKey(key.TMDB(), key.Season())) {
 		return
 	}
 	var detailAt int64
-	err := c.db.QueryRowContext(ctx, `SELECT season.detail_at FROM catalog_titles season
-		JOIN catalog_titles series ON series.key=?
-		WHERE season.key=? AND season.manual_type='' AND LOWER(series.status)='returning series'
-		AND series.child_count<=season.season`, key.Parent(), key).Scan(&detailAt)
-	if err != nil || !c.activeSeasonDatesDue(ctx, key, time.Unix(detailAt, 0)) {
+	var active, missingAir bool
+	err := c.db.QueryRowContext(ctx, `SELECT season.detail_at,
+		(season.season>0 AND LOWER(series.status)='returning series' AND series.child_count<=season.season),
+		EXISTS(SELECT 1 FROM catalog_titles ep
+		 LEFT JOIN catalog_episode_provider_air p ON p.key=ep.key
+		 WHERE ep.show_key=series.key AND ep.season=season.season AND ep.type='episode'
+		 AND ep.key<3900000000000000 AND ep.manual_type='' AND p.key IS NULL)
+		FROM catalog_titles season JOIN catalog_titles series ON series.key=?
+		WHERE season.key=? AND season.manual_type=''`, key.Parent(), key).Scan(&detailAt, &active, &missingAir)
+	// Earlier cold fills mirrored episodes without their provider-air rows.
+	// Refresh them through the shared season flight, including finished seasons.
+	if err != nil || (!missingAir && (!active || !c.activeSeasonDatesDue(ctx, key, time.Unix(detailAt, 0)))) {
 		return
 	}
 	if show, err := c.StoredTitle(ctx, key.Parent()); err == nil {

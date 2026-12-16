@@ -139,6 +139,9 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 			}
 		}
 	}
+	if err := writeProviderEpisodeAir(ctx, tx, items); err != nil {
+		return err
+	}
 	if err := joins.flush(ctx, tx, now); err != nil {
 		return err
 	}

@@ -551,7 +551,7 @@ func (s *Service) saveSeaDexKey(ctx context.Context, reqKey string, alID int64, 
 }
 
 type seaDexRecordsResponse struct {
-	TotalPages int `json:"totalPages"`
+	TotalPages json.RawMessage `json:"totalPages"`
 	Items      []struct {
 		AlID   int64 `json:"alID"`
 		Expand struct {
@@ -599,7 +599,12 @@ func (s *Service) fetchSeaDex(parent context.Context, alID int64) (seaDexPayload
 		return seaDexPayload{}, err
 	}
 	if core.KeepWork(parent) {
-		if decoded.Items == nil || decoded.TotalPages > 1 || decoder.Decode(new(any)) != io.EOF {
+		// Play ignores pagination metadata. Keep needs an unambiguous page count.
+		var pages int
+		if len(decoded.TotalPages) != 0 && (json.Unmarshal(decoded.TotalPages, &pages) != nil || pages < 0 || pages > 1) {
+			return seaDexPayload{}, errors.New("incomplete release quality pages")
+		}
+		if decoded.Items == nil || decoder.Decode(new(any)) != io.EOF {
 			return seaDexPayload{}, errors.New("incomplete release quality response")
 		}
 		for _, item := range decoded.Items {

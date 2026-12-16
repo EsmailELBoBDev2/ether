@@ -115,3 +115,20 @@ func TestKeepSeaDexExpansion(t *testing.T) {
 		})
 	}
 }
+
+func TestSeaDexPageCountCompatibility(t *testing.T) {
+	for _, pages := range []string{`"1"`, `1`, `"unknown"`, `2`} {
+		t.Run(pages, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				body := `{"totalPages":` + pages + `,"items":[{"alID":1,"expand":{"trs":[{"releaseGroup":"Best","isBest":true}]}}]}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{AnimeIDs: testAnimeMap(t, nil), SeaDexClient: client})
+			defer s.Close()
+			s.runSeaDexJob(false, seaDexJob{alID: 1})
+			if entry := s.seaDexMem[1]; entry == nil || entry.empty() || len(s.seaDexFail) != 0 {
+				t.Fatal("Play rejected an otherwise usable response", entry)
+			}
+		})
+	}
+}

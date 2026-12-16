@@ -166,6 +166,8 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 	if key == 0 || r.ID == "" {
 		return core.ErrNotFound
 	}
+	s.rejectionWriteMu.Lock()
+	defer s.rejectionWriteMu.Unlock()
 	if pin, ok := s.PinFor(key); ok && nearRelease(pin.Release, r) {
 		return nil
 	}
@@ -174,8 +176,16 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 		if err != nil {
 			return err
 		}
-		if _, err = s.db.ExecContext(ctx, `INSERT INTO resolver_rejected VALUES (?,?,?) ON CONFLICT(rating_key,release_id) DO UPDATE SET release_json=excluded.release_json`, int64(key), r.ID, string(raw)); err != nil {
+		query := `INSERT INTO resolver_rejected VALUES (?,?,?) ON CONFLICT(rating_key,release_id) DO UPDATE SET release_json=excluded.release_json`
+		if r.RuntimeRejection != "" {
+			query += ` WHERE resolver_rejected.release_json LIKE '%"runtimeRejection":"%'`
+		}
+		res, err := s.db.ExecContext(ctx, query, int64(key), r.ID, string(raw))
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
+			return nil
 		}
 	}
 	s.mu.Lock()
@@ -185,6 +195,10 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 	found := false
 	for i, old := range s.rejections[key] {
 		if old.ID == r.ID {
+			if r.RuntimeRejection != "" && old.RuntimeRejection == "" {
+				s.mu.Unlock()
+				return nil
+			}
 			s.rejections[key][i] = r
 			found = true
 			break
@@ -264,18 +278,24 @@ func nearRelease(a, b core.Release) bool {
 	return ag != "" && strings.EqualFold(ag, bg) && a.Size > 0 && b.Size > 0 && a.Size/(64<<20) == b.Size/(64<<20)
 }
 func (s *Service) rejectedFor(key core.RatingKey, r core.Release) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if _, ok := s.titleBlocks[key][r.ID]; ok {
-		return true
-	}
-	for _, old := range s.rejections[key] {
-		if nearRelease(old, r) {
-			return true
+	return s.rankRejection(rankEnv{}, key, r) != ""
+}
+
+// releaseRejection returns the stored record, preferring explicit rejections
+// if both an owner action and a runtime verdict match an alias.
+func releaseRejection(rejections []core.Release, rel core.Release) core.Release {
+	var match core.Release
+	for _, old := range rejections {
+		if nearRelease(old, rel) {
+			if old.RuntimeRejection == "" {
+				return old
+			}
+			match = old
 		}
 	}
-	return false
+	return match
 }
+
 func (s *Service) loadRejections(ctx context.Context) {
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,release_json FROM resolver_rejected`)
 	if err != nil {

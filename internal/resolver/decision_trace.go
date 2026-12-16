@@ -273,6 +273,8 @@ func rejectionBucket(c CandidateTrace) string {
 	case strings.Contains(r, "marked bad"),
 		strings.Contains(r, "excluded"),
 		strings.Contains(r, "release rejected for this title"),
+		strings.HasPrefix(r, "runtime "),
+		r == "blocked for this title by the owner",
 		strings.Contains(r, "blocked term"),
 		strings.Contains(r, "blocked group"),
 		strings.Contains(r, "passworded"),

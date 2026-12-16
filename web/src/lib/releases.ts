@@ -8,6 +8,16 @@ import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./t
 export const NOT_MEDIA_FILE_REASON = "Not a media file";
 
 export function releaseReasonLabel(reason: string): string {
+  const runtime = /^Runtime (\d+) min doesn’t match the expected (\d+) min$/.exec(reason);
+  if (runtime) {
+    return t("Runtime {actual} min doesn’t match the expected {expected} min", {
+      actual: Number(runtime[1]),
+      expected: Number(runtime[2]),
+    });
+  }
+  if (reason === "Blocked for this title by the owner") {
+    return t("Blocked for this title by the owner");
+  }
   if (reason === "air date mismatch" || reason === "rejected: air date mismatch") {
     return t("The air date doesn’t match");
   }
@@ -91,6 +101,7 @@ export interface HealthResult {
 }
 
 export interface ConsoleRelease {
+  runtimeRejectionId?: string;
   titleBlocked?: boolean;
   preferences?: ReleasePreferenceResult;
   release: Release;
@@ -504,6 +515,8 @@ export const releaseConsole = {
   unblock: (releaseId: string) => del(`/blocklist/${encodeURIComponent(releaseId)}`),
   blockBadRelease: (body: { key: string; releaseId: string; name?: string }) =>
     apiFetch<unknown>(`${base}/bad-release`, { method: "POST", body: JSON.stringify(body) }),
+  allowRuntimeRelease: (key: string, id: string) =>
+    del(`/runtime-rejections/${encodeURIComponent(key)}/${encodeURIComponent(id)}`),
   setTitleBlock: (key: string, body: { releaseId: string; name?: string; blocked: boolean }) =>
     apiFetch<null>(`${base}/title-blocks/${encodeURIComponent(key)}`, {
       method: "PUT",

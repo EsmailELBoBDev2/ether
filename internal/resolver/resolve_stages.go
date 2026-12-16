@@ -168,11 +168,16 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	}
 	attempt.rel, attempt.extraContentKeys = s.learnGrabbedContent(ctx, key, cand.rel, nzb)
 	var rejectErr error
+	var reason string
+	if key != 0 {
+		reason = s.rankRejection(rankEnv{}, key, attempt.rel)
+	}
 	switch {
 	case s.ExecutableRelease(attempt.rel):
+		reason = core.ReasonNotMediaFile
 		rejectErr = core.ErrNotMediaFile
 		s.rememberExecutableRelease(ctx, attempt.rel)
-	case key != 0 && s.rejectedFor(key, attempt.rel):
+	case reason != "":
 		rejectErr = core.ErrReleaseRejected
 	case s.isBadRelease(attempt.rel, attempt.extraContentKeys...):
 		rejectErr = core.ErrReleaseRejected
@@ -183,7 +188,10 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	}
 	if rejectErr != nil {
 		ct.Rejected = true
-		ct.Reason = candidateErrorReason(rejectErr)
+		ct.Reason = reason
+		if ct.Reason == "" {
+			ct.Reason = candidateErrorReason(rejectErr)
+		}
 		ct.err = rejectErr
 		attempt.err = rejectErr
 		return describeSourceAttempt(ctx, attempt.validation)

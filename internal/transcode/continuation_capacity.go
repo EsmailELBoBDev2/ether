@@ -162,7 +162,15 @@ func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec,
 	if !measuredOnly && unmeasured != nil {
 		return *unmeasured, nil
 	}
-	return spec, errEncodeTooSlow
+	return spec, softwarePlaybackRefusal(spec, m.measuredEncodeSpeed(spec, continuationCommand(spec)))
+}
+
+func softwarePlaybackRefusal(spec runSpec, speed float64) error {
+	reason := "Software encoding has no playback speed measurement for this size."
+	if speed > 0 {
+		reason = fmt.Sprintf("Software encoding measured %.2fx playback speed, needs at least 1x.", speed)
+	}
+	return &continuationRefusal{cause: errEncodeTooSlow, detail: continuationPlan(spec, reason)}
 }
 
 func exactSoftwareCodec(spec runSpec) bool {
@@ -201,9 +209,9 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 	reason := lowerQualityForCapacity
 	var rejectedSpeed float64
 	var detail string
-	rejection := func(candidate runSpec, _ Command, reason string) {
+	rejection := func(reason string) {
 		if detail == "" {
-			detail = continuationPlan(candidate, reason)
+			detail = reason
 		}
 	}
 	refuse := func(cause error) error {
@@ -222,7 +230,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			switch {
 			case speed > 0 && speed < 1:
 				rejectedSpeed = speed
-				rejection(candidate, cmd, fmt.Sprintf("Measured %.2fx playback speed, needs at least 1x.", speed))
+				rejection(continuationPlan(candidate, fmt.Sprintf("Measured %.2fx playback speed, needs at least 1x.", speed)))
 				return false
 			case speed == 0 && !initial && preferMeasured:
 				unmeasured = true
@@ -243,6 +251,9 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		for {
 			hw, picked := m.pickRunHardware(root, spec, skip, session, prepare, &contended, allow, rejection)
 			if !picked.usesHW() {
+				if m.opts.hardwareOnly && (contended || rejectedSpeed > 0) {
+					break
+				}
 				if initial && (pinned || !contended && rejectedSpeed == 0) {
 					picked.hardwareReservation = nil
 					if contended {
@@ -296,7 +307,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				if denial := guard.gate.denial(cmd, nil); denial != nil {
 					reason = denial.String()
 				}
-				rejection(picked, cmd, reason)
+				rejection(continuationPlan(picked, reason))
 			}
 			contended = contended || errors.Is(err, errHardwareCapacity) && !errors.Is(err, errHardwareCoolingDown)
 			skip[routeFor(picked.Accel)] = true

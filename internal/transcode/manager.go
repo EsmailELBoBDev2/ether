@@ -1116,7 +1116,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !hw.feat.hasFilter("tonemapx") {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
 	}
-	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil {
+	// A transient HDR to SDR capacity check is advisory until segmented
+	// VOD has tried other devices, sizes and the software encoder.
+	deferToneCapacity := !req.LiveInput && proto != core.ProtocolHTTP && !enhancementSelected(d)
+	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil &&
+		!(deferToneCapacity && errors.Is(err, ErrVAAPIToneCapacity)) {
 		var graphErr *GraphError
 		if errors.As(err, &graphErr) {
 			m.noteGraphError(err)
@@ -1584,7 +1588,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 				if smaller && (!managedContinuation || !fits) {
 					picked, err = m.autoSoftwareQuality(picked, false)
 				} else if !fits {
-					err = errEncodeTooSlow
+					err = softwarePlaybackRefusal(picked, speed)
 				}
 			}
 		}
@@ -1592,7 +1596,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			m.log.Info("Using video copy on the same release after encode admission", "session", id, "err", err)
 			d, rungs[0] = copyFallback.decision, copyFallback
 			offset, copyOrigin, copyStart = copyFallbackOffset, fallbackOrigin, fallbackStart
-			managedContinuation = false
+			managedContinuation, allowUnmeasuredH264Opening = false, false
 			err = nil
 			picked = runSpec{Info: req.Info, Decision: d}
 		}

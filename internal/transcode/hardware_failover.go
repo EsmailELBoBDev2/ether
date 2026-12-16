@@ -146,7 +146,7 @@ func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, faile
 	return m.pickRunHardware(root, original, failed, session, prepare, nil, nil, nil)
 }
 
-func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool, allow func(runSpec, Command) bool, rejected func(runSpec, Command, string)) (*hardwareState, runSpec) {
+func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool, allow func(runSpec, Command) bool, rejected func(string)) (*hardwareState, runSpec) {
 	if !original.Decision.EncodesVideo(original.Info) {
 		return root, original
 	}
@@ -235,7 +235,12 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		if err := m.checkVAAPIToneFor(st, spec, session); err != nil {
 			skip(st, err.Error())
 			if rejected != nil {
-				rejected(spec, cmd, err.Error())
+				var refusal *continuationRefusal
+				if errors.As(err, &refusal) {
+					rejected(refusal.PlaybackDeliveryDetail())
+				} else {
+					rejected(continuationPlan(spec, err.Error()))
+				}
 			}
 			if contended != nil && errors.Is(err, ErrVAAPIToneCapacity) {
 				available, full := m.runner.(hardwareRunner).gate.availability(cmd, nil)
@@ -251,7 +256,7 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			if denial != nil {
 				*contended = *contended || denial.cause != errHardwareCoolingDown
 				if rejected != nil {
-					rejected(spec, cmd, denial.String())
+					rejected(continuationPlan(spec, denial.String()))
 				}
 			}
 		} else {

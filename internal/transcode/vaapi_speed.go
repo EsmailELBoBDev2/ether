@@ -83,6 +83,11 @@ type VAAPIToneDecision struct {
 	method         vaapiToneMethod
 	key            vaapiSpeedKey
 	contended      bool
+	activeCPU      int
+	activeGPU      int
+	cpuBusy        bool
+	projectedCPU   float64
+	projectedGPU   float64
 	speed          float64
 	softwareDecode bool
 	cpuScale       bool
@@ -568,6 +573,8 @@ func (r vaapiSpeedResult) chooseRoute(output int, hostBusy bool, activeCPU, acti
 	// paths. Reserve headroom against existing work before admitting more.
 	cpu := r.cpu / (1 + 0.18*float64(activeCPU) + 0.55*float64(activeGPU))
 	gpu := r.gpu / (1 + 0.40*float64(activeGPU) + 0.20*float64(activeCPU))
+	d.activeCPU, d.activeGPU, d.cpuBusy = activeCPU, activeGPU, cpuBusy
+	d.projectedCPU, d.projectedGPU = cpu, gpu
 	minimum := vaapiMinimumFactor
 	if output == vaapiMinimumHeight && !cpuBusy && activeCPU == 0 && activeGPU == 0 {
 		// At the lowest rung, admit a single real-time route even if it
@@ -790,9 +797,18 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 		return nil
 	}
 	if choice.contended {
-		return ErrVAAPIToneCapacity
+		return toneCapacityRefusal(s, choice)
 	}
 	return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
+}
+
+func toneCapacityRefusal(spec runSpec, choice VAAPIToneDecision) error {
+	reason := fmt.Sprintf("%s, estimated playback speed %.2fx on the CPU and %.2fx on the graphics processor. %d CPU and %d graphics tone-mapping jobs in use",
+		vaapiDevice(spec.Accel), choice.projectedCPU, choice.projectedGPU, choice.activeCPU, choice.activeGPU)
+	if choice.cpuBusy {
+		reason += ". CPU capacity is in use."
+	}
+	return &continuationRefusal{cause: ErrVAAPIToneCapacity, detail: continuationPlan(spec, reason)}
 }
 
 func (m *Manager) ladderToneSpeed(st *hardwareState, spec runSpec, key vaapiSpeedKey, replacing string) float64 {

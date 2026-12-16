@@ -147,12 +147,12 @@ func TestHostedSourceSearchPurpose(t *testing.T) {
 			return plugins.Response{Status: 200, Body: json.RawMessage(`{"streams":[]}`)}, nil
 		})
 	backend := env.addonBackend(rec, "purpose")
-	for _, purpose := range []string{core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeWarmup, core.IndexerPurposeAvailability, "", core.IndexerPurposeConsole} {
+	for _, purpose := range []string{core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeWarmup, core.IndexerPurposeAvailability, core.IndexerPurposeKeep, "", core.IndexerPurposeConsole} {
 		if _, err := backend.Search(core.WithIndexerPurpose(t.Context(), purpose), movieRequest(), abNoReserve); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"playback", "detail", "warmup", "availability", "", "unknown"}
+	want := []string{"playback", "detail", "warmup", "availability", "keep", "", "unknown"}
 	if !slices.Equal(received, want) {
 		t.Fatalf("search purposes = %q, want %q", received, want)
 	}
@@ -722,5 +722,24 @@ func TestAddonBackendPartialLookupFailureIsIncompleteAndNotCached(t *testing.T) 
 	}
 	if got := fake.asked(); len(got) != 2 {
 		t.Fatalf("expected 2 add-on calls (1 ok + 1 429), got %v", got)
+	}
+}
+func TestKeepSkipsTunnelBeforeReservation(t *testing.T) {
+	e := newStreamTestEnv(t)
+	called := false
+	rec := e.installSourcePlugin("community.example.skip", "Skip", "indexer", "", nil, func(context.Context, plugins.Request) (plugins.Response, error) {
+		called = true
+		return plugins.Response{Status: 200, Body: json.RawMessage(`{"streams":[]}`)}, nil
+	})
+	called = false
+	e.mgr.SetSidecarState(func(plugins.Record) (bool, bool) { return true, false })
+	reserved := false
+	b := e.addonBackend(rec, "skip")
+	rows, err := b.Search(core.WithKeptBackground(t.Context()), movieRequest(), func(context.Context, string) error { reserved = true; return nil })
+	if err != nil || len(rows) != 0 || called || reserved {
+		t.Fatal("tunnel search", called, reserved, err)
+	}
+	if rows, err = b.Search(core.WithExplicitPlay(t.Context()), movieRequest(), abNoReserve); err != nil || len(rows) != 0 || !called {
+		t.Fatal("Play", err)
 	}
 }

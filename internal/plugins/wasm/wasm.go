@@ -1318,6 +1318,9 @@ type Plugin struct {
 	caps             caps
 	svc              *pool
 	keepSvc, keepHot *pool
+	keepSettings     func(context.Context) (Request, error)
+	settingsVersion  atomic.Uint64
+	keepVersion      uint64 // owned by the single Keep service lease
 	hot              *pool
 	jobSlots         chan struct{} // PoolSize>=3: sized PoolSize-2 so background jobs leave interactive + resolve slots
 	nonResolveSlots  chan struct{} // PoolSize>=3: sized PoolSize-1 so playback resolves always keep >= 1 reserved instance
@@ -1340,11 +1343,53 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 	}
 	// One lazy instance per path keeps background work out of the
 	// foreground admission queues and the prewarmed ranking pool.
-	p.keepSvc = newPool(1, makeSvc)
+	p.keepSvc = newPool(1, func(ctx context.Context) (instance, error) {
+		p.keepVersion = 0
+		return makeSvc(ctx)
+	})
 	p.keepHot = newWarmPool(1, makeHot)
 	p.svc = newPool(p.lim.PoolSize, makeSvc)
 	p.svc.onExhaustion = p.logPoolExhaustion
 	p.hot = newWarmPool(p.lim.PoolSize, makeHot)
+}
+
+// SetKeepSettings installs the settings reader before publishing the runtime.
+// Read settings on the first lease and after edits, without retaining secrets.
+func (p *Plugin) SetKeepSettings(read func(context.Context) (Request, error)) {
+	p.keepSettings = read
+	p.settingsVersion.Store(1)
+}
+
+func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
+	version := p.settingsVersion.Load()
+	if p.keepSettings == nil || version == p.keepVersion {
+		return nil
+	}
+	req, err := p.keepSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if req.Path != "" {
+		body, err := json.Marshal(req)
+		if err != nil {
+			return err
+		}
+		lim := limitsForRequest(p.lim, req.Path)
+		ctx, cancel := context.WithTimeout(ctx, lim.Deadline)
+		defer cancel()
+		now := time.Now()
+		cs := &callState{ctx: ctx, host: p.host, lim: &lim, path: req.Path, start: now, last: now, units: BaseCallUnits, logger: p.eng.logger, pluginID: p.id}
+		raw, callErr := in.handle(ctx, cs, body)
+		if callErr != nil {
+			return callErr
+		}
+		var resp Response
+		if len(raw) > MaxResponseBytes || json.Unmarshal(raw, &resp) != nil || resp.Status != 0 && (resp.Status < 200 || resp.Status >= 300) {
+			return ErrMalformedResponse
+		}
+	}
+	p.keepVersion = version
+	return nil
 }
 
 // ID and Version identify the plugin for memo keys and logs.
@@ -1623,6 +1668,12 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		}
 		svc.putLease(in, leaseID, healthy)
 	}()
+	if keep {
+		if err := p.configureKeep(callCtx, in); err != nil {
+			out.Status = StatusError
+			return Response{}, out, err
+		}
+	}
 	// Waiting for a free instance is the host's queue, not the plugin's
 	// work: concurrent calls (a metadata sweep) must not spend the budget
 	// of the call at the back of the line.
@@ -1656,6 +1707,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 	}
 	if resp.Status == 0 {
 		resp.Status = 200
+	}
+	if !keep && req.Path == "/ether/configure" && resp.Status >= 200 && resp.Status < 300 {
+		p.settingsVersion.Add(1)
 	}
 	return resp, out, nil
 }

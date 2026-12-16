@@ -413,6 +413,9 @@ func (r *tunnelRuntime) Call(ctx context.Context, req Request) (Response, error)
 }
 
 func (r *tunnelRuntime) CallStream(ctx context.Context, req Request) (*StreamResponse, error) {
+	if core.KeepWork(ctx) {
+		return nil, core.ErrSourceUnavailable
+	}
 	conn, err := r.server.connFor(r.pluginID)
 	if err != nil {
 		return nil, err

@@ -2083,6 +2083,13 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	ctx, cancelBudget := c.withSearchBudget(ctx)
 	defer cancelBudget()
 	cfg := c.Config()
+	if keepFlight(ctx) && cfg.UsesBackend() {
+		if b, err := c.backend(); err == nil {
+			if policy, ok := b.(interface{ SkipKeep(context.Context) bool }); ok && policy.SkipKeep(ctx) {
+				return nil, nil
+			}
+		}
+	}
 	if override := cfg.KindCategories[req.CategoryKey]; req.CategoryKey != "" && len(override) > 0 {
 		req.Category = joinCats(override)
 	}

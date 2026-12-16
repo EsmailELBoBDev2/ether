@@ -145,13 +145,19 @@ func streamManifest(man plugins.Manifest) stremio.Manifest {
 	return m
 }
 
+// SkipKeep excludes policy refusals before any search accounting.
+func (b *addonBackend) SkipKeep(ctx context.Context) bool {
+	mgr, rec, err := b.record(ctx)
+	return err == nil && mgr.UsesTunnel(rec)
+}
+
 // Search implements newznab.Backend.
 func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reserve func(context.Context, string) error) ([]core.Release, error) {
 	mgr, rec, err := b.record(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) {
+	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && mgr.UsesTunnel(rec)) {
 		return nil, nil
 	}
 	if req.Category != "" {
@@ -665,7 +671,7 @@ func hostedSearchPurpose(ctx context.Context, rec plugins.Record) string {
 		return ""
 	}
 	switch purpose := core.IndexerPurpose(ctx); purpose {
-	case core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeWarmup, core.IndexerPurposeAvailability:
+	case core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeWarmup, core.IndexerPurposeAvailability, core.IndexerPurposeKeep:
 		return purpose
 	case core.IndexerPurposeOther:
 		return ""

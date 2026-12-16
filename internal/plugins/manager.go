@@ -552,6 +552,9 @@ func (m *Manager) runtimeFor(ctx context.Context, r Record) (Runtime, error) {
 }
 
 func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, uint64, error) {
+	if core.KeepWork(ctx) && m.UsesTunnel(r) {
+		return nil, 0, core.ErrSourceUnavailable
+	}
 	if err := m.requireRuntimeAllowed(r.Manifest); err != nil {
 		return nil, 0, err
 	}
@@ -581,6 +584,23 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	if err != nil {
 		return nil, 0, err
 	}
+	if hosted, ok := rt.(*hostedRuntime); ok {
+		hosted.p.SetKeepSettings(func(ctx context.Context) (wasm.Request, error) {
+			settings, err := m.mergedSettings(ctx, r.ID)
+			if err != nil || len(settings) == 0 {
+				return wasm.Request{}, err
+			}
+			req, err := settingsDeliveryRequest(r.ID, settings)
+			return wasm.Request{HostAPIVersion: HostedAPIVersion, Method: req.Method, Path: req.Path, Body: req.Body}, err
+		})
+	}
+	// Never publish a Keep-opened runtime with only its background
+	// instance configured. Play can still open its own runtime concurrently.
+	if core.KeepWork(ctx) {
+		initCtx, cancel := context.WithTimeout(context.Background(), DeadlineFor("/ether/configure"))
+		m.deliverSettings(initCtx, r.ID, rt)
+		cancel()
+	}
 	m.mu.Lock()
 	if epoch != m.runtimeEpoch[r.ID] || m.runtimeReplacing[r.ID] {
 		m.mu.Unlock()
@@ -599,7 +619,9 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	}
 	m.runtimeManifests[r.ID] = r.Manifest
 	m.mu.Unlock()
-	m.deliverSettings(ctx, r.ID, rt)
+	if !core.KeepWork(ctx) {
+		m.deliverSettings(ctx, r.ID, rt)
+	}
 	return rt, epoch, nil
 }
 
@@ -877,6 +899,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	r, err := m.store.record(ctx, pluginID)
 	if err != nil {
 		return Response{}, err
+	}
+	if core.KeepWork(ctx) && m.UsesTunnel(r) {
+		return Response{}, core.ErrSourceUnavailable
 	}
 	if !m.effectiveRecord(r).Enabled {
 		return Response{}, ErrDisabled
@@ -1425,6 +1450,19 @@ func (m *Manager) SetSidecarState(f SidecarState) {
 	m.mu.Lock()
 	m.sidecarState = f
 	m.mu.Unlock()
+}
+
+// UsesTunnel uses the remote factory's endpoint selection even when the
+// sidecar is disconnected.
+func (m *Manager) UsesTunnel(r Record) bool {
+	m.mu.Lock()
+	f := m.sidecarState
+	m.mu.Unlock()
+	if f == nil {
+		return false
+	}
+	needs, _ := f(r)
+	return needs
 }
 
 // SetConnectionEndpoint installs the remote runtime's display origin lookup.

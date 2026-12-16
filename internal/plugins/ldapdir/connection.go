@@ -57,13 +57,14 @@ func (s Settings) connect(ctx context.Context) (directory, func(), error) {
 		}
 		return nil, nil, ErrDirectory
 	}
-	return deadlineDirectory{directory: conn, raw: raw}, closeConn, nil
+	return deadlineDirectory{directory: conn, raw: raw, ad: s.ad}, closeConn, nil
 }
 
 // deadlineDirectory gives each operation its own socket deadline, including writes.
 type deadlineDirectory struct {
 	directory
 	raw net.Conn
+	ad  bool
 }
 
 func (d deadlineDirectory) Bind(dn, password string) error {
@@ -76,6 +77,10 @@ func (d deadlineDirectory) Bind(dn, password string) error {
 func (d deadlineDirectory) Search(req *ldap.SearchRequest) (*ldap.SearchResult, error) {
 	if err := d.raw.SetDeadline(time.Now().Add(operationTimeout)); err != nil {
 		return nil, err
+	}
+	// Keep AD searches in the selected domain when the base is the domain root.
+	if d.ad && req.Scope == ldap.ScopeWholeSubtree {
+		req.Controls = append(req.Controls, ldap.NewControlString(ldap.ControlTypeMicrosoftDomainScope, false, ""))
 	}
 	return d.directory.Search(req)
 }

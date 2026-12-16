@@ -75,7 +75,7 @@ and macOS. Confirm it installs and enables without a companion service.
 - Map both a direct group and a parent group to viewer access. Verify effective
   group order and membership changes on refresh. Cover a reverse membership
   search without `memberOf` on OpenLDAP, and the matching rule and primary
-  group on Samba AD.
+  group on Samba AD. Try a domain-root search base as well as an OU base.
 - Link an existing viewer and verify its history and devices remain attached
   after a rename and sign-in under the new login. Remove access by disabling the
   Samba account and by deleting the OpenLDAP account. Confirm a directory outage

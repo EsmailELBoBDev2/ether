@@ -10,6 +10,9 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/hoststat"
+	"github.com/braedonsaunders/ether/internal/playback"
 )
 
 // ErrUnresponsive is returned by App.Run when the server stopped answering
@@ -42,16 +45,29 @@ type watchdog struct {
 	// watchdog fired. nil: os.Exit(1).
 	forceExit func()
 	exitGrace time.Duration
+	// progressingUnderPressure reports if media delivery advanced since the
+	// last sample while the memory guard currently reports pressure.
+	progressingUnderPressure func() bool
 }
 
 func newWatchdog(url string, log *slog.Logger) *watchdog {
-	return &watchdog{
+	w := &watchdog{
 		interval:  watchdogInterval,
 		threshold: watchdogThreshold,
 		probe:     httpProbe(url, watchdogProbeTimeout),
 		log:       log,
 		exitGrace: watchdogExitGrace,
 	}
+	if hoststat.SmallMemoryHost() {
+		last := playback.RangeBytesWritten()
+		w.progressingUnderPressure = func() bool {
+			current := playback.RangeBytesWritten()
+			advanced := current != last
+			last = current
+			return advanced && hoststat.MemoryPressure()
+		}
+	}
+	return w
 }
 
 // httpProbe GETs url; any HTTP response (even an error status) counts as
@@ -114,11 +130,17 @@ func (w *watchdog) run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		progressing := w.progressingUnderPressure != nil && w.progressingUnderPressure()
 		if err == nil {
 			if failures > 0 {
 				w.log.Info("watchdog: server responsive again", "after_failures", failures)
 			}
 			failures = 0
+			continue
+		}
+		if progressing {
+			failures = 0
+			w.log.Debug("watchdog: local health probe failed while media delivery was progressing under memory pressure", "err", err)
 			continue
 		}
 		failures++

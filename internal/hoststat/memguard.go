@@ -128,6 +128,10 @@ func readGCSample() gcSample {
 // when the limit came from GOMEMLIMIT: the runtime limit is then fixed.
 func watchMemoryLimit(log *slog.Logger, adjustable bool, ceiling int64) {
 	prev := readGCSample()
+	var pressureLimit int64
+	if SmallMemoryHost() {
+		pressureLimit = containerMemoryLimit(effectiveMemoryBudget())
+	}
 	warned := false
 	const sampleInterval = 2 * time.Second
 	nextCheck := time.Now().Add(guardInterval)
@@ -137,7 +141,11 @@ func watchMemoryLimit(log *slog.Logger, adjustable bool, ceiling int64) {
 		cur := readGCSample()
 		encoderMemory.Lock()
 		limit := debug.SetMemoryLimit(-1)
-		updateOptionalMemoryPressure(cur.live, limit)
+		pressureBound := limit
+		if pressureLimit > 0 {
+			pressureBound = min(limit, pressureLimit)
+		}
+		updateOptionalMemoryPressure(cur.live, pressureBound)
 		if now.Before(nextCheck) {
 			encoderMemory.Unlock()
 			continue

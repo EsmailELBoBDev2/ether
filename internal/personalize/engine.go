@@ -933,7 +933,10 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 				}
 			}
 			preloadTitles(ctx, e.catalog, parents)
-			policyCtx := core.PrepareCandidateTitles(ctx, &u, pool)
+			policyCtx := ctx
+			if prepare := core.CandidateTitlePreparation(ctx); prepare != nil {
+				policyCtx = prepare(ctx, &u, pool)
+			}
 			for i := range pool {
 				t := &pool[i]
 				if !seen[t.Key] {

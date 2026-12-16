@@ -10,9 +10,7 @@ func WithCandidateTitlePreparation(ctx context.Context, prepare func(context.Con
 	return context.WithValue(ctx, candidatePreparationKey{}, prepare)
 }
 
-func PrepareCandidateTitles(ctx context.Context, user *User, titles []Title) context.Context {
-	if prepare, ok := ctx.Value(candidatePreparationKey{}).(func(context.Context, *User, []Title) context.Context); ok && prepare != nil {
-		return prepare(ctx, user, titles)
-	}
-	return ctx
+func CandidateTitlePreparation(ctx context.Context) func(context.Context, *User, []Title) context.Context {
+	prepare, _ := ctx.Value(candidatePreparationKey{}).(func(context.Context, *User, []Title) context.Context)
+	return prepare
 }

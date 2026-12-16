@@ -51,7 +51,8 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 				return nil, oerr
 			}
 		}
-		return nil, nil // unreadable or interrupted read: skip, lose nothing
+		run.sum.Incomplete = true
+		return nil, nil // leave the directory inventory alone
 	}
 	sort.Slice(raw, func(i, j int) bool { return raw[i].Name() < raw[j].Name() })
 
@@ -110,6 +111,10 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			resolved, err := run.links.Resolve(childAbs)
 			if err != nil {
 				run.sum.SkippedLinks = append(run.sum.SkippedLinks, childRel)
+				if !errors.Is(err, ErrLinkOutside) {
+					dirIncomplete = true
+				}
+				seen[childRel], presentSubs[childRel] = true, true
 				continue
 			}
 			linkTarget = resolved
@@ -129,6 +134,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			if isDisc {
 				e, serr := run.entryFor(childRel, childDiskRel, statAbs, Disc)
 				if serr != nil {
+					dirIncomplete = true
 					if !errors.Is(serr, fs.ErrNotExist) {
 						seen[childRel] = true
 						dirIncomplete = true
@@ -169,6 +175,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		}
 		e, serr := run.entryFor(childRel, childDiskRel, childAbs, kind)
 		if serr != nil {
+			dirIncomplete = true
 			if !errors.Is(serr, fs.ErrNotExist) {
 				seen[childRel] = true
 				dirIncomplete = true
@@ -223,6 +230,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		run.force = true
 	}
 	run.sum.FilesSeen += int64(currentFiles)
+	run.sum.Incomplete = run.sum.Incomplete || dirIncomplete
 	// While anything here is still settling or unreadable, keep the old
 	// fingerprint so the next scan lists this directory again.
 	if run.pendingInDir == 0 && !dirIncomplete {

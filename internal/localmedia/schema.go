@@ -204,6 +204,9 @@ CREATE INDEX local_files_root_match_kind ON local_files(root_id, match_kind) WHE
 	const dirNamesHash = `ALTER TABLE local_dirs ADD COLUMN names_hash TEXT NOT NULL DEFAULT '';`
 	store.Register("localmedia", 28, dirNamesHash)
 	store.RegisterDialect("localmedia", 28, store.Postgres, dirNamesHash)
+	const dirDiskPath = `ALTER TABLE local_dirs ADD COLUMN disk_relpath TEXT NOT NULL DEFAULT '';`
+	store.Register("localmedia", 29, dirDiskPath)
+	store.RegisterDialect("localmedia", 29, store.Postgres, dirDiskPath)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

@@ -230,6 +230,7 @@ type Summary struct {
 	Pending      []Entry // still settling, never emitted
 	Recheck      []Entry // newly observed pending versions that need a follow-up
 	SkippedLinks []string
+	Incomplete   bool // an I/O error prevented a complete walk
 }
 
 type pendingSample struct {
@@ -613,6 +614,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.
 			if info, statErr := os.Lstat(abs); errors.Is(err, ErrLinkOutside) || statErr == nil && IsLink(info.Mode()) {
+				run.sum.Incomplete = true
 				run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
 				return nil, nil
 			}
@@ -636,7 +638,8 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 				return nil, oerr
 			}
 		}
-		return nil, nil // unreadable directory: skip, lose nothing
+		run.sum.Incomplete = true
+		return nil, nil // leave the directory inventory alone
 	}
 	run.sum.DirsSeen++
 	knownSubs, err := s.State.Dirs(run.root.ID, rel)

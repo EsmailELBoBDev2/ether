@@ -288,7 +288,7 @@ func (a scanStateAdapter) Dir(rootID, rel string) (scan.DirFingerprint, bool, er
 	if err != nil || !ok {
 		return scan.DirFingerprint{}, ok, err
 	}
-	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash}, true, nil
+	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath}, true, nil
 }
 
 func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
@@ -423,7 +423,7 @@ func (a scanSinkAdapter) DirSeen(rootID, rel string, fp scan.DirFingerprint) err
 	a.r.mu.Lock()
 	defer a.r.mu.Unlock()
 	if rs := a.r.roots[id].run; rs != nil {
-		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount), NamesHash: fp.NamesHash})
+		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount), NamesHash: fp.NamesHash, DiskRelPath: fp.DiskRel})
 	}
 	return nil
 }
@@ -658,9 +658,16 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	// Fingerprints from an earlier path still describe the stored rows.
 	// Reconcile them with a full walk on the next whole-root scan.
 	rebound := mode != modeTargeted && root.generation != 0 && root.LastScanFinished.IsZero()
+	var cleanupDue bool
+	if mode != modeTargeted && !retryFailed {
+		cleanupDue, err = r.svc.hasExpiredMissing(ctx, root.ID)
+		if err != nil {
+			return ScanSummary{}, err
+		}
+	}
 	var sum scan.Summary
 	switch {
-	case retryFailed || recoverWatch || rebound:
+	case retryFailed || recoverWatch || rebound || cleanupDue:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)
@@ -707,17 +714,14 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	for _, entry := range sum.Pending {
 		pending[entry.RelPath] = true
 	}
-	if mode == modeTargeted {
-		removed, err := r.svc.confirmMissing(ctx, root.ID, dirRel, pending)
-		if err != nil {
-			return out, err
-		}
-		if removed == 0 && (sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0) {
+	complete := !sum.Incomplete && sum.DirsSkipped == 0 && dirRel == ""
+	if mode == modeTargeted && !complete {
+		if sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0 {
 			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
 				return out, err
 			}
 		}
-	} else if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
+	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
 	}
 	finishScan()
@@ -1756,7 +1760,10 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 			life.observer != nil && life.observer.Status(id).Watching
 		life.mu.Unlock()
 		if watching {
-			continue
+			due, err := r.svc.hasExpiredMissing(ctx, root.ID)
+			if err != nil || !due {
+				continue
+			}
 		}
 		if _, err := r.PollOnce(ctx, id); err != nil && ctx.Err() == nil {
 			r.log.Debug("local folders poll failed", "root", id, "err", err)
